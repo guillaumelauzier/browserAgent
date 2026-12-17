@@ -1,0 +1,158 @@
+import { describe, expect, it } from 'vitest';
+import { NavigationController } from '../../src/browser/navigation/NavigationController';
+import { TabManager, type TabsApi } from '../../src/browser/tabs/TabManager';
+import { ContentBridge, type ChromeForBridge } from '../../src/browser/content-bridge/ContentBridge';
+import { ScreenshotController } from '../../src/browser/screenshots/ScreenshotController';
+import { AgentError } from '../../src/shared/types/results';
+import { tab } from './fakes';
+
+type Listener = (id: number, info: chrome.tabs.OnUpdatedInfo, t: chrome.tabs.Tab) => void;
+
+/** Simulates Chrome tab loading: loading → (url) → complete. */
+function fakeTabsApi(opts: { neverStarts?: boolean } = {}) {
+  const listeners = new Set<Listener>();
+  const t = { id: 7, windowId: 1, url: 'https://a.test/', title: 'A', active: true, status: 'complete' } as chrome.tabs.Tab;
+  const fire = (info: chrome.tabs.OnUpdatedInfo) => listeners.forEach((l) => l(7, info, t));
+  const load = (url: string) => {
+    if (opts.neverStarts) return;
+    setTimeout(() => {
+      t.status = 'loading';
+      fire({ status: 'loading' });
+      t.url = url;
+      fire({ url });
+    }, 10);
+    setTimeout(() => {
+      t.status = 'complete';
+      fire({ status: 'complete' });
+    }, 40);
+  };
+  const api: TabsApi = {
+    get: async (id) => {
+      if (id !== 7) throw new Error('No tab with id');
+      return { ...t };
+    },
+    query: async () => [{ ...t }],
+    create: async (p) => ({ ...t, id: 8, url: p.url }),
+    update: async (_id, p) => {
+      if (p.url) load(p.url);
+      return { ...t };
+    },
+    remove: async () => undefined,
+    goBack: async () => load('https://a.test/prev'),
+    goForward: async () => undefined,
+    reload: async () => load(t.url!),
+    onUpdated: { addListener: (l) => void listeners.add(l), removeListener: (l) => void listeners.delete(l) },
+  };
+  return api;
+}
+
+const session = () => {
+  const d: Record<string, unknown> = {};
+  return { get: async (k: string) => ({ [k]: d[k] }), set: async (i: Record<string, unknown>) => void Object.assign(d, i) };
+};
+
+describe('NavigationController', () => {
+  it('waits for the load to complete and reports the final URL', async () => {
+    const api = fakeTabsApi();
+    const nav = new NavigationController(api, new TabManager(api, session()));
+    const t = await nav.navigate(7, 'https://b.test/page', 2000);
+    expect(t).toMatchObject({ url: 'https://b.test/page', status: 'complete' });
+  });
+
+  it('reload requires a loading transition even though the URL is unchanged', async () => {
+    const api = fakeTabsApi();
+    const nav = new NavigationController(api, new TabManager(api, session()));
+    expect((await nav.reload(7, 2000)).status).toBe('complete');
+  });
+
+  it('reports NAVIGATION_FAILED when nothing happens (e.g. no history)', async () => {
+    const api = fakeTabsApi({ neverStarts: true });
+    const nav = new NavigationController(api, new TabManager(api, session()));
+    await expect(nav.forward(7, 200)).rejects.toMatchObject({ code: 'NAVIGATION_FAILED' });
+  });
+
+  it('prefers in-page history navigation and falls back to tabs.goBack', async () => {
+    const api = fakeTabsApi();
+    const calls: number[] = [];
+    const viaPage = new NavigationController(api, new TabManager(api, session()), async (_id, d) => {
+      calls.push(d);
+      await api.goBack(7); // simulate the page navigating
+      return true;
+    });
+    expect((await viaPage.back(7, 2000)).url).toBe('https://a.test/prev');
+    expect(calls).toEqual([-1]);
+    const api2 = fakeTabsApi();
+    const fallback = new NavigationController(api2, new TabManager(api2, session()), async () => false);
+    expect((await fallback.back(7, 2000)).url).toBe('https://a.test/prev');
+  });
+
+  it('unknown tabs surface as TAB_NOT_FOUND', async () => {
+    const api = fakeTabsApi();
+    const nav = new NavigationController(api, new TabManager(api, session()));
+    await expect(nav.navigate(99, 'https://x.test', 200)).rejects.toMatchObject({ code: 'TAB_NOT_FOUND' });
+  });
+});
+
+describe('TabManager', () => {
+  it('persists the working tab across instances (service worker restarts)', async () => {
+    const api = fakeTabsApi();
+    const s = session();
+    await new TabManager(api, s).setWorkingTab(7);
+    expect(await new TabManager(api, s).getWorkingTabId()).toBe(7);
+  });
+});
+
+describe('ContentBridge', () => {
+  function bridge(over: Partial<ChromeForBridge> & { injectedAfter?: boolean } = {}) {
+    let injected = false;
+    const api: ChromeForBridge = {
+      sendMessage: async (_t, msg) => {
+        if (!injected) throw new Error('Could not establish connection. Receiving end does not exist.');
+        const m = msg as { type: string };
+        if (m.type === 'ping') return { ok: true, data: { url: '', title: '', readyState: 'complete', documentId: 'x' } };
+        return { ok: false, error: { code: 'TARGET_NOT_FOUND', message: 'nope', retryable: true } };
+      },
+      executeScript: async () => {
+        injected = true;
+      },
+      getTabUrl: async () => 'https://a.test/',
+      ...over,
+    };
+    return new ContentBridge(api);
+  }
+
+  it('injects on demand then relays structured errors', async () => {
+    await expect(bridge().request(1, { type: 'resolve', target: { name: 'x' } }, 500)).rejects.toMatchObject({ code: 'TARGET_NOT_FOUND', retryable: true });
+  });
+
+  it('maps missing host permission to PERMISSION_REQUIRED with the origin pattern', async () => {
+    const b = bridge({
+      executeScript: async () => {
+        throw new Error('Cannot access contents of the page. Extension manifest must request permission to access the respective host.');
+      },
+    });
+    const err = (await b.ensureInjected(1).catch((e: unknown) => e)) as AgentError;
+    expect(err.code).toBe('PERMISSION_REQUIRED');
+    expect(err.details?.pattern).toBe('https://a.test/*');
+  });
+
+  it('refuses restricted pages without attempting injection', async () => {
+    let attempted = false;
+    const b = bridge({ getTabUrl: async () => 'chrome://settings/', executeScript: async () => void (attempted = true) });
+    await expect(b.ensureInjected(1)).rejects.toMatchObject({ code: 'RESTRICTED_PAGE' });
+    expect(attempted).toBe(false);
+  });
+});
+
+describe('ScreenshotController', () => {
+  it('only captures active tabs and spaces out calls', async () => {
+    const times: number[] = [];
+    const sc = new ScreenshotController(async () => {
+      times.push(Date.now());
+      return 'data:image/png;base64,AA';
+    }, 100);
+    await expect(sc.capture(tab({ active: false }), {})).rejects.toMatchObject({ code: 'TARGET_NOT_INTERACTABLE' });
+    await Promise.all([sc.capture(tab(), {}), sc.capture(tab(), {})]);
+    expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(95);
+  });
+});

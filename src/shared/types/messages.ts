@@ -1,0 +1,132 @@
+import type { BrowserAction, ElementTarget, PageAction, WaitCondition } from './actions';
+import type { ActionError, ActionResult, PageChangeSummary, PageSnapshot, ResolvedElement, TabInfo, Verification } from './results';
+import type { Settings, SettingsPatch } from './settings';
+import type { RiskLevel } from '../../security/policy/types';
+
+export type Envelope<T> = { ok: true; data: T } | { ok: false; error: ActionError };
+
+/* ------------------------------------------------------------------ */
+/* Side panel → background                                             */
+/* ------------------------------------------------------------------ */
+
+export type Initiator = 'user' | 'agent' | 'workflow';
+
+export type UiRequest =
+  | { type: 'executeAction'; action: BrowserAction; initiator: Initiator }
+  | { type: 'getActiveTab' }
+  | { type: 'getSettings' }
+  | { type: 'updateSettings'; patch: SettingsPatch }
+  | { type: 'resolveApproval'; id: string; approved: boolean }
+  | { type: 'getPendingApprovals' }
+  | { type: 'getAuditLog'; limit?: number }
+  | { type: 'clearAuditLog' }
+  | { type: 'getTimeline' };
+
+export interface UiResponseMap {
+  executeAction: ActionResult;
+  getActiveTab: TabInfo | null;
+  getSettings: Settings;
+  updateSettings: Settings;
+  resolveApproval: boolean;
+  getPendingApprovals: ApprovalRequest[];
+  getAuditLog: AuditEntry[];
+  clearAuditLog: true;
+  getTimeline: TimelineEntry[];
+}
+
+export type UiResponse<R extends UiRequest> = UiResponseMap[R['type']];
+
+/* ------------------------------------------------------------------ */
+/* Background → side panel (event port)                                */
+/* ------------------------------------------------------------------ */
+
+export const EVENT_PORT_NAME = 'bia-events';
+
+export interface ApprovalRequest {
+  id: string;
+  createdAt: number;
+  expiresAt: number;
+  action: BrowserAction;
+  /** Human-readable summary, e.g. 'Click button "Delete account" on example.com'. */
+  summary: string;
+  reasons: string[];
+  origin?: string;
+  target?: ResolvedElement;
+}
+
+export type TimelinePhase = 'started' | 'awaiting_approval' | 'completed' | 'failed' | 'blocked';
+
+export interface TimelineEntry {
+  id: string;
+  /** Correlates entries of the same action execution. */
+  executionId: string;
+  timestamp: number;
+  phase: TimelinePhase;
+  summary: string;
+  initiator: Initiator;
+  risk?: RiskLevel;
+  result?: ActionResult;
+}
+
+export type BackgroundEvent =
+  | { type: 'timeline'; entry: TimelineEntry }
+  | { type: 'approvalRequested'; approval: ApprovalRequest }
+  | { type: 'approvalResolved'; id: string; approved: boolean }
+  | { type: 'settingsChanged'; settings: Settings };
+
+/* ------------------------------------------------------------------ */
+/* Audit                                                               */
+/* ------------------------------------------------------------------ */
+
+export interface AuditEntry {
+  id?: number;
+  timestamp: number;
+  executionId: string;
+  initiator: Initiator;
+  actionType: BrowserAction['type'];
+  /** Redacted action (typed text replaced by its length). */
+  action: Record<string, unknown>;
+  origin?: string;
+  risk: RiskLevel;
+  outcome: 'success' | 'failure' | 'blocked' | 'rejected';
+  verification?: Verification['status'];
+  errorCode?: string;
+  targetSummary?: string;
+}
+
+/* ------------------------------------------------------------------ */
+/* Background → content script                                         */
+/* ------------------------------------------------------------------ */
+
+export interface SnapshotOptions { viewportOnly?: boolean; maxElements?: number }
+
+export interface PerformResult {
+  target?: ResolvedElement;
+  result?: unknown;
+  verification: Verification;
+  changes?: PageChangeSummary;
+}
+
+export interface PageInfo { url: string; title: string; readyState: DocumentReadyState; documentId: string }
+
+export type ContentRequest =
+  | { channel: 'bia'; type: 'ping' }
+  | { channel: 'bia'; type: 'pageInfo' }
+  | { channel: 'bia'; type: 'snapshot'; options: SnapshotOptions }
+  | { channel: 'bia'; type: 'resolve'; target: ElementTarget }
+  | { channel: 'bia'; type: 'perform'; action: PageAction; timeoutMs: number }
+  | { channel: 'bia'; type: 'extractText'; target?: ElementTarget; maxLength?: number }
+  | { channel: 'bia'; type: 'waitFor'; condition: WaitCondition; timeoutMs: number };
+
+export interface ContentResponseMap {
+  ping: PageInfo;
+  pageInfo: PageInfo;
+  snapshot: PageSnapshot;
+  resolve: ResolvedElement;
+  perform: PerformResult;
+  extractText: { text: string; truncated: boolean };
+  waitFor: { satisfied: true; elapsedMs: number };
+}
+
+/** Distributive helper so callers can omit `channel`. */
+export type ContentRequestBody = ContentRequest extends infer R ? (R extends ContentRequest ? Omit<R, 'channel'> : never) : never;

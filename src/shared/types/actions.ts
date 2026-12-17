@@ -1,0 +1,129 @@
+/**
+ * Browser action contracts. These are the only shapes the BrowserController
+ * accepts. Every action is plain JSON so it can cross extension contexts and be
+ * produced by a model via tool-calling.
+ */
+
+/** Describes an element semantically. At least one field must be provided. */
+export interface ElementTarget {
+  /** Reference returned by a previous `snapshot` of the same document. */
+  ref?: string;
+  /** ARIA role, explicit or implicit (e.g. "button", "link", "textbox"). */
+  role?: string;
+  /** Accessible name (aria-label, label, text content, title, alt...). */
+  name?: string;
+  /** Visible text content. */
+  text?: string;
+  /** Text of an associated <label>. */
+  label?: string;
+  placeholder?: string;
+  /** CSS selector escape hatch. */
+  selector?: string;
+  /** Exact (trimmed, whitespace-collapsed, case-sensitive) match instead of case-insensitive substring. */
+  exact?: boolean;
+  /** Zero-based index used to disambiguate among equally good candidates. */
+  nth?: number;
+}
+
+export type ScrollDirection = 'up' | 'down' | 'left' | 'right' | 'top' | 'bottom';
+
+export type WaitCondition =
+  | { kind: 'selector'; selector: string; state?: 'attached' | 'visible' | 'detached' }
+  | { kind: 'text'; text: string }
+  | { kind: 'urlIncludes'; value: string }
+  | { kind: 'loadComplete' }
+  | { kind: 'idle'; quietMs?: number };
+
+interface ActionBase {
+  /** Target tab. When omitted the controller uses the agent's current working tab. */
+  tabId?: number;
+  /** Per-action timeout override (ms). */
+  timeoutMs?: number;
+}
+
+export interface NavigateAction extends ActionBase { type: 'navigate'; url: string }
+export interface BackAction extends ActionBase { type: 'back' }
+export interface ForwardAction extends ActionBase { type: 'forward' }
+export interface ReloadAction extends ActionBase { type: 'reload' }
+export interface OpenTabAction extends ActionBase { type: 'openTab'; url: string; active?: boolean }
+export interface CloseTabAction extends ActionBase { type: 'closeTab' }
+export interface SwitchTabAction extends ActionBase { type: 'switchTab' }
+export interface ListTabsAction extends ActionBase { type: 'listTabs' }
+export interface SnapshotAction extends ActionBase {
+  type: 'snapshot';
+  /** Only include elements intersecting the viewport. */
+  viewportOnly?: boolean;
+  maxElements?: number;
+}
+export interface ClickAction extends ActionBase { type: 'click'; target: ElementTarget }
+export interface TypeAction extends ActionBase {
+  type: 'type';
+  target: ElementTarget;
+  text: string;
+  /** Replace existing content (default true). */
+  clear?: boolean;
+  /** Press Enter after typing. Classified as sensitive (may submit a form). */
+  pressEnter?: boolean;
+}
+export interface PressKeyAction extends ActionBase {
+  type: 'pressKey';
+  key: string;
+  target?: ElementTarget;
+}
+export interface ScrollAction extends ActionBase {
+  type: 'scroll';
+  direction?: ScrollDirection;
+  /** Pixels; default ~80% of the viewport. */
+  amount?: number;
+  /** Scroll this element into view instead of scrolling the page. */
+  target?: ElementTarget;
+}
+export interface SelectAction extends ActionBase {
+  type: 'select';
+  target: ElementTarget;
+  /** Option value or visible label. */
+  value: string;
+}
+export interface CheckAction extends ActionBase { type: 'check'; target: ElementTarget; checked: boolean }
+export interface ExtractTextAction extends ActionBase {
+  type: 'extractText';
+  target?: ElementTarget;
+  maxLength?: number;
+}
+export interface WaitForAction extends ActionBase { type: 'waitFor'; condition: WaitCondition }
+export interface ScreenshotAction extends ActionBase { type: 'screenshot'; format?: 'png' | 'jpeg'; quality?: number }
+
+export type BrowserAction =
+  | NavigateAction
+  | BackAction
+  | ForwardAction
+  | ReloadAction
+  | OpenTabAction
+  | CloseTabAction
+  | SwitchTabAction
+  | ListTabsAction
+  | SnapshotAction
+  | ClickAction
+  | TypeAction
+  | PressKeyAction
+  | ScrollAction
+  | SelectAction
+  | CheckAction
+  | ExtractTextAction
+  | WaitForAction
+  | ScreenshotAction;
+
+export type ActionType = BrowserAction['type'];
+
+/** Actions performed inside the page by the content script. */
+export type PageAction = ClickAction | TypeAction | PressKeyAction | ScrollAction | SelectAction | CheckAction;
+export const PAGE_ACTION_TYPES = ['click', 'type', 'pressKey', 'scroll', 'select', 'check'] as const satisfies readonly PageAction['type'][];
+
+export function isPageAction(a: BrowserAction): a is PageAction {
+  return (PAGE_ACTION_TYPES as readonly string[]).includes(a.type);
+}
+
+/** Element-targeting page actions (have a required or optional target). */
+export function actionTarget(a: BrowserAction): ElementTarget | undefined {
+  return 'target' in a ? a.target : undefined;
+}

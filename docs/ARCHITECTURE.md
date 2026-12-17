@@ -1,0 +1,278 @@
+# Architecture — Browser Intelligence Agent
+
+Status: Milestone 0 (design) complete, Milestone 1 (browser control) implemented and tested in real Chromium.
+This document is the source of truth for module boundaries. If code and this
+document disagree, fix one of them in the same change.
+
+## 1. Repository assessment (Milestone 0)
+
+The repository started empty (`README.md`, `LICENSE` only). Everything below was
+designed from the product brief. There was no existing code to preserve, so the
+layout follows the brief's suggested structure with two deliberate deviations:
+
+* Entry points (things Chrome loads directly) live in `extension/`; all reusable
+  logic lives in `src/`. Entry points are thin and only wire dependencies.
+* There is one `package.json` at the root rather than a nested
+  `browser-intelligence-agent/` folder — the repo *is* the project.
+
+## 2. Runtime topology
+
+```
+┌──────────────────────────── Chrome ─────────────────────────────┐
+│                                                                 │
+│  Side panel (React)          Background service worker          │
+│  extension/sidepanel   ◄──►  extension/background               │
+│   - chat / control UI  port   - BrowserController (facade)      │
+│   - timeline           +msg   - TabManager / Navigation         │
+│   - approvals                 - SecurityPolicy / Approvals      │
+│   - settings                  - AuditLog (IndexedDB)            │
+│                               - (M2) Agent orchestrator         │
+│                                     │ chrome.tabs.sendMessage   │
+│                                     ▼                           │
+│                         Content script (per tab, on demand)     │
+│                         extension/content                       │
+│                          - DOMInspector / ElementLocator        │
+│                          - Click / Typing / Scroll / Form       │
+│                          - PageStateObserver                    │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+* **Side panel** — presentation only. It never touches pages directly; it sends
+  typed requests to the background and subscribes to an event stream over a
+  long-lived `chrome.runtime.Port`.
+* **Background service worker** — the single authority. Owns policy checks,
+  approvals, audit logging, tab bookkeeping and (from M2) the agent loop. Because
+  MV3 service workers are terminated when idle, *no correctness-relevant state
+  lives only in memory*: settings live in `chrome.storage.local`, audit/task
+  state in IndexedDB.
+* **Content script** — injected on demand with `chrome.scripting.executeScript`
+  (never declared with `<all_urls>` in the manifest). It runs in the extension's
+  isolated world, performs DOM reads/interactions and reports structured
+  results. It holds an element-reference table that is valid only for the
+  current document.
+
+## 3. Interaction strategy: hybrid engine
+
+| Layer | Used for | Milestone |
+|---|---|---|
+| DOM intelligence | Primary targeting: role + accessible name, label, text, placeholder, CSS selector, snapshot refs | M1 |
+| Browser control | Tabs, navigation, history, screenshots, waits | M1 |
+| Visual intelligence | Fallback targeting when DOM is opaque (canvas, shadow-heavy, obfuscated markup), OCR, layout understanding | M4 |
+
+The `ElementLocator` scores candidates and **refuses ambiguous targets**: if two
+or more candidates tie for best score and the caller did not specify `nth`, the
+action fails with `AMBIGUOUS_TARGET` and returns the candidates so the planner
+(or the user) can disambiguate. It never "just picks the first one".
+
+### Decision: synthetic DOM events vs. Chrome DevTools Protocol input
+
+* **Option A — DOM events from the content script** (chosen for M1). No extra
+  permission, no "is being debugged" infobar, works on every page we may script.
+  Events are `isTrusted: false`; a minority of sites ignore them, and some
+  browser behaviours (file pickers, full-screen, clipboard writes) require real
+  user activation.
+* **Option B — `chrome.debugger` + CDP `Input.dispatchMouseEvent`**. Trusted
+  input and pixel-level precision, but requires the `debugger` permission (scary
+  install warning), shows a persistent infobar, and detaches when DevTools opens.
+
+Recommendation: A as the default, B as an **opt-in fallback** (M4, alongside
+coordinate-based vision targeting, where pixel precision matters). The
+`ClickController` interface already allows a `strategy` field for this.
+
+### Decision: how page scripts are loaded
+
+* Declared `content_scripts` on `<all_urls>` — simplest, but needs blanket host
+  permission at install time and runs on every page the user visits.
+* **On-demand `scripting.executeScript({ files: ['content.js'] })`** (chosen) —
+  only runs in tabs the agent is operating, and only on origins the user has
+  granted. A ping/inject handshake makes injection idempotent.
+
+### Decision: build tooling
+
+Plain Vite with two builds instead of a CRX plugin: one ES-module build for the
+side panel + service worker (MV3 supports `"type": "module"` workers), and one
+IIFE build for the content script (content scripts cannot use ES imports). The
+manifest is emitted by a ~30-line local Vite plugin. This avoids a dependency
+that historically lags Vite majors.
+
+## 4. Module map
+
+```
+extension/                 Chrome entry points (thin wiring only)
+  manifest.json            Template; version/permissions finalised at build
+  background/index.ts      Service worker: composes BrowserController, router
+  content/index.ts         Content script: composes DOM modules, message handler
+  sidepanel/               React app entry (index.html, main.tsx)
+
+src/
+  shared/                  Cross-context code with no chrome.* side effects
+    types/                 Actions, targets, results, errors, messages
+    constants/             Timeouts, limits, ids
+    logging/               Structured logger
+    util/                  timeout, ids, url helpers
+  browser/                 Browser Controller (Milestone 1)
+    tabs/TabManager.ts
+    navigation/NavigationController.ts
+    dom/DOMInspector.ts, ElementLocator.ts, accessibility.ts   (content side)
+    interaction/ClickController.ts, TypingController.ts,
+                ScrollController.ts, FormController.ts           (content side)
+    observation/PageStateObserver.ts                             (content side)
+    screenshots/ScreenshotController.ts
+    verification/BrowserActionVerifier.ts
+    content-bridge/ContentBridge.ts   (background → content RPC + injection)
+    BrowserController.ts              (facade: executeAction)
+  security/
+    policy/SecurityPolicy.ts          (risk classification, domain rules)
+    permissions/HostPermissionManager.ts
+    approval/ApprovalManager.ts
+    audit/AuditLog.ts
+  storage/
+    indexeddb/db.ts                   (tiny promise wrapper, no deps)
+    settings/SettingsStore.ts         (chrome.storage.local)
+  agent/       (M2)  interfaces: TaskInterpreter, TaskPlanner, Orchestrator, ...
+  vision/      (M4)  interfaces: VisionProvider, OcrProvider
+  workflows/   (M5)  interfaces: WorkflowDefinition, WorkflowEngine
+  integrations/google-sheets (M3) interfaces: SheetsClient, ColumnMapping
+  ui/                React components, hooks, pages for the side panel
+```
+
+Rule: `src/browser/dom`, `interaction`, `observation` run **only in the content
+script** (they use `document`). `src/browser/tabs`, `navigation`, `screenshots`,
+`content-bridge` run **only in the background** (they use `chrome.tabs`). The
+facade and verifier are context-neutral and tested with injected fakes.
+
+## 5. Core contracts
+
+### 5.1 Actions
+
+```ts
+executeAction({ type: 'click', tabId, target: { role: 'button', name: 'Contact info' } })
+```
+
+`BrowserAction` is a discriminated union (`src/shared/types/actions.ts`):
+`navigate | back | forward | reload | openTab | closeTab | switchTab | listTabs |
+snapshot | click | type | pressKey | scroll | select | check | extractText |
+waitFor | screenshot`.
+
+### 5.2 Targets
+
+```ts
+interface ElementTarget {
+  ref?: string;            // from a previous snapshot (fastest, most precise)
+  role?: string;           // ARIA role (explicit or implicit)
+  name?: string;           // accessible name
+  text?: string;           // visible text content
+  label?: string;          // associated <label>
+  placeholder?: string;
+  selector?: string;       // CSS selector (escape hatch)
+  exact?: boolean;         // exact vs. case-insensitive substring match
+  nth?: number;            // explicit disambiguation among equal candidates
+}
+```
+
+### 5.3 Results
+
+Every action returns an `ActionResult` — never throws across a context boundary:
+
+```ts
+interface ActionResult<T = unknown> {
+  success: boolean;            // the action was performed without error
+  action: BrowserAction;
+  target?: ResolvedElement;    // what was actually acted on
+  result?: T;                  // action-specific payload
+  verification: Verification;  // what we could observe afterwards
+  error?: ActionError;         // code + message + retryable + details
+  timestamp: number;
+  durationMs: number;
+}
+```
+
+`success` and `verification` are separate on purpose: a click can succeed with
+`verification.status = 'no_observable_change'`. Upstream code (M2 recovery)
+must treat that as *uncertain* and must **not** blindly retry non-idempotent
+actions.
+
+Error codes: `TARGET_NOT_FOUND`, `AMBIGUOUS_TARGET`, `TARGET_NOT_INTERACTABLE`,
+`TARGET_OCCLUDED`, `TIMEOUT`, `NAVIGATION_FAILED`, `RESTRICTED_PAGE`,
+`PERMISSION_REQUIRED`, `POLICY_BLOCKED`, `APPROVAL_REJECTED`,
+`CONTENT_SCRIPT_UNAVAILABLE`, `INVALID_ACTION`, `TAB_NOT_FOUND`, `INTERNAL`.
+
+### 5.4 Execution pipeline (background)
+
+```
+validate → resolve tab → policy.classify(action, pageContext)
+   ├─ blocked          → POLICY_BLOCKED (audited)
+   ├─ needs permission → PERMISSION_REQUIRED (UI asks user; user gesture needed)
+   └─ sensitive        → ApprovalManager.request() ── rejected → APPROVAL_REJECTED
+→ execute with explicit timeout → verify → audit → emit timeline event → return
+```
+
+For element actions, classification needs the resolved element (e.g. a button
+named "Delete account"), so the pipeline first calls `content.resolve(target)`
+(read-only), classifies, then calls `content.perform(ref)`.
+
+### 5.5 Messaging
+
+* Side panel → background: `chrome.runtime.sendMessage(UiRequest)`; response is
+  `{ ok: true, data } | { ok: false, error }`.
+* Background → side panel: events over the `"bia-events"` port
+  (`timeline`, `approval-requested`, `approval-resolved`, `status`).
+* Background → content: `chrome.tabs.sendMessage(tabId, ContentRequest, { frameId: 0 })`.
+
+All messages are discriminated unions in `src/shared/types/messages.ts`.
+
+## 6. Agent intelligence (Milestone 2 design)
+
+```
+User instruction
+  → TaskInterpreter   (LLM: instruction → TaskSpec: goal, inputs, constraints)
+  → TaskPlanner       (LLM: TaskSpec → Plan: steps with conditions/loops)
+  → ExecutionOrchestrator loop, per step:
+       ContextManager.build()  (goal, plan, step, compact page snapshot, history)
+       ActionSelector          (LLM tool-call → one BrowserAction | done | ask_user)
+       BrowserController.executeAction()
+       ResultVerifier          (did the step's postcondition hold?)
+       ErrorRecoveryManager    (retry idempotent / re-snapshot / replan / ask user)
+       Checkpoint to IndexedDB
+  → Summary (only claims backed by verified results)
+```
+
+* `ModelProvider` is OpenAI-compatible (`/v1/chat/completions` with tools), so
+  any compatible endpoint (OpenAI, Anthropic-compatible gateways, local
+  Ollama/LM Studio) works. API keys are stored in `chrome.storage.local`, never
+  synced, never logged.
+* **Prompt-injection boundary**: page content is passed to the model only inside
+  a clearly delimited `untrusted_page_content` block; the system prompt states
+  it is data. Independently of the model, the `SecurityPolicy` enforces domain
+  rules and approvals — the model can *request* actions but cannot widen policy.
+
+## 7. Persistence
+
+| Data | Store | Notes |
+|---|---|---|
+| Settings (mode, domain rules, provider config, consent) | `chrome.storage.local` | Small, read on every action |
+| Audit log | IndexedDB `audit` | Append-only, capped |
+| Tasks, plans, checkpoints (M2+) | IndexedDB `tasks`, `checkpoints` | Enables resume after worker restart |
+| Workflows (M5) | IndexedDB `workflows` | |
+
+Resume rule: a step whose last checkpoint is `started` but not `completed` is
+**uncertain**. Idempotent steps (read, navigate, snapshot) may be re-run;
+non-idempotent steps (type+submit, cell write) require verification of the
+target state or user confirmation before re-running.
+
+## 8. Chrome platform limitations (and mitigations)
+
+| Limitation | Impact | Mitigation |
+|---|---|---|
+| MV3 service worker is killed after ~30 s idle / 5 min per event | Long tasks lose in-memory state | Persist every step; open side-panel port keeps worker alive while UI is open; resume from checkpoints |
+| No OS-level mouse/keyboard | Cannot interact outside the page, with native dialogs, file pickers | Out of scope; future native-messaging companion kept separate |
+| Synthetic events are `isTrusted: false` and carry no user activation | Some sites ignore them; popups are blocked; pages the agent navigates from get flagged by Chrome's history-manipulation intervention | Optional CDP (`debugger`) fallback in M4 |
+| `chrome.tabs.goBack/goForward` skip history entries of pages that never received user activation (found in e2e testing) | "Back" could jump several pages, e.g. to `about:blank` | `back`/`forward` run `history.go(±1)` in the page when it can be scripted, and fall back to `tabs.goBack` otherwise |
+| Cannot script `chrome://`, Chrome Web Store, other extensions, `file://` (by default) | Actions fail there | Detect and return `RESTRICTED_PAGE` |
+| Host permission needed per origin for scripting | Agent cannot touch unvisited sites silently | `optional_host_permissions`; user grants per-origin (or all sites) from the panel; requires a user gesture |
+| `activeTab` grant is revoked on cross-origin navigation | Can't rely on it for multi-site tasks | Use granted host permissions |
+| `captureVisibleTab` only captures the visible viewport of a window's active tab, is rate-limited (~2/s) and needs `<all_urls>` or `activeTab`: a per-site host grant is **not** enough (verified) | Screenshots fail with only per-site access | "All sites" requests `<all_urls>`; otherwise the user clicks the toolbar icon (activeTab). Clear `PERMISSION_REQUIRED` error; captures are serialised and throttled |
+| Cross-origin iframes need separate injection (`allFrames`, per-origin permission) | Embedded widgets invisible to DOM layer | M1: main frame only, reported in snapshot; M4: frame-aware targeting / vision fallback |
+| Closed shadow roots are inaccessible | Some components opaque | Open shadow roots traversed; vision fallback for closed |
+| Google Sheets UI is a canvas | DOM automation of the Sheets UI is unreliable | Use the Sheets REST API via `chrome.identity` OAuth (M3), not the UI |
+| `chrome.identity.getAuthToken` works only in Chrome with a registered OAuth client tied to the extension ID | Dev setup friction | Document a stable `key` for the dev build; fall back to `launchWebAuthFlow` |
