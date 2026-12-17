@@ -81,7 +81,8 @@ export type UiRequest =
   | { type: 'researchAssignmentResend'; id: string; confirmDuplicate?: boolean }
   | { type: 'researchAssignmentSubmit'; id: string; text: string }
   | { type: 'researchAssignmentSkip'; id: string }
-  | { type: 'researchAssignmentCancel'; id: string };
+  | { type: 'researchAssignmentCancel'; id: string }
+  | { type: 'researchAssignmentRelayText'; id: string };
 
 export interface UiResponseMap {
   executeAction: ActionResult;
@@ -145,6 +146,7 @@ export interface UiResponseMap {
   researchAssignmentSubmit: ResearchAssignment;
   researchAssignmentSkip: ResearchAssignment;
   researchAssignmentCancel: boolean;
+  researchAssignmentRelayText: { text: string; openUrl?: string; firstMessage: boolean };
 }
 
 export type UiResponse<R extends UiRequest> = UiResponseMap[R['type']];

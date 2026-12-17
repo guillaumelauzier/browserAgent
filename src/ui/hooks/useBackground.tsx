@@ -5,11 +5,12 @@ import type { ApprovalRequest, TimelineEntry } from '../../shared/types/messages
 import type { Settings, SettingsPatch } from '../../shared/types/settings';
 import type { TaskRecord, TaskStatus } from '../../agent/types';
 import type { JobRecord } from '../../jobs/types';
+import type { ResearchProject } from '../../research/types';
 import { LIMITS } from '../../shared/constants';
 import { request, subscribe } from '../api/client';
 import { useActiveTab, type ActiveTabState } from './useActiveTab';
 
-export type PageId = 'agent' | 'data' | 'control' | 'inspector' | 'timeline' | 'history' | 'settings';
+export type PageId = 'agent' | 'data' | 'research' | 'control' | 'inspector' | 'timeline' | 'history' | 'settings';
 
 /** Pages grouped under the "Browser" tab. */
 export const BROWSER_PAGES: PageId[] = ['control', 'inspector', 'timeline'];
@@ -37,6 +38,11 @@ interface BackgroundState {
   /** Table jobs, newest first. */
   jobs: JobRecord[];
   refreshJobs: () => void;
+  /** Research projects, newest first. */
+  researchProjects: ResearchProject[];
+  refreshResearch: () => void;
+  /** Increases on every research event, so open project views can reload. */
+  researchRev: number;
 }
 
 const Ctx = createContext<BackgroundState | null>(null);
@@ -65,6 +71,11 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   const refreshJobs = useCallback(() => {
     request({ type: 'jobsList', limit: 30 }).then(setJobs).catch(() => undefined);
   }, []);
+  const [researchProjects, setResearchProjects] = useState<ResearchProject[]>([]);
+  const [researchRev, setResearchRev] = useState(0);
+  const refreshResearch = useCallback(() => {
+    request({ type: 'researchProjectsList', limit: 50 }).then(setResearchProjects).catch(() => undefined);
+  }, []);
   const [draftTarget, setDraftTarget] = useState<ElementTarget | null>(null);
   const activeTab = useActiveTab();
 
@@ -74,7 +85,8 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     request({ type: 'getTimeline' }).then(setTimeline).catch(() => undefined);
     refreshTasks();
     refreshJobs();
-  }, [refreshTasks, refreshJobs]);
+    refreshResearch();
+  }, [refreshTasks, refreshJobs, refreshResearch]);
 
   useEffect(() => {
     loadInitial();
@@ -91,6 +103,10 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
           break;
         case 'settingsChanged':
           setSettings(e.settings);
+          break;
+        case 'research':
+          setResearchProjects((list) => [e.project, ...list.filter((p) => p.id !== e.project.id)].sort((a, b) => b.createdAt - a.createdAt));
+          setResearchRev((n) => n + 1);
           break;
         case 'job':
           setJobs((list) => [e.job, ...list.filter((j) => j.id !== e.job.id)].sort((a, b) => b.createdAt - a.createdAt));
@@ -134,9 +150,9 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     () => ({
       settings, timeline, approvals, activeTab, running, page, setPage, draftTarget, setDraftTarget, run, updateSettings, resolveApproval,
       clearTimeline: () => setTimeline([]),
-      tasks, selectedTaskId, selectTask, refreshTasks, jobs, refreshJobs,
+      tasks, selectedTaskId, selectTask, refreshTasks, jobs, refreshJobs, researchProjects, refreshResearch, researchRev,
     }),
-    [settings, timeline, approvals, activeTab, running, page, draftTarget, run, updateSettings, resolveApproval, tasks, selectedTaskId, refreshTasks, jobs, refreshJobs],
+    [settings, timeline, approvals, activeTab, running, page, draftTarget, run, updateSettings, resolveApproval, tasks, selectedTaskId, refreshTasks, jobs, refreshJobs, researchProjects, refreshResearch, researchRev],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -157,6 +157,29 @@ export class AssignmentDispatcher {
     });
   }
 
+  /**
+   * The text the user pastes into the platform's own chat for a manual relay.
+   * The first message to a session carries its instructions (web chats have
+   * no system prompt); later ones only the request, since the chat keeps history.
+   */
+  async relayText(id: string): Promise<{ text: string; openUrl?: string; firstMessage: boolean }> {
+    const a = await this.load(id);
+    const project = await this.d.repo.getProject(a.projectId);
+    if (!project) throw new AgentError('NOT_FOUND', 'Research project not found.');
+    const prior = await this.prior(a);
+    const messages = this.messages(project, a, prior);
+    const system = messages[0]?.role === 'system' ? messages[0].content : '';
+    const firstMessage = prior.length === 0;
+    const text = firstMessage && system ? `${system}\n\n---\n\n${a.prompt}` : a.prompt;
+    let openUrl: string | undefined;
+    try {
+      openUrl = (await this.d.sessions.record(a.sessionId)).conversationUrl;
+    } catch {
+      /* deleted session */
+    }
+    return { text, firstMessage, ...(openUrl && { openUrl }) };
+  }
+
   /** Stops waiting. The outcome is recorded as uncertain: the prompt may have been received. */
   cancel(id: string): boolean {
     const c = this.inFlight.get(id);

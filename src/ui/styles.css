@@ -280,3 +280,26 @@ button { font: inherit; }
 .sessions li { border: 1px solid var(--border, #ddd); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
 .session-form { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border, #ddd); padding-top: 8px; }
 .session-form .row > * { flex: 1; }
+
+/* Research page (Milestone 6) */
+.assignments { display: flex; flex-direction: column; gap: 8px; }
+.assignment { border: 1px solid var(--border); border-left-width: 3px; border-radius: var(--radius-sm); padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.assignment-completed { border-left-color: var(--success); }
+.assignment-sending { border-left-color: var(--accent); }
+.assignment-needs_user, .assignment-uncertain, .assignment-incomplete { border-left-color: var(--warning); }
+.assignment-failed { border-left-color: var(--danger); }
+.prompt { white-space: pre-wrap; word-break: break-word; font-size: 12.5px; }
+.answer { margin: 0; white-space: pre-wrap; word-break: break-word; font-family: inherit; font-size: 12.5px; background: var(--surface-2); border-radius: var(--radius-sm); padding: 8px; max-height: 320px; overflow: auto; }
+.answer.report { max-height: 520px; }
+.answer-block { display: flex; flex-direction: column; gap: 4px; }
+.citations { margin: 4px 0 0; padding-left: 16px; font-size: 12px; word-break: break-all; }
+.paste { display: flex; flex-direction: column; gap: 6px; }
+.approval-item { display: flex; flex-direction: column; gap: 4px; }
+.checks { display: flex; flex-direction: column; gap: 4px; }
+.usage { display: flex; flex-direction: column; gap: 6px; font-size: 12.5px; margin: 8px 0; }
+.usage-table { width: 100%; border-collapse: collapse; font-size: 12px; margin-top: 6px; }
+.usage-table th, .usage-table td { text-align: left; padding: 3px 4px; border-bottom: 1px solid var(--border); }
+.warning-text { color: var(--warning); }
+details > summary { cursor: pointer; }
+.task-row.selected .task-row-main { background: var(--accent-soft); }
+.answer details, .assignment details { font-size: 12px; }

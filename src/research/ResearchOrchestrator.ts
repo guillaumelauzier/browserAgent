@@ -211,6 +211,10 @@ export class ResearchOrchestrator {
     return this.assignmentAction(assignmentId, true, () => this.d.dispatcher.skip(assignmentId));
   }
 
+  relayText(assignmentId: string) {
+    return this.d.dispatcher.relayText(assignmentId);
+  }
+
   cancel(assignmentId: string): boolean {
     return this.d.dispatcher.cancel(assignmentId);
   }

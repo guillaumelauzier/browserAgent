@@ -183,6 +183,18 @@ describe('AssignmentDispatcher', () => {
     await expect(d.dispatch('a1')).rejects.toThrow(/skipped/);
   });
 
+  it('gives the relay text: instructions with the first message, then the request only', async () => {
+    const { d, manual, assign } = await setup();
+    await assign('m1', manual.id, 'First question');
+    const first = await d.relayText('m1');
+    expect(first.firstMessage).toBe(true);
+    expect(first.openUrl).toBe('https://chatgpt.com/c/1');
+    expect(first.text).toMatch(/^You are one of several research assistants[\s\S]*What is new in sodium-ion\?\n\n---\n\nFirst question$/);
+    await d.submitManual('m1', 'Answer one');
+    await assign('m2', manual.id, 'Follow-up');
+    expect(await d.relayText('m2')).toEqual({ text: 'Follow-up', firstMessage: false, openUrl: 'https://chatgpt.com/c/1' });
+  });
+
   it('marks assignments left in "sending" by a restart as uncertain', async () => {
     const { d, api, assign, repo } = await setup();
     await assign('a1', api.id, 'Q', 'sending');

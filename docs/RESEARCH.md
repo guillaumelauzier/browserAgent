@@ -2,7 +2,7 @@
 
 Status: design approved (API-first); phases 6.1 (session registry), 6.2
 (storage and delegation parser), 6.3 (adapters and dispatch), 6.4 (research
-rounds) and 6.5 (pause, budget) built. The other phases are planned below.
+rounds), 6.5 (pause, budget) and 6.7 (Research page) built. The other phases are planned below.
 
 ## 1. Decision: API-first
 
@@ -162,7 +162,7 @@ no Google Drive access, and the brief says not to assume it does. So:
 | 6.4 | Orchestrator: coordinator → approval → dispatch → collect → hand-off → next round → report | ✅ |
 | 6.5 | Pause/resume, per-project usage tally and budget, safe delete (iteration, recovery and uncertain handling landed in 6.4) | ✅ |
 | 6.6 | Final report assembly (Markdown, citations, per-session sections) | planned |
-| 6.7 | Research page (dashboard) | planned |
+| 6.7 | Research page (dashboard) | ✅ |
 | 6.8 | Publication: Markdown export, Google Drive with confirmation | planned |
 
 ## 8. Phase 6.1: session registry
@@ -406,4 +406,44 @@ queued requests unsent, rather than recording them as uncertain.
 **Delete** is refused while the project is running or waiting for the user
 (stop or pause it first), and while any of its requests is still in flight,
 so a late answer cannot be written into a deleted project.
+
+## 13. Phase 6.7: the Research page
+
+Files: `src/ui/pages/ResearchPage.tsx` and `src/ui/components/research/`
+(`ProjectForm`, `ProjectView`, `ApprovalPanel`, `AssignmentCard`, `labels`).
+The **Research** tab sits between Data and Browser, and shows a dot when a
+project needs you. The page reloads on every `research` background event.
+
+* **New project.** Title, question, coordinator, researchers (all enabled ones
+  are ticked by default), rounds, request and token budget, and "Send each
+  round without asking" (off by default). Before starting, the form lists
+  every API host the question and answers will go to, and the sessions you
+  relay yourself.
+* **Project view.**
+  * Status, and the controls that apply: Start, Pause/Resume, Stop (with a
+    confirmation), Delete.
+  * Requests and tokens against the budget, with Change budget.
+  * The reason when the budget blocks the project, and "Ask again" when the
+    coordinator's reply could not be used.
+  * The report, with Copy and Download .md.
+  * Every round, newest first, and usage per session.
+* **Approval.** Each proposed request has a send/skip checkbox and an editable
+  prompt. Parts of the coordinator's reply that were not used are listed.
+  Nothing is sent before "Approve & send".
+* **Assignment cards.** The prompt (a coordinator message is collapsed), the
+  full answer (scrollable, never shortened), how it finished, its tokens, and
+  its sources. Source links open only when clicked, with
+  `rel="noopener noreferrer"`. The actions follow the assignment's state:
+  * **Open conversation:** the configured conversation URL.
+  * **Copy prompt:** for manual relay, from `researchAssignmentRelayText`.
+    The first message to a session includes its instructions, because a web
+    chat has no system prompt; later ones are the request only.
+  * **Paste answer.**
+  * **Send again:** for an unknown result, a confirmation warns that the
+    request may be answered and billed twice.
+  * **Skip:** researcher requests only.
+  * **Stop waiting:** while an answer is awaited.
+
+Researcher and coordinator text is shown as plain text. React escapes it,
+and no HTML or Markdown from a model is rendered.
 

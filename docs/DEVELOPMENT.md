@@ -61,6 +61,23 @@ If the browser restarts the background worker mid-task, the task is shown as
 paused. Resume it. If an action with side effects was in progress, you are
 asked to check the page first.
 
+## Using research (Milestone 6)
+
+1. **Settings → Research sessions.** Add one coordinator and one or more
+   researchers. For each, choose *Official API* (base URL, model and key,
+   then tick "Allow sending research prompts") or *Manual relay* (the
+   conversation URL that you will paste into).
+2. **Research → New project.** Enter the question, pick the sessions, rounds
+   and budget, then **Start research**.
+3. **Each round.** Review the coordinator's requests (skip or reword them),
+   then **Approve & send**. For manual sessions, use **Copy prompt**, paste it
+   into the conversation, and **Paste answer** with the reply.
+4. **The report.** Copy it, or use **Download .md**.
+
+The end-to-end tests use the mock model server in `tests/e2e/server.mjs`.
+Its research scenario plays the coordinator and the researchers, so no real
+platform is contacted.
+
 ## Using tables (Milestone 3)
 
 **Google setup (once).** Choose one:

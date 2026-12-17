@@ -239,6 +239,13 @@ configured conversation URL. Design, data model, limitations and phases are in
   token cap) checked before every send and raisable mid-project, and a delete
   that waits for requests in flight to finish. Tests: 3 usage tests, 7
   orchestrator tests and 1 end-to-end test.
+* ✅ **6.7 Research page**: a Research tab with a project list, a
+  new-project form (which shows where the data will be sent), and a project
+  view with controls, budget and usage, round approval (skip and reword),
+  assignment cards (copy the prompt for manual relay, paste an answer, send
+  again with a confirmation, skip, stop waiting), and the report with Copy
+  and Download .md. Tests: 1 relay-text test and 1 end-to-end test that
+  drives the page.
 * Planned: 6.6 report, 6.7 Research page, 6.8 publication
   (Markdown export, Google Drive with confirmation).
 

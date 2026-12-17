@@ -63,6 +63,8 @@ export async function routeResearch(req: ResearchRequest, d: ResearchDeps): Prom
       return d.orchestrator.skip(req.id);
     case 'researchAssignmentCancel':
       return d.orchestrator.cancel(req.id);
+    case 'researchAssignmentRelayText':
+      return d.orchestrator.relayText(req.id);
   }
 }
 
