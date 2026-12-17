@@ -123,7 +123,8 @@ export class OpenAICompatibleProvider implements ModelProvider {
   }
 }
 
-function providerMessage(text: string): string {
+/** The error message inside a provider error body, if any. */
+export function providerMessage(text: string): string {
   try {
     const j = JSON.parse(text) as { error?: { message?: string } | string };
     if (typeof j.error === 'string') return j.error;

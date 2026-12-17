@@ -1,6 +1,7 @@
 import { STORES, requestToPromise, transactionDone, type StoreName } from '../storage/indexeddb/db';
 import {
   ACTIVE_PROJECT_STATUSES,
+  type AssignmentState,
   type ResearchArtifact,
   type ResearchAssignment,
   type ResearchProject,
@@ -20,6 +21,10 @@ export interface ResearchRepository {
   getRun(id: string): Promise<ResearchRun | undefined>;
   putAssignment(a: ResearchAssignment): Promise<void>;
   getAssignment(id: string): Promise<ResearchAssignment | undefined>;
+  /** Assignments in a given state, across projects (recovery after a restart). */
+  listAssignmentsByState(state: AssignmentState): Promise<ResearchAssignment[]>;
+  /** Saves an answer and its assignment together, so neither exists without the other. */
+  putAssignmentWithResponse(a: ResearchAssignment, r: ResearchResponse): Promise<void>;
   putResponse(r: ResearchResponse): Promise<void>;
   getResponse(id: string): Promise<ResearchResponse | undefined>;
   putArtifact(a: ResearchArtifact): Promise<void>;
@@ -95,6 +100,18 @@ export class IndexedDbResearchRepository implements ResearchRepository {
   }
   getAssignment(id: string) {
     return this.get<ResearchAssignment>(STORES.researchAssignments, id);
+  }
+  async listAssignmentsByState(state: AssignmentState) {
+    const db = await this.getDb();
+    const all = (await requestToPromise(db.transaction(STORES.researchAssignments, 'readonly').objectStore(STORES.researchAssignments).getAll())) as ResearchAssignment[];
+    return all.filter((a) => a.state === state);
+  }
+  async putAssignmentWithResponse(a: ResearchAssignment, r: ResearchResponse) {
+    const db = await this.getDb();
+    const tx = db.transaction([STORES.researchAssignments, STORES.researchResponses], 'readwrite');
+    tx.objectStore(STORES.researchResponses).put(structuredClone(r));
+    tx.objectStore(STORES.researchAssignments).put(structuredClone(a));
+    await transactionDone(tx);
   }
   putResponse(r: ResearchResponse) {
     return this.put(STORES.researchResponses, r);
@@ -172,6 +189,13 @@ export class MemoryResearchRepository implements ResearchRepository {
   }
   getAssignment(id: string) {
     return MemoryResearchRepository.get(this.assignments, id);
+  }
+  async listAssignmentsByState(state: AssignmentState) {
+    return [...this.assignments.values()].filter((a) => a.state === state).map((a) => structuredClone(a));
+  }
+  async putAssignmentWithResponse(a: ResearchAssignment, r: ResearchResponse) {
+    this.responses.set(r.id, structuredClone(r));
+    this.assignments.set(a.id, structuredClone(a));
   }
   putResponse(r: ResearchResponse) {
     return MemoryResearchRepository.put(this.responses, r);

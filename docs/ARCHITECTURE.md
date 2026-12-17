@@ -135,7 +135,8 @@ src/
   integrations/google-sheets   GoogleAuth (token strategies), SheetsClient, GoogleSheetTable
   integrations/table           TableSource abstraction, CSV, A1 notation, header detection, local tables
   jobs/                        TableJobRunner (row-by-row jobs), row selection, output planning
-  research/    (M6)  SessionRegistry, ResearchRepository, ResearchProjects, delegation parser, data model, adapter interface (docs/RESEARCH.md)
+  research/    (M6)  SessionRegistry, ResearchRepository, ResearchProjects, delegation parser, AssignmentDispatcher,
+                     adapters/ (ApiAdapter, ManualAdapter, SessionGate), data model (docs/RESEARCH.md)
   ui/                React components, hooks, pages for the side panel
 ```
 

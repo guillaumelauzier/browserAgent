@@ -218,7 +218,14 @@ configured conversation URL. Design, data model, limitations and phases are in
   with session checks, and a parser for the coordinator's JSON that never
   truncates or acts on extra fields. Tests: 13 parser tests, 10 storage
   tests (including the v2 → v3 upgrade) and 1 end-to-end test.
-* Planned: 6.3 adapters, 6.4–6.5 round
+* ✅ **6.3 Adapters and dispatch**: an API adapter with strict outcome
+  classification (timeouts and dropped connections are uncertain and never
+  retried; only 429/503 are retried), Perplexity citations, a manual-relay
+  adapter, per-session pacing, and a dispatcher that saves "sending" before
+  each request, marks interrupted sends uncertain after a restart, and
+  re-sends an uncertain prompt only when the user confirms. Tests: 20
+  adapter/gate tests and 13 dispatcher tests.
+* Planned: 6.4–6.5 round
   orchestration and recovery, 6.6 report, 6.7 Research page, 6.8 publication
   (Markdown export, Google Drive with confirmation).
 

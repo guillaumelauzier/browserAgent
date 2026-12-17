@@ -22,6 +22,9 @@ import { OpenAICompatibleProvider } from '../../src/agent/providers/OpenAICompat
 import { SessionRegistry } from '../../src/research/SessionRegistry';
 import { IndexedDbResearchRepository } from '../../src/research/ResearchRepository';
 import { ResearchProjects } from '../../src/research/ResearchProjects';
+import { AssignmentDispatcher } from '../../src/research/AssignmentDispatcher';
+import { ApiAdapter } from '../../src/research/adapters/ApiAdapter';
+import { ManualAdapter } from '../../src/research/adapters/ManualAdapter';
 import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages';
 import { GoogleAuth, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { GOOGLE_ENDPOINTS, GoogleSheetTable, SheetsClient } from '../../src/integrations/google-sheets/SheetsClient';
@@ -46,6 +49,13 @@ const audit = new IndexedDbAuditLog(getDb);
 const researchRepo = new IndexedDbResearchRepository(getDb);
 const researchSessions = new SessionRegistry(chromeLocalArea(), { inUse: (id) => researchRepo.sessionInUse(id) });
 const researchProjects = new ResearchProjects(researchRepo, researchSessions);
+const researchDispatcher = new AssignmentDispatcher({
+  repo: researchRepo,
+  sessions: researchSessions,
+  adapters: { api: new ApiAdapter({ getKey: (id) => researchSessions.apiKey(id) }), manual: new ManualAdapter() },
+});
+// A research answer that was being awaited when the worker stopped is uncertain: never re-sent automatically.
+void researchDispatcher.recover().catch((e: unknown) => log.error('research recovery failed', { error: String(e) }));
 const tabs = new TabManager(chrome.tabs, chrome.storage.session);
 const navigation = new NavigationController(chrome.tabs, tabs, chromeHistoryNavigator);
 const content = new ContentBridge();

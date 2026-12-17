@@ -1,7 +1,7 @@
 # Milestone 6: multi-model research orchestration (design)
 
-Status: design approved (API-first); phases 6.1 (session registry) and 6.2
-(storage and delegation parser) built. The other phases are planned below.
+Status: design approved (API-first); phases 6.1 (session registry), 6.2
+(storage and delegation parser) and 6.3 (adapters and dispatch) built. The other phases are planned below.
 
 ## 1. Decision: API-first
 
@@ -157,7 +157,7 @@ no Google Drive access, and the brief says not to assume it does. So:
 |---|---|---|
 | 6.1 | Session registry: CRUD, platform catalogue, validation, per-origin consent, API-key storage, connection test, Settings UI | ✅ |
 | 6.2 | DB v3 stores, ResearchRepository, project creation, delegation schema and parser | ✅ |
-| 6.3 | Adapters (API, manual) with outcome classification, idempotency, rate limiting | planned |
+| 6.3 | Adapters (API, manual) with outcome classification, idempotency, rate limiting | ✅ |
 | 6.4 | Orchestrator round 1: coordinator → dispatch → collect → handoff | planned |
 | 6.5 | Iteration, pause/resume, recovery after worker restart, uncertain handling | planned |
 | 6.6 | Final report assembly (Markdown, citations, per-session sections) | planned |
@@ -243,4 +243,60 @@ How the delegation parser treats the coordinator's reply:
 * **Finishing.** `done: true` needs a report and no new assignments. A
   `done: false` reply with no usable assignments is rejected, along with the
   warnings that explain why.
+
+## 10. Phase 6.3: adapters and dispatch
+
+Files:
+
+* `src/research/adapters/ApiAdapter.ts`: official OpenAI-compatible chat API.
+* `src/research/adapters/ManualAdapter.ts`: manual relay, and checks on
+  pasted answers.
+* `src/research/adapters/SessionGate.ts`: request pacing.
+* `src/research/prompts.ts`: the researcher system prompt, and the replay of
+  earlier exchanges with the same session (API calls are stateless).
+* `src/research/AssignmentDispatcher.ts`: sends assignments and records the
+  outcome.
+* The background worker creates the dispatcher and runs `recover()` at
+  startup.
+
+Why a separate API adapter? The agent's provider (M2) retries timeouts and
+dropped connections automatically. For research prompts that would break the
+rule against blindly re-sending a prompt whose first result is unknown. The
+adapter reuses the provider's error-message parsing but has its own retry
+policy.
+
+How API results are classified:
+
+| What happened | Outcome | Retried automatically? |
+|---|---|---|
+| `finish_reason: stop` with text | `completed` (with citations from `citations` / `search_results`, and usage) | — |
+| `length`, `content_filter`, empty text, missing or unknown finish reason | `incomplete` (text kept, never treated as complete) | no |
+| 429 or 503 (the server did not process it) | wait (`retry-after`, capped at 30 s), then `failed` (retryable) | up to 2 times |
+| 401 or 403; 402 or a quota/billing error | `needs_user` | no |
+| Timeout, dropped connection, cancel while waiting, 502/504, unreadable reply | `uncertain` | **never** |
+| Cancelled before the request left | `failed` (not sent) | no |
+| 404, other 4xx, 500 | `failed` | no |
+
+The dispatcher's rules:
+
+* **Write-ahead.** The assignment is saved as `sending`, with its attempt
+  counted, *before* the request leaves. The answer and the assignment are
+  then saved together in one transaction.
+* **After a restart.** An assignment still in `sending` becomes `uncertain`,
+  with a message explaining why.
+* **Re-sending.** An `uncertain` assignment is sent again only with
+  `confirmDuplicate`. `failed`, `incomplete` and `needs_user` assignments can
+  be re-sent on request. Every attempt reuses the assignment's idempotency
+  key, so attempts can be traced.
+* **Pasting an answer.** The user can paste an answer for a pending,
+  uncertain, failed, cut-off or waiting assignment. It is stored with
+  `finishReason: 'manual'`, never cut, and refused above 2 million
+  characters.
+* **One attempt at a time.** While an assignment is being sent, a second send,
+  a paste or a skip is refused. `cancel()` stops waiting, and the result is
+  recorded as `uncertain`.
+* **Pacing.** One request at a time per session, at least 1 s between
+  requests to the same session, and at most 3 simultaneous requests overall.
+* **Manual sessions.** Nothing is sent. The assignment waits (`needs_user`)
+  for the user to relay it through the configured conversation URL.
 
