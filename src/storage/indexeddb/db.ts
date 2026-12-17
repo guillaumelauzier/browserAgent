@@ -11,6 +11,11 @@ export const STORES = {
   workflows: 'workflows',
   jobs: 'jobs',
   tables: 'tables',
+  researchProjects: 'researchProjects',
+  researchRuns: 'researchRuns',
+  researchAssignments: 'researchAssignments',
+  researchResponses: 'researchResponses',
+  researchArtifacts: 'researchArtifacts',
 } as const;
 
 export type StoreName = (typeof STORES)[keyof typeof STORES];
@@ -29,6 +34,13 @@ function migrate(db: IDBDatabase, oldVersion: number): void {
     // Milestone 3: row-by-row jobs over tables, and locally stored (CSV) tables.
     db.createObjectStore(STORES.jobs, { keyPath: 'id' });
     db.createObjectStore(STORES.tables, { keyPath: 'id' });
+  }
+  if (oldVersion < 3) {
+    // Milestone 6: multi-model research. Every child record carries projectId for cascade deletes.
+    db.createObjectStore(STORES.researchProjects, { keyPath: 'id' });
+    for (const name of [STORES.researchRuns, STORES.researchAssignments, STORES.researchResponses, STORES.researchArtifacts]) {
+      db.createObjectStore(name, { keyPath: 'id' }).createIndex('projectId', 'projectId');
+    }
   }
 }
 

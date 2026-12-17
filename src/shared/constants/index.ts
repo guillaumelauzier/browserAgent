@@ -25,4 +25,4 @@ export const LIMITS = {
 
 export const CONTENT_SCRIPT_FILE = 'content.js';
 export const DB_NAME = 'browser-intelligence-agent';
-export const DB_VERSION = 2;
+export const DB_VERSION = 3;

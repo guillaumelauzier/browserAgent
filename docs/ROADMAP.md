@@ -213,7 +213,12 @@ configured conversation URL. Design, data model, limitations and phases are in
   session is enabled. API keys stored separately and never sent to the UI.
   At most one enabled coordinator. Connection test. UI in Settings → Research
   sessions. Tests: 14 unit tests and 1 end-to-end test.
-* Planned: 6.2 storage and delegation parser, 6.3 adapters, 6.4–6.5 round
+* ✅ **6.2 Storage and delegation parser**: IndexedDB schema v3 with the
+  research stores, a repository with cascade delete, draft project creation
+  with session checks, and a parser for the coordinator's JSON that never
+  truncates or acts on extra fields. Tests: 13 parser tests, 10 storage
+  tests (including the v2 → v3 upgrade) and 1 end-to-end test.
+* Planned: 6.3 adapters, 6.4–6.5 round
   orchestration and recovery, 6.6 report, 6.7 Research page, 6.8 publication
   (Markdown export, Google Drive with confirmation).
 

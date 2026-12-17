@@ -1,7 +1,7 @@
 # Milestone 6: multi-model research orchestration (design)
 
-Status: design approved (API-first); Phase 6.1 (session registry) built. The
-other phases are planned below.
+Status: design approved (API-first); phases 6.1 (session registry) and 6.2
+(storage and delegation parser) built. The other phases are planned below.
 
 ## 1. Decision: API-first
 
@@ -80,8 +80,8 @@ What is reused:
 * **ResearchAssignment**: one prompt to one researcher session in a run, with
   an idempotency key and a dispatch state machine:
   `pending → sending → (completed | incomplete | needs_user | uncertain | failed)`.
-* **ResearchResponse**: full text (never truncated; long text is stored in
-  chunks), finish reason, citations, usage, and when it was received.
+* **ResearchResponse**: full text, never truncated (IndexedDB stores large
+  strings as they are), finish reason, citations, usage, and when it was received.
 * **ResearchArtifact**: the final report (Markdown) and where it was
   published, if anywhere.
 
@@ -156,7 +156,7 @@ no Google Drive access, and the brief says not to assume it does. So:
 | Phase | Scope | State |
 |---|---|---|
 | 6.1 | Session registry: CRUD, platform catalogue, validation, per-origin consent, API-key storage, connection test, Settings UI | ✅ |
-| 6.2 | DB v3 stores, ResearchRepository, delegation schema and parser | planned |
+| 6.2 | DB v3 stores, ResearchRepository, project creation, delegation schema and parser | ✅ |
 | 6.3 | Adapters (API, manual) with outcome classification, idempotency, rate limiting | planned |
 | 6.4 | Orchestrator round 1: coordinator → dispatch → collect → handoff | planned |
 | 6.5 | Iteration, pause/resume, recovery after worker restart, uncertain handling | planned |
@@ -193,3 +193,54 @@ Rules enforced by the registry:
   `inUse` hook, wired once projects exist).
 * A connection test sends a fixed "Reply OK" prompt. It needs consent and an
   API transport, and it records `lastCheck`.
+
+## 9. Phase 6.2: storage and delegation parser
+
+Files:
+
+* `src/storage/indexeddb/db.ts`: schema v3 adds `researchProjects`,
+  `researchRuns`, `researchAssignments`, `researchResponses` and
+  `researchArtifacts`. Each child store is indexed by `projectId`. The
+  upgrade from v2 keeps all existing data.
+* `src/research/ResearchRepository.ts`: IndexedDB and in-memory
+  implementations.
+  * `detail(projectId)` reads a project and all its records in one
+    transaction.
+  * `deleteProject` deletes a project and everything under it in one
+    transaction.
+  * `sessionInUse` reports whether an active project uses a session.
+* `src/research/ResearchProjects.ts`: creates draft projects.
+  * Checks the title, the question, and 1–10 rounds.
+  * Needs 1–8 researchers, all enabled, plus the enabled coordinator, which
+    cannot also be a researcher.
+  * Saves a snapshot of the session names, so history stays readable after a
+    session is renamed or deleted.
+  * Deleting a running project is refused.
+* `src/research/delegation.ts`: `parseDelegation(reply, researchers, limits)`.
+* Background routes: `researchProjectsList`, `researchProjectCreate`,
+  `researchProjectGet` and `researchProjectDelete`. The session registry's
+  `inUse` hook is now wired, so a session used by an active project cannot
+  be deleted.
+
+How the delegation parser treats the coordinator's reply:
+
+* **Finding the JSON.** It looks at the whole reply, then at fenced code
+  blocks, then at bare `{…}` objects (braces inside strings are skipped).
+  More than one delegation object is ambiguous and the reply is rejected; the
+  parser does not guess.
+* **Assignments.** Only `assignments[].session`, `assignments[].prompt`,
+  `done` and `report` are read. Other fields are ignored and listed as
+  warnings; they are never acted on.
+* **Sessions.** A session is matched by id, or by name ignoring case, among
+  the project's enabled researchers only. An assignment to anything else,
+  the coordinator included, is dropped with a warning.
+* **Prompts.** Control characters are removed; otherwise the text is kept as
+  is. A prompt over the limit (20 000 characters) is dropped with a warning,
+  never truncated.
+* **Limits.** Duplicates are dropped. At most 3 assignments per session and
+  10 per round. Replies over 1 MB and reports over 200 000 characters are
+  rejected.
+* **Finishing.** `done: true` needs a report and no new assignments. A
+  `done: false` reply with no usable assignments is rejected, along with the
+  warnings that explain why.
+

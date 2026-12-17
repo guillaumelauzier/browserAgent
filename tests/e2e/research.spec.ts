@@ -52,4 +52,26 @@ test.describe('research sessions (real extension, mock model API)', () => {
     await card.getByTestId('research-session').filter({ hasText: 'Coordinator' }).getByRole('button', { name: 'Delete' }).click();
     await expect(card.getByTestId('research-session')).toHaveCount(1);
   });
+
+  test('projects are stored in IndexedDB v3 and protect their sessions', async ({ send }) => {
+    const call = async <T,>(msg: Record<string, unknown>) => {
+      const r = await send<T>(msg);
+      if (!r.ok) throw new Error(r.error.message);
+      return r.data;
+    };
+    const coord = await call<{ id: string }>({ type: 'researchSessionCreate', input: { name: 'C', platform: 'chatgpt', role: 'coordinator', transport: 'manual', conversationUrl: 'https://chatgpt.com/c/1' } });
+    const r1 = await call<{ id: string }>({ type: 'researchSessionCreate', input: { name: 'R', platform: 'gemini', role: 'researcher', transport: 'manual', conversationUrl: 'https://gemini.google.com/app/1' } });
+    const p = await call<{ id: string; status: string }>({ type: 'researchProjectCreate', input: { title: 'E2E project', question: 'What is new?', coordinatorId: coord.id, researcherIds: [r1.id] } });
+    expect(p.status).toBe('draft');
+    expect(await call<{ project: { title: string }; runs: unknown[] }>({ type: 'researchProjectGet', id: p.id })).toMatchObject({ project: { title: 'E2E project' }, runs: [] });
+    expect((await call<unknown[]>({ type: 'researchProjectsList' })).length).toBe(1);
+
+    const refused = await send({ type: 'researchSessionDelete', id: r1.id });
+    expect(refused.ok).toBe(false);
+    expect(!refused.ok && refused.error.message).toContain('research project uses this session');
+
+    await call({ type: 'researchProjectDelete', id: p.id });
+    await call({ type: 'researchSessionDelete', id: r1.id });
+    expect(await call<unknown[]>({ type: 'researchProjectsList' })).toEqual([]);
+  });
 });

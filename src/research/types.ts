@@ -76,6 +76,25 @@ export type ResearchSessionPatch = Partial<ResearchSessionInput>;
 /* ------------------------------------------------------------------ */
 
 export type ResearchProjectStatus = 'draft' | 'running' | 'awaiting_user' | 'paused' | 'completed' | 'stopped' | 'failed';
+export const ACTIVE_PROJECT_STATUSES: readonly ResearchProjectStatus[] = ['draft', 'running', 'awaiting_user', 'paused'];
+
+export interface ResearchProjectInput {
+  title: string;
+  question: string;
+  coordinatorId: string;
+  researcherIds: string[];
+  maxRounds?: number;
+  autoDispatch?: boolean;
+}
+
+/** A project with everything recorded for it, for the Research page. */
+export interface ResearchProjectDetail {
+  project: ResearchProject;
+  runs: ResearchRun[];
+  assignments: ResearchAssignment[];
+  responses: ResearchResponse[];
+  artifacts: ResearchArtifact[];
+}
 
 export interface ResearchProject {
   id: string;
@@ -83,6 +102,8 @@ export interface ResearchProject {
   question: string;
   coordinatorId: string;
   researcherIds: string[];
+  /** Session names when the project was created, so history stays readable if a session is renamed or deleted. */
+  sessionNames: Record<string, string>;
   maxRounds: number;
   /** When false (default), each round's assignments are approved before dispatch. */
   autoDispatch: boolean;
@@ -112,6 +133,8 @@ export interface Delegation {
   assignments: { sessionId: string; prompt: string }[];
   done: boolean;
   report?: string;
+  /** Why parts of the reply were not used (unknown session, over-long prompt…). Shown to the user. */
+  warnings: string[];
 }
 
 export type AssignmentState = 'pending' | 'sending' | 'completed' | 'incomplete' | 'needs_user' | 'uncertain' | 'failed' | 'skipped';
@@ -133,6 +156,7 @@ export interface ResearchAssignment {
 
 export interface ResearchResponse {
   id: string;
+  projectId: string;
   assignmentId: string;
   sessionId: string;
   /** Full text, never truncated. */

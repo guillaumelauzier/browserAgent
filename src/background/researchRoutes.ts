@@ -3,9 +3,11 @@ import type { UiRequest, UiResponseMap } from '../shared/types/messages';
 import type { ModelProvider, ModelProviderConfig } from '../agent/types';
 import { testProvider } from '../agent/providers/providerFactory';
 import { hasConsent, type SessionRegistry } from '../research/SessionRegistry';
+import type { ResearchProjects } from '../research/ResearchProjects';
 
 export interface ResearchDeps {
   sessions: SessionRegistry;
+  projects: ResearchProjects;
   makeProvider: (config: ModelProviderConfig, apiKey: string | undefined) => ModelProvider;
   now?: () => number;
 }
@@ -16,7 +18,7 @@ export function isResearchRequest(req: UiRequest): req is ResearchRequest {
   return req.type.startsWith('research');
 }
 
-/** Research sessions (phase 6.1). Projects and runs are added in later phases. */
+/** Research sessions (6.1) and projects (6.2). Running projects is added in later phases. */
 export async function routeResearch(req: ResearchRequest, d: ResearchDeps): Promise<UiResponseMap[ResearchRequest['type']]> {
   switch (req.type) {
     case 'researchSessionsList':
@@ -29,6 +31,14 @@ export async function routeResearch(req: ResearchRequest, d: ResearchDeps): Prom
       return d.sessions.remove(req.id);
     case 'researchSessionTest':
       return testSession(req.id, d);
+    case 'researchProjectsList':
+      return d.projects.list(req.limit);
+    case 'researchProjectCreate':
+      return d.projects.create(req.input);
+    case 'researchProjectGet':
+      return d.projects.detail(req.id);
+    case 'researchProjectDelete':
+      return d.projects.remove(req.id);
   }
 }
 

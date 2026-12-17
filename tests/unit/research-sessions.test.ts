@@ -196,7 +196,7 @@ describe('research routes', () => {
   it('records a failed test, and refuses manual or unconsented sessions', async () => {
     const { reg } = setup();
     const v = await reg.create(gemini);
-    const failing = { sessions: reg, makeProvider: () => ({ complete: async () => { throw new Error('401 bad key'); } }) as unknown as ModelProvider };
+    const failing = { sessions: reg, projects: undefined as never, makeProvider: () => ({ complete: async () => { throw new Error('401 bad key'); } }) as unknown as ModelProvider };
     const r = await routeResearch({ type: 'researchSessionTest', id: v.id }, failing);
     expect(r).toMatchObject({ lastCheck: { ok: false, message: expect.stringContaining('401') } });
 
