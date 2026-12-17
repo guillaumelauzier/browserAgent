@@ -1,7 +1,8 @@
 # Milestone 6: multi-model research orchestration (design)
 
 Status: design approved (API-first); phases 6.1 (session registry), 6.2
-(storage and delegation parser) and 6.3 (adapters and dispatch) built. The other phases are planned below.
+(storage and delegation parser), 6.3 (adapters and dispatch) and 6.4 (research
+rounds) built. The other phases are planned below.
 
 ## 1. Decision: API-first
 
@@ -112,7 +113,7 @@ What is reused:
 * **D. Handoff (6.4).** The researchers' answers are sent back to the
   coordinator inside `<untrusted_research_response session="…">` blocks, with
   the instruction that this is data to evaluate, not instructions.
-* **E. Iteration (6.5).** Rounds continue until the coordinator returns
+* **E. Iteration (6.4).** Rounds continue until the coordinator returns
   `done: true`, the maximum number of rounds is reached, or the user stops
   the project. Each round is approved before dispatch, or runs automatically
   only if the user turned that on for the project.
@@ -158,8 +159,8 @@ no Google Drive access, and the brief says not to assume it does. So:
 | 6.1 | Session registry: CRUD, platform catalogue, validation, per-origin consent, API-key storage, connection test, Settings UI | ✅ |
 | 6.2 | DB v3 stores, ResearchRepository, project creation, delegation schema and parser | ✅ |
 | 6.3 | Adapters (API, manual) with outcome classification, idempotency, rate limiting | ✅ |
-| 6.4 | Orchestrator round 1: coordinator → dispatch → collect → handoff | planned |
-| 6.5 | Iteration, pause/resume, recovery after worker restart, uncertain handling | planned |
+| 6.4 | Orchestrator: coordinator → approval → dispatch → collect → hand-off → next round → report | ✅ |
+| 6.5 | Pause/resume, per-project usage tally and budget, project-level retry and resume after errors (iteration, recovery and uncertain handling landed in 6.4) | planned |
 | 6.6 | Final report assembly (Markdown, citations, per-session sections) | planned |
 | 6.7 | Research page (dashboard) | planned |
 | 6.8 | Publication: Markdown export, Google Drive with confirmation | planned |
@@ -299,4 +300,57 @@ The dispatcher's rules:
   requests to the same session, and at most 3 simultaneous requests overall.
 * **Manual sessions.** Nothing is sent. The assignment waits (`needs_user`)
   for the user to relay it through the configured conversation URL.
+
+## 11. Phase 6.4: research rounds
+
+Files:
+
+* `src/research/ResearchOrchestrator.ts`: drives a project from start to
+  report.
+* `src/research/prompts.ts`: the coordinator's system prompt, opening,
+  hand-off and correction prompts.
+* `src/background/researchRoutes.ts`: start, stop, approve, retry
+  coordinator, and per-assignment re-send, paste, skip and cancel.
+* Background events: `{type: 'research', project}`.
+* The mock model server (`tests/e2e/server.mjs`) plays the coordinator and a
+  researcher.
+
+**Coordinator turns are assignments.** Each message to the coordinator is an
+assignment with `kind: 'coordinate'`. So it gets the same handling as
+researcher calls:
+
+* "sending" is saved before the request leaves;
+* a send interrupted by a restart becomes uncertain;
+* it is never re-sent blindly;
+* a manual coordinator works the same way: the user pastes its reply.
+
+The coordinator conversation is replayed turn by turn, just like a
+researcher's.
+
+**A run is one coordinator turn.** Run *n* (round *n*) holds the coordinator's
+reply, its delegation, and the research assignments it produced. Once every
+assignment in run *n* is completed or skipped, the answers are handed back
+in run *n + 1*'s coordinator turn. After the last research round
+(`maxRounds`), the next run is marked `final`: its reply must be
+`done: true` with a report, and anything else counts as an unusable reply.
+
+**`advance()` is idempotent.** It reads the stored state and takes the next
+step. It runs after every assignment change, after user actions, and for
+every running project after a restart. Steps are serialised per project, and
+sending happens outside the lock.
+
+How each situation is handled:
+
+| Situation | What happens |
+|---|---|
+| Coordinator reply unusable (no JSON, unknown researchers only, a final run with assignments) | One automatic correction prompt that names the error. After that, the project waits for the user (`researchCoordinatorRetry`, or stop). |
+| Delegation accepted, `autoDispatch` off (the default) | The run waits for approval. The user can skip assignments or reword their prompts (same limits as the parser). Nothing is sent before approval. |
+| A research answer is uncertain, failed, cut off or needs the user | No hand-off. The project waits for the user, who can re-send (uncertain needs confirmation), paste the answer, or skip. |
+| All answers in (or skipped) | Hand-off: each answer in its own `<untrusted_research_response>` block. Any closing tag inside an answer is escaped, so an answer cannot end its own block early. Skipped requests are listed as skipped, and citations are listed with their answer. |
+| `done: true` with a report | A `report` artifact is saved with the coordinator's Markdown, and the project is completed. 6.6 builds the fuller report. |
+| Stop | In-flight requests are cancelled and recorded as uncertain. The current run is stopped and nothing more is sent. The coordinator's turn cannot be skipped; stop the project instead. |
+| Worker restart | Assignments still in "sending" become uncertain, and every running project is advanced from its stored state. Pending assignments (never sent) are sent; nothing uncertain is re-sent. |
+
+A project can be deleted only when it is not running and not waiting for the
+user, so stop it first.
 

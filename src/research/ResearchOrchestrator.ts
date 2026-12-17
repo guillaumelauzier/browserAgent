@@ -1,0 +1,388 @@
+import { AgentError } from '../shared/types/results';
+import { createLogger } from '../shared/logging/logger';
+import type { AssignmentDispatcher } from './AssignmentDispatcher';
+import { DEFAULT_DELEGATION_LIMITS, parseDelegation, type DelegationResult, type DelegationTarget } from './delegation';
+import { coordinatorCorrection, coordinatorHandoff, coordinatorOpening, type CoordinatorContext, type HandoffAnswer } from './prompts';
+import type { ResearchRepository } from './ResearchRepository';
+import type { SessionRegistry } from './SessionRegistry';
+import type { AssignmentState, ResearchAssignment, ResearchProject, ResearchProjectDetail, ResearchProjectStatus, ResearchRun } from './types';
+
+const log = createLogger('research');
+
+export interface ResearchOrchestratorDeps {
+  repo: ResearchRepository;
+  sessions: Pick<SessionRegistry, 'record'>;
+  dispatcher: AssignmentDispatcher;
+  emit?: (project: ResearchProject) => void;
+  now?: () => number;
+  newId?: () => string;
+  /** Automatic requests to fix an unusable coordinator reply, per run. */
+  maxCorrections?: number;
+}
+
+export interface ApproveOptions {
+  /** Assignment ids not to send. */
+  skip?: string[];
+  /** Replacement prompts, by assignment id. */
+  edits?: Record<string, string>;
+}
+
+const DRIVEN: ResearchProjectStatus[] = ['running', 'awaiting_user'];
+const NEEDS_USER: AssignmentState[] = ['needs_user', 'uncertain', 'failed', 'incomplete'];
+const SETTLED: AssignmentState[] = ['completed', 'skipped'];
+
+/**
+ * Drives research projects round by round:
+ *
+ *   coordinator turn → delegation → (approval) → research assignments →
+ *   answers → hand-off to the coordinator → next turn … → report.
+ *
+ * `advance()` is idempotent: it reads the stored state and takes the next
+ * step, so it is safe to call after any change and after a restart. Calls are
+ * serialised per project. Sending happens outside the lock.
+ */
+export class ResearchOrchestrator {
+  private readonly locks = new Map<string, Promise<unknown>>();
+  private readonly work = new Set<Promise<unknown>>();
+  private readonly now: () => number;
+  private readonly newId: () => string;
+
+  constructor(private readonly d: ResearchOrchestratorDeps) {
+    this.now = d.now ?? Date.now;
+    this.newId = d.newId ?? (() => crypto.randomUUID());
+  }
+
+  /* ------------------------------ user actions ------------------------------ */
+
+  start(projectId: string): Promise<ResearchProject> {
+    return this.locked(projectId, async () => {
+      const p = await this.project(projectId);
+      if (p.status !== 'draft') throw new AgentError('INVALID_STATE', 'This project has already been started.');
+      const coordinator = await this.d.sessions.record(p.coordinatorId);
+      if (!coordinator.enabled || coordinator.role !== 'coordinator') throw new AgentError('INVALID_STATE', `"${coordinator.name}" is no longer the enabled coordinator.`);
+      if (!(await this.targets(p)).length) throw new AgentError('INVALID_STATE', 'None of the project\'s researchers is enabled.');
+      p.status = 'running';
+      await this.save(p);
+      return this.advance(projectId);
+    });
+  }
+
+  /** Approves the current round's assignments, optionally skipping or rewording some. */
+  approve(projectId: string, runId: string, opts: ApproveOptions = {}): Promise<ResearchProject> {
+    return this.locked(projectId, async () => {
+      const p = await this.project(projectId);
+      const run = await this.d.repo.getRun(runId);
+      if (!run || run.projectId !== projectId || run.id !== p.currentRunId || run.status !== 'awaiting_approval' || !DRIVEN.includes(p.status)) {
+        throw new AgentError('INVALID_STATE', 'There is no round waiting for approval.');
+      }
+      const detail = (await this.d.repo.detail(projectId))!;
+      const mine = detail.assignments.filter((a) => a.runId === run.id && a.kind !== 'coordinate');
+      const ids = new Set(mine.map((a) => a.id));
+      const skip = new Set(opts.skip ?? []);
+      for (const id of [...skip, ...Object.keys(opts.edits ?? {})]) if (!ids.has(id)) throw new AgentError('INVALID_ACTION', 'That assignment is not part of this round.');
+      for (const a of mine) {
+        if (a.state !== 'pending') continue;
+        if (skip.has(a.id)) {
+          a.state = 'skipped';
+        } else if (opts.edits?.[a.id] !== undefined) {
+          // eslint-disable-next-line no-control-regex
+          const prompt = opts.edits[a.id]!.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim();
+          if (!prompt) throw new AgentError('INVALID_ACTION', 'A prompt cannot be empty; skip the assignment instead.');
+          if (prompt.length > DEFAULT_DELEGATION_LIMITS.maxPromptChars) throw new AgentError('INVALID_ACTION', `A prompt is limited to ${DEFAULT_DELEGATION_LIMITS.maxPromptChars} characters.`);
+          a.prompt = prompt;
+        } else continue;
+        a.updatedAt = this.now();
+        await this.d.repo.putAssignment(a);
+      }
+      run.status = 'collecting';
+      await this.d.repo.putRun(run);
+      return this.advance(projectId);
+    });
+  }
+
+  /** Asks the coordinator again after a reply that could not be used. */
+  retryCoordinator(projectId: string): Promise<ResearchProject> {
+    return this.locked(projectId, async () => {
+      const p = await this.project(projectId);
+      const run = p.currentRunId ? await this.d.repo.getRun(p.currentRunId) : undefined;
+      const ca = run?.coordinatorAssignmentId ? await this.d.repo.getAssignment(run.coordinatorAssignmentId) : undefined;
+      if (!run || !ca || !DRIVEN.includes(p.status) || run.status !== 'coordinating' || ca.state !== 'completed' || !run.error) {
+        throw new AgentError('INVALID_STATE', 'The coordinator has nothing to retry.');
+      }
+      await this.correct(run, p, run.error);
+      return this.advance(projectId);
+    });
+  }
+
+  stop(projectId: string): Promise<ResearchProject> {
+    return this.locked(projectId, async () => {
+      const p = await this.project(projectId);
+      if (!DRIVEN.includes(p.status) && p.status !== 'paused') throw new AgentError('INVALID_STATE', `The project is ${p.status}.`);
+      const detail = (await this.d.repo.detail(projectId))!;
+      // Stop waiting for answers; whatever was sent is recorded as uncertain.
+      for (const a of detail.assignments) if (this.d.dispatcher.isInFlight(a.id)) this.d.dispatcher.cancel(a.id);
+      const run = detail.runs.find((r) => r.id === p.currentRunId);
+      if (run && !['completed', 'failed', 'stopped'].includes(run.status)) {
+        run.status = 'stopped';
+        run.finishedAt = this.now();
+        await this.d.repo.putRun(run);
+      }
+      p.status = 'stopped';
+      await this.save(p);
+      return p;
+    });
+  }
+
+  resend(assignmentId: string, confirmDuplicate = false) {
+    return this.assignmentAction(assignmentId, () => this.d.dispatcher.resend(assignmentId, { confirmDuplicate }));
+  }
+
+  submitAnswer(assignmentId: string, text: string) {
+    return this.assignmentAction(assignmentId, () => this.d.dispatcher.submitManual(assignmentId, text));
+  }
+
+  async skip(assignmentId: string) {
+    const a = await this.d.repo.getAssignment(assignmentId);
+    if (a?.kind === 'coordinate') throw new AgentError('INVALID_ACTION', 'The coordinator\'s turn cannot be skipped. Paste its reply, send it again, or stop the project.');
+    return this.assignmentAction(assignmentId, () => this.d.dispatcher.skip(assignmentId));
+  }
+
+  cancel(assignmentId: string): boolean {
+    return this.d.dispatcher.cancel(assignmentId);
+  }
+
+  /** Called by the dispatcher on every assignment change. */
+  onAssignmentChange(a: ResearchAssignment): void {
+    this.kick(a.projectId);
+  }
+
+  /** After a worker restart: continue every project that was being driven. */
+  async recover(): Promise<void> {
+    for (const p of await this.d.repo.listProjects(Number.MAX_SAFE_INTEGER)) if (DRIVEN.includes(p.status)) this.kick(p.id);
+  }
+
+  /** Resolves when no step or request is outstanding (tests). */
+  async idle(): Promise<void> {
+    while (this.work.size) await Promise.allSettled([...this.work]);
+  }
+
+  /* -------------------------------- internals ------------------------------- */
+
+  private async assignmentAction(assignmentId: string, fn: () => Promise<ResearchAssignment>): Promise<ResearchAssignment> {
+    const a = await this.d.repo.getAssignment(assignmentId);
+    if (!a) throw new AgentError('NOT_FOUND', 'Assignment not found.');
+    const p = await this.project(a.projectId);
+    if (!DRIVEN.includes(p.status)) throw new AgentError('INVALID_STATE', `The project is ${p.status}.`);
+    const out = this.track(fn());
+    try {
+      return await out;
+    } finally {
+      this.kick(a.projectId);
+    }
+  }
+
+  private track<T>(p: Promise<T>): Promise<T> {
+    this.work.add(p);
+    void p.finally(() => this.work.delete(p)).catch(() => undefined);
+    return p;
+  }
+
+  private locked<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.locks.get(projectId) ?? Promise.resolve();
+    const run = this.track(prev.then(fn, fn));
+    const tail = run.catch(() => undefined);
+    this.locks.set(projectId, tail);
+    void tail.then(() => {
+      if (this.locks.get(projectId) === tail) this.locks.delete(projectId);
+    });
+    return run;
+  }
+
+  private kick(projectId: string): void {
+    void this.locked(projectId, () => this.advance(projectId)).catch((e: unknown) => log.error('research step failed', { projectId, error: String(e) }));
+  }
+
+  /** Sends an assignment in the background; the next step runs when it settles. */
+  private sendSoon(a: ResearchAssignment): void {
+    if (this.d.dispatcher.isInFlight(a.id)) return;
+    this.track(
+      this.d.dispatcher
+        .dispatch(a.id)
+        .catch(() => undefined)
+        .finally(() => this.kick(a.projectId)),
+    );
+  }
+
+  private async project(id: string): Promise<ResearchProject> {
+    const p = await this.d.repo.getProject(id);
+    if (!p) throw new AgentError('NOT_FOUND', 'Research project not found.');
+    return p;
+  }
+
+  private async save(p: ResearchProject): Promise<void> {
+    p.updatedAt = this.now();
+    await this.d.repo.putProject(p);
+    this.d.emit?.(p);
+  }
+
+  /** The project's researchers that can receive work, under the names the coordinator was given. */
+  private async targets(p: ResearchProject): Promise<DelegationTarget[]> {
+    const out: DelegationTarget[] = [];
+    for (const id of p.researcherIds) {
+      try {
+        const s = await this.d.sessions.record(id);
+        if (s.enabled && s.role === 'researcher') out.push({ id, name: p.sessionNames[id] ?? s.name });
+      } catch {
+        /* deleted */
+      }
+    }
+    return out;
+  }
+
+  private context(p: ResearchProject): CoordinatorContext {
+    return { title: p.title, question: p.question, maxRounds: p.maxRounds, researchers: p.researcherIds.map((id) => ({ name: p.sessionNames[id] ?? id })) };
+  }
+
+  private async coordinatorTurn(run: ResearchRun, p: ResearchProject, prompt: string): Promise<void> {
+    const ca: ResearchAssignment = {
+      id: this.newId(),
+      projectId: p.id,
+      runId: run.id,
+      kind: 'coordinate',
+      sessionId: p.coordinatorId,
+      prompt,
+      idempotencyKey: this.newId(),
+      state: 'pending',
+      attempts: 0,
+      updatedAt: this.now(),
+    };
+    run.coordinatorAssignmentId = ca.id;
+    await this.d.repo.putAssignment(ca);
+    await this.d.repo.putRun(run);
+    this.sendSoon(ca);
+  }
+
+  private async newRun(p: ResearchProject, round: number, final: boolean, prompt: string): Promise<ResearchRun> {
+    const run: ResearchRun = { id: this.newId(), projectId: p.id, round, status: 'coordinating', corrections: 0, final, startedAt: this.now() };
+    p.currentRunId = run.id;
+    await this.coordinatorTurn(run, p, prompt);
+    return run;
+  }
+
+  private async correct(run: ResearchRun, p: ResearchProject, error: string): Promise<void> {
+    run.corrections += 1;
+    delete run.error;
+    await this.coordinatorTurn(run, p, coordinatorCorrection(error, run.final));
+  }
+
+  /** Takes the next step for a project. Runs under the project lock. */
+  private async advance(projectId: string): Promise<ResearchProject> {
+    const p = await this.project(projectId);
+    if (!DRIVEN.includes(p.status)) return p;
+    const detail = (await this.d.repo.detail(projectId))!;
+    const run = detail.runs.find((r) => r.id === p.currentRunId);
+    const before = `${p.status}|${p.currentRunId}`;
+
+    let next: ResearchProjectStatus;
+    if (!run) {
+      await this.newRun(p, 1, false, coordinatorOpening(this.context(p)));
+      next = 'running';
+    } else if (run.status === 'coordinating') {
+      next = await this.coordinating(p, run, detail);
+    } else if (run.status === 'awaiting_approval') {
+      next = 'awaiting_user';
+    } else if (run.status === 'collecting') {
+      next = await this.collecting(p, run, detail);
+    } else {
+      next = p.status;
+    }
+    p.status = next;
+    if (`${p.status}|${p.currentRunId}` !== before) await this.save(p);
+    else this.d.emit?.(p);
+    return p;
+  }
+
+  private async coordinating(p: ResearchProject, run: ResearchRun, detail: ResearchProjectDetail): Promise<ResearchProjectStatus> {
+    const ca = detail.assignments.find((a) => a.id === run.coordinatorAssignmentId);
+    if (!ca) {
+      run.status = 'failed';
+      run.error = 'The coordinator turn is missing.';
+      await this.d.repo.putRun(run);
+      return 'failed';
+    }
+    if (ca.state === 'pending') {
+      this.sendSoon(ca);
+      return 'running';
+    }
+    if (ca.state === 'sending') return 'running';
+    if (ca.state !== 'completed') return 'awaiting_user';
+    if (run.error) return 'awaiting_user'; // already judged unusable; waiting for a retry
+
+    const reply = detail.responses.find((r) => r.id === ca.responseId)?.text ?? '';
+    const targets = await this.targets(p);
+    let parsed: DelegationResult = targets.length ? parseDelegation(reply, targets) : { ok: false, error: 'None of the project\'s researchers is enabled.', warnings: [] };
+    if (parsed.ok && run.final && !parsed.delegation.done) {
+      parsed = { ok: false, error: 'No research rounds remain, but the reply gave new assignments instead of the final report.', warnings: parsed.delegation.warnings };
+    }
+
+    if (!parsed.ok) {
+      const error = parsed.warnings.length ? `${parsed.error} (${parsed.warnings.join(' ')})` : parsed.error;
+      if (targets.length && run.corrections < (this.d.maxCorrections ?? 1)) {
+        await this.correct(run, p, error);
+        return 'running';
+      }
+      run.error = error;
+      await this.d.repo.putRun(run);
+      return 'awaiting_user';
+    }
+
+    run.delegation = parsed.delegation;
+    if (parsed.delegation.done) {
+      await this.d.repo.putArtifact({ id: this.newId(), projectId: p.id, kind: 'report', title: p.title, markdown: parsed.delegation.report!, createdAt: this.now() });
+      run.status = 'completed';
+      run.finishedAt = this.now();
+      await this.d.repo.putRun(run);
+      return 'completed';
+    }
+
+    const created: ResearchAssignment[] = parsed.delegation.assignments.map((x, i) => ({
+      id: this.newId(),
+      projectId: p.id,
+      runId: run.id,
+      kind: 'research',
+      order: i,
+      sessionId: x.sessionId,
+      prompt: x.prompt,
+      idempotencyKey: this.newId(),
+      state: 'pending',
+      attempts: 0,
+      updatedAt: this.now(),
+    }));
+    for (const a of created) await this.d.repo.putAssignment(a);
+    run.status = p.autoDispatch ? 'collecting' : 'awaiting_approval';
+    await this.d.repo.putRun(run);
+    if (!p.autoDispatch) return 'awaiting_user';
+    for (const a of created) this.sendSoon(a);
+    return 'running';
+  }
+
+  private async collecting(p: ResearchProject, run: ResearchRun, detail: ResearchProjectDetail): Promise<ResearchProjectStatus> {
+    const mine = detail.assignments.filter((a) => a.runId === run.id && a.kind !== 'coordinate').sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    for (const a of mine) if (a.state === 'pending') this.sendSoon(a);
+    const waitingOnUser = mine.some((a) => NEEDS_USER.includes(a.state));
+    if (!mine.every((a) => SETTLED.includes(a.state))) return waitingOnUser ? 'awaiting_user' : 'running';
+
+    // Every answer is in (or skipped): hand them to the coordinator.
+    const responses = new Map(detail.responses.map((r) => [r.id, r]));
+    const answers: HandoffAnswer[] = mine.map((a) => {
+      const r = a.state === 'completed' && a.responseId ? responses.get(a.responseId) : undefined;
+      return { session: p.sessionNames[a.sessionId] ?? a.sessionId, prompt: a.prompt, ...(r && { answer: r.text }), ...(r?.citations?.length && { citations: r.citations }) };
+    });
+    run.status = 'completed';
+    run.finishedAt = this.now();
+    await this.d.repo.putRun(run);
+    const final = run.round >= p.maxRounds;
+    await this.newRun(p, run.round + 1, final, coordinatorHandoff(run.round, answers, { final }));
+    return 'running';
+  }
+}

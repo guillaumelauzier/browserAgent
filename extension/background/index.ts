@@ -25,6 +25,7 @@ import { ResearchProjects } from '../../src/research/ResearchProjects';
 import { AssignmentDispatcher } from '../../src/research/AssignmentDispatcher';
 import { ApiAdapter } from '../../src/research/adapters/ApiAdapter';
 import { ManualAdapter } from '../../src/research/adapters/ManualAdapter';
+import { ResearchOrchestrator } from '../../src/research/ResearchOrchestrator';
 import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages';
 import { GoogleAuth, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { GOOGLE_ENDPOINTS, GoogleSheetTable, SheetsClient } from '../../src/integrations/google-sheets/SheetsClient';
@@ -53,9 +54,15 @@ const researchDispatcher = new AssignmentDispatcher({
   repo: researchRepo,
   sessions: researchSessions,
   adapters: { api: new ApiAdapter({ getKey: (id) => researchSessions.apiKey(id) }), manual: new ManualAdapter() },
+  onChange: (a) => researchOrchestrator.onAssignmentChange(a),
 });
-// A research answer that was being awaited when the worker stopped is uncertain: never re-sent automatically.
-void researchDispatcher.recover().catch((e: unknown) => log.error('research recovery failed', { error: String(e) }));
+const researchOrchestrator = new ResearchOrchestrator({ repo: researchRepo, sessions: researchSessions, dispatcher: researchDispatcher, emit: (project) => hub.emit({ type: 'research', project }) });
+// A research answer that was being awaited when the worker stopped is uncertain (never re-sent
+// automatically); then every project that was being driven continues from its stored state.
+void researchDispatcher
+  .recover()
+  .then(() => researchOrchestrator.recover())
+  .catch((e: unknown) => log.error('research recovery failed', { error: String(e) }));
 const tabs = new TabManager(chrome.tabs, chrome.storage.session);
 const navigation = new NavigationController(chrome.tabs, tabs, chromeHistoryNavigator);
 const content = new ContentBridge();
@@ -159,7 +166,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) } }).then(sendResponse);
+  routeRequest(req, { controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) } }).then(sendResponse);
   return true;
 });
 

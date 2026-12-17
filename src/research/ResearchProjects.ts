@@ -82,7 +82,7 @@ export class ResearchProjects {
   async remove(id: string): Promise<true> {
     const p = await this.repo.getProject(id);
     if (!p) throw new AgentError('NOT_FOUND', 'Research project not found.');
-    if (p.status === 'running') throw new AgentError('INVALID_STATE', 'Stop the project before deleting it.');
+    if (p.status === 'running' || p.status === 'awaiting_user') throw new AgentError('INVALID_STATE', 'Stop the project before deleting it.');
     await this.repo.deleteProject(id);
     return true;
   }

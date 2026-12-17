@@ -1,10 +1,10 @@
 import { AgentError } from '../shared/types/results';
 import { checkManualAnswer } from './adapters/ManualAdapter';
 import { SessionGate } from './adapters/SessionGate';
-import { researcherMessages, type PriorExchange } from './prompts';
+import { coordinatorMessages, researcherMessages, type PriorExchange } from './prompts';
 import type { ResearchRepository } from './ResearchRepository';
 import type { SessionRegistry } from './SessionRegistry';
-import type { AssignmentState, DispatchOutcome, ResearchAssignment, ResearchPlatformAdapter, ResearchResponse, SessionTransport } from './types';
+import type { AssignmentState, DispatchOutcome, DispatchRequest, ResearchAssignment, ResearchPlatformAdapter, ResearchProject, ResearchResponse, SessionTransport } from './types';
 
 export interface DispatcherDeps {
   repo: ResearchRepository;
@@ -45,85 +45,102 @@ export class AssignmentDispatcher {
     return this.inFlight.has(id);
   }
 
-  async dispatch(id: string): Promise<ResearchAssignment> {
-    const a = await this.load(id);
-    if (this.inFlight.has(id) || a.state === 'sending') throw new AgentError('INVALID_STATE', 'This assignment is already being sent.');
-    if (a.state !== 'pending') throw new AgentError('INVALID_STATE', `This assignment is ${a.state.replace('_', ' ')}; it is not sent again automatically.`);
+  /**
+   * Claims the assignment synchronously, before any await, so two callers can
+   * never both act on it. Every mutating operation goes through here.
+   */
+  private async claimed<T>(id: string, busyMessage: string, fn: (ctrl: AbortController) => Promise<T>): Promise<T> {
+    if (this.inFlight.has(id)) throw new AgentError('INVALID_STATE', busyMessage);
     const ctrl = new AbortController();
     this.inFlight.set(id, ctrl);
     try {
-      const project = await this.d.repo.getProject(a.projectId);
-      if (!project) throw new AgentError('NOT_FOUND', 'Research project not found.');
-      let session;
-      try {
-        session = await this.d.sessions.record(a.sessionId);
-      } catch {
-        return this.apply(a, { status: 'failed', message: 'This research session no longer exists.', retryable: false });
-      }
-      if (!session.enabled) return this.apply(a, { status: 'needs_user', reason: `${session.name} is disabled. Enable it in Settings, or paste the answer.` });
-
-      const adapter = this.d.adapters[session.transport];
-      const messages = researcherMessages(project, await this.prior(a), a.prompt);
-      const req = { assignmentId: a.id, idempotencyKey: a.idempotencyKey, messages, signal: ctrl.signal };
-      if (session.transport === 'manual') return this.apply(a, await adapter.dispatch(session, req));
-
-      // Write-ahead: from here on the platform may receive the prompt.
-      a.state = 'sending';
-      a.attempts += 1;
-      delete a.error;
-      a.updatedAt = this.now();
-      await this.save(a);
-      let outcome: DispatchOutcome;
-      try {
-        outcome = await this.gate.run(session.id, () => adapter.dispatch(session, req));
-      } catch (err) {
-        outcome = { status: 'uncertain', message: `Sending failed unexpectedly (${err instanceof Error ? err.message : String(err)}); the platform may have received the prompt.` };
-      }
-      return await this.apply(a, outcome);
+      return await fn(ctrl);
     } finally {
       this.inFlight.delete(id);
     }
   }
 
+  dispatch(id: string): Promise<ResearchAssignment> {
+    return this.claimed(id, 'This assignment is already being sent.', async (ctrl) => {
+      const a = await this.load(id);
+      if (a.state === 'sending') throw new AgentError('INVALID_STATE', 'This assignment is already being sent.');
+      if (a.state !== 'pending') throw new AgentError('INVALID_STATE', `This assignment is ${a.state.replace('_', ' ')}; it is not sent again automatically.`);
+      return this.send(a, ctrl);
+    });
+  }
+
   /** Sends again after a failed, cut-off or uncertain attempt. Uncertain needs `confirmDuplicate`. */
-  async resend(id: string, opts: { confirmDuplicate?: boolean } = {}): Promise<ResearchAssignment> {
-    const a = await this.load(id);
-    if (this.inFlight.has(id) || a.state === 'sending') throw new AgentError('INVALID_STATE', 'This assignment is already being sent.');
-    if (!RESENDABLE.includes(a.state)) throw new AgentError('INVALID_STATE', `A ${a.state} assignment cannot be sent again.`);
-    if (a.state === 'uncertain' && !opts.confirmDuplicate) {
-      throw new AgentError('INVALID_STATE', 'The platform may already have received this prompt. Confirm to send it again (it may be answered twice), or paste the answer instead.');
+  resend(id: string, opts: { confirmDuplicate?: boolean } = {}): Promise<ResearchAssignment> {
+    return this.claimed(id, 'This assignment is already being sent.', async (ctrl) => {
+      const a = await this.load(id);
+      if (a.state === 'sending') throw new AgentError('INVALID_STATE', 'This assignment is already being sent.');
+      if (!RESENDABLE.includes(a.state)) throw new AgentError('INVALID_STATE', `A ${a.state} assignment cannot be sent again.`);
+      if (a.state === 'uncertain' && !opts.confirmDuplicate) {
+        throw new AgentError('INVALID_STATE', 'The platform may already have received this prompt. Confirm to send it again (it may be answered twice), or paste the answer instead.');
+      }
+      return this.send(a, ctrl);
+    });
+  }
+
+  private async send(a: ResearchAssignment, ctrl: AbortController): Promise<ResearchAssignment> {
+    const project = await this.d.repo.getProject(a.projectId);
+    if (!project) throw new AgentError('NOT_FOUND', 'Research project not found.');
+    let session;
+    try {
+      session = await this.d.sessions.record(a.sessionId);
+    } catch {
+      return this.apply(a, { status: 'failed', message: 'This research session no longer exists.', retryable: false });
     }
-    a.state = 'pending';
+    if (!session.enabled) return this.apply(a, { status: 'needs_user', reason: `${session.name} is disabled. Enable it in Settings, or paste the answer.` });
+
+    const adapter = this.d.adapters[session.transport];
+    const messages = this.messages(project, a, await this.prior(a));
+    const req = { assignmentId: a.id, idempotencyKey: a.idempotencyKey, messages, signal: ctrl.signal };
+    if (session.transport === 'manual') return this.apply(a, await adapter.dispatch(session, req));
+
+    // Write-ahead: from here on the platform may receive the prompt.
+    a.state = 'sending';
+    a.attempts += 1;
+    delete a.error;
     a.updatedAt = this.now();
     await this.save(a);
-    return this.dispatch(id);
+    let outcome: DispatchOutcome;
+    try {
+      outcome = await this.gate.run(session.id, () => adapter.dispatch(session, req));
+    } catch (err) {
+      outcome = { status: 'uncertain', message: `Sending failed unexpectedly (${err instanceof Error ? err.message : String(err)}); the platform may have received the prompt.` };
+    }
+    return this.apply(a, outcome);
   }
 
   /** Stores an answer the user copied from the platform (manual relay, or instead of a re-send). */
-  async submitManual(id: string, text: string): Promise<ResearchAssignment> {
-    const a = await this.load(id);
-    if (this.inFlight.has(id) || a.state === 'sending') throw new AgentError('INVALID_STATE', 'Wait for the current attempt to finish, or cancel it, before pasting an answer.');
-    if (!PASTEABLE.includes(a.state)) throw new AgentError('INVALID_STATE', `A ${a.state} assignment does not take an answer.`);
-    const checked = checkManualAnswer(text);
-    if ('error' in checked) throw new AgentError('INVALID_ACTION', checked.error);
-    const r: ResearchResponse = { id: this.newId(), projectId: a.projectId, assignmentId: a.id, sessionId: a.sessionId, text: checked.text, finishReason: 'manual', receivedAt: this.now() };
-    a.state = 'completed';
-    a.responseId = r.id;
-    delete a.error;
-    a.updatedAt = this.now();
-    await this.d.repo.putAssignmentWithResponse(a, r);
-    this.d.onChange?.(a);
-    return a;
+  submitManual(id: string, text: string): Promise<ResearchAssignment> {
+    return this.claimed(id, 'Wait for the current attempt to finish, or cancel it, before pasting an answer.', async () => {
+      const a = await this.load(id);
+      if (!PASTEABLE.includes(a.state)) throw new AgentError('INVALID_STATE', `A ${a.state} assignment does not take an answer.`);
+      const checked = checkManualAnswer(text);
+      if ('error' in checked) throw new AgentError('INVALID_ACTION', checked.error);
+      const r: ResearchResponse = { id: this.newId(), projectId: a.projectId, assignmentId: a.id, sessionId: a.sessionId, text: checked.text, finishReason: 'manual', receivedAt: this.now() };
+      a.state = 'completed';
+      a.responseId = r.id;
+      delete a.error;
+      a.updatedAt = this.now();
+      await this.d.repo.putAssignmentWithResponse(a, r);
+      this.d.onChange?.(a);
+      return a;
+    });
   }
 
-  async skip(id: string): Promise<ResearchAssignment> {
-    const a = await this.load(id);
-    if (this.inFlight.has(id) || a.state === 'sending') throw new AgentError('INVALID_STATE', 'Cancel the current attempt before skipping.');
-    if (a.state === 'completed' || a.state === 'skipped') throw new AgentError('INVALID_STATE', `This assignment is already ${a.state}.`);
-    a.state = 'skipped';
-    a.updatedAt = this.now();
-    await this.save(a);
-    return a;
+  skip(id: string): Promise<ResearchAssignment> {
+    return this.claimed(id, 'Cancel the current attempt before skipping.', async () => {
+      const a = await this.load(id);
+      if (a.state === 'sending') throw new AgentError('INVALID_STATE', 'Cancel the current attempt before skipping.');
+      if (a.state === 'completed' || a.state === 'skipped') throw new AgentError('INVALID_STATE', `This assignment is already ${a.state}.`);
+      a.state = 'skipped';
+      a.updatedAt = this.now();
+      await this.save(a);
+      return a;
+    });
   }
 
   /** Stops waiting. The outcome is recorded as uncertain: the prompt may have been received. */
@@ -157,13 +174,20 @@ export class AssignmentDispatcher {
     this.d.onChange?.(a);
   }
 
-  /** Completed exchanges with the same session in this project, oldest first. */
+  /** The conversation to send: researcher or coordinator, with earlier exchanges replayed. */
+  private messages(project: ResearchProject, a: ResearchAssignment, prior: PriorExchange[]): DispatchRequest['messages'] {
+    if (a.kind !== 'coordinate') return researcherMessages(project, prior, a.prompt);
+    const researchers = project.researcherIds.map((id) => ({ name: project.sessionNames[id] ?? id }));
+    return coordinatorMessages({ title: project.title, question: project.question, maxRounds: project.maxRounds, researchers }, prior, a.prompt);
+  }
+
+  /** Completed exchanges of the same kind with the same session in this project, oldest first. */
   private async prior(a: ResearchAssignment): Promise<PriorExchange[]> {
     const detail = await this.d.repo.detail(a.projectId);
     if (!detail) return [];
     const answers = new Map(detail.responses.map((r) => [r.id, r.text]));
     return detail.assignments
-      .filter((x) => x.id !== a.id && x.sessionId === a.sessionId && x.state === 'completed' && x.responseId && answers.has(x.responseId))
+      .filter((x) => x.id !== a.id && x.sessionId === a.sessionId && (x.kind ?? 'research') === (a.kind ?? 'research') && x.state === 'completed' && x.responseId && answers.has(x.responseId))
       .map((x) => ({ prompt: x.prompt, answer: answers.get(x.responseId!)! }));
   }
 

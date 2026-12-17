@@ -30,7 +30,7 @@ const project = (id: string, over: Partial<ResearchProject> = {}): ResearchProje
   updatedAt: 1,
   ...over,
 });
-const run = (id: string, projectId: string, round: number): ResearchRun => ({ id, projectId, round, status: 'completed', startedAt: round });
+const run = (id: string, projectId: string, round: number): ResearchRun => ({ id, projectId, round, status: 'completed', corrections: 0, final: false, startedAt: round });
 const assignment = (id: string, projectId: string, runId: string, t: number): ResearchAssignment => ({
   id,
   projectId,

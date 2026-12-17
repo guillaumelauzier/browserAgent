@@ -8,7 +8,7 @@ import type { GoogleAuthStatus } from '../../integrations/google-sheets/GoogleAu
 import type { DriveFile, SpreadsheetInfo } from '../../integrations/google-sheets/SheetsClient';
 import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/types';
 import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../jobs/types';
-import type { ResearchProject, ResearchProjectDetail, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView } from '../../research/types';
+import type { ResearchAssignment, ResearchProject, ResearchProjectDetail, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView } from '../../research/types';
 
 export type LocalTableSummary = Pick<LocalTableRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'> & { rows: number; columns: number };
 
@@ -70,7 +70,15 @@ export type UiRequest =
   | { type: 'researchProjectsList'; limit?: number }
   | { type: 'researchProjectCreate'; input: ResearchProjectInput }
   | { type: 'researchProjectGet'; id: string }
-  | { type: 'researchProjectDelete'; id: string };
+  | { type: 'researchProjectDelete'; id: string }
+  | { type: 'researchProjectStart'; id: string }
+  | { type: 'researchProjectStop'; id: string }
+  | { type: 'researchRunApprove'; projectId: string; runId: string; skip?: string[]; edits?: Record<string, string> }
+  | { type: 'researchCoordinatorRetry'; projectId: string }
+  | { type: 'researchAssignmentResend'; id: string; confirmDuplicate?: boolean }
+  | { type: 'researchAssignmentSubmit'; id: string; text: string }
+  | { type: 'researchAssignmentSkip'; id: string }
+  | { type: 'researchAssignmentCancel'; id: string };
 
 export interface UiResponseMap {
   executeAction: ActionResult;
@@ -123,6 +131,14 @@ export interface UiResponseMap {
   researchProjectCreate: ResearchProject;
   researchProjectGet: ResearchProjectDetail;
   researchProjectDelete: true;
+  researchProjectStart: ResearchProject;
+  researchProjectStop: ResearchProject;
+  researchRunApprove: ResearchProject;
+  researchCoordinatorRetry: ResearchProject;
+  researchAssignmentResend: ResearchAssignment;
+  researchAssignmentSubmit: ResearchAssignment;
+  researchAssignmentSkip: ResearchAssignment;
+  researchAssignmentCancel: boolean;
 }
 
 export type UiResponse<R extends UiRequest> = UiResponseMap[R['type']];
@@ -165,7 +181,8 @@ export type BackgroundEvent =
   | { type: 'approvalResolved'; id: string; approved: boolean }
   | { type: 'settingsChanged'; settings: Settings }
   | { type: 'task'; task: TaskRecord }
-  | { type: 'job'; job: JobRecord };
+  | { type: 'job'; job: JobRecord }
+  | { type: 'research'; project: ResearchProject };
 
 /* ------------------------------------------------------------------ */
 /* Audit                                                               */

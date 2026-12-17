@@ -225,8 +225,15 @@ configured conversation URL. Design, data model, limitations and phases are in
   each request, marks interrupted sends uncertain after a restart, and
   re-sends an uncertain prompt only when the user confirms. Tests: 20
   adapter/gate tests and 13 dispatcher tests.
-* Planned: 6.4–6.5 round
-  orchestration and recovery, 6.6 report, 6.7 Research page, 6.8 publication
+* ✅ **6.4 Research rounds**: an orchestrator that runs coordinator turns
+  (as assignments, so they get the same uncertain/no-blind-resend handling),
+  waits for approval (with skip and reword) unless automatic sending is on,
+  collects answers, hands them back in untrusted blocks, corrects an unusable
+  coordinator reply once, demands the report after the last round, and
+  saves the report. Includes stop, recovery after a restart, and routes for
+  every user action. Tests: 10 orchestrator tests and 1 end-to-end round
+  against the mock model server.
+* Planned: 6.5 pause/resume and a per-project usage budget, 6.6 report, 6.7 Research page, 6.8 publication
   (Markdown export, Google Drive with confirmation).
 
 ## Technical risks

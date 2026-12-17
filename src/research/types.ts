@@ -115,11 +115,22 @@ export interface ResearchProject {
 
 export type ResearchRunStatus = 'coordinating' | 'awaiting_approval' | 'dispatching' | 'collecting' | 'handing_off' | 'completed' | 'failed' | 'stopped';
 
+/**
+ * One coordinator turn: the coordinator's reply (its delegation) and the
+ * research assignments it produced. Run n+1 starts with the hand-off of run
+ * n's answers. A `final` run comes after the last research round and must end
+ * the project with a report.
+ */
 export interface ResearchRun {
   id: string;
   projectId: string;
   round: number;
   status: ResearchRunStatus;
+  /** The coordinator assignment whose answer is this run's delegation (the latest, after corrections). */
+  coordinatorAssignmentId?: string;
+  /** Times the coordinator was asked to fix an unusable reply in this run. */
+  corrections: number;
+  final: boolean;
   /** The coordinator's raw reply, kept for inspection: untrusted. */
   coordinatorReply?: string;
   delegation?: Delegation;
@@ -143,6 +154,10 @@ export interface ResearchAssignment {
   id: string;
   projectId: string;
   runId: string;
+  /** `coordinate`: a message to the coordinator. Default `research`. */
+  kind?: 'research' | 'coordinate';
+  /** Position in the coordinator's delegation (research assignments). */
+  order?: number;
   sessionId: string;
   prompt: string;
   /** Stable per assignment: a re-send after an uncertain result reuses it so the attempt is traceable. */

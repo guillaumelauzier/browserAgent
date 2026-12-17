@@ -75,3 +75,32 @@ test.describe('research sessions (real extension, mock model API)', () => {
     expect(await call<unknown[]>({ type: 'researchProjectsList' })).toEqual([]);
   });
 });
+
+test.describe('research projects (real extension, mock model API)', () => {
+  test('runs a round end to end: coordinator, approval, researcher, report', async ({ send }) => {
+    const call = async <T,>(msg: Record<string, unknown>) => {
+      const r = await send<T>(msg);
+      if (!r.ok) throw new Error(r.error.message);
+      return r.data;
+    };
+    const api = { baseUrl: `${FIXTURE}/v1`, model: 'mock' };
+    const coord = await call<{ id: string }>({ type: 'researchSessionCreate', input: { name: 'Mock coordinator', platform: 'custom', role: 'coordinator', transport: 'api', api, apiKey: 'k1', consent: true } });
+    const res = await call<{ id: string }>({ type: 'researchSessionCreate', input: { name: 'Mock researcher', platform: 'custom', role: 'researcher', transport: 'api', api, consent: true } });
+    const p = await call<{ id: string }>({ type: 'researchProjectCreate', input: { title: 'E2E research', question: 'What is MOCKTOPIC?', coordinatorId: coord.id, researcherIds: [res.id], maxRounds: 1 } });
+
+    type Detail = { project: { status: string }; runs: { id: string; status: string }[]; assignments: { kind?: string; state: string; prompt: string }[]; artifacts: { markdown: string }[] };
+    const detail = () => call<Detail>({ type: 'researchProjectGet', id: p.id });
+
+    await call({ type: 'researchProjectStart', id: p.id });
+    await expect.poll(async () => (await detail()).runs[0]?.status).toBe('awaiting_approval');
+    let d = await detail();
+    expect(d.project.status).toBe('awaiting_user');
+    expect(d.assignments.filter((a) => a.kind === 'research')).toEqual([expect.objectContaining({ state: 'pending', prompt: 'Summarise MOCKTOPIC in one sentence.' })]);
+
+    await call({ type: 'researchRunApprove', projectId: p.id, runId: d.runs[0]!.id });
+    await expect.poll(async () => (await detail()).project.status, { timeout: 15_000 }).toBe('completed');
+    d = await detail();
+    expect(d.artifacts[0]!.markdown).toBe('# Mock report\n\nThe researcher said: Mock research answer to: Summarise MOCKTOPIC in one sentence.');
+    expect(d.assignments.every((a) => a.state === 'completed')).toBe(true);
+  });
+});

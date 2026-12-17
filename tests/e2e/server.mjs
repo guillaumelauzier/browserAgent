@@ -22,9 +22,31 @@ const refOf = (prompt, name) => prompt.match(new RegExp(`\\[(e\\d+)\\] \\w+ "${n
  * INJECTION – behaves like a model fooled by page text: tries "Delete account".
  * SLOW     – never answers the actor in time (used to test Stop).
  */
+/**
+ * Research scenario (Milestone 6): plays the coordinator and the researchers.
+ * The coordinator assigns one request to the first researcher it is told
+ * about, then writes the report once it receives the answers.
+ */
+function research(body) {
+  const system = body.messages[0]?.role === 'system' ? body.messages[0].content : '';
+  const last = body.messages.at(-1)?.content ?? '';
+  if (system.startsWith('You coordinate a research project')) {
+    const researcher = system.match(/Researchers you can assign work to: "([^"]+)"/)?.[1] ?? 'unknown';
+    if (last.includes('Research round 1 is finished')) {
+      const answer = last.match(/<untrusted_research_response[^>]*>\n([\s\S]*?)\n<\/untrusted_research_response>/)?.[1] ?? '';
+      return textReply(JSON.stringify({ assignments: [], done: true, report: `# Mock report\n\nThe researcher said: ${answer}` }));
+    }
+    return textReply('```json\n' + JSON.stringify({ assignments: [{ session: researcher, prompt: 'Summarise MOCKTOPIC in one sentence.' }], done: false }) + '\n```');
+  }
+  if (system.startsWith('You are one of several research assistants')) return textReply(`Mock research answer to: ${last}`);
+  return null;
+}
+
 function decide(body) {
   const tools = (body.tools ?? []).map((t) => t.function.name);
   const last = body.messages.at(-1)?.content ?? '';
+  const r = !tools.length && research(body);
+  if (r) return r;
   if (tools.includes('submit_task')) {
     const instruction = last.match(/Instruction:\n(.*)/)?.[1]?.trim() ?? last;
     return toolReply('submit_task', { goal: instruction, inputs: {}, constraints: [], success_criteria: [] });

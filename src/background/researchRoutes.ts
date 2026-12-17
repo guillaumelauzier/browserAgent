@@ -4,10 +4,12 @@ import type { ModelProvider, ModelProviderConfig } from '../agent/types';
 import { testProvider } from '../agent/providers/providerFactory';
 import { hasConsent, type SessionRegistry } from '../research/SessionRegistry';
 import type { ResearchProjects } from '../research/ResearchProjects';
+import type { ResearchOrchestrator } from '../research/ResearchOrchestrator';
 
 export interface ResearchDeps {
   sessions: SessionRegistry;
   projects: ResearchProjects;
+  orchestrator: ResearchOrchestrator;
   makeProvider: (config: ModelProviderConfig, apiKey: string | undefined) => ModelProvider;
   now?: () => number;
 }
@@ -18,7 +20,7 @@ export function isResearchRequest(req: UiRequest): req is ResearchRequest {
   return req.type.startsWith('research');
 }
 
-/** Research sessions (6.1) and projects (6.2). Running projects is added in later phases. */
+/** Research sessions (6.1), projects (6.2) and running them (6.4). */
 export async function routeResearch(req: ResearchRequest, d: ResearchDeps): Promise<UiResponseMap[ResearchRequest['type']]> {
   switch (req.type) {
     case 'researchSessionsList':
@@ -39,6 +41,22 @@ export async function routeResearch(req: ResearchRequest, d: ResearchDeps): Prom
       return d.projects.detail(req.id);
     case 'researchProjectDelete':
       return d.projects.remove(req.id);
+    case 'researchProjectStart':
+      return d.orchestrator.start(req.id);
+    case 'researchProjectStop':
+      return d.orchestrator.stop(req.id);
+    case 'researchRunApprove':
+      return d.orchestrator.approve(req.projectId, req.runId, { ...(req.skip && { skip: req.skip }), ...(req.edits && { edits: req.edits }) });
+    case 'researchCoordinatorRetry':
+      return d.orchestrator.retryCoordinator(req.projectId);
+    case 'researchAssignmentResend':
+      return d.orchestrator.resend(req.id, req.confirmDuplicate === true);
+    case 'researchAssignmentSubmit':
+      return d.orchestrator.submitAnswer(req.id, req.text);
+    case 'researchAssignmentSkip':
+      return d.orchestrator.skip(req.id);
+    case 'researchAssignmentCancel':
+      return d.orchestrator.cancel(req.id);
   }
 }
 
