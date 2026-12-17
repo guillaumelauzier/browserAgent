@@ -15,6 +15,10 @@ function manifestPlugin(mode: string): Plugin {
     generateBundle() {
       const manifest = JSON.parse(readFileSync(resolve(root, 'extension/manifest.json'), 'utf8')) as Record<string, unknown>;
       manifest.version = pkg.version;
+      // Optional: a "Chrome extension" OAuth client for chrome.identity.getAuthToken. Without it, the
+      // user enters a web client ID in Settings and sign-in uses launchWebAuthFlow. Never a secret.
+      const clientId = process.env.BIA_GOOGLE_CLIENT_ID;
+      if (clientId) manifest.oauth2 = { client_id: clientId, scopes: ['https://www.googleapis.com/auth/spreadsheets'] };
       if (mode === 'e2e') {
         manifest.name = `${String(manifest.name)} (E2E)`;
         manifest.host_permissions = ['http://127.0.0.1/*', 'http://localhost/*'];

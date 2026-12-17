@@ -4,11 +4,15 @@ import type { ActionResult } from '../../shared/types/results';
 import type { ApprovalRequest, TimelineEntry } from '../../shared/types/messages';
 import type { Settings, SettingsPatch } from '../../shared/types/settings';
 import type { TaskRecord, TaskStatus } from '../../agent/types';
+import type { JobRecord } from '../../jobs/types';
 import { LIMITS } from '../../shared/constants';
 import { request, subscribe } from '../api/client';
 import { useActiveTab, type ActiveTabState } from './useActiveTab';
 
-export type PageId = 'agent' | 'control' | 'inspector' | 'timeline' | 'history' | 'settings';
+export type PageId = 'agent' | 'data' | 'control' | 'inspector' | 'timeline' | 'history' | 'settings';
+
+/** Pages grouped under the "Browser" tab. */
+export const BROWSER_PAGES: PageId[] = ['control', 'inspector', 'timeline'];
 
 interface BackgroundState {
   settings: Settings | null;
@@ -30,6 +34,9 @@ interface BackgroundState {
   selectedTaskId: string | null;
   selectTask: (id: string | null) => void;
   refreshTasks: () => void;
+  /** Table jobs, newest first. */
+  jobs: JobRecord[];
+  refreshJobs: () => void;
 }
 
 const Ctx = createContext<BackgroundState | null>(null);
@@ -49,10 +56,14 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
       .then((list) => {
         setTasks(list);
         // On open, show a task that is in progress or waiting for the user.
-        const live = list.find((t) => LIVE.includes(t.status));
+        const live = list.find((t) => LIVE.includes(t.status) && !t.jobId);
         if (live) selectTask((cur) => cur ?? live.id);
       })
       .catch(() => undefined);
+  }, []);
+  const [jobs, setJobs] = useState<JobRecord[]>([]);
+  const refreshJobs = useCallback(() => {
+    request({ type: 'jobsList', limit: 30 }).then(setJobs).catch(() => undefined);
   }, []);
   const [draftTarget, setDraftTarget] = useState<ElementTarget | null>(null);
   const activeTab = useActiveTab();
@@ -62,7 +73,8 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     request({ type: 'getPendingApprovals' }).then(setApprovals).catch(() => undefined);
     request({ type: 'getTimeline' }).then(setTimeline).catch(() => undefined);
     refreshTasks();
-  }, [refreshTasks]);
+    refreshJobs();
+  }, [refreshTasks, refreshJobs]);
 
   useEffect(() => {
     loadInitial();
@@ -80,10 +92,13 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
         case 'settingsChanged':
           setSettings(e.settings);
           break;
+        case 'job':
+          setJobs((list) => [e.job, ...list.filter((j) => j.id !== e.job.id)].sort((a, b) => b.createdAt - a.createdAt));
+          break;
         case 'task':
           setTasks((list) => {
             // A task we have not seen yet was just started (here or elsewhere): show it.
-            if (!list.some((t) => t.id === e.task.id) && LIVE.includes(e.task.status)) selectTask(e.task.id);
+            if (!list.some((t) => t.id === e.task.id) && LIVE.includes(e.task.status) && !e.task.jobId) selectTask(e.task.id);
             return [e.task, ...list.filter((t) => t.id !== e.task.id)].sort((a, b) => b.createdAt - a.createdAt);
           });
           break;
@@ -119,9 +134,9 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     () => ({
       settings, timeline, approvals, activeTab, running, page, setPage, draftTarget, setDraftTarget, run, updateSettings, resolveApproval,
       clearTimeline: () => setTimeline([]),
-      tasks, selectedTaskId, selectTask, refreshTasks,
+      tasks, selectedTaskId, selectTask, refreshTasks, jobs, refreshJobs,
     }),
-    [settings, timeline, approvals, activeTab, running, page, draftTarget, run, updateSettings, resolveApproval, tasks, selectedTaskId, refreshTasks],
+    [settings, timeline, approvals, activeTab, running, page, draftTarget, run, updateSettings, resolveApproval, tasks, selectedTaskId, refreshTasks, jobs, refreshJobs],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

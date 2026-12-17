@@ -3,6 +3,7 @@ import type { ExecutionMode } from '../../shared/types/settings';
 import { useBackground } from '../hooks/useBackground';
 import { Button, Card, Field, Input, TextArea, Toggle } from '../components/primitives';
 import { ProviderSettings } from '../components/ProviderSettings';
+import { GoogleSettings } from '../components/GoogleSettings';
 
 const MODES: { id: ExecutionMode; title: string; desc: string }[] = [
   { id: 'assisted', title: 'Assisted', desc: 'The agent proposes every action and waits for your approval.' },
@@ -112,6 +113,8 @@ export function SettingsPage() {
       </Card>
 
       <ProviderSettings />
+
+      <GoogleSettings />
 
       <Card title="Agent limits">
         <div className="grid-2">

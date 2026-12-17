@@ -73,6 +73,8 @@ export interface TaskSpec {
   inputs: Record<string, unknown>;
   constraints: string[];
   successCriteria: string[];
+  /** Variable names the task must `remember` before it finishes (e.g. columns to fill in a table). */
+  outputs?: string[];
 }
 
 interface StepBase {
@@ -170,6 +172,9 @@ export interface TaskRecord {
   updatedAt: number;
   summary?: string;
   error?: string;
+  /** Set when the task processes one row of a table job. */
+  jobId?: string;
+  rowLabel?: string;
 }
 
 /* ---------------- Decisions ---------------- */
@@ -186,6 +191,8 @@ export interface AgentContext {
   history: string[];
   page?: Pick<PageSnapshot, 'url' | 'title' | 'elements' | 'headings' | 'truncated' | 'frames'>;
   pageError?: string;
+  /** Required outputs and whether each has been remembered. */
+  outputs?: { key: string; done: boolean }[];
   /** Text returned by the last extract_text, if any (untrusted). */
   lastExtract?: string;
   notes: string[];

@@ -132,7 +132,9 @@ src/
   agent/             interpreter, planner, selector, context, tools, verifier, recovery, orchestrator, providers
   vision/      (M4)  interfaces: VisionProvider, OcrProvider
   workflows/   (M5)  interfaces: WorkflowDefinition, WorkflowEngine
-  integrations/google-sheets (M3) interfaces: SheetsClient, ColumnMapping
+  integrations/google-sheets   GoogleAuth (token strategies), SheetsClient, GoogleSheetTable
+  integrations/table           TableSource abstraction, CSV, A1 notation, header detection, local tables
+  jobs/                        TableJobRunner (row-by-row jobs), row selection, output planning
   ui/                React components, hooks, pages for the side panel
 ```
 
@@ -299,6 +301,68 @@ for its origin, from the click gesture.
 
 **Prompt-injection boundary.** See [SECURITY.md](SECURITY.md#prompt-injection-defences).
 
+## 6b. Tables and row jobs (Milestone 3)
+
+```
+TableSource (GoogleSheetTable | LocalTable)
+  ← TableJobRunner
+      create: read table → validate mapping → select rows (status, dedupe, range)
+      agent mode: ExecutionOrchestrator.prepareTemplate() once → plan approval
+      per row:  re-read row → status "processing" → startPrepared(task with row values)
+                (LinkedIn row or manual mode → open page, wait for typed values)
+      on task end: read row → plan outputs (no overwrite) → write → read back → status
+```
+
+### Decisions
+
+**One plan for all rows.** The instruction is a template (`{{company}}`). It
+is interpreted and planned once, approved once, and each row runs as an
+ordinary orchestrator task with that plan and the row's values as variables.
+*Alternatives*: plan every row (costs N extra model calls, gives N plans to
+approve, and outcomes vary between rows); one long task with a loop over rows
+(a single failure or question blocks everything, and checkpoints get coarse).
+Row values never enter the trusted part of the prompt: the goal keeps its
+placeholders, and the values are shown in the untrusted `VALUES` block. Text
+in a sheet can come from web pages, so it is treated as data.
+
+**Two places record progress.** The job record in IndexedDB is the local
+checkpoint, and the status column in the table records progress where the
+user can see it. A later run skips rows marked `done…`, `needs review…` or
+`skipped…`. `error…`, `stopped` and empty statuses are retried. Each row is
+re-read before it starts, so edits made during a job are respected.
+
+**Writes are verified and conservative.** Output cells that hold a different
+value are kept unless "Replace existing values" is on. A cell that already
+holds the same value counts as written, so a write repeated after a crash is
+harmless. Each write is read back before the row is marked done. Values are
+written with `valueInputOption=RAW`, so page text is never evaluated as a
+formula.
+
+**Recovery.** When the worker restarts, active jobs become paused. On Resume,
+the runner settles with the row task's real state: a task that already
+completed gets its outputs written, a paused one resumes (uncertain actions
+ask the user, as in M2), and a failed one marks the row as an error. Three
+failed rows in a row pause the job.
+
+**Google sign-in: two strategies behind one interface.**
+* `ChromeIdentityStrategy` uses `chrome.identity.getAuthToken`. Chrome manages
+  the account and refreshes tokens. It needs an OAuth client of type "Chrome
+  extension", tied to the extension ID, injected into the manifest at build
+  time from `BIA_GOOGLE_CLIENT_ID`. It works in Google Chrome only.
+* `WebAuthFlowStrategy` uses `chrome.identity.launchWebAuthFlow` with the
+  implicit flow and a "Web application" client ID entered in Settings. It
+  works in every Chromium browser and needs no build-time configuration. Tokens
+  last about an hour and are renewed silently (`prompt=none`) while the
+  Google session lasts. It checks a random `state` value against CSRF.
+
+*Recommendation*: use the Chrome strategy for a published build (best UX)
+and the web flow for development and other browsers. No secret is involved
+either way: client IDs are public, and the implicit flow has no client
+secret. Scopes are incremental: `spreadsheets` to read and write sheets, and
+`drive.metadata.readonly` only when the user browses their files. Pasting a
+link needs only the first. `identity` and the Google API hosts are optional
+permissions, requested when the user clicks "Connect Google".
+
 ## 7. Persistence
 
 | Data | Store | Notes |
@@ -307,6 +371,10 @@ for its origin, from the click gesture.
 | Provider config and API key | `chrome.storage.local` | Key never returned to the UI |
 | Audit log | IndexedDB `audit` | Append-only, capped |
 | Tasks (spec, plan, variables, progress, in-flight action, log) | IndexedDB `tasks` | One record per task, saved around every action; log capped at 300 entries |
+| Table jobs (config, plan, queue, per-row state, log) | IndexedDB `jobs` (DB v2) | Saved after every row transition |
+| Local tables (CSV imports) | IndexedDB `tables` (DB v2) | Up to 5 000 rows × 52 columns |
+| Google access token | `chrome.storage.session` | Memory only; cleared when the browser closes |
+| Google web client ID | `chrome.storage.local` | Public identifier, not a secret |
 | Workflows (M5) | IndexedDB `workflows` | |
 
 Resume rule: a step whose last checkpoint is `started` but not `completed` is

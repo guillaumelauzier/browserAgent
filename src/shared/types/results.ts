@@ -20,6 +20,9 @@ export type ErrorCode =
   | 'CONSENT_REQUIRED'
   | 'TASK_NOT_FOUND'
   | 'INVALID_STATE'
+  | 'AUTH_REQUIRED'
+  | 'DATA_SOURCE_ERROR'
+  | 'NOT_FOUND'
   | 'INTERNAL';
 
 export interface ActionError {

@@ -9,6 +9,8 @@ export const STORES = {
   tasks: 'tasks',
   checkpoints: 'checkpoints',
   workflows: 'workflows',
+  jobs: 'jobs',
+  tables: 'tables',
 } as const;
 
 export type StoreName = (typeof STORES)[keyof typeof STORES];
@@ -22,6 +24,11 @@ function migrate(db: IDBDatabase, oldVersion: number): void {
     const cp = db.createObjectStore(STORES.checkpoints, { keyPath: 'id' });
     cp.createIndex('taskId', 'taskId');
     db.createObjectStore(STORES.workflows, { keyPath: 'id' });
+  }
+  if (oldVersion < 2) {
+    // Milestone 3: row-by-row jobs over tables, and locally stored (CSV) tables.
+    db.createObjectStore(STORES.jobs, { keyPath: 'id' });
+    db.createObjectStore(STORES.tables, { keyPath: 'id' });
   }
 }
 

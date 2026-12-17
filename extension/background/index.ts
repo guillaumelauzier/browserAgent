@@ -19,6 +19,12 @@ import { IndexedDbTaskRepository } from '../../src/agent/orchestrator/TaskReposi
 import { ProviderStore } from '../../src/agent/providers/ProviderStore';
 import { createProvider } from '../../src/agent/providers/providerFactory';
 import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages';
+import { GoogleAuth, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
+import { GOOGLE_ENDPOINTS, GoogleSheetTable, SheetsClient } from '../../src/integrations/google-sheets/SheetsClient';
+import { IndexedDbLocalTables, LocalTable } from '../../src/integrations/table/LocalTableStore';
+import { AgentError } from '../../src/shared/types/results';
+import { IndexedDbJobRepository } from '../../src/jobs/JobRepository';
+import { TableJobRunner } from '../../src/jobs/TableJobRunner';
 
 const log = createLogger('background');
 
@@ -61,6 +67,50 @@ const orchestrator = new ExecutionOrchestrator({
 // Tasks that were running when the worker was last terminated become paused (never auto-restarted).
 void orchestrator.recover().catch((e: unknown) => log.error('task recovery failed', { error: String(e) }));
 
+/* ---------------- Google Sheets, local tables, table jobs (Milestone 3) ---------------- */
+
+const E2E = import.meta.env.MODE === 'e2e';
+// chrome.identity only exists once the optional "identity" permission is granted, so resolve it lazily.
+const identity: IdentityApi = {
+  getAuthToken: (d) => requireIdentity().getAuthToken(d) as ReturnType<IdentityApi['getAuthToken']>,
+  removeCachedAuthToken: (d) => requireIdentity().removeCachedAuthToken(d),
+  launchWebAuthFlow: (d) => requireIdentity().launchWebAuthFlow(d),
+  getRedirectURL: (p) => (chrome.identity ? chrome.identity.getRedirectURL(p) : `https://${chrome.runtime.id}.chromiumapp.org/${p ?? ''}`),
+};
+function requireIdentity(): typeof chrome.identity {
+  if (!chrome.identity) throw new AgentError('PERMISSION_REQUIRED', 'Allow Google sign-in (the "identity" permission) from the Data tab.');
+  return chrome.identity;
+}
+// E2E builds use a fixed token against the mock Google API in tests/e2e/server.mjs. Never in production builds.
+const e2eStrategy: TokenStrategy | undefined = E2E
+  ? { method: 'test', acquire: async (scopes) => ({ token: 'e2e-token', expiresAt: Date.now() + 3_600_000, scopes }), invalidate: async () => undefined }
+  : undefined;
+const sessionArea = {
+  get: (k: string) => chrome.storage.session.get(k),
+  set: (items: Record<string, unknown>) => chrome.storage.session.set(items),
+  remove: (k: string) => chrome.storage.session.remove(k),
+};
+const manifestClientId = (chrome.runtime.getManifest() as { oauth2?: { client_id?: string } }).oauth2?.client_id;
+const google = new GoogleAuth({ identity, session: sessionArea, local: chromeLocalArea(), ...(manifestClientId && { manifestClientId }), ...(e2eStrategy && { strategy: e2eStrategy }) });
+const sheets = new SheetsClient(google, undefined, E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS);
+const localTables = new IndexedDbLocalTables(getDb);
+const jobs = new TableJobRunner({
+  repo: new IndexedDbJobRepository(getDb),
+  openSource: async (ref) => {
+    if (ref.kind === 'sheets') return new GoogleSheetTable(sheets, ref);
+    const t = await localTables.get(ref.tableId);
+    if (!t) throw new AgentError('NOT_FOUND', `Local table "${ref.name}" no longer exists.`);
+    return new LocalTable(localTables, t);
+  },
+  tasks: orchestrator,
+  executeAction: (action) => controller.executeAction(action, { initiator: 'workflow' }),
+  getSettings: () => settings.get(),
+  audit: (entry) => audit.append(entry),
+  emit: (job) => hub.emit({ type: 'job', job }),
+});
+orchestrator.onUpdate((task) => jobs.onTaskUpdate(task));
+void jobs.recover().catch((e: unknown) => log.error('job recovery failed', { error: String(e) }));
+
 approvals.onChange((e) => {
   if (e.type === 'requested') hub.emit({ type: 'approvalRequested', approval: e.approval });
   else hub.emit({ type: 'approvalResolved', id: e.id, approved: e.approved });
@@ -91,7 +141,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { controller, tabs, approvals, audit, settings, hub, orchestrator, providers }).then(sendResponse);
+  routeRequest(req, { controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs } }).then(sendResponse);
   return true;
 });
 

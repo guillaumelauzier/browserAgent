@@ -1,21 +1,23 @@
-import { useBackground, type PageId } from '../hooks/useBackground';
+import { BROWSER_PAGES, useBackground, type PageId } from '../hooks/useBackground';
 import { Badge } from './primitives';
 
 const NAV: { id: PageId; label: string }[] = [
   { id: 'agent', label: 'Agent' },
-  { id: 'control', label: 'Control' },
-  { id: 'inspector', label: 'Inspector' },
-  { id: 'timeline', label: 'Timeline' },
+  { id: 'data', label: 'Data' },
+  { id: 'control', label: 'Browser' },
   { id: 'history', label: 'History' },
   { id: 'settings', label: 'Settings' },
 ];
 
+const isActive = (page: PageId, id: PageId) => page === id || (id === 'control' && BROWSER_PAGES.includes(page));
+
 const MODE_LABEL = { assisted: 'Assisted', supervised: 'Supervised', autonomous: 'Autonomous' } as const;
 
 export function Header() {
-  const { page, setPage, running, settings, activeTab, approvals, tasks } = useBackground();
+  const { page, setPage, running, settings, activeTab, approvals, tasks, jobs } = useBackground();
+  const jobWaiting = jobs.some((j) => j.status === 'awaiting_user' || j.status === 'awaiting_plan_approval');
   const agentBusy = tasks.some((t) => t.status === 'running' || t.status === 'interpreting' || t.status === 'planning');
-  const agentWaiting = tasks.some((t) => t.status === 'awaiting_user' || t.status === 'awaiting_plan_approval');
+  const agentWaiting = tasks.some((t) => !t.jobId && (t.status === 'awaiting_user' || t.status === 'awaiting_plan_approval'));
   const host = activeTab.origin ? new URL(activeTab.origin).host : activeTab.tab?.url?.split(':')[0] ?? 'No tab';
   return (
     <header className="app-header">
@@ -39,9 +41,17 @@ export function Header() {
       </div>
       <nav className="nav" role="tablist">
         {NAV.map((n) => (
-          <button key={n.id} type="button" role="tab" aria-selected={page === n.id} className={`nav-item ${page === n.id ? 'active' : ''}`} onClick={() => setPage(n.id)}>
+          <button
+            key={n.id}
+            type="button"
+            role="tab"
+            aria-selected={isActive(page, n.id)}
+            className={`nav-item ${isActive(page, n.id) ? 'active' : ''}`}
+            onClick={() => setPage(n.id === 'control' && BROWSER_PAGES.includes(page) ? page : n.id)}
+          >
             {n.label}
             {n.id === 'agent' && agentWaiting && <span className="nav-dot" />}
+            {n.id === 'data' && jobWaiting && <span className="nav-dot" />}
           </button>
         ))}
       </nav>

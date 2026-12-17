@@ -1,0 +1,125 @@
+import type { Plan, TaskSpec } from '../agent/types';
+import type { TableSourceRef } from '../integrations/table/types';
+
+export type ColumnRole = 'input' | 'output' | 'ignore';
+
+export interface JobColumn {
+  /** 1-based column index. */
+  index: number;
+  header: string;
+  variable: string;
+  role: ColumnRole;
+}
+
+export type JobMode = 'agent' | 'manual';
+
+/** What the user configures before starting a job over a table. */
+export interface JobConfig {
+  source: TableSourceRef;
+  /** 1-based header row; data starts below it. */
+  headerRow: number;
+  columns: JobColumn[];
+  mode: JobMode;
+  /** Agent mode: instruction applied to each row; {{variable}} marks a row input. */
+  instruction: string;
+  /** Column (1-based) recording per-row progress, or 'new' to add an "Agent status" column. */
+  statusColumn: number | 'new';
+  /** Column with the page to open for each row (manual review, LinkedIn rows). */
+  urlColumn?: number;
+  /** Column whose value identifies a row; later rows with the same value are skipped as duplicates. */
+  dedupeColumn?: number;
+  /** Replace non-empty output cells. Off by default: existing values are kept. */
+  overwrite: boolean;
+  /** Process rows that already have a "done"/"skipped" status again. */
+  reprocess: boolean;
+  /** First row (1-based) to consider; defaults to the row after the header. */
+  startRow?: number;
+  /** Process at most this many rows. */
+  maxRows?: number;
+  /** Tab the job works in. */
+  tabId?: number;
+}
+
+export type RowOutcome = 'pending' | 'running' | 'done' | 'review' | 'error' | 'skipped' | 'manual';
+
+export interface RowState {
+  outcome: RowOutcome;
+  taskId?: string;
+  note?: string;
+  at?: number;
+}
+
+export type JobStatus = 'preparing' | 'awaiting_plan_approval' | 'running' | 'awaiting_user' | 'paused' | 'completed' | 'failed' | 'stopped';
+
+export const ACTIVE_JOB_STATUSES: JobStatus[] = ['preparing', 'awaiting_plan_approval', 'running', 'awaiting_user'];
+export const TERMINAL_JOB_STATUSES: JobStatus[] = ['completed', 'failed', 'stopped'];
+
+export interface ManualEntry {
+  row: number;
+  url?: string;
+  /** Why the row is manual: LinkedIn rows are always manual (no automated reading of profiles). */
+  reason: 'manual_mode' | 'linkedin';
+  inputs: { header: string; value: string }[];
+  fields: { variable: string; header: string; current: string }[];
+  openError?: string;
+}
+
+export interface JobStats {
+  total: number;
+  done: number;
+  review: number;
+  errors: number;
+  skipped: number;
+  duplicates: number;
+  /** Rows skipped because an earlier run had already processed them. */
+  processedBefore: number;
+}
+
+export interface JobLogEntry {
+  at: number;
+  row?: number;
+  text: string;
+}
+
+export interface JobRecord {
+  id: string;
+  name: string;
+  config: JobConfig & { statusColumn: number };
+  headers: string[];
+  /** Rightmost column the job reads or writes. */
+  lastCol: number;
+  status: JobStatus;
+  spec?: TaskSpec;
+  plan?: Plan;
+  /** Rows to process, in order, and the position reached. */
+  queue: number[];
+  cursor: number;
+  rows: Record<number, RowState>;
+  current?: { row: number; taskId?: string; manual?: ManualEntry };
+  stats: JobStats;
+  consecutiveErrors: number;
+  log: JobLogEntry[];
+  createdAt: number;
+  updatedAt: number;
+  error?: string;
+}
+
+export interface JobPreview {
+  headers: string[];
+  total: number;
+  toProcess: number;
+  processedBefore: number;
+  duplicates: { row: number; of: number }[];
+  empty: number;
+  linkedin: number;
+  sample: { row: number; inputs: Record<string, string> }[];
+}
+
+/** First rows of a source, with a detected header row and suggested variable names. */
+export interface SourceInspection {
+  rows: string[][];
+  headerRow: number;
+  headers: string[];
+  variables: string[];
+  rowCount: number;
+}

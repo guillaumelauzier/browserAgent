@@ -4,6 +4,12 @@ import type { Settings, SettingsPatch } from './settings';
 import type { RiskLevel } from '../../security/policy/types';
 import type { ProviderConfigView, TaskRecord } from '../../agent/types';
 import type { ProviderConfigPatch } from '../../agent/providers/ProviderStore';
+import type { GoogleAuthStatus } from '../../integrations/google-sheets/GoogleAuth';
+import type { DriveFile, SpreadsheetInfo } from '../../integrations/google-sheets/SheetsClient';
+import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/types';
+import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../jobs/types';
+
+export type LocalTableSummary = Pick<LocalTableRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'> & { rows: number; columns: number };
 
 export type Envelope<T> = { ok: true; data: T } | { ok: false; error: ActionError };
 
@@ -34,7 +40,27 @@ export type UiRequest =
   | { type: 'deleteTask'; id: string }
   | { type: 'getProvider' }
   | { type: 'updateProvider'; patch: ProviderConfigPatch }
-  | { type: 'testProvider' };
+  | { type: 'testProvider' }
+  | { type: 'googleStatus' }
+  | { type: 'googleSetClientId'; clientId: string }
+  | { type: 'googleConnect'; browse?: boolean }
+  | { type: 'googleDisconnect' }
+  | { type: 'sheetsOpen'; url: string }
+  | { type: 'sheetsList'; query?: string }
+  | { type: 'tablesList' }
+  | { type: 'tableImport'; name: string; text: string }
+  | { type: 'tableExport'; id: string }
+  | { type: 'tableDelete'; id: string }
+  | { type: 'sourceInspect'; source: TableSourceRef }
+  | { type: 'jobPreview'; config: JobConfig }
+  | { type: 'jobCreate'; config: JobConfig }
+  | { type: 'jobApprovePlan'; id: string; approved: boolean }
+  | { type: 'jobPause'; id: string }
+  | { type: 'jobResume'; id: string }
+  | { type: 'jobStop'; id: string }
+  | { type: 'jobManual'; id: string; values?: Record<string, string>; skip?: boolean }
+  | { type: 'jobsList'; limit?: number }
+  | { type: 'jobDelete'; id: string };
 
 export interface UiResponseMap {
   executeAction: ActionResult;
@@ -58,6 +84,26 @@ export interface UiResponseMap {
   getProvider: ProviderConfigView;
   updateProvider: ProviderConfigView;
   testProvider: { latencyMs: number; reply: string };
+  googleStatus: GoogleAuthStatus;
+  googleSetClientId: GoogleAuthStatus;
+  googleConnect: GoogleAuthStatus;
+  googleDisconnect: GoogleAuthStatus;
+  sheetsOpen: SpreadsheetInfo;
+  sheetsList: DriveFile[];
+  tablesList: LocalTableSummary[];
+  tableImport: LocalTableSummary;
+  tableExport: { name: string; csv: string };
+  tableDelete: true;
+  sourceInspect: SourceInspection;
+  jobPreview: JobPreview;
+  jobCreate: JobRecord;
+  jobApprovePlan: JobRecord;
+  jobPause: JobRecord;
+  jobResume: JobRecord;
+  jobStop: JobRecord;
+  jobManual: JobRecord;
+  jobsList: JobRecord[];
+  jobDelete: true;
 }
 
 export type UiResponse<R extends UiRequest> = UiResponseMap[R['type']];
@@ -99,7 +145,8 @@ export type BackgroundEvent =
   | { type: 'approvalRequested'; approval: ApprovalRequest }
   | { type: 'approvalResolved'; id: string; approved: boolean }
   | { type: 'settingsChanged'; settings: Settings }
-  | { type: 'task'; task: TaskRecord };
+  | { type: 'task'; task: TaskRecord }
+  | { type: 'job'; job: JobRecord };
 
 /* ------------------------------------------------------------------ */
 /* Audit                                                               */
@@ -110,7 +157,7 @@ export interface AuditEntry {
   timestamp: number;
   executionId: string;
   initiator: Initiator;
-  actionType: BrowserAction['type'];
+  actionType: BrowserAction['type'] | 'tableWrite';
   /** Redacted action (typed text replaced by its length). */
   action: Record<string, unknown>;
   origin?: string;

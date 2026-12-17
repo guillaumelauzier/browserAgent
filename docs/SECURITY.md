@@ -27,9 +27,14 @@
 | `tabs` | read tab URL/title for navigation verification and the tab list | "Read your browsing history" |
 | `optional_host_permissions: <all_urls>` | requested at runtime from a user gesture in the panel: one origin (`https://example.com/*`) at a time, or all sites (`<all_urls>`, which screenshots need) | shown when requested |
 
+| `optional_permissions: identity` | Google sign-in; requested when the user clicks "Connect Google" | shown when requested |
+
+Google API hosts (`sheets.googleapis.com`, `www.googleapis.com`,
+`oauth2.googleapis.com`) are requested together with `identity`.
+
 Not requested: `cookies`, `webRequest`, `debugger`, `history`, `downloads`,
-`clipboardRead`, `<all_urls>` at install. `identity` is added in M3 for Google
-OAuth. `debugger` will only ever be an optional permission (M4).
+`clipboardRead`, `<all_urls>` at install. `debugger` will only ever be an
+optional permission (M4).
 
 ## Controls implemented (M1)
 
@@ -105,6 +110,25 @@ and `src/agent/tools/browserTools.ts`:
   and non-sensitive values, headings, extracted text and recent history.
   Values of password, one-time-code and payment fields are never read.
 
+## Google account and table data
+
+* Access tokens live only in `chrome.storage.session` (memory). They are never
+  written to disk, logged or sent to the UI. Disconnect drops the token and
+  revokes it with Google.
+* No client secret exists anywhere: client IDs are public identifiers, and
+  the web flow is the implicit flow. The web flow checks a random `state`
+  value against CSRF.
+* Least privilege: `spreadsheets` only. `drive.metadata.readonly` (names of
+  files, not contents) is requested only when the user browses Drive.
+* Writes use `valueInputOption=RAW`, so text taken from web pages cannot run
+  as a formula (for example `=IMPORTXML(...)`). CSV export prefixes cells that
+  start with `= + - @` with an apostrophe.
+* Writes are limited to the job's own output and status cells. Non-empty
+  outputs are kept unless the user enables overwriting, and every write is
+  read back and audited (without values).
+* Sheet contents are sent to the model only for agent-mode jobs, only after
+  the consent toggle, and only inside the untrusted `VALUES` block.
+
 ## Website restrictions
 
 * Never bypass CAPTCHAs, paywalls, logins, rate limits or bot-detection. If one
@@ -113,7 +137,9 @@ and `src/agent/tools/browserTools.ts`:
   for the user to read the page and enter any values manually. It does not
   read, extract or copy LinkedIn profile/contact data. Enforced in policy: all
   element actions and text extraction on `linkedin.com` are blocked for the
-  agent.
+  agent. In table jobs, any row whose URL or input is a LinkedIn link is
+  handled manually: the extension opens the profile, and the user types the
+  values. No model is involved.
 
 ## Reporting
 

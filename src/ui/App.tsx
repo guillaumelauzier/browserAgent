@@ -4,6 +4,8 @@ import { Header } from './components/Header';
 import { BackgroundProvider, useBackground } from './hooks/useBackground';
 import { AgentPage } from './pages/AgentPage';
 import { HistoryPage } from './pages/HistoryPage';
+import { DataPage } from './pages/DataPage';
+import { BrowserTabs } from './components/BrowserTabs';
 import { ControlPage } from './pages/ControlPage';
 import { InspectorPage } from './pages/InspectorPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -17,6 +19,8 @@ function Shell() {
       <main className="main">
         <AccessBanner />
         {page === 'agent' && <AgentPage />}
+        {page === 'data' && <DataPage />}
+        {(page === 'control' || page === 'inspector' || page === 'timeline') && <BrowserTabs />}
         {page === 'control' && <ControlPage />}
         {page === 'inspector' && <InspectorPage />}
         {page === 'timeline' && <TimelinePage />}

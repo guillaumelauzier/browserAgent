@@ -4,10 +4,10 @@ A Chrome (Manifest V3) extension for an AI browser agent. It understands
 instructions, operates websites through a hybrid DOM, vision and browser-control
 engine, and completes multi-step workflows under your supervision.
 
-> **Status: Milestone 2.** The browser-control engine, security baseline, side
-> panel and the natural-language agent (interpret → plan → act → verify, with
-> pause/resume/stop and plan approval) are complete and tested. Google Sheets
-> (M3), vision (M4) and workflows (M5) are designed and come next.
+> **Status: Milestone 3.** The browser-control engine, security baseline, side
+> panel, the natural-language agent, and row-by-row jobs over Google Sheets or
+> local CSV tables are complete and tested. Vision (M4) and workflows (M5) are
+> designed and come next.
 > See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Quick start
@@ -22,6 +22,13 @@ mode). Then click the toolbar icon to open the side panel. See
 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 
 ## What works today
+
+* **Tables (Google Sheets or CSV)**: map columns to inputs and outputs, then
+  run the agent on every row with one approved plan, or review each row
+  manually. Results are written back and read back to verify them, existing
+  values are kept unless you allow overwriting, progress is tracked in a status
+  column, duplicates are skipped, and jobs resume after interruptions.
+  LinkedIn rows are always manual: the profile opens and you enter the values.
 
 * **AI agent**: describe a goal in plain language. The agent turns it into a
   task spec and a plan (with conditions, loops and questions for you), then

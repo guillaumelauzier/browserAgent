@@ -12,6 +12,7 @@
   "background": { "service_worker": "background.js", "type": "module" },
   "side_panel": { "default_path": "sidepanel/index.html" },
   "permissions": ["sidePanel", "storage", "scripting", "activeTab", "tabs"],
+  "optional_permissions": ["identity"],
   "optional_host_permissions": ["<all_urls>"],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"

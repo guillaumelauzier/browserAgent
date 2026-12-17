@@ -15,7 +15,8 @@ Call submit_task exactly once. Do not invent facts that are not in the instructi
 - goal: one sentence describing the end state the user wants.
 - inputs: concrete values given by the user (URLs, names, lists, column names). Use arrays for lists.
 - constraints: explicit or clearly implied limits (sites to use, things not to change).
-- success_criteria: observable conditions that prove the task is done.`;
+- success_criteria: observable conditions that prove the task is done.
+If the instruction is a template applied to each row of a table, placeholders like {{company}} stand for per-row values: keep them as placeholders in the goal, do not invent values.`;
 
 export const PLANNER_SYSTEM = `You plan how a browser automation agent will complete a task. The agent sees one web page at a time as a list of interactive elements and can click, type, scroll, navigate, open tabs, read text, remember values and ask the user.
 Call submit_plan exactly once with 2-12 high-level steps. Step kinds:

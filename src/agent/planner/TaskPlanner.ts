@@ -112,6 +112,7 @@ export class TaskPlanner {
       `Inputs: ${JSON.stringify(spec.inputs)}`,
       spec.constraints.length ? `Constraints:\n- ${spec.constraints.join('\n- ')}` : '',
       spec.successCriteria.length ? `Success criteria:\n- ${spec.successCriteria.join('\n- ')}` : '',
+      spec.outputs?.length ? `Required outputs: the plan must remember these values (exact variable names): ${spec.outputs.join(', ')}. Placeholders like {{name}} refer to per-row input variables.` : '',
       context.activeUrl ? `Current page: ${context.activeUrl}` : '',
       context.previous ? `Previous plan (revise it):\n${outlinePlan(context.previous.steps)}` : '',
       context.feedback ? `Why it needs revising: ${context.feedback}` : '',

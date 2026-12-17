@@ -128,17 +128,59 @@ Outstanding / known gaps:
 * Prompt-injection tests cover the context boundary (unit) and the approval
   gate (e2e). A larger adversarial page corpus is still to do.
 
-## Milestone 3 — Google Sheets
+## Milestone 3 — Google Sheets ✅
 
-* OAuth via `chrome.identity` (`spreadsheets` + `drive.metadata.readonly`
-  scopes, requested incrementally).
-* Spreadsheet/worksheet picker, header detection, column → variable mapping UI.
-* Row iteration with processed-row tracking (Status column + local checkpoint),
-  single-cell and batch updates (`values:batchUpdate`) that never overwrite
-  non-empty cells unless configured.
-* Duplicate detection, resume after interruption.
-* CSV import/export as a local alternative.
-* LinkedIn rows: open profile, pause, user supplies values manually.
+Delivered:
+
+* Google sign-in with two strategies: `chrome.identity.getAuthToken` with a
+  manifest client set at build time, or `launchWebAuthFlow` with a client ID
+  entered in Settings. Scopes are incremental, and the token is held in
+  session memory only. Disconnect revokes it.
+* Sheets REST client: metadata, values and RAW `values:batchUpdate`, plus Drive
+  listing. Timeouts, retries on 429/5xx, a token refresh on 401, and clear
+  403/404 errors. Renamed worksheets are followed by ID.
+* Local tables: CSV import (RFC 4180; `,` `;` and tab delimiters; BOM), storage
+  in IndexedDB, and CSV export that guards against formula injection.
+* Data tab: pick a source (paste a Sheets link, browse Drive, or import a CSV),
+  worksheet picker, header-row detection, column → variable mapping
+  (input/output/ignore), status, URL and duplicate columns, overwrite and
+  reprocess options, row limit, preview counts.
+* `TableJobRunner`: one plan for all rows (approved once), per-row tasks,
+  manual review mode, LinkedIn rows always manual, read-back verification of
+  writes, existing values kept, status column, duplicate detection, a pause
+  after three consecutive failures, pause/resume/stop, and recovery after a
+  worker restart that settles with the row task's real state.
+* Every table write is audited (location and cell count, never values).
+* Navigation now groups Control, Inspector and Timeline under **Browser**.
+
+Test status at the end of M3:
+
+* 207 unit and integration tests pass, 40 of them new. They cover CSV, A1
+  notation, header detection, row selection and dedupe, output planning,
+  Google auth (implicit-flow parsing and the CSRF state check, caching,
+  incremental scopes, revoke), the Sheets client (with fake fetch), and job
+  runs against a real orchestrator with a scripted model.
+* 18 Playwright e2e tests pass, 2 of them new: CSV import, manual review,
+  duplicate skipping and export; and a Google Sheets agent job against a mock
+  Sheets API, from the Data tab through plan approval to verified writes.
+* Typecheck and production build are clean. The production bundle contains no
+  e2e mock code.
+
+Outstanding / known gaps:
+
+* The real Google OAuth flows are not covered by automated tests, which use a
+  test token strategy against a mock API. Both strategies need a manual check
+  with a real Google Cloud client.
+* Web-flow tokens expire after about an hour. Silent renewal needs an active
+  Google session; otherwise the job pauses with "Reconnect Google".
+* Rows run one at a time, because the orchestrator runs one task at a time.
+* Column positions are fixed when a job starts. Inserting or moving columns
+  during a job writes to the old positions. The runner re-reads each row but
+  does not re-check headers.
+* Reads are limited to 5 000 rows × 52 columns. All values are written as
+  text (RAW).
+* A job cannot be paused while it is planning (Stop works). Rejecting the plan
+  stops the job.
 
 ## Milestone 4 — Visual intelligence
 

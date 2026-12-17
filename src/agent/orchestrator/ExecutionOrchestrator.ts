@@ -15,7 +15,7 @@ import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, sanitizeUntrusted } from '../context/C
 import { isIdempotent } from '../tools/browserTools';
 import { startKeepAlive } from './keepAlive';
 import type { TaskRepository } from './TaskRepository';
-import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentLogEntry, type ModelProvider, type PlanStep, type TaskRecord } from '../types';
+import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentLogEntry, type ModelProvider, type Plan, type PlanStep, type TaskRecord, type TaskSpec } from '../types';
 
 const log = createLogger('orchestrator');
 
@@ -57,6 +57,7 @@ const MAX_LOOP_ITEMS = 500;
  */
 export class ExecutionOrchestrator {
   private readonly handles = new Map<string, RunHandle>();
+  private readonly listeners = new Set<(task: TaskRecord) => void>();
   private readonly verifier = new ResultVerifier();
   private readonly recovery = new ErrorRecoveryManager();
   private readonly now: () => number;
@@ -93,6 +94,69 @@ export class ExecutionOrchestrator {
       stats: { actions: 0, verified: 0, unverified: 0, failed: 0, modelCalls: 0 },
       createdAt: t,
       updatedAt: t,
+    };
+    if (input.tabId !== undefined) task.tabId = input.tabId;
+    await this.save(task);
+    this.launch(task.id);
+    return task;
+  }
+
+  /** Subscribes to every saved task state (used by the table job runner). */
+  onUpdate(fn: (task: TaskRecord) => void): () => void {
+    this.listeners.add(fn);
+    return () => this.listeners.delete(fn);
+  }
+
+  /** Whether a task run is in progress (only one at a time). */
+  busy(): boolean {
+    return this.handles.size > 0;
+  }
+
+  /**
+   * Interprets and plans a per-row instruction template once, so every row of
+   * a table job follows the same plan (approved once). Row values are not
+   * part of the template; they are given to each task as data.
+   */
+  async prepareTemplate(input: { instruction: string; inputs: string[]; outputs: string[]; tabId?: number; signal?: AbortSignal }): Promise<{ spec: TaskSpec; plan: Plan; modelCalls: number }> {
+    const settings = await this.d.getSettings();
+    if (!settings.privacy.allowExternalModelText) {
+      throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy) to use the agent.');
+    }
+    const provider = await this.d.getProvider();
+    let calls = 0;
+    const onCall = () => void calls++;
+    const tab = input.tabId !== undefined ? await this.d.getTab(input.tabId).catch(() => undefined) : undefined;
+    const header = `This instruction is applied to each row of a table. Per-row inputs: ${input.inputs.map((v) => `{{${v}}}`).join(', ') || '(none)'}. Values to collect per row: ${input.outputs.join(', ') || '(none)'}.`;
+    const spec = await new TaskInterpreter(provider).interpret(`${input.instruction.trim()}\n\n${header}`, { ...(tab && { activeUrl: tab.url, activeTitle: tab.title }) }, input.signal, onCall);
+    spec.inputs = Object.fromEntries(input.inputs.map((v) => [v, `{{${v}}} (per-row value)`]));
+    spec.outputs = [...input.outputs];
+    const plan = await new TaskPlanner(provider).plan(spec, { ...(tab && { activeUrl: tab.url }) }, input.signal, onCall);
+    return { spec, plan, modelCalls: calls };
+  }
+
+  /** Starts a task whose spec and plan were prepared (and approved) beforehand, with row values as variables. */
+  async startPrepared(input: { instruction: string; spec: TaskSpec; plan: Plan; variables: Record<string, unknown>; tabId?: number; jobId: string; rowLabel: string }): Promise<TaskRecord> {
+    const settings = await this.d.getSettings();
+    if (!settings.privacy.allowExternalModelText) throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy).');
+    await this.d.getProvider();
+    if (this.handles.size) throw new AgentError('INVALID_STATE', 'Another task is running. Pause or stop it first.');
+    const t = this.now();
+    const task: TaskRecord = {
+      id: newId('task_'),
+      instruction: input.instruction,
+      spec: structuredClone(input.spec),
+      plan: structuredClone(input.plan),
+      status: 'running',
+      mode: settings.executionMode,
+      variables: { ...input.variables },
+      completed: [],
+      // The row values are not logged here: history lines are shown to the model outside the untrusted block.
+      log: [{ at: t, kind: 'info', text: `${input.rowLabel}: started with the job's approved plan.` }],
+      stats: { actions: 0, verified: 0, unverified: 0, failed: 0, modelCalls: 0 },
+      createdAt: t,
+      updatedAt: t,
+      jobId: input.jobId,
+      rowLabel: input.rowLabel,
     };
     if (input.tabId !== undefined) task.tabId = input.tabId;
     await this.save(task);
@@ -542,6 +606,7 @@ export class ExecutionOrchestrator {
       notes,
     };
     if (lastExtract !== undefined) ctx.lastExtract = lastExtract;
+    if (task.spec?.outputs?.length) ctx.outputs = task.spec.outputs.map((key) => ({ key, done: task.variables[key] !== undefined && task.variables[key] !== null && task.variables[key] !== '' }));
     // Observing is not an "action" for budgets or stats.
     const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: 200 }));
     if (snap.success) {
@@ -591,6 +656,13 @@ export class ExecutionOrchestrator {
     task.updatedAt = this.now();
     await this.d.repo.put(task);
     this.d.emit(structuredClone(task));
+    for (const fn of this.listeners) {
+      try {
+        fn(structuredClone(task));
+      } catch (e) {
+        log.error('task listener failed', { error: String(e) });
+      }
+    }
   }
 }
 

@@ -61,15 +61,44 @@ If the browser restarts the background worker mid-task, the task is shown as
 paused. Resume it. If an action with side effects was in progress, you are
 asked to check the page first.
 
+## Using tables (Milestone 3)
+
+**Google setup (once).** Choose one:
+
+* *Web client (any Chromium browser).* In Google Cloud, enable the Google
+  Sheets API (and the Drive API to browse files), create an OAuth client of
+  type **Web application**, and add the redirect URI shown in **Settings →
+  Google account**, which is `https://<extension-id>.chromiumapp.org/`. Paste
+  the client ID there.
+* *Chrome client (Google Chrome).* Create an OAuth client of type **Chrome
+  extension** for your extension ID, then build with
+  `BIA_GOOGLE_CLIENT_ID=<id> npm run build`.
+
+The redirect URI and Chrome client depend on the extension ID. For an
+unpacked build, keep the `dist/` path stable, or add a `key` to the manifest.
+
+**Running a job.** Open **Data**, connect Google and paste a sheet link (or
+import a CSV), then pick the worksheet. Mark columns as *Input* or *Output*,
+choose the status, URL and duplicate columns, and click **Preview**, then
+**Start job**:
+
+* *AI agent*: write one instruction using `{{variables}}`. Outputs are filled
+  from values the agent remembers under the output variable names. Approve the
+  plan once (assisted and supervised modes).
+* *Manual review*: each row's page opens, and you type the values.
+
+Use **Pause**, **Resume** or **Stop** in the job card. **Export** on a local
+table downloads it as CSV.
+
 ## Using Milestone 1
 
-* **Control**: navigate, go back or forward, reload, open tabs, and run any
+* **Browser → Control**: navigate, go back or forward, reload, open tabs, and run any
   page action (click, type, press key, scroll, select, check, read text, wait
   for text, inspect, screenshot). Targets are semantic: role, accessible name,
   text, label, placeholder, CSS selector, or a `ref` from the Inspector.
-* **Inspector**: lists the page's interactive elements with roles, names and
+* **Browser → Inspector**: lists the page's interactive elements with roles, names and
   refs. Use **Click**, or **Use as target**, to act on one of them.
-* **Timeline**: live list of every action with risk and verification evidence.
+* **Browser → Timeline**: live list of every action with risk and verification evidence.
 * **History**: agent tasks, and the persistent IndexedDB audit log (typed text redacted).
 * **Settings**: execution mode, domain allow and block lists, granted sites,
   privacy consent.
@@ -93,12 +122,19 @@ npm run test:e2e      # builds dist-e2e/ and runs Playwright against real Chromi
   (`orchestrator.test.ts`).
 * `tests/unit/agent-*`: tool parsing, plan validation, context rendering,
   verifier, recovery, provider (fake `fetch`) and provider store.
+* `tests/unit/{table,job-rows,google}.test.ts` and `tests/integration/table-jobs.test.ts`:
+  CSV, A1 notation, headers, row selection, Google auth and the Sheets client
+  (fake `fetch`), and table jobs against a real orchestrator with a scripted model.
 * `tests/e2e`: loads the real unpacked extension into Chromium and drives it
   through the real message path (panel → service worker → content script)
   against local fixture pages served by `tests/e2e/server.mjs`. The same
   server mocks an OpenAI-compatible `/v1/chat/completions` endpoint, with
   scenarios chosen by a keyword in the instruction (`COUNTER`, `INJECTION`,
-  `SLOW`), so agent tests are deterministic and need no API key.
+  `SLOW`, `SHEETROW`), so agent tests are deterministic and need no API key.
+  It also mocks the Sheets and Drive APIs under `/mock-google/` (state set with
+  `POST /mock-google/reset`). In the `e2e` build mode, the extension uses a
+  fixed test token and these mock endpoints. That code is removed from
+  production builds.
   * The `e2e` build mode adds `host_permissions` for `127.0.0.1` and
     `localhost`. Optional permissions need a user gesture and a browser
     prompt, which automated tests cannot provide.
