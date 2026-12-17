@@ -3,11 +3,12 @@ import type { BrowserAction, ElementTarget } from '../../shared/types/actions';
 import type { ActionResult } from '../../shared/types/results';
 import type { ApprovalRequest, TimelineEntry } from '../../shared/types/messages';
 import type { Settings, SettingsPatch } from '../../shared/types/settings';
+import type { TaskRecord, TaskStatus } from '../../agent/types';
 import { LIMITS } from '../../shared/constants';
 import { request, subscribe } from '../api/client';
 import { useActiveTab, type ActiveTabState } from './useActiveTab';
 
-export type PageId = 'agent' | 'control' | 'inspector' | 'timeline' | 'audit' | 'settings';
+export type PageId = 'agent' | 'control' | 'inspector' | 'timeline' | 'history' | 'settings';
 
 interface BackgroundState {
   settings: Settings | null;
@@ -24,16 +25,35 @@ interface BackgroundState {
   updateSettings: (patch: SettingsPatch) => Promise<void>;
   resolveApproval: (id: string, approved: boolean) => Promise<void>;
   clearTimeline: () => void;
+  /** Recent tasks, newest first (kept live by background events). */
+  tasks: TaskRecord[];
+  selectedTaskId: string | null;
+  selectTask: (id: string | null) => void;
+  refreshTasks: () => void;
 }
 
 const Ctx = createContext<BackgroundState | null>(null);
+
+const LIVE: TaskStatus[] = ['interpreting', 'planning', 'awaiting_plan_approval', 'running', 'awaiting_user'];
 
 export function BackgroundProvider({ children }: { children: ReactNode }) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [timeline, setTimeline] = useState<TimelineEntry[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [running, setRunning] = useState(0);
-  const [page, setPage] = useState<PageId>('control');
+  const [page, setPage] = useState<PageId>('agent');
+  const [tasks, setTasks] = useState<TaskRecord[]>([]);
+  const [selectedTaskId, selectTask] = useState<string | null>(null);
+  const refreshTasks = useCallback(() => {
+    request({ type: 'listTasks', limit: 50 })
+      .then((list) => {
+        setTasks(list);
+        // On open, show a task that is in progress or waiting for the user.
+        const live = list.find((t) => LIVE.includes(t.status));
+        if (live) selectTask((cur) => cur ?? live.id);
+      })
+      .catch(() => undefined);
+  }, []);
   const [draftTarget, setDraftTarget] = useState<ElementTarget | null>(null);
   const activeTab = useActiveTab();
 
@@ -41,7 +61,8 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     request({ type: 'getSettings' }).then(setSettings).catch(() => undefined);
     request({ type: 'getPendingApprovals' }).then(setApprovals).catch(() => undefined);
     request({ type: 'getTimeline' }).then(setTimeline).catch(() => undefined);
-  }, []);
+    refreshTasks();
+  }, [refreshTasks]);
 
   useEffect(() => {
     loadInitial();
@@ -58,6 +79,13 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
           break;
         case 'settingsChanged':
           setSettings(e.settings);
+          break;
+        case 'task':
+          setTasks((list) => {
+            // A task we have not seen yet was just started (here or elsewhere): show it.
+            if (!list.some((t) => t.id === e.task.id) && LIVE.includes(e.task.status)) selectTask(e.task.id);
+            return [e.task, ...list.filter((t) => t.id !== e.task.id)].sort((a, b) => b.createdAt - a.createdAt);
+          });
           break;
       }
     }, loadInitial);
@@ -88,8 +116,12 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const value = useMemo<BackgroundState>(
-    () => ({ settings, timeline, approvals, activeTab, running, page, setPage, draftTarget, setDraftTarget, run, updateSettings, resolveApproval, clearTimeline: () => setTimeline([]) }),
-    [settings, timeline, approvals, activeTab, running, page, draftTarget, run, updateSettings, resolveApproval],
+    () => ({
+      settings, timeline, approvals, activeTab, running, page, setPage, draftTarget, setDraftTarget, run, updateSettings, resolveApproval,
+      clearTimeline: () => setTimeline([]),
+      tasks, selectedTaskId, selectTask, refreshTasks,
+    }),
+    [settings, timeline, approvals, activeTab, running, page, draftTarget, run, updateSettings, resolveApproval, tasks, selectedTaskId, refreshTasks],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

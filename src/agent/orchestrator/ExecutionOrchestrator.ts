@@ -1,0 +1,630 @@
+import type { BrowserAction } from '../../shared/types/actions';
+import { AgentError, type ActionResult, type PageSnapshot, type TabInfo } from '../../shared/types/results';
+import type { Settings } from '../../shared/types/settings';
+import { createLogger } from '../../shared/logging/logger';
+import { newId } from '../../shared/util/id';
+import { summarize as summarizeAction } from '../../browser/BrowserController';
+import { ActionSelector } from '../selector/ActionSelector';
+import { ErrorRecoveryManager } from '../recovery/ErrorRecoveryManager';
+import { ResultVerifier } from '../verification/ResultVerifier';
+import { TaskInterpreter } from '../interpreter/TaskInterpreter';
+import { TaskPlanner, outlinePlan } from '../planner/TaskPlanner';
+import { SUMMARY_SYSTEM } from '../prompts';
+import { requestText } from '../llm';
+import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, sanitizeUntrusted } from '../context/ContextManager';
+import { isIdempotent } from '../tools/browserTools';
+import { startKeepAlive } from './keepAlive';
+import type { TaskRepository } from './TaskRepository';
+import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentLogEntry, type ModelProvider, type PlanStep, type TaskRecord } from '../types';
+
+const log = createLogger('orchestrator');
+
+export interface OrchestratorDeps {
+  repo: TaskRepository;
+  executeAction: (action: BrowserAction) => Promise<ActionResult>;
+  getProvider: () => Promise<ModelProvider>;
+  getSettings: () => Promise<Settings>;
+  getTab: (tabId: number) => Promise<TabInfo | undefined>;
+  /** Cancels pending approvals so a stopped task does not stay blocked. */
+  cancelApprovals: () => void;
+  emit: (task: TaskRecord) => void;
+  keepAlive?: () => () => void;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
+
+/** Thrown to unwind the run loop after the task's state was updated (pause, stop, waiting for the user). */
+class Interrupt extends Error {
+  constructor(readonly reason: string) {
+    super(reason);
+  }
+}
+
+interface RunHandle {
+  abort: AbortController;
+  pause: boolean;
+  stop: boolean;
+  done: Promise<void>;
+}
+
+const MAX_LOOP_ITEMS = 500;
+
+/**
+ * Runs tasks: interpret → plan → (approval) → walk the plan, deciding one
+ * action at a time. The task record is saved before and after every action,
+ * so a task survives service-worker restarts and resumes from its last
+ * completed step. Only one task runs at a time (they share the browser).
+ */
+export class ExecutionOrchestrator {
+  private readonly handles = new Map<string, RunHandle>();
+  private readonly verifier = new ResultVerifier();
+  private readonly recovery = new ErrorRecoveryManager();
+  private readonly now: () => number;
+  private readonly sleep: (ms: number) => Promise<void>;
+
+  constructor(private readonly d: OrchestratorDeps) {
+    this.now = d.now ?? Date.now;
+    this.sleep = d.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Public API                                                     */
+  /* ------------------------------------------------------------ */
+
+  async start(input: { instruction: string; tabId?: number }): Promise<TaskRecord> {
+    const instruction = input.instruction.trim();
+    if (!instruction) throw new AgentError('INVALID_ACTION', 'Instruction is empty.');
+    if (instruction.length > 8_000) throw new AgentError('INVALID_ACTION', 'Instruction is too long (max 8000 characters).');
+    const settings = await this.d.getSettings();
+    if (!settings.privacy.allowExternalModelText) {
+      throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy) to use the agent.');
+    }
+    await this.d.getProvider(); // throws PROVIDER_NOT_CONFIGURED early
+    if (this.handles.size) throw new AgentError('INVALID_STATE', 'Another task is running. Pause or stop it first.');
+    const t = this.now();
+    const task: TaskRecord = {
+      id: newId('task_'),
+      instruction,
+      status: 'interpreting',
+      mode: settings.executionMode,
+      variables: {},
+      completed: [],
+      log: [{ at: t, kind: 'user', text: instruction }],
+      stats: { actions: 0, verified: 0, unverified: 0, failed: 0, modelCalls: 0 },
+      createdAt: t,
+      updatedAt: t,
+    };
+    if (input.tabId !== undefined) task.tabId = input.tabId;
+    await this.save(task);
+    this.launch(task.id);
+    return task;
+  }
+
+  async approvePlan(id: string, approved: boolean): Promise<TaskRecord> {
+    const task = await this.load(id);
+    if (task.status !== 'awaiting_plan_approval') throw new AgentError('INVALID_STATE', 'This task is not waiting for plan approval.');
+    delete task.pending;
+    if (!approved) {
+      task.status = 'stopped';
+      this.addLog(task, 'info', 'Plan rejected; task stopped.');
+      await this.save(task);
+      return task;
+    }
+    this.addLog(task, 'info', 'Plan approved.');
+    task.status = 'running';
+    await this.save(task);
+    this.launch(id);
+    return task;
+  }
+
+  async pause(id: string): Promise<TaskRecord> {
+    const h = this.handles.get(id);
+    if (h) {
+      // The run loop owns the record while running; it saves the paused state at its next checkpoint.
+      h.pause = true;
+      return this.load(id);
+    }
+    const task = await this.load(id);
+    if (!ACTIVE_STATUSES.includes(task.status)) throw new AgentError('INVALID_STATE', `Cannot pause a task that is ${task.status}.`);
+    task.status = 'paused';
+    await this.save(task);
+    return task;
+  }
+
+  async resume(id: string): Promise<TaskRecord> {
+    const task = await this.load(id);
+    if (task.status !== 'paused') throw new AgentError('INVALID_STATE', `Cannot resume a task that is ${task.status}.`);
+    if (this.handles.size && !this.handles.has(id)) throw new AgentError('INVALID_STATE', 'Another task is running.');
+    if (task.inFlight) {
+      if (!task.inFlight.idempotent) {
+        task.status = 'awaiting_user';
+        task.pending = {
+          kind: 'uncertain_resume',
+          description: `"${task.inFlight.summary}" was in progress when the task was interrupted, so it may or may not have happened. Check the page, then continue (I will look at the page before acting) or stop.`,
+        };
+        await this.save(task);
+        return task;
+      }
+      this.addLog(task, 'info', `"${task.inFlight.summary}" may not have finished before the interruption; it is safe to repeat.`);
+      delete task.inFlight;
+    }
+    delete task.error;
+    task.status = 'running';
+    this.addLog(task, 'info', 'Resumed.');
+    await this.save(task);
+    this.launch(id);
+    return task;
+  }
+
+  /** Answer a question, or confirm continuing after an uncertain interruption ("continue"). */
+  async answer(id: string, text: string): Promise<TaskRecord> {
+    const task = await this.load(id);
+    const pending = task.pending;
+    if (task.status !== 'awaiting_user' || !pending || pending.kind === 'plan_approval') throw new AgentError('INVALID_STATE', 'This task is not waiting for an answer.');
+    const answer = text.trim().slice(0, 4_000);
+    if (!answer) throw new AgentError('INVALID_ACTION', 'Answer is empty.');
+    if (pending.kind === 'uncertain_resume') {
+      if (task.inFlight) this.addLog(task, 'user', `Confirmed: continue after "${task.inFlight.summary}" (outcome unknown). ${answer}`);
+      this.addLog(task, 'info', 'The outcome of the interrupted action is unknown. Check the page before repeating anything.', task.currentStepKey);
+      delete task.inFlight;
+    } else {
+      this.addLog(task, 'user', `Q: ${pending.question}\nA: ${answer}`, pending.stepKey ?? task.currentStepKey);
+      if (pending.listFor) {
+        if (/^\s*skip\s*$/i.test(answer)) task.completed.push(pending.listFor.loopKey);
+        else task.variables[pending.listFor.variable] = answer.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+      } else if (pending.stepKey) {
+        // A plan-level ask_user step: the answer completes it.
+        const stepId = pending.stepKey.split('/').pop()!.replace(/\[\d+\]$/, '');
+        task.variables[`answer_${stepId}`] = answer;
+        if (!task.completed.includes(pending.stepKey)) task.completed.push(pending.stepKey);
+      }
+    }
+    delete task.pending;
+    delete task.error;
+    task.status = 'running';
+    await this.save(task);
+    this.launch(id);
+    return task;
+  }
+
+  async stop(id: string): Promise<TaskRecord> {
+    const h = this.handles.get(id);
+    if (h) {
+      h.stop = true;
+      h.abort.abort();
+      this.d.cancelApprovals();
+      await h.done;
+      return this.load(id);
+    }
+    const task = await this.load(id);
+    if (TERMINAL_STATUSES.includes(task.status)) return task;
+    task.status = 'stopped';
+    delete task.pending;
+    this.addLog(task, 'info', 'Stopped by user.');
+    await this.save(task);
+    return task;
+  }
+
+  async get(id: string): Promise<TaskRecord> {
+    return this.load(id);
+  }
+
+  list(limit?: number): Promise<TaskRecord[]> {
+    return this.d.repo.list(limit);
+  }
+
+  async remove(id: string): Promise<void> {
+    if (this.handles.has(id)) throw new AgentError('INVALID_STATE', 'Stop the task before deleting it.');
+    await this.d.repo.delete(id);
+  }
+
+  /** Called when the service worker starts: tasks that were mid-run are paused, never silently restarted. */
+  async recover(): Promise<string[]> {
+    const ids: string[] = [];
+    for (const task of await this.d.repo.list(200)) {
+      if (!ACTIVE_STATUSES.includes(task.status) || this.handles.has(task.id)) continue;
+      task.status = 'paused';
+      task.error = 'Interrupted: the browser restarted the extension’s background worker. Press Resume to continue.';
+      this.addLog(task, 'error', task.error);
+      await this.save(task);
+      ids.push(task.id);
+    }
+    if (ids.length) log.info('recovered interrupted tasks', { count: ids.length });
+    return ids;
+  }
+
+  /** For tests: resolves when the task's current run finishes. */
+  async idle(id: string): Promise<void> {
+    await this.handles.get(id)?.done;
+  }
+
+  /* ------------------------------------------------------------ */
+  /* Run loop                                                       */
+  /* ------------------------------------------------------------ */
+
+  private launch(id: string): void {
+    if (this.handles.has(id)) return;
+    const handle: RunHandle = { abort: new AbortController(), pause: false, stop: false, done: Promise.resolve() };
+    this.handles.set(id, handle);
+    handle.done = this.run(id, handle).finally(() => this.handles.delete(id));
+  }
+
+  private async run(id: string, h: RunHandle): Promise<void> {
+    const stopKeepAlive = (this.d.keepAlive ?? startKeepAlive)();
+    let task = await this.load(id);
+    try {
+      const provider = await this.d.getProvider();
+      const onCall = () => {
+        task.stats.modelCalls++;
+      };
+      if (!task.spec) {
+        task.status = 'interpreting';
+        await this.save(task);
+        const tab = task.tabId !== undefined ? await this.d.getTab(task.tabId).catch(() => undefined) : undefined;
+        task.spec = await new TaskInterpreter(provider).interpret(task.instruction, { ...(tab && { activeUrl: tab.url, activeTitle: tab.title }) }, h.abort.signal, onCall);
+        task.variables = { ...task.spec.inputs, ...task.variables };
+        this.addLog(task, 'thought', `Goal: ${task.spec.goal}`);
+        await this.save(task);
+      }
+      this.checkSignals(task, h);
+      if (!task.plan) {
+        task.status = 'planning';
+        await this.save(task);
+        const tab = task.tabId !== undefined ? await this.d.getTab(task.tabId).catch(() => undefined) : undefined;
+        task.plan = await new TaskPlanner(provider).plan(task.spec, { ...(tab && { activeUrl: tab.url }) }, h.abort.signal, onCall);
+        this.addLog(task, 'plan', outlinePlan(task.plan.steps));
+        if (task.mode !== 'autonomous') {
+          task.status = 'awaiting_plan_approval';
+          task.pending = { kind: 'plan_approval' };
+          await this.save(task);
+          return;
+        }
+      }
+      task.status = 'running';
+      await this.save(task);
+
+      const selector = new ActionSelector(provider);
+      await this.execSteps(task, task.plan.steps, '', { provider, selector, h, onCall });
+
+      delete task.currentStepKey;
+      delete task.currentStepDescription;
+      task.summary = await this.summarize(task, provider, h.abort.signal).catch((e: unknown) => {
+        log.warn('summary failed', { error: String(e) });
+        return this.fallbackSummary(task);
+      });
+      this.addLog(task, 'summary', task.summary);
+      task.status = 'completed';
+    } catch (err) {
+      if (err instanceof Interrupt) {
+        // State already updated by whoever interrupted.
+      } else if (h.stop) {
+        task.status = 'stopped';
+        delete task.pending;
+        this.addLog(task, 'info', 'Stopped by user.');
+      } else if (err instanceof AgentError && (err.code === 'MODEL_ERROR' || err.code === 'PROVIDER_NOT_CONFIGURED')) {
+        // Recoverable: fix the provider (key, network) and resume.
+        task.status = 'paused';
+        task.error = err.message;
+        this.addLog(task, 'error', `${err.message} The task is paused; fix the issue and press Resume.`);
+      } else {
+        task.status = 'failed';
+        task.error = err instanceof Error ? err.message : String(err);
+        this.addLog(task, 'error', task.error);
+        log.error('task failed', { id, error: task.error });
+      }
+    } finally {
+      stopKeepAlive();
+      await this.save(task).catch((e: unknown) => log.error('final save failed', { error: String(e) }));
+    }
+  }
+
+  private checkSignals(task: TaskRecord, h: RunHandle): void {
+    if (h.stop) {
+      task.status = 'stopped';
+      delete task.pending;
+      this.addLog(task, 'info', 'Stopped by user.');
+      throw new Interrupt('stopped');
+    }
+    if (h.pause) {
+      task.status = 'paused';
+      this.addLog(task, 'info', 'Paused.');
+      throw new Interrupt('paused');
+    }
+  }
+
+  private async waitForUser(task: TaskRecord, question: string, stepKey?: string, listFor?: { variable: string; loopKey: string }): Promise<never> {
+    task.status = 'awaiting_user';
+    task.pending = { kind: 'question', question, ...(stepKey && { stepKey }), ...(listFor && { listFor }) };
+    this.addLog(task, 'thought', `Asking the user: ${question}`, task.currentStepKey);
+    await this.save(task);
+    throw new Interrupt('awaiting_user');
+  }
+
+  private async execSteps(task: TaskRecord, steps: PlanStep[], prefix: string, rt: Runtime): Promise<void> {
+    for (const step of steps) {
+      const key = `${prefix}${step.id}`;
+      if (task.completed.includes(key)) continue;
+      this.checkSignals(task, rt.h);
+      task.currentStepKey = key;
+      task.currentStepDescription = step.description;
+      await this.save(task);
+
+      switch (step.kind) {
+        case 'subgoal':
+          await this.runStep(task, key, step.description, 'act', rt);
+          break;
+        case 'ask_user':
+          await this.waitForUser(task, step.question, key);
+          break;
+        case 'condition': {
+          const memo = `__cond:${key}`;
+          if (typeof task.variables[memo] !== 'boolean') {
+            task.variables[memo] = await this.runStep(task, key, step.when, 'condition', rt);
+            await this.save(task);
+          }
+          const branch = task.variables[memo] ? step.then : step.else ?? [];
+          this.addLog(task, 'info', `Condition "${step.when}" → ${task.variables[memo] ? 'yes' : 'no'}`, key);
+          await this.execSteps(task, branch, `${key}/`, rt);
+          break;
+        }
+        case 'loop': {
+          const items = task.variables[step.over] ?? task.spec?.inputs[step.over];
+          if (!Array.isArray(items)) {
+            await this.waitForUser(task, `Step "${step.description}" needs a list called "${step.over}", but none was collected. Provide the items (one per line), or reply "skip".`, undefined, {
+              variable: step.over,
+              loopKey: key,
+            });
+          }
+          const list = (items as unknown[]).slice(0, MAX_LOOP_ITEMS);
+          for (let i = 0; i < list.length; i++) {
+            const iterKey = `${key}[${i}]`;
+            if (task.completed.includes(iterKey)) continue;
+            this.checkSignals(task, rt.h);
+            task.variables[step.as] = list[i];
+            task.variables[`${step.as}_index`] = i;
+            this.addLog(task, 'info', `${step.description}: item ${i + 1} of ${list.length}`, iterKey);
+            await this.execSteps(task, step.body, `${iterKey}/`, rt);
+            task.completed.push(iterKey);
+            await this.save(task);
+          }
+          break;
+        }
+      }
+      task.completed.push(key);
+      await this.save(task);
+    }
+  }
+
+  /**
+   * Agent loop for one step: observe → decide → act → record, until the
+   * model declares the step done (and the verifier agrees), asks the user,
+   * or a budget is exhausted.
+   */
+  private async runStep(task: TaskRecord, key: string, description: string, kind: 'act' | 'condition', rt: Runtime): Promise<boolean> {
+    const settings = await this.d.getSettings();
+    const stepResults: ActionResult[] = [];
+    const notes: string[] = [];
+    let lastExtract: string | undefined;
+    let decisions = 0;
+    let consecutiveFailures = 0;
+    let rejectedDone = false;
+    let actionsSinceReject = 0;
+
+    for (;;) {
+      this.checkSignals(task, rt.h);
+      if (++decisions > settings.agent.maxDecisionsPerStep) {
+        await this.waitForUser(task, `I have taken ${settings.agent.maxDecisionsPerStep} decisions on "${description}" without finishing. Give me guidance, or stop the task.`);
+      }
+      if (task.stats.actions >= settings.agent.maxActionsPerTask) {
+        // Pause rather than fail: the user can raise the limit (Settings → Agent limits) and resume.
+        task.status = 'paused';
+        task.error = `Paused after ${task.stats.actions} actions: the per-task limit was reached. Raise it in Settings → Agent limits, then Resume, or stop the task.`;
+        this.addLog(task, 'error', task.error, key);
+        throw new Interrupt('paused');
+      }
+
+      const ctx = await this.buildContext(task, description, kind, notes.slice(-4), lastExtract);
+      const decision = await rt.selector.decide(ctx, rt.h.abort.signal, rt.onCall);
+      this.checkSignals(task, rt.h);
+
+      switch (decision.kind) {
+        case 'remember':
+          task.variables[decision.key] = decision.value;
+          this.addLog(task, 'thought', `Remembered ${decision.key} = ${clip(JSON.stringify(decision.value), 200)}`, key);
+          await this.save(task);
+          continue;
+        case 'ask_user':
+          await this.waitForUser(task, decision.question);
+          continue;
+        case 'give_up':
+          await this.waitForUser(task, `I could not complete "${description}": ${decision.reason} Reply with guidance to try again, or stop the task.`);
+          continue;
+        case 'condition_result':
+          if (kind === 'condition') {
+            this.addLog(task, 'thought', `${decision.result ? 'Yes' : 'No'}: ${decision.evidence}`, key);
+            return decision.result;
+          }
+          notes.push('evaluate_condition is only for condition steps.');
+          continue;
+        case 'step_done': {
+          const verdict = this.verifier.verifyStep(decision.evidence, stepResults);
+          if (verdict.satisfied) {
+            this.addLog(task, 'thought', `Step done: ${decision.evidence}`, key);
+            return true;
+          }
+          if (rejectedDone && actionsSinceReject === 0) {
+            this.addLog(task, 'thought', `Step accepted on the model's evidence only (UNVERIFIED): ${decision.evidence}`, key);
+            return true;
+          }
+          rejectedDone = true;
+          actionsSinceReject = 0;
+          notes.push(`Your step_done was not accepted: ${verdict.reason}`);
+          continue;
+        }
+        case 'action': {
+          const action = this.bindTab(task, decision.action);
+          if (decision.reason) this.addLog(task, 'thought', decision.reason, key);
+          let attempt = 1;
+          for (;;) {
+            const result = await this.perform(task, key, action);
+            stepResults.push(result);
+            actionsSinceReject++;
+            consecutiveFailures = result.success ? 0 : consecutiveFailures + 1;
+            if (result.success && action.type === 'extractText') lastExtract = (result.result as { text?: string } | undefined)?.text ?? '';
+            if (result.success && action.type === 'listTabs') lastExtract = JSON.stringify((result.result as TabInfo[]).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active })));
+            const rec = this.recovery.decide(result, { attempt, consecutiveFailures });
+            if (!rec) break;
+            if (rec.kind === 'retry') {
+              this.checkSignals(task, rt.h);
+              await this.sleep(rec.delayMs);
+              attempt++;
+              continue;
+            }
+            if (rec.kind === 'reselect') {
+              notes.push(rec.note);
+              break;
+            }
+            if (rec.kind === 'ask_user') await this.waitForUser(task, rec.question);
+            throw new AgentError('INVALID_STATE', rec.kind === 'abort' ? rec.reason : 'Unrecoverable error.');
+          }
+          continue;
+        }
+      }
+    }
+  }
+
+  private bindTab(task: TaskRecord, action: BrowserAction): BrowserAction {
+    if (action.tabId !== undefined || action.type === 'openTab' || action.type === 'listTabs' || task.tabId === undefined) return action;
+    return { ...action, tabId: task.tabId };
+  }
+
+  /** Executes one action with a checkpoint around it. */
+  private async perform(task: TaskRecord, key: string, action: BrowserAction): Promise<ActionResult> {
+    const summary = summarizeAction(action);
+    task.inFlight = { stepKey: key, action, idempotent: isIdempotent(action), startedAt: this.now(), summary };
+    this.addLog(task, 'action', summary, key);
+    await this.save(task);
+
+    const result = await this.d.executeAction(action);
+
+    delete task.inFlight;
+    task.stats.actions++;
+    if (!result.success) task.stats.failed++;
+    else if (result.verification.status === 'verified') task.stats.verified++;
+    else if (result.verification.status !== 'not_applicable') task.stats.unverified++;
+    if (result.success && (action.type === 'openTab' || action.type === 'switchTab')) {
+      const id = (result.result as { id?: number } | undefined)?.id;
+      if (typeof id === 'number') task.tabId = id;
+    }
+    const url = (result.result as { url?: string } | undefined)?.url;
+    if (typeof url === 'string') task.currentUrl = url;
+    const entry: AgentLogEntry = {
+      at: this.now(),
+      kind: 'result',
+      stepKey: key,
+      text: describeResult(result),
+      outcome: { success: result.success, verification: result.verification.status, ...(result.error && { errorCode: result.error.code }) },
+    };
+    task.log.push(entry);
+    await this.save(task);
+    return result;
+  }
+
+  private async buildContext(task: TaskRecord, description: string, kind: 'act' | 'condition', notes: string[], lastExtract?: string): Promise<AgentContext> {
+    const ctx: AgentContext = {
+      goal: task.spec?.goal ?? task.instruction,
+      constraints: task.spec?.constraints ?? [],
+      planOutline: task.plan ? outlinePlan(task.plan.steps) : '',
+      currentStep: `[${task.currentStepKey ?? ''}] ${description}`,
+      stepKind: kind,
+      variables: Object.fromEntries(Object.entries(task.variables).filter(([k]) => !k.startsWith('__'))),
+      history: task.log.filter((e) => e.kind !== 'plan' && e.kind !== 'summary').slice(-14).map(historyLine),
+      notes,
+    };
+    if (lastExtract !== undefined) ctx.lastExtract = lastExtract;
+    // Observing is not an "action" for budgets or stats.
+    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: 200 }));
+    if (snap.success) {
+      const p = snap.result as PageSnapshot;
+      ctx.page = { url: p.url, title: p.title, elements: p.elements, headings: p.headings, truncated: p.truncated, frames: p.frames };
+      task.currentUrl = p.url;
+    } else {
+      ctx.pageError = `${snap.error?.code}: ${snap.error?.message}`;
+    }
+    return ctx;
+  }
+
+  private async summarize(task: TaskRecord, provider: ModelProvider, signal: AbortSignal): Promise<string> {
+    const lines = task.log.filter((e) => e.kind !== 'plan').slice(-80).map(historyLine);
+    const vars = Object.fromEntries(Object.entries(task.variables).filter(([k]) => !k.startsWith('__')));
+    const content = [
+      `Instruction: ${task.instruction}`,
+      `Goal: ${task.spec?.goal ?? ''}`,
+      `Action log:\n${UNTRUSTED_OPEN}\n${sanitizeUntrusted(lines.join('\n'))}\n${UNTRUSTED_CLOSE}`,
+      `Remembered values:\n${UNTRUSTED_OPEN}\n${sanitizeUntrusted(clip(JSON.stringify(vars), 4000))}\n${UNTRUSTED_CLOSE}`,
+    ].join('\n\n');
+    task.stats.modelCalls++;
+    const text = await requestText(provider, [{ role: 'system', content: SUMMARY_SYSTEM }, { role: 'user', content }], signal);
+    return text || this.fallbackSummary(task);
+  }
+
+  private fallbackSummary(task: TaskRecord): string {
+    const s = task.stats;
+    return `Completed ${task.completed.length} plan step(s) with ${s.actions} action(s): ${s.verified} verified, ${s.unverified} without observable confirmation, ${s.failed} failed.`;
+  }
+
+  /* ------------------------------------------------------------ */
+
+  private addLog(task: TaskRecord, kind: AgentLogEntry['kind'], text: string, stepKey?: string): void {
+    const e: AgentLogEntry = { at: this.now(), kind, text };
+    if (stepKey) e.stepKey = stepKey;
+    task.log.push(e);
+  }
+
+  private async load(id: string): Promise<TaskRecord> {
+    const t = await this.d.repo.get(id);
+    if (!t) throw new AgentError('TASK_NOT_FOUND', `Task ${id} not found.`);
+    return t;
+  }
+
+  private async save(task: TaskRecord): Promise<void> {
+    task.updatedAt = this.now();
+    await this.d.repo.put(task);
+    this.d.emit(structuredClone(task));
+  }
+}
+
+interface Runtime {
+  provider: ModelProvider;
+  selector: ActionSelector;
+  h: RunHandle;
+  onCall: () => void;
+}
+
+const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+
+export function describeResult(r: ActionResult): string {
+  if (!r.success) return `FAILED (${r.error?.code}): ${r.error?.message ?? ''}`;
+  const v = r.verification;
+  const target = r.target ? ` on ${r.target.role} "${r.target.name || r.target.text || r.target.tag}"` : '';
+  const tag = v.status === 'verified' ? 'VERIFIED' : v.status === 'not_applicable' ? 'DONE' : v.status === 'failed' ? 'VERIFICATION FAILED' : 'UNVERIFIED (no visible change)';
+  let extra = '';
+  if (r.action.type === 'extractText') extra = ` (${((r.result as { text?: string } | undefined)?.text ?? '').length} chars read)`;
+  return `${tag}${target}${v.evidence.length ? `: ${v.evidence.join('; ')}` : ''}${extra}`;
+}
+
+function historyLine(e: AgentLogEntry): string {
+  const step = e.stepKey ? `[${e.stepKey}] ` : '';
+  switch (e.kind) {
+    case 'action':
+      return `${step}ACTION ${e.text}`;
+    case 'result':
+      return `${step}  → ${e.text}`;
+    case 'user':
+      return `${step}USER: ${e.text}`;
+    case 'error':
+      return `${step}ERROR: ${e.text}`;
+    default:
+      return `${step}${e.text}`;
+  }
+}

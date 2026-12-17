@@ -1,4 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
+import { useBackground } from '../hooks/useBackground';
+import { TaskRow } from './AgentPage';
+import { isTerminal } from '../components/agent/status';
 import type { AuditEntry } from '../../shared/types/messages';
 import { request } from '../api/client';
 import { Badge, Button, Card, Empty } from '../components/primitives';
@@ -6,8 +9,28 @@ import { formatTime, riskTone } from '../components/format';
 
 const OUTCOME_TONE = { success: 'success', failure: 'danger', blocked: 'danger', rejected: 'warning' } as const;
 
-/** Persistent audit trail (IndexedDB). Typed text is stored only as a length. */
-export function AuditPage() {
+function TaskHistory() {
+  const { tasks, refreshTasks } = useBackground();
+  return (
+    <Card title="Tasks" actions={<Button size="sm" variant="ghost" onClick={refreshTasks}>Refresh</Button>}>
+      {tasks.length === 0 && <Empty title="No tasks">Agent tasks are kept on this device so you can review or resume them.</Empty>}
+      {tasks.length > 0 && (
+        <ul className="task-list">
+          {tasks.map((t) => (
+            <TaskRow
+              key={t.id}
+              task={t}
+              onDelete={isTerminal(t) || t.status === 'paused' ? () => void request({ type: 'deleteTask', id: t.id }).then(refreshTasks) : undefined}
+            />
+          ))}
+        </ul>
+      )}
+    </Card>
+  );
+}
+
+/** Task history and the persistent audit trail (IndexedDB). Typed text is stored only as a length. */
+export function HistoryPage() {
   const [entries, setEntries] = useState<AuditEntry[] | null>(null);
   const load = useCallback(() => {
     request({ type: 'getAuditLog', limit: 200 }).then(setEntries).catch(() => setEntries([]));
@@ -16,6 +39,7 @@ export function AuditPage() {
 
   return (
     <div className="page">
+      <TaskHistory />
       <Card
         title="Audit log"
         actions={

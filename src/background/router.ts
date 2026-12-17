@@ -4,6 +4,9 @@ import type { ApprovalManager } from '../security/approval/ApprovalManager';
 import type { AuditLog } from '../security/audit/AuditLog';
 import type { SettingsStore } from '../storage/settings/SettingsStore';
 import type { EventHub } from './EventHub';
+import type { ExecutionOrchestrator } from '../agent/orchestrator/ExecutionOrchestrator';
+import type { ProviderStore } from '../agent/providers/ProviderStore';
+import { createProvider, testProvider } from '../agent/providers/providerFactory';
 import { AgentError, toActionError } from '../shared/types/results';
 import type { Envelope, UiRequest } from '../shared/types/messages';
 
@@ -14,6 +17,8 @@ export interface RouterDeps {
   audit: AuditLog;
   settings: SettingsStore;
   hub: EventHub;
+  orchestrator: ExecutionOrchestrator;
+  providers: ProviderStore;
 }
 
 /** Handles side-panel requests. Pure dispatch: all behaviour lives in the injected services. */
@@ -50,6 +55,31 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
       return true;
     case 'getTimeline':
       return d.hub.timeline();
+    case 'startTask':
+      return d.orchestrator.start({ instruction: req.instruction, ...(req.tabId !== undefined && { tabId: req.tabId }) });
+    case 'approvePlan':
+      return d.orchestrator.approvePlan(req.id, req.approved);
+    case 'pauseTask':
+      return d.orchestrator.pause(req.id);
+    case 'resumeTask':
+      return d.orchestrator.resume(req.id);
+    case 'stopTask':
+      return d.orchestrator.stop(req.id);
+    case 'answerTask':
+      return d.orchestrator.answer(req.id, req.text);
+    case 'listTasks':
+      return d.orchestrator.list(req.limit);
+    case 'getTask':
+      return d.orchestrator.get(req.id);
+    case 'deleteTask':
+      await d.orchestrator.remove(req.id);
+      return true;
+    case 'getProvider':
+      return d.providers.view();
+    case 'updateProvider':
+      return d.providers.update(req.patch);
+    case 'testProvider':
+      return testProvider(await createProvider(d.providers));
     default:
       throw new AgentError('INVALID_ACTION', `Unknown request ${(req as { type?: string }).type}`);
   }

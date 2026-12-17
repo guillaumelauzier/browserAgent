@@ -4,7 +4,7 @@ import type { PageSnapshot } from '../../src/shared/types/results';
 test.describe('browser control (real extension, real Chromium)', () => {
   test('service worker boots and the side panel renders', async ({ panel }) => {
     await expect(panel.getByText('Browser Agent')).toBeVisible();
-    await expect(panel.getByRole('tab', { name: 'Control' })).toHaveAttribute('aria-selected', 'true');
+    await expect(panel.getByRole('tab', { name: 'Agent' })).toHaveAttribute('aria-selected', 'true');
   });
 
   test('snapshot lists interactive elements with roles, names and refs', async ({ exec, openFixture }) => {

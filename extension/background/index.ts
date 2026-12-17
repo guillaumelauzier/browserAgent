@@ -14,6 +14,10 @@ import { IndexedDbAuditLog } from '../../src/security/audit/AuditLog';
 import { openDatabase } from '../../src/storage/indexeddb/db';
 import { SettingsStore, chromeLocalArea } from '../../src/storage/settings/SettingsStore';
 import { createLogger } from '../../src/shared/logging/logger';
+import { ExecutionOrchestrator } from '../../src/agent/orchestrator/ExecutionOrchestrator';
+import { IndexedDbTaskRepository } from '../../src/agent/orchestrator/TaskRepository';
+import { ProviderStore } from '../../src/agent/providers/ProviderStore';
+import { createProvider } from '../../src/agent/providers/providerFactory';
 import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages';
 
 const log = createLogger('background');
@@ -43,6 +47,19 @@ const controller = new BrowserController({
   getSettings: () => settings.get(),
   emit: (entry) => hub.emit({ type: 'timeline', entry }),
 });
+
+const providers = new ProviderStore(chromeLocalArea());
+const orchestrator = new ExecutionOrchestrator({
+  repo: new IndexedDbTaskRepository(getDb),
+  executeAction: (action) => controller.executeAction(action, { initiator: 'agent' }),
+  getProvider: () => createProvider(providers),
+  getSettings: () => settings.get(),
+  getTab: (tabId) => tabs.get(tabId).catch(() => undefined),
+  cancelApprovals: () => approvals.cancelAll(),
+  emit: (task) => hub.emit({ type: 'task', task }),
+});
+// Tasks that were running when the worker was last terminated become paused (never auto-restarted).
+void orchestrator.recover().catch((e: unknown) => log.error('task recovery failed', { error: String(e) }));
 
 approvals.onChange((e) => {
   if (e.type === 'requested') hub.emit({ type: 'approvalRequested', approval: e.approval });
@@ -74,7 +91,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { controller, tabs, approvals, audit, settings, hub }).then(sendResponse);
+  routeRequest(req, { controller, tabs, approvals, audit, settings, hub, orchestrator, providers }).then(sendResponse);
   return true;
 });
 

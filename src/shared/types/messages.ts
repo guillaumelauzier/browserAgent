@@ -2,6 +2,8 @@ import type { BrowserAction, ElementTarget, PageAction, WaitCondition } from './
 import type { ActionError, ActionResult, PageChangeSummary, PageSnapshot, ResolvedElement, TabInfo, Verification } from './results';
 import type { Settings, SettingsPatch } from './settings';
 import type { RiskLevel } from '../../security/policy/types';
+import type { ProviderConfigView, TaskRecord } from '../../agent/types';
+import type { ProviderConfigPatch } from '../../agent/providers/ProviderStore';
 
 export type Envelope<T> = { ok: true; data: T } | { ok: false; error: ActionError };
 
@@ -20,7 +22,19 @@ export type UiRequest =
   | { type: 'getPendingApprovals' }
   | { type: 'getAuditLog'; limit?: number }
   | { type: 'clearAuditLog' }
-  | { type: 'getTimeline' };
+  | { type: 'getTimeline' }
+  | { type: 'startTask'; instruction: string; tabId?: number }
+  | { type: 'approvePlan'; id: string; approved: boolean }
+  | { type: 'pauseTask'; id: string }
+  | { type: 'resumeTask'; id: string }
+  | { type: 'stopTask'; id: string }
+  | { type: 'answerTask'; id: string; text: string }
+  | { type: 'listTasks'; limit?: number }
+  | { type: 'getTask'; id: string }
+  | { type: 'deleteTask'; id: string }
+  | { type: 'getProvider' }
+  | { type: 'updateProvider'; patch: ProviderConfigPatch }
+  | { type: 'testProvider' };
 
 export interface UiResponseMap {
   executeAction: ActionResult;
@@ -32,6 +46,18 @@ export interface UiResponseMap {
   getAuditLog: AuditEntry[];
   clearAuditLog: true;
   getTimeline: TimelineEntry[];
+  startTask: TaskRecord;
+  approvePlan: TaskRecord;
+  pauseTask: TaskRecord;
+  resumeTask: TaskRecord;
+  stopTask: TaskRecord;
+  answerTask: TaskRecord;
+  listTasks: TaskRecord[];
+  getTask: TaskRecord;
+  deleteTask: true;
+  getProvider: ProviderConfigView;
+  updateProvider: ProviderConfigView;
+  testProvider: { latencyMs: number; reply: string };
 }
 
 export type UiResponse<R extends UiRequest> = UiResponseMap[R['type']];
@@ -72,7 +98,8 @@ export type BackgroundEvent =
   | { type: 'timeline'; entry: TimelineEntry }
   | { type: 'approvalRequested'; approval: ApprovalRequest }
   | { type: 'approvalResolved'; id: string; approved: boolean }
-  | { type: 'settingsChanged'; settings: Settings };
+  | { type: 'settingsChanged'; settings: Settings }
+  | { type: 'task'; task: TaskRecord };
 
 /* ------------------------------------------------------------------ */
 /* Audit                                                               */

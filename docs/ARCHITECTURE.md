@@ -26,7 +26,7 @@ layout follows the brief's suggested structure with two deliberate deviations:
 │   - timeline           +msg   - TabManager / Navigation         │
 │   - approvals                 - SecurityPolicy / Approvals      │
 │   - settings                  - AuditLog (IndexedDB)            │
-│                               - (M2) Agent orchestrator         │
+│                               - Agent orchestrator              │
 │                                     │ chrome.tabs.sendMessage   │
 │                                     ▼                           │
 │                         Content script (per tab, on demand)     │
@@ -129,7 +129,7 @@ src/
   storage/
     indexeddb/db.ts                   (tiny promise wrapper, no deps)
     settings/SettingsStore.ts         (chrome.storage.local)
-  agent/       (M2)  interfaces: TaskInterpreter, TaskPlanner, Orchestrator, ...
+  agent/             interpreter, planner, selector, context, tools, verifier, recovery, orchestrator, providers
   vision/      (M4)  interfaces: VisionProvider, OcrProvider
   workflows/   (M5)  interfaces: WorkflowDefinition, WorkflowEngine
   integrations/google-sheets (M3) interfaces: SheetsClient, ColumnMapping
@@ -221,38 +221,92 @@ named "Delete account"), so the pipeline first calls `content.resolve(target)`
 
 All messages are discriminated unions in `src/shared/types/messages.ts`.
 
-## 6. Agent intelligence (Milestone 2 design)
+## 6. Agent intelligence (Milestone 2)
 
 ```
-User instruction
-  → TaskInterpreter   (LLM: instruction → TaskSpec: goal, inputs, constraints)
-  → TaskPlanner       (LLM: TaskSpec → Plan: steps with conditions/loops)
-  → ExecutionOrchestrator loop, per step:
-       ContextManager.build()  (goal, plan, step, compact page snapshot, history)
-       ActionSelector          (LLM tool-call → one BrowserAction | done | ask_user)
-       BrowserController.executeAction()
-       ResultVerifier          (did the step's postcondition hold?)
-       ErrorRecoveryManager    (retry idempotent / re-snapshot / replan / ask user)
-       Checkpoint to IndexedDB
-  → Summary (only claims backed by verified results)
+User instruction (trusted)
+  → TaskInterpreter   LLM tool call submit_task → TaskSpec {goal, inputs, constraints, successCriteria}
+  → TaskPlanner       LLM tool call submit_plan → Plan (subgoal | condition | loop | ask_user), validated
+  → [assisted/supervised] user approves the plan
+  → ExecutionOrchestrator, per step:
+       snapshot (observation, not counted as an action)
+       ContextManager.renderContext()   goal, plan, step, notes, history; page data in an untrusted block
+       ActionSelector                   one LLM tool call → AgentDecision
+       BrowserController.executeAction  policy → approval → act → verify → audit (unchanged from M1)
+       ErrorRecoveryManager             retry (idempotent only) | reselect with a note | ask the user
+       ResultVerifier                   checks a step_done claim against the step's action results
+       checkpoint (TaskRecord in IndexedDB, before and after every action)
+  → Summary          LLM text from the action log; falls back to counted facts
 ```
 
-* `ModelProvider` is OpenAI-compatible (`/v1/chat/completions` with tools), so
-  any compatible endpoint (OpenAI, Anthropic-compatible gateways, local
-  Ollama/LM Studio) works. API keys are stored in `chrome.storage.local`, never
-  synced, never logged.
-* **Prompt-injection boundary**: page content is passed to the model only inside
-  a clearly delimited `untrusted_page_content` block; the system prompt states
-  it is data. Independently of the model, the `SecurityPolicy` enforces domain
-  rules and approvals — the model can *request* actions but cannot widen policy.
+Code: `src/agent/` (`providers/`, `interpreter/`, `planner/`, `selector/`,
+`context/`, `tools/`, `verification/`, `recovery/`, `orchestrator/`,
+`prompts.ts`, `llm.ts`).
+
+### Decisions
+
+**Stateless decisions instead of one long chat.** Each decision is a fresh
+two-message request: system prompt plus a rendered context (goal, plan,
+current step, the last 14 history lines, the current page). *Alternatives*: a
+growing chat transcript (simpler, but token cost grows without bound, old page
+states confuse the model, and injected text persists); a summarising memory
+(more moving parts). *Chosen* because the state that matters lives in the
+`TaskRecord`, so any decision can be reproduced after a restart.
+
+**Tools, not free text.** The model can only answer by calling a tool
+(`tool_choice: required`). Each call is validated (`parseDecision`): refs must
+come from the current snapshot (`e12`), values are type- and length-checked,
+and the tool must be offered for the step kind. Condition steps get read-only
+tools only. Invalid calls are returned to the model as a tool error (up to two
+corrections), then the task pauses with `MODEL_ERROR`.
+
+**Verification outside the model.** `step_done` is accepted only if the
+evidence isn't contradicted by what the browser observed: the last action must
+not have failed, and a side-effect action with no observable change needs a
+follow-up look at the page. If the model insists without new actions, the step
+is accepted but logged as UNVERIFIED, and the summary prompt forbids claiming
+unverified outcomes.
+
+**Recovery aware of idempotency.** Only idempotent actions (`isIdempotent`:
+reads, navigate, scroll, select, check, type with clear and no Enter) are
+retried automatically (max 2). Targeting errors go back to the model with a
+note and a fresh snapshot. Permission problems, rejected approvals and four
+consecutive failures go to the user. A non-idempotent action that "worked" but
+showed no change is never repeated blindly.
+
+**Interruptions.** Before every action the task stores `inFlight`. When the
+service worker starts, `recover()` turns every active task into *paused*. It
+never restarts one by itself. On Resume, an idempotent in-flight action is
+safe to repeat. A non-idempotent one (a click, Enter) produces an
+`uncertain_resume` prompt: the user checks the page and confirms, and the model
+is told the outcome is unknown and must look before acting. A keep-alive ping
+(`chrome.runtime.getPlatformInfo` every 20 s) keeps the worker alive during
+long model calls.
+
+**Budgets.** Per-step decision budget (default 25), after which the agent asks
+the user, and a per-task action budget (default 80), after which the task
+pauses. Both are configurable in Settings. Loops are capped at 500 items, and
+one task runs at a time.
+
+**Provider.** `OpenAICompatibleProvider` talks to any `/chat/completions`
+endpoint with tool calling (OpenAI, OpenRouter, Ollama, LM Studio, vLLM,
+compatible gateways). It has timeouts, cancellation, and retries on
+408/409/425/429/5xx with `Retry-After`. Configuration and the API key live in
+`chrome.storage.local` (`ProviderStore`). The key never leaves the background
+worker except in the `Authorization` header to the configured origin. The UI
+only sees a hint (`••••1234`). Saving the provider requests host permission
+for its origin, from the click gesture.
+
+**Prompt-injection boundary.** See [SECURITY.md](SECURITY.md#prompt-injection-defences).
 
 ## 7. Persistence
 
 | Data | Store | Notes |
 |---|---|---|
-| Settings (mode, domain rules, provider config, consent) | `chrome.storage.local` | Small, read on every action |
+| Settings (mode, domain rules, consent, agent limits) | `chrome.storage.local` | Small, read on every action |
+| Provider config and API key | `chrome.storage.local` | Key never returned to the UI |
 | Audit log | IndexedDB `audit` | Append-only, capped |
-| Tasks, plans, checkpoints (M2+) | IndexedDB `tasks`, `checkpoints` | Enables resume after worker restart |
+| Tasks (spec, plan, variables, progress, in-flight action, log) | IndexedDB `tasks` | One record per task, saved around every action; log capped at 300 entries |
 | Workflows (M5) | IndexedDB `workflows` | |
 
 Resume rule: a step whose last checkpoint is `started` but not `completed` is

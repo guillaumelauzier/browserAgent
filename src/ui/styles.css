@@ -81,10 +81,11 @@ button { font: inherit; }
 .favicon-fallback { width: 14px; height: 14px; border-radius: 3px; background: var(--border-strong); }
 
 .nav { display: flex; gap: 2px; margin-top: 8px; overflow-x: auto; scrollbar-width: none; }
-.nav-item { position: relative; border: 0; background: none; color: var(--text-2); padding: 7px 8px 9px; cursor: pointer; border-bottom: 2px solid transparent; white-space: nowrap; }
+.nav-item { position: relative; border: 0; background: none; color: var(--text-2); padding: 7px 5px 9px; flex: 1 0 auto; cursor: pointer; border-bottom: 2px solid transparent; white-space: nowrap; }
 .nav-item:hover { color: var(--text); }
 .nav-item.active { color: var(--text); border-bottom-color: var(--accent); font-weight: 500; }
 .nav-dot { position: absolute; top: 6px; right: 2px; width: 6px; height: 6px; border-radius: 50%; background: var(--warning); }
+@media (max-width: 430px) { .nav-item { font-size: 12.5px; padding-inline: 3px; } }
 
 /* Card */
 .card { background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px; display: flex; flex-direction: column; gap: 10px; }
@@ -222,3 +223,42 @@ button { font: inherit; }
 .truncate { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .nowrap { white-space: nowrap; }
 .kbd { padding: 1px 4px; border: 1px solid var(--border-strong); border-radius: 4px; }
+
+/* Agent */
+.stack { display: flex; flex-direction: column; gap: 8px; }
+.task-goal { font-weight: 600; word-break: break-word; }
+.task-stats { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+.progress { height: 4px; border-radius: 2px; background: var(--surface-2); overflow: hidden; }
+.progress-bar { height: 100%; background: var(--accent); transition: width 0.2s; }
+.examples { display: flex; flex-wrap: wrap; gap: 6px; }
+.chip { border: 1px solid var(--border); background: var(--surface); color: var(--text-2); border-radius: 999px; padding: 3px 9px; font-size: 12px; cursor: pointer; text-align: left; }
+.chip:hover { border-color: var(--accent); color: var(--text); }
+.pending { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--warning); border-radius: var(--radius-sm); background: var(--warning-soft); }
+.pending-title { font-weight: 600; }
+.pending-question { white-space: pre-wrap; word-break: break-word; }
+.summary { white-space: pre-wrap; word-break: break-word; }
+.plan { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.plan .plan { margin-top: 6px; }
+.plan-step { display: grid; grid-template-columns: 14px 1fr; gap: 8px; }
+.plan-mark { width: 12px; height: 12px; margin-top: 3px; border-radius: 50%; border: 2px solid var(--border-strong); }
+.plan-done > .plan-mark { border-color: var(--success); background: var(--success); }
+.plan-current > .plan-mark { border-color: var(--accent); }
+.plan-done > .plan-body > .plan-desc { color: var(--text-2); }
+.plan-current > .plan-body > .plan-desc { font-weight: 600; }
+.plan-meta { font-size: 12px; color: var(--text-3); }
+.task-log { display: flex; flex-direction: column; gap: 6px; max-height: 360px; overflow: auto; }
+.log-entry { border-left: 2px solid var(--border); padding-left: 8px; }
+.log-meta { display: flex; gap: 8px; font-size: 11px; color: var(--text-3); }
+.log-kind { font-weight: 600; }
+.log-text { white-space: pre-wrap; word-break: break-word; font-size: 12px; }
+.log-thought .log-text { color: var(--text-2); }
+.log-user { border-left-color: var(--accent); }
+.log-error, .log-failed { border-left-color: var(--danger); }
+.log-verified { border-left-color: var(--success); }
+.log-uncertain { border-left-color: var(--warning); }
+.task-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.task-row { display: flex; align-items: center; gap: 6px; }
+.task-row-main { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; border: 0; background: none; padding: 5px 4px; cursor: pointer; color: inherit; text-align: left; border-radius: var(--radius-sm); }
+.task-row-main:hover { background: var(--surface-2); }
+.task-row-main .truncate { max-width: 100%; }
+.banner-danger { color: var(--danger); }

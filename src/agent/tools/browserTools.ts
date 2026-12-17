@@ -1,0 +1,234 @@
+import type { BrowserAction, ElementTarget, ScrollDirection } from '../../shared/types/actions';
+import type { AgentDecision, ToolCall, ToolDefinition } from '../types';
+
+/**
+ * Tools the model may call while executing a step. Each call is validated
+ * here; the model never produces a BrowserAction directly. Element targets
+ * are refs from the current snapshot (preferred) or semantic targets.
+ */
+
+const str = (description: string) => ({ type: 'string', description });
+const REASON = str('One short sentence: why this action moves the step forward.');
+const REF = str('Element ref from the current page snapshot, e.g. "e12".');
+
+function tool(name: string, description: string, properties: Record<string, unknown>, required: string[] = []): ToolDefinition {
+  return { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } };
+}
+
+export const ACTION_TOOLS: ToolDefinition[] = [
+  tool('click', 'Click an element.', { ref: REF, reason: REASON }, ['ref']),
+  tool(
+    'type_text',
+    'Type text into a field. Replaces the existing value unless clear=false.',
+    { ref: REF, text: str('Text to type.'), clear: { type: 'boolean' }, press_enter: { type: 'boolean', description: 'Press Enter afterwards (may submit a form).' }, reason: REASON },
+    ['ref', 'text'],
+  ),
+  tool('press_key', 'Press a key (Enter, Tab, Escape, ArrowDown, ...) on an element or the focused element.', { key: str('Key name.'), ref: REF, reason: REASON }, ['key']),
+  tool(
+    'scroll',
+    'Scroll the page, or scroll an element into view when ref is given.',
+    { direction: { type: 'string', enum: ['up', 'down', 'top', 'bottom', 'left', 'right'] }, ref: REF, reason: REASON },
+  ),
+  tool('select_option', 'Choose an option in a native <select>.', { ref: REF, value: str('Option value or visible label.'), reason: REASON }, ['ref', 'value']),
+  tool('set_checked', 'Check or uncheck a checkbox, radio or switch.', { ref: REF, checked: { type: 'boolean' }, reason: REASON }, ['ref', 'checked']),
+  tool('navigate', 'Open a URL in the current tab.', { url: str('Absolute http(s) URL or domain.'), reason: REASON }, ['url']),
+  tool('go_back', 'Go back one page in the current tab.', { reason: REASON }),
+  tool('open_tab', 'Open a URL in a new tab, which becomes the working tab.', { url: str('Absolute http(s) URL or domain.'), reason: REASON }, ['url']),
+  tool('switch_tab', 'Make another tab the working tab.', { tab_id: { type: 'integer' }, reason: REASON }, ['tab_id']),
+  tool('list_tabs', 'List open tabs (id, url, title).', { reason: REASON }),
+  tool('extract_text', 'Read the visible text of the page or of one element.', { ref: REF, max_length: { type: 'integer' }, reason: REASON }),
+  tool('wait_for_text', 'Wait until some text appears on the page.', { text: str('Text to wait for.'), timeout_ms: { type: 'integer' }, reason: REASON }, ['text']),
+];
+
+const READ_ONLY_TOOL_NAMES = new Set(['scroll', 'extract_text', 'wait_for_text', 'list_tabs']);
+
+export const CONTROL_TOOLS: ToolDefinition[] = [
+  tool(
+    'remember',
+    'Store a value for later steps (e.g. a list of URLs to loop over, an extracted email). Use JSON values.',
+    { key: str('Variable name (letters, digits, underscore).'), value: { description: 'Any JSON value.' } },
+    ['key', 'value'],
+  ),
+  tool('step_done', 'Declare the current step complete. Cite concrete evidence from the page or action results.', { evidence: str('What you observed that proves the step is done.') }, ['evidence']),
+  tool('ask_user', 'Pause and ask the user a question (missing information, a login or CAPTCHA, a judgement call).', { question: str('A clear question for the user.') }, ['question']),
+  tool('give_up', 'Stop working on this step because it cannot be completed.', { reason: str('Why it cannot be completed.') }, ['reason']),
+];
+
+export const CONDITION_TOOL: ToolDefinition = tool(
+  'evaluate_condition',
+  'Report whether the condition holds, with evidence.',
+  { result: { type: 'boolean' }, evidence: str('What you observed.') },
+  ['result', 'evidence'],
+);
+
+/** Tools offered for a step. Condition steps may only look, not act. */
+export function toolsFor(kind: 'act' | 'condition'): ToolDefinition[] {
+  if (kind === 'condition') {
+    return [...ACTION_TOOLS.filter((t) => READ_ONLY_TOOL_NAMES.has(t.name)), CONDITION_TOOL, CONTROL_TOOLS.find((t) => t.name === 'ask_user')!];
+  }
+  return [...ACTION_TOOLS, ...CONTROL_TOOLS];
+}
+
+/** Error whose message is fed back to the model so it can correct itself. */
+export class ToolArgumentError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'ToolArgumentError';
+  }
+}
+
+type Args = Record<string, unknown>;
+
+function reqString(a: Args, k: string, max = 10_000): string {
+  const v = a[k];
+  if (typeof v !== 'string' || !v.trim()) throw new ToolArgumentError(`"${k}" must be a non-empty string.`);
+  if (v.length > max) throw new ToolArgumentError(`"${k}" is too long (max ${max} chars).`);
+  return v;
+}
+
+function optString(a: Args, k: string): string | undefined {
+  const v = a[k];
+  if (v === undefined || v === null || v === '') return undefined;
+  if (typeof v !== 'string') throw new ToolArgumentError(`"${k}" must be a string.`);
+  return v;
+}
+
+function optBool(a: Args, k: string): boolean | undefined {
+  const v = a[k];
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'boolean') throw new ToolArgumentError(`"${k}" must be true or false.`);
+  return v;
+}
+
+function optInt(a: Args, k: string, min: number, max: number): number | undefined {
+  const v = a[k];
+  if (v === undefined || v === null) return undefined;
+  if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) throw new ToolArgumentError(`"${k}" must be an integer between ${min} and ${max}.`);
+  return v;
+}
+
+function ref(a: Args, required: true): ElementTarget;
+function ref(a: Args, required: false): ElementTarget | undefined;
+function ref(a: Args, required: boolean): ElementTarget | undefined {
+  const r = required ? reqString(a, 'ref', 20) : optString(a, 'ref');
+  if (r === undefined) return undefined;
+  if (!/^e\d+$/.test(r.trim())) throw new ToolArgumentError(`"ref" must look like "e12" (taken from the snapshot); got "${r}".`);
+  return { ref: r.trim() };
+}
+
+const DIRECTIONS: ScrollDirection[] = ['up', 'down', 'top', 'bottom', 'left', 'right'];
+
+function parseArgs(raw: string): Args {
+  let parsed: unknown;
+  try {
+    parsed = raw.trim() ? JSON.parse(raw) : {};
+  } catch {
+    throw new ToolArgumentError('Arguments are not valid JSON.');
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new ToolArgumentError('Arguments must be a JSON object.');
+  return parsed as Args;
+}
+
+/** Converts one tool call into a validated decision. Throws ToolArgumentError. */
+export function parseDecision(call: ToolCall, allowed: readonly ToolDefinition[]): AgentDecision {
+  if (!allowed.some((t) => t.name === call.name)) throw new ToolArgumentError(`Tool "${call.name}" is not available in this step.`);
+  const a = parseArgs(call.arguments);
+  const reason = optString(a, 'reason');
+  const act = (action: BrowserAction): AgentDecision => (reason ? { kind: 'action', action, reason } : { kind: 'action', action });
+
+  switch (call.name) {
+    case 'click':
+      return act({ type: 'click', target: ref(a, true) });
+    case 'type_text': {
+      const clear = optBool(a, 'clear');
+      const pressEnter = optBool(a, 'press_enter');
+      const text = a.text;
+      if (typeof text !== 'string') throw new ToolArgumentError('"text" must be a string.');
+      return act({ type: 'type', target: ref(a, true), text, ...(clear !== undefined && { clear }), ...(pressEnter && { pressEnter }) });
+    }
+    case 'press_key': {
+      const target = ref(a, false);
+      return act({ type: 'pressKey', key: reqString(a, 'key', 40), ...(target && { target }) });
+    }
+    case 'scroll': {
+      const target = ref(a, false);
+      const dir = optString(a, 'direction');
+      if (dir && !DIRECTIONS.includes(dir as ScrollDirection)) throw new ToolArgumentError(`"direction" must be one of ${DIRECTIONS.join(', ')}.`);
+      return act(target ? { type: 'scroll', target } : { type: 'scroll', direction: (dir as ScrollDirection | undefined) ?? 'down' });
+    }
+    case 'select_option':
+      return act({ type: 'select', target: ref(a, true), value: reqString(a, 'value', 500) });
+    case 'set_checked': {
+      const checked = optBool(a, 'checked');
+      if (checked === undefined) throw new ToolArgumentError('"checked" is required.');
+      return act({ type: 'check', target: ref(a, true), checked });
+    }
+    case 'navigate':
+      return act({ type: 'navigate', url: reqString(a, 'url', 2048) });
+    case 'go_back':
+      return act({ type: 'back' });
+    case 'open_tab':
+      return act({ type: 'openTab', url: reqString(a, 'url', 2048) });
+    case 'switch_tab': {
+      const id = optInt(a, 'tab_id', 0, Number.MAX_SAFE_INTEGER);
+      if (id === undefined) throw new ToolArgumentError('"tab_id" is required.');
+      return act({ type: 'switchTab', tabId: id });
+    }
+    case 'list_tabs':
+      return act({ type: 'listTabs' });
+    case 'extract_text': {
+      const target = ref(a, false);
+      const maxLength = optInt(a, 'max_length', 100, 20_000);
+      return act({ type: 'extractText', ...(target && { target }), maxLength: maxLength ?? 6_000 });
+    }
+    case 'wait_for_text': {
+      const timeoutMs = optInt(a, 'timeout_ms', 500, 30_000);
+      return act({ type: 'waitFor', condition: { kind: 'text', text: reqString(a, 'text', 500) }, timeoutMs: timeoutMs ?? 10_000 });
+    }
+    case 'remember': {
+      const key = reqString(a, 'key', 64);
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new ToolArgumentError('"key" must use letters, digits and underscores.');
+      if (!('value' in a)) throw new ToolArgumentError('"value" is required.');
+      if (JSON.stringify(a.value ?? null).length > 50_000) throw new ToolArgumentError('"value" is too large.');
+      return { kind: 'remember', key, value: a.value };
+    }
+    case 'step_done':
+      return { kind: 'step_done', evidence: reqString(a, 'evidence', 2000) };
+    case 'evaluate_condition': {
+      const result = optBool(a, 'result');
+      if (result === undefined) throw new ToolArgumentError('"result" is required.');
+      return { kind: 'condition_result', result, evidence: reqString(a, 'evidence', 2000) };
+    }
+    case 'ask_user':
+      return { kind: 'ask_user', question: reqString(a, 'question', 2000) };
+    case 'give_up':
+      return { kind: 'give_up', reason: reqString(a, 'reason', 2000) };
+    default:
+      throw new ToolArgumentError(`Unknown tool "${call.name}".`);
+  }
+}
+
+/**
+ * Whether repeating the action has the same effect as doing it once. Used to
+ * decide automatic retries and resume-after-restart behaviour.
+ */
+export function isIdempotent(action: BrowserAction): boolean {
+  switch (action.type) {
+    case 'snapshot':
+    case 'extractText':
+    case 'waitFor':
+    case 'screenshot':
+    case 'listTabs':
+    case 'navigate':
+    case 'reload':
+    case 'scroll':
+    case 'select':
+    case 'check':
+    case 'switchTab':
+      return true;
+    case 'type':
+      return action.clear !== false && !action.pressEnter;
+    default:
+      return false;
+  }
+}

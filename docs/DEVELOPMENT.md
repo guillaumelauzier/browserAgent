@@ -42,6 +42,25 @@ own build (`vite build -c vite.content.config.ts`), so re-run `npm run build`
 after changing content-side code, then click the reload icon on
 `chrome://extensions`.
 
+## Using the agent (Milestone 2)
+
+1. **Settings → Model provider**: pick a preset or enter any OpenAI-compatible
+   base URL (it must support tool calling), the model name, and an API key if
+   the provider needs one. **Save** asks Chrome for access to the provider's
+   host. **Test connection** sends a one-line request.
+   * Local servers that check the request origin must allow the extension,
+     e.g. start Ollama with `OLLAMA_ORIGINS=chrome-extension://*`.
+2. **Agent**: turn on consent (page text goes to your provider), type a goal
+   and press **Start task** (or Ctrl/⌘+Enter). The task runs on the active tab.
+3. In *assisted* and *supervised* mode, review the plan and press **Approve
+   plan & start**. Sensitive actions still show the approval bar in every mode.
+4. Use **Pause**, **Resume** or **Stop** at any time. Questions from the agent
+   appear in the task card. **History** lists past tasks and the audit log.
+
+If the browser restarts the background worker mid-task, the task is shown as
+paused. Resume it. If an action with side effects was in progress, you are
+asked to check the page first.
+
 ## Using Milestone 1
 
 * **Control**: navigate, go back or forward, reload, open tabs, and run any
@@ -51,7 +70,7 @@ after changing content-side code, then click the reload icon on
 * **Inspector**: lists the page's interactive elements with roles, names and
   refs. Use **Click**, or **Use as target**, to act on one of them.
 * **Timeline**: live list of every action with risk and verification evidence.
-* **Audit**: the persistent IndexedDB log, typed text redacted.
+* **History**: agent tasks, and the persistent IndexedDB audit log (typed text redacted).
 * **Settings**: execution mode, domain allow and block lists, granted sites,
   privacy consent.
 
@@ -69,10 +88,17 @@ npm run test:e2e      # builds dist-e2e/ and runs Playwright against real Chromi
 * `tests/unit`: pure logic and the DOM layer in jsdom. `tests/setup.ts`
   gives elements a non-zero layout box, because jsdom has no layout engine.
 * `tests/integration`: `BrowserController` pipeline with fakes, the
-  IndexedDB audit log, navigation, the content bridge and screenshots.
+  IndexedDB audit log, navigation, the content bridge and screenshots, and
+  the `ExecutionOrchestrator` driven by a scripted model
+  (`orchestrator.test.ts`).
+* `tests/unit/agent-*`: tool parsing, plan validation, context rendering,
+  verifier, recovery, provider (fake `fetch`) and provider store.
 * `tests/e2e`: loads the real unpacked extension into Chromium and drives it
   through the real message path (panel → service worker → content script)
-  against local fixture pages served by `tests/e2e/server.mjs`.
+  against local fixture pages served by `tests/e2e/server.mjs`. The same
+  server mocks an OpenAI-compatible `/v1/chat/completions` endpoint, with
+  scenarios chosen by a keyword in the instruction (`COUNTER`, `INJECTION`,
+  `SLOW`), so agent tests are deterministic and need no API key.
   * The `e2e` build mode adds `host_permissions` for `127.0.0.1` and
     `localhost`. Optional permissions need a user gesture and a browser
     prompt, which automated tests cannot provide.

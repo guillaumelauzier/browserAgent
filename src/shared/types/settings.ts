@@ -16,6 +16,13 @@ export interface PrivacySettings {
   allowExternalModelScreenshots: boolean;
 }
 
+export interface AgentLimits {
+  /** Hard cap on browser actions per task. */
+  maxActionsPerTask: number;
+  /** Model decisions per plan step before asking the user for guidance. */
+  maxDecisionsPerStep: number;
+}
+
 export interface Settings {
   executionMode: ExecutionMode;
   domainPolicy: DomainPolicySettings;
@@ -24,6 +31,7 @@ export interface Settings {
   approvalTimeoutMs: number;
   /** Default timeout for page actions. */
   defaultActionTimeoutMs: number;
+  agent: AgentLimits;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -32,6 +40,7 @@ export const DEFAULT_SETTINGS: Settings = {
   privacy: { allowExternalModelText: false, allowExternalModelScreenshots: false },
   approvalTimeoutMs: 5 * 60_000,
   defaultActionTimeoutMs: 15_000,
+  agent: { maxActionsPerTask: 80, maxDecisionsPerStep: 25 },
 };
 
 export type SettingsPatch = {
@@ -46,5 +55,6 @@ export function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
     ...(patch.defaultActionTimeoutMs !== undefined && { defaultActionTimeoutMs: patch.defaultActionTimeoutMs }),
     domainPolicy: { ...base.domainPolicy, ...patch.domainPolicy },
     privacy: { ...base.privacy, ...patch.privacy },
+    agent: { ...base.agent, ...patch.agent },
   };
 }

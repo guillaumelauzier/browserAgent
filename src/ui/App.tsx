@@ -3,7 +3,7 @@ import { ApprovalBar } from './components/ApprovalBar';
 import { Header } from './components/Header';
 import { BackgroundProvider, useBackground } from './hooks/useBackground';
 import { AgentPage } from './pages/AgentPage';
-import { AuditPage } from './pages/AuditPage';
+import { HistoryPage } from './pages/HistoryPage';
 import { ControlPage } from './pages/ControlPage';
 import { InspectorPage } from './pages/InspectorPage';
 import { SettingsPage } from './pages/SettingsPage';
@@ -20,7 +20,7 @@ function Shell() {
         {page === 'control' && <ControlPage />}
         {page === 'inspector' && <InspectorPage />}
         {page === 'timeline' && <TimelinePage />}
-        {page === 'audit' && <AuditPage />}
+        {page === 'history' && <HistoryPage />}
         {page === 'settings' && <SettingsPage />}
       </main>
       <ApprovalBar />

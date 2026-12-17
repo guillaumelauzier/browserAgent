@@ -15,6 +15,11 @@ export type ErrorCode =
   | 'INVALID_ACTION'
   | 'TAB_NOT_FOUND'
   | 'STALE_REF'
+  | 'MODEL_ERROR'
+  | 'PROVIDER_NOT_CONFIGURED'
+  | 'CONSENT_REQUIRED'
+  | 'TASK_NOT_FOUND'
+  | 'INVALID_STATE'
   | 'INTERNAL';
 
 export interface ActionError {

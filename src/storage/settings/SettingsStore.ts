@@ -54,6 +54,10 @@ export function sanitize(s: Settings): Settings {
     approvalTimeoutMs: clamp(s.approvalTimeoutMs, 10_000, 60 * 60_000),
     defaultActionTimeoutMs: clamp(s.defaultActionTimeoutMs, 1_000, 120_000),
     domainPolicy: { ...s.domainPolicy, allow: cleanList(s.domainPolicy.allow), block: cleanList(s.domainPolicy.block) },
+    agent: {
+      maxActionsPerTask: Math.round(clamp(s.agent.maxActionsPerTask, 5, 1000)),
+      maxDecisionsPerStep: Math.round(clamp(s.agent.maxDecisionsPerStep, 3, 100)),
+    },
   };
 }
 

@@ -66,20 +66,67 @@ Outstanding / known gaps (carried forward):
 * The side panel tracks the active tab of its window. Explicit multi-tab
   targeting from the UI arrives with M5 orchestration.
 
-## Milestone 2 — Agent intelligence
+## Milestone 2 — Agent intelligence ✅
 
-* `ModelProvider` (OpenAI-compatible chat + tool calling, streaming optional),
-  provider settings UI, explicit consent gate before first external call.
-* `TaskInterpreter` → `TaskSpec`; `TaskPlanner` → `Plan` with conditional and
-  loop steps; `ActionSelector` using a compact page snapshot as tool context.
-* `ExecutionOrchestrator` with pause/resume/stop, step checkpoints in IndexedDB,
-  resume after service-worker restart.
-* `ResultVerifier` + `ErrorRecoveryManager` (retry policy aware of idempotency,
-  re-snapshot, replan, escalate to user).
-* `HumanApprovalManager` integrated with execution modes (assisted /
-  supervised / autonomous).
-* Chat UI and task history.
-* Prompt-injection test corpus (pages that try to instruct the agent).
+Delivered:
+
+* `ModelProvider` abstraction with an OpenAI-compatible implementation (tool
+  calling, timeouts, cancellation, retries). Provider settings UI with presets,
+  a key stored only on the device, connection test, and a host-permission
+  request for the provider origin.
+* Explicit consent gate: no task starts, and nothing is sent to a model, until
+  "Send page text to my model provider" is on.
+* `TaskInterpreter` (instruction → `TaskSpec`) and `TaskPlanner` (→ validated
+  plan with subgoals, conditions, loops and questions for the user).
+* `ActionSelector` with 13 browser tools and control tools (`remember`,
+  `step_done`, `ask_user`, `give_up`, `evaluate_condition`), each validated.
+* `ContextManager` with an untrusted-content boundary and size limits.
+* `ResultVerifier` and `ErrorRecoveryManager`, both idempotency-aware.
+* `ExecutionOrchestrator`: plan approval (assisted and supervised modes),
+  pause, resume, stop, answering questions, checkpoints in IndexedDB,
+  recovery after a service-worker restart with confirmation for uncertain
+  actions, and decision and action budgets.
+* Approvals: the M1 `ApprovalManager` gates every sensitive action the agent
+  requests, in every mode. Stopping a task cancels its pending approvals.
+* UI: Agent page (instruction, consent, plan review, live plan progress,
+  activity log, questions, result summary), History page (tasks plus audit
+  log), Settings (model provider, agent limits).
+
+Test status at the end of M2:
+
+* 167 unit and integration tests pass, 41 of them new. They cover tool parsing,
+  plan validation, context rendering and injection containment, the verifier,
+  recovery, the provider (with fake fetch), the provider store, and orchestrator
+  scenarios with a scripted model: happy path, plan approval and rejection,
+  questions, loops, conditions, budgets, model-error pause and resume, stop,
+  restart recovery with and without an uncertain in-flight action, and a
+  rejected injected action.
+* 16 Playwright e2e tests pass, 3 of them new. They run the real extension
+  against a mock OpenAI-compatible endpoint in `tests/e2e/server.mjs`: a full
+  task through plan approval with a verified result; a page-induced "Delete
+  account" click stopped at the approval gate, then the user is asked; and
+  Stop during a model call.
+* Typecheck and production build are clean.
+
+Outstanding / known gaps:
+
+* No streaming of model output. Decisions are short tool calls, so this was
+  deprioritised.
+* Rejecting a plan stops the task. There is no "re-plan with feedback" yet:
+  the planner supports feedback, but the UI does not expose it.
+* Answers to questions reach the model through the history. Long tasks can
+  push an early answer out of the 14-entry window. Plan-level answers are kept
+  as variables (`answer_<step>`).
+* Not tested against real hosted models in CI (needs keys). The mock covers the
+  protocol. Tool-calling quality varies by model, and small local models may
+  stall and then hit the decision budget.
+* Sensitive-action detection is still rule-based (English labels). No
+  model-assisted classification was added; the rules remain the authority.
+* The approval queue is still in memory. After a worker restart, the task is
+  paused and the action never ran, or it is the in-flight action and handled
+  as uncertain.
+* Prompt-injection tests cover the context boundary (unit) and the approval
+  gate (e2e). A larger adversarial page corpus is still to do.
 
 ## Milestone 3 — Google Sheets
 

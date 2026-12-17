@@ -6,14 +6,16 @@ const NAV: { id: PageId; label: string }[] = [
   { id: 'control', label: 'Control' },
   { id: 'inspector', label: 'Inspector' },
   { id: 'timeline', label: 'Timeline' },
-  { id: 'audit', label: 'Audit' },
+  { id: 'history', label: 'History' },
   { id: 'settings', label: 'Settings' },
 ];
 
 const MODE_LABEL = { assisted: 'Assisted', supervised: 'Supervised', autonomous: 'Autonomous' } as const;
 
 export function Header() {
-  const { page, setPage, running, settings, activeTab, approvals } = useBackground();
+  const { page, setPage, running, settings, activeTab, approvals, tasks } = useBackground();
+  const agentBusy = tasks.some((t) => t.status === 'running' || t.status === 'interpreting' || t.status === 'planning');
+  const agentWaiting = tasks.some((t) => t.status === 'awaiting_user' || t.status === 'awaiting_plan_approval');
   const host = activeTab.origin ? new URL(activeTab.origin).host : activeTab.tab?.url?.split(':')[0] ?? 'No tab';
   return (
     <header className="app-header">
@@ -24,7 +26,10 @@ export function Header() {
         </div>
         <div className="status-row">
           {settings && <Badge tone="accent" title="Execution mode">{MODE_LABEL[settings.executionMode]}</Badge>}
-          <span className={`status-dot ${running ? 'busy' : approvals.length ? 'waiting' : 'idle'}`} title={running ? 'Running' : approvals.length ? 'Waiting for approval' : 'Idle'} />
+          <span
+            className={`status-dot ${running || agentBusy ? 'busy' : approvals.length || agentWaiting ? 'waiting' : 'idle'}`}
+            title={running || agentBusy ? 'Running' : approvals.length || agentWaiting ? 'Waiting for you' : 'Idle'}
+          />
         </div>
       </div>
       <div className="tab-chip" title={activeTab.tab?.url}>
@@ -36,7 +41,7 @@ export function Header() {
         {NAV.map((n) => (
           <button key={n.id} type="button" role="tab" aria-selected={page === n.id} className={`nav-item ${page === n.id ? 'active' : ''}`} onClick={() => setPage(n.id)}>
             {n.label}
-            {n.id === 'timeline' && approvals.length > 0 && <span className="nav-dot" />}
+            {n.id === 'agent' && agentWaiting && <span className="nav-dot" />}
           </button>
         ))}
       </nav>

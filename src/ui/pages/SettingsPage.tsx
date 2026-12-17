@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react';
 import type { ExecutionMode } from '../../shared/types/settings';
 import { useBackground } from '../hooks/useBackground';
-import { Button, Card, Field, TextArea, Toggle } from '../components/primitives';
+import { Button, Card, Field, Input, TextArea, Toggle } from '../components/primitives';
+import { ProviderSettings } from '../components/ProviderSettings';
 
 const MODES: { id: ExecutionMode; title: string; desc: string }[] = [
   { id: 'assisted', title: 'Assisted', desc: 'The agent proposes every action and waits for your approval.' },
@@ -99,7 +100,7 @@ export function SettingsPage() {
           checked={settings.privacy.allowExternalModelText}
           onChange={(v) => void updateSettings({ privacy: { allowExternalModelText: v } })}
           label="Send page text to the model provider"
-          description="Required for the AI agent (Milestone 2). Page content is sent only to the provider you configure."
+          description="Required for the AI agent. Page content is sent only to the provider you configure."
         />
         <Toggle
           checked={settings.privacy.allowExternalModelScreenshots}
@@ -110,8 +111,31 @@ export function SettingsPage() {
         <div className="muted small">Passwords, cookies and session tokens are never read or stored. Typed text is not written to the audit log.</div>
       </Card>
 
-      <Card title="Model provider">
-        <div className="muted">Provider configuration (OpenAI-compatible endpoint, model, API key) arrives with the agent in Milestone 2.</div>
+      <ProviderSettings />
+
+      <Card title="Agent limits">
+        <div className="grid-2">
+          <Field label="Max actions per task" hint="The task pauses for you when reached.">
+            <Input
+              type="number"
+              min={5}
+              max={1000}
+              defaultValue={settings.agent.maxActionsPerTask}
+              onBlur={(e) => void updateSettings({ agent: { maxActionsPerTask: Number(e.target.value) } })}
+              aria-label="Max actions per task"
+            />
+          </Field>
+          <Field label="Max decisions per step" hint="Stops a step that is going in circles.">
+            <Input
+              type="number"
+              min={3}
+              max={100}
+              defaultValue={settings.agent.maxDecisionsPerStep}
+              onBlur={(e) => void updateSettings({ agent: { maxDecisionsPerStep: Number(e.target.value) } })}
+              aria-label="Max decisions per step"
+            />
+          </Field>
+        </div>
       </Card>
     </div>
   );
