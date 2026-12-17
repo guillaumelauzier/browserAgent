@@ -8,7 +8,7 @@ import type { GoogleAuthStatus } from '../../integrations/google-sheets/GoogleAu
 import type { DriveFile, SpreadsheetInfo } from '../../integrations/google-sheets/SheetsClient';
 import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/types';
 import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../jobs/types';
-import type { ResearchAssignment, ResearchProject, ResearchProjectDetail, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView } from '../../research/types';
+import type { ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView } from '../../research/types';
 
 export type LocalTableSummary = Pick<LocalTableRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'> & { rows: number; columns: number };
 
@@ -73,6 +73,9 @@ export type UiRequest =
   | { type: 'researchProjectDelete'; id: string }
   | { type: 'researchProjectStart'; id: string }
   | { type: 'researchProjectStop'; id: string }
+  | { type: 'researchProjectPause'; id: string }
+  | { type: 'researchProjectResume'; id: string }
+  | { type: 'researchProjectSetBudget'; id: string; budget: ResearchBudget }
   | { type: 'researchRunApprove'; projectId: string; runId: string; skip?: string[]; edits?: Record<string, string> }
   | { type: 'researchCoordinatorRetry'; projectId: string }
   | { type: 'researchAssignmentResend'; id: string; confirmDuplicate?: boolean }
@@ -129,10 +132,13 @@ export interface UiResponseMap {
   researchSessionTest: ResearchSessionView;
   researchProjectsList: ResearchProject[];
   researchProjectCreate: ResearchProject;
-  researchProjectGet: ResearchProjectDetail;
+  researchProjectGet: ResearchProjectView;
   researchProjectDelete: true;
   researchProjectStart: ResearchProject;
   researchProjectStop: ResearchProject;
+  researchProjectPause: ResearchProject;
+  researchProjectResume: ResearchProject;
+  researchProjectSetBudget: ResearchProject;
   researchRunApprove: ResearchProject;
   researchCoordinatorRetry: ResearchProject;
   researchAssignmentResend: ResearchAssignment;

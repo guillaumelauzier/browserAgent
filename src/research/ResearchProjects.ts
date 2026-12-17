@@ -2,6 +2,7 @@ import { AgentError } from '../shared/types/results';
 import type { ResearchRepository } from './ResearchRepository';
 import type { SessionRegistry } from './SessionRegistry';
 import type { ResearchProject, ResearchProjectDetail, ResearchProjectInput } from './types';
+import { checkBudget } from './usage';
 
 export const MAX_RESEARCHERS = 8;
 export const MAX_ROUNDS = 10;
@@ -37,6 +38,8 @@ export class ResearchProjects {
     const maxRounds = input.maxRounds ?? DEFAULT_ROUNDS;
     if (!Number.isInteger(maxRounds) || maxRounds < 1 || maxRounds > MAX_ROUNDS) throw invalid(`Rounds must be between 1 and ${MAX_ROUNDS}.`);
 
+    const budget = checkBudget(input.budget);
+    if ('error' in budget) throw invalid(budget.error);
     const ids = [...new Set(input.researcherIds ?? [])];
     if (!ids.length) throw invalid('Choose at least one researcher.');
     if (ids.length > MAX_RESEARCHERS) throw invalid(`At most ${MAX_RESEARCHERS} researchers per project.`);
@@ -61,6 +64,7 @@ export class ResearchProjects {
       sessionNames,
       maxRounds,
       autoDispatch: input.autoDispatch === true,
+      budget: budget.budget,
       status: 'draft',
       createdAt: t,
       updatedAt: t,

@@ -85,6 +85,33 @@ export interface ResearchProjectInput {
   researcherIds: string[];
   maxRounds?: number;
   autoDispatch?: boolean;
+  budget?: ResearchBudget;
+}
+
+/** Caps on what a project may spend. Requests count API sends (manual relays are free). */
+export interface ResearchBudget {
+  maxRequests?: number;
+  /** Prompt + completion tokens, as reported by the platforms. Unreported usage is not counted. */
+  maxTokens?: number;
+}
+
+export interface SessionUsage {
+  /** API requests sent (attempts), including uncertain ones. */
+  requests: number;
+  promptTokens: number;
+  completionTokens: number;
+  /** Answers without reported usage (manual relays, or platforms that do not report it). */
+  unreported: number;
+}
+
+export interface ResearchUsage {
+  total: SessionUsage;
+  bySession: Record<string, SessionUsage>;
+}
+
+/** What the Research page shows: the stored detail plus computed usage. */
+export interface ResearchProjectView extends ResearchProjectDetail {
+  usage: ResearchUsage;
 }
 
 /** A project with everything recorded for it, for the Research page. */
@@ -107,6 +134,9 @@ export interface ResearchProject {
   maxRounds: number;
   /** When false (default), each round's assignments are approved before dispatch. */
   autoDispatch: boolean;
+  budget: ResearchBudget;
+  /** Why the project is waiting, when it is not an assignment's own state (e.g. budget reached). */
+  blockedReason?: string;
   status: ResearchProjectStatus;
   currentRunId?: string;
   createdAt: number;

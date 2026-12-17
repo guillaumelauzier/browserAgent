@@ -58,7 +58,7 @@ async function setup(scripts: Record<string, Script[]>, opts: { manualCoordinato
   const api = new ScriptedApi(scripts);
   const events: string[] = [];
   let orch!: ResearchOrchestrator;
-  const dispatcher = new AssignmentDispatcher({ repo, sessions, adapters: { api, manual: new ManualAdapter() }, gate: new SessionGate({ minIntervalMs: 0 }), onChange: (a) => orch.onAssignmentChange(a) });
+  const dispatcher = new AssignmentDispatcher({ repo, sessions, adapters: { api, manual: new ManualAdapter() }, gate: new SessionGate({ minIntervalMs: 0 }), onChange: (a) => orch.onAssignmentChange(a), mayStart: (a) => orch.mayStart(a) });
   orch = new ResearchOrchestrator({ repo, sessions, dispatcher, emit: (p) => events.push(p.status) });
   const projects = new ResearchProjects(repo, sessions);
   const project = await projects.create({ title: 'Sodium-ion', question: 'What changed in 2026?', coordinatorId: coord.id, researcherIds: [gem.id, ppx.id], maxRounds: 2, ...opts.project });
@@ -299,3 +299,139 @@ describe('ResearchOrchestrator', () => {
     await projects.remove(t.project.id);
   });
 });
+
+describe('ResearchOrchestrator: pause, budget, delete', () => {
+  const hold = () => {
+    const h: { release?: (o: DispatchOutcome) => void } = {};
+    const script: Script = () => new Promise((resolve) => (h.release = resolve));
+    return { h, script };
+  };
+
+  it('pause sends nothing new, lets the request in flight finish, and resume continues', async () => {
+    const first = hold();
+    const t = await setup(
+      {
+        Coordinator: [delegation([{ session: 'Gemini', prompt: 'Q1' }, { session: 'Gemini', prompt: 'Q2' }]), json({ done: true, report: 'R' })],
+        Gemini: [first.script, reply('A2')],
+      },
+      { project: { autoDispatch: true } },
+    );
+    await t.orch.start(t.project.id);
+    await expect.poll(() => typeof first.h.release).toBe('function');
+    await t.orch.pause(t.project.id);
+    first.h.release!({ status: 'completed', text: 'A1', finishReason: 'stop' });
+    let d = await t.settle();
+    expect(d.project.status).toBe('paused');
+    // The answer in flight was recorded; the queued request never left.
+    expect(d.assignments.filter((a) => a.kind === 'research').sort((x, y) => x.order! - y.order!).map((a) => [a.prompt, a.state, a.attempts])).toEqual([
+      ['Q1', 'completed', 1],
+      ['Q2', 'pending', 0],
+    ]);
+    expect(t.api.sent('Gemini')).toHaveLength(1);
+    await expect(t.orch.pause(t.project.id)).rejects.toThrow(/cannot be paused/);
+
+    await t.orch.resume(t.project.id);
+    d = await t.settle();
+    expect(d.project.status).toBe('completed');
+    expect(t.api.sent('Gemini')).toHaveLength(2);
+    await expect(t.orch.resume(t.project.id)).rejects.toThrow(/not paused/);
+  });
+
+  it('while paused, answers can be pasted or skipped but nothing is re-sent', async () => {
+    const t = await setup(
+      { Coordinator: [delegation([{ session: 'Gemini', prompt: 'Q' }, { session: 'Perplexity', prompt: 'Q2' }])], Gemini: [() => ({ status: 'uncertain', message: 'timeout' })], Perplexity: [() => ({ status: 'failed', message: 'HTTP 500', retryable: true })] },
+      { project: { autoDispatch: true } },
+    );
+    await t.orch.start(t.project.id);
+    let d = await t.settle();
+    await t.orch.pause(t.project.id);
+    const [gem, ppx] = d.assignments.filter((a) => a.kind === 'research');
+    await expect(t.orch.resend(gem!.id, true)).rejects.toThrow(/paused/);
+    await t.orch.submitAnswer(gem!.id, 'Pasted');
+    await t.orch.skip(ppx!.id);
+    d = await t.settle();
+    expect(d.project.status).toBe('paused');
+    expect(t.api.sent('Coordinator')).toHaveLength(1);
+  });
+
+  it('stops sending at the request budget and continues when it is raised', async () => {
+    const t = await setup(
+      {
+        Coordinator: [delegation([{ session: 'Gemini', prompt: 'Q1' }, { session: 'Perplexity', prompt: 'Q2' }]), json({ done: true, report: 'R' })],
+        Gemini: [reply('A1')],
+        Perplexity: [reply('A2')],
+      },
+      { project: { autoDispatch: true, budget: { maxRequests: 2 } } },
+    );
+    await t.orch.start(t.project.id);
+    let d = await t.settle();
+    expect(d.project.status).toBe('awaiting_user');
+    expect(d.project.blockedReason).toBe('Budget reached: 2 of 2 API requests used. Raise the budget to continue, or stop the project.');
+    expect(t.api.log).toHaveLength(2);
+    expect(d.assignments.filter((a) => a.state === 'pending')).toHaveLength(1);
+    expect((await t.orch.view(t.project.id)).usage.total.requests).toBe(2);
+
+    await expect(t.orch.setBudget(t.project.id, { maxRequests: -1 })).rejects.toThrow(/whole number/);
+    await t.orch.setBudget(t.project.id, { maxRequests: 10 });
+    d = await t.settle();
+    expect(d.project.status).toBe('completed');
+    expect(d.project.blockedReason).toBeUndefined();
+    expect((await t.orch.view(t.project.id)).usage.total.requests).toBe(4);
+  });
+
+  it('stops at the token budget', async () => {
+    const t = await setup(
+      { Coordinator: [() => ({ status: 'completed', text: JSON.stringify({ assignments: [{ session: 'Gemini', prompt: 'Q' }], done: false }), finishReason: 'stop', usage: { promptTokens: 120, completionTokens: 30 } })] },
+      { project: { autoDispatch: true, budget: { maxTokens: 100 } } },
+    );
+    await t.orch.start(t.project.id);
+    const d = await t.settle();
+    expect(d.project.blockedReason).toMatch(/150 of 100 tokens/);
+    expect(t.api.sent('Gemini')).toHaveLength(0);
+  });
+
+  it('manual relays do not count against the budget', async () => {
+    const t = await setup({ Gemini: [reply('A')] }, { manualCoordinator: true, project: { autoDispatch: true, budget: { maxRequests: 1 } } });
+    await t.orch.start(t.project.id);
+    let d = await t.settle();
+    const turn = d.assignments.find((a) => a.kind === 'coordinate')!;
+    await t.orch.submitAnswer(turn.id, JSON.stringify({ assignments: [{ session: 'Gemini', prompt: 'Q' }], done: false }));
+    d = await t.settle();
+    // One API request (Gemini) used; the next coordinator turn is manual and still goes ahead.
+    expect(d.project.blockedReason).toBeUndefined();
+    expect(d.assignments.filter((a) => a.kind === 'coordinate').at(-1)!.state).toBe('needs_user');
+  });
+
+  it('deletes only when not driven and nothing is in flight', async () => {
+    const first = hold();
+    const t = await setup({ Coordinator: [first.script] });
+    await t.orch.start(t.project.id);
+    await expect.poll(() => typeof first.h.release).toBe('function');
+    await expect(t.orch.remove(t.project.id)).rejects.toThrow(/Stop or pause/);
+    await t.orch.pause(t.project.id);
+    await expect(t.orch.remove(t.project.id)).rejects.toThrow(/still finishing/);
+    first.h.release!({ status: 'completed', text: 'x', finishReason: 'stop' });
+    await t.settle();
+    expect(await t.orch.remove(t.project.id)).toBe(true);
+    expect(await t.repo.getProject(t.project.id)).toBeUndefined();
+  });
+
+  it('a stop while requests wait in the queue leaves them unsent', async () => {
+    const first = hold();
+    const t = await setup(
+      { Coordinator: [delegation([{ session: 'Gemini', prompt: 'Q1' }, { session: 'Gemini', prompt: 'Q2' }])], Gemini: [first.script, reply('never')] },
+      { project: { autoDispatch: true } },
+    );
+    await t.orch.start(t.project.id);
+    await expect.poll(() => typeof first.h.release).toBe('function');
+    await t.orch.stop(t.project.id);
+    first.h.release!({ status: 'completed', text: 'A1', finishReason: 'stop' });
+    const d = await t.settle();
+    expect(d.assignments.filter((a) => a.kind === 'research').sort((x, y) => x.order! - y.order!).map((a) => [a.state, a.attempts])).toEqual([
+      ['completed', 1],
+      ['pending', 0],
+    ]);
+    expect(t.api.sent('Gemini')).toHaveLength(1);
+  });
+});
+

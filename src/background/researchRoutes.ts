@@ -38,13 +38,19 @@ export async function routeResearch(req: ResearchRequest, d: ResearchDeps): Prom
     case 'researchProjectCreate':
       return d.projects.create(req.input);
     case 'researchProjectGet':
-      return d.projects.detail(req.id);
+      return d.orchestrator.view(req.id);
     case 'researchProjectDelete':
-      return d.projects.remove(req.id);
+      return d.orchestrator.remove(req.id);
     case 'researchProjectStart':
       return d.orchestrator.start(req.id);
     case 'researchProjectStop':
       return d.orchestrator.stop(req.id);
+    case 'researchProjectPause':
+      return d.orchestrator.pause(req.id);
+    case 'researchProjectResume':
+      return d.orchestrator.resume(req.id);
+    case 'researchProjectSetBudget':
+      return d.orchestrator.setBudget(req.id, req.budget);
     case 'researchRunApprove':
       return d.orchestrator.approve(req.projectId, req.runId, { ...(req.skip && { skip: req.skip }), ...(req.edits && { edits: req.edits }) });
     case 'researchCoordinatorRetry':

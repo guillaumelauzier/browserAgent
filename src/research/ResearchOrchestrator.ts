@@ -5,7 +5,8 @@ import { DEFAULT_DELEGATION_LIMITS, parseDelegation, type DelegationResult, type
 import { coordinatorCorrection, coordinatorHandoff, coordinatorOpening, type CoordinatorContext, type HandoffAnswer } from './prompts';
 import type { ResearchRepository } from './ResearchRepository';
 import type { SessionRegistry } from './SessionRegistry';
-import type { AssignmentState, ResearchAssignment, ResearchProject, ResearchProjectDetail, ResearchProjectStatus, ResearchRun } from './types';
+import type { AssignmentState, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectDetail, ResearchProjectStatus, ResearchRun, ResearchUsage } from './types';
+import { budgetBlock, checkBudget, DEFAULT_BUDGET, summarizeUsage } from './usage';
 
 const log = createLogger('research');
 
@@ -30,6 +31,13 @@ export interface ApproveOptions {
 const DRIVEN: ResearchProjectStatus[] = ['running', 'awaiting_user'];
 const NEEDS_USER: AssignmentState[] = ['needs_user', 'uncertain', 'failed', 'incomplete'];
 const SETTLED: AssignmentState[] = ['completed', 'skipped'];
+
+/** Budget bookkeeping for one step: requests started in this step count before they are saved. */
+interface StepBudget {
+  usage: ResearchUsage;
+  started: number;
+  blocked?: string;
+}
 
 /**
  * Drives research projects round by round:
@@ -133,22 +141,84 @@ export class ResearchOrchestrator {
     });
   }
 
+  /**
+   * Sends nothing new until resumed. Requests already on their way are left to
+   * finish (cancelling them would only make their outcome uncertain).
+   */
+  pause(projectId: string): Promise<ResearchProject> {
+    return this.locked(projectId, async () => {
+      const p = await this.project(projectId);
+      if (!DRIVEN.includes(p.status)) throw new AgentError('INVALID_STATE', `A ${p.status} project cannot be paused.`);
+      p.status = 'paused';
+      await this.save(p);
+      return p;
+    });
+  }
+
+  resume(projectId: string): Promise<ResearchProject> {
+    return this.locked(projectId, async () => {
+      const p = await this.project(projectId);
+      if (p.status !== 'paused') throw new AgentError('INVALID_STATE', 'The project is not paused.');
+      p.status = 'running';
+      await this.save(p);
+      return this.advance(projectId);
+    });
+  }
+
+  /** Changes the project's budget; a project waiting on its budget continues if the new one allows. */
+  setBudget(projectId: string, budget: ResearchBudget): Promise<ResearchProject> {
+    return this.locked(projectId, async () => {
+      const p = await this.project(projectId);
+      if (p.status === 'completed' || p.status === 'stopped') throw new AgentError('INVALID_STATE', `The project is ${p.status}.`);
+      const checked = checkBudget(budget);
+      if ('error' in checked) throw new AgentError('INVALID_ACTION', checked.error);
+      p.budget = checked.budget;
+      await this.save(p);
+      return DRIVEN.includes(p.status) ? this.advance(projectId) : p;
+    });
+  }
+
+  /** Deletes a project once nothing drives it and no request is still on its way. */
+  remove(projectId: string): Promise<true> {
+    return this.locked(projectId, async () => {
+      const p = await this.project(projectId);
+      if (DRIVEN.includes(p.status)) throw new AgentError('INVALID_STATE', 'Stop or pause the project before deleting it.');
+      const detail = (await this.d.repo.detail(projectId))!;
+      if (detail.assignments.some((a) => this.d.dispatcher.isInFlight(a.id))) throw new AgentError('INVALID_STATE', 'Requests are still finishing. Try again in a moment.');
+      await this.d.repo.deleteProject(projectId);
+      return true as const;
+    });
+  }
+
+  async view(projectId: string) {
+    const d = await this.d.repo.detail(projectId);
+    if (!d) throw new AgentError('NOT_FOUND', 'Research project not found.');
+    return { ...d, usage: summarizeUsage(d) };
+  }
+
+  /** Sending again is a new request: the project must be running (not paused). */
   resend(assignmentId: string, confirmDuplicate = false) {
-    return this.assignmentAction(assignmentId, () => this.d.dispatcher.resend(assignmentId, { confirmDuplicate }));
+    return this.assignmentAction(assignmentId, false, () => this.d.dispatcher.resend(assignmentId, { confirmDuplicate }));
   }
 
   submitAnswer(assignmentId: string, text: string) {
-    return this.assignmentAction(assignmentId, () => this.d.dispatcher.submitManual(assignmentId, text));
+    return this.assignmentAction(assignmentId, true, () => this.d.dispatcher.submitManual(assignmentId, text));
   }
 
   async skip(assignmentId: string) {
     const a = await this.d.repo.getAssignment(assignmentId);
     if (a?.kind === 'coordinate') throw new AgentError('INVALID_ACTION', 'The coordinator\'s turn cannot be skipped. Paste its reply, send it again, or stop the project.');
-    return this.assignmentAction(assignmentId, () => this.d.dispatcher.skip(assignmentId));
+    return this.assignmentAction(assignmentId, true, () => this.d.dispatcher.skip(assignmentId));
   }
 
   cancel(assignmentId: string): boolean {
     return this.d.dispatcher.cancel(assignmentId);
+  }
+
+  /** Called by the dispatcher right before a request leaves: only driven projects send. */
+  async mayStart(a: ResearchAssignment): Promise<boolean> {
+    const p = await this.d.repo.getProject(a.projectId);
+    return !!p && DRIVEN.includes(p.status);
   }
 
   /** Called by the dispatcher on every assignment change. */
@@ -168,11 +238,12 @@ export class ResearchOrchestrator {
 
   /* -------------------------------- internals ------------------------------- */
 
-  private async assignmentAction(assignmentId: string, fn: () => Promise<ResearchAssignment>): Promise<ResearchAssignment> {
+  private async assignmentAction(assignmentId: string, allowPaused: boolean, fn: () => Promise<ResearchAssignment>): Promise<ResearchAssignment> {
     const a = await this.d.repo.getAssignment(assignmentId);
     if (!a) throw new AgentError('NOT_FOUND', 'Assignment not found.');
     const p = await this.project(a.projectId);
-    if (!DRIVEN.includes(p.status)) throw new AgentError('INVALID_STATE', `The project is ${p.status}.`);
+    if (p.status === 'paused' && !allowPaused) throw new AgentError('INVALID_STATE', 'The project is paused. Resume it first.');
+    if (!DRIVEN.includes(p.status) && !(allowPaused && p.status === 'paused')) throw new AgentError('INVALID_STATE', `The project is ${p.status}.`);
     const out = this.track(fn());
     try {
       return await out;
@@ -200,6 +271,31 @@ export class ResearchOrchestrator {
 
   private kick(projectId: string): void {
     void this.locked(projectId, () => this.advance(projectId)).catch((e: unknown) => log.error('research step failed', { projectId, error: String(e) }));
+  }
+
+  /**
+   * Sends a pending assignment if the budget allows. Manual relays cost
+   * nothing and always go ahead. Returns false when the budget blocks it.
+   */
+  private async trySend(p: ResearchProject, a: ResearchAssignment, step: StepBudget): Promise<boolean> {
+    if (this.d.dispatcher.isInFlight(a.id)) return true;
+    let manual = false;
+    try {
+      manual = (await this.d.sessions.record(a.sessionId)).transport === 'manual';
+    } catch {
+      /* deleted: the dispatcher records the failure without sending */
+      manual = true;
+    }
+    if (!manual) {
+      const block = budgetBlock(p.budget ?? DEFAULT_BUDGET, step.usage, step.started);
+      if (block) {
+        step.blocked = block;
+        return false;
+      }
+      step.started += 1;
+    }
+    this.sendSoon(a);
+    return true;
   }
 
   /** Sends an assignment in the background; the next step runs when it settles. */
@@ -259,7 +355,8 @@ export class ResearchOrchestrator {
     run.coordinatorAssignmentId = ca.id;
     await this.d.repo.putAssignment(ca);
     await this.d.repo.putRun(run);
-    this.sendSoon(ca);
+    // Sent by the next step, which checks the budget.
+    this.kick(p.id);
   }
 
   private async newRun(p: ResearchProject, round: number, final: boolean, prompt: string): Promise<ResearchRun> {
@@ -281,28 +378,32 @@ export class ResearchOrchestrator {
     if (!DRIVEN.includes(p.status)) return p;
     const detail = (await this.d.repo.detail(projectId))!;
     const run = detail.runs.find((r) => r.id === p.currentRunId);
-    const before = `${p.status}|${p.currentRunId}`;
+    const before = `${p.status}|${p.currentRunId}|${p.blockedReason}`;
+    const step: StepBudget = { usage: summarizeUsage(detail), started: 0 };
 
     let next: ResearchProjectStatus;
     if (!run) {
       await this.newRun(p, 1, false, coordinatorOpening(this.context(p)));
       next = 'running';
     } else if (run.status === 'coordinating') {
-      next = await this.coordinating(p, run, detail);
+      next = await this.coordinating(p, run, detail, step);
     } else if (run.status === 'awaiting_approval') {
       next = 'awaiting_user';
     } else if (run.status === 'collecting') {
-      next = await this.collecting(p, run, detail);
+      next = await this.collecting(p, run, detail, step);
     } else {
       next = p.status;
     }
+    if (step.blocked && next === 'running') next = 'awaiting_user';
     p.status = next;
-    if (`${p.status}|${p.currentRunId}` !== before) await this.save(p);
+    if (step.blocked) p.blockedReason = step.blocked;
+    else delete p.blockedReason;
+    if (`${p.status}|${p.currentRunId}|${p.blockedReason}` !== before) await this.save(p);
     else this.d.emit?.(p);
     return p;
   }
 
-  private async coordinating(p: ResearchProject, run: ResearchRun, detail: ResearchProjectDetail): Promise<ResearchProjectStatus> {
+  private async coordinating(p: ResearchProject, run: ResearchRun, detail: ResearchProjectDetail, step: StepBudget): Promise<ResearchProjectStatus> {
     const ca = detail.assignments.find((a) => a.id === run.coordinatorAssignmentId);
     if (!ca) {
       run.status = 'failed';
@@ -310,10 +411,7 @@ export class ResearchOrchestrator {
       await this.d.repo.putRun(run);
       return 'failed';
     }
-    if (ca.state === 'pending') {
-      this.sendSoon(ca);
-      return 'running';
-    }
+    if (ca.state === 'pending') return (await this.trySend(p, ca, step)) ? 'running' : 'awaiting_user';
     if (ca.state === 'sending') return 'running';
     if (ca.state !== 'completed') return 'awaiting_user';
     if (run.error) return 'awaiting_user'; // already judged unusable; waiting for a retry
@@ -362,13 +460,13 @@ export class ResearchOrchestrator {
     run.status = p.autoDispatch ? 'collecting' : 'awaiting_approval';
     await this.d.repo.putRun(run);
     if (!p.autoDispatch) return 'awaiting_user';
-    for (const a of created) this.sendSoon(a);
+    for (const a of created) await this.trySend(p, a, step);
     return 'running';
   }
 
-  private async collecting(p: ResearchProject, run: ResearchRun, detail: ResearchProjectDetail): Promise<ResearchProjectStatus> {
+  private async collecting(p: ResearchProject, run: ResearchRun, detail: ResearchProjectDetail, step: StepBudget): Promise<ResearchProjectStatus> {
     const mine = detail.assignments.filter((a) => a.runId === run.id && a.kind !== 'coordinate').sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
-    for (const a of mine) if (a.state === 'pending') this.sendSoon(a);
+    for (const a of mine) if (a.state === 'pending') await this.trySend(p, a, step);
     const waitingOnUser = mine.some((a) => NEEDS_USER.includes(a.state));
     if (!mine.every((a) => SETTLED.includes(a.state))) return waitingOnUser ? 'awaiting_user' : 'running';
 

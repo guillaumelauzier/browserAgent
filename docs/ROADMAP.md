@@ -233,7 +233,13 @@ configured conversation URL. Design, data model, limitations and phases are in
   saves the report. Includes stop, recovery after a restart, and routes for
   every user action. Tests: 10 orchestrator tests and 1 end-to-end round
   against the mock model server.
-* Planned: 6.5 pause/resume and a per-project usage budget, 6.6 report, 6.7 Research page, 6.8 publication
+* ✅ **6.5 Pause, budget and usage**: pause and resume (requests in flight
+  finish; queued ones are held), a per-project usage tally (requests and
+  reported tokens per session), a budget (default 60 API requests, optional
+  token cap) checked before every send and raisable mid-project, and a delete
+  that waits for requests in flight to finish. Tests: 3 usage tests, 7
+  orchestrator tests and 1 end-to-end test.
+* Planned: 6.6 report, 6.7 Research page, 6.8 publication
   (Markdown export, Google Drive with confirmation).
 
 ## Technical risks

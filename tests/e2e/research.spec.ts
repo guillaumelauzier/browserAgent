@@ -103,4 +103,29 @@ test.describe('research projects (real extension, mock model API)', () => {
     expect(d.artifacts[0]!.markdown).toBe('# Mock report\n\nThe researcher said: Mock research answer to: Summarise MOCKTOPIC in one sentence.');
     expect(d.assignments.every((a) => a.state === 'completed')).toBe(true);
   });
+
+  test('stops at the request budget, continues when raised, and reports usage', async ({ send }) => {
+    const call = async <T,>(msg: Record<string, unknown>) => {
+      const r = await send<T>(msg);
+      if (!r.ok) throw new Error(r.error.message);
+      return r.data;
+    };
+    const api = { baseUrl: `${FIXTURE}/v1`, model: 'mock' };
+    const coord = await call<{ id: string }>({ type: 'researchSessionCreate', input: { name: 'Budget coordinator', platform: 'custom', role: 'coordinator', transport: 'api', api, consent: true } });
+    const res = await call<{ id: string }>({ type: 'researchSessionCreate', input: { name: 'Budget researcher', platform: 'custom', role: 'researcher', transport: 'api', api, consent: true } });
+    const p = await call<{ id: string; budget: unknown }>({ type: 'researchProjectCreate', input: { title: 'Budget', question: 'What is MOCKTOPIC?', coordinatorId: coord.id, researcherIds: [res.id], maxRounds: 1, autoDispatch: true, budget: { maxRequests: 1 } } });
+    expect(p.budget).toEqual({ maxRequests: 1 });
+    type View = { project: { status: string; blockedReason?: string }; usage: { total: { requests: number } } };
+    const view = () => call<View>({ type: 'researchProjectGet', id: p.id });
+
+    await call({ type: 'researchProjectStart', id: p.id });
+    await expect.poll(async () => (await view()).project.blockedReason ?? '').toContain('1 of 1 API requests');
+    expect((await view()).usage.total.requests).toBe(1);
+
+    await call({ type: 'researchProjectSetBudget', id: p.id, budget: { maxRequests: 5 } });
+    await expect.poll(async () => (await view()).project.status, { timeout: 15_000 }).toBe('completed');
+    expect((await view()).usage.total.requests).toBe(3);
+    await call({ type: 'researchProjectDelete', id: p.id });
+  });
 });
+

@@ -14,6 +14,8 @@ export interface DispatcherDeps {
   now?: () => number;
   newId?: () => string;
   onChange?: (a: ResearchAssignment) => void;
+  /** Asked right before a request leaves (after any queueing). false: leave it pending, unsent. */
+  mayStart?: (a: ResearchAssignment) => Promise<boolean>;
 }
 
 const RESENDABLE: AssignmentState[] = ['uncertain', 'failed', 'incomplete', 'needs_user'];
@@ -98,17 +100,29 @@ export class AssignmentDispatcher {
     const req = { assignmentId: a.id, idempotencyKey: a.idempotencyKey, messages, signal: ctrl.signal };
     if (session.transport === 'manual') return this.apply(a, await adapter.dispatch(session, req));
 
-    // Write-ahead: from here on the platform may receive the prompt.
-    a.state = 'sending';
-    a.attempts += 1;
-    delete a.error;
-    a.updatedAt = this.now();
-    await this.save(a);
-    let outcome: DispatchOutcome;
-    try {
-      outcome = await this.gate.run(session.id, () => adapter.dispatch(session, req));
-    } catch (err) {
-      outcome = { status: 'uncertain', message: `Sending failed unexpectedly (${err instanceof Error ? err.message : String(err)}); the platform may have received the prompt.` };
+    const outcome = await this.gate.run(session.id, async (): Promise<DispatchOutcome | null> => {
+      // Paused, stopped or cancelled while queued: nothing was sent, so it stays pending.
+      if (ctrl.signal.aborted || (this.d.mayStart && !(await this.d.mayStart(a)))) return null;
+      // Write-ahead: from here on the platform may receive the prompt.
+      a.state = 'sending';
+      a.attempts += 1;
+      delete a.error;
+      a.updatedAt = this.now();
+      await this.save(a);
+      try {
+        return await adapter.dispatch(session, req);
+      } catch (err) {
+        return { status: 'uncertain', message: `Sending failed unexpectedly (${err instanceof Error ? err.message : String(err)}); the platform may have received the prompt.` };
+      }
+    });
+    if (!outcome) {
+      if (a.state !== 'pending') {
+        // A re-send that did not start: back to pending so it can be sent (or pasted) later.
+        a.state = 'pending';
+        a.updatedAt = this.now();
+        await this.save(a);
+      }
+      return a;
     }
     return this.apply(a, outcome);
   }

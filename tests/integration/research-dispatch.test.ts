@@ -45,7 +45,7 @@ async function setup(outcomes: ConstructorParameters<typeof ScriptedAdapter>[0] 
   const sessions = new SessionRegistry(new MemoryArea(), { newId: () => `s${++n}` });
   const api = await sessions.create({ name: 'Gem', platform: 'gemini', role: 'researcher', transport: 'api', api: { model: 'g' }, consent: true });
   const manual = await sessions.create({ name: 'Chat', platform: 'chatgpt', role: 'researcher', transport: 'manual', conversationUrl: 'https://chatgpt.com/c/1' });
-  await repo.putProject({ id: 'p', title: 'Batteries', question: 'What is new in sodium-ion?', coordinatorId: 'c', researcherIds: [api.id, manual.id], sessionNames: {}, maxRounds: 3, autoDispatch: false, status: 'running', createdAt: 1, updatedAt: 1 });
+  await repo.putProject({ id: 'p', title: 'Batteries', question: 'What is new in sodium-ion?', coordinatorId: 'c', researcherIds: [api.id, manual.id], sessionNames: {}, maxRounds: 3, autoDispatch: false, budget: {}, status: 'running', createdAt: 1, updatedAt: 1 });
   const adapter = new ScriptedAdapter(outcomes, repo);
   const changes: string[] = [];
   let t = 100;

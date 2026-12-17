@@ -55,6 +55,7 @@ const researchDispatcher = new AssignmentDispatcher({
   sessions: researchSessions,
   adapters: { api: new ApiAdapter({ getKey: (id) => researchSessions.apiKey(id) }), manual: new ManualAdapter() },
   onChange: (a) => researchOrchestrator.onAssignmentChange(a),
+  mayStart: (a) => researchOrchestrator.mayStart(a),
 });
 const researchOrchestrator = new ResearchOrchestrator({ repo: researchRepo, sessions: researchSessions, dispatcher: researchDispatcher, emit: (project) => hub.emit({ type: 'research', project }) });
 // A research answer that was being awaited when the worker stopped is uncertain (never re-sent

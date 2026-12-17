@@ -1,8 +1,8 @@
 # Milestone 6: multi-model research orchestration (design)
 
 Status: design approved (API-first); phases 6.1 (session registry), 6.2
-(storage and delegation parser), 6.3 (adapters and dispatch) and 6.4 (research
-rounds) built. The other phases are planned below.
+(storage and delegation parser), 6.3 (adapters and dispatch), 6.4 (research
+rounds) and 6.5 (pause, budget) built. The other phases are planned below.
 
 ## 1. Decision: API-first
 
@@ -160,7 +160,7 @@ no Google Drive access, and the brief says not to assume it does. So:
 | 6.2 | DB v3 stores, ResearchRepository, project creation, delegation schema and parser | ✅ |
 | 6.3 | Adapters (API, manual) with outcome classification, idempotency, rate limiting | ✅ |
 | 6.4 | Orchestrator: coordinator → approval → dispatch → collect → hand-off → next round → report | ✅ |
-| 6.5 | Pause/resume, per-project usage tally and budget, project-level retry and resume after errors (iteration, recovery and uncertain handling landed in 6.4) | planned |
+| 6.5 | Pause/resume, per-project usage tally and budget, safe delete (iteration, recovery and uncertain handling landed in 6.4) | ✅ |
 | 6.6 | Final report assembly (Markdown, citations, per-session sections) | planned |
 | 6.7 | Research page (dashboard) | planned |
 | 6.8 | Publication: Markdown export, Google Drive with confirmation | planned |
@@ -353,4 +353,57 @@ How each situation is handled:
 
 A project can be deleted only when it is not running and not waiting for the
 user, so stop it first.
+
+## 12. Phase 6.5: pause, budget and usage
+
+Files:
+
+* `src/research/usage.ts`: the usage tally and budget checks.
+* `src/research/ResearchOrchestrator.ts`: `pause`, `resume`, `setBudget`,
+  `remove` and `view`, and a budget check before every send.
+* `src/research/AssignmentDispatcher.ts`: a `mayStart` check, made in the
+  gate slot.
+* Routes: `researchProjectPause`, `researchProjectResume` and
+  `researchProjectSetBudget`. `researchProjectGet` now returns usage, and
+  `researchProjectDelete` goes through the orchestrator.
+
+**Pause** sends nothing new until resume. Requests already on their way are
+left to finish and their answers are recorded; cancelling them would only
+make their outcome uncertain. While paused:
+
+* answers can be pasted and assignments skipped, because neither sends
+  anything;
+* re-sending and approving a round are refused.
+
+**Write-ahead now happens inside the per-session gate slot.** A request
+waiting in the queue is checked again just before it leaves: if the project
+was paused or stopped, or the request was cancelled, it stays `pending` with
+no attempt counted. Before this change, a request queued behind another one
+to the same session would still go out after a pause. A stop also leaves
+queued requests unsent, rather than recording them as uncertain.
+
+**Usage** is computed from stored records:
+
+* **Requests:** the sum of attempts. This includes uncertain attempts, which
+  may have been billed.
+* **Tokens:** the prompt and completion tokens the platforms reported, per
+  session and in total.
+* **Unreported:** the number of answers without usage figures (manual relays,
+  and platforms that do not report them).
+
+**Budget:** every project has `{maxRequests?, maxTokens?}`.
+
+* New projects default to **60 API requests** and no token cap. Projects
+  created before this phase get the same default.
+* The budget is checked before each automatic API send. Requests started in
+  the same step are counted, so a round cannot overshoot.
+* When the budget blocks a send, the project waits for the user
+  (`blockedReason` says why). Raising the budget lets it continue.
+* Manual relays cost nothing and are never blocked.
+* A re-send the user asks for explicitly is not blocked, but it is counted.
+* The token cap can only count reported usage.
+
+**Delete** is refused while the project is running or waiting for the user
+(stop or pause it first), and while any of its requests is still in flight,
+so a late answer cannot be written into a deleted project.
 

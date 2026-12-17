@@ -25,6 +25,7 @@ const project = (id: string, over: Partial<ResearchProject> = {}): ResearchProje
   sessionNames: { c: 'Coord', r1: 'R1', r2: 'R2' },
   maxRounds: 3,
   autoDispatch: false,
+  budget: {},
   status: 'draft',
   createdAt: 1,
   updatedAt: 1,
