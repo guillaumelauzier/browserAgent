@@ -37,7 +37,15 @@ test.describe('Research page (real extension, mock model API)', () => {
     await card.getByRole('button', { name: 'Save answer' }).click();
 
     // Hand-off, final turn, report.
-    await expect(panel.getByTestId('research-report')).toHaveText('# Mock report\n\nThe researcher said: MOCKTOPIC is a placeholder topic.', { timeout: 15_000 });
+    const report = panel.getByTestId('research-report');
+    await expect(report.getByRole('heading', { name: 'Mock report' })).toBeVisible({ timeout: 15_000 });
+    await expect(report.locator('blockquote').filter({ has: panel.getByRole('heading', { name: 'Mock report' }) })).toContainText('The researcher said: MOCKTOPIC is a placeholder topic.');
+    await expect(report.getByRole('heading', { name: 'Research log' })).toBeVisible();
+    await panel.getByRole('button', { name: 'Plain text' }).click();
+    await expect(panel.getByTestId('research-report')).toContainText('> # Mock report\n>\n> The researcher said: MOCKTOPIC is a placeholder topic.');
+    await panel.getByRole('button', { name: 'Formatted' }).click();
+    const [log] = await Promise.all([panel.waitForEvent('download'), panel.getByRole('button', { name: 'Download research log' }).click()]);
+    expect(log.suggestedFilename()).toMatch(/research-log\.md$/);
     await expect(panel.locator('.card').filter({ has: panel.getByTestId('research-project') })).toContainText('Completed');
     await expect(panel.getByTestId('research-usage')).toContainText('API requests: 2');
     await expect(panel.getByRole('button', { name: 'Download .md' })).toBeVisible();

@@ -5,6 +5,7 @@ import { useBackground } from '../../hooks/useBackground';
 import { Badge, Button, Card, Field, Input } from '../primitives';
 import { ApprovalPanel } from './ApprovalPanel';
 import { AssignmentCard } from './AssignmentCard';
+import { Markdown } from '../Markdown';
 import { PROJECT_LABEL, PROJECT_TONE, download, errText, fileName } from './labels';
 
 function Budget({ view, onError }: { view: ResearchProjectView; onError: (m: string) => void }) {
@@ -61,6 +62,7 @@ export function ProjectView({ id, onDeleted }: { id: string; onDeleted: () => vo
   const [sessions, setSessions] = useState<ResearchSessionView[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [plain, setPlain] = useState(false);
 
   const load = useCallback(() => {
     request({ type: 'researchProjectGet', id }).then(setView).catch((e: unknown) => setError(errText(e)));
@@ -90,6 +92,13 @@ export function ProjectView({ id, onDeleted }: { id: string; onDeleted: () => vo
       setBusy(false);
     }
   };
+
+  const hasAnswers = assignments.some((a) => a.kind !== 'coordinate' && a.responseId);
+  const downloadLog = () =>
+    void act(async () => {
+      const { markdown } = await request({ type: 'researchReportBuild', projectId: p.id });
+      download(fileName(`${p.title} research log`), markdown);
+    });
 
   const runTitle = (r: ResearchRun) => (r.final ? 'Final report' : `Round ${r.round}`);
 
@@ -144,6 +153,11 @@ export function ProjectView({ id, onDeleted }: { id: string; onDeleted: () => vo
                 Stop
               </Button>
             )}
+            {hasAnswers && (
+              <Button size="sm" variant="ghost" disabled={busy} onClick={downloadLog}>
+                Download research log
+              </Button>
+            )}
             {!driven && (
               <Button
                 size="sm"
@@ -170,6 +184,9 @@ export function ProjectView({ id, onDeleted }: { id: string; onDeleted: () => vo
           title="Report"
           actions={
             <>
+              <Button size="sm" variant="ghost" aria-pressed={plain} onClick={() => setPlain(!plain)}>
+                {plain ? 'Formatted' : 'Plain text'}
+              </Button>
               <Button size="sm" variant="ghost" onClick={() => void navigator.clipboard.writeText(a.markdown)}>
                 Copy
               </Button>
@@ -179,7 +196,7 @@ export function ProjectView({ id, onDeleted }: { id: string; onDeleted: () => vo
             </>
           }
         >
-          <pre className="answer report" data-testid="research-report">{a.markdown}</pre>
+          {plain ? <pre className="answer report" data-testid="research-report">{a.markdown}</pre> : <Markdown text={a.markdown} testId="research-report" />}
         </Card>
       ))}
 

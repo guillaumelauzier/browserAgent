@@ -39,6 +39,8 @@ export async function routeResearch(req: ResearchRequest, d: ResearchDeps): Prom
       return d.projects.create(req.input);
     case 'researchProjectGet':
       return d.orchestrator.view(req.id);
+    case 'researchReportBuild':
+      return { markdown: await d.orchestrator.buildReport(req.projectId) };
     case 'researchProjectDelete':
       return d.orchestrator.remove(req.id);
     case 'researchProjectStart':

@@ -246,8 +246,16 @@ configured conversation URL. Design, data model, limitations and phases are in
   again with a confirmation, skip, stop waiting), and the report with Copy
   and Download .md. Tests: 1 relay-text test and 1 end-to-end test that
   drives the page.
-* Planned: 6.6 report, 6.7 Research page, 6.8 publication
-  (Markdown export, Google Drive with confirmation).
+* ✅ **6.6 Report**: the saved report now holds the coordinator's summary,
+  a numbered source list (platform citations and links in answers, with who
+  gave each), and the full research log by round, with every model text
+  quoted and nothing shortened. A research log can be downloaded for any
+  project. The Research page shows the report through a safe Markdown
+  renderer (React elements only, http(s) links with their real host, no
+  images or HTML), with a Plain text toggle. Tests: 8 unit tests, plus
+  updated orchestrator and end-to-end checks.
+* Planned: 6.8 publication (Google Drive with confirmation; Markdown export
+  is done).
 
 ## Technical risks
 

@@ -3,6 +3,7 @@ import { createLogger } from '../shared/logging/logger';
 import type { AssignmentDispatcher } from './AssignmentDispatcher';
 import { DEFAULT_DELEGATION_LIMITS, parseDelegation, type DelegationResult, type DelegationTarget } from './delegation';
 import { coordinatorCorrection, coordinatorHandoff, coordinatorOpening, type CoordinatorContext, type HandoffAnswer } from './prompts';
+import { buildReport as assembleReport } from './report';
 import type { ResearchRepository } from './ResearchRepository';
 import type { SessionRegistry } from './SessionRegistry';
 import type { AssignmentState, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectDetail, ResearchProjectStatus, ResearchRun, ResearchUsage } from './types';
@@ -188,6 +189,13 @@ export class ResearchOrchestrator {
       await this.d.repo.deleteProject(projectId);
       return true as const;
     });
+  }
+
+  /** The report as it stands now: summary if written, sources and the full research log. */
+  async buildReport(projectId: string): Promise<string> {
+    const detail = await this.d.repo.detail(projectId);
+    if (!detail) throw new AgentError('NOT_FOUND', 'Research project not found.');
+    return assembleReport(detail, { now: this.now() });
   }
 
   async view(projectId: string) {
@@ -440,10 +448,12 @@ export class ResearchOrchestrator {
 
     run.delegation = parsed.delegation;
     if (parsed.delegation.done) {
-      await this.d.repo.putArtifact({ id: this.newId(), projectId: p.id, kind: 'report', title: p.title, markdown: parsed.delegation.report!, createdAt: this.now() });
       run.status = 'completed';
       run.finishedAt = this.now();
       await this.d.repo.putRun(run);
+      const fresh = await this.d.repo.detail(p.id);
+      const markdown = assembleReport({ ...(fresh ?? detail), project: { ...p, status: 'completed' } }, { now: this.now() });
+      await this.d.repo.putArtifact({ id: this.newId(), projectId: p.id, kind: 'report', title: p.title, markdown, createdAt: this.now() });
       return 'completed';
     }
 

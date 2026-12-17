@@ -120,7 +120,15 @@ describe('ResearchOrchestrator', () => {
     expect(handoff).toContain('Sources returned with this answer: https://news.test/x');
     // The coordinator's second turn replays its first exchange.
     expect(t.api.sent('Coordinator')[1]!.req.messages.map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user']);
-    expect(d.artifacts).toEqual([expect.objectContaining({ kind: 'report', title: 'Sodium-ion', markdown: '# Report\n\nFindings [1].' })]);
+    expect(d.artifacts).toEqual([expect.objectContaining({ kind: 'report', title: 'Sodium-ion' })]);
+    // The saved report: coordinator summary (quoted), sources and the full log.
+    const md = d.artifacts[0]!.markdown;
+    expect(md).toMatch(/^# Sodium-ion\n/);
+    expect(md).toContain('## Summary\n\nWritten by the coordinator (Coordinator).\n\n> # Report\n>\n> Findings [1].');
+    expect(md).toContain('- Status: completed');
+    expect(md).toContain('1. <https://news.test/x> — returned by Perplexity');
+    expect(md).toContain('> Cathodes: Prussian blue analogues.');
+    expect(await t.orch.buildReport(t.project.id)).toContain('## Research log');
   });
 
   it('auto-dispatches, demands the report after the last round, and corrects the coordinator once', async () => {

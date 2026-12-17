@@ -70,6 +70,7 @@ export type UiRequest =
   | { type: 'researchProjectsList'; limit?: number }
   | { type: 'researchProjectCreate'; input: ResearchProjectInput }
   | { type: 'researchProjectGet'; id: string }
+  | { type: 'researchReportBuild'; projectId: string }
   | { type: 'researchProjectDelete'; id: string }
   | { type: 'researchProjectStart'; id: string }
   | { type: 'researchProjectStop'; id: string }
@@ -134,6 +135,7 @@ export interface UiResponseMap {
   researchProjectsList: ResearchProject[];
   researchProjectCreate: ResearchProject;
   researchProjectGet: ResearchProjectView;
+  researchReportBuild: { markdown: string };
   researchProjectDelete: true;
   researchProjectStart: ResearchProject;
   researchProjectStop: ResearchProject;

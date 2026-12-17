@@ -141,8 +141,13 @@ and `src/agent/tools/browserTools.ts`:
 * Conversation URLs must be https, on the platform's own site, and carry no
   credentials. API base URLs must be https (http only for localhost) with no
   credentials or query string.
-* Coordinator and researcher output will be treated as untrusted data; see
+* Coordinator and researcher output is treated as untrusted data; see
   [RESEARCH.md](RESEARCH.md) §4 and §6.
+* Reports quote all model text, so it cannot change the report's structure.
+  The report view renders Markdown as React elements only: HTML is shown as
+  text, images are not loaded, and only http(s) links without credentials are
+  clickable, each showing its real host when the link text differs
+  (RESEARCH.md §14).
 
 ## Website restrictions
 

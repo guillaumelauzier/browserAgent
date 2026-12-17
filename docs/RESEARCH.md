@@ -161,7 +161,7 @@ no Google Drive access, and the brief says not to assume it does. So:
 | 6.3 | Adapters (API, manual) with outcome classification, idempotency, rate limiting | ✅ |
 | 6.4 | Orchestrator: coordinator → approval → dispatch → collect → hand-off → next round → report | ✅ |
 | 6.5 | Pause/resume, per-project usage tally and budget, safe delete (iteration, recovery and uncertain handling landed in 6.4) | ✅ |
-| 6.6 | Final report assembly (Markdown, citations, per-session sections) | planned |
+| 6.6 | Final report assembly (Markdown, citations, per-session sections) | ✅ |
 | 6.7 | Research page (dashboard) | ✅ |
 | 6.8 | Publication: Markdown export, Google Drive with confirmation | planned |
 
@@ -347,7 +347,7 @@ How each situation is handled:
 | Delegation accepted, `autoDispatch` off (the default) | The run waits for approval. The user can skip assignments or reword their prompts (same limits as the parser). Nothing is sent before approval. |
 | A research answer is uncertain, failed, cut off or needs the user | No hand-off. The project waits for the user, who can re-send (uncertain needs confirmation), paste the answer, or skip. |
 | All answers in (or skipped) | Hand-off: each answer in its own `<untrusted_research_response>` block. Any closing tag inside an answer is escaped, so an answer cannot end its own block early. Skipped requests are listed as skipped, and citations are listed with their answer. |
-| `done: true` with a report | A `report` artifact is saved with the coordinator's Markdown, and the project is completed. 6.6 builds the fuller report. |
+| `done: true` with a report | A `report` artifact is saved and the project is completed. Since 6.6 the artifact is the full report (§14), with the coordinator's Markdown as its summary. |
 | Stop | In-flight requests are cancelled and recorded as uncertain. The current run is stopped and nothing more is sent. The coordinator's turn cannot be skipped; stop the project instead. |
 | Worker restart | Assignments still in "sending" become uncertain, and every running project is advanced from its stored state. Pending assignments (never sent) are sent; nothing uncertain is re-sent. |
 
@@ -444,6 +444,65 @@ project needs you. The page reloads on every `research` background event.
   * **Skip:** researcher requests only.
   * **Stop waiting:** while an answer is awaited.
 
-Researcher and coordinator text is shown as plain text. React escapes it,
-and no HTML or Markdown from a model is rendered.
+Researcher and coordinator text in assignment cards is shown as plain text.
+React escapes it, and no HTML from a model is rendered. The report is shown
+through the safe Markdown renderer described in §14.
+
+## 14. Phase 6.6: the report
+
+Files: `src/research/report.ts`, `src/ui/components/Markdown.tsx`.
+
+When the coordinator says it is done, the orchestrator saves the run, then
+builds the report from the stored project (`buildReport`). The report is
+Markdown with these parts:
+
+1. **Title and question.** The question is quoted.
+2. **Facts:** coordinator, researchers, research rounds used out of the
+   maximum, status, and generation time.
+3. **Summary.** The coordinator's report, quoted and attributed. If there is
+   none yet, the report says so and gives the project's status.
+4. **Sources.** A numbered list made of two parts: citations returned by the
+   platforms, marked "returned by", and http(s) links mentioned in research
+   answers, marked "mentioned by". Each source names the sessions that gave it.
+   Links in coordinator replies are not counted. URLs with a user name or
+   password, and non-http(s) URLs, are dropped. Sources are listed, not
+   checked: the report doesn't claim that a page exists or supports a claim.
+5. **Research log.** For each round and each request: the session, the
+   request (quoted), and the answer (quoted). An answer that was cut off,
+   filtered or pasted by the user is labelled. A request with no answer gets a
+   note: skipped, not sent, unknown result, failed, and so on.
+6. **Notes.** Parts of the coordinator's replies that were not used, the
+   requests and reported tokens, and a reminder that the text was written by
+   AI models and should be checked against the sources.
+
+**All model text is quoted.** Every line of a model's answer is put in a
+blockquote. So a heading, rule or list inside an answer stays inside its
+quote: the report's own sections are the only top-level headings, and a test
+checks that. Nothing is shortened; a 250,000-character answer appears whole.
+
+**Research log on demand.** `researchReportBuild {projectId}` builds the same
+document for any project, at any time, from what is stored. The project view
+offers "Download research log" once any researcher has answered, so a stopped
+or failed project can still be exported.
+
+**Showing the report.** The Report card shows the formatted report by
+default, with a "Plain text" toggle, Copy and Download .md. The Markdown
+renderer:
+
+* builds React elements only. It never uses `dangerouslySetInnerHTML`, and
+  HTML in the text is shown as text;
+* supports headings (shifted down one level under the card), paragraphs,
+  bullet and numbered lists, blockquotes (nested at most four deep; deeper
+  levels are shown as text), code blocks, inline code, bold, italic, links
+  and bare URLs;
+* renders no images: `![…](…)` stays text;
+* allows only http(s) links without a user name or password; any other link
+  is shown as its text. Links open in a new tab with
+  `rel="noopener noreferrer"`, and a link whose text differs from its address
+  shows the real host next to it, so `[docs](https://other.example)` reads
+  "docs (other.example)".
+
+Tests: 4 report tests and 4 renderer tests (`research-report.test.tsx`); the
+orchestrator and both end-to-end tests check the assembled report, the
+Plain text toggle and the research log download.
 

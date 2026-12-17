@@ -100,7 +100,8 @@ test.describe('research projects (real extension, mock model API)', () => {
     await call({ type: 'researchRunApprove', projectId: p.id, runId: d.runs[0]!.id });
     await expect.poll(async () => (await detail()).project.status, { timeout: 15_000 }).toBe('completed');
     d = await detail();
-    expect(d.artifacts[0]!.markdown).toBe('# Mock report\n\nThe researcher said: Mock research answer to: Summarise MOCKTOPIC in one sentence.');
+    expect(d.artifacts[0]!.markdown).toContain('> # Mock report\n>\n> The researcher said: Mock research answer to: Summarise MOCKTOPIC in one sentence.');
+    expect(d.artifacts[0]!.markdown).toContain('## Research log');
     expect(d.assignments.every((a) => a.state === 'completed')).toBe(true);
   });
 
