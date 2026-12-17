@@ -18,6 +18,8 @@ import { ExecutionOrchestrator } from '../../src/agent/orchestrator/ExecutionOrc
 import { IndexedDbTaskRepository } from '../../src/agent/orchestrator/TaskRepository';
 import { ProviderStore } from '../../src/agent/providers/ProviderStore';
 import { createProvider } from '../../src/agent/providers/providerFactory';
+import { OpenAICompatibleProvider } from '../../src/agent/providers/OpenAICompatibleProvider';
+import { SessionRegistry } from '../../src/research/SessionRegistry';
 import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages';
 import { GoogleAuth, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { GOOGLE_ENDPOINTS, GoogleSheetTable, SheetsClient } from '../../src/integrations/google-sheets/SheetsClient';
@@ -55,6 +57,7 @@ const controller = new BrowserController({
 });
 
 const providers = new ProviderStore(chromeLocalArea());
+const researchSessions = new SessionRegistry(chromeLocalArea());
 const orchestrator = new ExecutionOrchestrator({
   repo: new IndexedDbTaskRepository(getDb),
   executeAction: (action) => controller.executeAction(action, { initiator: 'agent' }),
@@ -141,7 +144,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs } }).then(sendResponse);
+  routeRequest(req, { controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) } }).then(sendResponse);
   return true;
 });
 

@@ -135,6 +135,7 @@ src/
   integrations/google-sheets   GoogleAuth (token strategies), SheetsClient, GoogleSheetTable
   integrations/table           TableSource abstraction, CSV, A1 notation, header detection, local tables
   jobs/                        TableJobRunner (row-by-row jobs), row selection, output planning
+  research/    (M6)  SessionRegistry, platform catalogue, research data model and adapter interface (docs/RESEARCH.md)
   ui/                React components, hooks, pages for the side panel
 ```
 
@@ -375,6 +376,7 @@ permissions, requested when the user clicks "Connect Google".
 | Local tables (CSV imports) | IndexedDB `tables` (DB v2) | Up to 5 000 rows × 52 columns |
 | Google access token | `chrome.storage.session` | Memory only; cleared when the browser closes |
 | Google web client ID | `chrome.storage.local` | Public identifier, not a secret |
+| Research sessions (M6) | `chrome.storage.local` `research.sessions` | API keys in a separate `research.apiKeys` entry, never returned to the UI |
 | Workflows (M5) | IndexedDB `workflows` | |
 
 Resume rule: a step whose last checkpoint is `started` but not `completed` is

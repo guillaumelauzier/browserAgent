@@ -8,6 +8,7 @@ import type { GoogleAuthStatus } from '../../integrations/google-sheets/GoogleAu
 import type { DriveFile, SpreadsheetInfo } from '../../integrations/google-sheets/SheetsClient';
 import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/types';
 import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../jobs/types';
+import type { ResearchSessionInput, ResearchSessionPatch, ResearchSessionView } from '../../research/types';
 
 export type LocalTableSummary = Pick<LocalTableRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'> & { rows: number; columns: number };
 
@@ -60,7 +61,12 @@ export type UiRequest =
   | { type: 'jobStop'; id: string }
   | { type: 'jobManual'; id: string; values?: Record<string, string>; skip?: boolean }
   | { type: 'jobsList'; limit?: number }
-  | { type: 'jobDelete'; id: string };
+  | { type: 'jobDelete'; id: string }
+  | { type: 'researchSessionsList' }
+  | { type: 'researchSessionCreate'; input: ResearchSessionInput }
+  | { type: 'researchSessionUpdate'; id: string; patch: ResearchSessionPatch }
+  | { type: 'researchSessionDelete'; id: string }
+  | { type: 'researchSessionTest'; id: string };
 
 export interface UiResponseMap {
   executeAction: ActionResult;
@@ -104,6 +110,11 @@ export interface UiResponseMap {
   jobManual: JobRecord;
   jobsList: JobRecord[];
   jobDelete: true;
+  researchSessionsList: ResearchSessionView[];
+  researchSessionCreate: ResearchSessionView;
+  researchSessionUpdate: ResearchSessionView;
+  researchSessionDelete: true;
+  researchSessionTest: ResearchSessionView;
 }
 
 export type UiResponse<R extends UiRequest> = UiResponseMap[R['type']];

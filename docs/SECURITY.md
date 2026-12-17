@@ -129,6 +129,21 @@ and `src/agent/tools/browserTools.ts`:
 * Sheet contents are sent to the model only for agent-mode jobs, only after
   the consent toggle, and only inside the untrusted `VALUES` block.
 
+## Research sessions (Milestone 6)
+
+* Research uses the platforms' official APIs, or a manual relay where the user
+  copies prompts and answers. The chat websites are not automated.
+* Each API session records consent for its exact API origin. Changing the
+  origin clears it, and an API session cannot be enabled or tested without it.
+* Session API keys are stored like the provider key: `chrome.storage.local`,
+  a separate entry, never returned to the UI and never logged. Deleting a
+  session deletes its key.
+* Conversation URLs must be https, on the platform's own site, and carry no
+  credentials. API base URLs must be https (http only for localhost) with no
+  credentials or query string.
+* Coordinator and researcher output will be treated as untrusted data; see
+  [RESEARCH.md](RESEARCH.md) §4 and §6.
+
 ## Website restrictions
 
 * Never bypass CAPTCHAs, paywalls, logins, rate limits or bot-detection. If one

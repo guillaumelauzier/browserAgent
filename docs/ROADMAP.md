@@ -199,6 +199,24 @@ Outstanding / known gaps:
   autonomy budgets (max actions, max pages, time limits).
 * Workflow run history and export.
 
+## Milestone 6 — Multi-model research orchestration (in progress)
+
+API-first design: a coordinator model hands research questions to researcher
+models through their official APIs, or through a manual relay via the
+configured conversation URL. Design, data model, limitations and phases are in
+[RESEARCH.md](RESEARCH.md).
+
+* ✅ **6.1 Session registry**: CRUD for research sessions (platform, role,
+  transport, conversation URL, API base URL and model). Platform catalogue for
+  ChatGPT, Gemini, Perplexity, Grok, DeepSeek and custom endpoints. URL
+  validation per platform. Per-origin consent, required before an API
+  session is enabled. API keys stored separately and never sent to the UI.
+  At most one enabled coordinator. Connection test. UI in Settings → Research
+  sessions. Tests: 14 unit tests and 1 end-to-end test.
+* Planned: 6.2 storage and delegation parser, 6.3 adapters, 6.4–6.5 round
+  orchestration and recovery, 6.6 report, 6.7 Research page, 6.8 publication
+  (Markdown export, Google Drive with confirmation).
+
 ## Technical risks
 
 | Risk | Likelihood | Mitigation |

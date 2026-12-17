@@ -7,7 +7,8 @@ engine, and completes multi-step workflows under your supervision.
 > **Status: Milestone 3.** The browser-control engine, security baseline, side
 > panel, the natural-language agent, and row-by-row jobs over Google Sheets or
 > local CSV tables are complete and tested. Vision (M4) and workflows (M5) are
-> designed and come next.
+> designed. Milestone 6 (multi-model research) has started: research sessions
+> can be configured in Settings ([design](docs/RESEARCH.md)).
 > See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Quick start
@@ -56,6 +57,7 @@ mode). Then click the toolbar icon to open the side panel. See
 ## Documentation
 
 * [Architecture](docs/ARCHITECTURE.md): module boundaries, contracts, Chrome limitations
+* [Research (M6)](docs/RESEARCH.md): multi-model research design and phases
 * [Roadmap](docs/ROADMAP.md): milestones, outstanding issues, risks
 * [Security](docs/SECURITY.md): permissions, policy, prompt-injection defences
 * [Development](docs/DEVELOPMENT.md): build, load, test

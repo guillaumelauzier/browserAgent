@@ -10,6 +10,7 @@ import { createProvider, testProvider } from '../agent/providers/providerFactory
 import { AgentError, toActionError } from '../shared/types/results';
 import type { Envelope, UiRequest } from '../shared/types/messages';
 import { isDataRequest, routeData, type DataDeps } from './dataRoutes';
+import { isResearchRequest, routeResearch, type ResearchDeps } from './researchRoutes';
 
 export interface RouterDeps {
   controller: BrowserController;
@@ -21,6 +22,7 @@ export interface RouterDeps {
   orchestrator: ExecutionOrchestrator;
   providers: ProviderStore;
   data: DataDeps;
+  research: ResearchDeps;
 }
 
 /** Handles side-panel requests. Pure dispatch: all behaviour lives in the injected services. */
@@ -35,6 +37,7 @@ export async function routeRequest(req: UiRequest, d: RouterDeps): Promise<Envel
 
 async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isDataRequest(req)) return routeData(req, d.data);
+  if (isResearchRequest(req)) return routeResearch(req, d.research);
   switch (req.type) {
     case 'executeAction':
       return d.controller.executeAction(req.action, { initiator: req.initiator });

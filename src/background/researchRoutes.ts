@@ -1,0 +1,49 @@
+import { AgentError, toActionError } from '../shared/types/results';
+import type { UiRequest, UiResponseMap } from '../shared/types/messages';
+import type { ModelProvider, ModelProviderConfig } from '../agent/types';
+import { testProvider } from '../agent/providers/providerFactory';
+import { hasConsent, type SessionRegistry } from '../research/SessionRegistry';
+
+export interface ResearchDeps {
+  sessions: SessionRegistry;
+  makeProvider: (config: ModelProviderConfig, apiKey: string | undefined) => ModelProvider;
+  now?: () => number;
+}
+
+type ResearchRequest = Extract<UiRequest, { type: `research${string}` }>;
+
+export function isResearchRequest(req: UiRequest): req is ResearchRequest {
+  return req.type.startsWith('research');
+}
+
+/** Research sessions (phase 6.1). Projects and runs are added in later phases. */
+export async function routeResearch(req: ResearchRequest, d: ResearchDeps): Promise<UiResponseMap[ResearchRequest['type']]> {
+  switch (req.type) {
+    case 'researchSessionsList':
+      return d.sessions.list();
+    case 'researchSessionCreate':
+      return d.sessions.create(req.input);
+    case 'researchSessionUpdate':
+      return d.sessions.update(req.id, req.patch);
+    case 'researchSessionDelete':
+      return d.sessions.remove(req.id);
+    case 'researchSessionTest':
+      return testSession(req.id, d);
+  }
+}
+
+/** Sends a fixed "Reply OK" prompt through the session's API. Needs consent for its origin. */
+async function testSession(id: string, d: ResearchDeps) {
+  const s = await d.sessions.record(id);
+  if (s.transport !== 'api' || !s.api) throw new AgentError('INVALID_ACTION', 'Only API sessions can be tested. Manual sessions are used through their conversation URL.');
+  if (!hasConsent(s)) throw new AgentError('CONSENT_REQUIRED', 'Confirm that prompts may be sent to this API before testing it.');
+  const now = d.now ?? Date.now;
+  const provider = d.makeProvider({ baseUrl: s.api.baseUrl, model: s.api.model, supportsVision: false, timeoutMs: Math.min(s.api.timeoutMs, 60_000) }, await d.sessions.apiKey(id));
+  try {
+    const r = await testProvider(provider);
+    await d.sessions.recordCheck(id, { ok: true, at: now(), latencyMs: r.latencyMs });
+  } catch (err) {
+    await d.sessions.recordCheck(id, { ok: false, at: now(), message: toActionError(err).message });
+  }
+  return d.sessions.get(id);
+}

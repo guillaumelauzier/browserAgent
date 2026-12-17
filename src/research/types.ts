@@ -1,0 +1,179 @@
+/**
+ * Milestone 6: multi-model research orchestration (API-first; see docs/RESEARCH.md).
+ *
+ * Phase 6.1 implements sessions. The project, run, assignment, response,
+ * artifact and adapter types are the agreed interfaces for later phases.
+ */
+
+export const RESEARCH_PLATFORMS = ['chatgpt', 'gemini', 'perplexity', 'grok', 'deepseek', 'custom'] as const;
+export type ResearchPlatform = (typeof RESEARCH_PLATFORMS)[number];
+
+export type SessionRole = 'coordinator' | 'researcher';
+/** `api`: official API. `manual`: the user relays prompts and answers through the conversation URL. */
+export type SessionTransport = 'api' | 'manual';
+
+export interface SessionApiConfig {
+  /** OpenAI-compatible base URL, without a trailing slash. */
+  baseUrl: string;
+  model: string;
+  timeoutMs: number;
+}
+
+export interface SessionCheck {
+  ok: boolean;
+  at: number;
+  latencyMs?: number;
+  message?: string;
+}
+
+export interface ResearchSession {
+  id: string;
+  name: string;
+  platform: ResearchPlatform;
+  role: SessionRole;
+  transport: SessionTransport;
+  /** The configured conversation URL: opened for manual relay and for the user's reference. */
+  conversationUrl?: string;
+  api?: SessionApiConfig;
+  enabled: boolean;
+  notes?: string;
+  /** Consent to send research prompts to `consentOrigin` (the API origin at the time). */
+  consentAt?: number;
+  consentOrigin?: string;
+  lastCheck?: SessionCheck;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** What the UI sees: never the API key itself. */
+export interface ResearchSessionView extends ResearchSession {
+  hasApiKey: boolean;
+  apiKeyHint?: string;
+  /** True when consent covers the current API origin. */
+  consented: boolean;
+}
+
+export interface ResearchSessionInput {
+  name: string;
+  platform: ResearchPlatform;
+  role: SessionRole;
+  transport: SessionTransport;
+  conversationUrl?: string;
+  api?: Partial<SessionApiConfig>;
+  enabled?: boolean;
+  notes?: string;
+  /** undefined: keep; '': remove; other: replace. */
+  apiKey?: string;
+  /** true records consent for the current API origin; false withdraws it. */
+  consent?: boolean;
+}
+
+/** For updates: omitted fields are kept; `conversationUrl: ''` and `notes: ''` remove them. */
+export type ResearchSessionPatch = Partial<ResearchSessionInput>;
+
+/* ------------------------------------------------------------------ */
+/* Planned interfaces (phases 6.2–6.8)                                 */
+/* ------------------------------------------------------------------ */
+
+export type ResearchProjectStatus = 'draft' | 'running' | 'awaiting_user' | 'paused' | 'completed' | 'stopped' | 'failed';
+
+export interface ResearchProject {
+  id: string;
+  title: string;
+  question: string;
+  coordinatorId: string;
+  researcherIds: string[];
+  maxRounds: number;
+  /** When false (default), each round's assignments are approved before dispatch. */
+  autoDispatch: boolean;
+  status: ResearchProjectStatus;
+  currentRunId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type ResearchRunStatus = 'coordinating' | 'awaiting_approval' | 'dispatching' | 'collecting' | 'handing_off' | 'completed' | 'failed' | 'stopped';
+
+export interface ResearchRun {
+  id: string;
+  projectId: string;
+  round: number;
+  status: ResearchRunStatus;
+  /** The coordinator's raw reply, kept for inspection: untrusted. */
+  coordinatorReply?: string;
+  delegation?: Delegation;
+  error?: string;
+  startedAt: number;
+  finishedAt?: number;
+}
+
+/** The only structure accepted from the coordinator. Everything else in its reply is ignored. */
+export interface Delegation {
+  assignments: { sessionId: string; prompt: string }[];
+  done: boolean;
+  report?: string;
+}
+
+export type AssignmentState = 'pending' | 'sending' | 'completed' | 'incomplete' | 'needs_user' | 'uncertain' | 'failed' | 'skipped';
+
+export interface ResearchAssignment {
+  id: string;
+  projectId: string;
+  runId: string;
+  sessionId: string;
+  prompt: string;
+  /** Stable per assignment: a re-send after an uncertain result reuses it so the attempt is traceable. */
+  idempotencyKey: string;
+  state: AssignmentState;
+  attempts: number;
+  responseId?: string;
+  error?: string;
+  updatedAt: number;
+}
+
+export interface ResearchResponse {
+  id: string;
+  assignmentId: string;
+  sessionId: string;
+  /** Full text, never truncated. */
+  text: string;
+  finishReason: 'stop' | 'length' | 'content_filter' | 'manual' | 'other';
+  citations?: string[];
+  usage?: { promptTokens?: number; completionTokens?: number };
+  receivedAt: number;
+}
+
+export interface ResearchArtifact {
+  id: string;
+  projectId: string;
+  kind: 'report';
+  title: string;
+  markdown: string;
+  published?: { target: 'drive'; fileId: string; url: string; at: number };
+  createdAt: number;
+}
+
+export type DispatchOutcome =
+  | { status: 'completed'; text: string; finishReason: 'stop'; citations?: string[]; usage?: ResearchResponse['usage'] }
+  /** Cut off (length, filter, broken stream): stored but never treated as complete. */
+  | { status: 'incomplete'; text: string; finishReason: 'length' | 'content_filter' | 'other' }
+  /** Manual transport, sign-in, quota or a platform asking for a human. */
+  | { status: 'needs_user'; reason: string; openUrl?: string }
+  /** Sent but the result is unknown (e.g. timeout after sending): never re-sent automatically. */
+  | { status: 'uncertain'; message: string }
+  | { status: 'failed'; message: string; retryable: boolean };
+
+export interface DispatchRequest {
+  assignmentId: string;
+  idempotencyKey: string;
+  /** Full message history for this session in the project (API conversations are stateless). */
+  messages: { role: 'system' | 'user' | 'assistant'; content: string }[];
+  signal?: AbortSignal;
+}
+
+/** One per transport. Platform specifics (endpoints, quirks) stay inside the adapter. */
+export interface ResearchPlatformAdapter {
+  readonly transport: SessionTransport;
+  check(session: ResearchSession): Promise<SessionCheck>;
+  dispatch(session: ResearchSession, req: DispatchRequest): Promise<DispatchOutcome>;
+}

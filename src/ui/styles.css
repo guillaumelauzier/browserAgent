@@ -273,3 +273,10 @@ button { font: inherit; }
 .mapping .input { padding: 4px 6px; font-size: 12px; }
 .preview { padding: 8px 10px; background: var(--accent-soft); border-radius: var(--radius-sm); font-size: 12.5px; }
 .redirect { display: block; padding: 6px 8px; background: var(--surface-2); border-radius: var(--radius-sm); font-size: 11.5px; word-break: break-all; user-select: all; }
+
+/* Research sessions (Milestone 6) */
+.row.between { justify-content: space-between; }
+.sessions { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.sessions li { border: 1px solid var(--border, #ddd); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 4px; }
+.session-form { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--border, #ddd); padding-top: 8px; }
+.session-form .row > * { flex: 1; }
