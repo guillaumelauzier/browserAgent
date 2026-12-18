@@ -317,3 +317,13 @@ button { font: inherit; }
 details > summary { cursor: pointer; }
 .task-row.selected .task-row-main { background: var(--accent-soft); }
 .answer details, .assignment details { font-size: 12px; }
+
+/* Report publication (6.8) */
+.publish { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--border); }
+.publication { display: flex; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.publication a { color: var(--accent-text); }
+.confirm-box { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--accent); border-radius: var(--radius); background: var(--accent-soft); }
+.confirm-box .strong { font-weight: 600; }
+.facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 10px; margin: 0; font-size: 12.5px; align-items: center; }
+.facts dt { color: var(--text-2); }
+.facts dd { margin: 0; word-break: break-word; }

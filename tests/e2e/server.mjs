@@ -104,6 +104,57 @@ function trimGrid(rows) {
   return out;
 }
 
+// Mock Drive (drive.file): files the "extension" created, and a switch that
+// stores the next upload but cuts its reply off (an unclear result).
+let driveFiles = [];
+let dropNextUpload = false;
+const DRIVE_ACCOUNT = { emailAddress: 'tester@example.com', displayName: 'Test User' };
+
+function parseMultipart(contentType, raw) {
+  const boundary = /boundary=(\S+)/.exec(contentType ?? '')?.[1];
+  if (!boundary) return null;
+  const parts = raw.split(`--${boundary}`).slice(1, -1).map((p) => p.replace(/^\r\n/, '').replace(/\r\n$/, ''));
+  const body = (p) => p.slice(p.indexOf('\r\n\r\n') + 4);
+  return parts.length === 2 ? { meta: JSON.parse(body(parts[0])), media: body(parts[1]) } : null;
+}
+
+function mockDrive(req, res, p, url, body) {
+  const send = (status, b) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(b));
+  const view = (f) => ({ id: f.id, name: f.name, mimeType: f.mimeType, webViewLink: `https://drive.google.com/file/d/${f.id}/view` });
+  if (p === '/drive/v3/about') return send(200, { user: DRIVE_ACCOUNT, importFormats: { 'text/markdown': ['application/vnd.google-apps.document'] } });
+  if (p === '/drive/v3/files' && req.method === 'GET') {
+    const m = /appProperties has \{ key='([^']+)' and value='([^']+)' \}/.exec(url.searchParams.get('q') ?? '');
+    const mime = /mimeType='([^']+)'/.exec(url.searchParams.get('q') ?? '')?.[1];
+    return send(200, { files: driveFiles.filter((f) => m && f.appProperties?.[m[1]] === m[2] && (!mime || f.mimeType === mime)).map(view) });
+  }
+  if (p === '/drive/v3/files' && req.method === 'POST') {
+    const f = { id: `folder${driveFiles.length + 1}`, ...JSON.parse(body) };
+    driveFiles.push(f);
+    return send(200, view(f));
+  }
+  const one = /^\/drive\/v3\/files\/([^/]+)$/.exec(p);
+  if (one) {
+    const f = driveFiles.find((x) => x.id === decodeURIComponent(one[1]));
+    return f ? send(200, view(f)) : send(404, { error: { message: 'File not found.' } });
+  }
+  if (p === '/upload/drive/v3/files' && req.method === 'POST' && url.searchParams.get('uploadType') === 'multipart') {
+    const mp = parseMultipart(req.headers['content-type'], body);
+    if (!mp) return send(400, { error: { message: 'bad multipart body' } });
+    const f = { id: `file${driveFiles.length + 1}`, ...mp.meta, content: mp.media };
+    driveFiles.push(f);
+    if (dropNextUpload) {
+      // The file exists, but the reply is cut off midway. (Closing before any
+      // byte is sent would let the browser resend the request on its own.)
+      dropNextUpload = false;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{"id":');
+      return setTimeout(() => res.destroy(), 50);
+    }
+    return send(200, view(f));
+  }
+  return send(404, { error: { message: 'not mocked' } });
+}
+
 function mockGoogle(req, res, url, body) {
   const send = (status, b) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(b));
   const p = url.pathname.replace('/mock-google', '');
@@ -112,7 +163,20 @@ function mockGoogle(req, res, url, body) {
     return send(200, {});
   }
   if (p === '/state') return send(200, spreadsheets);
+  if (p === '/drive-reset') {
+    driveFiles = [];
+    dropNextUpload = !!body.dropNextUpload;
+    return send(200, {});
+  }
+  if (p === '/drive-drop-next') {
+    dropNextUpload = true;
+    return send(200, {});
+  }
+  if (p === '/drive-state') return send(200, driveFiles);
   if (req.headers.authorization !== 'Bearer e2e-token') return send(401, { error: { message: 'bad token' } });
+  if (p.startsWith('/upload/') || p === '/drive/v3/about' || (p.startsWith('/drive/v3/files') && (req.method === 'POST' || p !== '/drive/v3/files' || url.searchParams.get('q')?.includes('appProperties')))) {
+    return mockDrive(req, res, p, url, body);
+  }
   if (p === '/drive/v3/files') return send(200, { files: Object.entries(spreadsheets).map(([id, s]) => ({ id, name: s.title })) });
   const m = p.match(/^\/sheets\/v4\/spreadsheets\/([^/]+)(\/values\/(.+)|\/values:batchUpdate)?$/);
   const book = m && spreadsheets[decodeURIComponent(m[1])];
@@ -146,6 +210,12 @@ function mockGoogle(req, res, url, body) {
   return send(200, { range: m[3], majorDimension: 'ROWS', values: trimGrid(rows) });
 }
 
+async function readText(req) {
+  const chunks = [];
+  for await (const c of req) chunks.push(c);
+  return Buffer.concat(chunks).toString('utf8');
+}
+
 async function readBody(req) {
   const chunks = [];
   for await (const c of req) chunks.push(c);
@@ -155,7 +225,10 @@ async function readBody(req) {
 
 createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://x');
-  if (url.pathname.startsWith('/mock-google/')) return mockGoogle(req, res, url, req.method === 'POST' ? await readBody(req) : {});
+  if (url.pathname.startsWith('/mock-google/')) {
+    const isDriveWrite = req.method === 'POST' && (url.pathname.includes('/upload/') || url.pathname.endsWith('/drive/v3/files'));
+    return mockGoogle(req, res, url, isDriveWrite ? await readText(req) : req.method === 'POST' ? await readBody(req) : {});
+  }
   if (url.pathname === '/v1/chat/completions' && req.method === 'POST') {
     const out = decide(await readBody(req));
     const send = (b) => {

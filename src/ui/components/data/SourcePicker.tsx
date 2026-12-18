@@ -1,22 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import type { GoogleAuthStatus } from '../../../integrations/google-sheets/GoogleAuth';
-import { GOOGLE_API_ORIGINS } from '../../../integrations/google-sheets/GoogleAuth';
 import type { DriveFile, SpreadsheetInfo } from '../../../integrations/google-sheets/SheetsClient';
 import type { TableSourceRef } from '../../../integrations/table/types';
 import type { LocalTableSummary } from '../../../shared/types/messages';
 import { request } from '../../api/client';
+import { requestGooglePermissions } from '../../api/googlePermissions';
 import { useBackground } from '../../hooks/useBackground';
 import { Button, Card, Empty, Field, Input, Select } from '../primitives';
 
-const E2E = import.meta.env.MODE === 'e2e';
-
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
-
-/** Asks Chrome for Google sign-in and API access. Must run synchronously inside a click. */
-function requestGooglePermissions(): Promise<boolean> {
-  if (E2E) return Promise.resolve(true);
-  return chrome.permissions.request({ permissions: ['identity'], origins: GOOGLE_API_ORIGINS });
-}
 
 function GoogleSource({ onPick }: { onPick: (ref: TableSourceRef) => void }) {
   const { setPage } = useBackground();

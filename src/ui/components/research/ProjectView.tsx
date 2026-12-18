@@ -6,6 +6,7 @@ import { Badge, Button, Card, Field, Input } from '../primitives';
 import { ApprovalPanel } from './ApprovalPanel';
 import { AssignmentCard } from './AssignmentCard';
 import { Markdown } from '../Markdown';
+import { PublishPanel } from './PublishPanel';
 import { PROJECT_LABEL, PROJECT_TONE, download, errText, fileName } from './labels';
 
 function Budget({ view, onError }: { view: ResearchProjectView; onError: (m: string) => void }) {
@@ -197,6 +198,7 @@ export function ProjectView({ id, onDeleted }: { id: string; onDeleted: () => vo
           }
         >
           {plain ? <pre className="answer report" data-testid="research-report">{a.markdown}</pre> : <Markdown text={a.markdown} testId="research-report" />}
+          <PublishPanel artifact={a} />
         </Card>
       ))}
 

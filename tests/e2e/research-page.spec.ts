@@ -1,7 +1,7 @@
 import { expect, FIXTURE, test } from './fixtures';
 
 test.describe('Research page (real extension, mock model API)', () => {
-  test('create, approve an edited round, relay a manual answer, read the report', async ({ panel, send }) => {
+  test('create, approve an edited round, relay a manual answer, read and publish the report', async ({ panel, send, request }) => {
     panel.on('dialog', (d) => void d.accept());
     const call = async <T,>(msg: Record<string, unknown>) => {
       const r = await send<T>(msg);
@@ -50,6 +50,45 @@ test.describe('Research page (real extension, mock model API)', () => {
     await expect(panel.getByTestId('research-usage')).toContainText('API requests: 2');
     await expect(panel.getByRole('button', { name: 'Download .md' })).toBeVisible();
     await expect(panel.getByTestId('research-round')).toHaveCount(2);
+
+    // Publish to (mock) Google Drive: nothing is uploaded before the confirmation.
+    await request.post(`${FIXTURE}/mock-google/drive-reset`, { data: {} });
+    const publish = panel.getByTestId('publish-panel');
+    await publish.getByRole('button', { name: 'Publish to Google Drive…' }).click();
+    const confirmBox = panel.getByRole('dialog', { name: 'Publish to Google Drive' });
+    await expect(confirmBox).toContainText('tester@example.com');
+    await expect(confirmBox).toContainText('Page research.md');
+    await expect(confirmBox.getByLabel('Folder')).toHaveValue('app');
+    expect(await (await request.get(`${FIXTURE}/mock-google/drive-state`)).json()).toEqual([]);
+    await confirmBox.getByRole('button', { name: 'Publish', exact: true }).click();
+    const first = publish.getByTestId('publication').first();
+    await expect(first).toContainText('Published', { timeout: 10_000 });
+    await expect(first.getByRole('link', { name: 'Open in Google Drive' })).toHaveAttribute('href', /^https:\/\/drive\.google\.com\/file\/d\/file2\/view$/);
+    type DriveFile = { id: string; name: string; mimeType: string; parents?: string[]; content?: string; appProperties?: Record<string, string> };
+    let files = (await (await request.get(`${FIXTURE}/mock-google/drive-state`)).json()) as DriveFile[];
+    expect(files.map((f) => [f.name, f.mimeType])).toEqual([
+      ['Browser Agent research', 'application/vnd.google-apps.folder'],
+      ['Page research.md', 'text/markdown'],
+    ]);
+    expect(files[1]!.parents).toEqual([files[0]!.id]);
+    expect(files[1]!.content).toContain('> The researcher said: MOCKTOPIC is a placeholder topic.');
+
+    // An upload whose reply is lost is never repeated: it waits for a check.
+    await request.post(`${FIXTURE}/mock-google/drive-drop-next`, { data: {} });
+    await publish.getByRole('button', { name: 'Publish to Google Drive…' }).click();
+    await expect(confirmBox).toContainText('published 1 time(s) before');
+    await confirmBox.getByLabel('Format').selectOption('doc');
+    await expect(confirmBox).toContainText('Page research');
+    await confirmBox.getByRole('button', { name: 'Publish', exact: true }).click();
+    const second = publish.getByTestId('publication').nth(1);
+    await expect(second).toContainText('Result unknown', { timeout: 40_000 });
+    await expect(publish.getByRole('button', { name: 'Publish to Google Drive…' })).toBeDisabled();
+    await second.getByRole('button', { name: 'Check Google Drive' }).click();
+    await expect(second).toContainText('Published');
+    files = (await (await request.get(`${FIXTURE}/mock-google/drive-state`)).json()) as DriveFile[];
+    expect(files.filter((f) => f.mimeType === 'application/vnd.google-apps.document')).toHaveLength(1);
+    const audit = await call<{ actionType: string; outcome: string; targetSummary?: string }[]>({ type: 'getAuditLog', limit: 20 });
+    expect(audit.filter((e) => e.actionType === 'publish').map((e) => e.outcome).sort()).toEqual(['failure', 'success', 'success']);
 
     await panel.getByRole('button', { name: 'Delete', exact: true }).click();
     await expect(panel.getByText('No projects yet.')).toBeVisible();

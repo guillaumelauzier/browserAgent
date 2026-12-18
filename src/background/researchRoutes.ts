@@ -1,3 +1,4 @@
+import type { ReportPublisher } from '../research/ReportPublisher';
 import { AgentError, toActionError } from '../shared/types/results';
 import type { UiRequest, UiResponseMap } from '../shared/types/messages';
 import type { ModelProvider, ModelProviderConfig } from '../agent/types';
@@ -10,6 +11,7 @@ export interface ResearchDeps {
   sessions: SessionRegistry;
   projects: ResearchProjects;
   orchestrator: ResearchOrchestrator;
+  publisher: Pick<ReportPublisher, 'prepare' | 'confirm' | 'check'>;
   makeProvider: (config: ModelProviderConfig, apiKey: string | undefined) => ModelProvider;
   now?: () => number;
 }
@@ -39,6 +41,12 @@ export async function routeResearch(req: ResearchRequest, d: ResearchDeps): Prom
       return d.projects.create(req.input);
     case 'researchProjectGet':
       return d.orchestrator.view(req.id);
+    case 'researchPublishPrepare':
+      return d.publisher.prepare(req.artifactId);
+    case 'researchPublishConfirm':
+      return d.publisher.confirm(req.prepareId, { format: req.format, folder: req.folder });
+    case 'researchPublishCheck':
+      return d.publisher.check(req.artifactId, req.key);
     case 'researchReportBuild':
       return { markdown: await d.orchestrator.buildReport(req.projectId) };
     case 'researchProjectDelete':

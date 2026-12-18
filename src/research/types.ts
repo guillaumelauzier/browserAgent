@@ -218,8 +218,48 @@ export interface ResearchArtifact {
   kind: 'report';
   title: string;
   markdown: string;
-  published?: { target: 'drive'; fileId: string; url: string; at: number };
+  /** Every attempt to publish this report, oldest first (6.8). */
+  publications?: ReportPublication[];
   createdAt: number;
+}
+
+export type PublicationState = 'sending' | 'published' | 'uncertain' | 'failed';
+export type PublicationFormat = 'markdown' | 'doc';
+/** `app`: a folder the extension creates in My Drive. */
+export type PublicationFolder = 'root' | 'app';
+
+/** One upload of a report to Google Drive. `uncertain`: the file may exist; check before publishing again. */
+export interface ReportPublication {
+  target: 'drive';
+  /** Stored on the Drive file as an app property, so an unclear upload can be looked up. */
+  key: string;
+  state: PublicationState;
+  account: string;
+  fileName: string;
+  folder: PublicationFolder;
+  format: PublicationFormat;
+  bytes: number;
+  fileId?: string;
+  url?: string;
+  /** The file was read back from Drive after the upload. */
+  verified?: boolean;
+  error?: string;
+  startedAt: number;
+  finishedAt?: number;
+}
+
+/** What the confirmation shows before anything is uploaded. */
+export interface PublishPreview {
+  prepareId: string;
+  artifactId: string;
+  account: { email: string; name: string };
+  fileNames: Record<PublicationFormat, string>;
+  folders: Record<PublicationFolder, string>;
+  canConvertMarkdown: boolean;
+  bytes: number;
+  /** Earlier successful uploads of this report: publishing again makes another copy. */
+  publishedBefore: number;
+  expiresAt: number;
 }
 
 export type DispatchOutcome =

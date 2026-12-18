@@ -9,6 +9,8 @@ export const SCOPES = {
   sheets: 'https://www.googleapis.com/auth/spreadsheets',
   /** List spreadsheet names (requested only when the user browses Drive). */
   driveMetadata: 'https://www.googleapis.com/auth/drive.metadata.readonly',
+  /** Create files in Drive and see only the files this extension created (research publication). */
+  driveFile: 'https://www.googleapis.com/auth/drive.file',
 } as const;
 
 /** Hosts the background worker talks to for Google data (requested as optional host permissions). */

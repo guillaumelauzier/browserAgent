@@ -28,6 +28,8 @@ import { ManualAdapter } from '../../src/research/adapters/ManualAdapter';
 import { ResearchOrchestrator } from '../../src/research/ResearchOrchestrator';
 import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages';
 import { GoogleAuth, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
+import { DRIVE_ENDPOINTS, DriveClient } from '../../src/integrations/google-drive/DriveClient';
+import { ReportPublisher } from '../../src/research/ReportPublisher';
 import { GOOGLE_ENDPOINTS, GoogleSheetTable, SheetsClient } from '../../src/integrations/google-sheets/SheetsClient';
 import { IndexedDbLocalTables, LocalTable } from '../../src/integrations/table/LocalTableStore';
 import { AgentError } from '../../src/shared/types/results';
@@ -119,6 +121,18 @@ const sessionArea = {
 const manifestClientId = (chrome.runtime.getManifest() as { oauth2?: { client_id?: string } }).oauth2?.client_id;
 const google = new GoogleAuth({ identity, session: sessionArea, local: chromeLocalArea(), ...(manifestClientId && { manifestClientId }), ...(e2eStrategy && { strategy: e2eStrategy }) });
 const sheets = new SheetsClient(google, undefined, E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS);
+
+// Research reports to Google Drive (6.8): drive.file scope, confirmed and audited.
+const reportPublisher = new ReportPublisher({
+  repo: researchRepo,
+  drive: new DriveClient(google, undefined, E2E ? { drive: 'http://127.0.0.1:4173/mock-google/drive/v3', upload: 'http://127.0.0.1:4173/mock-google/upload/drive/v3' } : DRIVE_ENDPOINTS),
+  auth: google,
+  audit: (entry) => audit.append(entry),
+  onChange: (a) => {
+    void researchRepo.getProject(a.projectId).then((project) => project && hub.emit({ type: 'research', project }));
+  },
+});
+void reportPublisher.recover().catch((e: unknown) => log.error('publication recovery failed', { error: String(e) }));
 const localTables = new IndexedDbLocalTables(getDb);
 const jobs = new TableJobRunner({
   repo: new IndexedDbJobRepository(getDb),
@@ -167,7 +181,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) } }).then(sendResponse);
+  routeRequest(req, { controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) } }).then(sendResponse);
   return true;
 });
 

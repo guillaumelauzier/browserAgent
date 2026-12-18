@@ -120,6 +120,8 @@ and `src/agent/tools/browserTools.ts`:
   value against CSRF.
 * Least privilege: `spreadsheets` only. `drive.metadata.readonly` (names of
   files, not contents) is requested only when the user browses Drive.
+  `drive.file` (only files the extension creates) is requested only when the
+  user publishes a research report.
 * Writes use `valueInputOption=RAW`, so text taken from web pages cannot run
   as a formula (for example `=IMPORTXML(...)`). CSV export prefixes cells that
   start with `= + - @` with an apostrophe.
@@ -148,6 +150,11 @@ and `src/agent/tools/browserTools.ts`:
   text, images are not loaded, and only http(s) links without credentials are
   clickable, each showing its real host when the link text differs
   (RESEARCH.md §14).
+* Publishing a report to Google Drive happens only after a confirmation that
+  names the account, file, folder and size. The upload goes to that account
+  only and is one request, never repeated. An unclear result blocks further
+  uploads until the user checks Drive. Each upload and check is audited
+  (RESEARCH.md §15).
 
 ## Website restrictions
 

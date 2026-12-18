@@ -133,10 +133,12 @@ src/
   vision/      (M4)  interfaces: VisionProvider, OcrProvider
   workflows/   (M5)  interfaces: WorkflowDefinition, WorkflowEngine
   integrations/google-sheets   GoogleAuth (token strategies), SheetsClient, GoogleSheetTable
+  integrations/google-drive    DriveClient (drive.file: account, app-property search, folder, multipart upload)
   integrations/table           TableSource abstraction, CSV, A1 notation, header detection, local tables
   jobs/                        TableJobRunner (row-by-row jobs), row selection, output planning
   research/    (M6)  SessionRegistry, ResearchRepository, ResearchProjects, ResearchOrchestrator, delegation parser, AssignmentDispatcher,
-                     adapters/ (ApiAdapter, ManualAdapter, SessionGate), data model (docs/RESEARCH.md)
+                     adapters/ (ApiAdapter, ManualAdapter, SessionGate), report (assembly), ReportPublisher (Drive),
+                     data model (docs/RESEARCH.md)
   ui/                React components, hooks, pages for the side panel
 ```
 

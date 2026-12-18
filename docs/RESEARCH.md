@@ -128,6 +128,7 @@ no Google Drive access, and the brief says not to assume it does. So:
    so the extension sees only the files it creates. It needs a confirmation
    dialog naming the account, the file name and the folder, and it is audited.
    It never runs silently, and never as a fallback without telling the user.
+   Implemented in 6.8; see §15.
 
 ## 6. Limitations and risks
 
@@ -163,7 +164,7 @@ no Google Drive access, and the brief says not to assume it does. So:
 | 6.5 | Pause/resume, per-project usage tally and budget, safe delete (iteration, recovery and uncertain handling landed in 6.4) | ✅ |
 | 6.6 | Final report assembly (Markdown, citations, per-session sections) | ✅ |
 | 6.7 | Research page (dashboard) | ✅ |
-| 6.8 | Publication: Markdown export, Google Drive with confirmation | planned |
+| 6.8 | Publication: Markdown export, Google Drive with confirmation | ✅ |
 
 ## 8. Phase 6.1: session registry
 
@@ -506,3 +507,86 @@ Tests: 4 report tests and 4 renderer tests (`research-report.test.tsx`); the
 orchestrator and both end-to-end tests check the assembled report, the
 Plain text toggle and the research log download.
 
+
+## 15. Phase 6.8: publishing to Google Drive
+
+Files: `src/integrations/google-drive/DriveClient.ts`,
+`src/research/ReportPublisher.ts`, `src/ui/components/research/PublishPanel.tsx`.
+Routes: `researchPublishPrepare`, `researchPublishConfirm`,
+`researchPublishCheck`.
+
+**Decision: `drive.file` scope, no Picker.** The `drive.file` scope lets the
+extension create files and see only the files it created. Choosing an
+existing folder would need the Google Picker, which loads remote script and
+needs an API key; the extension's content security policy forbids remote
+script. So the destinations are **My Drive** or a folder the extension
+creates, **My Drive › Browser Agent research** (the default). The folder is
+found again by a hidden app property, so it is created once. The user can
+move the file anywhere afterwards.
+
+**Flow.**
+
+1. **Publish to Google Drive…** asks Chrome for the identity permission and
+   Google API access (inside the click), then `prepare`: sign-in with the
+   `drive.file` scope if needed, then the signed-in account from Drive's
+   `about` endpoint. Nothing is uploaded. If Google doesn't name the account,
+   publication stops.
+2. The confirmation shows the **account** (name and email), the **file
+   name**, the **folder**, the **format** and the **size**. It also says how
+   many times the report was published before, since publishing again makes
+   another copy. The format is a Markdown file or, only if Drive's
+   `importFormats` says it can, a Google Doc converted by Google.
+3. **Publish** calls `confirm`, which refuses if:
+   * the confirmation is used twice or is older than 10 minutes;
+   * the report changed since the preview (SHA-256 of the Markdown);
+   * the signed-in account is no longer the one shown;
+   * a Google Doc was chosen and conversion is no longer offered;
+   * an earlier upload of this report has an unknown result.
+4. The publication is written first with state `sending` (write-ahead). Then
+   the folder is found or created, and the file is uploaded in **one**
+   multipart request carrying a random key as an app property.
+5. **Verification.** A created file is read back by id; the record notes
+   whether that worked. The "Open in Google Drive" link is used only if it
+   points to drive.google.com or docs.google.com; otherwise the standard file
+   address is used.
+
+**Unknown results.** Uploads are never retried, and nothing is re-uploaded
+automatically. A timeout, a lost connection, a 5xx reply or an unreadable
+reply sets the publication to **Result unknown**. Publishing is then disabled
+for that report until **Check Google Drive** searches for the upload's key:
+
+* **found:** Published (verified);
+* **not found:** Not published, with "you can publish again".
+
+The check must use the same account. After a restart, an upload still
+`sending` becomes unknown. Folder creation is the same: an unclear reply is
+followed by one search, and if the folder isn't found the file is not
+uploaded.
+
+**Audit.** Each upload and each check adds an audit entry (`publish`,
+initiated by the user, risk `sensitive`). It records the outcome,
+verification, the account, folder and file name, and the format, size and
+ids. The report text is not recorded.
+
+**Limits.**
+
+* Multipart uploads are limited to 5 MB; larger reports are refused before
+  sign-in, with a pointer to the Markdown download.
+* The OAuth client's consent screen must include the `drive.file` scope, and
+  the Drive API must be enabled.
+* Chromium may resend a request by itself when a reused connection closes
+  before any reply byte arrives. That is outside the extension's control. The
+  upload key makes such a duplicate findable in Drive, and the mock server
+  simulates a reply cut off midway instead.
+
+**Tests.**
+
+* 6 Drive client tests: the multipart body, writes never repeated, 401
+  renewal, read retries, query escaping.
+* 8 publisher tests: preview without upload, single-use confirmation,
+  changed report, switched account, size limit, unknown result then check
+  (found and not found), folder failure, recovery.
+* The Research page end-to-end test publishes to the mock Drive. It checks
+  that nothing is uploaded before the confirmation, then the folder and file,
+  a lost reply leading to Result unknown and a check, no duplicate file, and
+  the audit entries.

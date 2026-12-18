@@ -72,7 +72,10 @@ asked to check the page first.
 3. **Each round.** Review the coordinator's requests (skip or reword them),
    then **Approve & send**. For manual sessions, use **Copy prompt**, paste it
    into the conversation, and **Paste answer** with the reply.
-4. **The report.** Copy it, or use **Download .md**.
+4. **The report.** Copy it, use **Download .md**, or **Publish to Google
+   Drive…** (needs the Google setup below, with the Drive API enabled and the
+   `drive.file` scope on the consent screen). Check the account, file and
+   folder in the confirmation before pressing **Publish**.
 
 The end-to-end tests use the mock model server in `tests/e2e/server.mjs`.
 Its research scenario plays the coordinator and the researchers, so no real

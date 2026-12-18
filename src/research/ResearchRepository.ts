@@ -28,6 +28,9 @@ export interface ResearchRepository {
   putResponse(r: ResearchResponse): Promise<void>;
   getResponse(id: string): Promise<ResearchResponse | undefined>;
   putArtifact(a: ResearchArtifact): Promise<void>;
+  getArtifact(id: string): Promise<ResearchArtifact | undefined>;
+  /** Every report, across projects (recovery after a restart). */
+  listArtifacts(): Promise<ResearchArtifact[]>;
   detail(projectId: string): Promise<ResearchProjectDetail | undefined>;
   /** True when an active (not finished) project uses the session. */
   sessionInUse(sessionId: string): Promise<boolean>;
@@ -122,6 +125,13 @@ export class IndexedDbResearchRepository implements ResearchRepository {
   putArtifact(a: ResearchArtifact) {
     return this.put(STORES.researchArtifacts, a);
   }
+  getArtifact(id: string) {
+    return this.get<ResearchArtifact>(STORES.researchArtifacts, id);
+  }
+  async listArtifacts() {
+    const db = await this.getDb();
+    return (await requestToPromise(db.transaction(STORES.researchArtifacts, 'readonly').objectStore(STORES.researchArtifacts).getAll())) as ResearchArtifact[];
+  }
 
   async detail(projectId: string) {
     const db = await this.getDb();
@@ -205,6 +215,12 @@ export class MemoryResearchRepository implements ResearchRepository {
   }
   putArtifact(a: ResearchArtifact) {
     return MemoryResearchRepository.put(this.artifacts, a);
+  }
+  getArtifact(id: string) {
+    return MemoryResearchRepository.get(this.artifacts, id);
+  }
+  async listArtifacts() {
+    return [...this.artifacts.values()].map((a) => structuredClone(a));
   }
   async detail(projectId: string) {
     const project = this.projects.get(projectId);

@@ -8,7 +8,7 @@ import type { GoogleAuthStatus } from '../../integrations/google-sheets/GoogleAu
 import type { DriveFile, SpreadsheetInfo } from '../../integrations/google-sheets/SheetsClient';
 import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/types';
 import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../jobs/types';
-import type { ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView } from '../../research/types';
+import type { PublicationFolder, PublicationFormat, PublishPreview, ResearchArtifact, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView } from '../../research/types';
 
 export type LocalTableSummary = Pick<LocalTableRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'> & { rows: number; columns: number };
 
@@ -71,6 +71,9 @@ export type UiRequest =
   | { type: 'researchProjectCreate'; input: ResearchProjectInput }
   | { type: 'researchProjectGet'; id: string }
   | { type: 'researchReportBuild'; projectId: string }
+  | { type: 'researchPublishPrepare'; artifactId: string }
+  | { type: 'researchPublishConfirm'; prepareId: string; format: PublicationFormat; folder: PublicationFolder }
+  | { type: 'researchPublishCheck'; artifactId: string; key: string }
   | { type: 'researchProjectDelete'; id: string }
   | { type: 'researchProjectStart'; id: string }
   | { type: 'researchProjectStop'; id: string }
@@ -136,6 +139,9 @@ export interface UiResponseMap {
   researchProjectCreate: ResearchProject;
   researchProjectGet: ResearchProjectView;
   researchReportBuild: { markdown: string };
+  researchPublishPrepare: PublishPreview;
+  researchPublishConfirm: ResearchArtifact;
+  researchPublishCheck: ResearchArtifact;
   researchProjectDelete: true;
   researchProjectStart: ResearchProject;
   researchProjectStop: ResearchProject;
@@ -203,7 +209,7 @@ export interface AuditEntry {
   timestamp: number;
   executionId: string;
   initiator: Initiator;
-  actionType: BrowserAction['type'] | 'tableWrite';
+  actionType: BrowserAction['type'] | 'tableWrite' | 'publish';
   /** Redacted action (typed text replaced by its length). */
   action: Record<string, unknown>;
   origin?: string;

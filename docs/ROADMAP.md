@@ -254,8 +254,12 @@ configured conversation URL. Design, data model, limitations and phases are in
   renderer (React elements only, http(s) links with their real host, no
   images or HTML), with a Plain text toggle. Tests: 8 unit tests, plus
   updated orchestrator and end-to-end checks.
-* Planned: 6.8 publication (Google Drive with confirmation; Markdown export
-  is done).
+* ✅ **6.8 Publication**: "Publish to Google Drive" with the `drive.file`
+  scope. A confirmation names the account, file, folder, format and size;
+  the upload is one request, never repeated, and checked by reading the file
+  back. An unclear result is held as "Result unknown" until the user checks
+  Drive for the upload's key. Every upload and check is audited. Tests: 14
+  integration tests and an end-to-end publish against a mock Drive.
 
 ## Technical risks
 
