@@ -1,4 +1,5 @@
 /** Structured logger. Records are JSON-serialisable; secrets must be redacted by callers. */
+import { scrubSecrets } from '../../security/credentials';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 const LEVEL_ORDER: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
@@ -20,6 +21,8 @@ export function redact(data: Record<string, unknown> | undefined): Record<string
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(data)) {
     if (SECRET_KEYS.test(k)) out[k] = '[redacted]';
+    // Values too: an error message can carry a bearer token or key (#26).
+    else if (typeof v === 'string') out[k] = scrubSecrets(v);
     else if (v && typeof v === 'object' && !Array.isArray(v)) out[k] = redact(v as Record<string, unknown>);
     else out[k] = v;
   }
