@@ -57,6 +57,9 @@ export function sanitize(s: Settings): Settings {
     agent: {
       maxActionsPerTask: Math.round(clamp(s.agent.maxActionsPerTask, 5, 1000)),
       maxDecisionsPerStep: Math.round(clamp(s.agent.maxDecisionsPerStep, 3, 100)),
+      maxModelCallsPerTask: Math.round(clamp(s.agent.maxModelCallsPerTask, 10, 2000)),
+      maxTabsPerTask: Math.round(clamp(s.agent.maxTabsPerTask, 1, 20)),
+      maxTaskMinutes: Math.round(clamp(s.agent.maxTaskMinutes, 1, 240)),
     },
   };
 }

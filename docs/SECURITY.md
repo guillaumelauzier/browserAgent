@@ -59,6 +59,9 @@ optional permission (M4).
     extraction and element actions are blocked (manual-only policy, see below).
 * **Approval**: sensitive actions wait for explicit Approve/Reject in the side
   panel (default timeout: 5 minutes → rejected). In every execution mode.
+  Late answers count as timeouts, and an approved action is revalidated
+  against the page and element that were shown before it runs (see
+  [Approval expiry and stale targets](#approval-expiry-and-stale-targets-24)).
 * **Audit log**: every action attempt (including blocked/rejected) is written
   to IndexedDB with timestamp, action, origin, risk, outcome. Typed text is
   stored as a length only, never the value.
@@ -156,6 +159,63 @@ and `src/agent/tools/browserTools.ts`:
   uploads until the user checks Drive. Each upload and check is audited
   (RESEARCH.md §15).
 
+## Approval expiry and stale targets (#24)
+
+Source: [`ApprovalManager`](../src/security/approval/ApprovalManager.ts),
+[`revalidation.ts`](../src/security/approval/revalidation.ts),
+[`BrowserController`](../src/browser/BrowserController.ts) step 4.
+
+* An approval answered at or after its `expiresAt` is settled as a timeout and
+  returns false, even when the timer has not fired yet (suspended worker,
+  busy event loop). Listing approvals settles overdue ones first.
+* An approval covers the page and element shown. Element refs are
+  per-document sequence numbers, so after a reload or navigation the same ref
+  can name another element. Before executing an approved action the
+  controller re-reads the tab, the content script's document id and the
+  element behind the approved ref. The action is **not performed**
+  (`APPROVAL_STALE`, audited as `blocked`) if the tab closed or started
+  loading, its URL changed (fragment ignored), the document was replaced, the
+  ref is gone or names a different element, or the element's role, tag,
+  accessible name, type, href, form membership or sensitive-field category
+  changed, or it became hidden or disabled. Position and scroll changes are
+  allowed. `navigate`/`openTab` approvals only need the tab to exist.
+* The agent treats `APPROVAL_STALE` as "look again": it takes a fresh
+  snapshot and must propose (and get approval for) the action again. Nothing
+  is retried automatically.
+* Limits: revalidation and the click are separate content-script calls, so a
+  change in that window (milliseconds) is not caught; two different elements
+  with identical identity fields at the same ref cannot be told apart; if the
+  document id cannot be read before approval, only URL and element identity
+  are checked.
+
+## Tab ownership and execution budgets (#20)
+
+Source: [`taskGuards.ts`](../src/agent/orchestrator/taskGuards.ts), enforced in
+[`ExecutionOrchestrator`](../src/agent/orchestrator/ExecutionOrchestrator.ts).
+
+* A task owns the tab it was started in and the tabs it opened. Switching to,
+  closing or acting on any other tab is refused before the browser layer is
+  called (`TAB_NOT_OWNED`, logged as `REFUSED`), so a model steered by page
+  text cannot operate the user's other tabs. Nothing runs, so nothing becomes
+  an uncertain operation.
+* `list_tabs` shows the model only owned tabs (URLs and titles of other tabs
+  are not sent to the provider).
+* A tab owned by an unfinished task (including paused, awaiting approval or
+  awaiting an answer) cannot be granted to a new task.
+* `close_tab` is available to the agent for its own tabs; closing a tab is
+  still a sensitive action that requires approval.
+* Budgets per task: actions, model calls, running minutes (time spent waiting
+  for the user's answer is excluded) and concurrently open self-opened tabs.
+  Budgets are checked before each decision and action, never mid-action. An
+  exhausted run budget pauses the task; Resume pauses again until the limit is
+  raised in Settings → Agent limits. A tab budget refuses only the extra
+  `openTab`.
+* Limits: a task started without a tab keeps the legacy behaviour for actions
+  without an explicit tab id (they go to the working tab). Time spent waiting
+  for an action approval inside a run is counted as running time. Ownership
+  is by Chrome tab id; ids are not stable across browser restarts, so a paused
+  task's ownership can refer to an unrelated tab after a restart.
+
 ## Website restrictions
 
 * Never bypass CAPTCHAs, paywalls, logins, rate limits or bot-detection. If one
@@ -182,7 +242,7 @@ Assets: user credentials, browser sessions, page contents, screenshots, research
 |---|---|---|
 | Prompt injection | Untrusted content boundaries, validated tools, policy outside model | Adversarial corpus #27 |
 | Consequential action disguised as benign | English keyword and structural classification, approval gate | Multilingual/icon-only cases #25 |
-| Stale approval or target | Timeout and volatile fail-closed approvals | Revalidate origin, document and target at execution; #24 |
+| Stale approval or target | Timeout and volatile fail-closed approvals; late answers settle as timeouts; tab URL, document id and element identity revalidated after approval (`APPROVAL_STALE`) (#24) | Check-then-act window between revalidation and the click; elements with identical identity fields are indistinguishable |
 | Credential exposure | Local key storage, provider-origin consent, session Google tokens | Local attacker and redaction review #26 |
 | Duplicate external writes | Uncertain state and explicit reconciliation | Crash/timeout and duplicate fixtures #6, #22 |
 | Screenshot disclosure | Separate consent contract; visual provider not implemented | Redaction and freshness #15–#17 |

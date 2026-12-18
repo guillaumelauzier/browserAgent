@@ -130,7 +130,9 @@ Other known limits:
 1. **Context growth.** Each coordinator turn replays the earlier exchanges in
    full, because nothing is shortened. Many rounds with long answers can
    exceed a model's context window. The request then fails visibly, with no
-   automatic summarising.
+   automatic summarising. (Since #23, context is also preserved when a
+   session moves between API and manual relay or to a new conversation URL:
+   the missing exchanges are carried in full, never shortened.)
 2. **No streaming.** Requests wait for the full answer, with a 120 s
    timeout. The session store accepts 5–600 s, but the Settings form has
    no field for it yet. A slow model can hit the timeout, and the result is

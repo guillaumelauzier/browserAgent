@@ -61,6 +61,7 @@ export type UiRequest =
   | { type: 'jobResume'; id: string }
   | { type: 'jobStop'; id: string }
   | { type: 'jobManual'; id: string; values?: Record<string, string>; skip?: boolean }
+  | { type: 'jobRemap'; id: string; remap: Record<string, number> }
   | { type: 'jobsList'; limit?: number }
   | { type: 'jobDelete'; id: string }
   | { type: 'researchSessionsList' }
@@ -150,6 +151,7 @@ export interface UiResponseMap {
   jobResume: JobRecord;
   jobStop: JobRecord;
   jobManual: JobRecord;
+  jobRemap: JobRecord;
   jobsList: JobRecord[];
   jobDelete: true;
   researchSessionsList: ResearchSessionView[];
@@ -176,7 +178,7 @@ export interface UiResponseMap {
   researchAssignmentSubmit: ResearchAssignment;
   researchAssignmentSkip: ResearchAssignment;
   researchAssignmentCancel: boolean;
-  researchAssignmentRelayText: { text: string; openUrl?: string; firstMessage: boolean };
+  researchAssignmentRelayText: { text: string; openUrl?: string; firstMessage: boolean; recapped?: number };
   loopList: LoopProject[];
   loopCreate: LoopProject;
   loopUpdate: LoopProject;
