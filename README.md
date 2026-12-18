@@ -89,3 +89,5 @@ flowchart LR
 Stack: TypeScript, React, Vite, Chrome MV3, IndexedDB, Vitest and Playwright. Chrome 116+; see [development](docs/DEVELOPMENT.md) for Node and npm requirements, provider setup and Google OAuth. Main directories: extension/ (entry points), src/ (reusable services), tests/ (unit, integration, E2E), docs/ (engineering knowledge).
 
 For reproducible development run `npm ci`, `npm run typecheck`, `npm test`, `npm run build` and `npm run test:e2e` after installing Playwright Chromium. Historical test results are not current certification. Known limits include synthetic input, main-frame targeting, real OAuth/provider validation, context growth and service-worker interruptions. Read [security](docs/SECURITY.md) before enabling external providers. New contributors start with [agent handoff](docs/AGENT-HANDOFF.md) and the [issue backlog](https://github.com/guillaumelauzier/browseragent/issues).
+
+- [Data architecture](docs/DATA-ARCHITECTURE.md)
