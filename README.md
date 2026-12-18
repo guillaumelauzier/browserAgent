@@ -1,8 +1,7 @@
 # Browser Intelligence Agent
 
 A Chrome (Manifest V3) extension for an AI browser agent. It understands
-instructions, operates websites through a hybrid DOM, vision and browser-control
-engine, and completes multi-step workflows under your supervision.
+instructions, operates websites through DOM and browser-control engines (visual intelligence is planned), and completes multi-step workflows under your supervision.
 
 > **Status:** M0–M3 and M6 implementation present; historical mock-based verification is recorded in [M6 report](docs/MILESTONE-6-REPORT.md). Real-service validation remains outstanding. M4 and M5 dedicated modules contain interfaces only. See [roadmap](docs/ROADMAP.md) and [engineering backlog](https://github.com/guillaumelauzier/browseragent/issues).
 
@@ -72,3 +71,21 @@ Apache-2.0
 - [Architecture decisions](docs/ARCHITECTURE-DECISIONS.md)
 - [Audit](docs/AUDIT.md)
 - [CI](https://github.com/guillaumelauzier/browseragent/actions)
+
+
+## Architecture and implementation boundaries
+
+```mermaid
+flowchart LR
+ UI[React side panel] --> BG[MV3 background]
+ BG --> BC[BrowserController]
+ BC --> DOM[Content script and DOM]
+ BG --> AI[Agent and research orchestration]
+ AI --> API[Configured model APIs]
+ BG --> DB[(IndexedDB)]
+ BG --> G[Google Sheets and Drive]
+```
+
+Stack: TypeScript, React, Vite, Chrome MV3, IndexedDB, Vitest and Playwright. Chrome 116+; see [development](docs/DEVELOPMENT.md) for Node and npm requirements, provider setup and Google OAuth. Main directories: extension/ (entry points), src/ (reusable services), tests/ (unit, integration, E2E), docs/ (engineering knowledge).
+
+For reproducible development run `npm ci`, `npm run typecheck`, `npm test`, `npm run build` and `npm run test:e2e` after installing Playwright Chromium. Historical test results are not current certification. Known limits include synthetic input, main-frame targeting, real OAuth/provider validation, context growth and service-worker interruptions. Read [security](docs/SECURITY.md) before enabling external providers. New contributors start with [agent handoff](docs/AGENT-HANDOFF.md) and the [issue backlog](https://github.com/guillaumelauzier/browseragent/issues).
