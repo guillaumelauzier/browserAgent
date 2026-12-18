@@ -263,11 +263,34 @@ export interface ReportPublication {
   bytes: number;
   fileId?: string;
   url?: string;
-  /** The file was read back from Drive after the upload. */
+  /** The file was read back from Drive and matched this report's key and identity. */
   verified?: boolean;
+  /** The identity stamped on the Drive file as app properties (#22). Absent for reports without one. */
+  identity?: ArtifactIdentity;
+  /** The last comparison of what Drive returned with `key` and `identity`. */
+  verification?: DriveVerification;
   error?: string;
   startedAt: number;
   finishedAt?: number;
+}
+
+/** Who a Drive artifact belongs to: project, report, round and the coordinator assignment that wrote it. */
+export interface ArtifactIdentity {
+  projectId: string;
+  artifactId: string;
+  runId: string;
+  round: number;
+  assignmentId: string;
+}
+
+export type DriveVerificationStatus = 'verified' | 'missing' | 'duplicate' | 'unlabelled' | 'wrong_project' | 'wrong_artifact' | 'stale_round' | 'wrong_assignment';
+
+export interface DriveVerification {
+  status: DriveVerificationStatus;
+  /** The Drive files the verdict is about. */
+  fileIds: string[];
+  detail: string;
+  at: number;
 }
 
 /** What the confirmation shows before anything is uploaded. */

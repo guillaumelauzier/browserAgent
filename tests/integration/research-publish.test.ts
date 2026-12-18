@@ -31,7 +31,7 @@ describe('DriveClient', () => {
     const out = await c.uploadMarkdown({ name: 'R.md', parents: ['fold'], asDoc: false, appProperties: { biaPublishKey: 'k1' } }, '# R\n\nbody');
     expect(out).toEqual({ status: 'created', file: { id: 'f1', name: 'R.md', webViewLink: 'https://drive.google.com/file/d/f1/view' } });
     expect(auth.getToken).toHaveBeenCalledWith([SCOPES.driveFile], false);
-    expect(calls[0]!.url).toBe('https://d/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,webViewLink');
+    expect(calls[0]!.url).toBe('https://d/upload/drive/v3/files?uploadType=multipart&fields=id,name,mimeType,webViewLink,appProperties');
     const ct = (calls[0]!.init.headers as Record<string, string>)['content-type']!;
     const boundary = /boundary=(\S+)/.exec(ct)![1]!;
     const body = String(calls[0]!.init.body);
@@ -92,16 +92,18 @@ class FakeDrive implements DriveApi {
   uploads = 0;
   next: 'ok' | 'uncertain-created' | 'uncertain-lost' | 'refused' = 'ok';
   folderFails = false;
+  /** Simulates a read-back that does not return app properties. */
+  hideLabels = false;
   async account() {
     return { email: this.email, name: 'Me', canConvertMarkdown: this.canConvert };
   }
   async findByAppProperty(key: string, value: string, mimeType?: string) {
-    return this.files.filter((f) => f.appProperties[key] === value && (!mimeType || f.mimeType === mimeType)).map(({ id, name }) => ({ id, name }));
+    return this.files.filter((f) => f.appProperties[key] === value && (!mimeType || f.mimeType === mimeType)).map(({ id, name, appProperties }) => ({ id, name, appProperties: { ...appProperties } }));
   }
   async getFile(id: string) {
     const f = this.files.find((x) => x.id === id);
     if (!f) throw new Error('404');
-    return { id: f.id, name: f.name, webViewLink: `https://docs.google.com/x/${id}` };
+    return { id: f.id, name: f.name, webViewLink: `https://docs.google.com/x/${id}`, ...(!this.hideLabels && { appProperties: { ...f.appProperties } }) };
   }
   async createFolder(name: string, appProperties: Record<string, string>): Promise<DriveWriteOutcome> {
     if (this.folderFails) return { status: 'failed', message: 'quota', code: 'DATA_SOURCE_ERROR' };
@@ -264,5 +266,108 @@ describe('ReportPublisher', () => {
     await t.repo.putArtifact({ ...a, publications: [{ target: 'drive', key: 'k', state: 'sending', account: 'me@example.com', fileName: 'R.md', folder: 'root', format: 'markdown', bytes: 1, startedAt: 1 }] });
     await t.pub.recover();
     expect((await t.repo.getArtifact('a1'))!.publications![0]).toMatchObject({ state: 'uncertain', error: expect.stringContaining('restarted') });
+  });
+});
+
+/* ------------------- Drive artifacts by round and assignment (#22) ------------------- */
+
+describe('ReportPublisher: project, round and assignment identity (#22)', () => {
+  async function withRound(over: Partial<ResearchArtifact> = {}) {
+    const t = await setup();
+    await t.repo.putRun({
+      id: 'run2',
+      projectId: 'p1',
+      round: 2,
+      status: 'completed',
+      corrections: 0,
+      final: true,
+      coordinatorAssignmentId: 'ca2',
+      delegation: { assignments: [], done: true, report: 'R', warnings: [] },
+      startedAt: 1,
+    });
+    const a = (await t.repo.getArtifact('a1'))!;
+    await t.repo.putArtifact({ ...a, runId: 'run2', round: 2, assignmentId: 'ca2', ...over });
+    return t;
+  }
+  const identity = { projectId: 'p1', artifactId: 'a1', runId: 'run2', round: 2, assignmentId: 'ca2' };
+
+  it('labels the upload with its identity and verifies it on read-back', async () => {
+    const t = await withRound();
+    const a = await t.pub.confirm((await t.pub.prepare('a1')).prepareId, { format: 'markdown', folder: 'root' });
+    const pub = a.publications![0]!;
+    const file = t.drive.files.find((f) => f.mimeType === 'text/markdown')!;
+    expect(file.appProperties).toEqual({ biaPublishKey: pub.key, biaProject: 'p1', biaArtifact: 'a1', biaRun: 'run2', biaRound: '2', biaAssignment: 'ca2' });
+    expect(pub).toMatchObject({ state: 'published', verified: true, identity, verification: { status: 'verified', fileIds: [file.id] } });
+    expect(pub.error).toBeUndefined();
+    expect(t.audit[0]).toMatchObject({ verification: 'verified', action: expect.objectContaining({ runId: 'run2', round: 2, assignmentId: 'ca2', verification: 'verified' }) });
+  });
+
+  it('refuses to publish a report from a stale or unfinished round, uploading nothing', async () => {
+    for (const over of [{ round: 1 }, { runId: 'gone' }, { assignmentId: 'ca1' }]) {
+      const t = await withRound(over);
+      await expect(t.pub.prepare('a1')).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringContaining('Nothing was uploaded') });
+      expect(t.auth.getToken).not.toHaveBeenCalled();
+    }
+    // A newer report for the same project makes this one stale, also between preview and confirmation.
+    const t = await withRound();
+    const p = await t.pub.prepare('a1');
+    await t.repo.putArtifact({ id: 'a2', projectId: 'p1', kind: 'report', title: 'Newer', markdown: 'N', runId: 'run3', round: 3, assignmentId: 'ca3', createdAt: 2 });
+    await expect(t.pub.confirm(p.prepareId, { format: 'markdown', folder: 'root' })).rejects.toThrow(/newer report \(round 3\)/);
+    expect(t.drive.uploads).toBe(0);
+    expect((await t.repo.getArtifact('a1'))!.publications).toBeUndefined();
+  });
+
+  it('does not adopt a file that carries the upload key but another round', async () => {
+    const t = await withRound();
+    t.drive.next = 'uncertain-lost';
+    const a = await t.pub.confirm((await t.pub.prepare('a1')).prepareId, { format: 'markdown', folder: 'root' });
+    const key = a.publications![0]!.key;
+    // A file from round 1 with the same key (e.g. restored from an old upload).
+    t.drive.files.push({ id: 'old', name: 'R.md', mimeType: 'text/markdown', appProperties: { biaPublishKey: key, biaProject: 'p1', biaArtifact: 'a1', biaRun: 'run1', biaRound: '1', biaAssignment: 'ca1' } });
+    const checked = (await t.pub.check('a1', key)).publications![0]!;
+    expect(checked).toMatchObject({ state: 'failed', verified: false, verification: { status: 'stale_round', fileIds: ['old'] }, error: expect.stringContaining('different research round') });
+    expect(checked.fileId).toBeUndefined();
+    expect(t.audit.at(-1)).toMatchObject({ outcome: 'failure', verification: 'failed' });
+    expect(t.drive.uploads).toBe(1); // never re-uploaded by the check
+    // The user may publish again after the check.
+    t.drive.next = 'ok';
+    await expect(t.pub.prepare('a1')).resolves.toMatchObject({ artifactId: 'a1' });
+  });
+
+  it('does not adopt a file from another project with the same key', async () => {
+    const t = await withRound();
+    t.drive.next = 'uncertain-lost';
+    const a = await t.pub.confirm((await t.pub.prepare('a1')).prepareId, { format: 'markdown', folder: 'root' });
+    const key = a.publications![0]!.key;
+    t.drive.files.push({ id: 'foreign', name: 'R.md', mimeType: 'text/markdown', appProperties: { biaPublishKey: key, biaProject: 'p9', biaArtifact: 'a1', biaRun: 'run2', biaRound: '2', biaAssignment: 'ca2' } });
+    expect((await t.pub.check('a1', key)).publications![0]).toMatchObject({ state: 'failed', verification: { status: 'wrong_project' } });
+  });
+
+  it('reports duplicates of an unclear upload without deleting them', async () => {
+    const t = await withRound();
+    t.drive.next = 'uncertain-created';
+    const a = await t.pub.confirm((await t.pub.prepare('a1')).prepareId, { format: 'markdown', folder: 'root' });
+    const key = a.publications![0]!.key;
+    const original = t.drive.files.find((f) => f.appProperties.biaPublishKey === key)!;
+    t.drive.files.push({ ...original, id: 'copy' });
+    const checked = (await t.pub.check('a1', key)).publications![0]!;
+    expect(checked).toMatchObject({ state: 'published', verified: false, fileId: original.id, verification: { status: 'duplicate', fileIds: [original.id, 'copy'] }, error: expect.stringContaining('nothing was deleted') });
+    expect(t.drive.files.filter((f) => f.appProperties.biaPublishKey === key)).toHaveLength(2);
+  });
+
+  it('marks a created file unverified when its labels cannot be read back', async () => {
+    const t = await withRound();
+    t.drive.hideLabels = true;
+    const pub = (await t.pub.confirm((await t.pub.prepare('a1')).prepareId, { format: 'markdown', folder: 'root' })).publications![0]!;
+    expect(pub).toMatchObject({ state: 'published', verified: false, verification: { status: 'unlabelled' }, error: expect.stringContaining('could not be read back') });
+    expect(t.audit[0]).toMatchObject({ outcome: 'success', verification: 'no_observable_change' });
+  });
+
+  it('keeps verifying reports saved before round labels by their key', async () => {
+    const t = await setup();
+    const pub = (await t.pub.confirm((await t.pub.prepare('a1')).prepareId, { format: 'markdown', folder: 'root' })).publications![0]!;
+    expect(pub.identity).toBeUndefined();
+    expect(t.drive.files.find((f) => f.mimeType === 'text/markdown')!.appProperties).toEqual({ biaPublishKey: pub.key });
+    expect(pub).toMatchObject({ verified: true, verification: { status: 'verified', detail: expect.stringContaining('before round labels') } });
   });
 });

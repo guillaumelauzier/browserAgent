@@ -24,6 +24,8 @@ export interface DriveFileRef {
   name: string;
   mimeType?: string;
   webViewLink?: string;
+  /** The extension's private labels on the file (drive.file scope). */
+  appProperties?: Record<string, string>;
 }
 
 /** Outcome of a write: `uncertain` means Google may have created the file. */
@@ -32,7 +34,7 @@ export type DriveWriteOutcome =
   | { status: 'failed'; message: string; code: string }
   | { status: 'uncertain'; message: string };
 
-const FILE_FIELDS = 'id,name,mimeType,webViewLink';
+const FILE_FIELDS = 'id,name,mimeType,webViewLink,appProperties';
 const RETRY_READ = new Set([429, 500, 502, 503, 504]);
 
 /**
@@ -98,7 +100,9 @@ export class DriveClient {
     if (res.ok) {
       try {
         const file = (await res.json()) as Partial<DriveFileRef>;
-        if (typeof file.id === 'string' && file.id) return { status: 'created', file: { id: file.id, name: file.name ?? '', ...(file.mimeType && { mimeType: file.mimeType }), ...(file.webViewLink && { webViewLink: file.webViewLink }) } };
+        if (typeof file.id === 'string' && file.id) {
+          return { status: 'created', file: { id: file.id, name: file.name ?? '', ...(file.mimeType && { mimeType: file.mimeType }), ...(file.webViewLink && { webViewLink: file.webViewLink }), ...(file.appProperties && { appProperties: file.appProperties }) } };
+        }
       } catch {
         /* fall through */
       }

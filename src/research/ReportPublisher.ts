@@ -3,14 +3,15 @@ import { FOLDER_MIME, MAX_UPLOAD_BYTES, type DriveAccount, type DriveFileRef, ty
 import { createLogger } from '../shared/logging/logger';
 import type { AuditEntry } from '../shared/types/messages';
 import { AgentError } from '../shared/types/results';
+import { artifactIdentity, IDENTITY_PROPS, identityAppProperties, staleReportReason, verifyDriveArtifact } from './artifactIdentity';
 import type { ResearchRepository } from './ResearchRepository';
-import type { PublicationFolder, PublicationFormat, PublishPreview, ReportPublication, ResearchArtifact } from './types';
+import type { DriveVerification, PublicationFolder, PublicationFormat, PublishPreview, ReportPublication, ResearchArtifact } from './types';
 
 const log = createLogger('research-publish');
 
 export const APP_FOLDER_NAME = 'Browser Agent research';
 const FOLDER_PROP = { key: 'biaFolder', value: 'research' } as const;
-const KEY_PROP = 'biaPublishKey';
+const KEY_PROP = IDENTITY_PROPS.key;
 const DRIVE_ORIGIN = 'https://drive.google.com';
 
 export interface DriveApi {
@@ -22,7 +23,7 @@ export interface DriveApi {
 }
 
 export interface ReportPublisherDeps {
-  repo: Pick<ResearchRepository, 'getArtifact' | 'putArtifact' | 'listArtifacts'>;
+  repo: Pick<ResearchRepository, 'getArtifact' | 'putArtifact' | 'listArtifacts' | 'getRun'>;
   drive: DriveApi;
   /** Interactive sign-in for the drive.file scope. */
   auth: { getToken(scopes: string[], interactive?: boolean): Promise<string> };
@@ -89,6 +90,15 @@ export class ReportPublisher {
     return a;
   }
 
+  /** Refuses a report that is not its project's current, completed round (#22). */
+  private async assertCurrent(a: ResearchArtifact): Promise<void> {
+    if (!artifactIdentity(a)) return;
+    const run = await this.d.repo.getRun(a.runId!);
+    const reports = (await this.d.repo.listArtifacts()).filter((r) => r.projectId === a.projectId && r.kind === 'report');
+    const reason = staleReportReason(a, run, reports);
+    if (reason) throw new AgentError('INVALID_STATE', `${reason} Nothing was uploaded.`);
+  }
+
   private static pending(a: ResearchArtifact) {
     return (a.publications ?? []).find((p) => p.state === 'sending' || p.state === 'uncertain');
   }
@@ -109,6 +119,7 @@ export class ReportPublisher {
     if (ReportPublisher.pending(a)) throw new AgentError('INVALID_STATE', 'An earlier upload of this report has an unknown result. Check Google Drive for it first.');
     const bytes = new TextEncoder().encode(a.markdown).length;
     if (bytes > MAX_UPLOAD_BYTES) throw new AgentError('INVALID_ACTION', `The report is ${(bytes / 1048576).toFixed(1)} MB; Google Drive uploads from here are limited to 5 MB. Download it as Markdown instead.`);
+    await this.assertCurrent(a);
     await this.d.auth.getToken([SCOPES.driveFile], true);
     const account = await this.d.drive.account();
     for (const [id, p] of this.prepared) if (p.preview.expiresAt <= this.now() || p.preview.artifactId === artifactId) this.prepared.delete(id);
@@ -141,6 +152,7 @@ export class ReportPublisher {
       const a = await this.artifact(preview.artifactId);
       if (ReportPublisher.pending(a)) throw new AgentError('INVALID_STATE', 'An earlier upload of this report has an unknown result. Check Google Drive for it first.');
       if ((await sha256(a.markdown)) !== prep.hash) throw new AgentError('INVALID_STATE', 'The report changed after you reviewed it. Start publishing again.');
+      await this.assertCurrent(a);
       // The upload must go to the account the user confirmed.
       const account = await this.d.drive.account();
       if (account.email !== preview.account.email) throw new AgentError('INVALID_STATE', `You are now signed in to Google as ${account.email}, not ${preview.account.email}. Nothing was uploaded. Start publishing again.`);
@@ -157,6 +169,8 @@ export class ReportPublisher {
         bytes: preview.bytes,
         startedAt: this.now(),
       };
+      const identity = artifactIdentity(a);
+      if (identity) pub.identity = identity;
       // Write-ahead: a restart during the upload leaves it uncertain, never forgotten.
       a.publications = [...(a.publications ?? []), pub];
       await this.save(a);
@@ -167,7 +181,7 @@ export class ReportPublisher {
         if ('error' in parents) outcome = { status: 'failed', message: parents.error, code: 'DATA_SOURCE_ERROR' };
         else {
           outcome = await this.d.drive.uploadMarkdown(
-            { name: pub.fileName, ...(parents.ids && { parents: parents.ids }), asDoc: choice.format === 'doc', appProperties: { [KEY_PROP]: pub.key } },
+            { name: pub.fileName, ...(parents.ids && { parents: parents.ids }), asDoc: choice.format === 'doc', appProperties: identityAppProperties(pub.key, pub.identity) },
             a.markdown,
           );
         }
@@ -192,11 +206,22 @@ export class ReportPublisher {
       const account = await this.d.drive.account();
       if (account.email !== pub.account) throw new AgentError('INVALID_STATE', `This upload went to ${pub.account}. Sign in to Google as that account to check it (now: ${account.email}).`);
       const found = await this.d.drive.findByAppProperty(KEY_PROP, key);
-      if (found[0]) {
-        Object.assign(pub, { state: 'published', fileId: found[0].id, url: driveFileUrl(found[0]), verified: true, finishedAt: this.now() });
-        delete pub.error;
+      const v = verifyDriveArtifact({ key, ...(pub.identity && { identity: pub.identity }) }, found, this.now());
+      pub.verification = v;
+      pub.finishedAt = this.now();
+      const file = found.find((f) => f.id === v.fileIds[0]);
+      if (v.status === 'missing') {
+        Object.assign(pub, { state: 'failed', verified: false, error: 'Not found in Google Drive: the upload did not happen. You can publish again.' });
+      } else if (file && (v.status === 'verified' || v.status === 'duplicate' || v.status === 'unlabelled')) {
+        // The upload happened. Duplicates or unreadable labels are shown, never deleted.
+        Object.assign(pub, { state: 'published', fileId: file.id, url: driveFileUrl(file), verified: v.status === 'verified' });
+        if (v.status === 'verified') delete pub.error;
+        else pub.error = v.detail;
       } else {
-        Object.assign(pub, { state: 'failed', error: 'Not found in Google Drive: the upload did not happen. You can publish again.', finishedAt: this.now() });
+        // A file carries this key but another project, report, round or turn: it is not this upload.
+        Object.assign(pub, { state: 'failed', verified: false, error: `${v.detail} Nothing was uploaded again; you can publish again.` });
+        delete pub.fileId;
+        delete pub.url;
       }
       await this.save(a);
       await this.audit(a, pub, 'check');
@@ -241,10 +266,16 @@ export class ReportPublisher {
       pub.state = 'published';
       pub.fileId = outcome.file.id;
       pub.url = driveFileUrl(outcome.file);
-      // Verify: read the file back.
+      // Verify: read the file back and match its key and identity.
       try {
         const f = await this.d.drive.getFile(outcome.file.id);
-        pub.verified = f.id === outcome.file.id;
+        const v: DriveVerification =
+          f.id === outcome.file.id
+            ? verifyDriveArtifact({ key: pub.key, ...(pub.identity && { identity: pub.identity }) }, [f], this.now())
+            : { status: 'missing', fileIds: [], detail: 'Google Drive returned a different file when the upload was read back.', at: this.now() };
+        pub.verification = v;
+        pub.verified = v.status === 'verified';
+        if (!pub.verified) pub.error = v.detail;
         if (f.webViewLink) pub.url = driveFileUrl(f);
       } catch (e) {
         pub.verified = false;
@@ -271,11 +302,32 @@ export class ReportPublisher {
       executionId: `publish_${pub.key}`,
       initiator: 'user',
       actionType: 'publish',
-      action: { step, projectId: a.projectId, artifactId: a.id, target: 'drive', format: pub.format, folder: pub.folder, bytes: pub.bytes, state: pub.state, ...(pub.fileId && { fileId: pub.fileId }) },
+      action: {
+        step,
+        projectId: a.projectId,
+        artifactId: a.id,
+        ...(pub.identity && { runId: pub.identity.runId, round: pub.identity.round, assignmentId: pub.identity.assignmentId }),
+        target: 'drive',
+        format: pub.format,
+        folder: pub.folder,
+        bytes: pub.bytes,
+        state: pub.state,
+        ...(pub.fileId && { fileId: pub.fileId }),
+        ...(pub.verification && { verification: pub.verification.status }),
+      },
       origin: DRIVE_ORIGIN,
       risk: 'sensitive',
       outcome: pub.state === 'published' ? 'success' : 'failure',
-      verification: pub.state === 'published' ? (pub.verified ? 'verified' : 'no_observable_change') : pub.state === 'uncertain' ? 'no_observable_change' : 'not_applicable',
+      verification:
+        pub.state === 'published'
+          ? pub.verified
+            ? 'verified'
+            : 'no_observable_change'
+          : pub.state === 'uncertain'
+            ? 'no_observable_change'
+            : pub.verification && pub.verification.status !== 'missing'
+              ? 'failed'
+              : 'not_applicable',
       ...(pub.state === 'uncertain' && { errorCode: 'UNCERTAIN' }),
       targetSummary: `Google Drive (${pub.account}) → ${FOLDERS[pub.folder]} › ${pub.fileName}`,
     };
