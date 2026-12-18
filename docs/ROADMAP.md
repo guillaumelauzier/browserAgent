@@ -52,7 +52,8 @@ Problems found and fixed through real-browser testing:
 
 Outstanding / known gaps (carried forward):
 
-* Main frame only. Iframes are listed as opaque in snapshots.
+* ~~Main frame only. Iframes are listed as opaque in snapshots.~~ Frames are
+  read and acted in since M4 phase 4.3 ([VISION.md](VISION.md) §5).
 * Synthetic events only, with no CDP trusted-input fallback yet. They carry no
   user activation, so sites that require it (popups, some file and clipboard
   flows) will not respond.
@@ -206,7 +207,17 @@ go through the DOM by ref.
     comparison around the point.
   * Tests: 14 unit, 7 integration and 1 end-to-end test (a canvas that only
     repaints).
-* Planned: 4.3 frame-aware targeting, 4.4 visual checks. CDP and a local OCR engine are
+* ✅ **4.3 Embedded frames**: snapshots read every frame whose site the
+  user granted and the policy allows, up to 3 deep and 10 frames.
+  * Elements get refs like `f5:e3`, and actions are routed to their frame.
+    A frame that navigated refuses its old refs, and both the page's and the
+    frame's sites must pass the domain rules.
+  * Frames are tied to their `<iframe>` by a token handshake that fails
+    closed.
+  * Unread frames, same-origin included, are blacked out in screenshots.
+  * The panel offers access to frames from sites the user hasn't allowed.
+  * Tests: 13 unit, 7 integration, 4 end-to-end on three origins.
+* Planned: 4.4 visual checks. CDP and a local OCR engine are
   deferred (see VISION.md §1).
 
 ## Milestone 5 — Advanced workflows

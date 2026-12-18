@@ -1,4 +1,4 @@
-import type { BoundingBox, PageSnapshot, ResolvedElement } from '../../shared/types/results';
+import type { BoundingBox, FrameInfo, PageSnapshot, ResolvedElement } from '../../shared/types/results';
 import type { SnapshotOptions } from '../../shared/types/messages';
 import { LIMITS } from '../../shared/constants';
 import { accessibleName, collapse, contentText, getRole, isContentEditable } from './accessibility';
@@ -135,6 +135,32 @@ export function* walkElements(root: Document | ShadowRoot | Element): Generator<
   }
 }
 
+/** Message a parent's content script posts into each embedded frame (see FrameReader). */
+export const FRAME_TOKEN_KEY = '__biaFrameToken';
+
+function randomToken(): string {
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  return Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
+}
+
+/** The frame's content area (inside border and padding), where its document is drawn. */
+export function frameContentBox(f: Element): BoundingBox {
+  const r = f.getBoundingClientRect();
+  const cs = (f.ownerDocument.defaultView ?? window).getComputedStyle(f);
+  const n = (v: string) => Number.parseFloat(v) || 0;
+  const left = n(cs.borderLeftWidth) + n(cs.paddingLeft);
+  const top = n(cs.borderTopWidth) + n(cs.paddingTop);
+  const right = n(cs.borderRightWidth) + n(cs.paddingRight);
+  const bottom = n(cs.borderBottomWidth) + n(cs.paddingBottom);
+  return {
+    x: Math.round(r.left + left),
+    y: Math.round(r.top + top),
+    width: Math.max(0, Math.round(r.width - left - right)),
+    height: Math.max(0, Math.round(r.height - top - bottom)),
+  };
+}
+
 export class DOMInspector {
   readonly documentId: string;
 
@@ -143,6 +169,30 @@ export class DOMInspector {
     private readonly doc: Document = document,
   ) {
     this.documentId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  private readonly frameTokens = new WeakMap<Element, string>();
+
+  /**
+   * Posts this frame element's token into its window, every snapshot (the
+   * frame may hold a new document). Only the frame's own content script
+   * keeps it, and only from its parent; page scripts there may see it, which
+   * at worst makes the frame unreadable (FrameReader fails closed).
+   */
+  private frameToken(f: Element): string | undefined {
+    const win = (f as HTMLIFrameElement).contentWindow;
+    if (!win) return undefined;
+    let token = this.frameTokens.get(f);
+    if (!token) {
+      token = randomToken();
+      this.frameTokens.set(f, token);
+    }
+    try {
+      win.postMessage({ [FRAME_TOKEN_KEY]: token }, '*');
+    } catch {
+      return undefined;
+    }
+    return token;
   }
 
   describe(el: Element): ResolvedElement {
@@ -205,7 +255,10 @@ export class DOMInspector {
     // Prefer what the user can see: viewport elements first, then document order.
     const ordered = [...all.filter((d) => d.inViewport), ...all.filter((d) => !d.inViewport)];
     const elements = ordered.slice(0, max);
-    const frames = Array.from(this.doc.querySelectorAll('iframe, frame')).map((f) => {
+    const frames: FrameInfo[] = [];
+    for (const f of walkElements(this.doc)) {
+      const tag = f.tagName.toLowerCase();
+      if (tag !== 'iframe' && tag !== 'frame') continue;
       const src = (f as HTMLIFrameElement).src;
       let sameOrigin = false;
       try {
@@ -213,8 +266,11 @@ export class DOMInspector {
       } catch {
         sameOrigin = false;
       }
-      return { src, box: rectOf(f), sameOrigin };
-    });
+      const info: FrameInfo = { src, box: isVisible(f) ? frameContentBox(f) : { x: 0, y: 0, width: 0, height: 0 }, sameOrigin };
+      const token = this.frameToken(f);
+      if (token) info.token = token;
+      frames.push(info);
+    }
     const headings = Array.from(this.doc.querySelectorAll('h1, h2, h3'))
       .filter((h) => isVisible(h))
       .slice(0, 30)

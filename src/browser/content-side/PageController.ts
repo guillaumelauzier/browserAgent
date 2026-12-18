@@ -4,7 +4,7 @@ import type { ContentRequest, ContentResponseMap, Envelope, PageInfo, PerformRes
 import { LIMITS, TIMEOUTS } from '../../shared/constants';
 import { pollUntil, sleep, withTimeout } from '../../shared/util/timeout';
 import { collapse } from '../dom/accessibility';
-import { DOMInspector, RefRegistry, isVisible } from '../dom/DOMInspector';
+import { DOMInspector, FRAME_TOKEN_KEY, RefRegistry, isVisible } from '../dom/DOMInspector';
 import { ElementLocator } from '../dom/ElementLocator';
 import { ClickController } from '../interaction/ClickController';
 import { FormController } from '../interaction/FormController';
@@ -53,7 +53,21 @@ export class PageController {
     };
     doc.defaultView?.addEventListener('beforeunload', onUnload);
     doc.defaultView?.addEventListener('pagehide', onUnload);
+    // Embedded frames: remember the tokens the parent's content script posts
+    // here (only from the parent window), so the background can tell which
+    // <iframe> element this document is drawn in.
+    const win = doc.defaultView;
+    if (win && win.parent && win.parent !== win) {
+      win.addEventListener('message', (e: MessageEvent) => {
+        if (e.source !== win.parent) return;
+        const t = (e.data as Record<string, unknown> | null)?.[FRAME_TOKEN_KEY];
+        if (typeof t === 'string' && /^[0-9a-f]{32}$/.test(t) && this.parentTokens.size < 8) this.parentTokens.add(t);
+      });
+    }
   }
+
+  /** Tokens received from the parent window's content script (see DOMInspector.frameToken). */
+  private readonly parentTokens = new Set<string>();
 
   pageInfo(): PageInfo {
     return { url: this.doc.location?.href ?? '', title: this.doc.title, readyState: this.doc.readyState, documentId: this.inspector.documentId };
@@ -76,6 +90,8 @@ export class PageController {
         return this.inspector.snapshot(req.options);
       case 'resolve':
         return this.locator.locate(req.target).description;
+      case 'frameTokens':
+        return [...this.parentTokens];
       case 'hitTest':
         return this.inspector.describe(this.hitAt(req.x, req.y, req.expect));
       case 'perform':
@@ -179,7 +195,7 @@ export class PageController {
    * The element at a viewport point, provided the page is still the view the
    * point was chosen in (same document, scroll position and viewport size).
    * Descends into open shadow roots. Refuses frames: their content belongs to
-   * another document (frame-aware targeting is phase 4.3).
+   * another document, reached by frame-qualified refs instead (phase 4.3).
    */
   hitAt(x: number, y: number, expect: ClickAtAction['expect']): Element {
     const win = this.doc.defaultView ?? window;
@@ -197,7 +213,7 @@ export class PageController {
     }
     if (!el) throw new AgentError('TARGET_NOT_FOUND', `Nothing is at (${x}, ${y}).`);
     const tag = el.tagName.toLowerCase();
-    if (tag === 'iframe' || tag === 'frame') throw new AgentError('TARGET_NOT_INTERACTABLE', 'The point is inside an embedded frame; the agent cannot act inside frames yet.', false);
+    if (tag === 'iframe' || tag === 'frame') throw new AgentError('TARGET_NOT_INTERACTABLE', 'The point is inside an embedded frame. Act on its elements by their refs (f…:e…) from the snapshot; point clicks inside frames are not supported.', false);
     return el;
   }
 

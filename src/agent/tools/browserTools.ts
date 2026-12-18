@@ -1,5 +1,6 @@
 import type { BrowserAction, ElementTarget, ScrollDirection } from '../../shared/types/actions';
 import type { AgentDecision, ToolCall, ToolDefinition } from '../types';
+import { REF_PATTERN } from '../../browser/frames/frameRefs';
 
 /**
  * Tools the model may call while executing a step. Each call is validated
@@ -9,7 +10,7 @@ import type { AgentDecision, ToolCall, ToolDefinition } from '../types';
 
 const str = (description: string) => ({ type: 'string', description });
 const REASON = str('One short sentence: why this action moves the step forward.');
-const REF = str('Element ref from the current page snapshot, e.g. "e12".');
+const REF = str('Element ref from the current page snapshot, e.g. "e12", or "f3:e4" for an element inside an embedded frame.');
 
 function tool(name: string, description: string, properties: Record<string, unknown>, required: string[] = []): ToolDefinition {
   return { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } };
@@ -138,7 +139,7 @@ function ref(a: Args, required: false): ElementTarget | undefined;
 function ref(a: Args, required: boolean): ElementTarget | undefined {
   const r = required ? reqString(a, 'ref', 20) : optString(a, 'ref');
   if (r === undefined) return undefined;
-  if (!/^e\d+$/.test(r.trim())) throw new ToolArgumentError(`"ref" must look like "e12" (taken from the snapshot); got "${r}".`);
+  if (!REF_PATTERN.test(r.trim())) throw new ToolArgumentError(`"ref" must look like "e12" or "f3:e4" (taken from the snapshot); got "${r}".`);
   return { ref: r.trim() };
 }
 

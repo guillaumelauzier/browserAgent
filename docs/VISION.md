@@ -106,10 +106,14 @@ risk classification and approvals as any other action.
   fails with a clear message and the agent goes on without it.
 * **Only the viewport** is captured; the model can scroll and look again
   (3 looks per step).
-* **What can't be found:** closed shadow roots, canvas-drawn fields and
-  same-origin frames' contents. Fields that don't follow the detection
-  rules (a password field without `type=password`) aren't recognised as
-  sensitive. They are hidden only if they sit inside a cross-origin frame.
+* **What can't be found:** closed shadow roots and canvas-drawn fields.
+  Fields that don't follow the detection rules (a password field without
+  `type=password`) aren't recognised as sensitive, and are hidden only if
+  they sit inside a frame that was not read.
+  * Until 4.3, same-origin frames were neither read nor masked, so their
+    sensitive fields could reach the model.
+  * Since 4.3, every frame is either read, with its sensitive fields
+    masked, or blacked out whole (§5).
 * **Cost:** each look adds one image to one model call.
 
 ## 4. Phase 4.2: `click_at` (point clicks)
@@ -144,7 +148,8 @@ scroll position and viewport size.
    is no longer the view in the screenshot: another document, scrolled more
    than 1px, or resized. The model is told to look again.
    * `elementFromPoint` is used, descending into open shadow roots.
-   * A point on an `<iframe>` is refused; frames are phase 4.3.
+   * A point on an `<iframe>` is refused. Since 4.3, elements inside frames
+     are reached by their refs instead (§5).
 3. **Policy:** `clickAt` is always **sensitive**, so it needs approval in
    every execution mode and for every initiator.
    * It is **blocked** when the point lands on a password, one-time-code or
@@ -187,16 +192,136 @@ scroll position and viewport size.
   the click. Chrome spaces captures out, so a point click takes about a
   second longer than a click by ref.
 
-## 5. Phases
+## 5. Phase 4.3: embedded frames
+
+Payment forms, embedded widgets, editors and consent dialogs often live in
+`<iframe>`s. Before 4.3 the agent saw only the top document and listed
+frames as opaque. Now it reads every frame it is allowed to, and acts inside
+it with the same pipeline as the top document.
+
+### Reaching a frame
+
+* **One content script per frame.** Each frame gets the same content script
+  as the top document, its own instance with its own refs. The background
+  reaches it with `chrome.tabs.sendMessage(…, { frameId })`.
+  * Injection uses `chrome.scripting.executeScript` with `allFrames`. Chrome
+    injects only into frames whose site the user granted and **skips the
+    others silently**, so a frame from a site the user didn't allow is never
+    read.
+  * No new permission is needed, neither `webNavigation` nor `debugger`.
+* **Which frame is in which `<iframe>`.** Chrome gives frame ids, but no
+  link between a frame id and the `<iframe>` element in the parent.
+  * The obvious API for that link, `chrome.runtime.getFrameId`, is not
+    available in this Chromium (it is `undefined`, found by the e2e test),
+    so it isn't used.
+  * Instead, the parent's content script gives each `<iframe>` a random
+    128-bit token and posts it into that frame's window.
+  * Each frame's content script keeps only tokens whose `event.source` is
+    its parent window.
+  * The background matches an element to a frame only if **exactly one
+    frame claims the element's token, and that frame claims nothing else**.
+  * The frame's viewport must also have the element's content-box size, to
+    within 2px.
+  * The frames' content scripts are injected before the page's snapshot
+    posts the tokens, so they are listening.
+* **Why that is enough.**
+  * Page scripts in a frame can see its token, and a hostile parent page
+    can post extra tokens. Either one only produces ambiguity: two claimants,
+    or one frame with two tokens. The frame is then **unread** and blacked
+    out in screenshots.
+  * A page can't make one frame's sensitive fields be drawn over another
+    frame's area, because it can't learn another element's token.
+  * The size check catches scaled or substituted frames.
+
+### Reading frames (`FrameReader`)
+
+For each snapshot, level by level, up to 3 deep and 10 frames:
+
+1. Skip frames under 8px, and in viewport snapshots frames outside the
+   viewport.
+2. Match the frame as above.
+3. Ask the frame for its URL and check it against the domain policy:
+   blocklist, allowlist, manual-only sites and browser-internal pages.
+   **Nothing is read from a frame that fails.**
+4. Take the frame's snapshot. Its elements get refs `f<frameId>:e<n>` and
+   their boxes are converted to page coordinates. Visibility is clipped to
+   the part of the frame that is actually on screen.
+5. Add the frame's sensitive fields to the snapshot's list.
+6. Queue its own frames for the next level.
+
+Every frame is listed in `snapshot.frames` with its `access`:
+
+| `access` | Meaning |
+|---|---|
+| `read` | Its elements are in the snapshot. |
+| `no_permission` | The user hasn't allowed its site. |
+| `blocked` | The site rules forbid it. |
+| `restricted` | Browser-internal. |
+| `skipped` | Too small, off-screen, too deep or over the cap. |
+| `unavailable` | It didn't answer, couldn't be identified, or its size didn't match. |
+
+The model gets one line per frame, saying how to reach its elements or why
+it can't.
+
+### Acting in a frame
+
+A ref like `f5:e3` routes the action to frame 5, where its own content
+script resolves `e3`:
+
+1. **Same document.** The frame must still hold the document read in the
+   snapshot (document id). If it navigated or reloaded, the action is
+   refused with `STALE_REF` before anything happens.
+2. **Policy on both sites.** The tab's URL and the frame's URL must both
+   pass the domain rules. Typing into a password field in a frame is
+   blocked as anywhere else.
+3. **Approvals and audit name the frame's site.** For example: "Click
+   button "Pay now" on pay.test (in a frame of shop.test)". The audit
+   origin is the frame's.
+4. **Verification** as usual. If the frame unloads during the click, the
+   click counts as verified only if the frame now holds a new document or
+   is gone.
+
+Text-based targets (role and name), `wait_for`, page-wide `extract_text`
+and point clicks stay in the top document.
+
+### Screenshots
+
+* Frames that were read are shown, with their sensitive fields masked, and
+  their elements are labelled with frame refs.
+* **Every frame that was not read is blacked out whole**, same-origin or
+  not. This closes the 4.1 gap described in §3.
+* The before/after consistency check of a look also compares the frames:
+  which ones were read and where they are.
+
+### The panel
+
+When a snapshot meets frames from sites the user hasn't allowed, the side
+panel says so for the active tab and offers **Allow <site>** for each one.
+The grant is the user's click (`chrome.permissions.request`); nothing is
+requested automatically.
+
+### Limits of 4.3
+
+* Each snapshot of a page with frames makes a few extra round trips to
+  them: tokens, URL, snapshot.
+* Frames are matched again if the extension is reloaded while a page stays
+  open. Until the frame's document reloads, it holds two tokens and stays
+  unread.
+* Scaled frames (CSS transforms, zoomed embeds) fail the size check and
+  stay unread.
+* `about:blank` and `srcdoc` frames aren't injected, so they count as
+  restricted and are masked.
+
+## 6. Phases
 
 | Phase | Scope | Status |
 |---|---|---|
 | 4.1 | Set-of-marks screenshots: capture with a consistency check, masking, annotation, `look_at_page` tool, consent and capability gating | ✅ |
 | 4.2 | Point actions for content without DOM elements (canvas): `click_at` on a point the model reads from a look. Every point action needs approval, as a sensitive action, with a before/after screenshot comparison as verification; no CDP unless synthetic events prove insufficient | ✅ |
-| 4.3 | Frames: snapshot and act inside same-origin frames, and cross-origin frames whose origin the user granted, with frame-qualified refs | planned |
+| 4.3 | Frames: snapshot and act inside same-origin frames, and cross-origin frames whose origin the user granted, with frame-qualified refs | ✅ |
 | 4.4 | Visual checks: let `step_done` evidence and condition steps cite a look, and show the user the last screenshot sent (kept only in memory) | planned |
 
-## 6. Tests
+## 7. Tests
 
 ### 4.1
 
@@ -251,3 +376,46 @@ scroll position and viewport size.
   * the timeline shows the click verified only by "pixels around the point
     changed" (the page reported no DOM change), and the audit entry is
     sensitive, successful and verified.
+
+### 4.3
+
+* `tests/unit/frames.test.ts` (13):
+  * ref format;
+  * reading frames: qualified refs, page coordinates, clipped visibility,
+    sensitive fields, nested frames, no tokens in the output;
+  * every unread reason: the policy checked before reading, no permission,
+    restricted, no sensitive list, size mismatch, two tokens, two
+    claimants, too small, off-screen;
+  * caps on frames, depth and elements;
+  * frame policy; the model's frame lines; the panel's access tracker;
+  * `sameView` with frames;
+  * content-side tokens: stable per element, posted every snapshot, kept
+    only from the parent window.
+* `tests/unit/vision-marks.test.ts`: unread same-origin frames are now
+  masked; read frames are not.
+* `tests/integration/browser-controller.test.ts` (+6):
+  * snapshots merge frames;
+  * a frame ref is routed with its local ref after the document check;
+  * stale and unknown frames are refused;
+  * the frame's site is checked against the domain rules and named in
+    approvals;
+  * an unloading frame counts as navigated;
+  * text inside a frame can be read.
+* `tests/integration/navigation-and-bridge.test.ts` (+1): injection into
+  and messaging of a given frame; permission and missing-frame errors.
+* `tests/e2e/frames.spec.ts` (3), on real Chromium with three origins: the
+  page, a granted `localhost` widget, and a `127.0.0.2` frame the e2e build
+  holds no permission for.
+  * The snapshot reads two frames and reports the third as `no_permission`.
+  * A real mouse click at the centre of a frame element's box lands on it.
+  * The panel offers "Allow 127.0.0.2".
+  * Clicking and typing work inside frames; the password field is blocked.
+  * The audit names the frame's site.
+  * A reloaded frame refuses its old refs.
+  * The mock model clicks inside the cross-origin frame by its frame ref.
+* `tests/e2e/vision.spec.ts` (+1): the screenshot of that page, with the
+  `127.0.0.2` frame blocklisted.
+  * The password inside the same-origin frame is black and the Name field
+    is visible.
+  * The widget's button is visible and labelled `f…:e…`.
+  * The blocked frame is black.

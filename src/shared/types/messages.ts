@@ -30,6 +30,8 @@ export type UiRequest =
   | { type: 'getAuditLog'; limit?: number }
   | { type: 'clearAuditLog' }
   | { type: 'getTimeline' }
+  /** Permission patterns of embedded frames on the tab that could not be read for lack of access (phase 4.3). */
+  | { type: 'getFrameAccess'; tabId: number }
   | { type: 'startTask'; instruction: string; tabId?: number }
   | { type: 'approvePlan'; id: string; approved: boolean }
   | { type: 'pauseTask'; id: string }
@@ -98,6 +100,7 @@ export interface UiResponseMap {
   getAuditLog: AuditEntry[];
   clearAuditLog: true;
   getTimeline: TimelineEntry[];
+  getFrameAccess: string[];
   startTask: TaskRecord;
   approvePlan: TaskRecord;
   pauseTask: TaskRecord;
@@ -200,7 +203,8 @@ export type BackgroundEvent =
   | { type: 'settingsChanged'; settings: Settings }
   | { type: 'task'; task: TaskRecord }
   | { type: 'job'; job: JobRecord }
-  | { type: 'research'; project: ResearchProject };
+  | { type: 'research'; project: ResearchProject }
+  | { type: 'frameAccess'; tabId: number; patterns: string[] };
 
 /* ------------------------------------------------------------------ */
 /* Audit                                                               */
@@ -240,6 +244,8 @@ export interface PageInfo { url: string; title: string; readyState: DocumentRead
 export type ContentRequest =
   | { channel: 'bia'; type: 'ping' }
   | { channel: 'bia'; type: 'pageInfo' }
+  /** Embedded frames: tokens this document received from its parent's content script. */
+  | { channel: 'bia'; type: 'frameTokens' }
   | { channel: 'bia'; type: 'snapshot'; options: SnapshotOptions }
   | { channel: 'bia'; type: 'resolve'; target: ElementTarget }
   /** What is at a viewport point (read-only); refuses if the view changed since `expect`. */
@@ -251,6 +257,7 @@ export type ContentRequest =
 export interface ContentResponseMap {
   ping: PageInfo;
   pageInfo: PageInfo;
+  frameTokens: string[];
   snapshot: PageSnapshot;
   resolve: ResolvedElement;
   hitTest: ResolvedElement;

@@ -102,8 +102,9 @@ and `src/agent/tools/browserTools.ts`:
   (`privacy.allowExternalModelScreenshots`, off by default) and only to a
   model marked as accepting images. They cover the visible viewport and are
   attached to one model call, never stored. Password, one-time-code and
-  payment fields and every cross-origin frame are blacked out before
-  sending. If the page changes during capture, or its sensitive fields can't
+  payment fields, including those inside frames that were read, are
+  blacked out before sending. So is every frame that was not read,
+  same-origin or not. If the page changes during capture, or its sensitive fields can't
   be listed, nothing is sent ([VISION.md](VISION.md) §2).
 * Point clicks chosen from a screenshot (`click_at`) are always sensitive,
   so the user approves each one, in every execution mode.
@@ -114,6 +115,17 @@ and `src/agent/tools/browserTools.ts`:
     screenshot.
   * Before/after pixel samples stay in the service worker and are
     discarded ([VISION.md](VISION.md) §4).
+* Embedded frames ([VISION.md](VISION.md) §5):
+  * They are read only when the user granted their site. Chrome skips
+    other frames when injecting, and the panel offers the grant as a click.
+  * Each frame's own URL is checked against the domain rules and
+    manual-only sites before anything is read from it, and again before
+    every action in it.
+  * A frame is tied to its `<iframe>` only when the token handshake is
+    unambiguous and the sizes match. Otherwise it stays unread and is
+    masked in screenshots.
+  * Refs into a frame that navigated are refused, and approvals and audit
+    entries name the frame's site.
 * The API key is stored in `chrome.storage.local` (never `sync`), read only by
   the service worker, sent only in the `Authorization` header to the configured
   base URL, and never logged or returned to the UI (the UI gets `••••1234`).

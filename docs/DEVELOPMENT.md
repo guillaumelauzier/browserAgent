@@ -77,6 +77,11 @@ nothing is clicked until you approve. The end-to-end
 test `tests/e2e/vision.spec.ts` loads a copy of the e2e build with access to
 all sites, because the normal e2e build holds a per-site grant only.
 
+The mock server also listens on `127.0.0.2:4173`. The e2e build holds no
+permission for that origin, so `tests/e2e/frames.spec.ts` can test a frame
+from a site the user hasn't allowed. On systems where `127.0.0.2` can't be
+bound, the server logs a warning and that test fails.
+
 ## Using research (Milestone 6)
 
 1. **Settings → Research sessions.** Add one coordinator and one or more

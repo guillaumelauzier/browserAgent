@@ -7,6 +7,7 @@ import { ContentBridge } from '../../src/browser/content-bridge/ContentBridge';
 import { NavigationController, chromeHistoryNavigator } from '../../src/browser/navigation/NavigationController';
 import { ScreenshotController } from '../../src/browser/screenshots/ScreenshotController';
 import { PointProbe } from '../../src/vision/PointProbe';
+import { FrameAccessTracker } from '../../src/browser/frames/FrameReader';
 import { TabManager } from '../../src/browser/tabs/TabManager';
 import { EventHub } from '../../src/background/EventHub';
 import { routeRequest } from '../../src/background/router';
@@ -74,6 +75,7 @@ const navigation = new NavigationController(chrome.tabs, tabs, chromeHistoryNavi
 const content = new ContentBridge();
 const screenshots = new ScreenshotController();
 
+const frameAccess = new FrameAccessTracker();
 const controller = new BrowserController({
   tabs,
   navigation,
@@ -84,6 +86,10 @@ const controller = new BrowserController({
   getSettings: () => settings.get(),
   emit: (entry) => hub.emit({ type: 'timeline', entry }),
   points: new PointProbe(screenshots),
+  framePort: content,
+  onFrames: (tabId, frames) => {
+    if (frameAccess.update(tabId, frames)) hub.emit({ type: 'frameAccess', tabId, patterns: frameAccess.get(tabId) });
+  },
 });
 
 const providers = new ProviderStore(chromeLocalArea());
@@ -174,6 +180,8 @@ chrome.storage.onChanged.addListener((_changes, area) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   void tabs.forget(tabId);
+  controller.frames.forgetTab(tabId);
+  frameAccess.forget(tabId);
 });
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -189,7 +197,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) } }).then(sendResponse);
+  routeRequest(req, { frameAccess, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) } }).then(sendResponse);
   return true;
 });
 

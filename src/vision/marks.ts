@@ -12,7 +12,7 @@ export interface MarkPlan {
   width: number;
   height: number;
   marks: Mark[];
-  /** Filled black: sensitive fields and frames the extension cannot see into. */
+  /** Filled black: sensitive fields, and frames whose content was not read. */
   masks: BoundingBox[];
   maskedFields: number;
   maskedFrames: number;
@@ -68,9 +68,11 @@ export function planMarks(snap: PageSnapshot, image: { width: number; height: nu
     if (c) masks.push(scale(c));
   }
   const maskedFields = masks.length;
-  // Frames the DOM layer cannot see into may hold payment or sign-in forms.
+  // A frame whose content was not read (no access, blocked, skipped, failed)
+  // may hold payment or sign-in forms whose fields were not listed: hide it
+  // whole, same-origin or not. Read frames' sensitive fields are in the list.
   for (const f of snap.frames) {
-    if (f.sameOrigin) continue;
+    if (f.access === 'read') continue;
     const c = clipBox(f.box, vw, vh);
     if (c) masks.push(scale(c));
   }
@@ -94,6 +96,12 @@ export function sameView(a: PageSnapshot, b: PageSnapshot): boolean {
     a.viewport.scrollY === b.viewport.scrollY &&
     a.viewport.width === b.viewport.width &&
     a.viewport.height === b.viewport.height &&
-    JSON.stringify(a.sensitive ?? null) === JSON.stringify(b.sensitive ?? null)
+    JSON.stringify(a.sensitive ?? null) === JSON.stringify(b.sensitive ?? null) &&
+    // Frames: same documents read, at the same places (masks depend on both).
+    JSON.stringify(frameView(a)) === JSON.stringify(frameView(b))
   );
+}
+
+function frameView(s: PageSnapshot) {
+  return s.frames.map((f) => [f.ref ?? f.src, f.access ?? '', f.url ?? '', f.box.x, f.box.y, f.box.width, f.box.height]);
 }

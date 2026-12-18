@@ -120,6 +120,7 @@ src/
     screenshots/ScreenshotController.ts
     verification/BrowserActionVerifier.ts
     content-bridge/ContentBridge.ts   (background → content RPC + injection)
+    frames/FrameReader.ts, frameRefs.ts  (M4.3: read embedded frames, f<id>:e<n> refs)
     BrowserController.ts              (facade: executeAction)
   security/
     policy/SecurityPolicy.ts          (risk classification, domain rules)
@@ -223,7 +224,10 @@ named "Delete account"), so the pipeline first calls `content.resolve(target)`
   `{ ok: true, data } | { ok: false, error }`.
 * Background → side panel: events over the `"bia-events"` port
   (`timeline`, `approval-requested`, `approval-resolved`, `status`).
-* Background → content: `chrome.tabs.sendMessage(tabId, ContentRequest, { frameId: 0 })`.
+* Background → content: `chrome.tabs.sendMessage(tabId, ContentRequest, { frameId })`.
+  Frame 0 is the top document. Embedded frames (M4 phase 4.3) are reached
+  by their frame id, which `FrameReader` ties to the `<iframe>` element with
+  a token handshake ([VISION.md](VISION.md) §5).
 
 All messages are discriminated unions in `src/shared/types/messages.ts`.
 
@@ -400,7 +404,7 @@ target state or user confirmation before re-running.
 | Host permission needed per origin for scripting | Agent cannot touch unvisited sites silently | `optional_host_permissions`; user grants per-origin (or all sites) from the panel; requires a user gesture |
 | `activeTab` grant is revoked on cross-origin navigation | Can't rely on it for multi-site tasks | Use granted host permissions |
 | `captureVisibleTab` only captures the visible viewport of a window's active tab, is rate-limited (~2/s) and needs `<all_urls>` or `activeTab`: a per-site host grant is **not** enough (verified) | Screenshots fail with only per-site access | "All sites" requests `<all_urls>`; otherwise the user clicks the toolbar icon (activeTab). Clear `PERMISSION_REQUIRED` error; captures are serialised and throttled |
-| Cross-origin iframes need separate injection (`allFrames`, per-origin permission) | Embedded widgets invisible to DOM layer | M1: main frame only, reported in snapshot; M4: frame-aware targeting / vision fallback |
+| Cross-origin iframes need separate injection (`allFrames`, per-origin permission) | Embedded widgets invisible to DOM layer | M4.3: frames whose site is granted are read, with `f<id>:e<n>` refs; others are listed with the reason, offered for access in the panel, and masked in screenshots |
 | Closed shadow roots are inaccessible | Some components opaque | Open shadow roots traversed; vision fallback for closed |
 | Google Sheets UI is a canvas | DOM automation of the Sheets UI is unreliable | Use the Sheets REST API via `chrome.identity` OAuth (M3), not the UI |
 | `chrome.identity.getAuthToken` works only in Chrome with a registered OAuth client tied to the extension ID | Dev setup friction | Document a stable `key` for the dev build; fall back to `launchWebAuthFlow` |

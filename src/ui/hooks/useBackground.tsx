@@ -43,6 +43,10 @@ interface BackgroundState {
   refreshResearch: () => void;
   /** Increases on every research event, so open project views can reload. */
   researchRev: number;
+  /** Permission patterns of the active tab's embedded frames that the agent could not read for lack of access. */
+  frameAccess: string[];
+  /** Drops a pattern once the user granted it (the next snapshot reads the frame). */
+  frameAccessGranted: (pattern: string) => void;
 }
 
 const Ctx = createContext<BackgroundState | null>(null);
@@ -78,6 +82,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   }, []);
   const [draftTarget, setDraftTarget] = useState<ElementTarget | null>(null);
   const activeTab = useActiveTab();
+  const [frameAccessByTab, setFrameAccessByTab] = useState<Record<number, string[]>>({});
 
   const loadInitial = useCallback(() => {
     request({ type: 'getSettings' }).then(setSettings).catch(() => undefined);
@@ -108,6 +113,9 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
           setResearchProjects((list) => [e.project, ...list.filter((p) => p.id !== e.project.id)].sort((a, b) => b.createdAt - a.createdAt));
           setResearchRev((n) => n + 1);
           break;
+        case 'frameAccess':
+          setFrameAccessByTab((m) => ({ ...m, [e.tabId]: e.patterns }));
+          break;
         case 'job':
           setJobs((list) => [e.job, ...list.filter((j) => j.id !== e.job.id)].sort((a, b) => b.createdAt - a.createdAt));
           break;
@@ -123,6 +131,19 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   }, [loadInitial]);
 
   const tabId = activeTab.tab?.id;
+  useEffect(() => {
+    if (tabId === undefined) return;
+    request({ type: 'getFrameAccess', tabId })
+      .then((patterns) => setFrameAccessByTab((m) => ({ ...m, [tabId]: patterns })))
+      .catch(() => undefined);
+  }, [tabId]);
+  const frameAccess = useMemo(() => (tabId === undefined ? [] : (frameAccessByTab[tabId] ?? [])), [tabId, frameAccessByTab]);
+  const frameAccessGranted = useCallback(
+    (pattern: string) => {
+      if (tabId !== undefined) setFrameAccessByTab((m) => ({ ...m, [tabId]: (m[tabId] ?? []).filter((p) => p !== pattern) }));
+    },
+    [tabId],
+  );
   const run = useCallback(
     async (action: BrowserAction) => {
       setRunning((n) => n + 1);
@@ -150,9 +171,9 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     () => ({
       settings, timeline, approvals, activeTab, running, page, setPage, draftTarget, setDraftTarget, run, updateSettings, resolveApproval,
       clearTimeline: () => setTimeline([]),
-      tasks, selectedTaskId, selectTask, refreshTasks, jobs, refreshJobs, researchProjects, refreshResearch, researchRev,
+      tasks, selectedTaskId, selectTask, refreshTasks, jobs, refreshJobs, researchProjects, refreshResearch, researchRev, frameAccess, frameAccessGranted,
     }),
-    [settings, timeline, approvals, activeTab, running, page, draftTarget, run, updateSettings, resolveApproval, tasks, selectedTaskId, refreshTasks, jobs, refreshJobs, researchProjects, refreshResearch, researchRev],
+    [settings, timeline, approvals, activeTab, running, page, draftTarget, run, updateSettings, resolveApproval, tasks, selectedTaskId, refreshTasks, jobs, refreshJobs, researchProjects, refreshResearch, researchRev, frameAccess, frameAccessGranted],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

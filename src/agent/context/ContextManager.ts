@@ -1,4 +1,4 @@
-import type { ResolvedElement } from '../../shared/types/results';
+import type { FrameInfo, ResolvedElement } from '../../shared/types/results';
 import type { AgentContext } from '../types';
 
 export const UNTRUSTED_OPEN = '<untrusted_page_content>';
@@ -71,7 +71,7 @@ export function renderContext(ctx: AgentContext): string {
       `Interactive elements (visible first):`,
       ...els,
       more > 0 ? `(+${more} more elements not shown; scroll or use extract_text)` : '',
-      p.frames.length ? `(${p.frames.length} embedded frame(s) are not visible to you)` : '',
+      ...frameLines(p.frames),
     ].filter(Boolean);
     out.push(`CURRENT PAGE:\n${UNTRUSTED_OPEN}\n${sanitizeUntrusted(page.join('\n'))}\n${UNTRUSTED_CLOSE}`);
   } else if (ctx.pageError) {
@@ -91,4 +91,26 @@ export function renderContext(ctx: AgentContext): string {
   }
   out.push(ctx.stepKind === 'condition' ? 'Decide whether the condition holds. Call exactly one tool.' : 'Choose the next action for the CURRENT STEP. Call exactly one tool.');
   return out.join('\n\n');
+}
+
+const FRAME_ACCESS_TEXT: Record<NonNullable<FrameInfo['access']>, string> = {
+  read: 'its elements are listed above with refs starting with',
+  no_permission: 'not readable: the user has not allowed its site (they can allow it in the side panel)',
+  blocked: 'not readable: the user\'s site rules forbid it',
+  restricted: 'not readable: the browser does not allow it',
+  skipped: 'not read',
+  unavailable: 'not readable: it did not answer',
+};
+
+/** One line per embedded frame (page-derived: inside the untrusted block). */
+export function frameLines(frames: readonly FrameInfo[]): string[] {
+  if (!frames.length) return [];
+  const shown = frames.slice(0, 12).map((f) => {
+    const where = clip(f.url ?? f.src ?? '', 120) || '(no address)';
+    const access = f.access ?? 'unavailable';
+    const what = access === 'read' ? `${FRAME_ACCESS_TEXT.read} "${f.ref}:"` : `${FRAME_ACCESS_TEXT[access]}${access === 'skipped' && f.reason ? ` (${clip(f.reason, 80)})` : ''}`;
+    return `- frame ${where}: ${what}`;
+  });
+  const more = frames.length - shown.length;
+  return ['Embedded frames:', ...shown, ...(more > 0 ? [`- (+${more} more frames)`] : [])];
 }

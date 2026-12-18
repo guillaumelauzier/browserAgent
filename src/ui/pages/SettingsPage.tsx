@@ -108,7 +108,7 @@ export function SettingsPage() {
           checked={settings.privacy.allowExternalModelScreenshots}
           onChange={(v) => void updateSettings({ privacy: { allowExternalModelScreenshots: v } })}
           label="Send screenshots to the model provider"
-          description="Lets the agent look at the visible part of a page when the element list is not enough. It decides when, and each screenshot is logged. Password, one-time-code and payment fields, and embedded frames from other sites, are blacked out first. Screenshots are not stored. Needs a model that accepts images, and access to all sites (Chrome only captures tabs then)."
+          description="Lets the agent look at the visible part of a page when the element list is not enough. It decides when, and each screenshot is logged. Password, one-time-code and payment fields, and embedded frames the agent could not read, are blacked out first. Screenshots are not stored. Needs a model that accepts images, and access to all sites (Chrome only captures tabs then)."
         />
         <div className="muted small">Passwords, cookies and session tokens are never read or stored. Typed text is not written to the audit log.</div>
       </Card>

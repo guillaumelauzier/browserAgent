@@ -4,6 +4,7 @@ import type { ApprovalManager } from '../security/approval/ApprovalManager';
 import type { AuditLog } from '../security/audit/AuditLog';
 import type { SettingsStore } from '../storage/settings/SettingsStore';
 import type { EventHub } from './EventHub';
+import type { FrameAccessTracker } from '../browser/frames/FrameReader';
 import type { ExecutionOrchestrator } from '../agent/orchestrator/ExecutionOrchestrator';
 import type { ProviderStore } from '../agent/providers/ProviderStore';
 import { createProvider, testProvider } from '../agent/providers/providerFactory';
@@ -23,6 +24,7 @@ export interface RouterDeps {
   providers: ProviderStore;
   data: DataDeps;
   research: ResearchDeps;
+  frameAccess?: FrameAccessTracker;
 }
 
 /** Handles side-panel requests. Pure dispatch: all behaviour lives in the injected services. */
@@ -61,6 +63,8 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
       return true;
     case 'getTimeline':
       return d.hub.timeline();
+    case 'getFrameAccess':
+      return d.frameAccess?.get(req.tabId) ?? [];
     case 'startTask':
       return d.orchestrator.start({ instruction: req.instruction, ...(req.tabId !== undefined && { tabId: req.tabId }) });
     case 'approvePlan':

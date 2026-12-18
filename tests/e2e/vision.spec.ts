@@ -1,5 +1,6 @@
 import { allSitesBuild, expect, FIXTURE, test } from './fixtures';
 import type { TaskRecord } from '../../src/agent/types';
+import type { PageSnapshot } from '../../src/shared/types/results';
 import type { ApprovalRequest, AuditEntry, TimelineEntry } from '../../src/shared/types/messages';
 
 // Screenshots need access to all sites (Chrome's rule for captureVisibleTab).
@@ -144,5 +145,65 @@ test.describe('Visual intelligence (real extension, real capture, mock vision mo
     const audit = await send<AuditEntry[]>({ type: 'getAuditLog' });
     const entry = audit.ok ? audit.data.find((e) => e.actionType === 'clickAt') : undefined;
     expect(entry).toMatchObject({ risk: 'sensitive', outcome: 'success', verification: 'verified' });
+  });
+
+  test('frames in a screenshot: read frames are shown with their fields masked; frames not read are blacked out', async ({ send, exec, openFixture }) => {
+    await send({ type: 'updateProvider', patch: { baseUrl: `${FIXTURE}/v1`, model: 'mock-model', apiKey: 'test-key-0000', supportsVision: true } });
+    // The "ad" frame's site is on the blocklist, so it is not read.
+    await send({
+      type: 'updateSettings',
+      patch: { privacy: { allowExternalModelText: true, allowExternalModelScreenshots: true }, executionMode: 'autonomous', domainPolicy: { mode: 'open', allow: [], block: ['127.0.0.2'] } },
+    });
+    const { page, tabId } = await openFixture('/frames.html');
+    await page.frameLocator('#ad').locator('#buy').waitFor();
+    await page.frameLocator('#widget').locator('#like').waitFor();
+    await page.bringToFront();
+
+    const started = await send<TaskRecord>({ type: 'startTask', instruction: 'FRAMELOOK: look at the frames', tabId });
+    const id = started.ok ? started.data.id : '';
+    await expect
+      .poll(async () => {
+        const r = await send<TaskRecord>({ type: 'getTask', id });
+        return r.ok ? r.data.status : 'error';
+      }, { timeout: 30_000 })
+      .toBe('completed');
+
+    const sent = (await (await page.request.get(`${FIXTURE}/mock-vision/last`)).json()) as { image: string; text: string };
+    expect(sent.text).toContain('Black areas hide 1 sensitive field(s) and 1 embedded frame(s)');
+    expect(sent.text).toMatch(/\[f\d+:e\d+\] button "Like"/);
+    expect(sent.text).toMatch(/frame http:\/\/127\.0\.0\.2:4173\/frame-ad\.html: not readable: the user's site rules forbid it/);
+
+    // Where things are, in page coordinates, from the agent's own snapshot.
+    const snap = (await exec({ type: 'snapshot', tabId })).result as PageSnapshot;
+    const centre = (b: { x: number; y: number; width: number; height: number }) => ({ x: b.x + b.width / 2, y: b.y + b.height / 2 });
+    const pw = snap.elements.find((e) => e.sensitiveField === 'password')!;
+    const name = snap.elements.find((e) => e.name === 'Name')!;
+    const like = snap.elements.find((e) => e.name === 'Like')!;
+    const ad = snap.frames.find((f) => f.access === 'blocked')!;
+    const points = { pw: centre(pw.box), name: centre(name.box), like: { x: like.box.x + 6, y: like.box.y + like.box.height - 6 }, ad: { x: ad.box.x + 200, y: ad.box.y + 10 } };
+    const vw = page.viewportSize()!.width;
+    const pixels = await page.evaluate(
+      async ({ image, points, vw }) => {
+        const img = new Image();
+        img.src = image;
+        await img.decode();
+        const c = document.createElement('canvas');
+        c.width = img.naturalWidth;
+        c.height = img.naturalHeight;
+        const g = c.getContext('2d')!;
+        g.drawImage(img, 0, 0);
+        const k = img.naturalWidth / vw;
+        const out: Record<string, number[]> = {};
+        for (const [id, p] of Object.entries(points)) out[id] = Array.from(g.getImageData(Math.round(p.x * k), Math.round(p.y * k), 1, 1).data.slice(0, 3));
+        return out;
+      },
+      { image: sent.image, points, vw },
+    );
+    const dark = (rgb: number[]) => rgb.every((v) => v < 40);
+    expect(dark(pixels.pw!)).toBe(true); // password inside a same-origin frame: masked
+    expect(dark(pixels.name!)).toBe(false); // ordinary field in that frame: visible
+    expect(pixels.like![0]).toBeGreaterThan(200); // the cross-origin widget the user allowed: visible (yellow)
+    expect(pixels.like![2]).toBeLessThan(150);
+    expect(dark(pixels.ad!)).toBe(true); // the blocked frame: blacked out (it is blue on the page)
   });
 });

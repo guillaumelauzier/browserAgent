@@ -28,7 +28,7 @@ describe('planMarks', () => {
     expect(r).toEqual({ ok: true, plan: { width: 1280, height: 1024, marks: [{ ref: 'e1', box: { x: 13, y: 26, width: 128, height: 38 } }], masks: [], maskedFields: 0, maskedFrames: 0 } });
   });
 
-  it('masks every sensitive field with padding, and cross-origin frames, and never marks a sensitive field', () => {
+  it('masks every sensitive field with padding, and every frame that was not read, and never marks a sensitive field', () => {
     const r = planMarks(
       snap({
         elements: [el({ ref: 'e1', box: { x: 10, y: 20, width: 100, height: 30 } }), el({ ref: 'e2', sensitiveField: 'password', box: { x: 0, y: 100, width: 200, height: 30 } })],
@@ -38,7 +38,10 @@ describe('planMarks', () => {
         ],
         frames: [
           { src: 'https://pay.example/', box: { x: 500, y: 500, width: 100, height: 50 }, sameOrigin: false },
+          // Same origin but not read (4.1 left these visible): masked too.
           { src: '/same', box: { x: 0, y: 0, width: 50, height: 50 }, sameOrigin: true },
+          // Read: its own sensitive fields are in the list, so the frame stays visible.
+          { src: 'https://widget.example/', box: { x: 600, y: 0, width: 100, height: 50 }, sameOrigin: false, access: 'read', frameId: 4, ref: 'f4' },
         ],
       }),
       { width: 1000, height: 800 },
@@ -49,8 +52,9 @@ describe('planMarks', () => {
       { x: 0, y: 96, width: 204, height: 38 },
       { x: 896, y: 786, width: 104, height: 14 },
       { x: 500, y: 500, width: 100, height: 50 },
+      { x: 0, y: 0, width: 50, height: 50 },
     ]);
-    expect(r.plan).toMatchObject({ maskedFields: 2, maskedFrames: 1 });
+    expect(r.plan).toMatchObject({ maskedFields: 2, maskedFrames: 2 });
   });
 
   it('fails closed without the list of sensitive fields or with a mismatched screenshot', () => {

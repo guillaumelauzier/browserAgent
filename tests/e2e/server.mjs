@@ -92,6 +92,18 @@ function decide(body) {
     }
     return toolReply('step_done', { evidence: 'Clicked the gear icon; the page says Settings opened.' });
   }
+  if (goal.includes('FRAMELOOK')) {
+    // Looks at a page with frames, keeps what it received, and finishes.
+    if (!image) return tools.includes('look_at_page') ? toolReply('look_at_page', { reason: 'See the embedded frames.' }) : toolReply('give_up', { reason: 'look_at_page not offered' });
+    lastVisionImage = { image, text: last };
+    return toolReply('step_done', { evidence: 'Looked at the page and its frames.' });
+  }
+  if (goal.includes('FRAMES')) {
+    // The Like button is inside a cross-origin frame: it must be listed with a frame ref.
+    const ref = last.match(/\[(f\d+:e\d+)\] button "Like"/)?.[1];
+    if (actions === 0) return ref ? toolReply('click', { ref, reason: 'Like the post.' }) : toolReply('give_up', { reason: 'no frame ref for Like' });
+    return toolReply('step_done', { evidence: 'Clicked Like inside the widget frame; verified.' });
+  }
   if (goal.includes('CANVAS')) {
     // Looks, then clicks a point of the screenshot (the squares have no refs), then finishes.
     if (actions === 0 && !image) return tools.includes('look_at_page') ? toolReply('look_at_page', { reason: 'The squares are drawn on a canvas.' }) : toolReply('give_up', { reason: 'look_at_page not offered' });
@@ -253,7 +265,7 @@ async function readBody(req) {
   return text ? JSON.parse(text) : {};
 }
 
-createServer(async (req, res) => {
+async function handle(req, res) {
   const url = new URL(req.url ?? '/', 'http://x');
   if (url.pathname === '/mock-vision/target') {
     canvasTarget = { fx: Number(url.searchParams.get('fx')), fy: Number(url.searchParams.get('fy')) };
@@ -283,4 +295,10 @@ createServer(async (req, res) => {
   } catch {
     res.writeHead(404).end('not found');
   }
-}).listen(port, '127.0.0.1', () => console.log(`fixtures on http://127.0.0.1:${port}`));
+}
+
+createServer(handle).listen(port, '127.0.0.1', () => console.log(`fixtures on http://127.0.0.1:${port}`));
+// A second origin the e2e build holds no permission for (embedded-frame tests, Milestone 4.3).
+createServer(handle)
+  .listen(port, '127.0.0.2', () => console.log(`fixtures on http://127.0.0.2:${port}`))
+  .on('error', (e) => console.warn(`127.0.0.2 unavailable: ${e.message}`));

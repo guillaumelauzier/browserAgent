@@ -1,5 +1,5 @@
 import { actionTarget, isPageAction, type BrowserAction, type ClickAtAction } from '../shared/types/actions';
-import { AgentError, toActionError, type ActionResult, type ResolvedElement, type TabInfo, type Verification } from '../shared/types/results';
+import { AgentError, toActionError, type ActionResult, type FrameInfo, type ResolvedElement, type TabInfo, type Verification } from '../shared/types/results';
 import type { ApprovalRequest, AuditEntry, Initiator, TimelineEntry, TimelinePhase } from '../shared/types/messages';
 import type { Settings } from '../shared/types/settings';
 import { TIMEOUTS } from '../shared/constants';
@@ -7,7 +7,7 @@ import { createLogger } from '../shared/logging/logger';
 import { newId } from '../shared/util/id';
 import { withTimeout } from '../shared/util/timeout';
 import { hostnameOf, normalizeNavigableUrl, originOf } from '../shared/util/url';
-import { classifyAction, type PolicyDecision } from '../security/policy/SecurityPolicy';
+import { classifyAction, framePolicy, type PolicyDecision } from '../security/policy/SecurityPolicy';
 import type { RiskLevel } from '../security/policy/types';
 import type { ApprovalManager } from '../security/approval/ApprovalManager';
 import { redactAction, type AuditLog } from '../security/audit/AuditLog';
@@ -17,6 +17,9 @@ import type { ScreenshotPort } from './screenshots/ScreenshotController';
 import type { TabsPort } from './tabs/TabManager';
 import { NOT_APPLICABLE, verifyNavigation } from './verification/BrowserActionVerifier';
 import { describeTarget } from './dom/ElementLocator';
+import { FrameReader } from './frames/FrameReader';
+import { qualifyRef, splitRef } from './frames/frameRefs';
+import type { FramePort, FrameTarget } from './content-bridge/ContentBridge';
 import type { PointProbePort } from '../vision/PointProbe';
 import { regionDiff, type RegionSample } from '../vision/points';
 
@@ -32,6 +35,8 @@ export interface BrowserControllerDeps {
   getSettings: () => Promise<Settings>;
   /** Receives timeline events for the UI. */
   emit?: (entry: TimelineEntry) => void;
+  /** Receives the frames of each snapshot (the panel offers access to frames that lack it). */
+  onFrames?: (tabId: number, frames: FrameInfo[]) => void;
   now?: () => number;
   /**
    * Pixel access for point clicks (clickAt): a zoomed preview for the approval
@@ -39,6 +44,10 @@ export interface BrowserControllerDeps {
    * clicks are approved without a preview and verified from the page only.
    */
   points?: PointProbePort;
+  /** Injects into and checks access to a tab's frames (phase 4.3). Without it, frames are listed but not read. */
+  framePort?: FramePort;
+  /** Reads embedded frames into snapshots and remembers their documents (default: one over `content`). */
+  frames?: FrameReader;
 }
 
 export interface ExecuteOptions {
@@ -53,9 +62,11 @@ export interface ExecuteOptions {
  */
 export class BrowserController {
   private readonly now: () => number;
+  readonly frames: FrameReader;
 
   constructor(private readonly deps: BrowserControllerDeps) {
     this.now = deps.now ?? Date.now;
+    this.frames = deps.frames ?? new FrameReader(deps.content, deps.framePort);
   }
 
   async executeAction(action: BrowserAction, opts: ExecuteOptions): Promise<ActionResult> {
@@ -64,6 +75,8 @@ export class BrowserController {
     const settings = await this.deps.getSettings();
     let risk: RiskLevel = 'low';
     let tab: TabInfo | undefined;
+    /** Set when the action targets an element inside an embedded frame. */
+    let frame: (FrameTarget & { url: string }) | undefined;
     let target: ResolvedElement | undefined;
     const summary = summarize(action);
 
@@ -78,7 +91,7 @@ export class BrowserController {
         initiator: opts.initiator,
         actionType: action.type,
         action: redactAction(action),
-        ...(originFor(action, tab) !== undefined && { origin: originFor(action, tab) }),
+        ...(originFor(action, tab, frame?.url) !== undefined && { origin: originFor(action, tab, frame?.url) }),
         risk,
         outcome,
         ...(result.success && { verification: result.verification.status }),
@@ -114,8 +127,20 @@ export class BrowserController {
         return await fail(new AgentError('POLICY_BLOCKED', decision.reasons.join(' '), false, { reasons: decision.reasons }), 'blocked');
       }
 
-      // 3. Resolve the element read-only so policy can judge the concrete control.
+      // 2b. Elements inside an embedded frame: the frame must still hold the
+      // document its refs came from, and its own URL must pass the policy.
       const t = actionTarget(action);
+      const frameId = t?.ref ? splitRef(t.ref).frameId : 0;
+      if (frameId !== 0 && tab) {
+        frame = await this.frameFor(tab.id, frameId);
+        decision = classifyAction(action, { ...ctx, frameUrl: frame.url });
+        risk = decision.level;
+        if (decision.level === 'blocked') {
+          return await fail(new AgentError('POLICY_BLOCKED', decision.reasons.join(' '), false, { reasons: decision.reasons }), 'blocked');
+        }
+      }
+
+      // 3. Resolve the element read-only so policy can judge the concrete control.
       if (action.type === 'clickAt' && tab) {
         target = await this.deps.content.request(tab.id, { type: 'hitTest', x: action.x, y: action.y, expect: action.expect }, TIMEOUTS.action);
         decision = classifyAction(action, { ...ctx, target });
@@ -124,8 +149,9 @@ export class BrowserController {
           return await fail(new AgentError('POLICY_BLOCKED', decision.reasons.join(' '), false, { reasons: decision.reasons }), 'blocked');
         }
       } else if (t && tab && isPageAction(action)) {
-        target = await this.deps.content.request(tab.id, { type: 'resolve', target: t }, TIMEOUTS.action);
-        decision = classifyAction(action, { ...ctx, target });
+        target = await this.deps.content.request(tab.id, { type: 'resolve', target: localTarget(t) }, TIMEOUTS.action, frame);
+        if (frame) target = { ...target, ref: qualifyRef(frame.frameId, target.ref) };
+        decision = classifyAction(action, { ...ctx, ...(frame && { frameUrl: frame.url }), target });
         risk = decision.level;
         if (decision.level === 'blocked') {
           return await fail(new AgentError('POLICY_BLOCKED', decision.reasons.join(' '), false, { reasons: decision.reasons }), 'blocked');
@@ -134,7 +160,7 @@ export class BrowserController {
 
       // 4. Human approval when required.
       if (decision.requiresApproval) {
-        const approved = await this.awaitApproval(executionId, action, decision, tab, target, opts.initiator, settings.approvalTimeoutMs);
+        const approved = await this.awaitApproval(executionId, action, decision, tab, target, opts.initiator, settings.approvalTimeoutMs, frame?.url);
         if (!approved.approved) {
           return await fail(new AgentError('APPROVAL_REJECTED', approved.reason === 'timeout' ? 'Approval timed out; the action was not performed.' : 'The action was rejected.', false), 'rejected');
         }
@@ -142,7 +168,7 @@ export class BrowserController {
 
       // 5. Execute + verify.
       const timeoutMs = action.timeoutMs ?? settings.defaultActionTimeoutMs;
-      const out = await this.perform(action, tab, target, timeoutMs);
+      const out = await this.perform(action, tab, target, timeoutMs, settings, frame);
       return await finish({ success: true, verification: out.verification, ...(out.result !== undefined && { result: out.result }), ...(out.target && { target: out.target }) }, 'success');
     } catch (err) {
       log.warn('action failed', { type: action.type, error: toActionError(err).message });
@@ -166,11 +192,13 @@ export class BrowserController {
     target: ResolvedElement | undefined,
     initiator: Initiator,
     timeoutMs: number,
+    frameUrl?: string,
   ) {
-    const origin = originFor(action, tab);
+    const origin = originFor(action, tab, frameUrl);
+    const where = origin ? ` on ${hostnameOf(origin)}${frameUrl && tab?.url ? ` (in a frame of ${hostnameOf(originOf(tab.url))})` : ''}` : '';
     const req: Omit<ApprovalRequest, 'id' | 'createdAt' | 'expiresAt'> = {
       action,
-      summary: `${summaryWithTarget(summarize(action), target)}${origin ? ` on ${hostnameOf(origin)}` : ''}`,
+      summary: `${summaryWithTarget(summarize(action), target)}${where}`,
       reasons: decision.reasons.length ? decision.reasons : ['Execution mode requires approval for this action.'],
       ...(origin !== undefined && { origin }),
       ...(target && { target }),
@@ -185,11 +213,27 @@ export class BrowserController {
     return outcome;
   }
 
+  /**
+   * The embedded frame a ref points into, checked against the document it
+   * held when the snapshot was taken.
+   */
+  private async frameFor(tabId: number, frameId: number): Promise<FrameTarget & { url: string }> {
+    const known = this.frames.known(tabId, frameId);
+    if (!known) throw new AgentError('STALE_REF', `Frame f${frameId} is not in a recent snapshot of this tab. Take a new snapshot.`, false);
+    const info = await this.deps.content.request(tabId, { type: 'pageInfo' }, TIMEOUTS.action, { frameId, urlHint: known.url });
+    if (info.documentId !== known.documentId) {
+      throw new AgentError('STALE_REF', `The embedded frame f${frameId} changed since the snapshot (it navigated or reloaded). Take a new snapshot.`, false);
+    }
+    return { frameId, urlHint: info.url, url: info.url };
+  }
+
   private async perform(
     action: BrowserAction,
     tab: TabInfo | undefined,
     target: ResolvedElement | undefined,
     timeoutMs: number,
+    settings: Settings,
+    frame?: FrameTarget & { url: string },
   ): Promise<{ verification: Verification; result?: unknown; target?: ResolvedElement }> {
     const { tabs, navigation, content, screenshots } = this.deps;
     const navTimeout = action.timeoutMs ?? TIMEOUTS.navigation;
@@ -222,9 +266,14 @@ export class BrowserController {
         return { verification: verifyNavigation(action, tab, after), result: after };
       }
       case 'snapshot':
-        return { verification: NOT_APPLICABLE, result: await content.request(tab!.id, { type: 'snapshot', options: { ...(action.viewportOnly !== undefined && { viewportOnly: action.viewportOnly }), ...(action.maxElements !== undefined && { maxElements: action.maxElements }) } }, timeoutMs) };
+      {
+        const options = { ...(action.viewportOnly !== undefined && { viewportOnly: action.viewportOnly }), ...(action.maxElements !== undefined && { maxElements: action.maxElements }) };
+        const snap = await this.frames.snapshot(tab!.id, () => content.request(tab!.id, { type: 'snapshot', options }, timeoutMs), options, framePolicy(settings.domainPolicy));
+        this.deps.onFrames?.(tab!.id, snap.frames);
+        return { verification: NOT_APPLICABLE, result: snap };
+      }
       case 'extractText': {
-        const res = await content.request(tab!.id, { type: 'extractText', ...(action.target && { target: action.target }), ...(action.maxLength !== undefined && { maxLength: action.maxLength }) }, timeoutMs);
+        const res = await content.request(tab!.id, { type: 'extractText', ...(action.target && { target: localTarget(action.target) }), ...(action.maxLength !== undefined && { maxLength: action.maxLength }) }, timeoutMs, frame);
         return { verification: NOT_APPLICABLE, result: res };
       }
       case 'waitFor': {
@@ -250,12 +299,21 @@ export class BrowserController {
       case 'select':
       case 'check': {
         // Act on exactly the element that was resolved (and possibly approved).
-        const pinned = target && 'target' in action && action.target ? { ...action, target: { ref: target.ref } } : action;
+        const pinned = target && 'target' in action && action.target ? { ...action, target: { ref: splitRef(target.ref).local } } : action;
         await tabs.setWorkingTab(tab!.id);
         try {
-          const res = await content.request(tab!.id, { type: 'perform', action: pinned, timeoutMs }, timeoutMs);
-          return { verification: res.verification, ...(res.result !== undefined && { result: res.result }), ...(res.target && { target: res.target }) };
+          const res = await content.request(tab!.id, { type: 'perform', action: pinned, timeoutMs }, timeoutMs, frame);
+          const done = res.target && frame ? { ...res.target, ref: qualifyRef(frame.frameId, res.target.ref) } : res.target;
+          return { verification: res.verification, ...(res.result !== undefined && { result: res.result }), ...(done && { target: done }) };
         } catch (err) {
+          if (frame && (isChannelClosedError(err) || (err instanceof AgentError && err.code === 'CONTENT_SCRIPT_UNAVAILABLE'))) {
+            // The frame unloaded before answering: it navigated, or was removed.
+            const now = await content.request(tab!.id, { type: 'pageInfo' }, TIMEOUTS.action, frame).catch(() => undefined);
+            if (!now) return { verification: { status: 'verified', evidence: ['the embedded frame unloaded (navigated away or removed)'] } };
+            const before = this.frames.known(tab!.id, frame.frameId);
+            if (before && now.documentId !== before.documentId) return { verification: { status: 'verified', evidence: [`the embedded frame navigated to ${now.url}`] } };
+            throw err;
+          }
           // The page navigated away before the content script could answer.
           if (isChannelClosedError(err) || (err instanceof AgentError && err.code === 'CONTENT_SCRIPT_UNAVAILABLE')) {
             const after = await tabs.get(tab!.id).catch(() => undefined);
@@ -361,7 +419,13 @@ function validate(action: BrowserAction): void {
   }
 }
 
-function originFor(action: BrowserAction, tab: TabInfo | undefined): string | undefined {
+/** A target as the content script of its own frame knows it (local ref). */
+function localTarget<T extends { ref?: string }>(t: T): T {
+  return t.ref ? { ...t, ref: splitRef(t.ref).local } : t;
+}
+
+function originFor(action: BrowserAction, tab: TabInfo | undefined, frameUrl?: string): string | undefined {
+  if (frameUrl) return originOf(frameUrl);
   if (action.type === 'navigate' || action.type === 'openTab') return originOf(normalizeNavigableUrl(action.url) ?? undefined);
   return originOf(tab?.url);
 }
