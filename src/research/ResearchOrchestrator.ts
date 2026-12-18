@@ -1,6 +1,7 @@
 import { AgentError } from '../shared/types/results';
 import { createLogger } from '../shared/logging/logger';
 import type { AssignmentDispatcher } from './AssignmentDispatcher';
+import { barrierMessage, barrierRecord, evaluateBarrier, requiredResearchers, strandedBySkip, uncoveredByDelegation } from './barrier';
 import { DEFAULT_DELEGATION_LIMITS, parseDelegation, type DelegationResult, type DelegationTarget } from './delegation';
 import { coordinatorCorrection, coordinatorHandoff, coordinatorOpening, type CoordinatorContext, type HandoffAnswer } from './prompts';
 import { buildReport as assembleReport } from './report';
@@ -37,6 +38,7 @@ const SETTLED: AssignmentState[] = ['completed', 'skipped'];
 interface StepBudget {
   usage: ResearchUsage;
   started: number;
+  /** Why the project waits for the user (budget reached, or the required researcher barrier). */
   blocked?: string;
 }
 
@@ -69,7 +71,10 @@ export class ResearchOrchestrator {
       if (p.status !== 'draft') throw new AgentError('INVALID_STATE', 'This project has already been started.');
       const coordinator = await this.d.sessions.record(p.coordinatorId);
       if (!coordinator.enabled || coordinator.role !== 'coordinator') throw new AgentError('INVALID_STATE', `"${coordinator.name}" is no longer the enabled coordinator.`);
-      if (!(await this.targets(p)).length) throw new AgentError('INVALID_STATE', 'None of the project\'s researchers is enabled.');
+      const targets = await this.targets(p);
+      if (!targets.length) throw new AgentError('INVALID_STATE', 'None of the project\'s researchers is enabled.');
+      const off = this.requiredOff(p, targets);
+      if (off) throw new AgentError('INVALID_STATE', off);
       p.status = 'running';
       await this.save(p);
       return this.advance(projectId);
@@ -89,6 +94,7 @@ export class ResearchOrchestrator {
       const ids = new Set(mine.map((a) => a.id));
       const skip = new Set(opts.skip ?? []);
       for (const id of [...skip, ...Object.keys(opts.edits ?? {})]) if (!ids.has(id)) throw new AgentError('INVALID_ACTION', 'That assignment is not part of this round.');
+      this.assertNotStranded(p, mine, skip);
       for (const a of mine) {
         if (a.state !== 'pending') continue;
         if (skip.has(a.id)) {
@@ -216,6 +222,10 @@ export class ResearchOrchestrator {
   async skip(assignmentId: string) {
     const a = await this.d.repo.getAssignment(assignmentId);
     if (a?.kind === 'coordinate') throw new AgentError('INVALID_ACTION', 'The coordinator\'s turn cannot be skipped. Paste its reply, send it again, or stop the project.');
+    if (a) {
+      const detail = await this.d.repo.detail(a.projectId);
+      if (detail) this.assertNotStranded(detail.project, detail.assignments.filter((x) => x.runId === a.runId && x.kind !== 'coordinate'), new Set([a.id]));
+    }
     return this.assignmentAction(assignmentId, true, () => this.d.dispatcher.skip(assignmentId));
   }
 
@@ -347,6 +357,25 @@ export class ResearchOrchestrator {
     return out;
   }
 
+  /** Why a required researcher cannot receive work (disabled, deleted or no longer a researcher), if one cannot. */
+  private requiredOff(p: ResearchProject, targets: DelegationTarget[]): string | undefined {
+    const enabled = new Set(targets.map((t) => t.id));
+    const off = requiredResearchers(p).filter((id) => !enabled.has(id));
+    if (!off.length) return undefined;
+    return `Required researcher ${off.map((id) => `"${p.sessionNames[id] ?? id}"`).join(', ')} is not an enabled researcher. Enable it in Settings, then pause and resume the project, or stop it.`;
+  }
+
+  /** Refuses a skip that would leave a required researcher with no request in the round (#21). */
+  private assertNotStranded(p: ResearchProject, runAssignments: ResearchAssignment[], skip: ReadonlySet<string>): void {
+    const stranded = strandedBySkip(p, runAssignments, skip);
+    if (stranded.length) {
+      throw new AgentError(
+        'INVALID_ACTION',
+        `${stranded.map((id) => p.sessionNames[id] ?? id).join(', ')} is a required researcher: this round needs an answer from them. Paste the answer, send it again, or stop the project.`,
+      );
+    }
+  }
+
   private context(p: ResearchProject): CoordinatorContext {
     return { title: p.title, question: p.question, maxRounds: p.maxRounds, researchers: p.researcherIds.map((id) => ({ name: p.sessionNames[id] ?? id })) };
   }
@@ -430,9 +459,26 @@ export class ResearchOrchestrator {
 
     const reply = detail.responses.find((r) => r.id === ca.responseId)?.text ?? '';
     const targets = await this.targets(p);
+    // The coordinator cannot fix a disabled required researcher: wait for the user, keeping the reply.
+    // The final turn only writes the report, so it does not need the researchers.
+    const off = targets.length && !run.final ? this.requiredOff(p, targets) : undefined;
+    if (off) {
+      step.blocked = off;
+      return 'awaiting_user';
+    }
     let parsed: DelegationResult = targets.length ? parseDelegation(reply, targets) : { ok: false, error: 'None of the project\'s researchers is enabled.', warnings: [] };
     if (parsed.ok && run.final && !parsed.delegation.done) {
       parsed = { ok: false, error: 'No research rounds remain, but the reply gave new assignments instead of the final report.', warnings: parsed.delegation.warnings };
+    }
+    if (parsed.ok && !parsed.delegation.done) {
+      const uncovered = uncoveredByDelegation(p, parsed.delegation);
+      if (uncovered.length) {
+        const names = uncovered.map((id) => `"${p.sessionNames[id] ?? id}"`).join(', ');
+        parsed = { ok: false, error: `Every round must give at least one request to each required researcher; missing: ${names}.`, warnings: parsed.delegation.warnings };
+      }
+    }
+    if (parsed.ok && parsed.delegation.done && requiredResearchers(p).length && !detail.runs.some((r) => r.barrier && r.id !== run.id)) {
+      parsed = { ok: false, error: 'The required researchers have not answered in any round yet; assign them requests before writing the report.', warnings: parsed.delegation.warnings };
     }
 
     if (!parsed.ok) {
@@ -453,7 +499,7 @@ export class ResearchOrchestrator {
       await this.d.repo.putRun(run);
       const fresh = await this.d.repo.detail(p.id);
       const markdown = assembleReport({ ...(fresh ?? detail), project: { ...p, status: 'completed' } }, { now: this.now() });
-      await this.d.repo.putArtifact({ id: this.newId(), projectId: p.id, kind: 'report', title: p.title, markdown, createdAt: this.now() });
+      await this.d.repo.putArtifact({ id: this.newId(), projectId: p.id, kind: 'report', title: p.title, markdown, runId: run.id, round: run.round, assignmentId: ca.id, createdAt: this.now() });
       return 'completed';
     }
 
@@ -484,6 +530,13 @@ export class ResearchOrchestrator {
     const waitingOnUser = mine.some((a) => NEEDS_USER.includes(a.state));
     if (!mine.every((a) => SETTLED.includes(a.state))) return waitingOnUser ? 'awaiting_user' : 'running';
 
+    // Required researcher barrier (#21): no hand-off until each has a complete answer in this round.
+    const barrier = evaluateBarrier(p, run.id, detail.assignments, detail.responses);
+    if (!barrier.satisfied) {
+      step.blocked = barrierMessage(run.round, barrier.gaps, (id) => p.sessionNames[id] ?? id);
+      return 'awaiting_user';
+    }
+
     // Every answer is in (or skipped): hand them to the coordinator.
     const responses = new Map(detail.responses.map((r) => [r.id, r]));
     const answers: HandoffAnswer[] = mine.map((a) => {
@@ -492,6 +545,7 @@ export class ResearchOrchestrator {
     });
     run.status = 'completed';
     run.finishedAt = this.now();
+    run.barrier = barrierRecord(barrier, this.now());
     await this.d.repo.putRun(run);
     const final = run.round >= p.maxRounds;
     await this.newRun(p, run.round + 1, final, coordinatorHandoff(run.round, answers, { final }));
