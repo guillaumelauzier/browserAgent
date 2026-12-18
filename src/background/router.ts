@@ -88,7 +88,7 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
     case 'updateProvider':
       return d.providers.update(req.patch);
     case 'testProvider':
-      return testProvider(await createProvider(d.providers));
+      return testProvider(await createProvider(d.providers), await d.providers.getConfig());
     default:
       throw new AgentError('INVALID_ACTION', `Unknown request ${(req as { type?: string }).type}`);
   }

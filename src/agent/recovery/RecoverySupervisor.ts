@@ -1,0 +1,217 @@
+import type { BrowserAction, ElementTarget } from '../../shared/types/actions';
+import type { ActionResult, ResolvedElement } from '../../shared/types/results';
+import type { RecoveryDecision } from '../types';
+import { isIdempotent } from '../tools/browserTools';
+import { classifyActionResult, classifyProviderError, type FailureClassification } from './failureTaxonomy';
+import { describeLocalProvider, type LocalProviderKind } from '../providers/localProviders';
+
+/**
+ * Recovery supervisor (Milestone 8). Decides what happens after a failure, in
+ * three tiers:
+ *  1. deterministic: a bounded retry, only of an action that cannot duplicate an effect;
+ *  2. bounded replanning: the model sees the error with a fresh page and chooses again,
+ *     at most `maxReplansPerStep` times per step and `maxReplansPerTask` per task;
+ *  3. escalation: the user decides.
+ * It also vets what the model proposes after a failure: an action whose earlier
+ * attempt may already have taken effect is never repeated without the user.
+ */
+export interface RecoveryLimits {
+  /** Automatic retries of one idempotent action. */
+  maxRetries: number;
+  /** Failed actions in a row within a step before asking the user. */
+  maxConsecutiveFailures: number;
+  /** Failure-driven replans within one step. */
+  maxReplansPerStep: number;
+  /** Failure-driven replans in the whole task (reset when the user answers). */
+  maxReplansPerTask: number;
+}
+
+export const DEFAULT_RECOVERY_LIMITS: RecoveryLimits = { maxRetries: 2, maxConsecutiveFailures: 4, maxReplansPerStep: 6, maxReplansPerTask: 24 };
+
+/** An action that failed after it may have touched the page. */
+export interface UncertainAction {
+  stepKey: string;
+  action: BrowserAction;
+  /** What the action resolved to, if the controller got that far. */
+  target?: { role: string; name: string };
+  summary: string;
+  code: string;
+  at: number;
+}
+
+/** Persisted on the task, so limits and the uncertain action survive a restart. */
+export interface RecoveryLedger {
+  replans: number;
+  uncertain?: UncertainAction;
+}
+
+export interface StepRecoveryState {
+  stepKey: string;
+  /** Attempts of this exact action so far (1 = first try). */
+  attempt: number;
+  /** Failed actions in a row within the current step. */
+  consecutiveFailures: number;
+  /** Failure-driven replans so far in this step. */
+  stepReplans: number;
+  summary?: string;
+  now?: number;
+}
+
+export interface RecoveryOutcome {
+  decision: RecoveryDecision | null;
+  classification: FailureClassification | null;
+  /** The decision was a replan that counted towards the limits. */
+  countedReplan: boolean;
+}
+
+/** Looks up an element of the current snapshot by ref. */
+export type ElementLookup = (ref: string) => Pick<ResolvedElement, 'role' | 'name'> | undefined;
+
+const norm = (s?: string) => (s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+
+function canonical(v: unknown): string {
+  if (Array.isArray(v)) return `[${v.map(canonical).join(',')}]`;
+  if (v && typeof v === 'object') {
+    return `{${Object.keys(v)
+      .sort()
+      .filter((k) => (v as Record<string, unknown>)[k] !== undefined)
+      .map((k) => `${JSON.stringify(k)}:${canonical((v as Record<string, unknown>)[k])}`)
+      .join(',')}}`;
+  }
+  return JSON.stringify(v);
+}
+
+/** Ways to recognise a target: its ref, and its role and name when known. */
+function targetKeys(target: ElementTarget | undefined, resolved?: { role: string; name: string }): string[] {
+  if (!target) return [];
+  const keys: string[] = [];
+  if (target.ref) keys.push(`ref:${target.ref}`);
+  if (resolved && (resolved.role || resolved.name)) keys.push(`rn:${norm(resolved.role)}|${norm(resolved.name)}`);
+  if (target.role || target.name) keys.push(`rn:${norm(target.role)}|${norm(target.name)}`);
+  const { ref: _r, nth: _n, ...rest } = target;
+  if (!target.ref && !target.role && !target.name) keys.push(`t:${canonical(rest)}`);
+  return keys;
+}
+
+/** True when `b` would do what `a` did: same kind, same parameters, same element. */
+export function sameEffect(a: BrowserAction, aTarget: { role: string; name: string } | undefined, b: BrowserAction, lookup?: ElementLookup): boolean {
+  if (a.type !== b.type) return false;
+  const params = (x: BrowserAction) => {
+    const { tabId: _t, timeoutMs: _o, ...rest } = x as BrowserAction & { target?: ElementTarget };
+    delete (rest as { target?: unknown }).target;
+    return canonical(rest);
+  };
+  if (params(a) !== params(b)) return false;
+  const ta = (a as { target?: ElementTarget }).target;
+  const tb = (b as { target?: ElementTarget }).target;
+  if (!ta && !tb) return true;
+  const resolvedB = tb?.ref ? lookup?.(tb.ref) : undefined;
+  const ka = new Set(targetKeys(ta, aTarget));
+  return targetKeys(tb, resolvedB).some((k) => ka.has(k));
+}
+
+export class RecoverySupervisor {
+  constructor(readonly limits: RecoveryLimits = DEFAULT_RECOVERY_LIMITS) {}
+
+  /**
+   * Decides after an action result. Updates `ledger` (an uncertain action is
+   * recorded; counted replans are added).
+   */
+  afterResult(result: ActionResult, s: StepRecoveryState, ledger?: RecoveryLedger): RecoveryOutcome {
+    if (result.success) {
+      if (result.verification.status === 'no_observable_change' && !isIdempotent(result.action)) {
+        return { decision: { kind: 'reselect', note: 'The previous action ran but nothing visibly changed. Do NOT blindly repeat it; inspect the page first.' }, classification: null, countedReplan: false };
+      }
+      return { decision: null, classification: null, countedReplan: false };
+    }
+    const c = classifyActionResult(result)!;
+    const out = (decision: RecoveryDecision, countedReplan = false): RecoveryOutcome => ({ decision, classification: c, countedReplan });
+
+    if (c.class === 'uncertain_effect' && ledger) {
+      const u: UncertainAction = { stepKey: s.stepKey, action: result.action, summary: s.summary ?? result.action.type, code: c.code, at: s.now ?? Date.now() };
+      if (result.target) u.target = { role: result.target.role, name: result.target.name };
+      ledger.uncertain = u;
+    }
+    if (s.consecutiveFailures >= this.limits.maxConsecutiveFailures) {
+      return out({ kind: 'ask_user', question: `I keep failing on this step (last error: ${c.message}). How should I proceed?` });
+    }
+    switch (c.class) {
+      case 'permission': {
+        const url = (result.error?.details?.url as string | undefined) ?? 'this site';
+        return out({ kind: 'ask_user', question: c.code === 'PERMISSION_REQUIRED' ? `I need access to ${url}. Grant it with "Allow" at the top of the panel, then answer "done" to continue.` : `${c.message} Answer "done" once it is resolved.` });
+      }
+      case 'user_decision':
+        return out({ kind: 'ask_user', question: 'You rejected that action. How would you like me to continue with this step?' });
+      case 'budget':
+        return out({ kind: 'ask_user', question: `${c.message} Raise the limit or tell me how to continue.` });
+      case 'transient':
+      case 'navigation':
+        if (c.retrySafe && isIdempotent(result.action) && s.attempt <= this.limits.maxRetries) return out({ kind: 'retry', delayMs: 400 * s.attempt });
+        break;
+      default:
+        break;
+    }
+    // Tier 2: bounded replanning.
+    if (ledger) {
+      if (s.stepReplans >= this.limits.maxReplansPerStep) {
+        return out({ kind: 'ask_user', question: `I have tried ${s.stepReplans} different approaches on this step and the last one failed (${c.message}). How should I proceed?` });
+      }
+      if (ledger.replans >= this.limits.maxReplansPerTask) {
+        return out({ kind: 'ask_user', question: `This task has needed ${ledger.replans} recoveries from failed actions, the limit for one task. Last error: ${c.message}. Tell me how to continue, or stop the task.` });
+      }
+      ledger.replans++;
+    }
+    return out({ kind: 'reselect', note: replanNote(c, s.summary) }, !!ledger);
+  }
+
+  /**
+   * Checks an action the model proposes. Returns null when it may run, or the
+   * decision to take instead. Repeating an action whose earlier attempt may have
+   * taken effect is unsafe: the user decides.
+   */
+  vet(action: BrowserAction, ledger: RecoveryLedger | undefined, lookup?: ElementLookup): RecoveryDecision | null {
+    const u = ledger?.uncertain;
+    if (!u || !sameEffect(u.action, u.target, action, lookup)) return null;
+    return {
+      kind: 'ask_user',
+      question: `I tried "${u.summary}" and the result is unknown (${u.code}); it may already have happened. Check the page: answer "it happened" to continue without repeating it, or "repeat it" to let me do it again.`,
+    };
+  }
+}
+
+function replanNote(c: FailureClassification, summary?: string): string {
+  switch (c.class) {
+    case 'uncertain_effect':
+      return `The outcome of the previous action${summary ? ` ("${summary}")` : ''} is UNKNOWN (${c.code}: ${c.message}). It may already have happened. Inspect the page to find out; do NOT repeat it. If you cannot tell, ask the user.`;
+    case 'restricted_page':
+      return 'The current page cannot be automated (browser-internal page). Navigate to a website.';
+    case 'policy':
+      return `That action is blocked by policy: ${c.message}. Choose a different approach or ask the user.`;
+    case 'stale_approval':
+      return `The approved action was not performed: ${c.message} Look at the current page and propose the action again if it is still needed.`;
+    case 'targeting':
+      return `Previous action failed: ${c.message}. Use refs from the current snapshot.`;
+    case 'tab_gone':
+      return 'The tab no longer exists. List tabs or open a new one.';
+    default:
+      return `Previous action failed (${c.code}): ${c.message}.`;
+  }
+}
+
+/** What the user is told when a model request fails; the task pauses and nothing is retried behind their back. */
+export function providerEscalation(err: unknown, provider?: { kind?: LocalProviderKind; model?: string; baseUrl?: string }): { classification: FailureClassification; message: string } {
+  const c = classifyProviderError(err);
+  const local = provider?.kind ? describeLocalProvider(provider.kind) : undefined;
+  const model = provider?.model ? `"${provider.model}"` : 'the model';
+  const hint: Partial<Record<FailureClassification['class'], string>> = {
+    provider_offline: local ? `${local.name} is not reachable at ${provider?.baseUrl ?? 'its address'}. ${local.startHint}` : 'The model provider cannot be reached. Check the network and the base URL.',
+    provider_timeout: local ? `${local.name} did not answer in time. Local models can be slow: raise the timeout in Settings → Model provider, or use a smaller model.` : 'The model provider did not answer in time.',
+    provider_missing_model: local ? `${local.name} does not have ${model}. ${local.pullHint(provider?.model ?? '<model>')}` : 'Check the base URL and the model name.',
+    provider_auth: 'The provider refused the API key.',
+    provider_rate_limited: 'The provider is rate limiting requests. Wait, then resume.',
+    provider_context_overflow: local ? `The conversation is longer than ${model}'s context window. ${local.contextHint}` : 'The request is longer than the model\'s context window.',
+    provider_invalid_output: local ? `${model} did not produce a usable tool call. Use a model with tool-calling support.` : 'The model did not produce a usable answer.',
+  };
+  const extra = hint[c.class];
+  return { classification: c, message: `${c.message}${extra ? ` ${extra}` : ''} The task is paused; fix the issue and press Resume.` };
+}

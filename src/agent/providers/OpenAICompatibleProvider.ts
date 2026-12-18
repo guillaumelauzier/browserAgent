@@ -54,6 +54,11 @@ export class OpenAICompatibleProvider implements ModelProvider {
     private readonly apiKey: string | undefined,
     private readonly fetchFn: FetchFn = (i, init) => fetch(i, init),
     private readonly maxRetries = 2,
+    /**
+     * Resend a request that timed out. Off for local servers: they keep
+     * generating the abandoned answer, so a resend only doubles their load.
+     */
+    private readonly retryTimeouts = true,
   ) {}
 
   async complete(req: CompletionRequest): Promise<CompletionResponse> {
@@ -80,14 +85,14 @@ export class OpenAICompatibleProvider implements ModelProvider {
       try {
         res = await this.fetchFn(url, { method: 'POST', headers, body: JSON.stringify(body), signal: ctrl.signal });
       } catch (err) {
-        if (req.signal?.aborted) throw new AgentError('MODEL_ERROR', 'Model request cancelled.', false, { cancelled: true });
+        if (req.signal?.aborted) throw new AgentError('MODEL_ERROR', 'Model request cancelled.', false, { cancelled: true, reason: 'cancelled' });
         const timedOut = ctrl.signal.aborted;
-        if (attempt < this.maxRetries) {
+        if (attempt < this.maxRetries && (!timedOut || this.retryTimeouts)) {
           log.warn('model request failed, retrying', { attempt, timedOut });
           await backoff(attempt);
           continue;
         }
-        throw new AgentError('MODEL_ERROR', timedOut ? `Model request timed out after ${this.config.timeoutMs} ms.` : `Cannot reach the model provider: ${errMsg(err)}`, true);
+        throw new AgentError('MODEL_ERROR', timedOut ? `Model request timed out after ${this.config.timeoutMs} ms.` : `Cannot reach the model provider: ${errMsg(err)}`, true, { reason: timedOut ? 'timeout' : 'offline' });
       } finally {
         clearTimeout(timer);
         req.signal?.removeEventListener('abort', onAbort);
@@ -101,17 +106,17 @@ export class OpenAICompatibleProvider implements ModelProvider {
           continue;
         }
         const hint = res.status === 401 || res.status === 403 ? ' Check the API key.' : res.status === 404 ? ' Check the base URL and model name.' : '';
-        throw new AgentError('MODEL_ERROR', `Model provider returned HTTP ${res.status}.${hint} ${truncate(providerMessage(text), 300)}`.trim(), RETRY_STATUSES.has(res.status), { status: res.status });
+        throw new AgentError('MODEL_ERROR', `Model provider returned HTTP ${res.status}.${hint} ${truncate(providerMessage(text), 300)}`.trim(), RETRY_STATUSES.has(res.status), { status: res.status, reason: 'http' });
       }
 
       let json: { choices?: { message?: WireMessage; finish_reason?: string }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
       try {
         json = (await res.json()) as typeof json;
       } catch {
-        throw new AgentError('MODEL_ERROR', 'Model provider returned invalid JSON.', true);
+        throw new AgentError('MODEL_ERROR', 'Model provider returned invalid JSON.', true, { reason: 'invalid_json' });
       }
       const choice = json.choices?.[0];
-      if (!choice) throw new AgentError('MODEL_ERROR', 'Model provider returned no choices.', true);
+      if (!choice) throw new AgentError('MODEL_ERROR', 'Model provider returned no choices.', true, { reason: 'no_choices' });
       const fr = choice.finish_reason;
       const out: CompletionResponse = {
         message: fromWire(choice.message),

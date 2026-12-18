@@ -1,3 +1,4 @@
+import type { RecoveryLedger } from './recovery/RecoverySupervisor';
 /**
  * Agent intelligence contracts (Milestone 2). See docs/ARCHITECTURE.md §6.
  */
@@ -181,6 +182,8 @@ export interface TaskRecord {
   updatedAt: number;
   summary?: string;
   error?: string;
+  /** Recovery limits used and an action whose outcome is unknown (Milestone 8). */
+  recovery?: RecoveryLedger;
   /** Set when the task processes one row of a table job. */
   jobId?: string;
   rowLabel?: string;
