@@ -159,6 +159,10 @@ and `src/agent/tools/browserTools.ts`:
   uploads until the user checks Drive. Each upload and check is audited
   (RESEARCH.md §15).
 
+## Screenshot transfer (#15) and OCR results (#16)
+
+Screenshots may leave the browser only through the consent and redaction boundary, with consent bound to the provider origin; OCR output is untrusted and validated against its capture. See [vision contracts](VISION-CONTRACTS.md).
+
 ## Credential origin isolation (#26)
 
 Source: [credentials.ts](../src/security/credentials.ts), [ProviderStore](../src/agent/providers/ProviderStore.ts), [OpenAICompatibleProvider](../src/agent/providers/OpenAICompatibleProvider.ts), [SessionRegistry](../src/research/SessionRegistry.ts), [ApiAdapter](../src/research/adapters/ApiAdapter.ts), [SheetsClient](../src/integrations/google-sheets/SheetsClient.ts), [DriveClient](../src/integrations/google-drive/DriveClient.ts), [logger](../src/shared/logging/logger.ts). Tests: [credential-isolation](../tests/unit/credential-isolation.test.ts).

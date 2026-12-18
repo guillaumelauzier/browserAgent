@@ -108,7 +108,7 @@ export function SettingsPage() {
           checked={settings.privacy.allowExternalModelScreenshots}
           onChange={(v) => void updateSettings({ privacy: { allowExternalModelScreenshots: v } })}
           label="Send screenshots to the vision provider"
-          description="Required for visual fallback (Milestone 4)."
+          description="Required for visual fallback (Milestone 4). Allowed only for the model provider configured when you turn it on. Password, payment, one-time-code, email and phone fields are blacked out first; if that fails, nothing is sent."
         />
         <div className="muted small">Passwords, cookies and session tokens are never read or stored. Typed text is not written to the audit log.</div>
       </Card>
