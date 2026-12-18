@@ -1,17 +1,9 @@
 # Browser Intelligence Agent
 
 A Chrome (Manifest V3) extension for an AI browser agent. It understands
-instructions, operates websites through a hybrid DOM, vision and browser-control
-engine, and completes multi-step workflows under your supervision.
+instructions, operates websites through DOM and browser-control engines (visual intelligence is planned), and completes multi-step workflows under your supervision.
 
-> **Status: Milestone 3.** The browser-control engine, security baseline, side
-> panel, the natural-language agent, and row-by-row jobs over Google Sheets or
-> local CSV tables are complete and tested. Vision (M4) and workflows (M5) are
-> designed. Milestone 6 (multi-model research) has started: research sessions
-> can be configured in Settings ([design](docs/RESEARCH.md)). Milestone 7 adds
-> a continuous research loop coordinated by a ChatGPT conversation
-> ([design and risks](docs/RESEARCH-LOOP.md)).
-> See [docs/ROADMAP.md](docs/ROADMAP.md).
+> **Status:** M0–M3 and M6 implementation present; historical mock-based verification is recorded in [M6 report](docs/MILESTONE-6-REPORT.md). M7 initial research loop implementation is present with reported mock tests; expandable researcher pools, coordinator rollover and master register verification remain outstanding. Real-service validation remains outstanding. M4 and M5 dedicated modules contain interfaces only. See [roadmap](docs/ROADMAP.md) and [engineering backlog](https://github.com/guillaumelauzier/browseragent/issues).
 
 ## Quick start
 
@@ -66,7 +58,7 @@ mode). Then click the toolbar icon to open the side panel. See
 
 * [Architecture](docs/ARCHITECTURE.md): module boundaries, contracts, Chrome limitations
 * [Research (M6)](docs/RESEARCH.md): multi-model research design and phases
-* [Research loop (M7)](docs/RESEARCH-LOOP.md): ChatGPT-coordinated loop with Perplexity, Gemini and Drive verification
+* [Research loop (M7)](docs/RESEARCH-LOOP.md): initial two-researcher implementation; live validation outstanding
 * [Roadmap](docs/ROADMAP.md): milestones, outstanding issues, risks
 * [Security](docs/SECURITY.md): permissions, policy, prompt-injection defences
 * [Development](docs/DEVELOPMENT.md): build, load, test
@@ -74,3 +66,35 @@ mode). Then click the toolbar icon to open the side panel. See
 ## License
 
 Apache-2.0
+
+## Engineering governance
+
+- [About](docs/ABOUT.md)
+- [Agent handoff](docs/AGENT-HANDOFF.md)
+- [Contributing](docs/CONTRIBUTING.md)
+- [Testing](docs/TESTING.md)
+- [AI architecture](docs/AI-ARCHITECTURE.md)
+- [Research architecture](docs/RESEARCH-ARCHITECTURE.md)
+- [Architecture decisions](docs/ARCHITECTURE-DECISIONS.md)
+- [Audit](docs/AUDIT.md)
+- [CI](https://github.com/guillaumelauzier/browseragent/actions)
+
+
+## Architecture and implementation boundaries
+
+```mermaid
+flowchart LR
+ UI[React side panel] --> BG[MV3 background]
+ BG --> BC[BrowserController]
+ BC --> DOM[Content script and DOM]
+ BG --> AI[Agent and research orchestration]
+ AI --> API[Configured model APIs]
+ BG --> DB[(IndexedDB)]
+ BG --> G[Google Sheets and Drive]
+```
+
+Stack: TypeScript, React, Vite, Chrome MV3, IndexedDB, Vitest and Playwright. Chrome 116+; see [development](docs/DEVELOPMENT.md) for Node and npm requirements, provider setup and Google OAuth. Main directories: extension/ (entry points), src/ (reusable services), tests/ (unit, integration, E2E), docs/ (engineering knowledge).
+
+For reproducible development run `npm ci`, `npm run typecheck`, `npm test`, `npm run build` and `npm run test:e2e` after installing Playwright Chromium. Historical test results are not current certification. Known limits include synthetic input, main-frame targeting, real OAuth/provider validation, context growth and service-worker interruptions. Read [security](docs/SECURITY.md) before enabling external providers. New contributors start with [agent handoff](docs/AGENT-HANDOFF.md) and the [issue backlog](https://github.com/guillaumelauzier/browseragent/issues).
+
+- [Data architecture](docs/DATA-ARCHITECTURE.md)

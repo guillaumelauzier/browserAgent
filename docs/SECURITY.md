@@ -172,3 +172,24 @@ and `src/agent/tools/browserTools.ts`:
 
 Report vulnerabilities privately to the repository owner; do not open public
 issues for security bugs.
+
+
+## Threat model and residual risk register
+
+Assets: user credentials, browser sessions, page contents, screenshots, research artifacts, spreadsheet data, task state, approvals and audit evidence. Trust boundaries: web page/content script, extension UI/background, background/provider API, background/Google API and local storage. Threat actors include malicious sites, compromised model responses, unauthorized local users and compromised dependencies.
+
+| Threat | Existing control or documented design | Residual risk / verification |
+|---|---|---|
+| Prompt injection | Untrusted content boundaries, validated tools, policy outside model | Adversarial corpus #27 |
+| Consequential action disguised as benign | English keyword and structural classification, approval gate | Multilingual/icon-only cases #25 |
+| Stale approval or target | Timeout and volatile fail-closed approvals | Revalidate origin, document and target at execution; #24 |
+| Credential exposure | Local key storage, provider-origin consent, session Google tokens | Local attacker and redaction review #26 |
+| Duplicate external writes | Uncertain state and explicit reconciliation | Crash/timeout and duplicate fixtures #6, #22 |
+| Screenshot disclosure | Separate consent contract; visual provider not implemented | Redaction and freshness #15–#17 |
+| Spreadsheet corruption | Read-back and overwrite controls | Header drift #14 |
+| Dependency compromise | Lockfile and CI baseline | Dependency scanning and review #12 |
+
+### Proposed security acceptance gates
+For each sensitive operation bind approval to the intended action, target, origin and expiry; revalidate before executing. Reject ambiguous targets and stale approvals. Never treat silence or model output as authorization. Verify outcomes independently of model claims. Log identifiers and outcomes, not secrets or sensitive payloads. Establish retention and deletion rules before adding durable learning or screenshot storage. These are requirements for future work, not assertions of existing coverage.
+
+Report vulnerabilities through the [repository security page](https://github.com/guillaumelauzier/browseragent/security); use private reporting if available. Do not disclose exploit details or credentials in public issues. Final security audit remains outstanding.

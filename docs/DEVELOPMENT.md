@@ -181,3 +181,12 @@ npm run test:e2e      # builds dist-e2e/ and runs Playwright against real Chromi
   secrets.
 * Regenerate icons with `node scripts/generate-icons.mjs`. It needs
   Playwright; pass `NODE_PATH=$(npm root -g)` if it is installed globally.
+
+
+## Engineering workflow and CI
+
+Use `npm ci` for lockfile-reproducible installs. Claim a scoped issue and create a branch; see [handoff](AGENT-HANDOFF.md) and [contributing](CONTRIBUTING.md). CI runs typecheck, Vitest, build and Chromium E2E in separate jobs. See [workflow](../.github/workflows/ci.yml). Record the run URL and commit; do not assume green results. For local E2E install Chromium with `npx playwright install chromium`; Linux may require system dependencies and a virtual display.
+
+Debug the background worker from chrome://extensions, inspect the side panel separately, and reload the extension after rebuilding. Use mock endpoints for automated tests. Never include real keys or tokens in fixtures, logs or screenshots.
+
+Release procedure (proposed): review linked issues and security implications; run clean install and checks; inspect generated manifest and bundle; record version and commit; obtain owner approval for distribution. No production deployment or permission change is implied by a documentation PR.

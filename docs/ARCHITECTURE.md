@@ -1,6 +1,6 @@
 # Architecture — Browser Intelligence Agent
 
-Status: Milestone 0 (design) complete, Milestone 1 (browser control) implemented and tested in real Chromium.
+Status: M0–M3 and M6 implementations exist; historical test evidence is recorded in ROADMAP.md and MILESTONE-6-REPORT.md. M4/M5 remain interface-only. See AUDIT.md for current verification status.
 This document is the source of truth for module boundaries. If code and this
 document disagree, fix one of them in the same change.
 
@@ -42,8 +42,7 @@ layout follows the brief's suggested structure with two deliberate deviations:
   long-lived `chrome.runtime.Port`.
 * **Background service worker** — the single authority. Owns policy checks,
   approvals, audit logging, tab bookkeeping and (from M2) the agent loop. Because
-  MV3 service workers are terminated when idle, *no correctness-relevant state
-  lives only in memory*: settings live in `chrome.storage.local`, audit/task
+  MV3 service workers are terminated when idle, durable task and research state is persisted; pending approvals and process-local locks are volatile and must fail safely: settings live in `chrome.storage.local`, audit/task
   state in IndexedDB.
 * **Content script** — injected on demand with `chrome.scripting.executeScript`
   (never declared with `<all_urls>` in the manifest). It runs in the extension's
@@ -404,3 +403,59 @@ target state or user confirmation before re-running.
 | Closed shadow roots are inaccessible | Some components opaque | Open shadow roots traversed; vision fallback for closed |
 | Google Sheets UI is a canvas | DOM automation of the Sheets UI is unreliable | Use the Sheets REST API via `chrome.identity` OAuth (M3), not the UI |
 | `chrome.identity.getAuthToken` works only in Chrome with a registered OAuth client tied to the extension ID | Dev setup friction | Document a stable `key` for the dev build; fall back to `launchWebAuthFlow` |
+
+
+## 9. Current runtime composition (M6)
+
+```mermaid
+flowchart TD
+ UI[Side panel] --> R[Background router]
+ R --> A[ExecutionOrchestrator]
+ R --> J[TableJobRunner]
+ R --> Q[ResearchOrchestrator]
+ J --> A
+ A --> B[BrowserController]
+ B --> P[Policy and approval]
+ P --> C[ContentBridge and browser APIs]
+ Q --> D[AssignmentDispatcher]
+ D --> E[API or manual adapter]
+ Q --> F[ReportPublisher]
+ F --> G[DriveClient]
+ A --> S[(IndexedDB)]
+ J --> S
+ Q --> S
+```
+
+Ownership: extension/background/index.ts composes services; src/background routes requests; src/browser owns browser operations; src/security owns policy; src/agent owns task execution; src/jobs owns row jobs; src/research owns research lifecycle; src/integrations owns external service clients; src/storage owns persistence. UI must not bypass background authority.
+
+### Action and approval sequence
+```mermaid
+sequenceDiagram
+ participant A as Agent or UI
+ participant B as BrowserController
+ participant P as Policy and approval
+ participant C as Browser/content layer
+ A->>B: Request action
+ B->>P: Classify target and origin
+ alt Blocked or rejected
+ P-->>B: Deny
+ else Permitted
+ P-->>B: Permit
+ B->>C: Execute
+ C-->>B: Observations
+ end
+ B-->>A: Structured result and verification
+```
+
+### Recovery and persistence
+```mermaid
+flowchart LR
+ A[Persist checkpoint] --> B[Attempt operation]
+ B --> C{Outcome known?}
+ C -->|Yes| D[Persist result]
+ C -->|No| E[Uncertain state]
+ E --> F[Reconcile or ask user]
+ F --> D
+```
+
+This is the governing recovery model, not a claim that every path has been verified. Research recovery marks interrupted sends uncertain; agent recovery pauses tasks. Pending approvals are volatile and must not become implicit consent. Future workflows must reuse these boundaries. See [AI architecture](AI-ARCHITECTURE.md), [research architecture](RESEARCH-ARCHITECTURE.md), [security](SECURITY.md) and [ADRs](ARCHITECTURE-DECISIONS.md).
