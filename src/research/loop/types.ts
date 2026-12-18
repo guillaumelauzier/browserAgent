@@ -7,6 +7,8 @@
  * document in Drive itself, and only then sends "Next" to the coordinator.
  */
 
+import type { OpsView } from './opsView';
+
 export const LOOP_AGENTS = ['perplexity', 'gemini'] as const;
 export type LoopAgent = (typeof LOOP_AGENTS)[number];
 /** The three chat sessions a loop drives. */
@@ -106,6 +108,10 @@ export interface LoopProject {
   blockedReason?: string;
   /** Rounds keep going automatically after verification (the loop); off: one round per "Start". */
   autoContinue: boolean;
+  /** Bounded continuous mode (#40): rounds started automatically before the loop waits for the owner. Absent: unbounded (legacy). */
+  autoContinueLimit?: number;
+  /** Rounds started automatically since the owner last started the loop or changed the mode. */
+  autoRoundsStarted?: number;
   completion?: { at: number; summary: string; deliverables: string[]; flagged?: string };
   /** What each conversation has been observed to be able to do (#41, see ./capabilities.ts). */
   capabilities?: Partial<Record<LoopSessionKey, Partial<Record<CapabilityKind, CapabilityRecord>>>>;
@@ -361,6 +367,8 @@ export interface LoopProjectDetail {
 /** What the dashboard shows next to the stored detail. */
 export interface LoopProjectView extends LoopProjectDetail {
   nextAction: string;
+  /** Operations summary derived from the stored records (#40). */
+  ops: OpsView;
   drive: { folderId?: string; folderUrl?: string; expected: number; verified: number; missing: string[]; /** Verified documents in every round so far. */ verifiedTotal: number };
 }
 
@@ -377,4 +385,25 @@ export interface LoopConfigInput {
   researchTimeoutMinutes?: number;
   coordinatorTimeoutMinutes?: number;
   autoContinue?: boolean;
+}
+
+/** Owner commands from the operations panel (#40). */
+export type LoopCommandAction = 'start' | 'pause' | 'resume' | 'stop' | 'one_wave' | 'continuous';
+
+export interface LoopCommand {
+  projectId: string;
+  action: LoopCommandAction;
+  /** For `continuous`: rounds to start automatically before waiting (1–100). */
+  limit?: number;
+  /** The status the owner saw. The command is refused if the project is no longer in it. */
+  expectedStatus?: LoopStatus;
+}
+
+export interface LoopCommandAck {
+  projectId: string;
+  action: LoopCommandAction;
+  at: number;
+  before: LoopStatus;
+  after: LoopStatus;
+  project: LoopProject;
 }

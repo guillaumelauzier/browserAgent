@@ -177,6 +177,35 @@ confirm the document or stop the round.
 Links written by models are clickable only if they point to
 `docs.google.com` or `drive.google.com`.
 
+### Operations panel (#40, `opsView.ts`, `OpsPanel.tsx`)
+
+`view()` returns `ops`, which is derived only from the stored project,
+rounds, assignments, turns and events. It is the same after a restart. It
+shows:
+
+* the coordinator generation (always 1 until rollover, #31);
+* each conversation's state: idle, sending, waiting for reply, needs you,
+  blocked, usage-limit cooldown or disabled, with its capabilities (#41) and
+  current problem;
+* the wave's progress by assignment status;
+* Drive verification counts: verified by the API, verified with text, and
+  confirmed by you;
+* warnings and errors from the current wave only (older ones are history);
+* a *stale* flag when a running loop records nothing for 10 minutes.
+
+Commands go through `loopCommand`: start, pause, resume, stop, one wave and
+continuous. Each returns an acknowledgment with the status before and after.
+Each carries the status the panel showed (`expectedStatus`), and a command
+from a stale view is refused. This check runs just before the command and is
+advisory, not a lock; each command is still serialised per project.
+
+*Continuous* needs a limit (1–100) on automatically started rounds. When it
+is reached, the loop waits for the owner. *Request Next* or *Start* starts
+the budget again. Projects created before this feature keep unbounded
+continuation until the mode is set. *Emergency stop* (`loopEmergencyStop`)
+stops every unfinished loop. Nothing more is sent; work already running on
+the platforms continues there.
+
 ## Phases and tests
 
 | Phase | Content | Tests |

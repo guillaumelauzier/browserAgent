@@ -3,6 +3,7 @@ import { createLogger } from '../../shared/logging/logger';
 import type { ChatInspection } from '../../shared/types/messages';
 import type { ChatDriver } from './ChatDriver';
 import type { PublicationVerifier } from './DriveVerifier';
+import { deriveOps } from './opsView';
 import { MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
@@ -27,6 +28,8 @@ import {
   type ChatTurn,
   type LoopAgent,
   type LoopAssignment,
+  type LoopCommand,
+  type LoopCommandAck,
   type LoopConfig,
   type LoopConfigInput,
   type LoopEventLevel,
@@ -199,6 +202,7 @@ export class ResearchLoopEngine {
     return {
       ...detail,
       nextAction: nextAction(detail),
+      ops: deriveOps(detail, this.now()),
       drive: {
         ...(folderId && { folderId, folderUrl: driveFolderUrl(folderId) }),
         expected: current.length,
@@ -266,6 +270,7 @@ export class ResearchLoopEngine {
       if (!p.initializedAt) throw new AgentError('INVALID_STATE', 'Initialise the project first.');
       p.status = 'running';
       delete p.blockedReason;
+      p.autoRoundsStarted = 0;
       if (p.phase === 'ready' || p.phase === 'configured') {
         const round = p.currentRoundId ? await this.d.repo.getRound(p.currentRoundId) : undefined;
         if (!round || round.state === 'completed') await this.newRound(p);
@@ -331,6 +336,8 @@ export class ResearchLoopEngine {
       const round = p.currentRoundId ? await this.d.repo.getRound(p.currentRoundId) : undefined;
       if (round && round.state !== 'completed') throw new AgentError('INVALID_STATE', 'The coordinator has already been asked; wait for its reply.');
       await this.newRound(p);
+      // The owner asked: the continuous-mode budget starts again from this round.
+      p.autoRoundsStarted = 0;
       p.status = 'running';
       delete p.blockedReason;
       await this.save(p);
@@ -562,6 +569,80 @@ export class ResearchLoopEngine {
     const url = urlOf(p.config, session);
     if (!url) throw new AgentError('INVALID_STATE', `No ${SESSION_LABEL[session]} conversation is configured.`);
     return this.d.chat.show(url, p.tabs[session]);
+  }
+
+  /* ================================ operations (#40) ================================ */
+
+  /**
+   * One owner command with an acknowledgment. `expectedStatus` guards against
+   * acting on a stale view: the command is refused when the project is no
+   * longer in the status the owner saw.
+   */
+  async command(cmd: LoopCommand): Promise<LoopCommandAck> {
+    const before = await this.project(cmd.projectId);
+    if (cmd.expectedStatus && before.status !== cmd.expectedStatus) {
+      throw new AgentError('INVALID_STATE', `The loop is now ${before.status}, not ${cmd.expectedStatus}. Refresh before acting.`, false, { status: before.status });
+    }
+    let project: LoopProject;
+    switch (cmd.action) {
+      case 'start':
+        project = await this.start(cmd.projectId);
+        break;
+      case 'pause':
+        project = await this.pause(cmd.projectId);
+        break;
+      case 'resume':
+        project = await this.resume(cmd.projectId);
+        break;
+      case 'stop':
+        project = await this.stop(cmd.projectId);
+        break;
+      case 'one_wave':
+      case 'continuous':
+        project = await this.setMode(cmd.projectId, cmd.action, cmd.limit);
+        break;
+      default:
+        throw new AgentError('INVALID_ACTION', 'Unknown loop command.');
+    }
+    return { projectId: cmd.projectId, action: cmd.action, at: this.now(), before: before.status, after: project.status, project };
+  }
+
+  /** One wave per Start, or continuous with a bound on automatically started rounds. */
+  private setMode(id: string, mode: 'one_wave' | 'continuous', limit?: number): Promise<LoopProject> {
+    return this.locked(id, async () => {
+      const p = await this.project(id);
+      if (TERMINAL.includes(p.status)) throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
+      if (mode === 'one_wave') {
+        p.autoContinue = false;
+        delete p.autoContinueLimit;
+      } else {
+        const n = limit ?? 10;
+        if (!Number.isInteger(n) || n < 1 || n > 100) throw new AgentError('INVALID_ACTION', 'Continuous mode needs a limit of 1 to 100 rounds.');
+        p.autoContinue = true;
+        p.autoContinueLimit = n;
+      }
+      p.autoRoundsStarted = 0;
+      await this.save(p);
+      await this.event(p, 'info', mode === 'one_wave' ? 'One wave at a time: each round waits for you.' : `Continuous mode: up to ${p.autoContinueLimit} round(s) start automatically.`);
+      return p;
+    });
+  }
+
+  /** Stops every unfinished loop at once. Nothing new is sent; work already on the platforms continues there. */
+  async emergencyStopAll(): Promise<{ stopped: string[]; failed: { id: string; error: string }[] }> {
+    const stopped: string[] = [];
+    const failed: { id: string; error: string }[] = [];
+    for (const p of await this.d.repo.listProjects()) {
+      if (TERMINAL.includes(p.status)) continue;
+      try {
+        const done = await this.stop(p.id);
+        await this.event(done, 'error', 'Emergency stop: every research loop was stopped by the owner.');
+        stopped.push(p.id);
+      } catch (e) {
+        failed.push({ id: p.id, error: toActionError(e).message });
+      }
+    }
+    return { stopped, failed };
   }
 
   /* ================================ driving ================================ */
@@ -897,14 +978,18 @@ export class ResearchLoopEngine {
     round.finishedAt = this.now();
     await this.d.repo.putRound(round);
     await this.event(p, 'success', `Round ${round.round} (${round.researchId}) complete: all ${after.length} document(s) verified in Google Drive.`, { roundId: round.id });
-    if (p.autoContinue && p.status === 'running') {
+    const bounded = p.autoContinueLimit !== undefined && (p.autoRoundsStarted ?? 0) >= p.autoContinueLimit;
+    if (p.autoContinue && p.status === 'running' && !bounded) {
       await this.newRound(p);
+      p.autoRoundsStarted = (p.autoRoundsStarted ?? 0) + 1;
       await this.save(p);
       return;
     }
     p.phase = 'ready';
     p.status = 'awaiting_user';
-    p.blockedReason = 'Round complete. Use "Request Next" to ask the coordinator for the next assignments.';
+    p.blockedReason = bounded
+      ? `Continuous mode reached its limit of ${p.autoContinueLimit} automatic round(s). Use "Request Next" or start again to continue.`
+      : 'Round complete. Use "Request Next" to ask the coordinator for the next assignments.';
     await this.save(p);
   }
 
