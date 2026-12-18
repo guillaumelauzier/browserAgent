@@ -60,3 +60,15 @@ mode). Then click the toolbar icon to open the side panel. See
 ## License
 
 Apache-2.0
+
+## Engineering governance
+
+- [About](docs/ABOUT.md)
+- [Agent handoff](docs/AGENT-HANDOFF.md)
+- [Contributing](docs/CONTRIBUTING.md)
+- [Testing](docs/TESTING.md)
+- [AI architecture](docs/AI-ARCHITECTURE.md)
+- [Research architecture](docs/RESEARCH-ARCHITECTURE.md)
+- [Architecture decisions](docs/ARCHITECTURE-DECISIONS.md)
+- [Audit](docs/AUDIT.md)
+- [CI](https://github.com/guillaumelauzier/browseragent/actions)
