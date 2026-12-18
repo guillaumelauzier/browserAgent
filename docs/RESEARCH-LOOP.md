@@ -92,6 +92,21 @@ wait, the assignment becomes "timed out". You can then:
 * **Typing and sending.** The text is typed and read back. Send is clicked
   only if the box holds exactly the prompt. A click whose effect is unclear
   is never repeated automatically.
+* **Dispatch ledger (#39, `dispatch.ts`).** Each turn also stores, when it
+  is recorded:
+  * a fingerprint of its exact text;
+  * the `platform:key` of its conversation.
+
+  Immediately before the write-ahead, the turn is refused (blocked, nothing
+  typed) if the text no longer matches its fingerprint or the configured
+  conversation is not the one it was prepared for. Every attempt is appended
+  to `attemptLog`: not sent, sent, unclear, interrupted, found in history, not
+  found after restart, refused, and each user decision. The first confirmation
+  is kept in `ack`: `send_verified`, `page_confirmed`, `found_in_history` or
+  `user_confirmed`. A pending turn whose log shows it may already have gone
+  out (with no later user decision) becomes *uncertain* instead of being
+  typed. Crash-after-send-before-ack is reconciled from the conversation for
+  marked prompts and for `Next`, and is never replayed blindly.
 * **Retries of answered prompts.** Retrying a prompt the agent already
   received (or answered with an error) needs your confirmation, and uses a
   new marker.

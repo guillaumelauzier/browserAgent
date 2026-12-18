@@ -159,11 +159,46 @@ export interface ChatTurn {
   error?: string;
   /** Why a `blocked` turn waits: sign-in/CAPTCHA/permission, a different conversation, or something else. */
   blockKind?: 'auth' | 'conversation' | 'other';
+  /** Dispatch ledger (#39, see ./dispatch.ts): fingerprint of `text` fixed when the turn was recorded. */
+  fingerprint?: string;
+  /** `platform:key` of the conversation the turn was prepared for. */
+  conversationKey?: string;
+  /** How the send was confirmed, once it was. */
+  ack?: { at: number; via: DispatchAckVia };
+  /** Every typing attempt and reconciliation, oldest first (capped). */
+  attemptLog?: DispatchAttempt[];
   createdAt: number;
   submittedAt?: number;
   repliedAt?: number;
   deadline?: number;
   updatedAt: number;
+}
+
+/**
+ * send_verified: the page showed the new message right after Send;
+ * page_confirmed: after an unclear Send, a second look found it;
+ * found_in_history: after a restart (or before typing) the marker or text was already in the conversation;
+ * user_confirmed: a person checked the conversation.
+ */
+export type DispatchAckVia = 'send_verified' | 'page_confirmed' | 'found_in_history' | 'user_confirmed';
+
+export interface DispatchAttempt {
+  at: number;
+  outcome:
+    /** Typing failed or Send was refused before the click: nothing went out. */
+    | 'not_sent'
+    | 'sent'
+    /** Send was clicked but the page did not confirm it. */
+    | 'unclear'
+    /** The worker stopped between the write-ahead and the outcome. */
+    | 'interrupted'
+    | 'found_in_history'
+    | 'not_found_after_restart'
+    | 'refused_intent'
+    | 'user_sent'
+    | 'user_not_sent'
+    | 'user_resend';
+  note?: string;
 }
 
 /* ------------------------------------------------------------------ */
