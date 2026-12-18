@@ -178,7 +178,7 @@ export interface UiResponseMap {
   researchAssignmentSubmit: ResearchAssignment;
   researchAssignmentSkip: ResearchAssignment;
   researchAssignmentCancel: boolean;
-  researchAssignmentRelayText: { text: string; openUrl?: string; firstMessage: boolean };
+  researchAssignmentRelayText: { text: string; openUrl?: string; firstMessage: boolean; recapped?: number };
   loopList: LoopProject[];
   loopCreate: LoopProject;
   loopUpdate: LoopProject;

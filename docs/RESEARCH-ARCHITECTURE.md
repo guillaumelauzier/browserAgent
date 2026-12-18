@@ -53,3 +53,19 @@ Diagram summarizes outcome classes, not every allowed transition. Consult Assign
 ## Proposed M7 acceptance contract
 
 Bind every required deliverable to project, run, assignment and session IDs. Verify destination, file identity, provenance and current-round membership; reject stale or mismatched artifacts. Persist verification evidence before advancing. Missing, incomplete or uncertain required work blocks progression until resolved or explicitly waived by the user. Preserve coordinator context and raw responses; no silent truncation. Test restart between dispatch, response, publication and verification. Track #21–#23.
+
+## Coordinator context across rounds (#23)
+
+Source: [`context.ts`](../src/research/context.ts), [`AssignmentDispatcher`](../src/research/AssignmentDispatcher.ts).
+
+Behaviour before #23 (evidence): API turns replayed the session's completed exchanges from storage, ordered by the assignment's mutable `updatedAt`; manual relays sent the instructions only with the very first message and afterwards only the new request, assuming the web chat held everything. A coordinator moved from API to manual relay, or given a new conversation URL, therefore received round N's hand-off without rounds 1…N-1, silently.
+
+Now:
+
+* Replay order is by round, then by when each answer arrived; touching a record no longer reorders the conversation.
+* Every stored answer records where it was obtained (`ResearchResponse.via`: transport and, for manual relay, the conversation URL).
+* A manual relay into a chat that has not seen some earlier exchanges carries them in full, oldest first, inside `<earlier_exchange>` blocks (markers in replayed text are escaped), before the new request. The instructions are added when the chat has seen nothing of the project. The UI says how many exchanges were included. Nothing is shortened or dropped.
+* A chat that holds an exchange is assumed to hold everything before it (the relay text that produced it carried what was missing), so a recap is not repeated.
+* Answers stored before #23 have no `via` and are treated as seen by the current chat (previous behaviour).
+
+Limits: if the user types a request into the chat instead of pasting the relay text, the chat may lack context the extension believes it has. Context size is unchanged: long projects can still exceed a model's context window and fail visibly (MILESTONE-6-REPORT §5.1). The M7 ChatGPT loop (`src/research/loop`) and coordinator rollover (#31) are not covered.

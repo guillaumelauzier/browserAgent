@@ -29,3 +29,4 @@ Optional fields added to stored records without a schema version change. Older r
 | `TaskRecord` | `openedTabs?` | Tabs the task opened and has not closed (tab budget). | #20 |
 | `TaskRecord` | `activeMs?` | Running time summed over runs (time budget). | #20 |
 | `Settings.agent` | `maxModelCallsPerTask`, `maxTabsPerTask`, `maxTaskMinutes` | New limits; stored settings without them get defaults (150, 5, 30) via `mergeSettings`. | #20 |
+| `ResearchResponse` | `via?` | Transport (and manual conversation URL) the answer came through; drives context recaps. Missing = treated as seen by the current chat. | #23 |
