@@ -107,8 +107,21 @@ export interface LoopProject {
   /** Rounds keep going automatically after verification (the loop); off: one round per "Start". */
   autoContinue: boolean;
   completion?: { at: number; summary: string; deliverables: string[]; flagged?: string };
+  /** What each conversation has been observed to be able to do (#41, see ./capabilities.ts). */
+  capabilities?: Partial<Record<LoopSessionKey, Partial<Record<CapabilityKind, CapabilityRecord>>>>;
   createdAt: number;
   updatedAt: number;
+}
+
+export type CapabilityKind = 'drive_publish' | 'session_access' | 'quota' | 'ui';
+export type CapabilityState = 'unknown' | 'available' | 'partial' | 'blocked';
+export interface CapabilityRecord {
+  state: CapabilityState;
+  /** What was observed, in words (untrusted page text is truncated). */
+  evidence: string;
+  at: number;
+  /** For quota: new prompts are held until this time. */
+  until?: number;
 }
 
 /* ------------------------------------------------------------------ */

@@ -3,6 +3,7 @@ import { createLogger } from '../../shared/logging/logger';
 import type { ChatInspection } from '../../shared/types/messages';
 import type { ChatDriver } from './ChatDriver';
 import type { PublicationVerifier } from './DriveVerifier';
+import { MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
 import type { LoopRepository } from './LoopRepository';
@@ -293,6 +294,7 @@ export class ResearchLoopEngine {
       p.status = p.phase === 'confirming_config' ? 'awaiting_user' : 'running';
       delete p.blockedReason;
       // Blocked turns (sign-in, CAPTCHA, changed conversation) are checked again from where they stopped.
+      resetBlocked(p, this.now());
       await this.unblockAll(p);
       await this.save(p);
       await this.event(p, 'info', 'Resumed.');
@@ -379,6 +381,8 @@ export class ResearchLoopEngine {
       const p = await this.project(projectId);
       const a = (await this.unresolved(p)).filter((x) => x.agent === agent).sort((x, y) => x.createdAt - y.createdAt || x.order - y.order)[0];
       if (!a) throw new AgentError('INVALID_STATE', `${SESSION_LABEL[agent]} has nothing to retry.`);
+      // The owner acted on this agent: its blocked capabilities are checked again (#41).
+      resetBlocked(p, this.now(), agent);
       const turn = await this.d.repo.getTurn(a.turnIds.at(-1)!);
       if (!turn) throw new AgentError('NOT_FOUND', 'Message not found.');
       if (turn.state === 'replied') {
@@ -483,6 +487,11 @@ export class ResearchLoopEngine {
       if (a.artifact) throw new AgentError('INVALID_STATE', 'This document is already verified.');
       const last = await this.d.repo.getTurn(a.turnIds.at(-1)!);
       if (!last || last.state !== 'replied') throw new AgentError('INVALID_STATE', `Wait for ${SESSION_LABEL[a.agent]} to finish before asking it to publish.`);
+      // Bounded remediation (#41): a few short follow-ups for the same assignment, then only the owner acts.
+      const asked = (await Promise.all(a.turnIds.map((id) => this.d.repo.getTurn(id)))).filter((t) => t?.kind === 'publication_followup').length;
+      if (asked >= MAX_PUBLICATION_FOLLOWUPS) {
+        throw new AgentError('INVALID_STATE', `${SESSION_LABEL[a.agent]} was already asked ${asked} times to publish ${a.researchId}. Check its Drive access yourself, then confirm the document or stop the round; it is not asked again automatically.`);
+      }
       const turn = await this.newTurn(p, a.agent, 'publication_followup', (m) => publicationFollowup(a, m, a.verification.lastMessage ?? 'the document was not found.'), { roundId: a.roundId, assignmentId: a.id, key: `${a.idempotencyKey}:pub:${a.turnIds.length}` });
       a.turnIds.push(turn.id);
       a.status = 'prompt_prepared';
@@ -905,6 +914,8 @@ export class ResearchLoopEngine {
     if (turn.state !== 'replied') {
       await this.stepTurn(p, turn);
       await this.syncAssignment(turn, a);
+      // stepTurn may have moved the turn to `replied`.
+      if ((turn.state as ChatTurn['state']) === 'replied' && a.report?.status === 'failed' && observePublication(p, a.agent, { kind: 'agent_failed' }, this.now())) await this.save(p);
       return;
     }
     if (a.status === 'prompt_submitted' || a.status === 'research_in_progress' || a.status === 'prompt_prepared') await this.syncAssignment(turn, a);
@@ -971,6 +982,7 @@ export class ResearchLoopEngine {
       a.verification.lastAt = this.now();
       const who = `${SESSION_LABEL[a.agent]} (${a.researchId})`;
       if (res.status === 'verified') {
+        if (res.artifact.method === 'drive_api' && observePublication(p, a.agent, { kind: 'verified', fileName: res.artifact.name }, this.now())) await this.save(p);
         a.artifact = res.artifact;
         a.status = 'publication_verified';
         await this.event(p, 'success', `${who}: document "${res.artifact.name}" verified in Google Drive (${res.artifact.webViewLink}).${res.notes.length ? ` ${res.notes.join(' ')}` : ''}`, { session: a.agent, assignmentId: a.id });
@@ -991,6 +1003,7 @@ export class ResearchLoopEngine {
       const backoff = Math.min(this.t.verifyMaxIntervalMs, this.t.verifyIntervalMs * 2 ** Math.min(6, a.verification.attempts - 1));
       a.verification.nextAt = this.now() + backoff;
       if (this.now() - startedAt >= p.config.verification.publicationTimeoutMs || res.status === 'ambiguous') {
+        if (res.status !== 'ambiguous' && observePublication(p, a.agent, { kind: 'not_found', reported: !!a.report, message: res.message }, this.now())) await this.save(p);
         a.status = res.status === 'ambiguous' ? 'manual_intervention' : 'timed_out';
         a.error = res.status === 'ambiguous' ? res.message : `No verified document after ${Math.round(p.config.verification.publicationTimeoutMs / 60_000)} min: ${res.message}`;
         await this.d.repo.putAssignment(a);
@@ -1052,6 +1065,7 @@ export class ResearchLoopEngine {
       return;
     }
     if (!sameConversation(ins.url, turn.url)) return this.blockTurn(p, turn, `The ${SESSION_LABEL[turn.session]} tab now shows ${ins.url}, not the configured conversation ${turn.url}.`, 'conversation');
+    if (observeInspection(p, turn.session, ins, this.now())) await this.save(p);
     if (ins.blocker && (ins.blocker.kind === 'login' || ins.blocker.kind === 'captcha')) return this.blockTurn(p, turn, ins.blocker.message, 'auth');
 
     if (turn.state === 'submitting') {
@@ -1090,6 +1104,9 @@ export class ResearchLoopEngine {
         return;
       }
       if (!ins.composer.found) return this.blockTurn(p, turn, `The ${SESSION_LABEL[turn.session]} message box was not found.`, 'other');
+      // Capabilities (#41): a blocked conversation gets nothing new until the owner resumes.
+      const hold = dispatchHold(p, turn.session, turn.kind, this.now());
+      if (hold) return this.blockTurn(p, turn, hold, 'other');
       // Dispatch ledger (#39): only the recorded text, only to the conversation it was prepared for,
       // and never again after any sign it may already have gone out.
       const refusal = intentProblem(turn, urlOf(p.config, turn.session));

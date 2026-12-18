@@ -77,6 +77,29 @@ wait, the assignment becomes "timed out". You can then:
 * check Drive again;
 * confirm the document yourself (recorded as *confirmed by you*, not as verified by the API).
 
+### Capabilities and remediation (#41, `capabilities.ts`)
+
+Each conversation keeps four capabilities. Each one is *unknown*,
+*available*, *partial* or *blocked*, with the evidence and the time it was
+observed (`LoopProject.capabilities`):
+
+| Capability | Available when | Partial or blocked when |
+|---|---|---|
+| Drive publishing | A document was verified through the Drive API (documents you confirm yourself prove nothing about the agent) | Partial: no document by the deadline, or a reported document that was not found. Blocked: the agent reported it could not publish |
+| Signed in | The page opened without a sign-in or CAPTCHA page | Blocked: a sign-in or CAPTCHA page |
+| Usage limit | No limit notice once the cooldown is over | Blocked: a rate-limit or usage-cap notice holds new messages for a cooldown (30 min by default) |
+| Page controls | The message box was found | Blocked: the message box is missing, so the site may have changed |
+
+A blocked capability holds every new message to that conversation, and
+blocked Drive publishing holds new research prompts to it. The turn is
+marked blocked with the reason, and the owner decides: *Resume* re-checks
+every blocked capability, and *Retry* re-checks the agent's own. Nothing is
+resent automatically. The extension never uploads a substitute document.
+Asking an agent to publish is a short follow-up that names the same research
+id and assignment, not the full prompt again. It is limited to
+`MAX_PUBLICATION_FOLLOWUPS` (2) per assignment; after that only the owner can
+confirm the document or stop the round.
+
 ## Reliability: never send twice by accident
 
 * **Write-ahead.** Every message is a `ChatTurn` stored before anything is
