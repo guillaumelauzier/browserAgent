@@ -25,7 +25,8 @@ export interface TabsPort {
   get(tabId: number): Promise<TabInfo>;
   getActive(): Promise<TabInfo | null>;
   list(): Promise<TabInfo[]>;
-  open(url: string, active: boolean): Promise<TabInfo>;
+  /** `makeWorking: false` opens a tab without making it the agent's working tab (research loop tabs). */
+  open(url: string, active: boolean, opts?: { makeWorking?: boolean }): Promise<TabInfo>;
   close(tabId: number): Promise<void>;
   activate(tabId: number): Promise<TabInfo>;
   /** Tab the agent is currently operating, if any. */
@@ -94,12 +95,12 @@ export class TabManager implements TabsPort {
     return all.filter((t) => t.id !== undefined).map((t) => this.toInfo(t, st.controlled));
   }
 
-  async open(url: string, active: boolean): Promise<TabInfo> {
+  async open(url: string, active: boolean, opts: { makeWorking?: boolean } = {}): Promise<TabInfo> {
     const st = await this.load();
     const t = await this.tabs.create({ url, active });
     if (t.id === undefined) throw new AgentError('INTERNAL', 'Created tab has no id.');
     st.controlled = [...new Set([...st.controlled, t.id])];
-    st.working = t.id;
+    if (opts.makeWorking !== false) st.working = t.id;
     await this.save();
     return this.toInfo(t, st.controlled);
   }

@@ -242,7 +242,47 @@ export type ContentRequest =
   | { channel: 'bia'; type: 'resolve'; target: ElementTarget }
   | { channel: 'bia'; type: 'perform'; action: PageAction; timeoutMs: number }
   | { channel: 'bia'; type: 'extractText'; target?: ElementTarget; maxLength?: number }
-  | { channel: 'bia'; type: 'waitFor'; condition: WaitCondition; timeoutMs: number };
+  | { channel: 'bia'; type: 'waitFor'; condition: WaitCondition; timeoutMs: number }
+  | { channel: 'bia'; type: 'chatInspect'; platform: ChatPlatformId }
+  | { channel: 'bia'; type: 'chatInsert'; platform: ChatPlatformId; text: string }
+  | { channel: 'bia'; type: 'chatSubmit'; platform: ChatPlatformId; expected: string };
+
+/* Research loop chat pages (Milestone 7). */
+export type ChatPlatformId = 'chatgpt' | 'perplexity' | 'gemini';
+
+export interface ChatInspection {
+  url: string;
+  title: string;
+  composer: { found: boolean; length: number };
+  /** A Send button is present and enabled. */
+  canSend: boolean;
+  /** A reply is being written (a Stop button is shown). */
+  generating: boolean;
+  userCount: number;
+  assistantCount: number;
+  /** The last user message, whitespace-collapsed, at most 500 characters. */
+  lastUserText: string;
+  /** Extension markers (bia-…) found in the user's messages. */
+  markers: string[];
+  /** The full text of the last reply (untrusted). */
+  lastAssistantText: string;
+  /** Time since the page last changed. */
+  quietMs: number;
+  blocker?: { kind: 'login' | 'captcha' | 'error' | 'rate_limit'; message: string };
+}
+
+export interface ChatInsertResult {
+  verified: boolean;
+  method: 'insertText' | 'paste';
+  length: number;
+  expected: number;
+}
+
+export interface ChatSubmitResult {
+  sent: 'verified' | 'unclear';
+  evidence: string[];
+  userCount: number;
+}
 
 export interface ContentResponseMap {
   ping: PageInfo;
@@ -252,6 +292,9 @@ export interface ContentResponseMap {
   perform: PerformResult;
   extractText: { text: string; truncated: boolean };
   waitFor: { satisfied: true; elapsedMs: number };
+  chatInspect: ChatInspection;
+  chatInsert: ChatInsertResult;
+  chatSubmit: ChatSubmitResult;
 }
 
 /** Distributive helper so callers can omit `channel`. */

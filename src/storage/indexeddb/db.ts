@@ -16,6 +16,11 @@ export const STORES = {
   researchAssignments: 'researchAssignments',
   researchResponses: 'researchResponses',
   researchArtifacts: 'researchArtifacts',
+  loopProjects: 'loopProjects',
+  loopRounds: 'loopRounds',
+  loopAssignments: 'loopAssignments',
+  loopTurns: 'loopTurns',
+  loopEvents: 'loopEvents',
 } as const;
 
 export type StoreName = (typeof STORES)[keyof typeof STORES];
@@ -39,6 +44,13 @@ function migrate(db: IDBDatabase, oldVersion: number): void {
     // Milestone 6: multi-model research. Every child record carries projectId for cascade deletes.
     db.createObjectStore(STORES.researchProjects, { keyPath: 'id' });
     for (const name of [STORES.researchRuns, STORES.researchAssignments, STORES.researchResponses, STORES.researchArtifacts]) {
+      db.createObjectStore(name, { keyPath: 'id' }).createIndex('projectId', 'projectId');
+    }
+  }
+  if (oldVersion < 4) {
+    // Milestone 7: the continuous research loop. Child records carry projectId, like M6.
+    db.createObjectStore(STORES.loopProjects, { keyPath: 'id' });
+    for (const name of [STORES.loopRounds, STORES.loopAssignments, STORES.loopTurns, STORES.loopEvents]) {
       db.createObjectStore(name, { keyPath: 'id' }).createIndex('projectId', 'projectId');
     }
   }
