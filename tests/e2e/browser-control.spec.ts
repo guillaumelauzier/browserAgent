@@ -110,6 +110,29 @@ test.describe('browser control (real extension, real Chromium)', () => {
     await expect(page.locator('#deleted')).toHaveText('');
   });
 
+  test('an approval does not carry over to a reloaded page (#24)', async ({ exec, openFixture, panel }) => {
+    const { page, tabId } = await openFixture('/index.html');
+    const pending = exec({ type: 'click', tabId, target: { name: 'Delete account' } }, 'agent');
+    await expect(panel.getByTestId('approval-bar')).toContainText('Delete account');
+    // While the user reads the prompt, the page reloads: refs restart in the new document.
+    await page.reload();
+    await panel.getByRole('button', { name: 'Approve' }).click();
+    const r = await pending;
+    expect(r.error?.code).toBe('APPROVAL_STALE');
+    await expect(page.locator('#deleted')).toHaveText('');
+  });
+
+  test('an approval does not carry over to a changed element (#24)', async ({ exec, openFixture, panel }) => {
+    const { page, tabId } = await openFixture('/index.html');
+    const pending = exec({ type: 'click', tabId, target: { name: 'Delete account' } }, 'agent');
+    await expect(panel.getByTestId('approval-bar')).toContainText('Delete account');
+    await page.getByRole('button', { name: 'Delete account' }).evaluate((b) => (b.textContent = 'Archive account'));
+    await panel.getByRole('button', { name: 'Approve' }).click();
+    const r = await pending;
+    expect(r.error).toMatchObject({ code: 'APPROVAL_STALE', message: expect.stringMatching(/Archive account/) });
+    await expect(page.locator('#deleted')).toHaveText('');
+  });
+
   test('typing into password fields is blocked by policy', async ({ exec, openFixture }) => {
     const { page, tabId } = await openFixture('/index.html');
     const r = await exec({ type: 'type', tabId, target: { label: 'Password' }, text: 'hunter2' });

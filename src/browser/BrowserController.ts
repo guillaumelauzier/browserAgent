@@ -10,6 +10,7 @@ import { hostnameOf, normalizeNavigableUrl, originOf } from '../shared/util/url'
 import { classifyAction, type PolicyDecision } from '../security/policy/SecurityPolicy';
 import type { RiskLevel } from '../security/policy/types';
 import type { ApprovalManager } from '../security/approval/ApprovalManager';
+import { staleReason, type ApprovedContext, type CurrentContext } from '../security/approval/revalidation';
 import { redactAction, type AuditLog } from '../security/audit/AuditLog';
 import { isChannelClosedError, type ContentPort } from './content-bridge/ContentBridge';
 import type { NavigationPort } from './navigation/NavigationController';
@@ -117,12 +118,26 @@ export class BrowserController {
         }
       }
 
-      // 4. Human approval when required.
+      // 4. Human approval when required, then revalidation: the approval only
+      //    covers the page and element that were shown (see revalidation.ts).
       if (decision.requiresApproval) {
+        const before: ApprovedContext = {
+          ...(tab && { tab: { id: tab.id, url: tab.url } }),
+          ...(target && { target }),
+        };
+        if (tab && target) {
+          const info = await this.deps.content.request(tab.id, { type: 'pageInfo' }, TIMEOUTS.action).catch(() => undefined);
+          if (info?.documentId) before.documentId = info.documentId;
+        }
         const approved = await this.awaitApproval(executionId, action, decision, tab, target, opts.initiator, settings.approvalTimeoutMs);
         if (!approved.approved) {
           return await fail(new AgentError('APPROVAL_REJECTED', approved.reason === 'timeout' ? 'Approval timed out; the action was not performed.' : 'The action was rejected.', false), 'rejected');
         }
+        const stale = staleReason(action, before, await this.currentContext(before));
+        if (stale) {
+          return await fail(new AgentError('APPROVAL_STALE', `Not performed: ${stale}. Ask again if it is still needed.`, false, { reason: stale }), 'blocked');
+        }
+        if (tab) tab = (await this.deps.tabs.get(tab.id).catch(() => undefined)) ?? tab;
       }
 
       // 5. Execute + verify.
@@ -133,6 +148,24 @@ export class BrowserController {
       log.warn('action failed', { type: action.type, error: toActionError(err).message });
       return fail(err);
     }
+  }
+
+  /** Re-reads the tab, document and target an approval was given for. Never throws. */
+  private async currentContext(before: ApprovedContext): Promise<CurrentContext> {
+    const now: CurrentContext = {};
+    if (!before.tab) return now;
+    const t = await this.deps.tabs.get(before.tab.id).catch(() => undefined);
+    if (!t) return now;
+    now.tab = t;
+    if (!before.target) return now;
+    const info = await this.deps.content.request(t.id, { type: 'pageInfo' }, TIMEOUTS.action).catch(() => undefined);
+    if (info?.documentId) now.documentId = info.documentId;
+    try {
+      now.target = await this.deps.content.request(t.id, { type: 'resolve', target: { ref: before.target.ref } }, TIMEOUTS.action);
+    } catch (err) {
+      now.targetError = toActionError(err).message;
+    }
+    return now;
   }
 
   private async resolveTab(action: BrowserAction): Promise<TabInfo> {
