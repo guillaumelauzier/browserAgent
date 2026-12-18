@@ -1,0 +1,25 @@
+# Expanded M7 integration contract
+
+Source audit baseline: PR #45 head 03afde7a2909412079df481fbf386e578c65d61c. src/research/loop/types.ts defines LOOP_AGENTS = ['perplexity','gemini'], LoopSessionKey = 'coordinator' | LoopAgent, fixed SESSION_PLATFORM/SESSION_LABEL maps, LoopConfig.agents Record<LoopAgent,...>, fixed ProposedConfig URLs and LoopConfigInput fields. This is an initial two-researcher implementation, not the expanded architecture.
+
+## Integration sequence
+1. #28/#35/#56 agree stable opaque agent IDs distinct from provider; version config and assignment schemas; preserve legacy IDs via explicit migration. Snapshot required roster per wave. Reject duplicate conversation identity across active projects.
+2. #29 implements dynamic UI on agreed schema; #30 stores immutable prompt versions and project overrides locally. Never derive IDs from array indices.
+3. #31 implements coordinator generation lifecycle with frozen dispatch, persisted recovery intent, verified private successor and atomic activation; retain old URL locally and researcher IDs unchanged.
+4. #32–#34 adapt browser interaction to agent IDs, not provider keys; #36/#39 implement durable leases, fair scheduling, bounded provider budgets and ambiguous-send reconciliation.
+5. #37/#38 require assignment-specific Drive content evidence and exact register record IDs; #21 barrier must reject metadata-only or user-attested delivery when independent content verification is mandatory. No Next until integration verified.
+6. #44/#47 enforce local-only configuration and redaction; #43 independently reviews consent, sender validation, provider restrictions and cross-project isolation.
+7. #42/#55 certify fixtures then owner-authorized live tests; #46 administrative settings and #51/#60 release gates remain mandatory.
+
+## Parallel implementation boundary
+Do not fork a second orchestration engine. Coordinate shared types and migration before modifying loop engine, repository, protocol, routes or UI. Claim leaf issues per AGENTS.md. PR #45 is still open; downstream implementation must explicitly declare its base and dependency rather than assume it is merged.
+
+## Acceptance matrix
+- Legacy two-agent project migrates without losing history.
+- Four agents per provider and ten per provider have unique stable IDs; adding/removing a researcher does not mutate an active wave roster.
+- Coordinator rollover during pending work preserves assignments and blocks duplicate Next.
+- Two projects progress independently; same conversation cannot be leased twice.
+- False Drive claims, stale files, wrong folder and missing register IDs block advancement.
+- Private URLs, master prompts and IDs never appear in public logs, fixtures or exports without explicit local owner action.
+- Crash after send is reconciled, not blindly retried.
+- Record exact tests and candidate SHA; live certification and production release remain NOT EXECUTED until authorized and verified.

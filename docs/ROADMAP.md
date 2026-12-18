@@ -280,6 +280,36 @@ configured conversation URL. Design, data model, limitations and phases are in
   integration tests and an end-to-end publish against a mock Drive.
 * Report: [MILESTONE-6-REPORT.md](MILESTONE-6-REPORT.md).
 
+## Milestone 7 — Continuous ChatGPT-coordinated research loop (initial implementation; live validation outstanding)
+
+A ChatGPT conversation coordinates; the extension types assignments into
+fixed Perplexity and Gemini conversations, verifies each published document
+through the Drive API (read-only scopes) and sends `Next` only when both are
+verified. This adds browser automation of chat sites, which Milestone 6
+avoided; the risks and safeguards are in [RESEARCH-LOOP.md](RESEARCH-LOOP.md).
+
+* ✅ **7.1 Initialisation**: IndexedDB v4 stores, conversation identity per
+  platform, one-time setup message, `research_config` parsing, user
+  confirmation of coordinator-proposed URLs and folder.
+* ✅ **7.2 Delegation protocol**: `research_delegation` JSON with a text
+  fallback, strict validation (agents, URLs, folder, ids, rounds, limits),
+  one automatic correction.
+* ✅ **7.3 Chat pages**: inspect, type (verified) and send (confirmed) for
+  ChatGPT, Perplexity and Gemini, with login, CAPTCHA and rate-limit
+  detection. Selectors isolated in one profile file.
+* ✅ **7.4 Dispatch and monitoring**: write-ahead turns with markers,
+  parallel agents, reply completion detection.
+* ✅ **7.5 Drive verification**: `drive.metadata.readonly` (optional
+  `drive.readonly`), folder, date, name, claim and size checks.
+* ✅ **7.6 Barrier and rounds**: `Next` only after every document of the
+  round is verified; completion; optional manual `Next`.
+* ✅ **7.7 Dashboard**: side panel → Loop.
+* ✅ **7.8 Failures and recovery**: scenarios A–I, restart recovery,
+  end-to-end demonstration against local mock chat pages and Drive.
+* Report: [MILESTONE-7-REPORT.md](MILESTONE-7-REPORT.md).
+
+The initial two-researcher loop does not complete the expanded M7 acceptance contract; see #28–#44 and [research orchestration specification](RESEARCH-ORCHESTRATION.md).
+
 ## Technical risks
 
 | Risk | Likelihood | Mitigation |

@@ -11,6 +11,8 @@ export const SCOPES = {
   driveMetadata: 'https://www.googleapis.com/auth/drive.metadata.readonly',
   /** Create files in Drive and see only the files this extension created (research publication). */
   driveFile: 'https://www.googleapis.com/auth/drive.file',
+  /** Read files the user's AI integrations created, to check a research document's text (research loop, optional). */
+  driveReadonly: 'https://www.googleapis.com/auth/drive.readonly',
 } as const;
 
 /** Hosts the background worker talks to for Google data (requested as optional host permissions). */

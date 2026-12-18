@@ -1,0 +1,13 @@
+# Production release certification
+
+Status: NOT CERTIFIED. Baseline PR #45 head 03afde7a2909412079df481fbf386e578c65d61c; CI run 50310098209 was in progress at initial review (2026-12-18). Do not treat this snapshot as current CI status.
+
+## Mandatory gates
+1. Administrative security: verify branch protection, required checks, Dependabot, code/secret scanning, push protection, private reporting and release controls; record unavailable features and owner-approved exceptions (#46).
+2. Engineering: complete expanded M7 requirements #28–#44, including variable researcher rosters, coordinator rollover, master register verification and privacy.
+3. Independent testing: pin candidate SHA, run npm ci, typecheck, unit/integration, build and Chromium E2E; record exact outputs and independent reviewer. Mock results do not establish live compatibility (#42, #58).
+4. Real-service certification: owner-authorized dedicated conversations and test Drive folder; verify account identity, actual researcher writes, register integration, three consecutive waves, rollover and recovery. Respect provider restrictions; stop on quota/login/CAPTCHA. No private URLs in evidence or GitHub.
+5. Release: review security/privacy evidence, dependency licenses, reproducible package, checksums, version/changelog, rollback and owner approval (#51, #52, #60). No production publication until gates pass.
+
+## Evidence record
+Candidate SHA; gate; test ID; environment; expected/observed result; status (PASS/FAIL/BLOCKED/NOT RUN); redacted evidence reference; reviewer; date; unresolved risks. Never mark unexecuted checks as passed.

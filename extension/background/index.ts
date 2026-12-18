@@ -30,6 +30,12 @@ import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages
 import { GoogleAuth, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { DRIVE_ENDPOINTS, DriveClient } from '../../src/integrations/google-drive/DriveClient';
 import { ReportPublisher } from '../../src/research/ReportPublisher';
+import { IndexedDbLoopRepository } from '../../src/research/loop/LoopRepository';
+import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
+import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
+import { DrivePublicationVerifier } from '../../src/research/loop/DriveVerifier';
+import { startKeepAlive } from '../../src/agent/orchestrator/keepAlive';
+import { SCOPES } from '../../src/integrations/google-sheets/GoogleAuth';
 import { GOOGLE_ENDPOINTS, GoogleSheetTable, SheetsClient } from '../../src/integrations/google-sheets/SheetsClient';
 import { IndexedDbLocalTables, LocalTable } from '../../src/integrations/table/LocalTableStore';
 import { AgentError } from '../../src/shared/types/results';
@@ -133,6 +139,64 @@ const reportPublisher = new ReportPublisher({
   },
 });
 void reportPublisher.recover().catch((e: unknown) => log.error('publication recovery failed', { error: String(e) }));
+
+/* ---------------- Continuous research loop (Milestone 7) ---------------- */
+
+const driveEndpoints = E2E ? { drive: 'http://127.0.0.1:4173/mock-google/drive/v3', upload: 'http://127.0.0.1:4173/mock-google/upload/drive/v3' } : DRIVE_ENDPOINTS;
+const loopRepo = new IndexedDbLoopRepository(getDb);
+let loopTimer: ReturnType<typeof setTimeout> | undefined;
+let stopKeepAlive: (() => void) | undefined;
+const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
+  repo: loopRepo,
+  // E2E builds poll the local mock chat pages faster; production keeps the defaults.
+  ...(E2E && { timing: { replyQuietMs: 1_000, pollIntervalMs: 500, verifyIntervalMs: 1_000, verifyMaxIntervalMs: 3_000 } }),
+  chat: new BrowserChatDriver({ tabs, navigation, content, getDomainPolicy: async () => (await settings.get()).domainPolicy }),
+  // Read-only Drive access: metadata to find and check documents, text only if content checks are on.
+  verifier: new DrivePublicationVerifier(new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveMetadata] }), new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] })),
+  emit: (project) => {
+    hub.emit({ type: 'loop', project });
+    void updateLoopBadge();
+  },
+  notify: () => void updateLoopBadge(),
+  audit: (e) =>
+    audit.append({
+      timestamp: Date.now(),
+      executionId: `loop_${e.projectId}`,
+      initiator: 'workflow',
+      actionType: 'chatMessage',
+      // The message text is not recorded, only its length.
+      action: { projectId: e.projectId, session: e.session, kind: e.kind, chars: e.chars },
+      origin: new URL(e.url).origin,
+      risk: 'sensitive',
+      outcome: e.outcome,
+      targetSummary: `${e.session} conversation ${e.url}`,
+    }),
+  schedule: (ms) => {
+    clearTimeout(loopTimer);
+    loopTimer = setTimeout(() => void loopEngine.tick(), ms);
+  },
+});
+/** Keeps the worker alive while a loop runs, and shows "!" on the toolbar icon when a loop needs the user. */
+async function updateLoopBadge(): Promise<void> {
+  const loops = await loopRepo.listProjects().catch(() => []);
+  const running = loops.some((p) => p.status === 'running');
+  if (running && !stopKeepAlive) stopKeepAlive = startKeepAlive();
+  if (!running && stopKeepAlive) {
+    stopKeepAlive();
+    stopKeepAlive = undefined;
+  }
+  const attention = loops.some((p) => p.status === 'awaiting_user' || (p.status === 'paused' && !!p.blockedReason));
+  await chrome.action.setBadgeText({ text: attention ? '!' : '' }).catch(() => undefined);
+}
+// Long research outlives the worker: an alarm wakes it every minute to continue running loops.
+chrome.alarms?.create('bia-research-loop', { periodInMinutes: 1 });
+chrome.alarms?.onAlarm.addListener((a) => {
+  if (a.name === 'bia-research-loop') void loopEngine.tick().then(updateLoopBadge);
+});
+void loopEngine
+  .recover()
+  .then(updateLoopBadge)
+  .catch((e: unknown) => log.error('research loop recovery failed', { error: String(e) }));
 const localTables = new IndexedDbLocalTables(getDb);
 const jobs = new TableJobRunner({
   repo: new IndexedDbJobRepository(getDb),
@@ -181,7 +245,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) } }).then(sendResponse);
+  routeRequest(req, { controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google } }).then(sendResponse);
   return true;
 });
 
