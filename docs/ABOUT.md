@@ -10,3 +10,9 @@ DOM first; vision fallback only with consent; provider independence; explicit ap
 
 ## Use cases
 Structured web research, supervised browser tasks, spreadsheet enrichment and multi-model research rounds. Future long-running workflows must preserve checkpoints, budgets and user control.
+
+## Product boundaries and audiences
+
+Researchers need repeatable evidence collection and verified reports; operators need supervised browser and table workflows; developers need extensible provider and browser contracts. BrowserAgent is not a credential manager, unrestricted autonomous browser, or substitute for user authorization. Its differentiator is combining semantic targeting, planning, verification and recoverable research state with deterministic controls.
+
+Long-term success means reliable completion of bounded objectives, transparent costs and failures, safe human escalation, and durable project knowledge. Evaluate these with reproducible task suites and independent outcome checks rather than model self-reports. See [roadmap](ROADMAP.md) for milestone gates.
