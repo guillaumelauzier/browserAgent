@@ -15,3 +15,13 @@ Settings and provider configuration use Chrome local storage; Google tokens are 
 ## Migration requirements
 
 Preserve existing records and identifiers, test upgrade from every supported version, handle blocked connections, validate cascade deletion and interruption recovery. Retention, export, deletion and provenance for future memory are proposed requirements (#10), not existing guarantees. See [security](SECURITY.md) and [testing](TESTING.md).
+
+## Additive record fields (no migration)
+
+Optional fields added to stored records without a schema version change. Older records simply lack them; code treats a missing field as its default.
+
+| Record | Field | Meaning | Issue |
+|---|---|---|---|
+| `JobRecord` | `columnDrift?` | Header-row mismatch detected before a write; the job stays paused until a remap or matching headers clear it. | #14 |
+| `JobRecord` | `setupPending?` | Start-of-run writes (status header, duplicate marks) were blocked; Resume performs them first. | #14 |
+| `JobRecord.current` | `manualValues?` | Typed manual values held back by column drift; written on Resume under the confirmed mapping. | #14 |

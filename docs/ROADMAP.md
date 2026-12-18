@@ -174,9 +174,21 @@ Outstanding / known gaps:
 * Web-flow tokens expire after about an hour. Silent renewal needs an active
   Google session; otherwise the job pauses with "Reconnect Google".
 * Rows run one at a time, because the orchestrator runs one task at a time.
-* Column positions are fixed when a job starts. Inserting or moving columns
-  during a job writes to the old positions. The runner re-reads each row but
-  does not re-check headers.
+* ~~Column positions are fixed when a job starts. Inserting or moving columns
+  during a job writes to the old positions.~~ Fixed in #14: before every
+  table write (and before reading a row's inputs) the runner re-reads the
+  header row and compares it with the job's column snapshot
+  (`src/jobs/columns.ts`). An inserted, moved, renamed or removed column that
+  the job uses pauses the job with nothing written (the blocked write is
+  audited as `blocked`), records `columnDrift` with a suggested column per
+  binding, and requires the user to confirm a mapping (`jobRemap`, the
+  "Confirm columns" form on the job card) before Resume. An in-flight row is
+  held and written after remapping; typed manual values are kept. Remaining
+  limits: the check and the write are separate API calls, so a change in the
+  window between them is not detected (Sheets has no conditional write);
+  inserted or deleted *rows* are not detected; renames that only change case
+  or whitespace are treated as the same column; each checked operation costs
+  one extra header read.
 * Reads are limited to 5 000 rows × 52 columns. All values are written as
   text (RAW).
 * A job cannot be paused while it is planning (Stop works). Rejecting the plan

@@ -22,6 +22,7 @@ export type ErrorCode =
   | 'INVALID_STATE'
   | 'AUTH_REQUIRED'
   | 'DATA_SOURCE_ERROR'
+  | 'COLUMNS_CHANGED'
   | 'NOT_FOUND'
   | 'INTERNAL';
 

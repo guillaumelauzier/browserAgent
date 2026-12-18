@@ -4,7 +4,7 @@ import type { JobRecord, JobStatus } from '../../../jobs/types';
 import { request } from '../../api/client';
 import { useBackground } from '../../hooks/useBackground';
 import { formatTime } from '../format';
-import { Badge, Button, Card, Field, Input, type Tone } from '../primitives';
+import { Badge, Button, Card, Field, Input, Select, type Tone } from '../primitives';
 
 const LABEL: Record<JobStatus, string> = {
   preparing: 'Planning',
@@ -80,6 +80,57 @@ function ManualForm({ job, onError }: { job: JobRecord; onError: (m: string) => 
         </Button>
         <Button variant="primary" type="submit" disabled={busy}>
           Save & next
+        </Button>
+      </div>
+    </form>
+  );
+}
+
+const colLetter = (n: number): string => (n > 26 ? colLetter(Math.floor((n - 1) / 26)) : '') + String.fromCharCode(65 + ((n - 1) % 26));
+
+/** Shown when the table's columns changed: the user confirms where each changed binding is now. */
+function RemapForm({ job, onError }: { job: JobRecord; onError: (m: string) => void }) {
+  const drift = job.columnDrift!;
+  const [choice, setChoice] = useState<Record<string, number>>(() => Object.fromEntries(drift.entries.map((e) => [e.key, e.suggested ?? e.expected])));
+  const [busy, setBusy] = useState(false);
+  // Every column up to one past the last non-empty header (so a status column can be placed after the data).
+  const width = Math.max(1 + drift.headers.reduce((n, h, i) => (h ? i + 1 : n), 0), ...drift.entries.map((e) => e.expected));
+  const options = Array.from({ length: width }, (_, i) => ({ col: i + 1, label: `${colLetter(i + 1)}: ${drift.headers[i] || '(empty)'}` }));
+  const save = async () => {
+    setBusy(true);
+    try {
+      await request({ type: 'jobRemap', id: job.id, remap: choice });
+    } catch (e) {
+      onError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form
+      className="pending"
+      data-testid="column-remap"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void save();
+      }}
+    >
+      <div className="pending-title">The table's columns changed</div>
+      <div className="small muted">Nothing was written. Choose where each column is now, then Resume. Existing values are kept.</div>
+      {drift.entries.map((e) => (
+        <Field key={e.key} label={`${e.header || `Column ${colLetter(e.expected)}`} (${e.variable ?? e.role})`} hint={`Was column ${colLetter(e.expected)}; ${e.kind}${e.found ? `, now "${e.found}" there` : ''}.`}>
+          <Select value={choice[e.key]} onChange={(ev) => setChoice((c) => ({ ...c, [e.key]: Number(ev.target.value) }))} aria-label={`Column for ${e.header || e.key}`}>
+            {options.map((o) => (
+              <option key={o.col} value={o.col}>
+                {o.label}
+              </option>
+            ))}
+          </Select>
+        </Field>
+      ))}
+      <div className="row end">
+        <Button variant="primary" type="submit" disabled={busy}>
+          Confirm columns
         </Button>
       </div>
     </form>
@@ -191,6 +242,7 @@ export function JobCard({ job }: { job: JobRecord }) {
             </div>
           </div>
         )}
+        {job.status === 'paused' && job.columnDrift && <RemapForm key={job.columnDrift.detectedAt} job={job} onError={setError} />}
         {job.status === 'awaiting_user' && job.current?.manual && <ManualForm job={job} onError={setError} />}
         {job.status === 'awaiting_user' && task && (
           <div className="small">
