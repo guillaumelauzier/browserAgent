@@ -20,3 +20,18 @@ Before #16, `src/vision/types.ts` declared `OcrWord { text, box, confidence }` w
 `OcrProvider` now declares its `engine` and returns `unknown`, so every result passes `validateOcrResult` before use. `OcrWord` is deprecated.
 
 Limitations: no OCR engine is bundled or wired to the agent; thresholds are defaults, not calibrated against a real engine; coordinates still need the #17 freshness and scaling checks before any click.
+
+## Screenshot consent and redaction boundary (#15)
+
+Source: [screenshotBoundary.ts](../src/vision/screenshotBoundary.ts), [router.ts](../src/background/router.ts) (`withScreenshotConsentOrigin`), [settings.ts](../src/shared/types/settings.ts). Tests: [screenshot-boundary](../tests/unit/screenshot-boundary.test.ts).
+
+Before #15: the `screenshot` action captured the active tab locally ([ScreenshotController](../src/browser/screenshots/ScreenshotController.ts)). `privacy.allowExternalModelScreenshots` existed as a bare boolean toggle with no origin, nothing enforced it (no code sends screenshots anywhere yet), and there was no redaction step.
+
+Capture and transfer are now separate decisions:
+
+* **Capture** stays a local page read under the action policy (domain rules, manual-only sites, Chrome's capture permission). Unchanged.
+* **Transfer consent** is the existing toggle plus `privacy.screenshotConsentOrigin`, which only the background sets: turning the toggle on records the configured provider's origin (refused if no provider is configured); turning it off clears it; a UI patch cannot set it. A bare `true` from before #15, or consent recorded for another origin, does not count.
+* **`prepareScreenshotTransfer`** is the only way an image may leave: it checks consent for the destination origin, that the provider accepts images, that the page is allowed and not manual-only, that the capture is a PNG/JPEG data URL of the same tab and URL as the view and at most 15 s old. It then plans redaction (password, one-time-code and payment fields, email and phone inputs, and caller-supplied regions; padded, scaled from CSS to image pixels, clamped) and calls a `Redactor`. The redactor must report covering every planned region and return a changed image. Finally consent is read again, so revocation during redaction wins.
+* Every failure is a refusal with a code (`NO_CONSENT`, `CONSENT_ORIGIN_MISMATCH`, `CONSENT_REVOKED`, `NO_VISION_PROVIDER`, `PAGE_NOT_ALLOWED`, `STALE_CAPTURE`, `MALFORMED_CAPTURE`, `REDACTION_FAILED`) and no image.
+
+Limitations: no pixel `Redactor` (OffscreenCanvas) and no provider call are wired yet, so this is the contract the M4 visual fallback must call; regions come from the DOM snapshot, so text drawn in canvas or images is not detected; redaction coverage is checked from the redactor's report, not by reading pixels back.

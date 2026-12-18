@@ -329,7 +329,7 @@ Historical completion markers above refer to milestone implementation and report
 
 | Milestone | Scope and dependencies | Acceptance and security gate | Issues |
 |---|---|---|---|
-| M4 | Vision/OCR; existing screenshot and locator contracts | Consent, redaction, freshness, ambiguity refusal, coordinate verification; unit and Chromium tests | #3, #15–#17 |
+| M4 | Vision/OCR; existing screenshot and locator contracts | Consent and redaction boundary (contract implemented, #15), OCR/target confidence contracts (implemented, #16), freshness, coordinate verification; no engine or redactor wired yet | #3, #15–#17 |
 | M5 | Versioned workflows; existing agent and storage | Validated definitions, bounded loops, tab ownership, durable checkpoints, uncertain-write reconciliation | #4, #18–#20 |
 | M6-HARDEN | Existing research and Google integrations | Real-service smoke evidence, context overflow handling, timeout configuration, source provenance and safe publication | #5–#7 |
 | M7 | Extend M6; M6 hardening first; M5 for generalized scheduling | Required researcher barrier (implemented, #21), stable IDs, current-round report identity on Drive (implemented, #22), no premature advance or blind resend; researcher deliverables and real-service checks open; API/manual context replay implemented (#23), browser coordinator rollover remains open | #8, #21–#23 |
