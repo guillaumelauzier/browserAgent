@@ -174,9 +174,21 @@ Outstanding / known gaps:
 * Web-flow tokens expire after about an hour. Silent renewal needs an active
   Google session; otherwise the job pauses with "Reconnect Google".
 * Rows run one at a time, because the orchestrator runs one task at a time.
-* Column positions are fixed when a job starts. Inserting or moving columns
-  during a job writes to the old positions. The runner re-reads each row but
-  does not re-check headers.
+* ~~Column positions are fixed when a job starts. Inserting or moving columns
+  during a job writes to the old positions.~~ Fixed in #14: before every
+  table write (and before reading a row's inputs) the runner re-reads the
+  header row and compares it with the job's column snapshot
+  (`src/jobs/columns.ts`). An inserted, moved, renamed or removed column that
+  the job uses pauses the job with nothing written (the blocked write is
+  audited as `blocked`), records `columnDrift` with a suggested column per
+  binding, and requires the user to confirm a mapping (`jobRemap`, the
+  "Confirm columns" form on the job card) before Resume. An in-flight row is
+  held and written after remapping; typed manual values are kept. Remaining
+  limits: the check and the write are separate API calls, so a change in the
+  window between them is not detected (Sheets has no conditional write);
+  inserted or deleted *rows* are not detected; renames that only change case
+  or whitespace are treated as the same column; each checked operation costs
+  one extra header read.
 * Reads are limited to 5 000 rows × 52 columns. All values are written as
   text (RAW).
 * A job cannot be paused while it is planning (Stop works). Rejecting the plan
@@ -205,6 +217,12 @@ Any coordinate action must still pass the normal policy and approval checks.
   completion criteria), template library, editor.
 * Multi-tab orchestration, per-domain permission profiles, configurable
   autonomy budgets (max actions, max pages, time limits).
+  * ✅ Partial (#20): per-task tab ownership (start tab + opened tabs; other
+    tabs refused, tab list filtered, no sharing with unfinished tasks), a
+    `close_tab` tool, and per-task budgets for actions, model calls, running
+    minutes and open tabs (Settings → Agent limits). Per-domain permission
+    profiles, page-count budgets and workflow-level budgets remain open (#4,
+    #18, #19). See [SECURITY.md](SECURITY.md#tab-ownership-and-execution-budgets-20).
 * Workflow run history and export.
 
 Delivered so far (no engine yet; nothing runs workflows):
@@ -337,7 +355,7 @@ Historical completion markers above refer to milestone implementation and report
 | M4 | Vision/OCR; existing screenshot and locator contracts | Consent, redaction, freshness, ambiguity refusal, coordinate verification; unit and Chromium tests | #3, #15–#17 |
 | M5 | Versioned workflows; existing agent and storage | Validated definitions, bounded loops, tab ownership, durable checkpoints, uncertain-write reconciliation | #4, #18–#20 |
 | M6-HARDEN | Existing research and Google integrations | Real-service smoke evidence, context overflow handling, timeout configuration, source provenance and safe publication | #5–#7 |
-| M7 | Extend M6; M6 hardening first; M5 for generalized scheduling | Required researcher barrier, stable IDs, current-round artifact verification, no premature advance or blind resend | #8, #21–#23 |
+| M7 | Extend M6; M6 hardening first; M5 for generalized scheduling | Required researcher barrier (implemented, #21), stable IDs, current-round report identity on Drive (implemented, #22), no premature advance or blind resend; researcher deliverables and real-service checks open; API/manual context replay implemented (#23), browser coordinator rollover remains open | #8, #21–#23 |
 | M8 | Extend agent recovery; provider and security gates | Deterministic failure taxonomy, local provider evaluation, bounded recovery, user escalation and regression tests | #9 |
 | M9 | Durable memory; storage and recovery contracts | Provenance, verified vs hypothetical records, retention, deletion, isolation and migration tests | #10 |
 | M10 | Specialized orchestration; M5/M7/M8/M9 | Approved architecture, shared state, budgets, conflict handling, evaluation and fault-injection tests before rollout | #11 |

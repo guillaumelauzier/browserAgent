@@ -35,6 +35,7 @@ export class ApprovalManager {
   }
 
   list(): ApprovalRequest[] {
+    this.expireDue();
     return [...this.pending.values()].map((p) => p.request);
   }
 
@@ -50,9 +51,32 @@ export class ApprovalManager {
     return { id, outcome };
   }
 
-  /** Returns false when the id is unknown (already resolved or expired). */
+  /**
+   * Returns false when the id is unknown (already resolved or expired), or
+   * when the answer arrives at or after `expiresAt`: timers can fire late (a
+   * suspended service worker, a busy event loop), but an expired request is
+   * settled as a timeout, never approved.
+   */
   resolve(id: string, approved: boolean): boolean {
+    const p = this.pending.get(id);
+    if (!p) return false;
+    if (this.now() >= p.request.expiresAt) {
+      this.settle(id, { approved: false, reason: 'timeout' });
+      return false;
+    }
     return this.settle(id, { approved, reason: approved ? 'approved' : 'rejected' });
+  }
+
+  /** Settles every request whose deadline has passed (call on wake-up or before listing). */
+  expireDue(): number {
+    let n = 0;
+    for (const [id, p] of [...this.pending]) {
+      if (this.now() >= p.request.expiresAt) {
+        this.settle(id, { approved: false, reason: 'timeout' });
+        n++;
+      }
+    }
+    return n;
   }
 
   cancelAll(): void {

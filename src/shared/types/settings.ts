@@ -21,6 +21,12 @@ export interface AgentLimits {
   maxActionsPerTask: number;
   /** Model decisions per plan step before asking the user for guidance. */
   maxDecisionsPerStep: number;
+  /** Model calls per task (interpret, plan, decide, summarise); the task pauses when reached. */
+  maxModelCallsPerTask: number;
+  /** Tabs a task may have open at once that it opened itself. */
+  maxTabsPerTask: number;
+  /** Minutes a task may spend running (time waiting for the user is not counted); the task pauses when reached. */
+  maxTaskMinutes: number;
 }
 
 export interface Settings {
@@ -40,7 +46,7 @@ export const DEFAULT_SETTINGS: Settings = {
   privacy: { allowExternalModelText: false, allowExternalModelScreenshots: false },
   approvalTimeoutMs: 5 * 60_000,
   defaultActionTimeoutMs: 15_000,
-  agent: { maxActionsPerTask: 80, maxDecisionsPerStep: 25 },
+  agent: { maxActionsPerTask: 80, maxDecisionsPerStep: 25, maxModelCallsPerTask: 150, maxTabsPerTask: 5, maxTaskMinutes: 30 },
 };
 
 export type SettingsPatch = {

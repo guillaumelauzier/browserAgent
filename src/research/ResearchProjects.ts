@@ -44,6 +44,8 @@ export class ResearchProjects {
     if (!ids.length) throw invalid('Choose at least one researcher.');
     if (ids.length > MAX_RESEARCHERS) throw invalid(`At most ${MAX_RESEARCHERS} researchers per project.`);
     if (ids.includes(input.coordinatorId)) throw invalid('The coordinator cannot also be a researcher.');
+    const required = [...new Set(input.requiredResearcherIds ?? [])];
+    if (required.some((id) => !ids.includes(id))) throw invalid('A required researcher must be one of the project\'s researchers.');
 
     const coordinator = await this.sessions.record(input.coordinatorId);
     if (coordinator.role !== 'coordinator' || !coordinator.enabled) throw new AgentError('INVALID_STATE', `"${coordinator.name}" is not the enabled coordinator.`);
@@ -61,6 +63,7 @@ export class ResearchProjects {
       question,
       coordinatorId: coordinator.id,
       researcherIds: ids,
+      ...(required.length && { requiredResearcherIds: required }),
       sessionNames,
       maxRounds,
       autoDispatch: input.autoDispatch === true,

@@ -47,7 +47,7 @@ function PublicationRow({ artifactId, pub, onError }: { artifactId: string; pub:
           <a href={url} target="_blank" rel="noopener noreferrer">
             Open in Google Drive
           </a>
-          {pub.verified === false && <span className="muted"> · created, but could not be read back</span>}
+          {pub.verified === false && !pub.verification && <span className="muted"> · created, but could not be read back</span>}
         </div>
       )}
       {pub.error && <div className={`small ${pub.state === 'failed' ? 'result-error' : 'warning-text'}`}>{pub.error}</div>}

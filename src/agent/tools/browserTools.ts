@@ -35,7 +35,8 @@ export const ACTION_TOOLS: ToolDefinition[] = [
   tool('go_back', 'Go back one page in the current tab.', { reason: REASON }),
   tool('open_tab', 'Open a URL in a new tab, which becomes the working tab.', { url: str('Absolute http(s) URL or domain.'), reason: REASON }, ['url']),
   tool('switch_tab', 'Make another tab the working tab.', { tab_id: { type: 'integer' }, reason: REASON }, ['tab_id']),
-  tool('list_tabs', 'List open tabs (id, url, title).', { reason: REASON }),
+  tool('close_tab', 'Close a tab this task opened (default: the working tab). Asks the user for approval.', { tab_id: { type: 'integer' }, reason: REASON }),
+  tool('list_tabs', 'List the tabs this task may use (id, url, title).', { reason: REASON }),
   tool('extract_text', 'Read the visible text of the page or of one element.', { ref: REF, max_length: { type: 'integer' }, reason: REASON }),
   tool('wait_for_text', 'Wait until some text appears on the page.', { text: str('Text to wait for.'), timeout_ms: { type: 'integer' }, reason: REASON }, ['text']),
 ];
@@ -173,6 +174,10 @@ export function parseDecision(call: ToolCall, allowed: readonly ToolDefinition[]
       const id = optInt(a, 'tab_id', 0, Number.MAX_SAFE_INTEGER);
       if (id === undefined) throw new ToolArgumentError('"tab_id" is required.');
       return act({ type: 'switchTab', tabId: id });
+    }
+    case 'close_tab': {
+      const id = optInt(a, 'tab_id', 0, Number.MAX_SAFE_INTEGER);
+      return act(id === undefined ? { type: 'closeTab' } : { type: 'closeTab', tabId: id });
     }
     case 'list_tabs':
       return act({ type: 'listTabs' });
