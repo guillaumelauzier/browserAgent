@@ -83,6 +83,8 @@ export interface ResearchProjectInput {
   question: string;
   coordinatorId: string;
   researcherIds: string[];
+  /** Researchers whose answer every research round needs before it is handed to the coordinator (#21). */
+  requiredResearcherIds?: string[];
   maxRounds?: number;
   autoDispatch?: boolean;
   budget?: ResearchBudget;
@@ -129,6 +131,12 @@ export interface ResearchProject {
   question: string;
   coordinatorId: string;
   researcherIds: string[];
+  /**
+   * Researchers whose completed answer every research round needs before the
+   * round is handed to the coordinator (#21). A subset of `researcherIds`.
+   * Absent on projects created before the barrier existed: none required.
+   */
+  requiredResearcherIds?: string[];
   /** Session names when the project was created, so history stays readable if a session is renamed or deleted. */
   sessionNames: Record<string, string>;
   maxRounds: number;
@@ -164,9 +172,18 @@ export interface ResearchRun {
   /** The coordinator's raw reply, kept for inspection: untrusted. */
   coordinatorReply?: string;
   delegation?: Delegation;
+  /** Evidence that the required researcher barrier held when the round was handed off (#21). */
+  barrier?: RoundBarrierRecord;
   error?: string;
   startedAt: number;
   finishedAt?: number;
+}
+
+export interface RoundBarrierRecord {
+  required: string[];
+  /** Required session id → the assignment whose answer satisfied it. */
+  answeredBy: Record<string, string>;
+  satisfiedAt: number;
 }
 
 /** The only structure accepted from the coordinator. Everything else in its reply is ignored. */
@@ -218,6 +235,11 @@ export interface ResearchArtifact {
   kind: 'report';
   title: string;
   markdown: string;
+  /** The run (round) whose coordinator turn wrote the report (#22). Absent on reports saved before #22. */
+  runId?: string;
+  round?: number;
+  /** The coordinator assignment whose answer carried the report. */
+  assignmentId?: string;
   /** Every attempt to publish this report, oldest first (6.8). */
   publications?: ReportPublication[];
   createdAt: number;

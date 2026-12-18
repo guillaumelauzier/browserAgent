@@ -44,7 +44,7 @@ const reply = (text: string): Script => () => ({ status: 'completed', text, fini
 const json = (v: unknown): Script => reply(JSON.stringify(v));
 const lastUser = (req: DispatchRequest) => req.messages.at(-1)!.content;
 
-async function setup(scripts: Record<string, Script[]>, opts: { manualCoordinator?: boolean; project?: Partial<ResearchProjectInput> } = {}) {
+async function setup(scripts: Record<string, Script[]>, opts: { manualCoordinator?: boolean; project?: Partial<ResearchProjectInput>; require?: ('Gemini' | 'Perplexity')[] } = {}) {
   const repo = new MemoryResearchRepository();
   let n = 0;
   const sessions = new SessionRegistry(new MemoryArea(), { newId: () => `s${++n}` });
@@ -61,7 +61,7 @@ async function setup(scripts: Record<string, Script[]>, opts: { manualCoordinato
   const dispatcher = new AssignmentDispatcher({ repo, sessions, adapters: { api, manual: new ManualAdapter() }, gate: new SessionGate({ minIntervalMs: 0 }), onChange: (a) => orch.onAssignmentChange(a), mayStart: (a) => orch.mayStart(a) });
   orch = new ResearchOrchestrator({ repo, sessions, dispatcher, emit: (p) => events.push(p.status) });
   const projects = new ResearchProjects(repo, sessions);
-  const project = await projects.create({ title: 'Sodium-ion', question: 'What changed in 2026?', coordinatorId: coord.id, researcherIds: [gem.id, ppx.id], maxRounds: 2, ...opts.project });
+  const project = await projects.create({ title: 'Sodium-ion', question: 'What changed in 2026?', coordinatorId: coord.id, researcherIds: [gem.id, ppx.id], maxRounds: 2, ...(opts.require && { requiredResearcherIds: opts.require.map((name) => (name === 'Gemini' ? gem.id : ppx.id)) }), ...opts.project });
   const detail = () => repo.detail(project.id).then((d) => d!);
   const settle = async () => {
     await orch.idle();
@@ -443,3 +443,136 @@ describe('ResearchOrchestrator: pause, budget, delete', () => {
   });
 });
 
+
+describe('ResearchOrchestrator: required researcher completion barrier (#21)', () => {
+  const both = delegation([
+    { session: 'Gemini', prompt: 'G1' },
+    { session: 'Perplexity', prompt: 'P1' },
+  ]);
+
+  it('hands off once every required researcher has answered, and records the evidence', async () => {
+    const t = await setup(
+      { Coordinator: [both, json({ done: true, report: 'R' })], Gemini: [reply('G answer')], Perplexity: [reply('P answer')] },
+      { require: ['Gemini', 'Perplexity'], project: { autoDispatch: true } },
+    );
+    expect(t.project.requiredResearcherIds).toEqual([t.gem.id, t.ppx.id]);
+    await t.orch.start(t.project.id);
+    const d = await t.settle();
+    expect(d.project.status).toBe('completed');
+    const research = d.assignments.filter((a) => a.kind === 'research');
+    expect(d.runs[0]!.barrier).toEqual({
+      required: [t.gem.id, t.ppx.id],
+      answeredBy: { [t.gem.id]: research.find((a) => a.sessionId === t.gem.id)!.id, [t.ppx.id]: research.find((a) => a.sessionId === t.ppx.id)!.id },
+      satisfiedAt: expect.any(Number),
+    });    // The report names the run, round and coordinator turn that wrote it (#22).
+    const last = d.runs.at(-1)!;
+    expect(d.artifacts[0]).toMatchObject({ runId: last.id, round: 2, assignmentId: last.coordinatorAssignmentId });
+  });
+
+  it('holds the round while a required answer is cut off, and continues once it is pasted', async () => {
+    const t = await setup(
+      {
+        Coordinator: [both, json({ done: true, report: 'R' })],
+        Gemini: [() => ({ status: 'incomplete', text: 'G partial', finishReason: 'length' })],
+        Perplexity: [reply('P answer')],
+      },
+      { require: ['Gemini'], project: { autoDispatch: true } },
+    );
+    await t.orch.start(t.project.id);
+    let d = await t.settle();
+    expect(d.project.status).toBe('awaiting_user');
+    expect(t.api.sent('Coordinator')).toHaveLength(1); // no hand-off
+    expect(d.runs[0]!.barrier).toBeUndefined();
+    const g = d.assignments.find((a) => a.sessionId === t.gem.id)!;
+    expect(g.state).toBe('incomplete');
+    // Nothing is re-sent automatically; a required answer cannot be skipped away.
+    expect(t.api.sent('Gemini')).toHaveLength(1);
+    await expect(t.orch.skip(g.id)).rejects.toThrow(/Gemini is a required researcher/);
+
+    await t.orch.submitAnswer(g.id, 'G full answer, pasted.');
+    d = await t.settle();
+    expect(d.project.status).toBe('completed');
+    expect(lastUser(t.api.sent('Coordinator')[1]!.req)).toContain('G full answer, pasted.');
+    expect(d.project.blockedReason).toBeUndefined();
+  });
+
+  it('refuses approvals that skip every request of a required researcher; optional ones can be skipped', async () => {
+    const t = await setup(
+      { Coordinator: [both, json({ done: true, report: 'R' })], Gemini: [reply('G')], Perplexity: [reply('P')] },
+      { require: ['Gemini'] },
+    );
+    await t.orch.start(t.project.id);
+    let d = await t.settle();
+    const g = d.assignments.find((a) => a.sessionId === t.gem.id)!;
+    const p = d.assignments.find((a) => a.sessionId === t.ppx.id)!;
+    await expect(t.orch.approve(t.project.id, d.runs[0]!.id, { skip: [g.id] })).rejects.toThrow(/required researcher/);
+    d = await t.detail();
+    expect(d.runs[0]!.status).toBe('awaiting_approval');
+    expect(d.assignments.find((a) => a.id === g.id)!.state).toBe('pending');
+    expect(t.api.sent('Gemini')).toHaveLength(0);
+
+    await t.orch.approve(t.project.id, d.runs[0]!.id, { skip: [p.id] });
+    d = await t.settle();
+    expect(d.project.status).toBe('completed');
+    expect(t.api.sent('Perplexity')).toHaveLength(0);
+  });
+
+  it('asks the coordinator again when a round leaves out a required researcher', async () => {
+    const t = await setup(
+      {
+        Coordinator: [delegation([{ session: 'Perplexity', prompt: 'P only' }]), both, json({ done: true, report: 'R' })],
+        Gemini: [reply('G')],
+        Perplexity: [reply('P')],
+      },
+      { require: ['Gemini'], project: { autoDispatch: true } },
+    );
+    await t.orch.start(t.project.id);
+    const d = await t.settle();
+    expect(lastUser(t.api.sent('Coordinator')[1]!.req)).toMatch(/^Your last reply could not be used: Every round must give at least one request to each required researcher; missing: "Gemini"/);
+    expect(t.api.sent('Perplexity').map((l) => lastUser(l.req))).toEqual(['P1']); // the rejected round was never sent
+    expect(d.project.status).toBe('completed');
+  });
+
+  it('does not accept a report before the required researchers have answered in any round', async () => {
+    const t = await setup(
+      { Coordinator: [json({ done: true, report: 'Too early' }), both, json({ done: true, report: 'R' })], Gemini: [reply('G')], Perplexity: [reply('P')] },
+      { require: ['Gemini'], project: { autoDispatch: true } },
+    );
+    await t.orch.start(t.project.id);
+    const d = await t.settle();
+    expect(lastUser(t.api.sent('Coordinator')[1]!.req)).toContain('The required researchers have not answered in any round yet');
+    expect(d.project.status).toBe('completed');
+    expect(d.artifacts[0]!.markdown).not.toContain('Too early');
+  });
+
+  it('waits without asking the coordinator when a required researcher is disabled', async () => {
+    const t = await setup({ Coordinator: [both, json({ done: true, report: 'R' })], Gemini: [reply('G')], Perplexity: [reply('P')] }, { require: ['Gemini'], project: { autoDispatch: true } });
+    await t.sessions.update(t.gem.id, { enabled: false });
+    await expect(t.orch.start(t.project.id)).rejects.toThrow(/Required researcher "Gemini" is not an enabled researcher/);
+    await t.sessions.update(t.gem.id, { enabled: true });
+    await t.orch.start(t.project.id);
+    // Disabled after the coordinator's turn was sent, before its reply is used.
+    await t.sessions.update(t.gem.id, { enabled: false });
+    let d = await t.settle();
+    expect(d.project).toMatchObject({ status: 'awaiting_user', blockedReason: expect.stringContaining('"Gemini" is not an enabled researcher') });
+    expect(t.api.sent('Coordinator')).toHaveLength(1);
+    expect(d.assignments.filter((a) => a.kind === 'research')).toHaveLength(0);
+
+    await t.sessions.update(t.gem.id, { enabled: true });
+    await t.orch.pause(t.project.id);
+    await t.orch.resume(t.project.id);
+    d = await t.settle();
+    expect(d.project.status).toBe('completed');
+    expect(t.api.sent('Coordinator')).toHaveLength(2); // the kept reply was used, not re-asked
+  });
+
+  it('rejects a required researcher that is not part of the project', async () => {
+    const t = await setup({});
+    const projects = new ResearchProjects(t.repo, t.sessions);
+    await expect(
+      projects.create({ title: 'T', question: 'Q', coordinatorId: t.coord.id, researcherIds: [t.gem.id], requiredResearcherIds: [t.ppx.id] }),
+    ).rejects.toThrow(/must be one of the project's researchers/);
+    const legacy = await projects.create({ title: 'T', question: 'Q', coordinatorId: t.coord.id, researcherIds: [t.gem.id] });
+    expect(legacy.requiredResearcherIds).toBeUndefined();
+  });
+});
