@@ -25,3 +25,7 @@ Optional fields added to stored records without a schema version change. Older r
 | `JobRecord` | `columnDrift?` | Header-row mismatch detected before a write; the job stays paused until a remap or matching headers clear it. | #14 |
 | `JobRecord` | `setupPending?` | Start-of-run writes (status header, duplicate marks) were blocked; Resume performs them first. | #14 |
 | `JobRecord.current` | `manualValues?` | Typed manual values held back by column drift; written on Resume under the confirmed mapping. | #14 |
+| `TaskRecord` | `ownedTabs?` | Tabs the task may act on; derived from `tabId` when missing. | #20 |
+| `TaskRecord` | `openedTabs?` | Tabs the task opened and has not closed (tab budget). | #20 |
+| `TaskRecord` | `activeMs?` | Running time summed over runs (time budget). | #20 |
+| `Settings.agent` | `maxModelCallsPerTask`, `maxTabsPerTask`, `maxTaskMinutes` | New limits; stored settings without them get defaults (150, 5, 30) via `mergeSettings`. | #20 |

@@ -209,6 +209,12 @@ Outstanding / known gaps:
   completion criteria), template library, editor.
 * Multi-tab orchestration, per-domain permission profiles, configurable
   autonomy budgets (max actions, max pages, time limits).
+  * ✅ Partial (#20): per-task tab ownership (start tab + opened tabs; other
+    tabs refused, tab list filtered, no sharing with unfinished tasks), a
+    `close_tab` tool, and per-task budgets for actions, model calls, running
+    minutes and open tabs (Settings → Agent limits). Per-domain permission
+    profiles, page-count budgets and workflow-level budgets remain open (#4,
+    #18, #19). See [SECURITY.md](SECURITY.md#tab-ownership-and-execution-budgets-20).
 * Workflow run history and export.
 
 ## Milestone 6 — Multi-model research orchestration (complete)

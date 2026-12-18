@@ -140,6 +140,36 @@ export function SettingsPage() {
               aria-label="Max decisions per step"
             />
           </Field>
+          <Field label="Max model calls per task" hint="The task pauses for you when reached.">
+            <Input
+              type="number"
+              min={10}
+              max={2000}
+              defaultValue={settings.agent.maxModelCallsPerTask}
+              onBlur={(e) => void updateSettings({ agent: { maxModelCallsPerTask: Number(e.target.value) } })}
+              aria-label="Max model calls per task"
+            />
+          </Field>
+          <Field label="Max open tabs per task" hint="Tabs the agent opened and has not closed.">
+            <Input
+              type="number"
+              min={1}
+              max={20}
+              defaultValue={settings.agent.maxTabsPerTask}
+              onBlur={(e) => void updateSettings({ agent: { maxTabsPerTask: Number(e.target.value) } })}
+              aria-label="Max open tabs per task"
+            />
+          </Field>
+          <Field label="Max running minutes per task" hint="Time waiting for you is not counted.">
+            <Input
+              type="number"
+              min={1}
+              max={240}
+              defaultValue={settings.agent.maxTaskMinutes}
+              onBlur={(e) => void updateSettings({ agent: { maxTaskMinutes: Number(e.target.value) } })}
+              aria-label="Max running minutes per task"
+            />
+          </Field>
         </div>
       </Card>
     </div>

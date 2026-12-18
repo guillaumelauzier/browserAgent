@@ -156,6 +156,34 @@ and `src/agent/tools/browserTools.ts`:
   uploads until the user checks Drive. Each upload and check is audited
   (RESEARCH.md §15).
 
+## Tab ownership and execution budgets (#20)
+
+Source: [`taskGuards.ts`](../src/agent/orchestrator/taskGuards.ts), enforced in
+[`ExecutionOrchestrator`](../src/agent/orchestrator/ExecutionOrchestrator.ts).
+
+* A task owns the tab it was started in and the tabs it opened. Switching to,
+  closing or acting on any other tab is refused before the browser layer is
+  called (`TAB_NOT_OWNED`, logged as `REFUSED`), so a model steered by page
+  text cannot operate the user's other tabs. Nothing runs, so nothing becomes
+  an uncertain operation.
+* `list_tabs` shows the model only owned tabs (URLs and titles of other tabs
+  are not sent to the provider).
+* A tab owned by an unfinished task (including paused, awaiting approval or
+  awaiting an answer) cannot be granted to a new task.
+* `close_tab` is available to the agent for its own tabs; closing a tab is
+  still a sensitive action that requires approval.
+* Budgets per task: actions, model calls, running minutes (time spent waiting
+  for the user's answer is excluded) and concurrently open self-opened tabs.
+  Budgets are checked before each decision and action, never mid-action. An
+  exhausted run budget pauses the task; Resume pauses again until the limit is
+  raised in Settings → Agent limits. A tab budget refuses only the extra
+  `openTab`.
+* Limits: a task started without a tab keeps the legacy behaviour for actions
+  without an explicit tab id (they go to the working tab). Time spent waiting
+  for an action approval inside a run is counted as running time. Ownership
+  is by Chrome tab id; ids are not stable across browser restarts, so a paused
+  task's ownership can refer to an unrelated tab after a restart.
+
 ## Website restrictions
 
 * Never bypass CAPTCHAs, paywalls, logins, rate limits or bot-detection. If one

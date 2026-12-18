@@ -23,6 +23,8 @@ export type ErrorCode =
   | 'AUTH_REQUIRED'
   | 'DATA_SOURCE_ERROR'
   | 'COLUMNS_CHANGED'
+  | 'TAB_NOT_OWNED'
+  | 'BUDGET_EXCEEDED'
   | 'NOT_FOUND'
   | 'INTERNAL';
 
