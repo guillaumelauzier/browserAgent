@@ -1,4 +1,5 @@
 import { AgentError } from '../../shared/types/results';
+import { isRedirect } from '../../security/credentials';
 import { createLogger } from '../../shared/logging/logger';
 import { SCOPES } from './GoogleAuth';
 import { columnLetter, quoteSheet, rowRange } from '../table/a1';
@@ -66,6 +67,8 @@ export class SheetsClient {
           headers: { authorization: `Bearer ${token}`, ...(init.body !== undefined && { 'content-type': 'application/json' }) },
           ...(init.body !== undefined && { body: JSON.stringify(init.body) }),
           signal: ctrl.signal,
+          // The token is for Google's API host only: never follow a redirect with it (#26).
+          redirect: 'manual',
         });
       } catch (e) {
         if (attempt < retries) {
@@ -76,6 +79,7 @@ export class SheetsClient {
       } finally {
         clearTimeout(timer);
       }
+      if (isRedirect(res)) throw new AgentError('DATA_SOURCE_ERROR', 'Google answered with a redirect; it was not followed and the sign-in was not sent elsewhere.', false);
       if (res.ok) return (await res.json()) as T;
       if (res.status === 401 && !authRetried) {
         authRetried = true;

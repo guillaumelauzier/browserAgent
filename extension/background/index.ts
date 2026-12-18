@@ -61,7 +61,7 @@ const researchProjects = new ResearchProjects(researchRepo, researchSessions);
 const researchDispatcher = new AssignmentDispatcher({
   repo: researchRepo,
   sessions: researchSessions,
-  adapters: { api: new ApiAdapter({ getKey: (id) => researchSessions.apiKey(id) }), manual: new ManualAdapter() },
+  adapters: { api: new ApiAdapter({ getKey: (id) => researchSessions.apiCredential(id) }), manual: new ManualAdapter() },
   onChange: (a) => researchOrchestrator.onAssignmentChange(a),
   mayStart: (a) => researchOrchestrator.mayStart(a),
 });
