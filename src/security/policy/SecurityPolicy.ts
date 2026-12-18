@@ -4,6 +4,7 @@ import type { DomainPolicySettings, ExecutionMode } from '../../shared/types/set
 import type { Initiator } from '../../shared/types/messages';
 import { domainMatches, hostnameOf, isRestrictedUrl } from '../../shared/util/url';
 import type { RiskAssessment, RiskLevel } from './types';
+import { classifyIcon, matchSensitiveEmoji, matchSensitiveLabel, normalizeLabel } from './sensitiveVocabulary';
 
 /**
  * Words that mark a control as consequential. Matched as whole words against the
@@ -104,9 +105,8 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
     case 'click': {
       if (t) {
         if (submitsForm(t)) raise('sensitive', 'Control submits a form.');
-        const desc = describeTarget(t);
-        const m = desc.match(SENSITIVE_RE);
-        if (m) raise('sensitive', `Control label suggests a consequential action ("${m[0]}").`);
+        const why = consequentialControl(t);
+        if (why) raise('sensitive', why);
       }
       break;
     }
@@ -126,6 +126,32 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
   const { level } = state;
   const requiresApproval = level === 'sensitive' || (level === 'low' && modeRequiresApproval(action, ctx));
   return { level, reasons, requiresApproval };
+}
+
+/** Symbols that label navigation and disclosure controls (pagination, close, expand, more). */
+const BENIGN_SYMBOLS = /^[\s‹›«»<>←→↑↓⟨⟩×✕✖✗+\-−…⋮⋯☰▾▴▸◂▼▲►◄|/]+$/u;
+
+/**
+ * Why clicking `t` may be consequential (#25), or undefined: the English
+ * word list, then any-language labels and emoji, then, for controls without
+ * a readable label, their icon. A button with neither a label nor a
+ * recognisable icon is unknown and needs approval; a plain link is not.
+ */
+function consequentialControl(t: ResolvedElement): string | undefined {
+  const desc = describeTarget(t);
+  const en = desc.match(SENSITIVE_RE);
+  if (en) return `Control label suggests a consequential action ("${en[0]}").`;
+  const word = matchSensitiveLabel(desc) ?? matchSensitiveEmoji(desc);
+  if (word) return `Control label suggests a consequential action ("${word.word}", ${word.category}).`;
+  const label = normalizeLabel(desc);
+  // An icon-font ligature ("shopping_cart") is the icon, not a label.
+  const ligature = !!label && !!t.icon && normalizeLabel(t.icon).includes(label);
+  if (!ligature && /[\p{L}\p{N}]/u.test(label)) return undefined; // labelled, and nothing consequential in it
+  const icon = classifyIcon(t.icon);
+  if (icon.kind === 'sensitive') return `Icon-only control looks consequential (icon "${icon.token}", ${icon.category}).`;
+  if (icon.kind === 'benign' || (desc.trim() && BENIGN_SYMBOLS.test(desc))) return undefined;
+  if (t.tag === 'a' && t.href && !/^javascript:/i.test(t.href)) return undefined; // navigation, checked on arrival
+  return 'Control has no label or icon the agent can check; it may be consequential.';
 }
 
 /** Mode-based approval for low-risk actions proposed by the agent or a workflow. */

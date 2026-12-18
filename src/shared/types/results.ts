@@ -62,6 +62,8 @@ export interface ResolvedElement {
   inForm?: boolean;
   /** Sensitive input category (password, one-time-code, payment card). */
   sensitiveField?: 'password' | 'otp' | 'payment';
+  /** Icon hints of a control (class names, SVG titles, sprite ids, image names), for risk checks of icon-only controls (#25). */
+  icon?: string;
 }
 
 export type VerificationStatus =
