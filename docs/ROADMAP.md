@@ -199,7 +199,7 @@ Outstanding / known gaps:
   autonomy budgets (max actions, max pages, time limits).
 * Workflow run history and export.
 
-## Milestone 6 — Multi-model research orchestration (in progress)
+## Milestone 6 — Multi-model research orchestration (complete)
 
 API-first design: a coordinator model hands research questions to researcher
 models through their official APIs, or through a manual relay via the
@@ -260,6 +260,7 @@ configured conversation URL. Design, data model, limitations and phases are in
   back. An unclear result is held as "Result unknown" until the user checks
   Drive for the upload's key. Every upload and check is audited. Tests: 14
   integration tests and an end-to-end publish against a mock Drive.
+* Report: [MILESTONE-6-REPORT.md](MILESTONE-6-REPORT.md).
 
 ## Technical risks
 

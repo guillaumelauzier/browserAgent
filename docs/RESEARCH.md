@@ -1,8 +1,7 @@
 # Milestone 6: multi-model research orchestration (design)
 
-Status: design approved (API-first); phases 6.1 (session registry), 6.2
-(storage and delegation parser), 6.3 (adapters and dispatch), 6.4 (research
-rounds), 6.5 (pause, budget) and 6.7 (Research page) built. The other phases are planned below.
+Status: complete. All phases (6.1–6.8) are built; see
+[MILESTONE-6-REPORT.md](MILESTONE-6-REPORT.md) for the summary and open issues.
 
 ## 1. Decision: API-first
 
