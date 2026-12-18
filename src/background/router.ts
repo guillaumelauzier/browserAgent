@@ -5,6 +5,7 @@ import type { AuditLog } from '../security/audit/AuditLog';
 import type { SettingsStore } from '../storage/settings/SettingsStore';
 import type { EventHub } from './EventHub';
 import type { FrameAccessTracker } from '../browser/frames/FrameReader';
+import type { LookStore } from '../vision/LookStore';
 import type { ExecutionOrchestrator } from '../agent/orchestrator/ExecutionOrchestrator';
 import type { ProviderStore } from '../agent/providers/ProviderStore';
 import { createProvider, testProvider } from '../agent/providers/providerFactory';
@@ -26,6 +27,8 @@ export interface RouterDeps {
   data: DataDeps;
   research: ResearchDeps;
   frameAccess?: FrameAccessTracker;
+  /** Screenshots last shown to the model, per task (memory only). */
+  looks?: LookStore;
   loop: LoopDeps;
 }
 
@@ -52,6 +55,8 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
       return d.settings.get();
     case 'updateSettings': {
       const s = await d.settings.update(req.patch);
+      // Withdrawing screenshot consent also drops the screenshots kept for display.
+      if (!s.privacy.allowExternalModelScreenshots) d.looks?.clear();
       d.hub.emit({ type: 'settingsChanged', settings: s });
       return s;
     }
@@ -86,7 +91,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
       return d.orchestrator.get(req.id);
     case 'deleteTask':
       await d.orchestrator.remove(req.id);
+      d.looks?.forget(req.id);
       return true;
+    case 'getLastLook':
+      return d.looks?.get(req.taskId) ?? null;
     case 'getProvider':
       return d.providers.view();
     case 'updateProvider':

@@ -33,6 +33,7 @@ import { GoogleAuth, type IdentityApi, type TokenStrategy } from '../../src/inte
 import { DRIVE_ENDPOINTS, DriveClient } from '../../src/integrations/google-drive/DriveClient';
 import { OffscreenAnnotator } from '../../src/vision/annotate';
 import { PageVisualizer } from '../../src/vision/PageVisualizer';
+import { LookStore } from '../../src/vision/LookStore';
 import { ReportPublisher } from '../../src/research/ReportPublisher';
 import { IndexedDbLoopRepository } from '../../src/research/loop/LoopRepository';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
@@ -99,6 +100,8 @@ const controller = new BrowserController({
 });
 
 const providers = new ProviderStore(chromeLocalArea());
+// The last screenshot shown to the model per task, for the panel's "what the model saw" (memory only).
+const looks = new LookStore();
 const pageVisualizer = new PageVisualizer({ executeAction: (action) => controller.executeAction(action, { initiator: 'agent' }), annotator: new OffscreenAnnotator() });
 const orchestrator = new ExecutionOrchestrator({
   repo: new IndexedDbTaskRepository(getDb),
@@ -111,6 +114,7 @@ const orchestrator = new ExecutionOrchestrator({
   // Milestone 4: set-of-marks screenshots, offered only with consent and a vision-capable model.
   look: (tabId) => pageVisualizer.look(tabId),
   visionCapable: async () => (await providers.getConfig()).supportsVision,
+  onLook: (taskId, look) => looks.record(taskId, look),
 });
 // Tasks that were running when the worker was last terminated become paused (never auto-restarted).
 void orchestrator.recover().catch((e: unknown) => log.error('task recovery failed', { error: String(e) }));
@@ -261,7 +265,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google } }).then(sendResponse);
   return true;
 });
 

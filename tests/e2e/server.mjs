@@ -93,6 +93,12 @@ function decide(body) {
     }
     return toolReply('step_done', { evidence: 'Clicked the gear icon; the page says Settings opened.' });
   }
+  if (goal.includes('SEECANVAS')) {
+    // Phase 4.4: what proves the step is only visible in the image, so it answers from the screenshot.
+    if (!image) return tools.includes('look_at_page') ? toolReply('look_at_page', { reason: 'The squares are drawn on a canvas.' }) : toolReply('give_up', { reason: 'look_at_page not offered' });
+    lastVisionImage = { image, text: last };
+    return /from_screenshot/.test(last) ? toolReply('step_done', { evidence: 'A red square is drawn at the top left of the canvas.', from_screenshot: true }) : toolReply('give_up', { reason: 'from_screenshot not explained' });
+  }
   if (goal.includes('FRAMELOOK')) {
     // Looks at a page with frames, keeps what it received, and finishes.
     if (!image) return tools.includes('look_at_page') ? toolReply('look_at_page', { reason: 'See the embedded frames.' }) : toolReply('give_up', { reason: 'look_at_page not offered' });

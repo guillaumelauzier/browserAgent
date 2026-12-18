@@ -147,6 +147,43 @@ test.describe('Visual intelligence (real extension, real capture, mock vision mo
     expect(entry).toMatchObject({ risk: 'sensitive', outcome: 'success', verification: 'verified' });
   });
 
+  test('a visual check: the model judges a canvas from its screenshot, and the panel shows what it saw', async ({ send, openFixture, panel }) => {
+    await send({ type: 'updateProvider', patch: { baseUrl: `${FIXTURE}/v1`, model: 'mock-model', apiKey: 'test-key-0000', supportsVision: true } });
+    await send({ type: 'updateSettings', patch: { privacy: { allowExternalModelText: true, allowExternalModelScreenshots: true }, executionMode: 'autonomous' } });
+    const { page, tabId } = await openFixture('/canvas.html');
+    await panel.getByRole('tab', { name: 'Agent' }).click();
+    await page.bringToFront();
+
+    const started = await send<TaskRecord>({ type: 'startTask', instruction: 'SEECANVAS: check that the red square is drawn', tabId });
+    const id = started.ok ? started.data.id : '';
+    await expect
+      .poll(async () => {
+        const r = await send<TaskRecord>({ type: 'getTask', id });
+        return r.ok ? r.data.status : 'error';
+      }, { timeout: 30_000 })
+      .toBe('completed');
+
+    // Logged as the model's reading of the image, not as a page verification.
+    const task = await send<TaskRecord>({ type: 'getTask', id });
+    const visual = task.ok ? task.data.log.filter((e) => e.visual) : [];
+    expect(visual.map((e) => e.text)).toEqual([expect.stringMatching(/^Step done \(visual check, judged from the screenshot of http:\/\/127\.0\.0\.1:\d+\/canvas\.html\): A red square/)]);
+    // The image is never stored with the task.
+    expect(JSON.stringify(task)).not.toContain('data:image');
+
+    // The panel shows the badge, and on request the exact image the model received (kept in memory only).
+    await expect(panel.getByTestId('visual-check')).toBeVisible({ timeout: 10_000 });
+    await panel.getByTestId('show-look').click();
+    const img = panel.getByTestId('look-view').locator('img');
+    await expect(img).toBeVisible();
+    const sent = (await (await page.request.get(`${FIXTURE}/mock-vision/last`)).json()) as { image: string };
+    expect(await img.getAttribute('src')).toBe(sent.image);
+
+    // Withdrawing screenshot consent drops it.
+    await send({ type: 'updateSettings', patch: { privacy: { allowExternalModelScreenshots: false } } });
+    const gone = await send<unknown>({ type: 'getLastLook', taskId: id });
+    expect(gone).toEqual({ ok: true, data: null });
+  });
+
   test('frames in a screenshot: read frames are shown with their fields masked; frames not read are blacked out', async ({ send, exec, openFixture }) => {
     await send({ type: 'updateProvider', patch: { baseUrl: `${FIXTURE}/v1`, model: 'mock-model', apiKey: 'test-key-0000', supportsVision: true } });
     // The "ad" frame's site is on the blocklist, so it is not read.

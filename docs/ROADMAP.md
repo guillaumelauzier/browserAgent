@@ -195,7 +195,7 @@ Outstanding / known gaps:
 * A job cannot be paused while it is planning (Stop works). Rejecting the plan
   stops the job.
 
-## Milestone 4 — Visual intelligence (in progress)
+## Milestone 4 — Visual intelligence ✅
 
 Design: [VISION.md](VISION.md). Vision helps the agent choose; actions still
 go through the DOM by ref.
@@ -229,8 +229,17 @@ go through the DOM by ref.
   * Unread frames, same-origin included, are blacked out in screenshots.
   * The panel offers access to frames from sites the user hasn't allowed.
   * Tests: 13 unit, 7 integration, 4 end-to-end on three origins.
-* Planned: 4.4 visual checks. CDP and a local OCR engine are
-  deferred (see VISION.md §1).
+* ✅ **4.4 Visual checks**: `step_done` and `evaluate_condition` can cite
+  the screenshot attached to the same decision (`from_screenshot`).
+  * Such claims are logged as the model's judgement, with a "Visual check"
+    badge, never as a page verification.
+  * They can only stand in for an action whose change the page did not
+    show, never for one that failed.
+  * Point clicks now count as actions with side effects.
+  * The panel shows the last screenshot sent for a task. It is kept in
+    memory only and dropped when screenshot sharing is turned off.
+  * Tests: 3 unit, 5 integration, 1 end-to-end.
+* Deferred: CDP and a local OCR engine (see VISION.md §1).
 
 Delivered so far (#17, not yet wired into an action): `src/vision/screenshotFrame.ts`
 reads the image size from the PNG/JPEG header (`ScreenshotController` now

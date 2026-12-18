@@ -66,6 +66,11 @@ export const CLICK_AT_TOOL: ToolDefinition = tool(
   ['x', 'y', 'description'],
 );
 
+const FROM_SCREENSHOT = {
+  type: 'boolean',
+  description: 'true only when your evidence is what you see in the screenshot attached to this message (a visual check). It is logged as your reading of the image.',
+};
+
 const READ_ONLY_TOOL_NAMES = new Set(['scroll', 'extract_text', 'wait_for_text', 'list_tabs']);
 
 export const CONTROL_TOOLS: ToolDefinition[] = [
@@ -75,7 +80,12 @@ export const CONTROL_TOOLS: ToolDefinition[] = [
     { key: str('Variable name (letters, digits, underscore).'), value: { description: 'Any JSON value.' } },
     ['key', 'value'],
   ),
-  tool('step_done', 'Declare the current step complete. Cite concrete evidence from the page or action results.', { evidence: str('What you observed that proves the step is done.') }, ['evidence']),
+  tool(
+    'step_done',
+    'Declare the current step complete. Cite concrete evidence from the page or action results.',
+    { evidence: str('What you observed that proves the step is done.'), from_screenshot: FROM_SCREENSHOT },
+    ['evidence'],
+  ),
   tool('ask_user', 'Pause and ask the user a question (missing information, a login or CAPTCHA, a judgement call).', { question: str('A clear question for the user.') }, ['question']),
   tool('give_up', 'Stop working on this step because it cannot be completed.', { reason: str('Why it cannot be completed.') }, ['reason']),
 ];
@@ -83,7 +93,7 @@ export const CONTROL_TOOLS: ToolDefinition[] = [
 export const CONDITION_TOOL: ToolDefinition = tool(
   'evaluate_condition',
   'Report whether the condition holds, with evidence.',
-  { result: { type: 'boolean' }, evidence: str('What you observed.') },
+  { result: { type: 'boolean' }, evidence: str('What you observed.'), from_screenshot: FROM_SCREENSHOT },
   ['result', 'evidence'],
 );
 
@@ -234,11 +244,11 @@ export function parseDecision(call: ToolCall, allowed: readonly ToolDefinition[]
       return { kind: 'remember', key, value: a.value };
     }
     case 'step_done':
-      return { kind: 'step_done', evidence: reqString(a, 'evidence', 2000) };
+      return { kind: 'step_done', evidence: reqString(a, 'evidence', 2000), ...(optBool(a, 'from_screenshot') && { visual: true as const }) };
     case 'evaluate_condition': {
       const result = optBool(a, 'result');
       if (result === undefined) throw new ToolArgumentError('"result" is required.');
-      return { kind: 'condition_result', result, evidence: reqString(a, 'evidence', 2000) };
+      return { kind: 'condition_result', result, evidence: reqString(a, 'evidence', 2000), ...(optBool(a, 'from_screenshot') && { visual: true as const }) };
     }
     case 'ask_user':
       return { kind: 'ask_user', question: reqString(a, 'question', 2000) };

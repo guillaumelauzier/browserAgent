@@ -312,6 +312,56 @@ requested automatically.
 * `about:blank` and `srcdoc` frames aren't injected, so they count as
   restricted and are masked.
 
+## 5b. Phase 4.4: visual checks
+
+Some outcomes appear only in pixels: a canvas that repaints, a chart, an
+icon that changes state. The page check then reports
+`no_observable_change`, and before 4.4 the agent could only insist (the
+second `step_done` was accepted as UNVERIFIED) or give up.
+
+### The model may cite a screenshot
+
+`step_done` and `evaluate_condition` take an optional
+`from_screenshot: true`, meaning "my evidence is what I see in the
+screenshot attached to this decision". The prompt explains it only in the
+decision that carries an image.
+
+* The claim is accepted only when a screenshot is attached to that same
+  decision. A look is always its own decision, and the image is shown only
+  with the next one, so that screenshot was taken after the step's last
+  action, of the same URL (a changed page drops the image). Otherwise it is
+  refused, and the model is told to call `look_at_page` first.
+* For `step_done`, the screenshot can stand in for one thing only: an
+  action with side effects whose change the page did not show
+  (`no_observable_change`). Failed actions, failed verifications and empty
+  evidence are still rejected.
+* It is recorded as **the model's reading**, never as a page check: the
+  log entry says "Step done (visual check, judged from the screenshot of
+  <url>): <evidence>" (or "Yes/No (visual check…)" for conditions), carries
+  `visual: true`, and the panel shows a "Visual check" badge on it. Actions
+  keep their own verification status; nothing counts as verified because
+  of an image.
+
+Point clicks (`clickAt`) were also added to the list of actions with side
+effects. Before this, a point click with no observable change could be
+followed by a step_done that was accepted at once. That gap was introduced
+in 4.2.
+
+### What the model saw
+
+The panel can show the last screenshot sent to the model for a task.
+
+* The orchestrator reports each screenshot it actually attaches
+  (`onLook`), and the "screenshot sent" log entry is marked `look: true`.
+* The background keeps the last one per task in a `LookStore`: in memory,
+  for the five most recent tasks. Screenshots are never written to storage
+  or into the task record.
+* Below the last "screenshot sent" entry, **Show what the model saw**
+  fetches it (`getLastLook`) and shows the image with its URL, time, mark
+  count and what was blacked out.
+* It is gone after a service worker restart, when the task is deleted, or
+  when screenshot sharing is turned off. The panel says so.
+
 ## 6. Phases
 
 | Phase | Scope | Status |
@@ -319,7 +369,7 @@ requested automatically.
 | 4.1 | Set-of-marks screenshots: capture with a consistency check, masking, annotation, `look_at_page` tool, consent and capability gating | ✅ |
 | 4.2 | Point actions for content without DOM elements (canvas): `click_at` on a point the model reads from a look. Every point action needs approval, as a sensitive action, with a before/after screenshot comparison as verification; no CDP unless synthetic events prove insufficient | ✅ |
 | 4.3 | Frames: snapshot and act inside same-origin frames, and cross-origin frames whose origin the user granted, with frame-qualified refs | ✅ |
-| 4.4 | Visual checks: let `step_done` evidence and condition steps cite a look, and show the user the last screenshot sent (kept only in memory) | planned |
+| 4.4 | Visual checks: let `step_done` evidence and condition steps cite a look, and show the user the last screenshot sent (kept only in memory) | ✅ |
 
 ## 7. Tests
 
@@ -419,3 +469,28 @@ requested automatically.
     is visible.
   * The widget's button is visible and labelled `f…:e…`.
   * The blocked frame is black.
+
+### 4.4
+
+* `tests/unit/agent-reasoning.test.ts` (+1): point clicks are side
+  effects; a visual check waives only `no_observable_change`, never a
+  failure or empty evidence.
+* `tests/unit/agent-tools.test.ts`: `from_screenshot` is parsed on both
+  tools.
+* `tests/unit/look-store.test.ts` (1): last look per task, recency cap,
+  forget, clear.
+* `tests/integration/vision.test.ts` (+5):
+  * a canvas click with no observable change is accepted after a fresh
+    look, logged as a visual check, and the image is kept in the store but
+    not in the task;
+  * without the flag, the same step is not accepted on the first claim;
+  * the flag is refused without a screenshot in the same decision;
+  * a failed action is never waived;
+  * a condition answered from a screenshot is logged as a visual check.
+* `tests/e2e/vision.spec.ts` (+1), on the real extension: the mock model
+  looks at a canvas and answers with `from_screenshot`.
+  * The log holds one visual-check entry and no image.
+  * The panel shows the badge.
+  * "Show what the model saw" displays exactly the image the model
+    received.
+  * Turning screenshot sharing off drops it.

@@ -1,6 +1,6 @@
 # Architecture — Browser Intelligence Agent
 
-Status: M0–M3 and M6 implementations exist; historical test evidence is recorded in ROADMAP.md and MILESTONE-6-REPORT.md. M4/M5 remain interface-only. See AUDIT.md for current verification status.
+Status: M0–M4 and M6 implementations exist; historical test evidence is recorded in ROADMAP.md and MILESTONE-6-REPORT.md. M5 remains interface-only (M4 OCR and CDP are deferred). See AUDIT.md for current verification status.
 This document is the source of truth for module boundaries. If code and this
 document disagree, fix one of them in the same change.
 
@@ -130,7 +130,7 @@ src/
     indexeddb/db.ts                   (tiny promise wrapper, no deps)
     settings/SettingsStore.ts         (chrome.storage.local)
   agent/             interpreter, planner, selector, context, tools, verifier, recovery, orchestrator, providers
-  vision/      (M4)  marks (set-of-marks planning), annotate (OffscreenCanvas), PageVisualizer (masked capture), points + PointProbe (click_at preview and pixel verification); OcrProvider interface
+  vision/      (M4)  marks (set-of-marks planning), annotate (OffscreenCanvas), PageVisualizer (masked capture), points + PointProbe (click_at preview and pixel verification), LookStore (M4.4: last screenshot shown to the model, memory only); OcrProvider interface
   workflows/   (M5)  interfaces: WorkflowDefinition, WorkflowEngine
   integrations/google-sheets   GoogleAuth (token strategies), SheetsClient, GoogleSheetTable
   integrations/google-drive    DriveClient (drive.file: account, app-property search, folder, multipart upload)

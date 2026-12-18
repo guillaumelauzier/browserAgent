@@ -36,6 +36,8 @@ export interface OrchestratorDeps {
   look?: (tabId?: number) => Promise<PageLook>;
   /** Whether the configured model accepts images. */
   visionCapable?: () => Promise<boolean>;
+  /** Called with each screenshot actually shown to the model, so the panel can show it (kept in memory only). */
+  onLook?: (taskId: string, look: PageLook) => void;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
 }
@@ -528,6 +530,11 @@ export class ExecutionOrchestrator {
         if (ctx.page && ctx.page.url === pendingLook.url) {
           ctx.screenshot = { image: pendingLook.image, url: pendingLook.url, refs: pendingLook.refs, maskedFields: pendingLook.maskedFields, maskedFrames: pendingLook.maskedFrames, width: pendingLook.width, height: pendingLook.height };
           shownLook = pendingLook;
+          try {
+            this.d.onLook?.(task.id, pendingLook);
+          } catch {
+            // display only
+          }
         } else {
           const note = 'The page changed after look_at_page, so its screenshot was not shown.';
           notes.push(note);
@@ -562,6 +569,7 @@ export class ExecutionOrchestrator {
             pendingLook = await this.d.look(task.tabId);
             const hidden = [pendingLook.maskedFields && `${pendingLook.maskedFields} sensitive field(s)`, pendingLook.maskedFrames && `${pendingLook.maskedFrames} embedded frame(s)`].filter(Boolean).join(' and ');
             this.addLog(task, 'info', `Screenshot of the visible page sent to the model with the next decision: ${pendingLook.refs.length} element(s) marked${hidden ? `; ${hidden} blacked out` : ''}.`, key);
+            task.log[task.log.length - 1]!.look = true;
           } catch (e) {
             const msg = e instanceof Error ? e.message : String(e);
             notes.push(`look_at_page failed: ${msg}`);
@@ -581,17 +589,33 @@ export class ExecutionOrchestrator {
         case 'give_up':
           await this.waitForUser(task, `I could not complete "${description}": ${decision.reason} Reply with guidance to try again, or stop the task.`);
           continue;
-        case 'condition_result':
-          if (kind === 'condition') {
-            this.addLog(task, 'thought', `${decision.result ? 'Yes' : 'No'}: ${decision.evidence}`, key);
-            return decision.result;
+        case 'condition_result': {
+          if (kind !== 'condition') {
+            notes.push('evaluate_condition is only for condition steps.');
+            continue;
           }
-          notes.push('evaluate_condition is only for condition steps.');
-          continue;
+          const refusedVisual = decision.visual && visualRefusal(shownLook);
+          if (refusedVisual) {
+            notes.push(refusedVisual);
+            this.addLog(task, 'thought', `Visual check refused: ${refusedVisual}`, key);
+            continue;
+          }
+          if (decision.visual) this.addVisualLog(task, `${decision.result ? 'Yes' : 'No'} (visual check, judged from the screenshot of ${shownLook!.url}): ${decision.evidence}`, key);
+          else this.addLog(task, 'thought', `${decision.result ? 'Yes' : 'No'}: ${decision.evidence}`, key);
+          return decision.result;
+        }
         case 'step_done': {
-          const verdict = this.verifier.verifyStep(decision.evidence, stepResults);
+          const refusedVisual = decision.visual && visualRefusal(shownLook);
+          if (refusedVisual) {
+            notes.push(refusedVisual);
+            this.addLog(task, 'thought', `Visual check refused: ${refusedVisual}`, key);
+            continue;
+          }
+          // A look is always its own decision, so a screenshot shown now was taken after the step's last action.
+          const verdict = this.verifier.verifyStep(decision.evidence, stepResults, { visual: !!decision.visual });
           if (verdict.satisfied) {
-            this.addLog(task, 'thought', `Step done: ${decision.evidence}`, key);
+            if (decision.visual) this.addVisualLog(task, `Step done (visual check, judged from the screenshot of ${shownLook!.url}): ${decision.evidence}`, key);
+            else this.addLog(task, 'thought', `Step done: ${decision.evidence}`, key);
             return true;
           }
           if (rejectedDone && actionsSinceReject === 0) {
@@ -735,6 +759,11 @@ export class ExecutionOrchestrator {
 
   /* ------------------------------------------------------------ */
 
+  /** The model's reading of a screenshot: logged as its judgement, never as a page verification. */
+  private addVisualLog(task: TaskRecord, text: string, stepKey: string): void {
+    task.log.push({ at: this.now(), kind: 'thought', text, stepKey, visual: true });
+  }
+
   private addLog(task: TaskRecord, kind: AgentLogEntry['kind'], text: string, stepKey?: string): void {
     const e: AgentLogEntry = { at: this.now(), kind, text };
     if (stepKey) e.stepKey = stepKey;
@@ -794,6 +823,12 @@ function historyLine(e: AgentLogEntry): string {
     default:
       return `${step}${e.text}`;
   }
+}
+
+/** Why a from_screenshot claim cannot be accepted now, or undefined when it can. */
+function visualRefusal(look: PageLook | undefined): string | undefined {
+  if (!look) return 'from_screenshot needs a screenshot attached to this same decision. Call look_at_page first, then decide.';
+  return undefined;
 }
 
 /**

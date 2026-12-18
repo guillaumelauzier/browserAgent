@@ -108,7 +108,7 @@ function TaskCard({ task, onError }: { task: TaskRecord; onError: (m: string) =>
       )}
 
       <Card title="Activity">
-        <TaskLog entries={task.log} />
+        <TaskLog entries={task.log} taskId={task.id} />
       </Card>
     </>
   );

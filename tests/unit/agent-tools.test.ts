@@ -23,6 +23,9 @@ describe('parseDecision', () => {
     expect(parseDecision(call('remember', { key: 'price', value: 12 }), act)).toEqual({ kind: 'remember', key: 'price', value: 12 });
     expect(parseDecision(call('step_done', { evidence: 'Counter shows 3' }), act)).toEqual({ kind: 'step_done', evidence: 'Counter shows 3' });
     expect(parseDecision(call('evaluate_condition', { result: false, evidence: 'no banner' }), cond)).toEqual({ kind: 'condition_result', result: false, evidence: 'no banner' });
+    expect(parseDecision(call('step_done', { evidence: 'Pause icon', from_screenshot: true }), act)).toEqual({ kind: 'step_done', evidence: 'Pause icon', visual: true });
+    expect(parseDecision(call('step_done', { evidence: 'x', from_screenshot: false }), act)).toEqual({ kind: 'step_done', evidence: 'x' });
+    expect(parseDecision(call('evaluate_condition', { result: true, evidence: 'banner', from_screenshot: true }), cond)).toEqual({ kind: 'condition_result', result: true, evidence: 'banner', visual: true });
   });
 
   it('rejects bad refs, bad JSON, unknown and unavailable tools', () => {

@@ -104,7 +104,7 @@ and `src/agent/tools/browserTools.ts`:
 * Screenshots are sent only with their own consent toggle
   (`privacy.allowExternalModelScreenshots`, off by default) and only to a
   model marked as accepting images. They cover the visible viewport and are
-  attached to one model call, never stored. Password, one-time-code and
+  attached to one model call, never stored (the panel can show the last one from memory). Password, one-time-code and
   payment fields, including those inside frames that were read, are
   blacked out before sending. So is every frame that was not read,
   same-origin or not. If the page changes during capture, or its sensitive fields can't
@@ -118,6 +118,14 @@ and `src/agent/tools/browserTools.ts`:
     screenshot.
   * Before/after pixel samples stay in the service worker and are
     discarded ([VISION.md](VISION.md) §4).
+* Visual checks (`from_screenshot`) are recorded as the model's reading of
+  an image, never as verification. They are accepted only with a
+  screenshot taken after the step's last action, and they never excuse a
+  failed action.
+  * The last screenshot sent per task is kept in service-worker memory
+    (five tasks at most) so the user can see what the model judged.
+  * It is never stored, and it is dropped when the task is deleted or
+    screenshot sharing is turned off ([VISION.md](VISION.md) §5b).
 * Embedded frames ([VISION.md](VISION.md) §5):
   * They are read only when the user granted their site. Chrome skips
     other frames when injecting, and the panel offers the grant as a click.

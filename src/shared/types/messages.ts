@@ -10,6 +10,7 @@ import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/
 import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../jobs/types';
 import type { LoopAgent, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
 import type { PublicationFolder, PublicationFormat, PublishPreview, ResearchArtifact, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView } from '../../research/types';
+import type { ShownLook } from '../../vision/LookStore';
 
 export type LocalTableSummary = Pick<LocalTableRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'> & { rows: number; columns: number };
 
@@ -42,6 +43,8 @@ export type UiRequest =
   | { type: 'listTasks'; limit?: number }
   | { type: 'getTask'; id: string }
   | { type: 'deleteTask'; id: string }
+  /** The screenshot last shown to the model for a task (memory only; null when none is kept). */
+  | { type: 'getLastLook'; taskId: string }
   | { type: 'getProvider' }
   | { type: 'updateProvider'; patch: ProviderConfigPatch }
   | { type: 'testProvider' }
@@ -133,6 +136,7 @@ export interface UiResponseMap {
   listTasks: TaskRecord[];
   getTask: TaskRecord;
   deleteTask: true;
+  getLastLook: ShownLook | null;
   getProvider: ProviderConfigView;
   updateProvider: ProviderConfigView;
   testProvider: { latencyMs: number; reply: string };

@@ -129,6 +129,10 @@ export interface AgentLogEntry {
   stepKey?: string;
   /** For results: whether the action executed and what was observed. */
   outcome?: { success: boolean; verification: VerificationStatus; errorCode?: string };
+  /** A screenshot was sent to the model (M4). The image itself is kept in memory only (LookStore). */
+  look?: true;
+  /** A judgement the model made from a screenshot (visual check, M4 phase 4.4): its reading, not a page verification. */
+  visual?: true;
 }
 
 export interface InFlightAction {
@@ -214,8 +218,8 @@ export interface AgentContext {
 export type AgentDecision =
   | { kind: 'action'; action: BrowserAction; reason?: string }
   | { kind: 'remember'; key: string; value: unknown }
-  | { kind: 'step_done'; evidence: string }
-  | { kind: 'condition_result'; result: boolean; evidence: string }
+  | { kind: 'step_done'; evidence: string; visual?: true }
+  | { kind: 'condition_result'; result: boolean; evidence: string; visual?: true }
   | { kind: 'ask_user'; question: string }
   | { kind: 'give_up'; reason: string }
   /** Take a set-of-marks screenshot for the next decision (Milestone 4). */

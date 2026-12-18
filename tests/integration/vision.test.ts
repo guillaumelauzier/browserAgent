@@ -8,6 +8,7 @@ import { DEFAULT_SETTINGS, mergeSettings, type Settings, type SettingsPatch } fr
 import type { ImageAnnotator } from '../../src/vision/annotate';
 import { PageVisualizer, type PageLook } from '../../src/vision/PageVisualizer';
 import { el, fail, ok } from '../agent/helpers';
+import { LookStore } from '../../src/vision/LookStore';
 
 function snap(p: Partial<PageSnapshot> = {}): PageSnapshot {
   return {
@@ -100,27 +101,32 @@ const reply = (name: string, args: Record<string, unknown> = {}): CompletionResp
 
 class Model implements ModelProvider {
   actorRequests: CompletionRequest[] = [];
+  plan?: unknown[];
   constructor(public actor: ((req: CompletionRequest) => CompletionResponse)[]) {}
   async complete(req: CompletionRequest): Promise<CompletionResponse> {
     const names = (req.tools ?? []).map((t) => t.name);
     if (names.includes('submit_task')) return reply('submit_task', { goal: 'Open settings', inputs: {}, constraints: [], success_criteria: [] });
-    if (names.includes('submit_plan')) return reply('submit_plan', { steps: [{ id: 's1', kind: 'subgoal', description: 'Open settings' }] });
+    if (names.includes('submit_plan')) return reply('submit_plan', { steps: this.plan ?? [{ id: 's1', kind: 'subgoal', description: 'Open settings' }] });
     if (!names.length) return { finishReason: 'stop', message: { role: 'assistant', content: 'Summary.' } };
     this.actorRequests.push(req);
     return (this.actor.shift() ?? (() => reply('give_up', { reason: 'script exhausted' })))(req);
   }
 }
 
-function orchestrator(model: Model, o: { settings?: SettingsPatch; capable?: boolean; look?: () => Promise<PageLook>; url?: () => string } = {}) {
+function orchestrator(
+  model: Model,
+  o: { settings?: SettingsPatch; capable?: boolean; look?: () => Promise<PageLook>; url?: () => string; verification?: ActionResult['verification']['status']; plan?: unknown[] } = {},
+) {
   let settings: Settings = mergeSettings(DEFAULT_SETTINGS, { executionMode: 'autonomous', privacy: { allowExternalModelText: true, allowExternalModelScreenshots: true }, ...o.settings });
   const looks: (number | undefined)[] = [];
   const actions: BrowserAction[] = [];
+  const store = new LookStore();
   const orch = new ExecutionOrchestrator({
     repo: new MemoryTaskRepository(),
     executeAction: async (a) => {
       if (a.type === 'snapshot') return ok(a, 'not_applicable', snap({ url: o.url?.() ?? 'https://site.test/' }));
       actions.push(a);
-      return ok(a);
+      return o.verification ? ok(a, o.verification) : ok(a);
     },
     getProvider: async () => model,
     getSettings: async () => settings,
@@ -134,9 +140,11 @@ function orchestrator(model: Model, o: { settings?: SettingsPatch; capable?: boo
       return o.look ? o.look() : LOOK;
     },
     visionCapable: async () => o.capable ?? true,
+    onLook: (taskId, look) => store.record(taskId, look),
   });
   return {
     orch,
+    store,
     looks,
     actions,
     setSettings: (p: SettingsPatch) => (settings = mergeSettings(settings, p)),
@@ -278,5 +286,69 @@ describe('click_at in the agent', () => {
     expect(o.actions).toEqual([]);
     expect(JSON.stringify(m.actorRequests[2]!.messages.at(-1)!.content)).toContain('blacked-out area');
     expect(t.log.some((e) => e.kind === 'thought' && /Point click refused/.test(e.text))).toBe(true);
+  });
+});
+
+describe('visual checks (from_screenshot)', () => {
+  const canvasClick = () => reply('click_at', { x: 640, y: 512, description: 'the play button on the canvas' });
+
+  it('accepts a step the page could not confirm when the model saw it in a screenshot taken after the action', async () => {
+    const m = new Model([
+      () => reply('look_at_page'),
+      canvasClick,
+      () => reply('look_at_page'),
+      () => reply('step_done', { evidence: 'The canvas now shows a pause icon.', from_screenshot: true }),
+    ]);
+    const o = orchestrator(m, { verification: 'no_observable_change' });
+    const t = await o.run();
+    expect(t.status).toBe('completed');
+    const done = t.log.find((e) => e.visual);
+    expect(done).toMatchObject({ kind: 'thought', visual: true });
+    expect(done!.text).toBe('Step done (visual check, judged from the screenshot of https://site.test/): The canvas now shows a pause icon.');
+    // Both screenshots are marked in the log, and the last one is kept in memory for the panel, never in the task.
+    expect(t.log.filter((e) => e.look)).toHaveLength(2);
+    expect(o.store.get(t.id)).toMatchObject({ taskId: t.id, image: LOOK.image, url: LOOK.url, marked: 1, maskedFields: 1 });
+    expect(JSON.stringify(t)).not.toContain('SHOT');
+  });
+
+  it('without the flag, a point click with no observable change is not accepted on the first claim', async () => {
+    const m = new Model([() => reply('look_at_page'), canvasClick, () => reply('step_done', { evidence: 'Clicked.' }), (req) => reply('give_up', { reason: JSON.stringify(req.messages.at(-1)!.content).includes('not accepted') ? 'rejected' : 'accepted' })]);
+    const o = orchestrator(m, { verification: 'no_observable_change' });
+    const t = await o.run();
+    expect(t.status).toBe('awaiting_user');
+    expect(t.log.some((e) => e.visual)).toBe(false);
+  });
+
+  it('refuses from_screenshot without a screenshot in the same decision', async () => {
+    const m = new Model([
+      () => reply('look_at_page'),
+      canvasClick,
+      // No new look: the screenshot shown with the click predates it.
+      () => reply('step_done', { evidence: 'It looks playing.', from_screenshot: true }),
+      (req) => reply('give_up', { reason: JSON.stringify(req.messages.at(-1)!.content).includes('Call look_at_page first') ? 'told' : 'not told' }),
+    ]);
+    const o = orchestrator(m, { verification: 'no_observable_change' });
+    const t = await o.run();
+    expect(t.status).toBe('awaiting_user');
+    expect(t.log.some((e) => e.kind === 'thought' && e.text.startsWith('Visual check refused'))).toBe(true);
+    expect(t.log.some((e) => e.visual)).toBe(false);
+    expect(JSON.stringify(t.log)).toContain('told');
+  });
+
+  it('never waives a failed action', async () => {
+    const m = new Model([() => reply('look_at_page'), canvasClick, () => reply('look_at_page'), () => reply('step_done', { evidence: 'Looks fine.', from_screenshot: true }), () => reply('give_up', { reason: 'x' })]);
+    const o = orchestrator(m, { verification: 'failed' });
+    const t = await o.run();
+    expect(t.status).toBe('awaiting_user');
+    expect(t.log.some((e) => e.visual)).toBe(false);
+  });
+
+  it('records a condition answered from a screenshot as a visual check', async () => {
+    const m = new Model([() => reply('look_at_page'), () => reply('evaluate_condition', { result: false, evidence: 'No banner in the image.', from_screenshot: true })]);
+    m.plan = [{ id: 'c', kind: 'condition', description: 'If a banner', when: 'a banner is visible', then: [{ id: 'd', kind: 'subgoal', description: 'Dismiss it' }] }];
+    const o = orchestrator(m);
+    const t = await o.run();
+    expect(t.status).toBe('completed');
+    expect(t.log.find((e) => e.visual)?.text).toBe('No (visual check, judged from the screenshot of https://site.test/): No banner in the image.');
   });
 });
