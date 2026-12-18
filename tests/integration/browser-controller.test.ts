@@ -154,4 +154,14 @@ describe('BrowserController pipeline', () => {
     const r = await controller.executeAction({ type: 'listTabs' }, { initiator: 'user' });
     expect(r.success).toBe(true);
   });
+
+  it("keeps the agent's raw screenshots out of the timeline, but returns them to the caller", async () => {
+    const agent = await controller.executeAction({ type: 'screenshot' }, { initiator: 'agent' });
+    expect(agent.result).toMatchObject({ dataUrl: 'data:image/png;base64,AAAA' });
+    const done = timeline.find((t) => t.phase === 'completed')!;
+    expect(done.result!.result).toEqual({ format: 'png', url: expect.any(String), capturedAt: 0, imageOmitted: true });
+    timeline.length = 0;
+    await controller.executeAction({ type: 'screenshot' }, { initiator: 'user' });
+    expect(timeline.find((t) => t.phase === 'completed')!.result!.result).toMatchObject({ dataUrl: 'data:image/png;base64,AAAA' });
+  });
 });

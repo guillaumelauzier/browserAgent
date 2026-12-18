@@ -118,6 +118,8 @@ export interface PageSnapshot {
   frames: { src: string; box: BoundingBox; sameOrigin: boolean }[];
   /** Short headings outline (page-derived, untrusted). */
   headings: string[];
+  /** Visible sensitive fields in the viewport (password, one-time code, payment), all of them. Screenshots mask these. */
+  sensitive?: { kind: NonNullable<ResolvedElement['sensitiveField']>; box: BoundingBox }[];
 }
 
 export interface TabInfo {

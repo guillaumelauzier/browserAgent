@@ -1,0 +1,218 @@
+import { describe, expect, it } from 'vitest';
+import { ExecutionOrchestrator } from '../../src/agent/orchestrator/ExecutionOrchestrator';
+import { MemoryTaskRepository } from '../../src/agent/orchestrator/TaskRepository';
+import type { CompletionRequest, CompletionResponse, ModelProvider } from '../../src/agent/types';
+import type { BrowserAction } from '../../src/shared/types/actions';
+import type { ActionResult, PageSnapshot } from '../../src/shared/types/results';
+import { DEFAULT_SETTINGS, mergeSettings, type Settings, type SettingsPatch } from '../../src/shared/types/settings';
+import type { ImageAnnotator } from '../../src/vision/annotate';
+import { PageVisualizer, type PageLook } from '../../src/vision/PageVisualizer';
+import { el, fail, ok } from '../agent/helpers';
+
+function snap(p: Partial<PageSnapshot> = {}): PageSnapshot {
+  return {
+    url: 'https://site.test/',
+    title: 'Icons',
+    documentId: 'd1',
+    viewport: { width: 1000, height: 800, scrollX: 0, scrollY: 0, scrollHeight: 800, scrollWidth: 1000 },
+    elements: [el({ ref: 'e1', name: '', tag: 'button', box: { x: 10, y: 10, width: 40, height: 40 } })],
+    truncated: 0,
+    frames: [],
+    headings: [],
+    sensitive: [{ kind: 'password', box: { x: 10, y: 100, width: 200, height: 30 } }],
+    ...p,
+  };
+}
+
+/* ------------------------------ PageVisualizer ------------------------------ */
+
+const fakeAnnotator = (): ImageAnnotator & { calls: number } => {
+  const a = {
+    calls: 0,
+    async annotate(_dataUrl: string, makePlan: Parameters<ImageAnnotator['annotate']>[1]) {
+      a.calls++;
+      const r = makePlan({ width: 2000, height: 1600 });
+      return r.ok ? { ok: true as const, image: 'data:image/jpeg;base64,AAAA', plan: r.plan } : r;
+    },
+  };
+  return a;
+};
+
+function visualizer(snaps: PageSnapshot[], shot: (a: BrowserAction) => ActionResult = (a) => ok(a, 'not_applicable', { dataUrl: 'data:image/png;base64,iVBOR' })) {
+  const actions: BrowserAction[] = [];
+  const annotator = fakeAnnotator();
+  const v = new PageVisualizer({
+    executeAction: async (a) => {
+      actions.push(a);
+      if (a.type === 'snapshot') return ok(a, 'not_applicable', snaps.shift() ?? snap());
+      return shot(a);
+    },
+    annotator,
+  });
+  return { v, actions, annotator };
+}
+
+describe('PageVisualizer', () => {
+  it('snapshots the viewport around the capture and returns a masked, marked image', async () => {
+    const t = visualizer([snap(), snap()]);
+    const look = await t.v.look(7);
+    expect(t.actions.map((a) => a.type)).toEqual(['snapshot', 'screenshot', 'snapshot']);
+    expect(t.actions[0]).toEqual({ type: 'snapshot', viewportOnly: true, maxElements: 300, tabId: 7 });
+    expect(look).toEqual({ image: 'data:image/jpeg;base64,AAAA', width: 1280, height: 1024, url: 'https://site.test/', refs: ['e1'], maskedFields: 1, maskedFrames: 0 });
+  });
+
+  it('tries again when the page changed during the capture, then sends nothing', async () => {
+    const scrolled = snap({ viewport: { ...snap().viewport, scrollY: 300 } });
+    const once = visualizer([snap(), scrolled, snap(), snap()]);
+    await expect(once.v.look()).resolves.toMatchObject({ refs: ['e1'] });
+    expect(once.annotator.calls).toBe(1);
+
+    const always = visualizer([snap(), scrolled, snap(), scrolled]);
+    await expect(always.v.look()).rejects.toThrow(/No screenshot was sent\. The page kept changing/);
+    expect(always.annotator.calls).toBe(0);
+  });
+
+  it('sends nothing when planning fails or the capture is refused', async () => {
+    const noList = visualizer([snap({ sensitive: undefined }), snap({ sensitive: undefined })]);
+    await expect(noList.v.look()).rejects.toThrow(/did not report its sensitive fields/);
+    const refused = visualizer([snap()], (a) => fail(a, 'PERMISSION_REQUIRED'));
+    await expect(refused.v.look()).rejects.toMatchObject({ code: 'PERMISSION_REQUIRED' });
+  });
+});
+
+/* ----------------------- Orchestrator: look_at_page ----------------------- */
+
+const reply = (name: string, args: Record<string, unknown> = {}): CompletionResponse => ({
+  finishReason: 'tool_calls',
+  message: { role: 'assistant', content: null, toolCalls: [{ id: `t_${name}`, name, arguments: JSON.stringify(args) }] },
+});
+
+class Model implements ModelProvider {
+  actorRequests: CompletionRequest[] = [];
+  constructor(public actor: ((req: CompletionRequest) => CompletionResponse)[]) {}
+  async complete(req: CompletionRequest): Promise<CompletionResponse> {
+    const names = (req.tools ?? []).map((t) => t.name);
+    if (names.includes('submit_task')) return reply('submit_task', { goal: 'Open settings', inputs: {}, constraints: [], success_criteria: [] });
+    if (names.includes('submit_plan')) return reply('submit_plan', { steps: [{ id: 's1', kind: 'subgoal', description: 'Open settings' }] });
+    if (!names.length) return { finishReason: 'stop', message: { role: 'assistant', content: 'Summary.' } };
+    this.actorRequests.push(req);
+    return (this.actor.shift() ?? (() => reply('give_up', { reason: 'script exhausted' })))(req);
+  }
+}
+
+function orchestrator(model: Model, o: { settings?: SettingsPatch; capable?: boolean; look?: () => Promise<PageLook>; url?: () => string } = {}) {
+  let settings: Settings = mergeSettings(DEFAULT_SETTINGS, { executionMode: 'autonomous', privacy: { allowExternalModelText: true, allowExternalModelScreenshots: true }, ...o.settings });
+  const looks: (number | undefined)[] = [];
+  const actions: BrowserAction[] = [];
+  const orch = new ExecutionOrchestrator({
+    repo: new MemoryTaskRepository(),
+    executeAction: async (a) => {
+      if (a.type === 'snapshot') return ok(a, 'not_applicable', snap({ url: o.url?.() ?? 'https://site.test/' }));
+      actions.push(a);
+      return ok(a);
+    },
+    getProvider: async () => model,
+    getSettings: async () => settings,
+    getTab: async () => undefined,
+    cancelApprovals: () => undefined,
+    emit: () => undefined,
+    keepAlive: () => () => undefined,
+    sleep: async () => undefined,
+    look: async (tabId) => {
+      looks.push(tabId);
+      return o.look ? o.look() : { image: 'data:image/jpeg;base64,SHOT', width: 1280, height: 1024, url: 'https://site.test/', refs: ['e1'], maskedFields: 1, maskedFrames: 0 };
+    },
+    visionCapable: async () => o.capable ?? true,
+  });
+  return {
+    orch,
+    looks,
+    actions,
+    setSettings: (p: SettingsPatch) => (settings = mergeSettings(settings, p)),
+    async run() {
+      const t = await orch.start({ instruction: 'Open settings', tabId: 3 });
+      await orch.idle(t.id);
+      return (await orch.get(t.id))!;
+    },
+  };
+}
+
+const imageOf = (req: CompletionRequest) => {
+  const c = req.messages.at(-1)!.content;
+  return Array.isArray(c) ? c.find((p) => p.type === 'image_url') : undefined;
+};
+const toolNames = (req: CompletionRequest) => (req.tools ?? []).map((t) => t.name);
+
+describe('look_at_page in the agent', () => {
+  it('attaches the screenshot to the next decision only, and logs that it was sent', async () => {
+    const m = new Model([() => reply('look_at_page', { reason: 'The buttons have no names.' }), () => reply('click', { ref: 'e1' }), () => reply('step_done', { evidence: 'Clicked the gear icon, verified.' })]);
+    const o = orchestrator(m);
+    const t = await o.run();
+    expect(t.status).toBe('completed');
+    expect(o.looks).toEqual([3]);
+    expect(toolNames(m.actorRequests[0]!)).toContain('look_at_page');
+    expect(imageOf(m.actorRequests[0]!)).toBeUndefined();
+    expect(imageOf(m.actorRequests[1]!)).toEqual({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,SHOT' } });
+    expect(JSON.stringify(m.actorRequests[1]!.messages.at(-1)!.content)).toContain('Black areas hide 1 sensitive field(s)');
+    expect(imageOf(m.actorRequests[2]!)).toBeUndefined();
+    expect(o.actions).toEqual([{ type: 'click', target: { ref: 'e1' }, tabId: 3 }]);
+    expect(t.log.some((e) => e.kind === 'info' && /Screenshot of the visible page sent to the model .* 1 element\(s\) marked; 1 sensitive field\(s\) blacked out/.test(e.text))).toBe(true);
+    // The image itself is never stored in the task.
+    expect(JSON.stringify(t)).not.toContain('SHOT');
+  });
+
+  it('is not offered without screenshot consent or a vision-capable model', async () => {
+    for (const o of [{ settings: { privacy: { allowExternalModelText: true, allowExternalModelScreenshots: false } } }, { capable: false }]) {
+      const m = new Model([() => reply('step_done', { evidence: 'nothing to do' })]);
+      const run = orchestrator(m, o);
+      await run.run();
+      expect(toolNames(m.actorRequests[0]!)).not.toContain('look_at_page');
+      expect(run.looks).toEqual([]);
+    }
+  });
+
+  it('re-checks consent at capture time and reports failures to the model', async () => {
+    const m = new Model([() => reply('look_at_page'), () => reply('look_at_page'), (req) => reply('give_up', { reason: JSON.stringify(req.messages.at(-1)!.content).includes('look_at_page failed') ? 'saw failure' : 'no note' })]);
+    let calls = 0;
+    const o = orchestrator(m, {
+      look: async () => {
+        calls++;
+        throw new Error('No screenshot was sent. The page kept changing while the screenshot was taken.');
+      },
+    });
+    const started = o.orch.start({ instruction: 'x', tabId: 3 });
+    const t0 = await started;
+    await o.orch.idle(t0.id);
+    const t = (await o.orch.get(t0.id))!;
+    expect(calls).toBe(2);
+    expect(t.status).toBe('awaiting_user');
+    expect(t.log.filter((e) => e.kind === 'error' && e.text.startsWith('No screenshot sent')).length).toBe(2);
+
+    // Consent withdrawn mid-step: the look is refused before capturing.
+    const m2 = new Model([() => reply('look_at_page'), () => reply('give_up', { reason: 'stop' })]);
+    const o2 = orchestrator(m2);
+    m2.actor.unshift(() => {
+      o2.setSettings({ privacy: { allowExternalModelScreenshots: false } });
+      return reply('look_at_page');
+    });
+    m2.actor.splice(1, 1);
+    await o2.run();
+    expect(o2.looks).toEqual([]);
+  });
+
+  it('drops a screenshot of a page that changed, and caps looks per step', async () => {
+    const m = new Model([
+      () => reply('look_at_page'),
+      () => reply('look_at_page'),
+      () => reply('look_at_page'),
+      () => reply('look_at_page'),
+      () => reply('give_up', { reason: 'done looking' }),
+    ]);
+    const o = orchestrator(m, { look: async () => ({ image: 'data:image/jpeg;base64,X', width: 1, height: 1, url: 'https://elsewhere.test/', refs: [], maskedFields: 0, maskedFrames: 0 }) });
+    await o.run();
+    expect(o.looks).toHaveLength(3);
+    expect(m.actorRequests.slice(1).every((r) => imageOf(r) === undefined)).toBe(true);
+    expect(JSON.stringify(m.actorRequests[1]!.messages.at(-1)!.content)).toContain('The page changed after look_at_page');
+    expect(toolNames(m.actorRequests[3]!)).not.toContain('look_at_page');
+  });
+});

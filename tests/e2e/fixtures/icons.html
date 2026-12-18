@@ -1,0 +1,19 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fixture: Icons</title>
+<style>
+  body { font-family: sans-serif; margin: 20px; background: #fff; }
+  .icon { width: 48px; height: 48px; border: 1px solid #888; background: #ffe066; cursor: pointer; }
+  #status { height: 24px; margin: 8px 0; }
+  input { display: block; margin: 16px 0; width: 260px; height: 32px; font-size: 20px; background: #fff; color: #000; }
+</style></head>
+<body>
+  <h1>Toolbar</h1>
+  <!-- Icon-only buttons: no accessible name, so the element list alone cannot tell them apart. -->
+  <button class="icon" id="gear" onclick="document.getElementById('status').textContent = 'Settings opened'"><svg width="24" height="24" aria-hidden="true"><circle cx="12" cy="12" r="8" fill="#333"/></svg></button>
+  <button class="icon" id="bin" onclick="document.getElementById('status').textContent = 'Deleted'"><svg width="24" height="24" aria-hidden="true"><rect x="5" y="5" width="14" height="14" fill="#c00"/></svg></button>
+  <p id="status"></p>
+  <label>Password <input id="pw" type="password" value="hunter2hunter2"></label>
+  <!-- A read-only one-time code: not interactive, still masked. -->
+  <label>Code <input id="otp" autocomplete="one-time-code" value="987654" readonly style="background:#fff"></label>
+  <label>Name <input id="name" value="Visible name"></label>
+</body></html>

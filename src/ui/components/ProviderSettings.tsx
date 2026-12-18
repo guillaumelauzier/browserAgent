@@ -105,7 +105,7 @@ export function ProviderSettings() {
       <Field label="API key" hint={view?.hasApiKey ? `Stored on this device (${view.apiKeyHint}). Leave blank to keep it.` : 'Stored only on this device. Leave blank for local servers.'}>
         <Input type="password" autoComplete="off" value={apiKey} onChange={(e) => setApiKey(e.target.value)} aria-label="API key" />
       </Field>
-      <Toggle checked={vision} onChange={setVision} label="Model accepts images" description="Used by visual fallback (Milestone 4)." />
+      <Toggle checked={vision} onChange={setVision} label="Model accepts images" description="Turn on only if the model supports image input. Screenshots also stay off until you allow them under Privacy." />
       <div className="row end">
         {status && <span className={status.tone === 'ok' ? 'muted small' : 'result-error small'} role="status">{status.text}</span>}
         {view?.hasApiKey && (

@@ -219,6 +219,15 @@ export class DOMInspector {
       .filter((h) => isVisible(h))
       .slice(0, 30)
       .map((h) => `${h.tagName.toLowerCase()}: ${contentText(h, 120)}`);
+    // Every visible sensitive field in the viewport, interactive or not and
+    // regardless of maxElements: screenshots black these out (Milestone 4).
+    const sensitive: NonNullable<PageSnapshot['sensitive']> = [];
+    for (const el of walkElements(this.doc)) {
+      const kind = sensitiveFieldKind(el);
+      if (!kind || !isVisible(el)) continue;
+      const box = rectOf(el);
+      if (inViewport(box, win)) sensitive.push({ kind, box });
+    }
     const se = this.doc.scrollingElement ?? this.doc.documentElement;
     return {
       url: this.doc.location?.href ?? '',
@@ -236,6 +245,7 @@ export class DOMInspector {
       truncated: Math.max(0, ordered.length - elements.length),
       frames,
       headings,
+      sensitive,
     };
   }
 }

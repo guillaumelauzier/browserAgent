@@ -196,6 +196,10 @@ export interface AgentContext {
   /** Text returned by the last extract_text, if any (untrusted). */
   lastExtract?: string;
   notes: string[];
+  /** look_at_page is offered (screenshot consent given and the model accepts images). */
+  vision?: boolean;
+  /** A screenshot taken for this decision only (untrusted page content). */
+  screenshot?: { image: string; url: string; refs: string[]; maskedFields: number; maskedFrames: number };
 }
 
 export type AgentDecision =
@@ -204,7 +208,9 @@ export type AgentDecision =
   | { kind: 'step_done'; evidence: string }
   | { kind: 'condition_result'; result: boolean; evidence: string }
   | { kind: 'ask_user'; question: string }
-  | { kind: 'give_up'; reason: string };
+  | { kind: 'give_up'; reason: string }
+  /** Take a set-of-marks screenshot for the next decision (Milestone 4). */
+  | { kind: 'look'; reason?: string };
 
 export type RecoveryDecision =
   | { kind: 'retry'; delayMs: number }

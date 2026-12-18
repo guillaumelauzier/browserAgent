@@ -29,6 +29,8 @@ import { ResearchOrchestrator } from '../../src/research/ResearchOrchestrator';
 import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages';
 import { GoogleAuth, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { DRIVE_ENDPOINTS, DriveClient } from '../../src/integrations/google-drive/DriveClient';
+import { OffscreenAnnotator } from '../../src/vision/annotate';
+import { PageVisualizer } from '../../src/vision/PageVisualizer';
 import { ReportPublisher } from '../../src/research/ReportPublisher';
 import { GOOGLE_ENDPOINTS, GoogleSheetTable, SheetsClient } from '../../src/integrations/google-sheets/SheetsClient';
 import { IndexedDbLocalTables, LocalTable } from '../../src/integrations/table/LocalTableStore';
@@ -83,6 +85,7 @@ const controller = new BrowserController({
 });
 
 const providers = new ProviderStore(chromeLocalArea());
+const pageVisualizer = new PageVisualizer({ executeAction: (action) => controller.executeAction(action, { initiator: 'agent' }), annotator: new OffscreenAnnotator() });
 const orchestrator = new ExecutionOrchestrator({
   repo: new IndexedDbTaskRepository(getDb),
   executeAction: (action) => controller.executeAction(action, { initiator: 'agent' }),
@@ -91,6 +94,9 @@ const orchestrator = new ExecutionOrchestrator({
   getTab: (tabId) => tabs.get(tabId).catch(() => undefined),
   cancelApprovals: () => approvals.cancelAll(),
   emit: (task) => hub.emit({ type: 'task', task }),
+  // Milestone 4: set-of-marks screenshots, offered only with consent and a vision-capable model.
+  look: (tabId) => pageVisualizer.look(tabId),
+  visionCapable: async () => (await providers.getConfig()).supportsVision,
 });
 // Tasks that were running when the worker was last terminated become paused (never auto-restarted).
 void orchestrator.recover().catch((e: unknown) => log.error('task recovery failed', { error: String(e) }));

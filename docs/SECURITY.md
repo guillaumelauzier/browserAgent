@@ -98,8 +98,13 @@ and `src/agent/tools/browserTools.ts`:
 * Nothing is sent to a model until the user turns on "Send page text to my
   model provider" (`privacy.allowExternalModelText`). The orchestrator checks
   this before every task start.
-* Screenshots are not sent to models in M2. Vision (M4) has its own consent
-  toggle.
+* Screenshots are sent only with their own consent toggle
+  (`privacy.allowExternalModelScreenshots`, off by default) and only to a
+  model marked as accepting images. They cover the visible viewport and are
+  attached to one model call, never stored. Password, one-time-code and
+  payment fields and every cross-origin frame are blacked out before
+  sending. If the page changes during capture, or its sensitive fields can't
+  be listed, nothing is sent ([VISION.md](VISION.md) §2).
 * The API key is stored in `chrome.storage.local` (never `sync`), read only by
   the service worker, sent only in the `Authorization` header to the configured
   base URL, and never logged or returned to the UI (the UI gets `••••1234`).

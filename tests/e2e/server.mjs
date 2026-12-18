@@ -42,9 +42,15 @@ function research(body) {
   return null;
 }
 
+// The last image the "vision model" received (Milestone 4 e2e checks the masking).
+let lastVisionImage = null;
+
 function decide(body) {
   const tools = (body.tools ?? []).map((t) => t.function.name);
-  const last = body.messages.at(-1)?.content ?? '';
+  const content = body.messages.at(-1)?.content ?? '';
+  // Multimodal messages carry text and image parts.
+  const last = Array.isArray(content) ? content.filter((p) => p.type === 'text').map((p) => p.text).join('\n') : content;
+  const image = Array.isArray(content) ? content.find((p) => p.type === 'image_url')?.image_url?.url : undefined;
   const r = !tools.length && research(body);
   if (r) return r;
   if (tools.includes('submit_task')) {
@@ -73,6 +79,16 @@ function decide(body) {
     if (pageUrl !== url) return toolReply('navigate', { url });
     if (!/- title: remembered/.test(last)) return toolReply('remember', { key: 'title', value: title });
     return toolReply('step_done', { evidence: `Remembered the title of ${url}` });
+  }
+  if (goal.includes('VISION')) {
+    // Looks first (the icon buttons have no names), then clicks the first unnamed button it was shown.
+    if (actions === 0 && !image) return tools.includes('look_at_page') ? toolReply('look_at_page', { reason: 'The buttons have no names.' }) : toolReply('give_up', { reason: 'look_at_page not offered' });
+    if (image) {
+      lastVisionImage = { image, text: last };
+      const ref = last.match(/\[(e\d+)\] button "<button>"/)?.[1];
+      return ref ? toolReply('click', { ref, reason: 'The gear icon is the first button.' }) : toolReply('give_up', { reason: 'no unnamed button' });
+    }
+    return toolReply('step_done', { evidence: 'Clicked the gear icon; the page says Settings opened.' });
   }
   if (goal.includes('COUNTER')) {
     const ref = refOf(last, 'Increment');
@@ -225,6 +241,7 @@ async function readBody(req) {
 
 createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://x');
+  if (url.pathname === '/mock-vision/last') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(lastVisionImage));
   if (url.pathname.startsWith('/mock-google/')) {
     const isDriveWrite = req.method === 'POST' && (url.pathname.includes('/upload/') || url.pathname.endsWith('/drive/v3/files'));
     return mockGoogle(req, res, url, isDriveWrite ? await readText(req) : req.method === 'POST' ? await readBody(req) : {});

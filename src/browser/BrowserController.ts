@@ -244,7 +244,7 @@ export class BrowserController {
   private timeline(executionId: string, phase: TimelinePhase, summary: string, initiator: Initiator, risk: RiskLevel, result?: ActionResult): void {
     if (!this.deps.emit) return;
     const entry: TimelineEntry = { id: newId('tl_'), executionId, timestamp: this.now(), phase, summary, initiator, risk };
-    if (result) entry.result = result;
+    if (result) entry.result = withoutAgentImage(result, initiator);
     try {
       this.deps.emit(entry);
     } catch (err) {
@@ -348,4 +348,15 @@ function summaryWithTarget(summary: string, t: ResolvedElement | undefined): str
   const verb = summary.split(' ')[0];
   if (summary.startsWith('Click') || summary.startsWith('Check') || summary.startsWith('Uncheck')) return `${verb} ${t.role} "${t.name || t.text || t.tag}"`;
   return summary;
+}
+
+/**
+ * The timeline (kept in memory for the side panel) does not hold the agent's
+ * raw screenshots: they are unmasked, and only their masked version is meant
+ * to leave the capture step. Screenshots the user takes keep their image.
+ */
+function withoutAgentImage(result: ActionResult, initiator: Initiator): ActionResult {
+  if (initiator === 'user' || result.action.type !== 'screenshot' || !result.result || typeof result.result !== 'object') return result;
+  const { dataUrl: _omit, ...rest } = result.result as { dataUrl?: string };
+  return { ...result, result: { ...rest, imageOmitted: true } };
 }

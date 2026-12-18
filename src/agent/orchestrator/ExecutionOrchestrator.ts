@@ -14,6 +14,7 @@ import { requestText } from '../llm';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, sanitizeUntrusted } from '../context/ContextManager';
 import { isIdempotent } from '../tools/browserTools';
 import { startKeepAlive } from './keepAlive';
+import type { PageLook } from '../../vision/PageVisualizer';
 import type { TaskRepository } from './TaskRepository';
 import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentLogEntry, type ModelProvider, type Plan, type PlanStep, type TaskRecord, type TaskSpec } from '../types';
 
@@ -29,6 +30,10 @@ export interface OrchestratorDeps {
   cancelApprovals: () => void;
   emit: (task: TaskRecord) => void;
   keepAlive?: () => () => void;
+  /** Set-of-marks screenshot of the working tab (Milestone 4). Absent: vision is never offered. */
+  look?: (tabId?: number) => Promise<PageLook>;
+  /** Whether the configured model accepts images. */
+  visionCapable?: () => Promise<boolean>;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
 }
@@ -48,6 +53,8 @@ interface RunHandle {
 }
 
 const MAX_LOOP_ITEMS = 500;
+/** Screenshots per plan step: looking again and again is costly and rarely helps. */
+const MAX_LOOKS_PER_STEP = 3;
 
 /**
  * Runs tasks: interpret → plan → (approval) → walk the plan, deciding one
@@ -473,6 +480,10 @@ export class ExecutionOrchestrator {
     let consecutiveFailures = 0;
     let rejectedDone = false;
     let actionsSinceReject = 0;
+    // Vision is offered only with screenshot consent and a model that accepts images.
+    const vision = !!this.d.look && settings.privacy.allowExternalModelScreenshots && (await this.d.visionCapable?.().catch(() => false)) === true;
+    let looks = 0;
+    let pendingLook: PageLook | undefined;
 
     for (;;) {
       this.checkSignals(task, rt.h);
@@ -488,10 +499,41 @@ export class ExecutionOrchestrator {
       }
 
       const ctx = await this.buildContext(task, description, kind, notes.slice(-4), lastExtract);
+      if (vision) ctx.vision = looks < MAX_LOOKS_PER_STEP;
+      if (pendingLook) {
+        if (ctx.page && ctx.page.url === pendingLook.url) ctx.screenshot = { image: pendingLook.image, url: pendingLook.url, refs: pendingLook.refs, maskedFields: pendingLook.maskedFields, maskedFrames: pendingLook.maskedFrames };
+        else {
+          const note = 'The page changed after look_at_page, so its screenshot was not shown.';
+          notes.push(note);
+          ctx.notes = [...ctx.notes, note]; // this decision needs to know why there is no image
+        }
+        pendingLook = undefined; // one decision only
+      }
       const decision = await rt.selector.decide(ctx, rt.h.abort.signal, rt.onCall);
       this.checkSignals(task, rt.h);
 
       switch (decision.kind) {
+        case 'look': {
+          if (!vision || !this.d.look || looks >= MAX_LOOKS_PER_STEP) {
+            notes.push(`look_at_page is not available now${looks >= MAX_LOOKS_PER_STEP ? ` (already used ${MAX_LOOKS_PER_STEP} times in this step)` : ''}.`);
+            continue;
+          }
+          looks++;
+          if (decision.reason) this.addLog(task, 'thought', decision.reason, key);
+          try {
+            // Re-check consent at the moment of capture: it may have been withdrawn since the step began.
+            if (!(await this.d.getSettings()).privacy.allowExternalModelScreenshots) throw new AgentError('CONSENT_REQUIRED', 'Screenshot sharing was turned off.');
+            pendingLook = await this.d.look(task.tabId);
+            const hidden = [pendingLook.maskedFields && `${pendingLook.maskedFields} sensitive field(s)`, pendingLook.maskedFrames && `${pendingLook.maskedFrames} embedded frame(s)`].filter(Boolean).join(' and ');
+            this.addLog(task, 'info', `Screenshot of the visible page sent to the model with the next decision: ${pendingLook.refs.length} element(s) marked${hidden ? `; ${hidden} blacked out` : ''}.`, key);
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            notes.push(`look_at_page failed: ${msg}`);
+            this.addLog(task, 'error', `No screenshot sent: ${msg}`, key);
+          }
+          await this.save(task);
+          continue;
+        }
         case 'remember':
           task.variables[decision.key] = decision.value;
           this.addLog(task, 'thought', `Remembered ${decision.key} = ${clip(JSON.stringify(decision.value), 200)}`, key);

@@ -182,14 +182,22 @@ Outstanding / known gaps:
 * A job cannot be paused while it is planning (Stop works). Rejecting the plan
   stops the job.
 
-## Milestone 4 — Visual intelligence
+## Milestone 4 — Visual intelligence (in progress)
 
-* `VisionProvider` (OpenAI-compatible multimodal), consent-gated.
-* Screenshot → annotated element set (set-of-marks overlay using DOM boxes).
-* OCR provider interface (model-based by default; optional local engine).
-* DOM → vision fallback in `ElementLocator` resolution; coordinate clicks via
-  optional CDP strategy.
-* Frame-aware targeting for same-origin and permitted cross-origin iframes.
+Design: [VISION.md](VISION.md). Vision helps the agent choose; actions still
+go through the DOM by ref.
+
+* ✅ **4.1 Set-of-marks screenshots**: a `look_at_page` tool, offered only
+  with screenshot consent and a vision-capable model. It captures the
+  viewport (re-taken or refused if the page changes), blacks out sensitive
+  fields and cross-origin frames, labels each element with its ref, and
+  attaches the image to the next decision only, never storing it (the
+  in-memory timeline drops the agent's raw capture). Tests: 7 unit, 8
+  integration and 1 end-to-end test that checks the masked pixels of a real
+  capture.
+* Planned: 4.2 point actions for canvas content (approval required), 4.3
+  frame-aware targeting, 4.4 visual checks. CDP and a local OCR engine are
+  deferred (see VISION.md §1).
 
 ## Milestone 5 — Advanced workflows
 

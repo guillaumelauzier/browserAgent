@@ -40,6 +40,13 @@ export const ACTION_TOOLS: ToolDefinition[] = [
   tool('wait_for_text', 'Wait until some text appears on the page.', { text: str('Text to wait for.'), timeout_ms: { type: 'integer' }, reason: REASON }, ['text']),
 ];
 
+/** Offered only when the user allowed screenshots and the model accepts images. */
+export const LOOK_TOOL: ToolDefinition = tool(
+  'look_at_page',
+  'See a screenshot of the visible part of the page, with each element from the snapshot boxed and labelled with its ref. Use it when the element list is not enough: icons without names, canvas or image content, visual layout. Sensitive fields are blacked out.',
+  { reason: REASON },
+);
+
 const READ_ONLY_TOOL_NAMES = new Set(['scroll', 'extract_text', 'wait_for_text', 'list_tabs']);
 
 export const CONTROL_TOOLS: ToolDefinition[] = [
@@ -62,11 +69,12 @@ export const CONDITION_TOOL: ToolDefinition = tool(
 );
 
 /** Tools offered for a step. Condition steps may only look, not act. */
-export function toolsFor(kind: 'act' | 'condition'): ToolDefinition[] {
+export function toolsFor(kind: 'act' | 'condition', opts: { vision?: boolean } = {}): ToolDefinition[] {
+  const look = opts.vision ? [LOOK_TOOL] : [];
   if (kind === 'condition') {
-    return [...ACTION_TOOLS.filter((t) => READ_ONLY_TOOL_NAMES.has(t.name)), CONDITION_TOOL, CONTROL_TOOLS.find((t) => t.name === 'ask_user')!];
+    return [...ACTION_TOOLS.filter((t) => READ_ONLY_TOOL_NAMES.has(t.name)), ...look, CONDITION_TOOL, CONTROL_TOOLS.find((t) => t.name === 'ask_user')!];
   }
-  return [...ACTION_TOOLS, ...CONTROL_TOOLS];
+  return [...ACTION_TOOLS, ...look, ...CONTROL_TOOLS];
 }
 
 /** Error whose message is fed back to the model so it can correct itself. */
@@ -185,6 +193,8 @@ export function parseDecision(call: ToolCall, allowed: readonly ToolDefinition[]
       const timeoutMs = optInt(a, 'timeout_ms', 500, 30_000);
       return act({ type: 'waitFor', condition: { kind: 'text', text: reqString(a, 'text', 500) }, timeoutMs: timeoutMs ?? 10_000 });
     }
+    case 'look_at_page':
+      return reason ? { kind: 'look', reason } : { kind: 'look' };
     case 'remember': {
       const key = reqString(a, 'key', 64);
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new ToolArgumentError('"key" must use letters, digits and underscores.');
