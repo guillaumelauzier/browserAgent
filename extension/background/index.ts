@@ -1,0 +1,188 @@
+/**
+ * Background service worker: composition root. Wires the browser layer,
+ * security services and storage, then routes side-panel messages.
+ */
+import { BrowserController } from '../../src/browser/BrowserController';
+import { ContentBridge } from '../../src/browser/content-bridge/ContentBridge';
+import { NavigationController, chromeHistoryNavigator } from '../../src/browser/navigation/NavigationController';
+import { ScreenshotController } from '../../src/browser/screenshots/ScreenshotController';
+import { TabManager } from '../../src/browser/tabs/TabManager';
+import { EventHub } from '../../src/background/EventHub';
+import { routeRequest } from '../../src/background/router';
+import { ApprovalManager } from '../../src/security/approval/ApprovalManager';
+import { IndexedDbAuditLog } from '../../src/security/audit/AuditLog';
+import { openDatabase } from '../../src/storage/indexeddb/db';
+import { SettingsStore, chromeLocalArea } from '../../src/storage/settings/SettingsStore';
+import { createLogger } from '../../src/shared/logging/logger';
+import { ExecutionOrchestrator } from '../../src/agent/orchestrator/ExecutionOrchestrator';
+import { IndexedDbTaskRepository } from '../../src/agent/orchestrator/TaskRepository';
+import { ProviderStore } from '../../src/agent/providers/ProviderStore';
+import { createProvider } from '../../src/agent/providers/providerFactory';
+import { OpenAICompatibleProvider } from '../../src/agent/providers/OpenAICompatibleProvider';
+import { SessionRegistry } from '../../src/research/SessionRegistry';
+import { IndexedDbResearchRepository } from '../../src/research/ResearchRepository';
+import { ResearchProjects } from '../../src/research/ResearchProjects';
+import { AssignmentDispatcher } from '../../src/research/AssignmentDispatcher';
+import { ApiAdapter } from '../../src/research/adapters/ApiAdapter';
+import { ManualAdapter } from '../../src/research/adapters/ManualAdapter';
+import { ResearchOrchestrator } from '../../src/research/ResearchOrchestrator';
+import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages';
+import { GoogleAuth, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
+import { DRIVE_ENDPOINTS, DriveClient } from '../../src/integrations/google-drive/DriveClient';
+import { ReportPublisher } from '../../src/research/ReportPublisher';
+import { GOOGLE_ENDPOINTS, GoogleSheetTable, SheetsClient } from '../../src/integrations/google-sheets/SheetsClient';
+import { IndexedDbLocalTables, LocalTable } from '../../src/integrations/table/LocalTableStore';
+import { AgentError } from '../../src/shared/types/results';
+import { IndexedDbJobRepository } from '../../src/jobs/JobRepository';
+import { TableJobRunner } from '../../src/jobs/TableJobRunner';
+
+const log = createLogger('background');
+
+let dbPromise: Promise<IDBDatabase> | null = null;
+const getDb = () => (dbPromise ??= openDatabase().catch((e: unknown) => {
+  dbPromise = null;
+  throw e;
+}));
+
+const hub = new EventHub();
+const settings = new SettingsStore(chromeLocalArea());
+const approvals = new ApprovalManager();
+const audit = new IndexedDbAuditLog(getDb);
+// Milestone 6: research sessions refuse deletion while an active project uses them.
+const researchRepo = new IndexedDbResearchRepository(getDb);
+const researchSessions = new SessionRegistry(chromeLocalArea(), { inUse: (id) => researchRepo.sessionInUse(id) });
+const researchProjects = new ResearchProjects(researchRepo, researchSessions);
+const researchDispatcher = new AssignmentDispatcher({
+  repo: researchRepo,
+  sessions: researchSessions,
+  adapters: { api: new ApiAdapter({ getKey: (id) => researchSessions.apiKey(id) }), manual: new ManualAdapter() },
+  onChange: (a) => researchOrchestrator.onAssignmentChange(a),
+  mayStart: (a) => researchOrchestrator.mayStart(a),
+});
+const researchOrchestrator = new ResearchOrchestrator({ repo: researchRepo, sessions: researchSessions, dispatcher: researchDispatcher, emit: (project) => hub.emit({ type: 'research', project }) });
+// A research answer that was being awaited when the worker stopped is uncertain (never re-sent
+// automatically); then every project that was being driven continues from its stored state.
+void researchDispatcher
+  .recover()
+  .then(() => researchOrchestrator.recover())
+  .catch((e: unknown) => log.error('research recovery failed', { error: String(e) }));
+const tabs = new TabManager(chrome.tabs, chrome.storage.session);
+const navigation = new NavigationController(chrome.tabs, tabs, chromeHistoryNavigator);
+const content = new ContentBridge();
+const screenshots = new ScreenshotController();
+
+const controller = new BrowserController({
+  tabs,
+  navigation,
+  content,
+  screenshots,
+  approvals,
+  audit,
+  getSettings: () => settings.get(),
+  emit: (entry) => hub.emit({ type: 'timeline', entry }),
+});
+
+const providers = new ProviderStore(chromeLocalArea());
+const orchestrator = new ExecutionOrchestrator({
+  repo: new IndexedDbTaskRepository(getDb),
+  executeAction: (action) => controller.executeAction(action, { initiator: 'agent' }),
+  getProvider: () => createProvider(providers),
+  getSettings: () => settings.get(),
+  getTab: (tabId) => tabs.get(tabId).catch(() => undefined),
+  cancelApprovals: () => approvals.cancelAll(),
+  emit: (task) => hub.emit({ type: 'task', task }),
+});
+// Tasks that were running when the worker was last terminated become paused (never auto-restarted).
+void orchestrator.recover().catch((e: unknown) => log.error('task recovery failed', { error: String(e) }));
+
+/* ---------------- Google Sheets, local tables, table jobs (Milestone 3) ---------------- */
+
+const E2E = import.meta.env.MODE === 'e2e';
+// chrome.identity only exists once the optional "identity" permission is granted, so resolve it lazily.
+const identity: IdentityApi = {
+  getAuthToken: (d) => requireIdentity().getAuthToken(d) as ReturnType<IdentityApi['getAuthToken']>,
+  removeCachedAuthToken: (d) => requireIdentity().removeCachedAuthToken(d),
+  launchWebAuthFlow: (d) => requireIdentity().launchWebAuthFlow(d),
+  getRedirectURL: (p) => (chrome.identity ? chrome.identity.getRedirectURL(p) : `https://${chrome.runtime.id}.chromiumapp.org/${p ?? ''}`),
+};
+function requireIdentity(): typeof chrome.identity {
+  if (!chrome.identity) throw new AgentError('PERMISSION_REQUIRED', 'Allow Google sign-in (the "identity" permission) from the Data tab.');
+  return chrome.identity;
+}
+// E2E builds use a fixed token against the mock Google API in tests/e2e/server.mjs. Never in production builds.
+const e2eStrategy: TokenStrategy | undefined = E2E
+  ? { method: 'test', acquire: async (scopes) => ({ token: 'e2e-token', expiresAt: Date.now() + 3_600_000, scopes }), invalidate: async () => undefined }
+  : undefined;
+const sessionArea = {
+  get: (k: string) => chrome.storage.session.get(k),
+  set: (items: Record<string, unknown>) => chrome.storage.session.set(items),
+  remove: (k: string) => chrome.storage.session.remove(k),
+};
+const manifestClientId = (chrome.runtime.getManifest() as { oauth2?: { client_id?: string } }).oauth2?.client_id;
+const google = new GoogleAuth({ identity, session: sessionArea, local: chromeLocalArea(), ...(manifestClientId && { manifestClientId }), ...(e2eStrategy && { strategy: e2eStrategy }) });
+const sheets = new SheetsClient(google, undefined, E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS);
+
+// Research reports to Google Drive (6.8): drive.file scope, confirmed and audited.
+const reportPublisher = new ReportPublisher({
+  repo: researchRepo,
+  drive: new DriveClient(google, undefined, E2E ? { drive: 'http://127.0.0.1:4173/mock-google/drive/v3', upload: 'http://127.0.0.1:4173/mock-google/upload/drive/v3' } : DRIVE_ENDPOINTS),
+  auth: google,
+  audit: (entry) => audit.append(entry),
+  onChange: (a) => {
+    void researchRepo.getProject(a.projectId).then((project) => project && hub.emit({ type: 'research', project }));
+  },
+});
+void reportPublisher.recover().catch((e: unknown) => log.error('publication recovery failed', { error: String(e) }));
+const localTables = new IndexedDbLocalTables(getDb);
+const jobs = new TableJobRunner({
+  repo: new IndexedDbJobRepository(getDb),
+  openSource: async (ref) => {
+    if (ref.kind === 'sheets') return new GoogleSheetTable(sheets, ref);
+    const t = await localTables.get(ref.tableId);
+    if (!t) throw new AgentError('NOT_FOUND', `Local table "${ref.name}" no longer exists.`);
+    return new LocalTable(localTables, t);
+  },
+  tasks: orchestrator,
+  executeAction: (action) => controller.executeAction(action, { initiator: 'workflow' }),
+  getSettings: () => settings.get(),
+  audit: (entry) => audit.append(entry),
+  emit: (job) => hub.emit({ type: 'job', job }),
+});
+orchestrator.onUpdate((task) => jobs.onTaskUpdate(task));
+void jobs.recover().catch((e: unknown) => log.error('job recovery failed', { error: String(e) }));
+
+approvals.onChange((e) => {
+  if (e.type === 'requested') hub.emit({ type: 'approvalRequested', approval: e.approval });
+  else hub.emit({ type: 'approvalResolved', id: e.id, approved: e.approved });
+});
+
+chrome.runtime.onInstalled.addListener(() => {
+  chrome.sidePanel.setPanelBehavior({ openPanelOnActionClick: true }).catch((e: unknown) => log.warn('setPanelBehavior failed', { error: String(e) }));
+});
+
+chrome.storage.onChanged.addListener((_changes, area) => {
+  if (area === 'local') settings.invalidate();
+});
+
+chrome.tabs.onRemoved.addListener((tabId) => {
+  void tabs.forget(tabId);
+});
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== EVENT_PORT_NAME) return;
+  hub.attach(port);
+  // Heartbeat messages from the panel keep the worker alive during long actions.
+  port.onMessage.addListener(() => undefined);
+});
+
+chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
+  // Only accept requests from our own extension pages (side panel), never from content scripts,
+  // which run inside web pages and could be influenced by them.
+  if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
+  const req = msg as UiRequest & { channel?: string };
+  if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
+  routeRequest(req, { controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) } }).then(sendResponse);
+  return true;
+});
+
+log.info('service worker started');

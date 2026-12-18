@@ -1,0 +1,92 @@
+import type { BrowserController } from '../browser/BrowserController';
+import type { TabsPort } from '../browser/tabs/TabManager';
+import type { ApprovalManager } from '../security/approval/ApprovalManager';
+import type { AuditLog } from '../security/audit/AuditLog';
+import type { SettingsStore } from '../storage/settings/SettingsStore';
+import type { EventHub } from './EventHub';
+import type { ExecutionOrchestrator } from '../agent/orchestrator/ExecutionOrchestrator';
+import type { ProviderStore } from '../agent/providers/ProviderStore';
+import { createProvider, testProvider } from '../agent/providers/providerFactory';
+import { AgentError, toActionError } from '../shared/types/results';
+import type { Envelope, UiRequest } from '../shared/types/messages';
+import { isDataRequest, routeData, type DataDeps } from './dataRoutes';
+import { isResearchRequest, routeResearch, type ResearchDeps } from './researchRoutes';
+
+export interface RouterDeps {
+  controller: BrowserController;
+  tabs: TabsPort;
+  approvals: ApprovalManager;
+  audit: AuditLog;
+  settings: SettingsStore;
+  hub: EventHub;
+  orchestrator: ExecutionOrchestrator;
+  providers: ProviderStore;
+  data: DataDeps;
+  research: ResearchDeps;
+}
+
+/** Handles side-panel requests. Pure dispatch: all behaviour lives in the injected services. */
+export async function routeRequest(req: UiRequest, d: RouterDeps): Promise<Envelope<unknown>> {
+  try {
+    const data = await dispatch(req, d);
+    return { ok: true, data };
+  } catch (err) {
+    return { ok: false, error: toActionError(err) };
+  }
+}
+
+async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
+  if (isDataRequest(req)) return routeData(req, d.data);
+  if (isResearchRequest(req)) return routeResearch(req, d.research);
+  switch (req.type) {
+    case 'executeAction':
+      return d.controller.executeAction(req.action, { initiator: req.initiator });
+    case 'getActiveTab':
+      return d.tabs.getActive();
+    case 'getSettings':
+      return d.settings.get();
+    case 'updateSettings': {
+      const s = await d.settings.update(req.patch);
+      d.hub.emit({ type: 'settingsChanged', settings: s });
+      return s;
+    }
+    case 'resolveApproval':
+      return d.approvals.resolve(req.id, req.approved);
+    case 'getPendingApprovals':
+      return d.approvals.list();
+    case 'getAuditLog':
+      return d.audit.recent(req.limit ?? 100);
+    case 'clearAuditLog':
+      await d.audit.clear();
+      return true;
+    case 'getTimeline':
+      return d.hub.timeline();
+    case 'startTask':
+      return d.orchestrator.start({ instruction: req.instruction, ...(req.tabId !== undefined && { tabId: req.tabId }) });
+    case 'approvePlan':
+      return d.orchestrator.approvePlan(req.id, req.approved);
+    case 'pauseTask':
+      return d.orchestrator.pause(req.id);
+    case 'resumeTask':
+      return d.orchestrator.resume(req.id);
+    case 'stopTask':
+      return d.orchestrator.stop(req.id);
+    case 'answerTask':
+      return d.orchestrator.answer(req.id, req.text);
+    case 'listTasks':
+      return d.orchestrator.list(req.limit);
+    case 'getTask':
+      return d.orchestrator.get(req.id);
+    case 'deleteTask':
+      await d.orchestrator.remove(req.id);
+      return true;
+    case 'getProvider':
+      return d.providers.view();
+    case 'updateProvider':
+      return d.providers.update(req.patch);
+    case 'testProvider':
+      return testProvider(await createProvider(d.providers));
+    default:
+      throw new AgentError('INVALID_ACTION', `Unknown request ${(req as { type?: string }).type}`);
+  }
+}

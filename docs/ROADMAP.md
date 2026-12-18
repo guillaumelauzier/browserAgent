@@ -1,0 +1,275 @@
+# Roadmap
+
+Each milestone ends with: tests green, extension builds, docs updated,
+outstanding issues listed here.
+
+## Milestone 0 — Architecture ✅
+
+* Repository assessed (empty), project initialised (Vite, React, TS strict,
+  Vitest, Playwright).
+* `docs/ARCHITECTURE.md`, `docs/SECURITY.md`, `docs/DEVELOPMENT.md`.
+* Interface definitions for later milestones (`src/agent`, `src/vision`,
+  `src/workflows`, `src/integrations/google-sheets`).
+
+## Milestone 1 — Working Chrome extension ✅
+
+Delivered:
+
+* Manifest V3 with minimum permissions (`sidePanel`, `tabs`, `scripting`,
+  `storage`, `activeTab`; per-origin `optional_host_permissions`).
+* Background service worker with a typed message router and event port.
+* `BrowserController.executeAction()` facade with explicit timeouts, structured
+  `ActionResult`s and post-action verification for every action.
+* Tab management (list/open/close/switch), navigation (go/back/forward/reload
+  with load-completion waits).
+* DOM inspection: interactive-element snapshot with roles, accessible names,
+  visibility and stable per-document refs; page text extraction.
+* Element locator with scoring and explicit ambiguity refusal.
+* Click, type (React/Vue-safe), key press, scroll, select, checkbox, wait-for.
+* Page state observer (mutations, URL changes, focus) used for verification.
+* Screenshot capture of the visible tab.
+* Security baseline: domain allow/block rules, sensitive-action classification,
+  approval queue, password-field typing block, audit log in IndexedDB.
+* Side panel: manual control console, element inspector, timeline, approval
+  bar, settings (mode, domain rules, privacy consent), permission grant flow.
+* Unit, integration and Playwright end-to-end tests (real extension in Chromium).
+
+Test status at the end of M1: 126 unit/integration tests and 13 Playwright
+e2e tests pass. The e2e tests load the real extension into Chromium. Typecheck
+and production build are clean.
+
+Problems found and fixed through real-browser testing:
+
+* `<button>` without `type` defaults to `submit`. Every plain button was
+  wrongly flagged as "submits a form". Now this applies only inside a `<form>`.
+* `chrome.tabs.goBack` skips entries for pages with no user activation (Chrome's
+  history-manipulation intervention), so Back jumped to `about:blank`. Back and
+  forward now use in-page `history.go(±1)`.
+* Clicking a button moves focus to it, which counted as proof the click worked.
+  Focus on the target now counts only for editable fields.
+* Screenshots need `<all_urls>` or `activeTab`. "All sites" now requests
+  `<all_urls>`.
+
+Outstanding / known gaps (carried forward):
+
+* Main frame only. Iframes are listed as opaque in snapshots.
+* Synthetic events only, with no CDP trusted-input fallback yet. They carry no
+  user activation, so sites that require it (popups, some file and clipboard
+  flows) will not respond.
+* No agent yet: actions are issued manually from the panel (M2).
+* Screenshots capture the visible viewport only, and need all-sites access or
+  an icon click.
+* Pending approvals live in memory. If the service worker is terminated
+  mid-approval, the action is dropped (never executed). M2 persists task state.
+* Sensitive-action detection is keyword- and structure-based (English labels).
+  M2 adds model-assisted classification on top, never replacing the rules.
+* The side panel tracks the active tab of its window. Explicit multi-tab
+  targeting from the UI arrives with M5 orchestration.
+
+## Milestone 2 — Agent intelligence ✅
+
+Delivered:
+
+* `ModelProvider` abstraction with an OpenAI-compatible implementation (tool
+  calling, timeouts, cancellation, retries). Provider settings UI with presets,
+  a key stored only on the device, connection test, and a host-permission
+  request for the provider origin.
+* Explicit consent gate: no task starts, and nothing is sent to a model, until
+  "Send page text to my model provider" is on.
+* `TaskInterpreter` (instruction → `TaskSpec`) and `TaskPlanner` (→ validated
+  plan with subgoals, conditions, loops and questions for the user).
+* `ActionSelector` with 13 browser tools and control tools (`remember`,
+  `step_done`, `ask_user`, `give_up`, `evaluate_condition`), each validated.
+* `ContextManager` with an untrusted-content boundary and size limits.
+* `ResultVerifier` and `ErrorRecoveryManager`, both idempotency-aware.
+* `ExecutionOrchestrator`: plan approval (assisted and supervised modes),
+  pause, resume, stop, answering questions, checkpoints in IndexedDB,
+  recovery after a service-worker restart with confirmation for uncertain
+  actions, and decision and action budgets.
+* Approvals: the M1 `ApprovalManager` gates every sensitive action the agent
+  requests, in every mode. Stopping a task cancels its pending approvals.
+* UI: Agent page (instruction, consent, plan review, live plan progress,
+  activity log, questions, result summary), History page (tasks plus audit
+  log), Settings (model provider, agent limits).
+
+Test status at the end of M2:
+
+* 167 unit and integration tests pass, 41 of them new. They cover tool parsing,
+  plan validation, context rendering and injection containment, the verifier,
+  recovery, the provider (with fake fetch), the provider store, and orchestrator
+  scenarios with a scripted model: happy path, plan approval and rejection,
+  questions, loops, conditions, budgets, model-error pause and resume, stop,
+  restart recovery with and without an uncertain in-flight action, and a
+  rejected injected action.
+* 16 Playwright e2e tests pass, 3 of them new. They run the real extension
+  against a mock OpenAI-compatible endpoint in `tests/e2e/server.mjs`: a full
+  task through plan approval with a verified result; a page-induced "Delete
+  account" click stopped at the approval gate, then the user is asked; and
+  Stop during a model call.
+* Typecheck and production build are clean.
+
+Outstanding / known gaps:
+
+* No streaming of model output. Decisions are short tool calls, so this was
+  deprioritised.
+* Rejecting a plan stops the task. There is no "re-plan with feedback" yet:
+  the planner supports feedback, but the UI does not expose it.
+* Answers to questions reach the model through the history. Long tasks can
+  push an early answer out of the 14-entry window. Plan-level answers are kept
+  as variables (`answer_<step>`).
+* Not tested against real hosted models in CI (needs keys). The mock covers the
+  protocol. Tool-calling quality varies by model, and small local models may
+  stall and then hit the decision budget.
+* Sensitive-action detection is still rule-based (English labels). No
+  model-assisted classification was added; the rules remain the authority.
+* The approval queue is still in memory. After a worker restart, the task is
+  paused and the action never ran, or it is the in-flight action and handled
+  as uncertain.
+* Prompt-injection tests cover the context boundary (unit) and the approval
+  gate (e2e). A larger adversarial page corpus is still to do.
+
+## Milestone 3 — Google Sheets ✅
+
+Delivered:
+
+* Google sign-in with two strategies: `chrome.identity.getAuthToken` with a
+  manifest client set at build time, or `launchWebAuthFlow` with a client ID
+  entered in Settings. Scopes are incremental, and the token is held in
+  session memory only. Disconnect revokes it.
+* Sheets REST client: metadata, values and RAW `values:batchUpdate`, plus Drive
+  listing. Timeouts, retries on 429/5xx, a token refresh on 401, and clear
+  403/404 errors. Renamed worksheets are followed by ID.
+* Local tables: CSV import (RFC 4180; `,` `;` and tab delimiters; BOM), storage
+  in IndexedDB, and CSV export that guards against formula injection.
+* Data tab: pick a source (paste a Sheets link, browse Drive, or import a CSV),
+  worksheet picker, header-row detection, column → variable mapping
+  (input/output/ignore), status, URL and duplicate columns, overwrite and
+  reprocess options, row limit, preview counts.
+* `TableJobRunner`: one plan for all rows (approved once), per-row tasks,
+  manual review mode, LinkedIn rows always manual, read-back verification of
+  writes, existing values kept, status column, duplicate detection, a pause
+  after three consecutive failures, pause/resume/stop, and recovery after a
+  worker restart that settles with the row task's real state.
+* Every table write is audited (location and cell count, never values).
+* Navigation now groups Control, Inspector and Timeline under **Browser**.
+
+Test status at the end of M3:
+
+* 207 unit and integration tests pass, 40 of them new. They cover CSV, A1
+  notation, header detection, row selection and dedupe, output planning,
+  Google auth (implicit-flow parsing and the CSRF state check, caching,
+  incremental scopes, revoke), the Sheets client (with fake fetch), and job
+  runs against a real orchestrator with a scripted model.
+* 18 Playwright e2e tests pass, 2 of them new: CSV import, manual review,
+  duplicate skipping and export; and a Google Sheets agent job against a mock
+  Sheets API, from the Data tab through plan approval to verified writes.
+* Typecheck and production build are clean. The production bundle contains no
+  e2e mock code.
+
+Outstanding / known gaps:
+
+* The real Google OAuth flows are not covered by automated tests, which use a
+  test token strategy against a mock API. Both strategies need a manual check
+  with a real Google Cloud client.
+* Web-flow tokens expire after about an hour. Silent renewal needs an active
+  Google session; otherwise the job pauses with "Reconnect Google".
+* Rows run one at a time, because the orchestrator runs one task at a time.
+* Column positions are fixed when a job starts. Inserting or moving columns
+  during a job writes to the old positions. The runner re-reads each row but
+  does not re-check headers.
+* Reads are limited to 5 000 rows × 52 columns. All values are written as
+  text (RAW).
+* A job cannot be paused while it is planning (Stop works). Rejecting the plan
+  stops the job.
+
+## Milestone 4 — Visual intelligence
+
+* `VisionProvider` (OpenAI-compatible multimodal), consent-gated.
+* Screenshot → annotated element set (set-of-marks overlay using DOM boxes).
+* OCR provider interface (model-based by default; optional local engine).
+* DOM → vision fallback in `ElementLocator` resolution; coordinate clicks via
+  optional CDP strategy.
+* Frame-aware targeting for same-origin and permitted cross-origin iframes.
+
+## Milestone 5 — Advanced workflows
+
+* Workflow definitions (id, inputs, steps, conditions, retry rules, checkpoints,
+  completion criteria), template library, editor.
+* Multi-tab orchestration, per-domain permission profiles, configurable
+  autonomy budgets (max actions, max pages, time limits).
+* Workflow run history and export.
+
+## Milestone 6 — Multi-model research orchestration (complete)
+
+API-first design: a coordinator model hands research questions to researcher
+models through their official APIs, or through a manual relay via the
+configured conversation URL. Design, data model, limitations and phases are in
+[RESEARCH.md](RESEARCH.md).
+
+* ✅ **6.1 Session registry**: CRUD for research sessions (platform, role,
+  transport, conversation URL, API base URL and model). Platform catalogue for
+  ChatGPT, Gemini, Perplexity, Grok, DeepSeek and custom endpoints. URL
+  validation per platform. Per-origin consent, required before an API
+  session is enabled. API keys stored separately and never sent to the UI.
+  At most one enabled coordinator. Connection test. UI in Settings → Research
+  sessions. Tests: 14 unit tests and 1 end-to-end test.
+* ✅ **6.2 Storage and delegation parser**: IndexedDB schema v3 with the
+  research stores, a repository with cascade delete, draft project creation
+  with session checks, and a parser for the coordinator's JSON that never
+  truncates or acts on extra fields. Tests: 13 parser tests, 10 storage
+  tests (including the v2 → v3 upgrade) and 1 end-to-end test.
+* ✅ **6.3 Adapters and dispatch**: an API adapter with strict outcome
+  classification (timeouts and dropped connections are uncertain and never
+  retried; only 429/503 are retried), Perplexity citations, a manual-relay
+  adapter, per-session pacing, and a dispatcher that saves "sending" before
+  each request, marks interrupted sends uncertain after a restart, and
+  re-sends an uncertain prompt only when the user confirms. Tests: 20
+  adapter/gate tests and 13 dispatcher tests.
+* ✅ **6.4 Research rounds**: an orchestrator that runs coordinator turns
+  (as assignments, so they get the same uncertain/no-blind-resend handling),
+  waits for approval (with skip and reword) unless automatic sending is on,
+  collects answers, hands them back in untrusted blocks, corrects an unusable
+  coordinator reply once, demands the report after the last round, and
+  saves the report. Includes stop, recovery after a restart, and routes for
+  every user action. Tests: 10 orchestrator tests and 1 end-to-end round
+  against the mock model server.
+* ✅ **6.5 Pause, budget and usage**: pause and resume (requests in flight
+  finish; queued ones are held), a per-project usage tally (requests and
+  reported tokens per session), a budget (default 60 API requests, optional
+  token cap) checked before every send and raisable mid-project, and a delete
+  that waits for requests in flight to finish. Tests: 3 usage tests, 7
+  orchestrator tests and 1 end-to-end test.
+* ✅ **6.7 Research page**: a Research tab with a project list, a
+  new-project form (which shows where the data will be sent), and a project
+  view with controls, budget and usage, round approval (skip and reword),
+  assignment cards (copy the prompt for manual relay, paste an answer, send
+  again with a confirmation, skip, stop waiting), and the report with Copy
+  and Download .md. Tests: 1 relay-text test and 1 end-to-end test that
+  drives the page.
+* ✅ **6.6 Report**: the saved report now holds the coordinator's summary,
+  a numbered source list (platform citations and links in answers, with who
+  gave each), and the full research log by round, with every model text
+  quoted and nothing shortened. A research log can be downloaded for any
+  project. The Research page shows the report through a safe Markdown
+  renderer (React elements only, http(s) links with their real host, no
+  images or HTML), with a Plain text toggle. Tests: 8 unit tests, plus
+  updated orchestrator and end-to-end checks.
+* ✅ **6.8 Publication**: "Publish to Google Drive" with the `drive.file`
+  scope. A confirmation names the account, file, folder, format and size;
+  the upload is one request, never repeated, and checked by reading the file
+  back. An unclear result is held as "Result unknown" until the user checks
+  Drive for the upload's key. Every upload and check is audited. Tests: 14
+  integration tests and an end-to-end publish against a mock Drive.
+* Report: [MILESTONE-6-REPORT.md](MILESTONE-6-REPORT.md).
+
+## Technical risks
+
+| Risk | Likelihood | Mitigation |
+|---|---|---|
+| Service-worker termination mid-task | High | Checkpoint every step; keep-alive via open port; idempotency-aware resume |
+| Sites ignoring synthetic events | Medium | Verification detects "no change"; CDP fallback (M4) |
+| LLM picks wrong element / hallucinates success | High | Refs from snapshots only, ambiguity refusal, verifier-backed summaries |
+| Prompt injection from page content | High | Content delimited as data; policy enforced outside the model; sensitive actions need approval |
+| Google OAuth client tied to extension ID | Medium | Pinned dev key; documented setup |
+| Large DOMs blow model context | High | Compact snapshots: interactive elements only, viewport-first, text truncated |
+| Chrome API changes (side panel, MV3) | Low | Thin wrappers around chrome.* APIs |

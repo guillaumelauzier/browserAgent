@@ -1,0 +1,288 @@
+/**
+ * Milestone 6: multi-model research orchestration (API-first; see docs/RESEARCH.md).
+ *
+ * Phase 6.1 implements sessions. The project, run, assignment, response,
+ * artifact and adapter types are the agreed interfaces for later phases.
+ */
+
+export const RESEARCH_PLATFORMS = ['chatgpt', 'gemini', 'perplexity', 'grok', 'deepseek', 'custom'] as const;
+export type ResearchPlatform = (typeof RESEARCH_PLATFORMS)[number];
+
+export type SessionRole = 'coordinator' | 'researcher';
+/** `api`: official API. `manual`: the user relays prompts and answers through the conversation URL. */
+export type SessionTransport = 'api' | 'manual';
+
+export interface SessionApiConfig {
+  /** OpenAI-compatible base URL, without a trailing slash. */
+  baseUrl: string;
+  model: string;
+  timeoutMs: number;
+}
+
+export interface SessionCheck {
+  ok: boolean;
+  at: number;
+  latencyMs?: number;
+  message?: string;
+}
+
+export interface ResearchSession {
+  id: string;
+  name: string;
+  platform: ResearchPlatform;
+  role: SessionRole;
+  transport: SessionTransport;
+  /** The configured conversation URL: opened for manual relay and for the user's reference. */
+  conversationUrl?: string;
+  api?: SessionApiConfig;
+  enabled: boolean;
+  notes?: string;
+  /** Consent to send research prompts to `consentOrigin` (the API origin at the time). */
+  consentAt?: number;
+  consentOrigin?: string;
+  lastCheck?: SessionCheck;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** What the UI sees: never the API key itself. */
+export interface ResearchSessionView extends ResearchSession {
+  hasApiKey: boolean;
+  apiKeyHint?: string;
+  /** True when consent covers the current API origin. */
+  consented: boolean;
+}
+
+export interface ResearchSessionInput {
+  name: string;
+  platform: ResearchPlatform;
+  role: SessionRole;
+  transport: SessionTransport;
+  conversationUrl?: string;
+  api?: Partial<SessionApiConfig>;
+  enabled?: boolean;
+  notes?: string;
+  /** undefined: keep; '': remove; other: replace. */
+  apiKey?: string;
+  /** true records consent for the current API origin; false withdraws it. */
+  consent?: boolean;
+}
+
+/** For updates: omitted fields are kept; `conversationUrl: ''` and `notes: ''` remove them. */
+export type ResearchSessionPatch = Partial<ResearchSessionInput>;
+
+/* ------------------------------------------------------------------ */
+/* Planned interfaces (phases 6.2–6.8)                                 */
+/* ------------------------------------------------------------------ */
+
+export type ResearchProjectStatus = 'draft' | 'running' | 'awaiting_user' | 'paused' | 'completed' | 'stopped' | 'failed';
+export const ACTIVE_PROJECT_STATUSES: readonly ResearchProjectStatus[] = ['draft', 'running', 'awaiting_user', 'paused'];
+
+export interface ResearchProjectInput {
+  title: string;
+  question: string;
+  coordinatorId: string;
+  researcherIds: string[];
+  maxRounds?: number;
+  autoDispatch?: boolean;
+  budget?: ResearchBudget;
+}
+
+/** Caps on what a project may spend. Requests count API sends (manual relays are free). */
+export interface ResearchBudget {
+  maxRequests?: number;
+  /** Prompt + completion tokens, as reported by the platforms. Unreported usage is not counted. */
+  maxTokens?: number;
+}
+
+export interface SessionUsage {
+  /** API requests sent (attempts), including uncertain ones. */
+  requests: number;
+  promptTokens: number;
+  completionTokens: number;
+  /** Answers without reported usage (manual relays, or platforms that do not report it). */
+  unreported: number;
+}
+
+export interface ResearchUsage {
+  total: SessionUsage;
+  bySession: Record<string, SessionUsage>;
+}
+
+/** What the Research page shows: the stored detail plus computed usage. */
+export interface ResearchProjectView extends ResearchProjectDetail {
+  usage: ResearchUsage;
+}
+
+/** A project with everything recorded for it, for the Research page. */
+export interface ResearchProjectDetail {
+  project: ResearchProject;
+  runs: ResearchRun[];
+  assignments: ResearchAssignment[];
+  responses: ResearchResponse[];
+  artifacts: ResearchArtifact[];
+}
+
+export interface ResearchProject {
+  id: string;
+  title: string;
+  question: string;
+  coordinatorId: string;
+  researcherIds: string[];
+  /** Session names when the project was created, so history stays readable if a session is renamed or deleted. */
+  sessionNames: Record<string, string>;
+  maxRounds: number;
+  /** When false (default), each round's assignments are approved before dispatch. */
+  autoDispatch: boolean;
+  budget: ResearchBudget;
+  /** Why the project is waiting, when it is not an assignment's own state (e.g. budget reached). */
+  blockedReason?: string;
+  status: ResearchProjectStatus;
+  currentRunId?: string;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type ResearchRunStatus = 'coordinating' | 'awaiting_approval' | 'dispatching' | 'collecting' | 'handing_off' | 'completed' | 'failed' | 'stopped';
+
+/**
+ * One coordinator turn: the coordinator's reply (its delegation) and the
+ * research assignments it produced. Run n+1 starts with the hand-off of run
+ * n's answers. A `final` run comes after the last research round and must end
+ * the project with a report.
+ */
+export interface ResearchRun {
+  id: string;
+  projectId: string;
+  round: number;
+  status: ResearchRunStatus;
+  /** The coordinator assignment whose answer is this run's delegation (the latest, after corrections). */
+  coordinatorAssignmentId?: string;
+  /** Times the coordinator was asked to fix an unusable reply in this run. */
+  corrections: number;
+  final: boolean;
+  /** The coordinator's raw reply, kept for inspection: untrusted. */
+  coordinatorReply?: string;
+  delegation?: Delegation;
+  error?: string;
+  startedAt: number;
+  finishedAt?: number;
+}
+
+/** The only structure accepted from the coordinator. Everything else in its reply is ignored. */
+export interface Delegation {
+  assignments: { sessionId: string; prompt: string }[];
+  done: boolean;
+  report?: string;
+  /** Why parts of the reply were not used (unknown session, over-long prompt…). Shown to the user. */
+  warnings: string[];
+}
+
+export type AssignmentState = 'pending' | 'sending' | 'completed' | 'incomplete' | 'needs_user' | 'uncertain' | 'failed' | 'skipped';
+
+export interface ResearchAssignment {
+  id: string;
+  projectId: string;
+  runId: string;
+  /** `coordinate`: a message to the coordinator. Default `research`. */
+  kind?: 'research' | 'coordinate';
+  /** Position in the coordinator's delegation (research assignments). */
+  order?: number;
+  sessionId: string;
+  prompt: string;
+  /** Stable per assignment: a re-send after an uncertain result reuses it so the attempt is traceable. */
+  idempotencyKey: string;
+  state: AssignmentState;
+  attempts: number;
+  responseId?: string;
+  error?: string;
+  updatedAt: number;
+}
+
+export interface ResearchResponse {
+  id: string;
+  projectId: string;
+  assignmentId: string;
+  sessionId: string;
+  /** Full text, never truncated. */
+  text: string;
+  finishReason: 'stop' | 'length' | 'content_filter' | 'manual' | 'other';
+  citations?: string[];
+  usage?: { promptTokens?: number; completionTokens?: number };
+  receivedAt: number;
+}
+
+export interface ResearchArtifact {
+  id: string;
+  projectId: string;
+  kind: 'report';
+  title: string;
+  markdown: string;
+  /** Every attempt to publish this report, oldest first (6.8). */
+  publications?: ReportPublication[];
+  createdAt: number;
+}
+
+export type PublicationState = 'sending' | 'published' | 'uncertain' | 'failed';
+export type PublicationFormat = 'markdown' | 'doc';
+/** `app`: a folder the extension creates in My Drive. */
+export type PublicationFolder = 'root' | 'app';
+
+/** One upload of a report to Google Drive. `uncertain`: the file may exist; check before publishing again. */
+export interface ReportPublication {
+  target: 'drive';
+  /** Stored on the Drive file as an app property, so an unclear upload can be looked up. */
+  key: string;
+  state: PublicationState;
+  account: string;
+  fileName: string;
+  folder: PublicationFolder;
+  format: PublicationFormat;
+  bytes: number;
+  fileId?: string;
+  url?: string;
+  /** The file was read back from Drive after the upload. */
+  verified?: boolean;
+  error?: string;
+  startedAt: number;
+  finishedAt?: number;
+}
+
+/** What the confirmation shows before anything is uploaded. */
+export interface PublishPreview {
+  prepareId: string;
+  artifactId: string;
+  account: { email: string; name: string };
+  fileNames: Record<PublicationFormat, string>;
+  folders: Record<PublicationFolder, string>;
+  canConvertMarkdown: boolean;
+  bytes: number;
+  /** Earlier successful uploads of this report: publishing again makes another copy. */
+  publishedBefore: number;
+  expiresAt: number;
+}
+
+export type DispatchOutcome =
+  | { status: 'completed'; text: string; finishReason: 'stop'; citations?: string[]; usage?: ResearchResponse['usage'] }
+  /** Cut off (length, filter, broken stream): stored but never treated as complete. */
+  | { status: 'incomplete'; text: string; finishReason: 'length' | 'content_filter' | 'other' }
+  /** Manual transport, sign-in, quota or a platform asking for a human. */
+  | { status: 'needs_user'; reason: string; openUrl?: string }
+  /** Sent but the result is unknown (e.g. timeout after sending): never re-sent automatically. */
+  | { status: 'uncertain'; message: string }
+  | { status: 'failed'; message: string; retryable: boolean };
+
+export interface DispatchRequest {
+  assignmentId: string;
+  idempotencyKey: string;
+  /** Full message history for this session in the project (API conversations are stateless). */
+  messages: { role: 'system' | 'user' | 'assistant'; content: string }[];
+  signal?: AbortSignal;
+}
+
+/** One per transport. Platform specifics (endpoints, quirks) stay inside the adapter. */
+export interface ResearchPlatformAdapter {
+  readonly transport: SessionTransport;
+  check(session: ResearchSession): Promise<SessionCheck>;
+  dispatch(session: ResearchSession, req: DispatchRequest): Promise<DispatchOutcome>;
+}

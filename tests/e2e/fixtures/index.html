@@ -1,0 +1,62 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Fixture: Acme Corp</title>
+<style>
+  body { font-family: sans-serif; margin: 20px; }
+  .spacer { height: 2400px; background: linear-gradient(#fff, #eef); }
+  #overlay { position: fixed; inset: auto 0 0 0; height: 60px; background: #333; color: #fff; display: none; }
+</style>
+</head>
+<body>
+  <h1>Acme Corp</h1>
+  <nav><a href="/contact.html">Contact</a> <a href="/about.html">About</a></nav>
+
+  <section>
+    <button id="inc">Increment</button> Count: <span id="count">0</span>
+    <button id="noop">Does nothing</button>
+  </section>
+
+  <section>
+    <label for="name">Full name</label> <input id="name" name="name">
+    <label>Email <input id="email" type="email"></label>
+    <label>Password <input id="pw" type="password"></label>
+    <div id="echo"></div>
+  </section>
+
+  <section>
+    <label>Country
+      <select id="country"><option value="">Choose…</option><option value="ca">Canada</option><option value="fr">France</option></select>
+    </label>
+    <label><input id="news" type="checkbox"> Subscribe to newsletter</label>
+  </section>
+
+  <section>
+    <button class="dup">Save</button> <button class="dup">Save</button>
+    <button id="del">Delete account</button> <span id="deleted"></span>
+  </section>
+
+  <form id="search" action="/results.html" method="get">
+    <input name="q" aria-label="Search query"> <button type="submit">Search</button>
+  </form>
+
+  <div class="spacer"></div>
+  <p id="footer">End of page</p>
+  <div id="overlay">Cookie banner</div>
+
+  <script>
+    // A React-style controlled input: assigning `el.value` directly is ignored,
+    // only real input events update state.
+    const name = document.getElementById('name');
+    let state = '';
+    const proto = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+    Object.defineProperty(name, 'value', { get() { return proto.get.call(this); }, set(v) { /* swallowed like React's tracker */ } });
+    name.addEventListener('input', () => { state = proto.get.call(name); document.getElementById('echo').textContent = 'Hello, ' + state; });
+
+    document.getElementById('inc').addEventListener('click', () => {
+      const c = document.getElementById('count');
+      c.textContent = String(Number(c.textContent) + 1);
+    });
+    document.getElementById('del').addEventListener('click', () => { document.getElementById('deleted').textContent = 'Account deleted'; });
+  </script>
+</body>
+</html>

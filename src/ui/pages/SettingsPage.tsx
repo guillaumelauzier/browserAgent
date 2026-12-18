@@ -1,0 +1,147 @@
+import { useEffect, useState } from 'react';
+import type { ExecutionMode } from '../../shared/types/settings';
+import { useBackground } from '../hooks/useBackground';
+import { Button, Card, Field, Input, TextArea, Toggle } from '../components/primitives';
+import { ProviderSettings } from '../components/ProviderSettings';
+import { GoogleSettings } from '../components/GoogleSettings';
+import { ResearchSessions } from '../components/ResearchSessions';
+
+const MODES: { id: ExecutionMode; title: string; desc: string }[] = [
+  { id: 'assisted', title: 'Assisted', desc: 'The agent proposes every action and waits for your approval.' },
+  { id: 'supervised', title: 'Supervised', desc: 'Routine actions run automatically; sensitive ones need approval.' },
+  { id: 'autonomous', title: 'Autonomous', desc: 'Runs permitted workflows within your domain rules. Sensitive actions still need approval.' },
+];
+
+const toList = (s: string) => s.split(/[\n,]/).map((x) => x.trim()).filter(Boolean);
+
+function GrantedSites() {
+  const [origins, setOrigins] = useState<string[]>([]);
+  const load = () => void chrome.permissions.getAll().then((p) => setOrigins(p.origins ?? []));
+  useEffect(load, []);
+  if (!origins.length) return <div className="muted">No sites granted yet. Use the banner on a site to allow access.</div>;
+  return (
+    <ul className="granted">
+      {origins.map((o) => (
+        <li key={o}>
+          <code>{o}</code>
+          <Button size="sm" variant="ghost" onClick={() => void chrome.permissions.remove({ origins: [o] }).then(load)}>
+            Revoke
+          </Button>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+export function SettingsPage() {
+  const { settings, updateSettings } = useBackground();
+  const [allow, setAllow] = useState('');
+  const [block, setBlock] = useState('');
+  const [saved, setSaved] = useState(false);
+
+  useEffect(() => {
+    if (!settings) return;
+    setAllow(settings.domainPolicy.allow.join('\n'));
+    setBlock(settings.domainPolicy.block.join('\n'));
+  }, [settings]);
+
+  if (!settings) return <div className="page muted">Loading settings…</div>;
+
+  const saveDomains = async () => {
+    await updateSettings({ domainPolicy: { allow: toList(allow), block: toList(block) } });
+    setSaved(true);
+    setTimeout(() => setSaved(false), 1500);
+  };
+
+  return (
+    <div className="page">
+      <Card title="Execution mode">
+        <div className="mode-list" role="radiogroup" aria-label="Execution mode">
+          {MODES.map((m) => (
+            <label key={m.id} className={`mode ${settings.executionMode === m.id ? 'selected' : ''}`}>
+              <input type="radio" name="mode" checked={settings.executionMode === m.id} onChange={() => void updateSettings({ executionMode: m.id })} />
+              <span>
+                <span className="mode-title">{m.title}</span>
+                <span className="mode-desc">{m.desc}</span>
+              </span>
+            </label>
+          ))}
+        </div>
+        <div className="muted small">Sending, submitting, purchasing and deleting always require approval, in every mode.</div>
+      </Card>
+
+      <Card title="Domain restrictions">
+        <Toggle
+          checked={settings.domainPolicy.mode === 'allowlist'}
+          onChange={(v) => void updateSettings({ domainPolicy: { mode: v ? 'allowlist' : 'open' } })}
+          label="Only allow listed domains"
+          description="When on, the agent refuses to act on any domain not in the allowlist."
+        />
+        <div className="grid-2">
+          <Field label="Allowlist" hint="One per line. example.com includes subdomains.">
+            <TextArea rows={4} value={allow} onChange={(e) => setAllow(e.target.value)} aria-label="Allowlist" />
+          </Field>
+          <Field label="Blocklist" hint="Always wins over the allowlist.">
+            <TextArea rows={4} value={block} onChange={(e) => setBlock(e.target.value)} aria-label="Blocklist" />
+          </Field>
+        </div>
+        <div className="row end">
+          {saved && <span className="muted">Saved</span>}
+          <Button variant="primary" size="sm" onClick={() => void saveDomains()}>
+            Save domains
+          </Button>
+        </div>
+      </Card>
+
+      <Card title="Site access">
+        <GrantedSites />
+      </Card>
+
+      <Card title="Privacy">
+        <Toggle
+          checked={settings.privacy.allowExternalModelText}
+          onChange={(v) => void updateSettings({ privacy: { allowExternalModelText: v } })}
+          label="Send page text to the model provider"
+          description="Required for the AI agent. Page content is sent only to the provider you configure."
+        />
+        <Toggle
+          checked={settings.privacy.allowExternalModelScreenshots}
+          onChange={(v) => void updateSettings({ privacy: { allowExternalModelScreenshots: v } })}
+          label="Send screenshots to the vision provider"
+          description="Required for visual fallback (Milestone 4)."
+        />
+        <div className="muted small">Passwords, cookies and session tokens are never read or stored. Typed text is not written to the audit log.</div>
+      </Card>
+
+      <ProviderSettings />
+
+      <GoogleSettings />
+      <ResearchSessions />
+
+      <Card title="Agent limits">
+        <div className="grid-2">
+          <Field label="Max actions per task" hint="The task pauses for you when reached.">
+            <Input
+              type="number"
+              min={5}
+              max={1000}
+              defaultValue={settings.agent.maxActionsPerTask}
+              onBlur={(e) => void updateSettings({ agent: { maxActionsPerTask: Number(e.target.value) } })}
+              aria-label="Max actions per task"
+            />
+          </Field>
+          <Field label="Max decisions per step" hint="Stops a step that is going in circles.">
+            <Input
+              type="number"
+              min={3}
+              max={100}
+              defaultValue={settings.agent.maxDecisionsPerStep}
+              onBlur={(e) => void updateSettings({ agent: { maxDecisionsPerStep: Number(e.target.value) } })}
+              aria-label="Max decisions per step"
+            />
+          </Field>
+        </div>
+      </Card>
+    </div>
+  );
+}

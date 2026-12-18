@@ -1,0 +1,136 @@
+import type { BrowserAction } from '../../shared/types/actions';
+import type { ResolvedElement } from '../../shared/types/results';
+import type { DomainPolicySettings, ExecutionMode } from '../../shared/types/settings';
+import type { Initiator } from '../../shared/types/messages';
+import { domainMatches, hostnameOf, isRestrictedUrl } from '../../shared/util/url';
+import type { RiskAssessment, RiskLevel } from './types';
+
+/**
+ * Words that mark a control as consequential. Matched as whole words against the
+ * element's accessible name, visible text and value. Kept deliberately broad:
+ * a false positive costs one click on "Approve"; a false negative can send an
+ * email or delete data.
+ */
+const SENSITIVE_CONTROL_WORDS = [
+  'submit', 'send', 'post', 'publish', 'reply', 'share',
+  'buy', 'purchase', 'pay', 'order', 'checkout', 'check out', 'place order', 'subscribe', 'donate',
+  'delete', 'remove', 'destroy', 'erase', 'discard', 'archive', 'unsubscribe', 'deactivate', 'close account',
+  'cancel subscription', 'cancel order', 'transfer', 'withdraw', 'confirm', 'sign', 'agree', 'accept',
+  'apply', 'book', 'reserve', 'invite', 'connect', 'follow', 'save changes', 'update password',
+];
+const SENSITIVE_RE = new RegExp(`\\b(${SENSITIVE_CONTROL_WORDS.map((w) => w.replace(/\s+/g, '\\s+')).join('|')})\\b`, 'i');
+
+/** Domains where the agent may navigate but must not read or interact (manual-only workflows). */
+export const MANUAL_ONLY_DOMAINS = ['linkedin.com'];
+
+export interface PolicyContext {
+  /** URL of the page the action applies to (current URL, or destination for navigation). */
+  url?: string;
+  /** Element the action will act on, resolved read-only beforehand. */
+  target?: ResolvedElement;
+  initiator: Initiator;
+  mode: ExecutionMode;
+  domainPolicy: DomainPolicySettings;
+}
+
+export interface PolicyDecision extends RiskAssessment {
+  /** Whether a human must approve before execution. */
+  requiresApproval: boolean;
+}
+
+const READ_ONLY: ReadonlySet<BrowserAction['type']> = new Set(['listTabs', 'snapshot', 'extractText', 'waitFor', 'screenshot']);
+const PAGE_READ: ReadonlySet<BrowserAction['type']> = new Set(['snapshot', 'extractText', 'screenshot']);
+
+export type DomainVerdict = { allowed: true } | { allowed: false; reason: string };
+
+export function checkDomain(url: string | undefined, policy: DomainPolicySettings): DomainVerdict {
+  if (!url) return { allowed: false, reason: 'No URL for the target page.' };
+  if (isRestrictedUrl(url)) return { allowed: false, reason: 'Browser-internal or protected page; extensions may not automate it.' };
+  const host = hostnameOf(url);
+  if (!host) return { allowed: false, reason: 'URL has no host.' };
+  const blocked = policy.block.find((p) => domainMatches(host, p));
+  if (blocked) return { allowed: false, reason: `Domain ${host} matches blocklist entry "${blocked}".` };
+  if (policy.mode === 'allowlist' && !policy.allow.some((p) => domainMatches(host, p))) {
+    return { allowed: false, reason: `Domain ${host} is not on the allowlist.` };
+  }
+  return { allowed: true };
+}
+
+export function isManualOnlyDomain(url: string | undefined): boolean {
+  const host = hostnameOf(url);
+  return !!host && MANUAL_ONLY_DOMAINS.some((d) => domainMatches(host, d));
+}
+
+function describeTarget(t: ResolvedElement): string {
+  return [t.name, t.text, t.tag === 'input' ? t.value : ''].filter(Boolean).join(' ');
+}
+
+/** A control that would submit its form. Buttons default to type=submit, but only matter inside a form. */
+function submitsForm(t: ResolvedElement): boolean {
+  if (!t.inForm) return false;
+  if (t.tag === 'button') return t.type === undefined || t.type === 'submit';
+  return t.tag === 'input' && (t.type === 'submit' || t.type === 'image');
+}
+
+/**
+ * Classifies an action. Pure function — no chrome APIs — so it is exhaustively
+ * unit-testable and identical for every initiator.
+ */
+export function classifyAction(action: BrowserAction, ctx: PolicyContext): PolicyDecision {
+  const reasons: string[] = [];
+  const state: { level: RiskLevel } = { level: 'low' };
+  const raise = (to: RiskLevel, reason: string) => {
+    reasons.push(reason);
+    if (to === 'blocked' || (to === 'sensitive' && state.level === 'low')) state.level = to;
+  };
+
+  // Tab-management actions that do not touch page content need no domain check.
+  const needsDomain = !['listTabs', 'switchTab', 'closeTab', 'back', 'forward'].includes(action.type);
+  if (needsDomain) {
+    const verdict = checkDomain(ctx.url, ctx.domainPolicy);
+    if (!verdict.allowed) raise('blocked', verdict.reason);
+  }
+
+  if (isManualOnlyDomain(ctx.url) && (PAGE_READ.has(action.type) || 'target' in action || action.type === 'pressKey')) {
+    raise('blocked', 'This site is manual-only: the agent may open pages but not read or interact with them. Please review it yourself.');
+  }
+
+  const t = ctx.target;
+  if (t?.sensitiveField && (action.type === 'type' || action.type === 'pressKey')) {
+    raise('blocked', `Typing into ${t.sensitiveField} fields is never automated. Enter it yourself.`);
+  }
+
+  switch (action.type) {
+    case 'click': {
+      if (t) {
+        if (submitsForm(t)) raise('sensitive', 'Control submits a form.');
+        const desc = describeTarget(t);
+        const m = desc.match(SENSITIVE_RE);
+        if (m) raise('sensitive', `Control label suggests a consequential action ("${m[0]}").`);
+      }
+      break;
+    }
+    case 'type':
+      if (action.pressEnter) raise('sensitive', 'Pressing Enter may submit a form.');
+      break;
+    case 'pressKey':
+      if (/^(enter|numpadenter)$/i.test(action.key) && (t?.inForm ?? true)) raise('sensitive', 'Pressing Enter may submit a form.');
+      break;
+    case 'closeTab':
+      raise('sensitive', 'Closing a tab may discard unsaved work.');
+      break;
+    default:
+      break;
+  }
+
+  const { level } = state;
+  const requiresApproval = level === 'sensitive' || (level === 'low' && modeRequiresApproval(action, ctx));
+  return { level, reasons, requiresApproval };
+}
+
+/** Mode-based approval for low-risk actions proposed by the agent or a workflow. */
+function modeRequiresApproval(action: BrowserAction, ctx: PolicyContext): boolean {
+  if (ctx.initiator === 'user') return false; // the user issued it directly
+  if (READ_ONLY.has(action.type)) return false;
+  return ctx.mode === 'assisted';
+}

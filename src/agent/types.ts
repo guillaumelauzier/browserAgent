@@ -1,0 +1,218 @@
+/**
+ * Agent intelligence contracts (Milestone 2). See docs/ARCHITECTURE.md §6.
+ */
+import type { BrowserAction } from '../shared/types/actions';
+import type { ActionResult, PageSnapshot, VerificationStatus } from '../shared/types/results';
+import type { ExecutionMode } from '../shared/types/settings';
+
+/* ---------------- Model provider (OpenAI-compatible) ---------------- */
+
+export interface ChatMessage {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: string | ContentPart[] | null;
+  toolCallId?: string;
+  toolCalls?: ToolCall[];
+}
+
+export type ContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } };
+
+export interface ToolDefinition {
+  name: string;
+  description: string;
+  /** JSON Schema for the arguments. */
+  parameters: Record<string, unknown>;
+}
+
+export interface ToolCall {
+  id: string;
+  name: string;
+  /** Raw JSON string as returned by the model; validated before use. */
+  arguments: string;
+}
+
+export interface CompletionRequest {
+  messages: ChatMessage[];
+  tools?: ToolDefinition[];
+  toolChoice?: 'auto' | 'required' | 'none';
+  temperature?: number;
+  maxTokens?: number;
+  signal?: AbortSignal;
+}
+
+export interface CompletionResponse {
+  message: ChatMessage;
+  finishReason: 'stop' | 'tool_calls' | 'length' | 'content_filter' | 'error' | 'unknown';
+  usage?: { inputTokens: number; outputTokens: number };
+}
+
+export interface ModelProviderConfig {
+  /** e.g. https://api.openai.com/v1 or http://localhost:11434/v1 */
+  baseUrl: string;
+  model: string;
+  supportsVision: boolean;
+  /** Request timeout in ms. */
+  timeoutMs: number;
+}
+
+/** What the UI sees: the key itself never leaves the background worker. */
+export interface ProviderConfigView extends ModelProviderConfig {
+  hasApiKey: boolean;
+  apiKeyHint?: string;
+  configured: boolean;
+}
+
+export interface ModelProvider {
+  complete(req: CompletionRequest): Promise<CompletionResponse>;
+}
+
+/* ---------------- Tasks & plans ---------------- */
+
+export interface TaskSpec {
+  goal: string;
+  /** Named inputs resolved from the instruction (e.g. urls, columns). */
+  inputs: Record<string, unknown>;
+  constraints: string[];
+  successCriteria: string[];
+  /** Variable names the task must `remember` before it finishes (e.g. columns to fill in a table). */
+  outputs?: string[];
+}
+
+interface StepBase {
+  id: string;
+  description: string;
+}
+
+export type PlanStep =
+  | (StepBase & { kind: 'subgoal'; idempotent?: boolean })
+  | (StepBase & { kind: 'condition'; when: string; then: PlanStep[]; else?: PlanStep[] })
+  | (StepBase & { kind: 'loop'; over: string; as: string; body: PlanStep[] })
+  | (StepBase & { kind: 'ask_user'; question: string });
+
+export interface Plan {
+  steps: PlanStep[];
+  revision: number;
+}
+
+export type TaskStatus =
+  | 'interpreting'
+  | 'planning'
+  | 'awaiting_plan_approval'
+  | 'running'
+  | 'paused'
+  | 'awaiting_user'
+  | 'completed'
+  | 'failed'
+  | 'stopped';
+
+export const ACTIVE_STATUSES: readonly TaskStatus[] = ['interpreting', 'planning', 'running'];
+export const TERMINAL_STATUSES: readonly TaskStatus[] = ['completed', 'failed', 'stopped'];
+
+export type PendingInput =
+  | { kind: 'plan_approval' }
+  | {
+      kind: 'question';
+      question: string;
+      /** Set for plan-level ask_user steps: answering completes this step. */
+      stepKey?: string;
+      /** Set when a loop is missing its list: the answer provides it (one item per line) or "skip". */
+      listFor?: { variable: string; loopKey: string };
+    }
+  /** The last action may or may not have run (worker restarted mid-action). */
+  | { kind: 'uncertain_resume'; description: string };
+
+export type AgentLogKind = 'info' | 'plan' | 'thought' | 'action' | 'result' | 'user' | 'error' | 'summary';
+
+export interface AgentLogEntry {
+  at: number;
+  kind: AgentLogKind;
+  text: string;
+  stepKey?: string;
+  /** For results: whether the action executed and what was observed. */
+  outcome?: { success: boolean; verification: VerificationStatus; errorCode?: string };
+}
+
+export interface InFlightAction {
+  stepKey: string;
+  action: BrowserAction;
+  idempotent: boolean;
+  startedAt: number;
+  summary: string;
+}
+
+export interface TaskStats {
+  actions: number;
+  verified: number;
+  unverified: number;
+  failed: number;
+  modelCalls: number;
+}
+
+export interface TaskRecord {
+  id: string;
+  instruction: string;
+  spec?: TaskSpec;
+  plan?: Plan;
+  status: TaskStatus;
+  mode: ExecutionMode;
+  /** Tab the task operates on (updated when the agent opens/switches tabs). */
+  tabId?: number;
+  /** Values remembered by the agent, plan inputs and loop variables. */
+  variables: Record<string, unknown>;
+  /** Keys of completed steps ("s2", "s3[1]/s3a", ...). */
+  completed: string[];
+  currentStepKey?: string;
+  currentStepDescription?: string;
+  currentUrl?: string;
+  /** Checkpoint: set before an action is dispatched, cleared after its result is recorded. */
+  inFlight?: InFlightAction;
+  pending?: PendingInput;
+  log: AgentLogEntry[];
+  stats: TaskStats;
+  createdAt: number;
+  updatedAt: number;
+  summary?: string;
+  error?: string;
+  /** Set when the task processes one row of a table job. */
+  jobId?: string;
+  rowLabel?: string;
+}
+
+/* ---------------- Decisions ---------------- */
+
+/** Compact per-decision context. Page-derived strings are untrusted. */
+export interface AgentContext {
+  goal: string;
+  constraints: string[];
+  planOutline: string;
+  currentStep: string;
+  stepKind: 'act' | 'condition';
+  variables: Record<string, unknown>;
+  /** Most recent history entries for this task, oldest first. */
+  history: string[];
+  page?: Pick<PageSnapshot, 'url' | 'title' | 'elements' | 'headings' | 'truncated' | 'frames'>;
+  pageError?: string;
+  /** Required outputs and whether each has been remembered. */
+  outputs?: { key: string; done: boolean }[];
+  /** Text returned by the last extract_text, if any (untrusted). */
+  lastExtract?: string;
+  notes: string[];
+}
+
+export type AgentDecision =
+  | { kind: 'action'; action: BrowserAction; reason?: string }
+  | { kind: 'remember'; key: string; value: unknown }
+  | { kind: 'step_done'; evidence: string }
+  | { kind: 'condition_result'; result: boolean; evidence: string }
+  | { kind: 'ask_user'; question: string }
+  | { kind: 'give_up'; reason: string };
+
+export type RecoveryDecision =
+  | { kind: 'retry'; delayMs: number }
+  /** Let the model see the error and choose again (fresh snapshot). */
+  | { kind: 'reselect'; note: string }
+  | { kind: 'ask_user'; question: string }
+  | { kind: 'abort'; reason: string };
+
+export interface StepOutcome {
+  results: ActionResult[];
+}

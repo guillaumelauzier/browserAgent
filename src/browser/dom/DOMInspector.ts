@@ -1,0 +1,253 @@
+import type { BoundingBox, PageSnapshot, ResolvedElement } from '../../shared/types/results';
+import type { SnapshotOptions } from '../../shared/types/messages';
+import { LIMITS } from '../../shared/constants';
+import { accessibleName, collapse, contentText, getRole, isContentEditable } from './accessibility';
+
+/**
+ * Per-document element reference table. Refs are short strings ("e12") that
+ * stay stable for the same element for the lifetime of the document, so a
+ * snapshot taken earlier can be acted on later. Elements are held weakly.
+ */
+export class RefRegistry {
+  private seq = 0;
+  private readonly byRef = new Map<string, WeakRef<Element>>();
+  private readonly byEl = new WeakMap<Element, string>();
+
+  refFor(el: Element): string {
+    const existing = this.byEl.get(el);
+    if (existing) return existing;
+    const ref = `e${++this.seq}`;
+    this.byEl.set(el, ref);
+    this.byRef.set(ref, new WeakRef(el));
+    return ref;
+  }
+
+  /** Returns the element if it is still alive and attached. */
+  get(ref: string): Element | undefined {
+    const el = this.byRef.get(ref)?.deref();
+    if (!el || !el.isConnected) return undefined;
+    return el;
+  }
+
+  has(ref: string): boolean {
+    return this.byRef.has(ref);
+  }
+}
+
+const INTERACTIVE_ROLES = new Set([
+  'button', 'link', 'textbox', 'searchbox', 'combobox', 'listbox', 'checkbox', 'radio', 'switch', 'slider',
+  'spinbutton', 'menuitem', 'menuitemcheckbox', 'menuitemradio', 'option', 'tab', 'treeitem', 'gridcell',
+]);
+
+const INTERACTIVE_TAGS = new Set(['a', 'button', 'input', 'select', 'textarea', 'summary', 'details', 'label']);
+
+export function isDisabled(el: Element): boolean {
+  if ((el as HTMLButtonElement).disabled === true) return true;
+  if (el.getAttribute('aria-disabled') === 'true') return true;
+  const fs = el.closest('fieldset[disabled]');
+  return !!fs && !fs.querySelector('legend')?.contains(el);
+}
+
+export function rectOf(el: Element): BoundingBox {
+  const r = el.getBoundingClientRect();
+  return { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+}
+
+export function isVisible(el: Element): boolean {
+  const he = el as HTMLElement;
+  if (typeof he.checkVisibility === 'function') {
+    if (!he.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true } as CheckVisibilityOptions)) return false;
+  } else {
+    // Fallback (jsdom / old engines): walk ancestors for display/visibility.
+    for (let n: Element | null = el; n; n = n.parentElement) {
+      const cs = getComputedStyle(n);
+      if (cs.display === 'none' || (n === el && (cs.visibility === 'hidden' || cs.opacity === '0'))) return false;
+      if ((n as HTMLElement).hidden) return false;
+    }
+  }
+  const r = el.getBoundingClientRect();
+  return r.width > 0 && r.height > 0;
+}
+
+export function inViewport(box: BoundingBox, win: Window = window): boolean {
+  return box.x + box.width > 0 && box.y + box.height > 0 && box.x < win.innerWidth && box.y < win.innerHeight;
+}
+
+export function isEditable(el: Element): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'textarea') return !(el as HTMLTextAreaElement).readOnly && !isDisabled(el);
+  if (tag === 'input') {
+    const type = ((el as HTMLInputElement).type || 'text').toLowerCase();
+    const textual = ['text', 'search', 'email', 'tel', 'url', 'password', 'number', 'date', 'datetime-local', 'month', 'time', 'week', ''];
+    return textual.includes(type) && !(el as HTMLInputElement).readOnly && !isDisabled(el);
+  }
+  return isContentEditable(el);
+}
+
+export function sensitiveFieldKind(el: Element): ResolvedElement['sensitiveField'] {
+  const tag = el.tagName.toLowerCase();
+  if (tag !== 'input' && tag !== 'textarea') return undefined;
+  const type = (el.getAttribute('type') ?? '').toLowerCase();
+  const ac = (el.getAttribute('autocomplete') ?? '').toLowerCase();
+  if (type === 'password' || /password/.test(ac)) return 'password';
+  if (/one-time-code/.test(ac)) return 'otp';
+  if (/cc-(number|csc|exp)/.test(ac)) return 'payment';
+  const nameish = `${el.getAttribute('name') ?? ''} ${el.getAttribute('id') ?? ''}`.toLowerCase();
+  if (/\b(cvv|cvc|card.?number|ccnum)\b/.test(nameish)) return 'payment';
+  return undefined;
+}
+
+/** Interactive by semantics, or behaves like a control (pointer cursor + click handler attribute / tabindex). */
+export function isInteractive(el: Element): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'input' && (el as HTMLInputElement).type === 'hidden') return false;
+  if (tag === 'a') return el.hasAttribute('href');
+  if (tag === 'label') return false; // labels forward to their control; the control is listed instead
+  if (INTERACTIVE_TAGS.has(tag)) return true;
+  const role = el.getAttribute('role');
+  if (role && INTERACTIVE_ROLES.has(role.toLowerCase())) return true;
+  if (isContentEditable(el)) return true;
+  if (el.hasAttribute('onclick')) return true;
+  const tabindex = el.getAttribute('tabindex');
+  if (tabindex !== null && Number(tabindex) >= 0 && tag !== 'body' && tag !== 'html') return true;
+  return false;
+}
+
+/** Elements that look clickable only by cursor style; checked lazily because getComputedStyle is costly. */
+function isPointerControl(el: Element): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'body' || tag === 'html') return false;
+  if (getComputedStyle(el).cursor !== 'pointer') return false;
+  const parent = el.parentElement;
+  // Pointer cursor is inherited: only the outermost element of a pointer region counts.
+  return !parent || getComputedStyle(parent).cursor !== 'pointer';
+}
+
+/** Depth-first traversal of the document including open shadow roots. */
+export function* walkElements(root: Document | ShadowRoot | Element): Generator<Element> {
+  const stack: (Document | ShadowRoot | Element)[] = [root];
+  while (stack.length) {
+    const node = stack.pop()!;
+    if (node instanceof Element) yield node;
+    const children: Element[] = Array.from(node instanceof Document ? (node.documentElement ? [node.documentElement] : []) : node.children);
+    if (node instanceof Element && node.shadowRoot) children.unshift(...Array.from(node.shadowRoot.children));
+    for (let i = children.length - 1; i >= 0; i--) stack.push(children[i]!);
+  }
+}
+
+export class DOMInspector {
+  readonly documentId: string;
+
+  constructor(
+    readonly refs: RefRegistry,
+    private readonly doc: Document = document,
+  ) {
+    this.documentId = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  }
+
+  describe(el: Element): ResolvedElement {
+    const box = rectOf(el);
+    const tag = el.tagName.toLowerCase();
+    const visible = isVisible(el);
+    const d: ResolvedElement = {
+      ref: this.refs.refFor(el),
+      role: getRole(el),
+      name: accessibleName(el).slice(0, LIMITS.elementTextLength),
+      tag,
+      editable: isEditable(el),
+      visible,
+      inViewport: visible && inViewport(box, this.doc.defaultView ?? window),
+      box,
+    };
+    const text = contentText(el, LIMITS.elementTextLength);
+    if (text && text !== d.name) d.text = text;
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') {
+      const sens = sensitiveFieldKind(el);
+      if (sens) d.sensitiveField = sens;
+      // Never expose the value of sensitive fields; checkbox/radio values are not user content.
+      else if (!/^(checkbox|radio)$/i.test(el.getAttribute('type') ?? '')) d.value = String((el as HTMLInputElement).value ?? '').slice(0, LIMITS.elementTextLength);
+      const type = el.getAttribute('type');
+      if (type) d.type = type.toLowerCase();
+      const ph = el.getAttribute('placeholder');
+      if (ph) d.placeholder = collapse(ph);
+    } else if (isContentEditable(el)) {
+      d.value = contentText(el, LIMITS.elementTextLength);
+    }
+    if (tag === 'button') d.type = (el.getAttribute('type') ?? 'submit').toLowerCase();
+    if (tag === 'a') {
+      const href = (el as HTMLAnchorElement).href;
+      if (href) d.href = href;
+    }
+    if (isDisabled(el)) d.disabled = true;
+    const checked = checkedState(el);
+    if (checked !== undefined) d.checked = checked;
+    const expanded = el.getAttribute('aria-expanded');
+    if (expanded !== null) d.expanded = expanded === 'true';
+    if (el.closest('form')) d.inForm = true;
+    return d;
+  }
+
+  /** All interactive elements in document order (including open shadow roots). */
+  interactiveElements(): Element[] {
+    const out: Element[] = [];
+    for (const el of walkElements(this.doc)) {
+      if (isInteractive(el) || isPointerControl(el)) out.push(el);
+    }
+    return out;
+  }
+
+  snapshot(options: SnapshotOptions = {}): PageSnapshot {
+    const max = Math.max(1, Math.min(options.maxElements ?? LIMITS.snapshotMaxElements, 2000));
+    const win = this.doc.defaultView ?? window;
+    const all = this.interactiveElements()
+      .map((el) => this.describe(el))
+      .filter((d) => d.visible && (!options.viewportOnly || d.inViewport));
+    // Prefer what the user can see: viewport elements first, then document order.
+    const ordered = [...all.filter((d) => d.inViewport), ...all.filter((d) => !d.inViewport)];
+    const elements = ordered.slice(0, max);
+    const frames = Array.from(this.doc.querySelectorAll('iframe, frame')).map((f) => {
+      const src = (f as HTMLIFrameElement).src;
+      let sameOrigin = false;
+      try {
+        sameOrigin = !!(f as HTMLIFrameElement).contentDocument;
+      } catch {
+        sameOrigin = false;
+      }
+      return { src, box: rectOf(f), sameOrigin };
+    });
+    const headings = Array.from(this.doc.querySelectorAll('h1, h2, h3'))
+      .filter((h) => isVisible(h))
+      .slice(0, 30)
+      .map((h) => `${h.tagName.toLowerCase()}: ${contentText(h, 120)}`);
+    const se = this.doc.scrollingElement ?? this.doc.documentElement;
+    return {
+      url: this.doc.location?.href ?? '',
+      title: this.doc.title,
+      documentId: this.documentId,
+      viewport: {
+        width: win.innerWidth,
+        height: win.innerHeight,
+        scrollX: Math.round(win.scrollX),
+        scrollY: Math.round(win.scrollY),
+        scrollHeight: se.scrollHeight,
+        scrollWidth: se.scrollWidth,
+      },
+      elements,
+      truncated: Math.max(0, ordered.length - elements.length),
+      frames,
+      headings,
+    };
+  }
+}
+
+export function checkedState(el: Element): boolean | undefined {
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'input') {
+    const t = (el as HTMLInputElement).type;
+    if (t === 'checkbox' || t === 'radio') return (el as HTMLInputElement).checked;
+  }
+  const aria = el.getAttribute('aria-checked') ?? el.getAttribute('aria-pressed') ?? el.getAttribute('aria-selected');
+  if (aria === 'true') return true;
+  if (aria === 'false') return false;
+  return undefined;
+}

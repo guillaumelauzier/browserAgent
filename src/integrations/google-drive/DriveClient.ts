@@ -1,0 +1,165 @@
+import { AgentError } from '../../shared/types/results';
+import { createLogger } from '../../shared/logging/logger';
+import { SCOPES } from '../google-sheets/GoogleAuth';
+import type { FetchFn, TokenSource } from '../google-sheets/SheetsClient';
+
+const log = createLogger('drive');
+
+export const DRIVE_ENDPOINTS = { drive: 'https://www.googleapis.com/drive/v3', upload: 'https://www.googleapis.com/upload/drive/v3' };
+
+export const FOLDER_MIME = 'application/vnd.google-apps.folder';
+export const DOC_MIME = 'application/vnd.google-apps.document';
+/** Simple (multipart) uploads are limited to 5 MB by Google. */
+export const MAX_UPLOAD_BYTES = 5 * 1024 * 1024;
+
+export interface DriveAccount {
+  email: string;
+  name: string;
+  /** Google can turn a Markdown upload into a Google Doc. */
+  canConvertMarkdown: boolean;
+}
+
+export interface DriveFileRef {
+  id: string;
+  name: string;
+  mimeType?: string;
+  webViewLink?: string;
+}
+
+/** Outcome of a write: `uncertain` means Google may have created the file. */
+export type DriveWriteOutcome =
+  | { status: 'created'; file: DriveFileRef }
+  | { status: 'failed'; message: string; code: string }
+  | { status: 'uncertain'; message: string };
+
+const FILE_FIELDS = 'id,name,mimeType,webViewLink';
+const RETRY_READ = new Set([429, 500, 502, 503, 504]);
+
+/**
+ * Google Drive v3 with the drive.file scope: the extension sees only files
+ * it created. Reads are retried; writes (folder and file creation) are
+ * never retried, because a lost reply may hide a created file. Callers
+ * check for it with `findByAppProperty` instead.
+ */
+export class DriveClient {
+  constructor(
+    private readonly auth: TokenSource,
+    private readonly fetchFn: FetchFn = (i, init) => fetch(i, init),
+    private readonly endpoints = DRIVE_ENDPOINTS,
+    private readonly opts: { timeoutMs?: number; retries?: number; sleep?: (ms: number) => Promise<void> } = {},
+  ) {}
+
+  private async send(url: string, init: { method?: string; headers?: Record<string, string>; body?: string }, read: boolean): Promise<{ res?: Response; error?: string; timedOut?: boolean }> {
+    const retries = read ? (this.opts.retries ?? 2) : 0;
+    const sleep = this.opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    let authRetried = false;
+    for (let attempt = 0; ; attempt++) {
+      const token = await this.auth.getToken([SCOPES.driveFile], false);
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), this.opts.timeoutMs ?? 30_000);
+      let res: Response;
+      try {
+        res = await this.fetchFn(url, { method: init.method ?? 'GET', headers: { authorization: `Bearer ${token}`, ...init.headers }, ...(init.body !== undefined && { body: init.body }), signal: ctrl.signal });
+      } catch (e) {
+        if (attempt < retries) {
+          await sleep(500 * 2 ** attempt);
+          continue;
+        }
+        return { error: ctrl.signal.aborted ? 'Google Drive did not respond in time.' : `Cannot reach Google Drive: ${e instanceof Error ? e.message : String(e)}`, timedOut: ctrl.signal.aborted };
+      } finally {
+        clearTimeout(timer);
+      }
+      // A 401 is answered before anything is created, so asking again is safe for writes too.
+      if (res.status === 401 && !authRetried) {
+        authRetried = true;
+        await this.auth.invalidate(token);
+        continue;
+      }
+      if (read && RETRY_READ.has(res.status) && attempt < retries) {
+        const ra = Number(res.headers.get('retry-after'));
+        await sleep(Number.isFinite(ra) && ra > 0 ? Math.min(ra * 1000, 30_000) : 500 * 2 ** attempt);
+        continue;
+      }
+      return { res };
+    }
+  }
+
+  private async read<T>(url: string): Promise<T> {
+    const { res, error, timedOut } = await this.send(url, {}, true);
+    if (!res) throw new AgentError(timedOut ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', error ?? 'Google Drive failed.', true);
+    if (res.ok) return (await res.json()) as T;
+    throw await apiError(res);
+  }
+
+  /** A write: never retried; a lost or unclear reply is `uncertain`. */
+  private async write(url: string, init: { headers: Record<string, string>; body: string }): Promise<DriveWriteOutcome> {
+    const { res, error } = await this.send(url, { method: 'POST', ...init }, false);
+    if (!res) return { status: 'uncertain', message: `${error ?? 'No reply.'} The file may have been created.` };
+    if (res.ok) {
+      try {
+        const file = (await res.json()) as Partial<DriveFileRef>;
+        if (typeof file.id === 'string' && file.id) return { status: 'created', file: { id: file.id, name: file.name ?? '', ...(file.mimeType && { mimeType: file.mimeType }), ...(file.webViewLink && { webViewLink: file.webViewLink }) } };
+      } catch {
+        /* fall through */
+      }
+      return { status: 'uncertain', message: 'Google Drive accepted the upload but its reply could not be read.' };
+    }
+    // 5xx (and 408) after the request reached Google: it may still have been carried out.
+    if (res.status >= 500 || res.status === 408) return { status: 'uncertain', message: `Google Drive answered ${res.status}. The file may have been created.` };
+    const e = await apiError(res);
+    log.warn('drive write refused', { status: res.status });
+    return { status: 'failed', message: e.message, code: e.code };
+  }
+
+  /** The signed-in account, and whether Markdown can be converted to a Google Doc. */
+  async account(): Promise<DriveAccount> {
+    type Raw = { user?: { emailAddress?: string; displayName?: string }; importFormats?: Record<string, string[]> };
+    const r = await this.read<Raw>(`${this.endpoints.drive}/about?fields=${encodeURIComponent('user(emailAddress,displayName),importFormats')}`);
+    const email = r.user?.emailAddress ?? '';
+    if (!email) throw new AgentError('AUTH_REQUIRED', 'Google did not say which account is signed in, so nothing was published.', true);
+    return { email, name: r.user?.displayName ?? email, canConvertMarkdown: (r.importFormats?.['text/markdown'] ?? []).includes(DOC_MIME) };
+  }
+
+  /** Files this extension created with the given app property (not in the trash). */
+  async findByAppProperty(key: string, value: string, mimeType?: string): Promise<DriveFileRef[]> {
+    const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    let q = `appProperties has { key='${esc(key)}' and value='${esc(value)}' } and trashed=false`;
+    if (mimeType) q += ` and mimeType='${esc(mimeType)}'`;
+    const p = new URLSearchParams({ q, spaces: 'drive', pageSize: '10', fields: `files(${FILE_FIELDS})` });
+    const r = await this.read<{ files?: DriveFileRef[] }>(`${this.endpoints.drive}/files?${p.toString()}`);
+    return r.files ?? [];
+  }
+
+  async getFile(id: string): Promise<DriveFileRef> {
+    return this.read<DriveFileRef>(`${this.endpoints.drive}/files/${encodeURIComponent(id)}?fields=${FILE_FIELDS}`);
+  }
+
+  createFolder(name: string, appProperties: Record<string, string>): Promise<DriveWriteOutcome> {
+    return this.write(`${this.endpoints.drive}/files?fields=${FILE_FIELDS}`, {
+      headers: { 'content-type': 'application/json; charset=UTF-8' },
+      body: JSON.stringify({ name, mimeType: FOLDER_MIME, appProperties }),
+    });
+  }
+
+  /** Uploads Markdown as a file, or converted to a Google Doc. One request, never repeated. */
+  uploadMarkdown(meta: { name: string; parents?: string[]; asDoc: boolean; appProperties: Record<string, string> }, markdown: string): Promise<DriveWriteOutcome> {
+    const boundary = `bia${crypto.randomUUID().replace(/-/g, '')}`;
+    const metadata = { name: meta.name, ...(meta.parents && { parents: meta.parents }), mimeType: meta.asDoc ? DOC_MIME : 'text/markdown', appProperties: meta.appProperties };
+    const body = `--${boundary}\r\ncontent-type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\ncontent-type: text/markdown; charset=UTF-8\r\n\r\n${markdown}\r\n--${boundary}--`;
+    return this.write(`${this.endpoints.upload}/files?uploadType=multipart&fields=${FILE_FIELDS}`, { headers: { 'content-type': `multipart/related; boundary=${boundary}` }, body });
+  }
+}
+
+async function apiError(res: Response): Promise<AgentError> {
+  let message = `HTTP ${res.status}`;
+  try {
+    const j = (await res.json()) as { error?: { message?: string } };
+    if (j.error?.message) message = j.error.message.slice(0, 300);
+  } catch {
+    /* keep status */
+  }
+  if (res.status === 401) return new AgentError('AUTH_REQUIRED', 'Google rejected the sign-in. Try publishing again to sign in.', true);
+  if (res.status === 403) return new AgentError('DATA_SOURCE_ERROR', `Google Drive denied access: ${message}`, false, { status: 403 });
+  if (res.status === 404) return new AgentError('NOT_FOUND', 'Google Drive file not found.', false, { status: 404 });
+  return new AgentError('DATA_SOURCE_ERROR', `Google Drive error ${res.status}: ${message}`, res.status === 429, { status: res.status });
+}

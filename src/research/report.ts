@@ -1,0 +1,134 @@
+import type { AssignmentState, ResearchProjectDetail, ResearchResponse } from './types';
+import { summarizeUsage, tokensOf } from './usage';
+
+export interface ReportSource {
+  url: string;
+  /** Session names that cited it. */
+  citedBy: string[];
+  /** Returned by the platform as a citation (rather than only mentioned in the answer text). */
+  fromPlatform: boolean;
+}
+
+const URL_IN_TEXT = /https?:\/\/[^\s<>()[\]{}"'`]+/g;
+
+function cleanUrl(raw: string): string | undefined {
+  const trimmed = raw.replace(/[.,;:!?*_~]+$/, '');
+  if (trimmed.length > 2048) return undefined;
+  try {
+    const u = new URL(trimmed);
+    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) return undefined;
+    return u.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+/** Every source in the answers: platform citations first-class, then links mentioned in the text. */
+export function collectSources(detail: Pick<ResearchProjectDetail, 'project' | 'assignments' | 'responses'>): ReportSource[] {
+  const byUrl = new Map<string, ReportSource>();
+  const research = new Set(detail.assignments.filter((a) => a.kind !== 'coordinate' && a.state === 'completed').map((a) => a.responseId));
+  const add = (raw: string, session: string, fromPlatform: boolean) => {
+    const url = cleanUrl(raw);
+    if (!url) return;
+    const s = byUrl.get(url) ?? { url, citedBy: [], fromPlatform: false };
+    if (!s.citedBy.includes(session)) s.citedBy.push(session);
+    s.fromPlatform ||= fromPlatform;
+    byUrl.set(url, s);
+  };
+  for (const r of detail.responses) {
+    if (!research.has(r.id)) continue;
+    const name = detail.project.sessionNames[r.sessionId] ?? r.sessionId;
+    for (const c of r.citations ?? []) add(c, name, true);
+    for (const m of r.text.match(URL_IN_TEXT) ?? []) add(m, name, false);
+  }
+  return [...byUrl.values()];
+}
+
+/** Puts text in a blockquote, so headings or rules inside it cannot change the report's structure. */
+export function quote(text: string): string {
+  return text
+    .split('\n')
+    .map((l) => (l.trim() ? `> ${l}` : '>'))
+    .join('\n');
+}
+
+const oneLine = (s: string) => s.replace(/\s+/g, ' ').trim();
+
+const FINISH: Record<ResearchResponse['finishReason'], string> = {
+  stop: '',
+  manual: ' (pasted by the user)',
+  length: ' (cut off by a length limit)',
+  content_filter: ' (filtered by the platform)',
+  other: ' (did not finish normally)',
+};
+
+const NO_ANSWER: Partial<Record<AssignmentState, string>> = {
+  skipped: 'Skipped by the user.',
+  pending: 'Not sent.',
+  sending: 'Still waiting for the answer.',
+  needs_user: 'Waiting for the user.',
+  uncertain: 'Result unknown.',
+  failed: 'Failed.',
+};
+
+/**
+ * The research report as Markdown: the coordinator's summary, the sources,
+ * and the full log of requests and answers. Nothing is shortened. Model text
+ * is quoted, never interpreted.
+ */
+export function buildReport(detail: ResearchProjectDetail, opts: { now: number }): string {
+  const { project: p } = detail;
+  const name = (id: string) => p.sessionNames[id] ?? id;
+  const responses = new Map(detail.responses.map((r) => [r.id, r]));
+  const usage = summarizeUsage(detail);
+  const runs = [...detail.runs].sort((a, b) => a.round - b.round);
+  const summary = [...runs].reverse().find((r) => r.delegation?.done && r.delegation.report)?.delegation?.report;
+  const researchRuns = runs.filter((r) => detail.assignments.some((a) => a.runId === r.id && a.kind !== 'coordinate'));
+  const out: string[] = [];
+
+  out.push(`# ${oneLine(p.title)}`, '');
+  out.push('**Research question**', '', quote(p.question), '');
+  out.push(
+    `- Coordinator: ${name(p.coordinatorId)}`,
+    `- Researchers: ${p.researcherIds.map(name).join(', ')}`,
+    `- Research rounds: ${researchRuns.length} of up to ${p.maxRounds}`,
+    `- Status: ${p.status.replace('_', ' ')}`,
+    `- Generated: ${new Date(opts.now).toISOString()}`,
+    '',
+  );
+
+  out.push('## Summary', '');
+  if (summary) out.push(`Written by the coordinator (${name(p.coordinatorId)}).`, '', quote(summary), '');
+  else out.push(`_The coordinator has not written a final summary; the project is ${p.status.replace('_', ' ')}._`, '');
+
+  const sources = collectSources(detail);
+  out.push('## Sources', '');
+  if (!sources.length) out.push('_No sources were returned or mentioned._', '');
+  else {
+    sources.forEach((s, i) => out.push(`${i + 1}. <${s.url}> — ${s.fromPlatform ? 'returned by' : 'mentioned by'} ${s.citedBy.join(', ')}`));
+    out.push('');
+  }
+
+  out.push('## Research log', '');
+  if (!researchRuns.length) out.push('_No research requests were made._', '');
+  for (const run of researchRuns) {
+    out.push(`### Round ${run.round}`, '');
+    const mine = detail.assignments.filter((a) => a.runId === run.id && a.kind !== 'coordinate').sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    mine.forEach((a, i) => {
+      out.push(`#### ${run.round}.${i + 1} ${name(a.sessionId)}`, '', '**Request**', '', quote(a.prompt), '');
+      const r = a.responseId ? responses.get(a.responseId) : undefined;
+      if (r && (a.state === 'completed' || a.state === 'incomplete')) {
+        out.push(`**Answer**${FINISH[r.finishReason]}`, '', r.text.trim() ? quote(r.text) : '_(empty)_', '');
+      } else {
+        out.push(`_${NO_ANSWER[a.state] ?? 'No answer.'}_`, '');
+      }
+    });
+  }
+
+  out.push('## Notes', '');
+  const unused = runs.flatMap((r) => r.delegation?.warnings ?? []);
+  if (unused.length) out.push(`- Parts of the coordinator's replies were not used: ${unused.map(oneLine).join(' ')}`);
+  out.push(`- API requests: ${usage.total.requests}; reported tokens: ${tokensOf(usage.total)}${usage.total.unreported ? `; ${usage.total.unreported} answer(s) without usage figures` : ''}.`);
+  out.push('- This report was assembled from answers written by AI models. Check important claims against the sources.');
+  return `${out.join('\n')}\n`;
+}

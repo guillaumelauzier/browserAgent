@@ -1,0 +1,43 @@
+import { AccessBanner } from './components/AccessBanner';
+import { ApprovalBar } from './components/ApprovalBar';
+import { Header } from './components/Header';
+import { BackgroundProvider, useBackground } from './hooks/useBackground';
+import { AgentPage } from './pages/AgentPage';
+import { HistoryPage } from './pages/HistoryPage';
+import { DataPage } from './pages/DataPage';
+import { ResearchPage } from './pages/ResearchPage';
+import { BrowserTabs } from './components/BrowserTabs';
+import { ControlPage } from './pages/ControlPage';
+import { InspectorPage } from './pages/InspectorPage';
+import { SettingsPage } from './pages/SettingsPage';
+import { TimelinePage } from './pages/TimelinePage';
+
+function Shell() {
+  const { page } = useBackground();
+  return (
+    <div className="app">
+      <Header />
+      <main className="main">
+        <AccessBanner />
+        {page === 'agent' && <AgentPage />}
+        {page === 'data' && <DataPage />}
+        {page === 'research' && <ResearchPage />}
+        {(page === 'control' || page === 'inspector' || page === 'timeline') && <BrowserTabs />}
+        {page === 'control' && <ControlPage />}
+        {page === 'inspector' && <InspectorPage />}
+        {page === 'timeline' && <TimelinePage />}
+        {page === 'history' && <HistoryPage />}
+        {page === 'settings' && <SettingsPage />}
+      </main>
+      <ApprovalBar />
+    </div>
+  );
+}
+
+export function App() {
+  return (
+    <BackgroundProvider>
+      <Shell />
+    </BackgroundProvider>
+  );
+}

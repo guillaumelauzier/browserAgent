@@ -1,0 +1,240 @@
+import type { ElementTarget, PageAction, WaitCondition } from '../../shared/types/actions';
+import { AgentError, toActionError, type PageChangeSummary } from '../../shared/types/results';
+import type { ContentRequest, ContentResponseMap, Envelope, PageInfo, PerformResult } from '../../shared/types/messages';
+import { LIMITS, TIMEOUTS } from '../../shared/constants';
+import { pollUntil, sleep, withTimeout } from '../../shared/util/timeout';
+import { collapse } from '../dom/accessibility';
+import { DOMInspector, RefRegistry, isVisible } from '../dom/DOMInspector';
+import { ElementLocator } from '../dom/ElementLocator';
+import { ClickController } from '../interaction/ClickController';
+import { FormController } from '../interaction/FormController';
+import { keyDown, keyUp } from '../interaction/keyboard';
+import { ScrollController } from '../interaction/ScrollController';
+import { TypingController } from '../interaction/TypingController';
+import { PageStateObserver } from '../observation/PageStateObserver';
+import { verifyClick, verifyScroll, verifyState, verifyTyping } from '../verification/BrowserActionVerifier';
+
+export interface PageControllerOptions {
+  settleQuietMs?: number;
+  settleMaxMs?: number;
+}
+
+/**
+ * Content-script side of the browser controller. Composes DOM inspection,
+ * targeting, interaction, observation and verification for one document.
+ */
+export class PageController {
+  readonly inspector: DOMInspector;
+  readonly locator: ElementLocator;
+  private readonly clicker = new ClickController();
+  private readonly typer = new TypingController();
+  private readonly scroller: ScrollController;
+  private readonly forms: FormController;
+  private readonly observer: PageStateObserver;
+  private unloading = false;
+  private readonly unloadWaiters = new Set<() => void>();
+  private readonly settleQuietMs: number;
+  private readonly settleMaxMs: number;
+
+  constructor(
+    private readonly doc: Document = document,
+    opts: PageControllerOptions = {},
+  ) {
+    this.inspector = new DOMInspector(new RefRegistry(), doc);
+    this.locator = new ElementLocator(this.inspector, doc);
+    this.scroller = new ScrollController(doc);
+    this.forms = new FormController(this.clicker);
+    this.observer = new PageStateObserver(doc);
+    this.settleQuietMs = opts.settleQuietMs ?? TIMEOUTS.settle;
+    this.settleMaxMs = opts.settleMaxMs ?? TIMEOUTS.settleMax;
+    const onUnload = () => {
+      this.unloading = true;
+      for (const w of this.unloadWaiters) w();
+    };
+    doc.defaultView?.addEventListener('beforeunload', onUnload);
+    doc.defaultView?.addEventListener('pagehide', onUnload);
+  }
+
+  pageInfo(): PageInfo {
+    return { url: this.doc.location?.href ?? '', title: this.doc.title, readyState: this.doc.readyState, documentId: this.inspector.documentId };
+  }
+
+  async handle(req: ContentRequest): Promise<Envelope<unknown>> {
+    try {
+      return { ok: true, data: await this.dispatch(req) };
+    } catch (err) {
+      return { ok: false, error: toActionError(err) };
+    }
+  }
+
+  private async dispatch(req: ContentRequest): Promise<ContentResponseMap[keyof ContentResponseMap]> {
+    switch (req.type) {
+      case 'ping':
+      case 'pageInfo':
+        return this.pageInfo();
+      case 'snapshot':
+        return this.inspector.snapshot(req.options);
+      case 'resolve':
+        return this.locator.locate(req.target).description;
+      case 'perform':
+        return withTimeout(this.perform(req.action), req.timeoutMs, `${req.action.type} action`);
+      case 'extractText':
+        return this.extractText(req.target, req.maxLength);
+      case 'waitFor':
+        return this.waitFor(req.condition, req.timeoutMs);
+    }
+  }
+
+  /** Waits for the DOM to settle, returning early if the page starts unloading. */
+  private async settle(handle: { settle(q: number, m: number): Promise<void> }): Promise<void> {
+    if (this.unloading) return;
+    let release: () => void = () => {};
+    const unload = new Promise<void>((r) => {
+      release = r;
+      this.unloadWaiters.add(r);
+    });
+    await Promise.race([handle.settle(this.settleQuietMs, this.settleMaxMs), unload]);
+    this.unloadWaiters.delete(release);
+  }
+
+  async perform(action: PageAction): Promise<PerformResult> {
+    switch (action.type) {
+      case 'click': {
+        const { element, description } = this.locator.locate(action.target);
+        const obs = this.observer.start(element);
+        this.clicker.click(element);
+        await this.settle(obs);
+        const changes = obs.stop();
+        return { target: description, verification: verifyClick(changes, { navigating: this.unloading, targetEditable: description.editable }), changes };
+      }
+      case 'type': {
+        const { element, description } = this.locator.locate(action.target);
+        const outcome = this.typer.type(element, action.text, { clear: action.clear !== false });
+        let verification = verifyTyping(action.text, outcome.value, outcome.mode);
+        let changes: PageChangeSummary | undefined;
+        if (action.pressEnter) {
+          const obs = this.observer.start(outcome.element);
+          this.pressKey(outcome.element, 'Enter');
+          await this.settle(obs);
+          changes = obs.stop();
+          const after = verifyClick(changes, { navigating: this.unloading });
+          verification = { status: verification.status, evidence: [...verification.evidence, ...after.evidence.map((e) => `after Enter: ${e}`)] };
+        }
+        const result: PerformResult = { target: description, result: { valueLength: outcome.value.length }, verification };
+        if (changes) result.changes = changes;
+        return result;
+      }
+      case 'pressKey': {
+        const located = action.target ? this.locator.locate(action.target) : undefined;
+        const el = located?.element ?? this.doc.activeElement ?? this.doc.body;
+        const obs = this.observer.start(el);
+        this.pressKey(el, action.key);
+        await this.settle(obs);
+        const changes = obs.stop();
+        const v = verifyClick(changes, { navigating: this.unloading });
+        const result: PerformResult = { verification: v.status === 'verified' ? v : { status: 'no_observable_change', evidence: [`${action.key} dispatched; no visible reaction`] }, changes };
+        if (located) result.target = located.description;
+        return result;
+      }
+      case 'scroll': {
+        if (action.target) {
+          const { element, description } = this.locator.locate(action.target);
+          const out = this.scroller.scrollIntoView(element);
+          const inView = this.inspector.describe(element).inViewport;
+          return {
+            target: description,
+            result: out,
+            verification: inView ? { status: 'verified', evidence: ['element is now in the viewport'] } : { status: 'failed', evidence: ['element is still outside the viewport'] },
+          };
+        }
+        const out = this.scroller.scroll(action.direction ?? 'down', action.amount);
+        return { result: out, verification: verifyScroll(out.before, out.after, out.atBoundary) };
+      }
+      case 'select': {
+        const { element, description } = this.locator.locate(action.target);
+        const out = this.forms.select(element, action.value);
+        const matched = out.value === action.value || out.label.toLowerCase() === collapse(action.value).toLowerCase();
+        return { target: description, result: out, verification: matched ? { status: 'verified', evidence: [`selected "${out.label}"`] } : { status: 'failed', evidence: [`selection is "${out.label}"`] } };
+      }
+      case 'check': {
+        const { element, description } = this.locator.locate(action.target);
+        const out = this.forms.setChecked(element, action.checked);
+        if (out.clicked) await sleep(50);
+        return { target: description, result: out, verification: verifyState('checked', action.checked, out.checked) };
+      }
+    }
+  }
+
+  private pressKey(el: Element, key: string): void {
+    const proceed = keyDown(el, key);
+    // Emulate implicit form submission, which untrusted key events do not trigger.
+    if (proceed && key.toLowerCase() === 'enter' && el instanceof HTMLInputElement) {
+      const form = el.form;
+      if (form) {
+        if (typeof form.requestSubmit === 'function') form.requestSubmit();
+        else form.submit();
+      }
+    }
+    keyUp(el, key);
+  }
+
+  extractText(target: ElementTarget | undefined, maxLength: number = LIMITS.extractTextLength): { text: string; truncated: boolean } {
+    const limit = Math.max(1, Math.min(maxLength, 200_000));
+    const el = target ? this.locator.locate(target).element : this.doc.body;
+    if (!el) return { text: '', truncated: false };
+    const raw = (el as HTMLElement).innerText ?? el.textContent ?? '';
+    // Keep line structure but trim runs of blank lines.
+    const text = raw.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    return { text: text.slice(0, limit), truncated: text.length > limit };
+  }
+
+  async waitFor(c: WaitCondition, timeoutMs: number): Promise<{ satisfied: true; elapsedMs: number }> {
+    const start = Date.now();
+    const label = `waitFor ${c.kind}`;
+    switch (c.kind) {
+      case 'selector':
+        await pollUntil(
+          () => {
+            let el: Element | null;
+            try {
+              el = this.doc.querySelector(c.selector);
+            } catch {
+              throw new AgentError('INVALID_ACTION', `Invalid CSS selector: ${c.selector}`);
+            }
+            const state = c.state ?? 'visible';
+            if (state === 'detached') return el ? undefined : true;
+            if (state === 'attached') return el ? true : undefined;
+            return el && isVisible(el) ? true : undefined;
+          },
+          { timeoutMs, label },
+        );
+        break;
+      case 'text': {
+        const wanted = collapse(c.text).toLowerCase();
+        await pollUntil(() => (collapse(this.doc.body?.innerText ?? this.doc.body?.textContent).toLowerCase().includes(wanted) ? true : undefined), { timeoutMs, label });
+        break;
+      }
+      case 'urlIncludes':
+        await pollUntil(() => ((this.doc.location?.href ?? '').includes(c.value) ? true : undefined), { timeoutMs, label });
+        break;
+      case 'loadComplete':
+        await pollUntil(() => (this.doc.readyState === 'complete' ? true : undefined), { timeoutMs, label });
+        break;
+      case 'idle': {
+        const quiet = c.quietMs ?? 500;
+        let last = Date.now();
+        const mo = new MutationObserver(() => {
+          last = Date.now();
+        });
+        mo.observe(this.doc, { subtree: true, childList: true, attributes: true, characterData: true });
+        try {
+          await pollUntil(() => (Date.now() - last >= quiet ? true : undefined), { timeoutMs, label, intervalMs: 50 });
+        } finally {
+          mo.disconnect();
+        }
+        break;
+      }
+    }
+    return { satisfied: true, elapsedMs: Date.now() - start };
+  }
+}
