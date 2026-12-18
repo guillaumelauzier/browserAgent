@@ -44,6 +44,8 @@ function research(body) {
 
 // The last image the "vision model" received (Milestone 4 e2e checks the masking).
 let lastVisionImage = null;
+// Where the CANVAS scenario clicks, as fractions of the screenshot (set by the test).
+let canvasTarget = null;
 
 function decide(body) {
   const tools = (body.tools ?? []).map((t) => t.function.name);
@@ -89,6 +91,18 @@ function decide(body) {
       return ref ? toolReply('click', { ref, reason: 'The gear icon is the first button.' }) : toolReply('give_up', { reason: 'no unnamed button' });
     }
     return toolReply('step_done', { evidence: 'Clicked the gear icon; the page says Settings opened.' });
+  }
+  if (goal.includes('CANVAS')) {
+    // Looks, then clicks a point of the screenshot (the squares have no refs), then finishes.
+    if (actions === 0 && !image) return tools.includes('look_at_page') ? toolReply('look_at_page', { reason: 'The squares are drawn on a canvas.' }) : toolReply('give_up', { reason: 'look_at_page not offered' });
+    if (image) {
+      const size = last.match(/It is (\d+)×(\d+) pixels/);
+      if (!size || !tools.includes('click_at') || !canvasTarget) return toolReply('give_up', { reason: 'click_at not offered' });
+      const x = Math.round(canvasTarget.fx * Number(size[1]));
+      const y = Math.round(canvasTarget.fy * Number(size[2]));
+      return toolReply('click_at', { x, y, description: 'the red square on the canvas', reason: 'The red square has no ref.' });
+    }
+    return toolReply('step_done', { evidence: 'Clicked the red square; the canvas repainted around the point.' });
   }
   if (goal.includes('COUNTER')) {
     const ref = refOf(last, 'Increment');
@@ -241,6 +255,10 @@ async function readBody(req) {
 
 createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', 'http://x');
+  if (url.pathname === '/mock-vision/target') {
+    canvasTarget = { fx: Number(url.searchParams.get('fx')), fy: Number(url.searchParams.get('fy')) };
+    return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
+  }
   if (url.pathname === '/mock-vision/last') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(lastVisionImage));
   if (url.pathname.startsWith('/mock-google/')) {
     const isDriveWrite = req.method === 'POST' && (url.pathname.includes('/upload/') || url.pathname.endsWith('/drive/v3/files'));

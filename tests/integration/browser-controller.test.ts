@@ -165,3 +165,110 @@ describe('BrowserController pipeline', () => {
     expect(timeline.find((t) => t.phase === 'completed')!.result!.result).toMatchObject({ dataUrl: 'data:image/png;base64,AAAA' });
   });
 });
+
+describe('BrowserController point clicks (clickAt)', () => {
+  const point = {
+    type: 'clickAt' as const,
+    x: 40,
+    y: 30,
+    description: 'the red square',
+    expect: { documentId: 'd1', scrollX: 0, scrollY: 0, viewportWidth: 1000, viewportHeight: 800 },
+  };
+  const px = (v: number) => ({ width: 2, height: 2, data: new Uint8ClampedArray(16).fill(v) });
+
+  function withPoints(samples: number[], preview: () => Promise<string> = async () => 'data:image/png;base64,PREVIEW') {
+    const calls: string[] = [];
+    const c = new BrowserController({
+      tabs,
+      navigation: new FakeNavigation(tabs),
+      content,
+      screenshots: fakeScreenshots,
+      approvals,
+      audit,
+      getSettings: async () => settings,
+      emit: (e) => timeline.push(e),
+      points: {
+        preview: async () => {
+          calls.push('preview');
+          return preview();
+        },
+        sample: async () => {
+          calls.push('sample');
+          return px(samples.shift() ?? 0);
+        },
+      },
+    });
+    return { c, calls };
+  }
+
+  beforeEach(() => {
+    content.handlers.hitTest = () => element({ role: 'generic', tag: 'canvas', name: '' });
+    content.handlers.perform = () => ({ verification: { status: 'no_observable_change', evidence: ['click dispatched but the page did not visibly react'] }, target: element({ tag: 'canvas' }) });
+  });
+
+  it('hit-tests, asks with a preview, then verifies from the pixels', async () => {
+    settings.executionMode = 'autonomous';
+    const { c, calls } = withPoints([0, 255]);
+    const seen: { preview?: string; summary: string }[] = [];
+    approvals.onChange((e) => {
+      if (e.type === 'requested') {
+        seen.push({ ...(e.approval.preview && { preview: e.approval.preview }), summary: e.approval.summary });
+        calls.push('approved');
+        queueMicrotask(() => approvals.resolve(e.approval.id, true));
+      }
+    });
+    const r = await c.executeAction(point, { initiator: 'agent' });
+    expect(r).toMatchObject({ success: true, verification: { status: 'verified', evidence: ['pixels around the point changed (100% differ)'] } });
+    expect(content.calls.map((x) => x.type)).toEqual(['hitTest', 'perform']);
+    expect(calls).toEqual(['preview', 'approved', 'sample', 'sample']);
+    expect(seen).toEqual([{ preview: 'data:image/png;base64,PREVIEW', summary: 'Click at (40, 30): the red square [hits generic "canvas"] on example.com' }]);
+    expect(audit.entries[0]).toMatchObject({ actionType: 'clickAt', risk: 'sensitive', outcome: 'success', verification: 'verified' });
+  });
+
+  it('says so when no preview could be taken, and never clicks when rejected', async () => {
+    const { c, calls } = withPoints([], async () => {
+      throw new Error('capture refused');
+    });
+    let reasons: string[] = [];
+    approvals.onChange((e) => {
+      if (e.type === 'requested') {
+        reasons = e.approval.reasons;
+        expect(e.approval.preview).toBeUndefined();
+        queueMicrotask(() => approvals.resolve(e.approval.id, false));
+      }
+    });
+    const r = await c.executeAction(point, { initiator: 'agent' });
+    expect(r).toMatchObject({ success: false, error: { code: 'APPROVAL_REJECTED' } });
+    expect(reasons.join(' ')).toMatch(/No preview of the point could be taken/);
+    expect(content.calls.map((x) => x.type)).toEqual(['hitTest']);
+    expect(calls).toEqual(['preview']);
+  });
+
+  it('stops before approval when the page changed since the screenshot', async () => {
+    content.handlers.hitTest = () => {
+      throw new AgentError('STALE_REF', 'The page changed since the screenshot (the page was scrolled).', false);
+    };
+    const { c, calls } = withPoints([]);
+    const r = await c.executeAction(point, { initiator: 'agent' });
+    expect(r).toMatchObject({ success: false, error: { code: 'STALE_REF' } });
+    expect(calls).toEqual([]);
+    expect(approvals.list()).toEqual([]);
+  });
+
+  it('rejects malformed points before touching the page', async () => {
+    const { c } = withPoints([]);
+    for (const bad of [{ ...point, x: 1000 }, { ...point, y: Number.NaN }, { ...point, description: '' }, { ...point, expect: undefined }]) {
+      const r = await c.executeAction(bad as never, { initiator: 'agent' });
+      expect(r).toMatchObject({ success: false, error: { code: 'INVALID_ACTION' } });
+    }
+    expect(content.calls).toEqual([]);
+  });
+
+  it('is blocked on a sensitive field the point lands on', async () => {
+    content.handlers.hitTest = () => element({ tag: 'input', role: 'textbox', sensitiveField: 'password' });
+    const { c, calls } = withPoints([]);
+    const r = await c.executeAction(point, { initiator: 'agent' });
+    expect(r).toMatchObject({ success: false, error: { code: 'POLICY_BLOCKED' } });
+    expect(calls).toEqual([]);
+  });
+});

@@ -199,7 +199,7 @@ export interface AgentContext {
   /** look_at_page is offered (screenshot consent given and the model accepts images). */
   vision?: boolean;
   /** A screenshot taken for this decision only (untrusted page content). */
-  screenshot?: { image: string; url: string; refs: string[]; maskedFields: number; maskedFrames: number };
+  screenshot?: { image: string; url: string; refs: string[]; maskedFields: number; maskedFrames: number; width?: number; height?: number };
 }
 
 export type AgentDecision =
@@ -210,7 +210,9 @@ export type AgentDecision =
   | { kind: 'ask_user'; question: string }
   | { kind: 'give_up'; reason: string }
   /** Take a set-of-marks screenshot for the next decision (Milestone 4). */
-  | { kind: 'look'; reason?: string };
+  | { kind: 'look'; reason?: string }
+  /** Click a point of the attached screenshot, in its pixels (phase 4.2). Always approved by the user. */
+  | { kind: 'point'; x: number; y: number; description: string; reason?: string };
 
 export type RecoveryDecision =
   | { kind: 'retry'; delayMs: number }

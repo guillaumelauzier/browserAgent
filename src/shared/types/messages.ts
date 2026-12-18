@@ -1,4 +1,4 @@
-import type { BrowserAction, ElementTarget, PageAction, WaitCondition } from './actions';
+import type { BrowserAction, ClickAtAction, ElementTarget, PageAction, WaitCondition } from './actions';
 import type { ActionError, ActionResult, PageChangeSummary, PageSnapshot, ResolvedElement, TabInfo, Verification } from './results';
 import type { Settings, SettingsPatch } from './settings';
 import type { RiskLevel } from '../../security/policy/types';
@@ -175,6 +175,8 @@ export interface ApprovalRequest {
   reasons: string[];
   origin?: string;
   target?: ResolvedElement;
+  /** Point clicks: a zoomed crop of the page with a crosshair where the click lands. Shown locally only. */
+  preview?: string;
 }
 
 export type TimelinePhase = 'started' | 'awaiting_approval' | 'completed' | 'failed' | 'blocked';
@@ -240,6 +242,8 @@ export type ContentRequest =
   | { channel: 'bia'; type: 'pageInfo' }
   | { channel: 'bia'; type: 'snapshot'; options: SnapshotOptions }
   | { channel: 'bia'; type: 'resolve'; target: ElementTarget }
+  /** What is at a viewport point (read-only); refuses if the view changed since `expect`. */
+  | { channel: 'bia'; type: 'hitTest'; x: number; y: number; expect: ClickAtAction['expect'] }
   | { channel: 'bia'; type: 'perform'; action: PageAction; timeoutMs: number }
   | { channel: 'bia'; type: 'extractText'; target?: ElementTarget; maxLength?: number }
   | { channel: 'bia'; type: 'waitFor'; condition: WaitCondition; timeoutMs: number };
@@ -249,6 +253,7 @@ export interface ContentResponseMap {
   pageInfo: PageInfo;
   snapshot: PageSnapshot;
   resolve: ResolvedElement;
+  hitTest: ResolvedElement;
   perform: PerformResult;
   extractText: { text: string; truncated: boolean };
   waitFor: { satisfied: true; elapsedMs: number };

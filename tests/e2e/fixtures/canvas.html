@@ -1,0 +1,28 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fixture: Canvas</title>
+<style>
+  body { font-family: sans-serif; margin: 20px; background: #fff; }
+  canvas { display: block; border: 1px solid #888; }
+</style></head>
+<body>
+  <h1>Drawing board</h1>
+  <!-- Canvas content has no DOM: the snapshot cannot see the squares, and a click only repaints. -->
+  <canvas id="board" width="400" height="200"></canvas>
+  <script>
+    const c = document.getElementById('board');
+    const g = c.getContext('2d');
+    window.canvasHits = 0;
+    function draw(redColor) {
+      g.fillStyle = '#fff'; g.fillRect(0, 0, 400, 200);
+      g.fillStyle = redColor; g.fillRect(40, 40, 80, 80);
+      g.fillStyle = '#1c7ed6'; g.fillRect(240, 40, 80, 80);
+    }
+    draw('#e03131');
+    c.addEventListener('click', (e) => {
+      const r = c.getBoundingClientRect();
+      const x = e.clientX - r.left, y = e.clientY - r.top;
+      // Only the red square reacts, and only by repainting (no DOM change).
+      if (x >= 40 && x < 120 && y >= 40 && y < 120) { window.canvasHits++; draw('#2b8a3e'); }
+    });
+  </script>
+</body></html>

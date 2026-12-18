@@ -130,7 +130,7 @@ src/
     indexeddb/db.ts                   (tiny promise wrapper, no deps)
     settings/SettingsStore.ts         (chrome.storage.local)
   agent/             interpreter, planner, selector, context, tools, verifier, recovery, orchestrator, providers
-  vision/      (M4)  marks (set-of-marks planning), annotate (OffscreenCanvas), PageVisualizer (masked capture); OcrProvider interface
+  vision/      (M4)  marks (set-of-marks planning), annotate (OffscreenCanvas), PageVisualizer (masked capture), points + PointProbe (click_at preview and pixel verification); OcrProvider interface
   workflows/   (M5)  interfaces: WorkflowDefinition, WorkflowEngine
   integrations/google-sheets   GoogleAuth (token strategies), SheetsClient, GoogleSheetTable
   integrations/google-drive    DriveClient (drive.file: account, app-property search, folder, multipart upload)

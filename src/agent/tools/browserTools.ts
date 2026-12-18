@@ -47,6 +47,23 @@ export const LOOK_TOOL: ToolDefinition = tool(
   { reason: REASON },
 );
 
+/**
+ * Offered only in a decision that has a screenshot attached, in act steps.
+ * Coordinates are pixels of that screenshot. Every point click needs the
+ * user's approval, so it is the last resort after refs.
+ */
+export const CLICK_AT_TOOL: ToolDefinition = tool(
+  'click_at',
+  'Click a point on the screenshot attached to this message, in its pixels (x from the left, y from the top). Only for things that have no ref (canvas, image maps, unlabelled drawings): use click with a ref whenever the target is marked. The user must approve every point click. Points inside blacked-out areas are refused.',
+  {
+    x: { type: 'integer', description: 'Pixels from the left edge of the screenshot.' },
+    y: { type: 'integer', description: 'Pixels from the top edge of the screenshot.' },
+    description: str('What is at that point, as you see it (shown to the user who approves the click).'),
+    reason: REASON,
+  },
+  ['x', 'y', 'description'],
+);
+
 const READ_ONLY_TOOL_NAMES = new Set(['scroll', 'extract_text', 'wait_for_text', 'list_tabs']);
 
 export const CONTROL_TOOLS: ToolDefinition[] = [
@@ -69,12 +86,13 @@ export const CONDITION_TOOL: ToolDefinition = tool(
 );
 
 /** Tools offered for a step. Condition steps may only look, not act. */
-export function toolsFor(kind: 'act' | 'condition', opts: { vision?: boolean } = {}): ToolDefinition[] {
+export function toolsFor(kind: 'act' | 'condition', opts: { vision?: boolean; screenshot?: boolean } = {}): ToolDefinition[] {
   const look = opts.vision ? [LOOK_TOOL] : [];
   if (kind === 'condition') {
     return [...ACTION_TOOLS.filter((t) => READ_ONLY_TOOL_NAMES.has(t.name)), ...look, CONDITION_TOOL, CONTROL_TOOLS.find((t) => t.name === 'ask_user')!];
   }
-  return [...ACTION_TOOLS, ...look, ...CONTROL_TOOLS];
+  const point = opts.screenshot ? [CLICK_AT_TOOL] : [];
+  return [...ACTION_TOOLS, ...look, ...point, ...CONTROL_TOOLS];
 }
 
 /** Error whose message is fed back to the model so it can correct itself. */
@@ -195,6 +213,13 @@ export function parseDecision(call: ToolCall, allowed: readonly ToolDefinition[]
     }
     case 'look_at_page':
       return reason ? { kind: 'look', reason } : { kind: 'look' };
+    case 'click_at': {
+      const x = optInt(a, 'x', 0, 100_000);
+      const y = optInt(a, 'y', 0, 100_000);
+      if (x === undefined || y === undefined) throw new ToolArgumentError('"x" and "y" are required (integers, pixels of the screenshot).');
+      const description = reqString(a, 'description', 200).trim();
+      return { kind: 'point', x, y, description, ...(reason && { reason }) };
+    }
     case 'remember': {
       const key = reqString(a, 'key', 64);
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new ToolArgumentError('"key" must use letters, digits and underscores.');

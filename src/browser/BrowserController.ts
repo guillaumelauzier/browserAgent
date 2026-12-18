@@ -1,4 +1,4 @@
-import { actionTarget, isPageAction, type BrowserAction } from '../shared/types/actions';
+import { actionTarget, isPageAction, type BrowserAction, type ClickAtAction } from '../shared/types/actions';
 import { AgentError, toActionError, type ActionResult, type ResolvedElement, type TabInfo, type Verification } from '../shared/types/results';
 import type { ApprovalRequest, AuditEntry, Initiator, TimelineEntry, TimelinePhase } from '../shared/types/messages';
 import type { Settings } from '../shared/types/settings';
@@ -17,6 +17,8 @@ import type { ScreenshotPort } from './screenshots/ScreenshotController';
 import type { TabsPort } from './tabs/TabManager';
 import { NOT_APPLICABLE, verifyNavigation } from './verification/BrowserActionVerifier';
 import { describeTarget } from './dom/ElementLocator';
+import type { PointProbePort } from '../vision/PointProbe';
+import { regionDiff, type RegionSample } from '../vision/points';
 
 const log = createLogger('browser-controller');
 
@@ -31,6 +33,12 @@ export interface BrowserControllerDeps {
   /** Receives timeline events for the UI. */
   emit?: (entry: TimelineEntry) => void;
   now?: () => number;
+  /**
+   * Pixel access for point clicks (clickAt): a zoomed preview for the approval
+   * and before/after samples for verification. Optional: without it, point
+   * clicks are approved without a preview and verified from the page only.
+   */
+  points?: PointProbePort;
 }
 
 export interface ExecuteOptions {
@@ -108,7 +116,14 @@ export class BrowserController {
 
       // 3. Resolve the element read-only so policy can judge the concrete control.
       const t = actionTarget(action);
-      if (t && tab && isPageAction(action)) {
+      if (action.type === 'clickAt' && tab) {
+        target = await this.deps.content.request(tab.id, { type: 'hitTest', x: action.x, y: action.y, expect: action.expect }, TIMEOUTS.action);
+        decision = classifyAction(action, { ...ctx, target });
+        risk = decision.level;
+        if (decision.level === 'blocked') {
+          return await fail(new AgentError('POLICY_BLOCKED', decision.reasons.join(' '), false, { reasons: decision.reasons }), 'blocked');
+        }
+      } else if (t && tab && isPageAction(action)) {
         target = await this.deps.content.request(tab.id, { type: 'resolve', target: t }, TIMEOUTS.action);
         decision = classifyAction(action, { ...ctx, target });
         risk = decision.level;
@@ -160,6 +175,11 @@ export class BrowserController {
       ...(origin !== undefined && { origin }),
       ...(target && { target }),
     };
+    if (action.type === 'clickAt' && tab) {
+      const preview = await this.pointPreview(tab, action);
+      if (preview) req.preview = preview;
+      else req.reasons = [...req.reasons, 'No preview of the point could be taken; check the page itself before approving.'];
+    }
     const { outcome } = this.deps.approvals.request(req, timeoutMs);
     this.timeline(executionId, 'awaiting_approval', req.summary, initiator, decision.level);
     return outcome;
@@ -215,6 +235,14 @@ export class BrowserController {
         const shot = await withTimeout(screenshots.capture(tab!, { ...(action.format && { format: action.format }), ...(action.quality !== undefined && { quality: action.quality }) }), TIMEOUTS.screenshot, 'screenshot');
         return { verification: NOT_APPLICABLE, result: shot };
       }
+      case 'clickAt': {
+        await tabs.setWorkingTab(tab!.id);
+        const before = await this.pointSample(tab!, action);
+        // Not retried and not followed by navigation recovery: an uncertain point click is reported as such.
+        const res = await content.request(tab!.id, { type: 'perform', action, timeoutMs }, timeoutMs);
+        const after = before ? await this.pointSample(tab!, action) : undefined;
+        return { verification: withPixelEvidence(res.verification, before, after), ...(res.target && { target: res.target }) };
+      }
       case 'click':
       case 'type':
       case 'pressKey':
@@ -238,6 +266,28 @@ export class BrowserController {
           throw err;
         }
       }
+    }
+  }
+
+  private async pointPreview(tab: TabInfo, a: ClickAtAction): Promise<string | undefined> {
+    if (!this.deps.points) return undefined;
+    try {
+      return await withTimeout(this.deps.points.preview(tab, { x: a.x, y: a.y }, viewOf(a)), TIMEOUTS.screenshot, 'point preview');
+    } catch (err) {
+      log.warn('point preview failed', { error: toActionError(err).message });
+      return undefined;
+    }
+  }
+
+  private async pointSample(tab: TabInfo, a: ClickAtAction): Promise<RegionSample | undefined> {
+    if (!this.deps.points) return undefined;
+    try {
+      // The tab may have changed state since it was resolved (e.g. became active).
+      const current = await this.deps.tabs.get(tab.id);
+      return await withTimeout(this.deps.points.sample(current, { x: a.x, y: a.y }, viewOf(a)), TIMEOUTS.screenshot, 'point sample');
+    } catch (err) {
+      log.warn('point sample failed', { error: toActionError(err).message });
+      return undefined;
     }
   }
 
@@ -285,6 +335,20 @@ function validate(action: BrowserAction): void {
         throw new AgentError('INVALID_ACTION', `Unknown scroll direction ${action.direction}.`);
       }
       break;
+    case 'clickAt': {
+      const e = action.expect;
+      const nums = [action.x, action.y, e?.scrollX, e?.scrollY, e?.viewportWidth, e?.viewportHeight];
+      if (!e || typeof e.documentId !== 'string' || !nums.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+        throw new AgentError('INVALID_ACTION', 'clickAt requires finite x, y and the view it was chosen in.');
+      }
+      if (action.x < 0 || action.y < 0 || action.x >= e.viewportWidth || action.y >= e.viewportHeight) {
+        throw new AgentError('INVALID_ACTION', `The point (${action.x}, ${action.y}) is outside the viewport.`);
+      }
+      if (typeof action.description !== 'string' || !action.description.trim() || action.description.length > 200) {
+        throw new AgentError('INVALID_ACTION', 'clickAt requires a short description (1–200 characters) of what is clicked.');
+      }
+      break;
+    }
     default:
       break;
   }
@@ -310,6 +374,8 @@ export function summarize(a: BrowserAction): string {
       return `Open tab ${a.url}`;
     case 'click':
       return `Click ${describeTarget(a.target)}`;
+    case 'clickAt':
+      return `Click at (${a.x}, ${a.y}): ${a.description}`;
     case 'type':
       return `Type ${a.text.length} chars into ${describeTarget(a.target)}${a.pressEnter ? ' and press Enter' : ''}`;
     case 'pressKey':
@@ -343,8 +409,27 @@ export function summarize(a: BrowserAction): string {
   }
 }
 
+function viewOf(a: ClickAtAction) {
+  return { width: a.expect.viewportWidth, height: a.expect.viewportHeight };
+}
+
+/**
+ * Adds the pixel comparison to a point click's verification. The page's own
+ * changes come first; pixels only upgrade "no observable change" (e.g. a
+ * canvas that repaints without touching the DOM). A missing sample is stated.
+ */
+export function withPixelEvidence(v: Verification, before: RegionSample | undefined, after: RegionSample | undefined): Verification {
+  if (!before || !after) return { ...v, evidence: [...v.evidence, 'pixels around the point could not be compared'] };
+  const d = regionDiff(before, after);
+  const pct = Math.round(d.fraction * 100);
+  if (!d.changed) return { ...v, evidence: [...v.evidence, `pixels around the point did not change (${pct}% differ)`] };
+  const evidence = [...v.evidence.filter((e) => v.status !== 'no_observable_change' || !e.startsWith('click dispatched')), `pixels around the point changed (${pct}% differ)`];
+  return { status: v.status === 'no_observable_change' ? 'verified' : v.status, evidence };
+}
+
 function summaryWithTarget(summary: string, t: ResolvedElement | undefined): string {
   if (!t) return summary;
+  if (summary.startsWith('Click at (')) return `${summary} [hits ${t.role} "${t.name || t.text || t.tag}"]`;
   const verb = summary.split(' ')[0];
   if (summary.startsWith('Click') || summary.startsWith('Check') || summary.startsWith('Uncheck')) return `${verb} ${t.role} "${t.name || t.text || t.tag}"`;
   return summary;

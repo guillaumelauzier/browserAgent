@@ -1,6 +1,7 @@
 /**
  * Milestone 4 contracts. 4.1 implements set-of-marks looks with the agent's
- * own model (marks.ts, annotate.ts, PageVisualizer.ts); these interfaces are
+ * own model (marks.ts, annotate.ts, PageVisualizer.ts) and 4.2 point clicks
+ * (points.ts, PointProbe.ts); these interfaces are
  * kept for later phases (see docs/VISION.md).
  */
 import type { BoundingBox } from '../shared/types/results';

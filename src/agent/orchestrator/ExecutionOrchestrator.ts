@@ -1,4 +1,4 @@
-import type { BrowserAction } from '../../shared/types/actions';
+import type { BrowserAction, ClickAtAction } from '../../shared/types/actions';
 import { AgentError, type ActionResult, type PageSnapshot, type TabInfo } from '../../shared/types/results';
 import type { Settings } from '../../shared/types/settings';
 import { createLogger } from '../../shared/logging/logger';
@@ -15,8 +15,9 @@ import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, sanitizeUntrusted } from '../context/C
 import { isIdempotent } from '../tools/browserTools';
 import { startKeepAlive } from './keepAlive';
 import type { PageLook } from '../../vision/PageVisualizer';
+import { imageToViewport, insideAny } from '../../vision/points';
 import type { TaskRepository } from './TaskRepository';
-import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentLogEntry, type ModelProvider, type Plan, type PlanStep, type TaskRecord, type TaskSpec } from '../types';
+import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PlanStep, type TaskRecord, type TaskSpec } from '../types';
 
 const log = createLogger('orchestrator');
 
@@ -484,6 +485,8 @@ export class ExecutionOrchestrator {
     const vision = !!this.d.look && settings.privacy.allowExternalModelScreenshots && (await this.d.visionCapable?.().catch(() => false)) === true;
     let looks = 0;
     let pendingLook: PageLook | undefined;
+    // The look attached to the current decision: click_at points refer to it.
+    let shownLook: PageLook | undefined;
 
     for (;;) {
       this.checkSignals(task, rt.h);
@@ -500,17 +503,30 @@ export class ExecutionOrchestrator {
 
       const ctx = await this.buildContext(task, description, kind, notes.slice(-4), lastExtract);
       if (vision) ctx.vision = looks < MAX_LOOKS_PER_STEP;
+      shownLook = undefined;
       if (pendingLook) {
-        if (ctx.page && ctx.page.url === pendingLook.url) ctx.screenshot = { image: pendingLook.image, url: pendingLook.url, refs: pendingLook.refs, maskedFields: pendingLook.maskedFields, maskedFrames: pendingLook.maskedFrames };
-        else {
+        if (ctx.page && ctx.page.url === pendingLook.url) {
+          ctx.screenshot = { image: pendingLook.image, url: pendingLook.url, refs: pendingLook.refs, maskedFields: pendingLook.maskedFields, maskedFrames: pendingLook.maskedFrames, width: pendingLook.width, height: pendingLook.height };
+          shownLook = pendingLook;
+        } else {
           const note = 'The page changed after look_at_page, so its screenshot was not shown.';
           notes.push(note);
           ctx.notes = [...ctx.notes, note]; // this decision needs to know why there is no image
         }
         pendingLook = undefined; // one decision only
       }
-      const decision = await rt.selector.decide(ctx, rt.h.abort.signal, rt.onCall);
+      let decision = await rt.selector.decide(ctx, rt.h.abort.signal, rt.onCall);
       this.checkSignals(task, rt.h);
+
+      if (decision.kind === 'point') {
+        const conv = kind === 'act' ? pointToAction(decision, shownLook) : { refused: 'click_at is only for act steps.' };
+        if ('refused' in conv) {
+          notes.push(conv.refused);
+          this.addLog(task, 'thought', `Point click refused: ${conv.refused}`, key);
+          continue;
+        }
+        decision = { kind: 'action', action: conv.action, ...(decision.reason && { reason: decision.reason }) };
+      }
 
       switch (decision.kind) {
         case 'look': {
@@ -741,4 +757,31 @@ function historyLine(e: AgentLogEntry): string {
     default:
       return `${step}${e.text}`;
   }
+}
+
+/**
+ * Turns a click_at decision into a clickAt action in CSS pixels of the view
+ * the screenshot showed. Refuses points without a screenshot in this
+ * decision, outside the image, or in a blacked-out area (sensitive fields and
+ * cross-origin frames are the user's to operate).
+ */
+export function pointToAction(
+  d: Extract<AgentDecision, { kind: 'point' }>,
+  look: PageLook | undefined,
+): { action: ClickAtAction } | { refused: string } {
+  if (!look) return { refused: 'click_at needs a screenshot attached to this same decision. Call look_at_page first.' };
+  if (d.x >= look.width || d.y >= look.height) return { refused: `The point (${d.x}, ${d.y}) is outside the ${look.width}×${look.height} screenshot.` };
+  if (insideAny(d, look.masks, 2)) {
+    return { refused: 'That point is in a blacked-out area (a sensitive field or an embedded frame). The agent does not act there; ask the user to do it.' };
+  }
+  const p = imageToViewport(d, { width: look.width, height: look.height }, { width: look.view.width, height: look.view.height });
+  return {
+    action: {
+      type: 'clickAt',
+      x: Math.min(p.x, look.view.width - 1),
+      y: Math.min(p.y, look.view.height - 1),
+      description: d.description,
+      expect: { documentId: look.view.documentId, scrollX: look.view.scrollX, scrollY: look.view.scrollY, viewportWidth: look.view.width, viewportHeight: look.view.height },
+    },
+  };
 }

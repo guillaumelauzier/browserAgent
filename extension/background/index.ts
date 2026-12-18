@@ -6,6 +6,7 @@ import { BrowserController } from '../../src/browser/BrowserController';
 import { ContentBridge } from '../../src/browser/content-bridge/ContentBridge';
 import { NavigationController, chromeHistoryNavigator } from '../../src/browser/navigation/NavigationController';
 import { ScreenshotController } from '../../src/browser/screenshots/ScreenshotController';
+import { PointProbe } from '../../src/vision/PointProbe';
 import { TabManager } from '../../src/browser/tabs/TabManager';
 import { EventHub } from '../../src/background/EventHub';
 import { routeRequest } from '../../src/background/router';
@@ -82,6 +83,7 @@ const controller = new BrowserController({
   audit,
   getSettings: () => settings.get(),
   emit: (entry) => hub.emit({ type: 'timeline', entry }),
+  points: new PointProbe(screenshots),
 });
 
 const providers = new ProviderStore(chromeLocalArea());

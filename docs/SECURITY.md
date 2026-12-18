@@ -105,6 +105,15 @@ and `src/agent/tools/browserTools.ts`:
   payment fields and every cross-origin frame are blacked out before
   sending. If the page changes during capture, or its sensitive fields can't
   be listed, nothing is sent ([VISION.md](VISION.md) §2).
+* Point clicks chosen from a screenshot (`click_at`) are always sensitive,
+  so the user approves each one, in every execution mode.
+  * The approval shows a local preview of where the click lands.
+  * Points in blacked-out areas, on sensitive fields or on frames are
+    refused.
+  * A point is refused if the page scrolled, resized or changed since the
+    screenshot.
+  * Before/after pixel samples stay in the service worker and are
+    discarded ([VISION.md](VISION.md) §4).
 * The API key is stored in `chrome.storage.local` (never `sync`), read only by
   the service worker, sent only in the `Authorization` header to the configured
   base URL, and never logged or returned to the UI (the UI gets `••••1234`).

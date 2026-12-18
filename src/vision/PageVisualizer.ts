@@ -14,6 +14,10 @@ export interface PageLook {
   refs: string[];
   maskedFields: number;
   maskedFrames: number;
+  /** Blacked-out areas, in image pixels. Point clicks inside them are refused. */
+  masks: { x: number; y: number; width: number; height: number }[];
+  /** The view the image shows; a point click is refused if the page no longer matches it. */
+  view: { documentId: string; width: number; height: number; scrollX: number; scrollY: number };
 }
 
 export interface PageVisualizerDeps {
@@ -68,6 +72,14 @@ export class PageVisualizer {
         refs: res.plan.marks.map((m) => m.ref),
         maskedFields: res.plan.maskedFields,
         maskedFrames: res.plan.maskedFrames,
+        masks: res.plan.masks.map((m) => ({ ...m })),
+        view: {
+          documentId: after.documentId,
+          width: after.viewport.width,
+          height: after.viewport.height,
+          scrollX: Math.round(after.viewport.scrollX),
+          scrollY: Math.round(after.viewport.scrollY),
+        },
       };
     }
     throw new AgentError('INVALID_STATE', `No screenshot was sent. ${reason}`, true);

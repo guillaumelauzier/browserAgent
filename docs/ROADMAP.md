@@ -195,8 +195,18 @@ go through the DOM by ref.
   in-memory timeline drops the agent's raw capture). Tests: 7 unit, 8
   integration and 1 end-to-end test that checks the masked pixels of a real
   capture.
-* Planned: 4.2 point actions for canvas content (approval required), 4.3
-  frame-aware targeting, 4.4 visual checks. CDP and a local OCR engine are
+* ✅ **4.2 Point clicks**: a `click_at` tool, offered only in the decision
+  that has a look attached, for targets without refs (canvas). Points in
+  blacked-out areas are refused.
+  * The page must still be the view in the screenshot (same document,
+    scroll and size).
+  * Every point click is approved by the user, in every mode, with a zoomed
+    preview and a crosshair. It is blocked on sensitive fields.
+  * It is verified by the page's changes plus a before/after pixel
+    comparison around the point.
+  * Tests: 14 unit, 7 integration and 1 end-to-end test (a canvas that only
+    repaints).
+* Planned: 4.3 frame-aware targeting, 4.4 visual checks. CDP and a local OCR engine are
   deferred (see VISION.md §1).
 
 ## Milestone 5 — Advanced workflows

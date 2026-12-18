@@ -70,7 +70,10 @@ asked to check the page first.
    extension icon on the tab first.
 
 The agent then calls `look_at_page` when the element list isn't enough. Each
-look is logged in the task; sensitive fields are blacked out. The end-to-end
+look is logged in the task; sensitive fields are blacked out. For targets
+with no element (a canvas), it may then call `click_at` with a point on that
+screenshot: the approval bar shows a zoomed preview with a crosshair, and
+nothing is clicked until you approve. The end-to-end
 test `tests/e2e/vision.spec.ts` loads a copy of the e2e build with access to
 all sites, because the normal e2e build holds a per-site grant only.
 

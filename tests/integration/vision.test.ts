@@ -58,7 +58,18 @@ describe('PageVisualizer', () => {
     const look = await t.v.look(7);
     expect(t.actions.map((a) => a.type)).toEqual(['snapshot', 'screenshot', 'snapshot']);
     expect(t.actions[0]).toEqual({ type: 'snapshot', viewportOnly: true, maxElements: 300, tabId: 7 });
-    expect(look).toEqual({ image: 'data:image/jpeg;base64,AAAA', width: 1280, height: 1024, url: 'https://site.test/', refs: ['e1'], maskedFields: 1, maskedFrames: 0 });
+    expect(look).toEqual({
+      image: 'data:image/jpeg;base64,AAAA',
+      width: 1280,
+      height: 1024,
+      url: 'https://site.test/',
+      refs: ['e1'],
+      maskedFields: 1,
+      maskedFrames: 0,
+      // The password box (10,100,200x30) padded by 4px, scaled by 1.28 and rounded.
+      masks: [{ x: 8, y: 123, width: 266, height: 49 }],
+      view: { documentId: 'd1', width: 1000, height: 800, scrollX: 0, scrollY: 0 },
+    });
   });
 
   it('tries again when the page changed during the capture, then sends nothing', async () => {
@@ -120,7 +131,7 @@ function orchestrator(model: Model, o: { settings?: SettingsPatch; capable?: boo
     sleep: async () => undefined,
     look: async (tabId) => {
       looks.push(tabId);
-      return o.look ? o.look() : { image: 'data:image/jpeg;base64,SHOT', width: 1280, height: 1024, url: 'https://site.test/', refs: ['e1'], maskedFields: 1, maskedFrames: 0 };
+      return o.look ? o.look() : LOOK;
     },
     visionCapable: async () => o.capable ?? true,
   });
@@ -136,6 +147,18 @@ function orchestrator(model: Model, o: { settings?: SettingsPatch; capable?: boo
     },
   };
 }
+
+const LOOK: PageLook = {
+  image: 'data:image/jpeg;base64,SHOT',
+  width: 1280,
+  height: 1024,
+  url: 'https://site.test/',
+  refs: ['e1'],
+  maskedFields: 1,
+  maskedFrames: 0,
+  masks: [{ x: 100, y: 100, width: 200, height: 40 }],
+  view: { documentId: 'd1', width: 1000, height: 800, scrollX: 0, scrollY: 40 },
+};
 
 const imageOf = (req: CompletionRequest) => {
   const c = req.messages.at(-1)!.content;
@@ -208,11 +231,52 @@ describe('look_at_page in the agent', () => {
       () => reply('look_at_page'),
       () => reply('give_up', { reason: 'done looking' }),
     ]);
-    const o = orchestrator(m, { look: async () => ({ image: 'data:image/jpeg;base64,X', width: 1, height: 1, url: 'https://elsewhere.test/', refs: [], maskedFields: 0, maskedFrames: 0 }) });
+    const o = orchestrator(m, { look: async () => ({ image: 'data:image/jpeg;base64,X', width: 1, height: 1, url: 'https://elsewhere.test/', refs: [], maskedFields: 0, maskedFrames: 0, masks: [], view: LOOK.view }) });
     await o.run();
     expect(o.looks).toHaveLength(3);
     expect(m.actorRequests.slice(1).every((r) => imageOf(r) === undefined)).toBe(true);
     expect(JSON.stringify(m.actorRequests[1]!.messages.at(-1)!.content)).toContain('The page changed after look_at_page');
     expect(toolNames(m.actorRequests[3]!)).not.toContain('look_at_page');
+  });
+});
+
+describe('click_at in the agent', () => {
+  it('is offered with the screenshot only, and becomes a clickAt in CSS pixels of that view', async () => {
+    const m = new Model([
+      () => reply('look_at_page'),
+      () => reply('click_at', { x: 640, y: 512, description: 'the red square on the canvas', reason: 'The square has no ref.' }),
+      () => reply('step_done', { evidence: 'The canvas repainted, verified.' }),
+    ]);
+    const o = orchestrator(m);
+    const t = await o.run();
+    expect(t.status).toBe('completed');
+    expect(toolNames(m.actorRequests[0]!)).not.toContain('click_at');
+    expect(toolNames(m.actorRequests[1]!)).toContain('click_at');
+    expect(JSON.stringify(m.actorRequests[1]!.messages.at(-1)!.content)).toContain('It is 1280×1024 pixels');
+    expect(toolNames(m.actorRequests[2]!)).not.toContain('click_at');
+    expect(o.actions).toEqual([
+      {
+        type: 'clickAt',
+        x: 500,
+        y: 400,
+        description: 'the red square on the canvas',
+        expect: { documentId: 'd1', scrollX: 0, scrollY: 40, viewportWidth: 1000, viewportHeight: 800 },
+        tabId: 3,
+      },
+    ]);
+    expect(t.log.some((e) => e.kind === 'action' && e.text.startsWith('Click at (500, 400): the red square'))).toBe(true);
+  });
+
+  it('refuses a point in a blacked-out area and tells the model why', async () => {
+    const m = new Model([
+      () => reply('look_at_page'),
+      () => reply('click_at', { x: 150, y: 120, description: 'the password field' }),
+      () => reply('give_up', { reason: 'user must do it' }),
+    ]);
+    const o = orchestrator(m);
+    const t = await o.run();
+    expect(o.actions).toEqual([]);
+    expect(JSON.stringify(m.actorRequests[2]!.messages.at(-1)!.content)).toContain('blacked-out area');
+    expect(t.log.some((e) => e.kind === 'thought' && /Point click refused/.test(e.text))).toBe(true);
   });
 });
