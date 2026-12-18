@@ -86,5 +86,5 @@ export class FakeContent implements ContentPort {
 }
 
 export const fakeScreenshots: ScreenshotPort = {
-  capture: async (t) => ({ dataUrl: 'data:image/png;base64,AAAA', format: 'png', url: t.url, capturedAt: 0 }),
+  capture: async (t) => ({ dataUrl: 'data:image/png;base64,AAAA', format: 'png', url: t.url, tabId: t.id, capturedAt: 0 }),
 };

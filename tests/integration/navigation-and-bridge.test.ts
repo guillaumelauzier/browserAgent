@@ -155,4 +155,15 @@ describe('ScreenshotController', () => {
     await Promise.all([sc.capture(tab(), {}), sc.capture(tab(), {})]);
     expect(times[1]! - times[0]!).toBeGreaterThanOrEqual(95);
   });
+
+  it('records the tab and the image size read from the capture, and omits an unreadable size', async () => {
+    // Synthetic 4×2 PNG header (signature + IHDR), no real screenshot.
+    const header = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 4, 0, 0, 0, 2, 8, 6, 0, 0, 0];
+    const png = `data:image/png;base64,${btoa(String.fromCharCode(...header))}`;
+    const ok = new ScreenshotController(async () => png, 0);
+    await expect(ok.capture(tab(), {})).resolves.toMatchObject({ tabId: tab().id, image: { width: 4, height: 2 } });
+    const bad = new ScreenshotController(async () => 'data:image/png;base64,AA', 0);
+    const r = await bad.capture(tab(), {});
+    expect(r.image).toBeUndefined();
+  });
 });
