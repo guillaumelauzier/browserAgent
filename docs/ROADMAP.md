@@ -191,6 +191,14 @@ Outstanding / known gaps:
   optional CDP strategy.
 * Frame-aware targeting for same-origin and permitted cross-origin iframes.
 
+Delivered so far (#17, not yet wired into an action): `src/vision/screenshotFrame.ts`
+reads the image size from the PNG/JPEG header (`ScreenshotController` now
+records it with the tab id), derives one image-to-CSS scale that both axes and
+`devicePixelRatio` must agree on, refuses stale frames (age over 15 s, other
+tab, other document or URL, zoom, resize, scroll) with a retryable
+`STALE_REF`, and maps points without clamping (outside points are refused).
+Any coordinate action must still pass the normal policy and approval checks.
+
 ## Milestone 5 — Advanced workflows
 
 * Workflow definitions (id, inputs, steps, conditions, retry rules, checkpoints,
@@ -198,6 +206,21 @@ Outstanding / known gaps:
 * Multi-tab orchestration, per-domain permission profiles, configurable
   autonomy budgets (max actions, max pages, time limits).
 * Workflow run history and export.
+
+Delivered so far (no engine yet; nothing runs workflows):
+* #18 — `src/workflows/schema.ts` validates definitions strictly (unknown
+  fields, every action type, template scope, `allowedDomains` against literal
+  URLs, no snapshot refs or tab ids, depth/size limits; only idempotent action
+  steps may retry, never on approval, policy, consent or permission outcomes).
+  `WorkflowDefinitionRepository` stores immutable `(id, version)` records in
+  the `workflows` store, with monotonic versions and re-validation on read.
+* #19 — `src/workflows/checkpoints.ts` and `WorkflowRunRepository` persist a
+  run and its append-only step checkpoints (intent before the side effect,
+  outcome after) in the `checkpoints` store, atomically. `WorkflowRunLedger.reconcileAll`
+  pauses interrupted runs; an interrupted idempotent step is repeated on
+  resume, a non-idempotent one becomes `uncertain` and blocks resume until a
+  person marks it done, repeats it or stops the run. Completed steps never run
+  again. The future engine must call `reconcileAll` at worker start.
 
 ## Milestone 6 — Multi-model research orchestration (complete)
 
