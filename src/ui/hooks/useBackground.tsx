@@ -6,11 +6,12 @@ import type { Settings, SettingsPatch } from '../../shared/types/settings';
 import type { TaskRecord, TaskStatus } from '../../agent/types';
 import type { JobRecord } from '../../jobs/types';
 import type { ResearchProject } from '../../research/types';
+import type { LoopProject } from '../../research/loop/types';
 import { LIMITS } from '../../shared/constants';
 import { request, subscribe } from '../api/client';
 import { useActiveTab, type ActiveTabState } from './useActiveTab';
 
-export type PageId = 'agent' | 'data' | 'research' | 'control' | 'inspector' | 'timeline' | 'history' | 'settings';
+export type PageId = 'agent' | 'data' | 'research' | 'loop' | 'control' | 'inspector' | 'timeline' | 'history' | 'settings';
 
 /** Pages grouped under the "Browser" tab. */
 export const BROWSER_PAGES: PageId[] = ['control', 'inspector', 'timeline'];
@@ -47,6 +48,10 @@ interface BackgroundState {
   frameAccess: string[];
   /** Drops a pattern once the user granted it (the next snapshot reads the frame). */
   frameAccessGranted: (pattern: string) => void;
+  /** Research loops (Milestone 7), newest first, and a revision counter for open views. */
+  loops: LoopProject[];
+  refreshLoops: () => void;
+  loopRev: number;
 }
 
 const Ctx = createContext<BackgroundState | null>(null);
@@ -80,6 +85,11 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   const refreshResearch = useCallback(() => {
     request({ type: 'researchProjectsList', limit: 50 }).then(setResearchProjects).catch(() => undefined);
   }, []);
+  const [loops, setLoops] = useState<LoopProject[]>([]);
+  const [loopRev, setLoopRev] = useState(0);
+  const refreshLoops = useCallback(() => {
+    request({ type: 'loopList' }).then(setLoops).catch(() => undefined);
+  }, []);
   const [draftTarget, setDraftTarget] = useState<ElementTarget | null>(null);
   const activeTab = useActiveTab();
   const [frameAccessByTab, setFrameAccessByTab] = useState<Record<number, string[]>>({});
@@ -91,7 +101,8 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     refreshTasks();
     refreshJobs();
     refreshResearch();
-  }, [refreshTasks, refreshJobs, refreshResearch]);
+    refreshLoops();
+  }, [refreshTasks, refreshJobs, refreshResearch, refreshLoops]);
 
   useEffect(() => {
     loadInitial();
@@ -115,6 +126,10 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
           break;
         case 'frameAccess':
           setFrameAccessByTab((m) => ({ ...m, [e.tabId]: e.patterns }));
+          break;
+        case 'loop':
+          setLoops((list) => [e.project, ...list.filter((p) => p.id !== e.project.id)].sort((a, b) => b.createdAt - a.createdAt));
+          setLoopRev((n) => n + 1);
           break;
         case 'job':
           setJobs((list) => [e.job, ...list.filter((j) => j.id !== e.job.id)].sort((a, b) => b.createdAt - a.createdAt));
@@ -171,9 +186,9 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
     () => ({
       settings, timeline, approvals, activeTab, running, page, setPage, draftTarget, setDraftTarget, run, updateSettings, resolveApproval,
       clearTimeline: () => setTimeline([]),
-      tasks, selectedTaskId, selectTask, refreshTasks, jobs, refreshJobs, researchProjects, refreshResearch, researchRev, frameAccess, frameAccessGranted,
+      tasks, selectedTaskId, selectTask, refreshTasks, jobs, refreshJobs, researchProjects, refreshResearch, researchRev, loops, refreshLoops, loopRev, frameAccess, frameAccessGranted,
     }),
-    [settings, timeline, approvals, activeTab, running, page, draftTarget, run, updateSettings, resolveApproval, tasks, selectedTaskId, refreshTasks, jobs, refreshJobs, researchProjects, refreshResearch, researchRev, frameAccess, frameAccessGranted],
+    [settings, timeline, approvals, activeTab, running, page, draftTarget, run, updateSettings, resolveApproval, tasks, selectedTaskId, refreshTasks, jobs, refreshJobs, researchProjects, refreshResearch, researchRev, loops, refreshLoops, loopRev, frameAccess, frameAccessGranted],
   );
   return <Ctx.Provider value={value}>{children}</Ctx.Provider>;
 }

@@ -175,9 +175,21 @@ Outstanding / known gaps:
 * Web-flow tokens expire after about an hour. Silent renewal needs an active
   Google session; otherwise the job pauses with "Reconnect Google".
 * Rows run one at a time, because the orchestrator runs one task at a time.
-* Column positions are fixed when a job starts. Inserting or moving columns
-  during a job writes to the old positions. The runner re-reads each row but
-  does not re-check headers.
+* ~~Column positions are fixed when a job starts. Inserting or moving columns
+  during a job writes to the old positions.~~ Fixed in #14: before every
+  table write (and before reading a row's inputs) the runner re-reads the
+  header row and compares it with the job's column snapshot
+  (`src/jobs/columns.ts`). An inserted, moved, renamed or removed column that
+  the job uses pauses the job with nothing written (the blocked write is
+  audited as `blocked`), records `columnDrift` with a suggested column per
+  binding, and requires the user to confirm a mapping (`jobRemap`, the
+  "Confirm columns" form on the job card) before Resume. An in-flight row is
+  held and written after remapping; typed manual values are kept. Remaining
+  limits: the check and the write are separate API calls, so a change in the
+  window between them is not detected (Sheets has no conditional write);
+  inserted or deleted *rows* are not detected; renames that only change case
+  or whitespace are treated as the same column; each checked operation costs
+  one extra header read.
 * Reads are limited to 5 000 rows × 52 columns. All values are written as
   text (RAW).
 * A job cannot be paused while it is planning (Stop works). Rejecting the plan
@@ -220,13 +232,42 @@ go through the DOM by ref.
 * Planned: 4.4 visual checks. CDP and a local OCR engine are
   deferred (see VISION.md §1).
 
+Delivered so far (#17, not yet wired into an action): `src/vision/screenshotFrame.ts`
+reads the image size from the PNG/JPEG header (`ScreenshotController` now
+records it with the tab id), derives one image-to-CSS scale that both axes and
+`devicePixelRatio` must agree on, refuses stale frames (age over 15 s, other
+tab, other document or URL, zoom, resize, scroll) with a retryable
+`STALE_REF`, and maps points without clamping (outside points are refused).
+Any coordinate action must still pass the normal policy and approval checks.
+
 ## Milestone 5 — Advanced workflows
 
 * Workflow definitions (id, inputs, steps, conditions, retry rules, checkpoints,
   completion criteria), template library, editor.
 * Multi-tab orchestration, per-domain permission profiles, configurable
   autonomy budgets (max actions, max pages, time limits).
+  * ✅ Partial (#20): per-task tab ownership (start tab + opened tabs; other
+    tabs refused, tab list filtered, no sharing with unfinished tasks), a
+    `close_tab` tool, and per-task budgets for actions, model calls, running
+    minutes and open tabs (Settings → Agent limits). Per-domain permission
+    profiles, page-count budgets and workflow-level budgets remain open (#4,
+    #18, #19). See [SECURITY.md](SECURITY.md#tab-ownership-and-execution-budgets-20).
 * Workflow run history and export.
+
+Delivered so far (no engine yet; nothing runs workflows):
+* #18 — `src/workflows/schema.ts` validates definitions strictly (unknown
+  fields, every action type, template scope, `allowedDomains` against literal
+  URLs, no snapshot refs or tab ids, depth/size limits; only idempotent action
+  steps may retry, never on approval, policy, consent or permission outcomes).
+  `WorkflowDefinitionRepository` stores immutable `(id, version)` records in
+  the `workflows` store, with monotonic versions and re-validation on read.
+* #19 — `src/workflows/checkpoints.ts` and `WorkflowRunRepository` persist a
+  run and its append-only step checkpoints (intent before the side effect,
+  outcome after) in the `checkpoints` store, atomically. `WorkflowRunLedger.reconcileAll`
+  pauses interrupted runs; an interrupted idempotent step is repeated on
+  resume, a non-idempotent one becomes `uncertain` and blocks resume until a
+  person marks it done, repeats it or stops the run. Completed steps never run
+  again. The future engine must call `reconcileAll` at worker start.
 
 ## Milestone 6 — Multi-model research orchestration (complete)
 
@@ -291,6 +332,36 @@ configured conversation URL. Design, data model, limitations and phases are in
   integration tests and an end-to-end publish against a mock Drive.
 * Report: [MILESTONE-6-REPORT.md](MILESTONE-6-REPORT.md).
 
+## Milestone 7 — Continuous ChatGPT-coordinated research loop (initial implementation; live validation outstanding)
+
+A ChatGPT conversation coordinates; the extension types assignments into
+fixed Perplexity and Gemini conversations, verifies each published document
+through the Drive API (read-only scopes) and sends `Next` only when both are
+verified. This adds browser automation of chat sites, which Milestone 6
+avoided; the risks and safeguards are in [RESEARCH-LOOP.md](RESEARCH-LOOP.md).
+
+* ✅ **7.1 Initialisation**: IndexedDB v4 stores, conversation identity per
+  platform, one-time setup message, `research_config` parsing, user
+  confirmation of coordinator-proposed URLs and folder.
+* ✅ **7.2 Delegation protocol**: `research_delegation` JSON with a text
+  fallback, strict validation (agents, URLs, folder, ids, rounds, limits),
+  one automatic correction.
+* ✅ **7.3 Chat pages**: inspect, type (verified) and send (confirmed) for
+  ChatGPT, Perplexity and Gemini, with login, CAPTCHA and rate-limit
+  detection. Selectors isolated in one profile file.
+* ✅ **7.4 Dispatch and monitoring**: write-ahead turns with markers,
+  parallel agents, reply completion detection.
+* ✅ **7.5 Drive verification**: `drive.metadata.readonly` (optional
+  `drive.readonly`), folder, date, name, claim and size checks.
+* ✅ **7.6 Barrier and rounds**: `Next` only after every document of the
+  round is verified; completion; optional manual `Next`.
+* ✅ **7.7 Dashboard**: side panel → Loop.
+* ✅ **7.8 Failures and recovery**: scenarios A–I, restart recovery,
+  end-to-end demonstration against local mock chat pages and Drive.
+* Report: [MILESTONE-7-REPORT.md](MILESTONE-7-REPORT.md).
+
+The initial two-researcher loop does not complete the expanded M7 acceptance contract; see #28–#44 and [research orchestration specification](RESEARCH-ORCHESTRATION.md).
+
 ## Technical risks
 
 | Risk | Likelihood | Mitigation |
@@ -302,3 +373,20 @@ configured conversation URL. Design, data model, limitations and phases are in
 | Google OAuth client tied to extension ID | Medium | Pinned dev key; documented setup |
 | Large DOMs blow model context | High | Compact snapshots: interactive elements only, viewport-first, text truncated |
 | Chrome API changes (side panel, MV3) | Low | Thin wrappers around chrome.* APIs |
+
+
+## Current release gates and successor milestones
+
+Historical completion markers above refer to milestone implementation and reported tests, not current independent certification. M6 real-service verification is outstanding. All successor milestones below are proposed or partial foundations, not delivered features.
+
+| Milestone | Scope and dependencies | Acceptance and security gate | Issues |
+|---|---|---|---|
+| M4 | Vision/OCR; existing screenshot and locator contracts | Consent, redaction, freshness, ambiguity refusal, coordinate verification; unit and Chromium tests | #3, #15–#17 |
+| M5 | Versioned workflows; existing agent and storage | Validated definitions, bounded loops, tab ownership, durable checkpoints, uncertain-write reconciliation | #4, #18–#20 |
+| M6-HARDEN | Existing research and Google integrations | Real-service smoke evidence, context overflow handling, timeout configuration, source provenance and safe publication | #5–#7 |
+| M7 | Extend M6; M6 hardening first; M5 for generalized scheduling | Required researcher barrier (implemented, #21), stable IDs, current-round report identity on Drive (implemented, #22), no premature advance or blind resend; researcher deliverables and real-service checks open; API/manual context replay implemented (#23), browser coordinator rollover remains open | #8, #21–#23 |
+| M8 | Extend agent recovery; provider and security gates | Deterministic failure taxonomy, local provider evaluation, bounded recovery, user escalation and regression tests | #9 |
+| M9 | Durable memory; storage and recovery contracts | Provenance, verified vs hypothetical records, retention, deletion, isolation and migration tests | #10 |
+| M10 | Specialized orchestration; M5/M7/M8/M9 | Approved architecture, shared state, budgets, conflict handling, evaluation and fault-injection tests before rollout | #11 |
+
+Cross-cutting gates: governance #2, CI #12, security #13 and #24–#27, spreadsheet safety #14. Each milestone requires a linked implementation inventory, acceptance evidence, exact test results, documentation and handoff. No milestone may be closed on roadmap text alone.

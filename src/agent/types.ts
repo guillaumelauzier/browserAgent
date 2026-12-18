@@ -156,6 +156,15 @@ export interface TaskRecord {
   mode: ExecutionMode;
   /** Tab the task operates on (updated when the agent opens/switches tabs). */
   tabId?: number;
+  /**
+   * Tabs this task may act on: the tab it was started in and tabs it opened.
+   * Missing on records created before #20; then derived from `tabId`.
+   */
+  ownedTabs?: number[];
+  /** Tabs the task opened itself and that are still open (counted against `maxTabsPerTask`). */
+  openedTabs?: number[];
+  /** Milliseconds spent running, summed over runs (waiting for the user is not counted). */
+  activeMs?: number;
   /** Values remembered by the agent, plan inputs and loop variables. */
   variables: Record<string, unknown>;
   /** Keys of completed steps ("s2", "s3[1]/s3a", ...). */

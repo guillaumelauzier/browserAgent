@@ -17,6 +17,7 @@ import { startKeepAlive } from './keepAlive';
 import type { PageLook } from '../../vision/PageVisualizer';
 import { imageToViewport, insideAny } from '../../vision/points';
 import type { TaskRepository } from './TaskRepository';
+import { checkRunBudget, checkTabAccess, recordTabResult, tabHolder, visibleTabs } from './taskGuards';
 import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PlanStep, type TaskRecord, type TaskSpec } from '../types';
 
 const log = createLogger('orchestrator');
@@ -48,6 +49,8 @@ class Interrupt extends Error {
 
 interface RunHandle {
   abort: AbortController;
+  /** When this run started (for the running-time budget). */
+  startedAt: number;
   pause: boolean;
   stop: boolean;
   done: Promise<void>;
@@ -90,6 +93,7 @@ export class ExecutionOrchestrator {
     }
     await this.d.getProvider(); // throws PROVIDER_NOT_CONFIGURED early
     if (this.handles.size) throw new AgentError('INVALID_STATE', 'Another task is running. Pause or stop it first.');
+    if (input.tabId !== undefined) await this.assertTabFree(input.tabId);
     const t = this.now();
     const task: TaskRecord = {
       id: newId('task_'),
@@ -103,7 +107,10 @@ export class ExecutionOrchestrator {
       createdAt: t,
       updatedAt: t,
     };
-    if (input.tabId !== undefined) task.tabId = input.tabId;
+    if (input.tabId !== undefined) {
+      task.tabId = input.tabId;
+      task.ownedTabs = [input.tabId];
+    }
     await this.save(task);
     this.launch(task.id);
     return task;
@@ -148,6 +155,7 @@ export class ExecutionOrchestrator {
     if (!settings.privacy.allowExternalModelText) throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy).');
     await this.d.getProvider();
     if (this.handles.size) throw new AgentError('INVALID_STATE', 'Another task is running. Pause or stop it first.');
+    if (input.tabId !== undefined) await this.assertTabFree(input.tabId);
     const t = this.now();
     const task: TaskRecord = {
       id: newId('task_'),
@@ -166,7 +174,10 @@ export class ExecutionOrchestrator {
       jobId: input.jobId,
       rowLabel: input.rowLabel,
     };
-    if (input.tabId !== undefined) task.tabId = input.tabId;
+    if (input.tabId !== undefined) {
+      task.tabId = input.tabId;
+      task.ownedTabs = [input.tabId];
+    }
     await this.save(task);
     this.launch(task.id);
     return task;
@@ -314,9 +325,22 @@ export class ExecutionOrchestrator {
   /* Run loop                                                       */
   /* ------------------------------------------------------------ */
 
+  /** Refuses to grant a tab that an unfinished task owns (tabs are not shared between tasks). */
+  private async assertTabFree(tabId: number): Promise<void> {
+    const holder = tabHolder(tabId, await this.d.repo.list(200));
+    if (holder) {
+      throw new AgentError(
+        'INVALID_STATE',
+        `This tab belongs to the unfinished task "${clip(holder.rowLabel ?? holder.instruction, 60)}" (${holder.status.replace(/_/g, ' ')}). Stop or finish that task first, or use another tab.`,
+        false,
+        { holder: holder.id },
+      );
+    }
+  }
+
   private launch(id: string): void {
     if (this.handles.has(id)) return;
-    const handle: RunHandle = { abort: new AbortController(), pause: false, stop: false, done: Promise.resolve() };
+    const handle: RunHandle = { abort: new AbortController(), startedAt: this.now(), pause: false, stop: false, done: Promise.resolve() };
     this.handles.set(id, handle);
     handle.done = this.run(id, handle).finally(() => this.handles.delete(id));
   }
@@ -329,6 +353,7 @@ export class ExecutionOrchestrator {
       const onCall = () => {
         task.stats.modelCalls++;
       };
+      await this.checkBudgets(task, h);
       if (!task.spec) {
         task.status = 'interpreting';
         await this.save(task);
@@ -386,6 +411,7 @@ export class ExecutionOrchestrator {
       }
     } finally {
       stopKeepAlive();
+      task.activeMs = (task.activeMs ?? 0) + Math.max(0, this.now() - h.startedAt);
       await this.save(task).catch((e: unknown) => log.error('final save failed', { error: String(e) }));
     }
   }
@@ -493,13 +519,7 @@ export class ExecutionOrchestrator {
       if (++decisions > settings.agent.maxDecisionsPerStep) {
         await this.waitForUser(task, `I have taken ${settings.agent.maxDecisionsPerStep} decisions on "${description}" without finishing. Give me guidance, or stop the task.`);
       }
-      if (task.stats.actions >= settings.agent.maxActionsPerTask) {
-        // Pause rather than fail: the user can raise the limit (Settings → Agent limits) and resume.
-        task.status = 'paused';
-        task.error = `Paused after ${task.stats.actions} actions: the per-task limit was reached. Raise it in Settings → Agent limits, then Resume, or stop the task.`;
-        this.addLog(task, 'error', task.error, key);
-        throw new Interrupt('paused');
-      }
+      await this.checkBudgets(task, rt.h, key, settings);
 
       const ctx = await this.buildContext(task, description, kind, notes.slice(-4), lastExtract);
       if (vision) ctx.vision = looks < MAX_LOOKS_PER_STEP;
@@ -586,6 +606,15 @@ export class ExecutionOrchestrator {
         case 'action': {
           const action = this.bindTab(task, decision.action);
           if (decision.reason) this.addLog(task, 'thought', decision.reason, key);
+          const refused = checkTabAccess(task, action, settings.agent);
+          if (refused) {
+            // Refused before execution: nothing happened, so there is nothing uncertain to recover.
+            this.addLog(task, 'action', summarizeAction(action), key);
+            task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `REFUSED (${refused.code}): ${refused.message}`, outcome: { success: false, verification: 'not_applicable', errorCode: refused.code } });
+            notes.push(refused.message);
+            await this.save(task);
+            continue;
+          }
           let attempt = 1;
           for (;;) {
             const result = await this.perform(task, key, action);
@@ -593,7 +622,7 @@ export class ExecutionOrchestrator {
             actionsSinceReject++;
             consecutiveFailures = result.success ? 0 : consecutiveFailures + 1;
             if (result.success && action.type === 'extractText') lastExtract = (result.result as { text?: string } | undefined)?.text ?? '';
-            if (result.success && action.type === 'listTabs') lastExtract = JSON.stringify((result.result as TabInfo[]).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active })));
+            if (result.success && action.type === 'listTabs') lastExtract = JSON.stringify(visibleTabs(task, result.result as TabInfo[]).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active })));
             const rec = this.recovery.decide(result, { attempt, consecutiveFailures });
             if (!rec) break;
             if (rec.kind === 'retry') {
@@ -615,6 +644,17 @@ export class ExecutionOrchestrator {
     }
   }
 
+  /** Pauses the task (resumable after raising the limit) when a run budget is exhausted. */
+  private async checkBudgets(task: TaskRecord, h: RunHandle, key?: string, current?: Settings): Promise<void> {
+    const settings = current ?? (await this.d.getSettings());
+    const over = checkRunBudget(settings.agent, { actions: task.stats.actions, modelCalls: task.stats.modelCalls, activeMs: (task.activeMs ?? 0) + Math.max(0, this.now() - h.startedAt) });
+    if (!over) return;
+    task.status = 'paused';
+    task.error = over.message;
+    this.addLog(task, 'error', task.error, key);
+    throw new Interrupt('paused');
+  }
+
   private bindTab(task: TaskRecord, action: BrowserAction): BrowserAction {
     if (action.tabId !== undefined || action.type === 'openTab' || action.type === 'listTabs' || task.tabId === undefined) return action;
     return { ...action, tabId: task.tabId };
@@ -634,10 +674,7 @@ export class ExecutionOrchestrator {
     if (!result.success) task.stats.failed++;
     else if (result.verification.status === 'verified') task.stats.verified++;
     else if (result.verification.status !== 'not_applicable') task.stats.unverified++;
-    if (result.success && (action.type === 'openTab' || action.type === 'switchTab')) {
-      const id = (result.result as { id?: number } | undefined)?.id;
-      if (typeof id === 'number') task.tabId = id;
-    }
+    if (result.success) recordTabResult(task, action, result.result);
     const url = (result.result as { url?: string } | undefined)?.url;
     if (typeof url === 'string') task.currentUrl = url;
     const entry: AgentLogEntry = {

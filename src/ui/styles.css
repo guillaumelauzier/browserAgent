@@ -329,3 +329,8 @@ details > summary { cursor: pointer; }
 .facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 10px; margin: 0; font-size: 12.5px; align-items: center; }
 .facts dt { color: var(--text-2); }
 .facts dd { margin: 0; word-break: break-word; }
+
+/* Research loop (Milestone 7) */
+.section-title { margin: 6px 0 0; font-size: 12.5px; font-weight: 600; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.03em; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
+.strong { font-weight: 600; }

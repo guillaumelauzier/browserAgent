@@ -24,6 +24,8 @@ export interface DriveFileRef {
   name: string;
   mimeType?: string;
   webViewLink?: string;
+  /** The extension's private labels on the file (drive.file scope). */
+  appProperties?: Record<string, string>;
 }
 
 /** Outcome of a write: `uncertain` means Google may have created the file. */
@@ -32,7 +34,18 @@ export type DriveWriteOutcome =
   | { status: 'failed'; message: string; code: string }
   | { status: 'uncertain'; message: string };
 
-const FILE_FIELDS = 'id,name,mimeType,webViewLink';
+const FILE_FIELDS = 'id,name,mimeType,webViewLink,appProperties';
+const META_FIELDS = 'id,name,mimeType,trashed,parents,webViewLink,modifiedTime,createdTime,size';
+
+/** Metadata the research loop checks before it counts a document as published. */
+export interface DriveFileMeta extends DriveFileRef {
+  trashed?: boolean;
+  parents?: string[];
+  modifiedTime?: string;
+  createdTime?: string;
+  /** Bytes, as a decimal string; absent for Google Docs, Sheets and Slides. */
+  size?: string;
+}
 const RETRY_READ = new Set([429, 500, 502, 503, 504]);
 
 /**
@@ -46,7 +59,7 @@ export class DriveClient {
     private readonly auth: TokenSource,
     private readonly fetchFn: FetchFn = (i, init) => fetch(i, init),
     private readonly endpoints = DRIVE_ENDPOINTS,
-    private readonly opts: { timeoutMs?: number; retries?: number; sleep?: (ms: number) => Promise<void> } = {},
+    private readonly opts: { timeoutMs?: number; retries?: number; sleep?: (ms: number) => Promise<void>; scopes?: string[] } = {},
   ) {}
 
   private async send(url: string, init: { method?: string; headers?: Record<string, string>; body?: string }, read: boolean): Promise<{ res?: Response; error?: string; timedOut?: boolean }> {
@@ -54,7 +67,7 @@ export class DriveClient {
     const sleep = this.opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     let authRetried = false;
     for (let attempt = 0; ; attempt++) {
-      const token = await this.auth.getToken([SCOPES.driveFile], false);
+      const token = await this.auth.getToken(this.opts.scopes ?? [SCOPES.driveFile], false);
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), this.opts.timeoutMs ?? 30_000);
       let res: Response;
@@ -98,7 +111,9 @@ export class DriveClient {
     if (res.ok) {
       try {
         const file = (await res.json()) as Partial<DriveFileRef>;
-        if (typeof file.id === 'string' && file.id) return { status: 'created', file: { id: file.id, name: file.name ?? '', ...(file.mimeType && { mimeType: file.mimeType }), ...(file.webViewLink && { webViewLink: file.webViewLink }) } };
+        if (typeof file.id === 'string' && file.id) {
+          return { status: 'created', file: { id: file.id, name: file.name ?? '', ...(file.mimeType && { mimeType: file.mimeType }), ...(file.webViewLink && { webViewLink: file.webViewLink }), ...(file.appProperties && { appProperties: file.appProperties }) } };
+        }
       } catch {
         /* fall through */
       }
@@ -128,6 +143,36 @@ export class DriveClient {
     const p = new URLSearchParams({ q, spaces: 'drive', pageSize: '10', fields: `files(${FILE_FIELDS})` });
     const r = await this.read<{ files?: DriveFileRef[] }>(`${this.endpoints.drive}/files?${p.toString()}`);
     return r.files ?? [];
+  }
+
+  /** Full metadata of any file the granted scope can see (research loop verification). */
+  async fileMeta(id: string): Promise<DriveFileMeta> {
+    return this.read<DriveFileMeta>(`${this.endpoints.drive}/files/${encodeURIComponent(id)}?fields=${encodeURIComponent(META_FIELDS)}&supportsAllDrives=true`);
+  }
+
+  /** Files directly in a folder, not trashed, changed after `modifiedAfter` (newest first, at most 100). */
+  async listFolder(folderId: string, modifiedAfter?: Date): Promise<DriveFileMeta[]> {
+    const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+    let q = `'${esc(folderId)}' in parents and trashed = false`;
+    if (modifiedAfter) q += ` and modifiedTime > '${modifiedAfter.toISOString()}'`;
+    const p = new URLSearchParams({ q, pageSize: '100', orderBy: 'modifiedTime desc', fields: `files(${META_FIELDS})`, supportsAllDrives: 'true', includeItemsFromAllDrives: 'true' });
+    const r = await this.read<{ files?: DriveFileMeta[] }>(`${this.endpoints.drive}/files?${p.toString()}`);
+    return r.files ?? [];
+  }
+
+  /**
+   * The text of a file, at most `maxChars` characters: Google Docs are exported
+   * as plain text, other files are downloaded. Needs a scope that can read content.
+   */
+  async readText(file: Pick<DriveFileMeta, 'id' | 'mimeType'>, maxChars = 2_000_000): Promise<string> {
+    const google = file.mimeType?.startsWith('application/vnd.google-apps.');
+    const url = google
+      ? `${this.endpoints.drive}/files/${encodeURIComponent(file.id)}/export?mimeType=${encodeURIComponent(file.mimeType === 'application/vnd.google-apps.spreadsheet' ? 'text/csv' : 'text/plain')}`
+      : `${this.endpoints.drive}/files/${encodeURIComponent(file.id)}?alt=media&supportsAllDrives=true`;
+    const { res, error, timedOut } = await this.send(url, {}, true);
+    if (!res) throw new AgentError(timedOut ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', error ?? 'Google Drive failed.', true);
+    if (!res.ok) throw await apiError(res);
+    return (await res.text()).slice(0, maxChars);
   }
 
   async getFile(id: string): Promise<DriveFileRef> {

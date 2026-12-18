@@ -3,6 +3,7 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
+import { handleLoopDrive, handleMockChat } from './mockChat.mjs';
 
 const root = join(import.meta.dirname, 'fixtures');
 const port = Number(process.env.PORT ?? 4173);
@@ -216,6 +217,7 @@ function mockGoogle(req, res, url, body) {
   }
   if (p === '/drive-state') return send(200, driveFiles);
   if (req.headers.authorization !== 'Bearer e2e-token') return send(401, { error: { message: 'bad token' } });
+  if (handleLoopDrive(req, res, p, url)) return;
   if (p.startsWith('/upload/') || p === '/drive/v3/about' || (p.startsWith('/drive/v3/files') && (req.method === 'POST' || p !== '/drive/v3/files' || url.searchParams.get('q')?.includes('appProperties')))) {
     return mockDrive(req, res, p, url, body);
   }
@@ -267,6 +269,7 @@ async function readBody(req) {
 
 async function handle(req, res) {
   const url = new URL(req.url ?? '/', 'http://x');
+  if (handleMockChat(req, res, url, readBody)) return;
   if (url.pathname === '/mock-vision/target') {
     canvasTarget = { fx: Number(url.searchParams.get('fx')), fy: Number(url.searchParams.get('fy')) };
     return res.writeHead(200, { 'content-type': 'application/json' }).end('true');

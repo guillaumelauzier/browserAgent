@@ -43,6 +43,8 @@ export class ErrorRecoveryManager {
         return { kind: 'reselect', note: `That action is blocked by policy: ${result.error?.message}. Choose a different approach or ask the user.` };
       case 'APPROVAL_REJECTED':
         return { kind: 'ask_user', question: 'You rejected that action. How would you like me to continue with this step?' };
+      case 'APPROVAL_STALE':
+        return { kind: 'reselect', note: `The approved action was not performed: ${result.error?.message} Look at the current page and propose the action again if it is still needed.` };
       case 'TARGET_NOT_FOUND':
       case 'STALE_REF':
       case 'AMBIGUOUS_TARGET':

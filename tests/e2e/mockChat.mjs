@@ -1,0 +1,232 @@
+// Mock chat sites and a mock Drive folder for the research-loop e2e test
+// (Milestone 7). Nothing here talks to ChatGPT, Perplexity, Gemini or Google:
+// three local pages mimic the markup in src/browser/content-side/chat/profiles.ts,
+// a scripted coordinator hands out two rounds, and the scripted agents
+// "publish" their documents into an in-memory Drive folder that the
+// extension's real verifier then reads through the mock Drive API.
+
+export const LOOP_FOLDER = '1E2eLoopFolder0001';
+const ORIGIN = 'http://127.0.0.1:4173';
+export const MOCK_URLS = {
+  coordinator: `${ORIGIN}/mock-chat/chatgpt/c/coord-e2e-0001`,
+  perplexity: `${ORIGIN}/mock-chat/perplexity/c/pplx-e2e-0001`,
+  gemini: `${ORIGIN}/mock-chat/gemini/c/gem-e2e-0001`,
+};
+
+const fresh = (scenario = {}) => ({
+  scenario: { rounds: 2, replyMs: 1200, claimOnly: {}, ...scenario },
+  convs: {},
+  files: [],
+  claimed: new Set(),
+  round: 0,
+  log: [],
+});
+let state = fresh();
+
+const conv = (platform, id) => (state.convs[`${platform}/${id}`] ??= { platform, id, messages: [], due: null });
+
+/** Finishes a reply whose time has come (called on every read, so no timers). */
+function settle(c) {
+  if (!c.due || Date.now() < c.due.at) return;
+  const d = c.due;
+  c.due = null;
+  c.messages.push({ role: 'assistant', text: d.produce(), at: Date.now() });
+}
+
+const json = (o) => '```json\n' + JSON.stringify(o, null, 1) + '\n```';
+
+function coordinatorReply(text) {
+  if (text.includes('research loop setup')) {
+    return () =>
+      'Here is the project setup.\n' +
+      json({
+        type: 'research_config',
+        project: 'E2E Research',
+        description: 'A controlled end-to-end demonstration',
+        perplexity_url: MOCK_URLS.perplexity,
+        gemini_url: MOCK_URLS.gemini,
+        drive_folder: `https://drive.google.com/drive/folders/${LOOP_FOLDER}`,
+        agent_roles: { perplexity: 'Market research', gemini: 'Technical research' },
+        document_format: 'Google Doc',
+        completion_criteria: `${state.scenario.rounds} rounds`,
+      });
+  }
+  if (text.trim() === 'Next') {
+    state.round += 1;
+    const n = state.round;
+    if (n > state.scenario.rounds) {
+      return () => json({ type: 'research_complete', project: 'E2E Research', completion: true, final_summary: 'Research successfully completed', final_deliverables: [] });
+    }
+    const id = `E2E-${String(n).padStart(3, '0')}`;
+    return () =>
+      `Round ${n} assignments.\n` +
+      json({
+        type: 'research_delegation',
+        project: 'E2E Research',
+        research_id: id,
+        round: n,
+        assignments: [
+          { agent: 'perplexity', session_url: 'USER_CONFIGURED_URL', objective: `Market scan ${n}`, prompt: `Survey the market for round ${n}.`, deliverables: ['Doc'], drive_folder: 'PROJECT_FOLDER', expected_file: `${id}-Perplexity-Research` },
+          { agent: 'gemini', session_url: 'USER_CONFIGURED_URL', objective: `Architecture ${n}`, prompt: `Analyse the architecture for round ${n}.`, deliverables: ['Doc'], drive_folder: 'PROJECT_FOLDER', expected_file: `${id}-Gemini-Research` },
+        ],
+        completion: false,
+      });
+  }
+  return () => 'I could not understand that message.';
+}
+
+function agentReply(platform, text) {
+  const researchId = text.match(/\[Research task ([^\s·]+)/)?.[1];
+  const file = text.match(/named exactly "([^"]+)"/)?.[1];
+  if (!researchId || !file) return () => 'I am not sure what to research.';
+  const firstAsk = text.includes('When the research is complete');
+  if (firstAsk && state.scenario.claimOnly[platform] && !state.claimed.has(researchId)) {
+    state.claimed.add(researchId);
+    return () => `Findings for ${researchId}. I uploaded the document "${file}" to your Google Drive.`;
+  }
+  return () => {
+    const id = `1E2eDoc${String(state.files.length + 1).padStart(6, '0')}AbCd`;
+    state.files.push({
+      id,
+      name: file,
+      mimeType: 'application/vnd.google-apps.document',
+      parents: [LOOP_FOLDER],
+      trashed: false,
+      modifiedTime: new Date().toISOString(),
+      createdTime: new Date().toISOString(),
+      webViewLink: `https://docs.google.com/document/d/${id}/edit`,
+      text: `Research document ${file}. `.repeat(30),
+      platform,
+      researchId,
+    });
+    const report = { type: 'publication_report', research_id: researchId, agent: platform, document_title: file, drive_url: `https://docs.google.com/document/d/${id}/edit`, file_id: id, status: 'published' };
+    return `Findings for ${researchId}: three key points.\n${json(report)}`;
+  };
+}
+
+// ---- pages ---------------------------------------------------------------
+
+const LAYOUT = {
+  chatgpt: {
+    composer: '<form onsubmit="return false"><div id="prompt-textarea" contenteditable="true" role="textbox" aria-label="Message"></div><button type="button" data-testid="send-button" aria-label="Send prompt">↑</button><button type="button" data-testid="stop-button" aria-label="Stop streaming" hidden>■</button></form>',
+    user: (t) => `<div data-message-author-role="user"><div class="msg">${t}</div></div>`,
+    assistant: (t) => `<div data-message-author-role="assistant"><div class="markdown msg">${t}</div></div>`,
+  },
+  perplexity: {
+    composer: '<textarea id="ask-input" placeholder="Ask a follow-up"></textarea><button type="button" data-testid="submit-button" aria-label="Submit">→</button><button type="button" data-testid="stop-generating-response-button" aria-label="Stop generating response" hidden>■</button>',
+    user: (t) => `<div data-testid="user-query" class="msg">${t}</div>`,
+    assistant: (t, i) => `<div id="markdown-content-${i}" class="msg">${t}</div>`,
+  },
+  gemini: {
+    composer: '<rich-textarea><div class="ql-editor" contenteditable="true" role="textbox" aria-label="Enter a prompt"></div></rich-textarea><button type="button" class="send-button" aria-label="Send message">Send</button><button type="button" class="stop" aria-label="Stop response" hidden>Stop</button>',
+    user: (t) => `<user-query class="msg">${t}</user-query>`,
+    assistant: (t) => `<model-response class="msg">${t}</model-response>`,
+  },
+};
+
+function page(platform, id) {
+  const L = LAYOUT[platform];
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Mock ${platform} · ${id}</title>
+<style>body{font:14px system-ui;margin:16px}.msg{white-space:pre-wrap;border:1px solid #ccc;margin:6px 0;padding:6px}
+[data-message-author-role=user] .msg,[data-testid=user-query],user-query{display:block;background:#eef}model-response{display:block}
+#prompt-textarea,.ql-editor,#ask-input{display:block;min-height:40px;width:90%;border:1px solid #888;padding:4px;white-space:pre-wrap}</style></head>
+<body><h3>Mock ${platform} conversation ${id} (test fixture)</h3><div id="thread"></div><div id="composer">${L.composer}</div>
+<script>
+const PLATFORM=${JSON.stringify(platform)}, ID=${JSON.stringify(id)};
+const esc=(s)=>s.replace(/[&<>]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;'})[c]);
+const T={user:${L.user.toString()},assistant:${L.assistant.toString()}};
+const box=document.querySelector('#prompt-textarea,#ask-input,.ql-editor');
+const sendBtn=document.querySelector('[data-testid=send-button],[data-testid=submit-button],.send-button');
+const stopBtn=document.querySelector('[data-testid=stop-button],[data-testid=stop-generating-response-button],button.stop');
+let last='',sending=false;
+function render(s){const k=JSON.stringify(s);if(k===last)return;last=k;
+ let ai=0;document.getElementById('thread').innerHTML=s.messages.map((m)=>m.role==='user'?T.user(esc(m.text)):T.assistant(esc(m.text),ai++)).join('');
+ stopBtn.hidden=!s.generating;sendBtn.hidden=s.generating;}
+async function poll(){if(sending)return;try{const r=await fetch('/mock-chat-api/'+PLATFORM+'/'+ID);if(!sending)render(await r.json());}catch{}}
+sendBtn.addEventListener('click',async()=>{
+ const text=box instanceof HTMLTextAreaElement?box.value:box.innerText;
+ if(!text.trim())return;
+ sending=true;
+ if(box instanceof HTMLTextAreaElement)box.value='';else box.textContent='';
+ try{const r=await fetch('/mock-chat-api/'+PLATFORM+'/'+ID,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text})});render(await r.json());}
+ finally{sending=false;}
+});
+poll();setInterval(poll,400);
+</script></body></html>`;
+}
+
+const view = (c) => {
+  settle(c);
+  return { messages: c.messages.map(({ role, text }) => ({ role, text })), generating: !!c.due };
+};
+
+/** Returns true when it handled the request. */
+export function handleMockChat(req, res, url, readJson) {
+  const send = (status, b) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(b));
+  const p = url.pathname;
+  const pageM = p.match(/^\/mock-chat\/(chatgpt|perplexity|gemini)\/c\/([A-Za-z0-9_-]+)$/);
+  if (pageM) {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page(pageM[1], pageM[2]));
+    return true;
+  }
+  const apiM = p.match(/^\/mock-chat-api\/(chatgpt|perplexity|gemini)\/([A-Za-z0-9_-]+)$/);
+  if (apiM) {
+    const c = conv(apiM[1], apiM[2]);
+    if (req.method === 'GET') {
+      send(200, view(c));
+      return true;
+    }
+    void readJson(req).then(({ text }) => {
+      settle(c);
+      c.messages.push({ role: 'user', text, at: Date.now() });
+      state.log.push({ platform: apiM[1], id: apiM[2], text, at: Date.now() });
+      if (!c.due) {
+        const produce = apiM[1] === 'chatgpt' ? coordinatorReply(text) : agentReply(apiM[1], text);
+        c.due = { at: Date.now() + state.scenario.replyMs, produce };
+      }
+      send(200, view(c));
+    });
+    return true;
+  }
+  if (p === '/mock-chat-ctl/reset') {
+    void readJson(req).then((scenario) => {
+      state = fresh(scenario);
+      send(200, {});
+    });
+    return true;
+  }
+  if (p === '/mock-chat-ctl/state') {
+    for (const c of Object.values(state.convs)) settle(c);
+    send(200, { log: state.log, files: state.files.map(({ text, ...f }) => f), convs: Object.keys(state.convs) });
+    return true;
+  }
+  return false;
+}
+
+/** The read-only Drive API calls the loop verifier makes. Returns true when it handled the request. */
+export function handleLoopDrive(req, res, p, url) {
+  if (req.method !== 'GET') return false;
+  const send = (status, b) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(b));
+  const meta = ({ text, platform, researchId, ...f }) => f;
+  if (p === '/drive/v3/files') {
+    const q = url.searchParams.get('q') ?? '';
+    const m = /^'([^']+)' in parents and trashed = false(?: and modifiedTime > '([^']+)')?$/.exec(q);
+    if (!m) return false;
+    const after = m[2] ? Date.parse(m[2]) : 0;
+    const files = state.files.filter((f) => !f.trashed && f.parents.includes(m[1]) && Date.parse(f.modifiedTime) > after).reverse();
+    send(200, { files: files.map(meta) });
+    return true;
+  }
+  const one = /^\/drive\/v3\/files\/([^/]+)(\/export)?$/.exec(p);
+  if (!one) return false;
+  const id = decodeURIComponent(one[1]);
+  if (id === LOOP_FOLDER && !one[2]) {
+    send(200, { id, name: 'E2E Research', mimeType: 'application/vnd.google-apps.folder', trashed: false });
+    return true;
+  }
+  const f = state.files.find((x) => x.id === id);
+  if (!f) return false;
+  if (one[2]) res.writeHead(200, { 'content-type': 'text/plain' }).end(f.text);
+  else send(200, meta(f));
+  return true;
+}

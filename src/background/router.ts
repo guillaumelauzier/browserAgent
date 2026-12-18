@@ -12,6 +12,7 @@ import { AgentError, toActionError } from '../shared/types/results';
 import type { Envelope, UiRequest } from '../shared/types/messages';
 import { isDataRequest, routeData, type DataDeps } from './dataRoutes';
 import { isResearchRequest, routeResearch, type ResearchDeps } from './researchRoutes';
+import { isLoopRequest, routeLoop, type LoopDeps } from './loopRoutes';
 
 export interface RouterDeps {
   controller: BrowserController;
@@ -25,6 +26,7 @@ export interface RouterDeps {
   data: DataDeps;
   research: ResearchDeps;
   frameAccess?: FrameAccessTracker;
+  loop: LoopDeps;
 }
 
 /** Handles side-panel requests. Pure dispatch: all behaviour lives in the injected services. */
@@ -40,6 +42,7 @@ export async function routeRequest(req: UiRequest, d: RouterDeps): Promise<Envel
 async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isDataRequest(req)) return routeData(req, d.data);
   if (isResearchRequest(req)) return routeResearch(req, d.research);
+  if (isLoopRequest(req)) return routeLoop(req, d.loop);
   switch (req.type) {
     case 'executeAction':
       return d.controller.executeAction(req.action, { initiator: req.initiator });

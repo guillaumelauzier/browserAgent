@@ -48,6 +48,8 @@ class RowModel implements ModelProvider {
 /** A table whose writes can be made to silently fail, to test read-back verification. */
 class FlakyTable implements TableSource {
   dropWrites = false;
+  /** Runs after each successful write (used to change the table mid-job). */
+  onWrite?: (cells: CellWrite[]) => Promise<void>;
   constructor(private readonly inner: LocalTable) {}
   get ref() {
     return this.inner.ref;
@@ -61,6 +63,7 @@ class FlakyTable implements TableSource {
   async write(cells: CellWrite[]) {
     if (this.dropWrites && cells.some((c) => c.col === 2)) return;
     await this.inner.write(cells);
+    await this.onWrite?.(cells);
   }
 }
 
@@ -314,5 +317,158 @@ describe('TableJobRunner (manual mode and validation)', () => {
     await s.runner.create(cfg({ mode: 'manual', instruction: '' }));
     await s.settle();
     await expect(s.runner.create(cfg({ mode: 'manual', instruction: '', reprocess: true }))).rejects.toMatchObject({ code: 'INVALID_STATE' });
+  });
+});
+
+describe('TableJobRunner (column changes before writes, #14)', () => {
+  /** Edits the stored table the way a user editing the sheet would. */
+  const edit = async (s: Awaited<ReturnType<typeof setup>>, fn: (rows: string[][]) => string[][]) => {
+    const t = (await s.tables.get('tbl1'))!;
+    t.rows = fn(t.rows);
+    await s.tables.put(t);
+  };
+  const insertCol = (at: number, header: string, fill: (r: number) => string) => (rows: string[][]) => rows.map((r, i) => [...r.slice(0, at - 1), i === 0 ? header : fill(i + 1), ...r.slice(at - 1)]);
+
+  it('pauses before the next row when a column is inserted, then writes under the confirmed mapping', async () => {
+    const s = await setup([['Company', 'Email'], ['Acme', ''], ['Beta', '']], { settings: { executionMode: 'autonomous' } });
+    let inserted = false;
+    s.table.onWrite = async (cells) => {
+      if (!inserted && cells.some((c) => c.row === 2 && c.value === 'done')) {
+        inserted = true;
+        await edit(s, insertCol(2, 'Phone', (r) => `555-000${r}`));
+      }
+    };
+    const job0 = await s.runner.create(cfg());
+    await s.settle();
+    let job = await s.runner.get(job0.id);
+    expect(job.status).toBe('paused');
+    expect(job.error).toMatch(/columns changed.*"Email" moved from column 2 to column 3/);
+    expect(job.columnDrift?.entries.map((e) => [e.key, e.kind, e.suggested])).toEqual([
+      ['var:email', 'moved', 3],
+      ['status', 'moved', 4],
+    ]);
+    // Row 3 was never started and nothing was written into the inserted column.
+    expect(job.rows[3]).toMatchObject({ outcome: 'pending' });
+    expect(await s.taskRepo.list(10)).toHaveLength(1);
+    expect(await s.cells()).toEqual([
+      ['Company', 'Phone', 'Email', 'Agent status'],
+      ['Acme', '555-0002', 'info@acme.test', 'done'],
+      ['Beta', '555-0003', '', ''],
+    ]);
+    expect(s.audit.entries.some((e) => e.actionType === 'tableWrite' && e.outcome === 'blocked')).toBe(false);
+
+    // Resuming without confirming the mapping pauses again, still without writing.
+    await s.runner.resume(job0.id);
+    await s.settle();
+    expect((await s.runner.get(job0.id)).status).toBe('paused');
+    expect((await s.cells())[2]).toEqual(['Beta', '555-0003', '', '']);
+
+    await s.runner.remapColumns(job0.id, { 'var:email': 3, status: 4 });
+    job = await s.runner.get(job0.id);
+    expect(job.columnDrift).toBeUndefined();
+    expect(job.status).toBe('paused');
+    await s.runner.resume(job0.id);
+    await s.settle();
+    job = await s.runner.get(job0.id);
+    expect(job.status).toBe('completed');
+    expect(await s.cells()).toEqual([
+      ['Company', 'Phone', 'Email', 'Agent status'],
+      ['Acme', '555-0002', 'info@acme.test', 'done'],
+      ['Beta', '555-0003', 'info@beta.test', 'done'],
+    ]);
+  });
+
+  it('holds an in-flight row whose columns moved while its task ran, and writes it after remapping', async () => {
+    const s = await setup([['Company', 'Email', 'Notes'], ['Acme', '', 'keep me']], { settings: { executionMode: 'autonomous' } });
+    s.table.onWrite = async (cells) => {
+      if (cells.some((c) => c.value === 'processing')) {
+        s.table.onWrite = undefined;
+        // Swap Email and Notes while the agent is working on the row.
+        await edit(s, (rows) => rows.map((r) => [r[0]!, r[2]!, r[1]!, r[3] ?? '']));
+      }
+    };
+    const job0 = await s.runner.create(cfg());
+    await s.settle();
+    let job = await s.runner.get(job0.id);
+    expect(job.status).toBe('paused');
+    expect(job.current).toMatchObject({ row: 2 });
+    const taskId = job.current!.taskId!;
+    expect((await s.orchestrator.get(taskId)).status).toBe('completed');
+    // The result was not written into "Notes" (where Email used to be); its value is preserved.
+    expect((await s.cells())[1]).toEqual(['Acme', 'keep me', '', 'processing']);
+    expect(job.columnDrift?.entries).toEqual([expect.objectContaining({ key: 'var:email', kind: 'moved', suggested: 3 })]);
+    const blocked = s.audit.entries.filter((e) => e.actionType === 'tableWrite' && e.outcome === 'blocked');
+    expect(blocked).toHaveLength(0); // the check runs before the write is attempted in finishRow
+
+    await s.runner.remapColumns(job0.id, { 'var:email': 3 });
+    await s.runner.resume(job0.id);
+    await s.settle();
+    job = await s.runner.get(job0.id);
+    expect(job.status).toBe('completed');
+    expect((await s.cells())[1]).toEqual(['Acme', 'keep me', 'info@acme.test', 'done']);
+    expect(await s.taskRepo.list(10)).toHaveLength(1); // the task was not re-run
+  });
+
+  it('refuses to start writing when a column was renamed before the plan was approved', async () => {
+    const s = await setup([['Company', 'Email'], ['Acme', '']]);
+    const job0 = await s.runner.create(cfg());
+    await s.settle();
+    await edit(s, (rows) => [['Company', 'Mail'], ...rows.slice(1)]);
+    await s.runner.approvePlan(job0.id, true);
+    await s.settle();
+    let job = await s.runner.get(job0.id);
+    expect(job.status).toBe('paused');
+    expect(job.columnDrift?.entries).toEqual([expect.objectContaining({ key: 'var:email', kind: 'renamed', found: 'Mail' })]);
+    // Not even the status header was written.
+    expect(await s.cells()).toEqual([['Company', 'Mail'], ['Acme', '']]);
+
+    // Confirming the renamed column as the same binding accepts the new header.
+    await s.runner.remapColumns(job0.id, { 'var:email': 2 });
+    job = await s.runner.get(job0.id);
+    expect(job.config.columns.find((c) => c.variable === 'email')?.header).toBe('Mail');
+    await s.runner.resume(job0.id);
+    await s.settle();
+    expect((await s.runner.get(job0.id)).status).toBe('completed');
+    expect(await s.cells()).toEqual([['Company', 'Mail', 'Agent status'], ['Acme', 'info@acme.test', 'done']]);
+  });
+
+  it('keeps typed manual values when columns change, and writes them after remapping', async () => {
+    const s = await setup([['Company', 'Email', 'URL'], ['Acme', '', 'https://acme.test']]);
+    const job0 = await s.runner.create(cfg({ mode: 'manual', urlColumn: 3, instruction: '' }));
+    await s.settle();
+    await edit(s, insertCol(1, 'ID', (r) => String(r)));
+    await s.runner.submitManual(job0.id, { values: { email: 'typed@acme.test' } });
+    await s.settle();
+    let job = await s.runner.get(job0.id);
+    expect(job.status).toBe('paused');
+    expect(job.current?.manualValues).toEqual({ email: 'typed@acme.test' });
+    expect((await s.cells())[1]).toEqual(['2', 'Acme', '', 'https://acme.test', 'processing']);
+    const d = job.columnDrift!;
+    expect(d.suggestionComplete).toBe(true);
+    await s.runner.remapColumns(job0.id, Object.fromEntries(d.entries.map((e) => [e.key, e.suggested!])));
+    await s.runner.resume(job0.id);
+    await s.settle();
+    job = await s.runner.get(job0.id);
+    expect(job.status).toBe('completed');
+    expect(await s.cells()).toEqual([
+      ['ID', 'Company', 'Email', 'URL', 'Agent status'],
+      ['2', 'Acme', 'typed@acme.test', 'https://acme.test', 'done (manual)'],
+    ]);
+  });
+
+  it('validates remaps and does not let skips write after drift', async () => {
+    const s = await setup([['Company', 'Email', 'URL'], ['Acme', '', '']]);
+    const job0 = await s.runner.create(cfg({ mode: 'manual', instruction: '' }));
+    await s.settle();
+    await expect(s.runner.remapColumns(job0.id, { 'var:email': 2 })).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await edit(s, (rows) => rows.map((r) => [r[1]!, r[0]!, r[2]!, r[3] ?? '']));
+    await expect(s.runner.submitManual(job0.id, { skip: true })).rejects.toMatchObject({ code: 'COLUMNS_CHANGED' });
+    const job = await s.runner.get(job0.id);
+    expect(job.status).toBe('paused');
+    expect((await s.cells())[1]).toEqual(['', 'Acme', '', 'processing']);
+    expect(s.audit.entries.filter((e) => e.actionType === 'tableWrite' && e.outcome === 'blocked')).toHaveLength(1);
+    await expect(s.runner.remapColumns(job0.id, { nope: 1 })).rejects.toThrow(/Unknown column binding/);
+    await expect(s.runner.remapColumns(job0.id, { 'var:company': 2 })).rejects.toThrow(/same column/);
+    await expect(s.runner.remapColumns(job0.id, { 'var:email': 0 })).rejects.toThrow(/Invalid column/);
   });
 });

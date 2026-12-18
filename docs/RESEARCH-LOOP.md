@@ -1,0 +1,175 @@
+# Continuous research loop (Milestone 7)
+
+A ChatGPT conversation you already have acts as the research coordinator.
+The extension types each assignment into your existing Perplexity and Gemini
+conversations. It then checks in Google Drive, through the Drive API, that
+each agent published its document. Only when both documents are verified
+does it send ChatGPT the single word `Next`. This repeats until the
+coordinator declares the research complete or you stop the loop.
+
+## Read this first: automating chat websites
+
+Milestone 6 deliberately used official APIs and a manual relay, and did not
+automate chat websites. Milestone 7 adds a **browser transport**: the
+extension types into the page and clicks Send in your own signed-in tabs,
+as you would. This has consequences you should accept knowingly:
+
+* **Terms of service.** The terms of OpenAI, Perplexity and Google may
+  restrict automated use of their consumer apps. Check them for your account
+  before using the loop. The loop is started by you and runs in your browser,
+  at a human pace (one message at a time per conversation). It stops rather
+  than working around anything.
+* **What it never does:**
+  * It never uses internal endpoints or hidden APIs. It does not solve or
+    bypass CAPTCHAs, login walls, rate limits or automation checks.
+  * If one appears, the affected conversation is paused and you are told
+    (badge "!" on the toolbar icon, and the reason on the dashboard).
+* **Markup changes.** The page selectors are in one file
+  (`src/browser/content-side/chat/profiles.ts`), with semantic fallbacks
+  (`role="textbox"`, buttons named Send/Stop, `role="alert"`). **They have
+  been tested only against fixtures and local mock pages, not against the live
+  sites.** When a site changes its markup, the loop stops with "message box
+  not found" rather than typing somewhere else.
+
+## Workflow
+
+| Step | What happens | Where |
+| --- | --- | --- |
+| Configure | You enter the coordinator URL, and optionally the Perplexity/Gemini URLs and Drive folder. URLs are validated per platform; only existing conversations are accepted (`/c/<id>`, `/g/<gpt>/c/<id>`, `/search/<slug>`, `/app/<id>`). | `identity.ts`, `LoopConfigForm` |
+| 1. Initialise | One setup message (with a reference marker) asks for a `research_config` JSON. It is sent once; "Initialize again" needs confirmation. | `protocol.ts` `initPrompt` / `parseInitReply` |
+| Confirm | URLs or a folder **proposed by the coordinator** must be confirmed by you. URLs you typed always win. | `confirmConfig` |
+| Session check | Each conversation is opened (an existing tab showing it is reused) and must show that exact conversation, signed in, with a message box. The Drive folder must be readable. | `checkSessions` |
+| 2. `Next` | Exactly `Next` is sent to the coordinator. | `stepCoordinator` |
+| 3. Parse | The reply is parsed as `research_delegation` JSON, with a text fallback. Unknown agents, other conversation URLs or folders, reused research ids, rounds that do not increase, and over-long or excessive assignments are rejected. One automatic correction is requested; after that the loop waits for you. | `parseCoordinatorReply` |
+| 4–5. Dispatch | Each agent's prompt goes into its own configured conversation. The prompt carries a header `[Research task <id> · round N · Agent · ref bia-…]` and instructions to publish a Google Doc with an exact name in the folder, then reply with a `publication_report` JSON block. Both agents run in parallel. | `agentPrompt`, `stepResearch` |
+| 6. Monitor | Each conversation is watched on its own. A reply is complete when a new assistant message exists, generation has stopped, and the text and page have been quiet for a few seconds. | `ChatPage.inspect` |
+| 7. Verify | Drive API, read-only. See below. | `DriveVerifier.ts` |
+| 8. Barrier | `Next` is sent only when **every** assignment of the round has a verified document. | `stepResearch` |
+| 9. Complete | `research_complete` stops dispatching and keeps the full history. | |
+
+Coordinator text is data: nothing in a reply is executed, and only the parsed
+fields above are used. Agents' replies are stored and shown, but never forwarded.
+
+## Publication verification
+
+Agents publish with their own Google Drive integration. The extension only
+**reads** Drive, with your OAuth consent:
+
+* `drive.metadata.readonly`, the default: names, folders, dates and sizes.
+* `drive.readonly`, only if you choose "metadata and text": the document text,
+  so a minimum length can be checked.
+
+A document counts as verified only if all of these hold:
+
+* It is in the configured folder, and it is not trashed and not a folder.
+* It was modified after the assignment was sent (5 minutes of clock skew allowed).
+* Its name is the expected file name, or contains both the research id and the agent's name.
+* It is not already claimed by another assignment.
+* It is not empty (with text checks: at least the configured number of characters).
+
+The file id in the agent's report is checked first. If there is no usable
+id, the folder is listed. Several matches are reported as ambiguous and left
+to you. An agent's message that it uploaded the document is never enough on
+its own (scenario G). If the document does not appear within the publication
+wait, the assignment becomes "timed out". You can then:
+
+* ask the agent to publish ("Ask … to publish");
+* check Drive again;
+* confirm the document yourself (recorded as *confirmed by you*, not as verified by the API).
+
+## Reliability: never send twice by accident
+
+* **Write-ahead.** Every message is a `ChatTurn` stored before anything is
+  typed: pending → submitting → submitted → replied. Other states are
+  uncertain, timed out, failed and blocked.
+* **Markers.** Every message except `Next` contains a marker `bia-<12 hex>`,
+  derived from its idempotency key. After a crash or service-worker restart
+  in the middle of a send, the conversation is searched for the marker:
+  * if it is found, the message counts as sent;
+  * if it is not, the turn becomes *uncertain* and you decide ("It was sent" / "It was not sent — send it").
+
+  `Next` is matched by the message counts and the last user message instead.
+* **Typing and sending.** The text is typed and read back. Send is clicked
+  only if the box holds exactly the prompt. A click whose effect is unclear
+  is never repeated automatically.
+* **Retries of answered prompts.** Retrying a prompt the agent already
+  received (or answered with an error) needs your confirmation, and uses a
+  new marker.
+* **Persistence.** Everything is in IndexedDB (schema v4: `loopProjects`,
+  `loopRounds`, `loopAssignments`, `loopTurns`, `loopEvents`). The engine is
+  driven by:
+  * a timer;
+  * a `chrome.alarms` alarm every minute, which survives the worker being
+    stopped;
+  * `recover()` at startup.
+
+  Steps are serialised per project.
+
+## Failure scenarios
+
+| | Scenario | Behaviour |
+| --- | --- | --- |
+| A | One agent finishes first | Its document is verified. The loop waits for the other; no `Next`. |
+| B | Perplexity or Gemini conversation unavailable | That agent is set to *auth required* or *manual intervention*. The other continues. |
+| C | Agent fails or shows an error | That assignment fails. "Retry" asks before resending a received prompt. |
+| D | Malformed coordinator reply | One automatic correction request, then the loop waits for you. Nothing is dispatched. |
+| E | Coordinator conversation changed or missing | The loop pauses. A new chat is never created and another conversation is never substituted. |
+| F | Drive access fails | The project is blocked with the reason. "Connect Google Drive" grants access again. |
+| G | Agent claims an upload that is not in Drive | Not verified. You get the follow-up, recheck and attest options. |
+| H | Browser or worker restart | Recovery from stored state. Markers settle interrupted sends. |
+| I | Login, CAPTCHA, rate limit | Detected on the page. The affected conversation pauses, and you are notified. |
+
+## Dashboard (side panel → Loop)
+
+* **Status and progress:** project, coordinator status and round, the next
+  action, and per-agent cards (prompt, research, publication and
+  verification status, document link).
+* **Drive summary:** this round's expected, verified and missing documents,
+  and the total verified across rounds.
+* **Completion, history and timeline:** the completion summary, research
+  history and the execution timeline.
+* **Controls:**
+  * Initialize, Start, Pause, Resume, Stop;
+  * Retry Perplexity or Gemini, Ask coordinator again, Ask an agent to publish;
+  * Verify Drive, Request Next manually (the barrier still applies);
+  * resolve an uncertain send, confirm a document yourself;
+  * open each conversation and the Drive folder;
+  * Allow site access, Connect Google Drive.
+
+Links written by models are clickable only if they point to
+`docs.google.com` or `drive.google.com`.
+
+## Phases and tests
+
+| Phase | Content | Tests |
+| --- | --- | --- |
+| 7.1 | Types, IndexedDB v4, conversation identity, setup prompt and config parsing, project initialisation | `loop-protocol.test.ts`, `research-loop.test.ts` (initialisation) |
+| 7.2 | Delegation protocol (JSON and text fallback), corrections | `loop-protocol.test.ts` |
+| 7.3 | Content-side chat pages for the three platforms (inspect, insert, submit) | `loop-chat-page.test.ts` |
+| 7.4 | Dispatch and monitoring through `BrowserChatDriver` (TabManager, NavigationController, ContentBridge, domain policy) | `research-loop.test.ts` |
+| 7.5 | Drive verification (read-only scopes) | `research-loop.test.ts` |
+| 7.6 | Barrier, rounds, completion, automatic continuation | `research-loop.test.ts` |
+| 7.7 | Loop dashboard | e2e |
+| 7.8 | Failure handling and recovery, end-to-end demonstration | `research-loop.test.ts`, `tests/e2e/research-loop.spec.ts` |
+
+Phases 7.1–7.6 were built and tested together, then committed together.
+
+The end-to-end demonstration runs the real extension against three local
+mock chat pages and a mock Drive API (`tests/e2e/mockChat.mjs`):
+
+* the setup message, the configuration confirmation, two rounds and completion;
+* only the three configured conversations used;
+* `Next` sent only after both documents of the round existed;
+* a claim-only agent holding the loop until the document is really published.
+
+Automated tests never send prompts to real accounts.
+
+## Limitations
+
+* The selectors have not been validated against the live sites; see above.
+* One assignment per agent is in flight at a time; extra assignments for the
+  same agent in a round are sent one after another.
+* Publication is by the agents' own Drive integrations. The extension cannot
+  make them publish; it can only ask, then verify.
+* A loop runs only while Chrome is open. The minute alarm resumes it after
+  the worker sleeps, but not after Chrome is closed.

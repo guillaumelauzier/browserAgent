@@ -437,7 +437,11 @@ project needs you. The page reloads on every `research` background event.
   * **Open conversation:** the configured conversation URL.
   * **Copy prompt:** for manual relay, from `researchAssignmentRelayText`.
     The first message to a session includes its instructions, because a web
-    chat has no system prompt; later ones are the request only.
+    chat has no system prompt; later ones are the request only, unless the
+    chat has not seen some earlier exchanges (#23): then those exchanges are
+    included in full, oldest first, ahead of the request (and the
+    instructions too if the chat has seen nothing of the project). See
+    [RESEARCH-ARCHITECTURE.md](RESEARCH-ARCHITECTURE.md#coordinator-context-across-rounds-23).
   * **Paste answer.**
   * **Send again:** for an unknown result, a confirmation warns that the
     request may be answered and billed twice.

@@ -40,7 +40,7 @@ const KNOWN_KEYS = new Set(['assignments', 'done', 'report']);
 const ASSIGNMENT_KEYS = new Set(['session', 'prompt']);
 
 /** Removes control characters other than tab and newline (they have no place in a prompt). */
-function clean(s: string): string {
+export function clean(s: string): string {
   // eslint-disable-next-line no-control-regex
   return s.replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, '').trim();
 }
@@ -80,8 +80,20 @@ function tryParse(s: string): unknown {
   }
 }
 
-const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+export const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const looksLikeDelegation = (v: unknown) => isRecord(v) && ('assignments' in v || 'done' in v);
+
+/**
+ * JSON objects in a model reply that `accept` recognises: the whole reply, else
+ * fenced code blocks, else bare balanced objects. Shared with the research loop
+ * (Milestone 7), whose coordinator speaks a different schema.
+ */
+export function jsonCandidates(reply: string, accept: (v: unknown) => boolean): Record<string, unknown>[] {
+  const whole = tryParse(reply);
+  if (accept(whole)) return [whole as Record<string, unknown>];
+  const fenced = [...reply.matchAll(/```(?:json|JSON)?[ \t]*\n([\s\S]*?)```/g)].map((m) => tryParse(m[1]!.trim())).filter(accept);
+  return (fenced.length ? fenced : balancedObjects(reply).map(tryParse).filter(accept)) as Record<string, unknown>[];
+}
 
 /**
  * Finds the one delegation object in the reply: the whole reply, else fenced
@@ -89,12 +101,8 @@ const looksLikeDelegation = (v: unknown) => isRecord(v) && ('assignments' in v |
  * ambiguous and rejected, so the user decides rather than the parser guessing.
  */
 function locate(reply: string): { value: Record<string, unknown> } | { error: string } {
-  const whole = tryParse(reply);
-  if (looksLikeDelegation(whole)) return { value: whole as Record<string, unknown> };
-
-  const fenced = [...reply.matchAll(/```(?:json|JSON)?[ \t]*\n([\s\S]*?)```/g)].map((m) => tryParse(m[1]!.trim())).filter(looksLikeDelegation);
-  const candidates = fenced.length ? fenced : balancedObjects(reply).map(tryParse).filter(looksLikeDelegation);
-  if (candidates.length === 1) return { value: candidates[0] as Record<string, unknown> };
+  const candidates = jsonCandidates(reply, looksLikeDelegation);
+  if (candidates.length === 1) return { value: candidates[0]! };
   if (candidates.length > 1) return { error: `The coordinator's reply contains ${candidates.length} delegation objects; expected exactly one.` };
   return { error: 'The coordinator\'s reply contains no delegation JSON ({"assignments": [...], "done": ...}).' };
 }

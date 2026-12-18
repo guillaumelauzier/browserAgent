@@ -13,6 +13,7 @@ import { ScrollController } from '../interaction/ScrollController';
 import { TypingController } from '../interaction/TypingController';
 import { PageStateObserver } from '../observation/PageStateObserver';
 import { verifyClick, verifyScroll, verifyState, verifyTyping } from '../verification/BrowserActionVerifier';
+import { ChatPage } from './chat/ChatPage';
 
 export interface PageControllerOptions {
   settleQuietMs?: number;
@@ -35,6 +36,7 @@ export class PageController {
   private readonly unloadWaiters = new Set<() => void>();
   private readonly settleQuietMs: number;
   private readonly settleMaxMs: number;
+  private chatPage: ChatPage | null = null;
 
   constructor(
     private readonly doc: Document = document,
@@ -100,7 +102,18 @@ export class PageController {
         return this.extractText(req.target, req.maxLength);
       case 'waitFor':
         return this.waitFor(req.condition, req.timeoutMs);
+      case 'chatInspect':
+        return this.chat().inspect(req.platform);
+      case 'chatInsert':
+        return this.chat().insert(req.platform, req.text);
+      case 'chatSubmit':
+        return this.chat().submit(req.platform, req.expected);
     }
+  }
+
+  /** The research-loop chat driver (Milestone 7), created on first use so it observes the page from then on. */
+  private chat(): ChatPage {
+    return (this.chatPage ??= new ChatPage(this.doc));
   }
 
   /** Waits for the DOM to settle, returning early if the page starts unloading. */

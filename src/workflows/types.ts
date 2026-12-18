@@ -1,4 +1,4 @@
-/** Milestone 5 contracts — reusable workflows. Interfaces only. */
+/** Milestone 5 contracts — reusable workflows. Validation: ./schema.ts. Storage: ./WorkflowDefinitionRepository.ts. */
 import type { BrowserAction } from '../shared/types/actions';
 
 export interface WorkflowParameter {
@@ -23,10 +23,16 @@ export type WorkflowStep =
   | { id: string; type: 'forEach'; items: string; as: string; body: WorkflowStep[] }
   | { id: string; type: 'pauseForUser'; message: string };
 
+/** Definition format understood by this build. Definitions declaring another format are refused. */
+export const WORKFLOW_SCHEMA_VERSION = 1;
+
 export interface WorkflowDefinition {
+  /** Definition format; absent means WORKFLOW_SCHEMA_VERSION. */
+  schemaVersion?: number;
   id: string;
   name: string;
   description: string;
+  /** Positive integer. A published (id, version) is immutable; changes need a higher version. */
   version: number;
   parameters: WorkflowParameter[];
   steps: WorkflowStep[];
@@ -35,17 +41,84 @@ export interface WorkflowDefinition {
   allowedDomains?: string[];
 }
 
+/** A published, immutable definition version as stored in the `workflows` object store. */
+export interface StoredWorkflowDefinition {
+  /** `${workflowId}@${version}`. */
+  id: string;
+  workflowId: string;
+  version: number;
+  /** Canonical JSON of the definition; equal text means equal content. */
+  canonical: string;
+  definition: WorkflowDefinition;
+  publishedAt: number;
+}
+
 export type WorkflowRunStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'stopped';
 
 export interface WorkflowRun {
   id: string;
   workflowId: string;
+  /** The published definition version this run executes; never changes during the run. */
+  workflowVersion?: number;
   inputs: Record<string, unknown>;
   status: WorkflowRunStatus;
-  cursor: { stepPath: string[]; iteration?: number };
+  /** Next step to consider. `iterations` holds the index of each enclosing forEach, outermost first. */
+  cursor: { stepPath: string[]; iteration?: number; iterations?: number[] };
   startedAt: number;
   updatedAt: number;
+  /** Set while the run cannot continue without a person (see ./checkpoints.ts). */
+  pending?: WorkflowPending;
+  error?: string;
   log: { at: number; stepId: string; message: string; level: 'info' | 'warn' | 'error' }[];
+}
+
+/** A step whose side effect may or may not have happened; only a person may decide. */
+export interface WorkflowPending {
+  kind: 'uncertain_step';
+  stepPath: string[];
+  iterations: number[];
+  /** Checkpoint that recorded the unresolved intent. */
+  checkpointId: string;
+  message: string;
+}
+
+/**
+ * Lifecycle of one attempt at one step:
+ *  intent    — written BEFORE the side effect starts;
+ *  completed / failed — written after the outcome is known;
+ *  uncertain — restart found an intent with no outcome on a non-idempotent step;
+ *  abandoned — an interrupted attempt that is safe to repeat (idempotent, or a person chose to repeat it);
+ *  skipped   — a person confirmed the uncertain step already happened, or a branch was not taken.
+ */
+export type WorkflowCheckpointState = 'intent' | 'completed' | 'failed' | 'uncertain' | 'abandoned' | 'skipped';
+
+/** Stored in the `checkpoints` object store; `taskId` (indexed) is the run id. */
+export interface WorkflowCheckpoint {
+  /** `${runId}:${seq}` (zero-padded seq). Checkpoints are append-only. */
+  id: string;
+  taskId: string;
+  kind: 'workflow-step';
+  runId: string;
+  seq: number;
+  stepPath: string[];
+  iterations: number[];
+  attempt: number;
+  state: WorkflowCheckpointState;
+  idempotent: boolean;
+  at: number;
+  /** Who settled an uncertain step. */
+  resolvedBy?: 'restart' | 'user';
+  error?: { code: string; message: string };
+  /** Small JSON-safe result (e.g. extracted text) needed by later steps. */
+  output?: unknown;
+}
+
+/** The run record itself, stored next to its checkpoints under `run:${runId}`. */
+export interface StoredWorkflowRun {
+  id: string;
+  taskId: string;
+  kind: 'workflow-run';
+  run: WorkflowRun;
 }
 
 export interface WorkflowEngine {
