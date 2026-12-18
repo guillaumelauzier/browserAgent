@@ -273,3 +273,20 @@ configured conversation URL. Design, data model, limitations and phases are in
 | Google OAuth client tied to extension ID | Medium | Pinned dev key; documented setup |
 | Large DOMs blow model context | High | Compact snapshots: interactive elements only, viewport-first, text truncated |
 | Chrome API changes (side panel, MV3) | Low | Thin wrappers around chrome.* APIs |
+
+
+## Current release gates and successor milestones
+
+Historical completion markers above refer to milestone implementation and reported tests, not current independent certification. M6 real-service verification is outstanding. All successor milestones below are proposed or partial foundations, not delivered features.
+
+| Milestone | Scope and dependencies | Acceptance and security gate | Issues |
+|---|---|---|---|
+| M4 | Vision/OCR; existing screenshot and locator contracts | Consent, redaction, freshness, ambiguity refusal, coordinate verification; unit and Chromium tests | #3, #15–#17 |
+| M5 | Versioned workflows; existing agent and storage | Validated definitions, bounded loops, tab ownership, durable checkpoints, uncertain-write reconciliation | #4, #18–#20 |
+| M6-HARDEN | Existing research and Google integrations | Real-service smoke evidence, context overflow handling, timeout configuration, source provenance and safe publication | #5–#7 |
+| M7 | Extend M6; M6 hardening first; M5 for generalized scheduling | Required researcher barrier, stable IDs, current-round artifact verification, no premature advance or blind resend | #8, #21–#23 |
+| M8 | Extend agent recovery; provider and security gates | Deterministic failure taxonomy, local provider evaluation, bounded recovery, user escalation and regression tests | #9 |
+| M9 | Durable memory; storage and recovery contracts | Provenance, verified vs hypothetical records, retention, deletion, isolation and migration tests | #10 |
+| M10 | Specialized orchestration; M5/M7/M8/M9 | Approved architecture, shared state, budgets, conflict handling, evaluation and fault-injection tests before rollout | #11 |
+
+Cross-cutting gates: governance #2, CI #12, security #13 and #24–#27, spreadsheet safety #14. Each milestone requires a linked implementation inventory, acceptance evidence, exact test results, documentation and handoff. No milestone may be closed on roadmap text alone.
