@@ -85,6 +85,9 @@ export interface ProposedConfig {
 }
 
 export interface LoopProject {
+  /** Local preference; opening tabs never authorizes sending messages. */
+  autoOpenOnSave?: boolean;
+  tabOpenWarning?: string;
   id: string;
   config: LoopConfig;
   status: LoopStatus;
@@ -318,6 +321,7 @@ export interface LoopProjectView extends LoopProjectDetail {
 
 /** Input for creating or editing a loop's configuration. */
 export interface LoopConfigInput {
+  autoOpenOnSave?: boolean;
   projectName: string;
   description?: string;
   coordinatorUrl: string;
