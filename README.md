@@ -8,7 +8,9 @@ engine, and completes multi-step workflows under your supervision.
 > panel, the natural-language agent, and row-by-row jobs over Google Sheets or
 > local CSV tables are complete and tested. Vision (M4) and workflows (M5) are
 > designed. Milestone 6 (multi-model research) has started: research sessions
-> can be configured in Settings ([design](docs/RESEARCH.md)).
+> can be configured in Settings ([design](docs/RESEARCH.md)). Milestone 7 adds
+> a continuous research loop coordinated by a ChatGPT conversation
+> ([design and risks](docs/RESEARCH-LOOP.md)).
 > See [docs/ROADMAP.md](docs/ROADMAP.md).
 
 ## Quick start
@@ -54,10 +56,17 @@ mode). Then click the toolbar icon to open the side panel. See
   sensitive actions in every mode, a password/OTP/payment typing block,
   LinkedIn kept manual-only, and an audit log in IndexedDB.
 
+* **Research loop** (side panel → Loop): a ChatGPT conversation hands out
+  assignments; the extension types them into your Perplexity and Gemini
+  conversations, verifies each agent's Google Doc in Drive (read-only), and
+  asks for the next round only when both are verified. Read
+  [the risks](docs/RESEARCH-LOOP.md) first: it automates chat websites.
+
 ## Documentation
 
 * [Architecture](docs/ARCHITECTURE.md): module boundaries, contracts, Chrome limitations
 * [Research (M6)](docs/RESEARCH.md): multi-model research design and phases
+* [Research loop (M7)](docs/RESEARCH-LOOP.md): ChatGPT-coordinated loop with Perplexity, Gemini and Drive verification
 * [Roadmap](docs/ROADMAP.md): milestones, outstanding issues, risks
 * [Security](docs/SECURITY.md): permissions, policy, prompt-injection defences
 * [Development](docs/DEVELOPMENT.md): build, load, test

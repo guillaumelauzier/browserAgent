@@ -287,12 +287,14 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
               </Button>
             )}
           </dd>
-          <dt>Expected documents</dt>
+          <dt>Expected this round</dt>
           <dd data-testid="loop-drive-expected">{view.drive.expected}</dd>
-          <dt>Verified documents</dt>
+          <dt>Verified this round</dt>
           <dd data-testid="loop-drive-verified">{view.drive.verified}</dd>
-          <dt>Missing documents</dt>
+          <dt>Missing this round</dt>
           <dd data-testid="loop-drive-missing">{view.drive.missing.length ? view.drive.missing.join(', ') : 'none'}</dd>
+          <dt>Verified in all rounds</dt>
+          <dd data-testid="loop-drive-total">{view.drive.verifiedTotal}</dd>
         </dl>
       </Card>
 

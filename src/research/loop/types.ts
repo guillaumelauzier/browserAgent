@@ -313,7 +313,7 @@ export interface LoopProjectDetail {
 /** What the dashboard shows next to the stored detail. */
 export interface LoopProjectView extends LoopProjectDetail {
   nextAction: string;
-  drive: { folderId?: string; folderUrl?: string; expected: number; verified: number; missing: string[] };
+  drive: { folderId?: string; folderUrl?: string; expected: number; verified: number; missing: string[]; /** Verified documents in every round so far. */ verifiedTotal: number };
 }
 
 /** Input for creating or editing a loop's configuration. */

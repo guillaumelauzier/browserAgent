@@ -55,7 +55,8 @@ function setup(o: Options = {}) {
   world.add(PPLX, 'perplexity', agent('perplexity'));
   world.add(GEM, 'gemini', agent('gemini'));
   const notices: string[] = [];
-  const engine = new ResearchLoopEngine({ repo, chat: world, verifier: drive.verifier(), now: clock.now, timing: { replyQuietMs: 1_000, verifyIntervalMs: 5_000, verifyMaxIntervalMs: 20_000 }, notify: (_p, m) => notices.push(m) });
+  const scheduled: number[] = [];
+  const engine = new ResearchLoopEngine({ repo, chat: world, verifier: drive.verifier(), now: clock.now, timing: { replyQuietMs: 1_000, verifyIntervalMs: 5_000, verifyMaxIntervalMs: 20_000 }, notify: (_p, m) => notices.push(m), schedule: (ms) => scheduled.push(ms) });
   const run = async (id: string, steps = 1, ms = 1_000) => {
     let p: LoopProject | undefined;
     for (let i = 0; i < steps; i++) {
@@ -71,7 +72,7 @@ function setup(o: Options = {}) {
       ...(o.userUrls && { perplexity: { url: PPLX }, gemini: { url: GEM }, driveFolder: FOLDER }),
       ...(o.autoContinue !== undefined && { autoContinue: o.autoContinue }),
     });
-  return { clock, world, drive, repo, engine, run, create, notices, coordinatorReplies };
+  return { clock, world, drive, repo, engine, run, create, notices, coordinatorReplies, scheduled };
 }
 
 /** Runs until a condition holds (or fails after `max` steps). */
@@ -99,7 +100,10 @@ describe('research loop: initialisation (7.1)', () => {
     expect(p.config.agents.gemini.role).toBe('Technical research');
     await expect(s.engine.initialize(p0.id)).rejects.toThrow(/already initialised/);
 
+    s.scheduled.length = 0;
     const ok = await s.engine.confirmConfig(p0.id, true);
+    // The session check is scheduled at once, not left for the one-minute alarm.
+    expect(s.scheduled).toEqual([0]);
     expect(ok.config.agents.perplexity).toMatchObject({ url: PPLX, urlSource: 'coordinator' });
     expect(ok.config.driveFolderId).toBe(FOLDER);
     const ready = await until(s, p0.id, (x) => x.phase === 'requesting_next');

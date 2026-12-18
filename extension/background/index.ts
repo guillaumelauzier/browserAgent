@@ -148,6 +148,8 @@ let loopTimer: ReturnType<typeof setTimeout> | undefined;
 let stopKeepAlive: (() => void) | undefined;
 const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   repo: loopRepo,
+  // E2E builds poll the local mock chat pages faster; production keeps the defaults.
+  ...(E2E && { timing: { replyQuietMs: 1_000, pollIntervalMs: 500, verifyIntervalMs: 1_000, verifyMaxIntervalMs: 3_000 } }),
   chat: new BrowserChatDriver({ tabs, navigation, content, getDomainPolicy: async () => (await settings.get()).domainPolicy }),
   // Read-only Drive access: metadata to find and check documents, text only if content checks are on.
   verifier: new DrivePublicationVerifier(new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveMetadata] }), new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] })),

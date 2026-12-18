@@ -202,6 +202,7 @@ export class ResearchLoopEngine {
         expected: current.length,
         verified: current.filter((a) => a.artifact).length,
         missing: current.filter((a) => !a.artifact).map((a) => a.expectedFile),
+        verifiedTotal: detail.assignments.filter((a) => a.artifact).length,
       },
     };
   }
@@ -665,6 +666,8 @@ export class ResearchLoopEngine {
     p.status = 'running';
     delete p.blockedReason;
     await this.save(p);
+    // The check opens tabs, so it runs on the next step rather than inside the user's request.
+    this.d.schedule?.(0);
     return p;
   }
 
