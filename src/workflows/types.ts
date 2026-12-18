@@ -1,4 +1,4 @@
-/** Milestone 5 contracts — reusable workflows. Interfaces only. */
+/** Milestone 5 contracts — reusable workflows. Validation: ./schema.ts. Storage: ./WorkflowDefinitionRepository.ts. */
 import type { BrowserAction } from '../shared/types/actions';
 
 export interface WorkflowParameter {
@@ -23,16 +23,34 @@ export type WorkflowStep =
   | { id: string; type: 'forEach'; items: string; as: string; body: WorkflowStep[] }
   | { id: string; type: 'pauseForUser'; message: string };
 
+/** Definition format understood by this build. Definitions declaring another format are refused. */
+export const WORKFLOW_SCHEMA_VERSION = 1;
+
 export interface WorkflowDefinition {
+  /** Definition format; absent means WORKFLOW_SCHEMA_VERSION. */
+  schemaVersion?: number;
   id: string;
   name: string;
   description: string;
+  /** Positive integer. A published (id, version) is immutable; changes need a higher version. */
   version: number;
   parameters: WorkflowParameter[];
   steps: WorkflowStep[];
   completionCriteria: string[];
   /** Domains this workflow may touch; enforced in addition to global settings. */
   allowedDomains?: string[];
+}
+
+/** A published, immutable definition version as stored in the `workflows` object store. */
+export interface StoredWorkflowDefinition {
+  /** `${workflowId}@${version}`. */
+  id: string;
+  workflowId: string;
+  version: number;
+  /** Canonical JSON of the definition; equal text means equal content. */
+  canonical: string;
+  definition: WorkflowDefinition;
+  publishedAt: number;
 }
 
 export type WorkflowRunStatus = 'queued' | 'running' | 'paused' | 'completed' | 'failed' | 'stopped';
