@@ -61,6 +61,29 @@ export interface WorkflowDefinitionRepository {
   get(workflowId: string, version?: number): Promise<WorkflowDefinition | undefined>;
   /** Published versions, ascending. */
   versions(workflowId: string): Promise<number[]>;
+  /** One entry per workflow: its latest version's name and description, and every published version. */
+  list(): Promise<WorkflowSummary[]>;
+}
+
+export interface WorkflowSummary {
+  workflowId: string;
+  name: string;
+  description: string;
+  latest: number;
+  versions: number[];
+  publishedAt: number;
+}
+
+function summarize(rows: readonly StoredWorkflowDefinition[]): WorkflowSummary[] {
+  const by = new Map<string, StoredWorkflowDefinition[]>();
+  for (const r of rows) by.set(r.workflowId, [...(by.get(r.workflowId) ?? []), r]);
+  return [...by.values()]
+    .map((rs) => {
+      const sorted = [...rs].sort((a, b) => a.version - b.version);
+      const last = sorted.at(-1)!;
+      return { workflowId: last.workflowId, name: last.definition.name, description: last.definition.description, latest: last.version, versions: sorted.map((r) => r.version), publishedAt: last.publishedAt };
+    })
+    .sort((a, b) => b.publishedAt - a.publishedAt);
 }
 
 function isStored(v: unknown): v is StoredWorkflowDefinition {
@@ -71,6 +94,11 @@ abstract class BaseRepository implements WorkflowDefinitionRepository {
   constructor(protected readonly now: () => number = Date.now) {}
   abstract publish(def: unknown): Promise<PublishDecision>;
   protected abstract all(workflowId: string): Promise<StoredWorkflowDefinition[]>;
+  protected abstract everything(): Promise<StoredWorkflowDefinition[]>;
+
+  async list(): Promise<WorkflowSummary[]> {
+    return summarize(await this.everything());
+  }
 
   async get(workflowId: string, version?: number): Promise<WorkflowDefinition | undefined> {
     const rows = await this.all(workflowId);
@@ -91,10 +119,14 @@ export class IndexedDbWorkflowDefinitionRepository extends BaseRepository {
     super(now);
   }
 
-  protected async all(workflowId: string): Promise<StoredWorkflowDefinition[]> {
+  protected async everything(): Promise<StoredWorkflowDefinition[]> {
     const db = await this.getDb();
     const rows = (await requestToPromise(db.transaction(STORES.workflows, 'readonly').objectStore(STORES.workflows).getAll())) as unknown[];
-    return rows.filter(isStored).filter((r) => r.workflowId === workflowId);
+    return rows.filter(isStored);
+  }
+
+  protected async all(workflowId: string): Promise<StoredWorkflowDefinition[]> {
+    return (await this.everything()).filter((r) => r.workflowId === workflowId);
   }
 
   /** Read, decide and add in one readwrite transaction, so two contexts cannot publish conflicting versions. */
@@ -123,8 +155,12 @@ export class IndexedDbWorkflowDefinitionRepository extends BaseRepository {
 export class MemoryWorkflowDefinitionRepository extends BaseRepository {
   readonly rows = new Map<string, StoredWorkflowDefinition>();
 
+  protected async everything(): Promise<StoredWorkflowDefinition[]> {
+    return [...this.rows.values()].map((r) => structuredClone(r));
+  }
+
   protected async all(workflowId: string): Promise<StoredWorkflowDefinition[]> {
-    return [...this.rows.values()].filter((r) => r.workflowId === workflowId).map((r) => structuredClone(r));
+    return (await this.everything()).filter((r) => r.workflowId === workflowId);
   }
 
   async publish(def: unknown): Promise<PublishDecision> {

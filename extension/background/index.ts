@@ -46,6 +46,9 @@ import { IndexedDbLocalTables, LocalTable } from '../../src/integrations/table/L
 import { AgentError } from '../../src/shared/types/results';
 import { IndexedDbJobRepository } from '../../src/jobs/JobRepository';
 import { TableJobRunner } from '../../src/jobs/TableJobRunner';
+import { IndexedDbWorkflowDefinitionRepository } from '../../src/workflows/WorkflowDefinitionRepository';
+import { IndexedDbWorkflowRunRepository } from '../../src/workflows/WorkflowRunRepository';
+import { WorkflowRunner } from '../../src/workflows/WorkflowRunner';
 
 const log = createLogger('background');
 
@@ -115,9 +118,31 @@ const orchestrator = new ExecutionOrchestrator({
   look: (tabId) => pageVisualizer.look(tabId),
   visionCapable: async () => (await providers.getConfig()).supportsVision,
   onLook: (taskId, look) => looks.record(taskId, look),
+  // The agent waits while a workflow run holds the browser (its own steps excepted).
+  browserBusy: () => workflowRunner.activeLabel(),
 });
-// Tasks that were running when the worker was last terminated become paused (never auto-restarted).
-void orchestrator.recover().catch((e: unknown) => log.error('task recovery failed', { error: String(e) }));
+
+/* ---------------- Reusable workflows (Milestone 5) ---------------- */
+
+const workflowDefinitions = new IndexedDbWorkflowDefinitionRepository(getDb);
+const workflowRunner = new WorkflowRunner({
+  definitions: workflowDefinitions,
+  runs: new IndexedDbWorkflowRunRepository(getDb),
+  // Same controller, policy, approvals, verification and audit as every other action.
+  executeAction: (action) => controller.executeAction(action, { initiator: 'workflow' }),
+  tasks: orchestrator,
+  getSettings: () => settings.get(),
+  getTab: (tabId) => tabs.get(tabId).catch(() => undefined),
+  emit: (run) => hub.emit({ type: 'workflowRun', run }),
+});
+
+// Tasks that were running when the worker was last terminated become paused (never auto-restarted);
+// then workflow runs are reconciled: an interrupted step is repeated only if idempotent, otherwise a person decides.
+void orchestrator
+  .recover()
+  .catch((e: unknown) => log.error('task recovery failed', { error: String(e) }))
+  .then(() => workflowRunner.recover())
+  .catch((e: unknown) => log.error('workflow recovery failed', { error: String(e) }));
 
 /* ---------------- Google Sheets, local tables, table jobs (Milestone 3) ---------------- */
 
@@ -265,7 +290,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id } }).then(sendResponse);
   return true;
 });
 

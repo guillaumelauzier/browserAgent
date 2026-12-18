@@ -11,6 +11,10 @@ import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../j
 import type { LoopAgent, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
 import type { PublicationFolder, PublicationFormat, PublishPreview, ResearchArtifact, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView } from '../../research/types';
 import type { ShownLook } from '../../vision/LookStore';
+import type { WorkflowDefinition, WorkflowRun } from '../../workflows/types';
+import type { WorkflowSummary } from '../../workflows/WorkflowDefinitionRepository';
+import type { RunView, WorkflowRunner } from '../../workflows/WorkflowRunner';
+import type { UncertainDecision } from '../../workflows/checkpoints';
 
 export type LocalTableSummary = Pick<LocalTableRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'> & { rows: number; columns: number };
 
@@ -94,6 +98,20 @@ export type UiRequest =
   | { type: 'researchAssignmentSkip'; id: string }
   | { type: 'researchAssignmentCancel'; id: string }
   | { type: 'researchAssignmentRelayText'; id: string }
+  /* Workflows (Milestone 5) */
+  | { type: 'wfList' }
+  | { type: 'wfGet'; workflowId: string; version?: number }
+  | { type: 'wfPublish'; definition: unknown }
+  | { type: 'wfRuns' }
+  | { type: 'wfRunStart'; workflowId: string; version?: number; inputs: Record<string, unknown>; tabId?: number }
+  | { type: 'wfRunGet'; runId: string }
+  | { type: 'wfRunPause'; runId: string }
+  | { type: 'wfRunResume'; runId: string }
+  | { type: 'wfRunStop'; runId: string }
+  | { type: 'wfRunContinue'; runId: string }
+  | { type: 'wfRunResolve'; runId: string; decision: UncertainDecision }
+  | { type: 'wfRunDelete'; runId: string }
+  | { type: 'wfRunExport'; runId: string }
   | { type: 'loopList' }
   | { type: 'loopCreate'; input: LoopConfigInput }
   | { type: 'loopUpdate'; id: string; input: LoopConfigInput }
@@ -186,6 +204,19 @@ export interface UiResponseMap {
   researchAssignmentSkip: ResearchAssignment;
   researchAssignmentCancel: boolean;
   researchAssignmentRelayText: { text: string; openUrl?: string; firstMessage: boolean; recapped?: number };
+  wfList: WorkflowSummary[];
+  wfGet: WorkflowDefinition;
+  wfPublish: { workflowId: string; version: number; unchanged: boolean };
+  wfRuns: WorkflowRun[];
+  wfRunStart: WorkflowRun;
+  wfRunGet: RunView;
+  wfRunPause: WorkflowRun;
+  wfRunResume: WorkflowRun;
+  wfRunStop: WorkflowRun;
+  wfRunContinue: WorkflowRun;
+  wfRunResolve: WorkflowRun;
+  wfRunDelete: true;
+  wfRunExport: Awaited<ReturnType<WorkflowRunner['export']>>;
   loopList: LoopProject[];
   loopCreate: LoopProject;
   loopUpdate: LoopProject;
@@ -263,6 +294,7 @@ export type BackgroundEvent =
   | { type: 'job'; job: JobRecord }
   | { type: 'research'; project: ResearchProject }
   | { type: 'frameAccess'; tabId: number; patterns: string[] }
+  | { type: 'workflowRun'; run: WorkflowRun }
 
   | { type: 'loop'; project: LoopProject };
 

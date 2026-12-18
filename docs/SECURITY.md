@@ -250,6 +250,38 @@ Source: [`taskGuards.ts`](../src/agent/orchestrator/taskGuards.ts), enforced in
   is by Chrome tab id; ids are not stable across browser restarts, so a paused
   task's ownership can refer to an unrelated tab after a restart.
 
+## Workflow runs (Milestone 5)
+
+Design: [WORKFLOWS.md](WORKFLOWS.md).
+
+* **Same gates as everything else.** Action steps run through the browser
+  controller with `initiator: 'workflow'`: domain rules, risk
+  classification, approvals in the configured mode, verification and the
+  audit log. A workflow can't skip an approval, and point clicks can't be
+  stored in one.
+* **Inputs are data.**
+  * They are checked against the declared parameters before a run starts.
+  * They are filled into templates once, as plain text: a value can't add
+    fields, change an action's type, or expand into another template.
+  * A rendered address must still be one the extension may open.
+* **Allowed sites.** A workflow's `allowedDomains` limit is applied before
+  every action, both to deterministic steps and to the agent tasks that
+  carry out agent steps. It only narrows the global domain rules.
+* **No blind repeats.** Intent is saved before every step and its outcome
+  after. A non-idempotent step whose outcome is unknown pauses the run, and
+  only a person can mark it done, repeat it or stop the run:
+  * a timeout after dispatch;
+  * a change that wasn't confirmed;
+  * an agent step that ended early;
+  * a restart mid-step.
+
+  Automatic retries need an idempotent step, a retry rule and a listed
+  error. After a restart nothing resumes on its own.
+* **Model use.** Action-only workflows never call the model. Workflows with
+  agent steps or conditions need the same model consent as the agent.
+* **One worker on the browser.** A run and an agent task never act at the
+  same time; the run's own agent steps are the exception.
+
 ## Website restrictions
 
 * Never bypass CAPTCHAs, paywalls, logins, rate limits or bot-detection. If one

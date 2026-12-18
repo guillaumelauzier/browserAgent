@@ -1,6 +1,6 @@
 # Architecture — Browser Intelligence Agent
 
-Status: M0–M4 and M6 implementations exist; historical test evidence is recorded in ROADMAP.md and MILESTONE-6-REPORT.md. M5 remains interface-only (M4 OCR and CDP are deferred). See AUDIT.md for current verification status.
+Status: M0–M4 and M6 implementations exist; historical test evidence is recorded in ROADMAP.md and MILESTONE-6-REPORT.md. M5 is in progress: the workflow engine exists, the panel UI does not yet ([WORKFLOWS.md](WORKFLOWS.md)); M4 OCR and CDP are deferred. See AUDIT.md for current verification status.
 This document is the source of truth for module boundaries. If code and this
 document disagree, fix one of them in the same change.
 
@@ -131,7 +131,7 @@ src/
     settings/SettingsStore.ts         (chrome.storage.local)
   agent/             interpreter, planner, selector, context, tools, verifier, recovery, orchestrator, providers
   vision/      (M4)  marks (set-of-marks planning), annotate (OffscreenCanvas), PageVisualizer (masked capture), points + PointProbe (click_at preview and pixel verification), LookStore (M4.4: last screenshot shown to the model, memory only); OcrProvider interface
-  workflows/   (M5)  interfaces: WorkflowDefinition, WorkflowEngine
+  workflows/   (M5)  schema (validation), WorkflowDefinitionRepository (versions), checkpoints + WorkflowRunRepository (intent/outcome ledger), inputs (input checks, templates), WorkflowRunner (engine)
   integrations/google-sheets   GoogleAuth (token strategies), SheetsClient, GoogleSheetTable
   integrations/google-drive    DriveClient (drive.file: account, app-property search, folder, multipart upload)
   integrations/table           TableSource abstraction, CSV, A1 notation, header detection, local tables
@@ -384,7 +384,7 @@ permissions, requested when the user clicks "Connect Google".
 | Google web client ID | `chrome.storage.local` | Public identifier, not a secret |
 | Research sessions (M6) | `chrome.storage.local` `research.sessions` | API keys in a separate `research.apiKeys` entry, never returned to the UI |
 | Research projects, runs, assignments, responses, artifacts (M6) | IndexedDB `research*` stores (DB v3) | Child stores indexed by `projectId`; deleting a project deletes everything under it |
-| Workflows (M5) | IndexedDB `workflows` | |
+| Workflows (M5) | IndexedDB `workflows` (definitions, `id@version`); runs and step checkpoints in `checkpoints` (`run:<id>`, `<id>:<seq>`) | Published versions are immutable; checkpoints are append-only |
 
 Resume rule: a step whose last checkpoint is `started` but not `completed` is
 **uncertain**. Idempotent steps (read, navigate, snapshot) may be re-run;
@@ -462,4 +462,4 @@ flowchart LR
  F --> D
 ```
 
-This is the governing recovery model, not a claim that every path has been verified. Research recovery marks interrupted sends uncertain; agent recovery pauses tasks. Pending approvals are volatile and must not become implicit consent. Future workflows must reuse these boundaries. See [AI architecture](AI-ARCHITECTURE.md), [research architecture](RESEARCH-ARCHITECTURE.md), [security](SECURITY.md) and [ADRs](ARCHITECTURE-DECISIONS.md).
+This is the governing recovery model, not a claim that every path has been verified. Research recovery marks interrupted sends uncertain; agent recovery pauses tasks. Pending approvals are volatile and must not become implicit consent. Workflow runs (M5) reuse these boundaries: an interrupted non-idempotent step becomes uncertain and waits for a person. See [AI architecture](AI-ARCHITECTURE.md), [research architecture](RESEARCH-ARCHITECTURE.md), [security](SECURITY.md) and [ADRs](ARCHITECTURE-DECISIONS.md).

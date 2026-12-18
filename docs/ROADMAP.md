@@ -249,7 +249,25 @@ tab, other document or URL, zoom, resize, scroll) with a retryable
 `STALE_REF`, and maps points without clamping (outside points are refused).
 Any coordinate action must still pass the normal policy and approval checks.
 
-## Milestone 5 — Advanced workflows
+## Milestone 5 — Advanced workflows (in progress)
+
+Design: [WORKFLOWS.md](WORKFLOWS.md).
+
+* ✅ **5.1 Engine** (`WorkflowRunner`): runs a pinned definition version in
+  one tab.
+  * Action steps fill in their inputs and go through the browser controller
+    (policy, approvals, verification, audit) without the model.
+  * Agent steps and `if` conditions are handed to the agent as one-step
+    tasks, held to the run's tab and the workflow's allowed sites.
+  * `forEach` loops over list inputs; `pauseForUser` waits for the person.
+  * Every step records its intent before it runs and its outcome after.
+    Completed steps never run again.
+  * A step that may or may not have happened pauses the run until a person
+    marks it done, repeats it or stops the run.
+  * Restart recovery, export, and `wf*` routes.
+  * Tests: 9 unit, 17 integration, 2 end-to-end.
+* Planned: 5.2 Workflows page, 5.3 authoring (save a task as a workflow,
+  editor, examples), 5.4 per-workflow budgets and per-domain profiles.
 
 * Workflow definitions (id, inputs, steps, conditions, retry rules, checkpoints,
   completion criteria), template library, editor.
@@ -263,7 +281,7 @@ Any coordinate action must still pass the normal policy and approval checks.
     #18, #19). See [SECURITY.md](SECURITY.md#tab-ownership-and-execution-budgets-20).
 * Workflow run history and export.
 
-Delivered so far (no engine yet; nothing runs workflows):
+Delivered before the engine:
 * #18 — `src/workflows/schema.ts` validates definitions strictly (unknown
   fields, every action type, template scope, `allowedDomains` against literal
   URLs, no snapshot refs or tab ids, depth/size limits; only idempotent action
@@ -276,7 +294,7 @@ Delivered so far (no engine yet; nothing runs workflows):
   pauses interrupted runs; an interrupted idempotent step is repeated on
   resume, a non-idempotent one becomes `uncertain` and blocks resume until a
   person marks it done, repeats it or stops the run. Completed steps never run
-  again. The future engine must call `reconcileAll` at worker start.
+  again. The engine calls `reconcileAll` at worker start (5.1).
 
 ## Milestone 6 — Multi-model research orchestration (complete)
 

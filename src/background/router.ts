@@ -14,6 +14,7 @@ import type { Envelope, UiRequest } from '../shared/types/messages';
 import { isDataRequest, routeData, type DataDeps } from './dataRoutes';
 import { isResearchRequest, routeResearch, type ResearchDeps } from './researchRoutes';
 import { isLoopRequest, routeLoop, type LoopDeps } from './loopRoutes';
+import { isWorkflowRequest, routeWorkflow, type WorkflowDeps } from './workflowRoutes';
 
 export interface RouterDeps {
   controller: BrowserController;
@@ -30,6 +31,8 @@ export interface RouterDeps {
   /** Screenshots last shown to the model, per task (memory only). */
   looks?: LookStore;
   loop: LoopDeps;
+  /** Reusable workflows (M5). Absent: workflow requests are refused. */
+  workflows?: WorkflowDeps;
 }
 
 /** Handles side-panel requests. Pure dispatch: all behaviour lives in the injected services. */
@@ -46,6 +49,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isDataRequest(req)) return routeData(req, d.data);
   if (isResearchRequest(req)) return routeResearch(req, d.research);
   if (isLoopRequest(req)) return routeLoop(req, d.loop);
+  if (isWorkflowRequest(req)) {
+    if (!d.workflows) throw new AgentError('INVALID_STATE', 'Workflows are not available.', false);
+    return routeWorkflow(req, d.workflows);
+  }
   switch (req.type) {
     case 'executeAction':
       return d.controller.executeAction(req.action, { initiator: req.initiator });

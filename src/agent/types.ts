@@ -188,6 +188,10 @@ export interface TaskRecord {
   /** Set when the task processes one row of a table job. */
   jobId?: string;
   rowLabel?: string;
+  /** Set when the task carries out one agent step or condition of a workflow run (M5). */
+  workflowRunId?: string;
+  /** Hosts the task may act on (a workflow's allowedDomains); unset means no extra limit beyond global settings. */
+  allowedDomains?: string[];
 }
 
 /* ---------------- Decisions ---------------- */

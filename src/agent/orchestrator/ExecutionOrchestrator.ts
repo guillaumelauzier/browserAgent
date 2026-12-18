@@ -17,7 +17,7 @@ import { startKeepAlive } from './keepAlive';
 import type { PageLook } from '../../vision/PageVisualizer';
 import { imageToViewport, insideAny } from '../../vision/points';
 import type { TaskRepository } from './TaskRepository';
-import { checkRunBudget, checkTabAccess, recordTabResult, tabHolder, visibleTabs } from './taskGuards';
+import { checkAllowedDomains, checkRunBudget, checkTabAccess, recordTabResult, tabHolder, visibleTabs } from './taskGuards';
 import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PlanStep, type TaskRecord, type TaskSpec } from '../types';
 
 const log = createLogger('orchestrator');
@@ -38,6 +38,8 @@ export interface OrchestratorDeps {
   visionCapable?: () => Promise<boolean>;
   /** Called with each screenshot actually shown to the model, so the panel can show it (kept in memory only). */
   onLook?: (taskId: string, look: PageLook) => void;
+  /** Other work holding the browser (a workflow run, M5), as a message; undefined when free. */
+  browserBusy?: () => string | undefined;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
 }
@@ -95,6 +97,8 @@ export class ExecutionOrchestrator {
     }
     await this.d.getProvider(); // throws PROVIDER_NOT_CONFIGURED early
     if (this.handles.size) throw new AgentError('INVALID_STATE', 'Another task is running. Pause or stop it first.');
+    const busy = this.d.browserBusy?.();
+    if (busy) throw new AgentError('INVALID_STATE', busy);
     if (input.tabId !== undefined) await this.assertTabFree(input.tabId);
     const t = this.now();
     const task: TaskRecord = {
@@ -152,11 +156,24 @@ export class ExecutionOrchestrator {
   }
 
   /** Starts a task whose spec and plan were prepared (and approved) beforehand, with row values as variables. */
-  async startPrepared(input: { instruction: string; spec: TaskSpec; plan: Plan; variables: Record<string, unknown>; tabId?: number; jobId: string; rowLabel: string }): Promise<TaskRecord> {
+  async startPrepared(input: {
+    instruction: string;
+    spec: TaskSpec;
+    plan: Plan;
+    variables: Record<string, unknown>;
+    tabId?: number;
+    jobId?: string;
+    workflowRunId?: string;
+    allowedDomains?: string[];
+    rowLabel: string;
+  }): Promise<TaskRecord> {
     const settings = await this.d.getSettings();
     if (!settings.privacy.allowExternalModelText) throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy).');
     await this.d.getProvider();
     if (this.handles.size) throw new AgentError('INVALID_STATE', 'Another task is running. Pause or stop it first.');
+    // A workflow run starts its own steps' tasks; anything else waits for it.
+    const busy = input.workflowRunId ? undefined : this.d.browserBusy?.();
+    if (busy) throw new AgentError('INVALID_STATE', busy);
     if (input.tabId !== undefined) await this.assertTabFree(input.tabId);
     const t = this.now();
     const task: TaskRecord = {
@@ -169,13 +186,15 @@ export class ExecutionOrchestrator {
       variables: { ...input.variables },
       completed: [],
       // The row values are not logged here: history lines are shown to the model outside the untrusted block.
-      log: [{ at: t, kind: 'info', text: `${input.rowLabel}: started with the job's approved plan.` }],
+      log: [{ at: t, kind: 'info', text: input.workflowRunId ? `${input.rowLabel}: started by a workflow run.` : `${input.rowLabel}: started with the job's approved plan.` }],
       stats: { actions: 0, verified: 0, unverified: 0, failed: 0, modelCalls: 0 },
       createdAt: t,
       updatedAt: t,
-      jobId: input.jobId,
       rowLabel: input.rowLabel,
     };
+    if (input.jobId) task.jobId = input.jobId;
+    if (input.workflowRunId) task.workflowRunId = input.workflowRunId;
+    if (input.allowedDomains?.length) task.allowedDomains = [...input.allowedDomains];
     if (input.tabId !== undefined) {
       task.tabId = input.tabId;
       task.ownedTabs = [input.tabId];
@@ -630,7 +649,7 @@ export class ExecutionOrchestrator {
         case 'action': {
           const action = this.bindTab(task, decision.action);
           if (decision.reason) this.addLog(task, 'thought', decision.reason, key);
-          const refused = checkTabAccess(task, action, settings.agent);
+          const refused = checkTabAccess(task, action, settings.agent) ?? checkAllowedDomains(task, action);
           if (refused) {
             // Refused before execution: nothing happened, so there is nothing uncertain to recover.
             this.addLog(task, 'action', summarizeAction(action), key);
