@@ -5,6 +5,7 @@ const NAV: { id: PageId; label: string }[] = [
   { id: 'agent', label: 'Agent' },
   { id: 'data', label: 'Data' },
   { id: 'research', label: 'Research' },
+  { id: 'loop', label: 'Loop' },
   { id: 'control', label: 'Browser' },
   { id: 'history', label: 'History' },
   { id: 'settings', label: 'Settings' },
@@ -15,7 +16,8 @@ const isActive = (page: PageId, id: PageId) => page === id || (id === 'control' 
 const MODE_LABEL = { assisted: 'Assisted', supervised: 'Supervised', autonomous: 'Autonomous' } as const;
 
 export function Header() {
-  const { page, setPage, running, settings, activeTab, approvals, tasks, jobs, researchProjects } = useBackground();
+  const { page, setPage, running, settings, activeTab, approvals, tasks, jobs, researchProjects, loops } = useBackground();
+  const loopWaiting = loops.some((p) => p.status === 'awaiting_user' || (p.status === 'paused' && !!p.blockedReason));
   const researchWaiting = researchProjects.some((p) => p.status === 'awaiting_user');
   const jobWaiting = jobs.some((j) => j.status === 'awaiting_user' || j.status === 'awaiting_plan_approval');
   const agentBusy = tasks.some((t) => t.status === 'running' || t.status === 'interpreting' || t.status === 'planning');
@@ -55,6 +57,7 @@ export function Header() {
             {n.id === 'agent' && agentWaiting && <span className="nav-dot" />}
             {n.id === 'data' && jobWaiting && <span className="nav-dot" />}
             {n.id === 'research' && researchWaiting && <span className="nav-dot" />}
+            {n.id === 'loop' && loopWaiting && <span className="nav-dot" />}
           </button>
         ))}
       </nav>
