@@ -84,3 +84,19 @@ Before #22 an upload carried only a random `biaPublishKey`; read-back checked `g
 * The verdict is stored on the publication (`verification`) and in the audit entry; the audit outcome is `failed` verification for an identity mismatch.
 
 Reports saved before #22 have no identity: they are uploaded with the key only and verified by key. Researcher deliverables in Drive and independent content checks remain #37.
+
+## Coordinator context across rounds (#23)
+
+Source: [`context.ts`](../src/research/context.ts), [`AssignmentDispatcher`](../src/research/AssignmentDispatcher.ts).
+
+Behaviour before #23 (evidence): API turns replayed the session's completed exchanges from storage, ordered by the assignment's mutable `updatedAt`; manual relays sent the instructions only with the very first message and afterwards only the new request, assuming the web chat held everything. A coordinator moved from API to manual relay, or given a new conversation URL, therefore received round N's hand-off without rounds 1…N-1, silently.
+
+Now:
+
+* Replay order is by round, then by when each answer arrived; touching a record no longer reorders the conversation.
+* Every stored answer records where it was obtained (`ResearchResponse.via`: transport and, for manual relay, the conversation URL).
+* A manual relay into a chat that has not seen some earlier exchanges carries them in full, oldest first, inside `<earlier_exchange>` blocks (markers in replayed text are escaped), before the new request. The instructions are added when the chat has seen nothing of the project. The UI says how many exchanges were included. Nothing is shortened or dropped.
+* A chat that holds an exchange is assumed to hold everything before it (the relay text that produced it carried what was missing), so a recap is not repeated.
+* Answers stored before #23 have no `via` and are treated as seen by the current chat (previous behaviour).
+
+Limits: if the user types a request into the chat instead of pasting the relay text, the chat may lack context the extension believes it has. Context size is unchanged: long projects can still exceed a model's context window and fail visibly (MILESTONE-6-REPORT §5.1). The M7 ChatGPT loop (`src/research/loop`) and coordinator rollover (#31) are not covered.

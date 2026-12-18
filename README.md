@@ -3,7 +3,7 @@
 A Chrome (Manifest V3) extension for an AI browser agent. It understands
 instructions, operates websites through DOM and browser-control engines (visual intelligence is planned), and completes multi-step workflows under your supervision.
 
-> **Status:** M0–M3 and M6 implementation present; historical mock-based verification is recorded in [M6 report](docs/MILESTONE-6-REPORT.md). Real-service validation remains outstanding. M4 and M5 dedicated modules contain interfaces only. See [roadmap](docs/ROADMAP.md) and [engineering backlog](https://github.com/guillaumelauzier/browseragent/issues).
+> **Status:** M0–M3 and M6 implementation present; historical mock-based verification is recorded in [M6 report](docs/MILESTONE-6-REPORT.md). M7 initial research loop implementation is present with reported mock tests; expandable researcher pools, coordinator rollover and master register verification remain outstanding. Real-service validation remains outstanding. M4 and M5 dedicated modules contain interfaces only. See [roadmap](docs/ROADMAP.md) and [engineering backlog](https://github.com/guillaumelauzier/browseragent/issues).
 
 ## Quick start
 
@@ -48,10 +48,17 @@ mode). Then click the toolbar icon to open the side panel. See
   sensitive actions in every mode, a password/OTP/payment typing block,
   LinkedIn kept manual-only, and an audit log in IndexedDB.
 
+* **Research loop** (side panel → Loop): a ChatGPT conversation hands out
+  assignments; the extension types them into your Perplexity and Gemini
+  conversations, verifies each agent's Google Doc in Drive (read-only), and
+  asks for the next round only when both are verified. Read
+  [the risks](docs/RESEARCH-LOOP.md) first: it automates chat websites.
+
 ## Documentation
 
 * [Architecture](docs/ARCHITECTURE.md): module boundaries, contracts, Chrome limitations
 * [Research (M6)](docs/RESEARCH.md): multi-model research design and phases
+* [Research loop (M7)](docs/RESEARCH-LOOP.md): initial two-researcher implementation; live validation outstanding
 * [Roadmap](docs/ROADMAP.md): milestones, outstanding issues, risks
 * [Security](docs/SECURITY.md): permissions, policy, prompt-injection defences
 * [Development](docs/DEVELOPMENT.md): build, load, test

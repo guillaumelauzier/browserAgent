@@ -1,5 +1,6 @@
 import type { Plan, TaskSpec } from '../agent/types';
 import type { TableSourceRef } from '../integrations/table/types';
+import type { ColumnDrift } from './columns';
 
 export type ColumnRole = 'input' | 'output' | 'ignore';
 
@@ -95,7 +96,17 @@ export interface JobRecord {
   queue: number[];
   cursor: number;
   rows: Record<number, RowState>;
-  current?: { row: number; taskId?: string; manual?: ManualEntry };
+  current?: {
+    row: number;
+    taskId?: string;
+    manual?: ManualEntry;
+    /** Values typed for a manual row whose write was held back by column drift; written on Resume. */
+    manualValues?: Record<string, string>;
+  };
+  /** Set when the header row no longer matches the job's columns; cleared by a remap or when the headers match again. */
+  columnDrift?: ColumnDrift;
+  /** The start-of-run writes (status header, duplicate marks) have not been made yet; Resume makes them first. */
+  setupPending?: boolean;
   stats: JobStats;
   consecutiveErrors: number;
   log: JobLogEntry[];

@@ -10,6 +10,7 @@ import { outlinePlan } from '../agent/planner/TaskPlanner';
 import { detectHeaderRow, variableNames } from '../integrations/table/header';
 import { MAX_TABLE_COLS, MAX_TABLE_ROWS, describeSource, pad, type CellWrite, type TableSource, type TableSourceRef } from '../integrations/table/types';
 import type { JobRepository } from './JobRepository';
+import { applyRemap, describeDrift, detectColumnDrift, jobBindings, type ColumnRemap } from './columns';
 import {
   STATUS_HEADER,
   fillTemplate,
@@ -63,6 +64,9 @@ export interface JobRunnerDeps {
  * - output cells that already hold a value are never replaced unless the job
  *   was configured to overwrite;
  * - every write is read back and compared before the row counts as done;
+ * - before writing, the header row is re-read and compared with the job's
+ *   column snapshot; if a used column was inserted, moved, renamed or removed
+ *   the job pauses without writing until the user confirms a new mapping;
  * - LinkedIn rows are always manual: the page is opened and the user types
  *   the values (no automated reading of profiles);
  * - after an interruption the job is paused, never resumed by itself.
@@ -195,8 +199,19 @@ export class TableJobRunner {
         return;
       }
       this.addLog(job, 'Resumed.');
+      if (job.setupPending) {
+        await this.beginRunning(job);
+        return;
+      }
       const cur = job.current;
       if (cur?.manual) {
+        if (cur.manualValues) {
+          // Values typed before a column change was detected: write them now, under the confirmed mapping.
+          job.status = 'running';
+          await this.finishRow(job, cur.row, cur.manualValues, true);
+          if (job.status === 'running') await this.advance(job);
+          return;
+        }
         job.status = 'awaiting_user';
         return;
       }
@@ -259,7 +274,13 @@ export class TableJobRunner {
       if (job.status !== 'awaiting_user' || !m) throw new AgentError('INVALID_STATE', 'This job is not waiting for manual input.');
       job.status = 'running';
       if (input.skip) {
-        await this.writeStatus(job, m.row, 'skipped: by user');
+        try {
+          await this.writeStatus(job, m.row, 'skipped: by user');
+        } catch (e) {
+          job.status = 'awaiting_user';
+          if (e instanceof AgentError && e.code === 'COLUMNS_CHANGED') this.pauseWithError(job, e);
+          throw e;
+        }
         job.rows[m.row] = { outcome: 'skipped', note: 'skipped by user', at: this.now() };
         job.stats.skipped++;
         this.addLog(job, 'Skipped by user.', m.row);
@@ -275,6 +296,38 @@ export class TableJobRunner {
         await this.finishRow(job, m.row, values, true);
       }
       if (job.status === 'running') await this.advance(job);
+    });
+  }
+
+  /**
+   * Confirms a new column mapping after drift: `remap` moves bindings
+   * (`var:<variable>`, `status`, `url`, `dedupe`) to new columns. Roles and
+   * variables never change. The job stays paused; Resume checks the headers
+   * again before any write.
+   */
+  async remapColumns(id: string, remap: ColumnRemap): Promise<JobRecord> {
+    return this.withJob(id, async (job) => {
+      if (job.status !== 'paused') throw new AgentError('INVALID_STATE', 'Pause the job before changing its columns.');
+      const keys = new Set(jobBindings(job).map((b) => b.key));
+      for (const [k, v] of Object.entries(remap)) {
+        if (!keys.has(k)) throw new AgentError('INVALID_ACTION', `Unknown column binding "${k}".`);
+        if (!Number.isInteger(v) || v < 1 || v > MAX_TABLE_COLS) throw new AgentError('INVALID_ACTION', `Invalid column ${v}.`);
+      }
+      const source = await this.d.openSource(job.config.source);
+      const current = (await source.readRow(job.config.headerRow, MAX_TABLE_COLS)).map((h) => h.trim());
+      const next = applyRemap(job, remap, current);
+      const written = [...next.columns.filter((c) => c.role !== 'ignore').map((c) => c.index), next.statusColumn];
+      if (new Set(written).size !== written.length) throw new AgentError('INVALID_ACTION', 'Two input, output or status bindings point at the same column.');
+      const width = Math.max(...current.map((h, i) => (h ? i + 1 : 0)), 1);
+      job.config = { ...job.config, ...next };
+      job.headers = Array.from({ length: Math.max(width, next.statusColumn) }, (_, i) => current[i] ?? '');
+      // A status column whose header is not written yet expects the header the job will write.
+      if (!job.headers[next.statusColumn - 1]) job.headers[next.statusColumn - 1] = STATUS_HEADER;
+      job.lastCol = Math.max(...written, next.urlColumn ?? 0, next.dedupeColumn ?? 0, job.headers.length);
+      delete job.columnDrift;
+      delete job.error;
+      const moved = Object.entries(remap).map(([k, v]) => `${k.replace(/^var:/, '')} → column ${v}`);
+      this.addLog(job, `Column mapping confirmed${moved.length ? `: ${moved.join(', ')}` : ' (unchanged)'}. Press Resume to continue.`);
     });
   }
 
@@ -397,12 +450,19 @@ export class TableJobRunner {
     const source = await this.d.openSource(job.config.source);
     const writes: CellWrite[] = [];
     const statusCol = job.config.statusColumn;
-    const header = (await source.readRow(job.config.headerRow, statusCol))[statusCol - 1] ?? '';
-    if (!header.trim()) writes.push({ row: job.config.headerRow, col: statusCol, value: STATUS_HEADER });
-    for (const [row, st] of Object.entries(job.rows)) {
-      if (st.outcome === 'skipped' && st.note?.startsWith('duplicate')) writes.push({ row: Number(row), col: statusCol, value: `skipped: ${st.note}` });
+    try {
+      const headerRow = await this.checkColumns(job, source, true);
+      if (!(headerRow[statusCol - 1] ?? '').trim()) writes.push({ row: job.config.headerRow, col: statusCol, value: STATUS_HEADER });
+      for (const [row, st] of Object.entries(job.rows)) {
+        if (st.outcome === 'skipped' && st.note?.startsWith('duplicate')) writes.push({ row: Number(row), col: statusCol, value: `skipped: ${st.note}` });
+      }
+      if (writes.length) await this.writeCells(job, source, writes, 'status', true);
+      delete job.setupPending;
+    } catch (e) {
+      job.setupPending = true;
+      this.pauseWithError(job, e);
+      return;
     }
-    if (writes.length) await this.writeCells(job, source, writes, 'status');
     await this.advance(job);
   }
 
@@ -425,6 +485,8 @@ export class TableJobRunner {
       const row = job.queue[job.cursor]!;
       let values: string[];
       try {
+        // Inputs are read by column index, so the mapping is confirmed before reading as well as before writing.
+        await this.checkColumns(job, source);
         values = await source.readRow(row, job.lastCol);
       } catch (e) {
         this.pauseWithError(job, e);
@@ -441,7 +503,7 @@ export class TableJobRunner {
       const label = `Row ${row}`;
       const linkedIn = this.linkedInUrl(cfg, values);
       try {
-        await this.writeStatus(job, row, 'processing', source);
+        await this.writeStatus(job, row, 'processing', source, true);
       } catch (e) {
         this.pauseWithError(job, e);
         return;
@@ -531,18 +593,20 @@ export class TableJobRunner {
   private async finishRow(job: JobRecord, row: number, values: Record<string, unknown>, manual: boolean): Promise<void> {
     try {
       const source = await this.d.openSource(job.config.source);
+      await this.checkColumns(job, source);
       const before = await source.readRow(row, job.lastCol);
       const plan = planOutputs(job.config.columns, values, before, job.config.overwrite);
       const writes = plan.writes.map((w) => ({ row, col: w.col, value: w.value }));
       if (writes.length) {
-        await this.writeCells(job, source, writes, 'outputs');
+        await this.writeCells(job, source, writes, 'outputs', true);
         // Read back: the row only counts as done if the table really holds the values.
         const after = await source.readRow(row, job.lastCol);
         const wrong = plan.writes.filter((w) => (after[w.col - 1] ?? '') !== w.value).map((w) => w.header);
         if (wrong.length) throw new AgentError('DATA_SOURCE_ERROR', `Written values could not be confirmed for ${wrong.join(', ')}.`);
       }
       const st = rowStatusText(plan, manual);
-      await this.writeStatus(job, row, st.text, source);
+      await this.writeStatus(job, row, st.text, source, true);
+      if (job.current?.manualValues) delete job.current.manualValues;
       job.rows[row] = { outcome: st.outcome === 'review' ? 'review' : manual ? 'manual' : 'done', ...(job.current?.taskId && { taskId: job.current.taskId }), note: st.text, at: this.now() };
       if (st.outcome === 'review') job.stats.review++;
       else job.stats.done++;
@@ -550,8 +614,9 @@ export class TableJobRunner {
       this.addLog(job, `${st.text}${writes.length ? ` (${writes.length} cell(s) written and verified)` : ''}.`, row);
       this.nextRow(job);
     } catch (e) {
-      if (e instanceof AgentError && e.code === 'AUTH_REQUIRED') {
-        // Keep the row current so Resume writes the results once Google is reconnected.
+      if (e instanceof AgentError && (e.code === 'AUTH_REQUIRED' || e.code === 'COLUMNS_CHANGED')) {
+        // Keep the row current so Resume writes the results once Google is reconnected or the columns are confirmed.
+        if (manual && job.current?.manual) job.current.manualValues = values as Record<string, string>;
         this.pauseWithError(job, e);
         return;
       }
@@ -584,13 +649,32 @@ export class TableJobRunner {
     this.addLog(job, `Paused: ${job.error}`);
   }
 
-  private async writeStatus(job: JobRecord, row: number, text: string, source?: TableSource): Promise<void> {
+  private async writeStatus(job: JobRecord, row: number, text: string, source?: TableSource, verified = false): Promise<void> {
     const s = source ?? (await this.d.openSource(job.config.source));
-    await this.writeCells(job, s, [{ row, col: job.config.statusColumn, value: text }], 'status');
+    await this.writeCells(job, s, [{ row, col: job.config.statusColumn, value: text }], 'status', verified);
   }
 
-  /** Every write is audited (location and size, never the values). */
-  private async writeCells(job: JobRecord, source: TableSource, cells: CellWrite[], kind: 'status' | 'outputs'): Promise<void> {
+  /**
+   * Re-reads the header row and compares it with the job's column snapshot.
+   * Throws COLUMNS_CHANGED (and records `job.columnDrift`) when a used column
+   * moved, was renamed or disappeared. Returns the current header row.
+   */
+  private async checkColumns(job: JobRecord, source: TableSource, allowBlankStatus = false): Promise<string[]> {
+    const current = await source.readRow(job.config.headerRow, MAX_TABLE_COLS);
+    const drift = detectColumnDrift(job.headers, jobBindings(job), current, { lastCol: job.lastCol, allowBlankStatus, now: this.now() });
+    if (!drift) {
+      delete job.columnDrift;
+      return current;
+    }
+    job.columnDrift = drift;
+    throw new AgentError('COLUMNS_CHANGED', describeDrift(drift), false, { entries: drift.entries.length });
+  }
+
+  /**
+   * Every write is audited (location and size, never the values). Unless the
+   * caller has just checked them (`verified`), the columns are checked first.
+   */
+  private async writeCells(job: JobRecord, source: TableSource, cells: CellWrite[], kind: 'status' | 'outputs', verified = false): Promise<void> {
     const entry: AuditEntry = {
       timestamp: this.now(),
       executionId: newId('exec_'),
@@ -603,9 +687,10 @@ export class TableJobRunner {
       targetSummary: `${kind === 'status' ? 'Status' : 'Results'} → ${describeSource(source.ref)}`,
     };
     try {
+      if (!verified) await this.checkColumns(job, source);
       await source.write(cells);
     } catch (e) {
-      entry.outcome = 'failure';
+      entry.outcome = e instanceof AgentError && e.code === 'COLUMNS_CHANGED' ? 'blocked' : 'failure';
       entry.errorCode = e instanceof AgentError ? e.code : 'INTERNAL';
       await this.d.audit(entry).catch(() => undefined);
       throw e;

@@ -1,0 +1,332 @@
+/**
+ * Milestone 7: the continuous research loop (see docs/RESEARCH-LOOP.md).
+ *
+ * A ChatGPT conversation (the coordinator) hands out research assignments.
+ * The extension types them into fixed Perplexity and Gemini conversations,
+ * waits for each agent to publish its document to Google Drive, checks the
+ * document in Drive itself, and only then sends "Next" to the coordinator.
+ */
+
+export const LOOP_AGENTS = ['perplexity', 'gemini'] as const;
+export type LoopAgent = (typeof LOOP_AGENTS)[number];
+/** The three chat sessions a loop drives. */
+export type LoopSessionKey = 'coordinator' | LoopAgent;
+export type LoopPlatform = 'chatgpt' | 'perplexity' | 'gemini';
+
+export const SESSION_PLATFORM: Record<LoopSessionKey, LoopPlatform> = { coordinator: 'chatgpt', perplexity: 'perplexity', gemini: 'gemini' };
+export const SESSION_LABEL: Record<LoopSessionKey, string> = { coordinator: 'ChatGPT', perplexity: 'Perplexity', gemini: 'Gemini' };
+
+export interface LoopAgentConfig {
+  /** The persistent conversation the agent's prompts go to. Never replaced by a new chat. */
+  url?: string;
+  role: string;
+  enabled: boolean;
+  /** Where the URL came from: typed by the user (wins) or proposed by the coordinator. */
+  urlSource?: 'user' | 'coordinator';
+}
+
+export interface DriveVerificationSettings {
+  /**
+   * `metadata`: file exists, is not trashed, sits in the folder, is newer than the
+   * assignment and is not empty (drive.metadata.readonly).
+   * `content`: also reads the document text (drive.readonly) and checks its length.
+   */
+  mode: 'metadata' | 'content';
+  /** With `content`: the document must have at least this many characters. */
+  minChars: number;
+  /** How long to keep checking Drive after an agent finished, before asking the user. */
+  publicationTimeoutMs: number;
+}
+
+export interface LoopConfig {
+  projectName: string;
+  description?: string;
+  coordinatorUrl: string;
+  agents: Record<LoopAgent, LoopAgentConfig>;
+  /** Google Drive folder id (parsed from a folder URL or typed). */
+  driveFolderId?: string;
+  driveFolderSource?: 'user' | 'coordinator';
+  documentFormat?: string;
+  workflowInstructions?: string;
+  completionCriteria?: string;
+  verification: DriveVerificationSettings;
+  /** How long an agent may research before it is marked timed out. */
+  researchTimeoutMs: number;
+  /** How long the coordinator may take to answer. */
+  coordinatorTimeoutMs: number;
+}
+
+export type LoopStatus = 'draft' | 'running' | 'paused' | 'awaiting_user' | 'completed' | 'stopped' | 'failed';
+
+/** What the loop is doing, independent of whether it is paused. */
+export type LoopPhase =
+  | 'configured'
+  | 'initializing'
+  | 'confirming_config'
+  | 'checking_sessions'
+  | 'ready'
+  | 'requesting_next'
+  | 'researching'
+  | 'completed';
+
+export interface SessionCheckResult {
+  ok: boolean;
+  at: number;
+  message: string;
+  url?: string;
+}
+
+/** Values the coordinator proposed at initialisation, waiting for the user to accept them. */
+export interface ProposedConfig {
+  perplexityUrl?: string;
+  geminiUrl?: string;
+  driveFolderId?: string;
+  warnings: string[];
+}
+
+export interface LoopProject {
+  id: string;
+  config: LoopConfig;
+  status: LoopStatus;
+  phase: LoopPhase;
+  /** When the one-time initialisation was accepted. */
+  initializedAt?: number;
+  /** Set while the user must accept coordinator-provided URLs or folder. */
+  proposed?: ProposedConfig;
+  sessionChecks: Partial<Record<LoopSessionKey, SessionCheckResult>>;
+  /** Browser tabs the loop uses (ids change after a browser restart; the URL is what counts). */
+  tabs: Partial<Record<LoopSessionKey, number>>;
+  /** The round being worked on (latest). */
+  currentRoundId?: string;
+  /** Coordinator turn waiting for a reply outside a round (initialisation, corrections). */
+  pendingTurnId?: string;
+  /** Automatic corrections asked of the coordinator in the current step. */
+  corrections: number;
+  /** Why the loop waits for the user, when it is not an assignment's own state. */
+  blockedReason?: string;
+  /** Rounds keep going automatically after verification (the loop); off: one round per "Start". */
+  autoContinue: boolean;
+  completion?: { at: number; summary: string; deliverables: string[]; flagged?: string };
+  createdAt: number;
+  updatedAt: number;
+}
+
+/* ------------------------------------------------------------------ */
+/* Chat turns: every message the extension types into a conversation   */
+/* ------------------------------------------------------------------ */
+
+export type TurnKind = 'init' | 'next' | 'correction' | 'research' | 'publication_followup' | 'check';
+
+export type TurnState =
+  /** Not sent. */
+  | 'pending'
+  /** Write-ahead: the extension is typing / clicking Send. After a crash this is checked against the page. */
+  | 'submitting'
+  /** Sent; the reply is awaited. */
+  | 'submitted'
+  | 'replied'
+  /** May or may not have been sent: never re-sent without the user's confirmation. */
+  | 'uncertain'
+  | 'timed_out'
+  | 'failed'
+  /** Sign-in, CAPTCHA, missing permission or a changed conversation: the user must act. */
+  | 'blocked';
+
+export interface TurnBaseline {
+  userCount: number;
+  assistantCount: number;
+}
+
+export interface ChatTurn {
+  id: string;
+  projectId: string;
+  roundId?: string;
+  assignmentId?: string;
+  session: LoopSessionKey;
+  kind: TurnKind;
+  /** The exact text typed into the conversation. */
+  text: string;
+  /** Unique text inside `text` that identifies the message in the conversation (idempotency key). */
+  marker?: string;
+  /** The conversation URL the turn was sent to. */
+  url: string;
+  state: TurnState;
+  attempts: number;
+  baseline?: TurnBaseline;
+  /** Completion detection: hash of the last reply text seen, and since when it is unchanged. */
+  poll?: { hash: string; since: number; length: number };
+  reply?: string;
+  error?: string;
+  /** Why a `blocked` turn waits: sign-in/CAPTCHA/permission, a different conversation, or something else. */
+  blockKind?: 'auth' | 'conversation' | 'other';
+  createdAt: number;
+  submittedAt?: number;
+  repliedAt?: number;
+  deadline?: number;
+  updatedAt: number;
+}
+
+/* ------------------------------------------------------------------ */
+/* Rounds and assignments                                              */
+/* ------------------------------------------------------------------ */
+
+export type RoundState =
+  /** "Next" sent or to be sent; waiting for the coordinator. */
+  | 'requesting'
+  /** The coordinator's reply could not be used; a correction was asked or the user must act. */
+  | 'rejected'
+  | 'dispatching'
+  | 'completed'
+  /** The coordinator declared the research complete. */
+  | 'final'
+  | 'stopped';
+
+export interface LoopRound {
+  id: string;
+  projectId: string;
+  /** Sequence of "Next" requests in this project (1, 2, …). */
+  seq: number;
+  /** The coordinator's research id and round number, once parsed. */
+  researchId?: string;
+  round?: number;
+  state: RoundState;
+  /** Coordinator turns of this round ("Next", then corrections), oldest first. */
+  turnIds: string[];
+  /** The coordinator reply that was accepted (untrusted text, kept for inspection). */
+  coordinatorReply?: string;
+  warnings: string[];
+  error?: string;
+  startedAt: number;
+  finishedAt?: number;
+}
+
+export type AssignmentStatus =
+  | 'pending'
+  | 'prompt_prepared'
+  | 'prompt_submitted'
+  | 'research_in_progress'
+  | 'waiting_for_publication'
+  | 'publication_reported'
+  | 'publication_verified'
+  | 'completed'
+  | 'failed'
+  | 'timed_out'
+  | 'auth_required'
+  | 'manual_intervention';
+
+export const ASSIGNMENT_STATUS_LABEL: Record<AssignmentStatus, string> = {
+  pending: 'Pending',
+  prompt_prepared: 'Prompt prepared',
+  prompt_submitted: 'Prompt submitted',
+  research_in_progress: 'Research in progress',
+  waiting_for_publication: 'Waiting for Drive publication',
+  publication_reported: 'Publication reported',
+  publication_verified: 'Publication verified',
+  completed: 'Completed',
+  failed: 'Failed',
+  timed_out: 'Timed out',
+  auth_required: 'Authentication required',
+  manual_intervention: 'Manual intervention required',
+};
+
+/** What an agent said it published (untrusted until checked in Drive). */
+export interface PublicationReport {
+  researchId?: string;
+  agent?: string;
+  title?: string;
+  url?: string;
+  fileId?: string;
+  status?: string;
+}
+
+export interface VerifiedArtifact {
+  fileId: string;
+  name: string;
+  mimeType: string;
+  webViewLink: string;
+  modifiedTime: string;
+  /** How the file was confirmed: by the extension through the Drive API, or by the user. */
+  method: 'drive_api' | 'user_attested';
+  /** What the content check found. */
+  content: 'checked' | 'metadata_only' | 'not_checked';
+  contentChars?: number;
+  verifiedAt: number;
+}
+
+export interface LoopAssignment {
+  id: string;
+  projectId: string;
+  roundId: string;
+  agent: LoopAgent;
+  order: number;
+  researchId: string;
+  round: number;
+  objective: string;
+  /** The coordinator's prompt, as given. */
+  prompt: string;
+  deliverables: string[];
+  driveFolderId: string;
+  expectedFile: string;
+  completionRequirements: string[];
+  /** Stable per assignment: written into the submitted prompt so a duplicate can be detected. */
+  idempotencyKey: string;
+  status: AssignmentStatus;
+  /** Turns sent to the agent for this assignment (research prompt, then follow-ups). */
+  turnIds: string[];
+  report?: PublicationReport;
+  artifact?: VerifiedArtifact;
+  /** Drive checks made so far and when the next one is due. */
+  verification: { attempts: number; lastAt?: number; nextAt?: number; lastMessage?: string; startedAt?: number };
+  error?: string;
+  createdAt: number;
+  submittedAt?: number;
+  researchDoneAt?: number;
+  completedAt?: number;
+  updatedAt: number;
+}
+
+/* ------------------------------------------------------------------ */
+/* Timeline                                                            */
+/* ------------------------------------------------------------------ */
+
+export type LoopEventLevel = 'info' | 'success' | 'warning' | 'error';
+
+export interface LoopEvent {
+  id: string;
+  projectId: string;
+  at: number;
+  level: LoopEventLevel;
+  message: string;
+  session?: LoopSessionKey;
+  roundId?: string;
+  assignmentId?: string;
+}
+
+export interface LoopProjectDetail {
+  project: LoopProject;
+  rounds: LoopRound[];
+  assignments: LoopAssignment[];
+  turns: ChatTurn[];
+  events: LoopEvent[];
+}
+
+/** What the dashboard shows next to the stored detail. */
+export interface LoopProjectView extends LoopProjectDetail {
+  nextAction: string;
+  drive: { folderId?: string; folderUrl?: string; expected: number; verified: number; missing: string[]; /** Verified documents in every round so far. */ verifiedTotal: number };
+}
+
+/** Input for creating or editing a loop's configuration. */
+export interface LoopConfigInput {
+  projectName: string;
+  description?: string;
+  coordinatorUrl: string;
+  perplexity?: Partial<Pick<LoopAgentConfig, 'url' | 'role' | 'enabled'>>;
+  gemini?: Partial<Pick<LoopAgentConfig, 'url' | 'role' | 'enabled'>>;
+  /** Folder URL or id. */
+  driveFolder?: string;
+  verification?: Partial<DriveVerificationSettings>;
+  researchTimeoutMinutes?: number;
+  coordinatorTimeoutMinutes?: number;
+  autoContinue?: boolean;
+}

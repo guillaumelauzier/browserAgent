@@ -103,7 +103,7 @@ describe.each(repos)('ResearchRepository (%s)', (_name, make) => {
   });
 });
 
-describe('IndexedDB schema v3 upgrade', () => {
+describe('IndexedDB schema upgrade from v2', () => {
   it('adds the research stores and keeps v2 data', async () => {
     const name = `upgrade-${Math.random()}`;
     // Build a version-2 database by hand, as Milestone 3 left it.
@@ -122,7 +122,7 @@ describe('IndexedDB schema v3 upgrade', () => {
     v2.close();
 
     const db = await openDatabase(name);
-    expect(db.version).toBe(3);
+    expect(db.version).toBe(4);
     for (const s of [STORES.researchProjects, STORES.researchRuns, STORES.researchAssignments, STORES.researchResponses, STORES.researchArtifacts]) {
       expect(db.objectStoreNames.contains(s)).toBe(true);
     }

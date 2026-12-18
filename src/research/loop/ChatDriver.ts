@@ -1,0 +1,79 @@
+import type { ContentPort } from '../../browser/content-bridge/ContentBridge';
+import type { NavigationPort } from '../../browser/navigation/NavigationController';
+import type { TabsPort } from '../../browser/tabs/TabManager';
+import { checkDomain } from '../../security/policy/SecurityPolicy';
+import type { ChatInsertResult, ChatInspection, ChatPlatformId, ChatSubmitResult } from '../../shared/types/messages';
+import type { DomainPolicySettings } from '../../shared/types/settings';
+import { AgentError } from '../../shared/types/results';
+import { sameConversation } from './identity';
+
+/** The browser operations the research loop needs, one conversation at a time. */
+export interface ChatDriver {
+  /**
+   * A tab that shows exactly this conversation: the known tab if it still does,
+   * else any open tab on it, else a new background tab. Never opens a new chat;
+   * throws INVALID_STATE when the page lands on a different conversation.
+   */
+  open(url: string, knownTabId?: number): Promise<number>;
+  inspect(tabId: number, platform: ChatPlatformId): Promise<ChatInspection>;
+  insert(tabId: number, platform: ChatPlatformId, text: string): Promise<ChatInsertResult>;
+  submit(tabId: number, platform: ChatPlatformId, expected: string): Promise<ChatSubmitResult>;
+  /** Brings the tab to the front for the user (Open conversation). */
+  show(url: string, knownTabId?: number): Promise<number>;
+}
+
+export interface BrowserChatDriverDeps {
+  tabs: TabsPort;
+  navigation: NavigationPort;
+  content: ContentPort;
+  getDomainPolicy: () => Promise<DomainPolicySettings>;
+  loadTimeoutMs?: number;
+}
+
+/**
+ * ChatDriver over the extension's browser layer (TabManager, NavigationController,
+ * ContentBridge and the content-side ChatPage). Loop tabs are opened in the
+ * background and never become the agent's working tab.
+ */
+export class BrowserChatDriver implements ChatDriver {
+  constructor(private readonly d: BrowserChatDriverDeps) {}
+
+  private async allowed(url: string): Promise<void> {
+    const v = checkDomain(url, await this.d.getDomainPolicy());
+    if (!v.allowed) throw new AgentError('POLICY_BLOCKED', v.reason);
+  }
+
+  async open(url: string, knownTabId?: number): Promise<number> {
+    await this.allowed(url);
+    if (knownTabId !== undefined) {
+      const t = await this.d.tabs.get(knownTabId).catch(() => undefined);
+      if (t && sameConversation(t.url, url)) return t.id;
+    }
+    const existing = (await this.d.tabs.list()).find((t) => sameConversation(t.url, url));
+    if (existing) return existing.id;
+    const opened = await this.d.tabs.open(url, false, { makeWorking: false });
+    const loaded = await this.d.navigation.waitForLoad(opened.id, this.d.loadTimeoutMs ?? 45_000);
+    if (!sameConversation(loaded.url, url)) {
+      throw new AgentError('INVALID_STATE', `The conversation did not open: the page went to ${loaded.url || 'another address'} instead of ${url}.`, false, { url: loaded.url, expected: url, conversationChanged: true });
+    }
+    return opened.id;
+  }
+
+  async show(url: string, knownTabId?: number): Promise<number> {
+    const id = await this.open(url, knownTabId);
+    await this.d.tabs.activate(id);
+    return id;
+  }
+
+  inspect(tabId: number, platform: ChatPlatformId) {
+    return this.d.content.request(tabId, { type: 'chatInspect', platform }, 10_000);
+  }
+
+  insert(tabId: number, platform: ChatPlatformId, text: string) {
+    return this.d.content.request(tabId, { type: 'chatInsert', platform, text }, 20_000);
+  }
+
+  submit(tabId: number, platform: ChatPlatformId, expected: string) {
+    return this.d.content.request(tabId, { type: 'chatSubmit', platform, expected }, 15_000);
+  }
+}

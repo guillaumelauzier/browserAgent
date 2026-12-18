@@ -216,6 +216,13 @@ export interface ResearchAssignment {
   updatedAt: number;
 }
 
+/** Where an answer was obtained, so later relays know which chat holds which context (#23). */
+export interface ResponseVia {
+  transport: SessionTransport;
+  /** Manual relay: the conversation URL configured when the answer was pasted. */
+  conversationUrl?: string;
+}
+
 export interface ResearchResponse {
   id: string;
   projectId: string;
@@ -227,6 +234,8 @@ export interface ResearchResponse {
   citations?: string[];
   usage?: { promptTokens?: number; completionTokens?: number };
   receivedAt: number;
+  /** Missing on answers stored before #23. */
+  via?: ResponseVia;
 }
 
 export interface ResearchArtifact {

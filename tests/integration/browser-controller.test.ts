@@ -67,7 +67,8 @@ describe('BrowserController pipeline', () => {
     });
     const r = await controller.executeAction({ type: 'click', target: { name: 'Send message' } }, { initiator: 'user' });
     expect(r).toMatchObject({ success: false, error: { code: 'APPROVAL_REJECTED' } });
-    expect(content.calls.map((c) => c.type)).toEqual(['resolve']);
+    // The document id is read before asking (for revalidation); nothing is performed.
+    expect(content.calls.map((c) => c.type)).toEqual(['resolve', 'pageInfo']);
     expect(audit.entries[0]!.outcome).toBe('rejected');
   });
 
@@ -152,6 +153,104 @@ describe('BrowserController pipeline', () => {
       throw new Error('disk full');
     };
     const r = await controller.executeAction({ type: 'listTabs' }, { initiator: 'user' });
+    expect(r.success).toBe(true);
+  });
+});
+
+describe('BrowserController: approval expiry and stale target revalidation (#24)', () => {
+  /** Approves every request after running `during` (what happens while the user looks at the prompt). */
+  const approveAfter = (during: () => void) =>
+    approvals.onChange((e) => {
+      if (e.type === 'requested') {
+        queueMicrotask(() => {
+          during();
+          approvals.resolve(e.approval.id, true);
+        });
+      }
+    });
+  const deleteBtn = (p = {}) => element({ name: 'Delete account', ...p });
+  let doc: string;
+  beforeEach(() => {
+    doc = 'doc-1';
+    content.handlers.resolve = () => deleteBtn();
+    content.handlers.pageInfo = () => ({ url: tabs.tabs.get(1)!.url, title: '', readyState: 'complete', documentId: doc });
+  });
+  const click = () => controller.executeAction({ type: 'click', target: { name: 'Delete account' } }, { initiator: 'agent' });
+
+  it('performs an approved action when page, document and element are unchanged (in-page anchor ignored)', async () => {
+    approveAfter(() => (tabs.tabs.get(1)!.url = 'https://example.com/#section'));
+    const r = await click();
+    expect(r.success).toBe(true);
+    expect(content.calls.map((c) => c.type)).toEqual(['resolve', 'pageInfo', 'pageInfo', 'resolve', 'perform']);
+    expect((content.calls[3]!.body as { target: unknown }).target).toEqual({ ref: 'e1' });
+  });
+
+  it('does not perform when the tab navigated while waiting', async () => {
+    approveAfter(() => (tabs.tabs.get(1)!.url = 'https://example.com/other'));
+    const r = await click();
+    expect(r).toMatchObject({ success: false, error: { code: 'APPROVAL_STALE', message: expect.stringMatching(/page changed/) } });
+    expect(content.calls.map((c) => c.type)).not.toContain('perform');
+    expect(audit.entries.at(-1)).toMatchObject({ outcome: 'blocked', errorCode: 'APPROVAL_STALE' });
+    expect(timeline.map((t) => t.phase)).toEqual(['started', 'awaiting_approval', 'blocked']);
+  });
+
+  it('does not perform when the document was reloaded (same URL, refs restart)', async () => {
+    approveAfter(() => (doc = 'doc-2'));
+    const r = await click();
+    expect(r.error).toMatchObject({ code: 'APPROVAL_STALE', message: expect.stringMatching(/reloaded or replaced/) });
+    expect(content.calls.map((c) => c.type)).not.toContain('perform');
+  });
+
+  it('does not perform when the ref now names a different element', async () => {
+    approveAfter(() => (content.handlers.resolve = () => deleteBtn({ name: 'Keep account' })));
+    const r = await click();
+    expect(r.error).toMatchObject({ code: 'APPROVAL_STALE', message: expect.stringMatching(/name: "Delete account" → "Keep account"/) });
+    expect(content.calls.map((c) => c.type)).not.toContain('perform');
+  });
+
+  it('does not perform when the element is gone, hidden, disabled, or the tab was closed', async () => {
+    const cases: [() => void, RegExp][] = [
+      [() => (content.handlers.resolve = () => { throw new AgentError('STALE_REF', 'Element e1 is no longer attached to the page.'); }), /no longer on the page.*no longer attached/],
+      [() => (content.handlers.resolve = () => deleteBtn({ visible: false })), /no longer visible/],
+      [() => (content.handlers.resolve = () => deleteBtn({ disabled: true })), /now disabled/],
+      [() => tabs.tabs.delete(1), /tab was closed/],
+    ];
+    for (const [during, msg] of cases) {
+      content.handlers.resolve = () => deleteBtn();
+      tabs.tabs.set(1, { id: 1, windowId: 1, url: 'https://example.com/', title: 'Example', active: true, status: 'complete', agentControlled: false });
+      content.calls = [];
+      const off = approveAfter(during);
+      const r = await click();
+      off();
+      expect(r.error, String(msg)).toMatchObject({ code: 'APPROVAL_STALE', message: expect.stringMatching(msg) });
+      expect(content.calls.map((c) => c.type)).not.toContain('perform');
+    }
+  });
+
+  it('an approval given after the deadline is a timeout, even if the timer has not fired', async () => {
+    let clock = 1_000;
+    approvals = new ApprovalManager(() => clock);
+    controller = new BrowserController({ tabs, navigation: new FakeNavigation(tabs), content, screenshots: fakeScreenshots, approvals, audit, getSettings: async () => settings, emit: (e) => timeline.push(e) });
+    let accepted: boolean | undefined;
+    approvals.onChange((e) => {
+      if (e.type === 'requested') {
+        queueMicrotask(() => {
+          clock = e.approval.expiresAt; // the worker was suspended past the deadline
+          accepted = approvals.resolve(e.approval.id, true);
+        });
+      }
+    });
+    const r = await click();
+    expect(accepted).toBe(false);
+    expect(r.error).toMatchObject({ code: 'APPROVAL_REJECTED', message: expect.stringMatching(/timed out/) });
+    expect(content.calls.map((c) => c.type)).not.toContain('perform');
+    expect(approvals.list()).toHaveLength(0);
+  });
+
+  it('navigation approvals only need the tab to still exist', async () => {
+    settings.executionMode = 'assisted';
+    approveAfter(() => (tabs.tabs.get(1)!.url = 'https://example.com/moved'));
+    const r = await controller.executeAction({ type: 'navigate', url: 'https://example.org/' }, { initiator: 'agent' });
     expect(r.success).toBe(true);
   });
 });
