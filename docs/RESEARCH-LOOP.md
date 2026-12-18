@@ -100,6 +100,12 @@ id and assignment, not the full prompt again. It is limited to
 `MAX_PUBLICATION_FOLLOWUPS` (2) per assignment; after that only the owner can
 confirm the document or stop the round.
 
+## Security and isolation
+
+See [RESEARCH-LOOP-SECURITY.md](RESEARCH-LOOP-SECURITY.md) (#43) for the
+trust-boundary map, cross-project isolation, audit and log redaction, and the
+adversarial fixtures.
+
 ## Reliability: never send twice by accident
 
 * **Write-ahead.** Every message is a `ChatTurn` stored before anything is

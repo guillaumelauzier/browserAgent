@@ -3,6 +3,7 @@ import { createLogger } from '../../shared/logging/logger';
 import type { ChatInspection } from '../../shared/types/messages';
 import type { ChatDriver } from './ChatDriver';
 import type { PublicationVerifier } from './DriveVerifier';
+import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
 import { deriveOps } from './opsView';
 import { MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
@@ -74,7 +75,7 @@ export interface LoopEngineDeps {
   emit?: (project: LoopProject) => void;
   /** Something needs the user (badge, notification). */
   notify?: (project: LoopProject, message: string) => void;
-  /** Audit trail of every message typed into a conversation (text not recorded). */
+  /** Audit trail of every message typed into a conversation (text not recorded; `url` is redacted to origin + reference). */
   audit?: (entry: { projectId: string; session: LoopSessionKey; kind: TurnKind; url: string; outcome: 'success' | 'failure'; chars: number }) => Promise<void>;
   now?: () => number;
   newId?: () => string;
@@ -150,6 +151,7 @@ export class ResearchLoopEngine {
       updatedAt: t,
     };
     return this.locked(p.id, async () => {
+      await this.assertIsolated(p.id, p.config);
       await this.save(p);
       await this.event(p, 'info', `Project "${p.config.projectName}" configured.`);
       return p;
@@ -162,6 +164,7 @@ export class ResearchLoopEngine {
       if (p.status === 'running') throw new AgentError('INVALID_STATE', 'Pause the loop before changing its configuration.');
       if (p.status === 'completed') throw new AgentError('INVALID_STATE', 'This research is complete.');
       const next = buildConfig(p.config, input);
+      await this.assertIsolated(id, next);
       const detail = (await this.d.repo.detail(id))!;
       // A message in flight belongs to its conversation: that conversation cannot be swapped underneath it.
       for (const key of ['coordinator', ...LOOP_AGENTS] as LoopSessionKey[]) {
@@ -223,6 +226,7 @@ export class ResearchLoopEngine {
       if (p.initializedAt && !opts.reinitialize) throw new AgentError('INVALID_STATE', 'This project is already initialised. Use "Initialize again" to send the setup message again.');
       if (p.phase === 'initializing' && p.pendingTurnId) throw new AgentError('INVALID_STATE', 'The setup message is already being handled.');
       if (p.currentRoundId && (await this.unresolved(p)).length) throw new AgentError('INVALID_STATE', 'Finish or stop the current round before initialising again.');
+      await this.assertIsolated(p.id, p.config);
       const turn = await this.newTurn(p, 'coordinator', 'init', (m) => initPrompt(p.config, m), {});
       p.pendingTurnId = turn.id;
       p.phase = 'initializing';
@@ -256,6 +260,8 @@ export class ResearchLoopEngine {
         p.config.driveFolderId = prop.driveFolderId;
         p.config.driveFolderSource = 'coordinator';
       }
+      // AI-proposed conversations get the same isolation check as typed ones (#43); nothing is saved if it fails.
+      await this.assertIsolated(p.id, p.config);
       delete p.proposed;
       await this.event(p, 'success', 'Configuration from the coordinator accepted.');
       return this.beginSessionCheck(p);
@@ -268,6 +274,7 @@ export class ResearchLoopEngine {
       const p = await this.project(id);
       if (TERMINAL.includes(p.status)) throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
       if (!p.initializedAt) throw new AgentError('INVALID_STATE', 'Initialise the project first.');
+      await this.assertIsolated(p.id, p.config);
       p.status = 'running';
       delete p.blockedReason;
       p.autoRoundsStarted = 0;
@@ -296,6 +303,7 @@ export class ResearchLoopEngine {
     return this.locked(id, async () => {
       const p = await this.project(id);
       if (p.status !== 'paused' && p.status !== 'awaiting_user') throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
+      await this.assertIsolated(p.id, p.config);
       p.status = p.phase === 'confirming_config' ? 'awaiting_user' : 'running';
       delete p.blockedReason;
       // Blocked turns (sign-in, CAPTCHA, changed conversation) are checked again from where they stopped.
@@ -571,6 +579,12 @@ export class ResearchLoopEngine {
     return this.d.chat.show(url, p.tabs[session]);
   }
 
+  /** Refuses a configuration that shares a conversation with another unfinished project (#43). */
+  private async assertIsolated(id: string, config: LoopConfig): Promise<void> {
+    const conflict = conversationConflict(id, config, await this.d.repo.listProjects());
+    if (conflict) throw new AgentError('INVALID_STATE', conflict.message, false, { session: conflict.session });
+  }
+
   /* ================================ operations (#40) ================================ */
 
   /**
@@ -651,7 +665,7 @@ export class ResearchLoopEngine {
   async tick(): Promise<void> {
     for (const p of await this.d.repo.listProjects()) {
       if (p.status !== 'running') continue;
-      await this.advance(p.id).catch((e: unknown) => log.warn('loop step failed', { project: p.id, error: toActionError(e).message }));
+      await this.advance(p.id).catch((e: unknown) => log.warn('loop step failed', { project: p.id, error: redactConversationUrls(toActionError(e).message) }));
     }
   }
 
@@ -687,7 +701,7 @@ export class ResearchLoopEngine {
       }
     } catch (e) {
       const err = toActionError(e);
-      log.warn('loop step error', { project: p.id, error: err.message });
+      log.warn('loop step error', { project: p.id, error: redactConversationUrls(err.message) });
       await this.block(p, `Unexpected problem: ${err.message}`);
     }
     if (p.status === 'running') this.d.schedule?.(this.t.pollIntervalMs);
@@ -1057,7 +1071,9 @@ export class ResearchLoopEngine {
   /** Checks Drive for assignments whose research is done and whose document is not verified yet. */
   private async verifyPending(p: LoopProject, force: boolean): Promise<void> {
     const detail = (await this.d.repo.detail(p.id))!;
-    const claimed = detail.assignments.flatMap((a) => (a.artifact ? [a.artifact.fileId] : []));
+    // One file proves one assignment in one project (#43): other projects' documents never count here.
+    const others = await Promise.all((await this.d.repo.listProjects()).filter((o) => o.id !== p.id).map((o) => this.d.repo.detail(o.id, 0)));
+    const claimed = claimedFiles([detail, ...others.filter((x): x is LoopProjectDetail => !!x)]);
     for (const a of detail.assignments) {
       if (a.artifact || (a.status !== 'waiting_for_publication' && a.status !== 'publication_reported')) continue;
       if (!force && a.verification.nextAt && a.verification.nextAt > this.now()) continue;
@@ -1370,7 +1386,8 @@ export class ResearchLoopEngine {
   }
 
   private async audit(p: LoopProject, turn: ChatTurn, outcome: 'success' | 'failure'): Promise<void> {
-    await this.d.audit?.({ projectId: p.id, session: turn.session, kind: turn.kind, url: turn.url, outcome, chars: turn.text.length }).catch(() => undefined);
+    // The private conversation URL is not written to the audit log (#43): origin and a non-reversible reference only.
+    await this.d.audit?.({ projectId: p.id, session: turn.session, kind: turn.kind, url: redactedConversationUrl(turn.url), outcome, chars: turn.text.length }).catch(() => undefined);
   }
 
   private async event(p: LoopProject, level: LoopEventLevel, message: string, extra: { session?: LoopSessionKey; roundId?: string; assignmentId?: string } = {}): Promise<void> {

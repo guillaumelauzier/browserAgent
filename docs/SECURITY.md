@@ -253,3 +253,7 @@ Assets: user credentials, browser sessions, page contents, screenshots, research
 For each sensitive operation bind approval to the intended action, target, origin and expiry; revalidate before executing. Reject ambiguous targets and stale approvals. Never treat silence or model output as authorization. Verify outcomes independently of model claims. Log identifiers and outcomes, not secrets or sensitive payloads. Establish retention and deletion rules before adding durable learning or screenshot storage. These are requirements for future work, not assertions of existing coverage.
 
 Report vulnerabilities through the [repository security page](https://github.com/guillaumelauzier/browseragent/security); use private reporting if available. Do not disclose exploit details or credentials in public issues. Final security audit remains outstanding.
+
+## Research loop
+
+The research loop's trust boundaries, cross-project isolation and redaction are reviewed in [RESEARCH-LOOP-SECURITY.md](RESEARCH-LOOP-SECURITY.md) (#43).
