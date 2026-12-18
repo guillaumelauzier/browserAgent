@@ -8,6 +8,7 @@ import type { GoogleAuthStatus } from '../../integrations/google-sheets/GoogleAu
 import type { DriveFile, SpreadsheetInfo } from '../../integrations/google-sheets/SheetsClient';
 import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/types';
 import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../jobs/types';
+import type { LoopAgent, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
 import type { PublicationFolder, PublicationFormat, PublishPreview, ResearchArtifact, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView } from '../../research/types';
 
 export type LocalTableSummary = Pick<LocalTableRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'> & { rows: number; columns: number };
@@ -86,7 +87,28 @@ export type UiRequest =
   | { type: 'researchAssignmentSubmit'; id: string; text: string }
   | { type: 'researchAssignmentSkip'; id: string }
   | { type: 'researchAssignmentCancel'; id: string }
-  | { type: 'researchAssignmentRelayText'; id: string };
+  | { type: 'researchAssignmentRelayText'; id: string }
+  | { type: 'loopList' }
+  | { type: 'loopCreate'; input: LoopConfigInput }
+  | { type: 'loopUpdate'; id: string; input: LoopConfigInput }
+  | { type: 'loopGet'; id: string }
+  | { type: 'loopDelete'; id: string }
+  | { type: 'loopInitialize'; id: string; reinitialize?: boolean }
+  | { type: 'loopConfirmConfig'; id: string; accept: boolean }
+  | { type: 'loopStart'; id: string }
+  | { type: 'loopPause'; id: string }
+  | { type: 'loopResume'; id: string }
+  | { type: 'loopStop'; id: string }
+  | { type: 'loopRequestNext'; id: string }
+  | { type: 'loopRetryCoordinator'; id: string; confirmDuplicate?: boolean }
+  | { type: 'loopRetryAgent'; id: string; agent: LoopAgent; confirmDuplicate?: boolean }
+  | { type: 'loopResolveUncertain'; turnId: string; sent: boolean }
+  | { type: 'loopRequestPublication'; assignmentId: string }
+  | { type: 'loopVerifyDrive'; id: string }
+  | { type: 'loopAttest'; assignmentId: string; url: string }
+  | { type: 'loopOpenSession'; id: string; session: LoopSessionKey }
+  | { type: 'loopDriveStatus' }
+  | { type: 'loopDriveConnect'; content?: boolean };
 
 export interface UiResponseMap {
   executeAction: ActionResult;
@@ -155,6 +177,36 @@ export interface UiResponseMap {
   researchAssignmentSkip: ResearchAssignment;
   researchAssignmentCancel: boolean;
   researchAssignmentRelayText: { text: string; openUrl?: string; firstMessage: boolean };
+  loopList: LoopProject[];
+  loopCreate: LoopProject;
+  loopUpdate: LoopProject;
+  loopGet: LoopProjectView;
+  loopDelete: true;
+  loopInitialize: LoopProject;
+  loopConfirmConfig: LoopProject;
+  loopStart: LoopProject;
+  loopPause: LoopProject;
+  loopResume: LoopProject;
+  loopStop: LoopProject;
+  loopRequestNext: LoopProject;
+  loopRetryCoordinator: LoopProject;
+  loopRetryAgent: LoopProject;
+  loopResolveUncertain: LoopProject;
+  loopRequestPublication: LoopProject;
+  loopVerifyDrive: LoopProject;
+  loopAttest: LoopProject;
+  loopOpenSession: true;
+  loopDriveStatus: LoopDriveStatus;
+  loopDriveConnect: LoopDriveStatus;
+}
+
+/** Google Drive access for research-loop verification. */
+export interface LoopDriveStatus {
+  configured: boolean;
+  /** Can read file metadata (drive.metadata.readonly). */
+  metadata: boolean;
+  /** Can read document text (drive.readonly), for content checks. */
+  content: boolean;
 }
 
 export type UiResponse<R extends UiRequest> = UiResponseMap[R['type']];
@@ -198,7 +250,8 @@ export type BackgroundEvent =
   | { type: 'settingsChanged'; settings: Settings }
   | { type: 'task'; task: TaskRecord }
   | { type: 'job'; job: JobRecord }
-  | { type: 'research'; project: ResearchProject };
+  | { type: 'research'; project: ResearchProject }
+  | { type: 'loop'; project: LoopProject };
 
 /* ------------------------------------------------------------------ */
 /* Audit                                                               */
@@ -209,7 +262,7 @@ export interface AuditEntry {
   timestamp: number;
   executionId: string;
   initiator: Initiator;
-  actionType: BrowserAction['type'] | 'tableWrite' | 'publish';
+  actionType: BrowserAction['type'] | 'tableWrite' | 'publish' | 'chatMessage';
   /** Redacted action (typed text replaced by its length). */
   action: Record<string, unknown>;
   origin?: string;

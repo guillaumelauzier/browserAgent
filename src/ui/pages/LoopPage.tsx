@@ -1,0 +1,84 @@
+import { useEffect, useState } from 'react';
+import { useBackground } from '../hooks/useBackground';
+import { Badge, Button, Card, Empty } from '../components/primitives';
+import { LoopConfigForm } from '../components/loop/LoopConfigForm';
+import { LoopDashboard } from '../components/loop/LoopDashboard';
+import { PROJECT_LABEL, PROJECT_TONE } from '../components/research/labels';
+
+/** The continuous research loop (Milestone 7): ChatGPT coordinates, Perplexity and Gemini research and publish to Drive. */
+export function LoopPage() {
+  const { loops, refreshLoops } = useBackground();
+  const [selected, setSelected] = useState<string | null>(null);
+  const [mode, setMode] = useState<'view' | 'create' | 'edit'>('view');
+
+  useEffect(refreshLoops, [refreshLoops]);
+  useEffect(() => {
+    if (selected || mode !== 'view') return;
+    const live = loops.find((p) => p.status === 'awaiting_user') ?? loops.find((p) => p.status === 'running' || p.status === 'paused') ?? loops[0];
+    if (live) setSelected(live.id);
+  }, [loops, selected, mode]);
+
+  const current = loops.find((p) => p.id === selected);
+  return (
+    <div className="page">
+      {mode === 'create' || (mode === 'edit' && current) ? (
+        <LoopConfigForm
+          {...(mode === 'edit' && current && { project: current })}
+          onCancel={() => setMode('view')}
+          onDone={(p) => {
+            setMode('view');
+            setSelected(p.id);
+            refreshLoops();
+          }}
+        />
+      ) : current ? (
+        <LoopDashboard
+          key={current.id}
+          id={current.id}
+          onEdit={() => setMode('edit')}
+          onDeleted={() => {
+            setSelected(null);
+            refreshLoops();
+          }}
+        />
+      ) : (
+        <Empty title="Continuous research loop">
+          A ChatGPT conversation coordinates the research. The extension types each assignment into your Perplexity and Gemini conversations, checks in Google Drive that both published their documents, then asks ChatGPT for the next assignments.
+        </Empty>
+      )}
+      <Card
+        title="Research loops"
+        actions={
+          mode === 'view' && (
+            <Button size="sm" variant="primary" onClick={() => setMode('create')}>
+              New loop
+            </Button>
+          )
+        }
+      >
+        {loops.length === 0 ? (
+          <div className="muted">No research loops yet.</div>
+        ) : (
+          <ul className="task-list">
+            {loops.map((p) => (
+              <li key={p.id} className={`task-row ${p.id === selected ? 'selected' : ''}`}>
+                <button
+                  type="button"
+                  className="task-row-main"
+                  onClick={() => {
+                    setMode('view');
+                    setSelected(p.id);
+                  }}
+                >
+                  <span className="truncate">{p.config.projectName}</span>
+                  <span className="muted small">{new Date(p.createdAt).toLocaleString()}</span>
+                </button>
+                <Badge tone={PROJECT_TONE[p.status]}>{PROJECT_LABEL[p.status]}</Badge>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+    </div>
+  );
+}
