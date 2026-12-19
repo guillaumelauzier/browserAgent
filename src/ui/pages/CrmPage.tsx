@@ -142,6 +142,7 @@ function SheetSetup({ view, busy, run, onView }: { view: CrmView; busy: boolean;
   const [url, setUrl] = useState('');
   const [info, setInfo] = useState<SpreadsheetInfo | null>(null);
   const [sheetId, setSheetId] = useState<number | null>(null);
+  const [newTitle, setNewTitle] = useState('');
   const [days, setDays] = useState(String(view.config.retention.days));
   const [taxonomy, setTaxonomy] = useState(JSON.stringify(view.config.taxonomy, null, 2));
   const s = view.config.sheet;
@@ -166,6 +167,16 @@ function SheetSetup({ view, busy, run, onView }: { view: CrmView; busy: boolean;
           </>
         )}
       </div>
+      {(info || s) && (
+        <div className="row wrap">
+          <Input aria-label="New worksheet name" value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder="Or create a new worksheet…" />
+          <Button size="sm" disabled={busy || !newTitle.trim()} onClick={() => void run(async () => {
+            onView(await request({ type: 'crmCreateWorksheet', title: newTitle, ...(info && url.trim() && { url }) }));
+            setNewTitle('');
+          })}>Create worksheet</Button>
+          <span className="muted small">Adds a worksheet with the mapped header row. An existing name is refused; nothing is overwritten.</span>
+        </div>
+      )}
       <details>
         <summary className="small">Mapping, ICP segments and retention</summary>
         <p className="muted small">
@@ -252,13 +263,14 @@ function ReviewPanel({ item, busy, run, onView }: { item: CrmView['queue'][numbe
 function SyncPanel({ job, busy, run, onJob, hasSheet }: { job: SyncJob | null; busy: boolean; run: Run; onJob: (j: SyncJob) => void; hasSheet: boolean }) {
   const [approved, setApproved] = useState<Record<string, boolean>>({});
   const [overwrite, setOverwrite] = useState<Record<string, boolean>>({});
-  const [formatting, setFormatting] = useState(false);
+ const [formatting, setFormatting] = useState(false);
+  const [addRow, setAddRow] = useState<Record<string, boolean>>({});
   const k = (contactId: string, key: string) => `${contactId}|${key}`;
   const act = (type: 'crmPause' | 'crmResume' | 'crmReconcile' | 'crmCancel') => void run(async () => onJob(await request({ type, jobId: job!.id })));
   return (
     <Card
       title="Sync to sheet"
-      actions={<Button size="sm" disabled={busy || !hasSheet} onClick={() => void run(async () => { setApproved({}); setOverwrite({}); onJob(await request({ type: 'crmPreview' })); })}>Preview changes</Button>}
+      actions={<Button size="sm" disabled={busy || !hasSheet} onClick={() => void run(async () => { setApproved({}); setOverwrite({}); setAddRow({}); onJob(await request({ type: 'crmPreview' })); })}>Preview changes</Button>}
     >
       {!job ? (
         <p className="muted small">Preview shows every proposed change per field. Nothing is written until you approve.</p>
@@ -271,7 +283,7 @@ function SyncPanel({ job, busy, run, onJob, hasSheet }: { job: SyncJob | null; b
           {job.issues.length > 0 && <p className="muted small">{job.issues.length} contact(s) not written: {[...new Set(job.issues.map((i) => i.problem.replace(/_/g, ' ')))].join(', ')}.</p>}
           {job.status === 'awaiting_approval' && (
             <>
-              {job.plans.length === 0 && <p className="muted small">Nothing to change.</p>}
+              {job.plans.length === 0 && !(job.appends ?? []).length && <p className="muted small">Nothing to change.</p>}
               {job.plans.map((p) => (
                 <div key={p.contactId} className="stack small">
                   <div className="small"><b>Row {p.row}</b>{p.formatPreview.length > 0 && <span className="muted"> · formatting: {p.formatPreview.map((f) => `${f.key} ${f.action === 'apply' ? f.color : 'clear'}`).join(', ')}</span>}</div>
@@ -289,12 +301,32 @@ function SyncPanel({ job, busy, run, onJob, hasSheet }: { job: SyncJob | null; b
                   ))}
                 </div>
               ))}
+              {(job.appends ?? []).map((p) => (
+                <div key={p.contactId} className="stack small" data-testid="crm-new-row">
+                  <label className="small">
+                    <input type="checkbox" checked={!!addRow[p.contactId]} onChange={(e) => setAddRow({ ...addRow, [p.contactId]: e.target.checked })} /> <b>New row</b> (not in the sheet) — add it
+                  </label>
+                  {p.changes.map((c) => (
+                    <div key={c.key} className="row wrap small">
+                      {['crmId', 'profileUrl'].includes(c.key) ? (
+                        <span className="muted">{c.key}: “{c.after}” (identifies the row; always written)</span>
+                      ) : (
+                        <label>
+                          <input type="checkbox" disabled={!addRow[p.contactId]} checked={!!approved[k(p.contactId, c.key)]} onChange={(e) => setApproved({ ...approved, [k(p.contactId, c.key)]: e.target.checked })} /> {c.key}: “{c.after}”
+                        </label>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              ))}
               <Toggle checked={formatting} onChange={setFormatting} label="Apply review colours" description="Grey: no contact info confirmed. Red: profile confirmed unavailable. Never for login walls or errors." />
               <div className="row end">
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => act('crmCancel')}>Discard</Button>
                 <Button size="sm" variant="primary" disabled={busy} onClick={() => void run(async () => {
-                  const approvals: FieldApproval[] = job.plans.flatMap((p) => p.changes.filter((c) => approved[k(p.contactId, c.key)]).map((c) => ({ contactId: p.contactId, key: c.key, approved: true, ...(overwrite[k(p.contactId, c.key)] && { allowOverwrite: true }) })));
-                  onJob(await request({ type: 'crmApprove', jobId: job.id, approvals, formatting }));
+                  const append = (job.appends ?? []).filter((p) => addRow[p.contactId]).map((p) => p.contactId);
+                  const rows = [...job.plans, ...(job.appends ?? []).filter((p) => addRow[p.contactId])];
+                  const approvals: FieldApproval[] = rows.flatMap((p) => p.changes.filter((c) => approved[k(p.contactId, c.key)]).map((c) => ({ contactId: p.contactId, key: c.key, approved: true, ...(overwrite[k(p.contactId, c.key)] && { allowOverwrite: true }) })));
+                  onJob(await request({ type: 'crmApprove', jobId: job.id, approvals, formatting, append }));
                 })}>Approve & write</Button>
               </div>
             </>

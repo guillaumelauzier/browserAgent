@@ -15,12 +15,17 @@
  * - uncertain outcomes (timeout, network, 5xx) stop the run and are
  *   reconciled by reading back, never by resending;
  * - background formatting through the same intent/verify cycle;
+ * - new rows for contacts not in the sheet (append): previewed, approved row
+ *   by row, written below the last data row after re-reading the sheet, and
+ *   matched by their identity marker (CRM ID / normalized profile URL) so an
+ *   uncertain append is reconciled by reading back and never duplicated;
  * - pause/resume and a redacted audit trail (counts and outcomes only).
  */
 import { AgentError } from '../shared/types/results';
 import { MAX_TABLE_COLS } from '../integrations/table/types';
 import { describeDrift } from '../jobs/columns';
 import { formatApplied, guardClears, planFormatting, toSheetsRequests, updateOwnership, type FormatOp, type OwnedFormat } from './formatting';
+import { identityKeys } from './identity';
 import { approvedChanges, diffRow, findRow, indexRows, rowHash, type FieldApproval, type FieldChange, type RowPlan } from './plan';
 import { describeSchemaProblem, detectHeaderDrift, lastColumn, resolveSchema, type ColumnIndexes, type CrmSchema } from './schema';
 import { classifyFailure, padCells, type CellValueWrite, type CrmSheetsTransport, type FailureKind } from './transport';
@@ -34,6 +39,24 @@ export interface ContactProposal {
   outcome?: ReviewOutcome;
   /** Proposed cell values; blank values are ignored. */
   values: Partial<Record<CrmColumnKey, string>>;
+  /**
+   * Values used only when the contact is not in the sheet and the owner
+   * approves adding it as a new row: its identity (CRM ID, profile URL) and
+   * name. Ignored for existing rows.
+   */
+  newRow?: Partial<Record<CrmColumnKey, string>>;
+}
+
+/** Columns that identify a new row; always written with an approved new row (the idempotency marker). */
+export const IDENTITY_KEYS: readonly CrmColumnKey[] = ['crmId', 'profileUrl'];
+
+/** A contact that is not in the sheet, offered as a new row (#76). */
+export interface AppendPlan {
+  contactId: string;
+  /** Identity keys the new row will carry; used to find it again (never the row number). */
+  keys: string[];
+  /** Every proposed cell, all `fill` against an empty row. */
+  changes: FieldChange[];
 }
 
 export interface JobPlan extends RowPlan {
@@ -52,10 +75,11 @@ export interface RowResult {
 
 export interface WriteIntent {
   id: string;
-  kind: 'values' | 'format';
+  kind: 'values' | 'format' | 'append';
   status: 'pending' | 'verified' | 'partial' | 'failed' | 'uncertain' | 'reconciled';
   createdAt: number;
-  rows: { contactId: string; row: number; cells: { col: number; key: CrmColumnKey; before: string; after: string }[] }[];
+  /** For `append`: the row each new contact was written to and the identity keys that find it again. */
+  rows: { contactId: string; row: number; keys?: string[]; cells: { col: number; key: CrmColumnKey; before: string; after: string }[] }[];
   formats?: FormatOp[];
   failure?: FailureKind;
 }
@@ -78,6 +102,12 @@ export interface SyncJob {
   approveFormatting: boolean;
   /** Plans [0, cursor) have been attempted. */
   cursor: number;
+  /** Contacts not in the sheet, offered as new rows (absent on jobs stored before #76 append). */
+  appends?: AppendPlan[];
+  /** Contact IDs whose new row the owner approved. */
+  approvedAppends?: string[];
+  /** Appends [0, appendCursor) have been attempted. */
+  appendCursor?: number;
   results: RowResult[];
   intents: WriteIntent[];
   pauseRequested?: boolean;
@@ -93,7 +123,7 @@ export interface CrmJobRepo {
 
 /** Audit event: counts and outcomes only. No IDs, values, URLs or spreadsheet IDs. */
 export interface CrmAuditEvent {
-  kind: 'values' | 'format' | 'reconcile' | 'blocked';
+  kind: 'values' | 'format' | 'append' | 'worksheet' | 'reconcile' | 'blocked';
   rows: number;
   cells: number;
   outcome: 'verified' | 'partial' | 'failed' | 'uncertain' | 'blocked' | 'reconciled';
@@ -145,6 +175,7 @@ export class CrmSyncEngine {
     const owned = await this.d.repo.getOwned();
     const plans: JobPlan[] = [];
     const issues: SyncJob['issues'] = [];
+    const appends: AppendPlan[] = [];
     for (const p of proposals) {
       const hit = findRow(index, p.keys);
       if (hit === 'duplicate') {
@@ -153,6 +184,8 @@ export class CrmSyncEngine {
       }
       if (!hit) {
         issues.push({ contactId: p.contactId, problem: 'missing_row' });
+        const plan = appendPlan(p, indexes);
+        if (plan) appends.push(plan);
         continue;
       }
       const cells = padCells(hit.cells, lastCol);
@@ -178,6 +211,9 @@ export class CrmSyncEngine {
       approvals: [],
       approveFormatting: false,
       cursor: 0,
+      appends,
+      approvedAppends: [],
+      appendCursor: 0,
       results: [],
       intents: [],
     };
@@ -185,11 +221,18 @@ export class CrmSyncEngine {
     return job;
   }
 
-  async approve(jobId: string, approvals: readonly FieldApproval[], opts: { formatting: boolean }): Promise<SyncJob> {
+  /**
+   * Records the owner's approvals. `append` lists the contacts whose new row
+   * may be added; within an approved new row the identity columns are always
+   * written and every other field needs its own field approval.
+   */
+  async approve(jobId: string, approvals: readonly FieldApproval[], opts: { formatting: boolean; append?: readonly string[] }): Promise<SyncJob> {
     const job = await this.mustGet(jobId);
     if (job.status !== 'awaiting_approval') throw new AgentError('INVALID_STATE', 'This sync is not waiting for approval.', false);
     job.approvals = approvals.map((a) => ({ contactId: a.contactId, key: a.key, approved: a.approved === true, ...(a.allowOverwrite === true && { allowOverwrite: true }) }));
     job.approveFormatting = opts.formatting === true;
+    const offered = new Set((job.appends ?? []).map((a) => a.contactId));
+    job.approvedAppends = [...new Set(opts.append ?? [])].filter((id) => offered.has(id));
     job.status = 'ready';
     return this.save(job);
   }
@@ -228,27 +271,43 @@ export class CrmSyncEngine {
     if (job.status !== 'ready') throw new AgentError('INVALID_STATE', `Cannot run a ${job.status} sync.`, false);
     job.status = 'running';
     await this.save(job);
+    const pauseNow = (j: SyncJob) => {
+      if (!j.pauseRequested && !pauseFlags.has(jobId)) return false;
+      pauseFlags.delete(jobId);
+      delete j.pauseRequested;
+      j.status = 'paused';
+      return true;
+    };
     while (job.cursor < job.plans.length) {
       job = await this.mustGet(jobId);
-      if (job.pauseRequested || pauseFlags.has(jobId)) {
-        pauseFlags.delete(jobId);
-        delete job.pauseRequested;
-        job.status = 'paused';
-        return this.save(job);
-      }
+      if (pauseNow(job)) return this.save(job);
       const batch = job.plans.slice(job.cursor, job.cursor + this.batchRows);
       const stop = await this.runBatch(job, batch);
       if (stop) return this.save(job);
       job.cursor += batch.length;
       await this.save(job);
     }
+    // New rows come after every update, so appended rows never shift a planned row.
+    while ((job.appendCursor ?? 0) < (job.appends ?? []).length) {
+      job = await this.mustGet(jobId);
+      if (pauseNow(job)) return this.save(job);
+      const start = job.appendCursor ?? 0;
+      const batch = (job.appends ?? []).slice(start, start + this.batchRows);
+      const stop = await this.runAppendBatch(job, batch);
+      if (stop) return this.save(job);
+      job.appendCursor = start + batch.length;
+      await this.save(job);
+    }
     job.status = 'completed';
     return this.save(job);
   }
 
-  /** Returns true when the run must stop (job status already set). */
-  private async runBatch(job: SyncJob, batch: JobPlan[]): Promise<boolean> {
-    const t = this.d.transport;
+  private get windowRows(): number {
+    return this.d.maxRows ?? 2_000;
+  }
+
+  /** Re-reads the header row; returns true (job blocked) on drift or read failure. */
+  private async headerChanged(job: SyncJob): Promise<boolean> {
     let header: string[];
     try {
       header = await this.readHeader(job.headerRow, job.lastCol);
@@ -256,12 +315,131 @@ export class CrmSyncEngine {
       return this.blockOnRead(job, e);
     }
     const drift = detectHeaderDrift(job.indexes, job.headerSnapshot, header);
-    if (drift) {
-      job.status = 'blocked';
-      job.blockedReason = describeDrift(drift);
-      await this.audit({ kind: 'blocked', rows: 0, cells: 0, outcome: 'blocked' });
+    if (!drift) return false;
+    job.status = 'blocked';
+    job.blockedReason = describeDrift(drift);
+    await this.audit({ kind: 'blocked', rows: 0, cells: 0, outcome: 'blocked' });
+    return true;
+  }
+
+  /**
+   * Adds approved new rows (#76). Before writing: header drift check, a fresh
+   * read of every data row (a contact that is now in the sheet is never added
+   * again) and placement below the last data row read now. The intent, with
+   * each row's identity keys, is persisted before the RAW write; the rows are
+   * then found again by identity and verified.
+   */
+  private async runAppendBatch(job: SyncJob, batch: AppendPlan[]): Promise<boolean> {
+    const approved = new Set(job.approvedAppends ?? []);
+    for (const p of batch) if (!approved.has(p.contactId)) this.result(job, p.contactId, 'skipped', 'New row not approved.');
+    const todo = batch.filter((p) => approved.has(p.contactId));
+    if (!todo.length) return false;
+    if (await this.headerChanged(job)) return true;
+    const t = this.d.transport;
+    const first = job.headerRow + 1;
+    const end = job.headerRow + this.windowRows;
+    let rows: SheetCell[][];
+    try {
+      rows = await t.readRows(first, end, job.lastCol);
+    } catch (e) {
+      return this.blockOnRead(job, e);
+    }
+    const index = indexRows(rows, job.indexes, first);
+    const rowsAppended: WriteIntent['rows'] = [];
+    let next = index.lastDataRow + 1;
+    for (const p of todo) {
+      if (findRow(index, p.keys)) {
+        this.result(job, p.contactId, 'skipped', 'Already in the sheet; not added again.');
+        continue;
+      }
+      if (next > end) {
+        job.status = 'blocked';
+        job.blockedReason = `The sheet has more rows than the CRM reads (${this.windowRows}); new rows were not added.`;
+        await this.audit({ kind: 'blocked', rows: 0, cells: 0, outcome: 'blocked' });
+        return true;
+      }
+      const cells = p.changes.filter((c) => IDENTITY_KEYS.includes(c.key) || job.approvals.some((a) => a.contactId === p.contactId && a.key === c.key && a.approved));
+      rowsAppended.push({ contactId: p.contactId, row: next++, keys: p.keys, cells: cells.map((c) => ({ col: c.column, key: c.key, before: '', after: c.after })) });
+    }
+    if (!rowsAppended.length) return false;
+    const lastRow = rowsAppended[rowsAppended.length - 1]!.row;
+    if (t.ensureRows) {
+      try {
+        await t.ensureRows(lastRow);
+      } catch (e) {
+        const f = classifyFailure(e);
+        job.status = 'blocked';
+        job.blockedReason = f.kind === 'permission_denied' ? 'Google denied write access to this sheet. Nothing was written.' : 'Could not make room for the new rows. No values were written.';
+        await this.audit({ kind: 'blocked', rows: 0, cells: 0, outcome: 'blocked', failure: f.kind });
+        return true;
+      }
+    }
+    const intent: WriteIntent = { id: this.d.newId(), kind: 'append', status: 'pending', createdAt: this.d.now(), rows: rowsAppended };
+    job.intents.push(intent);
+    await this.save(job); // intent (with identity markers) persisted before the write
+    const writes: CellValueWrite[] = rowsAppended.flatMap((r) => r.cells.map((c) => ({ row: r.row, col: c.col, value: c.after })));
+    try {
+      await t.writeValues(writes);
+    } catch (e) {
+      const f = classifyFailure(e);
+      intent.failure = f.kind;
+      if (f.definite) {
+        intent.status = 'failed';
+        for (const r of rowsAppended) this.result(job, r.contactId, 'failed', f.kind);
+        job.status = 'blocked';
+        job.blockedReason = f.kind === 'permission_denied' ? 'Google denied write access to this sheet. No rows were added.' : `Adding rows was refused (${f.kind}). No rows were added.`;
+      } else {
+        intent.status = 'uncertain';
+        for (const r of rowsAppended) this.result(job, r.contactId, 'uncertain', 'Outcome unknown; reconcile before continuing (nothing is resent).');
+        job.status = 'needs_reconciliation';
+      }
+      await this.audit({ kind: 'append', rows: rowsAppended.length, cells: writes.length, outcome: f.definite ? 'failed' : 'uncertain', failure: f.kind });
       return true;
     }
+    let after: SheetCell[][];
+    try {
+      after = await t.readRows(first, end, job.lastCol);
+    } catch {
+      intent.status = 'uncertain';
+      job.status = 'needs_reconciliation';
+      await this.audit({ kind: 'append', rows: rowsAppended.length, cells: writes.length, outcome: 'uncertain', failure: 'uncertain' });
+      return true;
+    }
+    const ok = this.verifyAppends(job, rowsAppended, after, first);
+    intent.status = ok === rowsAppended.length ? 'verified' : 'partial';
+    await this.audit({ kind: 'append', rows: rowsAppended.length, cells: writes.length, outcome: intent.status === 'verified' ? 'verified' : 'partial' });
+    return false;
+  }
+
+  /**
+   * Finds each new row again by its identity keys (not its row number) and
+   * checks its values. Returns the verified count.
+   */
+  private verifyAppends(job: SyncJob, rows: WriteIntent['rows'], read: SheetCell[][], first: number): number {
+    const index = indexRows(read, job.indexes, first);
+    let ok = 0;
+    for (const r of rows) {
+      const hit = findRow(index, r.keys ?? []);
+      if (hit === 'duplicate') this.result(job, r.contactId, 'conflict', 'More than one row now carries this contact; check the sheet.');
+      else if (hit) {
+        const cells = padCells(hit.cells, job.lastCol);
+        if (r.cells.every((c) => sameText(cells[c.col - 1]?.value ?? '', c.after))) {
+          ok++;
+          this.result(job, r.contactId, 'verified', `Added as row ${hit.row}.`);
+        } else this.result(job, r.contactId, 'conflict', 'The new row reads back with different values.');
+      } else {
+        const target = padCells(read[r.row - first], job.lastCol);
+        if (target.every((c) => !c.value.trim())) this.result(job, r.contactId, 'not_applied', 'The row was not added; approve again in a new preview to retry.');
+        else this.result(job, r.contactId, 'conflict', 'The target row holds something else; nothing was overwritten.');
+      }
+    }
+    return ok;
+  }
+
+  /** Returns true when the run must stop (job status already set). */
+  private async runBatch(job: SyncJob, batch: JobPlan[]): Promise<boolean> {
+    const t = this.d.transport;
+    if (await this.headerChanged(job)) return true;
     const from = batch[0]!.row;
     const to = batch[batch.length - 1]!.row;
     let current: SheetCell[][];
@@ -398,7 +576,15 @@ export class CrmSyncEngine {
     const job = await this.mustGet(jobId);
     const open = job.intents.filter((i) => i.status === 'pending' || i.status === 'uncertain');
     let owned = await this.d.repo.getOwned();
+    const first = job.headerRow + 1;
     for (const intent of open) {
+      if (intent.kind === 'append') {
+        const read = await this.d.transport.readRows(first, job.headerRow + this.windowRows, job.lastCol);
+        this.verifyAppends(job, intent.rows, read, first);
+        intent.status = 'reconciled';
+        await this.audit({ kind: 'reconcile', rows: intent.rows.length, cells: intent.rows.reduce((n, r) => n + r.cells.length, 0), outcome: 'reconciled' });
+        continue;
+      }
       const rows = intent.kind === 'values' ? intent.rows.map((r) => r.row) : (intent.formats ?? []).map((f) => f.row);
       if (!rows.length) {
         intent.status = 'reconciled';
@@ -421,9 +607,18 @@ export class CrmSyncEngine {
     await this.d.repo.putOwned(owned);
     if (job.status === 'needs_reconciliation' || job.status === 'running') {
       // The interrupted batch is done (verified, not applied or conflict); the next run starts after it.
-      const lastRow = Math.max(0, ...open.flatMap((i) => (i.kind === 'values' ? i.rows.map((r) => r.row) : (i.formats ?? []).map((f) => f.row))));
+      const updates = open.filter((i) => i.kind !== 'append');
+      const lastRow = Math.max(0, ...updates.flatMap((i) => (i.kind === 'values' ? i.rows.map((r) => r.row) : (i.formats ?? []).map((f) => f.row))));
       while (job.cursor < job.plans.length && job.plans[job.cursor]!.row <= lastRow) job.cursor++;
-      job.status = job.cursor < job.plans.length ? 'paused' : 'completed';
+      const appends = job.appends ?? [];
+      const appended = new Set(open.filter((i) => i.kind === 'append').flatMap((i) => i.rows.map((r) => r.contactId)));
+      if (appended.size) {
+        // Appends only run once every update was attempted.
+        job.cursor = job.plans.length;
+        const lastIdx = Math.max(...appends.map((a, i) => (appended.has(a.contactId) ? i : -1)));
+        job.appendCursor = Math.max(job.appendCursor ?? 0, lastIdx + 1);
+      }
+      job.status = job.cursor < job.plans.length || (job.appendCursor ?? 0) < appends.length ? 'paused' : 'completed';
     }
     return this.save(job);
   }
@@ -463,4 +658,19 @@ export class CrmSyncEngine {
     await this.d.repo.putJob(job);
     return job;
   }
+}
+
+/**
+ * New-row plan for a contact the sheet does not have, or undefined when the
+ * row could not be found again afterwards (no mapped identity column carries
+ * one of the contact's keys). Blank values are left out; nothing is guessed.
+ */
+export function appendPlan(p: ContactProposal, indexes: ColumnIndexes): AppendPlan | undefined {
+  const merged: Partial<Record<CrmColumnKey, string>> = { ...p.newRow, ...p.values };
+  for (const k of IDENTITY_KEYS) if (p.newRow?.[k]) merged[k] = p.newRow[k];
+  const changes = diffRow([], indexes, merged);
+  const value = (k: CrmColumnKey) => changes.find((c) => c.key === k)?.after;
+  const marker = identityKeys(value('crmId'), value('profileUrl'));
+  if (!marker.length || !marker.every((k) => p.keys.includes(k))) return undefined;
+  return { contactId: p.contactId, keys: marker, changes };
 }

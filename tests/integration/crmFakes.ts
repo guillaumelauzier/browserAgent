@@ -1,12 +1,11 @@
 /** In-memory worksheet for CRM tests. Synthetic data only; no network. */
 import { AgentError } from '../../src/shared/types/results';
-import type { CellValueWrite, CrmSheetsTransport } from '../../src/crm/transport';
+import type { CellValueWrite, CrmSheetRef, CrmSheetsTransport, CrmWorkbook } from '../../src/crm/transport';
 import type { Rgb, SheetCell } from '../../src/crm/types';
 
 type Fault = 'permission' | 'timeout_not_applied' | 'timeout_applied' | 'rate_limited';
 
 export class FakeSheet implements CrmSheetsTransport {
-  readonly sheetId = 7;
   cells: SheetCell[][];
   /** Calls made, for assertions (no values, just kinds). */
   log: string[] = [];
@@ -19,7 +18,10 @@ export class FakeSheet implements CrmSheetsTransport {
   /** Writes silently ignored (sheet protections) for these rows. */
   ignoreRows = new Set<number>();
 
-  constructor(rows: (string | SheetCell)[][]) {
+  constructor(
+    rows: (string | SheetCell)[][],
+    readonly sheetId = 7,
+  ) {
     this.cells = rows.map((r) => r.map((c) => (typeof c === 'string' ? { value: c } : { ...c })));
   }
 
@@ -94,4 +96,49 @@ export function syntheticCrm(): FakeSheet {
     ['C-003', 'Cy Placeholder', 'linkedin.com/in/cy-placeholder', 'Placeholder Inc', 'CFO', '', '', '', '', '', '', '', '', '', ''],
     ['', 'Dee Fixture', 'https://www.linkedin.com/in/dee-fixture', 'Fixture GmbH', 'VP Sales', 'Berlin, DE', '', '', '', 'Fintech', '', '', '', '', ''],
   ]);
+}
+
+type AddFault = 'permission' | 'timeout_applied' | 'timeout_not_applied';
+
+/** In-memory spreadsheet holding several FakeSheets, for new-worksheet tests. */
+export class FakeWorkbook implements CrmWorkbook {
+  sheets = new Map<number, { title: string; sheet: FakeSheet }>();
+  log: string[] = [];
+  nextAddFault?: AddFault;
+  denyList = false;
+
+  constructor(initial: { sheetId: number; title: string; sheet: FakeSheet }[]) {
+    for (const s of initial) this.sheets.set(s.sheetId, { title: s.title, sheet: s.sheet });
+  }
+
+  async listSheets(): Promise<{ sheetId: number; title: string }[]> {
+    this.log.push('list');
+    if (this.denyList) throw new AgentError('TIMEOUT', 'Google Sheets did not respond in time.', true);
+    return [...this.sheets].map(([sheetId, s]) => ({ sheetId, title: s.title }));
+  }
+
+  async addSheet(req: { sheetId: number; title: string; headerRow: number; headers: readonly string[] }): Promise<void> {
+    this.log.push('addSheet');
+    const f = this.nextAddFault;
+    this.nextAddFault = undefined;
+    if (f === 'permission') throw FakeSheet.denied();
+    const apply = () => {
+      // Google rejects a taken title or ID (400) and applies nothing.
+      if (this.sheets.has(req.sheetId) || [...this.sheets.values()].some((s) => s.title.toLowerCase() === req.title.toLowerCase())) {
+        throw new AgentError('DATA_SOURCE_ERROR', 'Google Sheets error 400: already exists', false, { status: 400 });
+      }
+      const rows: string[][] = Array.from({ length: req.headerRow - 1 }, () => []);
+      rows.push([...req.headers]);
+      this.sheets.set(req.sheetId, { title: req.title, sheet: new FakeSheet(rows, req.sheetId) });
+    };
+    if (f === 'timeout_not_applied') throw new AgentError('TIMEOUT', 'Google Sheets did not respond in time.', true);
+    apply();
+    if (f === 'timeout_applied') throw new AgentError('TIMEOUT', 'Google Sheets did not respond in time.', true);
+  }
+
+  transport = (ref: CrmSheetRef): CrmSheetsTransport => {
+    const s = this.sheets.get(ref.sheetId);
+    if (!s) throw new Error('unknown sheet');
+    return s.sheet;
+  };
 }
