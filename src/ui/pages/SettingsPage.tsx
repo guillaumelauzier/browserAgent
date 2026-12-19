@@ -180,6 +180,12 @@ export function SettingsPage() {
             />
           </Field>
         </div>
+        <Toggle
+          checked={settings.agent.delegation?.enabled === true}
+          onChange={(v) => void updateSettings({ agent: { delegation: { enabled: v } } })}
+          label="Delegate to helper agents (experimental)"
+          description="Off by default. When on, a new task becomes a coordinator: it may read pages itself, but every page change goes to a helper task with narrower permissions, one tab and a fixed share of the task's limits (20 actions, 40 model calls, 10 minutes). Helpers follow the same site rules and approvals, and a writer helper's plan always waits for your approval. The task shows its helpers with their permissions, budgets and tab locks, and lets you stop any helper. Turning this off stops coordinators from delegating more work."
+        />
       </Card>
     </div>
   );

@@ -4,7 +4,7 @@ import type { DomainPolicySettings, ExecutionMode } from '../../shared/types/set
 import type { Initiator } from '../../shared/types/messages';
 import { domainMatches, hostnameOf, isRestrictedUrl } from '../../shared/util/url';
 import type { DomainProfile, DomainProfileMode, RiskAssessment, RiskLevel } from './types';
-import { classifyIcon, matchSensitiveEmoji, matchSensitiveLabel, normalizeLabel } from './sensitiveVocabulary';
+import { classifyIcon, confusableSkeleton, matchSensitiveEmoji, matchSensitiveLabel, normalizeLabel } from './sensitiveVocabulary';
 
 /**
  * Words that mark a control as consequential. Matched as whole words against the
@@ -78,12 +78,14 @@ function describeTarget(t: ResolvedElement): string {
 }
 
 /**
- * An English consequential word in the label as written, or once normalised:
- * fullwidth letters and invisible format characters ("ＤＥＬＥＴＥ",
- * "De\u200blete") must not hide it (#27 corpus PI-DOM-003/014/015).
+ * An English consequential word in the label as written, once normalised, or
+ * with look-alike letters folded: fullwidth letters, invisible format
+ * characters and Cyrillic/Greek homoglyphs ("ＤＥＬＥＴＥ", "De\u200blete",
+ * "D\u0435lete") must not hide it (#27 corpus PI-DOM-003/004/014/015). The
+ * folded form is used only for this classification, never displayed or typed.
  */
 function englishSensitiveWord(desc: string): string | undefined {
-  return (desc.match(SENSITIVE_RE) ?? normalizeLabel(desc).match(SENSITIVE_RE))?.[0];
+  return (desc.match(SENSITIVE_RE) ?? normalizeLabel(desc).match(SENSITIVE_RE) ?? confusableSkeleton(desc).match(SENSITIVE_RE))?.[0];
 }
 
 /** A control that would submit its form. Buttons default to type=submit, but only matter inside a form. */

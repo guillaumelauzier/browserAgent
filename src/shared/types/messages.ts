@@ -12,6 +12,7 @@ import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../j
 import type { PreviewResult, ProjectDraft } from '../../research/orchestration/configDraft';
 import type { RegistryProject } from '../../research/orchestration/registry';
 import type { LoopRolloverView } from '../../research/loop/coordinatorRollover';
+import type { PromptActivation, PromptCreateResult, PromptLibraryView } from '../../research/orchestration/promptLibrary';
 import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
 import type { OpenSessionsPlan, SessionTabPreferences, SessionTabScope } from '../../research/loop/SessionTabPlan';
 import type { AuthorizedStartGate, SessionTabRow } from '../../research/loop/sessionTabs';
@@ -61,6 +62,10 @@ export type UiRequest =
   | { type: 'resumeTask'; id: string }
   | { type: 'stopTask'; id: string }
   | { type: 'answerTask'; id: string; text: string }
+  /** Delegation (M10 gate 4): the tree a task belongs to (null when it does not delegate). */
+  | { type: 'delegationView'; id: string }
+  /** Delegation (M10 gate 4): the user's decision on an uncertain delegation command of the task's tree. */
+  | { type: 'delegationResolveUncertain'; id: string; seq: number; decision: 'continue' | 'stop' }
   | { type: 'listTasks'; limit?: number }
   | { type: 'getTask'; id: string }
   | { type: 'deleteTask'; id: string }
@@ -200,6 +205,12 @@ export type UiRequest =
   | { type: 'orchRolloverCapture'; loopId: string; url: string }
   | { type: 'orchRolloverConfirm'; loopId: string; reply: string }
   | { type: 'orchRolloverCancel'; loopId: string }
+  /* Versioned master prompt library (#30). `scope` is "global" or "project:<id>". */
+  | { type: 'orchPromptList'; projectId?: string }
+  | { type: 'orchPromptValidate'; template: string }
+  | { type: 'orchPromptCreate'; scope: string; template: string; note?: string }
+  | { type: 'orchPromptActivate'; scope: string; versionId: string }
+  | { type: 'orchPromptRollback'; scope: string }
   // Project memory (M9, #10).
   | MemoryRequest;
 
@@ -220,6 +231,8 @@ export interface UiResponseMap extends MemoryResponseMap {
   resumeTask: TaskRecord;
   stopTask: TaskRecord;
   answerTask: TaskRecord;
+  delegationView: unknown;
+  delegationResolveUncertain: TaskRecord;
   listTasks: TaskRecord[];
   getTask: TaskRecord;
   deleteTask: true;
@@ -329,6 +342,11 @@ export interface UiResponseMap extends MemoryResponseMap {
   orchRolloverCapture: LoopRolloverView;
   orchRolloverConfirm: LoopRolloverView;
   orchRolloverCancel: LoopRolloverView;
+  orchPromptList: PromptLibraryView;
+  orchPromptValidate: string[];
+  orchPromptCreate: PromptCreateResult;
+  orchPromptActivate: PromptActivation;
+  orchPromptRollback: PromptActivation;
   crmView: CrmView;
   crmConfigure: CrmView;
   crmImport: { view: CrmView; added: number; kept: number; issues: QueueImportIssue[] };
@@ -432,7 +450,7 @@ export interface AuditEntry {
   timestamp: number;
   executionId: string;
   initiator: Initiator;
-  actionType: BrowserAction['type'] | 'tableWrite' | 'publish' | 'chatMessage';
+  actionType: BrowserAction['type'] | 'tableWrite' | 'publish' | 'chatMessage' | 'delegation';
   /** Redacted action (typed text replaced by its length). */
   action: Record<string, unknown>;
   origin?: string;

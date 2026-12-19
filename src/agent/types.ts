@@ -118,6 +118,8 @@ export type PendingInput =
       stepKey?: string;
       /** Set when a loop is missing its list: the answer provides it (one item per line) or "skip". */
       listFor?: { variable: string; loopKey: string };
+      /** Delegation (M10 gate 4): an uncertain delegation command; the answer "continue" or "stop" resolves it. */
+      uncertainSeq?: number;
     }
   /** The last action may or may not have run (worker restarted mid-action). */
   | { kind: 'uncertain_resume'; description: string };
@@ -227,6 +229,31 @@ export interface TaskRecord {
   workflowLimits?: WorkflowTaskLimits;
   /** Page loads (navigate, openTab, back, forward, reload) the task dispatched. */
   pageLoads?: number;
+  /** Delegation (M10 gate 4, behind `agent.delegation.enabled`): this task's place in a delegation tree. */
+  delegation?: TaskDelegation;
+}
+
+/**
+ * A task's place in a delegation tree (M10, ADR-014). Set by code only. The
+ * tree's durable log (src/agent/multi) is the authority for grants, budgets
+ * and leases; these fields only link the task records together.
+ */
+export interface TaskDelegation {
+  /** Root (coordinator) task id; also the id of the tree's durable log. */
+  treeId: string;
+  role: 'coordinator' | 'reader' | 'writer';
+  /** For helpers: the task that delegated this one. */
+  parentTaskId?: string;
+  /** Code-assigned label of the delegated work. */
+  label?: string;
+  /** A required reader's failure fails its parent (D2). */
+  required?: boolean;
+  /** Budget reserved for a helper from its parent's ledger (D6); the helper fails when it is used up. */
+  budget?: { actions: number; modelCalls: number; activeMs: number };
+  /** Coordinator: the helper task it is waiting for. */
+  waitingFor?: string;
+  /** Helper: the M8 classification of the failure that ended it. */
+  failure?: { class: string; effect: 'none' | 'possible'; retrySafe: boolean; code: string };
 }
 
 /* ---------------- Decisions ---------------- */
@@ -256,6 +283,8 @@ export interface AgentContext {
   screenshot?: { image: string; url: string; refs: string[]; maskedFields: number; maskedFrames: number; width?: number; height?: number };
   /** Rendered VERIFIED PROJECT MEMORY section (M9, #10); absent unless memory is enabled and has trusted records. */
   memory?: string;
+  /** delegate_task is offered: this task is a coordinator (M10 gate 4, `agent.delegation.enabled`). */
+  delegation?: boolean;
 }
 
 export type AgentDecision =
@@ -270,7 +299,9 @@ export type AgentDecision =
   /** Click a point of the attached screenshot, in its pixels (phase 4.2). Always approved by the user. */
   | { kind: 'point'; x: number; y: number; description: string; reason?: string }
   /** Click text found on screen by local OCR (#3). A position click is always approved by the user. */
-  | { kind: 'text_click'; text: string; reason?: string };
+  | { kind: 'text_click'; text: string; reason?: string }
+  /** Hand a subtask to a helper task (M10 gate 4; coordinators only). */
+  | { kind: 'delegate'; role: 'reader' | 'writer'; instruction: string; required: boolean; reason?: string };
 
 export type RecoveryDecision =
   | { kind: 'retry'; delayMs: number }

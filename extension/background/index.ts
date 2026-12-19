@@ -13,7 +13,9 @@ import { EventHub } from '../../src/background/EventHub';
 import { routeRequest } from '../../src/background/router';
 import { ApprovalManager } from '../../src/security/approval/ApprovalManager';
 import { BrowserSourceReader, chromePageStatus, SourceVerifier } from '../../src/research/SourceVerifier';
-import { IndexedDbAuditLog } from '../../src/security/audit/AuditLog';
+import { IndexedDbAuditLog, redactUrlsInText } from '../../src/security/audit/AuditLog';
+import { DelegationService } from '../../src/agent/multi/DelegationService';
+import { IndexedDbDelegationLogStore, openDelegationDatabase } from '../../src/agent/multi/durableLog';
 import { openDatabase } from '../../src/storage/indexeddb/db';
 import { SettingsStore, chromeLocalArea } from '../../src/storage/settings/SettingsStore';
 import { createLogger } from '../../src/shared/logging/logger';
@@ -182,6 +184,20 @@ const orchestrator = new ExecutionOrchestrator({
   // The agent waits while a workflow run holds the browser (its own steps excepted).
   browserBusy: () => workflowRunner.activeLabel(),
   memory: new TaskMemory({ store: memoryStore, getSettings: () => settings.get() }),
+  // M10 gate 4: used only by tasks started with agent.delegation.enabled; its own database, opened on first use.
+  delegation: new DelegationService({
+    store: () => {
+      let db: Promise<IDBDatabase> | null = null;
+      return new IndexedDbDelegationLogStore(() => (db ??= openDelegationDatabase().catch((e: unknown) => {
+        db = null;
+        throw e;
+      })));
+    },
+    now: () => Date.now(),
+    audit: (entry) => audit.append(entry),
+    memory: memoryStore,
+    redact: redactUrlsInText,
+  }),
 });
 
 /* ---------------- Reusable workflows (Milestone 5) ---------------- */
@@ -258,6 +274,8 @@ const registryStore = new IndexedDbRegistryStore(getDb);
 /** Coordinator rollover (#31): shared by the engine (dispatch freeze) and session tabs (coordinator tab held). */
 const rolloverIntents = new IndexedDbRolloverStore(getDb);
 const rolloverManager = new RolloverManager({ intents: rolloverIntents, registry: registryStore, now: () => Date.now() });
+/** Versioned master prompts (#30): one library for the engine's briefings, the rollover handoff and the side-panel editor. */
+const promptLibrary = new PromptLibrary(new IndexedDbPromptStore(getDb));
 let loopTimer: ReturnType<typeof setTimeout> | undefined;
 let stopKeepAlive: (() => void) | undefined;
 const loopChat = new BrowserChatDriver({ tabs, navigation, content, getDomainPolicy: async () => (await settings.get()).domainPolicy });
@@ -286,7 +304,6 @@ const sessionTabs = new SessionTabService({
   // Linked loops read their researcher pool (active coordinator generation, every researcher) from the registry on every plan.
   listProjects: async () => sessionTabProjectsFor(await loopRepo.listProjects(), { registry: registryStore, rollover: rolloverManager }),
 });
-const loopPrompts = new PromptLibrary(new IndexedDbPromptStore(getDb));
 const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   repo: loopRepo,
   // E2E builds poll the local mock chat pages faster; production keeps the defaults.
@@ -303,7 +320,7 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
     drive: new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] }),
     sheets,
     rollover: rolloverManager,
-    prompts: loopPrompts,
+    prompts: promptLibrary,
     // One holder for this extension: the fencing token, persisted with each assignment, is what survives worker restarts.
     holder: 'research-loop-engine',
   },
@@ -349,7 +366,7 @@ chrome.alarms?.onAlarm.addListener((a) => {
   if (a.name === 'bia-research-loop') void loopEngine.tick().then(updateLoopBadge);
 });
 /** Owner-initiated coordinator rollover of linked loops (#31): the owner creates the new conversation; nothing is automated against ChatGPT. */
-const loopRollover = new LoopRollover({ engine: loopEngine, repo: loopRepo, registry: registryStore, manager: rolloverManager, intents: rolloverIntents, prompts: loopPrompts });
+const loopRollover = new LoopRollover({ engine: loopEngine, repo: loopRepo, registry: registryStore, manager: rolloverManager, intents: rolloverIntents, prompts: promptLibrary });
 // A rollover interrupted by a restart is reconciled (and a committed one adopted) before any loop continues.
 void loopRollover
   .recover()
@@ -419,7 +436,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo, rollover: loopRollover }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
   return true;
 });
 

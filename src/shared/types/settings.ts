@@ -40,6 +40,12 @@ export interface AgentLimits {
   maxTabsPerTask: number;
   /** Minutes a task may spend running (time waiting for the user is not counted); the task pauses when reached. */
   maxTaskMinutes: number;
+  /**
+   * Specialized agent delegation (M10 gate 4, ADR-014). Off unless `enabled`
+   * is literally `true`: then a new task is a coordinator that reads and
+   * hands page changes to helper tasks. Experimental.
+   */
+  delegation?: { enabled: boolean };
 }
 
 /** Project memory (M9, #10). Off by default: nothing is read from or written to memory. */

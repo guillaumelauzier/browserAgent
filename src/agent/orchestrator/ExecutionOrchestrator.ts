@@ -26,6 +26,9 @@ import type { TaskRepository } from './TaskRepository';
 import type { TaskMemoryPort } from '../context/taskMemory';
 import { checkAllowedDomains, checkRunBudget, checkTabAccess, checkWorkflowLimits, PAGE_LOAD_ACTIONS, recordTabResult, tabHolder, visibleTabs } from './taskGuards';
 import { recordAction } from './actionRecord';
+import { DelegationStorageError, classifyHelperError, reportedFailure, type DelegationService } from '../multi/DelegationService';
+import { DelegationRuntime } from './delegationRuntime';
+import type { FailureClassification } from '../recovery/failureTaxonomy';
 import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PlanStep, type TaskRecord, type TaskSpec, type WorkflowTaskLimits } from '../types';
 
 const log = createLogger('orchestrator');
@@ -61,6 +64,12 @@ export interface OrchestratorDeps {
   now?: () => number;
   /** Project memory (M9, #10), behind the opt-in `memory.enabled` setting. Absent: memory is never used. */
   memory?: TaskMemoryPort;
+  /**
+   * Delegation (M10 gate 4), used only for tasks started while
+   * `agent.delegation.enabled` is true (and their helpers). Absent or off:
+   * no delegation tool is offered and its database is never opened.
+   */
+  delegation?: DelegationService;
 }
 
 /** Thrown to unwind the run loop after the task's state was updated (pause, stop, waiting for the user). */
@@ -69,6 +78,20 @@ class Interrupt extends Error {
     super(reason);
   }
 }
+
+/**
+ * Ends a helper task (M10 gate 4) with the M8 classification of the failure
+ * the recovery supervisor met, instead of asking the user: its coordinator
+ * applies ADR-014 D2 to the classification.
+ */
+class HelperFailure extends Error {
+  constructor(readonly classification: FailureClassification) {
+    super(`${classification.message} (${classification.class})`);
+  }
+}
+
+/** Classes that end a helper at once: a possible effect, and policy or approval denials. */
+const HELPER_STOP_CLASSES: readonly FailureClassification['class'][] = ['uncertain_effect', 'policy', 'stale_approval', 'permission', 'user_decision', 'budget'];
 
 interface RunHandle {
   abort: AbortController;
@@ -91,6 +114,9 @@ const MAX_LOOKS_PER_STEP = 3;
  */
 export class ExecutionOrchestrator {
   private readonly handles = new Map<string, RunHandle>();
+  /** Task to launch when a task's run ends (delegation: coordinator → helper → coordinator). */
+  private readonly next = new Map<string, string>();
+  private readonly delegation: DelegationRuntime;
   private readonly listeners = new Set<(task: TaskRecord) => void>();
   private readonly verifier = new ResultVerifier();
   private readonly recovery = new RecoverySupervisor();
@@ -100,6 +126,17 @@ export class ExecutionOrchestrator {
   constructor(private readonly d: OrchestratorDeps) {
     this.now = d.now ?? Date.now;
     this.sleep = d.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    this.delegation = new DelegationRuntime({
+      delegation: d.delegation,
+      repo: d.repo,
+      getSettings: () => d.getSettings(),
+      now: () => this.now(),
+      load: (id) => this.load(id),
+      save: (task) => this.save(task),
+      addLog: (task, kind, text, stepKey) => this.addLog(task, kind, text, stepKey),
+      stop: (id) => this.stop(id),
+      schedule: (after, id) => this.next.set(after, id),
+    });
   }
 
   /* ------------------------------------------------------------ */
@@ -136,6 +173,8 @@ export class ExecutionOrchestrator {
       task.tabId = input.tabId;
       task.ownedTabs = [input.tabId];
     }
+    // M10 gate 4: with delegation on, a new task is a coordinator (ADR-014 D1).
+    if (settings.agent.delegation?.enabled === true && this.d.delegation) task.delegation = { treeId: task.id, role: 'coordinator' };
     await this.save(task);
     this.launch(task.id);
     return task;
@@ -262,6 +301,7 @@ export class ExecutionOrchestrator {
     const task = await this.load(id);
     if (task.status !== 'paused') throw new AgentError('INVALID_STATE', `Cannot resume a task that is ${task.status}.`);
     if (this.handles.size && !this.handles.has(id)) throw new AgentError('INVALID_STATE', 'Another task is running.');
+    await this.delegation.delegationResume(task);
     if (task.inFlight) {
       if (!task.inFlight.idempotent) {
         task.status = 'awaiting_user';
@@ -290,6 +330,8 @@ export class ExecutionOrchestrator {
     if (task.status !== 'awaiting_user' || !pending || pending.kind === 'plan_approval') throw new AgentError('INVALID_STATE', 'This task is not waiting for an answer.');
     const answer = text.trim().slice(0, 4_000);
     if (!answer) throw new AgentError('INVALID_ACTION', 'Answer is empty.');
+    if (pending.kind === 'question' && pending.uncertainSeq !== undefined) return this.delegation.answerUncertain(task, pending.uncertainSeq, answer);
+    await this.delegation.delegationResume(task);
     if (pending.kind === 'uncertain_resume') {
       if (task.inFlight) this.addLog(task, 'user', `Confirmed: continue after "${task.inFlight.summary}" (outcome unknown). ${answer}`);
       this.addLog(task, 'info', 'The outcome of the interrupted action is unknown. Check the page before repeating anything.', task.currentStepKey);
@@ -323,6 +365,8 @@ export class ExecutionOrchestrator {
       h.abort.abort();
       this.d.cancelApprovals();
       await h.done;
+      const stopped = await this.load(id);
+      await this.delegation.stopHelpers(stopped);
       return this.load(id);
     }
     const task = await this.load(id);
@@ -331,6 +375,10 @@ export class ExecutionOrchestrator {
     delete task.pending;
     this.addLog(task, 'info', 'Stopped by user.');
     await this.save(task);
+    if (task.delegation) {
+      await this.delegation.afterDelegatedRun(task);
+      await this.delegation.stopHelpers(task);
+    }
     return task;
   }
 
@@ -349,6 +397,8 @@ export class ExecutionOrchestrator {
 
   /** Called when the service worker starts: tasks that were mid-run are paused, never silently restarted. */
   async recover(): Promise<string[]> {
+    // M10 gate 4: delegation logs are reconciled first, so an uncertain command holds its tasks and leases.
+    await this.delegation.reconcileDelegations();
     const ids: string[] = [];
     for (const task of await this.d.repo.list(200)) {
       if (!ACTIVE_STATUSES.includes(task.status) || this.handles.has(task.id)) continue;
@@ -365,6 +415,21 @@ export class ExecutionOrchestrator {
   /** For tests: resolves when the task's current run finishes. */
   async idle(id: string): Promise<void> {
     await this.handles.get(id)?.done;
+  }
+
+  /** Delegation (M10 gate 4): a task's tree (agents, grants, budgets, leases, uncertain commands); null when it does not delegate. */
+  delegationView(id: string): Promise<unknown> {
+    return this.delegation.view(id);
+  }
+
+  /** Delegation (M10 gate 4): the user's decision on an uncertain delegation command of the task's tree. */
+  resolveDelegationUncertain(id: string, seq: number, decision: 'continue' | 'stop'): Promise<TaskRecord> {
+    return this.delegation.resolveUncertain(id, seq, decision);
+  }
+
+  /** For tests: resolves when no task run is in progress (a delegation tree hands runs over). */
+  async settled(): Promise<void> {
+    while (this.handles.size) await Promise.all([...this.handles.values()].map((h) => h.done.catch(() => undefined)));
   }
 
   /* ------------------------------------------------------------ */
@@ -388,7 +453,14 @@ export class ExecutionOrchestrator {
     if (this.handles.has(id)) return;
     const handle: RunHandle = { abort: new AbortController(), startedAt: this.now(), pause: false, stop: false, done: Promise.resolve() };
     this.handles.set(id, handle);
-    handle.done = this.run(id, handle).finally(() => this.handles.delete(id));
+    handle.done = this.run(id, handle).finally(() => {
+      this.handles.delete(id);
+      const next = this.next.get(id);
+      if (next !== undefined) {
+        this.next.delete(id);
+        this.launch(next);
+      }
+    });
   }
 
   private async run(id: string, h: RunHandle): Promise<void> {
@@ -438,10 +510,16 @@ export class ExecutionOrchestrator {
       this.addLog(task, 'summary', task.summary);
       task.status = 'completed';
       // Kept as an unverified hypothesis only when memory is enabled; never fails the task.
-      await this.d.memory?.recordOutcome(task);
+      // A helper's output reaches memory only through its coordinator's promotion (M10 gate 4).
+      if (!task.delegation?.parentTaskId) await this.d.memory?.recordOutcome(task);
     } catch (err) {
       if (err instanceof Interrupt) {
         // State already updated by whoever interrupted.
+      } else if (err instanceof DelegationStorageError) {
+        // The delegation log could not be saved: nothing continues until it is reopened and reconciled (on Resume).
+        task.status = 'paused';
+        task.error = `${err.message} Press Resume to reconcile it.`;
+        this.addLog(task, 'error', task.error);
       } else if (h.stop) {
         task.status = 'stopped';
         delete task.pending;
@@ -458,12 +536,15 @@ export class ExecutionOrchestrator {
         task.status = 'failed';
         task.error = err instanceof Error ? err.message : String(err);
         this.addLog(task, 'error', task.error);
+        // A helper reports the M8 classification of what ended it (M10 gate 4).
+        if (task.delegation?.parentTaskId) task.delegation.failure = err instanceof HelperFailure ? reportedFailure(err.classification) : classifyHelperError(err);
         log.error('task failed', { id, error: task.error });
       }
     } finally {
       stopKeepAlive();
       task.activeMs = (task.activeMs ?? 0) + Math.max(0, this.now() - h.startedAt);
       await this.save(task).catch((e: unknown) => log.error('final save failed', { error: String(e) }));
+      if (task.delegation) await this.delegation.afterDelegatedRun(task).catch((e: unknown) => log.error('delegation settlement failed', { error: String(e) }));
     }
   }
 
@@ -566,6 +647,8 @@ export class ExecutionOrchestrator {
     const vision = !!this.d.look && (await this.screenshotConsent(settings)).ok && (await this.d.visionCapable?.().catch(() => false)) === true;
     // click_text is offered only with local OCR consent (#3), re-read before each OCR run and resolution.
     const ocr = kind === 'act' && !!this.d.locateText && settings.privacy.allowLocalOcr === true;
+    // delegate_task is offered to coordinators only, while the setting is still on (M10 gate 4).
+    const delegate = kind === 'act' && !!this.d.delegation && task.delegation?.role === 'coordinator' && settings.agent.delegation?.enabled === true;
     let looks = 0;
     let pendingLook: PageLook | undefined;
     // The look attached to the current decision: click_at points refer to it.
@@ -583,6 +666,7 @@ export class ExecutionOrchestrator {
       lookup = elements ? (ref) => elements.find((e) => e.ref === ref) : undefined;
       if (vision) ctx.vision = looks < MAX_LOOKS_PER_STEP;
       if (ocr) ctx.ocr = true;
+      if (delegate) ctx.delegation = true;
       shownLook = undefined;
       if (pendingLook) {
         // The image leaves the browser with this decision: consent revoked (or moved to another provider) since the capture wins.
@@ -656,6 +740,17 @@ export class ExecutionOrchestrator {
           await this.save(task);
           continue;
         }
+        case 'delegate': {
+          if (!delegate) {
+            notes.push('delegate_task is not available now.');
+            continue;
+          }
+          if (decision.reason) this.addLog(task, 'thought', decision.reason, key);
+          const refused = await this.delegation.delegateFrom(task, key, decision);
+          if (refused === undefined) throw new Interrupt('delegated');
+          notes.push(refused);
+          continue;
+        }
         case 'remember':
           task.variables[decision.key] = decision.value;
           this.addLog(task, 'thought', `Remembered ${decision.key} = ${clip(JSON.stringify(decision.value), 200)}`, key);
@@ -721,6 +816,15 @@ export class ExecutionOrchestrator {
             if (overBudget) throw new AgentError('BUDGET_EXCEEDED', overBudget.message, false);
             continue;
           }
+          // M10 gate 4: an agent in a delegation tree acts only within its grant, budget and (for page changes) its tab lease.
+          const delegated = await this.delegation.delegationGate(task, action);
+          if (delegated) {
+            this.addLog(task, 'action', summarizeAction(action), key);
+            task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `REFUSED (${delegated.code}): ${delegated.message}`, outcome: { success: false, verification: 'not_applicable', errorCode: delegated.code } });
+            notes.push(delegated.message);
+            await this.save(task);
+            continue;
+          }
           // Unsafe recovery: the same action again after an attempt whose outcome is unknown. The user decides.
           const unsafe = this.recovery.vet(action, ledger, lookup);
           if (unsafe) {
@@ -742,6 +846,10 @@ export class ExecutionOrchestrator {
               await this.save(task);
             }
             const rec = outcome.decision;
+            // A helper does not ask the user: a possible effect, a denial, or recovery running out ends it with its classification (D2 applies).
+            if (task.delegation?.parentTaskId && outcome.classification && (rec?.kind === 'ask_user' || rec?.kind === 'abort' || HELPER_STOP_CLASSES.includes(outcome.classification.class))) {
+              throw new HelperFailure(outcome.classification);
+            }
             if (!rec) break;
             if (rec.kind === 'retry') {
               this.checkSignals(task, rt.h);
@@ -767,6 +875,13 @@ export class ExecutionOrchestrator {
     // A workflow's budget cannot be raised mid-run: the step fails instead of pausing.
     const wf = checkWorkflowLimits(task);
     if (wf) throw new AgentError('BUDGET_EXCEEDED', wf.message, false);
+    // A helper's budget was reserved from its coordinator's ledger and cannot be raised mid-run: it fails instead of pausing.
+    const delegated = task.delegation?.parentTaskId ? task.delegation.budget : undefined;
+    if (delegated) {
+      const used = { actions: task.stats.actions, modelCalls: task.stats.modelCalls, activeMs: (task.activeMs ?? 0) + Math.max(0, this.now() - h.startedAt) };
+      const dim = (['actions', 'modelCalls', 'activeMs'] as const).find((k) => used[k] >= delegated[k]);
+      if (dim) throw new AgentError('BUDGET_EXCEEDED', `The helper used up its delegated ${dim} budget (${delegated[dim]}).`, false);
+    }
     const settings = current ?? (await this.d.getSettings());
     const over = checkRunBudget(settings.agent, { actions: task.stats.actions, modelCalls: task.stats.modelCalls, activeMs: (task.activeMs ?? 0) + Math.max(0, this.now() - h.startedAt) });
     if (!over) return;
@@ -997,6 +1112,7 @@ interface Runtime {
 }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+
 
 export function describeResult(r: ActionResult): string {
   if (!r.success) return `FAILED (${r.error?.code}): ${r.error?.message ?? ''}`;
