@@ -1,6 +1,6 @@
 # First run: local Ollama and BrowserAgent
 
-This is a supervised development-build smoke test, not production certification. See [DEVELOPMENT.md](DEVELOPMENT.md) for installation and [RELEASE-CERTIFICATION.md](RELEASE-CERTIFICATION.md) for release gates.
+This is a supervised development-build smoke test, not production certification. See [DEVELOPMENT.md](DEVELOPMENT.md) for installation from source, [RELEASE.md](RELEASE.md#installing-a-development-or-candidate-package) for installing a packaged zip, and [RELEASE-CERTIFICATION.md](RELEASE-CERTIFICATION.md) for release gates.
 
 ## Connect local inference
 Start Ollama, run `ollama pull qwen3:8b` and `ollama list`. In Settings > Model provider choose Ollama (local), base URL http://localhost:11434/v1, model qwen3:8b, blank API key, images off. Save and test connection. If origin access is denied, follow the Ollama origin configuration in DEVELOPMENT.md; prefer the specific extension origin. Keep the server local. Grant only the required site permissions and review model data consent.
