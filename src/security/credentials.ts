@@ -85,6 +85,13 @@ const TOKEN_PATTERNS: RegExp[] = [
   /\bxai-[A-Za-z0-9_-]{8,}/g, // xAI
   /\bya29\.[A-Za-z0-9._-]{8,}/g, // Google OAuth access tokens
   /\bAIza[A-Za-z0-9_-]{20,}/g, // Google API keys
+  /\bGOCSPX-[A-Za-z0-9_-]{10,}/g, // Google OAuth client secrets
+  /\bgh[pousr]_[A-Za-z0-9]{30,}/g, // GitHub tokens (personal, OAuth, user, server, refresh)
+  /\bgithub_pat_[A-Za-z0-9_]{30,}/g, // GitHub fine-grained personal access tokens
+  /\b(?:AKIA|ASIA|ABIA|ACCA)[A-Z0-9]{16}\b/g, // AWS access key ids
+  /\baws_secret_access_key\s*[=:]\s*["']?[A-Za-z0-9/+=]{30,}["']?/gi, // AWS secret keys in config text
+  // A PEM private key block; without an END line everything after the header is removed.
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
   /([?&#](?:access_token|api_key|apikey|key|token)=)[^&\s#]+/gi,
 ];
 

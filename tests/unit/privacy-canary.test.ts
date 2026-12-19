@@ -17,8 +17,8 @@ import { scrubSecrets } from '../../src/security/credentials';
 import { redactAction } from '../../src/security/audit/AuditLog';
 
 const CONVERSATIONS = ['chatgpt-conversation', 'gemini-conversation', 'perplexity-thread'].map((k) => CANARIES[k]!);
-/** Credential shapes the extension itself handles (provider keys, Google tokens, bearer headers). */
-const TOKENS = ['bearer-token', 'openai-key', 'anthropic-key', 'provider-key', 'google-api-key', 'google-oauth-token'].map((k) => CANARIES[k]!);
+/** Credential shapes: provider keys, Google tokens and client secrets, bearer headers, GitHub tokens, AWS access keys, PEM private keys. */
+const TOKENS = ['bearer-token', 'openai-key', 'anthropic-key', 'provider-key', 'google-api-key', 'google-oauth-token', 'google-oauth-secret', 'github-token', 'aws-access-key', 'private-key'].map((k) => CANARIES[k]!);
 
 function expectNoLeak(out: string, canaries: readonly string[]) {
   for (const c of canaries) expect(out).not.toContain(c);
