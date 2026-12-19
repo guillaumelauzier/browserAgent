@@ -384,5 +384,11 @@ details > summary { cursor: pointer; }
 .diagnostics-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
 .diagnostics-list li { display: flex; flex-direction: column; gap: 2px; }
 
+/* Project setup wizard (#29, #66). */
+.wizard-step { border: 1px solid var(--border); border-radius: var(--radius-sm); background: transparent; color: var(--text-2); font-size: 12px; padding: 2px 6px; cursor: pointer; }
+.wizard-step.current { border-color: var(--accent); color: var(--text); font-weight: 600; background: var(--accent-soft); }
+.wizard-step:disabled { cursor: default; opacity: 0.6; }
+.wizard-step:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
 /* Private-data export confirmation (#44). */
 .export-warning { border: 1px solid var(--warning); background: var(--warning-soft); border-radius: 6px; padding: 8px; }

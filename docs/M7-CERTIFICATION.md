@@ -59,7 +59,7 @@ Rows marked "existing" point at tests that already proved a part; they are not r
 ### Not covered by fixtures
 
 - A linked researcher-pool **wave in the real extension** (Chromium with mock chat pages): the e2e mock (`tests/e2e/mockChat.mjs`) serves two-agent loops only and has no mock register, so pool waves are certified through the engine with fake pages (rows a1–e1), and the browser-level rows cover tabs, the start gate and the rollover card.
-- The setup wizard (PR #169) is not on main and is not certified here. Automatic rollover (#167) is covered by row e5 on fakes and mock pages only.
+- The setup wizard (#169) is covered by its own unit, component and e2e tests (`tests/e2e/setup-wizard.spec.ts`, mock pages), not by this matrix. Automatic rollover (#167) is covered by row e5 on fakes and mock pages only.
 - Live provider markup, live Drive and Sheets, real Chrome restarts of an installed extension: owner pilot only.
 
 ## What the orchestration-module harness drives (`orchestrationHarness.ts`)

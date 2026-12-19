@@ -2,10 +2,7 @@
 
 Status: owner guide for the M7 research loop with researcher pools, as of main `723d072` (2026-12-19). Everything it describes is **fixture-certified only** (fake chat pages, mock pages, fake Drive and register; see [M7 certification](M7-CERTIFICATION.md)). **Live certification: NOT EXECUTED.** The pilot in [part 2](#part-2-authorized-live-pilot) is how the owner produces that evidence.
 
-One pull request was open when this guide was last updated. Where it changes a step, the guide says so:
-
-- **PR #169**, the project setup wizard. Until it merges, use the **Researcher pools** editor (section 5).
-Automatic coordinator replacement after one approval (PR #167) is merged; section 10 describes both the manual and the automatic path.
+The project setup wizard (#169) and automatic coordinator replacement after one approval (#167) are both on main. Section 5 describes the wizard and the **Researcher pools** editor; section 10 describes both the manual and the automatic rollover.
 
 Every example value here is fictional. Your real conversation links, Drive folder and spreadsheet IDs, master prompts and research history stay in this browser's local storage. Never paste them into GitHub, issues, pull requests, logs or screenshots.
 
@@ -69,7 +66,7 @@ Limits and rules:
 
 ### 5. Create a researcher pool
 
-**With the setup wizard (PR #169, once merged):** Loop page → **Set up a project**. It walks through the links, the master prompt, Drive and the register, a review with the tab preview, then save, link and start. It uses the same registry, prompt library, session tabs and start gate as the steps below.
+**With the setup wizard (#169):** Loop page → **Set up a project**. It walks through the links, the master prompt, Drive and the register, a review with the tab preview, then save, link and start. It uses the same registry, prompt library, session tabs and start gate as the steps below.
 
 **On main today:** Loop page → **Researcher pools** → **New project**.
 

@@ -189,7 +189,7 @@ Status values:
 - **needs live**: the code exists, but the criterion depends on a real provider page or Google API that no fixture can prove; it waits for the owner pilot in [the owner guide](RESEARCH-OWNER-GUIDE.md#part-2-authorized-live-pilot);
 - **not met**: not on main (in-flight PRs are named).
 
-The owner closed #28, #30 and #35 after this reconciliation (2026-12-19); the other issues stay open. At this snapshot #167 (automatic coordinator replacement after one approval, #31) had merged; #169 was open (project setup wizard, #29 and #66).
+The owner closed #28, #30 and #35 after this reconciliation (2026-12-19); the other issues stay open. At this snapshot #167 (automatic coordinator replacement after one approval, #31) had merged; #169 (project setup wizard, #29 and #66) merged after it.
 
 ### #28 Project registry: dynamic pools and coordinator generations
 
@@ -210,13 +210,13 @@ Assessment: Every criterion is met by fixtures, and none depends on a provider p
 | Criterion | Evidence (file / test) | Status |
 |---|---|---|
 | Editor: add/remove/disable rows; provider, stable ID, URL, role, priority, required | `ProjectRegistryEditor.tsx`, `configDraft.ts`; `tests/unit/orchestration-config-draft.test.tsx`; `tests/e2e/project-config.spec.ts` (6 tests) | met by fixtures |
-| Master prompt and Drive/register mappings | Drive folder and register fields in the editor; master prompt per project through the “Master prompts” view (project override scope). Choosing a version inside project setup: setup wizard, **in PR #169** | met by fixtures |
+| Master prompt and Drive/register mappings | Drive folder and register fields in the editor; master prompt per project through the “Master prompts” view (project override scope). Choosing a version inside project setup: setup wizard (#169) | met by fixtures |
 | Bulk JSON import/export with warning; local-only storage | `exportDraftJson`/`importDraftJson`, `EXPORT_WARNING`; e2e “JSON export and import round-trip” | met by fixtures |
 | Validation, roster-diff preview, destructive confirmation; invalid/duplicate/cancel keep prior config | `previewDraft`, `assertConfirmed`; e2e tests “invalid conversation URL…”, “removing an agent is destructive…”, “cancel and back…” | met by fixtures |
 | No fixed four-agent limit | e2e “a new project starts with … four Perplexity and four Gemini rows … and stays expandable” | met by fixtures |
-| Setup wizard (owner request 2026-12-19) | **in PR #169**, not on main | not met |
+| Setup wizard (owner request 2026-12-19) | `src/research/orchestration/setupWizard.ts`, `wizardRoutes.ts`, `SetupWizard.tsx`; `tests/integration/setup-wizard.test.ts`, `tests/unit/setup-wizard-*.test.ts*`, `tests/e2e/setup-wizard.spec.ts` | met by fixtures |
 
-Assessment: The issue's own criteria are met by fixtures. The owner-requested setup wizard is in PR #169 and not yet on main.
+Assessment: The issue's own criteria are met by fixtures. The owner-requested setup wizard (#169) is covered by unit, component and e2e tests on mock pages; live use is not certified.
 
 ### #30 Versioned master prompt library
 

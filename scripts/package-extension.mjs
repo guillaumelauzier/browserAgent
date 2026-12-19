@@ -25,6 +25,15 @@ import { checksumManifest, storeZip } from './release-dry-run.mjs';
 const sha256 = (/** @type {Uint8Array | string} */ b) => createHash('sha256').update(b).digest('hex');
 
 /**
+ * Environment for the packaging build: the caller's environment unchanged, so `npm run package`
+ * embeds exactly what a plain `npm run build` of the same commit embeds.
+ * @param {NodeJS.ProcessEnv} env
+ */
+export function buildEnv(env) {
+  return { ...env };
+}
+
+/**
  * Pure packaging step: the same files (in any order) always give the same zip
  * bytes, checksum manifest and digests.
  * @param {PackageFile[]} files @param {{ name: string, version: string }} meta
@@ -71,11 +80,14 @@ function main(/** @type {string[]} */ argv) {
   const outDir = resolve(root, out);
   const commit = git(root, ['rev-parse', 'HEAD']);
   const dirty = git(root, ['status', '--porcelain', '--untracked-files=no']) !== '';
-  // The build embeds no timestamp today; SOURCE_DATE_EPOCH is set for any tool that honours it.
-  const epoch = process.env.SOURCE_DATE_EPOCH || git(root, ['log', '-1', '--format=%ct']);
+  // The build embeds a build date (scripts/build-info.mjs): SOURCE_DATE_EPOCH when the caller set it,
+  // else the commit time. Do not inject SOURCE_DATE_EPOCH here: the build would then record
+  // dateSource "source-date-epoch" instead of "commit", and the package would differ from a plain
+  // `npm run build` of the same commit (#46 certification re-run).
+  const epoch = process.env.SOURCE_DATE_EPOCH || null;
   if (build) {
     rmSync(distDir, { recursive: true, force: true });
-    const r = spawnSync('npm', ['run', 'build'], { cwd: root, stdio: 'inherit', env: { ...process.env, ...(epoch ? { SOURCE_DATE_EPOCH: epoch } : {}) } });
+    const r = spawnSync('npm', ['run', 'build'], { cwd: root, stdio: 'inherit', env: buildEnv(process.env) });
     if (r.status !== 0) {
       console.error('package-extension: npm run build failed');
       return 1;
