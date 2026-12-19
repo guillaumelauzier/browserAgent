@@ -11,7 +11,8 @@ import type { OpsView } from './opsView';
 import type { DeliveryReportV2 } from '../orchestration/assignmentProtocol';
 import type { DeliveryReceipt as PoolReceipt, FolderBaseline } from '../orchestration/deliveryReceipt';
 import type { RegisterRow } from '../orchestration/registerGate';
-import type { RosterSnapshot } from '../orchestration/registry';
+import type { CoordinatorGeneration, RosterSnapshot } from '../orchestration/registry';
+import type { RolloverIntent } from '../orchestration/rollover';
 import type { AttentionSession } from './sessionAttention';
 import type { AdapterState } from '../orchestration/adapters/types';
 
@@ -128,6 +129,20 @@ export interface LoopProject {
   completion?: { at: number; summary: string; deliverables: string[]; flagged?: string };
   /** What each conversation has been observed to be able to do (#41, see ./capabilities.ts). */
   capabilities?: Partial<Record<LoopSessionKey, Partial<Record<CapabilityKind, CapabilityRecord>>>>;
+  /**
+   * Unlinked loops only (coordinator rollover, #31; see ./localRollover.ts):
+   * the loop is its own coordinator registry. The rollover intent, the active
+   * coordinator generation (1 when absent), the archived coordinator
+   * conversations, the revision the activation's compare-and-set checks, the
+   * generation the loop's messages were moved to, and a rollover proposed
+   * because the coordinator page reported a full conversation.
+   */
+  coordinatorRollover?: RolloverIntent;
+  coordinatorGeneration?: number;
+  coordinatorArchive?: CoordinatorGeneration[];
+  coordinatorRevision?: number;
+  coordinatorAdopted?: number;
+  coordinatorProposal?: { at: number; evidence: string };
   /**
    * Opt-in link to a researcher-pool registry project (see ./orchestrationLink.ts).
    * Absent: the legacy two-agent loop, unchanged.
