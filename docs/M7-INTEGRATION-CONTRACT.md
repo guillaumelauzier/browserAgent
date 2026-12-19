@@ -23,3 +23,25 @@ Do not fork a second orchestration engine. Coordinate shared types and migration
 - Private URLs, master prompts and IDs never appear in public logs, fixtures or exports without explicit local owner action.
 - Crash after send is reconciled, not blindly retried.
 - Record exact tests and candidate SHA; live certification and production release remain NOT EXECUTED until authorized and verified.
+
+## Implementation status (#27–#38, #42, #44, #46)
+
+These modules are typed and tested, under `src/research/orchestration/`, beside the legacy engine:
+
+| Module | Issue |
+|---|---|
+| `registry.ts`, `RegistryStore.ts` | #28 |
+| `configDraft.ts` + `ProjectRegistryEditor.tsx` + `orch*` routes | #29 |
+| `promptLibrary.ts` | #30 |
+| `rollover.ts` | #31 |
+| `adapters/` | #32–#34 |
+| `assignmentProtocol.ts` | #35 |
+| `scheduler.ts`, `leases.ts` | #36 |
+| `deliveryReceipt.ts` | #37 |
+| `registerGate.ts` | #38 |
+| `privacy.ts` + `src/shared/privacy/` | #44 |
+
+- **Storage:** IndexedDB schema v5 adds the local-only stores `orchestrationRegistry`, `orchestrationPrompts` and `orchestrationState`.
+- **IDs:** legacy loops migrate explicitly. The legacy keys `perplexity` and `gemini` become stable researcher IDs.
+- **Still to do:** `ResearchLoopEngine` still drives the fixed two-agent loop. Wiring the scheduler, adapters, receipts and gate into the engine tick is a separate integration step.
+- **Certification:** fixture certification is in docs/M7-CERTIFICATION.md. Live certification is NOT EXECUTED.
