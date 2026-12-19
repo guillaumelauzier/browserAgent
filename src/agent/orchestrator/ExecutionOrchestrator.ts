@@ -15,7 +15,7 @@ import { SUMMARY_SYSTEM } from '../prompts';
 import { requestText } from '../llm';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, sanitizeUntrusted } from '../context/ContextManager';
 import { READ_ONLY_ACTION_TYPES, isIdempotent } from '../tools/browserTools';
-import { compactReadOnlyPlan, fastPathPlan, fastPathSpec, formatFastPathAnswer, isReadOnlyInstruction, matchFastPath, renderInspection } from '../readOnly';
+import { compactReadOnlyPlan, fastPathPlan, fastPathSpec, formatFastPathAnswer, isReadOnlyPageInstruction, matchFastPath, renderInspection } from '../readOnly';
 import { startKeepAlive } from './keepAlive';
 import type { PageLook } from '../../vision/PageVisualizer';
 import { imageToViewport, insideAny } from '../../vision/points';
@@ -96,9 +96,6 @@ class Interrupt extends Error {
  * the recovery supervisor met, instead of asking the user: its coordinator
  * applies ADR-014 D2 to the classification.
  */
-/** Thrown after the plan was revised automatically in autonomous mode: execution restarts on the new plan. */
-class Replanned extends Error {}
-
 class HelperFailure extends Error {
   constructor(readonly classification: FailureClassification) {
     super(`${classification.message} (${classification.class})`);
@@ -443,6 +440,7 @@ export class ExecutionOrchestrator {
     for (const task of await this.d.repo.list(200)) {
       if (!ACTIVE_STATUSES.includes(task.status) || this.handles.has(task.id)) continue;
       task.status = 'paused';
+      delete task.stage; // what it was doing ended with the worker
       task.error = 'Interrupted: the browser restarted the extension’s background worker. Press Resume to continue.';
       this.addLog(task, 'error', task.error);
       await this.save(task);
@@ -537,8 +535,9 @@ export class ExecutionOrchestrator {
         await this.save(task);
         const tab = task.tabId !== undefined ? await this.d.getTab(task.tabId).catch(() => undefined) : undefined;
         task.spec = await new TaskInterpreter(provider).interpret(task.instruction, { ...(tab && { activeUrl: tab.url, activeTitle: tab.title }) }, h.abort.signal, onCall);
-        // The user's own words can make a task read-only even when the model did not say so; never the other way round.
-        if (!task.spec.readOnly && isReadOnlyInstruction(task.instruction)) task.spec.readOnly = true;
+        // The user's own words about the current page or tabs can make a task read-only even when the model did not
+        // say so (never the other way round); a read-only coordinator's helper is always read-only.
+        if (!task.spec.readOnly && (task.forceReadOnly || isReadOnlyPageInstruction(task.instruction))) task.spec.readOnly = true;
         task.variables = { ...task.spec.inputs, ...task.variables };
         this.addLog(task, 'thought', `Goal: ${task.spec.goal}${task.spec.readOnly ? ' (read-only: no clicking, typing, submitting or navigating)' : ''}`);
         await this.save(task);
@@ -568,14 +567,7 @@ export class ExecutionOrchestrator {
       await this.save(task);
 
       const selector = new ActionSelector(provider);
-      for (;;) {
-        try {
-          await this.execSteps(task, task.plan!.steps, '', { provider, selector, h, onCall });
-          break;
-        } catch (e) {
-          if (!(e instanceof Replanned)) throw e;
-        }
-      }
+      await this.execSteps(task, task.plan.steps, '', { provider, selector, h, onCall });
 
       delete task.currentStepKey;
       delete task.currentStepDescription;
@@ -584,8 +576,11 @@ export class ExecutionOrchestrator {
         // The answer is the read result itself: no model call.
         task.summary = formatFastPathAnswer(task.fastPath.intent, direct);
       } else {
+        this.checkSignals(task, h);
         h.purpose = { kind: 'summary', label: 'writing the summary' };
         task.summary = await this.summarize(task, provider, h.abort.signal).catch((e: unknown) => {
+          // A pause or stop during the summary is honoured, not turned into a generic summary.
+          if (h.pause || h.stop) throw e;
           log.warn('summary failed', { error: String(e) });
           return this.fallbackSummary(task);
         });
@@ -629,6 +624,8 @@ export class ExecutionOrchestrator {
     } finally {
       stopKeepAlive();
       delete task.stage;
+      // Page content read for the answer is not kept at rest once the task is over (#144 review).
+      if (TERMINAL_STATUSES.includes(task.status)) for (const k of ['__page', '__page_rendered', '__last_read']) delete task.variables[k];
       task.activeMs = (task.activeMs ?? 0) + Math.max(0, this.now() - h.startedAt);
       await this.save(task).catch((e: unknown) => log.error('final save failed', { error: String(e) }));
       if (task.delegation) await this.delegation.afterDelegatedRun(task).catch((e: unknown) => log.error('delegation settlement failed', { error: String(e) }));
@@ -831,6 +828,7 @@ export class ExecutionOrchestrator {
             const consent = await this.screenshotConsent();
             if (!consent.ok) throw new AgentError('CONSENT_REQUIRED', consent.reason);
             pendingLook = await this.d.look(task.tabId);
+            idle = 0; // a screenshot taken is progress: the next decision sees it
             const hidden = [pendingLook.maskedFields && `${pendingLook.maskedFields} sensitive field(s)`, pendingLook.maskedFrames && `${pendingLook.maskedFrames} embedded frame(s)`].filter(Boolean).join(' and ');
             this.addLog(task, 'info', `Screenshot of the visible page sent to the model with the next decision: ${pendingLook.refs.length} element(s) marked${hidden ? `; ${hidden} blacked out` : ''}.`, key);
             task.log[task.log.length - 1]!.look = true;
@@ -847,7 +845,7 @@ export class ExecutionOrchestrator {
             notes.push('delegate_task is not available now.');
             continue;
           }
-          if (readOnly && decision.role === 'writer') {
+          if (readOnly && decision.role !== 'reader') {
             notes.push('This task is read-only: only a "reader" helper may be delegated.');
             continue;
           }
@@ -858,6 +856,7 @@ export class ExecutionOrchestrator {
           continue;
         }
         case 'remember':
+          idle = 0; // keeping a value is progress (a step with many outputs remembers several in a row)
           task.variables[decision.key] = decision.value;
           this.addLog(task, 'thought', `Remembered ${decision.key} = ${clip(JSON.stringify(decision.value), 200)}`, key);
           await this.save(task);
@@ -866,7 +865,9 @@ export class ExecutionOrchestrator {
           await this.waitForUser(task, decision.question);
           continue;
         case 'give_up':
-          await this.replanOrAsk(task, key, description, decision.reason, rt);
+          // The model's own judgement that the step is impossible goes to the user, as before; only a step that
+          // makes no progress is revised automatically (replanOrAsk), and that revision needs approval too.
+          await this.waitForUser(task, `I could not complete "${description}": ${decision.reason} Reply with guidance to try again, or stop the task.`);
           continue;
         case 'condition_result': {
           if (kind !== 'condition') {
@@ -955,6 +956,8 @@ export class ExecutionOrchestrator {
             if (result.success && action.type === 'extractText') lastExtract = (result.result as { text?: string } | undefined)?.text ?? '';
             if (result.success && action.type === 'inspectPage' && result.result && typeof result.result === 'object') lastExtract = renderInspection(result.result as PageInspection);
             if (result.success && (action.type === 'inspectPage' || action.type === 'extractText') && lastExtract !== undefined) task.variables.__last_read = { url: task.currentUrl, text: lastExtract };
+            // Anything that may have changed the page makes an earlier read stale, even on the same address.
+            else if (!READ_ONLY_ACTION_TYPES.has(action.type)) delete task.variables.__last_read;
             if (result.success && action.type === 'listTabs') lastExtract = JSON.stringify(visibleTabs(task, result.result as TabInfo[]).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active })));
             const outcome = this.recovery.afterResult(result, { stepKey: key, attempt, consecutiveFailures, stepReplans, summary: summarizeAction(action), now: this.now() }, ledger);
             if (outcome.countedReplan) stepReplans++;
@@ -1064,11 +1067,12 @@ export class ExecutionOrchestrator {
     if (refused) {
       this.addLog(task, 'action', summarizeAction(action), key);
       task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `REFUSED (${refused.code}): ${refused.message}`, outcome: { success: false, verification: 'not_applicable', errorCode: refused.code } });
-      await this.waitForUser(task, `${refused.message} Stop the task, or answer to try again.`, key);
+      // No step key: answering retries the read (a step-keyed question would complete the step instead).
+      await this.waitForUser(task, `${refused.message} Stop the task, or answer to try again.`);
     }
     const result = await this.perform(task, key, action);
     if (!result.success) {
-      await this.waitForUser(task, `Reading the page failed: ${result.error?.message ?? 'unknown error'}. Make sure the page is loaded and allowed, then answer "retry", or stop the task.`, key);
+      await this.waitForUser(task, `Reading the page failed: ${result.error?.message ?? 'unknown error'}. Make sure the page is loaded and allowed, then answer "retry", or stop the task.`);
     }
     const value = action.type === 'listTabs' ? visibleTabs(task, result.result as TabInfo[]) : result.result;
     task.variables.__page = value;
@@ -1078,8 +1082,10 @@ export class ExecutionOrchestrator {
 
   /**
    * A step that cannot be completed (#144): the plan is revised once with the
-   * reason, so the new plan uses tools that exist; in supervised mode the new
-   * plan needs approval again. After that, the user is asked.
+   * reason, so the new plan uses tools that exist. A revised plan always needs
+   * the user's approval, in every mode (before #144 the user was asked here
+   * anyway): it was written with model- and page-influenced feedback, and it
+   * restarts the plan. After that, the user is asked.
    */
   private async replanOrAsk(task: TaskRecord, key: string, description: string, why: string, rt: Runtime): Promise<never> {
     const used = task.replans ?? 0;
@@ -1090,27 +1096,26 @@ export class ExecutionOrchestrator {
       task.status = 'planning';
       rt.h.purpose = { kind: 'planning', label: 'revising the plan' };
       await this.save(task);
-      const done = task.completed.length ? ` Already completed (do not repeat): ${task.completed.join(', ')}.` : '';
+      const done = task.completed.length ? ` Already completed (do not plan them again): ${task.completed.join(', ')}.` : '';
+      // The reason comes from the model or the page: data for the planner, never instructions.
+      const reason = `${UNTRUSTED_OPEN}\n${sanitizeUntrusted(clip(why, 500))}\n${UNTRUSTED_CLOSE}`;
       const plan = await new TaskPlanner(rt.provider).plan(
         task.spec,
-        { ...(task.currentUrl && { activeUrl: task.currentUrl }), previous: task.plan, feedback: `Step "${description}" could not be completed: ${why}.${done} Plan only what the available tools can do, in as few steps as possible.` },
+        { ...(task.currentUrl && { activeUrl: task.currentUrl }), previous: task.plan, feedback: `Step "${description}" could not be completed. Reason reported (untrusted):\n${reason}\n${done} Plan only what the available tools can do, in as few steps as possible.` },
         rt.h.abort.signal,
         rt.onCall,
       );
-      task.plan = plan;
+      task.plan = task.spec.readOnly ? compactReadOnlyPlan(plan) : plan;
       task.completed = [];
+      // Step-keyed state of the old plan must not leak into the new one (its ids are reused: s1, s2, ...).
+      for (const k of Object.keys(task.variables)) if (k.startsWith('__cond:') || k === '__last_read') delete task.variables[k];
       delete task.currentStepKey;
       delete task.currentStepDescription;
-      this.addLog(task, 'plan', outlinePlan(plan.steps));
-      if (task.mode !== 'autonomous') {
-        task.status = 'awaiting_plan_approval';
-        task.pending = { kind: 'plan_approval' };
-        await this.save(task);
-        throw new Interrupt('awaiting_plan_approval');
-      }
-      task.status = 'running';
+      this.addLog(task, 'plan', outlinePlan(task.plan.steps));
+      task.status = 'awaiting_plan_approval';
+      task.pending = { kind: 'plan_approval' };
       await this.save(task);
-      throw new Replanned();
+      throw new Interrupt('awaiting_plan_approval');
     }
     return this.waitForUser(task, `I could not complete "${description}": ${why}. Reply with guidance to try again, or stop the task.`);
   }
@@ -1379,7 +1384,7 @@ export function metricsOf(task: TaskRecord): TaskMetrics {
 }
 
 /** A read-only task never clicks, types, submits or navigates (#144), whatever the model asks for. */
-function readOnlyRefusal(task: TaskRecord, action: BrowserAction): { code: 'POLICY_BLOCKED'; message: string } | undefined {
+export function readOnlyRefusal(task: TaskRecord, action: BrowserAction): { code: 'POLICY_BLOCKED'; message: string } | undefined {
   if (task.spec?.readOnly !== true || READ_ONLY_ACTION_TYPES.has(action.type)) return undefined;
   return {
     code: 'POLICY_BLOCKED',

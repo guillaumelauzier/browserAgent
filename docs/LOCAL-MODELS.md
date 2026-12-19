@@ -130,9 +130,12 @@ and keep simple page questions cheap.
 - **Pause and stop.** Pause cancels a pending model request at once (it has no
   effect on pages). Resume continues from the same step. Stop ends the task
   while it waits.
-- **Read-only tasks.** An instruction that only asks to read, inspect, list or
-  summarise, and names nothing that changes a page, makes the task read-only.
-  The interpreter can also flag a task as read-only, but never the reverse.
+- **Read-only tasks.** An instruction about the current page or tabs that only
+  asks to read, inspect, list or summarise, and names nothing that changes a
+  page, makes the task read-only. Other read requests ("find the cheapest
+  hotel") may need navigation, so only the interpreter can flag them, never
+  the reverse. A read-only coordinator delegates only to readers, and its
+  helpers are read-only too.
   A read-only task:
   - is offered only reading tools (`inspect_page`, `extract_text`, `scroll`,
     `wait_for_text`, `list_tabs`);
@@ -157,9 +160,17 @@ and keep simple page questions cheap.
   one. What was read is carried into the next step on the same page.
 - **Steps that do not advance.** The agent does not act on elements the page
   snapshot reports as hidden. An interaction that already failed is not
-  repeated in the same step. After 4 decisions in a row without a browser
-  action, or a `give_up`, the plan is revised once (and needs approval again in
-  supervised mode), then you are asked.
+  repeated in the same step. After 4 decisions in a row with no progress
+  (refused or unavailable actions, rejected `step_done`), the plan is revised
+  once, then you are asked. Remembering values and taking a screenshot count
+  as progress.
+  - The revised plan always needs your approval, in autonomous mode too.
+  - The planner gets the reason as untrusted data.
+  - Old step state, such as condition results and earlier reads, is cleared.
+  - A `give_up` asks you directly, as before.
+- **Freshness and retention.** A page read carries over to the next step only
+  while nothing has acted on the page since. Page content kept for the answer
+  is deleted when the task ends.
 
 Benchmark: `npm run bench:inspect`. It is synthetic: a scripted Qwen3-style
 server and a fixture page.
