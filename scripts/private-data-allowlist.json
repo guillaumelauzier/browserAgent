@@ -1,0 +1,113 @@
+{
+  "$comment": "Exact fictional identifiers already used by synthetic tests (#44). Each entry must be a made-up value with a reason; never add a real URL or id. Matching is exact (captured id or full match), so a real id is never hidden by an entry.",
+  "entries": [
+    {
+      "literal": "e2e-coordinator",
+      "reason": "Synthetic e2e coordinator id (tests/e2e/research.spec.ts)."
+    },
+    {
+      "literal": "coord-0000-1111",
+      "reason": "Synthetic coordinator id in loop fakes/isolation tests."
+    },
+    {
+      "literal": "g-p-proj123456",
+      "reason": "Synthetic ChatGPT project id (tests/integration/loopFakes.ts)."
+    },
+    {
+      "literal": "research-thread-abc123",
+      "reason": "Synthetic Perplexity thread id in loop fakes/tests."
+    },
+    {
+      "literal": "gem0000thread1",
+      "reason": "Synthetic Gemini thread id (tests/integration/loopFakes.ts)."
+    },
+    {
+      "literal": "othergemthread9",
+      "reason": "Synthetic Gemini thread id (research-loop-dispatch test)."
+    },
+    {
+      "literal": "second-0000-1111",
+      "reason": "Synthetic second-project coordinator id (research-loop-ops test)."
+    },
+    {
+      "literal": "second-project-thread-77",
+      "reason": "Synthetic second-project Perplexity id (research-loop-security test)."
+    },
+    {
+      "literal": "secondgemthread2",
+      "reason": "Synthetic second-project Gemini id (research-loop-security test)."
+    },
+    {
+      "literal": "second-coord-0000-2222",
+      "reason": "Synthetic second-project coordinator id (research-loop-security test)."
+    },
+    {
+      "literal": "a-different-thread-999",
+      "reason": "Synthetic Perplexity id (research-loop test)."
+    },
+    {
+      "literal": "another000thread",
+      "reason": "Synthetic Gemini id (research-loop test)."
+    },
+    {
+      "literal": "another-thread-xyz789",
+      "reason": "Synthetic Perplexity id (loop-dispatch/loop-isolation tests)."
+    },
+    {
+      "literal": "mine-0000-2222",
+      "reason": "Synthetic coordinator id (loop-isolation test)."
+    },
+    {
+      "literal": "other-0000-3333",
+      "reason": "Synthetic coordinator id (loop-isolation test)."
+    },
+    {
+      "literal": "other-thread-123",
+      "reason": "Synthetic Perplexity id (loop-protocol test)."
+    },
+    {
+      "literal": "6751aa00-1111-2222-3333-444455556666",
+      "reason": "Synthetic UUID-shaped ChatGPT id with repeated digit groups (loop-protocol test)."
+    },
+    {
+      "literal": "6751aa00-1111",
+      "reason": "Synthetic short ChatGPT id (loop-protocol test)."
+    },
+    {
+      "literal": "g-p-abc123def",
+      "reason": "Synthetic ChatGPT project id (loop-protocol test)."
+    },
+    {
+      "literal": "defi-risk-AbCdEf123",
+      "reason": "Synthetic Perplexity id with alphabet filler (loop-protocol test)."
+    },
+    {
+      "literal": "1a2b3c4d5e6f",
+      "reason": "Synthetic Gemini id (alternating digits/letters) (loop-protocol test)."
+    },
+    {
+      "literal": "abc-123",
+      "reason": "Synthetic ChatGPT id (research-sessions test)."
+    },
+    {
+      "literal": "1FinalDocAbCdEfGhIj",
+      "reason": "Synthetic Docs id with alphabet filler (loopHarness/research-loop tests)."
+    },
+    {
+      "literal": "1SharedDocAbCdEfGhIj",
+      "reason": "Synthetic Docs id with alphabet filler (research-loop test)."
+    },
+    {
+      "literal": "1DocIdAbCdEfGhIjKlMn",
+      "reason": "Synthetic Docs id with alphabet filler (loop-protocol test)."
+    },
+    {
+      "literal": "1OtherFolderAbCdEfGh",
+      "reason": "Synthetic Drive folder id with alphabet filler (loop-protocol test)."
+    },
+    {
+      "literal": "otherFolder000001",
+      "reason": "Synthetic Drive folder id (orchestration-assignment-protocol test)."
+    }
+  ]
+}

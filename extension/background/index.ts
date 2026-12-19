@@ -16,6 +16,7 @@ import { IndexedDbAuditLog } from '../../src/security/audit/AuditLog';
 import { openDatabase } from '../../src/storage/indexeddb/db';
 import { SettingsStore, chromeLocalArea } from '../../src/storage/settings/SettingsStore';
 import { createLogger } from '../../src/shared/logging/logger';
+import { restrictStorageToTrustedContexts } from '../../src/shared/privacy/storageAccess';
 import { ExecutionOrchestrator } from '../../src/agent/orchestrator/ExecutionOrchestrator';
 import { IndexedDbTaskRepository } from '../../src/agent/orchestrator/TaskRepository';
 import { ProviderStore } from '../../src/agent/providers/ProviderStore';
@@ -52,6 +53,11 @@ import { IndexedDbWorkflowRunRepository } from '../../src/workflows/WorkflowRunR
 import { WorkflowRunner } from '../../src/workflows/WorkflowRunner';
 
 const log = createLogger('background');
+
+// #44: private configuration lives in local extension storage; content scripts (inside web pages) must not read it.
+void restrictStorageToTrustedContexts({ local: chrome.storage.local, session: chrome.storage.session }).then((results) => {
+  for (const r of results) if (!r.restricted && r.area === 'session') log.warn('could not restrict session storage to trusted contexts', { reason: r.reason });
+});
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 const getDb = () => (dbPromise ??= openDatabase().catch((e: unknown) => {
