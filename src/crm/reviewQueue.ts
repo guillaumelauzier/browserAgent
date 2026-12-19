@@ -23,8 +23,15 @@ export interface ReviewItem {
   /** 1-based sheet row at import time (a hint only, never an identity). */
   rowHint: number;
   status: ReviewStatus;
-  /** Last outcome the owner recorded. */
+  /**
+   * Outcome behind the status (and the status text written to the sheet):
+   * the last conclusive outcome, or the last inconclusive one while no
+   * conclusive outcome was ever recorded. An inconclusive revisit never
+   * replaces a conclusive outcome (#76).
+   */
   outcome?: ReviewOutcome;
+  /** The most recent outcome the owner recorded, inconclusive ones included (shown as a note). */
+  lastAttemptOutcome?: ReviewOutcome;
   /** Owner-recorded attempts (inconclusive ones included). */
   attempts: number;
   updatedAt: number;
@@ -118,10 +125,13 @@ const isoDay = (now: number) => new Date(now).toISOString().slice(0, 10);
  *   pending (never treated as unavailable or as "no contact info")
  */
 export function recordOutcome(item: ReviewItem, outcome: ReviewOutcome, now: number): ReviewItem {
-  const next: ReviewItem = { ...item, outcome, attempts: item.attempts + 1, updatedAt: now };
+  const next: ReviewItem = { ...item, outcome, lastAttemptOutcome: outcome, attempts: item.attempts + 1, updatedAt: now };
   if (isInconclusive(outcome)) {
-    // Keep an earlier conclusive result; an inconclusive visit never downgrades or upgrades it.
-    next.status = item.status === 'reviewed' || item.status === 'unavailable' ? item.status : 'pending';
+    // Keep an earlier conclusive result: an inconclusive visit never changes the
+    // status, the outcome behind it or the status text written to the sheet.
+    const conclusive = item.status === 'reviewed' || item.status === 'unavailable';
+    next.status = conclusive ? item.status : 'pending';
+    if (conclusive) next.outcome = item.outcome && !isInconclusive(item.outcome) ? item.outcome : item.status === 'unavailable' ? 'profile_unavailable' : item.outcome;
     return next;
   }
   next.status = outcome === 'profile_unavailable' ? 'unavailable' : 'reviewed';
@@ -140,6 +150,10 @@ export function reopenItem(item: ReviewItem, now: number): ReviewItem {
 /** Human-readable status text written to the CRM status column. */
 export function statusText(item: Pick<ReviewItem, 'status' | 'outcome'>): string {
   if (item.status === 'skipped') return 'Skipped';
+  // A confirmed-unavailable (red) row always says so, also for items stored
+  // before #76 kept the conclusive outcome apart from a later inconclusive visit.
+  if (item.status === 'unavailable') return 'Profile unavailable (confirmed)';
+  if (item.status === 'reviewed' && isInconclusive(item.outcome)) return 'Reviewed';
   switch (item.outcome) {
     case 'contact_info_found':
       return 'Reviewed: contact info recorded';

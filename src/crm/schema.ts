@@ -28,6 +28,10 @@ export const DEFAULT_SCHEMA: CrmSchema = {
     email: 'Business email',
     phone: 'Business phone',
     website: 'Website',
+    // Owner-maintained ICP inputs (read only; never written by the extension).
+    industry: 'Industry',
+    companySize: 'Company size',
+    investmentFocus: 'Investment focus',
     icpTags: 'ICP tags',
     icpRationale: 'ICP rationale',
     source: 'Source',
@@ -91,6 +95,52 @@ export function schemaBindings(indexes: ColumnIndexes, headers: readonly string[
 /** Compares the header row read now with the snapshot behind a preview. */
 export function detectHeaderDrift(indexes: ColumnIndexes, snapshot: readonly string[], current: readonly string[]): ColumnDrift | undefined {
   return detectColumnDrift([...snapshot], schemaBindings(indexes, snapshot), [...current], { lastCol: lastColumn(indexes), now: 0 });
+}
+
+/** Other header names recognized when suggesting a mapping (normalized like headers). */
+const HEADER_ALIASES: Partial<Record<CrmColumnKey, readonly string[]>> = {
+  crmId: ['id', 'crm id', 'contact id', 'record id'],
+  profileUrl: ['linkedin', 'linkedin url', 'linkedin profile', 'profile', 'profile url', 'profile link'],
+  name: ['name', 'full name', 'contact', 'contact name'],
+  company: ['company', 'organization', 'organisation', 'employer', 'firm'],
+  role: ['role', 'title', 'job title', 'position'],
+  location: ['location', 'city', 'professional location'],
+  email: ['email', 'e-mail', 'business email', 'work email'],
+  phone: ['phone', 'telephone', 'business phone', 'work phone'],
+  website: ['website', 'web site', 'url', 'site'],
+  industry: ['industry', 'sector'],
+  companySize: ['company size', 'size', 'employees', 'headcount'],
+  investmentFocus: ['investment focus', 'focus', 'thesis'],
+  icpTags: ['icp tags', 'icp', 'segments', 'segment'],
+  icpRationale: ['icp rationale', 'rationale', 'icp reason'],
+  source: ['source'],
+  lastVerified: ['last verified', 'verified', 'verified on'],
+  reviewStatus: ['review status', 'status'],
+};
+
+/**
+ * A mapping for the given header row, for the owner to check and edit: each
+ * key keeps its current header when that header is present once, else takes
+ * the first unused header matching a known name. Keys with no match stay
+ * unmapped (neither read nor written). Never guesses beyond exact names.
+ */
+export function suggestMapping(current: CrmSchema['columns'], headerRow: readonly string[]): CrmSchema['columns'] {
+  const norm = headerRow.map(normHeader);
+  const count = (h: string) => norm.filter((x) => x === h).length;
+  const used = new Set<string>();
+  const out: CrmSchema['columns'] = {};
+  const take = (key: CrmColumnKey, h: string) => {
+    if (!h || used.has(h) || count(h) !== 1) return false;
+    used.add(h);
+    out[key] = headerRow[norm.indexOf(h)]!.trim();
+    return true;
+  };
+  for (const key of CRM_COLUMN_KEYS) take(key, normHeader(current[key]));
+  for (const key of CRM_COLUMN_KEYS) {
+    if (out[key]) continue;
+    for (const alias of HEADER_ALIASES[key] ?? []) if (take(key, normHeader(alias))) break;
+  }
+  return out;
 }
 
 export function describeSchemaProblem(p: SchemaProblem): string {

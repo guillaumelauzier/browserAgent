@@ -52,7 +52,7 @@ function setup(opts: { transport?: CrmSheetsTransport; sheetsEndpoint?: string; 
     ...(opts.extraApiHosts && { extraApiHosts: opts.extraApiHosts }),
   });
   const leakyGoogle = new AgentError('DATA_SOURCE_ERROR', `Google denied access: Unable to edit 'Contacts'!G2 of https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/edit (${SECRETS.email}, ${SECRETS.phone}, https://www.linkedin.com/in/${SECRETS.slug})`, false, { status: 403, reason: `range of ${SPREADSHEET_ID} for ${SECRETS.email}`, raw: { body: SECRETS.email } });
-  const crm: CrmDeps = { service, sheets: { getSpreadsheet: async () => Promise.reject(leakyGoogle) } };
+  const crm: CrmDeps = { service, sheets: { getSpreadsheet: async () => Promise.reject(leakyGoogle), getGridData: async () => Promise.reject(leakyGoogle) } };
   const send = (req: UiRequest) => routeRequest(req, { crm } as unknown as RouterDeps);
   return { fake, area, audit, service, send, leakyGoogle };
 }

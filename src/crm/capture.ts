@@ -166,6 +166,22 @@ export function purgeExpired<T extends { expiresAt: number }>(captures: readonly
   return { kept, purged };
 }
 
+/**
+ * Dates, times and year ranges look like digit runs to the phone pattern
+ * ("2026-12-19", "19/12/2026 14:30", "2019 - 2023"). They are cut out of
+ * pasted text before phone numbers are suggested.
+ */
+const DATE_LIKE = [
+  /\b(?:19|20)\d{2}[-/.](?:0?[1-9]|1[0-2])[-/.](?:0?[1-9]|[12]\d|3[01])\b(?![-/.]?\d)/g,
+  /\b(?:0?[1-9]|[12]\d|3[01])[-/.](?:0?[1-9]|1[0-2]|[12]\d|3[01])[-/.](?:19|20)\d{2}\b(?![-/.]?\d)/g,
+  /\b(?:[01]?\d|2[0-3]):[0-5]\d(?::[0-5]\d)?\b/g,
+  /\b(?:19|20)\d{2}\s*[-–]\s*(?:(?:19|20)\d{2}|present|now|today)\b/gi,
+];
+
+export function withoutDates(text: string): string {
+  return DATE_LIKE.reduce((t, re) => t.replace(re, ' | '), text);
+}
+
 export interface PasteSuggestions {
   emails: string[];
   phones: string[];
@@ -181,7 +197,7 @@ export function suggestFromPaste(text: string): PasteSuggestions {
   const t = text.slice(0, 5_000);
   const uniq = (xs: (string | undefined)[]) => [...new Set(xs.filter((x): x is string => !!x))].slice(0, 5);
   const emails = uniq((t.match(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g) ?? []).map(normalizeEmail));
-  const phones = uniq((t.match(/\+?\d[\d\s().-]{5,}\d/g) ?? []).map(normalizePhone));
+  const phones = uniq((withoutDates(t).match(/\+?\d[\d\s().-]{5,}\d/g) ?? []).map(normalizePhone));
   const websites = uniq(
     (t.match(/\b(?:https?:\/\/)?(?:[a-z0-9-]+\.)+[a-z]{2,}(?:\/[^\s]*)?/gi) ?? [])
       .filter((w) => !w.includes('@') && !/(^|\.|\/)linkedin\.com/i.test(w))
