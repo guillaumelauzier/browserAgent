@@ -1,6 +1,6 @@
-import type { BrowserAction, ClickAtAction } from '../../shared/types/actions';
+import type { BrowserAction, ClickAtAction, InspectPageAction } from '../../shared/types/actions';
 import { AgentError, type ActionResult, type PageInspection, type PageSnapshot, type ResolvedElement, type TabInfo } from '../../shared/types/results';
-import type { Settings } from '../../shared/types/settings';
+import type { DomainPolicySettings, Settings } from '../../shared/types/settings';
 import type { DomainProfile } from '../../security/policy/types';
 import { createLogger } from '../../shared/logging/logger';
 import { newId } from '../../shared/util/id';
@@ -12,7 +12,7 @@ import { isReasoningBudget } from '../providers/requestPolicy';
 import { DEFAULT_CONTEXT_TOKENS, fitInspection, promptBudget } from '../context/compress';
 import { ResultVerifier } from '../verification/ResultVerifier';
 import { TaskInterpreter } from '../interpreter/TaskInterpreter';
-import { TaskPlanner, outlinePlan } from '../planner/TaskPlanner';
+import { TaskPlanner, outlinePlan, outlinePlanProgress } from '../planner/TaskPlanner';
 import { PAGE_ANSWER_SYSTEM, SUMMARY_SYSTEM } from '../prompts';
 import { requestText } from '../llm';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, renderContext, sanitizeUntrusted } from '../context/ContextManager';
@@ -35,6 +35,7 @@ import { recordAction } from './actionRecord';
 import { DelegationStorageError, classifyHelperError, reportedFailure, type DelegationService } from '../multi/DelegationService';
 import { DelegationRuntime } from './delegationRuntime';
 import type { FailureClassification } from '../recovery/failureTaxonomy';
+import { asksAboutElementRef, isWhatNextQuestion, metadataReadOf, navigationCompletesStep, navigationStepRefusal, navigationTarget, sameDestination } from './planAdvance';
 import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PagePart, type PlanStep, type SafetyEvent, type TaskMetrics, type CompletionRequest, type CompletionResponse, type InferenceProgress, type RequestPhase, type TimeoutDetails, type TaskRecord, type TaskSpec, type TaskStage, type WorkflowTaskLimits } from '../types';
 
 const log = createLogger('orchestrator');
@@ -607,6 +608,9 @@ export class ExecutionOrchestrator {
           h.purpose = { kind: 'summary', label: 'answering from the page read' };
           task.summary = await this.answerFromPage(task, provider, h.abort.signal);
         }
+      } else if (deterministicReport(task)) {
+        // Every step was carried out and verified by the browser (Live Test 04): the report is those results, with no model call.
+        task.summary = deterministicReport(task)!;
       } else if (task.fastPath && !task.fastPath.needsModel && direct !== undefined) {
         // The answer is the read result itself: no model call.
         task.summary = formatFastPathAnswer(task.fastPath.intent as Parameters<typeof formatFastPathAnswer>[0], direct);
@@ -720,10 +724,18 @@ export class ExecutionOrchestrator {
       await this.save(task);
 
       switch (step.kind) {
-        case 'subgoal':
+        case 'subgoal': {
+          // A step that only reads the tab's title or address needs no model decision (Live Test 04).
+          const metadata = step.direct ? undefined : await this.metadataStep(task, step.description);
+          // A step that opens an explicit address is carried out without a model decision (hybrid plan); the model
+          // takes over only if the browser did not reach the destination.
+          const destination = step.direct || metadata || task.spec?.readOnly ? undefined : navigationTarget(step.description, task.instruction);
           if (step.direct) await this.runDirect(task, key, step.direct);
+          else if (metadata) await this.runDirect(task, key, metadata.action, metadata.parts);
+          else if (destination && (await this.navigateDirect(task, key, destination))) break;
           else await this.runStep(task, key, step.description, 'act', rt);
           break;
+        }
         case 'ask_user':
           await this.waitForUser(task, step.question, key);
           break;
@@ -788,6 +800,15 @@ export class ExecutionOrchestrator {
     const ledger = task.recovery;
     let rejectedDone = false;
     let actionsSinceReject = 0;
+    let whatNextAsked = false;
+    let refAsked = false;
+    // Refused proposals in this step (Live Test 04: the same refused click proposed again ~51 s later): each identical
+    // proposal is counted, and the element refs it targeted are taken off the page shown to the model.
+    const refusedHere = new Map<string, number>();
+    let refusalsInStep = 0;
+    let firstRefusal: string | undefined;
+    const rejectedRefs = new Set<string>();
+    let shownUrl: string | undefined;
     // Decisions since the last browser action (#144), and actions that already failed in this step.
     let idle = 0;
     const failedHere = new Set<string>();
@@ -837,6 +858,11 @@ export class ExecutionOrchestrator {
 
       const ctx = await this.buildContext(task, description, kind, notes.slice(-4), lastExtract);
       if (readOnly) ctx.readOnly = true;
+      shownUrl = ctx.page?.url;
+      if (ctx.page && rejectedRefs.size) {
+        const url = ctx.page.url;
+        ctx.page = { ...ctx.page, elements: ctx.page.elements.filter((e) => !rejectedRefs.has(`${url}#${e.ref}`)) };
+      }
       const elements = ctx.page?.elements;
       lookup = elements ? (ref) => elements.find((e) => e.ref === ref) : undefined;
       if (vision) ctx.vision = looks < MAX_LOOKS_PER_STEP;
@@ -950,6 +976,45 @@ export class ExecutionOrchestrator {
             if (kind === 'act' && lastExtract !== undefined && idle >= 2) return finishWithRead('the model asked instead of answering');
             continue;
           }
+          // "What should I do next?" is answered by the approved plan, not the owner (Live Test 04): once per step the
+          // model is told to finish the step or act on it; a second such question in the step reaches the owner.
+          // A question about internal element refs never reaches the owner, in any mode (Live Test 04, #144): the
+          // agent picks elements itself. Asked again in the same step, the task pauses with the reason instead.
+          if (kind === 'act' && asksAboutElementRef(decision.question)) {
+            if (!refAsked) {
+              refAsked = true;
+              notes.push('Do not ask the owner about element refs or which element to use: they cannot see refs. Choose the element yourself from CURRENT PAGE, or, if this step needs no element (its goal is already met), call step_done with the evidence.');
+              this.addLog(task, 'thought', `Question not sent to the owner (it asked about internal element references): ${clip(userFacingText(decision.question), 160)}`, key);
+              continue;
+            }
+            task.status = 'paused';
+            task.error = `The model asked about internal element references again on "${description}". The question was not sent to you, because the agent chooses elements itself. Check the model (a larger model may follow the plan better), then press Resume, or stop the task.`;
+            this.addLog(task, 'error', task.error, key);
+            metricsOf(task).idleDecisions += idle;
+            await this.save(task);
+            throw new Interrupt('paused');
+          }
+          if (kind === 'act' && isWhatNextQuestion(decision.question)) {
+            if (!whatNextAsked) {
+              whatNextAsked = true;
+              const note = `Do not ask the owner what to do next or what the task is: the goal is "${clip(task.spec?.goal ?? task.instruction, 200)}" and the approved plan decides. The current step is "${clip(description, 160)}". If its goal is met, call step_done with the evidence; otherwise take the next action for this step.`;
+              notes.push(note);
+              this.addLog(task, 'thought', `Question not sent to the owner (the plan says what is next): ${clip(userFacingText(decision.question), 160)}`, key);
+              continue;
+            }
+            // Repeated clarification loop (Live Test 04): asked once already in this step, the owner answered, and the
+            // model asks again. It is not sent again; the task pauses with the reason instead of looping.
+            const asked = ((task.clarifications ??= {})[key] ?? 0) + 1;
+            task.clarifications[key] = asked;
+            if (asked > MAX_CLARIFICATIONS_PER_STEP) {
+              task.status = 'paused';
+              task.error = `The model asked again what to do on "${description}" although the plan is approved and you already answered (${asked - 1} time${asked > 2 ? 's' : ''}). The question was not sent again. Check the model (a larger model may follow the plan better), then press Resume, or stop the task.`;
+              this.addLog(task, 'error', task.error, key);
+              metricsOf(task).idleDecisions += idle;
+              await this.save(task);
+              throw new Interrupt('paused');
+            }
+          }
           await this.waitForUser(task, decision.question);
           continue;
         case 'give_up':
@@ -1014,7 +1079,8 @@ export class ExecutionOrchestrator {
             hiddenTargetRefusal(action, elements, modelRefs) ??
             (failedHere.has(actionKey(action)) ? { code: 'POLICY_BLOCKED' as const, message: `"${summarizeAction(action)}" already failed in this step, so it was not tried again. Choose a different approach, or call give_up.` } : undefined) ??
             checkTabAccess(task, action, settings.agent) ??
-            checkAllowedDomains(task, action);
+            checkAllowedDomains(task, action) ??
+            stepScopeRefusal(kind, description, task.instruction, action.type);
           if (refused) {
             // Refused before execution: nothing happened, so there is nothing uncertain to recover.
             this.addLog(task, 'action', summarizeAction(action), key);
@@ -1022,6 +1088,23 @@ export class ExecutionOrchestrator {
             notes.push(refused.message);
             await this.save(task);
             if (overBudget) throw new AgentError('BUDGET_EXCEEDED', overBudget.message, false);
+            // A refused element ref is invalid for the rest of this step on this page: it is no longer shown.
+            const ref = 'target' in action && action.target && 'ref' in action.target ? action.target.ref : undefined;
+            if (ref && shownUrl) rejectedRefs.add(`${shownUrl}#${ref}`);
+            const same = (refusedHere.get(actionKey(action)) ?? 0) + 1;
+            refusedHere.set(actionKey(action), same);
+            refusalsInStep++;
+            firstRefusal ??= refused.message;
+            if (same >= MAX_IDENTICAL_REFUSALS || refusalsInStep >= MAX_REFUSALS_PER_STEP) {
+              // Bounded recovery: no further inference on a proposal the policy already refused. A step with an explicit
+              // destination is carried out directly; any other step goes to the bounded plan revision (which the owner
+              // approves), then to the owner, as a step that is not advancing.
+              const target = kind === 'act' ? navigationTarget(description, task.instruction) : undefined;
+              this.addLog(task, 'thought', `${same >= MAX_IDENTICAL_REFUSALS ? `The same refused action was proposed again ("${summarizeAction(action)}")` : `${refusalsInStep} actions were refused in this step`}: the model is not asked again for this step.`, key);
+              if (target && (await this.navigateDirect(task, key, target))) return true;
+              metricsOf(task).idleDecisions += idle;
+              await this.replanOrAsk(task, key, description, `${refusalsInStep} proposed action(s) were refused (first: ${firstRefusal}; last: ${summarizeAction(action)})`, rt);
+            }
             continue;
           }
           // M10 gate 4: an agent in a delegation tree acts only within its grant, budget and (for page changes) its tab lease.
@@ -1057,6 +1140,18 @@ export class ExecutionOrchestrator {
             // Anything that may have changed the page makes an earlier read stale, even on the same address.
             else if (!READ_ONLY_ACTION_TYPES.has(action.type)) delete task.variables.__last_read;
             if (result.success && action.type === 'listTabs') lastExtract = JSON.stringify(visibleTabs(task, result.result as TabInfo[]).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active })));
+            // A navigation-only step is done once the navigation is verified at the planned destination (Live Test 04):
+            // the plan moves on without another model decision, and without asking the owner what is next.
+            if (kind === 'act' && result.success && result.verification.status === 'verified' && (action.type === 'navigate' || action.type === 'openTab')) {
+              const reached = (result.result as { url?: string } | undefined)?.url ?? task.currentUrl;
+              if (navigationCompletesStep(description, task.instruction, reached)) {
+                this.addLog(task, 'thought', `Step done: destination verified (the tab is at ${reached}).`, key);
+                (task.deterministic ??= {})[key] = `Opened ${reached} (destination verified).`;
+                if (ledger.uncertain?.stepKey === key) delete ledger.uncertain;
+                await this.save(task);
+                return true;
+              }
+            }
             const outcome = this.recovery.afterResult(result, { stepKey: key, attempt, consecutiveFailures, stepReplans, staleRefreshes, summary: summarizeAction(action), now: this.now() }, ledger);
             if (outcome.countedReplan) stepReplans++;
             if (stale && outcome.decision?.kind === 'reselect') staleRefreshes++;
@@ -1194,10 +1289,76 @@ export class ExecutionOrchestrator {
   }
 
   /** A plan step carried out directly, without a model decision: a read-only action (#144). */
-  private async runDirect(task: TaskRecord, key: string, raw: BrowserAction): Promise<void> {
+  /**
+   * A navigation-only plan step with an explicit destination, without a model decision (Live Test 04). The same
+   * checks as a model's navigation apply (budget, read-only, tab access, domain rules, delegation, and the approval
+   * gate in the browser layer). True when the tab is verified at the destination; false hands the step to the model.
+   */
+  private async navigateDirect(task: TaskRecord, key: string, target: URL): Promise<boolean> {
+    const tab = task.tabId !== undefined ? await this.d.getTab(task.tabId).catch(() => undefined) : undefined;
+    if (tab && tab.status === 'complete' && sameDestination(tab.url, target)) {
+      this.addLog(task, 'thought', `Step done: destination verified (the tab is already at ${tab.url}).`, key);
+      (task.deterministic ??= {})[key] = `The tab was already at ${tab.url} (destination verified).`;
+      await this.save(task);
+      return true;
+    }
+    const settings = await this.d.getSettings();
+    const action = this.bindTab(task, { type: 'navigate', url: target.href });
+    const budget = checkWorkflowLimits(task, action);
+    const refused = budget ?? readOnlyRefusal(task, action) ?? checkTabAccess(task, action, settings.agent) ?? checkAllowedDomains(task, action) ?? (await this.delegation.delegationGate(task, action));
+    if (refused) {
+      this.addLog(task, 'action', summarizeAction(action), key);
+      task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `REFUSED (${refused.code}): ${refused.message}`, outcome: { success: false, verification: 'not_applicable', errorCode: refused.code } });
+      await this.save(task);
+      if (budget) throw new AgentError('BUDGET_EXCEEDED', budget.message, false);
+      // The plan's own destination is outside the rules: the owner decides; the model does not look for a way around.
+      await this.waitForUser(task, `${refused.message} Stop the task, or change the setting and answer "retry".`);
+    }
+    this.addLog(task, 'thought', `Opening the address in the approved plan directly (no model decision): ${target.href}`, key);
+    const result = await this.perform(task, key, action);
+    const reached = (result.result as { url?: string } | undefined)?.url ?? task.currentUrl;
+    if (result.success && result.verification.status === 'verified' && sameDestination(reached, target)) {
+      this.addLog(task, 'thought', `Step done: destination verified (the tab is at ${reached}).`, key);
+      (task.deterministic ??= {})[key] = `Opened ${reached} (destination verified).`;
+      await this.save(task);
+      return true;
+    }
+    this.addLog(task, 'info', `The direct navigation did not reach ${target.href}${reached ? ` (the tab is at ${reached})` : ''}; the model continues this step.`, key);
+    await this.save(task);
+    return false;
+  }
+
+  /** A plan step that only reads the current tab's title or address (Live Test 04), or undefined. */
+  private async metadataStep(task: TaskRecord, description: string): Promise<{ action: InspectPageAction; parts: PagePart[] } | undefined> {
+    if (task.scope?.mode === 'page_read' || task.tabId === undefined) return undefined;
+    const tab = await this.d.getTab(task.tabId).catch(() => undefined);
+    return metadataReadOf(description, tab && { id: tab.id, url: tab.url, title: tab.title });
+  }
+
+  private async runDirect(task: TaskRecord, key: string, raw: BrowserAction, metadataParts?: PagePart[]): Promise<void> {
     const action = this.bindTab(task, raw);
     if (!READ_ONLY_ACTION_TYPES.has(action.type)) throw new AgentError('INVALID_STATE', 'Only read-only actions run without a model decision.');
     const scope = task.scope?.mode === 'page_read' ? task.scope : undefined;
+    if (!scope && metadataParts && task.tabId !== undefined && action.type === 'inspectPage' && !action.include?.length) {
+      // A step of a larger task that reads the tab's title or address (Live Test 04): from the browser's record of the
+      // tab as it is now (after the earlier steps), with no model decision and no page access.
+      const tab = await this.d.getTab(task.tabId).catch(() => undefined);
+      if (!tab) throw new AgentError('TAB_NOT_FOUND', 'The tab the task works in was closed.');
+      // The same tab and domain rules as any read: a refusal takes the general path below, which explains it.
+      const outside = checkTabAccess(task, action, (await this.d.getSettings()).agent) ?? checkAllowedDomains(task, action);
+      if (!outside && tab.status === 'complete' && tab.title && tab.title !== tab.url) {
+        const what = metadataParts.includes('title') && metadataParts.includes('url') ? 'title and address' : metadataParts.includes('url') ? 'address' : 'title';
+        this.addLog(task, 'action', `Read the tab's ${what} (from the browser; read-only)`, key);
+        task.stats.actions++;
+        task.stats.verified++;
+        metricsOf(task).tools.count++;
+        task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `VERIFIED: read from the browser's record of the tab: ${metadataParts.includes('title') ? `title "${clip(tab.title, 200)}"` : ''}${metadataParts.length > 1 ? ', ' : ''}${metadataParts.includes('url') ? `address ${tab.url}` : ''}`, outcome: { success: true, verification: 'verified' } });
+        this.storeMetadata(task, { url: tab.url, title: tab.title });
+        (task.deterministic ??= {})[key] = [metadataParts.includes('title') ? `Page title: "${clip(tab.title, 300)}".` : '', metadataParts.includes('url') ? `Page address: ${tab.url}.` : ''].filter(Boolean).join(' ');
+        return;
+      }
+      // Still loading: read it from the page, which waits for the document.
+    }
     // The tab and the document must still be the ones the task started on (#144): never read (or answer about) another page.
     if (scope && scope.tabId !== undefined) {
       const tab = await this.d.getTab(scope.tabId).catch(() => undefined);
@@ -1267,7 +1428,16 @@ export class ExecutionOrchestrator {
     }
     task.variables.__page = value;
     if (action.type === 'inspectPage' && value && typeof value === 'object') task.variables.__page_rendered = renderInspection(value as PageInspection);
+    if (!scope && metadataParts && action.type === 'inspectPage' && value && typeof value === 'object') this.storeMetadata(task, value as PageInspection);
     this.addLog(task, 'thought', 'Read the page directly (no model call).', key);
+  }
+
+  /** The title and address read by a metadata step, kept for the answer (Live Test 04). */
+  private storeMetadata(task: TaskRecord, page: { url: string; title: string }): void {
+    task.variables.page_title = page.title;
+    task.variables.page_url = page.url;
+    task.variables.__page = page;
+    task.variables.__page_rendered = renderInspection(page as PageInspection);
   }
 
   private addEvidence(task: TaskRecord, kind: 'tab_info' | 'page_inspection' | 'tab_list', parts: PagePart[], tabId: number | undefined, sameDocument: boolean): void {
@@ -1317,6 +1487,8 @@ export class ExecutionOrchestrator {
       delete task.plan;
       delete task.fastPath;
       delete task.replans;
+      delete task.deterministic;
+      delete task.clarifications;
       task.completed = [];
       for (const k of Object.keys(task.variables)) if (k.startsWith('__')) delete task.variables[k];
       this.addLog(task, 'info', `This task was created by ${from}; it is planned again on build ${BUILD_INFO.commit.slice(0, 12)} instead of continuing its old plan.`);
@@ -1351,6 +1523,8 @@ export class ExecutionOrchestrator {
       );
       task.plan = task.spec.readOnly ? compactReadOnlyPlan(plan) : plan;
       task.completed = [];
+      delete task.deterministic;
+      delete task.clarifications;
       // Step-keyed state of the old plan must not leak into the new one (its ids are reused: s1, s2, ...).
       for (const k of Object.keys(task.variables)) if (k.startsWith('__cond:') || k === '__last_read') delete task.variables[k];
       delete task.currentStepKey;
@@ -1542,7 +1716,14 @@ export class ExecutionOrchestrator {
     const ctx: AgentContext = {
       goal: task.spec?.goal ?? task.instruction,
       constraints: task.spec?.constraints ?? [],
-      planOutline: task.plan ? outlinePlan(task.plan.steps) : '',
+      // Every decision carries the owner's words, the task's limits, the plan's progress, what is verified and the
+      // owner's answers (Live Test 04), whatever the recent-history window or compression leaves out.
+      instruction: task.instruction,
+      authorization: authorizationLines(task, (await this.d.getSettings()).domainPolicy),
+      planOutline: task.plan ? outlinePlanProgress(task.plan.steps, task.completed, task.currentStepKey) : '',
+      verified: verifiedSoFar(task),
+      // The owner's answers in this task; the instruction itself is shown once, above.
+      ownerAnswers: task.log.filter((e) => e.kind === 'user' && e.text.trim() !== task.instruction.trim()).slice(-5).map((e) => e.text),
       currentStep: `[${task.currentStepKey ?? ''}] ${description}`,
       stepKind: kind,
       variables: Object.fromEntries(Object.entries(task.variables).filter(([k]) => !k.startsWith('__'))),
@@ -1723,6 +1904,56 @@ export function describeResult(r: ActionResult): string {
   let extra = '';
   if (r.action.type === 'extractText') extra = ` (${((r.result as { text?: string } | undefined)?.text ?? '').length} chars read)`;
   return `${tag}${target}${v.evidence.length ? `: ${v.evidence.join('; ')}` : ''}${extra}`;
+}
+
+/** "What next?" questions sent to the owner per step before the task pauses instead (Live Test 04). */
+export const MAX_CLARIFICATIONS_PER_STEP = 1;
+/** The same refused action proposed this many times in a step ends inference on the step (Live Test 04). */
+export const MAX_IDENTICAL_REFUSALS = 2;
+/** Refused proposals of any kind in one step before inference on the step ends. */
+export const MAX_REFUSALS_PER_STEP = 4;
+
+/** The task's limits in words, for every decision (Live Test 04). */
+function authorizationLines(task: TaskRecord, policy?: DomainPolicySettings): string[] {
+  const lines: string[] = [];
+  if (task.spec?.readOnly) lines.push('Read-only: only reading pages is allowed; clicking, typing, submitting and navigating are refused.');
+  else lines.push(`Execution mode ${task.mode}: sensitive actions (submitting, purchases, deleting, sending) still ask the owner for approval as they happen.`);
+  if (task.allowedDomains?.length) lines.push(`Only these sites: ${task.allowedDomains.join(', ')}.`);
+  if (policy?.mode === 'allowlist') lines.push(`Sites allowed by the owner's settings: ${policy.allow.length ? policy.allow.join(', ') : '(none)'}.`);
+  if (policy?.block.length) lines.push(`Sites blocked by the owner's settings: ${policy.block.join(', ')}.`);
+  lines.push('Only actions that serve the CURRENT STEP; the browser refuses anything outside the domain rules or the step, so do not try to work around a refusal.');
+  return lines;
+}
+
+/** Verified outcomes so far: completed steps and verified results, newest last (Live Test 04). */
+function verifiedSoFar(task: TaskRecord): string[] {
+  const out: string[] = [];
+  for (const e of task.log) {
+    if (e.kind === 'thought' && /^Step done/.test(e.text)) out.push(`${e.stepKey ? `[${e.stepKey}] ` : ''}${e.text}`);
+    else if (e.kind === 'result' && e.outcome?.success && e.outcome.verification === 'verified') out.push(`${e.stepKey ? `[${e.stepKey}] ` : ''}${e.text}`);
+  }
+  for (const k of ['page_title', 'page_url'] as const) if (typeof task.variables[k] === 'string') out.push(`${k}: ${task.variables[k] as string}`);
+  return out.slice(-10);
+}
+
+/** An action outside the current step of the approved plan, refused before execution (Live Test 04). */
+function stepScopeRefusal(kind: 'act' | 'condition', description: string, instruction: string, type: string): { code: 'POLICY_BLOCKED'; message: string } | undefined {
+  if (kind !== 'act') return undefined;
+  const message = navigationStepRefusal(description, instruction, type);
+  return message ? { code: 'POLICY_BLOCKED', message } : undefined;
+}
+
+/**
+ * The completion report of a plan whose every step completed deterministically (a verified navigation, a read of
+ * the tab's title or address), or undefined when any step needed the model (Live Test 04).
+ */
+function deterministicReport(task: TaskRecord): string | undefined {
+  const done = task.deterministic;
+  if (!done || !task.plan?.steps.length) return undefined;
+  const keys = task.plan.steps.map((s) => s.id);
+  if (!task.plan.steps.every((s) => s.kind === 'subgoal' && done[s.id] !== undefined)) return undefined;
+  const failed = task.stats.failed;
+  return `${keys.map((k) => done[k]).join(' ')} Completed ${keys.length} plan step${keys.length === 1 ? '' : 's'}: ${task.stats.verified} verified, ${failed} failed.`;
 }
 
 function historyLine(e: AgentLogEntry): string {

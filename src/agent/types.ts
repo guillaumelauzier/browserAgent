@@ -368,6 +368,10 @@ export interface TaskRecord {
   /** Checkpoint: set before an action is dispatched, cleared after its result is recorded. */
   inFlight?: InFlightAction;
   pending?: PendingInput;
+  /** Questions about what to do next sent to the owner, per step (Live Test 04 clarification-loop detection). */
+  clarifications?: Record<string, number>;
+  /** Plan steps (by key) the browser carried out and verified without a model decision, with their report line (Live Test 04). */
+  deterministic?: Record<string, string>;
   log: AgentLogEntry[];
   stats: TaskStats;
   createdAt: number;
@@ -501,6 +505,17 @@ export interface TaskDelegation {
 /** Compact per-decision context. Page-derived strings are untrusted. */
 export interface AgentContext {
   goal: string;
+  /**
+   * The owner's own words (Live Test 04): kept verbatim in every decision, so
+   * the objective survives a paraphrased goal, compression and interventions.
+   */
+  instruction?: string;
+  /** What the task may do: scope, destinations and approvals, in words (Live Test 04). */
+  authorization?: string[];
+  /** Verified outcomes so far (completed steps, verified actions, values read), kept outside the recent-history window. */
+  verified?: string[];
+  /** The owner's answers in this task, kept outside the recent-history window. */
+  ownerAnswers?: string[];
   constraints: string[];
   planOutline: string;
   currentStep: string;

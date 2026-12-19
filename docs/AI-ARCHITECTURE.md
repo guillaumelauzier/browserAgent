@@ -37,6 +37,34 @@ The tool helper requests one decision per turn, validates the first tool call, i
 | Non-idempotent action with no observable change | Reinspect; do not blindly repeat |
 | Four consecutive failures | Ask user |
 
+## Plan progression (Live Test 04)
+
+An approved multi-step plan advances on verified browser state, not on the
+model's say-so alone (`src/agent/orchestrator/planAdvance.ts`):
+
+| Situation | Behavior |
+|---|---|
+| Navigation-only step with its own destination ("Navigate to <url>", "Navigate to iana.org") | Opened directly, with no model decision, through the same checks as any navigation (budget, read-only, tab access, domain rules, delegation, the approval gate); done when the navigation is verified at that address. If the browser ends elsewhere, the model continues the step (hybrid) |
+| A model's navigation in such a step | Done as soon as it is verified at the step's address; no further decision |
+| Step that only reads the page title or address | Read from the browser's tab record, with no model decision; the general read path is used while the tab is still loading |
+| Every step completed this way | The completion report is built from the verified results ("Opened … (destination verified). Page title: "…"."), with no summary model call |
+| Model asks "what next?" in an act step | Not sent to the owner the first time (a note points to the plan); asked again it reaches the owner once; asked again after the owner's answer, the task pauses with the reason |
+| Model asks about internal element refs | Never sent to the owner; asked again in the step, the task pauses with the reason |
+| Click, typing or other page interaction in a navigation-only step with a known address | Refused before execution (POLICY_BLOCKED) |
+| A refused proposal | Its element ref is withdrawn from the page shown to the model for the rest of the step |
+| The same refused proposal again (2nd time), or 4 refusals in a step | No further inference on the step: a step with its own destination is opened directly; any other step goes to the bounded plan revision (approved by the owner), then to the owner |
+
+Every decision prompt carries the task goal, the owner's original
+instruction, the authorization limits (mode, task and settings domain rules),
+the plan with `[done]`/`[now]`/`[next]` markers, the verified results so far
+and the owner's answers, independent of the 14-entry history window. They
+come from the task's own record only: nothing carries over from another task.
+`npm run bench:multistep` measures the target workflow (deterministic,
+hybrid, refusal loop) with fakes; it is not a live measurement. Approval
+gates, read-only enforcement and domain rules are unchanged: the shortcuts
+only skip a model decision for a read or a completion check, never an
+approval.
+
 ## Proposed model routing and evaluation
 
 Before adding a provider, test tool-schema adherence, cancellation, finish reasons, context limits, latency, usage reporting and privacy. Route only to user-approved origins; local endpoints are not automatically trusted. Track reported token usage separately from unknown usage; never infer exact cost without provider pricing. Maintain a held-out evaluation set with deterministic oracles, injection cases and recovery scenarios. Local recovery and routing remain #9; memory #10; specialized orchestration #11. The proposed M10 delegation contracts (capability narrowing, budget reservation, fenced leases, failure propagation) are specified in [multi-agent orchestration](MULTI-AGENT-ORCHESTRATION.md) and modelled by a simulation in `src/agent/multi/`; they are not runtime features.

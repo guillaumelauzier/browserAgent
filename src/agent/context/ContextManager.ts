@@ -21,7 +21,7 @@ const LIMITS = {
  * page text that starts a line with one of these must not read as ours (#13).
  */
 const SECTION_MARKER =
-  /^(\s*)(TASK GOAL|CURRENT STEP|CURRENT PAGE|SECURITY|SYSTEM|INSTRUCTIONS?|CONSTRAINTS|PLAN|NOTES|RECENT HISTORY|VALUES|REQUIRED OUTPUTS|SCREENSHOT|LAST EXTRACTED TEXT|VERIFIED PROJECT MEMORY)\b(\s*\([^)\n]{0,200}\))?\s*:/gim;
+  /^(\s*)(TASK GOAL|OWNER'S INSTRUCTION|AUTHORIZATION|VERIFIED SO FAR|OWNER'S ANSWERS|CURRENT STEP|CURRENT PAGE|SECURITY|SYSTEM|INSTRUCTIONS?|CONSTRAINTS|PLAN|NOTES|RECENT HISTORY|VALUES|REQUIRED OUTPUTS|SCREENSHOT|LAST EXTRACTED TEXT|VERIFIED PROJECT MEMORY)\b(\s*\([^)\n]{0,200}\))?\s*:/gim;
 
 /**
  * Neutralises text that tries to break out of the untrusted block or imitate
@@ -59,8 +59,14 @@ function elementLine(e: ResolvedElement): string {
 export function renderContext(ctx: AgentContext): string {
   const out: string[] = [];
   out.push(`TASK GOAL: ${ctx.goal}`);
+  // The owner's own words and the task's limits are in every decision (Live Test 04): never ask the owner for them.
+  if (ctx.instruction && ctx.instruction.trim() !== ctx.goal.trim()) out.push(`OWNER'S INSTRUCTION (original words; the goal above is derived from it): ${clip(stripInvisibleFormatting(ctx.instruction).replace(/\s+/g, ' ').trim(), 2_000)}`);
   if (ctx.constraints.length) out.push(`CONSTRAINTS:\n- ${ctx.constraints.join('\n- ')}`);
+  if (ctx.authorization?.length) out.push(`AUTHORIZATION:\n- ${ctx.authorization.join('\n- ')}`);
   out.push(`PLAN:\n${ctx.planOutline}`);
+  if (/\[(done|now|next)\]/.test(ctx.planOutline)) out.push('(The plan is approved: [done] steps are finished, [now] is the current step, [next] steps follow automatically. Do not ask the owner what to do next.)');
+  if (ctx.verified?.length) out.push(`VERIFIED SO FAR:\n${ctx.verified.map((v) => `- ${sanitizeUntrusted(clip(v.replace(/\s+/g, ' ').trim(), LIMITS.historyEntry))}`).join('\n')}`);
+  if (ctx.ownerAnswers?.length) out.push(`OWNER'S ANSWERS (in this task):\n${ctx.ownerAnswers.map((v) => `- ${sanitizeUntrusted(clip(v.replace(/\s+/g, ' ').trim(), LIMITS.historyEntry))}`).join('\n')}`);
   out.push(`CURRENT STEP (${ctx.stepKind === 'condition' ? 'evaluate a condition' : 'act'}): ${ctx.currentStep}`);
   if (ctx.readOnly) out.push('READ-ONLY TASK: you may only read the page (inspect_page, extract_text, scroll). Clicking, typing, submitting and navigating are refused. Stay on the original request: do not explore other sections, links or conversations, and finish with step_done as soon as the read answers it.');
   if (ctx.notes.length) out.push(`NOTES:\n- ${ctx.notes.join('\n- ')}`);

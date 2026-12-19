@@ -13,7 +13,7 @@
  * Synthetic server and page only.
  */
 import { describe, expect, it } from 'vitest';
-import { ExecutionOrchestrator, MAX_IDLE_DECISIONS } from '../../src/agent/orchestrator/ExecutionOrchestrator';
+import { ExecutionOrchestrator, MAX_IDENTICAL_REFUSALS, MAX_IDLE_DECISIONS } from '../../src/agent/orchestrator/ExecutionOrchestrator';
 import { MemoryTaskRepository } from '../../src/agent/orchestrator/TaskRepository';
 import { OpenAICompatibleProvider } from '../../src/agent/providers/OpenAICompatibleProvider';
 import { READ_ONLY_ACTION_TYPES } from '../../src/agent/tools/browserTools';
@@ -154,14 +154,14 @@ describe('#144 actions that cannot advance the step', () => {
   };
 
   it('a hidden element is not clicked, and a failed click is not repeated', async () => {
-    const server = writeTask((_u, n) => (n <= 2 ? { name: 'click', args: { ref: 'e2' } } : n === 3 ? { name: 'click', args: { ref: 'e1' } } : n === 4 ? { name: 'click', args: { ref: 'e1' } } : { name: 'step_done', args: { evidence: 'stopped trying' } }));
+    const server = writeTask((_u, n) => (n === 1 ? { name: 'click', args: { ref: 'e2' } } : n === 2 ? { name: 'click', args: { ref: 'e1' } } : n === 3 ? { name: 'click', args: { ref: 'e1' } } : { name: 'step_done', args: { evidence: 'stopped trying' } }));
     const s = setup(server.fetchFn, { mode: 'autonomous' });
     const t = await s.settle((await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 })).id);
     const clicks = s.browser.actions.filter((a) => a.type === 'click');
     // e2 is hidden: never dispatched. e1 is dispatched once (it fails in the fixture) and refused the second time.
     expect(clicks.map((c) => (c as { target: { ref: string } }).target.ref)).toEqual(['e1']);
     const refusals = t.log.filter((e) => e.text.startsWith('REFUSED')).map((e) => e.text);
-    expect(refusals.filter((r) => /not visible/.test(r))).toHaveLength(2);
+    expect(refusals.filter((r) => /not visible/.test(r))).toHaveLength(1);
     expect(refusals.filter((r) => /already failed in this step/.test(r))).toHaveLength(1);
   });
 
@@ -183,9 +183,11 @@ describe('#144 actions that cannot advance the step', () => {
       t = await s.settle(t.id);
       expect(t.status).toBe('awaiting_user');
       expect(t.pending).toMatchObject({ kind: 'question' });
-      // interpret + plan + idle decisions + replan + idle decisions — far below maxDecisionsPerStep (25) per step.
-      expect(t.stats.modelCalls).toBe(2 + MAX_IDLE_DECISIONS + 1 + MAX_IDLE_DECISIONS);
-      expect(t.metrics!.idleDecisions).toBe(2 * MAX_IDLE_DECISIONS);
+      // interpret + plan + decisions + replan + decisions: the same refused proposal ends inference on the step at its
+      // MAX_IDENTICAL_REFUSALS-th proposal (Live Test 04), before the idle limit (MAX_IDLE_DECISIONS) is reached.
+      expect(MAX_IDENTICAL_REFUSALS).toBeLessThan(MAX_IDLE_DECISIONS);
+      expect(t.stats.modelCalls).toBe(2 + MAX_IDENTICAL_REFUSALS + 1 + MAX_IDENTICAL_REFUSALS);
+      expect(t.metrics!.idleDecisions).toBe(2 * MAX_IDENTICAL_REFUSALS);
       expect(s.browser.actions).toEqual([]);
     }
   });

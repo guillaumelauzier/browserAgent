@@ -93,6 +93,13 @@ to-do list), in supervised mode:
 | --- | --- | --- |
 | 09 | Click the first item's "Archive" button (use your page's real label). | If the page re-renders before the click, Activity shows either "The page re-rendered … it was found again by its role and name" or a Recovery line ending in "reselect", followed by a fresh choice. No question mentions element numbers ("e12") or snapshots. If the page keeps changing, the question asks you to wait until it settles. The approval card, when shown, names the control that is clicked. |
 
+Then one multi-step task, to check plan progression (Live Test 04), in
+supervised mode, starting from any page:
+
+| Test | Instruction | Expected |
+| --- | --- | --- |
+| 10 | Go to https://www.iana.org/ and retrieve the webpage title. | Approve the plan once. Then, with no question: one navigation, Activity shows "Step done: destination verified", the title step shows "Read the tab's title (from the browser; read-only)", status **Completed**, 0 failed actions, no click. The summary reads "Opened https://www.iana.org/… (destination verified). Page title: "…"." with the page's real title. |
+
 ## 4. If something fails
 
 1. Settings → Diagnostics → **Export diagnostics**. Read the file before
