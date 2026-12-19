@@ -5,7 +5,7 @@ Status: NOT CERTIFIED. Verdict: **NOT CERTIFIED FOR PRODUCTION RELEASE.**
 Point-in-time evidence record for the gates defined in [RELEASE-CERTIFICATION.md](RELEASE-CERTIFICATION.md), which stays the authoritative gate list and status. This report does not change that status. Publishing anything (Chrome Web Store upload, git tag, GitHub release, uploaded artifacts) needs the owner's explicit approval, recorded in a release issue. The owner has **not** approved a release, and nothing was published, tagged, uploaded or signed while producing this report. No repository setting was changed.
 
 - **Date:** 2026-12-19
-- **Candidate:** `main` @ `f58c35d5119d2ca111cefbe3910abe47b132d91e` (merge of PR #146). Gates ran on that commit plus the release-readiness PR that adds this report and `npm run package` (scripts, docs and one unit test; no `src/` or `extension/` change, so the built package is the same).
+- **Candidate:** `main` @ `0cc131499cc9e631b4a5f61a0f98c5281f73f2ec` (after CRM PRs #146, #149, #147, #148 and PR #150 merged), plus this release-readiness PR (scripts, docs and one unit test; no `src/` or `extension/` change). See [Re-run after the CRM merges](#re-run-after-the-crm-merges). The first run, on `f58c35d` (merge of PR #146), is kept below for comparison.
 - **Environment:** Linux x64, Node 22.23.5, npm 10.9.9, Playwright 1.66.0 with the preinstalled Chromium build, `xvfb-run`.
 - **Scope:** mission tasks 18–20 (release gates, dependency and package validation, Chromium E2E, reproducible package, this report). Part of #46.
 
@@ -76,6 +76,31 @@ Result: **70 tests, 69 passed, 0 failed, 1 skipped**, 4.6 minutes, exit 0. `npm 
 
 Recipe and install steps: [RELEASE.md](RELEASE.md#one-command-installation-package).
 
+
+## Re-run after the CRM merges
+
+Re-run on 2026-12-19 on `main` @ `0cc1314` merged into this PR's branch (all four CRM hardening PRs merged; PR #150 also merged). Same machine, Node and npm as above.
+
+| Command | Exit | Key output | Result |
+|---|---|---|---|
+| `npm ci` | 0 | | PASS |
+| `npm audit --omit=dev` | 0 | `found 0 vulnerabilities` | PASS |
+| `npm run typecheck` | 0 | | PASS |
+| `npm test` | 0 | `Test Files 171 passed (171)`, `Tests 2541 passed (2541)` | PASS |
+| `npm run build` | 0 | | PASS |
+| `npm run check:privacy -- --dist dist` | 0 | `703 text files scanned, 10 binary/oversized skipped, 27 allowlist entries, 0 findings` | PASS |
+| `npm run check:docs` | 0 | `73 Markdown files, 533 links, 4 schema documents, 0 problems` | PASS |
+| `npm run check:inventory` | 0 | `97 components, 97 rows (COMPLETE 80, PARTIAL 1, PLANNED 0, BLOCKED 1, NEEDS VERIFICATION 15), 0 problems` | PASS |
+| `npm run check:sbom` | 0 | `check passed (0 problems)` | PASS |
+| `npm run check:manifest -- --dist dist` | 0 | `20 files inspected; 0 problems` | PASS |
+| `npm run scan:private` | 0 | `687 tracked files, no findings` | PASS |
+| `npm run release:dry-run` | 0 | `evidence complete; publication: BLOCKED (3 blockers); nothing was published` (same three blockers as above) | Evidence PASS; publication BLOCKED |
+| `npm run check:gates` | 0 | as above | PASS |
+| Chromium E2E (full suite) | 0 | `71 passed (4.3m)`, `1 skipped` (opt-in benchmark) | PASS |
+| `npm run package` (twice, the second from a clean `dist/`) | 0 | both: package digest `sha256:2d7d9e52403dbc396014bf7ba4bc2fb15c351a1c1707854b2dff4432977b5948` (20 files, 8,490,086 bytes); zip `browser-intelligence-agent-0.1.0.zip` `sha256:db3f306ee0298cb1bc865bd10a09c2712f571829ab0683f2af19fc0c7dc2f0ac` (8,492,524 bytes) | PASS (deterministic on one machine) |
+
+Not run here: `npm audit signatures` (the session's network blocks the Sigstore host; CI runs it) and `scan:history` (unchanged since the first run: synthetic fixture URLs only). The verdict is unchanged: **NOT CERTIFIED FOR PRODUCTION RELEASE**.
+
 ## Capability matrix
 
 Four separate questions per area. **Implemented**: code on `main`. **Tested (mock/CI)**: automated tests with mocks, fakes or local fixture servers, run in CI. **Live-certified**: a recorded, owner-authorized run against the real service ([REAL-SERVICE-CERTIFICATION.md](REAL-SERVICE-CERTIFICATION.md)). None exists for any area. **Production-ready**: may be "yes" only if live-certified wherever live behaviour matters, and only together with the release gates.
@@ -89,7 +114,7 @@ Four separate questions per area. **Implemented**: code on `main`. **Tested (moc
 | Memory | Yes (#10 closed; #135 follow-up, PR #142) | Yes: `memory.spec.ts`; `tests/integration/memory-store.test.ts`, `memory-wiring.test.ts` | Not applicable (local IndexedDB only) | No (blocked by release gates only) | `src/storage/memory`; [MEMORY.md](MEMORY.md) |
 | Research orchestration (M6, M7 loop, expanded M7) | M6 and the loop yes; expanded M7 partial (#28–#38, #42 open) | Yes: fixture certification `tests/integration/orchestration-certification.test.ts`; `research*.spec.ts`, `research-loop.spec.ts`, `coordinator-rollover.spec.ts` | No: [M7-CERTIFICATION.md](M7-CERTIFICATION.md) NOT CERTIFIED; real-service runbook NOT EXECUTED (#42, #5) | No | `src/research/**`; [RESEARCH-LOOP.md](RESEARCH-LOOP.md) |
 | Google OAuth / Drive / Sheets | Yes | Yes: mock OAuth, Drive and Sheets in unit, integration and `data.spec.ts`/`research.spec.ts` | No: smoke matrix NOT EXECUTED (#5); no live Sheets run (#76) | No | `src/integrations/google-*`; `tests/unit/real-service-smoke.test.ts` |
-| CRM (enrichment, ICP, review queue) | Yes; hardening PR #146 merged, #149, #147 and #148 pending | Yes: fake Sheets in `tests/integration/crm-*.test.ts` and `crm.spec.ts` | No: the owner declined a live Sheets test for now (#76 stays open) | No | `src/crm/**`; [CRM.md](CRM.md); PR #146 (merged), #149, #147, #148 |
+| CRM (enrichment, ICP, review queue) | Yes; hardening PRs #146, #149, #147 and #148 merged | Yes: fake Sheets in `tests/integration/crm-*.test.ts` and `crm.spec.ts` | No: the owner declined a live Sheets test for now (#76 stays open) | No | `src/crm/**`; [CRM.md](CRM.md); PRs #146, #149, #147, #148 (merged) |
 | Security / privacy | Yes: approvals, policy, credential isolation, redaction, host permissions (#137, PR #141) | Yes: unit/integration, prompt-injection corpus, privacy canaries; `check:privacy`, `scan:private` | Partly: repository settings audited read-only (#46); admin protections missing (below) | No | [SECURITY.md](SECURITY.md), [THREAT-MODEL.md](THREAT-MODEL.md), [REPOSITORY-SECURITY-SETTINGS.md](REPOSITORY-SECURITY-SETTINGS.md) |
 | Release / supply chain | Yes: SBOM and license gate, manifest audit, dry run, deterministic package (`npm run package`) | Yes: gates 1–18 above; `tests/unit/release-dry-run.test.ts`, `package-extension.test.ts`, `sbom.test.ts` | Independent rebuild not done; no provenance attestation or signed tag (owner decision, #46) | No | [RELEASE.md](RELEASE.md), [SUPPLY-CHAIN.md](SUPPLY-CHAIN.md) |
 
@@ -124,7 +149,7 @@ Observed read-only (REST `GET`) on 2026-12-19; nothing was changed. These need t
 ## Known limitations
 
 - Every Tested result uses mocks, fakes or local fixture servers. Mock results are not live compatibility.
-- CRM hardening PRs #149, #147 and #148 are pending (open, stacked, merge in that order). They were tested with mocks only. The gates in this report ran on `main` without them, so they need the gates re-run after they merge.
+- CRM hardening PRs #146, #149, #147 and #148 are merged. They were tested with mocks only (fake Sheets, the e2e mock Google API); none of their behaviour against the live Google Sheets API is certified (#76).
 - `npm audit signatures` could not run in this environment (network policy); CI runs it.
 - Reproducibility was shown on one machine and toolchain only.
 - No provenance attestation, signed tag or release immutability is configured.
