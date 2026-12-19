@@ -115,7 +115,7 @@ describe('delivery gate for Next (#8)', () => {
     const { s, id } = await withGate({ behaviour: { gemini: 'claim-only' }, gate: { requireIndependent: true } });
     await until(s, id, async () => (await s.engine.view(id)).assignments.some((a) => a.agent === 'gemini' && a.status === 'waiting_for_publication'));
     const gem = (await s.engine.view(id)).assignments.find((a) => a.agent === 'gemini')!;
-    await s.engine.attestPublication(gem.id, 'https://docs.google.com/document/d/1AttestedDocAbCdEfGh/edit');
+    await s.engine.attestPublication(gem.id, 'https://docs.google.com/document/d/1SyntheticAttestedDoc0000/edit');
     const p = await until(s, id, (x: LoopProject) => x.status === 'awaiting_user');
     expect(p.blockedReason).toMatch(/confirmed by you, not checked by the extension/);
     expect((await s.engine.view(id)).assignments.find((a) => a.id === gem.id)!.receipt).toMatchObject({ method: 'user_attested', content: 'not_checked' });
@@ -128,7 +128,7 @@ describe('delivery gate for Next (#8)', () => {
     const { s, id } = await withGate({ behaviour: { gemini: 'claim-only' } });
     await until(s, id, async () => (await s.engine.view(id)).assignments.some((a) => a.agent === 'gemini' && a.status === 'waiting_for_publication'));
     const gem = (await s.engine.view(id)).assignments.find((a) => a.agent === 'gemini')!;
-    await s.engine.attestPublication(gem.id, 'https://docs.google.com/document/d/1AttestedDocAbCdEfGh/edit');
+    await s.engine.attestPublication(gem.id, 'https://docs.google.com/document/d/1SyntheticAttestedDoc0000/edit');
     await until(s, id, () => nexts(s) === 2);
   });
 
