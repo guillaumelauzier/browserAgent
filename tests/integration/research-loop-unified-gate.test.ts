@@ -245,6 +245,36 @@ describe('legacy loop on the unified gate (ported from #100)', () => {
       expect(nexts(s)).toBe(1);
     });
 
+    it('the legacy register header (research_id, agent, file_id) is accepted: missing, duplicate and conflicting rows still block, then Next goes out once', async () => {
+      const register = new FakeRegister();
+      const OLD = ['research_id', 'agent', 'file_id', 'project_id'];
+      register.rows = [OLD];
+      const { s, id } = await withGate({ gate, register });
+      const p = await until(s, id, (x: LoopProject) => x.status === 'awaiting_user');
+      expect(p.blockedReason).toMatch(/master register does not reconcile.*has no row for assignment/);
+      const v = await s.engine.view(id);
+      const rows = v.assignments.map((a) => [a.researchId, a.agent, a.artifact!.fileId, id]);
+      // Missing: only one delivery recorded.
+      register.rows = [OLD, rows[0]!];
+      await expect(s.engine.requestNext(id)).rejects.toThrow(/has no row for assignment/);
+      // Duplicate.
+      register.rows = [OLD, rows[0]!, rows[0]!, rows[1]!];
+      await expect(s.engine.requestNext(id)).rejects.toThrow(/recorded 2 times/);
+      // Conflicting: the agent column disagrees; another file for the research id.
+      register.rows = [OLD, [rows[0]![0]!, rows[0]![1] === 'gemini' ? 'perplexity' : 'gemini', rows[0]![2]!, id], rows[1]!];
+      await expect(s.engine.requestNext(id)).rejects.toThrow(/master register does not reconcile/);
+      register.rows = [OLD, [rows[0]![0]!, rows[0]![1]!, '1SomeOtherFileAbCdEf', id], rows[1]!];
+      await expect(s.engine.requestNext(id)).rejects.toThrow(/has no row for assignment/);
+      // Another project's rows do not count.
+      register.rows = [OLD, [...rows[0]!.slice(0, 3), 'another-project'], rows[1]!];
+      await expect(s.engine.requestNext(id)).rejects.toThrow(/has no row for assignment/);
+      expect(nexts(s)).toBe(1);
+      register.rows = [OLD, ...rows, ['LIB-9', 'gemini', '1LibraryFileAbCdEf', id]];
+      await s.engine.requestNext(id);
+      await until(s, id, () => nexts(s) === 2);
+      expect(nexts(s)).toBe(2);
+    });
+
     it('a configured register without Sheets access blocks rather than passing', async () => {
       const { s, id } = await withGate({ gate });
       const p = await until(s, id, (x: LoopProject) => x.status === 'awaiting_user');
@@ -491,6 +521,12 @@ describe('behavioural oracles on a linked researcher pool', () => {
     s.drive.folder('fixtureFolderOther1');
     s.drive.move(as[0]!.v2!.receipt!.fileId, 'fixtureFolderOther1');
     await blocked(s, /moved|no longer in its authorized/);
+  });
+
+  it('pools still require the six-column register: a legacy-header register keeps Next blocked', async () => {
+    const { s } = await reconciling();
+    s.sheet.values = [['research_id', 'agent', 'file_id'], ...s.sheet.values.slice(1).map((r) => ['W-001', 'x', r[3]!])];
+    await blocked(s, /no "evidence_id" column/);
   });
 
   it('register mismatch: a row for the wrong wave keeps Next blocked', async () => {

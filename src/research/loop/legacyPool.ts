@@ -213,3 +213,77 @@ export function legacyWaveInput(round: Pick<LoopRound, 'id' | 'projectId' | 'res
     });
   return { projectId: w.projectId, waveId: w.waveId, roster: w.roster, frozenAssignmentIds: w.assignmentIds, assignments, projectDeliveries, otherClaimedFiles, policy: legacyPolicy(policy) };
 }
+
+/* ------------------------------------------------------------------ */
+/* Legacy register format (owner decision on PR #123)                  */
+/* ------------------------------------------------------------------ */
+
+/** A delivery the register may record, with the legacy facts an old-format row names. */
+export interface LegacyRegisterEntry {
+  fileId: string;
+  assignmentId: string;
+  waveId: string;
+  researchId: string;
+  agent: LoopAgent;
+  round: number;
+}
+
+/** Columns of the register format unlinked loops used before the unification (#100). */
+export const LEGACY_REGISTER_COLUMNS = ['research_id', 'agent', 'file_id'] as const;
+const UNIFIED_REGISTER_COLUMNS = ['evidence_id', 'assignment_id', 'wave_id', 'file_id', 'status', 'updated_at'] as const;
+const normHeader = (h: string) => h.trim().toLowerCase().replace(/[\s-]+/g, '_');
+
+/**
+ * Unlinked loops only: a register in the legacy format (`research_id`,
+ * `agent`, `file_id`; optional `assignment_id`, `round`, `evidence_id`,
+ * `project_id`) is rewritten into the unified six-column form so the one
+ * register gate (`evaluateRegisterGate`) judges it. Returns undefined when the
+ * values are not in the legacy format (the unified gate then reads them as
+ * they are, and reports any schema problem).
+ *
+ * Mapping, keeping the legacy semantics:
+ *  - a row whose file is not a known delivery is left out (the register may
+ *    hold other libraries);
+ *  - a row whose research ID, agent, assignment ID or round disagrees with the
+ *    delivery is mapped to another assignment, so the gate reports the
+ *    delivery as missing and the row as conflicting;
+ *  - `evidence_id`, when the column exists, is kept (empty or reused values
+ *    block); otherwise one is derived from the file ID, so a file recorded
+ *    twice is a duplicate;
+ *  - `status` is "integrated" and `updated_at` is the read time (the legacy
+ *    format has neither);
+ *  - `project_id` naming this loop (its ID or its derived registry ID) maps
+ *    to the gate's project ID; any other value keeps its rows out.
+ */
+export function adaptLegacyRegister(values: readonly (readonly string[])[], known: readonly LegacyRegisterEntry[], at: number, project: { loopProjectId: string; projectId: string }): string[][] | undefined {
+  const headerIdx = values.findIndex((r) => r.some((c) => String(c ?? '').trim()));
+  if (headerIdx < 0) return undefined;
+  const header = values[headerIdx]!.map((h) => normHeader(String(h ?? '')));
+  if (UNIFIED_REGISTER_COLUMNS.every((c) => header.includes(c))) return undefined;
+  if (!LEGACY_REGISTER_COLUMNS.every((c) => header.includes(c))) return undefined;
+  for (const c of [...LEGACY_REGISTER_COLUMNS, 'assignment_id', 'round', 'evidence_id', 'project_id']) {
+    // Ambiguous: let the unified gate's header check fail closed.
+    if (header.indexOf(c) !== header.lastIndexOf(c)) return [[...UNIFIED_REGISTER_COLUMNS, c, c]];
+  }
+  const col = (c: string) => header.indexOf(c);
+  const cell = (r: readonly string[], c: string) => (col(c) < 0 ? '' : String(r[col(c)] ?? '').trim());
+  const byFile = new Map(known.map((k) => [k.fileId, k]));
+  const iso = new Date(at).toISOString();
+  const out: string[][] = [[...UNIFIED_REGISTER_COLUMNS, 'project_id']];
+  values.slice(headerIdx + 1).forEach((r, i) => {
+    if (!r.some((c) => String(c ?? '').trim())) return;
+    const fileId = cell(r, 'file_id');
+    const k = byFile.get(fileId);
+    if (!k) return;
+    const pid = cell(r, 'project_id');
+    const projectId = !pid || pid === project.loopProjectId || pid === project.projectId ? project.projectId : pid;
+    const agrees =
+      cell(r, 'research_id').toLowerCase() === k.researchId.toLowerCase() &&
+      cell(r, 'agent').toLowerCase() === k.agent &&
+      (!cell(r, 'assignment_id') || cell(r, 'assignment_id') === k.assignmentId) &&
+      (!cell(r, 'round') || Number(cell(r, 'round')) === k.round);
+    const evidence = col('evidence_id') >= 0 ? cell(r, 'evidence_id') : `f:${fileId}`.slice(0, 96);
+    out.push([evidence, agrees ? k.assignmentId : `mismatch-row-${headerIdx + i + 2}`, k.waveId, fileId, 'integrated', iso, projectId]);
+  });
+  return out;
+}

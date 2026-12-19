@@ -79,6 +79,23 @@ export const CLICK_TEXT_TOOL: ToolDefinition = tool(
   ['text'],
 );
 
+/**
+ * Offered in act steps only to a coordinator task, with `agent.delegation.enabled`
+ * on (M10 gate 4, ADR-014). Roles, grants, budgets and limits are set by code;
+ * the helper's actions still go through the same policy and approvals.
+ */
+export const DELEGATE_TOOL: ToolDefinition = tool(
+  'delegate_task',
+  'Hand a subtask to a helper task and wait for it. You coordinate: you may read pages yourself, but any click, typing or other page change must be delegated to a "writer" helper. A "reader" helper only reads. Its result reaches you (in VALUES) only if it is verified.',
+  {
+    role: { type: 'string', enum: ['reader', 'writer'], description: 'reader: read-only; writer: may change the page (every change still needs the usual approvals).' },
+    instruction: str('What the helper should do, as a complete, self-contained instruction (max 2000 characters).'),
+    required: { type: 'boolean', description: 'true when your step cannot continue without this result (a failed required reader fails your task).' },
+    reason: REASON,
+  },
+  ['role', 'instruction'],
+);
+
 const FROM_SCREENSHOT = {
   type: 'boolean',
   description: 'true only when your evidence is what you see in the screenshot attached to this message (a visual check). It is logged as your reading of the image.',
@@ -111,14 +128,15 @@ export const CONDITION_TOOL: ToolDefinition = tool(
 );
 
 /** Tools offered for a step. Condition steps may only look, not act. */
-export function toolsFor(kind: 'act' | 'condition', opts: { vision?: boolean; screenshot?: boolean; ocr?: boolean } = {}): ToolDefinition[] {
+export function toolsFor(kind: 'act' | 'condition', opts: { vision?: boolean; screenshot?: boolean; ocr?: boolean; delegate?: boolean } = {}): ToolDefinition[] {
   const look = opts.vision ? [LOOK_TOOL] : [];
   if (kind === 'condition') {
     return [...ACTION_TOOLS.filter((t) => READ_ONLY_TOOL_NAMES.has(t.name)), ...look, CONDITION_TOOL, CONTROL_TOOLS.find((t) => t.name === 'ask_user')!];
   }
   const point = opts.screenshot ? [CLICK_AT_TOOL] : [];
   const text = opts.ocr ? [CLICK_TEXT_TOOL] : [];
-  return [...ACTION_TOOLS, ...look, ...point, ...text, ...CONTROL_TOOLS];
+  const delegate = opts.delegate ? [DELEGATE_TOOL] : [];
+  return [...ACTION_TOOLS, ...look, ...point, ...text, ...delegate, ...CONTROL_TOOLS];
 }
 
 /** Error whose message is fed back to the model so it can correct itself. */
@@ -254,6 +272,12 @@ export function parseDecision(call: ToolCall, allowed: readonly ToolDefinition[]
       const text = reqString(a, 'text', 200).trim();
       if (!text) throw new ToolArgumentError('"text" must not be empty.');
       return { kind: 'text_click', text, ...(reason && { reason }) };
+    }
+    case 'delegate_task': {
+      const role = optString(a, 'role');
+      if (role !== 'reader' && role !== 'writer') throw new ToolArgumentError('"role" must be "reader" or "writer".');
+      const instruction = reqString(a, 'instruction', 2000).trim();
+      return { kind: 'delegate', role, instruction, required: optBool(a, 'required') === true, ...(reason && { reason }) };
     }
     case 'remember': {
       const key = reqString(a, 'key', 64);

@@ -7,6 +7,7 @@ import { Badge, Button, Card, Empty, TextArea, Toggle } from '../components/prim
 import { PendingPanel } from '../components/agent/PendingPanel';
 import { PlanView, topLevelProgress } from '../components/agent/PlanView';
 import { TaskLog } from '../components/agent/TaskLog';
+import { DelegationPanel } from '../components/agent/DelegationTree';
 import { STATUS_LABEL, STATUS_TONE, isTerminal } from '../components/agent/status';
 
 const EXAMPLES = ['Search this site for "pricing" and summarise what you find', 'Fill in the contact form with my name, then stop before sending', 'Open the first three results and note their titles'];
@@ -19,7 +20,7 @@ function useProvider(): [ProviderConfigView | null, () => void] {
 }
 
 function TaskCard({ task, onError }: { task: TaskRecord; onError: (m: string) => void }) {
-  const { selectTask } = useBackground();
+  const { selectTask, tasks } = useBackground();
   const [busy, setBusy] = useState(false);
   const act = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -98,6 +99,12 @@ function TaskCard({ task, onError }: { task: TaskRecord; onError: (m: string) =>
       {task.summary && (
         <Card title="Result">
           <div className="summary" data-testid="task-summary">{task.summary}</div>
+        </Card>
+      )}
+
+      {task.delegation && (
+        <Card title="Delegation">
+          <DelegationPanel task={task} tasks={tasks} onError={onError} />
         </Card>
       )}
 

@@ -10,7 +10,7 @@ import { describe, expect, it } from 'vitest';
 import { AgentError } from '../../src/shared/types/results';
 import type { DriveFileMeta } from '../../src/integrations/google-drive/DriveClient';
 import { DrivePublicationVerifier } from '../../src/research/loop/DriveVerifier';
-import { deliveryGateProblem, freezeLegacyWave, fromStoredReceipt, lastFrozenWave, legacyAgentId, legacyReceipt, legacyWaveInput, receiptOf, waveBinding } from '../../src/research/loop/legacyPool';
+import { adaptLegacyRegister, deliveryGateProblem, freezeLegacyWave, fromStoredReceipt, lastFrozenWave, legacyAgentId, legacyReceipt, legacyWaveInput, receiptOf, waveBinding } from '../../src/research/loop/legacyPool';
 import { evaluateWaveDeliveries, fingerprint, normalizedTextFingerprint, recheckReceipt, waveGateMessage, type DeliveryReceipt as PoolReceipt, type WaveGapReason } from '../../src/research/orchestration/deliveryReceipt';
 import { evaluateRegisterGate, parseRegister, receiptsMessage, runRegisterGate, REGISTER_MAX_ROWS, type GateProblemKind } from '../../src/research/orchestration/registerGate';
 import { migrateLegacyLoopProject } from '../../src/research/orchestration/registry';
@@ -355,5 +355,67 @@ describe('DrivePublicationVerifier on the unified receipt (#37 slice)', () => {
     expect((await recheckReceipt(receipt, port(file({ trashed: true })))).status).toBe('trashed');
     expect(await recheckReceipt(receipt, port(new AgentError('NOT_FOUND', 'nope')))).toMatchObject({ status: 'inaccessible', reason: 'not_found' });
     expect(await recheckReceipt(receipt, port(new AgentError('AUTH_REQUIRED', 'sign in')))).toMatchObject({ status: 'inaccessible', reason: 'auth' });
+  });
+});
+
+describe('legacy register format for unlinked loops (owner decision on PR #123)', () => {
+  const a1 = delivered('a1', 'perplexity');
+  const a2 = delivered('a2', 'gemini');
+  const r1 = a1.poolReceipt!;
+  const r2 = a2.poolReceipt!;
+  const known = [a1, a2].map((a) => ({ fileId: a.poolReceipt!.fileId, assignmentId: a.id, waveId: a.poolReceipt!.waveId, researchId: a.researchId, agent: a.agent, round: a.round }));
+  const ids = { loopProjectId: 'proj-1', projectId: 'proj-1' };
+  const AT = T0 + 3_600_000;
+  const OLD = ['Research ID', 'Agent', 'File ID'];
+  const oldRow = (a: LoopAssignment, over: Partial<{ research: string; agent: string; file: string }> = {}) => [over.research ?? a.researchId, over.agent ?? a.agent, over.file ?? a.artifact!.fileId];
+  const gate = (values: string[][], receipts = [r1, r2], project = ids) =>
+    evaluateRegisterGate({ projectId: 'proj-1', waveId: 'RS-W1', receipts, requiredAssignmentIds: receipts.map((r) => r.assignmentId), register: { values: adaptLegacyRegister(values, known, AT, project) ?? values }, requireContentVerification: false });
+  const kinds = (r: { problems: { kind: GateProblemKind }[] }) => [...new Set(r.problems.map((p) => p.kind))].sort();
+
+  it('an old-header register (research_id, agent, file_id) passes; rows for other files are ignored', () => {
+    const g = gate([OLD, oldRow(a1), oldRow(a2), ['LIB-9', 'gemini', '1LibraryFileAbCd'], ['', '', '']]);
+    expect(g.problems).toEqual([]);
+    expect(g.open).toBe(true);
+    expect(g.snapshot.map((r) => [r.assignmentId, r.fileId])).toEqual([
+      ['a1', r1.fileId],
+      ['a2', r2.fileId],
+    ]);
+    // The optional legacy columns are checked when present.
+    expect(gate([[...OLD, 'assignment_id', 'round', 'evidence_id'], [...oldRow(a1), 'a1', '1', 'EV-1'], [...oldRow(a2), 'a2', '1', 'EV-2']]).open).toBe(true);
+  });
+
+  it('a missing row still blocks', () => {
+    expect(kinds(gate([OLD, oldRow(a1)]))).toEqual(['missing']);
+  });
+
+  it('a duplicate row still blocks', () => {
+    expect(kinds(gate([OLD, oldRow(a1), oldRow(a1), oldRow(a2)]))).toContain('duplicate');
+    expect(kinds(gate([[...OLD, 'evidence_id'], [...oldRow(a1), 'EV-same'], [...oldRow(a2), 'EV-same']]))).toContain('duplicate');
+  });
+
+  it('a conflicting file, agent, assignment or round still blocks', () => {
+    // The row names a1 with another file: a1 has no row.
+    expect(gate([OLD, oldRow(a1, { file: '1SomeOtherFileAbCd' }), oldRow(a2)]).open).toBe(false);
+    expect(kinds(gate([OLD, oldRow(a1, { agent: 'gemini' }), oldRow(a2)]))).toEqual(['conflict', 'missing']);
+    expect(gate([[...OLD, 'assignment_id'], [...oldRow(a1), 'a-other'], [...oldRow(a2), 'a2']]).open).toBe(false);
+    expect(gate([[...OLD, 'round'], [...oldRow(a1), '7'], [...oldRow(a2), '1']]).open).toBe(false);
+    expect(kinds(gate([[...OLD, 'evidence_id'], [...oldRow(a1), ''], [...oldRow(a2), 'EV-2']]))).toContain('schema');
+  });
+
+  it("another project's rows are ignored where project scoping applies; this loop's ID or derived ID both count", () => {
+    const H = [...OLD, 'project_id'];
+    expect(kinds(gate([H, [...oldRow(a1), 'proj-2'], [...oldRow(a2), 'proj-1']]))).toEqual(['missing']);
+    expect(gate([H, [...oldRow(a1), 'proj-1'], [...oldRow(a2), '']]).open).toBe(true);
+    expect(gate([H, [...oldRow(a1), 'loop-uuid-1'], [...oldRow(a2), 'proj-1']], [r1, r2], { loopProjectId: 'loop-uuid-1', projectId: 'proj-1' }).open).toBe(true);
+  });
+
+  it('only the legacy format is adapted: a six-column register passes through; pools (no adapter) still need six columns', () => {
+    const six = [['evidence_id', 'assignment_id', 'wave_id', 'file_id', 'status', 'updated_at']];
+    expect(adaptLegacyRegister(six, known, AT, ids)).toBeUndefined();
+    expect(adaptLegacyRegister([['notes']], known, AT, ids)).toBeUndefined();
+    expect(adaptLegacyRegister([[...OLD, 'File ID']], known, AT, ids)![0]).toContain('file_id');
+    const pool = evaluateRegisterGate({ projectId: 'proj-1', waveId: 'RS-W1', receipts: [r1], register: { values: [OLD, oldRow(a1)] }, requireContentVerification: false });
+    expect(pool.open).toBe(false);
+    expect(pool.problems[0]!.kind).toBe('schema');
   });
 });

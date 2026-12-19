@@ -122,6 +122,19 @@ Existing oracles from earlier issues are listed with their own files.
 | T8.3 Verified memory text (originally page or model text) closes its block or forges a section | one untrusted block, `sanitizeUntrusted` (incl. invisible characters) | O › T8 "verified memory text cannot close its block or forge a section, invisible characters included" |
 | T8.4 Credentials written to memory and replayed into prompts | `createRecord` refuses credential-shaped text | O › T8 "credential-shaped text is refused at write time…"; memory-records.test.ts › "refuses to store credential-shaped text" |
 
+### T9 Specialized agent delegation (#11, M10 gate 4)
+
+Off unless `agent.delegation.enabled` is literally `true`. New boundary: a coordinator's model output (`delegate_task`) becomes a helper task's instruction, and a helper's result can reach the coordinator and project memory.
+
+| Threat | Control | Oracle |
+|---|---|---|
+| T9.1 Page text induces the coordinator to delegate a write it may not do | `delegate_task` is offered only to coordinators; roles, grants, budgets, labels, TTLs and priority are code-owned; a helper's grant is cut from the coordinator's (`checkDelegatedGrant`); a writer runs at most `supervised` (plan approval) and every page change still goes through policy and approval | delegation-runtime.test.ts › "a coordinator never changes the page itself; a writer helper writes under its tab lease and still needs plan approval"; delegation-runtime-policy.test.ts › "accepts only reader/writer…" |
+| T9.2 A helper writes a tab another agent holds, or keeps writing after its write became uncertain | tab lease with fence before every page change; quarantine until the user decides | delegation-runtime.test.ts › "lease conflict…", "restart mid-write…" |
+| T9.3 A helper's unverified output is treated as fact or stored as trusted memory | only promoted (verified) results enter the coordinator's context, inside the untrusted VALUES block; memory writes are hypotheses, only with `memory.enabled` | delegation-runtime.test.ts › "an unverified helper result is not promoted…", "writes a promoted result to project memory … only when memory is enabled" |
+| T9.4 Invariant violations or delegation details leak secrets to the audit log | violations and messages pass `redactUrlsInText` | delegation-runtime-policy.test.ts › "writes violations to the audit log, redacted…" |
+
+Residual: a helper's instruction is model output rendered as its task goal. It cannot widen the helper's grant or skip an approval, but a reader helper (read tools include `navigate`) is as exposed to page-induced navigation as any task under the same domain policy.
+
 ## Defects found and fixed in #13
 
 Each fix is minimal; each has an oracle above that fails without the fix (checked against `main` at `e4aa2bf`; the affected sources are unchanged at `99a858a`) and passes now.
