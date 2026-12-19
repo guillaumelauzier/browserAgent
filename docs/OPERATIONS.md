@@ -71,7 +71,22 @@ There is **no full backup/restore** of extension state. Proposed requirements fo
 4. On success the new generation is active and the old one archived. **Resume** the loop: a held "Next" or receipts message goes to the new coordinator once. A message already sent to the old conversation is marked failed; use **Ask coordinator again** if it should go to the new one.
 5. **Cancel rollover** at any point keeps the old coordinator. A reply naming another project, three bad replies or a concurrent registry change also roll back.
 
-When the ChatGPT page reports a full conversation, a linked loop waits for you and the card shows the proposal; it never starts a rollover by itself. The operations panel and the rollover card both show the active generation. Unlinking is refused while a rollover is in progress.
+**Replace automatically (one approval, owner decision 2026-12-19).** The card's **Replace automatically** button (offered when the coordinator is a ChatGPT conversation) asks you once, for this rollover only. After you confirm, the extension does steps 2–4 itself:
+
+- it opens ChatGPT's new chat (same origin as the old coordinator) in a background tab of your signed-in browser;
+- it checks that the chat is signed in, empty and shows no CAPTCHA or notice;
+- it types the handoff once;
+- it keeps the address ChatGPT gives the chat locally;
+- it reads the coordinator's confirmation and activates the new generation.
+
+The card shows the step. Then **Resume** the loop as in step 4.
+
+- Any problem rolls back, and the old coordinator stays: a sign-in page, a CAPTCHA, a non-empty chat, a reply naming another project, no address or no valid confirmation within 5 minutes, a concurrent registry change. You can then start again by hand.
+- A handoff that was definitively not sent is typed once more. A send that cannot be confirmed is never retyped: the card holds it for you. Check the new tab, then paste its link and the reply by hand, or cancel.
+- A different ChatGPT account cannot be detected. Use the browser profile signed in to the account that should own the coordinator.
+- Live ChatGPT behaviour is not certified; this path is tested only against mock pages.
+
+When the ChatGPT page reports a full conversation, a linked loop waits for you and the card shows the proposal with **Replace automatically**; it never starts a rollover by itself. The operations panel and the rollover card both show the active generation. Unlinking is refused while a rollover is in progress.
 
 **Loops without a researcher pool** use the same card once the loop is initialized, with the same steps. The loop is its own coordinator registry (`src/research/loop/localRollover.ts`):
 

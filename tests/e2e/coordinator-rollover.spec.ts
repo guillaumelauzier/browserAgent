@@ -76,3 +76,69 @@ test('owner rollover: start, paste link, confirm; generation 2 is active and not
   // The extension never typed into any conversation.
   expect(await mockLog()).toEqual([]);
 });
+
+// Automatic replacement after one approval (#31, owner decision 2026-12-19):
+// the owner clicks "Replace automatically" and confirms once; the extension
+// opens the mock new-chat page in a background tab, types the handoff once,
+// captures the /c/ address the page gets, reads the confirmation and
+// activates generation 2. Mock pages only; live ChatGPT is not exercised.
+test('automatic rollover: one approval; new chat opened, handoff sent once, successor captured and activated', async ({ panel, send }) => {
+  test.setTimeout(120_000);
+  await reset();
+  const dialogs: string[] = [];
+  panel.on('dialog', (d) => {
+    dialogs.push(d.message());
+    void d.accept();
+  });
+  const coordinator = `${FIXTURE}/mock-chat/chatgpt/c/coord-auto-old1`;
+  const ok = <T,>(r: { ok: boolean; data?: T; error?: { message: string } }): T => {
+    if (!r.ok) throw new Error(r.error?.message);
+    return r.data as T;
+  };
+  const rp = ok(
+    await send<{ id: string }>({
+      type: 'orchSave',
+      draft: {
+        baseRevision: null,
+        name: 'E2E automatic rollover pool',
+        description: '',
+        coordinatorUrl: coordinator,
+        driveFolder: 'fixtureFolder0002',
+        registerSpreadsheetId: 'fixtureSheet00002',
+        registerRange: 'Register!A1:H',
+        rows: [
+          { provider: 'perplexity', label: 'Synthetic perplexity', conversationUrl: `${FIXTURE}/mock-chat/perplexity/c/pplx-auto-0001`, role: '', priority: 50, enabled: true, required: true },
+          { provider: 'gemini', label: 'Synthetic gemini', conversationUrl: `${FIXTURE}/mock-chat/gemini/c/gem-auto-0001`, role: '', priority: 50, enabled: true, required: true },
+        ],
+      },
+    }),
+  );
+  const loop = ok(await send<{ id: string }>({ type: 'loopCreate', input: { projectName: 'E2E Auto Rollover', coordinatorUrl: coordinator, autoContinue: false } }));
+  ok(await send({ type: 'loopLinkRegistry', id: loop.id, registryProjectId: rp.id }));
+
+  await panel.reload();
+  await panel.getByRole('tab', { name: 'Loop' }).click();
+  const card = panel.getByTestId('loop-rollover');
+  await expect(panel.getByTestId('loop-rollover-generation')).toContainText('generation 1');
+  // Nothing happens before the approval.
+  expect(await mockLog()).toEqual([]);
+
+  await card.getByRole('button', { name: 'Replace automatically' }).click();
+  expect(dialogs.at(-1)).toMatch(/this rollover only/);
+  await expect(panel.getByTestId('loop-rollover-generation')).toContainText('generation 2', { timeout: 60_000 });
+  await expect(panel.getByTestId('loop-rollover-last')).toContainText('activated');
+
+  const registry = ok(await send<{ id: string; coordinator: { active: { generation: number; conversationUrl: string }; archived: { conversationUrl: string }[] } }[]>({ type: 'orchList' }));
+  const saved = registry.find((p) => p.id === rp.id)!;
+  // ROL-003: the successor is the address the new-chat page was given, never invented.
+  expect(saved.coordinator.active).toMatchObject({ generation: 2, conversationUrl: `${FIXTURE}/mock-chat/chatgpt/c/coord-auto-0001` });
+  expect(saved.coordinator.archived.map((g) => g.conversationUrl)).toEqual([coordinator]);
+  const state = (await (await fetch(`${FIXTURE}/mock-chat-ctl/state`)).json()) as { newChats: number; log: { platform: string; id: string; text: string }[] };
+  expect(state.newChats).toBe(1);
+  // Exactly one message, the handoff, to the new chat; nothing to the old coordinator or the researchers.
+  expect(state.log.map((l) => `${l.platform}/${l.id}`)).toEqual(['chatgpt/coord-auto-0001']);
+  expect(state.log[0]!.text).toContain('coordinator handoff');
+  expect(state.log[0]!.text).toContain(rp.id);
+  // The card never shows the successor's address.
+  await expect(card).not.toContainText('coord-auto-0001');
+});

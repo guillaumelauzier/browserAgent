@@ -4,6 +4,7 @@ import type { DomainPolicySettings, ExecutionMode } from '../../shared/types/set
 import type { Initiator } from '../../shared/types/messages';
 import { domainMatches, hostnameOf, isRestrictedUrl } from '../../shared/util/url';
 import type { DomainProfile, DomainProfileMode, RiskAssessment, RiskLevel } from './types';
+import { scrubSecrets } from '../credentials';
 import { classifyIcon, confusableSkeleton, matchSensitiveEmoji, matchSensitiveLabel, normalizeLabel } from './sensitiveVocabulary';
 
 /**
@@ -21,8 +22,13 @@ const SENSITIVE_CONTROL_WORDS = [
 ];
 const SENSITIVE_RE = new RegExp(`\\b(${SENSITIVE_CONTROL_WORDS.map((w) => w.replace(/\s+/g, '\\s+')).join('|')})\\b`, 'i');
 
-/** Domains where the agent may navigate but must not read or interact (manual-only workflows). */
-export const MANUAL_ONLY_DOMAINS = ['linkedin.com'];
+/**
+ * Manual-only domains (owner decision 2026-12-19: LinkedIn is manual-only
+ * everywhere). The extension does not open, read or interact with these
+ * pages: no navigation, new tab, snapshot, text, screenshot, OCR or element
+ * action. `lnkd.in` is LinkedIn's link shortener, which redirects there.
+ */
+export const MANUAL_ONLY_DOMAINS = ['linkedin.com', 'lnkd.in'];
 
 export interface PolicyContext {
   /** URL of the page the action applies to (current URL, or destination for navigation). */
@@ -71,6 +77,41 @@ export function checkDomain(url: string | undefined, policy: DomainPolicySetting
 export function isManualOnlyDomain(url: string | undefined): boolean {
   const host = hostnameOf(url);
   return !!host && MANUAL_ONLY_DOMAINS.some((d) => domainMatches(host, d));
+}
+
+/** The address as a link for the owner to open: no embedded credentials or token parameters. */
+function linkForOwner(url: string): string {
+  let out = url;
+  try {
+    const u = new URL(url);
+    if (u.username || u.password) {
+      u.username = '';
+      u.password = '';
+      out = u.toString();
+    }
+  } catch {
+    /* not a URL: shown as written, scrubbed below */
+  }
+  return scrubSecrets(out);
+}
+
+/**
+ * Why opening `url` (navigate, openTab, a workflow navigate step) is refused,
+ * or undefined. Refused before any tab call; not retryable: the agent hands
+ * the link to the owner instead.
+ */
+export function manualOnlyNavigationRefusal(url: string | undefined): string | undefined {
+  if (!isManualOnlyDomain(url)) return undefined;
+  return `This site is manual-only (LinkedIn): the extension does not open, read or interact with it. Do not try again or look for another way in; give the user the link instead. Open this page yourself: ${linkForOwner(url!)}`;
+}
+
+/**
+ * Why a page load that ended on `url` (a redirect, e.g. through lnkd.in) must
+ * stop, or undefined. The tab is left where it is and its page is not read.
+ */
+export function manualOnlyLandingRefusal(url: string | undefined): string | undefined {
+  if (!isManualOnlyDomain(url)) return undefined;
+  return `The page ended up on a manual-only site (LinkedIn), probably through a redirect. The agent stopped there and did not read the page. Do not interact with that tab; give the user the link instead. Open this page yourself: ${linkForOwner(url!)}`;
 }
 
 function describeTarget(t: ResolvedElement): string {
@@ -138,8 +179,11 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
     if (isManualOnlyDomain(ctx.frameUrl)) raise('blocked', 'The embedded frame is from a manual-only site: the agent may not read or interact with it. Please review it yourself.');
   }
 
-  if (isManualOnlyDomain(ctx.url) && (PAGE_READ.has(action.type) || 'target' in action || action.type === 'pressKey' || action.type === 'clickAt')) {
-    raise('blocked', 'This site is manual-only: the agent may open pages but not read or interact with them. Please review it yourself.');
+  if (action.type === 'navigate' || action.type === 'openTab') {
+    const refusal = manualOnlyNavigationRefusal(ctx.url);
+    if (refusal) raise('blocked', refusal);
+  } else if (isManualOnlyDomain(ctx.url) && (PAGE_READ.has(action.type) || 'target' in action || action.type === 'pressKey' || action.type === 'clickAt')) {
+    raise('blocked', 'This site is manual-only: the agent does not read or interact with it. Please review it yourself.');
   }
 
   if (PAGE_CHANGING.has(action.type)) {

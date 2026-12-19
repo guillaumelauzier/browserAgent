@@ -7,7 +7,7 @@ import { createLogger } from '../shared/logging/logger';
 import { newId } from '../shared/util/id';
 import { withTimeout } from '../shared/util/timeout';
 import { hostnameOf, normalizeNavigableUrl, originOf } from '../shared/util/url';
-import { classifyAction, framePolicy, type PolicyDecision } from '../security/policy/SecurityPolicy';
+import { classifyAction, framePolicy, manualOnlyLandingRefusal, manualOnlyNavigationRefusal, type PolicyDecision } from '../security/policy/SecurityPolicy';
 import type { DomainProfile, RiskLevel } from '../security/policy/types';
 import type { ApprovalManager } from '../security/approval/ApprovalManager';
 import { staleReason, type ApprovedContext, type CurrentContext } from '../security/approval/revalidation';
@@ -116,6 +116,16 @@ export class BrowserController {
     this.timeline(executionId, 'started', summary, opts.initiator, risk);
 
     try {
+      // 0. Manual-only sites (LinkedIn) are never opened, whoever asks: refused
+      //    before any tab is looked up, opened or navigated.
+      if (action.type === 'navigate' || action.type === 'openTab') {
+        const refusal = manualOnlyNavigationRefusal(normalizeNavigableUrl(action.url) ?? action.url);
+        if (refusal) {
+          risk = 'blocked';
+          return await fail(new AgentError('POLICY_BLOCKED', refusal, false, { reasons: [refusal], manualOnly: true }), 'blocked');
+        }
+      }
+
       // 1. Resolve the tab the action applies to.
       if (action.type !== 'listTabs' && action.type !== 'openTab') {
         tab = await this.resolveTab(action);
@@ -187,6 +197,14 @@ export class BrowserController {
       // 5. Execute + verify.
       const timeoutMs = action.timeoutMs ?? settings.defaultActionTimeoutMs;
       const out = await this.perform(action, tab, target, timeoutMs, settings, frame);
+      // 5b. A page load that ended on a manual-only site (a redirect, e.g.
+      //     through lnkd.in): stop, report it, and return nothing of the page
+      //     (not even its title). Later reads of the tab are blocked by policy.
+      const landing = PAGE_LOADS.has(action.type) ? manualOnlyLandingRefusal(landedUrl(out.result)) : undefined;
+      if (landing) {
+        risk = 'blocked';
+        return await fail(new AgentError('POLICY_BLOCKED', landing, false, { reasons: [landing], manualOnly: true }), 'blocked');
+      }
       return await finish({ success: true, verification: out.verification, ...(out.result !== undefined && { result: out.result }), ...(out.target && { target: out.target }) }, 'success');
     } catch (err) {
       log.warn('action failed', { type: action.type, error: toActionError(err).message });
@@ -411,6 +429,14 @@ export class BrowserController {
       log.error('audit append failed', { error: String(err) });
     }
   }
+}
+
+/** Actions after which the tab holds a newly loaded page. */
+const PAGE_LOADS: ReadonlySet<BrowserAction['type']> = new Set(['navigate', 'openTab', 'back', 'forward', 'reload']);
+
+function landedUrl(result: unknown): string | undefined {
+  const url = (result as { url?: unknown } | undefined)?.url;
+  return typeof url === 'string' ? url : undefined;
 }
 
 function validate(action: BrowserAction): void {

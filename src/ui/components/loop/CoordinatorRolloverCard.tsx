@@ -27,16 +27,24 @@ export interface RolloverViewProps {
   onCapture: () => void;
   onConfirm: () => void;
   onCancel: () => void;
+  /** Approve the automatic replacement (one approval, bound to this rollover). Absent: the button is not offered. */
+  onAuto?: () => void;
 }
+
+/** Automatic steps during which the manual inputs are hidden: the extension is acting on the page. */
+const AUTO_RUNNING = new Set(['approved', 'opening', 'opened', 'checked', 'sending', 'sent', 'captured']);
 
 /**
  * Pure view of a loop's coordinator rollover (#31), with or without a
- * researcher pool. The owner creates
- * the new ChatGPT conversation, pastes its link, sends the handoff and pastes
- * the reply; nothing here opens or types into ChatGPT. Never shows a URL.
+ * researcher pool. By hand, the owner creates the new ChatGPT conversation,
+ * pastes its link, sends the handoff and pastes the reply. With "Replace
+ * automatically" (one approval for this rollover), the extension does those
+ * steps itself and the view shows its progress. Never shows a URL.
  */
-export function RolloverView({ view: v, busy, url, reply, onUrl, onReply, onStart, onCapture, onConfirm, onCancel }: RolloverViewProps) {
+export function RolloverView({ view: v, busy, url, reply, onUrl, onReply, onStart, onCapture, onConfirm, onCancel, onAuto }: RolloverViewProps) {
   const c = v.current;
+  const autoRunning = !!c?.auto && AUTO_RUNNING.has(c.auto.step);
+  const offerAuto = !!onAuto && !!v.autoAvailable && (!c || (c.state === 'requested' && !c.auto));
   return (
     <div data-testid="loop-rollover">
       <dl className="facts">
@@ -48,6 +56,15 @@ export function RolloverView({ view: v, busy, url, reply, onUrl, onReply, onStar
             <dd data-testid="loop-rollover-state">
               <Badge tone="warning">{STATE_LABEL[c.state]}</Badge> · {c.pending} open assignment(s) kept{c.lastWaveId ? ` · last ${v.unlinked ? 'research' : 'wave'} ${c.lastWaveId}` : ''}
             </dd>
+            {c.auto && (
+              <>
+                <dt>Automatic</dt>
+                <dd data-testid="loop-rollover-auto">
+                  <Badge tone={autoRunning ? 'neutral' : 'warning'}>{c.auto.label}</Badge>
+                  {c.auto.stopped ? ` · ${c.auto.stopped}` : ''}
+                </dd>
+              </>
+            )}
           </>
         )}
         {!c && v.last && (
@@ -62,7 +79,7 @@ export function RolloverView({ view: v, busy, url, reply, onUrl, onReply, onStar
       </dl>
       {v.proposal && !c && (
         <p className="small" data-testid="loop-rollover-proposal">
-          <Badge tone="warning">proposed</Badge> {v.proposal.evidence}. Starting a rollover is your decision.
+          <Badge tone="warning">proposed</Badge> {v.proposal.evidence}. Starting a rollover is your decision{offerAuto ? ': replace it automatically (one approval), or by hand' : ''}.
         </p>
       )}
       {c?.error && (
@@ -74,6 +91,11 @@ export function RolloverView({ view: v, busy, url, reply, onUrl, onReply, onStar
         <>
           <p className="muted small">Replace the coordinator conversation when it is full or you want a fresh one. Dispatch freezes until the new coordinator confirms; wave IDs, open assignments and researchers are kept.</p>
           <div className="row wrap">
+            {offerAuto && (
+              <Button size="sm" variant="primary" disabled={busy || !!v.startProblem} title={v.startProblem} onClick={onAuto}>
+                Replace automatically
+              </Button>
+            )}
             <Button size="sm" disabled={busy || !!v.startProblem} title={v.startProblem} onClick={onStart}>
               Start coordinator rollover
             </Button>
@@ -81,7 +103,20 @@ export function RolloverView({ view: v, busy, url, reply, onUrl, onReply, onStar
           </div>
         </>
       )}
-      {c?.state === 'requested' && (
+      {offerAuto && c && (
+        <div className="row wrap" style={{ marginTop: 8 }}>
+          <Button size="sm" variant="primary" disabled={busy} onClick={onAuto}>
+            Replace automatically
+          </Button>
+          <span className="muted small">or continue by hand below.</span>
+        </div>
+      )}
+      {autoRunning && (
+        <p className="small" data-testid="loop-rollover-auto-note">
+          The extension is replacing the coordinator in a background ChatGPT tab. Nothing else is typed until it finishes; any problem rolls back or holds for you.
+        </p>
+      )}
+      {c?.state === 'requested' && !autoRunning && (
         <div className="stack" style={{ marginTop: 8 }}>
           <p className="small">Create a new private ChatGPT conversation yourself (send it any first message so it gets a /c/ link), then paste its link.</p>
           <div className="row wrap">
@@ -92,7 +127,7 @@ export function RolloverView({ view: v, busy, url, reply, onUrl, onReply, onStar
           </div>
         </div>
       )}
-      {c?.handoffText && (
+      {c?.handoffText && !autoRunning && (
         <div className="stack" style={{ marginTop: 8 }}>
           <p className="small">Paste this handoff into the new conversation and send it, then paste the coordinator's whole reply below.</p>
           <TextArea aria-label="Coordinator handoff" readOnly rows={6} value={c.handoffText} data-testid="loop-rollover-handoff" />
@@ -129,6 +164,13 @@ export function CoordinatorRolloverCard({ loopId, refreshKey, onChanged }: { loo
       .catch((e: unknown) => setError(errText(e)));
   }, [loopId]);
   useEffect(load, [load, refreshKey]);
+  // While the extension replaces the coordinator by itself, its progress is read again every few seconds.
+  const autoStep = view?.current?.auto?.step;
+  useEffect(() => {
+    if (!autoStep || !AUTO_RUNNING.has(autoStep)) return undefined;
+    const t = setInterval(load, 2_000);
+    return () => clearInterval(t);
+  }, [autoStep, load]);
   const run = async (req: Extract<UiRequest, { type: `orchRollover${string}` }>, confirmText?: string) => {
     if (confirmText && !window.confirm(confirmText)) return;
     setBusy(true);
@@ -160,6 +202,12 @@ export function CoordinatorRolloverCard({ loopId, refreshKey, onChanged }: { loo
           onCapture={() => void run({ type: 'orchRolloverCapture', loopId, url })}
           onConfirm={() => void run({ type: 'orchRolloverConfirm', loopId, reply })}
           onCancel={() => void run({ type: 'orchRolloverCancel', loopId }, 'Cancel the rollover? The current coordinator stays active.')}
+          onAuto={() =>
+            void run(
+              { type: 'orchRolloverAuto', loopId, ...(view.current && { rolloverId: view.current.id }) },
+              'Replace the coordinator automatically? This approval is for this rollover only. The extension opens a new ChatGPT chat in a background tab of this browser, sends it the master prompt and the handoff, keeps the new conversation\'s address locally and activates it once the coordinator confirms this project. Nothing else is sent meanwhile; any problem rolls back or holds for you.',
+            )
+          }
         />
       ) : (
         !error && <p className="muted small">Loading…</p>

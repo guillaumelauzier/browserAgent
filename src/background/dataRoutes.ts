@@ -2,6 +2,7 @@ import { AgentError } from '../shared/types/results';
 import type { LocalTableSummary, UiRequest, UiResponseMap } from '../shared/types/messages';
 import { SCOPES, type GoogleAuth } from '../integrations/google-sheets/GoogleAuth';
 import type { SheetsClient } from '../integrations/google-sheets/SheetsClient';
+import { TOKENINFO_ENDPOINT, verifyGrant } from '../integrations/google-sheets/googleVerify';
 import { parseSpreadsheetUrl } from '../integrations/table/a1';
 import { toCsv } from '../integrations/table/csv';
 import { importCsv, type LocalTableRepository } from '../integrations/table/LocalTableStore';
@@ -13,6 +14,8 @@ export interface DataDeps {
   sheets: SheetsClient;
   tables: LocalTableRepository;
   jobs: TableJobRunner;
+  /** Google's tokeninfo endpoint (the e2e build points it at the local mock). */
+  tokeninfoEndpoint?: string;
 }
 
 type DataRequest = Extract<UiRequest, { type: `google${string}` | `sheets${string}` | `table${string}` | `source${string}` | `job${string}` }>;
@@ -34,9 +37,13 @@ export async function routeData(req: DataRequest, d: DataDeps): Promise<UiRespon
       // Interactive: may open Google's consent window. Drive listing is requested only when browsing.
       await d.google.getToken(req.browse ? [SCOPES.sheets, SCOPES.driveMetadata] : [SCOPES.sheets], true);
       return d.google.status();
-    case 'googleDisconnect':
-      await d.google.disconnect();
-      return d.google.status();
+    case 'googleDisconnect': {
+      const revoke = await d.google.disconnect();
+      return { ...(await d.google.status()), revoke };
+    }
+    case 'googleVerify':
+      // Read-only: the CRM needs the spreadsheets scope. Never opens a sign-in window.
+      return d.google.withCurrentToken((token) => verifyGrant(token, ['sheets'], (u, i) => fetch(u, i), d.tokeninfoEndpoint ?? TOKENINFO_ENDPOINT));
     case 'sheetsOpen': {
       const parsed = parseSpreadsheetUrl(req.url);
       if (!parsed) throw new AgentError('INVALID_ACTION', 'Paste a Google Sheets link (docs.google.com/spreadsheets/d/…).');

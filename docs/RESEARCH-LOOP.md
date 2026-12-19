@@ -731,6 +731,83 @@ compare-and-set checks.
   then, so a restart between activation and adoption still types nothing
   until `recover()` has re-addressed the held messages.
 
+**Automatic replacement after one approval** (owner decision 2026-12-19,
+`autoRollover.ts`, `LoopRollover.approveAuto` / `advance` / `advanceAll`).
+The card's **Replace automatically** asks the owner once (a confirm dialog).
+The route `orchRolloverAuto` carries the ID of the rollover the card showed,
+or none, in which case a new rollover is started for this approval. The
+approval is recorded on that intent (`RolloverIntent.auto.approval`). A stale
+card, a second approval of the same rollover, or a finished rollover's ID is
+refused. A later rollover needs its own approval. Nothing below runs without
+the approval. Each step is recorded on the intent before the next one starts,
+and `advance` performs one step per call. The background calls `advanceAll`
+after the approval, on its own timer while waiting, and from the one-minute
+alarm. The steps run under the same per-loop lock and the same dispatch freeze
+as the manual flow:
+
+1. **open** (`opening` is recorded first) ChatGPT's new-chat page on the
+   origin of the coordinator being replaced (`newChatUrlFor`: for
+   `https://chatgpt.com/…`, `https://chatgpt.com/`). It opens in a background
+   tab through `BrowserChatDriver.openNewChat`, which uses the same tab and
+   navigation services and checks the domain policy.
+2. **check** (`checkNewChatPage`): the tab is still that new-chat page (a
+   sign-in redirect is not), with no sign-in, CAPTCHA, error or usage notice,
+   a message box, an empty chat and no draft. The ChatGPT account cannot be
+   read from the page, so a different account is **not detectable**; the
+   owner's signed-in tab is used as it is. The handoff (master prompt pinned
+   at rollover start, #30, plus the bounded recovery handoff) is fixed and
+   fingerprinted (`auto.master`, `auto.fingerprint`).
+3. **send** (`sending` is recorded first) types and submits the handoff
+   through the chat driver. A failure before the click is definitively not
+   sent: the message box did not hold the exact text, or Send was missing or
+   disabled (`definitelyNotSent`). Only then is the handoff typed again,
+   automatically, at most once. Any other outcome, including a restart during
+   `sending`, is `unclear` and is never retyped. The page is still read for
+   the handoff's marker; once the reply deadline passes, the rollover is held
+   for the owner.
+4. **capture**: once the page shows the handoff's marker and a `/c/` address
+   (`captureConversationUrl`), the manager's capture checks run. The address
+   must be an existing ChatGPT conversation used by no project; an unlinked
+   loop also checks that no other loop uses it. Then the same handoff is
+   recorded as prepared and sent (fingerprint compared).
+5. **confirm**: the reply is read through `chatgptAdapter.classify` (the
+   adapter's completion rule) and checked with `checkReady` (project ID, nonce
+   and protocol). Then the manager's `verify` and compare-and-set `activate`
+   run, and the loop adopts the new generation as in the manual flow.
+
+Failures:
+
+* A page that fails the check, a tab that cannot be opened or read, a handoff
+  not sent twice, a confirmation naming another project (at once), no address
+  or no valid confirmation before the reply deadline (`replyTimeoutMs`,
+  5 minutes by default), three bad confirmations, a conversation already used,
+  and a lost compare-and-set all **roll back**. The old generation stays
+  active and the card offers the manual start again.
+* Cancel works at every step.
+* While the extension acts (`approved` … `sent`), the manual capture and
+  confirmation are refused. After an unclear send or a hold they are offered
+  again.
+* After a restart, `recover()` schedules `advance`, which continues from the
+  recorded step. A restart in `opening` may leave one extra empty new-chat
+  tab; nothing is typed twice.
+* Wave IDs, researcher IDs and URLs, open assignments and the loop's resume
+  behave exactly as in the manual flow.
+* The successor URL is stored locally (intent and registry or loop) and is
+  never in the view, the timeline or logs. Error text is passed through
+  `redactConversationUrls`.
+
+Not verified: live ChatGPT. The new-chat page, the address assignment and the
+reply timing are exercised only against fakes and the e2e mock page
+(`/mock-chat/chatgpt/new`).
+
+Tests: `tests/integration/research-loop-rollover-auto.test.ts` (full path
+linked and unlinked; approval bound and not reusable; nothing without
+approval; each page problem; one resend; unclear send held; wrong project;
+bad reply and timeout; no address; address in use; lost compare-and-set;
+manual steps refused while acting; a restart after each of 0–8 steps and
+during `sending`), `tests/unit/loop-auto-rollover.test.tsx` and the second
+test in `tests/e2e/coordinator-rollover.spec.ts`.
+
 Tests: `tests/integration/research-loop-rollover.test.ts` (owner flow,
 mid-wave freeze, a restart after every transition and inside activation,
 wrong project, wrong nonce, invalid links, a lost compare-and-set, cancel,
