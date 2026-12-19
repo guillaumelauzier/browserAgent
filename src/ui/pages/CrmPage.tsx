@@ -230,7 +230,7 @@ function SheetSetup({ view, busy, run, onView }: { view: CrmView; busy: boolean;
   return (
     <Card title="CRM sheet">
       {s && <p className="small">Using <b>{s.spreadsheetTitle ?? 'spreadsheet'}</b> › {s.sheetTitle}</p>}
-      <Field label="Spreadsheet link" hint="Your own CRM. Connect Google in the Data tab first.">
+      <Field label="Spreadsheet link" hint="Your own CRM. Connect Google first (Set up Google, or Settings → Google account).">
         <Input
           value={url}
           onChange={(e) => {

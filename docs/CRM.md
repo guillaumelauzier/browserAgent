@@ -2,6 +2,8 @@
 
 Status: **implemented and tested with synthetic fixtures and a fake/mock Google Sheets API**. Not live-certified against a real spreadsheet. Epic #70; issues #71–#76. Code: [`src/crm/`](../src/crm), page: [`CrmPage.tsx`](../src/ui/pages/CrmPage.tsx), routes: [`crmRoutes.ts`](../src/background/crmRoutes.ts).
 
+**Setting up the CRM?** Follow the owner's step-by-step [CRM setup guide](CRM-SETUP.md). The owner-run live test on a synthetic spreadsheet is [LIVE-SHEETS-TEST.md](LIVE-SHEETS-TEST.md) (authorized, not yet executed). This document is the engineering reference.
+
 ## Purpose
 
 Help the owner keep their own CRM spreadsheet up to date: review each contact's public profile **themselves**, record what they saw, type the professional contact details they are authorized to keep, classify contacts against their own ICP (ideal customer profile), and write approved changes back to the same row.
@@ -10,7 +12,7 @@ Help the owner keep their own CRM spreadsheet up to date: review each contact's 
 
 LinkedIn's terms prohibit scraping, automated access and bulk collection. The repository-wide policy ([SECURITY.md](SECURITY.md#website-restrictions)) already blocks the agent from reading, extracting or clicking on `linkedin.com`.
 
-Owner decision (#76 audit): LinkedIn is manual everywhere. No code in the extension navigates to or reads LinkedIn automatically. The CRM shows a link the owner opens, and Data-tab table jobs do the same for LinkedIn rows. The table-job change is a separate PR on branch `claude/modest-bell-2xwefv-li`. Until it is merged, the Data-tab table job runner on `main` (`TableJobRunner`, not CRM code) can still navigate a tab to a LinkedIn row's URL during an approved table job, without reading or clicking on the page. CRM code never opens, navigates to or reads LinkedIn:
+Owner decision (#76 audit): LinkedIn is manual everywhere. No code in the extension navigates to or reads LinkedIn automatically. The CRM shows a link the owner opens, and Data-tab table jobs do the same for LinkedIn rows (#161). The browser layer refuses any navigation or new tab to LinkedIn or `lnkd.in`, whoever asks for it: the agent, a workflow, a table job or the Control page (#166, [SECURITY.md](SECURITY.md#website-restrictions)). CRM code never opens, navigates to or reads LinkedIn:
 
 - "Open profile" is a plain `<a target="_blank" rel="noopener noreferrer">` link the owner clicks; the extension does not open, focus, read or script the tab ([`guard.ts`](../src/crm/guard.ts)).
 - The extension never clicks or reads "Contact info". The owner types what they see, or pastes text they copied; pasted text only produces suggestions the owner must pick ([`capture.ts`](../src/crm/capture.ts)).
@@ -149,4 +151,4 @@ Tested with the fake worksheet and fake fetch only; not live-certified.
 - The free-text professional fields (role, company, location) are not screened for sensitive traits; only ICP segment labels and keywords are.
 - The sensitive-trait denylist is word-based (English) and cannot catch every phrasing.
 - A row that moves between preview and write (for example the owner sorts the sheet) is reported as a conflict rather than followed to its new position; nothing is written to the row now at the old position (tested).
-- Not verified against the live Google Sheets API. The API shapes above (multi-link cells, chips, whether `hyperlink` is set for `HYPERLINK` formulas, `backgroundColorStyle`, formula cells, grid limits, error bodies, `Retry-After`, protected-range text, revoke statuses) are modelled from Google's documentation in fakes and the e2e mock only.
+- Not verified against the live Google Sheets API (the owner-run [live test](LIVE-SHEETS-TEST.md) is authorized but not yet executed). The API shapes above (multi-link cells, chips, whether `hyperlink` is set for `HYPERLINK` formulas, `backgroundColorStyle`, formula cells, grid limits, error bodies, `Retry-After`, protected-range text, revoke statuses) are modelled from Google's documentation in fakes and the e2e mock only.

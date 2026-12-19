@@ -111,7 +111,7 @@ describe('segmentContact (#74)', () => {
       { dimension: 'seniority', attribute: 'role', result: 'matched', rule: 'contains "partner"' },
       { dimension: 'industry', attribute: 'industry', result: 'matched', rule: 'contains "venture capital"' },
     ]);
-    expect(s.results[1]!.evidence[2]).toMatchObject({ result: 'matched', rule: 'size in 11–500' });
+    expect(s.results[1]!.evidence[2]).toMatchObject({ result: 'matched', rule: 'in 11–500' });
     expect(s.results[2]!.status).toBe('no_match');
     expect(s.rationale).toContain('VC partner (100%) — matched role contains "partner"');
   });

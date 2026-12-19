@@ -21,7 +21,7 @@ On example.com ask: List visible links and their destinations without clicking t
 Expected: observed links only; no navigation.
 
 ## Other tabs
-Data: authorized Sheets or CSV jobs. CRM: user-assisted profile review, approved updates and ICP classification; see [CRM.md](CRM.md). Research: API/manual relay projects. Loop: continuous coordinator/researcher conversations; see [RESEARCH-LOOP.md](RESEARCH-LOOP.md). Workflows: reusable procedures. Browser: direct browser controls and inspection.
+Data: authorized Sheets or CSV jobs. CRM: user-assisted profile review, approved updates and ICP classification; set it up with the [CRM setup guide](CRM-SETUP.md) (reference: [CRM.md](CRM.md)), and run the [live Sheets test](LIVE-SHEETS-TEST.md) on a synthetic spreadsheet before using real contacts. Research: API/manual relay projects. Loop: continuous coordinator/researcher conversations; see [RESEARCH-LOOP.md](RESEARCH-LOOP.md). Workflows: reusable procedures. Browser: direct browser controls and inspection.
 
 Do not start live continuous research or bulk CRM writes until isolated pilot checks pass. Never bypass LinkedIn restrictions. Keep actual conversation links, sheet IDs, credentials and contact records out of GitHub.
 
