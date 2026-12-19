@@ -1,4 +1,5 @@
 import { compressText } from './compress';
+import { DEFAULT_ELEMENT_LIMIT, actedRefs, rankElements } from './relevance';
 import type { FrameInfo, ResolvedElement } from '../../shared/types/results';
 import type { AgentContext } from '../types';
 import { stripInvisibleFormatting } from '../../shared/util/text';
@@ -7,7 +8,6 @@ export const UNTRUSTED_OPEN = '<untrusted_page_content>';
 export const UNTRUSTED_CLOSE = '</untrusted_page_content>';
 
 const LIMITS = {
-  elements: 150,
   elementName: 100,
   extract: 6_000,
   variables: 3_000,
@@ -38,6 +38,16 @@ export function sanitizeUntrusted(s: string): string {
 }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+
+/**
+ * The elements listed for a decision (PERF-07, #174): the most relevant to the current step, up to
+ * `ctx.maxElements` (default: Balanced, 100), with the elements acted on in this step and their neighbours.
+ * Refs are unchanged; hidden and stale refusals stay at dispatch.
+ */
+function decisionElements(ctx: AgentContext, elements: readonly ResolvedElement[]): ResolvedElement[] {
+  const stepKey = /^\s*\[([^\]]+)\]/.exec(ctx.currentStep)?.[1];
+  return rankElements(elements, ctx.currentStep, { limit: ctx.maxElements ?? DEFAULT_ELEMENT_LIMIT, keepRefs: actedRefs(ctx.history, stepKey), inputs: Object.keys(ctx.variables) });
+}
 
 function elementLine(e: ResolvedElement): string {
   const parts = [`[${e.ref}] ${e.role}`];
@@ -81,7 +91,7 @@ export function renderContext(ctx: AgentContext): string {
     const p = ctx.page;
     // A read-only task gets no element list (#144): it cannot use the elements, and a list of menus and sidebar
     // links only invites exploring them or asking the user about them.
-    const els = ctx.readOnly ? [] : p.elements.slice(0, LIMITS.elements).map(elementLine);
+    const els = ctx.readOnly ? [] : decisionElements(ctx, p.elements).map(elementLine);
     const more = ctx.readOnly ? 0 : p.elements.length - els.length + (p.truncated ?? 0);
     const page = [
       `URL: ${p.url}`,

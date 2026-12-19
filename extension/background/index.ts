@@ -189,6 +189,9 @@ const orchestrator = new ExecutionOrchestrator({
   runtimeContext: async () => (await providerHealth.status()).runtimeContext,
   // PERF-24 (#174): an all-verified act task's summary is written from the verified log (no model call).
   summaryFromLog: true,
+  // PERF-13 (#174): one rule-parsed action with an unambiguous named target (or a quoted-text search) runs with no model call,
+  // through the same dispatch checks and approvals; anything ambiguous falls back to the model.
+  nativeRoutes: true,
   describeProvider: async () => {
     const c = await providers.getConfig();
     return { baseUrl: c.baseUrl, model: c.model };
