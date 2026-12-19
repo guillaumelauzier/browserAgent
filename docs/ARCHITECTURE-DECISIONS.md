@@ -17,7 +17,7 @@ Accepted entries below summarize existing architecture and M6 report; proposals 
 | 011 | Blind retry vs reconciliation | Write-ahead sending and uncertain state | User resolves ambiguity | Accepted |
 | 012 | Separate vs existing recovery | Extend existing orchestrator | Requires interface review | Proposed |
 | 013 | Implicit record shapes vs versioned protocol documents | JSON Schema 2020-12 files plus a dependency-free runtime validator; explicit `schemaVersion`, closed objects, forward-only migration table | Unknown versions rejected; new fields need a version bump | Accepted (contract); runtime adoption proposed |
-| 014 | One engine with a delegation tree vs a second multi-agent engine vs no delegation | Delegation tree of existing orchestrator tasks; grants only narrow; reserved budgets; fenced leases; write-ahead log ([design](MULTI-AGENT-ORCHESTRATION.md)) | Runtime wiring blocked on owner decisions D1–D6 below | Proposed |
+| 014 | One engine with a delegation tree vs a second multi-agent engine vs no delegation | Delegation tree of existing orchestrator tasks; grants only narrow; reserved budgets; fenced leases; write-ahead log ([design](MULTI-AGENT-ORCHESTRATION.md)) | Owner accepted D1–D6 defaults on 2026-12-19; runtime wiring follows the design's rollout gates 2–6 | Accepted |
 
 Evidence: [architecture](ARCHITECTURE.md), [security](SECURITY.md), [M6 report](MILESTONE-6-REPORT.md). New ADRs must record context, alternatives, decision, rationale, consequences, status and evidence commit.
 
@@ -131,20 +131,20 @@ Evidence: [architecture](ARCHITECTURE.md), [security](SECURITY.md), [M6 report](
 
 ### ADR-014 — Specialized agent delegation (M10)
 
-- Status: **Proposed.** Not accepted until the owner records a decision on D1–D6 below in issue #11. Nothing is wired into the runtime.
+- Status: **Accepted** on 2026-12-19 by the repository owner, with the proposed defaults for D1–D6 below as written (recorded in issue #11). Acceptance approves the design and these parameters only; runtime wiring still follows rollout gates 2–6, each in its own reviewed PR.
 - Context: #11 asks for specialized agents (for example a coordinator that hands read-only extraction to one agent and a single sheet write to another) without a second orchestration engine (M7 contract, "Parallel implementation boundary"), without widening what the user approved, and with budgets, concurrency control, cancellation and arbitration designed and tested before implementation. The design and an executable contract model were merged in #87: [MULTI-AGENT-ORCHESTRATION.md](MULTI-AGENT-ORCHESTRATION.md), `src/agent/multi/`, `tests/unit/multi-agent-orchestration.test.ts`.
 - Alternatives:
   - (a) **No delegation.** Keep one agent per task. This is simplest and the current state. Rejected as the long-term answer because research (M7) and table jobs already run several conversations or rows under one user intent.
   - (b) **A separate multi-agent engine** beside `ExecutionOrchestrator`. Rejected: it duplicates approval, policy, verification and recovery paths, and the M7 contract forbids a second engine.
   - (c) **Model-negotiated delegation**, where agents agree permissions and arbitration among themselves. Rejected: policy must be deterministic code outside the model (AGENTS.md).
   - (d) **A delegation tree of ordinary orchestrator tasks** with narrowing grants, reserved budgets, fenced single-holder leases, deterministic arbitration and a write-ahead command log.
-- Decision and rationale (proposed): (d).
+- Decision and rationale: (d).
   - Every child is an existing single-agent task, so per-action approval, domain policy, verification and M8 recovery stay the only enforcement points.
   - `checkDelegatedGrant` refuses any expansion on any axis.
   - Budgets are reserved and settled, so they are conserved per tree.
   - Leases are never pre-empted, and stale fences are refused, so a slow agent cannot write to a resource it no longer owns.
   - The same `checkInvariants` oracle used in the simulation must hold in the runtime.
-- Owner decisions required before acceptance (proposed defaults in brackets):
+- Owner decisions (accepted as written; values in brackets):
   - **D1 — Initial roles and grants.** [coordinator: read + delegate, no writes; reader: read-only tools on leased tabs and granted sites; writer: one leased external resource, `external.write` still approval-gated; researcher: one leased conversation (M7).] No role may run more autonomously than the user's execution mode.
   - **D2 — Child-failure policy per role.** [`escalate` (pause the parent for the user) for writer and researcher children; `fail` only for reader children of a coordinator whose step cannot proceed without them.]
   - **D3 — Delegation limits.** [`maxDelegationDepth` 2 below the root task; `maxChildren` 3; one writer per external resource at a time.]
@@ -152,11 +152,11 @@ Evidence: [architecture](ARCHITECTURE.md), [security](SECURITY.md), [M6 report](
   - **D5 — Who sets arbitration priority.** [Deterministic code only, derived from role (writer > researcher > reader > coordinator) and then depth. Models and page content cannot set or raise priority.]
   - **D6 — Budget dimensions at launch.** [actions, model calls and active time only. Token and money budgets wait for reliable M8 usage reporting.]
 - Consequences:
-  - When accepted: implement in the order of the design's rollout gates.
+  - Implement in the order of the design's rollout gates.
     - M5 checkpoints are extended to delegation records, with restart tests during delegation and during writes.
     - The M8 taxonomy drives `fail` decisions, and M9 provenance applies to child results.
     - Runtime enforcement reuses the contract modules unchanged, with `checkInvariants` in tests and audit.
     - A delegation-tree view lets the user stop any subtree.
     - Fault-injection and E2E suites pass against mock providers.
-  - If rejected or deferred: `src/agent/multi/` stays an unwired contract model, and option (a) remains the product behaviour.
+  - Until gates 2–6 land, `src/agent/multi/` stays an unwired contract model, and option (a) remains the product behaviour.
 - Evidence: design and simulation in #87 (merged); invariant tests `tests/unit/multi-agent-orchestration.test.ts` (36 tests, including 5 seeded fault-injection runs of 400 commands each). Dependencies: M5 checkpoints (#19, merged), M7 stable ids and per-conversation leases (#28, #36), M8 failure taxonomy (#9, merged), M9 provenance (#10).
