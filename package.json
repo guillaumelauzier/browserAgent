@@ -14,7 +14,8 @@
     "test:watch": "vitest",
     "test:e2e": "npm run build:e2e && playwright test --trace off",
     "check:privacy": "node scripts/privacy-scan.mjs",
-    "check:docs": "node scripts/check-docs.mjs"
+    "check:docs": "node scripts/check-docs.mjs",
+    "check:sbom": "node scripts/sbom.mjs --check"
   },
   "dependencies": {
     "react": "^19.3.1",
