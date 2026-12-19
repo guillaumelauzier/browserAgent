@@ -134,6 +134,18 @@ function decide(body) {
     }
     return toolReply('step_done', { evidence: 'Clicked the red square; the canvas repainted around the point.' });
   }
+  if (goal.includes('DELEGATEWRITE')) {
+    // M10 gate 6: a coordinator hands one page change to a writer helper, and finishes once the helper has ended.
+    if (/Helper s1\.writer\.\w+ (completed|was stopped|\(writer\) failed)|helper_s1_writer_/.test(last)) return toolReply('step_done', { evidence: 'The writer helper has ended.' });
+    if (!tools.includes('delegate_task')) return toolReply('give_up', { reason: 'delegate_task not offered' });
+    return toolReply('delegate_task', { role: 'writer', instruction: 'HELPERWRITE: press Save slowly once', required: false, reason: 'Saving is a separate page change.' });
+  }
+  if (goal.includes('HELPERWRITE')) {
+    // Clicks once; told the outcome of an interrupted click is unknown, it does not click again.
+    if (actions > 0 || /outcome of the interrupted action is unknown/.test(last)) return toolReply('step_done', { evidence: 'Save slowly was pressed.' });
+    const ref = refOf(last, 'Save slowly');
+    return ref ? toolReply('click', { ref, reason: 'Save the page.' }) : toolReply('give_up', { reason: 'Save slowly not found' });
+  }
   if (goal.includes('DELEGATEHOLD')) {
     // M10 gate 5: the helper waits for the user, so the panel shows a live subtree to stop.
     if (/helper_s1_reader_/.test(last)) return toolReply('step_done', { evidence: 'The reader helper finished.' });

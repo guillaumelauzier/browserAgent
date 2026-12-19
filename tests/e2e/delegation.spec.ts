@@ -1,3 +1,4 @@
+import type { BrowserContext, Page } from '@playwright/test';
 import { expect, FIXTURE, test } from './fixtures';
 import type { TaskRecord } from '../../src/agent/types';
 import type { AuditEntry } from '../../src/shared/types/messages';
@@ -5,8 +6,17 @@ import type { MemoryRecordView } from '../../src/shared/types/memoryMessages';
 
 interface TreeView {
   agents: { id: string; roleId: string; status: string; parentId?: string }[];
-  leases: unknown[];
+  leases: { resource: string; holder: string; fence: number }[];
   uncertain: unknown[];
+  quarantined?: string[];
+}
+
+/** Stops the extension's background service worker, as the browser does when it is idle or updated (it starts again on the next message). */
+async function stopServiceWorker(context: BrowserContext, page: Page): Promise<void> {
+  const cdp = await context.newCDPSession(page);
+  await cdp.send('ServiceWorker.enable');
+  await cdp.send('ServiceWorker.stopAllWorkers');
+  await cdp.detach();
 }
 
 /** M10 rollout gate 4 (#11): delegation behind agent.delegation.enabled, real extension, mock model. */
@@ -142,5 +152,116 @@ test.describe('Delegation (real extension, mock OpenAI-compatible model)', () =>
     await expect(toggle).not.toBeChecked();
     const off = await send<{ agent: { delegation?: { enabled: boolean } } }>({ type: 'getSettings' });
     expect(off.ok && off.data.agent.delegation).toBeUndefined();
+  });
+});
+
+/**
+ * M10 rollout gate 6 (#11): a real background restart in the middle of a
+ * delegated page write. The fixture's button keeps the page busy for four
+ * seconds, so the click's result cannot reach the background before the
+ * service worker is stopped (Chrome DevTools Protocol, ServiceWorker.stopAllWorkers).
+ * On restart the worker reconciles the delegation log and recovers tasks: the
+ * coordinator and its writer helper are paused, the helper keeps its tab
+ * lease, and the interrupted click is not repeated until the user decides in
+ * the panel.
+ */
+test.describe('Delegation: background restart mid-write (real extension, mock model)', () => {
+  test.beforeEach(async ({ send }) => {
+    const p = await send({ type: 'updateProvider', patch: { baseUrl: `${FIXTURE}/v1`, model: 'mock-model', apiKey: 'test-key-0000' } });
+    expect(p.ok).toBe(true);
+    const s = await send({ type: 'updateSettings', patch: { privacy: { allowExternalModelText: true }, executionMode: 'autonomous', agent: { delegation: { enabled: true } } } });
+    expect(s.ok).toBe(true);
+  });
+
+  /** Starts a coordinator, approves its writer's plan, stops the worker mid-click and waits for recovery. */
+  async function interruptedWrite(send: <T>(m: Record<string, unknown>) => Promise<{ ok: true; data: T } | { ok: false; error: { message: string } }>, context: BrowserContext, panel: Page, page: Page, tabId: number) {
+    const started = await send<TaskRecord>({ type: 'startTask', instruction: 'DELEGATEWRITE: save the slow page with a writer helper', tabId });
+    expect(started.ok).toBe(true);
+    const id = started.ok ? started.data.id : '';
+    const helperOf = async () => {
+      const list = await send<TaskRecord[]>({ type: 'listTasks' });
+      return list.ok ? list.data.find((t) => t.delegation?.parentTaskId === id) : undefined;
+    };
+    // A writer helper is at most supervised: its plan waits for the user's approval.
+    await expect.poll(async () => (await helperOf())?.status, { timeout: 30_000 }).toBe('awaiting_plan_approval');
+    const helperId = (await helperOf())!.id;
+    expect(await send({ type: 'approvePlan', id: helperId, approved: true })).toMatchObject({ ok: true });
+    // The click is in flight (saved as such before it was sent to the page); the page is busy with it.
+    await expect.poll(async () => (await helperOf())?.inFlight?.action.type, { timeout: 30_000 }).toBe('click');
+    await stopServiceWorker(context, panel);
+    // The page finishes the click once (the background is gone, so its result is lost).
+    await expect(page.locator('#saved')).toHaveText('1', { timeout: 15_000 });
+    // The next message starts the worker again; recovery pauses both tasks.
+    await expect.poll(async () => (await helperOf())?.status, { timeout: 30_000 }).toBe('paused');
+    await expect.poll(async () => {
+      const t = await send<TaskRecord>({ type: 'getTask', id });
+      return t.ok && t.data.status;
+    }, { timeout: 30_000 }).toBe('paused');
+    const helper = (await helperOf())!;
+    expect(helper.error).toContain('Interrupted');
+    expect(helper.inFlight).toMatchObject({ idempotent: false, action: { type: 'click' } });
+    // The tree, reconciled from its durable log: both agents paused, the helper still holds its tab lease at fence 1.
+    const view = await send<TreeView>({ type: 'delegationView', id });
+    expect(view.ok && view.data.agents.map((a) => [a.roleId, a.status])).toEqual([
+      ['coordinator', 'awaiting_user'],
+      ['writer', 'awaiting_user'],
+    ]);
+    expect(view.ok && view.data.leases.map((l) => [l.resource, l.holder, l.fence])).toEqual([[`tab:${tabId}`, helperId, 1]]);
+    // Resuming the helper does not repeat the click: it asks the user first (M5 uncertain step).
+    const resumed = await send<TaskRecord>({ type: 'resumeTask', id: helperId });
+    expect(resumed.ok && resumed.data.status).toBe('awaiting_user');
+    expect(resumed.ok && resumed.data.pending?.kind).toBe('uncertain_resume');
+    // The panel (reopened, as after a restart) shows the decision on the helper task, with the delegation tree.
+    await panel.reload();
+    const decision = panel.getByTestId('uncertain-resume');
+    await expect(decision).toBeVisible({ timeout: 15_000 });
+    await expect(decision).toContainText('may or may not have happened');
+    const writer = panel.locator('[data-testid="delegation-agent"][data-role="writer"]');
+    await expect(writer.getByTestId('delegation-leases')).toContainText(`tab:${tabId} (fence 1`);
+    return { id, helperId, decision, writer };
+  }
+
+  test('Continue: the user checks the page and continues; the click is not repeated and the coordinator completes', async ({ send, context, panel, openFixture }) => {
+    const { page, tabId } = await openFixture('/slow-save.html');
+    const { id, helperId, decision } = await interruptedWrite(send as never, context, panel, page, tabId);
+    await decision.getByRole('button', { name: 'Continue' }).click();
+    await expect.poll(async () => {
+      const t = await send<TaskRecord>({ type: 'getTask', id });
+      return t.ok && t.data.status;
+    }, { timeout: 30_000 }).toBe('completed');
+    const helper = await send<TaskRecord>({ type: 'getTask', id: helperId });
+    expect(helper.ok && helper.data.status).toBe('completed');
+    expect(helper.ok && helper.data.log.some((e) => e.text.startsWith('Confirmed: continue after'))).toBe(true);
+    // Pressed exactly once: nothing retried the interrupted write.
+    await expect(page.locator('#saved')).toHaveText('1');
+    const view = await send<TreeView>({ type: 'delegationView', id });
+    expect(view.ok && view.data.agents.map((a) => [a.roleId, a.status])).toEqual([
+      ['coordinator', 'completed'],
+      ['writer', 'completed'],
+    ]);
+    expect(view.ok && view.data.leases).toEqual([]);
+    expect(view.ok && view.data.uncertain).toEqual([]);
+    const audit = await send<AuditEntry[]>({ type: 'getAuditLog', limit: 200 });
+    expect(audit.ok && audit.data.some((e) => e.errorCode === 'DELEGATION_INVARIANT')).toBe(false);
+  });
+
+  test('Stop: the user stops the helper; it is cancelled in the tree, its lease is released and the coordinator asks how to go on', async ({ send, context, panel, openFixture }) => {
+    const { page, tabId } = await openFixture('/slow-save.html');
+    const { id, helperId, decision, writer } = await interruptedWrite(send as never, context, panel, page, tabId);
+    await decision.getByRole('button', { name: 'Stop task' }).click();
+    await expect(writer).toHaveAttribute('data-status', 'cancelled', { timeout: 15_000 });
+    await expect(writer.getByTestId('delegation-leases')).toHaveText('none held');
+    const helper = await send<TaskRecord>({ type: 'getTask', id: helperId });
+    expect(helper.ok && helper.data.status).toBe('stopped');
+    await expect.poll(async () => {
+      const t = await send<TaskRecord>({ type: 'getTask', id });
+      return t.ok && t.data.status;
+    }, { timeout: 15_000 }).toBe('awaiting_user');
+    const root = await send<TaskRecord>({ type: 'getTask', id });
+    expect(root.ok && root.data.pending?.kind === 'question' && root.data.pending.question).toContain('was stopped');
+    await expect(page.locator('#saved')).toHaveText('1');
+    const view = await send<TreeView>({ type: 'delegationView', id });
+    expect(view.ok && view.data.leases).toEqual([]);
+    expect(view.ok && view.data.uncertain).toEqual([]);
   });
 });

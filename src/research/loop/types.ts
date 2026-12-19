@@ -152,6 +152,10 @@ export interface LoopOrchestrationLink {
    * a new coordinator generation is adopted.
    */
   rolloverProposal?: { at: number; evidence: string };
+  /** Last session check of each pool researcher's conversation, by researcher ID. */
+  researcherChecks?: Record<string, SessionCheckResult>;
+  /** A round was asked for while the pool still needed its session check: it starts once the check passes. */
+  roundAfterCheck?: boolean;
 }
 
 export type CapabilityKind = 'drive_publish' | 'session_access' | 'quota' | 'ui';

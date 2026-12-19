@@ -1,6 +1,6 @@
 # Multi-agent orchestration (M10, design)
 
-Status: **accepted design (ADR-014) with an executable contract model, durable delegation records, classified child outcomes with provenance, and runtime wiring behind an experimental setting that is off by default.** Issue #11. The typed contracts, the ADR-014 defaults, a deterministic in-memory simulation and its durable write-ahead log live in `src/agent/multi/` and are covered by `tests/unit/multi-agent-orchestration.test.ts`, `tests/unit/multi-agent-durable-delegation.test.ts` and `tests/unit/multi-agent-child-outcomes.test.ts`. Gate 4 wires them into the task orchestrator through `src/agent/multi/DelegationService.ts` when `agent.delegation.enabled` is literally `true` ([Runtime wiring](#runtime-wiring-gate-4)); with the setting off, behaviour is unchanged and the delegation database is never opened. Rollout needs the gates in [Rollout gates](#rollout-gates). Gates 1 (ADR-014), 2 (durable records and restart reconciliation), 3 (M8 classification of child failures, M9 provenance for child results) and 4 (runtime enforcement) are done; gates 5 (UI) and 6 (fault-injection and E2E suites) remain.
+Status: **accepted design (ADR-014) with an executable contract model, durable delegation records, classified child outcomes with provenance, runtime wiring behind an experimental setting that is off by default, a side panel, and fault-injection and E2E suites (mock providers only).** Issue #11. The typed contracts, the ADR-014 defaults, a deterministic in-memory simulation and its durable write-ahead log live in `src/agent/multi/` and are covered by `tests/unit/multi-agent-orchestration.test.ts`, `tests/unit/multi-agent-durable-delegation.test.ts` and `tests/unit/multi-agent-child-outcomes.test.ts`. Gate 4 wires them into the task orchestrator through `src/agent/multi/DelegationService.ts` when `agent.delegation.enabled` is literally `true` ([Runtime wiring](#runtime-wiring-gate-4)); with the setting off, behaviour is unchanged and the delegation database is never opened. All [rollout gates](#rollout-gates) are done: 1 (ADR-014), 2 (durable records and restart reconciliation), 3 (M8 classification of child failures, M9 provenance for child results), 4 (runtime enforcement), 5 (side panel) and 6 (fault-injection and E2E suites over the runtime, [below](#fault-injection-and-end-to-end-restart-gate-6)). Every result is from mock providers, mock tabs and a local mock model server: **this is not live certification**, and the setting stays experimental and off by default.
 
 Read with [architecture](ARCHITECTURE.md), [AI architecture](AI-ARCHITECTURE.md), [security](SECURITY.md), [workflows](WORKFLOWS.md), [research orchestration](RESEARCH-ORCHESTRATION.md) and the [M7 integration contract](M7-INTEGRATION-CONTRACT.md).
 
@@ -277,6 +277,59 @@ Every command is validated by deterministic code, never by a model. The simulati
 
 `tests/unit/delegation-runtime-policy.test.ts`: the setting is on only for literal `true`; `delegate_task` is offered only to coordinators in act steps and accepts only `reader`/`writer` (budgets or other fields from the model are ignored); labels; helper error classification; `checkInvariants` violations reach the audit log redacted. `tests/e2e/delegation.spec.ts` (real extension, mock model server): off by default the tool is not offered; on, a coordinator delegates to one reader helper end to end, the verified result is promoted, kept in memory as a hypothesis, and the tree view shows both agents completed with no leases or uncertain records. Gate 5 adds: off, the Settings toggle is unchecked and the task page has no tree; the toggle turns delegation on, a coordinator delegates to a reader helper that waits for the user, the panel's tree shows both agents with the reader's grant, budget (of 20 actions, 40 model calls, 10 minutes) and leases, the root has no subtree Stop, and the reader's Stop cancels it in the tree (the coordinator then asks the user); turning the toggle off clears the setting. `tests/unit/delegation-tree.test.tsx` (jsdom): nesting, grant, budget used/left (ledger and helper task counters, never negative), lease fence and expiry, live region, Stop only on live helpers and by agent id, uncertain Continue/Stop through the route with redacted text, nothing rendered when the route returns null, reload when a tree task changes, and refusals reported.
 
+## Fault injection and end-to-end restart (gate 6)
+
+`tests/integration/delegation-fault-injection.test.ts` drives the **real** runtime: `ExecutionOrchestrator`, `DelegationService` and `DurableDelegation` on fake-indexeddb, with a mock model provider and mock tabs. Synthetic fixtures only; no network.
+
+**Worker model.** A "worker" is one orchestrator, one service and one mock provider over a persistent task store, delegation log and audit log. A restart kills the worker at an instant: from then on every write it attempts (task records, log commits, audit entries, browser actions, model calls) is lost, as when Chrome stops the service worker. A new worker is built over the same stores and `recover()` runs.
+
+**Faults injected.**
+- Restarts at a log-commit boundary (before the commit, so the intent is lost; after it, so the outcome or the next intent is lost), in the middle of a page write (before the browser applies it, and after it applied it but before the result came back), and between user steps.
+- Provider errors of every M8 provider class (`classifyProviderError`: not configured, offline, timeout, 401, 404, 429, 5xx, context overflow, invalid output, cancelled, unexpected), some carrying a URL with credentials and a token.
+- Action failures across the M8 action classes (uncertain effect, policy, permission, user decision, stale approval, targeting, tab, transient, navigation, internal, budget).
+- Lease contention (an agent asks for its tab's write lease out of turn) and lease expiry (clock jumps just under and past the D4 TTL).
+- Budget exhaustion: run budgets too small to delegate, and a helper that never stops reading.
+- User stops at random points, including in the middle of a run, plus random approvals, answers, resumes and uncertain decisions (through the question and through the `delegationResolveUncertain` route).
+
+**Oracle, after every step.**
+- `checkInvariants` on the tree rebuilt from the durable log (`reconcileLog`), and the log replays.
+- No page write is dispatched on a tab while a write there has an unknown outcome and the user has not decided (an interrupted write, an uncertain delegation command, or a failed write that may have taken effect).
+- No `acquire` issues a fence for a resource while an uncertain command holds it (scanned over the log, independently of `checkInvariants`).
+- A tree never completes with an uncertain command undecided.
+- Budgets never go negative in the ledger; a helper task never uses more actions than its reservation.
+- Nothing is active right after `recover()`.
+- The audit log has no invariant violation and no unredacted secret or token URL.
+
+**Runs.**
+- Seeded: 10 seeds × 150 steps (1 500 steps, 300 tasks). Deterministic: two runs give identical statistics.
+- At every boundary: a writer delegation with a restart before and after each of its 36 log commits (72 runs), and in the middle of its click (2 runs). The user then always continues, every task ends, and the click reached the page at most once.
+- Exploration, outside CI: 140 more seeds × 150 steps (`FI_SEEDS=60` and `FI_SEEDS=80 FI_BASE=5000`) passed after the fixes below. To reproduce a seed: `FI_SEED=<n> FI_DUMP=1`.
+
+**Measured coverage of the CI seeds** (sums over 10 seeds): 192 restarts, 85 at a commit boundary (48 before, 37 after), 20 in the middle of a write (7 before, 13 after); all 11 provider classes; 11 action failure codes; open uncertain delegation records found 10 times after restarts; 117 user decisions; 100 user stops (60 in the middle of a run); 48 lease probes; 218 clock jumps; 50 page writes. Runtime about 12 s for the seeded runs and under 1 s for the boundary sweep.
+
+**Bugs found and fixed**, each with a regression test in `tests/integration/delegation-runtime.test.ts` that fails without its fix:
+
+| Bug | Found by | Fix |
+|---|---|---|
+| Stopping a helper whose write was uncertain left the record open. The coordinator's question was replaced by "helper was stopped", so the user never decided, and the tree could complete with the write still undecided. | The write oracle (seed 89), then the "tree completes undecided" oracle | `DelegationService.childEnded` treats the user's Stop of a helper as their "stop" decision on every open uncertain command that touched only its subtree (audited). |
+| Stopping the coordinator left its open uncertain records in the ended tree, which kept asking for a decision that could no longer matter. | Seed 23 | `rootEnded('stopped')` resolves them as "stop" before cancelling the root (audited). A failed or completed root is not treated as a decision. |
+| A Stop interrupted by a restart, after the task was saved as stopped but before the tree recorded it, left the tree open forever (recovery skips finished tasks). | Seed 23 with a crash plan | `DelegationRuntime.view` ends the tree of a finished root task when it is next shown. |
+| An action retried after a transient failure bypassed the delegation gate and the helper's budget check. The retry was not logged or charged in the ledger, and a helper could exceed its reserved actions (21 of 20). | The helper budget oracle (exploration seed 1011) | The orchestrator's retry branch rechecks the budget and the delegation gate for tasks in a tree (`ExecutionOrchestrator.ts`, additive). |
+
+**End to end** (`tests/e2e/delegation.spec.ts`, "background restart mid-write", real extension and mock model server):
+1. A coordinator delegates a click to a writer helper, and the user approves its plan.
+2. The fixture `tests/e2e/fixtures/slow-save.html` keeps the page busy for 4 s on that click. While the click is in flight, the real background service worker is stopped through the Chrome DevTools Protocol (`ServiceWorker.stopAllWorkers`). No test-only route was needed.
+3. The next message restarts the worker. Recovery pauses both tasks with "Interrupted". The reconciled tree shows both agents paused and the helper still holding `tab:<id>` at fence 1.
+4. Resuming the helper asks the user first (M5 uncertain step). The reopened panel shows "Check before continuing" next to the tree and its lease.
+   - **Continue:** the helper completes without clicking again (the page counter stays at 1) and the coordinator completes, with no leases, no uncertain records and no audited invariant violation.
+   - **Stop:** the helper is cancelled in the tree, its lease is released, and the coordinator asks how to go on.
+
+   Both variants were run 3 more times without a failure.
+
+The narrow window between a log intent and its outcome cannot be hit reliably in a real browser. That window is covered by the boundary sweep and the gate 4 restart tests, not by E2E.
+
+**CI.** `npm test` runs `tests/integration/**` (vitest config), so the new suites run on every push. The E2E job runs the whole Playwright suite (`npm run test:e2e`), including the new specs.
+
 ## Dependencies on other milestones
 
 | Milestone | Needed from it | Status |
@@ -293,7 +346,7 @@ Every command is validated by deterministic code, never by a model. The simulati
 3. M8 taxonomy wired into `fail` decisions; M9 provenance for child results. Status: done for the contract model (`src/agent/multi/childOutcomes.ts` and the simulation's `fail { failure }`, `report`, `verifyResult`, `rejectResult` and `promote` commands, with invariants). The runtime must report every child failure with its M8 classification, and only promoted results may enter the parent's reasoning as facts, when wired in gate 4.
 4. Runtime enforcement reuses `checkDelegatedGrant`, the budget ledger and the lease table unchanged, with `checkInvariants` in tests and audit. Status: done behind `agent.delegation.enabled` (default off); see [Runtime wiring](#runtime-wiring-gate-4).
 5. UI shows the delegation tree, each agent's grant, budget and leases, and lets the user stop any subtree. Status: done (Settings toggle, tree, subtree Stop, uncertain Continue/Stop); see [Side panel](#side-panel-gate-5).
-6. Fault-injection and E2E suites with mock providers pass; live use stays behind existing consent and approval; no claim of live certification without owner-authorized runs.
+6. Fault-injection and E2E suites with mock providers pass; live use stays behind existing consent and approval; no claim of live certification without owner-authorized runs. Status: done with mock providers only; see [Fault injection and end-to-end restart](#fault-injection-and-end-to-end-restart-gate-6). No live or owner-authorized run has been made, so nothing here certifies live use.
 
 ## Known limitations
 
@@ -315,6 +368,12 @@ Every command is validated by deterministic code, never by a model. The simulati
   - A helper's instruction is model output that becomes its goal; it cannot widen the helper's grant, and a writer helper's plan always needs the user's approval (THREAT-MODEL T9).
   - The coordinator verifies a result from the helper's own result verification (`task_outcome`), not by re-reading the page.
   - An interrupted `act` whose outcome was saved is reconciled by the helper task's own M5 checkpoint (`inFlight`), not by the delegation log.
+- Gate 6 limitations:
+  - Mock providers, mock tabs and a local mock model server only. No live provider or real site was used, and none of this certifies live use.
+  - Leases and quarantine belong to one tree. Across trees, a tab is protected by M5 tab ownership: a new task cannot take a tab an unfinished task owns. Once the user stops a task, the tab is free.
+  - In the browser, the E2E restart lands during the page write (the M5 in-flight step). The narrower window between a delegation log intent and its outcome is covered by the integration suites only.
+  - A finished tree whose end was lost in a restart is ended when it is next shown (`delegationView`), not during recovery.
+  - The fault model is a single worker, so there are no concurrent writers.
 - Gate 5 limitations:
   - The tree reloads on task events; lease expiry is shown against the tree's clock when it was loaded, not counted down live.
   - The panel switches to a newly started helper task (existing behaviour for new live tasks); the tree is shown on helpers too, so the coordinator stays reachable from History.

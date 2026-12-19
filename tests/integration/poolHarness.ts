@@ -8,12 +8,12 @@ import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import type { LoopProject } from '../../src/research/loop/types';
 import { MemoryLeaseStore } from '../../src/research/orchestration/leases';
 import { REGISTER_COLUMNS } from '../../src/research/orchestration/registerGate';
-import type { RegistryProject } from '../../src/research/orchestration/registry';
+import { createProject, type NewResearcherInput, type RegistryProject } from '../../src/research/orchestration/registry';
 import { MemoryRegistryStore } from '../../src/research/orchestration/RegistryStore';
 import { MemoryRolloverStore, RolloverManager } from '../../src/research/orchestration/rollover';
 import { MemorySchedulerStateStore } from '../../src/research/orchestration/scheduler';
 import { FakeDrive, FakeSheet } from '../orchestrationDriveFakes';
-import { FOLDER_ID, fixtureProject, geminiUrl, perplexityUrl } from '../orchestrationFixtures';
+import { FOLDER_ID, SHEET_ID, T0, chatgptUrl, fixtureProject, geminiUrl, perplexityUrl, seqRandom } from '../orchestrationFixtures';
 import { Clock, FakeChatWorld, FakeDrive as LegacyDrive, type Conversation, type Scripted } from './loopFakes';
 
 export interface PoolOptions {
@@ -30,6 +30,8 @@ export interface PoolOptions {
   tag?: string;
   /** Another harness's world and stores: a second project in the same browser (cross-project tests). */
   shared?: PoolShared;
+  /** A custom roster instead of the default counts. */
+  researchers?: NewResearcherInput[];
 }
 
 /** The durable stores and fakes one extension instance owns. */
@@ -54,7 +56,10 @@ export async function pool(o: PoolOptions = {}) {
   if (!o.shared) sheet.values = [[...REGISTER_COLUMNS]];
   const registry = o.shared?.registry ?? new MemoryRegistryStore();
   const tag = o.tag ?? 'pool';
-  const rp: RegistryProject = await registry.save(fixtureProject({ id: `prj-${tag}`, tag, perplexity: o.perplexity ?? 2, gemini: o.gemini ?? 2 }), null);
+  const project = o.researchers
+    ? createProject({ id: `prj-${tag}`, name: 'Fixture pool', coordinatorUrl: chatgptUrl(`${tag}-coord-1`), researchers: o.researchers, drive: { folderId: FOLDER_ID, registerSpreadsheetId: SHEET_ID, registerRange: 'Register!A1:H' } }, T0, seqRandom(`${tag}x`))
+    : fixtureProject({ id: `prj-${tag}`, tag, perplexity: o.perplexity ?? 2, gemini: o.gemini ?? 2 });
+  const rp: RegistryProject = await registry.save(project, null);
   const leases = o.shared?.leases ?? new MemoryLeaseStore();
   const schedulerStore = o.shared?.schedulerStore ?? new MemorySchedulerStateStore();
   const intents = o.shared?.intents ?? new MemoryRolloverStore();
@@ -103,10 +108,13 @@ export async function pool(o: PoolOptions = {}) {
   const convs = new Map<string, Conversation>();
   for (const r of rp.researchers) convs.set(r.id, world.add(r.conversationUrl!, r.provider, researcher(r.id)));
 
+  // The session check reads the pool's Drive folder through the loop's verifier.
+  const legacyDrive = new LegacyDrive(clock);
+  legacyDrive.folders.set(FOLDER_ID, 'Fixture pool folder');
   const deps: ConstructorParameters<typeof ResearchLoopEngine>[0] = {
     repo,
     chat: world,
-    verifier: new LegacyDrive(clock).verifier(),
+    verifier: legacyDrive.verifier(),
     now: clock.now,
     timing: { replyQuietMs: 1_000, verifyIntervalMs: 5_000, verifyMaxIntervalMs: 20_000 },
     orchestration: { registry, scheduler: { store: schedulerStore }, leases, drive, sheets: sheet, rollover, random: () => 0.5 },

@@ -344,7 +344,17 @@ export class DelegationService {
       if (sim.isTerminal(child.id)) return { kind: 'ignored', reason: `agent already ${node.status}` };
       const parentStatus = () => sim.agents.get(child.parentId)?.status;
       if (child.status === 'stopped') {
-        await this.cmd(treeId, t.d, { type: 'cancel', agentId: child.id, reason: 'stopped by the user' });
+        // Gate 6: stopping a helper is the user's "stop" decision on every open uncertain command that touched only
+        // its subtree. Otherwise the record outlives the helper, and the tree can complete with a decision never made.
+        const inSubtree = (id: AgentId): boolean => {
+          for (let a = sim.agents.get(id); a; a = a.parentId !== undefined ? sim.agents.get(a.parentId) : undefined) if (a.id === child.id) return true;
+          return false;
+        };
+        for (const u of [...sim.uncertain.values()].filter((r) => r.agents.length > 0 && r.agents.every(inSubtree)).sort((a, b) => a.seq - b.seq)) {
+          const res = await this.cmd(treeId, t.d, { type: 'resolveUncertain', seq: u.seq, decision: 'stop' });
+          await this.auditEvent(treeId, 'resolveUncertain', res.ok ? 'success' : 'failure', `The user stopped helper ${child.id}, so uncertain command #${u.seq} (${u.commandType}) was resolved as stop.`);
+        }
+        if (!sim.isTerminal(child.id)) await this.cmd(treeId, t.d, { type: 'cancel', agentId: child.id, reason: 'stopped by the user' });
         return { kind: 'cancelled', parentStatus: parentStatus() };
       }
       if (child.status === 'failed') {
@@ -406,8 +416,17 @@ export class DelegationService {
         const r = await this.cmd(treeId, t.d, { type: 'complete', agentId: treeId });
         if (r.ok) return;
       }
-      if (status === 'failed') await this.cmd(treeId, t.d, { type: 'fail', agentId: treeId, reason: clip(reason, 300) });
-      else await this.cmd(treeId, t.d, { type: 'cancel', agentId: treeId, reason: clip(reason || 'stopped by the user', 300) });
+      if (status === 'failed') {
+        await this.cmd(treeId, t.d, { type: 'fail', agentId: treeId, reason: clip(reason, 300) });
+        return;
+      }
+      // Gate 6: the user stopped the whole task, which is their decision on every uncertain command still open in it;
+      // otherwise the ended tree keeps asking for a decision that can no longer matter.
+      for (const seq of status === 'stopped' ? [...t.d.sim.uncertain.keys()].sort((a, b) => a - b) : []) {
+        const res = await this.cmd(treeId, t.d, { type: 'resolveUncertain', seq, decision: 'stop' });
+        await this.auditEvent(treeId, 'resolveUncertain', res.ok ? 'success' : 'failure', `The user stopped the task, so uncertain command #${seq} was resolved as stop.`);
+      }
+      if (!t.d.sim.isTerminal(treeId)) await this.cmd(treeId, t.d, { type: 'cancel', agentId: treeId, reason: clip(reason || 'stopped by the user', 300) });
     });
   }
 

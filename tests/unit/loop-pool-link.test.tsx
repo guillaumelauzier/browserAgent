@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { buildConfig } from '../../src/research/loop/ResearchLoopEngine';
 import type { LoopAssignment, LoopProject, LoopRound } from '../../src/research/loop/types';
-import { linkLocked, poolChoices, PoolLinkView, type PoolLinkViewProps } from '../../src/ui/components/loop/PoolLinkCard';
+import { checkSummary, failedChecks, linkLocked, poolChoices, PoolLinkView, type PoolLinkViewProps } from '../../src/ui/components/loop/PoolLinkCard';
 import { T0, chatgptUrl, fixtureProject } from '../orchestrationFixtures';
 
 const pool = fixtureProject({ id: 'prj-ui', tag: 'ui', perplexity: 2, gemini: 1 });
@@ -66,5 +66,24 @@ describe('researcher pool link control', () => {
     expect(linked).toContain(pool.researchers[0]!.id);
     for (const r of pool.researchers) expect(linked).not.toContain(r.conversationUrl!);
     expect(linked).not.toContain(chatgptUrl('ui-coord-1'));
+  });
+
+  it('shows the pool session check per researcher, ignoring checks of an older conversation, without URLs', () => {
+    const [px0, px1, gm0] = pool.researchers;
+    expect(checkSummary(pool.researchers, undefined)).toMatch(/Not checked yet/);
+    const checks = {
+      [px0!.id]: { ok: true, at: T0, message: 'Connected.', url: px0!.conversationUrl! },
+      [px1!.id]: { ok: false, at: T0, message: 'Sign in to continue.', url: px1!.conversationUrl! },
+      // Checked before its conversation changed: does not count.
+      [gm0!.id]: { ok: false, at: T0, message: 'Old failure.', url: chatgptUrl('ui-old-1') },
+    };
+    expect(checkSummary(pool.researchers, checks)).toBe('1 of 3 usable · 1 not checked yet');
+    expect(failedChecks(pool.researchers, checks).map((f) => f.id)).toEqual([px1!.id]);
+    const p = loop({ orchestration: { registryProjectId: pool.id, linkedAt: T0, researcherChecks: checks } });
+    const html = view({ project: p, choices: poolChoices([pool], p) });
+    expect(html).toContain('1 of 3 usable');
+    expect(html).toContain('Sign in to continue.');
+    expect(html).not.toContain('Old failure.');
+    for (const r of pool.researchers) expect(html).not.toContain(r.conversationUrl!);
   });
 });
