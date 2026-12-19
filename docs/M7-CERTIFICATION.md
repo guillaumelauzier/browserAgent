@@ -49,7 +49,7 @@ Rows marked "existing" point at tests that already proved a part; they are not r
 | e2. A restart after every rollover transition leaves one active coordinator, no premature dispatch and no resend (existing) | `tests/integration/research-loop-rollover.test.ts` — “restart after "%s" …” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
 | e3. A researcher prompt already leased but not typed waits for the rollover, then is typed once (existing) | `tests/integration/research-loop-rollover.test.ts` — “a researcher prompt already leased but not yet typed …” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
 | e4. In the real extension: owner rollover, generation 2 active, nothing typed (existing) | `tests/e2e/coordinator-rollover.spec.ts` — “owner rollover: start, paste link, confirm …” | e2e (mock pages) | FIXTURE-CERTIFIED | NOT EXECUTED |
-| e5. Automatic rollover after one approval | `tests/integration/research-loop-rollover-auto.test.ts` | integration | **in PR #167, not on main**; not certified here | NOT EXECUTED |
+| e5. Automatic rollover after one approval | `tests/integration/research-loop-rollover-auto.test.ts` | integration | FIXTURE-CERTIFIED (merged in #167; re-run on this branch after merging main: 37/37 with the certification suite) | NOT EXECUTED |
 | **Delivery and register negative controls** | | | | |
 | f1. False Drive claims, wrong folder, stale files; missing, duplicate or conflicting register rows; access denied (existing) | `tests/integration/orchestration-certification.test.ts` — “advancement requires independent delivery and register evidence (#42)” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
 | f2. Behavioural oracles on a linked pool: missing, uncertain, stale, wrong folder, duplicate, moved, legacy header, wrong wave, cross-project (existing) | `tests/integration/research-loop-unified-gate.test.ts` — “behavioural oracles on a linked researcher pool” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
@@ -59,7 +59,7 @@ Rows marked "existing" point at tests that already proved a part; they are not r
 ### Not covered by fixtures
 
 - A linked researcher-pool **wave in the real extension** (Chromium with mock chat pages): the e2e mock (`tests/e2e/mockChat.mjs`) serves two-agent loops only and has no mock register, so pool waves are certified through the engine with fake pages (rows a1–e1), and the browser-level rows cover tabs, the start gate and the rollover card.
-- The setup wizard (PR #169) and automatic rollover (PR #167) are not on main and are not certified here.
+- The setup wizard (PR #169) is not on main and is not certified here. Automatic rollover (#167) is covered by row e5 on fakes and mock pages only.
 - Live provider markup, live Drive and Sheets, real Chrome restarts of an installed extension: owner pilot only.
 
 ## What the orchestration-module harness drives (`orchestrationHarness.ts`)

@@ -2,10 +2,10 @@
 
 Status: owner guide for the M7 research loop with researcher pools, as of main `723d072` (2026-12-19). Everything it describes is **fixture-certified only** (fake chat pages, mock pages, fake Drive and register; see [M7 certification](M7-CERTIFICATION.md)). **Live certification: NOT EXECUTED.** The pilot in [part 2](#part-2-authorized-live-pilot) is how the owner produces that evidence.
 
-Two pull requests were open when this guide was written. Where they change a step, the guide says so:
+One pull request was open when this guide was last updated. Where it changes a step, the guide says so:
 
 - **PR #169**, the project setup wizard. Until it merges, use the **Researcher pools** editor (section 5).
-- **PR #167**, automatic coordinator replacement after one approval. Until it merges, a rollover is manual (section 10).
+Automatic coordinator replacement after one approval (PR #167) is merged; section 10 describes both the manual and the automatic path.
 
 Every example value here is fictional. Your real conversation links, Drive folder and spreadsheet IDs, master prompts and research history stay in this browser's local storage. Never paste them into GitHub, issues, pull requests, logs or screenshots.
 
@@ -185,7 +185,7 @@ When the coordinator's conversation is full (context exhaustion is detected on t
 
 **Cancel rollover** keeps the old coordinator. A reply naming another project, three bad replies, or a concurrent change to the pool roll back by themselves.
 
-**Automatic after approval (PR #167, once merged):** **Replace automatically** asks you once. The extension then:
+**Automatic after approval (PR #167):** **Replace automatically** asks you once. The extension then:
 
 1. opens ChatGPT's new-chat page in a background tab and checks it (signed in, no CAPTCHA, empty);
 2. types the handoff once and captures the new `/c/` address locally;
@@ -277,7 +277,7 @@ Only after stage A passed.
 | B2 | Start one wave. | 8 prompts, one per researcher conversation. 8 documents verified. Receipts and register gate as in A5–A7. |
 | B3 | Three consecutive waves (one click each). | Wave IDs continue (W-001, W-002, W-003). No duplicate prompt. "Next" only after each gate. |
 | B4 | **Restart during a wave**: while some researchers are still working, quit Chrome and reopen the profile. | Missing tabs are restored without duplicates. No prompt is sent twice. Any uncertain send is shown for your decision. "Next" waits for the gate. |
-| B5 | **Rollover during a wave**: start a coordinator rollover while researchers are working (manual; or **Replace automatically** once PR #167 is merged). | Researcher conversations and open assignments unchanged. Their documents are still verified. Generation 2 active, generation 1 archived. The receipts go to the new coordinator once. |
+| B5 | **Rollover during a wave**: start a coordinator rollover while researchers are working (manual, or **Replace automatically**). | Researcher conversations and open assignments unchanged. Their documents are still verified. Generation 2 active, generation 1 archived. The receipts go to the new coordinator once. |
 | B6 (optional) | A usage limit, a sign-in page or a Gemini deep-research plan, if one appears naturally. Never provoke one against the provider's terms. | The loop holds that conversation only and tells you; it never bypasses or switches accounts. |
 | B7 (optional) | A second project at the same time, with its own conversations, folder and register. | No conversation used by both projects. Each project's receipts and register rows are its own. |
 

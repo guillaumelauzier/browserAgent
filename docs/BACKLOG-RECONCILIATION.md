@@ -189,7 +189,7 @@ Status values:
 - **needs live**: the code exists, but the criterion depends on a real provider page or Google API that no fixture can prove; it waits for the owner pilot in [the owner guide](RESEARCH-OWNER-GUIDE.md#part-2-authorized-live-pilot);
 - **not met**: not on main (in-flight PRs are named).
 
-No issue was closed: closing is the owner's decision. Two PRs were open at this snapshot: #167 (automatic coordinator replacement after one approval, #31) and #169 (project setup wizard, #29 and #66).
+The owner closed #28, #30 and #35 after this reconciliation (2026-12-19); the other issues stay open. At this snapshot #167 (automatic coordinator replacement after one approval, #31) had merged; #169 was open (project setup wizard, #29 and #66).
 
 ### #28 Project registry: dynamic pools and coordinator generations
 
@@ -236,13 +236,13 @@ Assessment: Every criterion is met by fixtures, and none depends on a provider p
 |---|---|---|
 | Detect explicit context exhaustion or owner request | `detectContextExhaustion` (`adapters/chatgpt.ts`, `notices.ts`); `tests/unit/orchestration-context-exhaustion.test.ts`; `research-loop-rollover.test.ts` (“context exhaustion only proposes…”). Live ChatGPT wording not observed | needs live |
 | Freeze dispatch; preserve pending work, old URL, wave IDs and researcher URLs | `rollover.ts`, `coordinatorRollover.ts`; `research-loop-rollover.test.ts` (“mid-wave…”); `tests/integration/research-certification.test.ts` (“manual rollover: researcher sessions, tabs and outstanding assignments are kept…”) | met by fixtures |
-| Create the new private conversation and submit master prompt + recovery handoff | Manual on main (owner creates it and sends the handoff). Automatic after one approval: **in PR #167**, not on main | not met |
+| Create the new private conversation and submit master prompt + recovery handoff | Manual path: the owner creates it and sends the handoff. Automatic after one approval (#167, merged): `autoRollover.ts`, `BrowserChatDriver.openNewChat`; `tests/integration/research-loop-rollover-auto.test.ts` (one approval per intent, recorded steps, no retype after an unclear send, at most one resend after a definite "not sent"). Live ChatGPT new-chat page not observed | met by fixtures; needs live |
 | Capture the actual URL; verify project identity; compare-and-set activation; roll back on failure | `captureConversationUrl`, `checkReady`, `activate`; `research-loop-pool.test.ts` (“captures the address the page shows…”), rollover tests (wrong project, wrong nonce, lost compare-and-set, cancel) | met by fixtures |
 | Crash at every transition leaves exactly one active coordinator | `research-loop-rollover.test.ts` (“restart after "%s"…”, every transition) | met by fixtures |
 | Unlinked loops | `localRollover.ts`; `research-loop-rollover-unlinked.test.ts` | met by fixtures |
 | Live rollover on a real ChatGPT account | owner pilot step B5 (`RESEARCH-OWNER-GUIDE.md`); NOT EXECUTED | needs live |
 
-Assessment: Not fully satisfied. Automatic creation of the successor and sending of the handoff after one approval (the owner's choice) is in PR #167, not on main. Live ChatGPT behaviour is not executed.
+Assessment: Implementation complete on main and fixture-certified, including automatic replacement after one approval (#167). Not closed: live ChatGPT behaviour (new-chat page, `/c/` address timing, reply timing) is not executed; it is pilot step B5 under #42.
 
 ### #32 ChatGPT browser adapter
 
@@ -332,7 +332,7 @@ Assessment: Every criterion is met against a fake Sheets port. A real register r
 |---|---|---|
 | Deterministic 4 + 4 fixtures, three waves, independent oracle | `orchestration-certification.test.ts`; `tests/integration/research-certification.test.ts` (1 + 4 + 4 save → tabs → click → wave → Next once) | met by fixtures |
 | Expansion beyond four | `tests/integration/research-certification.test.ts` (1 + 8 + 8, 10 + 10); pool-scale | met by fixtures |
-| Coordinator rollover mid-cycle | `tests/integration/research-certification.test.ts` (manual); automatic **in PR #167** | met by fixtures |
+| Coordinator rollover mid-cycle | `tests/integration/research-certification.test.ts` (manual); automatic (#167) `research-loop-rollover-auto.test.ts` | met by fixtures |
 | Restart | `tests/integration/research-certification.test.ts` (browser and worker restart mid-wave); e2e relaunch in `session-tabs-prefs.spec.ts` | met by fixtures |
 | Concurrent projects | `tests/integration/research-certification.test.ts` (interleaved waves, exclusive leases) | met by fixtures |
 | Separate authorized real-service certification with exact results | runbook and pilot in `RESEARCH-OWNER-GUIDE.md`; NOT EXECUTED | needs live |
