@@ -7,7 +7,6 @@ import type { UiRequest } from '../../../shared/types/messages';
 import { request } from '../../api/client';
 import { Badge, Button, Card, Select } from '../primitives';
 import { errText } from '../research/labels';
-import { RolloverPanel } from './RolloverPanel';
 
 export interface PoolChoice {
   pool: RegistryProject;
@@ -215,7 +214,6 @@ export function PoolLinkCard(props: { project: LoopProject; round?: LoopRound; c
       .catch((e: unknown) => setError(errText(e)));
   }, [p.orchestration?.registryProjectId, p.orchestration?.briefedGeneration]);
   const choices = poolChoices(pools, p, loops);
-  const linkedPool = p.orchestration ? pools.find((x) => x.id === p.orchestration!.registryProjectId) : undefined;
   return (
     <Card title="Researcher pool">
       {error && <p className="error-text">{error}</p>}
@@ -234,7 +232,6 @@ export function PoolLinkCard(props: { project: LoopProject; round?: LoopRound; c
         }}
         onUnlink={() => void act({ type: 'loopLinkRegistry', id: p.id, registryProjectId: null }, 'Unlink the researcher pool? The loop goes back to its two configured agents.')}
       />
-      {p.orchestration && <RolloverPanel project={p} {...(linkedPool && { generation: linkedPool.coordinator.active.generation })} busy={busy} act={act} />}
     </Card>
   );
 }

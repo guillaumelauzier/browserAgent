@@ -69,7 +69,14 @@ A document counts as verified only if all of these hold:
 
 The file id in the agent's report is checked first. If there is no usable
 id, the folder is listed. Several matches are reported as ambiguous and left
-to you. An agent's message that it uploaded the document is never enough on
+to you. Folder listings follow Drive's page tokens up to 10 pages of 100
+(1,000 files, `DRIVE_LIST_LIMITS`, #37). If a folder holds more files changed
+since the prompt than that, the listing is cut off and the check fails
+closed: the assignment is never verified or reported missing from a partial
+listing (two matches are still ambiguous), so `Next` stays blocked until the
+agent reports the file id or older files are moved out. A page that fails
+fails the whole check. The pre-dispatch baseline is marked truncated only
+when a listing really hits that bound. An agent's message that it uploaded the document is never enough on
 its own (scenario G). If the document does not appear within the publication
 wait, the assignment becomes "timed out". You can then:
 
@@ -332,7 +339,7 @@ Links written by models are clickable only if they point to
 rounds, assignments, turns and events. It is the same after a restart. It
 shows:
 
-* the coordinator generation (always 1 until rollover, #31);
+* the coordinator generation (a linked loop's active generation from the registry; otherwise 1);
 * each conversation's state: idle, sending, waiting for reply, needs you,
   blocked, usage-limit cooldown or disabled, with its capabilities (#41) and
   current problem;
@@ -468,6 +475,39 @@ no lease, scheduler or sent-text side effects. `tests/e2e/session-tabs.spec.ts`
 opens a linked 2 + 2 pool through the real extension against local mock
 pages. All of this is mock-only, with no live certification.
 
+### Coordinator rollover of a linked loop (#31, `coordinatorRollover.ts`, `CoordinatorRolloverCard.tsx`)
+
+Owner-initiated only. `LoopRollover` drives `RolloverManager` under the
+engine's per-loop lock (`ResearchLoopEngine.withLoop`):
+
+* **start** records the intent (open assignments, wave counters, old URL).
+  While it is not terminal, `stepTurn` types nothing new for the loop
+  (`rolloverHolds`), "Next" and the receipts are held, and work already
+  sent continues to be read and verified. Refused while a coordinator
+  message is submitting, submitted or uncertain.
+* **capture** takes the link the owner pasted (an existing ChatGPT `/c/`
+  conversation used by no project) and fixes the handoff: the rendered
+  master prompt plus the bounded recovery handoff, fingerprinted.
+* **confirm** takes the reply the owner pasted. `checkReady` requires one
+  `coordinator_ready` object with this project ID, the handoff nonce and
+  the protocol version. One compare-and-set save activates the new
+  generation and archives the old one.
+* **adopt** (also run by `recover()` at worker start, before the engine)
+  sets the loop's coordinator to the active generation, marks it briefed,
+  re-addresses never-typed coordinator messages (same text and marker,
+  resealed), and marks messages sent to the old conversation and never
+  answered as failed, so the owner decides whether to ask again.
+
+Context exhaustion (`detectContextExhaustion`) on a linked loop's
+coordinator page blocks that message and records
+`orchestration.rolloverProposal`; it never starts a rollover.
+
+Tests: `tests/integration/research-loop-rollover.test.ts` (owner flow,
+mid-wave freeze, a restart after every transition and inside activation,
+wrong project, wrong nonce, invalid links, a lost compare-and-set, cancel,
+context exhaustion), `tests/unit/loop-rollover-card.test.tsx` and
+`tests/e2e/coordinator-rollover.spec.ts`.
+
 ## Phases and tests
 
 | Phase | Content | Tests |
@@ -506,5 +546,8 @@ Automated tests never send prompts to real accounts.
   read through the pool's Sheets port, which the background worker wires.
   Receipts of unlinked loops are not sent to the coordinator automatically
   (owner decision); the timeline shows the text to relay. No live Drive or Sheets validation.
+* Folder listings stop at 10 pages / 1,000 files per folder (#37); past that,
+  delivery checks that need the listing fail closed instead of searching
+  further. Paging is tested against a fake Drive endpoint only.
 * A loop runs only while Chrome is open. The minute alarm resumes it after
   the worker sleeps, but not after Chrome is closed.
