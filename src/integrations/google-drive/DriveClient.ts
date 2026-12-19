@@ -2,6 +2,7 @@ import { AgentError } from '../../shared/types/results';
 import { createLogger } from '../../shared/logging/logger';
 import { SCOPES } from '../google-sheets/GoogleAuth';
 import { isRedirect } from '../../security/credentials';
+import { classifyGoogleError } from '../google-sheets/oauthVerification';
 import type { FetchFn, TokenSource } from '../google-sheets/SheetsClient';
 
 const log = createLogger('drive');
@@ -73,6 +74,37 @@ export const DRIVE_LIST_LIMITS: Readonly<DriveListLimits> = { pageSize: 100, max
 const RETRY_READ = new Set([429, 500, 502, 503, 504]);
 
 /**
+ * Google answers a Drive rate limit either with 429 or with 403 and the reason
+ * `rateLimitExceeded` / `userRateLimitExceeded` (items 21, 33). Such a 403 is a
+ * rate limit, not a refusal: reads are retried like a 429, and the final error
+ * carries `details.kind: 'rate_limit'`.
+ */
+export const DRIVE_RATE_LIMIT_REASONS: ReadonlySet<string> = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'RATE_LIMIT_EXCEEDED']);
+
+/** Google's machine reasons from an error body (`error.errors[].reason`, `error.status`), never its free text. */
+export function driveErrorReasons(body: unknown): string[] {
+  const err = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
+  if (!err || typeof err !== 'object') return typeof err === 'string' ? [err] : [];
+  const e = err as { status?: unknown; errors?: unknown; details?: unknown };
+  const out: string[] = [];
+  for (const list of [e.errors, e.details]) {
+    if (Array.isArray(list)) for (const x of list) if (x && typeof x === 'object' && typeof (x as { reason?: unknown }).reason === 'string') out.push((x as { reason: string }).reason);
+  }
+  if (typeof e.status === 'string') out.push(e.status);
+  return out;
+}
+
+/** A 403 whose body names a rate limit (read from a clone, so the body stays readable). */
+async function isRateLimited403(res: Response): Promise<boolean> {
+  if (res.status !== 403) return false;
+  try {
+    return driveErrorReasons(await res.clone().json()).some((r) => DRIVE_RATE_LIMIT_REASONS.has(r));
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Google Drive v3 with the drive.file scope: the extension sees only files
  * it created. Reads are retried; writes (folder and file creation) are
  * never retried, because a lost reply may hide a created file. Callers
@@ -114,7 +146,8 @@ export class DriveClient {
         await this.auth.invalidate(token);
         continue;
       }
-      if (read && RETRY_READ.has(res.status) && attempt < retries) {
+      // Writes are never retried (a lost reply may hide a created file); a 403 rate limit is retried for reads only.
+      if (read && attempt < retries && (RETRY_READ.has(res.status) || (await isRateLimited403(res)))) {
         const ra = Number(res.headers.get('retry-after'));
         await sleep(Number.isFinite(ra) && ra > 0 ? Math.min(ra * 1000, 30_000) : 500 * 2 ** attempt);
         continue;
@@ -272,14 +305,25 @@ export class DriveClient {
 
 async function apiError(res: Response): Promise<AgentError> {
   let message = `HTTP ${res.status}`;
+  let body: unknown;
   try {
-    const j = (await res.json()) as { error?: { message?: string } };
+    body = await res.json();
+    const j = body as { error?: { message?: string } };
     if (j.error?.message) message = j.error.message.slice(0, 300);
   } catch {
     /* keep status */
   }
-  if (res.status === 401) return new AgentError('AUTH_REQUIRED', 'Google rejected the sign-in. Try publishing again to sign in.', true);
-  if (res.status === 403) return new AgentError('DATA_SOURCE_ERROR', `Google Drive denied access: ${message}`, false, { status: 403 });
-  if (res.status === 404) return new AgentError('NOT_FOUND', 'Google Drive file not found.', false, { status: 404 });
-  return new AgentError('DATA_SOURCE_ERROR', `Google Drive error ${res.status}: ${message}`, res.status === 429, { status: res.status });
+  // Google's machine reason only (validated by classifyGoogleError), never its free text.
+  const cls = classifyGoogleError(res.status, body);
+  const reason = cls.reason ? { reason: cls.reason } : {};
+  if (res.status === 401) return new AgentError('AUTH_REQUIRED', 'Google rejected the sign-in. Try publishing again to sign in.', true, { status: 401, kind: 'auth_revoked', ...reason });
+  if (res.status === 403 && driveErrorReasons(body).some((r) => DRIVE_RATE_LIMIT_REASONS.has(r))) {
+    // Not a refusal: `status` is left out so readers that treat `details.status === 403` as "no access"
+    // (deliveryReceipt, DriveVerifier) do not report a rate limit as denied. `httpStatus` keeps the code.
+    const ra = Number(res.headers.get('retry-after'));
+    return new AgentError('DATA_SOURCE_ERROR', 'Google Drive is limiting requests. Wait a minute, then try again.', true, { httpStatus: 403, kind: 'rate_limit', ...reason, ...(Number.isFinite(ra) && ra > 0 && { retryAfterSec: Math.ceil(ra) }) });
+  }
+  if (res.status === 403) return new AgentError('DATA_SOURCE_ERROR', `Google Drive denied access: ${message}`, false, { status: 403, kind: 'permission_denied', ...reason });
+  if (res.status === 404) return new AgentError('NOT_FOUND', 'Google Drive file not found.', false, { status: 404, kind: 'not_found', ...reason });
+  return new AgentError('DATA_SOURCE_ERROR', `Google Drive error ${res.status}: ${message}`, res.status === 429, { status: res.status, ...(res.status === 429 && { kind: 'rate_limit' }), ...reason });
 }
