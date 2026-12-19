@@ -36,7 +36,7 @@ export type DriveWriteOutcome =
   | { status: 'uncertain'; message: string };
 
 const FILE_FIELDS = 'id,name,mimeType,webViewLink,appProperties';
-const META_FIELDS = 'id,name,mimeType,trashed,parents,webViewLink,modifiedTime,createdTime,size';
+const META_FIELDS = 'id,name,mimeType,trashed,parents,webViewLink,modifiedTime,createdTime,size,version,headRevisionId';
 
 /** Metadata the research loop checks before it counts a document as published. */
 export interface DriveFileMeta extends DriveFileRef {
@@ -46,6 +46,10 @@ export interface DriveFileMeta extends DriveFileRef {
   createdTime?: string;
   /** Bytes, as a decimal string; absent for Google Docs, Sheets and Slides. */
   size?: string;
+  /** Drive's monotonically increasing file version (any change, including metadata), as a decimal string (#37). */
+  version?: string;
+  /** Head revision of a binary file; absent for Google Docs, Sheets and Slides (#37). */
+  headRevisionId?: string;
 }
 const RETRY_READ = new Set([429, 500, 502, 503, 504]);
 
