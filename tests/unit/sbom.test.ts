@@ -1,6 +1,9 @@
 /** Lockfile-derived dependency inventory and supply-chain gate (#52), on a synthetic lockfile. */
 import { describe, expect, it } from 'vitest';
-import { checkComponents, classifyLicense, inventory, nameFromPath, packageLicense, purl, summarize, thirdPartyNotices, toCycloneDX } from '../../scripts/sbom.mjs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { bundledNotices, checkComponents, classifyLicense, inventory, nameFromPath, packageLicense, purl, summarize, thirdPartyNotices, toCycloneDX } from '../../scripts/sbom.mjs';
 
 const SRI = `sha512-${Buffer.alloc(64, 1).toString('base64')}`;
 const reg = (n: string, v: string) => `https://registry.npmjs.org/${n}/-/${n.split('/').pop()}-${v}.tgz`;
@@ -123,5 +126,49 @@ describe('third-party notices', () => {
     expect(text).toContain('lib-b@0.1.0');
     expect(text).toMatch(/License text not found in node_modules\/lib-b/);
     expect(text).not.toContain('@scope/tool');
+  });
+});
+
+describe('bundled notices (build-time THIRD_PARTY_NOTICES.txt)', () => {
+  /** A synthetic project on disk: lockfile plus an installed tree with the given license files. */
+  function project(licenseFiles: Record<string, string>): string {
+    const root = mkdtempSync(join(tmpdir(), 'bia-notices-'));
+    writeFileSync(join(root, 'package-lock.json'), JSON.stringify(lock));
+    for (const [path, meta] of Object.entries(installed)) {
+      mkdirSync(join(root, path), { recursive: true });
+      writeFileSync(join(root, path, 'package.json'), JSON.stringify(meta));
+    }
+    for (const [path, text] of Object.entries(licenseFiles)) writeFileSync(join(root, path, 'LICENSE'), text);
+    return root;
+  }
+
+  it('includes every production package with its license text and reports none missing', () => {
+    const root = project({ 'node_modules/lib-a': 'MIT License\nCopyright (c) Example Authors', 'node_modules/lib-b': 'MIT License\nCopyright (c) Other Authors' });
+    try {
+      const n = bundledNotices(root);
+      expect(n.packages).toEqual(['lib-a@1.2.0', 'lib-b@0.1.0']);
+      expect(n.missing).toEqual([]);
+      expect(n.text).toContain('Copyright (c) Example Authors');
+      expect(n.text).toContain('Copyright (c) Other Authors');
+      expect(n.text).not.toContain('@scope/tool');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('reports a production package without license text as missing, so the build can refuse it', () => {
+    const root = project({ 'node_modules/lib-a': 'MIT License' });
+    try {
+      expect(bundledNotices(root).missing).toEqual(['lib-b@0.1.0']);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('the real lockfile yields notices for the bundled packages with nothing missing', () => {
+    const n = bundledNotices(join(import.meta.dirname, '..', '..'));
+    expect(n.missing).toEqual([]);
+    expect(n.packages.map((p) => p.replace(/@[^@]+$/, ''))).toEqual(expect.arrayContaining(['react', 'react-dom']));
+    expect(JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'package.json'), 'utf8')).dependencies).toBeDefined();
   });
 });

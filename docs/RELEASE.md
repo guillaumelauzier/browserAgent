@@ -40,7 +40,7 @@ Observed on 2026-12-19 (base `e4aa2bf`, Linux x64, Node 22.23.5, npm 10.9.9): tw
 - [ ] Release issue opened with candidate SHA; all PRs merged through branch protection.
 - [ ] CI green on the candidate SHA (typecheck, unit/integration, build, privacy, docs, SBOM, manifest audit, release dry run, Chromium E2E).
 - [ ] `package.json` version bumped; CHANGELOG entry dated; source manifest still `0.0.0`.
-- [ ] `npm run check:sbom` passed; license review in [SUPPLY-CHAIN.md](SUPPLY-CHAIN.md) updated; `THIRD_PARTY_NOTICES.txt` generated with `node scripts/sbom.mjs --notices` and included in the package.
+- [ ] `npm run check:sbom` passed; license review in [SUPPLY-CHAIN.md](SUPPLY-CHAIN.md) updated; `THIRD_PARTY_NOTICES.txt` present in the package (the build emits it and fails when a bundled dependency has no license text).
 - [ ] `npm run check:privacy -- --dist dist` passed on the exact package; no private data in screenshots or listing.
 - [ ] `npm run release:dry-run -- --out release-out` reports evidence complete; digests recorded; independent rebuild matches.
 - [ ] Independent reviewer and real-service certification recorded in [RELEASE-CERTIFICATION.md](RELEASE-CERTIFICATION.md) (status CERTIFIED).

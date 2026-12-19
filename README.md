@@ -3,7 +3,7 @@
 A Chrome (Manifest V3) extension for an AI browser agent. It understands
 instructions, operates websites through DOM and browser-control engines (visual intelligence is planned), and completes multi-step workflows under your supervision.
 
-> **Status:** M0–M3 and M6 implementation present; historical mock-based verification is recorded in [M6 report](docs/MILESTONE-6-REPORT.md). M7 initial research loop implementation is present with reported mock tests; expandable researcher pools, coordinator rollover and master register verification remain outstanding. Real-service validation remains outstanding. M4 and M5 dedicated modules contain interfaces only. See [roadmap](docs/ROADMAP.md) and [engineering backlog](https://github.com/guillaumelauzier/browseragent/issues).
+> **Status:** M0–M3 and M6 implementation present; historical mock-based verification is recorded in [M6 report](docs/MILESTONE-6-REPORT.md). M7 initial research loop implementation is present with reported mock tests; expandable researcher pools, coordinator rollover and master register verification remain outstanding. Real-service validation remains outstanding. M4 visual intelligence (`src/vision`: screenshots with consent and redaction, point clicks, frames, visual checks, DOM-first visual targets) and the M5 workflow engine (`src/workflows`: versioned definitions, checkpoints, restart reconciliation) are implemented with mock-based tests. M8 recovery supervisor, M9 local memory records and M10 orchestration design/simulation (`src/agent/multi`, not wired into the runtime) are present. See [roadmap](docs/ROADMAP.md) and [engineering backlog](https://github.com/guillaumelauzier/browseragent/issues).
 
 ## Quick start
 

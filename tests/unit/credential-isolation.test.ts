@@ -79,6 +79,26 @@ describe('credential origin binding (pure)', () => {
     expect(scrubSecrets('Model gpt-4o not found (HTTP 404).')).toBe('Model gpt-4o not found (HTTP 404).');
   });
 
+  it('scrubs GitHub tokens, AWS keys, Google client secrets and PEM private keys (#44, #47)', () => {
+    // Built by concatenation so the repository never holds a literal secret shape.
+    const j = (...p: string[]) => p.join('');
+    const body = 'Zq7RKp2LmW9xTbN4vCq7RKp2LmW9xTbN4vC';
+    const github = j('gh', 'p_', body.slice(0, 36));
+    const pat = j('github', '_pat_', body, '_', body);
+    const awsId = j('AK', 'IA', 'QZ7RKP2LMW9XTBN4');
+    const awsSecret = j('aws_secret_', 'access_key = ', body, 'abcde');
+    const oauthSecret = j('GOC', 'SPX-', body.slice(0, 28));
+    const pem = j('-----BEGIN ', 'RSA PRIVATE KEY', '-----\nMIIEow', body, '\n-----END ', 'RSA PRIVATE KEY', '-----');
+    const out = scrubSecrets(`push failed with ${github}; pat ${pat}; ${awsId} in ${awsSecret}; secret ${oauthSecret}\n${pem}\nnext line kept`);
+    for (const leaked of [github, pat, awsId, body, oauthSecret, 'MIIEow']) expect(out).not.toContain(leaked);
+    expect(out).toContain('next line kept');
+    expect(out).toContain('push failed with [redacted]');
+    // A header with no END line: everything after it goes.
+    expect(scrubSecrets(j('key: -----BEGIN ', 'PRIVATE KEY', '-----\nMIIEv', body))).toBe('key: [redacted]');
+    // Ordinary words with similar prefixes are kept.
+    expect(scrubSecrets('ghost_town AKIA-like header github_page akiaQZ')).toBe('ghost_town AKIA-like header github_page akiaQZ');
+  });
+
   it('sanitises log values, not only secret-named fields', () => {
     expect(redact({ error: `401: Bearer ${OTHER}`, nested: { message: `bad key ${KEY}` }, apiKey: 'x', count: 3 })).toEqual({
       error: '401: [redacted]',

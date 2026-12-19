@@ -53,11 +53,21 @@ All scripts are bundled; `content_security_policy.extension_pages` is `script-sr
 
 ## Submission checklist (all require owner approval)
 - [ ] Release gates in [RELEASE.md](RELEASE.md) pass on the candidate SHA; certification status updated.
-- [ ] `activeTab` need reviewed; remove it if unused.
-- [ ] `THIRD_PARTY_NOTICES.txt` included in the package ([SUPPLY-CHAIN.md](SUPPLY-CHAIN.md)).
+- [ ] `activeTab` need reviewed with a manual test; see [activeTab review](#activetab-review). Removal is an owner decision.
+- [x] `THIRD_PARTY_NOTICES.txt` included in the package: the build emits it (`vite.config.ts`) and fails if a bundled dependency has no license text ([SUPPLY-CHAIN.md](SUPPLY-CHAIN.md)).
 - [ ] Single-purpose statement, permission justifications and data disclosure above confirmed by the owner.
 - [ ] Privacy policy published at an owner-approved URL.
 - [ ] Store listing: description, 128px icon, screenshots and promotional images using synthetic data only (no private conversations, Drive ids or account names).
 - [ ] Accessibility walkthrough recorded.
 - [ ] Package built from the tagged commit with `npm ci && npm run build`, checksums from `npm run release:dry-run` attached to the release record.
 - [ ] Owner uploads the package; this repository's automation never submits.
+
+## activeTab review
+
+Status: **proposal, manifest unchanged.** No source file calls an API by the name `activeTab`, but the permission is not necessarily unused: Chrome grants it implicitly when the user clicks the toolbar action, and the action opens the side panel (`openPanelOnActionClick: true`). While that grant lasts, `chrome.scripting.executeScript` and `chrome.tabs.captureVisibleTab` work on the current tab without a host permission. Removing `activeTab` could therefore turn "click the action, then act on this page" into a host-permission prompt.
+
+Before deciding, run this manual check on a build without `activeTab` (the automated suite grants localhost host permissions in the E2E build, so it cannot detect the difference):
+
+1. Install the build fresh, with no optional host permissions granted.
+2. Open an `https://example.com` page, click the toolbar action, and ask the agent to read the page.
+3. If the agent can read the page without a permission prompt only when `activeTab` is present, keep it and record that as its justification; otherwise remove it from `extension/manifest.json` and `scripts/manifest-permissions.json` together.
