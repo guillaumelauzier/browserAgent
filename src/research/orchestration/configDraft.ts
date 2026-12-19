@@ -62,8 +62,25 @@ export interface ProjectDraft {
   rows: DraftRow[];
 }
 
+/**
+ * The roster a new project starts with in the editor: one coordinator (the
+ * draft's coordinator field) plus four Perplexity and four Gemini researcher
+ * rows with empty conversation links for the owner to fill in. It is only a
+ * starting point: rows can be added, removed or disabled freely, and the
+ * registry has no fixed count (up to REGISTRY_LIMITS.maxPerProvider each).
+ */
+export const DEFAULT_NEW_ROSTER: Readonly<Record<ResearcherProvider, number>> = Object.freeze({ perplexity: 4, gemini: 4 });
+
+/** A blank draft with no researcher rows (bulk import starts from it). */
 export function emptyDraft(): ProjectDraft {
   return { baseRevision: null, name: '', description: '', coordinatorUrl: '', driveFolder: '', registerSpreadsheetId: '', registerRange: '', rows: [] };
+}
+
+/** The draft "New project" opens: DEFAULT_NEW_ROSTER rows with empty links, nothing saved. */
+export function newProjectDraft(roster: Readonly<Record<ResearcherProvider, number>> = DEFAULT_NEW_ROSTER): ProjectDraft {
+  const d = emptyDraft();
+  for (const provider of RESEARCHER_PROVIDERS) for (let i = 0; i < roster[provider]; i++) d.rows.push(newRow(provider, d.rows));
+  return d;
 }
 
 export function newRow(provider: ResearcherProvider, existing: readonly DraftRow[]): DraftRow {

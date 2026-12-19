@@ -1,11 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
-import { CAPTURE_SOURCES, LAWFUL_BASES, suggestFromPaste, type CaptureSource, type FieldError, type LawfulBasis } from '../../crm/capture';
+import { CAPTURE_SOURCES, LAWFUL_BASES, suggestFromPaste, type CaptureSource, type ContactCapture, type FieldError, type LawfulBasis } from '../../crm/capture';
 import { profileLink } from '../../crm/guard';
+import type { IcpTaxonomy } from '../../crm/icp';
 import type { FieldApproval } from '../../crm/plan';
 import type { CrmView, ReviewAction } from '../../crm/service';
+import { describeSchemaProblem, resolveSchema, suggestMapping, type CrmSchema } from '../../crm/schema';
 import type { SyncJob } from '../../crm/sync';
-import { CONTACT_FIELDS, REVIEW_OUTCOMES, type ContactField, type ReviewOutcome } from '../../crm/types';
+import { CONTACT_FIELDS, CRM_COLUMN_KEYS, REVIEW_OUTCOMES, type ContactField, type CrmColumnKey, type ReviewOutcome } from '../../crm/types';
 import type { SpreadsheetInfo } from '../../integrations/google-sheets/SheetsClient';
+import { parseSpreadsheetUrl } from '../../integrations/table/a1';
 import { request } from '../api/client';
 import { Badge, Button, Card, Empty, Field, Input, Select, TextArea, Toggle } from '../components/primitives';
 
@@ -23,6 +26,23 @@ const OUTCOME_LABEL: Record<ReviewOutcome, string> = {
 
 const FIELD_LABEL: Record<ContactField, string> = { name: 'Name', company: 'Company', role: 'Role', location: 'Professional location', email: 'Business email', phone: 'Business phone', website: 'Website' };
 
+const COLUMN_LABEL: Record<CrmColumnKey, string> = {
+  crmId: 'CRM ID',
+  profileUrl: 'LinkedIn profile',
+  ...FIELD_LABEL,
+  industry: 'Industry (ICP input)',
+  companySize: 'Company size (ICP input)',
+  investmentFocus: 'Investment focus (ICP input)',
+  icpTags: 'ICP tags',
+  icpRationale: 'ICP rationale',
+  source: 'Source',
+  lastVerified: 'Last verified',
+  reviewStatus: 'Review status',
+};
+
+/** How often the panel checks a running sync (it runs in the background so Pause stays reachable). */
+const POLL_MS = 500;
+
 /**
  * CRM enrichment (#70). LinkedIn is manual-only: "Open profile" is a plain
  * link you click; you read the page and type what you are authorized to keep.
@@ -35,6 +55,7 @@ export function CrmPage() {
   const [busy, setBusy] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [job, setJob] = useState<SyncJob | null>(null);
+  const [polling, setPolling] = useState(false);
 
   const run = useCallback(async <T,>(fn: () => Promise<T>): Promise<T | undefined> => {
     setError(null);
@@ -56,6 +77,38 @@ export function CrmPage() {
       setJob(v.jobs[0] ?? null);
     });
   }, [run]);
+
+  // While a sync runs in the background, follow its status so Pause and the results show up.
+  const jobId = job?.id;
+  useEffect(() => {
+    if (!polling || !jobId) return;
+    let stopped = false;
+    const timer = setInterval(() => {
+      request({ type: 'crmJobStatus', jobId })
+        .then((r) => {
+          if (stopped) return;
+          setJob(r.job);
+          if (!r.active) {
+            setPolling(false);
+            if (r.error) setError(r.error);
+          }
+        })
+        .catch((e: unknown) => {
+          if (stopped) return;
+          setPolling(false);
+          setError(errText(e));
+        });
+    }, POLL_MS);
+    return () => {
+      stopped = true;
+      clearInterval(timer);
+    };
+  }, [polling, jobId]);
+
+  const onJob = useCallback((j: SyncJob, started = false) => {
+    setJob(j);
+    if (started) setPolling(j.status === 'running' || j.status === 'ready');
+  }, []);
 
   if (!view) return <div className="page">{error ? <p className="result-error small">{error}</p> : <p className="muted">Loading…</p>}</div>;
 
@@ -113,9 +166,9 @@ export function CrmPage() {
         )}
       </Card>
 
-      {item && <ReviewPanel key={item.id} item={item} busy={busy} run={run} onView={setView} />}
+      {item && <ReviewPanel key={item.id} item={item} capture={view.captures.find((c) => c.contactId === item.id)} busy={busy} run={run} onView={setView} />}
 
-      <SyncPanel job={job} busy={busy} run={run} onJob={setJob} hasSheet={!!view.config.sheet} />
+      <SyncPanel job={job} busy={busy} run={run} onJob={onJob} hasSheet={!!view.config.sheet} />
 
       <Card title="Your data">
         <p className="muted small">Kept only in this browser. Captures are deleted after {view.config.retention.days} day(s).</p>
@@ -142,10 +195,29 @@ function SheetSetup({ view, busy, run, onView }: { view: CrmView; busy: boolean;
   const [url, setUrl] = useState('');
   const [info, setInfo] = useState<SpreadsheetInfo | null>(null);
   const [sheetId, setSheetId] = useState<number | null>(null);
+  const [headerRow, setHeaderRow] = useState(String(view.config.schema.headerRow));
+  const [headers, setHeaders] = useState<string[] | null>(null);
+  const [columns, setColumns] = useState<CrmSchema['columns']>(view.config.schema.columns);
   const [newTitle, setNewTitle] = useState('');
   const [days, setDays] = useState(String(view.config.retention.days));
   const [taxonomy, setTaxonomy] = useState(JSON.stringify(view.config.taxonomy, null, 2));
   const s = view.config.sheet;
+  const row = Number(headerRow);
+
+  // Reads the chosen worksheet's header row (read-only) and proposes a mapping the owner checks.
+  const inspect = (id: number, r: number) =>
+    run(async () => {
+      setHeaders(null);
+      const res = await request({ type: 'crmInspectWorksheet', url, sheetId: id, headerRow: r });
+      setHeaders(res.headers);
+      setColumns(suggestMapping(view.config.schema.columns, res.headers));
+    });
+
+  const schema: CrmSchema = { headerRow: row, columns };
+  const resolved = headers ? resolveSchema(schema, headers) : null;
+  const problems = resolved && !resolved.ok ? resolved.problems.map(describeSchemaProblem) : [];
+  const options = [...new Set((headers ?? []).filter(Boolean))];
+
   return (
     <Card title="CRM sheet">
       {s && <p className="small">Using <b>{s.spreadsheetTitle ?? 'spreadsheet'}</b> › {s.sheetTitle}</p>}
@@ -156,17 +228,54 @@ function SheetSetup({ view, busy, run, onView }: { view: CrmView; busy: boolean;
         <Button size="sm" disabled={busy || !url.trim()} onClick={() => void run(async () => {
           const i = await request({ type: 'sheetsOpen', url });
           setInfo(i);
-          setSheetId(i.sheets[0]?.sheetId ?? null);
+          // The worksheet in the pasted link (#gid=…) is preselected.
+          const gid = parseSpreadsheetUrl(url)?.gid;
+          const id = i.sheets.find((w) => w.sheetId === gid)?.sheetId ?? i.sheets[0]?.sheetId ?? null;
+          setSheetId(id);
+          if (id !== null) await inspect(id, row);
         })}>Open</Button>
         {info && (
           <>
-            <Select aria-label="Worksheet" value={sheetId ?? ''} onChange={(e) => setSheetId(Number(e.target.value))}>
+            <Select aria-label="Worksheet" value={sheetId ?? ''} onChange={(e) => { const id = Number(e.target.value); setSheetId(id); void inspect(id, row); }}>
               {info.sheets.map((w) => <option key={w.sheetId} value={w.sheetId}>{w.title}</option>)}
             </Select>
-            <Button size="sm" variant="primary" disabled={busy || sheetId === null} onClick={() => void run(async () => onView(await request({ type: 'crmConfigure', sheet: { url, sheetId: sheetId! } })))}>Use this worksheet</Button>
+            <Input
+              type="number"
+              min={1}
+              max={100}
+              aria-label="Header row"
+              title="Header row"
+              style={{ width: '5em' }}
+              value={headerRow}
+              onChange={(e) => { setHeaderRow(e.target.value); setHeaders(null); }}
+            />
+            <Button size="sm" variant="ghost" disabled={busy || sheetId === null || !Number.isInteger(row) || row < 1 || row > 100} onClick={() => void inspect(sheetId!, row)}>Read headers</Button>
           </>
         )}
       </div>
+      {info && headers && (
+        <div className="stack small" data-testid="crm-mapping">
+          <p className="muted small">Header row {row}: {headers.length ? headers.filter(Boolean).map((h) => `“${h}”`).join(', ') : 'empty'}. Check which column holds each field; unmapped fields are neither read nor written.</p>
+          {CRM_COLUMN_KEYS.map((key) => (
+            <div key={key} className="row wrap small">
+              <label className="small" style={{ minWidth: '14em' }} htmlFor={`crm-map-${key}`}>{COLUMN_LABEL[key]}</label>
+              <Select id={`crm-map-${key}`} aria-label={`Column for ${COLUMN_LABEL[key]}`} value={columns[key] ?? ''} onChange={(e) => { const next = { ...columns }; if (e.target.value) next[key] = e.target.value; else delete next[key]; setColumns(next); }}>
+                <option value="">— not mapped —</option>
+                {options.map((h) => <option key={h} value={h}>{h}</option>)}
+                {columns[key] && !options.includes(columns[key]!) && <option value={columns[key]}>{columns[key]} (not in this sheet)</option>}
+              </Select>
+            </div>
+          ))}
+          {problems.length > 0 ? (
+            <ul className="result-error small" role="alert" data-testid="crm-mapping-problems">{problems.map((p) => <li key={p}>{p}</li>)}</ul>
+          ) : (
+            <p className="muted small" data-testid="crm-mapping-ok">The mapping matches this worksheet.</p>
+          )}
+          <div className="row end">
+            <Button size="sm" variant="primary" disabled={busy || sheetId === null || problems.length > 0} onClick={() => void run(async () => onView(await request({ type: 'crmConfigure', sheet: { url, sheetId: sheetId! }, schema })))}>Use this worksheet</Button>
+          </div>
+        </div>
+      )}
       {(info || s) && (
         <div className="row wrap">
           <Input aria-label="New worksheet name" value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder="Or create a new worksheet…" />
@@ -180,7 +289,7 @@ function SheetSetup({ view, busy, run, onView }: { view: CrmView; busy: boolean;
       <details>
         <summary className="small">Mapping, ICP segments and retention</summary>
         <p className="muted small">
-          Columns: {Object.entries(view.config.schema.columns).map(([k, h]) => `${k} → "${h}"`).join(', ')}
+          Header row {view.config.schema.headerRow}. Columns: {Object.entries(view.config.schema.columns).map(([k, h]) => `${k} → "${h}"`).join(', ')}. To change the mapping, open the spreadsheet above and pick the worksheet.
         </p>
         <Field label="Keep captured details (days)">
           <Input type="number" min={1} max={3650} value={days} onChange={(e) => setDays(e.target.value)} />
@@ -188,49 +297,96 @@ function SheetSetup({ view, busy, run, onView }: { view: CrmView; busy: boolean;
         <Field label="ICP segments (JSON)" hint="Professional criteria only (role, industry, seniority, company size, geography, investment focus). Sensitive traits are refused.">
           <TextArea rows={6} value={taxonomy} onChange={(e) => setTaxonomy(e.target.value)} />
         </Field>
-        <Button size="sm" disabled={busy} onClick={() => void run(async () => onView(await request({ type: 'crmConfigure', retentionDays: Number(days), taxonomy: JSON.parse(taxonomy) })))}>Save settings</Button>
+        <Button size="sm" disabled={busy} onClick={() => void run(async () => {
+          let parsed: unknown;
+          try {
+            parsed = JSON.parse(taxonomy);
+          } catch {
+            throw new Error('The ICP segments are not valid JSON.');
+          }
+          onView(await request({ type: 'crmConfigure', retentionDays: Number(days), taxonomy: parsed as IcpTaxonomy }));
+        })}>Save settings</Button>
       </details>
     </Card>
   );
 }
 
-function ReviewPanel({ item, busy, run, onView }: { item: CrmView['queue'][number]; busy: boolean; run: Run; onView: (v: CrmView) => void }) {
-  const [outcome, setOutcome] = useState<ReviewOutcome>('contact_info_found');
-  const [fields, setFields] = useState<Partial<Record<ContactField, string>>>({});
+function ReviewPanel({ item, capture, busy, run, onView }: { item: CrmView['queue'][number]; capture: ContactCapture | undefined; busy: boolean; run: Run; onView: (v: CrmView) => void }) {
+  // No outcome is preselected: the owner picks what they saw.
+  const [outcome, setOutcome] = useState<ReviewOutcome | ''>('');
+  const [confirming, setConfirming] = useState(false);
+  // Details saved earlier are filled in, so saving again keeps them unless the owner changes them.
+  const [fields, setFields] = useState<Partial<Record<ContactField, string>>>(() => ({ ...capture?.fields }));
   const [paste, setPaste] = useState('');
-  const [source, setSource] = useState<CaptureSource>('manual_entry');
-  const [basis, setBasis] = useState<LawfulBasis | ''>('');
+  const [source, setSource] = useState<CaptureSource>(capture?.provenance.source ?? 'manual_entry');
+  const [basis, setBasis] = useState<LawfulBasis | ''>(capture?.provenance.lawfulBasis ?? '');
   const [confirmed, setConfirmed] = useState(false);
   const [errors, setErrors] = useState<FieldError[]>([]);
-  const review = (action: ReviewAction) => void run(async () => onView(await request({ type: 'crmReview', contactId: item.id, action })));
+  const review = (action: ReviewAction, confirmUnavailable = false) =>
+    void run(async () => {
+      onView(await request({ type: 'crmReview', contactId: item.id, action, ...(confirmUnavailable && { confirmUnavailable: true }) }));
+      setConfirming(false);
+      setOutcome('');
+    });
+  const record = () => {
+    if (!outcome) return;
+    // Marking a profile unavailable colours the row red: it takes a separate confirmation.
+    if (outcome === 'profile_unavailable') setConfirming(true);
+    else review(outcome);
+  };
+  // A suggestion taken from pasted text marks the capture as pasted; typing in the box alone does not.
+  const use = (f: ContactField, v: string) => {
+    setFields({ ...fields, [f]: v });
+    setSource('manual_paste');
+  };
   const sugg = paste.trim() ? suggestFromPaste(paste) : null;
+  const lastAttempt = item.lastAttemptOutcome && item.lastAttemptOutcome !== item.outcome ? item.lastAttemptOutcome : undefined;
   return (
     <Card title={`Review: ${item.displayName || `row ${item.rowHint}`}`}>
       <div data-testid="crm-review">
+        {lastAttempt && (
+          <p className="muted small" data-testid="crm-last-attempt">
+            Last visit: {OUTCOME_LABEL[lastAttempt]}. The earlier confirmed result ({item.statusText}) is kept.
+          </p>
+        )}
         <Field label="What did you see when you opened the profile?">
-          <Select aria-label="Review outcome" value={outcome} onChange={(e) => setOutcome(e.target.value as ReviewOutcome)}>
+          <Select aria-label="Review outcome" value={outcome} onChange={(e) => { setOutcome(e.target.value as ReviewOutcome | ''); setConfirming(false); }}>
+            <option value="">Choose…</option>
             {REVIEW_OUTCOMES.map((o) => <option key={o} value={o}>{OUTCOME_LABEL[o]}</option>)}
           </Select>
         </Field>
-        <div className="row wrap">
-          <Button size="sm" disabled={busy} onClick={() => review(outcome)}>Record outcome</Button>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => review('skip')}>Skip</Button>
-          {item.status !== 'pending' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => review('reopen')}>Reopen</Button>}
-        </div>
+        {confirming ? (
+          <div className="stack small" role="alertdialog" aria-label="Confirm unavailable profile" data-testid="crm-confirm-unavailable">
+            <p className="warning-text small">
+              Only confirm if you saw that the profile is deleted or no longer exists. A login wall, rate limit, permission error or temporary error is not “unavailable”. After an approved sync with review colours, the profile and status cells turn red.
+            </p>
+            <div className="row wrap">
+              <Button size="sm" variant="danger" disabled={busy} onClick={() => review('profile_unavailable', true)}>Confirm: profile unavailable</Button>
+              <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirming(false)}>Cancel</Button>
+            </div>
+          </div>
+        ) : (
+          <div className="row wrap">
+            <Button size="sm" disabled={busy || !outcome} onClick={record}>Record outcome</Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => review('skip')}>Skip</Button>
+            {item.status !== 'pending' && <Button size="sm" variant="ghost" disabled={busy} onClick={() => review('reopen')}>Reopen</Button>}
+          </div>
+        )}
         <h3 className="small">Professional contact details</h3>
+        {capture && <p className="muted small" data-testid="crm-capture-prefilled">Details saved on {capture.provenance.capturedOn} are filled in. Saving replaces them with what is shown here.</p>}
         {CONTACT_FIELDS.map((f) => (
           <Field key={f} label={FIELD_LABEL[f]}>
             <Input value={fields[f] ?? ''} onChange={(e) => setFields({ ...fields, [f]: e.target.value })} />
           </Field>
         ))}
         <Field label="Paste text you copied (optional)" hint="Only suggestions; nothing is saved until you fill a field.">
-          <TextArea rows={3} value={paste} onChange={(e) => { setPaste(e.target.value); setSource('manual_paste'); }} />
+          <TextArea rows={3} value={paste} onChange={(e) => setPaste(e.target.value)} />
         </Field>
         {sugg && (
           <div className="row wrap small">
-            {sugg.emails.map((v) => <Button key={v} size="sm" variant="ghost" onClick={() => setFields({ ...fields, email: v })}>Use {v}</Button>)}
-            {sugg.phones.map((v) => <Button key={v} size="sm" variant="ghost" onClick={() => setFields({ ...fields, phone: v })}>Use {v}</Button>)}
-            {sugg.websites.map((v) => <Button key={v} size="sm" variant="ghost" onClick={() => setFields({ ...fields, website: v })}>Use {v}</Button>)}
+            {sugg.emails.map((v) => <Button key={v} size="sm" variant="ghost" onClick={() => use('email', v)}>Use {v}</Button>)}
+            {sugg.phones.map((v) => <Button key={v} size="sm" variant="ghost" onClick={() => use('phone', v)}>Use {v}</Button>)}
+            {sugg.websites.map((v) => <Button key={v} size="sm" variant="ghost" onClick={() => use('website', v)}>Use {v}</Button>)}
           </div>
         )}
         <Field label="Source">
@@ -260,13 +416,14 @@ function ReviewPanel({ item, busy, run, onView }: { item: CrmView['queue'][numbe
   );
 }
 
-function SyncPanel({ job, busy, run, onJob, hasSheet }: { job: SyncJob | null; busy: boolean; run: Run; onJob: (j: SyncJob) => void; hasSheet: boolean }) {
+function SyncPanel({ job, busy, run, onJob, hasSheet }: { job: SyncJob | null; busy: boolean; run: Run; onJob: (j: SyncJob, started?: boolean) => void; hasSheet: boolean }) {
   const [approved, setApproved] = useState<Record<string, boolean>>({});
   const [overwrite, setOverwrite] = useState<Record<string, boolean>>({});
- const [formatting, setFormatting] = useState(false);
+  const [formatting, setFormatting] = useState(false);
   const [addRow, setAddRow] = useState<Record<string, boolean>>({});
   const k = (contactId: string, key: string) => `${contactId}|${key}`;
-  const act = (type: 'crmPause' | 'crmResume' | 'crmReconcile' | 'crmCancel') => void run(async () => onJob(await request({ type, jobId: job!.id })));
+  // Resume starts the sync in the background like Approve; Pause is sent while it runs.
+  const act = (type: 'crmPause' | 'crmResume' | 'crmReconcile' | 'crmCancel') => void run(async () => onJob(await request({ type, jobId: job!.id }), type === 'crmResume'));
   return (
     <Card
       title="Sync to sheet"
@@ -326,7 +483,7 @@ function SyncPanel({ job, busy, run, onJob, hasSheet }: { job: SyncJob | null; b
                   const append = (job.appends ?? []).filter((p) => addRow[p.contactId]).map((p) => p.contactId);
                   const rows = [...job.plans, ...(job.appends ?? []).filter((p) => addRow[p.contactId])];
                   const approvals: FieldApproval[] = rows.flatMap((p) => p.changes.filter((c) => approved[k(p.contactId, c.key)]).map((c) => ({ contactId: p.contactId, key: c.key, approved: true, ...(overwrite[k(p.contactId, c.key)] && { allowOverwrite: true }) })));
-                  onJob(await request({ type: 'crmApprove', jobId: job.id, approvals, formatting, append }));
+                  onJob(await request({ type: 'crmApprove', jobId: job.id, approvals, formatting, append }), true);
                 })}>Approve & write</Button>
               </div>
             </>
@@ -337,7 +494,7 @@ function SyncPanel({ job, busy, run, onJob, hasSheet }: { job: SyncJob | null; b
             </p>
           )}
           <div className="row wrap">
-            {job.status === 'running' && <Button size="sm" onClick={() => act('crmPause')}>Pause</Button>}
+            {job.status === 'running' && <Button size="sm" disabled={!!job.pauseRequested} onClick={() => act('crmPause')}>{job.pauseRequested ? 'Pausing after this batch…' : 'Pause'}</Button>}
             {(job.status === 'paused' || job.status === 'blocked') && <Button size="sm" disabled={busy} onClick={() => act('crmResume')}>Resume</Button>}
             {job.status === 'needs_reconciliation' && <Button size="sm" variant="primary" disabled={busy} onClick={() => act('crmReconcile')}>Check the sheet (reconcile)</Button>}
           </div>

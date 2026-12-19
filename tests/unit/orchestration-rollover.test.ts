@@ -75,6 +75,35 @@ describe('coordinator rollover (#31)', () => {
     expect(i.waves).toEqual(WAVES);
   });
 
+  it('pins the new generation to the carried prompt version and digest, else to the old generation’s pin (#30)', async () => {
+    const D1 = 'a'.repeat(64);
+    const D2 = 'b'.repeat(64);
+    const run = async (s: Awaited<ReturnType<typeof setup>>, carry: { promptVersionId?: string; promptDigest?: string }) => {
+      const m = s.mgr();
+      let i = await m.begin(s.project.id, 'owner_request', { pending: [], waves: WAVES, ...carry });
+      i = await m.captureConversation(i.id, NEW);
+      i = await m.prepareHandoff(i.id, 'MASTER PROMPT');
+      i = await m.recordSubmit(i.id, 'sent');
+      i = await m.verify(i.id, ready(i));
+      await m.activate(i.id);
+      return invariants(s);
+    };
+    // The then-active version is carried.
+    let s = await setup();
+    let p = await run(s, { promptVersionId: 'global#2', promptDigest: D2 });
+    expect(p.coordinator.active).toMatchObject({ generation: 2, promptVersionId: 'global#2', promptDigest: D2 });
+
+    // No active library version: the old generation's pin (with its digest) carries over.
+    s = await setup();
+    const cur = (await s.registry.get(s.project.id))!;
+    cur.coordinator.active = { ...cur.coordinator.active, promptVersionId: 'global#1', promptDigest: D1 };
+    await s.registry.save(cur, cur.revision);
+    s.project = (await s.registry.get(s.project.id))!;
+    p = await run(s, {});
+    expect(p.coordinator.active).toMatchObject({ generation: 2, promptVersionId: 'global#1', promptDigest: D1 });
+    expect(p.coordinator.archived[0]).toMatchObject({ generation: 1, promptVersionId: 'global#1', promptDigest: D1 });
+  });
+
   it('captures the URL once and refuses conversations already in use', async () => {
     const s = await setup();
     const m = s.mgr();

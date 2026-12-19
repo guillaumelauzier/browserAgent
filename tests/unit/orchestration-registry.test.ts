@@ -87,6 +87,19 @@ describe('project registry schema (#28)', () => {
     expect(validateProject(notChat).join()).toMatch(/existing ChatGPT conversation/);
   });
 
+  it('a generation\'s master prompt pin carries a SHA-256 digest only with a version ID (#30)', () => {
+    const p = fixtureProject();
+    const ok = structuredClone(p);
+    ok.coordinator.active = { ...ok.coordinator.active, promptVersionId: 'global#1', promptDigest: 'c'.repeat(64) };
+    expect(validateProject(ok)).toEqual([]);
+    const bad = structuredClone(ok);
+    bad.coordinator.active.promptDigest = 'not-a-digest';
+    expect(validateProject(bad).join()).toMatch(/master prompt digest that is not valid/);
+    const orphan = structuredClone(p);
+    orphan.coordinator.active.promptDigest = 'c'.repeat(64);
+    expect(validateProject(orphan).join()).toMatch(/master prompt digest that is not valid/);
+  });
+
   it('isolates projects: shared conversations are refused, IDs resolve only in their project', () => {
     const a = fixtureProject({ tag: 'a', perplexity: 2, gemini: 2 });
     const b = fixtureProject({ tag: 'b', perplexity: 2, gemini: 2 });

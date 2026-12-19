@@ -184,7 +184,7 @@ export type UiRequest =
   | { type: 'crmView' }
   | { type: 'crmConfigure'; sheet?: { url: string; sheetId: number }; schema?: CrmSchema; retentionDays?: number; taxonomy?: IcpTaxonomy; batchRows?: number }
   | { type: 'crmImport' }
-  | { type: 'crmReview'; contactId: string; action: ReviewAction }
+  | { type: 'crmReview'; contactId: string; action: ReviewAction; confirmUnavailable?: boolean }
   | { type: 'crmCapture'; input: CaptureInput }
   | { type: 'crmPreview' }
   | { type: 'crmApprove'; jobId: string; approvals: FieldApproval[]; formatting: boolean; append?: string[] }
@@ -197,6 +197,8 @@ export type UiRequest =
   | { type: 'crmPurge' }
   | { type: 'crmWipe' }
   | { type: 'crmExport' }
+  | { type: 'crmInspectWorksheet'; url: string; sheetId: number; headerRow: number }
+  | { type: 'crmJobStatus'; jobId: string }
   | { type: 'loopTabsPrefs' }
   | { type: 'loopTabsSetPrefs'; prefs: Partial<SessionTabPreferences> }
   | { type: 'loopTabsPreview'; scope: SessionTabScope; forceNewTab?: boolean; includeDisabled?: boolean }
@@ -376,6 +378,8 @@ export interface UiResponseMap extends MemoryResponseMap {
   crmPurge: { purged: number; view: CrmView };
   crmWipe: CrmView;
   crmExport: { name: string; csv: string };
+  crmInspectWorksheet: { headers: string[] };
+  crmJobStatus: { job: SyncJob; active: boolean; error?: string };
   loopTabsPrefs: SessionTabPreferences;
   loopTabsSetPrefs: SessionTabPreferences;
   loopTabsPreview: SessionTabPreview;

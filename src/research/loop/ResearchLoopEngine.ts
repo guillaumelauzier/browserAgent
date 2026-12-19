@@ -22,14 +22,17 @@ import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage, parseDeliveryReport } f
 import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
 import { conversationKeyOf, legacyRegistryProjectId, snapshotRoster, type RegistryProject } from '../orchestration/registry';
-import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, applyCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, workItemId, type SchedulerState } from '../orchestration/scheduler';
+import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, activeCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, recordQuotaCooldown, workItemId, type SchedulerState } from '../orchestration/scheduler';
 import {
   asVerifyResult,
   briefing,
   leaseTtl,
   legacyReport,
   linkProblem,
+  briefingPromptVersion,
   masterPromptVersion,
+  pinnedPromptVersion,
+  promptPin,
   researcherFollowup,
   researcherPrompt,
   resolvedForBarrier,
@@ -1859,7 +1862,7 @@ export class ResearchLoopEngine {
       const carry = rolloverCarry(detail.rounds, detail.assignments);
       const version = await masterPromptVersion(this.orch(), rp.id, this.now());
       const trigger = rolloverTrigger(coord.at(-1));
-      const i = await rolloverCall(() => r.begin(rp.id, trigger, { ...carry, ...(version.digest !== 'builtin' && { promptVersionId: version.id }) }));
+      const i = await rolloverCall(() => r.begin(rp.id, trigger, { ...carry, ...promptPin(version) }));
       p.orchestration.rollover = { intentId: i.id };
       await this.save(p);
       await this.event(
@@ -1895,7 +1898,7 @@ export class ResearchLoopEngine {
       if (cap.kind !== 'captured') throw new AgentError('INVALID_STATE', 'The tab does not show an existing ChatGPT conversation. Open it, then capture it again.');
       await rolloverCall(() => r.captureConversation(i.id, cap.url));
       const rp = await this.pool(p);
-      const version = await masterPromptVersion(this.orch(), rp.id, this.now());
+      const version = await pinnedPromptVersion(this.orch(), rp.id, i.promptVersionId, this.now());
       const prompt = briefing(version, rp, snapshotRoster(rp, 'rollover', this.now()), []);
       const ready = await rolloverCall(() => r.prepareHandoff(i.id, prompt));
       await this.event(p, 'info', `New coordinator conversation captured. The handoff (${ready.handoff!.text.length} characters: master prompt and recovery summary) is ready; send it when you are ready.`, { session: 'coordinator' });
@@ -2183,7 +2186,7 @@ export class ResearchLoopEngine {
     round.wave = { nonce, roster };
     const next = nextMessage(nonce);
     if (p.orchestration!.briefedGeneration === rp.coordinator.active.generation) return next;
-    return `${nonceLine(nonce)}\n${briefing(await masterPromptVersion(o, rp.id, this.now()), rp, roster, [])}\n\n${next}`;
+    return `${nonceLine(nonce)}\n${briefing(await briefingPromptVersion(o, rp, this.now()), rp, roster, [])}\n\n${next}`;
   }
 
   /** Why the v2 "Next" must wait, or undefined. */
@@ -2398,32 +2401,21 @@ export class ResearchLoopEngine {
    * Records a usage-limit cooldown for a pool researcher's conversation in the
    * shared scheduler, so no new work is planned for it until the time the page
    * gave (or the default). When another conversation on the same account is
-   * already cooling down, the limit is the account's: every pool conversation
-   * on that account waits too. The first deadline is kept while the notice
-   * stays up.
+   * already cooling down (in any project sharing the scheduler), the limit is
+   * the account's: every pool conversation on that account, in every project,
+   * waits too. The first deadline is kept while the notice stays up.
    */
   private async coolDown(p: LoopProject, turn: ChatTurn, q: { evidence: string; retryAfterMs?: number }): Promise<void> {
     const key = conversationKeyOf(turn.url);
     if (!key) return;
     const now = this.now();
     const until = now + Math.min(Math.max(q.retryAfterMs ?? DEFAULT_QUOTA_COOLDOWN_MS, 60_000), SCHEDULER_LIMITS.maxCooldownMs);
-    const account = (k: string) => `${k.split(':')[0]}:${k.match(/^gemini:(u\d+):/)?.[1] ?? ''}`;
-    const siblings = (await this.pool(p)).researchers
-      .filter((r) => r.provider === turn.session && r.conversationUrl)
-      .map((r) => conversationKeyOf(r.conversationUrl)!)
-      .filter((k) => k !== key && account(k) === account(key));
+    const siblings = (await this.pool(p)).researchers.filter((r) => r.provider === turn.session && r.conversationUrl).map((r) => conversationKeyOf(r.conversationUrl)!);
     let added: 'conversation' | 'account' | undefined;
     await this.mutateScheduler((st) => {
-      added = undefined;
-      const cooling = new Set(st.cooldowns.filter((c) => c.scope === 'conversation' && c.until > now).map((c) => c.key));
-      if (cooling.has(key)) return st;
-      let next = applyCooldown(st, { scope: 'conversation', key, until, reason: q.evidence }, now);
-      added = 'conversation';
-      if (siblings.some((k) => cooling.has(k))) {
-        for (const k of siblings) next = applyCooldown(next, { scope: 'conversation', key: k, until, reason: `Same account as ${turn.researcherId}: ${q.evidence}` }, now);
-        added = 'account';
-      }
-      return next;
+      const r = recordQuotaCooldown(st, { conversationKey: key, until, reason: q.evidence, accountReason: `Same account as ${turn.researcherId}: ${q.evidence}` }, now, siblings);
+      added = r.scope;
+      return r.state;
     });
     if (!added) return;
     const when = new Date(until).toISOString().slice(11, 16);
@@ -2458,7 +2450,7 @@ export class ResearchLoopEngine {
     const key = conversationKeyOf(turn.url);
     const now = this.now();
     const st = await o.scheduler.store.load(o.scheduler.poolId);
-    const c = st?.cooldowns.find((x) => x.until > now && ((x.scope === 'conversation' && x.key === key) || (x.scope === 'provider' && x.key === turn.session)));
+    const c = st && key ? activeCooldown(st, key, turn.session, now) : undefined;
     if (!c) return undefined;
     return `${turn.researcherId} is at its usage limit until about ${new Date(c.until).toISOString().slice(11, 16)} UTC. Nothing new is sent to it before then.`;
   }
