@@ -71,8 +71,14 @@ export interface CoordinatorGeneration {
   generation: number;
   conversationUrl: string;
   state: GenerationState;
-  /** Master prompt version this generation was started with (#30). */
+  /**
+   * Master prompt version this generation was briefed with (#30): set once,
+   * when it is first briefed or by the rollover that started it, and never
+   * changed afterwards. Absent while it has only seen the built-in template.
+   */
   promptVersionId?: string;
+  /** SHA-256 digest (hex) of that version's template. */
+  promptDigest?: string;
   activatedAt: number;
   archivedAt?: number;
   archiveReason?: 'rollover' | 'owner' | 'migration';
@@ -189,6 +195,7 @@ export function validateProject(p: RegistryProject): string[] {
   if (new Set(gens.map((g) => g.generation)).size !== gens.length) out.push('Two coordinator generations share a number.');
   if (p.coordinator.archived.some((g) => g.generation >= p.coordinator.active.generation)) out.push('An archived coordinator generation is newer than the active one.');
   if (p.coordinator.archived.length > REGISTRY_LIMITS.maxArchivedGenerations) out.push('Too many archived coordinator generations.');
+  for (const g of gens) if (g.promptDigest !== undefined && (!g.promptVersionId || !/^[0-9a-f]{64}$/.test(g.promptDigest))) out.push(`Coordinator generation ${g.generation} has a master prompt digest that is not valid.`);
   const coordKey = conversationKeyOf(p.coordinator.active.conversationUrl);
   if (!coordKey?.startsWith('chatgpt:')) out.push('The coordinator must be an existing ChatGPT conversation.');
 

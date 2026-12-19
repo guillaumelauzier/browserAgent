@@ -29,7 +29,10 @@ import {
   leaseTtl,
   legacyReport,
   linkProblem,
+  briefingPromptVersion,
   masterPromptVersion,
+  pinnedPromptVersion,
+  promptPin,
   researcherFollowup,
   researcherPrompt,
   resolvedForBarrier,
@@ -1859,7 +1862,7 @@ export class ResearchLoopEngine {
       const carry = rolloverCarry(detail.rounds, detail.assignments);
       const version = await masterPromptVersion(this.orch(), rp.id, this.now());
       const trigger = rolloverTrigger(coord.at(-1));
-      const i = await rolloverCall(() => r.begin(rp.id, trigger, { ...carry, ...(version.digest !== 'builtin' && { promptVersionId: version.id }) }));
+      const i = await rolloverCall(() => r.begin(rp.id, trigger, { ...carry, ...promptPin(version) }));
       p.orchestration.rollover = { intentId: i.id };
       await this.save(p);
       await this.event(
@@ -1895,7 +1898,7 @@ export class ResearchLoopEngine {
       if (cap.kind !== 'captured') throw new AgentError('INVALID_STATE', 'The tab does not show an existing ChatGPT conversation. Open it, then capture it again.');
       await rolloverCall(() => r.captureConversation(i.id, cap.url));
       const rp = await this.pool(p);
-      const version = await masterPromptVersion(this.orch(), rp.id, this.now());
+      const version = await pinnedPromptVersion(this.orch(), rp.id, i.promptVersionId, this.now());
       const prompt = briefing(version, rp, snapshotRoster(rp, 'rollover', this.now()), []);
       const ready = await rolloverCall(() => r.prepareHandoff(i.id, prompt));
       await this.event(p, 'info', `New coordinator conversation captured. The handoff (${ready.handoff!.text.length} characters: master prompt and recovery summary) is ready; send it when you are ready.`, { session: 'coordinator' });
@@ -2183,7 +2186,7 @@ export class ResearchLoopEngine {
     round.wave = { nonce, roster };
     const next = nextMessage(nonce);
     if (p.orchestration!.briefedGeneration === rp.coordinator.active.generation) return next;
-    return `${nonceLine(nonce)}\n${briefing(await masterPromptVersion(o, rp.id, this.now()), rp, roster, [])}\n\n${next}`;
+    return `${nonceLine(nonce)}\n${briefing(await briefingPromptVersion(o, rp, this.now()), rp, roster, [])}\n\n${next}`;
   }
 
   /** Why the v2 "Next" must wait, or undefined. */
