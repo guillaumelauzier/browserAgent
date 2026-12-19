@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://browser-agent.invalid/schemas/research/assignment.v1.json",
+  "version": "1",
+  "title": "Research assignment v1",
+  "description": "One validated assignment for one roster agent in one wave. Wire format from the coordinator is snake_case (research_id, expected_file, ...); see docs/schemas/README.md for the mapping.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "schemaVersion",
+    "projectId",
+    "waveId",
+    "round",
+    "researchId",
+    "assignmentId",
+    "agentId",
+    "provider",
+    "prompt",
+    "destination",
+    "expectedFile",
+    "required",
+    "idempotencyKey"
+  ],
+  "properties": {
+    "kind": {
+      "const": "assignment"
+    },
+    "schemaVersion": {
+      "const": 1,
+      "description": "Integer schema version. Readers reject unknown or newer versions; older versions are migrated explicitly (ADR-013)."
+    },
+    "projectId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "description": "Project id."
+    },
+    "waveId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "description": "Wave (loop round record) id."
+    },
+    "round": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000
+    },
+    "researchId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "description": "Coordinator research id; never reused across rounds."
+    },
+    "assignmentId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "description": "Assignment id."
+    },
+    "agentId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "description": "Roster agent id."
+    },
+    "provider": {
+      "enum": [
+        "chatgpt",
+        "gemini",
+        "perplexity",
+        "grok",
+        "deepseek",
+        "custom"
+      ]
+    },
+    "prompt": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 20000,
+      "pattern": "\\S"
+    },
+    "destination": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "driveFolderId"
+      ],
+      "properties": {
+        "driveFolderId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{10,200}$"
+        }
+      }
+    },
+    "expectedFile": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200,
+      "pattern": "^[^/\\\\]+$"
+    },
+    "required": {
+      "type": "boolean",
+      "description": "Required work blocks the wave until verified; optional work does not."
+    },
+    "idempotencyKey": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "description": "Stable per assignment; written into the submitted prompt so duplicates are detected."
+    },
+    "objective": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "deliverables": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      }
+    },
+    "completionRequirements": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      }
+    }
+  }
+}

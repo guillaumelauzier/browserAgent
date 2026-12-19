@@ -1,0 +1,35 @@
+{
+  "description": "The only support is three years old under a one-year freshness policy.",
+  "policy": {
+    "now": 1800000000000,
+    "maxSourceAgeDays": 365
+  },
+  "delivery": "verified",
+  "evidence": [
+    {
+      "sourceUrl": "https://archive.example.net/2023/widgets",
+      "quote": "There are 40 widget makers.",
+      "publishedAt": 1705392000000
+    }
+  ],
+  "claims": [
+    {
+      "id": "c1",
+      "text": "There are 40 widget makers.",
+      "evidenceRefs": [
+        {
+          "ref": 0,
+          "stance": "supports"
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "evidenceCount": 1,
+    "duplicates": [],
+    "claims": {
+      "c1": "stale_source"
+    },
+    "accuracy": "has_issues"
+  }
+}

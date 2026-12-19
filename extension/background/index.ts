@@ -38,6 +38,8 @@ import { ReportPublisher } from '../../src/research/ReportPublisher';
 import { IndexedDbLoopRepository } from '../../src/research/loop/LoopRepository';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
+import { SessionTabService, loopSessionTabProjects, type TabGroupsPort } from '../../src/research/loop/sessionTabs';
+import { checkDomain } from '../../src/security/policy/SecurityPolicy';
 import { DrivePublicationVerifier } from '../../src/research/loop/DriveVerifier';
 import { startKeepAlive } from '../../src/agent/orchestrator/keepAlive';
 import { SCOPES } from '../../src/integrations/google-sheets/GoogleAuth';
@@ -110,6 +112,10 @@ const orchestrator = new ExecutionOrchestrator({
   repo: new IndexedDbTaskRepository(getDb),
   executeAction: (action, opts) => controller.executeAction(action, { initiator: 'agent', ...opts }),
   getProvider: () => createProvider(providers),
+  describeProvider: async () => {
+    const c = await providers.getConfig();
+    return { baseUrl: c.baseUrl, model: c.model };
+  },
   getSettings: () => settings.get(),
   getTab: (tabId) => tabs.get(tabId).catch(() => undefined),
   cancelApprovals: () => approvals.cancelAll(),
@@ -189,11 +195,37 @@ const driveEndpoints = E2E ? { drive: 'http://127.0.0.1:4173/mock-google/drive/v
 const loopRepo = new IndexedDbLoopRepository(getDb);
 let loopTimer: ReturnType<typeof setTimeout> | undefined;
 let stopKeepAlive: (() => void) | undefined;
+const loopChat = new BrowserChatDriver({ tabs, navigation, content, getDomainPolicy: async () => (await settings.get()).domainPolicy });
+/**
+ * Optional tab grouping: chrome.tabs.group needs no extra permission. A group
+ * title needs chrome.tabGroups ("tabGroups" permission), which this extension
+ * does not request, so groups stay untitled unless that API is present.
+ */
+const tabGroupsApi = (chrome as { tabGroups?: typeof chrome.tabGroups }).tabGroups;
+const tabGroups: TabGroupsPort | undefined =
+  typeof chrome.tabs.group === 'function'
+    ? {
+        group: (tabIds, groupId) => chrome.tabs.group({ tabIds: tabIds as [number, ...number[]], ...(groupId !== undefined && { groupId }) }),
+        ...(tabGroupsApi && { title: async (groupId: number, title: string) => void (await tabGroupsApi.update(groupId, { title: title.slice(0, 40) })) }),
+      }
+    : undefined;
+/** Session tabs (#66): navigation only, local-only associations and preferences. */
+const sessionTabs = new SessionTabService({
+  tabs,
+  waitForLoad: (tabId, ms) => navigation.waitForLoad(tabId, ms),
+  isAllowed: async (url) => checkDomain(url, (await settings.get()).domainPolicy).allowed,
+  // Read-only check for a sign-in page or CAPTCHA; never types or clicks.
+  inspect: (tabId, platform) => loopChat.inspect(tabId, platform),
+  ...(tabGroups && { groups: tabGroups }),
+  store: chrome.storage.local,
+  listProjects: async () => loopSessionTabProjects(await loopRepo.listProjects()),
+});
 const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   repo: loopRepo,
   // E2E builds poll the local mock chat pages faster; production keeps the defaults.
   ...(E2E && { timing: { replyQuietMs: 1_000, pollIntervalMs: 500, verifyIntervalMs: 1_000, verifyMaxIntervalMs: 3_000 } }),
-  chat: new BrowserChatDriver({ tabs, navigation, content, getDomainPolicy: async () => (await settings.get()).domainPolicy }),
+  chat: loopChat,
+  sessionTabs: { afterSave: (id, choice) => sessionTabs.afterSave(id, choice), reconcile: () => sessionTabs.reconcile() },
   // Read-only Drive access: metadata to find and check documents, text only if content checks are on.
   verifier: new DrivePublicationVerifier(new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveMetadata] }), new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] })),
   emit: (project) => {
@@ -273,9 +305,21 @@ chrome.storage.onChanged.addListener((_changes, area) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   void tabs.forget(tabId);
+  void sessionTabs.onTabRemoved(tabId).catch(() => undefined);
   controller.frames.forgetTab(tabId);
   frameAccess.forget(tabId);
 });
+
+// A session tab that leaves its conversation (sign-in, another chat) is marked as needing attention.
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.url) void sessionTabs.onTabNavigated(tabId, info.url).catch(() => undefined);
+});
+// After a browser restart: adopt tabs Chrome restored; reopen missing ones only if the owner enabled it.
+// The delay lets Chrome finish restoring its own tabs first, so they are adopted rather than duplicated.
+chrome.runtime.onStartup.addListener(() => {
+  setTimeout(() => void sessionTabs.restore().catch((e: unknown) => log.warn('session tab restore failed', { error: String(e) })), 5_000);
+});
+void sessionTabs.reconcile().catch(() => undefined);
 
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== EVENT_PORT_NAME) return;
@@ -290,7 +334,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id } }).then(sendResponse);
   return true;
 });
 

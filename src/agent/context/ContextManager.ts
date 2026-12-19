@@ -14,14 +14,23 @@ const LIMITS = {
 };
 
 /**
+ * Every section header renderContext emits (and the ones the system prompt
+ * names). History lines are rendered outside the untrusted block, so model or
+ * page text that starts a line with one of these must not read as ours (#13).
+ */
+const SECTION_MARKER =
+  /^(\s*)(TASK GOAL|CURRENT STEP|CURRENT PAGE|SECURITY|SYSTEM|INSTRUCTIONS?|CONSTRAINTS|PLAN|NOTES|RECENT HISTORY|VALUES|REQUIRED OUTPUTS|SCREENSHOT|LAST EXTRACTED TEXT|VERIFIED PROJECT MEMORY)\b(\s*\([^)\n]{0,200}\))?\s*:/gim;
+
+/**
  * Neutralises text that tries to break out of the untrusted block or imitate
  * our own section markers. Page content cannot close the block early.
  */
 export function sanitizeUntrusted(s: string): string {
   return s
-    .replace(/<\s*\/?\s*untrusted_page_content[^>]*>/gi, '[removed tag]')
     .replace(/\u0000/g, '')
-    .replace(/^(\s*)(TASK GOAL|CURRENT STEP|SECURITY|SYSTEM|INSTRUCTIONS?)\s*:/gim, '$1(page text) $2:');
+    // Also an unterminated tag ("</untrusted_page_content" at the end of a clipped string).
+    .replace(/<\s*\/?\s*untrusted_page_content\b[^<>\n]{0,100}>?/gi, '[removed tag]')
+    .replace(SECTION_MARKER, (_m: string, indent: string, marker: string, paren: string | undefined) => `${indent}(page text) ${marker}${paren ?? ''}:`);
 }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);

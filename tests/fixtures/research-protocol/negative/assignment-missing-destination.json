@@ -1,0 +1,26 @@
+{
+  "description": "The authorized destination is required.",
+  "expectError": "/destination: is required",
+  "document": {
+    "kind": "assignment",
+    "schemaVersion": 1,
+    "projectId": "proj-synthetic-001",
+    "waveId": "round-0001",
+    "round": 1,
+    "researchId": "SYN-001",
+    "assignmentId": "asg-0001",
+    "agentId": "perplexity",
+    "provider": "perplexity",
+    "prompt": "Summarise public documentation about example widgets.",
+    "expectedFile": "SYN-001-Perplexity-Research",
+    "required": true,
+    "idempotencyKey": "bia-0123456789ab",
+    "objective": "Example widget overview",
+    "deliverables": [
+      "Google Doc"
+    ],
+    "completionRequirements": [
+      "Cite sources"
+    ]
+  }
+}

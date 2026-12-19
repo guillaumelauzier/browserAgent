@@ -1,0 +1,18 @@
+{
+  "kind": "assignment",
+  "schemaVersion": 1,
+  "projectId": "proj-synthetic-001",
+  "waveId": "round-0001",
+  "round": 1,
+  "researchId": "SYN-001",
+  "assignmentId": "asg-0002",
+  "agentId": "gemini",
+  "provider": "gemini",
+  "prompt": "Summarise public documentation about example widgets.",
+  "destination": {
+    "driveFolderId": "1SyntheticFolderAbCdEf"
+  },
+  "expectedFile": "SYN-001-Gemini-Research",
+  "required": false,
+  "idempotencyKey": "bia-ba9876543210"
+}

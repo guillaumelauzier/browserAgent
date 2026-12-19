@@ -1,0 +1,44 @@
+{
+  "description": "Two current sources disagree.",
+  "policy": {
+    "now": 1800000000000,
+    "maxSourceAgeDays": 365
+  },
+  "delivery": "verified",
+  "evidence": [
+    {
+      "sourceUrl": "https://a.example.com/widgets",
+      "quote": "Prices rose 5%.",
+      "publishedAt": 1799568000000
+    },
+    {
+      "sourceUrl": "https://b.example.com/market",
+      "quote": "Prices were flat.",
+      "publishedAt": 1799481600000
+    }
+  ],
+  "claims": [
+    {
+      "id": "c1",
+      "text": "Widget prices rose 5%.",
+      "evidenceRefs": [
+        {
+          "ref": 0,
+          "stance": "supports"
+        },
+        {
+          "ref": 1,
+          "stance": "contradicts"
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "evidenceCount": 2,
+    "duplicates": [],
+    "claims": {
+      "c1": "conflicting"
+    },
+    "accuracy": "has_issues"
+  }
+}

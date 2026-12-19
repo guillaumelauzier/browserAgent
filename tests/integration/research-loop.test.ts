@@ -535,10 +535,12 @@ describe('save-time session opening (#66)', () => {
     const p = await s.create();
     expect(p.tabs).toEqual({});
   });
-  it('refuses overlapping project conversations before opening tabs', async () => {
+  it('refuses overlapping project conversations before saving or opening anything', async () => {
     const s = setup();
     await s.create();
+    // Since #43 the overlap is refused at save time (it used to be saved with a tab warning).
     await expect(s.engine.create({ projectName: 'Other synthetic project', coordinatorUrl: COORD, autoOpenOnSave: true })).rejects.toThrow(/already used/);
-    expect(s.world.userTexts(COORD)).toHaveLength(0);
+    expect(await s.repo.listProjects()).toHaveLength(1);
+    expect(s.world.calls.filter((c) => c.op === 'open')).toEqual([]);
   });
 });
