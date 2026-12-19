@@ -14,6 +14,7 @@ import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/
 import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../jobs/types';
 import type { PreviewResult, ProjectDraft } from '../../research/orchestration/configDraft';
 import type { RegistryProject } from '../../research/orchestration/registry';
+import type { RegistryBackupFile, RestorePlan, RestoreResult } from '../../research/orchestration/backupRestore';
 import type { LoopRolloverView } from '../../research/loop/coordinatorRollover';
 import type { PromptActivation, PromptCreateResult, PromptLibraryView } from '../../research/orchestration/promptLibrary';
 import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
@@ -227,6 +228,10 @@ export type UiRequest =
   | { type: 'orchPromptCreate'; scope: string; template: string; note?: string }
   | { type: 'orchPromptActivate'; scope: string; versionId: string }
   | { type: 'orchPromptRollback'; scope: string }
+  /* Registry backup and restore (#44 G6): owner-confirmed local file only; restore is planned, then applied on confirmation. */
+  | { type: 'orchBackupExport'; confirmed: boolean }
+  | { type: 'orchBackupPreview'; json: string }
+  | { type: 'orchBackupRestore'; json: string; confirmed: boolean; stateToken: string }
   // Project memory (M9, #10).
   | MemoryRequest;
 
@@ -370,6 +375,9 @@ export interface UiResponseMap extends MemoryResponseMap {
   orchPromptCreate: PromptCreateResult;
   orchPromptActivate: PromptActivation;
   orchPromptRollback: PromptActivation;
+  orchBackupExport: RegistryBackupFile;
+  orchBackupPreview: RestorePlan;
+  orchBackupRestore: RestoreResult;
   crmView: CrmView;
   crmConfigure: CrmView;
   crmImport: { view: CrmView; added: number; kept: number; issues: QueueImportIssue[] };
