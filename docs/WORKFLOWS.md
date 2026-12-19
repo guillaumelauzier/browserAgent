@@ -236,8 +236,9 @@ background behaviour.
   permission profiles and a run form built from its parameters (empty fields
   use the defaults; the background checks every value). **Run in this tab**
   starts it in the active tab.
-* **Publish a workflow**: paste JSON (or **Load example**); every validation
-  problem is listed with its path.
+* **Publish a workflow**: write it in the form or paste JSON (or **Load
+  example**); every validation problem is listed with its path (§2d, Form
+  editor).
 
 ## 2d. Phase 5.3: authoring
 
@@ -274,9 +275,9 @@ request, and the **Save a task as a workflow…** picker on the Workflows page.
     have lost early actions.
 * **Never published automatically.** The request returns
   `{ definition, notes, problems }` (`problems` is the schema validation of
-  the draft; empty for every draft the tests build). The page puts the JSON
-  in the editor with the notes; the person edits it and presses **Publish**,
-  which validates it again like any other definition.
+  the draft; empty for every draft the tests build). The page opens the
+  draft in the form editor with the notes; the person edits it and presses
+  **Publish**, which validates it again like any other definition.
 
 ### Built-in examples
 
@@ -291,6 +292,58 @@ permission profile, and each validated in the tests:
 | Read several pages | `forEach` over a list given one address per line |
 | Summarize, then check with a person | an agent step and `pauseForUser` |
 
+### Form editor
+
+`src/ui/components/workflows/{WorkflowEditor,WorkflowForm}.tsx`, with the
+pure helpers in `src/workflows/form.ts`. The **Publish a workflow** card has
+two tabs over one definition: **Form** (the default) and **JSON**.
+
+* **The form edits the definition object itself.** There is no separate
+  form model: every control reads one path of the definition and writes it
+  back with an immutable `setAt` that copies only the containers on that
+  path. So switching tabs round-trips losslessly (`JSON.parse` of the JSON
+  tab equals the form's definition, and back), and a field the form has no
+  control for is never dropped.
+* **What it edits:**
+  * metadata: id, version, name, description (the format version is shown);
+  * parameters: name, type, required, description, default (converted for
+    the type; empty means no default); add, move, remove;
+  * allowed sites, budget (`maxActions`, `maxPages`, `maxMinutes`; all
+    empty removes the budget) and permission profiles;
+  * the ordered steps, nested to any depth: browser actions (every action
+    type a workflow may store, with its fields, the element description,
+    the wait condition and the timeout), agent steps, `if` with `then` and
+    an optional `else`, `forEach` (a parameter and a loop variable) and
+    `pauseForUser`; `idempotent`, `checkpoint` and the retry rule (the
+    retryable codes as checkboxes). Steps are added by kind with an unused
+    id, removed, and moved up or down;
+  * the completion criteria.
+* **Unknown or advanced fields** (a field from a newer format, `tabId`, a
+  snapshot `ref`, `clickAt`, …) are shown read-only as JSON under "Other
+  fields", with the validator's message for them, and are kept through every
+  edit. They can be changed in the JSON tab.
+* **One validator.** As you edit, the editor runs
+  `validateWorkflowDefinition`, the same function the background runs on
+  Publish, and shows each problem next to its field (`aria-invalid`,
+  `aria-describedby`) and in a list with its path; a polite live region
+  announces the count. Nothing in the editor publishes: **Publish** sends the
+  definition to `wfPublish`, which validates it again and stores it.
+* **Typed values are not changed silently.** A number field that holds
+  something other than a number keeps the text, so the validator reports
+  it; an empty optional field removes its key.
+* **JSON tab.** Typing updates the definition whenever the text parses. The
+  Form tab is refused, with the text kept, while the text does not parse or
+  is not a JSON object; **Publish** on the JSON tab refuses unparsable text
+  as before.
+* **Drafts and examples open in the form**: **Save a task as a workflow…**
+  and **Examples…** fill the form; neither publishes.
+* **Accessibility.** Every control has a label tied to it by id (so the
+  value is not part of its name), hints and problems are linked with
+  `aria-describedby`, steps and parameters are fieldsets with a legend, the
+  tabs are a `tablist` (arrow keys switch), the up and down buttons reorder
+  from the keyboard and keep focus on the moved item, and additions,
+  removals and moves are announced in a live region.
+
 ### Workflows tab dot
 
 `useWorkflowsWaiting` (`src/ui/components/workflows/`) keeps the ids of runs
@@ -303,13 +356,15 @@ shows a dot while any run needs the person.
 |---|---|---|
 | 5.1 | Engine: pinned versions, input checks, deterministic action steps through the controller, agent steps and conditions through the agent, loops, pause for the user, checkpoints and decisions on uncertain steps, allowed sites, restart recovery, export, routes | ✅ |
 | 5.2 | Workflows page in the side panel: library, import and publish with errors shown, a run form built from the parameters, run view with steps and log, the decision buttons, history and export | ✅ first version (§2c) |
-| 5.3 | Authoring: save a finished agent task as a draft workflow (its actions with described targets instead of refs), a JSON editor with validation, built-in examples | ✅ (§2d): save a task as a draft, JSON editor with validation, four examples; no form editor |
+| 5.3 | Authoring: save a finished agent task as a draft workflow (its actions with described targets instead of refs), a JSON editor with validation, built-in examples, a form editor | ✅ (§2d): save a task as a draft, a form editor and a JSON tab with live validation, four examples |
 | 5.4 | Budgets and profiles: per-workflow budgets (actions, pages, minutes) and per-domain permission profiles | ✅ (§2b) |
 
 ## 4. Limits
 
-* Authoring is JSON: a draft from a task, or an example, is edited as JSON.
-  There is no form editor.
+* The form edits the fields the format defines. Unknown fields are shown
+  read-only and kept; change or remove them in the JSON tab. A step's kind
+  can't be changed in place: add a step of the new kind and remove the old
+  one. Steps move up or down within their list, not between lists.
 * A draft repeats the task's actions as they were. Values the agent read or
   remembered, its decisions and its conditions are not turned into steps;
   wrap such parts in an agent step by hand. A task from before this version
@@ -330,6 +385,30 @@ shows a dot while any run needs the person.
   stored in definitions. `openTab` moves the run to the new tab.
 
 ## 5. Tests
+
+Phase 5.3 form editor:
+
+* `tests/unit/workflow-form.test.ts` (16): validator path notation; `setAt`,
+  `moveAt`, `appendAt` and `removeAt` touch nothing else; typed values;
+  budget and optional lists removed when empty; new steps and parameters get
+  unused names, and a filled-in step of every kind validates; changing an
+  action type or wait kind keeps shared and unknown fields; every example
+  and two task drafts round-trip losslessly through both tabs; unknown
+  fields are kept through edits in either tab and still reported; the Form
+  tab is refused while the JSON does not parse.
+* `tests/unit/workflow-form-editor.test.tsx` (10, jsdom): every example and
+  a draft open in the form with no "Other fields" and no problems; adding a
+  step shows the validator's problem on its field (`aria-invalid`, described
+  by the problem and the hint) and the live count, and fixing it clears
+  them; remove and reorder with the buttons, focus kept on the moved step;
+  nested loop body, element description, budget and parameter edits;
+  unknown fields read-only and kept; the JSON tab in sync both ways.
+* `tests/e2e/workflows.spec.ts` (+1): on the real extension, a workflow is
+  built in the form (sites, budget, three steps, one moved with the
+  keyboard, a criterion), its JSON tab is checked, it is published with
+  **Publish** and runs on the fixture page with no model (counter 0 → 1,
+  extracted "1"). The 5.2 and 5.3 page tests now open the JSON tab and check
+  that the draft opens in the form.
 
 Phase 5.3 and the agent-step budget:
 
