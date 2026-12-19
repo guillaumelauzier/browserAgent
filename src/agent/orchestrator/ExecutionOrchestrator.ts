@@ -35,6 +35,7 @@ import { recordAction } from './actionRecord';
 import { DelegationStorageError, classifyHelperError, reportedFailure, type DelegationService } from '../multi/DelegationService';
 import { DelegationRuntime } from './delegationRuntime';
 import type { FailureClassification } from '../recovery/failureTaxonomy';
+import { countControls, describePostcondition, isCompletionStep, isVerifyOnlyStep, matchingControls, parseClickIntent, parsePostcondition, postconditionHolds, type Postcondition } from './clickVerify';
 import { asksAboutElementRef, isWhatNextQuestion, metadataReadOf, navigationCompletesStep, navigationStepRefusal, navigationTarget, sameDestination } from './planAdvance';
 import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PagePart, type PlanStep, type SafetyEvent, type TaskMetrics, type CompletionRequest, type CompletionResponse, type InferenceProgress, type RequestPhase, type TimeoutDetails, type TaskRecord, type TaskSpec, type TaskStage, type WorkflowTaskLimits } from '../types';
 
@@ -733,6 +734,7 @@ export class ExecutionOrchestrator {
           if (step.direct) await this.runDirect(task, key, step.direct);
           else if (metadata) await this.runDirect(task, key, metadata.action, metadata.parts);
           else if (destination && (await this.navigateDirect(task, key, destination))) break;
+          else if (!task.spec?.readOnly && (await this.clickVerifyStep(task, key, step.description))) break;
           else await this.runStep(task, key, step.description, 'act', rt);
           break;
         }
@@ -1080,7 +1082,8 @@ export class ExecutionOrchestrator {
             (failedHere.has(actionKey(action)) ? { code: 'POLICY_BLOCKED' as const, message: `"${summarizeAction(action)}" already failed in this step, so it was not tried again. Choose a different approach, or call give_up.` } : undefined) ??
             checkTabAccess(task, action, settings.agent) ??
             checkAllowedDomains(task, action) ??
-            stepScopeRefusal(kind, description, task.instruction, action.type);
+            stepScopeRefusal(kind, description, task.instruction, action.type) ??
+            repeatClickRefusal(task, action, lookup);
           if (refused) {
             // Refused before execution: nothing happened, so there is nothing uncertain to recover.
             this.addLog(task, 'action', summarizeAction(action), key);
@@ -1134,6 +1137,12 @@ export class ExecutionOrchestrator {
             stepResults.push(result);
             actionsSinceReject++;
             consecutiveFailures = result.success ? 0 : stale ? consecutiveFailures : consecutiveFailures + 1;
+            if (result.success && action.type === 'click') {
+              // A click on the control the owner named counts toward the clicks asked for (Live Test 05: "exactly once").
+              const asked = parseClickIntent(task.instruction);
+              const el = action.target && 'ref' in action.target && action.target.ref ? lookup?.(action.target.ref) : undefined;
+              if (asked && el && el.role === asked.role && sameName(asked.name, el.name)) ((task.clicks ??= {})[`${key}:model`] ??= { name: asked.name, role: asked.role, times: asked.times, clicked: 0 }).clicked++;
+            }
             if (result.success && action.type === 'extractText') lastExtract = (result.result as { text?: string } | undefined)?.text ?? '';
             if (result.success && action.type === 'inspectPage' && result.result && typeof result.result === 'object') lastExtract = renderInspection(result.result as PageInspection);
             if (result.success && (action.type === 'inspectPage' || action.type === 'extractText') && lastExtract !== undefined) task.variables.__last_read = { url: task.currentUrl, text: lastExtract };
@@ -1328,6 +1337,122 @@ export class ExecutionOrchestrator {
     return false;
   }
 
+  /**
+   * Deterministic click-and-verify and postcondition steps (Live Test 05). True when the step is done and verified
+   * on the DOM; false hands the step to the model (no unambiguous control, a truncated snapshot, a refused or failed
+   * click, a postcondition not met yet). A click that succeeded is never repeated by this engine.
+   */
+  private async clickVerifyStep(task: TaskRecord, key: string, description: string): Promise<boolean> {
+    const steps = task.plan?.steps ?? [];
+    const at = steps.findIndex((s) => s.id === key);
+    if (isCompletionStep(description) && at > 0 && steps.slice(0, at).every((s) => task.completed.includes(s.id))) {
+      this.addLog(task, 'thought', 'Step done: nothing left to do in the browser (completion step).', key);
+      (task.deterministic ??= {})[key] = '';
+      await this.save(task);
+      return true;
+    }
+    const intent = parseClickIntent(description);
+    const own = parsePostcondition(description);
+    if (!intent) return own && isVerifyOnlyStep(description) ? this.verifyPostcondition(task, key, own) : false;
+    // Only a control the owner named in their own words is clicked without a model decision: plan text is written by
+    // the model, so a step naming anything else (or a page-influenced plan) takes the model path and its checks.
+    if (!normName(task.instruction).includes(normName(intent.name))) return false;
+    // The owner's own words fix the count and the expected result when they name the same control ("exactly once").
+    const asked = parseClickIntent(task.instruction);
+    const times = asked && sameName(asked.name, intent.name) ? asked.times : intent.times;
+    // A later plan step that verifies the result checks it then; this step records the baseline for it.
+    const laterCheck = steps.slice(at + 1).map((s) => (s.kind === 'subgoal' && isVerifyOnlyStep(s.description) ? parsePostcondition(s.description) : undefined)).find(Boolean);
+    const post = own ?? (laterCheck ? undefined : parsePostcondition(task.instruction));
+    const baselineOf = post ?? laterCheck;
+    const done = (task.clicks ??= {});
+    const record = (done[key] ??= { name: intent.name, role: intent.role, times, clicked: 0 });
+    let snap = await this.domSnapshot(task);
+    if (!snap) return false;
+    if (baselineOf && record.before === undefined && record.clicked === 0) record.before = countControls(snap.elements, baselineOf.name, baselineOf.role);
+    let confirmed = true;
+    while (record.clicked < times) {
+      const matches = matchingControls(snap.elements, intent.name, intent.role);
+      if (matches.length !== 1) {
+        this.addLog(task, 'info', `"${intent.name}" ${intent.role}: ${matches.length ? `${matches.length} matching controls` : 'no visible, enabled control with that name'} on the page; the model continues this step.`, key);
+        await this.save(task);
+        return false;
+      }
+      const el = matches[0]!;
+      const action = this.bindTab(task, { type: 'click', target: { ref: el.ref, role: el.role, name: el.name } });
+      const refused = await this.preflight(task, key, action);
+      if (refused) return false;
+      this.addLog(task, 'thought', `Clicking the "${el.name}" ${el.role} named in the instruction (click ${record.clicked + 1} of ${times}; no model decision).`, key);
+      const result = await this.perform(task, key, action);
+      if (!result.success) return false;
+      if (result.verification.status !== 'verified') confirmed = false;
+      record.clicked++;
+      await this.save(task);
+      if (record.clicked < times) {
+        snap = await this.domSnapshot(task);
+        if (!snap) return false;
+      }
+    }
+    const what = `Clicked the "${intent.name}" ${intent.role} ${times === 1 ? 'once' : `${times} times`}`;
+    if (!post) {
+      const how = confirmed ? 'verified' : 'no visible change confirmed';
+      this.addLog(task, 'thought', `Step done: ${what} (${how}).`, key);
+      (task.deterministic ??= {})[key] = `${what} (${how}).`;
+      await this.save(task);
+      return true;
+    }
+    if (await this.verifyPostcondition(task, key, post, record.before, what)) return true;
+    return false;
+  }
+
+  /** Checks a named DOM postcondition on fresh snapshots (no screenshot, no OCR), waiting briefly for the page to update. */
+  private async verifyPostcondition(task: TaskRecord, key: string, post: Postcondition, before?: number, what?: string): Promise<boolean> {
+    const baseline = before ?? Object.values(task.clicks ?? {}).find((c) => c.before !== undefined)?.before;
+    if (!post.total && baseline === undefined) return false;
+    let after = -1;
+    for (let attempt = 0; attempt < POSTCONDITION_ATTEMPTS; attempt++) {
+      if (attempt) await this.sleep(POSTCONDITION_WAIT_MS);
+      const snap = await this.domSnapshot(task);
+      if (!snap) return false;
+      after = countControls(snap.elements, post.name, post.role);
+      if (postconditionHolds(post, baseline ?? 0, after)) {
+        const detail = describePostcondition(post, baseline ?? 0, after);
+        this.addLog(task, 'thought', `Step done: ${what ? `${what}; ` : ''}postcondition verified on the page: ${detail}.`, key);
+        task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `VERIFIED: ${detail}`, outcome: { success: true, verification: 'verified' } });
+        (task.deterministic ??= {})[key] = `${what ? `${what} (verified). ` : ''}Verified on the page: ${detail}.`;
+        await this.save(task);
+        return true;
+      }
+    }
+    this.addLog(task, 'info', `Postcondition not met yet: ${describePostcondition(post, baseline ?? 0, after)}. ${what ? 'The click is not repeated; ' : ''}the model continues this step.`, key);
+    await this.save(task);
+    return false;
+  }
+
+  /** A full DOM snapshot of the task's tab, or undefined when it failed or was truncated (counts would be unreliable). */
+  private async domSnapshot(task: TaskRecord): Promise<PageSnapshot | undefined> {
+    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: 500 }));
+    if (!snap.success) return undefined;
+    const p = snap.result as PageSnapshot;
+    task.currentUrl = p.url;
+    return p.truncated ? undefined : p;
+  }
+
+  /**
+   * The checks every action proposed by the model goes through before dispatch (budget, read-only, tab access, domain
+   * rules, delegation). A refusal is logged; a budget refusal ends the task. The approval gate stays in the browser layer.
+   */
+  private async preflight(task: TaskRecord, key: string, action: BrowserAction): Promise<{ code: string; message: string } | undefined> {
+    const settings = await this.d.getSettings();
+    const budget = checkWorkflowLimits(task, action);
+    const refused = budget ?? readOnlyRefusal(task, action) ?? checkTabAccess(task, action, settings.agent) ?? checkAllowedDomains(task, action) ?? (await this.delegation.delegationGate(task, action));
+    if (!refused) return undefined;
+    this.addLog(task, 'action', summarizeAction(action), key);
+    task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `REFUSED (${refused.code}): ${refused.message}`, outcome: { success: false, verification: 'not_applicable', errorCode: refused.code } });
+    await this.save(task);
+    if (budget) throw new AgentError('BUDGET_EXCEEDED', budget.message, false);
+    return refused;
+  }
+
   /** A plan step that only reads the current tab's title or address (Live Test 04), or undefined. */
   private async metadataStep(task: TaskRecord, description: string): Promise<{ action: InspectPageAction; parts: PagePart[] } | undefined> {
     if (task.scope?.mode === 'page_read' || task.tabId === undefined) return undefined;
@@ -1489,6 +1614,7 @@ export class ExecutionOrchestrator {
       delete task.replans;
       delete task.deterministic;
       delete task.clarifications;
+      delete task.clicks;
       task.completed = [];
       for (const k of Object.keys(task.variables)) if (k.startsWith('__')) delete task.variables[k];
       this.addLog(task, 'info', `This task was created by ${from}; it is planned again on build ${BUILD_INFO.commit.slice(0, 12)} instead of continuing its old plan.`);
@@ -1936,6 +2062,27 @@ function verifiedSoFar(task: TaskRecord): string[] {
   return out.slice(-10);
 }
 
+/**
+ * A further click on a control the task already clicked as many times as the owner asked ("exactly once"), refused
+ * before execution (Live Test 05): a click that took effect is never repeated to "make sure".
+ */
+function repeatClickRefusal(task: TaskRecord, action: BrowserAction, lookup: ElementLookup | undefined): { code: 'POLICY_BLOCKED'; message: string } | undefined {
+  if (action.type !== 'click' || !task.clicks) return undefined;
+  const ref = action.target && 'ref' in action.target ? action.target.ref : undefined;
+  const el = ref ? lookup?.(ref) : undefined;
+  const name = el?.name ?? action.target?.name;
+  if (!name) return undefined;
+  const done = Object.values(task.clicks).find((c) => c.clicked >= c.times && sameName(c.name, name) && (!el || el.role === c.role));
+  return done ? { code: 'POLICY_BLOCKED', message: `The "${done.name}" ${done.role} was already clicked ${done.times === 1 ? 'once' : `${done.times} times`}, as asked; it is not clicked again. Check the page instead, or call step_done.` } : undefined;
+}
+
+const normName = (s: string) => s.normalize('NFKC').replace(/["“”'‘’]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+const sameName = (a: string, b: string) => a.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase() === b.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+
+/** Snapshots for a postcondition, and the wait between them (the page may update after the click's own verification). */
+const POSTCONDITION_ATTEMPTS = 3;
+const POSTCONDITION_WAIT_MS = 250;
+
 /** An action outside the current step of the approved plan, refused before execution (Live Test 04). */
 function stepScopeRefusal(kind: 'act' | 'condition', description: string, instruction: string, type: string): { code: 'POLICY_BLOCKED'; message: string } | undefined {
   if (kind !== 'act') return undefined;
@@ -1953,7 +2100,7 @@ function deterministicReport(task: TaskRecord): string | undefined {
   const keys = task.plan.steps.map((s) => s.id);
   if (!task.plan.steps.every((s) => s.kind === 'subgoal' && done[s.id] !== undefined)) return undefined;
   const failed = task.stats.failed;
-  return `${keys.map((k) => done[k]).join(' ')} Completed ${keys.length} plan step${keys.length === 1 ? '' : 's'}: ${task.stats.verified} verified, ${failed} failed.`;
+  return `${keys.map((k) => done[k]).filter(Boolean).join(' ')} Completed ${keys.length} plan step${keys.length === 1 ? '' : 's'}: ${task.stats.verified} verified, ${failed} failed.`;
 }
 
 function historyLine(e: AgentLogEntry): string {

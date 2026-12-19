@@ -100,6 +100,13 @@ supervised mode, starting from any page:
 | --- | --- | --- |
 | 10 | Go to https://www.iana.org/ and retrieve the webpage title. | Approve the plan once. Then, with no question: one navigation, Activity shows "Step done: destination verified", the title step shows "Read the tab's title (from the browser; read-only)", status **Completed**, 0 failed actions, no click. The summary reads "Opened https://www.iana.org/… (destination verified). Page title: "…"." with the page's real title. |
 
+And one click-and-verify task (Live Test 05), on a page of your own that is
+safe to change and has an "Add Element" button that adds a "Delete" button:
+
+| Test | Instruction | Expected |
+| --- | --- | --- |
+| 11 | Click the Add Element button exactly once. Verify that one Delete button appears. Complete the task. | After plan approval: exactly one click, one Delete button on the page, no screenshot, no question, 0 failed actions, status **Completed** within 5 s, 2 model calls in all (goal and plan). The summary reads "Clicked the "Add Element" button once (verified). Verified on the page: 1 new visible "Delete" button(s) (before 0, after 1; expected 1 new)." |
+
 ## 4. If something fails
 
 1. Settings → Diagnostics → **Export diagnostics**. Read the file before

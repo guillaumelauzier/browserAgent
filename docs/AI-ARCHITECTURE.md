@@ -51,6 +51,10 @@ model's say-so alone (`src/agent/orchestrator/planAdvance.ts`):
 | Model asks "what next?" in an act step | Not sent to the owner the first time (a note points to the plan); asked again it reaches the owner once; asked again after the owner's answer, the task pauses with the reason |
 | Model asks about internal element refs | Never sent to the owner; asked again in the step, the task pauses with the reason |
 | Click, typing or other page interaction in a navigation-only step with a known address | Refused before execution (POLICY_BLOCKED) |
+| Step that clicks a button or link the owner named ("Click the Add Element button exactly once") | Live Test 05 click-and-verify engine (`clickVerify.ts`): one visible, enabled control with that role and accessible name on a complete DOM snapshot is clicked the number of times asked, through the same checks and approval gate, with no model decision. Several matches, no match, a truncated snapshot or a name the owner did not write → the model |
+| Step or instruction that names a result ("Verify that one Delete button appears") | Checked on DOM snapshots (name, visibility, count, against the count before the click), before any screenshot or OCR; met → the step is done, no replanning |
+| A further click on that named control once the asked count is reached | Refused before execution, whoever proposes it |
+| "Complete the task" step after completed steps | Done with no browser action |
 | A refused proposal | Its element ref is withdrawn from the page shown to the model for the rest of the step |
 | The same refused proposal again (2nd time), or 4 refusals in a step | No further inference on the step: a step with its own destination is opened directly; any other step goes to the bounded plan revision (approved by the owner), then to the owner |
 
