@@ -122,8 +122,8 @@ describe('IndexedDB schema upgrade from v2', () => {
     v2.close();
 
     const db = await openDatabase(name);
-    expect(db.version).toBe(4);
-    for (const s of [STORES.researchProjects, STORES.researchRuns, STORES.researchAssignments, STORES.researchResponses, STORES.researchArtifacts]) {
+    expect(db.version).toBe(5);
+    for (const s of [STORES.orchestrationRegistry, STORES.orchestrationPrompts, STORES.orchestrationState, STORES.researchProjects, STORES.researchRuns, STORES.researchAssignments, STORES.researchResponses, STORES.researchArtifacts]) {
       expect(db.objectStoreNames.contains(s)).toBe(true);
     }
     expect(await requestToPromise(db.transaction('jobs', 'readonly').objectStore('jobs').get('job-1'))).toEqual({ id: 'job-1', status: 'completed' });
