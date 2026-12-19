@@ -186,6 +186,19 @@ describe('delegation runtime (M10 gate 4)', () => {
     expect(t.storeFactory).not.toHaveBeenCalled();
   });
 
+  it('#144: a read-only coordinator may delegate only to a reader, and its helper is read-only too', async () => {
+    const w = setup({ actors: { COORD: coordinator('writer', 'WRITER: click Save'), WRITER: writer } });
+    const wid = await w.start('COORD: find the value on this page');
+    expect((await w.task(wid)).spec!.readOnly).toBe(true);
+    expect(await w.helpers(wid)).toEqual([]);
+    expect(w.actions.filter((a) => a.type === 'click')).toEqual([]);
+    const r = setup({ actors: { COORD: coordinator('reader', 'READER: read the synthetic value'), READER: reader } });
+    const rid = await r.start('COORD: find the value on this page');
+    const [helper] = await r.helpers(rid);
+    expect(helper).toMatchObject({ forceReadOnly: true, spec: { readOnly: true }, status: 'completed' });
+    expect((await r.task(rid)).status).toBe('completed');
+  });
+
   it('delegate → reader completes → result verified and promoted into the coordinator; memory untouched while memory is off', async () => {
     const s = setup({ actors: { COORD: coordinator('reader', 'READER: read the synthetic value'), READER: reader } });
     const id = await s.start('COORD: find the value');

@@ -165,33 +165,165 @@ describe('#144 actions that cannot advance the step', () => {
     expect(refusals.filter((r) => /already failed in this step/.test(r))).toHaveLength(1);
   });
 
-  it('decisions without actions: the plan is revised once (approved again), then the user is asked; calls stay bounded', async () => {
-    const server = writeTask((_u, n) => ({ name: 'remember', args: { key: `k${n}`, value: n } }));
-    const s = setup(server.fetchFn);
-    let t = await s.settle((await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 })).id);
-    await s.orch.approvePlan(t.id, true);
-    t = await s.settle(t.id);
-    expect(t.status).toBe('awaiting_plan_approval');
-    expect(t.plan!.revision).toBe(2);
-    expect(t.replans).toBe(1);
-    expect(t.log.some((e) => /not advancing/.test(e.text))).toBe(true);
-    await s.orch.approvePlan(t.id, true);
-    t = await s.settle(t.id);
-    expect(t.status).toBe('awaiting_user');
-    expect(t.pending).toMatchObject({ kind: 'question' });
-    // interpret + plan + idle decisions + replan + idle decisions — far below maxDecisionsPerStep (25) per step.
-    expect(t.stats.modelCalls).toBe(2 + MAX_IDLE_DECISIONS + 1 + MAX_IDLE_DECISIONS);
-    expect(t.metrics!.idleDecisions).toBe(2 * MAX_IDLE_DECISIONS);
-    expect(s.browser.actions).toEqual([]);
+  it('decisions without actions: the plan is revised once (always approved again), then the user is asked; calls stay bounded', async () => {
+    for (const mode of ['supervised', 'autonomous'] as const) {
+      // The live failure: the model keeps reaching for a hidden "Open profile menu" button; every attempt is refused.
+      const server = writeTask(() => ({ name: 'click', args: { ref: 'e2', reason: 'maybe the menu has it' } }));
+      const s = setup(server.fetchFn, { mode });
+      let t = await s.settle((await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 })).id);
+      if (mode === 'supervised') {
+        await s.orch.approvePlan(t.id, true);
+        t = await s.settle(t.id);
+      }
+      expect(t.status, mode).toBe('awaiting_plan_approval');
+      expect(t.plan!.revision).toBe(2);
+      expect(t.replans).toBe(1);
+      expect(t.log.some((e) => /not advancing/.test(e.text))).toBe(true);
+      await s.orch.approvePlan(t.id, true);
+      t = await s.settle(t.id);
+      expect(t.status).toBe('awaiting_user');
+      expect(t.pending).toMatchObject({ kind: 'question' });
+      // interpret + plan + idle decisions + replan + idle decisions — far below maxDecisionsPerStep (25) per step.
+      expect(t.stats.modelCalls).toBe(2 + MAX_IDLE_DECISIONS + 1 + MAX_IDLE_DECISIONS);
+      expect(t.metrics!.idleDecisions).toBe(2 * MAX_IDLE_DECISIONS);
+      expect(s.browser.actions).toEqual([]);
+    }
   });
 
-  it('give_up revises the plan before asking', async () => {
+  it('the replan feedback carries the reason as untrusted data, and old step state does not leak into the new plan', async () => {
+    let planned = 0;
+    let feedback = '';
+    const server = scriptedServer((tools, user) => {
+      if (tools.includes('submit_task')) return { name: 'submit_task', args: { goal: 'Open the guide', inputs: {}, constraints: [], success_criteria: [] } };
+      if (tools.includes('submit_plan')) {
+        if (++planned === 2) feedback = user;
+        return { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'condition', description: 'Check', when: 'Is the menu open?', then: [{ id: 's2', kind: 'subgoal', description: 'Open the guide' }] }] } };
+      }
+      if (!tools.length) return 'Done.';
+      if (tools.includes('evaluate_condition')) return { name: 'evaluate_condition', args: { result: planned === 1, evidence: 'looked' } };
+      return planned === 1 ? { name: 'click', args: { ref: 'e2' } } : { name: 'step_done', args: { evidence: 'ok' } };
+    });
+    const s = setup(server.fetchFn, { mode: 'autonomous' });
+    let t = await s.settle((await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 })).id);
+    expect(t.status).toBe('awaiting_plan_approval');
+    expect(feedback).toMatch(/<untrusted_page_content>[\s\S]*not visible[\s\S]*<\/untrusted_page_content>/);
+    expect(t.variables['__cond:s1']).toBeUndefined();
+    await s.orch.approvePlan(t.id, true);
+    t = await s.settle(t.id);
+    // The condition of the new plan was evaluated again (false now), not taken from the old memo (true).
+    expect(t.log.some((e) => /Condition "Is the menu open\?" → no/.test(e.text))).toBe(true);
+    expect(t.status).toBe('completed');
+  });
+
+  it('give_up asks the user (unchanged)', async () => {
     const server = writeTask(() => ({ name: 'give_up', args: { reason: 'No such control.' } }));
     const s = setup(server.fetchFn, { mode: 'autonomous' });
     const t = await s.settle((await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 })).id);
     expect(t.status).toBe('awaiting_user');
-    expect(t.replans).toBe(1);
-    expect(t.stats.modelCalls).toBe(2 + 1 + 1 + 1); // interpret, plan, give_up, revised plan, give_up
+    expect(t.replans).toBeUndefined();
+    expect(t.stats.modelCalls).toBe(3);
+  });
+
+  it('remembering several values in a row is progress, not idling', async () => {
+    const server = writeTask((_u, n) => (n <= 6 ? { name: 'remember', args: { key: `k${n}`, value: n } } : { name: 'step_done', args: { evidence: 'all remembered' } }));
+    const s = setup(server.fetchFn, { mode: 'autonomous' });
+    const t = await s.settle((await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 })).id);
+    expect(t.status).toBe('completed');
+    expect(t.replans).toBeUndefined();
+  });
+});
+
+describe('#144 review fixes', () => {
+  it('a read on the page is not carried into the next step after something acted on the page', async () => {
+    const seen: string[] = [];
+    const server = scriptedServer((tools, user) => {
+      if (tools.includes('submit_task')) return { name: 'submit_task', args: { goal: 'Open the guide', inputs: {}, constraints: [], success_criteria: [] } };
+      if (tools.includes('submit_plan')) return { name: 'submit_plan', args: { steps: ['s1', 's2', 's3'].map((id) => ({ id, kind: 'subgoal', description: `Step ${id}` })) } };
+      if (!tools.length) return 'Done.';
+      const step = /CURRENT STEP \([^)]*\): \[(s\d)\]/.exec(user)![1]!;
+      const read = /LAST EXTRACTED TEXT/.test(user);
+      seen.push(`${step}:${read ? 'carried' : 'fresh'}`);
+      if (step === 's1') return read ? { name: 'step_done', args: { evidence: 'read' } } : { name: 'extract_text', args: {} };
+      if (step === 's2') return /RECENT HISTORY[\s\S]*Type/.test(user) ? { name: 'step_done', args: { evidence: 'typed' } } : { name: 'type_text', args: { ref: 'e1', text: 'x' } };
+      return { name: 'step_done', args: { evidence: 'done' } };
+    });
+    const s = setup(server.fetchFn, { mode: 'autonomous' });
+    const t = await s.settle((await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 })).id);
+    expect(t.status).toBe('completed');
+    expect(seen[0]).toBe('s1:fresh');
+    expect(seen).toContain('s2:carried');
+    expect(seen.filter((x) => x.startsWith('s3'))).toEqual(['s3:fresh']);
+    // Page content is not kept at rest once the task is over.
+    for (const k of ['__last_read', '__page', '__page_rendered']) expect(t.variables[k]).toBeUndefined();
+  });
+
+  it('a failed direct read is retried when the user answers, not marked done', async () => {
+    const server = qwen3Server();
+    let fails = 1;
+    const browser = fixtureBrowser();
+    const repo = new MemoryTaskRepository();
+    const orch = new ExecutionOrchestrator({
+      repo,
+      executeAction: async (a) => (a.type === 'inspectPage' && fails-- > 0 ? ({ success: false, action: a, verification: { status: 'failed', evidence: [] }, error: { code: 'TIMEOUT', message: 'Page still loading.', retryable: true }, durationMs: 1, timestamp: 0 }) as never : browser.execute(a)),
+      getProvider: async () => new OpenAICompatibleProvider(cfg, undefined, server.fetchFn, 0, false),
+      getSettings: async () => mergeSettings(DEFAULT_SETTINGS, { privacy: { allowExternalModelText: true }, executionMode: 'autonomous' }),
+      getTab: async () => undefined,
+      cancelApprovals: () => undefined,
+      emit: () => undefined,
+      keepAlive: () => () => undefined,
+      sleep: async () => undefined,
+    });
+    const t0 = await orch.start({ instruction: 'List the headings on this page', tabId: 1 });
+    await orch.idle(t0.id);
+    expect((await orch.get(t0.id)).status).toBe('awaiting_user');
+    await orch.answer(t0.id, 'retry');
+    await orch.idle(t0.id);
+    const t = await orch.get(t0.id);
+    expect(t.status).toBe('completed');
+    expect(t.summary).toContain('H1 Example Docs');
+    expect(server.stats.requests).toBe(0);
+  });
+
+  it('a pause during the summary pauses the task instead of completing it with a generic summary', async () => {
+    let release!: () => void;
+    let entered!: () => void;
+    const inside = new Promise<void>((r) => (entered = r));
+    const open = new Promise<void>((r) => (release = r));
+    const server = scriptedServer(
+      (tools) => (tools.includes('submit_task') ? { name: 'submit_task', args: { goal: 'Open the guide', inputs: {}, constraints: [], success_criteria: [] } } : tools.includes('submit_plan') ? { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Open the guide' }] } } : tools.length ? { name: 'step_done', args: { evidence: 'ok' } } : 'Done.'),
+      { delay: async (signal) => { if (server.seen.at(-1)!.length === 0) { entered(); await Promise.race([open, new Promise<void>((r) => signal?.addEventListener('abort', () => r()))]); } } },
+    );
+    const s = setup(server.fetchFn, { mode: 'autonomous' });
+    const t0 = await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 });
+    await inside;
+    await s.orch.pause(t0.id);
+    const t = await s.settle(t0.id);
+    release();
+    expect(t.status).toBe('paused');
+    expect(t.summary).toBeUndefined();
+  });
+
+  it('a worker restart clears the saved stage of an interrupted task', async () => {
+    const repo = new MemoryTaskRepository();
+    const now = Date.now();
+    await repo.put({ id: 'task_x', instruction: 'x', status: 'running', mode: 'autonomous', variables: {}, completed: [], log: [], stats: { actions: 0, verified: 0, unverified: 0, failed: 0, modelCalls: 3 }, createdAt: now, updatedAt: now, stage: { kind: 'model', label: 'Waiting for the model', since: now, call: 3 } });
+    const orch = new ExecutionOrchestrator({ repo, executeAction: async () => { throw new Error('unused'); }, getProvider: async () => { throw new Error('unused'); }, getSettings: async () => DEFAULT_SETTINGS, getTab: async () => undefined, cancelApprovals: () => undefined, emit: () => undefined });
+    await orch.recover();
+    const t = (await repo.get('task_x'))!;
+    expect(t.status).toBe('paused');
+    expect(t.stage).toBeUndefined();
+  });
+
+  it('only instructions about the current page or tabs are read-only by wording; the interpreter can still flag others', async () => {
+    const plain = qwen3Server();
+    const s = setup(plain.fetchFn, { mode: 'autonomous' });
+    const hotel = await s.settle((await s.orch.start({ instruction: 'Find the cheapest hotel in Paris for next weekend', tabId: 1 })).id);
+    expect(hotel.spec!.readOnly).toBeUndefined();
+    const flagged = scriptedServer((tools) => (tools.includes('submit_task') ? { name: 'submit_task', args: { goal: 'Price', inputs: {}, constraints: [], success_criteria: [], read_only: true } } : tools.includes('submit_plan') ? { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Read' }] } } : tools.length ? { name: 'step_done', args: { evidence: 'ok' } } : 'Done.'));
+    const f = setup(flagged.fetchFn, { mode: 'autonomous' });
+    const t = await f.settle((await f.orch.start({ instruction: 'What is the current price of the synthetic widget?', tabId: 1 })).id);
+    expect(t.spec!.readOnly).toBe(true);
+    for (const tools of flagged.seen.slice(2)) expect(tools).not.toContain('navigate');
   });
 });
 

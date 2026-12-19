@@ -1,6 +1,7 @@
 import type { BrowserAction, InspectPart } from '../shared/types/actions';
 import type { PageInspection, TabInfo } from '../shared/types/results';
 import type { Plan, TaskSpec } from './types';
+import { redactUrl } from '../security/audit/AuditLog';
 
 /**
  * Read-only tasks and the deterministic fast path (#144).
@@ -19,7 +20,7 @@ import type { Plan, TaskSpec } from './types';
  */
 
 const WRITE_WORDS =
-  /\b(click|press|tap|type|enter|fill|write|post|publish|submit|send|reply|comment|buy|order|purchase|pay|checkout|book|reserve|sign ?(in|up|out)|log ?(in|out)|login|register|subscribe|unsubscribe|delete|remove|edit|change|update|rename|upload|download|install|accept|decline|approve|reject|like|follow|share|add|create|save|select|choose|check|uncheck|toggle|open|go to|navigate|visit|search|browse|close|switch|scroll|drag|move|set|enable|disable|log)\b/i;
+  /\b(click|press|tap|type|enter|fill|write|post|publish|submit|send|reply|comment|buy|order|purchase|pay|checkout|book|reserve|sign ?(in|up|out)|log ?(in|out)|login|register|subscribe|unsubscribe|delete|remove|edit|change|update|rename|upload|download|install|accept|decline|approve|reject|like|follow|share|add|create|save|select|choose|check|uncheck|toggle|open|go to|navigate|visit|search|browse|close|switch|scroll|drag|move|set|enable|disable|log|forward|mark|archive|unarchive|star|rate|flag|pin|unpin|print|translate|block|report|mute|hide|dismiss|confirm|cancel|apply|claim|vote|invite|join|leave|retweet|repost|upvote|downvote|bookmark|copy|paste|clear|reset|refresh|reload|zoom)\b/i;
 const READ_WORDS = /\b(inspect|read|list|show|extract|get|what|which|tell|summari[sz]e|describe|analy[sz]e|review|find|identify|report|give|display|count|how many|headings?|links?|title|url|address|meta(data)?|text|tabs?|outline|structure|overview)\b/i;
 
 /** Whether the instruction only asks to read (the user's own words, trusted). */
@@ -28,6 +29,15 @@ export function isReadOnlyInstruction(instruction: string): boolean {
   const text = instruction.trim().replace(/\bopen\s+(tabs?|page|site|website)\b/gi, '$1');
   if (!text || text.length > 400) return false;
   return READ_WORDS.test(text) && !WRITE_WORDS.test(text) && !/https?:\/\/|\bwww\./i.test(text);
+}
+
+/**
+ * Read-only from the user's words alone only when they are about the current
+ * page or tabs (#144 review): "find the cheapest hotel" reads too, but needs
+ * navigation, so it is left to the interpreter's judgement.
+ */
+export function isReadOnlyPageInstruction(instruction: string): boolean {
+  return isReadOnlyInstruction(instruction) && (THIS_PAGE.test(instruction) || /\btabs\b/i.test(instruction));
 }
 
 export type FastPathIntent = 'page_info' | 'headings' | 'links' | 'meta' | 'text' | 'page_parts' | 'tabs' | 'summary';
@@ -91,7 +101,7 @@ export function formatFastPathAnswer(intent: FastPathIntent, result: unknown): s
   if (intent === 'tabs') {
     const tabs = (result as TabInfo[] | undefined) ?? [];
     if (!tabs.length) return 'No tabs are available to this task.';
-    return [`${tabs.length} tab(s) this task may use:`, ...tabs.map((t) => `- ${clip(t.title || '(untitled)', 120)} — ${clip(t.url, 200)}${t.active ? ' (active)' : ''}`)].join('\n');
+    return [`${tabs.length} tab(s) this task may use:`, ...tabs.map((t) => `- ${clip(t.title || '(untitled)', 120)} — ${clip(redactUrl(t.url), 200)}${t.active ? ' (active)' : ''}`)].join('\n');
   }
   const p = (result as PageInspection | undefined) ?? { url: '', title: '' };
   const head = `Page: ${clip(p.title || '(untitled)', 200)}\nAddress: ${clip(p.url, 300)}`;
