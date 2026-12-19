@@ -16,7 +16,7 @@ export interface SessionTabPreferences {
   reuseExistingTabs: boolean;
   /** Put the tabs the extension opens for a project into one tab group. */
   groupByProject: boolean;
-  /** After a restart or a closed tab, reopen sessions that had a tab (bounded, never above the confirmation threshold). */
+  /** When the browser starts, reopen sessions that had a tab and lost it (bounded: a batch above the confirmation threshold waits for the owner). A closed tab is not reopened before then. */
   restoreMissingTabs: boolean;
   /** New tabs do not take focus. */
   openInBackground: boolean;
