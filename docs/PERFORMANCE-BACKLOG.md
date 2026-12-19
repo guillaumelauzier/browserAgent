@@ -1,0 +1,319 @@
+# Performance implementation backlog (#174)
+
+Status: **Plan (proposed).** No item is implemented by this document. The design is in the [architecture spec](PERFORMANCE-ARCHITECTURE.md) and the "before" numbers in the [baseline](PERFORMANCE-BASELINE.md). The baseline is synthetic, from a Linux container with modelled latency.
+
+## Rules for every item
+
+- One item per PR, branch `claude/…-perf-<id>`.
+- Claim the item on #174 (session, files, branch) before editing. Shared files are edited additively and coordinated on #174:
+  - `src/shared/types/settings.ts`;
+  - `src/agent/types.ts`;
+  - `src/shared/types/messages.ts`;
+  - `src/background/router.ts`;
+  - `src/ui/App.tsx`.
+- Every PR runs `npm run bench:inference` before and after and pastes the changed rows into the before/after report. The metric must move in the stated direction, and no security row may change.
+- Every PR keeps `bench:guard`, the `bench:inference` security block and the existing security tests green. A PR that changes a routed path extends the security block for that path.
+- **Size:** S ≤ 1 day, M ≤ 3 days, L > 3 days.
+
+## Order and parallelism
+
+The items within one wave are independent and can be separate PRs in parallel. A later wave needs the items it names.
+
+| Wave | Items |
+|---|---|
+| A (now) | PERF-01, PERF-05, PERF-06, PERF-11, PERF-14, PERF-22, PERF-23, PERF-24 · Session 01: PERF-20, PERF-21 · Session 02: PERF-17, PERF-18, PERF-19 |
+| B | PERF-02 (after PERF-01 field names), PERF-03, PERF-07, PERF-08 (after PERF-06), PERF-10 (after PERF-11), PERF-13 (after PERF-11), PERF-15 |
+| C | PERF-04 (after PERF-02, PERF-15), PERF-09, PERF-16 (after PERF-02, PERF-15; Session 01), PERF-25 (after PERF-02) |
+| D | PERF-12 (after PERF-09), the before/after report (#174 deliverable 6), live certification (owner) |
+
+## Summary
+
+| ID | Item | Owner | Depends on | Size | Main metric (direction) |
+|---|---|---|---|---|---|
+| PERF-01 | Performance diagnostics: the 13 metrics per call and per task, plus the UI | Session 03 diagnostics agent | — | M | metric coverage 13/13 |
+| PERF-02 | Ollama native `/api/chat` transport with fallback to `/v1` | unclaimed | PERF-01 (names) | M | timings available (0 → 4 fields) |
+| PERF-03 | Reasoning control per role and phase (`think`, budgets) | unclaimed | PERF-02 (native `think`); works with `/no_think` without it | S | reasoning tokens per task (↓) |
+| PERF-04 | Multi-model routing by role, with fallback when a model is missing | unclaimed | PERF-02, PERF-15 | M | modelled model time per task (↓); outcomes unchanged |
+| PERF-05 | Tool-schema pruning per step | unclaimed | — | S | decision prompt tokens (↓ ≥ 40 %) |
+| PERF-06 | Stable prompt prefix order | unclaimed | — | S | prefix reuse share (↑) |
+| PERF-07 | Element relevance ranking and a per-profile element cap | unclaimed | — | M | max decision prompt on the 5 000-element page (6 434 → ≤ 4 096) |
+| PERF-08 | Snapshot delta (incremental DOM context) | unclaimed | PERF-06 | M | unchanged-page resends (4 → 0); page tokens (↓) |
+| PERF-09 | Code completes verified steps (no `step_done` call) | unclaimed | — | M | non-acting decisions (5 → ≤ 1, complex workflow) |
+| PERF-10 | One call for interpret + plan; no planner for single-step tasks | unclaimed | PERF-11 | M | calls before the first action (2 → ≤ 1) |
+| PERF-11 | Task complexity classifier (rules, optional 0.6b) | unclaimed | — | M | rule agreement on the labelled set (≥ 95 %) |
+| PERF-12 | Compile a verified row into a deterministic plan; replay with re-validation | unclaimed | PERF-09 | L | model calls per table row (5 → 0) |
+| PERF-13 | Native routes for simple act forms | unclaimed | PERF-11 | M | calls for the "click / type / open" forms (→ 0) |
+| PERF-14 | Provider-aware M6 concurrency (local origin cap) | unclaimed | — | S | peak concurrent on a local origin (3 → `OLLAMA_NUM_PARALLEL`) |
+| PERF-15 | Performance profiles (Fast / Balanced / Advanced) in settings and UI | unclaimed | — | M | — (enabler) |
+| PERF-16 | Warm-up and per-profile `keep_alive` | **Session 01** | PERF-02, PERF-15 | S | TTFT of the first task (↓), load duration (→ 0 when warm) |
+| PERF-17 | Event-driven chat reply completion (R2) | **Session 02** | — | M | detection lag per reply (6 000 ms → ≤ 1 500 ms) |
+| PERF-18 | Parallel projects in the loop `tick()` (R3) | **Session 02** | — | M | queue wait per project (↓) |
+| PERF-19 | `bench:research` (R1) | **Session 02** (PR #178) | — | S | — (benchmark) |
+| PERF-20 | `bench:guard` security regression guard | **Session 01** (PR #176) | — | S | — (guard) |
+| PERF-21 | M3 Pro live runbook (`docs/PERF-M3-RUNBOOK.md`) | **Session 01** | `bench:inference` (this PR), PERF-01 field names | S | — (owner-executed) |
+| PERF-22 | llama.cpp `timings` parsing and `cache_prompt` | unclaimed | — | S | timings available on llama.cpp (0 → 4 fields) |
+| PERF-23 | Before/after comparison script and a live mode for `bench:inference` | Session 03 | — | S | — (tooling) |
+| PERF-24 | Summary from the verified log when no wording is needed | unclaimed | — | S | summary calls (↓) |
+| PERF-25 | `num_ctx` per profile and role; pre-send fit check | unclaimed | PERF-02 | S | truncated prompts (→ 0) |
+
+## Items
+
+### PERF-01 — Performance diagnostics (diagnostics agent)
+- **Goal:** expose the 13 metrics of [spec §17](PERFORMANCE-ARCHITECTURE.md#17-diagnostics-metric-definitions) per call and per task in the task diagnostics view, with a copyable numbers-only report.
+- **Files:**
+  - `src/agent/types.ts` (`ModelCallRecord`, `TaskMetrics`, additive);
+  - `src/agent/providers/OpenAICompatibleProvider.ts` (parse `usage` and `timings`);
+  - `src/agent/orchestrator/ExecutionOrchestrator.ts` (`instrument`);
+  - the diagnostics UI under `src/ui/components/diagnostics/`.
+- **Acceptance test:** unit tests fill every field from a mock server that returns Ollama-native durations, llama.cpp `timings` and OpenAI `usage`. Estimated values carry `estimated: true`. The report contains no prompt or page text (privacy canary).
+- **Metric:** coverage 13/13, with each field populated from mock-server timing.
+- **Security:** numbers and model names only. No content is stored or shown.
+- **Size:** M.
+
+### PERF-02 — Ollama native transport
+- **Goal:** `OllamaNativeProvider` posts to `/api/chat` with `think`, `keep_alive` and `options.num_ctx`, streaming NDJSON. It reads `load_duration`, `prompt_eval_*` and `eval_*`. It falls back to `/v1` on 404 or 405 ([spec §15](PERFORMANCE-ARCHITECTURE.md#15-ollama-native-transport)).
+- **Files:**
+  - `src/agent/providers/OllamaNativeProvider.ts` (new);
+  - `providerFactory.ts` (selection);
+  - `localProviders.ts` (reuse `detectLocalProvider`);
+  - an additive `tests/e2e/server.mjs` `/api/chat` mock.
+- **Depends on:** PERF-01 field names.
+- **Acceptance test:**
+  - same-behaviour tests against the existing provider suite: tool calls, reasoning split, limits, cancellation;
+  - a fallback test (404 → `/v1`);
+  - the native fields land in diagnostics.
+- **Metric:** timing fields available on Ollama (0 → 4). `bench:inference` counts are unchanged.
+- **Security:**
+  - same origin, no credential, no redirects;
+  - `localOnly` honoured;
+  - tool arguments validated by `parseDecision`;
+  - `thinking` never parsed as a decision.
+- **Size:** M.
+
+### PERF-03 — Reasoning control
+- **Goal:** `think` per role and phase from the profile ([spec §6](PERFORMANCE-ARCHITECTURE.md#6-reasoning-control)). Decisions run with think off in Fast and Balanced, and escalate on failure. The budget comes from the profile.
+- **Files:** `src/agent/providers/requestPolicy.ts`, `OllamaNativeProvider.ts`, `OpenAICompatibleProvider.ts` (`/no_think` fallback).
+- **Depends on:** PERF-02 for native `think`. It works with `/no_think` without it.
+- **Acceptance test:** `bench:inference` "reasoning on vs off" asserts the reasoning calls per profile. A unit test covers escalation after 2 failed decisions.
+- **Metric:** reasoning tokens in the complex workflow (2 400 → ≤ 600 in Balanced).
+- **Security:** no change to tool parsing or limits.
+- **Size:** S.
+
+### PERF-04 — Multi-model routing
+- **Goal:** `routeRequest` maps phase and complexity to a role and a model, with fallback when a model is missing and a rationale in diagnostics ([spec §5](PERFORMANCE-ARCHITECTURE.md#5-multi-model-routing)).
+- **Files:**
+  - `src/agent/providers/routing.ts` (new);
+  - `providerFactory.ts`;
+  - `ExecutionOrchestrator.ts` (pass phase, complexity and failure counts);
+  - `localProviders.ts` (installed set from `/api/tags`).
+- **Depends on:** PERF-02, PERF-15.
+- **Acceptance test:**
+  - routing table tests for each profile;
+  - a missing model falls back with a rationale;
+  - `bench:inference` security block on every routed model (`0.6b` … `8b`);
+  - the same approvals asked as the single-model path.
+- **Metric:** modelled model time per scenario (↓), with call counts and outcomes unchanged.
+- **Security:** one origin. Prompts and checks are identical for every model size.
+- **Size:** M.
+
+### PERF-05 — Tool-schema pruning per step
+- **Goal:** offer only the tools a step can need, plus the control tools ([spec §7](PERFORMANCE-ARCHITECTURE.md#7-prompt-token-reduction)).
+- **Files:** `src/agent/tools/browserTools.ts` (`toolsFor`), `src/agent/selector/ActionSelector.ts`, `src/agent/orchestrator/ExecutionOrchestrator.ts` (step needs).
+- **Acceptance test:**
+  - unit tests: step text → tool set;
+  - unknown needs → all tools;
+  - read-only never offers write tools (existing test kept);
+  - `bench:inference` decision-prompt bound.
+- **Metric:** mean decision prompt (3 570 → ≤ 2 100 tokens).
+- **Security:** pruning by allow-list in code. A refused tool is reported, never executed. Dispatch checks are unchanged.
+- **Size:** S.
+
+### PERF-06 — Stable prompt prefix order
+- **Goal:** order the user turn as task header → page → volatile tail. Keep the tool order fixed.
+- **Files:** `src/agent/context/ContextManager.ts` (`renderContext`).
+- **Acceptance test:**
+  - prompt-structure tests: every page-derived string is still inside the untrusted block (SEC-001 kept);
+  - `bench:inference` prefix-reuse assertion.
+- **Metric:** prefix reuse share (simple interaction 0.622 → ≥ 0.75).
+- **Security:** markers and sanitisation are unchanged. Only the section order moves.
+- **Size:** S.
+
+### PERF-07 — Element relevance ranking
+- **Goal:** `rankElements` picks the elements most relevant to the step, up to the profile limit ([spec §8](PERFORMANCE-ARCHITECTURE.md#8-incremental-dom-context-and-relevance-filtering)).
+- **Files:** `src/agent/context/relevance.ts` (new), `ContextManager.ts`.
+- **Acceptance test:**
+  - unit tests: the target of each scenario stays in the list;
+  - hidden elements are never promoted;
+  - `bench:inference` 5 000-element max prompt ≤ 4 096.
+- **Metric:** max decision prompt on a large page (6 434 → ≤ 4 096 tokens).
+- **Security:** hidden and stale refusals happen at dispatch, unchanged.
+- **Size:** M.
+
+### PERF-08 — Snapshot delta
+- **Goal:** send `unchanged`, a delta or the full view per document generation.
+- **Files:** `src/agent/context/domDelta.ts` (new), `ExecutionOrchestrator.ts` (`buildContext`), `ContextManager.ts`.
+- **Depends on:** PERF-06.
+- **Acceptance test:**
+  - unit tests: a new document gives the full view;
+  - a stale ref is still refused (#168 tests kept);
+  - `bench:inference` unchanged-page resends = 0.
+- **Metric:** unchanged-page resends (4 → 0), page tokens per task (↓).
+- **Security:** refs are validated at dispatch, so a delta never revives an old ref.
+- **Size:** M.
+
+### PERF-09 — Code completes verified steps
+- **Goal:** after a verified action, complete an `act` step in code when its checkable criterion is met. Otherwise ask the model.
+- **Files:** `ExecutionOrchestrator.ts` (`runStep`), `src/agent/verification/ResultVerifier.ts`.
+- **Acceptance test:**
+  - only verified results count;
+  - uncertain results still go to the model or the user;
+  - recovery tests unchanged;
+  - `bench:inference` non-acting decisions bound.
+- **Metric:** non-acting decisions (complex 5 → ≤ 1), model calls (11 → ≤ 8).
+- **Security:** never for conditions or unverified actions.
+- **Size:** M.
+
+### PERF-10 — Fewer planning calls
+- **Goal:** one `submit_task_and_plan` call for complex tasks. Single-step `simple` tasks are planned in code.
+- **Files:** `src/agent/interpreter/TaskInterpreter.ts`, `src/agent/planner/TaskPlanner.ts`, `src/agent/prompts.ts`, `ExecutionOrchestrator.ts`.
+- **Depends on:** PERF-11.
+- **Acceptance test:**
+  - plan approval is still asked in supervised mode;
+  - `spec.readOnly` floor rules kept;
+  - `bench:inference` calls before the first action ≤ 1.
+- **Metric:** calls before the first action (2 → ≤ 1). Simple interaction calls (7 → ≤ 4, with PERF-09 and PERF-24).
+- **Security:** the scope floor (`isReadScope`, `forceReadOnly`) is applied to the merged result, as today.
+- **Size:** M.
+
+### PERF-11 — Task complexity classifier
+- **Goal:** `classifyComplexity`: rules after `decideScope`, with an optional classifier-role model ([spec §3](PERFORMANCE-ARCHITECTURE.md#3-task-complexity-classifier)).
+- **Files:** `src/agent/complexity.ts` (new), plus a fixture set in `tests/fixtures/complexity/*.json` (60 synthetic instructions).
+- **Acceptance test:** ≥ 95 % agreement with the labels. It never changes `task.scope` except to make it read-only (a property test).
+- **Metric:** agreement and the share of tasks decided by rules.
+- **Security:** it can only narrow authorization.
+- **Size:** M.
+
+### PERF-12 — Compiled plans
+- **Goal:** compile a fully verified row or task into identity-targeted steps, then replay them deterministically with full re-validation ([spec §12](PERFORMANCE-ARCHITECTURE.md#12-compiling-repetitive-workflows-into-deterministic-plans)).
+- **Files:**
+  - `src/workflows/compile.ts` (new);
+  - `src/jobs/TableJobRunner.ts`;
+  - the table-job UI (opt-in control).
+- **Depends on:** PERF-09.
+- **Acceptance test:**
+  - replay asks for the same approvals as the agent path;
+  - a mismatch falls back to the agent;
+  - domain, `allowedDomains` and LinkedIn checks fire on replay;
+  - `bench:inference` table job: 0 calls per row after compilation.
+- **Metric:** model calls per row (5 → 0).
+- **Security:** no stored approvals. Policy is read at dispatch. The owner opts in per job.
+- **Size:** L.
+
+### PERF-13 — Native routes for simple act forms
+- **Goal:** rule-parsed `navigate`, `click_named`, `type_named`, `scroll` and `find_text` routes with name targets ([spec §4](PERFORMANCE-ARCHITECTURE.md#4-deterministic-routing-to-native-browser-apis)).
+- **Files:** `src/agent/complexity.ts`, `src/agent/pageRead.ts` (or a sibling `nativeRoute.ts`), `ExecutionOrchestrator.ts`.
+- **Depends on:** PERF-11.
+- **Acceptance test:**
+  - 0 model calls for each form;
+  - ambiguity refused, with fallback to the model;
+  - approval and domain checks asserted per route in the `bench:inference` security block.
+- **Metric:** model calls for these forms (→ 0).
+- **Security:** dispatch path unchanged. Sensitive fields are refused by the controller.
+- **Size:** M.
+
+### PERF-14 — Provider-aware M6 concurrency
+- **Goal:** a per-origin cap in `SessionGate`. A local origin gets `OLLAMA_NUM_PARALLEL` (default 1).
+- **Files:** `src/research/adapters/SessionGate.ts`, `src/research/AssignmentDispatcher.ts`.
+- **Acceptance test:** existing `loop-scale` invariants, plus local-origin peak concurrency equal to the cap.
+- **Metric:** peak concurrent requests on a local origin (3 → 1).
+- **Security:** budgets, per-session serialisation and the minimum interval are unchanged.
+- **Size:** S.
+
+### PERF-15 — Performance profiles
+- **Goal:** `Settings.performance` with Fast, Balanced (default) and Advanced, and editable overrides, including `keep_alive` 30/10/5 min ([spec §16](PERFORMANCE-ARCHITECTURE.md#16-performance-profiles)).
+- **Files:**
+  - `src/shared/types/settings.ts` (additive, coordinated on #174);
+  - the settings UI (Model provider → Performance).
+- **Acceptance test:**
+  - `mergeSettings` defaults to Balanced;
+  - validation (`keep_alive` 0–120 min);
+  - profiles never touch approval, domain or privacy fields (a test diffs those fields across profiles).
+- **Metric:** — (enabler).
+- **Security:** kept apart from security settings in the UI and the types.
+- **Size:** M.
+
+### PERF-16 — Warm-up and keep-alive (Session 01)
+- **Goal:** send the profile's `keep_alive`, and warm the routed models when the panel opens or a task starts if `/api/ps` shows them cold ([spec §10](PERFORMANCE-ARCHITECTURE.md#10-model-warm-up-and-keep-alive)).
+- **Files:** `OllamaNativeProvider.ts`, `localProviders.ts`, the panel-open hook.
+- **Depends on:** PERF-02, PERF-15.
+- **Acceptance test:**
+  - a warm-up request has empty messages and no page data (privacy canary);
+  - never sent to a remote provider;
+  - mock-server load duration is 0 on the next call.
+- **Metric:** TTFT of the first task (↓), with `load_duration` 0 when warm.
+- **Security:** local only, no content.
+- **Size:** S.
+
+### PERF-17, PERF-18, PERF-19 — Research loop (Session 02)
+- **R2, event-driven reply completion:**
+  - files: `ChatPage.ts`, the loop wiring;
+  - lag per reply: 6 000 → ≤ 1 500 ms in `bench:research` and in this baseline's M7 row.
+- **R3, parallel project steps:** queue wait per project (↓) under the existing locks and leases.
+- **R1, `bench:research`:** PR #178.
+- **Security:** no change to what is typed or sent, approvals, leases or caps.
+- **Size:** M, M and S.
+
+### PERF-20, PERF-21 — Guard and runbook (Session 01)
+- **`bench:guard`:** PR #176.
+- **The M3 Pro runbook:** `docs/PERF-M3-RUNBOOK.md`, following [spec §18](PERFORMANCE-ARCHITECTURE.md#18-live-measurement-protocol-ollama-llamacpp-mlx) and the diagnostics field names of PERF-01. Owner-executed. It produces the live table that replaces the [assumptions](PERFORMANCE-BASELINE.md#assumptions).
+- **Size:** S and S.
+
+### PERF-22 — llama.cpp timings and prompt cache
+- **Goal:** parse `timings` (`prompt_n`, `prompt_ms`, `predicted_n`, `predicted_ms`, `cache_n`) from llama.cpp, and send `cache_prompt: true` when the server is llama.cpp.
+- **Files:** `OpenAICompatibleProvider.ts`, `localProviders.ts`.
+- **Acceptance test:** unit tests with a llama.cpp-shaped mock. No extra field is sent to other servers.
+- **Metric:** timing fields on llama.cpp (0 → 4), plus the cache hit rate.
+- **Security:** none (a local server field).
+- **Size:** S.
+
+### PERF-23 — Before/after tooling and a live mode
+- **Goal:**
+  - `scripts/bench-compare.mjs <before.json> <after.json>` prints the changed rows as Markdown.
+  - With `BIA_BENCH_BASE_URL` and `BIA_BENCH_MODEL`, `bench:inference` drives a live server with the same scenarios for the owner runbook. Its output is labelled "live".
+- **Files:** `scripts/bench-compare.mjs`, `tests/perf/inferenceHarness.ts`.
+- **Acceptance test:** a unit test of the compare output. The live mode refuses non-local URLs.
+- **Metric:** — (tooling).
+- **Security:** the live mode sends only the synthetic scenario prompts, and only to a local server.
+- **Size:** S.
+
+### PERF-24 — Summary from the verified log
+- **Goal:** when every step is verified and no remembered value needs wording, the summary is written from the log (`fallbackSummary`). Otherwise the model writes it.
+- **Files:** `ExecutionOrchestrator.ts` (summary section, `:612-621`).
+- **Acceptance test:**
+  - the summary never claims an unverified action (existing tests);
+  - `bench:inference` summary calls (↓).
+- **Metric:** summary calls per act task (1 → 0 when every step is verified).
+- **Security:** the "only VERIFIED happened" rule is kept.
+- **Size:** S.
+
+### PERF-25 — `num_ctx` per profile and a pre-send fit check
+- **Goal:** set `num_ctx` per profile and role on the native API. Before sending, compare the estimated prompt plus output with it. Compress (`promptBudget`) or refuse with advice instead of letting the server cut silently.
+- **Files:** `OllamaNativeProvider.ts`, `ExecutionOrchestrator.ts` (`instrument`).
+- **Depends on:** PERF-02.
+- **Acceptance test:** a large-page scenario sends no prompt over `num_ctx`, and `truncatedPrompts` stays 0.
+- **Metric:** truncated prompts (→ 0).
+- **Security:** none (local server setting).
+- **Size:** S.
+
+## Deliverables of #174 and where they land
+
+| # | Deliverable | Where |
+|---|---|---|
+| 1 | Architecture specification | [PERFORMANCE-ARCHITECTURE.md](PERFORMANCE-ARCHITECTURE.md) (this PR) |
+| 2 | Baseline benchmark report | [PERFORMANCE-BASELINE.md](PERFORMANCE-BASELINE.md) (this PR) |
+| 3 | Granular backlog | this document (this PR) |
+| 4 | Diagnostics | PERF-01 (diagnostics agent) |
+| 5 | Automated regression benchmarks | `bench:inference` (this PR), `bench:guard` (#176), `bench:research` (#178), PERF-23 |
+| 6 | Before/after report | after waves B–C, using PERF-23 |
+| 7 | M3 Pro live runbook | PERF-21 (Session 01) |
+| 8 | Tested implementation in scoped PRs | one PR per item above |

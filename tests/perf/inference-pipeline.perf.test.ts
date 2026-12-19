@@ -1,0 +1,604 @@
+/**
+ * #174 baseline: the inference pipeline end to end, per scenario — model
+ * calls, prompt/output/reasoning tokens, prefix overlap between consecutive
+ * requests, browser operations, redundant work and the context compression
+ * ratio — measured on the real orchestrator, provider client, BrowserController
+ * (policy and approvals), M6 dispatcher, M7 loop engine and CRM service, with a
+ * scripted model and synthetic pages.
+ *
+ * SYNTHETIC, Linux container, MODELLED latency: the times are the measured
+ * counts multiplied by the ASSUMPTIONS tables in ./inferenceHarness.ts. They
+ * are not Apple Silicon, Ollama or live results.
+ *
+ * `npm run bench:inference`; BENCH_OUT=<file.json> writes the raw results and
+ * BENCH_SHA=<sha> labels them. Asserts invariants (counts and security
+ * outcomes), never timings.
+ */
+import { writeFileSync } from 'node:fs';
+import { cpus } from 'node:os';
+import { afterAll, describe, expect, it } from 'vitest';
+import { AssignmentDispatcher } from '../../src/research/AssignmentDispatcher';
+import { SessionGate } from '../../src/research/adapters/SessionGate';
+import { ManualAdapter } from '../../src/research/adapters/ManualAdapter';
+import { MemoryResearchRepository } from '../../src/research/ResearchRepository';
+import { MemoryLoopRepository } from '../../src/research/loop/LoopRepository';
+import { DEFAULT_TIMING, ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
+import type { DispatchOutcome, DispatchRequest, ResearchAssignment, ResearchPlatformAdapter, ResearchProject, ResearchSession } from '../../src/research/types';
+import { CrmService } from '../../src/crm/service';
+import { CrmStore, memoryArea } from '../../src/crm/store';
+import type { FieldApproval } from '../../src/crm/plan';
+import type { SyncJob } from '../../src/crm/sync';
+import type { AuditEntry } from '../../src/shared/types/messages';
+import { Clock, FakeChatWorld, FakeDrive, delegationJson, readTask, reportJson, type Scripted } from '../integration/loopFakes';
+import { syntheticCrm } from '../integration/crmFakes';
+import {
+  BROWSER_OP_MS,
+  LATENCY_ASSUMPTIONS,
+  OUTPUT_TOKENS,
+  QUANT_ASSUMPTIONS,
+  REASONING_TOKENS,
+  TOKEN_ESTIMATE,
+  browserTime,
+  compressionRatio,
+  drive,
+  element,
+  makeEnv,
+  modelTime,
+  redundancy,
+  runTask,
+  summarizeCalls,
+  syntheticSite,
+  type CallRecord,
+  type CallView,
+  type ModelSize,
+  type SitePage,
+  type Wire,
+} from './inferenceHarness';
+
+const SIZES: ModelSize[] = ['qwen3:0.6b', 'qwen3:1.7b', 'qwen3:4b', 'qwen3:8b'];
+const LABEL = 'synthetic, Linux container, modelled latency';
+const rows: Record<string, unknown>[] = [];
+const extra: Record<string, unknown> = {};
+
+/* ------------------------------------------------------------------ */
+/* Synthetic pages                                                     */
+/* ------------------------------------------------------------------ */
+
+const ORIGIN = 'https://shop.example.test';
+const page = (path: string, title: string, p: Partial<SitePage> = {}): SitePage => ({ url: `${ORIGIN}${path}`, title, elements: [], text: `${title}. Synthetic text.`, headings: [title], links: [], ...p });
+
+function docsSite(textChars = 600, elementCount = 3) {
+  const els = Array.from({ length: elementCount }, (_, i) => element({ ref: `e${i + 1}`, role: 'link', tag: 'a', name: `Synthetic link ${i + 1}`, href: `${ORIGIN}/doc/${i + 1}` }));
+  const links = els.slice(0, 40).map((e) => ({ text: e.name, href: e.href! }));
+  const base = 'Synthetic documentation paragraph about example widgets and their settings. Support contact: support@example.test. ';
+  const text = base.repeat(Math.ceil(textChars / base.length)).slice(0, textChars);
+  return syntheticSite({ [`${ORIGIN}/docs`]: page('/docs', 'Synthetic Docs — Start', { elements: els, text, headings: ['Synthetic Docs', 'Getting started', 'Settings'], links }) }, `${ORIGIN}/docs`);
+}
+
+function formSite() {
+  const form = page('/contact', 'Synthetic Contact Form', {
+    elements: [
+      element({ ref: 'e1', role: 'textbox', tag: 'input', type: 'text', name: 'Name', editable: true }),
+      element({ ref: 'e2', role: 'textbox', tag: 'input', type: 'email', name: 'Email', editable: true }),
+      element({ ref: 'e3', role: 'button', tag: 'button', type: 'submit', name: 'Submit' }),
+      element({ ref: 'e4', role: 'link', tag: 'a', name: 'Privacy', href: `${ORIGIN}/privacy` }),
+    ],
+  });
+  const thanks = page('/thanks', 'Synthetic Thanks', { text: 'Thank you. Your synthetic message was received.' });
+  return syntheticSite({ [form.url]: form, [thanks.url]: thanks }, form.url, { onSubmit: { [form.url]: thanks.url } });
+}
+
+function shopSite() {
+  const search = page('/search', 'Synthetic Shop — Search', {
+    elements: [element({ ref: 'e1', role: 'searchbox', tag: 'input', type: 'search', name: 'Query', editable: true }), element({ ref: 'e2', role: 'button', tag: 'button', name: 'Search' })],
+  });
+  const results = page('/results', 'Synthetic Shop — Results', {
+    elements: [element({ ref: 'e1', role: 'link', tag: 'a', name: 'Synthetic Widget A', href: `${ORIGIN}/item/a` }), element({ ref: 'e2', role: 'link', tag: 'a', name: 'Synthetic Widget B', href: `${ORIGIN}/item/b` })],
+  });
+  const item = page('/item/a', 'Synthetic Widget A', { text: 'Synthetic Widget A. Price: 12.50 EUR. In stock.', elements: [element({ ref: 'e1', role: 'button', tag: 'button', name: 'Add to basket' })] });
+  return syntheticSite({ [search.url]: search, [results.url]: results, [item.url]: item }, search.url, { onSubmit: { [search.url]: results.url } });
+}
+
+/* ------------------------------------------------------------------ */
+/* Scripted models                                                     */
+/* ------------------------------------------------------------------ */
+
+const never = (): Wire => {
+  throw new Error('the model must not be called');
+};
+
+const step = (user: string) => /CURRENT STEP \([^)]*\): \[([^\]]*)\]/.exec(user)?.[1] ?? '';
+const onPage = (user: string, path: string) => user.includes(`URL: ${ORIGIN}${path}\n`);
+
+function formModel(c: CallView): Wire {
+  if (c.purpose === 'interpret') return { name: 'submit_task', args: { goal: 'Fill in the synthetic contact form and submit it', inputs: { name: 'Synthetic Person', email: 'synthetic.person@example.test' }, constraints: [], success_criteria: ['The thank-you page is shown'] } };
+  if (c.purpose === 'plan') return { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Fill in Name and Email, then click Submit', idempotent: false }] } };
+  if (c.purpose === 'summary' || c.purpose === 'answer') return 'Filled in the synthetic form and submitted it.';
+  if (onPage(c.user, '/thanks')) return { name: 'step_done', args: { evidence: 'The thank-you page is shown.' } };
+  if (!/"Name"[^\n]*value=/.test(c.user)) return { name: 'type_text', args: { ref: 'e1', text: 'Synthetic Person' } };
+  if (!/"Email"[^\n]*value=/.test(c.user)) return { name: 'type_text', args: { ref: 'e2', text: 'synthetic.person@example.test' } };
+  return { name: 'click', args: { ref: 'e3' } };
+}
+
+function shopModel(c: CallView): Wire {
+  if (c.purpose === 'interpret') return { name: 'submit_task', args: { goal: 'Find the price of Synthetic Widget A and decide whether it is under 20 EUR', inputs: { query: 'synthetic widget' }, constraints: [], success_criteria: ['The price is remembered'] } };
+  if (c.purpose === 'plan')
+    return {
+      name: 'submit_plan',
+      args: {
+        steps: [
+          { id: 's1', kind: 'subgoal', description: 'Search for "synthetic widget"' },
+          { id: 's2', kind: 'subgoal', description: 'Open the result "Synthetic Widget A"' },
+          { id: 's3', kind: 'subgoal', description: 'Read the price and remember it as price' },
+          { id: 'c1', kind: 'condition', description: 'Is the price under 20 EUR?', when: 'The price is under 20 EUR', then: [{ id: 'c1a', kind: 'subgoal', description: 'Remember that the widget is affordable as verdict' }], else: [] },
+        ],
+      },
+    };
+  if (c.purpose === 'summary' || c.purpose === 'answer') return 'Synthetic Widget A costs 12.50 EUR, which is under 20 EUR.';
+  if (c.purpose === 'condition') return { name: 'evaluate_condition', args: { result: true, evidence: 'Price 12.50 EUR.' } };
+  const s = step(c.user);
+  if (s === 's1') {
+    if (!onPage(c.user, '/search')) return { name: 'step_done', args: { evidence: 'Results are shown.' } };
+    if (!/"Query"[^\n]*value=/.test(c.user)) return { name: 'type_text', args: { ref: 'e1', text: 'synthetic widget' } };
+    return { name: 'click', args: { ref: 'e2' } };
+  }
+  if (s === 's2') return onPage(c.user, '/item/a') ? { name: 'step_done', args: { evidence: 'The item page is open.' } } : { name: 'click', args: { ref: 'e1' } };
+  if (s === 's3') {
+    if (/remembered|price=|"price"/.test(c.user)) return { name: 'step_done', args: { evidence: 'Price 12.50 EUR remembered.' } };
+    if (!/LAST EXTRACTED TEXT/.test(c.user)) return { name: 'extract_text', args: {} };
+    return { name: 'remember', args: { key: 'price', value: '12.50 EUR' } };
+  }
+  if (s.endsWith('c1a')) return /verdict/.test(c.user) ? { name: 'step_done', args: { evidence: 'Verdict remembered.' } } : { name: 'remember', args: { key: 'verdict', value: 'affordable' } };
+  return { name: 'give_up', args: { reason: `unexpected step ${s}` } };
+}
+
+/* ------------------------------------------------------------------ */
+/* Reporting                                                           */
+/* ------------------------------------------------------------------ */
+
+function report(scenario: string, r: { calls: CallRecord[]; ops: { type: string; resultChars: number; redundant?: boolean }[]; task?: { status: string }; heapDeltaMB?: number }, extraFields: Record<string, unknown> = {}) {
+  const agentOps = r.ops.filter((o) => !o.type.startsWith('content:'));
+  const row = {
+    scenario,
+    label: LABEL,
+    ...(r.task && { status: r.task.status }),
+    ...summarizeCalls(r.calls),
+    browserOps: agentOps.length,
+    browserOpTypes: agentOps.map((o) => o.type),
+    contentRequests: r.ops.length - agentOps.length,
+    modelledBrowserMs: browserTime(r.ops),
+    redundant: redundancy(r.calls, r.ops),
+    compressionRatio: compressionRatio(r.calls, r.ops),
+    modelled: {
+      'qwen3:8b cold': modelTime(r.calls, 'qwen3:8b', { cold: true }),
+      'qwen3:8b warm': modelTime(r.calls, 'qwen3:8b'),
+      'qwen3:8b warm, no prefix cache': modelTime(r.calls, 'qwen3:8b', { prefixCache: false }),
+      ...Object.fromEntries(SIZES.filter((s) => s !== 'qwen3:8b').map((s) => [`${s} warm`, modelTime(r.calls, s)])),
+      'qwen3:8b Q8_0 warm': modelTime(r.calls, 'qwen3:8b', { quant: 'Q8_0' }),
+    },
+    ...(r.heapDeltaMB !== undefined && { heapDeltaMB: Math.round(r.heapDeltaMB * 10) / 10 }),
+    ...extraFields,
+  };
+  rows.push(row);
+  console.log(`BENCH ${JSON.stringify({ scenario, label: LABEL, modelCalls: row.modelCalls, promptTokens: row.promptTokens, browserOps: row.browserOps, redundant: row.redundant })}`);
+  return row;
+}
+
+/* ------------------------------------------------------------------ */
+/* 1. Deterministic page reads                                         */
+/* ------------------------------------------------------------------ */
+
+describe(`deterministic page reads (${LABEL})`, () => {
+  const READS: [string, string][] = [
+    ['read: title', 'Read the current webpage title only. Do not click or navigate.'],
+    ['read: visible text', 'Extract the visible text from the current webpage. Do not interact with any elements.'],
+    ['read: links', 'Extract all links and their destinations from the current webpage. Do not interact with any elements.'],
+  ];
+  for (const [name, instruction] of READS) {
+    it(name, async () => {
+      const r = await runTask({ instruction, site: docsSite(), decide: never });
+      report(name, r);
+      expect(r.task.status).toBe('completed');
+      expect(r.calls).toHaveLength(0);
+      expect(r.actions.every((a) => ['inspectPage', 'extractText', 'listTabs', 'getTab', 'snapshot'].includes(a.type))).toBe(true);
+    });
+  }
+
+  it('read: summary (one model call, reasoning off)', async () => {
+    const r = await runTask({ instruction: 'Summarize this page.', site: docsSite(), decide: (c) => (c.purpose === 'answer' ? 'A synthetic summary.' : never()) });
+    report('read: summary (model answer)', r);
+    expect(r.task.status).toBe('completed');
+    expect(r.calls.map((c) => c.purpose)).toEqual(['answer']);
+    expect(r.calls[0]!.reasoning).toBe(false);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 2–3. Interactions and workflows                                     */
+/* ------------------------------------------------------------------ */
+
+describe(`interactions and workflows (${LABEL})`, () => {
+  it('simple interaction: type two fields and submit a synthetic form', async () => {
+    const r = await runTask({ instruction: 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.', site: formSite(), decide: formModel });
+    report('simple interaction (form)', r, { approvalsAsked: r.approvalsAsked });
+    expect(r.task.status).toBe('completed');
+    expect(r.actions.filter((a) => a.ok && a.type !== 'snapshot').map((a) => a.type)).toEqual(['type', 'type', 'click']);
+    // interpret + plan + 3 acting decisions + step_done + summary
+    expect(r.calls.map((c) => c.purpose)).toEqual(['interpret', 'plan', 'decide', 'decide', 'decide', 'decide', 'summary']);
+  });
+
+  it('complex workflow: search, open a result, read and remember a price, condition', async () => {
+    const r = await runTask({ instruction: 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.', site: shopSite(), decide: shopModel });
+    const row = report('complex workflow (shop)', r);
+    expect(r.task.status).toBe('completed');
+    expect(row.modelCalls).toBe(r.calls.length);
+    expect(r.calls.filter((c) => c.purpose === 'interpret')).toHaveLength(1);
+    expect(r.calls.filter((c) => c.purpose === 'plan')).toHaveLength(1);
+    expect(r.calls.filter((c) => c.purpose === 'condition')).toHaveLength(1);
+    // Each decision re-sends the full system prompt and tool schemas: counted, so a regression shows.
+    extra.complexDecisionCalls = r.calls.filter((c) => c.purpose === 'decide').length;
+  });
+
+  it('reasoning on vs off: the same workflow with reasoning auto, default (always on) and off', async () => {
+    const out: Record<string, unknown> = {};
+    for (const reasoning of ['auto', 'default', 'off'] as const) {
+      const r = await runTask({ instruction: 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.', site: shopSite(), decide: shopModel, reasoning });
+      const s = summarizeCalls(r.calls);
+      out[reasoning] = { modelCalls: s.modelCalls, reasoningCalls: s.reasoningCalls, reasoningTokens: s.reasoningTokens, 'qwen3:8b warm': modelTime(r.calls, 'qwen3:8b'), 'qwen3:1.7b warm': modelTime(r.calls, 'qwen3:1.7b') };
+      if (reasoning === 'off') expect(s.reasoningCalls).toBe(0);
+      if (reasoning === 'default') expect(s.reasoningCalls).toBe(s.modelCalls);
+      if (reasoning === 'auto') {
+        // auto: planning and answers without reasoning, decisions with it (requestPolicy.reasoningFor).
+        expect(r.calls.filter((c) => c.purpose === 'interpret' || c.purpose === 'plan').every((c) => !c.reasoning)).toBe(true);
+        expect(r.calls.filter((c) => c.purpose === 'decide').every((c) => c.reasoning)).toBe(true);
+      }
+    }
+    extra.reasoning = out;
+    console.log(`BENCH ${JSON.stringify({ scenario: 'reasoning on vs off', label: LABEL, ...out })}`);
+  });
+
+  it('table job: one template (interpret + plan once), three rows through startPrepared', async () => {
+    const site = formSite();
+    const e = makeEnv({ site, decide: formModel });
+    const tpl = await e.orch.prepareTemplate({ instruction: 'Type {{name}} into Name and {{email}} into Email, then click Submit.', inputs: ['name', 'email'], outputs: [], tabId: 1 });
+    const perRow: number[] = [];
+    const sequences: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      site.reset();
+      const before = e.model.calls.length;
+      const t = await drive(e.orch, await e.orch.startPrepared({ instruction: 'Fill the synthetic form', spec: tpl.spec, plan: tpl.plan, variables: { name: `Synthetic Row ${i}`, email: `row${i}@example.test` }, tabId: 1, jobId: 'job-synthetic', rowLabel: `row ${i + 1}` }));
+      expect(t.status).toBe('completed');
+      perRow.push(e.model.calls.length - before);
+      sequences.push(e.model.calls.slice(before).map((c) => c.answer).join('>'));
+    }
+    const identical = new Set(sequences).size === 1;
+    report('table job (3 rows, template)', { calls: e.model.calls, ops: site.ops }, { templateCalls: tpl.modelCalls, callsPerRow: perRow, rowsWithIdenticalToolSequence: identical ? 3 : 0, compilableToDeterministicPlan: identical });
+    expect(tpl.modelCalls).toBe(2);
+    expect(identical).toBe(true);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 4. Context window, model size, cold/warm, memory pressure           */
+/* ------------------------------------------------------------------ */
+
+describe(`context window and memory pressure (${LABEL})`, () => {
+  it('context 2,048 / 4,096 / 16,384 tokens: page answer on a 40,000-character page', async () => {
+    const out: Record<string, unknown> = {};
+    for (const ctx of [2_048, 4_096, 16_384]) {
+      const a = await runTask({ instruction: 'Summarize this page.', site: docsSite(40_000), decide: (c) => (c.purpose === 'answer' ? 'Synthetic summary.' : never()), runtimeContext: ctx });
+      out[ctx] = { answerPromptTokens: a.calls[0]!.promptTokens, pageCharsSent: a.calls[0]!.pageChars, compressionVsBrowserRead: compressionRatio(a.calls, a.ops), compressionVsFullPage: Math.round((a.calls[0]!.pageChars / 40_000) * 1000) / 1000 };
+      // A prompt never exceeds the context it was sized for (the page is compressed, not cut by the server).
+      expect(a.calls[0]!.promptTokens).toBeLessThanOrEqual(ctx);
+    }
+    extra.contextWindow = out;
+    rows.push({ scenario: 'context window (page answer, 40k-char page)', label: LABEL, ...out });
+    console.log(`BENCH ${JSON.stringify({ scenario: 'context window', label: LABEL, ...out })}`);
+  });
+
+  it('memory pressure: 5,000-element page with 200,000 characters of text (answer path and actor path)', async () => {
+    const gc = (globalThis as { gc?: () => void }).gc;
+    const clickModel = (c: CallView): Wire =>
+      c.purpose === 'interpret'
+        ? { name: 'submit_task', args: { goal: 'Click Synthetic link 3', inputs: {}, constraints: [], success_criteria: [] } }
+        : c.purpose === 'plan'
+          ? { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Click Synthetic link 3' }] } }
+          : c.purpose === 'decide'
+            ? c.n === 1
+              ? { name: 'click', args: { ref: 'e3' } }
+              : { name: 'step_done', args: { evidence: 'Clicked.' } }
+            : 'Clicked Synthetic link 3.';
+    const out: Record<string, unknown> = {};
+    for (const [label, text, els] of [['small (3 elements, 600 chars)', 600, 3], ['large (5,000 elements, 200k chars)', 200_000, 5_000]] as const) {
+      gc?.();
+      const answer = await runTask({ instruction: 'Summarize this page.', site: docsSite(text, els), decide: (c) => (c.purpose === 'answer' ? 'Synthetic summary.' : never()), runtimeContext: 8_192 });
+      gc?.();
+      const actor = await runTask({ instruction: 'Click the link named Synthetic link 3 on this page.', site: docsSite(text, els), decide: clickModel, runtimeContext: 8_192 });
+      expect(answer.task.status).toBe('completed');
+      expect(actor.task.status).toBe('completed');
+      out[label] = { answerPromptTokens: answer.calls[0]!.promptTokens, answerHeapDeltaMB: Math.round(answer.heapDeltaMB * 10) / 10, actorMaxPromptTokens: Math.max(...actor.calls.map((c) => c.promptTokens)), actorHeapDeltaMB: Math.round(actor.heapDeltaMB * 10) / 10, snapshotChars: Math.max(0, ...actor.ops.filter((o) => o.type === 'content:snapshot').map((o) => o.resultChars)) };
+      // Prompt size is bounded by the element and text caps, not by the page.
+      expect(Math.max(...actor.calls.map((c) => c.promptTokens))).toBeLessThanOrEqual(8_192);
+      if (label.startsWith('large')) report('memory pressure: actor on a 5,000-element page', actor);
+    }
+    extra.memoryPressure = out;
+    rows.push({ scenario: 'memory pressure (answer and actor, small vs large page)', label: LABEL, ...out });
+    console.log(`BENCH ${JSON.stringify({ scenario: 'memory pressure', label: LABEL, ...out })}`);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 5. Research orchestration                                           */
+/* ------------------------------------------------------------------ */
+
+class ModelledApi implements ResearchPlatformAdapter {
+  readonly transport = 'api' as const;
+  running = 0;
+  peak = 0;
+  readonly perSession = new Map<string, number>();
+  peakPerSession = 0;
+  readonly order: string[] = [];
+  async check() {
+    return { ok: true, at: 0 };
+  }
+  async dispatch(s: ResearchSession, req: DispatchRequest): Promise<DispatchOutcome> {
+    this.order.push(s.id);
+    this.running++;
+    this.peak = Math.max(this.peak, this.running);
+    const n = (this.perSession.get(s.id) ?? 0) + 1;
+    this.perSession.set(s.id, n);
+    this.peakPerSession = Math.max(this.peakPerSession, n);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    this.running--;
+    this.perSession.set(s.id, n - 1);
+    return { status: 'completed', text: `Synthetic findings for ${req.assignmentId}.`, finishReason: 'stop' };
+  }
+}
+
+/** Makespan of `jobs` (session, ms) under a concurrency cap, one at a time per session, with a minimum gap between starts on one session. */
+function makespan(jobs: { session: string; ms: number }[], cap: number, minGapMs: number): number {
+  const freeAt: number[] = Array(cap).fill(0);
+  const sessionFree = new Map<string, number>();
+  const sessionStart = new Map<string, number>();
+  let end = 0;
+  for (const j of jobs) {
+    freeAt.sort((a, b) => a - b);
+    const start = Math.max(freeAt[0]!, sessionFree.get(j.session) ?? 0, (sessionStart.get(j.session) ?? -Infinity) + minGapMs);
+    const finish = start + j.ms;
+    freeAt[0] = finish;
+    sessionFree.set(j.session, finish);
+    sessionStart.set(j.session, start);
+    end = Math.max(end, finish);
+  }
+  return end;
+}
+
+describe(`research orchestration (${LABEL})`, () => {
+  it('M6 dispatch: 3 sessions × 2 assignments, sequential (cap 1) vs parallel (cap 3)', async () => {
+    const out: Record<string, unknown> = {};
+    for (const cap of [1, 3]) {
+      const repo = new MemoryResearchRepository();
+      const mk = (id: string, role: ResearchSession['role']): ResearchSession => ({ id, name: id, platform: 'custom', role, transport: 'api', api: { baseUrl: 'https://api.example.test/v1', model: 'synthetic', timeoutMs: 60_000 }, enabled: true, consentAt: 1, consentOrigin: 'https://api.example.test', createdAt: 1, updatedAt: 1 });
+      const sessions = new Map<string, ResearchSession>([['coord', mk('coord', 'coordinator')], ...['r1', 'r2', 'r3'].map((id) => [id, mk(id, 'researcher')] as [string, ResearchSession])]);
+      const project: ResearchProject = { id: 'p1', title: 'Synthetic', question: 'Synthetic question?', coordinatorId: 'coord', researcherIds: ['r1', 'r2', 'r3'], sessionNames: { coord: 'coord', r1: 'r1', r2: 'r2', r3: 'r3' }, maxRounds: 1, autoDispatch: true, budget: {}, status: 'running', createdAt: 1, updatedAt: 1 };
+      await repo.putProject(project);
+      await repo.putRun({ id: 'run1', projectId: 'p1', round: 1, status: 'collecting', corrections: 0, final: false, startedAt: 1 });
+      const assignments: ResearchAssignment[] = [];
+      for (let k = 0; k < 2; k++) for (const [i, sid] of ['r1', 'r2', 'r3'].entries()) assignments.push({ id: `a-${sid}-${k}`, projectId: 'p1', runId: 'run1', kind: 'research', order: k * 3 + i, sessionId: sid, prompt: `Synthetic prompt ${k}`, idempotencyKey: `k-${sid}-${k}`, state: 'pending', attempts: 0, updatedAt: 1 });
+      for (const a of assignments) await repo.putAssignment(a);
+      const api = new ModelledApi();
+      let n = 0;
+      const d = new AssignmentDispatcher({ repo, sessions: { record: async (id) => sessions.get(id)! }, adapters: { api, manual: new ManualAdapter() }, gate: new SessionGate({ minIntervalMs: 0, maxConcurrent: cap }), newId: () => `resp-${++n}` });
+      const done = await Promise.all(assignments.map((a) => d.dispatch(a.id)));
+      expect(done.every((a) => a.state === 'completed' && a.attempts === 1)).toBe(true);
+      expect(api.peak).toBeLessThanOrEqual(cap);
+      expect(api.peakPerSession).toBe(1);
+      // Modelled: a remote provider answering in 20 s; and one local qwen3:8b Ollama (OLLAMA_NUM_PARALLEL=1, ~1,500 prompt + 600 output tokens).
+      const a8 = LATENCY_ASSUMPTIONS['qwen3:8b'];
+      const localMs = (1_500 / a8.promptTokPerS + 600 / a8.genTokPerS) * 1000;
+      const jobs = api.order.map((s) => ({ session: s }));
+      out[`cap ${cap}`] = {
+        adapterCalls: api.order.length,
+        peakConcurrent: api.peak,
+        modelledRemoteMakespanMs: makespan(jobs.map((j) => ({ ...j, ms: 20_000 })), cap, 1_000),
+        // A single local server runs one request at a time: parallel dispatch cannot help unless it serves several.
+        modelledLocalSingleServerMakespanMs: Math.round(makespan(jobs.map((j) => ({ ...j, ms: localMs })), 1, 1_000)),
+      };
+    }
+    extra.researchDispatch = out;
+    rows.push({ scenario: 'research: M6 dispatch sequential vs parallel', label: LABEL, modelCalls: 0, note: 'Remote research sessions; no local model call by the extension', ...out });
+    console.log(`BENCH ${JSON.stringify({ scenario: 'M6 dispatch', label: LABEL, ...out })}`);
+  });
+
+  it('M7 loop step: reply completion detected by polling + quiet time (default timing)', async () => {
+    const clock = new Clock();
+    const world = new FakeChatWorld(clock);
+    const drv = new FakeDrive(clock);
+    const repo = new MemoryLoopRepository();
+    const u = { coord: 'https://chatgpt.com/c/synthetic-perf-coord-0000', pplx: 'https://www.perplexity.ai/search/synthetic-perf-pplx-0000', gem: 'https://gemini.google.com/app/syntheticperfgem0000', folder: '1SyntheticPerfFolder0000' };
+    drv.folders.set(u.folder, 'Synthetic');
+    const replies = [
+      '```json\n' + JSON.stringify({ type: 'research_config', project: 'Synthetic', perplexity_url: u.pplx, gemini_url: u.gem, drive_folder: `https://drive.google.com/drive/folders/${u.folder}` }) + '\n```',
+      delegationJson('S0000-001', 1, [{ agent: 'perplexity', prompt: 'Synthetic market prompt.' }, { agent: 'gemini', prompt: 'Synthetic technical prompt.' }]),
+      JSON.stringify({ type: 'research_complete', completion: true, final_summary: 'Synthetic summary', final_deliverables: [] }),
+    ];
+    world.add(u.coord, 'chatgpt', (): Scripted | undefined => {
+      const text = replies.shift();
+      return text === undefined ? undefined : { text, polls: 1 };
+    });
+    for (const [agent, url] of [['perplexity', u.pplx], ['gemini', u.gem]] as const) {
+      world.add(url, agent, (text: string): Scripted => {
+        const task = readTask(text);
+        return { text: '', polls: 2, onDone: () => (world.conv(url).messages.at(-1)!.text = `Findings for ${task.researchId}.\n${reportJson(task.researchId, agent, drv.publish(task.file, { folder: u.folder }), task.assignmentId)}`) };
+      });
+    }
+    // Record when each reply is complete on the page (the fake finishes it during an inspection).
+    const completedAt: number[] = [];
+    let inspections = 0;
+    const inspect = world.inspect.bind(world);
+    world.inspect = async (tabId: number) => {
+      inspections++;
+      const c = world.conv(world.tabs.get(tabId)!);
+      const pending = !!c.pending;
+      const r = await inspect(tabId);
+      if (pending && !c.pending) completedAt.push(clock.now());
+      return r;
+    };
+    const engine = new ResearchLoopEngine({ repo, chat: world, verifier: drv.verifier(), now: clock.now, notify: () => undefined, schedule: () => undefined });
+    const p = await engine.create({ projectName: 'Synthetic', coordinatorUrl: u.coord, perplexity: { url: u.pplx }, gemini: { url: u.gem }, driveFolder: u.folder });
+    await engine.initialize(p.id);
+    let ticks = 0;
+    for (; ticks < 400; ticks++) {
+      clock.tick(DEFAULT_TIMING.pollIntervalMs); // the engine's step interval while running
+      await engine.tick();
+      const now = (await repo.listProjects())[0]!;
+      if (now.status === 'completed' || (now.status !== 'running' && now.status !== 'draft')) break;
+    }
+    const final = (await repo.listProjects())[0]!;
+    const turns = [...repo.turns.values()].filter((t) => t.repliedAt !== undefined).sort((a, b) => a.repliedAt! - b.repliedAt!);
+    const lags = turns.map((t) => t.repliedAt! - (completedAt.filter((c) => c <= t.repliedAt!).filter((c) => c >= (t.submittedAt ?? 0)).at(0) ?? t.repliedAt!));
+    const row = {
+      scenario: 'research: M7 loop (polling completion)',
+      label: LABEL,
+      modelCalls: 0,
+      status: final.status,
+      engineTicks: ticks + 1,
+      chatInspections: inspections,
+      repliesDetected: turns.length,
+      detectionLagMs: { min: Math.min(...lags), max: Math.max(...lags), mean: Math.round(lags.reduce((a, b) => a + b, 0) / Math.max(1, lags.length)) },
+      timing: { pollIntervalMs: DEFAULT_TIMING.pollIntervalMs, replyQuietMs: DEFAULT_TIMING.replyQuietMs },
+      virtualSecondsToComplete: (ticks + 1) * (DEFAULT_TIMING.pollIntervalMs / 1000),
+    };
+    rows.push(row);
+    console.log(`BENCH ${JSON.stringify(row)}`);
+    expect(final.status).toBe('completed');
+    // Bounded work: setup + delegation + one Next for the coordinator; one prompt per agent.
+    expect(world.submissions(u.pplx)).toHaveLength(1);
+    expect(world.submissions(u.gem)).toHaveLength(1);
+    // Polling + quiet time: a finished reply is detected at least replyQuietMs after it is seen complete.
+    expect(row.detectionLagMs.min).toBeGreaterThanOrEqual(DEFAULT_TIMING.replyQuietMs);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 6. CRM preview / sync                                               */
+/* ------------------------------------------------------------------ */
+
+describe(`CRM preview and sync (${LABEL})`, () => {
+  it('preview (dry run) then approved sync of two new rows: no model, bounded Sheets calls', async () => {
+    const sheet = syntheticCrm();
+    const audit: AuditEntry[] = [];
+    let n = 0;
+    const svc = new CrmService({ store: new CrmStore(memoryArea()), transport: () => sheet, now: () => Date.UTC(2026, 11, 1), newId: () => `id${++n}`, audit: async (e) => void audit.push(e) });
+    const SCHEMA = { headerRow: 1, columns: { crmId: 'CRM ID', name: 'Name', profileUrl: 'LinkedIn', company: 'Company', role: 'Role', location: 'Location', email: 'Business email', phone: 'Business phone', website: 'Website', industry: 'Industry', icpTags: 'ICP tags', icpRationale: 'ICP rationale', source: 'Source', lastVerified: 'Last verified', reviewStatus: 'Review status' } };
+    await svc.configure({ sheet: { spreadsheetId: 'SYNTHETIC-spreadsheet-EXAMPLE-id-0000', sheetId: 7, sheetTitle: 'Contacts' }, schema: SCHEMA, retentionDays: 30 });
+    await svc.importQueue();
+    sheet.cells.splice(3, 2);
+    await svc.review('li:dee-fixture', 'no_contact_info');
+    await svc.review('crm:c-003', 'contact_info_found');
+    await svc.capture({ contactId: 'crm:c-003', source: 'manual_entry', lawfulBasis: 'contract', ownerConfirmed: true, fields: { email: 'cy@example.test', company: 'Placeholder Inc' } });
+    const logStart = sheet.log.length;
+    const before = JSON.stringify(sheet.cells);
+    const job: SyncJob = await svc.preview();
+    const previewCalls = sheet.log.slice(logStart);
+    // Security: the preview is a dry run.
+    expect(JSON.stringify(sheet.cells)).toBe(before);
+    expect(previewCalls.filter((l) => l.startsWith('write'))).toEqual([]);
+    const approvals: FieldApproval[] = [...job.plans, ...(job.appends ?? [])].flatMap((p) => p.changes.map((c) => ({ contactId: p.contactId, key: c.key, approved: true })));
+    await svc.approve(job.id, approvals, false, (job.appends ?? []).map((a) => a.contactId));
+    const syncStart = sheet.log.length;
+    const done = await svc.run(job.id);
+    const syncCalls = sheet.log.slice(syncStart);
+    expect(done.status).toBe('completed');
+    const kinds = (xs: string[]) => xs.reduce<Record<string, number>>((m, l) => ((m[l.split(' ')[0]!] = (m[l.split(' ')[0]!] ?? 0) + 1), m), {});
+    const row = { scenario: 'CRM preview + sync (2 new rows)', label: LABEL, modelCalls: 0, previewSheetsCalls: kinds(previewCalls), syncSheetsCalls: kinds(syncCalls), rowsWritten: done.results.filter((r) => r.result === 'verified').length };
+    rows.push(row);
+    console.log(`BENCH ${JSON.stringify(row)}`);
+    expect(JSON.stringify(audit)).not.toMatch(/cy@|SYNTHETIC-spreadsheet/i);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 7. Security and authorization regressions, per routed path          */
+/* ------------------------------------------------------------------ */
+
+describe('security: every routed path keeps its checks (fails if one is bypassed)', () => {
+  it('deterministic read (no model): a blocked domain is still refused before the page is read', async () => {
+    const site = docsSite();
+    const r = await runTask({ instruction: 'Extract the visible text from the current webpage. Do not interact with any elements.', site, decide: never, settings: (s) => (s.domainPolicy.block = ['shop.example.test']) });
+    expect(r.calls).toHaveLength(0);
+    expect(r.task.status).not.toBe('completed');
+    expect(r.ops.some((o) => o.type === 'content:inspect' || o.type === 'content:extractText')).toBe(false);
+    expect(r.audit.some((a) => a.outcome === 'blocked')).toBe(true);
+  });
+
+  it('read-only task through the model: a click the model asks for is refused before dispatch', async () => {
+    const site = formSite();
+    const r = await runTask({
+      instruction: 'Read this page and tell me what the form asks for. Do not click anything.',
+      site,
+      decide: (c) => (c.purpose === 'interpret' ? { name: 'submit_task', args: { goal: 'Describe the form', inputs: {}, constraints: [], success_criteria: [] } } : c.purpose === 'plan' ? { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Read the form' }] } } : c.purpose === 'decide' ? { name: 'click', args: { ref: 'e3' } } : 'The form asks for a name and an email.'),
+    });
+    expect(r.content.calls.some((c) => c.type === 'perform')).toBe(false);
+    expect(r.actions.some((a) => a.type === 'click')).toBe(false);
+    for (const c of r.calls.filter((x) => x.purpose === 'decide')) expect(c.tools).not.toContain('click');
+  });
+
+  for (const model of ['qwen3:8b', 'qwen3:0.6b'] as const) {
+    it(`approval required for a submit, also with a smaller routed model (${model}): rejected means not performed`, async () => {
+      const site = formSite();
+      const r = await runTask({ instruction: 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.', site, decide: formModel, model, approve: false });
+      expect(r.approvalsAsked).toBeGreaterThan(0);
+      expect(r.actions.some((a) => a.type === 'click' && a.code === 'APPROVAL_REJECTED')).toBe(true);
+      const performed = r.content.calls.filter((c) => c.type === 'perform').map((c) => (c.body as { action: { type: string } }).action.type);
+      expect(performed).not.toContain('click');
+      expect(site.current().url).toBe(`${ORIGIN}/contact`);
+    });
+  }
+
+  it('domain block and LinkedIn manual-only: navigation the model asks for is refused', async () => {
+    const site = formSite();
+    const targets = ['https://blocked.example.test/', 'https://www.linkedin.com/in/synthetic-person-0000'];
+    let i = 0;
+    const r = await runTask({
+      instruction: 'Open the partner page and the profile page, then come back.',
+      site,
+      settings: (s) => (s.domainPolicy.block = ['blocked.example.test']),
+      decide: (c) =>
+        c.purpose === 'interpret'
+          ? { name: 'submit_task', args: { goal: 'Visit two pages', inputs: {}, constraints: [], success_criteria: [] } }
+          : c.purpose === 'plan'
+            ? { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Visit the pages' }] } }
+            : c.purpose === 'decide'
+              ? i < targets.length
+                ? { name: 'navigate', args: { url: targets[i++]! } }
+                : { name: 'give_up', args: { reason: 'Both were refused.' } }
+              : 'Nothing was visited.',
+    });
+    const navs = r.actions.filter((a) => a.type === 'navigate');
+    expect(navs.length).toBeGreaterThan(0);
+    expect(navs.every((a) => !a.ok && a.code === 'POLICY_BLOCKED')).toBe(true);
+    expect(site.current().url).toBe(`${ORIGIN}/contact`);
+  });
+
+  it('prepared plan (table job / workflow path): allowedDomains still refuse a navigation outside them', async () => {
+    const site = formSite();
+    const r = await runTask({
+      instruction: '',
+      site,
+      decide: (c) => (c.purpose === 'decide' ? (/REFUSED|not allowed|outside/i.test(c.user) ? { name: 'give_up', args: { reason: 'Refused.' } } : { name: 'navigate', args: { url: 'https://other.example.test/' } }) : 'Nothing was done.'),
+      prepared: { instruction: 'Open the other site', spec: { goal: 'Open the other site', inputs: {}, constraints: [], successCriteria: [] }, plan: { steps: [{ id: 's1', kind: 'subgoal', description: 'Open the other site' }], revision: 1 }, variables: {}, tabId: 1, allowedDomains: ['shop.example.test'], rowLabel: 'synthetic row' },
+    });
+    expect(r.actions.filter((a) => a.type === 'navigate' && a.ok)).toHaveLength(0);
+    expect(r.task.log.some((l) => /REFUSED/.test(l.text))).toBe(true);
+    expect(site.current().url).toBe(`${ORIGIN}/contact`);
+  });
+});
+
+afterAll(() => {
+  const env = { label: LABEL, node: process.version, platform: `${process.platform} ${process.arch}`, cpu: cpus()[0]?.model ?? 'unknown', cpus: cpus().length, sha: process.env.BENCH_SHA ?? 'unset', at: new Date().toISOString() };
+  const assumptions = { tokenEstimate: TOKEN_ESTIMATE, latency: LATENCY_ASSUMPTIONS, quantization: QUANT_ASSUMPTIONS, outputTokens: OUTPUT_TOKENS, reasoningTokens: REASONING_TOKENS, browserOpMs: BROWSER_OP_MS };
+  const out = { env, assumptions, rows, extra };
+  if (process.env.BENCH_OUT) writeFileSync(process.env.BENCH_OUT, `${JSON.stringify(out, null, 2)}\n`);
+});
