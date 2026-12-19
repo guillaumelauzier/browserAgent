@@ -233,6 +233,9 @@ describe('provider budgets (#36)', () => {
   it('rejects an invalid configuration', () => {
     expect(() => planDispatch(emptySchedulerState(), config({ maxParallelPerProject: 0 }), T0)).toThrow(SchedulerError);
     expect(() => planDispatch(emptySchedulerState(), config({}, { windowMs: 0 }), T0)).toThrow(SchedulerError);
+    expect(() => planDispatch(emptySchedulerState(), config({}, {}, { maxConcurrentPerAccount: 1.5 }), T0)).toThrow(SchedulerError);
+    expect(() => planDispatch(emptySchedulerState(), config({}, {}, { maxConcurrentPerAccount: -1 }), T0)).toThrow(SchedulerError);
+    expect(planDispatch(emptySchedulerState(), config({}, {}, { maxConcurrentPerAccount: 2 }), T0).start).toEqual([]);
   });
 });
 
