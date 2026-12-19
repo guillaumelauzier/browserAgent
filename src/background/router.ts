@@ -19,6 +19,7 @@ import { isLoopRequest, routeLoop, type LoopDeps } from './loopRoutes';
 import { isOrchestrationRequest, routeOrchestration, type OrchestrationDeps } from './orchestrationRoutes';
 import { isWorkflowRequest, routeWorkflow, type WorkflowDeps } from './workflowRoutes';
 import { isCrmRequest, routeCrm, type CrmDeps } from './crmRoutes';
+import { redactCrmError } from '../crm/redact';
 import { isMemoryRequest, routeMemory, type MemoryDeps } from './memoryRoutes';
 
 export interface RouterDeps {
@@ -66,7 +67,8 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   }
   if (isCrmRequest(req)) {
     if (!d.crm) throw new AgentError('INVALID_STATE', 'The CRM is not available.', false);
-    return routeCrm(req, d.crm);
+    // Every CRM error reaches the panel redacted (contact data, profile links, spreadsheet IDs).
+    return routeCrm(req, d.crm).catch((e: unknown) => Promise.reject(redactCrmError(e)));
   }
   if (isMemoryRequest(req)) {
     if (!d.memory) throw new AgentError('INVALID_STATE', 'Memory is not available.', false);

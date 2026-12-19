@@ -13,7 +13,8 @@ LinkedIn's terms prohibit scraping, automated access and bulk collection. The re
 - "Open profile" is a plain `<a target="_blank" rel="noopener noreferrer">` link the owner clicks; the extension does not open, focus, read or script the tab ([`guard.ts`](../src/crm/guard.ts)).
 - The extension never clicks or reads "Contact info". The owner types what they see, or pastes text they copied; pasted text only produces suggestions the owner must pick ([`capture.ts`](../src/crm/capture.ts)).
 - No bulk harvesting, no access-control bypass, no LinkedIn API calls. CRM network traffic goes only to the Google Sheets API.
-- Regression tests: [`crm-privacy.test.ts`](../tests/unit/crm-privacy.test.ts) asserts the guard, the shared policy (extract/snapshot/"Contact info" click blocked for the agent) and that no CRM source file uses browser automation, page access or `fetch`.
+- The guard runs at the service boundary: the background builds `CrmService` with the Sheets API base URL, which is checked with `assertCrmApiUrl` (LinkedIn refused as manual-only, any host but `sheets.googleapis.com` refused; the local e2e mock host is accepted only in e2e builds). A failing endpoint disables every CRM network call with `POLICY_BLOCKED`.
+- Regression tests: [`crm-privacy.test.ts`](../tests/unit/crm-privacy.test.ts) asserts the guard, the shared policy (extract/snapshot/"Contact info" click blocked for the agent) and a static scan: no CRM source file (`src/crm/*`, `CrmPage.tsx`, `crmRoutes.ts`, the CRM lines of the background entry point) uses browser automation, page access, `fetch`, `window.open`, `location` redirects or `tabs.create/update`, and no file in `src/` or `extension/` opens, updates or redirects a tab to a LinkedIn URL from code. [`crm-leakage.test.ts`](../tests/unit/crm-leakage.test.ts) covers the runtime endpoint guard.
 
 Google Sheets is used through the existing authorized integration (OAuth scope `spreadsheets`), with RAW value writes and no redirects.
 
@@ -30,13 +31,17 @@ The owner records a processing basis for every capture (`consent`, `legitimate_i
 ## Retention and deletion
 
 - Captures expire after a configurable period (default 90 days, 1–3650) and are purged when the CRM is next opened, or on demand.
-- The owner can delete one contact's local data (queue entry, capture, ICP inputs, formatting ownership) or all CRM data.
+- Retention also reaches every copy of an expired capture's values: they are removed from stored sync jobs (plans, new-row plans, approvals, results, write intents), along with the contact's ICP inputs. ICP inputs of contacts no longer queued are dropped, and sync jobs last touched more than the retention period ago are deleted, except a job whose write is still unconfirmed (it must be reconciled first). Retention is not applied while a sync is running; it runs on the next load.
+- The owner can delete one contact's local data (queue entry, capture, ICP inputs, formatting ownership, and the contact's plans, approvals, results and write-intent rows in every stored sync job) or all CRM data. Deleting a contact is refused while a sync is running (pause it first), because the running sync would save its copy back. A paused job still resumes at the same place.
+- Saving a capture again merges with the earlier one: a field left blank keeps its saved value, a field sent as `null` is removed. The latest save's source, basis, date and expiry apply to the merged record.
 - Deleting local data does not change the spreadsheet; the sheet is the owner's own record.
 
 ## Access controls and local-only settings
 
 - State lives in `chrome.storage.local` under one key (`crm`): never `sync`, never sent anywhere except approved writes to the owner's sheet.
 - The spreadsheet ID stays in the background worker; the side panel only sees the spreadsheet and worksheet titles.
+- Every error a CRM request returns to the side panel goes through `redactCrmError` ([`redact.ts`](../src/crm/redact.ts)): the code, retry flag and numeric details (HTTP status) are kept; emails, phones, profile links, CRM contact IDs, spreadsheet IDs and secrets are masked in the message and text details; nested details are dropped. Google's free-text error bodies can name a range or a value; none of it reaches the panel.
+- Switching to another worksheet clears the review queue, ICP inputs, sync jobs and formatting ownership of the previous one, so nothing previewed, approved or coloured there can be applied to the new worksheet (re-import the queue). Re-selecting the same worksheet keeps everything. A new worksheet created from the page keeps the queue (its contacts become new rows) but not the old jobs or colours. Switching is refused while a write to the current worksheet is unconfirmed (reconcile first) or a sync is running.
 - No contact data, spreadsheet IDs or URLs belong in GitHub, fixtures, issues or logs. Tests use synthetic names and `example.test` domains.
 
 ## Redacted audit
@@ -82,7 +87,7 @@ Implemented in [`worksheet.ts`](../src/crm/worksheet.ts); tested with a fake spr
 
 ## Tests
 
-- Unit: [`crm-review-queue`](../tests/unit/crm-review-queue.test.ts), [`crm-capture`](../tests/unit/crm-capture.test.ts), [`crm-plan`](../tests/unit/crm-plan.test.ts), [`crm-icp`](../tests/unit/crm-icp.test.ts), [`crm-formatting`](../tests/unit/crm-formatting.test.ts), [`crm-privacy`](../tests/unit/crm-privacy.test.ts), [`crm-sheets-client`](../tests/unit/crm-sheets-client.test.ts).
+- Unit: [`crm-lifecycle`](../tests/unit/crm-lifecycle.test.ts) (deletion and retention reach jobs and ICP inputs, worksheet switch, capture merge), [`crm-leakage`](../tests/unit/crm-leakage.test.ts) (synthetic contacts through the whole flow; logs, audit, storage, panel errors and exports scanned; runtime endpoint guard), [`crm-review-queue`](../tests/unit/crm-review-queue.test.ts), [`crm-capture`](../tests/unit/crm-capture.test.ts), [`crm-plan`](../tests/unit/crm-plan.test.ts), [`crm-icp`](../tests/unit/crm-icp.test.ts), [`crm-formatting`](../tests/unit/crm-formatting.test.ts), [`crm-privacy`](../tests/unit/crm-privacy.test.ts), [`crm-sheets-client`](../tests/unit/crm-sheets-client.test.ts).
 - Integration with a fake worksheet: [`crm-sheets.test.ts`](../tests/integration/crm-sheets.test.ts) — duplicates, missing data, moved columns, denied permission (write and read), partial write + restart reconciliation, read-back mismatch, pause/resume, formatting rules and clearing.
 - New rows and new worksheets: [`crm-append.test.ts`](../tests/integration/crm-append.test.ts) — append preview and verification, approvals required, crash between write and acknowledgement (no duplicate), uncertain appends, a contact added concurrently, header drift, denied permission, bounded and partial batches, worksheet creation, name collision, uncertain creation and retry.
 - End-to-end with the real extension and the mock Google API: [`crm.spec.ts`](../tests/e2e/crm.spec.ts).
