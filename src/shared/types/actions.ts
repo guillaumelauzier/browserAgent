@@ -105,6 +105,8 @@ export interface InspectPageAction extends ActionBase {
   include?: InspectPart[];
   maxLinks?: number;
   maxTextLength?: number;
+  /** Read headings, links and text from the page's main content only, when it marks one (#144). */
+  mainOnly?: boolean;
 }
 /**
  * Click at a point in the viewport (CSS pixels), for content without DOM

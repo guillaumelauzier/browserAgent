@@ -137,7 +137,8 @@ export class RecoverySupervisor {
     }
     switch (c.class) {
       case 'permission': {
-        const url = (result.error?.details?.url as string | undefined) ?? 'this site';
+        // The host only: a full address can identify a private page or conversation (#144).
+        const url = siteOf(result.error?.details?.url as string | undefined);
         return out({ kind: 'ask_user', question: c.code === 'PERMISSION_REQUIRED' ? `I need access to ${url}. Grant it with "Allow" at the top of the panel, then answer "done" to continue.` : `${c.message} Answer "done" once it is resolved.` });
       }
       case 'user_decision':
@@ -210,8 +211,22 @@ export function providerEscalation(err: unknown, provider?: { kind?: LocalProvid
     provider_auth: local ? `${local.name} refused the request (see above).` : 'The provider refused the API key.',
     provider_rate_limited: 'The provider is rate limiting requests. Wait, then resume.',
     provider_context_overflow: local ? `The conversation is longer than ${model}'s context window. ${local.contextHint}` : 'The request is longer than the model\'s context window.',
-    provider_invalid_output: local ? `${model} did not produce a usable tool call. Use a model with tool-calling support.` : 'The model did not produce a usable answer.',
+    // This is about these answers, not the model's capability (#144): Test connection checks the capability, and
+    // "Test tool calling" shows what one synthetic tool request returns.
+    provider_invalid_output: local
+      ? `${model} answered without a usable tool call. That is a problem with these answers, not proof that the model lacks tool calling: Settings → Model provider → "Test tool calling" sends one synthetic request and shows what came back.${(err as { details?: { answer?: { callInReasoning?: boolean; finishReason?: string } } } | undefined)?.details?.answer?.callInReasoning ? ' The model wrote its tool call inside its reasoning: set Reasoning to Off.' : (err as { details?: { finishReason?: string } } | undefined)?.details?.finishReason === 'length' ? ' The answer was cut off: set Reasoning to Off, or raise the context size.' : ' Try Reasoning: Off.'}`
+      : 'The model did not produce a usable answer.',
   };
   const extra = hint[c.class];
   return { classification: c, message: `${c.message}${extra ? ` ${extra}` : ''} The task is paused; fix the issue and press Resume.` };
+}
+
+/** The host of a URL for a message to the user, or "this site". */
+function siteOf(url: string | undefined): string {
+  if (!url) return 'this site';
+  try {
+    return new URL(url).host || 'this site';
+  } catch {
+    return 'this site';
+  }
 }

@@ -504,7 +504,7 @@ export type ContentRequest =
   | { channel: 'bia'; type: 'hitTest'; x: number; y: number; expect: ClickAtAction['expect'] }
   | { channel: 'bia'; type: 'perform'; action: PageAction; timeoutMs: number }
   | { channel: 'bia'; type: 'extractText'; target?: ElementTarget; maxLength?: number }
-  | { channel: 'bia'; type: 'inspect'; include: InspectPart[]; maxLinks: number; maxTextLength: number }
+  | { channel: 'bia'; type: 'inspect'; include: InspectPart[]; maxLinks: number; maxTextLength: number; mainOnly?: boolean }
   | { channel: 'bia'; type: 'waitFor'; condition: WaitCondition; timeoutMs: number }
   | { channel: 'bia'; type: 'chatInspect'; platform: ChatPlatformId }
   | { channel: 'bia'; type: 'chatInsert'; platform: ChatPlatformId; text: string }

@@ -316,7 +316,7 @@ export class BrowserController {
       }
       case 'inspectPage': {
         const include = action.include?.length ? [...new Set(action.include)] : DEFAULT_INSPECT_PARTS;
-        const res = await content.request(tab!.id, { type: 'inspect', include, maxLinks: action.maxLinks ?? 100, maxTextLength: action.maxTextLength ?? 6_000 }, timeoutMs);
+        const res = await content.request(tab!.id, { type: 'inspect', include, maxLinks: action.maxLinks ?? 100, maxTextLength: action.maxTextLength ?? 6_000, ...(action.mainOnly && { mainOnly: true }) }, timeoutMs);
         return { verification: NOT_APPLICABLE, result: res };
       }
       case 'waitFor': {

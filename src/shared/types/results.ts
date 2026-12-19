@@ -222,6 +222,8 @@ export interface PageInspection {
   url: string;
   title: string;
   lang?: string;
+  /** Headings, links and text were read from the main content only (#144). */
+  mainOnly?: boolean;
   meta?: { description?: string; canonical?: string; ogTitle?: string; ogDescription?: string; ogSiteName?: string; ogType?: string; robots?: string };
   headings?: { level: number; text: string }[];
   links?: { text: string; href: string; sameOrigin: boolean }[];

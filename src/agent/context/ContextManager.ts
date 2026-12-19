@@ -61,7 +61,7 @@ export function renderContext(ctx: AgentContext): string {
   if (ctx.constraints.length) out.push(`CONSTRAINTS:\n- ${ctx.constraints.join('\n- ')}`);
   out.push(`PLAN:\n${ctx.planOutline}`);
   out.push(`CURRENT STEP (${ctx.stepKind === 'condition' ? 'evaluate a condition' : 'act'}): ${ctx.currentStep}`);
-  if (ctx.readOnly) out.push('READ-ONLY TASK: you may only read the page (inspect_page, extract_text, scroll). Clicking, typing, submitting and navigating are refused.');
+  if (ctx.readOnly) out.push('READ-ONLY TASK: you may only read the page (inspect_page, extract_text, scroll). Clicking, typing, submitting and navigating are refused. Stay on the original request: do not explore other sections, links or conversations, and finish with step_done as soon as the read answers it.');
   if (ctx.notes.length) out.push(`NOTES:\n- ${ctx.notes.join('\n- ')}`);
   // Already rendered and sanitised by renderVerifiedMemory (inside its own untrusted block).
   if (ctx.memory) out.push(ctx.memory);
@@ -77,13 +77,15 @@ export function renderContext(ctx: AgentContext): string {
 
   if (ctx.page) {
     const p = ctx.page;
-    const els = p.elements.slice(0, LIMITS.elements).map(elementLine);
-    const more = p.elements.length - els.length + (p.truncated ?? 0);
+    // A read-only task gets no element list (#144): it cannot use the elements, and a list of menus and sidebar
+    // links only invites exploring them or asking the user about them.
+    const els = ctx.readOnly ? [] : p.elements.slice(0, LIMITS.elements).map(elementLine);
+    const more = ctx.readOnly ? 0 : p.elements.length - els.length + (p.truncated ?? 0);
     const page = [
       `URL: ${p.url}`,
       `Title: ${p.title}`,
       p.headings.length ? `Headings: ${p.headings.slice(0, 15).join(' | ')}` : '',
-      `Interactive elements (visible first):`,
+      ctx.readOnly ? '(Element list omitted: read-only task. Use the page read below.)' : `Interactive elements (visible first):`,
       ...els,
       more > 0 ? `(+${more} more elements not shown; scroll or use extract_text)` : '',
       ...frameLines(p.frames),

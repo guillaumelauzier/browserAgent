@@ -53,8 +53,12 @@ function linkLabel(a: HTMLAnchorElement): string {
   return clip(collapse(label), 160);
 }
 
-export function inspectDocument(doc: Document, opts: { include: readonly InspectPart[]; maxLinks: number; maxTextLength: number }): PageInspection {
+export function inspectDocument(doc: Document, opts: { include: readonly InspectPart[]; maxLinks: number; maxTextLength: number; mainOnly?: boolean }): PageInspection {
   const include = new Set(opts.include);
+  // mainOnly (#144): headings, links and text come from the page's main content when it marks one, so navigation
+  // sidebars (for example a list of other conversations) are not read as part of "this page".
+  const main = opts.mainOnly ? doc.querySelector<HTMLElement>('main, [role="main"]') : null;
+  const root: ParentNode = main ?? doc;
   const url = safeLinkHref(doc.location?.href ?? '', 'http://invalid/') ?? doc.location?.href ?? '';
   const out: PageInspection = { url, title: clip(collapse(doc.title ?? ''), 300) };
   const lang = doc.documentElement?.getAttribute('lang')?.trim();
@@ -79,7 +83,7 @@ export function inspectDocument(doc: Document, opts: { include: readonly Inspect
 
   if (include.has('headings')) {
     const headings: { level: number; text: string }[] = [];
-    for (const h of Array.from(doc.querySelectorAll('h1, h2, h3, h4, h5, h6'))) {
+    for (const h of Array.from(root.querySelectorAll('h1, h2, h3, h4, h5, h6'))) {
       if (headings.length >= MAX_HEADINGS) break;
       if (!isVisible(h)) continue;
       const text = clip(collapse((h as HTMLElement).innerText ?? h.textContent ?? ''), 200);
@@ -94,7 +98,7 @@ export function inspectDocument(doc: Document, opts: { include: readonly Inspect
     const seen = new Set<string>();
     const links: NonNullable<PageInspection['links']> = [];
     let omitted = 0;
-    for (const a of Array.from(doc.querySelectorAll<HTMLAnchorElement>('a[href]'))) {
+    for (const a of Array.from(root.querySelectorAll<HTMLAnchorElement>('a[href]'))) {
       const href = safeLinkHref(a.getAttribute('href') ?? '', doc.baseURI);
       const text = linkLabel(a);
       if (!href || !text || !isVisible(a)) {
@@ -122,10 +126,12 @@ export function inspectDocument(doc: Document, opts: { include: readonly Inspect
 
   if (include.has('text')) {
     const limit = Math.max(1, Math.min(opts.maxTextLength, TEXT_CAP));
-    const raw = doc.body ? ((doc.body as HTMLElement).innerText ?? doc.body.textContent ?? '') : '';
+    const textRoot = main ?? doc.body;
+    const raw = textRoot ? ((textRoot as HTMLElement).innerText ?? textRoot.textContent ?? '') : '';
     const text = raw.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     out.text = text.slice(0, limit);
     out.textTruncated = text.length > limit;
   }
+  if (main) out.mainOnly = true;
   return out;
 }

@@ -98,7 +98,7 @@ describe('ErrorRecoveryManager', () => {
   it('sends targeting problems back to the model and permission/approval problems to the user', () => {
     expect(r.decide(fail(click, 'STALE_REF'), s())).toMatchObject({ kind: 'reselect' });
     expect(r.decide(fail(click, 'AMBIGUOUS_TARGET'), s())).toMatchObject({ kind: 'reselect' });
-    expect(r.decide(fail(click, 'PERMISSION_REQUIRED', false, { url: 'https://a.test' }), s())).toMatchObject({ kind: 'ask_user', question: expect.stringContaining('https://a.test') });
+    expect(r.decide(fail(click, 'PERMISSION_REQUIRED', false, { url: 'https://a.test' }), s())).toMatchObject({ kind: 'ask_user', question: expect.stringMatching(/access to a\.test\./) });
     expect(r.decide(fail(click, 'APPROVAL_REJECTED'), s())).toMatchObject({ kind: 'ask_user' });
   });
 

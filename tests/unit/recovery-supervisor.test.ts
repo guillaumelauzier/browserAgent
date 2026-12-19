@@ -132,7 +132,7 @@ describe('RecoverySupervisor (M8)', () => {
 
   it('tier 3: permission, user rejection, budget and repeated failure go to the user', () => {
     const l: RecoveryLedger = { replans: 0 };
-    expect(sup.afterResult(fail(click, 'PERMISSION_REQUIRED', false, { url: 'https://a.test' }), step(), l).decision).toMatchObject({ kind: 'ask_user', question: expect.stringContaining('https://a.test') });
+    expect(sup.afterResult(fail(click, 'PERMISSION_REQUIRED', false, { url: 'https://a.test' }), step(), l).decision).toMatchObject({ kind: 'ask_user', question: expect.stringMatching(/access to a\.test\./) });
     expect(sup.afterResult(fail(click, 'APPROVAL_REJECTED'), step(), l).decision).toMatchObject({ kind: 'ask_user' });
     expect(sup.afterResult(fail(click, 'BUDGET_EXCEEDED'), step(), l).decision).toMatchObject({ kind: 'ask_user' });
     expect(sup.afterResult(fail(nav, 'TIMEOUT', true), step({ consecutiveFailures: 4 }), l).decision).toMatchObject({ kind: 'ask_user' });

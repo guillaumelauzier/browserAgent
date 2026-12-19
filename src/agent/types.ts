@@ -311,7 +311,7 @@ export interface TaskRecord {
   /** Latency, token and retry figures (#144). */
   metrics?: TaskMetrics;
   /** Set when the plan was built without a model for a common read-only request (#144). */
-  fastPath?: { intent: import('./readOnly').FastPathIntent; needsModel: boolean };
+  fastPath?: { intent: import('./readOnly').FastPathIntent | 'page_read'; needsModel: boolean };
   /** Plans revised automatically after a step could not be completed (bounded, #144). */
   replans?: number;
   /** Set by code for a helper of a read-only coordinator: the task stays read-only whatever its interpretation (#144). */
