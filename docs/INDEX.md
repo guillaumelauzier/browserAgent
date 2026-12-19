@@ -80,5 +80,6 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | Document | Audience | Status | Owner |
 |---|---|---|---|
 | [Real-service certification](REAL-SERVICE-CERTIFICATION.md) | Owner, reviewers | NOT EXECUTED | Repository owner |
+| [Live evidence template (Google OAuth)](templates/live-evidence-template.md) | Owner | Fill-in template; no evidence recorded | Repository owner |
 | [Release certification](RELEASE-CERTIFICATION.md) | Owner, reviewers | NOT CERTIFIED | Repository owner |
 | [Production certification report](PRODUCTION-CERTIFICATION.md) | Owner, reviewers | Historical (2026-12-19, main `f58c35d`): gate results, capability matrix, open live gates, owner-only settings; NOT CERTIFIED FOR PRODUCTION RELEASE | Repository owner |
