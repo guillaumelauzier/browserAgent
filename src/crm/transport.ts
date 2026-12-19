@@ -3,9 +3,10 @@
  * extension uses the existing authorized SheetsClient (RAW value writes,
  * redirect-free, timeouts). No other network access.
  */
-import type { SheetsClient } from '../integrations/google-sheets/SheetsClient';
+import type { GridCell, SheetInfo, SheetsClient } from '../integrations/google-sheets/SheetsClient';
 import { columnLetter, quoteSheet } from '../integrations/table/a1';
 import { AgentError } from '../shared/types/results';
+import { pickProfileLink } from './profileUrl';
 import type { SheetCell } from './types';
 
 export interface CrmSheetRef {
@@ -71,27 +72,70 @@ export function sheetsClientWorkbook(client: SheetsClient, spreadsheetId: string
 
 export const padCells = (row: readonly SheetCell[] | undefined, n: number): SheetCell[] => Array.from({ length: n }, (_, i) => row?.[i] ?? { value: '' });
 
+/** A grid cell as the CRM sees it: the profile link chosen among the cell's links. */
+function toSheetCell(g: GridCell): SheetCell {
+  const link = pickProfileLink(g.links) ?? g.link;
+  const cell: SheetCell & { formula?: true } = { value: g.value };
+  if (link) cell.link = link;
+  if (g.formula) cell.formula = true;
+  if (g.background) cell.background = g.background;
+  return cell;
+}
+
+/**
+ * The CRM transport over the authorized SheetsClient (#76).
+ *
+ * - Ranges are addressed by the worksheet's *current* title, resolved from
+ *   its sheetId, so a worksheet the owner renamed keeps working.
+ * - Reads are clamped to the worksheet's grid (gridProperties): Google
+ *   rejects ranges past the last row or column; cells outside the grid are
+ *   returned empty.
+ */
 export function sheetsClientTransport(client: SheetsClient, ref: CrmSheetRef): CrmSheetsTransport {
-  const range = (a: number, b: number, lastCol: number) => `${quoteSheet(ref.sheetTitle)}!A${a}:${columnLetter(lastCol)}${b}`;
+  let known: SheetInfo | undefined;
+  const resolve = async (): Promise<SheetInfo> => {
+    const sheet = (await client.getSpreadsheet(ref.spreadsheetId)).sheets.find((s) => s.sheetId === ref.sheetId);
+    if (!sheet) throw new AgentError('NOT_FOUND', 'The CRM worksheet no longer exists in this spreadsheet. Choose the worksheet again.', false, { status: 404, kind: 'not_found' });
+    known = sheet;
+    return sheet;
+  };
+  const write = (title: string, cells: readonly CellValueWrite[]) =>
+    client.batchUpdate(
+      ref.spreadsheetId,
+      cells.map((c) => ({ range: `${quoteSheet(title)}!${columnLetter(c.col)}${c.row}`, values: [[c.value]] })),
+    );
   return {
     sheetId: ref.sheetId,
     async readRows(fromRow, toRow, lastCol) {
-      const grid = await client.getGridData(ref.spreadsheetId, range(fromRow, toRow, lastCol));
-      return Array.from({ length: toRow - fromRow + 1 }, (_, i) => padCells(grid[i], lastCol));
+      const n = toRow - fromRow + 1;
+      const sheet = await resolve();
+      // rowCount/columnCount 0 means Google sent no grid size: do not clamp.
+      const maxRow = sheet.rowCount > 0 ? Math.min(toRow, sheet.rowCount) : toRow;
+      const maxCol = sheet.columnCount > 0 ? Math.min(lastCol, sheet.columnCount) : lastCol;
+      if (n <= 0 || fromRow > maxRow || maxCol < 1) return Array.from({ length: Math.max(0, n) }, () => padCells(undefined, lastCol));
+      const grid = await client.getGridData(ref.spreadsheetId, `${quoteSheet(sheet.title)}!A${fromRow}:${columnLetter(maxCol)}${maxRow}`);
+      return Array.from({ length: n }, (_, i) => padCells(grid[i]?.map(toSheetCell), lastCol));
     },
     async writeValues(cells) {
       if (!cells.length) return;
-      await client.batchUpdate(
-        ref.spreadsheetId,
-        cells.map((c) => ({ range: `${quoteSheet(ref.sheetTitle)}!${columnLetter(c.col)}${c.row}`, values: [[c.value]] })),
-      );
+      const title = (known ?? (await resolve())).title;
+      try {
+        await write(title, cells);
+      } catch (e) {
+        // A 400 is a refusal (values:batchUpdate is all-or-nothing), so writing again
+        // is safe, but only when the cause is a rename we can now follow.
+        if (!(e instanceof AgentError) || e.details?.status !== 400 || e.details?.kind === 'protected_range') throw e;
+        const current = await resolve();
+        if (current.title === title) throw e;
+        await write(current.title, cells);
+      }
     },
     format: (requests) => client.batchUpdateSpreadsheet(ref.spreadsheetId, [...requests]),
     async ensureRows(lastRow) {
-      const sheet = (await client.getSpreadsheet(ref.spreadsheetId)).sheets.find((s) => s.sheetId === ref.sheetId);
-      if (!sheet) throw new AgentError('NOT_FOUND', 'The worksheet no longer exists.', false, { status: 404 });
+      const sheet = await resolve();
       if (sheet.rowCount >= lastRow) return;
       await client.batchUpdateSpreadsheet(ref.spreadsheetId, [{ appendDimension: { sheetId: ref.sheetId, dimension: 'ROWS', length: lastRow - sheet.rowCount } }]);
+      known = { ...sheet, rowCount: lastRow };
     },
   };
 }
@@ -105,7 +149,14 @@ export type FailureKind = 'permission_denied' | 'rate_limited' | 'not_found' | '
  */
 export function classifyFailure(e: unknown): { kind: FailureKind; definite: boolean } {
   const status = e instanceof AgentError ? Number(e.details?.status) : NaN;
+  const diag = e instanceof AgentError ? e.details?.kind : undefined;
   if (e instanceof AgentError && e.code === 'AUTH_REQUIRED') return { kind: 'auth_required', definite: true };
+  // The client's diagnostic (SheetsClient, #76) first: a protected range or a disabled API is a refusal
+  // whatever the status, and a 403 quota or rate limit means "wait", not "no access".
+  if (status >= 400 && status < 500) {
+    if (diag === 'protected_range' || diag === 'permission_denied' || diag === 'api_disabled') return { kind: 'permission_denied', definite: true };
+    if (diag === 'quota' || diag === 'rate_limit') return { kind: 'rate_limited', definite: true };
+  }
   if (status === 403) return { kind: 'permission_denied', definite: true };
   if (status === 429) return { kind: 'rate_limited', definite: true };
   if (status === 404) return { kind: 'not_found', definite: true };

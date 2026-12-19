@@ -40,7 +40,7 @@ export async function routeData(req: DataRequest, d: DataDeps): Promise<UiRespon
     case 'sheetsOpen': {
       const parsed = parseSpreadsheetUrl(req.url);
       if (!parsed) throw new AgentError('INVALID_ACTION', 'Paste a Google Sheets link (docs.google.com/spreadsheets/d/…).');
-      return d.sheets.getSpreadsheet(parsed.spreadsheetId);
+      return d.sheets.getSpreadsheet(parsed.spreadsheetId, parsed.gid === undefined ? {} : { gid: parsed.gid });
     }
     case 'sheetsList':
       return d.sheets.listSpreadsheets(req.query);

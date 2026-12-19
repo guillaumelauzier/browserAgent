@@ -2,6 +2,7 @@ import { AgentError } from '../../shared/types/results';
 import { isRedirect } from '../../security/credentials';
 import { createLogger } from '../../shared/logging/logger';
 import { SCOPES } from './GoogleAuth';
+import { diagnoseSheetsError, type SheetsDiagnosticKind } from './oauthVerification';
 import { columnLetter, quoteSheet, rowRange } from '../table/a1';
 import { MAX_TABLE_COLS, pad, type CellWrite, type TableSource, type TableSourceRef } from '../table/types';
 
@@ -26,12 +27,23 @@ export interface SpreadsheetInfo {
   spreadsheetId: string;
   title: string;
   sheets: SheetInfo[];
+  /** The worksheet named by the `gid` of the pasted link, when it exists (preselect it). */
+  linkedSheetId?: number;
 }
 
-/** One cell with its text, hyperlink target and background (0..1 RGB). */
+/** One cell with its text, hyperlink target(s) and background (0..1 RGB). */
 export interface GridCell {
   value: string;
+  /** The first link target of the cell (see `links`). */
   link?: string;
+  /**
+   * Every link target in the cell, in order: the cell hyperlink, rich-text
+   * runs, smart chips, then a cell-wide text-format link. Google leaves
+   * `hyperlink` empty when a cell holds several links (#76).
+   */
+  links?: string[];
+  /** The cell holds a formula (its displayed value may be empty). */
+  formula?: true;
   background?: { red: number; green: number; blue: number };
 }
 
@@ -44,33 +56,61 @@ export interface DriveFile {
 export const GOOGLE_ENDPOINTS = { sheets: 'https://sheets.googleapis.com/v4', drive: 'https://www.googleapis.com/drive/v3' };
 
 const RETRY = new Set([429, 500, 502, 503, 504]);
+/** A Retry-After longer than this is reported to the owner instead of waited out. */
+const MAX_RETRY_WAIT_MS = 30_000;
+
+export interface SheetsClientOptions {
+  timeoutMs?: number;
+  /** Retries of idempotent reads (GET) on network errors, 429 and 5xx. Default 3. */
+  retries?: number;
+  /**
+   * Retries of writes (POST). Defaults to `retries`. The CRM sets 0: an
+   * uncertain write is reconciled by reading back, never resent (#76).
+   */
+  writeRetries?: number;
+  sleep?: (ms: number) => Promise<void>;
+  now?: () => number;
+}
 
 /**
  * Google Sheets REST v4 (and Drive v3 for listing). Every request has a
- * timeout. 429/5xx are retried with backoff; a 401 drops the cached token
- * and retries once. Values are written with valueInputOption=RAW so text
- * from web pages is never evaluated as a formula.
+ * timeout. 429/5xx are retried with backoff (honouring a short Retry-After);
+ * a 401 drops the cached token and retries once. Values are written with
+ * valueInputOption=RAW so text from web pages is never evaluated as a
+ * formula. Errors carry a stable, redacted diagnostic in `details.kind`;
+ * Google's free text never reaches the message (#76).
  */
 export class SheetsClient {
   constructor(
     private readonly auth: TokenSource,
     private readonly fetchFn: FetchFn = (i, init) => fetch(i, init),
     private readonly endpoints = GOOGLE_ENDPOINTS,
-    private readonly opts: { timeoutMs?: number; retries?: number; sleep?: (ms: number) => Promise<void> } = {},
+    private readonly opts: SheetsClientOptions = {},
   ) {}
 
+  private async token(scopes: string[]): Promise<string> {
+    try {
+      return await this.auth.getToken(scopes, false);
+    } catch (e) {
+      if (e instanceof AgentError && e.code === 'AUTH_REQUIRED') throw new AgentError(e.code, e.message, e.retryable, { ...e.details, kind: 'not_signed_in' satisfies SheetsDiagnosticKind });
+      throw e;
+    }
+  }
+
   private async request<T>(url: string, init: { method?: string; body?: unknown } = {}, scopes: string[] = [SCOPES.sheets]): Promise<T> {
-    const retries = this.opts.retries ?? 3;
+    const method = init.method ?? 'GET';
+    const readRetries = this.opts.retries ?? 3;
+    const retries = method === 'GET' ? readRetries : (this.opts.writeRetries ?? readRetries);
     const sleep = this.opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     let authRetried = false;
     for (let attempt = 0; ; attempt++) {
-      const token = await this.auth.getToken(scopes, false);
+      const token = await this.token(scopes);
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), this.opts.timeoutMs ?? 20_000);
       let res: Response;
       try {
         res = await this.fetchFn(url, {
-          method: init.method ?? 'GET',
+          method,
           headers: { authorization: `Bearer ${token}`, ...(init.body !== undefined && { 'content-type': 'application/json' }) },
           ...(init.body !== undefined && { body: JSON.stringify(init.body) }),
           signal: ctrl.signal,
@@ -82,7 +122,8 @@ export class SheetsClient {
           await sleep(backoff(attempt));
           continue;
         }
-        throw new AgentError(ctrl.signal.aborted ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', ctrl.signal.aborted ? 'Google Sheets did not respond in time.' : `Cannot reach Google: ${e instanceof Error ? e.message : String(e)}`, true);
+        const kind: SheetsDiagnosticKind = 'unavailable';
+        throw new AgentError(ctrl.signal.aborted ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', ctrl.signal.aborted ? 'Google Sheets did not respond in time.' : 'Cannot reach Google. Check the connection and try again.', true, { kind });
       } finally {
         clearTimeout(timer);
       }
@@ -93,35 +134,36 @@ export class SheetsClient {
         await this.auth.invalidate(token);
         continue;
       }
-      if (RETRY.has(res.status) && attempt < retries) {
-        const ra = Number(res.headers.get('retry-after'));
-        await sleep(Number.isFinite(ra) && ra > 0 ? Math.min(ra * 1000, 30_000) : backoff(attempt));
+      const retryAfterMs = parseRetryAfter(res.headers.get('retry-after'), (this.opts.now ?? Date.now)());
+      if (RETRY.has(res.status) && attempt < retries && (retryAfterMs === undefined || retryAfterMs <= MAX_RETRY_WAIT_MS)) {
+        await sleep(retryAfterMs ?? backoff(attempt));
         continue;
       }
-      const message = await errorMessage(res);
-      log.warn('google api error', { status: res.status });
-      if (res.status === 401) throw new AgentError('AUTH_REQUIRED', 'Google rejected the sign-in. Reconnect Google (Data tab).', true);
-      if (res.status === 403) throw new AgentError('DATA_SOURCE_ERROR', `Google denied access: ${message}`, false, { status: 403 });
-      if (res.status === 404) throw new AgentError('NOT_FOUND', 'Spreadsheet not found, or you do not have access to it.', false, { status: 404 });
-      throw new AgentError('DATA_SOURCE_ERROR', `Google Sheets error ${res.status}: ${message}`, RETRY.has(res.status), { status: res.status });
+      const retryAfterSec = retryAfterMs === undefined ? undefined : Math.ceil(retryAfterMs / 1000);
+      const diag = diagnoseSheetsError(res.status, await errorBody(res), retryAfterSec);
+      log.warn('google api error', { status: res.status, kind: diag.kind });
+      const details = { status: res.status, kind: diag.kind, ...(diag.reason && { reason: diag.reason }), ...(retryAfterSec !== undefined && { retryAfterSec }) };
+      if (diag.kind === 'auth_revoked' || diag.kind === 'scope_insufficient') throw new AgentError('AUTH_REQUIRED', diag.message, true, details);
+      if (diag.kind === 'not_found') throw new AgentError('NOT_FOUND', diag.message, false, details);
+      const transient = RETRY.has(res.status) || diag.kind === 'rate_limit' || diag.kind === 'quota';
+      throw new AgentError('DATA_SOURCE_ERROR', diag.message, transient, details);
     }
   }
 
-  async getSpreadsheet(spreadsheetId: string): Promise<SpreadsheetInfo> {
+  /** Spreadsheet metadata. `gid` (from a pasted link) sets `linkedSheetId` when that worksheet exists. */
+  async getSpreadsheet(spreadsheetId: string, opts: { gid?: number } = {}): Promise<SpreadsheetInfo> {
     const fields = 'spreadsheetId,properties.title,sheets.properties(sheetId,title,index,gridProperties(rowCount,columnCount))';
     type Raw = { spreadsheetId: string; properties?: { title?: string }; sheets?: { properties?: { sheetId?: number; title?: string; index?: number; gridProperties?: { rowCount?: number; columnCount?: number } } }[] };
     const r = await this.request<Raw>(`${this.endpoints.sheets}/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=${encodeURIComponent(fields)}`);
-    return {
-      spreadsheetId: r.spreadsheetId,
-      title: r.properties?.title ?? 'Untitled spreadsheet',
-      sheets: (r.sheets ?? []).map((s, i) => ({
+    const sheets = (r.sheets ?? []).map((s, i) => ({
         sheetId: s.properties?.sheetId ?? 0,
         title: s.properties?.title ?? `Sheet${i + 1}`,
         index: s.properties?.index ?? i,
         rowCount: s.properties?.gridProperties?.rowCount ?? 0,
         columnCount: s.properties?.gridProperties?.columnCount ?? 0,
-      })),
-    };
+      }));
+    const linked = opts.gid !== undefined && sheets.some((s) => s.sheetId === opts.gid);
+    return { spreadsheetId: r.spreadsheetId, title: r.properties?.title ?? 'Untitled spreadsheet', sheets, ...(linked && { linkedSheetId: opts.gid }) };
   }
 
   async getValues(spreadsheetId: string, range: string): Promise<string[][]> {
@@ -140,24 +182,42 @@ export class SheetsClient {
   }
 
   /**
-   * Cells of one range with their displayed text, hyperlink target (link
-   * cells, HYPERLINK formulas and rich-text links) and background colour
-   * (CRM review queue and formatting, #71/#76). Read-only.
+   * Cells of one range with their displayed text, link targets (link
+   * cells, HYPERLINK formulas, rich-text links, smart chips), whether they
+   * hold a formula, and background colour (CRM review queue and
+   * formatting, #71/#76). Read-only. The range must lie inside the grid.
    */
   async getGridData(spreadsheetId: string, range: string): Promise<GridCell[][]> {
-    const fields = 'sheets.data(startRow,rowData.values(formattedValue,hyperlink,textFormatRuns.format.link.uri,userEnteredFormat.backgroundColor))';
-    type RawCell = { formattedValue?: string; hyperlink?: string; textFormatRuns?: { format?: { link?: { uri?: string } } }[]; userEnteredFormat?: { backgroundColor?: { red?: number; green?: number; blue?: number } } };
+    const fields =
+      'sheets.data(startRow,rowData.values(formattedValue,hyperlink,userEnteredValue.formulaValue,textFormatRuns.format.link.uri,chipRuns.chip.richLinkProperties.uri,userEnteredFormat(backgroundColor,backgroundColorStyle.rgbColor,textFormat.link.uri)))';
+    type Rgb = { red?: number; green?: number; blue?: number };
+    type RawCell = {
+      formattedValue?: string;
+      hyperlink?: string;
+      userEnteredValue?: { formulaValue?: string };
+      textFormatRuns?: { format?: { link?: { uri?: string } } }[];
+      chipRuns?: { chip?: { richLinkProperties?: { uri?: string } } }[];
+      userEnteredFormat?: { backgroundColor?: Rgb; backgroundColorStyle?: { rgbColor?: Rgb }; textFormat?: { link?: { uri?: string } } };
+    };
     type Raw = { sheets?: { data?: { rowData?: { values?: RawCell[] }[] }[] }[] };
     const p = new URLSearchParams({ ranges: range, includeGridData: 'true', fields });
     const r = await this.request<Raw>(`${this.endpoints.sheets}/spreadsheets/${encodeURIComponent(spreadsheetId)}?${p.toString()}`);
     const rows = r.sheets?.[0]?.data?.[0]?.rowData ?? [];
     return rows.map((row) =>
       (row.values ?? []).map((c): GridCell => {
-        const link = c.hyperlink ?? c.textFormatRuns?.find((t) => t.format?.link?.uri)?.format?.link?.uri;
-        const bg = c.userEnteredFormat?.backgroundColor;
+        const links = [
+          ...new Set(
+            [c.hyperlink, ...(c.textFormatRuns ?? []).map((t) => t.format?.link?.uri), ...(c.chipRuns ?? []).map((t) => t.chip?.richLinkProperties?.uri), c.userEnteredFormat?.textFormat?.link?.uri].filter(
+              (u): u is string => typeof u === 'string' && u.length > 0,
+            ),
+          ),
+        ];
+        // backgroundColorStyle supersedes the deprecated backgroundColor when both are set.
+        const bg = c.userEnteredFormat?.backgroundColorStyle?.rgbColor ?? c.userEnteredFormat?.backgroundColor;
         return {
           value: c.formattedValue ?? '',
-          ...(link && { link }),
+          ...(links.length > 0 && { link: links[0], links }),
+          ...(typeof c.userEnteredValue?.formulaValue === 'string' && { formula: true as const }),
           ...(bg && { background: { red: bg.red ?? 0, green: bg.green ?? 0, blue: bg.blue ?? 0 } }),
         };
       }),
@@ -185,15 +245,23 @@ function backoff(attempt: number): number {
   return Math.min(500 * 2 ** attempt, 8_000);
 }
 
-async function errorMessage(res: Response): Promise<string> {
+/** The parsed JSON error body (classification only; its free text is never shown or logged). */
+async function errorBody(res: Response): Promise<unknown> {
   const text = await res.text().catch(() => '');
   try {
-    const j = JSON.parse(text) as { error?: { message?: string } };
-    if (j.error?.message) return j.error.message.slice(0, 300);
+    return JSON.parse(text) as unknown;
   } catch {
-    /* not JSON */
+    return undefined;
   }
-  return text.slice(0, 300) || res.statusText;
+}
+
+/** Retry-After as milliseconds: delay-seconds or an HTTP date. Undefined when absent or unparsable. */
+export function parseRetryAfter(header: string | null, now: number): number | undefined {
+  const h = header?.trim();
+  if (!h) return undefined;
+  if (/^\d+$/.test(h)) return Number(h) * 1000;
+  const at = Date.parse(h);
+  return Number.isFinite(at) ? Math.max(0, at - now) : undefined;
 }
 
 /** A worksheet as a TableSource. Re-resolves the sheet title by id if the sheet was renamed. */
