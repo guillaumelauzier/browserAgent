@@ -28,8 +28,9 @@ export function checkInvariants(sim: MultiAgentSimulation): string[] {
       // 2. Cancellation cascades: nothing runs under a finished parent.
       if (terminal(parent) && !terminal(a)) v.push(`${a.id}: still ${a.status} under ${parent.status} parent ${parent.id}`);
       // 3. Failure propagates through `fail` parents.
-      if (a.status === 'failed' && parent.onChildFailure === 'fail' && parent.status !== 'failed') {
-        v.push(`${a.id}: failed but parent ${parent.id} (onChildFailure=fail) is ${parent.status}`);
+      const policy = a.failurePolicy ?? parent.onChildFailure;
+      if (a.status === 'failed' && policy === 'fail' && parent.status !== 'failed') {
+        v.push(`${a.id}: failed but parent ${parent.id} (failure policy fail) is ${parent.status}`);
       }
     } else if (a.parentId !== undefined) {
       v.push(`${a.id}: parent ${a.parentId} does not exist`);
@@ -77,5 +78,33 @@ export function checkInvariants(sim: MultiAgentSimulation): string[] {
       if (!ok) v.push(`${resource}: holder ${holder.id} was not granted it`);
     }
   }
+  // 7. Role limits (ADR-014 D1/D3): resource count and one live exclusive holder per resource.
+  const exclusiveHolders = new Map<string, string>();
+  for (const a of nodes) {
+    const role = sim.role(a.roleId);
+    if (!role) {
+      v.push(`${a.id}: unknown role ${a.roleId}`);
+      continue;
+    }
+    if (role.maxResources !== undefined && a.grant.resources.length > role.maxResources) v.push(`${a.id}: ${a.grant.resources.length} resources exceed role ${role.id} limit ${role.maxResources}`);
+    if (!role.exclusiveResources || terminal(a)) continue;
+    for (const r of a.grant.resources) {
+      const other = exclusiveHolders.get(r);
+      if (other) v.push(`${r}: held by exclusive agents ${other} and ${a.id}`);
+      else exclusiveHolders.set(r, a.id);
+    }
+  }
+
+  // 8. Uncertain commands: their live agents stay paused, and no fence newer
+  //    than the uncertain one is issued for a quarantined resource.
+  for (const [seq, rec] of sim.uncertain) {
+    if (rec.seq !== seq) v.push(`uncertain record key ${seq} != ${rec.seq}`);
+    for (const id of rec.agents) if (sim.agents.get(id)?.status === 'running') v.push(`${id}: running with unresolved uncertain command #${seq}`);
+    for (const r of rec.resources) {
+      if (sim.quarantine.get(r) === undefined) v.push(`${r}: not quarantined despite uncertain command #${seq}`);
+      if ((sim.leases.fences.get(r) ?? 0) !== rec.fences[r]) v.push(`${r}: fence moved from ${rec.fences[r]} to ${sim.leases.fences.get(r)} while #${seq} is uncertain`);
+    }
+  }
+  for (const [r, seq] of sim.quarantine) if (!sim.uncertain.has(seq)) v.push(`${r}: quarantined by resolved or unknown command #${seq}`);
   return v;
 }

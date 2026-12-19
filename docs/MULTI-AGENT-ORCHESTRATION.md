@@ -1,6 +1,6 @@
 # Multi-agent orchestration (M10, design)
 
-Status: **accepted design (ADR-014) with an executable contract model; not yet wired into the runtime.** Issue #11. Nothing here is wired into the extension runtime: the background worker, side panel, research loop and workflow engine are unchanged. The typed contracts and a deterministic in-memory simulation live in `src/agent/multi/` and are covered by `tests/unit/multi-agent-orchestration.test.ts`. Rollout needs the gates in [Rollout gates](#rollout-gates); gate 1 (ADR-014) is accepted.
+Status: **accepted design (ADR-014) with an executable contract model and durable delegation records; not yet wired into the runtime.** Issue #11. Nothing here is wired into the extension runtime: the background worker, side panel, research loop and workflow engine are unchanged. The typed contracts, the ADR-014 defaults, a deterministic in-memory simulation and its durable write-ahead log live in `src/agent/multi/` and are covered by `tests/unit/multi-agent-orchestration.test.ts` and `tests/unit/multi-agent-durable-delegation.test.ts`. Rollout needs the gates in [Rollout gates](#rollout-gates); gates 1 (ADR-014) and 2 (durable records and restart reconciliation) are done.
 
 Read with [architecture](ARCHITECTURE.md), [AI architecture](AI-ARCHITECTURE.md), [security](SECURITY.md), [workflows](WORKFLOWS.md), [research orchestration](RESEARCH-ORCHESTRATION.md) and the [M7 integration contract](M7-INTEGRATION-CONTRACT.md).
 
@@ -41,7 +41,23 @@ An **AgentRole** is a named upper bound (`grant`) plus a child-failure policy. A
 
 `checkDelegatedGrant(parent, child)` validates the child grant structurally, then reports **every** axis the child would expand (refusal `PERMISSION_EXPANSION`). The role then narrows the accepted grant further (`intersectGrants`). The root grant is what the user granted for the task, capped by the root role. No path can produce a grant wider than the parent's; the tree-wide oracle `checkInvariants` verifies this transitively.
 
-Proposed initial roles (fixtures only, not shipped): coordinator (delegates, reads), reader (read-only extraction on granted tabs and sites), writer (one leased external resource, e.g. a sheet range), researcher (one leased conversation, M7).
+### ADR-014 defaults (D1–D6)
+
+`src/agent/multi/defaults.ts` encodes the accepted decisions as constants. `adr014Roles(scope)` cuts the four roles from what the user granted for the task (`TaskScope`), so no role holds anything the user did not grant, and none holds `spend`.
+
+| Role | Grant (upper bound) | Own use | If it fails as a child (D2) | Priority (D5) |
+|---|---|---|---|---|
+| coordinator | the task scope; `maxDelegationDepth` 2, `maxChildren` 3 | read tools and `read` only (`self`); it holds write tools and effects only to delegate them | parent's policy (`escalate`) | 0 |
+| reader | read tools, `read`, scope tabs and sites, no resources | whole grant | `escalate`; `fail` when delegated with `required: true` | 1 |
+| writer | read and write tools, `read`/`browser.write`/`external.write`, non-`conv` resources; at most `supervised` | whole grant; at most **one** resource, and one live writer per resource (`exclusiveResources`) | `escalate` | 3 |
+| researcher | as writer, `conv:` resources only; at most `supervised` | at most one conversation, one live researcher per conversation | `escalate` | 2 |
+
+- D3: `ADR014_LIMITS` = depth 2 below the root, 3 children, 1 writer per resource. A sub-coordinator at depth 1 can delegate one more level.
+- D4: `ADR014_LEASE_TTL_MS` = tab 60 000 ms, sheet 120 000 ms (maximum TTL per acquisition, renewable under the same fence). `conv` is absent, so conversation leases are refused (`NOT_GRANTED`) until the M7 per-conversation lease (#36) defines them.
+- D5: a role with `priority` overrides the priority in any lease request; ties break on depth, then id. A model or page cannot raise priority.
+- D6: `ADR014_BUDGET_DIMENSIONS` = `actions`, `modelCalls`, `activeMs`.
+
+The simulation enforces the new role fields (`self`, `asChild`, `maxResources`, `exclusiveResources`, `priority`) and the TTL table (`SimulationOptions.leaseTtlMs`); `checkInvariants` also checks resource counts and exclusive holders.
 
 ## Delegation graph
 
@@ -85,7 +101,21 @@ In a runtime, an uncertain external write after lease expiry follows the existin
 
 ## Determinism, durability and replay
 
-Every command is validated by deterministic code, never by a model. The simulation appends each command to its log **before** applying it and records the outcome after (write-ahead, like workflow checkpoints). A refused command changes no state. `MultiAgentSimulation.replay(roles, log)` rebuilds identical agents, leases and events and throws if any recorded outcome diverges. A runtime would persist the same records in IndexedDB and reconcile on worker restart; that is not implemented here.
+Every command is validated by deterministic code, never by a model. The simulation appends each command to its log **before** applying it and records the outcome after (write-ahead, like workflow checkpoints). A refused command changes no state. `MultiAgentSimulation.replay(roles, log, startAt, options)` rebuilds identical agents, leases, quarantines and events and throws if any recorded outcome, sequence number or clock diverges.
+
+### Durable delegation records and restart reconciliation (gate 2)
+
+`src/agent/multi/durableLog.ts` persists the log; `src/agent/multi/reconcile.ts` reconciles it. Not wired into the runtime.
+
+- **Storage.** Its own IndexedDB database, `browser-intelligence-agent-delegation` v1, with one `entries` store (key `<logId>:<seq>`, index `logId`), following the memory store's separate-database pattern. The main task/research schema is unchanged. Each record carries `schemaVersion` 1; a newer record is refused rather than misread. Entries are added, never overwritten; an outcome is written only onto an entry without one, checked in the same transaction, and a commit with any conflict aborts entirely.
+- **Write-ahead.** `DurableDelegation.dispatch` saves the intent (`seq`, clock, command) before applying it and the outcome after. One command at a time. If the outcome cannot be saved, the instance refuses further commands until the log is reopened.
+- **Reconciliation on reopen** (`DurableDelegation.open` → `reconcileLog`). Settled entries are replayed and must match. An entry with an intent and no outcome is **never retried**:
+  - An external-effect command (`createRoot`, `delegate`, `acquire`, `arbitrate`, `act`) is re-validated. Validation is deterministic and runs before any effect, so if it refuses now, it was refused then (`refused`). Otherwise it is recorded as **`uncertain`**: it is applied conservatively (the child exists, the lease fence is consumed, the cost is charged), every agent it touched is paused (`awaiting_user`), and every resource it touched is **quarantined**. A quarantined resource cannot be leased or renewed, so no new fence is issued while the holder's write is uncertain, even after the lease expires or the holder is cancelled.
+  - An internal command (`tick`, `release`, `complete`, `fail`, `cancel`, `resume`, `restart`, `resolveUncertain`) changed nothing outside the extension; it is recorded as `abandoned` and not applied.
+  - Then a `restart` command pauses every agent still running. Nothing continues until the user resumes it.
+  - Reconciliation is idempotent; its outcomes and the `restart` entry are saved before the log is used again.
+- **User decision.** `resume` is refused (`UNCERTAIN_PENDING`) for an agent with an unresolved uncertain command. `resolveUncertain { seq, decision }` lifts the quarantine and either continues (the agents it paused resume) or stops (their subtrees are cancelled, budgets returned). The next lease then gets a strictly higher fence.
+- **Invariants.** `checkInvariants` adds: agents with an unresolved uncertain command are not running; a quarantined resource's fence has not moved; every quarantine belongs to an open uncertain record.
 
 ## Evaluation and fault injection
 
@@ -101,7 +131,21 @@ Every command is validated by deterministic code, never by a model. The simulati
 | Oracle itself | corrupted grant, reservation and conservation are detected |
 | Fault injection | 5 seeded runs × 400 random commands (delegation with expanding grants, lease contention, stale fences, clock jumps, injected failures and cancellations, resumes); invariants checked after every step; refused commands verified to be side-effect free; final replay matches |
 
-Before rollout, the same oracle must run against the real orchestrator with mock browser and provider fixtures, plus restart-during-delegation and restart-during-write cases.
+`tests/unit/multi-agent-durable-delegation.test.ts` (fake-indexeddb, synthetic fixtures):
+
+| Case | Evidence |
+|---|---|
+| ADR-014 constants | values for D1–D6; every role valid and within the root grant via `checkDelegatedGrant`; no `spend`; writers at most `supervised`; coordinator cannot write itself |
+| D2–D5 in the simulation | required reader fails the coordinator, others escalate; depth 2, 3 children, one writer per resource and one resource per writer; TTL caps and refused conversation leases; role priority beats request priority, then depth |
+| Replay equality | a durable run reopened equals an in-memory replay plus `restart`; reopening twice changes nothing |
+| Crash after delegate | child exists paused, budget still reserved, not re-delegated, `resume` refused until resolved; `stop` returns the budget; a refused delegation settles as `refused` |
+| Crash after lease | fence 1 consumed, no renewal, no new fence after expiry until resolved; then fence 2 |
+| Crash during write | cost charged, writer paused, `act` logged once; after cancel and expiry a new writer cannot lease the sheet until resolved |
+| Internal command | interrupted `tick` abandoned, clock unchanged |
+| Store | no outcome overwrite, atomic commits, duplicate keys refused, newer records refused, per-log isolation |
+| Seeded crash injection | 5 seeds × 150 commands under ADR-014 roles, crashing after every command: reconciled state satisfies `checkInvariants`, no agent left running, the interrupted command unchanged, replay equal, second reconciliation a no-op |
+
+Before rollout, the same oracle must run against the real orchestrator with mock browser and provider fixtures.
 
 ## Dependencies on other milestones
 
@@ -115,7 +159,7 @@ Before rollout, the same oracle must run against the real orchestrator with mock
 ## Rollout gates
 
 1. [ADR-014](ARCHITECTURE-DECISIONS.md#adr-014--specialized-agent-delegation-m10) accepted by the owner, with decisions D1–D6 (roles, failure policies, delegation limits, lease TTLs, priority source, budget dimensions) recorded in #11. Status: Accepted (2026-12-19, defaults as written).
-2. M5 checkpoints extended to delegation records; restart reconciliation tests (crash after delegate, after lease, during write) pass.
+2. M5 checkpoints extended to delegation records; restart reconciliation tests (crash after delegate, after lease, during write) pass. Status: done for the contract model (durable log and reconciliation in `src/agent/multi/`); the runtime must persist through the same module when wired in gate 4.
 3. M8 taxonomy wired into `fail` decisions; M9 provenance for child results.
 4. Runtime enforcement reuses `checkDelegatedGrant`, the budget ledger and the lease table unchanged, with `checkInvariants` in tests and audit.
 5. UI shows the delegation tree, each agent's grant, budget and leases, and lets the user stop any subtree.
@@ -123,7 +167,8 @@ Before rollout, the same oracle must run against the real orchestrator with mock
 
 ## Known limitations
 
-- Simulation only: no persistence, no worker-restart handling, no browser or provider calls, no UI.
+- Contract model only: durable records and restart reconciliation exist but are not called by the background worker; no browser or provider calls, no UI. Roles are not stored with the log, so a role or TTL change between versions makes replay throw (detected, not silently reinterpreted).
 - Single-process clock; distributed leases are out of scope (the extension is one worker).
 - Token and money budgets are not modelled.
-- Arbitration priority is a caller-supplied integer; who may set it is a runtime policy decision still to be made.
+- Arbitration priority comes from the role when the role defines one (all ADR-014 roles do); custom roles without `priority` still use the request's value.
+- Conversation leases (`conv:`) have no TTL until the M7 per-conversation lease (#36) lands.
