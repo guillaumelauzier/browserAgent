@@ -69,6 +69,31 @@ export interface AgentRole {
   grant: CapabilityGrant;
   /** What happens to this agent when one of its children fails. */
   onChildFailure: ChildFailurePolicy;
+  /**
+   * What an agent of this role may do itself, as opposed to what it may hand
+   * to children. A coordinator holds write tools and effects in its grant only
+   * so it can delegate them (grants can only narrow); `self` keeps it from
+   * using them directly. `undefined` = the whole grant.
+   */
+  self?: { tools?: readonly ActionType[]; effects?: readonly EffectClass[] };
+  /**
+   * The policy a parent applies when a child of this role fails, overriding
+   * the parent's `onChildFailure`. `whenRequired` applies instead when the
+   * delegation marked the child as required for the parent's step (ADR-014 D2).
+   */
+  asChild?: { onFailure: ChildFailurePolicy; whenRequired?: ChildFailurePolicy };
+  /** At most this many resource keys (besides tabs) in an agent's grant. */
+  maxResources?: number;
+  /**
+   * At most one live agent of any exclusive role may hold a given resource
+   * key in its grant (ADR-014 D3: one writer per external resource).
+   */
+  exclusiveResources?: boolean;
+  /**
+   * Arbitration priority, set by code from the role (ADR-014 D5). When a role
+   * has one, the priority in a lease request is ignored.
+   */
+  priority?: number;
 }
 
 /**
@@ -114,6 +139,8 @@ export interface AgentNode {
   reason?: string;
   /** Failed agents from the originating failure up to and including this agent. */
   failureCause?: AgentId[];
+  /** Policy the parent applies if this agent fails (from its role's `asChild`); else the parent's `onChildFailure`. */
+  failurePolicy?: ChildFailurePolicy;
 }
 
 /** A shared resource key: `tab:<id>` or a granted resource key. */
@@ -147,7 +174,28 @@ export type RefusalCode =
   | 'STALE_FENCE'
   | 'NOT_GRANTED'
   | 'CHILDREN_ACTIVE'
+  | 'UNCERTAIN_PENDING'
   | 'INVALID_INPUT';
+
+/**
+ * A command whose intent was durably logged but whose outcome was not (the
+ * worker stopped in between). It was re-applied conservatively on restart:
+ * budget charged, fence consumed, child created. Every agent it touched is
+ * paused and every resource it touched is quarantined (no lease, renewal or
+ * new fence) until a person resolves it. It is never retried automatically.
+ */
+export interface UncertainRecord {
+  seq: number;
+  commandType: string;
+  /** Agents the command created, leased for or acted as, sorted. */
+  agents: AgentId[];
+  /** Resources it leased or acted on, sorted. */
+  resources: ResourceKey[];
+  /** Last fence issued per resource when it became uncertain; no newer fence may exist until resolved. */
+  fences: Record<ResourceKey, number>;
+  /** Synthetic explanation for the user. */
+  message: string;
+}
 
 export interface Refusal {
   code: RefusalCode;

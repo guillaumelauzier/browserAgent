@@ -6,6 +6,11 @@
  * deterministic policy (never by a model), the intent is appended to the
  * log before state changes, and replaying the log reproduces the state.
  * There is no randomness and no wall clock: time only moves through `tick`.
+ *
+ * Restart handling (rollout gate 2): a command whose intent was persisted but
+ * whose outcome was not is settled by `dispatchUncertain` (re-applied
+ * conservatively, its agents paused and its resources quarantined) or
+ * `abandon` (internal bookkeeping, not applied); see reconcile.ts.
  */
 import type { ActionType } from '../../shared/types/actions';
 import { addBudget, exceededDimension, isValidBudget, newLedger, remaining, subBudget, totalSpent } from './budget';
@@ -25,11 +30,12 @@ import {
   type Outcome,
   type Refusal,
   type ResourceKey,
+  type UncertainRecord,
 } from './types';
 
 export type SimCommand =
   | { type: 'createRoot'; agentId: AgentId; roleId: string; grant: CapabilityGrant; budget: Budget }
-  | { type: 'delegate'; parentId: AgentId; agentId: AgentId; roleId: string; grant: CapabilityGrant; budget: Budget }
+  | { type: 'delegate'; parentId: AgentId; agentId: AgentId; roleId: string; grant: CapabilityGrant; budget: Budget; required?: boolean }
   | { type: 'acquire'; agentId: AgentId; resource: ResourceKey; ttlMs: number }
   | { type: 'arbitrate'; requests: LeaseRequest[] }
   | { type: 'release'; agentId: AgentId; resource: ResourceKey }
@@ -38,7 +44,19 @@ export type SimCommand =
   | { type: 'complete'; agentId: AgentId }
   | { type: 'fail'; agentId: AgentId; reason: string }
   | { type: 'cancel'; agentId: AgentId; reason: string }
-  | { type: 'resume'; agentId: AgentId };
+  | { type: 'resume'; agentId: AgentId }
+  /** The worker restarted: every running agent pauses until the user resumes it. */
+  | { type: 'restart' }
+  /** A person's decision about an uncertain command: continue (state checked) or stop the agents it touched. */
+  | { type: 'resolveUncertain'; seq: number; decision: 'continue' | 'stop' };
+
+/**
+ * Commands that can have an effect outside the simulation (a task started, a
+ * lease used, a page or external resource changed). If one was interrupted
+ * between intent and outcome it is uncertain; every other command is internal
+ * bookkeeping and is abandoned (not applied) instead.
+ */
+export const EXTERNAL_EFFECT_COMMANDS: ReadonlySet<SimCommand['type']> = new Set(['createRoot', 'delegate', 'acquire', 'arbitrate', 'act']);
 
 export type SimEvent =
   | { type: 'agent_started'; agentId: AgentId; parentId?: AgentId }
@@ -48,16 +66,34 @@ export type SimEvent =
   | { type: 'lease_acquired'; lease: Lease }
   | { type: 'lease_refused'; agentId: AgentId; resource: ResourceKey; code: Refusal['code'] }
   | { type: 'lease_released'; agentId: AgentId; resource: ResourceKey; why: 'released' | 'expired' | 'agent_ended' }
-  | { type: 'action'; agentId: AgentId; tool: ActionType; resource?: ResourceKey; fence?: number };
+  | { type: 'action'; agentId: AgentId; tool: ActionType; resource?: ResourceKey; fence?: number }
+  | { type: 'agent_paused'; agentId: AgentId; reason: string }
+  | { type: 'uncertain'; seq: number; agents: AgentId[]; resources: ResourceKey[] }
+  | { type: 'uncertain_resolved'; seq: number; decision: 'continue' | 'stop' };
 
 /** Write-ahead record: the intent is logged before it is applied. */
 export interface LogEntry {
   seq: number;
   at: number;
   command: SimCommand;
-  /** Filled in after validation; a refused command changes no state. */
-  outcome?: 'applied' | 'refused';
+  /**
+   * Filled in after validation; a refused command changes no state. Missing
+   * only in a durable log whose worker stopped before the outcome was saved;
+   * restart reconciliation then records `uncertain` or `abandoned`.
+   */
+  outcome?: LogOutcome;
   refusal?: Refusal['code'];
+}
+
+export type LogOutcome = 'applied' | 'refused' | 'uncertain' | 'abandoned';
+
+export interface SimulationOptions {
+  /**
+   * Maximum lease TTL per resource kind (the part of the key before ':').
+   * When set, a kind missing from the table cannot be leased at all
+   * (ADR-014 D4: research conversations wait for the M7 lease work).
+   */
+  leaseTtlMs?: Readonly<Record<string, number>>;
 }
 
 const refuse = <T>(code: Refusal['code'], message: string): Outcome<T> => ({ ok: false, refusal: { code, message } });
@@ -68,12 +104,20 @@ export class MultiAgentSimulation {
   readonly leases: LeaseState = newLeaseState();
   readonly log: LogEntry[] = [];
   readonly events: SimEvent[] = [];
+  /** Unresolved uncertain commands by log seq. */
+  readonly uncertain = new Map<number, UncertainRecord>();
+  /** Resources no one may lease (or renew) until the uncertain command (seq) is resolved. */
+  readonly quarantine = new Map<ResourceKey, number>();
   private readonly roles: ReadonlyMap<string, AgentRole>;
   private clock: number;
 
-  constructor(roles: readonly AgentRole[], startAt = 0) {
+  constructor(roles: readonly AgentRole[], startAt = 0, private readonly options: SimulationOptions = {}) {
     this.roles = new Map(roles.map((r) => [r.id, r]));
     this.clock = startAt;
+  }
+
+  role(id: string): AgentRole | undefined {
+    return this.roles.get(id);
   }
 
   get now(): number {
@@ -81,23 +125,119 @@ export class MultiAgentSimulation {
   }
 
   /** Rebuilds a simulation from a log; outcomes must match exactly. */
-  static replay(roles: readonly AgentRole[], log: readonly LogEntry[], startAt = 0): MultiAgentSimulation {
-    const sim = new MultiAgentSimulation(roles, startAt);
-    for (const entry of log) {
-      const res = sim.dispatch(entry.command);
-      const outcome = res.ok ? 'applied' : 'refused';
-      if (outcome !== entry.outcome) throw new Error(`Replay diverged at seq ${entry.seq}: expected ${entry.outcome}, got ${outcome}`);
-    }
+  static replay(roles: readonly AgentRole[], log: readonly LogEntry[], startAt = 0, options: SimulationOptions = {}): MultiAgentSimulation {
+    const sim = new MultiAgentSimulation(roles, startAt, options);
+    for (const entry of log) sim.replayEntry(entry);
     return sim;
   }
 
+  /** Re-applies one settled log entry; throws if it does not reproduce exactly. */
+  replayEntry(entry: LogEntry): void {
+    const diverged = (got: string) => new Error(`Replay diverged at seq ${entry.seq}: expected ${entry.outcome ?? 'an outcome'}, got ${got}`);
+    if (entry.seq !== this.log.length + 1) throw diverged(`seq ${this.log.length + 1}`);
+    if (entry.at !== this.clock) throw diverged(`clock ${this.clock}`);
+    let outcome: LogOutcome | undefined;
+    switch (entry.outcome) {
+      case 'applied':
+      case 'refused':
+        outcome = this.dispatch(entry.command).ok ? 'applied' : 'refused';
+        break;
+      case 'uncertain':
+        this.dispatchUncertain(entry.command);
+        outcome = this.log[this.log.length - 1]!.outcome;
+        break;
+      case 'abandoned':
+        this.abandon(entry.command);
+        outcome = 'abandoned';
+        break;
+      default:
+        throw diverged('an unsettled entry (reconcile the log first)');
+    }
+    if (outcome !== entry.outcome) throw diverged(String(outcome));
+  }
+
   dispatch(command: SimCommand): Outcome<unknown> {
-    const entry: LogEntry = { seq: this.log.length + 1, at: this.clock, command: structuredClone(command) };
-    this.log.push(entry);
+    const entry = this.begin(command);
     const res = this.apply(command);
     entry.outcome = res.ok ? 'applied' : 'refused';
     if (!res.ok) entry.refusal = res.refusal.code;
     return res;
+  }
+
+  private begin(command: SimCommand): LogEntry {
+    const entry: LogEntry = { seq: this.log.length + 1, at: this.clock, command: structuredClone(command) };
+    this.log.push(entry);
+    return entry;
+  }
+
+  /**
+   * Settles an external-effect command that was interrupted between intent
+   * and outcome. Validation is deterministic and happens before any effect,
+   * so a command that would be refused now was refused then. Otherwise it is
+   * applied conservatively (the child exists, the fence is consumed, the cost
+   * is charged), every agent it touched is paused and every resource it
+   * touched is quarantined until a person decides. Nothing is retried.
+   */
+  dispatchUncertain(command: SimCommand): Outcome<UncertainRecord | undefined> {
+    if (!EXTERNAL_EFFECT_COMMANDS.has(command.type)) throw new Error(`${command.type} has no external effect; abandon it instead.`);
+    const entry = this.begin(command);
+    const before = this.events.length;
+    const res = this.apply(command);
+    if (!res.ok) {
+      entry.outcome = 'refused';
+      entry.refusal = res.refusal.code;
+      return res;
+    }
+    const agents = new Set<AgentId>();
+    const resources = new Set<ResourceKey>();
+    for (const ev of this.events.slice(before)) {
+      if (ev.type === 'agent_started') agents.add(ev.agentId);
+      else if (ev.type === 'lease_acquired') {
+        agents.add(ev.lease.holder);
+        resources.add(ev.lease.resource);
+      } else if (ev.type === 'action') {
+        agents.add(ev.agentId);
+        if (ev.resource !== undefined) resources.add(ev.resource);
+      }
+    }
+    if (!agents.size && !resources.size) {
+      // Nothing was granted or done (e.g. every arbitration request refused).
+      entry.outcome = 'applied';
+      return { ok: true, value: undefined };
+    }
+    entry.outcome = 'uncertain';
+    const sortedAgents = [...agents].sort();
+    const sortedResources = [...resources].sort();
+    const rec: UncertainRecord = {
+      seq: entry.seq,
+      commandType: command.type,
+      agents: sortedAgents,
+      resources: sortedResources,
+      fences: Object.fromEntries(sortedResources.map((r) => [r, this.leases.fences.get(r) ?? 0])),
+      message: `Command #${entry.seq} (${command.type}) was interrupted by a restart, so it may or may not have taken effect. Check, then continue or stop.`,
+    };
+    this.uncertain.set(entry.seq, rec);
+    for (const r of sortedResources) this.quarantine.set(r, entry.seq);
+    for (const id of sortedAgents) {
+      const a = this.agents.get(id);
+      if (a && a.status === 'running') {
+        a.status = 'awaiting_user';
+        a.reason = rec.message;
+      }
+    }
+    this.events.push({ type: 'uncertain', seq: entry.seq, agents: sortedAgents, resources: sortedResources });
+    return { ok: true, value: rec };
+  }
+
+  /** Records an interrupted internal command as not applied. It changes no state and is not retried. */
+  abandon(command: SimCommand): void {
+    if (EXTERNAL_EFFECT_COMMANDS.has(command.type)) throw new Error(`${command.type} may have had an external effect; it is uncertain, not abandoned.`);
+    this.begin(command).outcome = 'abandoned';
+  }
+
+  /** Unresolved uncertain records that touched this agent. */
+  uncertainFor(id: AgentId): UncertainRecord[] {
+    return [...this.uncertain.values()].filter((u) => u.agents.includes(id));
   }
 
   isTerminal(id: AgentId): boolean {
@@ -148,12 +288,64 @@ export class MultiAgentSimulation {
         const a = this.live(c.agentId);
         if (!a.ok) return a;
         if (a.value.status !== 'awaiting_user') return refuse('INVALID_INPUT', `${c.agentId} is not waiting for the user.`);
+        const open = this.uncertainFor(c.agentId);
+        if (open.length) return refuse('UNCERTAIN_PENDING', `${c.agentId} has an unresolved uncertain command (#${open[0]!.seq}).`);
         a.value.status = 'running';
         delete a.value.reason;
         this.events.push({ type: 'agent_resumed', agentId: c.agentId });
         return { ok: true, value: undefined };
       }
+      case 'restart':
+        return this.restart();
+      case 'resolveUncertain':
+        return this.resolveUncertain(c.seq, c.decision);
     }
+  }
+
+  private restart(): Outcome<AgentId[]> {
+    const paused = [...this.agents.values()].filter((a) => a.status === 'running').map((a) => a.id).sort();
+    const reason = 'Interrupted: the extension restarted. Resume to continue.';
+    for (const id of paused) {
+      const a = this.agents.get(id)!;
+      a.status = 'awaiting_user';
+      a.reason = reason;
+      this.events.push({ type: 'agent_paused', agentId: id, reason });
+    }
+    return { ok: true, value: paused };
+  }
+
+  private resolveUncertain(seq: number, decision: 'continue' | 'stop'): Outcome<undefined> {
+    const rec = this.uncertain.get(seq);
+    if (!rec) return refuse('INVALID_INPUT', `Command #${seq} is not waiting for a decision.`);
+    this.uncertain.delete(seq);
+    for (const r of rec.resources) if (this.quarantine.get(r) === seq) this.quarantine.delete(r);
+    for (const id of rec.agents) {
+      const a = this.agents.get(id);
+      if (!a || TERMINAL_AGENT_STATUSES.includes(a.status)) continue;
+      if (decision === 'stop') this.cancelSubtree(a, `stopped by the user after uncertain command #${seq}`);
+      else if (a.status === 'awaiting_user' && a.reason === rec.message && !this.uncertainFor(id).length) {
+        a.status = 'running';
+        delete a.reason;
+        this.events.push({ type: 'agent_resumed', agentId: id });
+      }
+    }
+    this.events.push({ type: 'uncertain_resolved', seq, decision });
+    return { ok: true, value: undefined };
+  }
+
+  /** ADR-014 D1/D3 role limits on an effective grant: resource count and exclusive holders. */
+  private roleLimits(agentId: AgentId, role: AgentRole, grant: CapabilityGrant): Outcome<undefined> {
+    if (role.maxResources !== undefined && grant.resources.length > role.maxResources) {
+      return refuse('DELEGATION_LIMIT', `A ${role.id} may hold at most ${role.maxResources} resource(s); ${agentId} would hold ${grant.resources.length}.`);
+    }
+    if (role.exclusiveResources) {
+      for (const other of this.agents.values()) {
+        if (TERMINAL_AGENT_STATUSES.includes(other.status) || !this.roles.get(other.roleId)?.exclusiveResources) continue;
+        const shared = grant.resources.filter((r) => other.grant.resources.includes(r));
+        if (shared.length) return refuse('DELEGATION_LIMIT', `${other.id} (${other.roleId}) already holds ${shared.join(', ')}; one at a time.`);
+      }
+    }
+    return { ok: true, value: undefined };
   }
 
   private live(id: AgentId): Outcome<AgentNode> {
@@ -179,7 +371,10 @@ export class MultiAgentSimulation {
     if (!checked.ok) return checked;
     const role = checked.value;
     // The root's grant is what the user granted, capped by the role.
-    const node = this.addNode(c.agentId, undefined, role, intersectGrants(role.grant, c.grant), c.budget, 0);
+    const grant = intersectGrants(role.grant, c.grant);
+    const limits = this.roleLimits(c.agentId, role, grant);
+    if (!limits.ok) return limits;
+    const node = this.addNode(c.agentId, undefined, role, grant, c.budget, 0);
     return { ok: true, value: node };
   }
 
@@ -199,9 +394,13 @@ export class MultiAgentSimulation {
     const short = exceededDimension(c.budget, remaining(parent.budget));
     if (short) return refuse('BUDGET_EXCEEDED', `${parent.id} has only ${remaining(parent.budget)[short]} ${short} left to delegate.`);
     // The role can only narrow the already-checked grant further.
-    const grant = intersectGrants(checked.value.grant, c.grant);
+    const role = checked.value;
+    const grant = intersectGrants(role.grant, c.grant);
+    const limits = this.roleLimits(c.agentId, role, grant);
+    if (!limits.ok) return limits;
     parent.budget.reserved = addBudget(parent.budget.reserved, c.budget);
-    const node = this.addNode(c.agentId, parent, checked.value, grant, c.budget, parent.depth + 1);
+    const node = this.addNode(c.agentId, parent, role, grant, c.budget, parent.depth + 1);
+    if (role.asChild) node.failurePolicy = c.required && role.asChild.whenRequired ? role.asChild.whenRequired : role.asChild.onFailure;
     return { ok: true, value: node };
   }
 
@@ -233,6 +432,15 @@ export class MultiAgentSimulation {
     const a = this.live(agentId);
     if (!a.ok) return a;
     if (!this.granted(a.value, resource)) return refuse('NOT_GRANTED', `${agentId} was not granted ${resource}.`);
+    const blocking = this.quarantine.get(resource);
+    if (blocking !== undefined) return refuse('UNCERTAIN_PENDING', `${resource} is on hold until uncertain command #${blocking} is resolved.`);
+    const table = this.options.leaseTtlMs;
+    if (table) {
+      const kind = resource.slice(0, resource.indexOf(':'));
+      const max = Object.prototype.hasOwnProperty.call(table, kind) ? table[kind] : undefined;
+      if (max === undefined) return refuse('NOT_GRANTED', `No lease policy for ${kind} resources yet.`);
+      if (ttlMs > max) return refuse('INVALID_INPUT', `Lease TTL ${ttlMs} ms exceeds the ${max} ms allowed for ${kind}.`);
+    }
     const res = acquireLease(this.leases, { resource, agentId, ttlMs }, this.clock);
     if (res.ok) this.events.push({ type: 'lease_acquired', lease: res.value });
     else this.events.push({ type: 'lease_refused', agentId, resource, code: res.refusal.code });
@@ -245,7 +453,12 @@ export class MultiAgentSimulation {
    * at least the batch itself is valid; per-request results are returned.
    */
   private arbitrate(requests: LeaseRequest[]): Outcome<Array<{ request: LeaseRequest; result: Outcome<Lease> }>> {
-    const withDepth = requests.map((r) => ({ ...r, depth: this.agents.get(r.agentId)?.depth ?? Number.MAX_SAFE_INTEGER }));
+    // Priority comes from the role when it defines one; the request's value is then ignored (ADR-014 D5).
+    const withDepth = requests.map((r) => {
+      const a = this.agents.get(r.agentId);
+      const fromRole = a ? this.roles.get(a.roleId)?.priority : undefined;
+      return { ...r, priority: fromRole ?? r.priority, depth: a?.depth ?? Number.MAX_SAFE_INTEGER };
+    });
     const results = orderContenders(withDepth).map(({ depth: _depth, ...request }) => ({ request, result: this.acquire(request.agentId, request.resource, request.ttlMs) }));
     return { ok: true, value: results };
   }
@@ -257,6 +470,9 @@ export class MultiAgentSimulation {
     if (agent.status !== 'running') return refuse('AGENT_TERMINAL', `${agent.id} is ${agent.status}; it cannot act until resumed.`);
     if (!agent.grant.tools.includes(c.tool)) return refuse('NOT_GRANTED', `${agent.id} was not granted the ${c.tool} tool.`);
     if (!agent.grant.effects.includes(c.effect)) return refuse('NOT_GRANTED', `${agent.id} was not granted ${c.effect} effects.`);
+    const self = this.roles.get(agent.roleId)?.self;
+    if (self?.tools && !self.tools.includes(c.tool)) return refuse('NOT_GRANTED', `A ${agent.roleId} may delegate ${c.tool} but not use it.`);
+    if (self?.effects && !self.effects.includes(c.effect)) return refuse('NOT_GRANTED', `A ${agent.roleId} may delegate ${c.effect} effects but not cause them.`);
     if (!isValidBudget(c.cost)) return refuse('INVALID_INPUT', 'Cost values must be non-negative integers.');
     if (c.resource !== undefined) {
       const fenced = checkFence(this.leases, c.resource, agent.id, c.fence ?? -1, this.clock);
@@ -317,7 +533,7 @@ export class MultiAgentSimulation {
     this.end(a, 'failed', reason);
     const parent = a.parentId !== undefined ? this.agents.get(a.parentId) : undefined;
     if (!parent || TERMINAL_AGENT_STATUSES.includes(parent.status)) return;
-    if (parent.onChildFailure === 'fail') {
+    if ((a.failurePolicy ?? parent.onChildFailure) === 'fail') {
       this.failAgent(parent, `child ${a.id} failed: ${reason}`, [...cause, parent.id]);
     } else if (parent.status === 'running') {
       parent.status = 'awaiting_user';
