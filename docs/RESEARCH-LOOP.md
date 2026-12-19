@@ -100,56 +100,125 @@ id and assignment, not the full prompt again. It is limited to
 `MAX_PUBLICATION_FOLLOWUPS` (2) per assignment; after that only the owner can
 confirm the document or stop the round.
 
-### Delivery gate for "Next" (#8, `deliveryGate.ts`, `registerReconciliation.ts`)
+### Delivery gate for "Next" (#8): one model for every loop
+
+The owner chose one receipt and register model for every loop (2026-12-19,
+issue #8): the researcher-pool model of
+`src/research/orchestration/deliveryReceipt.ts` and `registerGate.ts` (#97).
+An unlinked two-agent loop runs through it as an implicit pool of two
+(`src/research/loop/legacyPool.ts`). The earlier loop-only gate (#100,
+`loop/deliveryGate.ts`, `loop/registerReconciliation.ts`) is retired; its
+test oracles were ported (see the mapping below), and the history it stored
+is still read.
 
 Before the coordinator is asked for the next wave, the last dispatched wave
-must be proven delivered. The gate runs in `requestNext`, before an automatic
-continuation, and again just before a pending `Next` is typed. It only reads.
-When it fails, `Next` is not sent and the loop waits for you
+must be proven delivered. For an unlinked loop the gate runs in
+`requestNext`, before an automatic continuation, and again just before a
+pending `Next` is typed. A linked pool runs the same wave check inside its
+register gate, after its receipts were sent to the coordinator. The gate
+only reads. When it fails, `Next` is not sent and the loop waits for you
 (`awaiting_user`). Nothing is resent or retried.
 
-* **Frozen roster.** When a wave is dispatched, `LoopRound.roster`
-  (`WaveRoster`) records its assignment ids and required agents, before any
-  prompt is typed. Required agents are the agents the wave was dispatched to,
-  plus `deliveryGate.requiredAgents` that are enabled at that moment.
-  Disabling or adding an agent later does not change what the wave owes. An
-  assignment added to the wave after the freeze blocks the gate. Rounds from
-  before #8 have no roster and keep the status-only barrier.
-* **Receipts.** Each verified document gets a `LoopAssignment.receipt`
-  (`DeliveryReceipt` v1). A receipt binds the project, wave, assignment, agent
-  and research id to the Drive file id, the authorised folder (and whether
-  Drive listed the file there), the observed `modifiedTime` (the baseline
-  revision), the prompt's send time and the verification method. With text
-  checks it also holds a non-reversible text fingerprint and whether the text
-  names the research id. The text itself is never stored. Documents you
-  confirm yourself get an owner-attested receipt.
-* **Receipt checks** (`evaluateWaveReceipts`). Each of these blocks `Next`:
-  a required agent with no assignment, a rostered assignment with no receipt,
-  a receipt bound to another wave, assignment or file, a revision older than
-  the assignment, a file outside the folder, the same file proving another
-  assignment (in this project, an earlier wave or another project), or
-  identical text in two documents. Optional policy (`LoopConfig.deliveryGate`)
-  adds more checks. `requireIndependent` rejects owner-attested receipts.
-  `requireContent` and `requireContentMarker` need the "content" verification
-  mode.
-* **Re-check.** Each Drive receipt's file is read again (metadata only). A
-  file that is missing, trashed, moved out of the folder or unreadable blocks
-  `Next`. With `pinRevision`, a file changed since its receipt also blocks.
-* **Master register** (`deliveryGate.register`, optional). The extension reads
-  the configured Sheet range read-only through the `RegisterReader`
-  dependency. The header must have `research_id`, `agent` and `file_id`. The
-  `assignment_id`, `round`, `evidence_id` and `project_id` columns are checked
-  when present. Every receipt of this wave and of every earlier frozen wave
-  must appear exactly once, with matching values and a unique evidence id.
-  Each of these blocks `Next`: a missing row, a row from an earlier wave that
-  has vanished, a duplicate or conflicting row, a missing or reused evidence
-  id, an invalid header, or a register that cannot be read. Rows for other
-  files are ignored. The result is stored on the wave
-  (`LoopRound.reconciliation`). `receiptRelayText` formats the receipts for
-  manual relay to the coordinator.
-* `DeliveryReceipt` is the loop's stored runtime record. The exchange format
-  `receipt.v1` (#56, `src/research/protocol/schemas.ts`) is separate. Mapping
-  one to the other is follow-up work.
+* **Implicit registry.** An unlinked loop's registry project is derived on
+  the fly with the lossless legacy migration (`migrateLegacyLoopProject`).
+  It is never stored, so there is no registry record and no IndexedDB
+  schema change. Researcher IDs are the legacy keys (`perplexity`,
+  `gemini`), never array positions. The registry project ID is the loop ID
+  when that is a stable ID, otherwise `legacy-<loop id>`
+  (`legacyRegistryProjectId`). The legacy `deliveryGate.register` becomes
+  the pool's register mapping.
+* **Frozen wave.** When a wave is dispatched, `LoopRound.poolWave` records a
+  `RosterSnapshot` of the derived registry and the assignment IDs, before
+  any prompt is typed. The wave ID is the coordinator's research ID. Required
+  researchers are the agents the wave was dispatched to, plus
+  `deliveryGate.requiredAgents` that are enabled at that moment. Disabling or
+  adding an agent later does not change what the wave owes. Linked pools
+  freeze `LoopWave.roster` when `Next` is prepared and
+  `LoopWave.assignmentIds` when the wave is accepted.
+* **Receipts.** Each verified document gets the unified `DeliveryReceipt`
+  (`LoopAssignment.poolReceipt` for unlinked loops, `v2.receipt` for pools).
+  It binds project, wave, assignment and researcher to the Drive file, its
+  parent and ancestry, the authorised folder, the revision (`revisionKey`),
+  the send time (`dispatchedAt`) and the method. With text checks it also
+  holds the SHA-256 of the text (for re-checks), a normalised-text
+  fingerprint (for duplicates) and whether the text names the marker (the
+  research ID for unlinked loops). The text itself is never stored. Documents
+  you confirm yourself get an owner-attested receipt.
+* **Wave check** (`evaluateWaveDeliveries`). Each of these blocks `Next`:
+  a required researcher with no assignment, an assignment added after the
+  freeze or lost since, a required assignment with no receipt, a receipt
+  bound to another project, wave, assignment, researcher or file, a revision
+  older than the assignment, a file outside the authorised folder, the same
+  file proving another assignment (this wave, an earlier wave or another
+  project), or the same normalised text in two documents. Optional policy
+  (`LoopConfig.deliveryGate`) adds more checks for unlinked loops.
+  `requireIndependent` rejects owner-attested receipts. `requireContent` and
+  `requireContentMarker` need the "content" verification mode. Pools always
+  require independent, content-checked receipts that carry the marker.
+* **Re-check** (`recheckReceipt`). Each Drive receipt's file is read again. A
+  file that is missing, trashed, moved or unreadable blocks `Next`. For an
+  unlinked loop a changed file blocks only with `pinRevision`, as before; a
+  pool blocks on any content change. The verifier's `readPort()` is used,
+  else the pool's Drive port.
+* **Master register** (`runRegisterGate`, `#97` format, optional for
+  unlinked loops, required for pools). The range is read-only and must have
+  `evidence_id`, `assignment_id`, `wave_id`, `file_id`, `status` and
+  `updated_at` columns. `project_id` is optional; rows naming another project
+  are ignored. A receipt without evidence IDs (every unlinked-loop receipt)
+  needs exactly one row with its assignment and file, for its wave, with an
+  integrated status and a valid `updated_at`. Every receipt of earlier frozen
+  waves must still be recorded (`historyReceipts`), and every row of the last
+  snapshot that opened the gate must remain (`LoopProject.registerSnapshot`
+  for unlinked loops). Each of these blocks `Next`: a missing, duplicate,
+  conflicting or stale row, removed history, an invalid header, more than
+  50,000 rows, or a register that cannot be read. With no Sheets port
+  (`LoopEngineDeps.sheets`, else `orchestration.sheets`) a configured register
+  blocks. The result is stored on the wave (`LoopRound.reconciliation`).
+* **Relay.** Pools send the receipts to the coordinator automatically
+  (`receiptsMessage`) and enter the `reconciling` phase. Unlinked loops do
+  not: their coordinators were not briefed on that message. The first time
+  the register gate fails for a wave, the timeline shows the same
+  `receiptsMessage` text (IDs only) for you to relay.
+* **Stored history.** Waves and receipts stored before the unification
+  (`LoopRound.roster`, `LoopAssignment.receipt`) are kept unchanged. They
+  are read through `frozenWaveOf` and `fromStoredReceipt` with their original
+  binding (the loop project ID and the round ID). A receipt issued after the
+  upgrade for such a wave takes the same binding. A wave persisted mid-wave
+  resumes without advancing early and without resending
+  (`research-loop-unified-gate.test.ts`, "migration safety").
+* `DeliveryReceipt` is the runtime record. The exchange format `receipt.v1`
+  (#56, `src/research/protocol/schemas.ts`) is separate. Mapping one to the
+  other is follow-up work.
+
+#### Guarantee mapping: retired #100 gate → unified model
+
+| #100 guarantee (retired module) | Unified implementation | Ported test |
+| --- | --- | --- |
+| Frozen roster at dispatch; later config changes ignored (`freezeRoster`) | `freezeLegacyWave` → `RosterSnapshot` + assignment IDs | unit "freezes the dispatched assignments…", integration "a config change after dispatch…" |
+| `roster_unassigned`, `unrostered_assignment`, `assignment_missing` | `evaluateWaveDeliveries` (same reasons) | unit "a required agent without an assignment…", "a rostered assignment that vanished…" |
+| Pre-#8 rounds not gated | `legacyWaveInput` → undefined | unit "waves from before #8…" |
+| `missing_receipt`, `mismatched_receipt` (project, wave, assignment, agent, file) | `evaluateWaveDeliveries` | unit "a missing receipt blocks…", "a receipt bound to another…" |
+| `stale_receipt` with clock skew | `evaluateWaveDeliveries` (`dispatchedAt`) and `verifyDelivery` | unit "a stale revision…", integration "a tampered (stale) receipt…" |
+| `wrong_folder` | `evaluateWaveDeliveries` (ancestry), `verifyDelivery`, `recheckReceipt` | unit "a document outside…" |
+| `duplicate_file` (wave, earlier wave, other project) | `evaluateWaveDeliveries` (`projectDeliveries`, `otherClaimedFiles`) | unit "duplicates…", "a file proven in an earlier wave…" |
+| `duplicate_content` (normalised text) | `textFingerprint` (`normalizedTextFingerprint`, same format) | unit "duplicates…" |
+| `not_independent`, `content_unchecked`, `marker_missing` | `WaveDeliveryPolicy` | unit "policy…", integration "requireIndependent…" |
+| `revalidate`: gone, trashed, moved, denied, changed (+ `pinRevision`) | `recheckReceipt` via `readPort()`; `pinRevision` kept for unlinked loops | unit "re-check before Next…", integration "moved out of the folder or trashed…", "pinRevision…" |
+| Register: unreadable / no reader fails closed | `runRegisterGate` `access_denied`; engine blocks without a Sheets port | unit "an unreadable register…", integration "without Sheets access…" |
+| Register: header checks, duplicate columns | `parseRegister` (six columns; `project_id` duplicates too) | unit "an empty register…" |
+| Register: row limit (50,000) | `REGISTER_MAX_ROWS` | unit "a register larger than the limit…" |
+| Register: `missing_row`, `history_missing` | `missing`, `history_removed` (`historyReceipts`, snapshot) | unit "missing rows…", integration "history preserved" |
+| Register: `duplicate_row` | `duplicate` (evidence-less receipt recorded twice; duplicate evidence IDs) | unit "duplicate and conflicting rows…", integration "recorded 2 times" |
+| Register: `conflicting_row` (research id, agent, assignment, round) | `conflict` (assignment, file; the assignment ID names the researcher) and `stale` (wave) | unit "duplicate and conflicting rows…", integration "conflicting rows…" |
+| Register: `missing_evidence`, `duplicate_evidence` | `schema` row error, `duplicate` | unit "evidence ids must be present and unique" |
+| Register: rows of other projects ignored (`project_id`) | optional `project_id` column | unit "rows of another project are not counted" |
+| `receiptRelayText` (IDs only) | `receiptsMessage` (automatic for pools, timeline relay for unlinked loops) | unit "relay text lists IDs only…", integration "Next waits until the register records…" |
+
+Deliberate model changes: the register needs #97's six columns (the #100
+minimal `research_id, agent, file_id` header no longer suffices), and the
+register is matched by assignment, wave and file instead of research ID and
+agent. A changed document still passes for an unlinked loop without
+`pinRevision`, as under #100.
 
 ## Security and isolation
 
@@ -388,7 +457,7 @@ pages. All of this is mock-only, with no live certification.
 | 7.6 | Barrier, rounds, completion, automatic continuation | `research-loop.test.ts` |
 | 7.7 | Loop dashboard | e2e |
 | 7.8 | Failure handling and recovery, end-to-end demonstration | `research-loop.test.ts`, `tests/e2e/research-loop.spec.ts` |
-| #8 | Frozen wave roster, delivery receipts, Drive re-check, master register reconciliation gate for Next | `loop-delivery-gate.test.ts`, `research-loop-delivery-gate.test.ts` |
+| #8 | Unified delivery gate for Next on #97's model: frozen wave, receipts, Drive re-check, master register; legacy loops as a pool of two; migration safety; oracles on a legacy loop and a pool | `unified-delivery-gate.test.ts`, `research-loop-unified-gate.test.ts`, `research-loop-pool.test.ts` |
 
 Phases 7.1–7.6 were built and tested together, then committed together.
 
@@ -410,9 +479,9 @@ Automated tests never send prompts to real accounts.
 * Publication is by the agents' own Drive integrations. The extension cannot
   make them publish; it can only ask, then verify.
 * Delivery gate (#8): there is no settings UI for `deliveryGate` yet. It is
-  set through `LoopConfigInput.deliveryGate`. The background worker does not
-  yet wire a Sheets `RegisterReader`, so a configured register blocks `Next`
-  until one is provided. Receipts are not yet sent to the coordinator
-  automatically; use `receiptRelayText` for manual relay.
+  set through `LoopConfigInput.deliveryGate`. An unlinked loop's register is
+  read through the pool's Sheets port, which the background worker wires.
+  Receipts of unlinked loops are not sent to the coordinator automatically;
+  the timeline shows the text to relay. No live Drive or Sheets validation.
 * A loop runs only while Chrome is open. The minute alarm resumes it after
   the worker sleeps, but not after Chrome is closed.
