@@ -37,14 +37,14 @@ export interface GridCell {
   /** The first link target of the cell (see `links`). */
   link?: string;
   /**
-   * Every link target in the cell, in order: the cell hyperlink, rich-text
-   * runs, smart chips, then a cell-wide text-format link. Google leaves
-   * `hyperlink` empty when a cell holds several links (#76).
+   * Every link target of a cell with more than one, in order: the cell
+   * hyperlink, rich-text runs, smart chips, then a cell-wide text-format
+   * link. Google leaves `hyperlink` empty when a cell holds several links (#76).
    */
   links?: string[];
-  /** The cell holds a formula (its displayed value may be empty). */
-  formula?: true;
   background?: { red: number; green: number; blue: number };
+  /** The cell holds a formula (it may display blank). */
+  formula?: boolean;
 }
 
 export interface DriveFile {
@@ -189,7 +189,7 @@ export class SheetsClient {
    */
   async getGridData(spreadsheetId: string, range: string): Promise<GridCell[][]> {
     const fields =
-      'sheets.data(startRow,rowData.values(formattedValue,hyperlink,userEnteredValue.formulaValue,textFormatRuns.format.link.uri,chipRuns.chip.richLinkProperties.uri,userEnteredFormat(backgroundColor,backgroundColorStyle.rgbColor,textFormat.link.uri)))';
+      'sheets.data(startRow,rowData.values(formattedValue,hyperlink,textFormatRuns.format.link.uri,chipRuns.chip.richLinkProperties.uri,userEnteredFormat.backgroundColor,userEnteredFormat.backgroundColorStyle.rgbColor,userEnteredFormat.textFormat.link.uri,userEnteredValue.formulaValue))';
     type Rgb = { red?: number; green?: number; blue?: number };
     type RawCell = {
       formattedValue?: string;
@@ -216,9 +216,10 @@ export class SheetsClient {
         const bg = c.userEnteredFormat?.backgroundColorStyle?.rgbColor ?? c.userEnteredFormat?.backgroundColor;
         return {
           value: c.formattedValue ?? '',
-          ...(links.length > 0 && { link: links[0], links }),
-          ...(typeof c.userEnteredValue?.formulaValue === 'string' && { formula: true as const }),
+          ...(links.length > 0 && { link: links[0] }),
+          ...(links.length > 1 && { links }),
           ...(bg && { background: { red: bg.red ?? 0, green: bg.green ?? 0, blue: bg.blue ?? 0 } }),
+          ...(c.userEnteredValue?.formulaValue !== undefined && { formula: true }),
         };
       }),
     );

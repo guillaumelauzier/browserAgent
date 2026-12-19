@@ -358,6 +358,200 @@ describe('Sheets sync (#73, #76)', () => {
   });
 });
 
+describe('sync engine correctness (#76 hardening)', () => {
+  const YELLOW = { red: 1, green: 1, blue: 0 };
+  const REF_A = { spreadsheetId: 'SYNTHETIC-spreadsheet-EXAMPLE-id-0000', sheetId: 7, sheetTitle: 'Contacts' };
+  const REF_B = { spreadsheetId: 'SYNTHETIC-spreadsheet-EXAMPLE-copy-0000', sheetId: 7, sheetTitle: 'Contacts' };
+
+  it('a definite formatting failure after verified values: resume applies the colours, keeps the rows verified and writes nothing twice (BUG-B)', async () => {
+    const { svc, sheet, init } = setup();
+    await init();
+    await svc.review('crm:c-003', 'profile_unavailable');
+    const job = await svc.preview();
+    await svc.approve(job.id, approveAll(job), true);
+    sheet.nextFormatFault = 'permission';
+    const r = await svc.run(job.id);
+    expect(r.status).toBe('blocked');
+    expect(r.results.find((x) => x.contactId === 'crm:c-003')).toMatchObject({ result: 'verified' });
+    expect(sheet.cell(4, col('Review status')).value).toBe('Profile unavailable (confirmed)');
+    expect(sheet.cell(4, col('LinkedIn')).background).toBeUndefined();
+    const writes = sheet.log.filter((l) => l.startsWith('write')).length;
+
+    const resumed = await svc.resume(job.id);
+    expect(resumed.status).toBe('completed');
+    expect(resumed.results.find((x) => x.contactId === 'crm:c-003')).toMatchObject({ result: 'verified' });
+    expect(sheet.cell(4, col('LinkedIn')).background).toEqual(COLORS.red);
+    expect(sheet.cell(4, col('Review status')).background).toEqual(COLORS.red);
+    expect(sheet.log.filter((l) => l.startsWith('write')).length).toBe(writes); // values not resent
+  });
+
+  it('an owner edit after our verified write still blocks the resumed formatting (BUG-B)', async () => {
+    const { svc, sheet, init } = setup();
+    await init();
+    await svc.review('crm:c-003', 'profile_unavailable');
+    const job = await svc.preview();
+    await svc.approve(job.id, approveAll(job), true);
+    sheet.nextFormatFault = 'permission';
+    await svc.run(job.id);
+    sheet.cell(4, col('Role')).value = 'Owner edit';
+    const resumed = await svc.resume(job.id);
+    expect(resumed.results.find((x) => x.contactId === 'crm:c-003')).toMatchObject({ result: 'conflict', detail: expect.stringMatching(/after our verified write/) });
+    expect(sheet.cell(4, col('LinkedIn')).background).toBeUndefined();
+  });
+
+  it('a re-pointed link (same label, other profile) after the preview is a conflict: nothing is written (BUG-C)', async () => {
+    const { svc, sheet, init } = setup();
+    await init();
+    await svc.review('crm:c-002', 'no_contact_info');
+    const job = await svc.preview();
+    await svc.approve(job.id, approveAll(job), true);
+    sheet.cell(3, col('LinkedIn')).link = 'https://www.linkedin.com/in/someone-else';
+    const r = await svc.run(job.id);
+    expect(r.results.find((x) => x.contactId === 'crm:c-002')).toMatchObject({ result: 'conflict' });
+    expect(sheet.cell(3, col('Review status')).value).toBe('');
+    expect(sheet.cell(3, col('Business phone')).background).toBeUndefined();
+    expect(sheet.log.some((l) => l.startsWith('write') || l.startsWith('format'))).toBe(false);
+  });
+
+  it('a job previewed on one worksheet is never approved or run on another, even an identical copy (BUG-E)', async () => {
+    const { svc, sheet, init } = setup();
+    await init();
+    await captureAda(svc);
+    const job = await svc.preview();
+    // The owner switches to a duplicated worksheet: same header, same rows.
+    await svc.configure({ sheet: { ...REF_A, sheetId: 8, sheetTitle: 'Contacts (copy)' } });
+    await expect(svc.approve(job.id, approveAll(job), false)).rejects.toThrow(/worksheet changed/);
+    expect((await svc.view()).jobs.find((j) => j.id === job.id)!.status).toBe('cancelled');
+
+    // A job approved on A and then run after switching is refused too.
+    await svc.configure({ sheet: REF_A });
+    const j2 = await svc.preview();
+    await svc.approve(j2.id, approveAll(j2), false);
+    await svc.configure({ sheet: REF_B });
+    await expect(svc.run(j2.id)).rejects.toThrow(/worksheet changed/);
+    await expect(svc.resume(j2.id)).rejects.toThrow();
+    expect(sheet.log.some((l) => l.startsWith('write'))).toBe(false);
+    // The view never carries the spreadsheet ID, also not through the binding.
+    expect(JSON.stringify(await svc.view())).not.toContain(REF_A.spreadsheetId);
+  });
+
+  it('an uncertain write is reconciled only on its own worksheet (BUG-E)', async () => {
+    const { svc, sheet, init } = setup();
+    await init();
+    await captureAda(svc);
+    const job = await svc.preview();
+    await svc.approve(job.id, approveAll(job), false);
+    sheet.nextWriteFault = 'timeout_applied';
+    await svc.run(job.id);
+    await svc.configure({ sheet: REF_B });
+    await expect(svc.reconcile(job.id)).rejects.toThrow(/different worksheet/);
+    expect((await svc.view()).jobs.find((j) => j.id === job.id)!.status).toBe('needs_reconciliation');
+    await svc.configure({ sheet: REF_A });
+    expect((await svc.reconcile(job.id)).results.find((x) => x.contactId === 'crm:c-001')).toMatchObject({ result: 'verified' });
+  });
+
+  it('colour ownership recorded on one worksheet never clears a colour on another (BUG-E)', async () => {
+    const a = syntheticCrm();
+    const b = syntheticCrm();
+    const store = new CrmStore(memoryArea());
+    let n = 0;
+    const svc = new CrmService({ store, transport: (ref) => (ref.spreadsheetId === REF_A.spreadsheetId ? a : b), now: () => NOW, newId: () => `id${++n}` });
+    await svc.configure({ sheet: REF_A, schema: SCHEMA });
+    await svc.importQueue();
+    await svc.review('crm:c-003', 'profile_unavailable');
+    let job = await svc.preview();
+    await svc.approve(job.id, approveAll(job), true);
+    await svc.run(job.id);
+    expect(a.cell(4, col('LinkedIn')).background).toEqual(COLORS.red);
+    // Sheet B is a copy whose red the owner set themselves.
+    b.cell(4, col('LinkedIn')).background = COLORS.red;
+    await svc.configure({ sheet: REF_B });
+    await svc.review('crm:c-003', 'contact_info_found');
+    job = await svc.preview();
+    await svc.approve(job.id, approveAll(job), true);
+    await svc.run(job.id);
+    expect(b.cell(4, col('LinkedIn')).background).toEqual(COLORS.red);
+    expect(b.log.some((l) => l.startsWith('format'))).toBe(false);
+    // Back on A, our own red is cleared as before.
+    await svc.configure({ sheet: REF_A });
+    job = await svc.preview();
+    await svc.approve(job.id, approveAll(job), true);
+    await svc.run(job.id);
+    expect(a.cell(4, col('LinkedIn')).background).toBeUndefined();
+  });
+
+  it('a formula showing blank is never overwritten without overwrite approval (BUG-G)', async () => {
+    const { svc, sheet, init } = setup();
+    Object.assign(sheet.cell(2, col('Business email')), { value: '', formula: true });
+    await init();
+    await captureAda(svc);
+    const job = await svc.preview();
+    const ada = job.plans.find((p) => p.contactId === 'crm:c-001')!;
+    expect(ada.changes.find((c) => c.key === 'email')).toMatchObject({ kind: 'overwrite', before: '', formula: true });
+    await svc.approve(job.id, approveAll(job), false);
+    await svc.run(job.id);
+    expect(sheet.cell(2, col('Business email'))).toMatchObject({ value: '', formula: true });
+    expect(sheet.cell(2, col('Business phone')).value).toBe('+33 1 23 45 67 89');
+
+    const again = await svc.preview();
+    await svc.approve(again.id, approveAll(again, true), false);
+    await svc.run(again.id);
+    expect(sheet.cell(2, col('Business email')).value).toBe('ada@example.test');
+  });
+
+  it('a formula showing blank is not greyed as missing contact info (BUG-G)', async () => {
+    const { svc, sheet, init } = setup();
+    Object.assign(sheet.cell(3, col('Website')), { value: '', formula: true });
+    await init();
+    await svc.review('crm:c-002', 'no_contact_info');
+    const job = await svc.preview();
+    await svc.approve(job.id, approveAll(job), true);
+    await svc.run(job.id);
+    expect(sheet.cell(3, col('Business phone')).background).toEqual(COLORS.grey);
+    expect(sheet.cell(3, col('Website')).background).toBeUndefined();
+  });
+
+  it('an uncertain format write settled by reconcile keeps the owner colour for a later clear (BUG-H)', async () => {
+    const { svc, sheet, store, init } = setup();
+    sheet.cell(4, col('LinkedIn')).background = YELLOW;
+    await init();
+    await svc.review('crm:c-003', 'profile_unavailable');
+    let job = await svc.preview();
+    await svc.approve(job.id, approveAll(job), true);
+    sheet.nextFormatFault = 'timeout_applied';
+    expect((await svc.run(job.id)).status).toBe('needs_reconciliation');
+    await svc.reconcile(job.id);
+    expect(sheet.cell(4, col('LinkedIn')).background).toEqual(COLORS.red);
+    expect((await store.getOwned()).find((o) => o.key === 'profileUrl')).toMatchObject({ previous: YELLOW });
+
+    await svc.review('crm:c-003', 'contact_info_found');
+    job = await svc.preview();
+    await svc.approve(job.id, approveAll(job), true);
+    await svc.run(job.id);
+    expect(sheet.cell(4, col('LinkedIn')).background).toEqual(YELLOW);
+  });
+
+  it('writes the current backgroundColorStyle so an owner style colour cannot hide ours, and restores it on clear', async () => {
+    const { svc, sheet, init } = setup();
+    // The owner coloured the cell through the current style field only.
+    sheet.cell(4, col('LinkedIn')).backgroundStyle = YELLOW;
+    await init();
+    await svc.review('crm:c-003', 'profile_unavailable');
+    let job = await svc.preview();
+    await svc.approve(job.id, approveAll(job), true);
+    const r = await svc.run(job.id);
+    expect(r.results.find((x) => x.contactId === 'crm:c-003')).toMatchObject({ result: 'verified' });
+    expect(FakeSheet.asRead(sheet.cell(4, col('LinkedIn'))).background).toEqual(COLORS.red);
+
+    await svc.review('crm:c-003', 'contact_info_found');
+    job = await svc.preview();
+    await svc.approve(job.id, approveAll(job), true);
+    await svc.run(job.id);
+    expect(FakeSheet.asRead(sheet.cell(4, col('LinkedIn'))).background).toEqual(YELLOW);
+    expect(FakeSheet.asRead(sheet.cell(4, col('Review status'))).background).toBeUndefined();
+  });
+});
+
 describe('CRM engine audit events carry no identifiers', () => {
   it('audit events are counts only', async () => {
     const events: CrmAuditEvent[] = [];

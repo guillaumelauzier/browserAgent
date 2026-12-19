@@ -75,7 +75,7 @@ export const padCells = (row: readonly SheetCell[] | undefined, n: number): Shee
 /** A grid cell as the CRM sees it: the profile link chosen among the cell's links. */
 function toSheetCell(g: GridCell): SheetCell {
   const link = pickProfileLink(g.links) ?? g.link;
-  const cell: SheetCell & { formula?: true } = { value: g.value };
+  const cell: SheetCell = { value: g.value };
   if (link) cell.link = link;
   if (g.formula) cell.formula = true;
   if (g.background) cell.background = g.background;

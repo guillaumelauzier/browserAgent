@@ -283,10 +283,13 @@ function mockGoogle(req, res, url, body) {
     for (const rq of body.requests ?? []) {
       const rc = rq.repeatCell;
       const sheet = rc && fbook.sheets.find((s) => s.sheetId === rc.range.sheetId);
-      if (!sheet || rc.fields !== 'userEnteredFormat.backgroundColor') return send(400, { error: { message: 'unsupported request' } });
+      if (!sheet || rc.fields !== 'userEnteredFormat.backgroundColor,userEnteredFormat.backgroundColorStyle') return send(400, { error: { message: 'unsupported request' } });
       sheet.formats ??= {};
       const key = `${rc.range.startRowIndex + 1},${rc.range.startColumnIndex + 1}`;
-      if (rc.cell.userEnteredFormat.backgroundColor) sheet.formats[key] = rc.cell.userEnteredFormat.backgroundColor;
+      // The style field wins over the deprecated backgroundColor, as in Google Sheets.
+      const fmt = rc.cell.userEnteredFormat;
+      const bg = fmt.backgroundColorStyle?.rgbColor ?? fmt.backgroundColor;
+      if (bg) sheet.formats[key] = bg;
       else delete sheet.formats[key];
     }
     return send(200, { replies: [] });
