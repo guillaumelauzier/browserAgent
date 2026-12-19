@@ -75,7 +75,7 @@ When the ChatGPT page reports a full conversation, a linked loop waits for you a
 
 **Loops without a researcher pool** use the same card once the loop is initialized, with the same steps. The loop is its own coordinator registry (`src/research/loop/localRollover.ts`):
 
-- The handoff restates the configuration in force (agents, Drive folder, format, workflow, completion criteria) and the "Next" protocol. It tells the new coordinator not to send a `research_config` object. Open research assignments are carried by research ID.
+- The handoff restates the configuration in force (agents, Drive folder, format, workflow, completion criteria) and the protocol v2 briefing an unlinked loop uses for "Next" (#35). It tells the new coordinator not to send a `research_config` object. Open research assignments are carried by research ID.
 - The new conversation must not be used by another research loop or by one of this loop's agents.
 - On success the loop records generation 2 and archives the old conversation in the loop itself. `updateConfig` and linking a researcher pool are refused while the rollover is in progress.
 - A full conversation also only proposes a rollover here. A generation activated just before a restart is adopted by `recover()` at the next worker start.

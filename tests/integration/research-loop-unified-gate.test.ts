@@ -17,7 +17,7 @@ import { receiptOf } from '../../src/research/loop/legacyPool';
 import type { DeliveryReceipt as PoolReceipt } from '../../src/research/orchestration/deliveryReceipt';
 import { REGISTER_COLUMNS } from '../../src/research/orchestration/registerGate';
 import type { DeliveryGateSettings, LoopAgent, LoopProject } from '../../src/research/loop/types';
-import { COORD, FOLDER, GEM, PPLX } from './loopFakes';
+import { COORD, FOLDER, GEM, PPLX, isNext } from './loopFakes';
 import { setup, until, type Options } from './loopHarness';
 import { pool } from './poolHarness';
 import { chatgptUrl } from '../orchestrationFixtures';
@@ -54,7 +54,7 @@ async function withGate(o: Options & { gate?: DeliveryGateSettings; register?: F
   return { s, id: p0.id };
 }
 
-const nexts = (s: Legacy) => s.world.userTexts(COORD).filter((t) => t === 'Next').length;
+const nexts = (s: Legacy) => s.world.userTexts(COORD).filter(isNext).length;
 /** With automatic continuation off: start, then wait until the first wave is verified and the loop waits for "Request Next". */
 async function firstWaveDone(s: Legacy, id: string) {
   await until(s, id, (x) => x.phase === 'ready');

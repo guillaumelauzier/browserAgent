@@ -19,9 +19,11 @@ type S = ReturnType<typeof setup>;
 const readyReply = (i: Pick<RolloverIntent, 'projectId' | 'nonce'>, projectId = i.projectId) =>
   'Taking over.\n```json\n' + JSON.stringify({ type: 'coordinator_ready', protocol: 'bia.assignments/v2', project_id: projectId, nonce: i.nonce }) + '\n```';
 
-/** The new conversation answers like the coordinator once "Next" reaches it. */
-function successor(s: S) {
-  return s.world.add(NEW_COORD, 'chatgpt', (): Scripted | undefined => {
+/** The new conversation answers like the coordinator once "Next" reaches it, briefed by the handoff the owner pasted. */
+function successor(s: S, handoff: string) {
+  const projectId = handoff.match(/"project_id": "([^"]+)"/)?.[1];
+  return s.world.add(NEW_COORD, 'chatgpt', (_text, conv): Scripted | undefined => {
+    if (projectId) conv.projectId = projectId;
     const next = s.coordinatorReplies.shift();
     return next === undefined ? undefined : { text: next, polls: 1 };
   });
@@ -73,7 +75,7 @@ describe('manual coordinator rollover of an unlinked loop (#31)', () => {
     const handoff = v.current!.handoffText!;
     const i = await t.intent(id);
     expect(handoff).toMatch(/do not send a research_config object/);
-    expect(handoff).toMatch(/research_delegation/);
+    expect(handoff).toMatch(/bia\.assignments\/v2/);
     expect(handoff).toContain(PPLX);
     expect(handoff).toContain(GEM);
     expect(handoff).toContain('DFS-001');
@@ -81,7 +83,7 @@ describe('manual coordinator rollover of an unlinked loop (#31)', () => {
     expect(handoff).not.toContain(COORD);
     expect(handoff).not.toContain(NEW_COORD);
     // The owner sends the handoff: nothing was typed by the extension, in either conversation.
-    successor(s);
+    successor(s, handoff);
     expect(s.world.userTexts(NEW_COORD)).toEqual([]);
 
     v = await t.flow().confirm(id, readyReply(i));
@@ -101,7 +103,7 @@ describe('manual coordinator rollover of an unlinked loop (#31)', () => {
 
     await s.engine.resume(id);
     await until(s, id, (x) => x.phase === 'researching');
-    expect(s.world.userTexts(NEW_COORD)).toEqual(['Next']);
+    expect(s.world.userTexts(NEW_COORD).filter((x) => x.startsWith('Next'))).toHaveLength(1);
     expect(s.world.userTexts(COORD)).toHaveLength(oldTexts);
     expect((await s.engine.view(id)).rounds.at(-1)!.researchId).toBe('DFS-002');
   });

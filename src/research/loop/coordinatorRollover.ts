@@ -35,12 +35,12 @@
  * A loop without a researcher pool rolls over the same way, by hand: it is
  * its own coordinator registry (./localRollover.ts), the intent is kept on the
  * loop, and the handoff carries the loop's own "Next" protocol
- * (`handoffPrompt`) instead of the pool briefing. Its generation, archive and
- * adoption are recorded on the loop.
+ * (`handoffPrompt` plus the same v2 briefing an unlinked loop prefixes to its
+ * first "Next"). Its generation, archive and adoption are recorded on the loop.
  */
 import type { ChatInspection } from '../../shared/types/messages';
 import { AgentError } from '../../shared/types/results';
-import { detectContextExhaustion } from '../orchestration/adapters/chatgpt';
+import { captureConversationUrl, detectContextExhaustion } from '../orchestration/adapters/chatgpt';
 import { snapshotRoster, type RegistryProject } from '../orchestration/registry';
 import type { RegistryStore } from '../orchestration/RegistryStore';
 import { RolloverError, TERMINAL_ROLLOVER, checkReady, type PendingWork, type RolloverIntent, type RolloverManager, type RolloverState, type RolloverStore, type RolloverTrigger } from '../orchestration/rollover';
@@ -48,6 +48,7 @@ import { sealIntent } from './dispatch';
 import { checkLoopConversationUrl, sameConversation } from './identity';
 import { localRolloverManager, loopAsRegistryProject } from './localRollover';
 import type { LoopRepository } from './LoopRepository';
+import { legacyRegistry, legacyRoster, requiredLegacyAgents } from './legacyPool';
 import { briefing, masterPromptVersion, resolvedForBarrier, type LoopOrchestrationDeps } from './orchestrationLink';
 import { handoffPrompt } from './protocol';
 import type { ChatTurn, LoopEventLevel, LoopProject, LoopProjectDetail, TurnState } from './types';
@@ -283,16 +284,26 @@ export class LoopRollover {
       const s = this.scope(p, () => io.save(p));
       const { rp, intent } = await this.inProgress(s);
       if (intent.state === 'requested') {
-        const checked = checkLoopConversationUrl('chatgpt', typeof url === 'string' ? url : '');
-        if ('error' in checked) throw new AgentError('INVALID_ACTION', checked.error);
-        if (s.local) await this.notOtherLoops(p, checked.url);
-        await this.guard(() => s.manager.captureConversation(intent.id, checked.url));
+        // Through the ChatGPT adapter's capture rule (#32): only an existing conversation address is captured, once.
+        const raw = typeof url === 'string' ? url : '';
+        const cap = captureConversationUrl(undefined, raw);
+        if (cap.kind !== 'captured') {
+          const checked = checkLoopConversationUrl('chatgpt', raw);
+          throw new AgentError('INVALID_ACTION', 'error' in checked ? checked.error : 'Paste the link of an existing ChatGPT conversation.');
+        }
+        if (s.local) await this.notOtherLoops(p, cap.url);
+        await this.guard(() => s.manager.captureConversation(intent.id, cap.url));
       } else if (intent.state !== 'conversation_captured') {
         throw new AgentError('INVALID_STATE', 'The new conversation was already captured for this rollover.');
       }
       let text: string;
-      if (s.local) text = handoffPrompt(p.config);
-      else {
+      if (s.local) {
+        // Same v2 briefing an unlinked loop prefixes to its first "Next" (#35): the new conversation has not seen it.
+        const now = this.now();
+        const derived = legacyRegistry(p, now, requiredLegacyAgents(p));
+        const version = await masterPromptVersion({ prompts: this.d.prompts }, derived.id, now);
+        text = `${handoffPrompt(p.config)}\n\n${briefing(version, derived, legacyRoster(p, 'handoff', now), intent.pending)}`;
+      } else {
         const now = this.now();
         const version = await masterPromptVersion({ prompts: this.d.prompts }, rp.id, now);
         text = briefing(version, rp, snapshotRoster(rp, 'handoff', now), intent.pending);
