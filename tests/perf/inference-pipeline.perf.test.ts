@@ -34,6 +34,8 @@ import type { SyncJob } from '../../src/crm/sync';
 import type { AuditEntry } from '../../src/shared/types/messages';
 import { Clock, FakeChatWorld, FakeDrive, delegationJson, readTask, reportJson, type Scripted } from '../integration/loopFakes';
 import { syntheticCrm } from '../integration/crmFakes';
+import { OpenAICompatibleProvider, type FetchFn } from '../../src/agent/providers/OpenAICompatibleProvider';
+import type { ServerCallMetrics } from '../../src/agent/types';
 import {
   BROWSER_OP_MS,
   LATENCY_ASSUMPTIONS,
@@ -668,6 +670,111 @@ describe(`native routes for single-action forms, PERF-13 (${LABEL})`, () => {
       expect(acts(native)).toEqual(acts(model).filter((a) => !(f.form !== 'find_text' && a.startsWith('inspectPage'))));
     });
   }
+});
+
+/* ------------------------------------------------------------------ */
+/* 6b. llama.cpp provider figures and prompt cache (PERF-22)            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A modelled llama-server slot (synthetic, not a real server): it reports
+ * `timings` like llama.cpp, and reuses the previous prompt's longest common
+ * prefix only when the request carries `cache_prompt: true` (the explicit-off
+ * case of builds or setups where it is not on by default). Times come from the
+ * qwen3:4b ASSUMPTIONS row. Tokens ≈ characters / 4 of the wire messages.
+ */
+function llamaCppSlot(size: ModelSize = 'qwen3:4b', report: 'timings' | 'none' = 'timings') {
+  const a = LATENCY_ASSUMPTIONS[size];
+  let last = '';
+  const sent: { cachePrompt: boolean; promptTokens: number; cachedTokens: number; promptMs: number }[] = [];
+  const fetchFn: FetchFn = async (_u, init) => {
+    const body = JSON.parse(String(init.body)) as { messages: unknown[]; stream?: boolean; cache_prompt?: unknown };
+    const prompt = JSON.stringify(body.messages);
+    let common = 0;
+    if (body.cache_prompt === true) while (common < prompt.length && common < last.length && prompt[common] === last[common]) common++;
+    last = prompt;
+    const promptTokens = Math.ceil(prompt.length / 4);
+    const cachedTokens = Math.floor(common / 4);
+    const predicted = OUTPUT_TOKENS.decide;
+    const promptMs = ((promptTokens - cachedTokens) / a.promptTokPerS) * 1000;
+    const timings = { prompt_n: promptTokens - cachedTokens, prompt_ms: promptMs, predicted_n: predicted, predicted_ms: (predicted / a.genTokPerS) * 1000, cache_n: cachedTokens };
+    sent.push({ cachePrompt: body.cache_prompt === true, promptTokens, cachedTokens, promptMs });
+    const message = { role: 'assistant', content: 'Synthetic answer.' };
+    const extraFields = report === 'timings' ? { timings } : {};
+    if (!body.stream) return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message }], ...extraFields }), { headers: { 'content-type': 'application/json' } });
+    const enc = new TextEncoder();
+    const ev = (o: unknown) => enc.encode(`data: ${JSON.stringify(o)}\n\n`);
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(ev({ choices: [{ index: 0, delta: { content: message.content }, finish_reason: null }] }));
+          c.enqueue(ev({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], ...extraFields }));
+          c.enqueue(enc.encode('data: [DONE]\n\n'));
+          c.close();
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } },
+    );
+  };
+  return { fetchFn, sent };
+}
+
+/** The four server-reported timing fields (tokens in, prompt eval ms, tokens out, eval ms); 0 for an estimate. */
+const llamaTimingFields = (m: ServerCallMetrics | undefined) =>
+  m && !m.estimated ? [m.promptTokens, m.promptEvalMs, m.outputTokens, m.evalMs].filter((v) => typeof v === 'number').length : 0;
+
+describe(`llama.cpp provider figures and prompt cache (PERF-22, ${LABEL})`, () => {
+  it('5 decision-like requests with a stable prefix to a modelled llama-server, JSON and streamed', async () => {
+    // A stable system prompt and page, then a growing step history: what consecutive decisions look like.
+    const system = `You are a synthetic browser agent. ${'Synthetic tool and policy text. '.repeat(120)}`;
+    const pageText = `PAGE: ${'Synthetic page element line. '.repeat(160)}`;
+    const history: string[] = [];
+    const out: Record<string, Record<string, number | boolean>> = {};
+    for (const [name, baseUrl, stream, report] of [
+      ['llama.cpp JSON', 'http://localhost:8080/v1', false, 'timings'],
+      ['llama.cpp streamed', 'http://localhost:8080/v1', true, 'timings'],
+      ['llama.cpp without timings (old build)', 'http://localhost:8080/v1', false, 'none'],
+      ['Ollama /v1 (port 11434)', 'http://localhost:11434/v1', false, 'none'],
+    ] as const) {
+      history.length = 0;
+      const slot = llamaCppSlot('qwen3:4b', report);
+      const provider = new OpenAICompatibleProvider({ baseUrl, model: 'qwen3:4b', supportsVision: false, timeoutMs: 60_000 }, undefined, slot.fetchFn, 0, false);
+      const fields: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        const res = await provider.complete({ messages: [{ role: 'system', content: system }, { role: 'user', content: `${pageText}\nSTEPS:\n${history.join('\n')}\nDecide step ${i + 1}.` }], ...(stream && { onProgress: () => undefined }) });
+        fields.push(llamaTimingFields(res.serverMetrics));
+        history.push(`Step ${i + 1}: synthetic action done.`);
+      }
+      const prompt = slot.sent.reduce((s, r) => s + r.promptTokens, 0);
+      const cached = slot.sent.reduce((s, r) => s + r.cachedTokens, 0);
+      // Ollama keeps its own prefix cache without the field; only whether the field was sent is meaningful here.
+      if (baseUrl.includes(':11434')) {
+        out[name] = { requests: slot.sent.length, cachePromptSent: slot.sent.some((r) => r.cachePrompt) };
+        continue;
+      }
+      out[name] = {
+        requests: slot.sent.length,
+        cachePromptSent: slot.sent.some((r) => r.cachePrompt),
+        timingFieldsPerCall: Math.min(...fields),
+        promptTokens: prompt,
+        cachedTokens: cached,
+        cacheHitRatePct: Math.round((cached / prompt) * 1000) / 10,
+        modelledPromptEvalMs: Math.round(slot.sent.reduce((s, r) => s + r.promptMs, 0)),
+      };
+    }
+    // PERF-22 (regression guard): all four timing fields on llama.cpp, JSON and streamed; cache_prompt sent to it only.
+    expect(out['llama.cpp JSON']!.timingFieldsPerCall).toBe(4);
+    expect(out['llama.cpp streamed']!.timingFieldsPerCall).toBe(4);
+    expect(out['llama.cpp JSON']!.cachePromptSent).toBe(true);
+    expect(out['llama.cpp streamed']!.cachePromptSent).toBe(true);
+    expect(out['llama.cpp JSON']!.cacheHitRatePct).toBeGreaterThanOrEqual(70);
+    expect(out['llama.cpp without timings (old build)']!.timingFieldsPerCall).toBe(0);
+    expect(out['Ollama /v1 (port 11434)']!.cachePromptSent).toBe(false);
+    extra.llamaCpp = out;
+    const row = { scenario: 'llama.cpp timings and cache_prompt (PERF-22)', label: LABEL, modelCalls: 20, note: 'Modelled llama-server slot (fetch fake), qwen3:4b ASSUMPTIONS; reuses the prefix only when cache_prompt is sent', ...out };
+    rows.push(row);
+    console.log(`BENCH ${JSON.stringify({ scenario: 'llama.cpp PERF-22', label: LABEL, ...out })}`);
+  });
 });
 
 /* ------------------------------------------------------------------ */
