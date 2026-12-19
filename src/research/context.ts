@@ -70,7 +70,7 @@ export function unseenBy(prior: ContextExchange[], chat: RelayChat): { unseen: C
 }
 
 /** Stops replayed text from closing the recap block early. */
-const escapeBlock = (s: string) => s.replace(/<\/?earlier_exchange/gi, (m) => m.replace('<', '&lt;'));
+const escapeBlock = (s: string) => s.replace(/<(\s*\/?\s*earlier_exchange)/gi, '&lt;$1'); // spaced variants too (#13)
 
 /**
  * Relay text for a chat that has not seen `unseen` earlier exchanges. The
