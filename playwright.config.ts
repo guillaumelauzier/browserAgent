@@ -4,6 +4,8 @@ export default defineConfig({
   testDir: 'tests/e2e',
   timeout: 60_000,
   workers: 1,
+  // A committed test.only would silently skip the rest of the suite in CI.
+  forbidOnly: !!process.env.CI,
   fullyParallel: false,
   reporter: [['list']],
   use: { trace: 'off' },
