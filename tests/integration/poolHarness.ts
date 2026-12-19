@@ -8,12 +8,12 @@ import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import type { LoopProject } from '../../src/research/loop/types';
 import { MemoryLeaseStore } from '../../src/research/orchestration/leases';
 import { REGISTER_COLUMNS } from '../../src/research/orchestration/registerGate';
-import type { RegistryProject } from '../../src/research/orchestration/registry';
+import { createProject, type NewResearcherInput, type RegistryProject } from '../../src/research/orchestration/registry';
 import { MemoryRegistryStore } from '../../src/research/orchestration/RegistryStore';
 import { MemoryRolloverStore, RolloverManager } from '../../src/research/orchestration/rollover';
 import { MemorySchedulerStateStore } from '../../src/research/orchestration/scheduler';
 import { FakeDrive, FakeSheet } from '../orchestrationDriveFakes';
-import { FOLDER_ID, fixtureProject, geminiUrl, perplexityUrl } from '../orchestrationFixtures';
+import { FOLDER_ID, SHEET_ID, T0, chatgptUrl, fixtureProject, geminiUrl, perplexityUrl, seqRandom } from '../orchestrationFixtures';
 import { Clock, FakeChatWorld, FakeDrive as LegacyDrive, type Conversation, type Scripted } from './loopFakes';
 
 export interface PoolOptions {
@@ -23,6 +23,8 @@ export interface PoolOptions {
   waves?: number;
   /** A wrong nonce in the first reply. */
   staleNonce?: boolean;
+  /** A custom roster instead of 2 Perplexity + 2 Gemini. */
+  researchers?: NewResearcherInput[];
 }
 
 export async function pool(o: PoolOptions = {}) {
@@ -33,7 +35,10 @@ export async function pool(o: PoolOptions = {}) {
   const sheet = new FakeSheet();
   sheet.values = [[...REGISTER_COLUMNS]];
   const registry = new MemoryRegistryStore();
-  const rp: RegistryProject = await registry.save(fixtureProject({ id: 'prj-pool', tag: 'pool', perplexity: 2, gemini: 2 }), null);
+  const project = o.researchers
+    ? createProject({ id: 'prj-pool', name: 'Fixture pool', coordinatorUrl: chatgptUrl('pool-coord-1'), researchers: o.researchers, drive: { folderId: FOLDER_ID, registerSpreadsheetId: SHEET_ID, registerRange: 'Register!A1:H' } }, T0, seqRandom('poolx'))
+    : fixtureProject({ id: 'prj-pool', tag: 'pool', perplexity: 2, gemini: 2 });
+  const rp: RegistryProject = await registry.save(project, null);
   const leases = new MemoryLeaseStore();
   const schedulerStore = new MemorySchedulerStateStore();
   const rollover = new RolloverManager({ intents: new MemoryRolloverStore(), registry, now: clock.now });
@@ -80,10 +85,13 @@ export async function pool(o: PoolOptions = {}) {
   const convs = new Map<string, Conversation>();
   for (const r of rp.researchers) convs.set(r.id, world.add(r.conversationUrl!, r.provider, researcher(r.id)));
 
+  // The session check reads the pool's Drive folder through the loop's verifier.
+  const legacyDrive = new LegacyDrive(clock);
+  legacyDrive.folders.set(FOLDER_ID, 'Fixture pool folder');
   const deps: ConstructorParameters<typeof ResearchLoopEngine>[0] = {
     repo,
     chat: world,
-    verifier: new LegacyDrive(clock).verifier(),
+    verifier: legacyDrive.verifier(),
     now: clock.now,
     timing: { replyQuietMs: 1_000, verifyIntervalMs: 5_000, verifyMaxIntervalMs: 20_000 },
     orchestration: { registry, scheduler: { store: schedulerStore }, leases, drive, sheets: sheet, rollover, random: () => 0.5 },

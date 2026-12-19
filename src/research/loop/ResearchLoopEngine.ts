@@ -8,15 +8,16 @@ import type { PublicationVerifier } from './DriveVerifier';
 import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, lastFrozenWave, legacyReceipt, legacyWaveInput, receiptOf, waveBinding } from './legacyPool';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
 import { deriveOps } from './opsView';
-import { MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
+import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
+import { detectQuota } from '../orchestration/adapters/common';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
 import type { LoopRepository } from './LoopRepository';
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage, parseDeliveryReport, parseWaveEnvelope } from '../orchestration/assignmentProtocol';
 import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
-import { snapshotRoster, type RegistryProject } from '../orchestration/registry';
-import { SchedulerError, acquireForPlan, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, workItemId, type SchedulerState } from '../orchestration/scheduler';
+import { conversationKeyOf, snapshotRoster, type RegistryProject } from '../orchestration/registry';
+import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, applyCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, workItemId, type SchedulerState } from '../orchestration/scheduler';
 import {
   asVerifyResult,
   briefing,
@@ -61,6 +62,7 @@ import {
   type LoopProjectView,
   type LoopRound,
   type LoopSessionKey,
+  type SessionCheckResult,
   type TurnKind,
   type TurnState,
 } from './types';
@@ -892,7 +894,9 @@ export class ResearchLoopEngine {
   /** Opens each conversation, confirms it is the configured one and usable, and checks the Drive folder. */
   private async checkSessions(p: LoopProject): Promise<void> {
     const problems: string[] = [];
-    for (const key of ['coordinator', ...LOOP_AGENTS] as LoopSessionKey[]) {
+    // A linked loop sends research to the pool's researchers, not to its two configured agents.
+    const keys: LoopSessionKey[] = p.orchestration ? ['coordinator'] : ['coordinator', ...LOOP_AGENTS];
+    for (const key of keys) {
       if (key !== 'coordinator' && !p.config.agents[key].enabled) continue;
       const url = urlOf(p.config, key);
       if (!url) {
@@ -904,9 +908,12 @@ export class ResearchLoopEngine {
       p.sessionChecks[key] = { ok: !r.problem, at: this.now(), message: r.problem ?? 'Connected.', url };
       if (r.problem) problems.push(`${SESSION_LABEL[key]}: ${r.problem}`);
     }
-    if (!p.config.driveFolderId) problems.push('No Google Drive folder is configured.');
+    if (p.orchestration) problems.push(...(await this.checkPool(p)));
+    // A linked loop's documents go to the pool's Drive folder.
+    const folderId = p.orchestration ? (await this.pool(p).catch(() => undefined))?.drive.folderId : p.config.driveFolderId;
+    if (!folderId) problems.push(p.orchestration ? 'The researcher pool has no Google Drive folder.' : 'No Google Drive folder is configured.');
     else {
-      const f = await this.d.verifier.checkFolder(p.config.driveFolderId);
+      const f = await this.d.verifier.checkFolder(folderId);
       if (!f.ok) problems.push(`Google Drive: ${f.message}`);
       else await this.event(p, 'info', `Google Drive folder "${f.name}" is accessible.`);
     }
@@ -914,20 +921,78 @@ export class ResearchLoopEngine {
     p.phase = 'ready';
     await this.save(p);
     await this.event(p, 'success', 'All sessions are accessible.');
-    if (p.autoContinue) {
+    const asked = p.orchestration?.roundAfterCheck === true;
+    if (p.orchestration) delete p.orchestration.roundAfterCheck;
+    if (p.autoContinue || asked) {
       await this.newRound(p);
       await this.save(p);
     } else p.status = 'awaiting_user';
     await this.save(p);
   }
 
-  private async probe(p: LoopProject, key: LoopSessionKey, url: string): Promise<{ problem?: string; inspection?: ChatInspection; tabId?: number }> {
+  /**
+   * The pool half of the session check (linked loops): opens every enabled
+   * researcher's conversation, by researcher ID, and records what it found.
+   * A required researcher that cannot be used stops the check; an optional
+   * one is a warning, since the wave barrier does not wait for it. A
+   * conversation at its usage limit is usable: its work waits for the
+   * cooldown. Returns the problems that block.
+   */
+  private async checkPool(p: LoopProject): Promise<string[]> {
+    let rp: RegistryProject;
     try {
-      const tabId = await this.d.chat.open(url, p.tabs[key]);
-      p.tabs[key] = tabId;
+      rp = await this.pool(p);
+    } catch (e) {
+      return [toActionError(e).message];
+    }
+    if (rp.archived) return ['The linked researcher pool is archived.'];
+    const o = p.orchestration!;
+    const checks: Record<string, SessionCheckResult> = {};
+    const problems: string[] = [];
+    const researchers = rp.researchers.filter((r) => r.enabled && r.conversationUrl);
+    if (!researchers.length) problems.push('The researcher pool has no enabled researcher with a conversation.');
+    for (const r of researchers) {
+      const url = r.conversationUrl!;
+      const tabs = (p.researcherTabs ??= {});
+      const res = await this.probe(p, r.provider, url, { get: () => tabs[r.id], set: (id) => (tabs[r.id] = id) }, true);
+      const message = res.problem ?? (res.inspection?.blocker?.kind === 'rate_limit' ? 'Connected; at its usage limit, so its work waits for the cooldown.' : 'Connected.');
+      checks[r.id] = { ok: !res.problem, at: this.now(), message, url };
+      if (!res.problem) continue;
+      if (r.required) problems.push(`Researcher ${r.label} (${r.id}): ${res.problem}`);
+      else await this.event(p, 'warning', `Optional researcher ${r.label} (${r.id}) is not usable: ${res.problem} The wave does not wait for it.`, { session: r.provider });
+    }
+    o.researcherChecks = checks;
+    await this.save(p);
+    if (!problems.length) await this.event(p, 'info', `Researcher pool "${rp.name}": ${researchers.filter((r) => checks[r.id]?.ok).length} of ${researchers.length} researcher conversation(s) usable.`);
+    return problems;
+  }
+
+  /** Enabled pool researchers whose conversation has not passed the session check at its current URL. */
+  private async uncheckedResearchers(p: LoopProject): Promise<string[]> {
+    const rp = await this.pool(p);
+    const checks = p.orchestration?.researcherChecks ?? {};
+    return rp.researchers
+      .filter((r) => r.enabled && r.conversationUrl)
+      .filter((r) => {
+        const c = checks[r.id];
+        return !c || !c.url || !sameConversation(c.url, r.conversationUrl!) || (!c.ok && r.required);
+      })
+      .map((r) => r.id);
+  }
+
+  private async probe(
+    p: LoopProject,
+    key: LoopSessionKey,
+    url: string,
+    tab: { get: () => number | undefined; set: (id: number) => void } = { get: () => p.tabs[key], set: (id) => (p.tabs[key] = id) },
+    quotaUsable = false,
+  ): Promise<{ problem?: string; inspection?: ChatInspection; tabId?: number }> {
+    try {
+      const tabId = await this.d.chat.open(url, tab.get());
+      tab.set(tabId);
       const ins = await this.d.chat.inspect(tabId, SESSION_PLATFORM[key]);
       if (!sameConversation(ins.url, url)) return { problem: `The tab shows ${ins.url}, not the configured conversation.` };
-      if (ins.blocker) return { problem: ins.blocker.message };
+      if (ins.blocker && !(quotaUsable && ins.blocker.kind === 'rate_limit')) return { problem: ins.blocker.message };
       if (!ins.composer.found) return { problem: 'The message box was not found (is the page fully loaded and signed in?).' };
       return { inspection: ins, tabId };
     } catch (e) {
@@ -938,6 +1003,19 @@ export class ResearchLoopEngine {
   /* ---------------------------- coordinator ---------------------------- */
 
   private async newRound(p: LoopProject): Promise<void> {
+    // A pool conversation that was added, changed or failed since the last check is checked before any wave uses it.
+    if (p.orchestration) {
+      const unchecked = await this.uncheckedResearchers(p);
+      if (unchecked.length) {
+        await this.event(p, 'info', `Checking the researcher pool's conversations first (${unchecked.join(', ')} not yet checked).`);
+        p.phase = 'checking_sessions';
+        // The round was asked for: it starts once the check passes, whatever the continuous-mode setting.
+        p.orchestration!.roundAfterCheck = true;
+        await this.save(p);
+        this.d.schedule?.(0);
+        return;
+      }
+    }
     const detail = (await this.d.repo.detail(p.id))!;
     const round: LoopRound = { id: this.newId(), projectId: p.id, seq: detail.rounds.length + 1, state: 'requesting', turnIds: [], warnings: [], startedAt: this.now() };
     const text = p.orchestration ? await this.prepareWave(p, round) : NEXT_MESSAGE;
@@ -1324,8 +1402,27 @@ export class ResearchLoopEngine {
       return;
     }
     if (!sameConversation(ins.url, turn.url)) return this.blockTurn(p, turn, `The ${SESSION_LABEL[turn.session]} tab now shows ${ins.url}, not the configured conversation ${turn.url}.`, 'conversation');
-    if (observeInspection(p, turn.session, ins, this.now())) await this.save(p);
+    // Pool researchers' usage limits are kept per conversation in the shared scheduler (below), not per provider.
+    const pooled = !!turn.researcherId && !!p.orchestration;
+    const seen = pooled && ins.blocker?.kind === 'rate_limit' ? { composer: ins.composer } : ins;
+    if (observeInspection(p, turn.session, seen, this.now())) await this.save(p);
     if (ins.blocker && (ins.blocker.kind === 'login' || ins.blocker.kind === 'captcha')) return this.blockTurn(p, turn, ins.blocker.message, 'auth');
+    if (pooled) {
+      // A usage-limit notice (banner, or a short new reply that is the notice) cools the conversation down (#33, #34, #36).
+      const quota = detectQuota(ins, turn.state === 'submitted' && !!turn.baseline && ins.assistantCount > turn.baseline.assistantCount);
+      if (quota) await this.coolDown(p, turn, quota);
+      if (turn.state === 'pending') {
+        const hold = await this.cooldownHold(turn);
+        if (hold) {
+          if (turn.error !== hold) {
+            turn.error = hold;
+            await save();
+          }
+          await this.yieldSlot(turn);
+          return;
+        }
+      }
+    }
 
     if (turn.state === 'submitting') {
       // Interrupted while sending (worker or browser restart). The page decides.
@@ -1816,6 +1913,75 @@ export class ResearchLoopEngine {
     delete a.v2.finished;
     await this.d.repo.putAssignment(a);
     return undefined;
+  }
+
+  /**
+   * Records a usage-limit cooldown for a pool researcher's conversation in the
+   * shared scheduler, so no new work is planned for it until the time the page
+   * gave (or the default). When another conversation on the same account is
+   * already cooling down, the limit is the account's: every pool conversation
+   * on that account waits too. The first deadline is kept while the notice
+   * stays up.
+   */
+  private async coolDown(p: LoopProject, turn: ChatTurn, q: { evidence: string; retryAfterMs?: number }): Promise<void> {
+    const key = conversationKeyOf(turn.url);
+    if (!key) return;
+    const now = this.now();
+    const until = now + Math.min(Math.max(q.retryAfterMs ?? DEFAULT_QUOTA_COOLDOWN_MS, 60_000), SCHEDULER_LIMITS.maxCooldownMs);
+    const account = (k: string) => `${k.split(':')[0]}:${k.match(/^gemini:(u\d+):/)?.[1] ?? ''}`;
+    const siblings = (await this.pool(p)).researchers
+      .filter((r) => r.provider === turn.session && r.conversationUrl)
+      .map((r) => conversationKeyOf(r.conversationUrl)!)
+      .filter((k) => k !== key && account(k) === account(key));
+    let added: 'conversation' | 'account' | undefined;
+    await this.mutateScheduler((st) => {
+      added = undefined;
+      const cooling = new Set(st.cooldowns.filter((c) => c.scope === 'conversation' && c.until > now).map((c) => c.key));
+      if (cooling.has(key)) return st;
+      let next = applyCooldown(st, { scope: 'conversation', key, until, reason: q.evidence }, now);
+      added = 'conversation';
+      if (siblings.some((k) => cooling.has(k))) {
+        for (const k of siblings) next = applyCooldown(next, { scope: 'conversation', key: k, until, reason: `Same account as ${turn.researcherId}: ${q.evidence}` }, now);
+        added = 'account';
+      }
+      return next;
+    });
+    if (!added) return;
+    const when = new Date(until).toISOString().slice(11, 16);
+    const message =
+      added === 'account'
+        ? `${turn.researcherId} is at its usage limit too, so the limit is the account's: every ${SESSION_LABEL[turn.session]} researcher on that account waits until about ${when} UTC.`
+        : `${turn.researcherId} is at its usage limit: no new work goes to its conversation until about ${when} UTC (${q.evidence}).`;
+    await this.event(p, 'warning', message, { session: turn.session, ...(turn.assignmentId && { assignmentId: turn.assignmentId }) });
+    this.d.notify?.(p, message);
+  }
+
+  /**
+   * A pool assignment that has not been sent and must wait for a cooldown
+   * gives its scheduler slot and lease back, so other conversations can use
+   * them; the scheduler starts it again once the cooldown has passed.
+   */
+  private async yieldSlot(turn: ChatTurn): Promise<void> {
+    const a = turn.assignmentId ? await this.d.repo.getAssignment(turn.assignmentId) : undefined;
+    if (!a?.v2?.dispatched || a.v2.finished || turn.submittedAt || a.turnIds.length > 1) return;
+    const id = a.v2.workItemId;
+    await this.mutateScheduler((st) => markFinished(st, id, { requeue: true }));
+    if (a.v2.lease) await this.orch().leases.release(a.v2.conversationKey, a.v2.lease.fencingToken, this.now());
+    delete a.v2.lease;
+    delete a.v2.dispatched;
+    a.updatedAt = this.now();
+    await this.d.repo.putAssignment(a);
+  }
+
+  /** Why a pool message must wait for a usage-limit cooldown, or undefined. */
+  private async cooldownHold(turn: ChatTurn): Promise<string | undefined> {
+    const o = this.orch();
+    const key = conversationKeyOf(turn.url);
+    const now = this.now();
+    const st = await o.scheduler.store.load(o.scheduler.poolId);
+    const c = st?.cooldowns.find((x) => x.until > now && ((x.scope === 'conversation' && x.key === key) || (x.scope === 'provider' && x.key === turn.session)));
+    if (!c) return undefined;
+    return `${turn.researcherId} is at its usage limit until about ${new Date(c.until).toISOString().slice(11, 16)} UTC. Nothing new is sent to it before then.`;
   }
 
   /** Releases the leases and scheduler slots of finished (or, with `drop`, abandoned) pool assignments. */

@@ -35,6 +35,28 @@ export function linkLocked(p: LoopProject, round: LoopRound | undefined, assignm
   return undefined;
 }
 
+type Checks = NonNullable<NonNullable<LoopProject['orchestration']>['researcherChecks']>;
+type PoolResearcher = RegistryProject['researchers'][number];
+
+/** "3 of 4 usable", or why it has not run; a check of an older conversation does not count. */
+export function checkSummary(researchers: readonly PoolResearcher[], checks: Checks | undefined): string {
+  const current = researchers.filter((r) => checks?.[r.id]?.url && sameConversation(checks[r.id]!.url!, r.conversationUrl!));
+  if (!current.length) return 'Not checked yet (runs before the next "Next")';
+  const ok = current.filter((r) => checks![r.id]!.ok).length;
+  const pending = researchers.length - current.length;
+  return `${ok} of ${researchers.length} usable${pending ? ` · ${pending} not checked yet` : ''}`;
+}
+
+/** Researchers whose last check of their current conversation failed. Messages only, never URLs. */
+export function failedChecks(researchers: readonly PoolResearcher[], checks: Checks | undefined): { id: string; label: string; required: boolean; message: string }[] {
+  return researchers
+    .filter((r) => {
+      const c = checks?.[r.id];
+      return c && !c.ok && c.url && sameConversation(c.url, r.conversationUrl!);
+    })
+    .map((r) => ({ id: r.id, label: r.label, required: r.required, message: checks![r.id]!.message }));
+}
+
 export interface PoolLinkViewProps {
   project: LoopProject;
   choices: PoolChoice[];
@@ -62,6 +84,12 @@ export function PoolLinkView({ project: p, choices, round, current, locked, sele
           <dd>{linked ? `${linked.name} (${linked.id})` : `${p.orchestration.registryProjectId} (not found)`}</dd>
           <dt>Researchers</dt>
           <dd>{linked ? `${researchers.length} enabled (${researchers.filter((r) => r.required).length} required)` : '—'}</dd>
+          {linked && (
+            <>
+              <dt>Session check</dt>
+              <dd data-testid="loop-pool-check">{checkSummary(researchers, p.orchestration.researcherChecks)}</dd>
+            </>
+          )}
           <dt>Protocol</dt>
           <dd>{p.orchestration.briefedGeneration ? `v2 · coordinator generation ${p.orchestration.briefedGeneration} briefed` : 'v2 · the next "Next" briefs the coordinator'}</dd>
           {round?.wave && (
@@ -79,6 +107,16 @@ export function PoolLinkView({ project: p, choices, round, current, locked, sele
             </>
           )}
         </dl>
+        {failedChecks(researchers, p.orchestration.researcherChecks).length > 0 && (
+          <ul className="small" data-testid="loop-pool-check-problems">
+            {failedChecks(researchers, p.orchestration.researcherChecks).map((f) => (
+              <li key={f.id}>
+                {f.label} <span className="mono">({f.id})</span>
+                {f.required ? '' : ' (optional)'}: {f.message}
+              </li>
+            ))}
+          </ul>
+        )}
         {gate && !gate.open && gate.problems.length > 0 && (
           <ul className="small" data-testid="loop-pool-gate-problems">
             {gate.problems.slice(0, 5).map((m, i) => (
