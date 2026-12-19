@@ -178,3 +178,179 @@ Applied 2026-12-19 by session `session_01ViUghijP34vPorJ1F632FF` at the owner's 
 - **Governance:** #2 (this document, the [component inventory](COMPONENT-INVENTORY.md) and the [secret-hygiene evidence](SECURITY.md#secret-hygiene-evidence-2)).
 
 To refresh this report, re-read the same endpoints, then update the snapshot, the table and the discrepancies. Do not edit GitHub state without the owner.
+
+## M7 research orchestration reconciliation (2026-12-19)
+
+Issues #28–#38, #42 and #66, checked against `main` @ `723d0721c5c9563c9d2136baa03c0e52eebfaa95` plus the certification suite added at `b693a75` (`tests/integration/research-certification.test.ts`), by Session 02 (`session_01ViUghjGrPF1gc5zT75SBuh`). Each issue body's acceptance criteria and its comments were read through the REST API. Results: `npm test` 186 files, 2,863 tests passed at `b693a75`; `xvfb-run -a npm run test:e2e` 80 passed, 1 skipped, 0 failed; `npm run check:gates` exit 0; `npm run scan:private` no findings.
+
+Status values:
+
+- **met by fixtures**: implemented on main and covered by the cited synthetic tests (fake pages, mock pages, fake Drive and Sheets);
+- **needs live**: the code exists, but the criterion depends on a real provider page or Google API that no fixture can prove; it waits for the owner pilot in [the owner guide](RESEARCH-OWNER-GUIDE.md#part-2-authorized-live-pilot);
+- **not met**: not on main (in-flight PRs are named).
+
+The owner closed #28, #30 and #35 after this reconciliation (2026-12-19); the other issues stay open. At this snapshot #167 (automatic coordinator replacement after one approval, #31) had merged; #169 was open (project setup wizard, #29 and #66).
+
+### #28 Project registry: dynamic pools and coordinator generations
+
+| Criterion | Evidence (file / test) | Status |
+|---|---|---|
+| Versioned schema, stable project and researcher IDs (never positional) | `registry.ts` (`REGISTRY_SCHEMA_VERSION`, `newAgentId`); `tests/unit/orchestration-registry.test.ts` (“IDs are not derived from positions…”) | met by fixtures |
+| One active coordinator generation plus archived generations | `registry.ts`; same test file (“keeps exactly one active coordinator generation”); rollover tests | met by fixtures |
+| Any number of Perplexity/Gemini researchers, 4 + 4 default, expandable | `configDraft.ts` `DEFAULT_NEW_ROSTER`; limit 50 per provider; `research-loop-pool-scale.test.ts` (1, 4, 10 per provider), `tests/integration/research-certification.test.ts` (1 + 4 + 4, 1 + 8 + 8, 10 + 10) | met by fixtures |
+| Account/profile binding, Drive folder and register IDs, required/optional | `ResearcherAgent.account`, `RegistryDriveMapping`; registry tests (“bad account bindings”, “required-but-disabled”) | met by fixtures |
+| Migrate legacy configs without data loss | `migrateLegacyLoopProject`, route `orchMigrateLegacy`; registry tests (“keeps legacy agent keys…”, “carries the legacy delivery gate’s master register…”) | met by fixtures |
+| Reject duplicate IDs and cross-project access | registry tests (“rejects duplicate IDs…”, “isolates projects…”); `multi-project-scheduling.test.ts` | met by fixtures |
+| Consumed by the engine (not a parallel engine) | linked loops (`orchestrationLink.ts`), unlinked loops as a derived pool (`legacyPool.ts`) | met by fixtures |
+
+Assessment: Every criterion is met by fixtures, and none depends on a provider page. From the code and test evidence, this issue looks fully satisfied. Closing it is the owner's decision.
+
+### #29 Project configuration UI
+
+| Criterion | Evidence (file / test) | Status |
+|---|---|---|
+| Editor: add/remove/disable rows; provider, stable ID, URL, role, priority, required | `ProjectRegistryEditor.tsx`, `configDraft.ts`; `tests/unit/orchestration-config-draft.test.tsx`; `tests/e2e/project-config.spec.ts` (6 tests) | met by fixtures |
+| Master prompt and Drive/register mappings | Drive folder and register fields in the editor; master prompt per project through the “Master prompts” view (project override scope). Choosing a version inside project setup: setup wizard, **in PR #169** | met by fixtures |
+| Bulk JSON import/export with warning; local-only storage | `exportDraftJson`/`importDraftJson`, `EXPORT_WARNING`; e2e “JSON export and import round-trip” | met by fixtures |
+| Validation, roster-diff preview, destructive confirmation; invalid/duplicate/cancel keep prior config | `previewDraft`, `assertConfirmed`; e2e tests “invalid conversation URL…”, “removing an agent is destructive…”, “cancel and back…” | met by fixtures |
+| No fixed four-agent limit | e2e “a new project starts with … four Perplexity and four Gemini rows … and stays expandable” | met by fixtures |
+| Setup wizard (owner request 2026-12-19) | **in PR #169**, not on main | not met |
+
+Assessment: The issue's own criteria are met by fixtures. The owner-requested setup wizard is in PR #169 and not yet on main.
+
+### #30 Versioned master prompt library
+
+| Criterion | Evidence (file / test) | Status |
+|---|---|---|
+| Global prompt and per-project overrides, editable | `promptLibrary.ts`, `PromptLibraryEditor.tsx`, routes `orchPrompt*`; `tests/unit/orchestration-prompt-library.test.ts`, `orchestration-prompt-routes.test.tsx`; `tests/e2e/prompt-library.spec.ts` | met by fixtures |
+| Immutable versions with SHA-256 digest, history, activation, rollback keeps references | same tests | met by fixtures |
+| Template validation; renders project, governance links, roster, current wave, pending assignments, register mapping | `PLACEHOLDERS`, `validateTemplate`, `renderMasterPrompt`; prompt-library tests | met by fixtures |
+| Generation pinned to a version and digest; fails closed on a missing or altered version | `orchestrationLink.ts` (`pinGeneration`, `briefingPromptVersion`); `tests/integration/research-loop-prompt-pinning.test.ts` | met by fixtures |
+| No private URLs or secrets committed | `npm run scan:private` and `check:privacy` pass | met by fixtures |
+
+Assessment: Every criterion is met by fixtures, and none depends on a provider page. From the code and test evidence, this issue looks fully satisfied. Closing it is the owner's decision.
+
+### #31 Coordinator rollover and atomic replacement
+
+| Criterion | Evidence (file / test) | Status |
+|---|---|---|
+| Detect explicit context exhaustion or owner request | `detectContextExhaustion` (`adapters/chatgpt.ts`, `notices.ts`); `tests/unit/orchestration-context-exhaustion.test.ts`; `research-loop-rollover.test.ts` (“context exhaustion only proposes…”). Live ChatGPT wording not observed | needs live |
+| Freeze dispatch; preserve pending work, old URL, wave IDs and researcher URLs | `rollover.ts`, `coordinatorRollover.ts`; `research-loop-rollover.test.ts` (“mid-wave…”); `tests/integration/research-certification.test.ts` (“manual rollover: researcher sessions, tabs and outstanding assignments are kept…”) | met by fixtures |
+| Create the new private conversation and submit master prompt + recovery handoff | Manual path: the owner creates it and sends the handoff. Automatic after one approval (#167, merged): `autoRollover.ts`, `BrowserChatDriver.openNewChat`; `tests/integration/research-loop-rollover-auto.test.ts` (one approval per intent, recorded steps, no retype after an unclear send, at most one resend after a definite "not sent"). Live ChatGPT new-chat page not observed | met by fixtures; needs live |
+| Capture the actual URL; verify project identity; compare-and-set activation; roll back on failure | `captureConversationUrl`, `checkReady`, `activate`; `research-loop-pool.test.ts` (“captures the address the page shows…”), rollover tests (wrong project, wrong nonce, lost compare-and-set, cancel) | met by fixtures |
+| Crash at every transition leaves exactly one active coordinator | `research-loop-rollover.test.ts` (“restart after "%s"…”, every transition) | met by fixtures |
+| Unlinked loops | `localRollover.ts`; `research-loop-rollover-unlinked.test.ts` | met by fixtures |
+| Live rollover on a real ChatGPT account | owner pilot step B5 (`RESEARCH-OWNER-GUIDE.md`); NOT EXECUTED | needs live |
+
+Assessment: Implementation complete on main and fixture-certified, including automatic replacement after one approval (#167). Not closed: live ChatGPT behaviour (new-chat page, `/c/` address timing, reply timing) is not executed; it is pilot step B5 under #42.
+
+### #32 ChatGPT browser adapter
+
+| Criterion | Evidence (file / test) | Status |
+|---|---|---|
+| Navigation, composer submission, completion detection | `ChatPage.ts`, `profiles.ts`, `adapters/chatgpt.ts`; `loop-chat-page.test.ts`, `orchestration-adapter-chatgpt.test.ts`, `orchestration-adapter-hardening.test.ts` | met by fixtures |
+| Extraction of N assignments; strict bounded parser; reject ambiguous/missing/stale; verify conversation and nonce | `coordinatorReply.ts`, `assignmentProtocol.ts`; `research-loop-coordinator-reply.test.ts`, `orchestration-assignment-protocol.test.ts` | met by fixtures |
+| Reconcile uncertain submit; capture URL once; manual fallback | `dispatch.ts`; `research-loop-dispatch.test.ts`; adapter capture tests | met by fixtures |
+| Real ChatGPT markup, notices and sign-in markers | selectors checked only against synthetic fixtures and mock pages; owner pilot NOT EXECUTED | needs live |
+
+Assessment: Implemented and fixture-hardened. Open until an owner-authorized live check of the real ChatGPT page (pilot in docs/RESEARCH-OWNER-GUIDE.md).
+
+### #33 Perplexity browser adapter
+
+| Criterion | Evidence (file / test) | Status |
+|---|---|---|
+| Conversation identity, composer submission, completion and deep-research status | `adapters/perplexity.ts`, `profiles.ts`; `orchestration-adapter-perplexity.test.ts`, `orchestration-adapter-hardening.test.ts`, `loop-chat-page.test.ts` | met by fixtures |
+| Quota/login/CAPTCHA detection; pause, never bypass or switch accounts | same tests; `research-loop-pool.test.ts` (usage-limit cooldowns) | met by fixtures |
+| Structured Drive receipt extraction; any number of sessions | `assignmentProtocol.ts` receipts; pool-scale and `tests/integration/research-certification.test.ts` (8 per provider) | met by fixtures |
+| Real Perplexity markup (deep-research and signed-out states are synthetic guesses) | owner pilot NOT EXECUTED | needs live |
+
+Assessment: Implemented and fixture-hardened. Open until an owner-authorized live check of the real Perplexity page (deep research, signed-out state, limit wording).
+
+### #34 Gemini browser adapter
+
+| Criterion | Evidence (file / test) | Status |
+|---|---|---|
+| Account and conversation identity (`/u/N`), composer, completion | `adapters/gemini.ts`, `profiles.ts`; `orchestration-adapter-gemini.test.ts`, hardening tests | met by fixtures |
+| Deep-research plan held for the owner (never clicked), progress, completion | same tests | met by fixtures |
+| Quota/login/CAPTCHA, uncertain send, account mismatch; manual fallback | same tests; `multi-project-scheduling.test.ts` (account cooldowns) | met by fixtures |
+| Real Gemini markup and `/u/N` redirect behaviour | owner pilot NOT EXECUTED | needs live |
+
+Assessment: Implemented and fixture-hardened. Open until an owner-authorized live check of the real Gemini page (plan, progress, `/u/N`).
+
+### #35 Assignment protocol for variable rosters
+
+| Criterion | Evidence (file / test) | Status |
+|---|---|---|
+| Versioned envelope with project, wave, assignment and researcher IDs, provider, prompt, deliverables, destinations | `assignmentProtocol.ts` (`bia.assignments/v2`); `orchestration-assignment-protocol.test.ts` | met by fixtures |
+| Several assignments per provider and per researcher | same (“allows several assignments…”) | met by fixtures |
+| Reject unknown researchers, duplicates, stale/foreign envelopes, unauthorized destinations | same tests | met by fixtures |
+| Frozen roster; every required researcher gets work; optional ones may be skipped; `required` from the roster, not the model | same (“requires every required researcher…”); `research-loop-pool.test.ts` (optional failure) | met by fixtures |
+| Used by every loop (linked pools and unlinked v2 waves; v1 waves still readable) | `research-loop-protocol-v2.test.ts`, `legacy-protocol-v2.test.ts` | met by fixtures |
+
+Assessment: Every criterion is met by fixtures. The protocol is text-level, and a coordinator that deviates gets a correction request. From the code and test evidence, this issue looks fully satisfied. Closing it is the owner's decision.
+
+### #36 Pool scheduler and conversation leases
+
+| Criterion | Evidence (file / test) | Status |
+|---|---|---|
+| Fair multi-project scheduling; a blocked project/researcher/provider stalls only its own work | `scheduler.ts`; `multi-project-scheduling.test.ts`; `tests/integration/research-certification.test.ts` (two projects interleaved) | met by fixtures |
+| Per-provider and per-account caps and per-project parallelism enforced across projects | `planDispatch`; `multi-project-scheduling.test.ts` (“per-provider and per-account caps hold at every tick…”) | met by fixtures |
+| Budgets and parallelism configurable by the owner | `SchedulerConfig` is code-only (`DEFAULT_SCHEDULER_CONFIG`); no UI; the defaults set no per-account cap | not met |
+| Exclusive per-conversation leases with fencing token and expiry; stale worker refused | `leases.ts`; `multi-project-scheduling.test.ts`, `orchestration-leases.test.ts`; `tests/integration/research-certification.test.ts` (one lease per conversation at every step) | met by fixtures |
+| Persist queue and cooldowns; recover after restart | IndexedDB stores; `orchestration-certification.test.ts` (restart), `tests/integration/research-certification.test.ts` (restart mid-wave) | met by fixtures |
+| Add researchers between waves; roster snapshot per wave | pool-scale (“roster frozen”), `orchestration-certification.test.ts` (expansion) | met by fixtures |
+
+Assessment: Engine-level guarantees are met by fixtures. Not met: scheduler limits (per-provider and per-account budgets, parallelism) are configurable only in code, not from the UI, and the defaults set no per-account cap.
+
+### #37 Delivery receipts and independent Drive checks
+
+| Criterion | Evidence (file / test) | Status |
+|---|---|---|
+| Per-assignment receipt binding project, wave, assignment, file, parent, revision, fingerprint | `deliveryReceipt.ts`; `orchestration-delivery-receipt.test.ts` | met by fixtures |
+| Baseline revisions, content marker, expected sections, evidence IDs, folder ancestry | same tests | met by fixtures |
+| Reject stale, empty, wrong-folder, duplicate, moved, trashed, inaccessible; AI claims never count | same tests; `research-loop-unified-gate.test.ts` (pool oracles); folder paging `drive-folder-paging.test.ts` | met by fixtures |
+| Gate counts only extension-verified receipts | `research-loop-pool.test.ts`, `tests/integration/research-certification.test.ts` (content-checked receipts) | met by fixtures |
+| Real Drive API responses and OAuth scopes | fake Drive only; owner pilot NOT EXECUTED (catalog DRV-006 proposed) | needs live |
+
+Assessment: Every criterion is met against a fake Drive. The real Drive API and OAuth scopes are not exercised (live pilot). The owner can close this now and track the live part under #42, or keep it open until the pilot.
+
+### #38 Master register reconciliation gate
+
+| Criterion | Evidence (file / test) | Status |
+|---|---|---|
+| Read the register via Sheets; validate schema, evidence IDs, assignment linkage, duplicates | `registerGate.ts`; `orchestration-register-gate.test.ts` | met by fixtures |
+| Missing, conflicting, stale rows, removed history or access denial block Next | same; `research-loop-unified-gate.test.ts` (master register tests); `orchestration-certification.test.ts` | met by fixtures |
+| Send verified receipts before reconciliation; gate Next on it | `research-loop-pool.test.ts` (“keeps "Next" blocked until the master register records the wave”); `tests/integration/research-certification.test.ts` | met by fixtures |
+| Projects kept apart in a shared register | `project_id` column; `tests/integration/research-certification.test.ts` (two projects), pool-scale cross-project tests | met by fixtures |
+| Real Sheets read of a real register | fake Sheets only; owner pilot NOT EXECUTED | needs live |
+
+Assessment: Every criterion is met against a fake Sheets port. A real register read is not exercised (live pilot). The owner can close this now and track the live part under #42, or keep it open until the pilot.
+
+### #42 End-to-end certification
+
+| Criterion | Evidence (file / test) | Status |
+|---|---|---|
+| Deterministic 4 + 4 fixtures, three waves, independent oracle | `orchestration-certification.test.ts`; `tests/integration/research-certification.test.ts` (1 + 4 + 4 save → tabs → click → wave → Next once) | met by fixtures |
+| Expansion beyond four | `tests/integration/research-certification.test.ts` (1 + 8 + 8, 10 + 10); pool-scale | met by fixtures |
+| Coordinator rollover mid-cycle | `tests/integration/research-certification.test.ts` (manual); automatic (#167) `research-loop-rollover-auto.test.ts` | met by fixtures |
+| Restart | `tests/integration/research-certification.test.ts` (browser and worker restart mid-wave); e2e relaunch in `session-tabs-prefs.spec.ts` | met by fixtures |
+| Concurrent projects | `tests/integration/research-certification.test.ts` (interleaved waves, exclusive leases) | met by fixtures |
+| Separate authorized real-service certification with exact results | runbook and pilot in `RESEARCH-OWNER-GUIDE.md`; NOT EXECUTED | needs live |
+
+Assessment: Fixture certification is complete: matrix in docs/M7-CERTIFICATION.md, all FIXTURE-CERTIFIED. The issue requires separate authorized live certification, which is NOT EXECUTED, so it stays open.
+
+### #66 Session tabs from configured links
+
+| Criterion | Evidence (file / test) | Status |
+|---|---|---|
+| Open one session, a project, or all projects; explicit confirmation for large batches (12, owner decision) | `SessionTabPlan.ts`, `sessionTabs.ts`; `session-tabs.test.ts`, `session-tabs-prefs.test.ts`, `tests/integration/research-certification.test.ts` (1 + 8 + 8 waits) | met by fixtures |
+| Reuse/focus existing tabs; force-new-tab for owner requests; never touch leases | `session-tabs.test.ts`; `session-tabs-pool.test.ts` (“never acquire a lease…”) | met by fixtures |
+| Group by project (named groups); roles in the dashboard | `session-tabs.test.ts` (“names each project group…”); e2e `session-tabs-prefs.spec.ts` | met by fixtures |
+| Validate HTTPS provider URLs, account and conversation identity; refuse ambiguous/duplicate/unauthorized; skip archived/disabled | `session-tabs.test.ts`, `session-tab-plan.test.ts` | met by fixtures |
+| Persist associations locally; recover after restart or closed tabs; follow rollover; pause on login/CAPTCHA/navigation | `session-tabs.test.ts`, `session-tabs-pool.test.ts`, `tests/integration/research-certification.test.ts` (restore 7 adopted + 2 reopened); e2e relaunch test | met by fixtures |
+| Background opening, bounded creation, owner close/reopen; never close unrelated tabs | `session-tabs.test.ts` | met by fixtures |
+| All six owner preferences verified end to end | e2e `session-tabs-prefs.spec.ts` (3 tests + relaunch), `session-tabs-prefs.test.ts`, `tests/integration/research-certification.test.ts` | met by fixtures |
+| No prompt submitted by opening tabs | `session-tabs.test.ts`, `session-tabs-pool.test.ts`, `tests/integration/research-certification.test.ts` (no chat call before the click) | met by fixtures |
+| Real Chrome restart of an installed extension | Playwright relaunch only; owner pilot step B4 NOT EXECUTED | needs live |
+
+Assessment: Every acceptance criterion is met by fixtures and Playwright e2e, including all six owner preferences. Only a real Chrome restart of an installed extension has not been observed (pilot step B4). The owner can close this now or after the pilot.

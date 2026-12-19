@@ -1,6 +1,6 @@
 # Operations: install, configure and recover
 
-Operator runbook. Build details are in [development](DEVELOPMENT.md); research loop behaviour is in [research loop](RESEARCH-LOOP.md). Every value below is fictional. Never copy real URLs, keys, folder IDs or prompts into GitHub, logs or screenshots ([privacy](../PRIVACY.md)).
+Operator runbook. Build details are in [development](DEVELOPMENT.md); research loop behaviour is in [research loop](RESEARCH-LOOP.md); researcher-pool setup and the live pilot are in the [owner guide](RESEARCH-OWNER-GUIDE.md). Every value below is fictional. Never copy real URLs, keys, folder IDs or prompts into GitHub, logs or screenshots ([privacy](../PRIVACY.md)).
 
 ## 1. Local install (fresh setup)
 
@@ -51,10 +51,11 @@ What exists today (verified in `src/background/dataRoutes.ts`, `src/workflows/Wo
 | Workflow definitions | — | Publish a definition JSON (`wfPublish`) |
 | Research (M6) reports | **Download .md** or publish to Drive | None |
 | Settings, provider config, API keys | None | Re-enter manually |
+| Researcher pool configuration (registry) | **Export JSON** in the Researcher pools editor (shows a warning: it contains private links) | **Import JSON** into a draft, then preview and save |
 | Research loop projects, rounds, turns, events | None | None |
 | Audit log, tasks | None | None |
 
-There is **no full backup/restore** of extension state. Proposed requirements for owner-controlled export/import with warnings are in [privacy](../PRIVACY.md) and #44; do not treat them as implemented. Until then:
+There is **no full backup/restore** of extension state; only the researcher-pool configuration has a JSON export and import. Proposed requirements for owner-controlled export/import with warnings are in [privacy](../PRIVACY.md) and #44; do not treat them as implemented. Until then:
 
 * Keep the loop configuration (URLs, folder) in a local note outside the repository so it can be re-entered.
 * Exports may contain research or table content: store them locally, never in issues or CI.
