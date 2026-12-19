@@ -53,5 +53,6 @@ These modules are typed and tested, under `src/research/orchestration/`, beside 
   - sends the receipts (IDs only) to the coordinator, then runs the read-only register gate. "Next" stays blocked until the gate opens; resume re-checks it;
   - holds "Next" and the receipts while a coordinator rollover is in progress. After activation, new messages go to the registry's active coordinator;
   - gives its leases and scheduler slots back when stopped.
-- **Not wired yet:** UI for linking (the route exists), provider adapters' quota signals into scheduler cooldowns, a session check of pool conversations, and the rollover flow's own UI.
+- **Owner control:** the loop dashboard's "Researcher pool" card (`PoolLinkCard.tsx`) links or unlinks a pool between waves. It shows why each pool cannot be linked, plus the current wave per researcher and the register gate result. Conversation URLs are never shown.
+- **Not wired yet:** provider adapters' quota signals into scheduler cooldowns, a session check of pool conversations, and the rollover flow's own UI.
 - **Certification:** fixture certification is in docs/M7-CERTIFICATION.md. Live certification is NOT EXECUTED.
