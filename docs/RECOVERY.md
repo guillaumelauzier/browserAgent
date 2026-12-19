@@ -121,6 +121,9 @@ replace it.
 
 ## 3. Local model providers
 
+Installation, troubleshooting, model discovery, the pre-task check and how
+reasoning and text tool calls are read: [local models](LOCAL-MODELS.md).
+
 Ollama and the llama.cpp server both serve an OpenAI-compatible
 `/v1/chat/completions`. The existing `OpenAICompatibleProvider` is reused
 unchanged for chat requests.
@@ -150,7 +153,7 @@ never sends a prompt and uses only documented endpoints:
 
 | Server | Endpoints | Reports |
 | --- | --- | --- |
-| Ollama | `GET /api/tags`, `POST /api/show` | reachable, model installed (`name` and `name:latest` treated as the same), `tools` capability, `*.context_length` |
+| Ollama | `GET /api/tags`, `GET /api/version`, `POST /api/show` | reachable (network failure, timeout and missing host access told apart), origin refused (HTTP 403, `OLLAMA_ORIGINS`), model installed (`name` and `name:latest`, any case), `tools` and `thinking` capabilities, `*.context_length`, runtime `num_ctx` from the model's parameters |
 | llama.cpp | `GET /health`, `GET /props`, `GET /v1/models` | reachable or still loading, `n_ctx`, `chat_template_caps.supports_tools` (`--jinja`), loaded model |
 | other local | `GET <base>/models` | reachable, model listed |
 | remote | none | skipped; remote providers get only the existing one-prompt test |
