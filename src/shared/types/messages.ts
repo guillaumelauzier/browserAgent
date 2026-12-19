@@ -12,7 +12,8 @@ import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../j
 import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
 import type { OpenSessionsPlan, SessionTabPreferences, SessionTabScope } from '../../research/loop/SessionTabPlan';
 import type { AuthorizedStartGate, SessionTabRow } from '../../research/loop/sessionTabs';
-import type { PublicationFolder, PublicationFormat, PublishPreview, ResearchArtifact, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView } from '../../research/types';
+import type { PublicationFolder, PublicationFormat, PublishPreview, ResearchArtifact, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView, SourceVerificationState } from '../../research/types';
+import type { ProjectSources } from '../../research/ResearchProjects';
 import type { ShownLook } from '../../vision/LookStore';
 import type { WorkflowDefinition, WorkflowRun } from '../../workflows/types';
 import type { WorkflowSummary } from '../../workflows/WorkflowDefinitionRepository';
@@ -101,6 +102,10 @@ export type UiRequest =
   | { type: 'researchAssignmentSkip'; id: string }
   | { type: 'researchAssignmentCancel'; id: string }
   | { type: 'researchAssignmentRelayText'; id: string }
+  | { type: 'researchProjectsSearch'; query?: string; includeArchived?: boolean; limit?: number }
+  | { type: 'researchProjectArchive'; id: string; archived: boolean }
+  | { type: 'researchSourcesList'; projectId: string }
+  | { type: 'researchSourceVerify'; projectId: string; evidenceId: string; state: SourceVerificationState; note?: string }
   /* Workflows (Milestone 5) */
   | { type: 'wfList' }
   | { type: 'wfGet'; workflowId: string; version?: number }
@@ -215,6 +220,10 @@ export interface UiResponseMap {
   researchAssignmentSkip: ResearchAssignment;
   researchAssignmentCancel: boolean;
   researchAssignmentRelayText: { text: string; openUrl?: string; firstMessage: boolean; recapped?: number };
+  researchProjectsSearch: ResearchProject[];
+  researchProjectArchive: ResearchProject;
+  researchSourcesList: ProjectSources;
+  researchSourceVerify: ProjectSources;
   wfList: WorkflowSummary[];
   wfGet: WorkflowDefinition;
   wfPublish: { workflowId: string; version: number; unchanged: boolean };
