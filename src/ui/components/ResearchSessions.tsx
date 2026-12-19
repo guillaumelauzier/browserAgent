@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { RESEARCH_PLATFORMS, type ResearchPlatform, type ResearchSessionInput, type ResearchSessionView, type SessionRole, type SessionTransport } from '../../research/types';
 import { PLATFORMS } from '../../research/platforms';
+import { DEFAULT_RESEARCH_TIMEOUT_MS, MAX_REQUEST_TIMEOUT_MS, MIN_REQUEST_TIMEOUT_MS } from '../../research/limits';
 import { request } from '../api/client';
 import { Badge, Button, Card, Field, Input, Select, TextArea, Toggle } from './primitives';
 import { providerOriginPattern } from './ProviderSettings';
@@ -13,6 +14,10 @@ interface Draft {
   conversationUrl: string;
   baseUrl: string;
   model: string;
+  /** Request timeout in seconds (#6). */
+  timeoutSec: string;
+  /** Context budget in characters; empty for none (#6). */
+  contextBudget: string;
   apiKey: string;
   consent: boolean;
   enabled: boolean;
@@ -27,6 +32,8 @@ const blank = (): Draft => ({
   conversationUrl: '',
   baseUrl: PLATFORMS.gemini.defaultApiBaseUrl ?? '',
   model: '',
+  timeoutSec: String(DEFAULT_RESEARCH_TIMEOUT_MS / 1000),
+  contextBudget: '',
   apiKey: '',
   consent: false,
   enabled: true,
@@ -41,6 +48,8 @@ const fromView = (v: ResearchSessionView): Draft => ({
   conversationUrl: v.conversationUrl ?? '',
   baseUrl: v.api?.baseUrl ?? PLATFORMS[v.platform].defaultApiBaseUrl ?? '',
   model: v.api?.model ?? '',
+  timeoutSec: String(Math.round((v.api?.timeoutMs ?? DEFAULT_RESEARCH_TIMEOUT_MS) / 1000)),
+  contextBudget: v.api?.contextBudgetChars ? String(v.api.contextBudgetChars) : '',
   apiKey: '',
   consent: v.consented,
   enabled: v.enabled,
@@ -94,7 +103,7 @@ export function ResearchSessions() {
       conversationUrl: draft.conversationUrl,
       enabled: draft.enabled,
       notes: draft.notes,
-      ...(draft.transport === 'api' || current?.api ? { api: { baseUrl: draft.baseUrl, model: draft.model } } : {}),
+      ...(draft.transport === 'api' || current?.api ? { api: { baseUrl: draft.baseUrl, model: draft.model, timeoutMs: Number(draft.timeoutSec) * 1000, contextBudgetChars: draft.contextBudget.trim() ? Number(draft.contextBudget) : 0 } } : {}),
       ...(draft.apiKey ? { apiKey: draft.apiKey } : {}),
       consent: draft.consent,
     };
@@ -228,6 +237,14 @@ export function ResearchSessions() {
               <Field label="Model" hint="The model name from the platform's API documentation.">
                 <Input value={draft.model} onChange={(e) => set('model', e.target.value)} aria-label="Model name" />
               </Field>
+              <div className="row">
+                <Field label="Request timeout (s)" hint={`How long one request waits for its answer (${MIN_REQUEST_TIMEOUT_MS / 1000}–${MAX_REQUEST_TIMEOUT_MS / 1000} s). After it, the result is uncertain and never re-sent automatically.`}>
+                  <Input inputMode="numeric" value={draft.timeoutSec} onChange={(e) => set('timeoutSec', e.target.value)} aria-label="Request timeout in seconds" />
+                </Field>
+                <Field label="Context budget (characters)" hint="Optional. A request longer than this (with the replayed conversation) is not sent; nothing is shortened.">
+                  <Input inputMode="numeric" value={draft.contextBudget} onChange={(e) => set('contextBudget', e.target.value)} aria-label="Context budget in characters" />
+                </Field>
+              </div>
               <Field label="API key" hint={current?.hasApiKey ? `Stored on this device (${current.apiKeyHint}). Leave blank to keep it.` : 'Stored only on this device, never shown again.'}>
                 <Input type="password" autoComplete="off" value={draft.apiKey} onChange={(e) => set('apiKey', e.target.value)} aria-label="Session API key" />
               </Field>
