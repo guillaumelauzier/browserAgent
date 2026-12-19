@@ -3,7 +3,7 @@ import { previewDraft } from '../research/orchestration/configDraft';
 import type { RegistryStore } from '../research/orchestration/RegistryStore';
 import { poolSessionTabProject } from '../research/loop/sessionTabPool';
 import type { SessionTabService } from '../research/loop/sessionTabs';
-import { DEFAULT_SESSION_TAB_LIMITS, planOpenSessions, type SessionTabAssociation } from '../research/loop/SessionTabPlan';
+import { DEFAULT_SESSION_TAB_LIMITS, SESSION_TAB_CONFIRM_ABOVE, planOpenSessions, type SessionTabAssociation } from '../research/loop/SessionTabPlan';
 import type { LoopProject } from '../research/loop/types';
 import { AgentError } from '../shared/types/results';
 import type { UiRequest, UiResponseMap, WizardTabsPreview } from '../shared/types/messages';
@@ -71,5 +71,5 @@ async function tabsPreview(draft: Parameters<typeof previewDraft>[0], loopId: un
     limits: DEFAULT_SESSION_TAB_LIMITS,
   });
   const { actions: _actions, ...view } = plan;
-  return { ok: true, plan: view, prefs, limits: { ...DEFAULT_SESSION_TAB_LIMITS }, ...(loop && { loop: { id: loop.id, name: loop.config.projectName } }) };
+  return { ok: true, plan: view, prefs, limits: { ...DEFAULT_SESSION_TAB_LIMITS, confirmAbove: SESSION_TAB_CONFIRM_ABOVE }, ...(loop && { loop: { id: loop.id, name: loop.config.projectName } }) };
 }

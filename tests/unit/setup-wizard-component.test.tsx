@@ -270,11 +270,11 @@ describe('setup wizard component', () => {
     expect(testId('wizard-tabs-new')!.textContent).toBe('9');
     expect(testId('wizard-tabs-group')!.textContent).toMatch(/One tab group/);
     expect(testId('wizard-tabs-background')!.textContent).toMatch(/background/);
-    expect(testId('wizard-tabs-threshold')!.textContent).toMatch(/Needed: more than 6 new tabs/);
+    expect(testId('wizard-tabs-threshold')!.textContent).toMatch(/Not needed \(12 new tabs or fewer\)/);
     expect(be.tabs.opened).toEqual([]);
     expect(await be.registry.list()).toEqual([]);
 
-    // Save: local pool, prompt override, loop created and linked; the large batch waits for confirmation.
+    // Save: local pool, prompt override, loop created and linked; nine tabs (at most SESSION_TAB_CONFIRM_ABOVE new) open without confirmation.
     await click(button('Save'));
     expect(stepTitle()).toBe('Step 6 of 6: Save and start');
     const [pool] = await be.registry.list();
@@ -287,12 +287,9 @@ describe('setup wizard component', () => {
     expect(loop!.autoContinue).toBe(false);
     expect(testId('wizard-finish-saved')!.textContent).toMatch(/Saved "Synthetic wizard project" in this browser \(8 researchers/);
     expect(testId('wizard-finish-loop')!.textContent).toMatch(/created and linked/);
-    expect(testId('wizard-finish-tabs')!.textContent).toMatch(/8 new tabs wait for your confirmation/);
-    // loopCreate opened the coordinator on save; the eight researchers wait for the owner.
-    expect(be.tabs.opened).toEqual([LINKS.coordinator]);
-    expect(testId('wizard-tabs-state')!.textContent).toMatch(/1 of 9 session tabs open/);
-    await click(button('Open 8 tabs'));
+    // loopCreate opened the coordinator on save; linking then opened the eight researchers and reused it.
     expect(testId('wizard-finish-tabs')!.textContent).toMatch(/Opened 8, reused 1/);
+    expect(testId('wizard-tabs-confirm')).toBeNull();
     expect(testId('wizard-tabs-state')!.textContent).toMatch(/9 of 9 session tabs open/);
     expect([...be.tabs.opened].sort()).toEqual([...ALL_URLS].sort());
     expect(be.tabs.ops.every((o) => o === 'open:background')).toBe(true);

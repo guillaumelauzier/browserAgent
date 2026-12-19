@@ -60,7 +60,7 @@ async function walkToReview(panel: Page, name: string, urls: string[]) {
   await expect(panel.getByTestId('wizard-tabs-preview')).toBeVisible();
 }
 
-test('the setup wizard saves 1 + 4 + 4 locally, links a loop, opens nine grouped background tabs after confirmation, and starts only on the owner’s click', async ({ panel, send }) => {
+test('the setup wizard saves 1 + 4 + 4 locally, links a loop, opens nine grouped background tabs without confirmation (at most 12 new), and starts only on the owner’s click', async ({ panel, send }) => {
   test.setTimeout(180_000);
   await reset({ rounds: 1 });
   ok(await send({ type: 'loopTabsSetPrefs', prefs: ALL_ON }));
@@ -75,7 +75,7 @@ test('the setup wizard saves 1 + 4 + 4 locally, links a loop, opens nine grouped
   await expect(panel.getByTestId('wizard-tabs-new')).toHaveText('9');
   await expect(panel.getByTestId('wizard-tabs-group')).toContainText('One tab group');
   await expect(panel.getByTestId('wizard-tabs-background')).toContainText('background');
-  await expect(panel.getByTestId('wizard-tabs-threshold')).toContainText('Needed: more than 6 new tabs');
+  await expect(panel.getByTestId('wizard-tabs-threshold')).toContainText('Not needed (12 new tabs or fewer)');
   // The review is planning only.
   expect((await chromeTabs(panel)).filter((t) => urls.includes(t.url))).toHaveLength(0);
   expect(ok(await send<unknown[]>({ type: 'orchList' })).length).toBe(0);
@@ -84,11 +84,9 @@ test('the setup wizard saves 1 + 4 + 4 locally, links a loop, opens nine grouped
   await expect(panel.getByTestId('wizard-step-title')).toHaveText('Step 6 of 6: Save and start');
   await expect(panel.getByTestId('wizard-finish-saved')).toContainText('Saved "E2E Wizard Nine" in this browser (8 researchers');
   await expect(panel.getByTestId('wizard-finish-loop')).toContainText('created and linked');
-  await expect(panel.getByTestId('wizard-finish-tabs')).toContainText('8 new tabs wait for your confirmation', { timeout: 30_000 });
-  // Only the coordinator opened with the loop's own save; the large batch waits.
-  expect((await chromeTabs(panel)).filter((t) => urls.includes(t.url)).map((t) => t.url)).toEqual([urls[0]]);
-  await panel.getByTestId('wizard-tabs-confirm').getByRole('button', { name: 'Open 8 tabs' }).click();
+  // The loop's own save opened the coordinator; linking opened the eight researchers without confirmation (9 <= 12).
   await expect(panel.getByTestId('wizard-finish-tabs')).toContainText('Opened 8, reused 1', { timeout: 60_000 });
+  await expect(panel.getByTestId('wizard-tabs-confirm')).toHaveCount(0);
   await expect(panel.getByTestId('wizard-tabs-state')).toContainText('9 of 9 session tabs open');
 
   const tabs = (await chromeTabs(panel)).filter((t) => urls.includes(t.url));
@@ -143,7 +141,7 @@ test('an expanded 1 + 8 + 8 pool: the review and the save both wait for the owne
   await expect(panel.getByTestId('wizard-summary-sessions')).toContainText('1 coordinator + 8 Perplexity + 8 Gemini = 17');
   await expect(panel.getByTestId('wizard-tabs-count')).toHaveText('17');
   await expect(panel.getByTestId('wizard-tabs-new')).toHaveText('17');
-  await expect(panel.getByTestId('wizard-tabs-threshold')).toContainText('Needed: more than 6 new tabs');
+  await expect(panel.getByTestId('wizard-tabs-threshold')).toContainText('Needed: more than 12 new tabs');
 
   await panel.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(panel.getByTestId('wizard-finish-tabs')).toContainText('16 new tabs wait for your confirmation', { timeout: 30_000 });

@@ -442,7 +442,8 @@ EXECUTED.**
    the plan without URLs: sessions, new versus reused tabs, skipped or
    refused sessions with the reason, grouping, background opening, and
    whether the batch is above the confirmation threshold
-   (`DEFAULT_SESSION_TAB_LIMITS.confirmAbove`). Any edit invalidates the
+   (`SESSION_TAB_CONFIRM_ABOVE`, 12: a 1 + 4 + 4 project opens without
+   confirmation, 13 or more new tabs wait). Any edit invalidates the
    check; Save needs a fresh one.
 6. **Save and start.**
    * `orchSave`: one compare-and-set write to the local registry
@@ -479,7 +480,7 @@ Tests: `tests/unit/setup-wizard-links.test.ts` (helpers),
 routes with fake tabs), `tests/integration/setup-wizard.test.ts` (the
 preview route; save, link and open for 1 + 4 + 4 and 1 + 8 + 8; the
 after-save hook on an edit) and `tests/e2e/setup-wizard.spec.ts` (the real
-extension with mock links: nine grouped background tabs after confirmation,
+extension with mock links: nine grouped background tabs opened on save without confirmation,
 the start gate, Start only on click; an expanded 1 + 8 + 8 pool waiting for
 the confirmation).
 

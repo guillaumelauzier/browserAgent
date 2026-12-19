@@ -147,7 +147,7 @@ describe('setup wizard: tab preview of an unsaved draft (planning only)', () => 
 });
 
 describe('setup wizard: save, link and open (fixtures)', () => {
-  it('1 + 4 + 4: saved locally, a loop created and linked, nine sessions planned; above the threshold nothing opens until confirmed', async () => {
+  it('1 + 4 + 4: saved locally, a loop created and linked, nine sessions open on save without confirmation (at most 12 new tabs)', async () => {
     const h = harness();
     await h.loop({ type: 'loopTabsSetPrefs', prefs: ALL_ON });
     const d = draft('save9', 4, 4);
@@ -157,9 +157,11 @@ describe('setup wizard: save, link and open (fixtures)', () => {
     const status = await h.loop({ type: 'loopTabsStatus', projectId: loopId });
     expect(status.rows).toHaveLength(9);
     // loopCreate opened the coordinator on save (before the link); the pool's eight researchers follow.
-    expect(h.tabs.opened).toEqual([d.coordinatorUrl]);
+    expect(h.tabs.opened[0]).toBe(d.coordinatorUrl);
     expect(opened!.plan.newTabs).toBe(8);
     const needsConfirm = 8 > DEFAULT_SESSION_TAB_LIMITS.confirmAbove;
+    // Since #162 the threshold is SESSION_TAB_CONFIRM_ABOVE (12): nine sessions open without confirmation.
+    expect(needsConfirm).toBe(false);
     expect(opened!.executed).toBe(!needsConfirm);
     if (needsConfirm) {
       expect(opened!.warning).toMatch(/8 new tabs would be opened/);
