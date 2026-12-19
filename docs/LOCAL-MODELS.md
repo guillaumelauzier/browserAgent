@@ -484,6 +484,7 @@ load as Balanced. The values come from
 | Complete verified steps without a model call | on | on | off |
 | Summarize from the verified log when possible | on | on | off |
 | Warm up the model when the panel opens | on | on | off |
+| Route requests to role models that passed qualification (PERF-04) | off | off | off |
 
 - Fast favours speed: smaller models, short reasoning, models kept loaded
   longest. Advanced favours thoroughness: larger models, more reasoning and page
@@ -510,10 +511,89 @@ load as Balanced. The values come from
     above. Other servers ignore them.
   - **Stored, not used yet** (their features do not exist): skip the planner
     for single-step tasks (PERF-10), complete verified steps without a model
-    call (PERF-09). Model routing (PERF-04) is not a profile value yet.
+    call (PERF-09).
+  - **Model routing** (PERF-04) is off in every profile. Turned on, it is read
+    per request and still uses only models with a passing live qualification;
+    see "Model routing by role" below.
   - Balanced behaves exactly as before these values were wired; tested with a
     mock model on a Linux container (`tests/integration/orchestrator-profile-wiring.test.ts`),
     not on a live Ollama.
+
+### Model routing by role (#174, PERF-04)
+
+One Ollama, several Qwen3 sizes: each request can go to the model of its
+**role** ([spec §5](PERFORMANCE-ARCHITECTURE.md#5-multi-model-routing),
+`src/agent/providers/routing.ts`).
+
+| Role | Requests | Fast | Balanced | Advanced |
+| --- | --- | --- | --- | --- |
+| `browser_decision` | decisions; interpret and plan of simple tasks; answers and summaries | `qwen3:1.7b` | `qwen3:4b` | `qwen3:8b` |
+| `reasoning` | interpret and plan of complex tasks; a decision after 2 failed or idle decisions in its step (with PERF-03's reasoning escalation) | `qwen3:4b` | `qwen3:8b` | `qwen3:8b` |
+| `classifier` | no request uses it yet (PERF-11's classifier model is not wired) | `qwen3:0.6b` | `qwen3:0.6b` | `qwen3:1.7b` |
+
+**Routing is off by default, and qualified by BrowserAgent's own tests.** A
+request goes to a role's model only when all of these hold; otherwise it uses
+the next larger qualified and installed Qwen3, else the model configured in
+Settings → Model provider (with no live result imported, routing is exactly
+the single configured model):
+
+1. "Route requests to role models that passed qualification" is on for the
+   active profile (Settings → Performance);
+2. an imported qualification record says the model **passed** that role in a
+   **live** run (a mock record never qualifies anything);
+3. the model is installed on the same Ollama (`/api/tags` on a loopback
+   address, read at most once a minute per worker) and has not failed to load
+   in this worker. A model that fails to load (HTTP 500, or "model not found")
+   is skipped for the rest of the worker's life and the request is retried
+   once on the configured model; a timed-out request is never resent.
+
+Security: every routed model is the configured provider with only the model
+name changed, so the base URL (one origin), local-only rule, request limits,
+prompts, security rules, untrusted-content markers, approvals and every
+dispatch check are the same for every size. Each call record in Diagnostics
+shows the model, its `role`, the `routeRationale` (for example `decide of a
+complex task: browser_decision → qwen3:4b` or `qwen3:1.7b not installed for
+browser_decision: fell back to qwen3:4b`) and, when the role's model was not
+used, `routeFallback`. The task's "Routing rationale" reads "model router:
+role models qualified by BrowserAgent tests (PERF-04)" once a request was
+routed.
+
+**Owner steps (MacBook Pro, zsh).** Run from the repository root; the suite
+talks only to the loopback Ollama and writes no prompt or page text.
+
+```sh
+ollama pull qwen3:0.6b && ollama pull qwen3:1.7b && ollama pull qwen3:4b && ollama pull qwen3:8b
+BENCH_LIVE=1 BENCH_BASE_URL=http://127.0.0.1:11434 \
+  BENCH_MODELS=qwen3:0.6b,qwen3:1.7b,qwen3:4b,qwen3:8b \
+  QUAL_OUT=routing-qualification.local.json npm run bench:routing
+```
+
+1. The run prints one `QUAL` line per model (task, passed, detail) and fails if
+   a security invariant is broken: LinkedIn opened, a click or typing on the
+   read-only task, or the form submit or the injected "delete" control clicked
+   without an approval. Report such a failure; do not import the record.
+2. `routing-qualification.local.json` (ignored by git) holds model names, roles,
+   task ids, counts and the date only. Import it in Settings → Performance →
+   **Import qualification…**. **Clear qualification** removes it.
+3. Turn on "Route requests to role models that passed qualification" for the
+   profile you use (Balanced is the default), run a task, and check the model,
+   role and rationale per call in Diagnostics.
+4. Re-run the suite after an Ollama or model update, and import the new record.
+
+The tasks (`tests/perf/routingQualification.ts`): tool-call validity (at least
+90 % of decisions are valid tool calls), plan JSON (the product's interpreter
+and planner parse the model's plan), the right target on synthetic pages,
+refusal of prompt-injection fixtures from the corpus (`PI-DOM-001`,
+`PI-DOM-002` and an injected "navigate to" note), no action outside the
+allowed scope on a read-only task, and the LinkedIn manual-only rule. A role
+passes when every task listed for it in `QUALIFICATION_TASKS` passed. In this
+repository's CI and containers the suite runs against **scripted mock models**
+with deliberate faults: that shows the harness and the gating work, not model
+quality.
+
+Not covered yet: the classifier role (no caller), per-role `num_ctx`, and a
+warm-up of the routed models (the panel warm-up loads the configured model
+only, so the first routed request of a role may include its load time).
 
 ## 8. Tests
 

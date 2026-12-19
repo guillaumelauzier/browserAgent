@@ -4,7 +4,8 @@ import type { RecoveryLedger } from './recovery/RecoverySupervisor';
  */
 import type { BrowserAction } from '../shared/types/actions';
 import type { ActionResult, PageSnapshot, VerificationStatus } from '../shared/types/results';
-import type { ExecutionMode } from '../shared/types/settings';
+import type { ExecutionMode, ModelRole } from '../shared/types/settings';
+import type { RouteChoice, RouteContext } from './providers/routing';
 import type { DomainProfile } from '../security/policy/types';
 
 /* ---------------- Model provider (OpenAI-compatible) ---------------- */
@@ -73,6 +74,14 @@ export interface CompletionRequest {
    * configured provider maps it to time limits and a reasoning mode.
    */
   phase?: RequestPhase;
+  /**
+   * PERF-04: what the request is for, for model routing (providers/routing.ts): the finer phase, the task's
+   * complexity and the step's failed or idle decisions. Read by the routed provider only; never sent to a server.
+   * Absent: the configured model.
+   */
+  route?: RouteContext;
+  /** PERF-04: called with the model the router chose (and again if a model that failed to load was replaced). */
+  onRouted?: (choice: RouteChoice) => void;
 }
 
 export type RequestPhase = 'planning' | 'inference' | 'answer';
@@ -501,6 +510,12 @@ export interface ModelCallRecord {
   thinkNotDisabled?: true;
   /** PERF-25: the prompt was compressed to fit the context window (characters removed). */
   contextCompressedChars?: number;
+  /** PERF-04: the role the request was routed by (`model` is then the model it went to). */
+  role?: ModelRole;
+  /** PERF-04: why this model, in fixed words, enums and model names (no instruction or page text). */
+  routeRationale?: string;
+  /** PERF-04: the role's model was not used, and why. */
+  routeFallback?: 'not_installed' | 'not_qualified' | 'load_failed' | 'installed_unknown';
 }
 
 export interface TaskRecord {

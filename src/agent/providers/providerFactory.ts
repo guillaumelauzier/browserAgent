@@ -2,7 +2,8 @@ import { AgentError } from '../../shared/types/results';
 import { OpenAICompatibleProvider } from './OpenAICompatibleProvider';
 import type { ProviderStore } from './ProviderStore';
 import type { ModelProvider, ModelProviderConfig } from '../types';
-import { detectLocalProvider, probeProvider, type ProbeFetch, type ProviderProbe } from './localProviders';
+import { detectLocalProvider, installedOllamaModels, probeProvider, type ProbeFetch, type ProviderProbe } from './localProviders';
+import { withModelRouting, type RoutingSettings } from './routing';
 import { localOnlyRefusal } from './ProviderHealth';
 import { withRequestPolicy } from './requestPolicy';
 import { OllamaNativeProvider, usesOllamaNative, type NativeRuntime } from './OllamaNativeProvider';
@@ -18,6 +19,13 @@ export interface ProviderBuildOptions {
    */
   runtime?: () => NativeRuntime | Promise<NativeRuntime>;
   fetchFn?: FetchFn;
+  /**
+   * PERF-04: model routing settings (the profile's `routeModels`, its name and the imported qualification record),
+   * read per request. Absent: the single configured model, as before.
+   */
+  routing?: () => RoutingSettings | Promise<RoutingSettings>;
+  /** PERF-04, tests: the installed models. Default: `/api/tags` of a loopback Ollama, cached per worker. */
+  installedModels?: () => Promise<ReadonlySet<string> | undefined>;
 }
 
 /**
@@ -29,10 +37,19 @@ export interface ProviderBuildOptions {
 export function buildProvider(config: ModelProviderConfig, key: string | BoundCredential | undefined, opts: ProviderBuildOptions = {}): ModelProvider {
   const local = detectLocalProvider(config.baseUrl);
   const maxRetries = opts.maxRetries ?? 2;
-  const inner = usesOllamaNative(config.baseUrl)
-    ? new OllamaNativeProvider(config, key, opts.fetchFn, { maxRetries, ...(opts.extensionOrigin && { extensionOrigin: opts.extensionOrigin }), ...(opts.runtime && { runtime: opts.runtime }) })
-    : new OpenAICompatibleProvider(config, key, opts.fetchFn, maxRetries, !local, opts.extensionOrigin);
-  return withRequestPolicy(inner, config);
+  const single = (c: ModelProviderConfig): ModelProvider => {
+    const inner = usesOllamaNative(c.baseUrl)
+      ? new OllamaNativeProvider(c, key, opts.fetchFn, { maxRetries, ...(opts.extensionOrigin && { extensionOrigin: opts.extensionOrigin }), ...(opts.runtime && { runtime: opts.runtime }) })
+      : new OpenAICompatibleProvider(c, key, opts.fetchFn, maxRetries, !local, opts.extensionOrigin);
+    return withRequestPolicy(inner, c);
+  };
+  if (!opts.routing) return single(config);
+  // PERF-04: one origin. A routed model is the configured provider with only `model` changed (same base URL,
+  // local-only rule, credential binding, limits and request policy).
+  return withModelRouting(config, (model) => single({ ...config, model }), {
+    settings: opts.routing,
+    installed: opts.installedModels ?? (() => installedOllamaModels(config.baseUrl, opts.fetchFn)),
+  });
 }
 
 /**

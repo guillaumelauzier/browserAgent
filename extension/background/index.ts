@@ -29,7 +29,7 @@ import { ProviderStore } from '../../src/agent/providers/ProviderStore';
 import { createProvider } from '../../src/agent/providers/providerFactory';
 import { ProviderHealth } from '../../src/agent/providers/ProviderHealth';
 import { ModelWarmUp } from '../../src/agent/providers/warmUp';
-import { resolveProfile } from '../../src/agent/perf/profiles';
+import { resolveProfile, routingSettings } from '../../src/agent/perf/profiles';
 import { OpenAICompatibleProvider } from '../../src/agent/providers/OpenAICompatibleProvider';
 import { SessionRegistry } from '../../src/research/SessionRegistry';
 import { IndexedDbResearchRepository } from '../../src/research/ResearchRepository';
@@ -188,7 +188,8 @@ const orchestrator = new ExecutionOrchestrator({
   repo: new IndexedDbTaskRepository(getDb),
   executeAction: (action, opts) => controller.executeAction(action, { initiator: 'agent', ...opts }),
   // PERF-02/16/25 (#174): a local Ollama gets its native transport, with the profile's num_ctx and keep_alive per request.
-  getProvider: () => createProvider(providers, { extensionOrigin, runtime: async () => resolveProfile(await settings.get()) }),
+  // PERF-04 (#174): model routing by role, off unless the profile turns it on and a live qualification is imported.
+  getProvider: () => createProvider(providers, { extensionOrigin, runtime: async () => resolveProfile(await settings.get()), routing: async () => routingSettings(await settings.get()) }),
   preflight: (opts) => providerHealth.preflight(opts),
   // The context the local server allocated (Ollama /api/ps), to report a prompt that filled it (#144).
   runtimeContext: async () => (await providerHealth.status()).runtimeContext,

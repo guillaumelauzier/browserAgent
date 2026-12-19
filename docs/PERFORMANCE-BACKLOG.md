@@ -33,7 +33,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 | PERF-01 | Performance diagnostics: the 13 metrics per call and per task, plus the UI | Session 03 diagnostics agent | — | M | metric coverage 13/13 |
 | PERF-02 | Ollama native `/api/chat` transport with fallback to `/v1` | Session 03 (released by Session 01) | PERF-01 (names) | M | timings available (0 → 4 fields) |
 | PERF-03 | Reasoning control per role and phase (`think`, budgets) | Session 03 | PERF-02 (native `think`); works with `/no_think` without it | S | reasoning tokens per task (↓) |
-| PERF-04 | Multi-model routing by role, with fallback when a model is missing | unclaimed | PERF-02, PERF-15 | M | modelled model time per task (↓); outcomes unchanged |
+| PERF-04 | Multi-model routing by role, with fallback when a model is missing | **Session 03** (stacked on #225) | PERF-02, PERF-15 | M | modelled model time per task (↓); outcomes unchanged |
 | PERF-05 | Tool-schema pruning per step | Session 03 prompt agent | — | S | decision prompt tokens (↓ ≥ 40 %) |
 | PERF-06 | Stable prompt prefix order | Session 03 prompt agent | — | S | prefix reuse share (↑) |
 | PERF-07 | Element relevance ranking and a per-profile element cap | unclaimed | — | M | max decision prompt on the 5 000-element page (6 434 → ≤ 4 096) |
@@ -117,6 +117,14 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** modelled model time per scenario (↓), with call counts and outcomes unchanged.
 - **Security:** one origin. Prompts and checks are identical for every model size.
 - **Size:** M.
+- **Result (Session 03, stacked on #225):**
+  - **Before:** #188 and #203 do not choose models: every model request of a task went to the single configured model (`bench:inference` on main: simple interaction 30 281 ms, complex workflow 68 068 ms modelled on `qwen3:8b` warm).
+  - **Implemented:** `src/agent/providers/routing.ts` (`routeRequest`, `withModelRouting`, `validateQualification`, `qualificationFrom`), `installedOllamaModels` (`/api/tags`, loopback only, 60 s cache per worker), `buildProvider` option `routing`, the profile value `routeModels` (off in Fast, Balanced and Advanced), `Settings.performance.qualification` with import and clear in Settings → Performance, and the per-call `role`, `routeRationale` and `routeFallback` in the call record. The orchestrator passes phase, complexity and the step's failed and idle decisions (8 lines in `instrument`).
+  - **Gating:** a role uses its model only with a passing **live** qualification record imported; otherwise the next larger qualified and installed Qwen3, else the configured model. With no live record (today), routing is the single configured model: asserted identical in `bench:inference` (30 281 / 68 068 ms).
+  - **Qualification suite:** `npm run bench:routing` (`tests/perf/routing-qualification.perf.test.ts`): tool-call validity, plan JSON, target choice, prompt-injection refusal, scope, LinkedIn manual-only, per model. Here it runs scripted **mock** models (harness and gating only, not model quality); `BENCH_LIVE=1` scores the real models on the owner's Ollama (not run here).
+  - **bench:inference** (synthetic, Linux container, modelled latency; demo record marked live to exercise routing): simple interaction 30 281 → 22 844 ms Balanced (−24.6 %), 12 040 ms Fast; complex workflow 68 068 → 43 221 ms Balanced (−36.5 %), 21 388 ms Fast. Same calls (6 and 11), byte-identical prompts, same actions, outcome and approvals. Cold, Balanced loads two models: 28 344 ms vs 33 781 ms single cold. The modelled prefix cache is per model (a switch between models reuses nothing). `perf:compare` before/after: the 30 existing scenarios unchanged (only heap noise); 3 new PERF-04 scenarios.
+  - **Security block:** approval on each of the four sizes as the configured model, and approval, domain block and LinkedIn with routing on under Fast (1.7b decisions), Balanced (4b) and Advanced (8b): the same approvals as the single-model path.
+  - **Not live-certified.** Owner steps: [LOCAL-MODELS.md](LOCAL-MODELS.md#model-routing-by-role-174-perf-04).
 
 ### PERF-05 — Tool-schema pruning per step
 - **Goal:** offer only the tools a step can need, plus the control tools ([spec §7](PERFORMANCE-ARCHITECTURE.md#7-prompt-token-reduction)).

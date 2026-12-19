@@ -18,6 +18,7 @@
     "bench:provider": "vitest run -c vitest.perf.config.ts tests/perf/provider-phases",
     "bench:inference": "vitest run -c vitest.perf.config.ts tests/perf/inference-pipeline",
     "bench:guard": "vitest run -c vitest.perf.config.ts tests/perf/security-guard",
+    "bench:routing": "vitest run -c vitest.perf.config.ts tests/perf/routing-qualification",
     "bench:multistep": "vitest run -c vitest.perf.config.ts tests/perf/multistep",
     "bench:research": "vitest run -c vitest.perf.config.ts tests/perf/research-latency",
     "perf:compare": "node scripts/perf-compare.mjs",
