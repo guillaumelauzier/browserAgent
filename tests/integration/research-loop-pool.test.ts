@@ -88,10 +88,12 @@ async function pool(o: PoolOptions = {}) {
   const convs = new Map<string, Conversation>();
   for (const r of rp.researchers) convs.set(r.id, world.add(r.conversationUrl!, r.provider, researcher(r.id)));
 
+  const legacyDrive = new LegacyDrive(clock);
+  legacyDrive.folders.set(FOLDER_ID, 'Fixture pool folder');
   const engine = new ResearchLoopEngine({
     repo,
     chat: world,
-    verifier: new LegacyDrive(clock).verifier(),
+    verifier: legacyDrive.verifier(),
     now: clock.now,
     timing: { replyQuietMs: 1_000, verifyIntervalMs: 5_000, verifyMaxIntervalMs: 20_000 },
     orchestration: { registry, scheduler: { store: schedulerStore }, leases, drive, sheets: sheet, rollover, random: () => 0.5 },
@@ -119,7 +121,7 @@ async function pool(o: PoolOptions = {}) {
     throw new Error(`not reached: ${v.project.status}/${v.project.phase} ${v.project.blockedReason ?? ''} ${v.assignments.map((a) => `${a.v2?.agentId}:${a.status}:${a.error ?? ''}`).join(' | ')}`);
   };
   const prompts = (agentId: string) => world.userTexts(rp.researchers.find((r) => r.id === agentId)!.conversationUrl!);
-  return { clock, world, drive, sheet, registry, rp, leases, schedulerStore, rollover, repo, engine, id, step, until, nexts, convs, prompts, coord };
+  return { clock, world, drive, legacyDrive, sheet, registry, rp, leases, schedulerStore, rollover, repo, engine, id, step, until, nexts, convs, prompts, coord };
 }
 
 describe('research loop with a researcher pool (opt-in)', () => {
@@ -193,8 +195,8 @@ describe('research loop with a researcher pool (opt-in)', () => {
     const s = await pool();
     const first = s.rp.researchers[0]!;
     const conv = s.convs.get(first.id)!;
-    // The page is busy, so nothing is typed in the step that leases it.
-    conv.pending = { text: 'earlier answer', polls: 3, left: 3 };
+    // The page is busy, so nothing is typed in the step that leases it (the session check reads it once first).
+    conv.pending = { text: 'earlier answer', polls: 4, left: 4 };
     await s.engine.linkRegistry(s.id, s.rp.id);
     await s.engine.start(s.id);
     await s.until((x) => x.phase === 'researching', 10);
@@ -224,7 +226,9 @@ describe('research loop with a researcher pool (opt-in)', () => {
     const s = await pool();
     await s.engine.linkRegistry(s.id, s.rp.id);
     const intent = await s.rollover.begin(s.rp.id, 'owner_request', { pending: [], waves: { lastWave: 0, usedWaveIds: [] } });
-    const p = await s.engine.start(s.id);
+    await s.engine.start(s.id);
+    // The pool's session check runs first; "Next" is then held.
+    const p = await s.until((x) => x.status !== 'running', 5);
     expect(p.status).toBe('awaiting_user');
     expect(p.blockedReason).toMatch(/rollover is in progress/);
     expect(s.world.userTexts(s.coord)).toEqual([]);
@@ -290,6 +294,74 @@ describe('research loop with a researcher pool (opt-in)', () => {
     expect(state.queue).toEqual([]);
     expect(await s.leases.live(s.clock.t)).toEqual([]);
   });
+  describe('session check of pool conversations', () => {
+    const signIn = { kind: 'login' as const, message: 'Sign in to continue.' };
+
+    it('checks every researcher conversation before the first "Next" and blocks on a required one that cannot be used', async () => {
+      const s = await pool();
+      const [, px1] = s.rp.researchers;
+      s.convs.get(px1!.id)!.blocker = signIn;
+      await s.engine.linkRegistry(s.id, s.rp.id);
+      await s.engine.start(s.id);
+      const p = await s.until((x) => x.status !== 'running', 5);
+      expect(p.status).toBe('awaiting_user');
+      expect(p.phase).toBe('checking_sessions');
+      expect(p.blockedReason).toMatch(new RegExp(`Researcher .*\\(${px1!.id}\\): Sign in to continue`));
+      // Nothing went to the coordinator, and the loop's two legacy agents were never opened.
+      expect(s.world.userTexts(s.coord)).toEqual([]);
+      expect(s.world.calls.some((c) => c.url.includes('legacy'))).toBe(false);
+      const checks = p.orchestration!.researcherChecks!;
+      expect(Object.keys(checks).sort()).toEqual(s.rp.researchers.map((r) => r.id).sort());
+      expect(checks[px1!.id]).toMatchObject({ ok: false, message: 'Sign in to continue.' });
+      expect(Object.values(checks).filter((c) => c.ok)).toHaveLength(3);
+
+      // Signed in again: resuming checks again and the wave starts.
+      delete s.convs.get(px1!.id)!.blocker;
+      await s.engine.resume(s.id);
+      await s.until((x) => x.phase === 'ready');
+      expect(s.nexts).toHaveLength(1);
+      expect((await s.engine.view(s.id)).project.orchestration!.researcherChecks![px1!.id]!.ok).toBe(true);
+    });
+
+    it('warns about an optional researcher that cannot be used, and counts one at its usage limit as usable', async () => {
+      const s = await pool();
+      const [px0, , gm0, gm1] = s.rp.researchers;
+      const rp = await s.registry.save(updateResearcher(s.rp, gm1!.id, { required: false }, s.clock.t), s.rp.revision);
+      s.rp.researchers.splice(0, 4, ...rp.researchers);
+      s.convs.get(gm1!.id)!.blocker = signIn;
+      s.convs.get(gm0!.id)!.blocker = { kind: 'rate_limit', message: 'You have reached your usage limit. Try again in 5 minutes.' };
+      await s.engine.linkRegistry(s.id, s.rp.id);
+      await s.engine.start(s.id);
+      const p = await s.until((x) => x.phase === 'researching', 5);
+      const checks = p.orchestration!.researcherChecks!;
+      expect(checks[gm1!.id]!.ok).toBe(false);
+      expect(checks[gm0!.id]).toMatchObject({ ok: true, message: expect.stringMatching(/usage limit/) });
+      expect(checks[px0!.id]!.ok).toBe(true);
+      const v = await s.engine.view(s.id);
+      expect(v.events.some((e) => e.level === 'warning' && e.message.includes(`Optional researcher`) && e.message.includes(gm1!.id))).toBe(true);
+    });
+
+    it('checks a researcher whose conversation changed between waves before the next "Next"', async () => {
+      const s = await pool({ waves: 2 });
+      await s.engine.linkRegistry(s.id, s.rp.id);
+      await s.engine.start(s.id);
+      await s.until((x) => x.phase === 'ready');
+      expect(s.nexts).toHaveLength(1);
+      const moved = s.rp.researchers[2]!;
+      const url = geminiUrl('pool-moved-1');
+      const rp = await s.registry.save(updateResearcher((await s.registry.get(s.rp.id))!, moved.id, { conversationUrl: url }, s.clock.t), (await s.registry.get(s.rp.id))!.revision);
+      s.rp.researchers.splice(0, 4, ...rp.researchers);
+      const conv = s.world.add(url, 'gemini', () => undefined);
+      conv.blocker = signIn;
+      await s.engine.requestNext(s.id);
+      const p = await s.until((x) => x.status !== 'running', 5);
+      expect(p.phase).toBe('checking_sessions');
+      expect(p.blockedReason).toMatch(/Sign in to continue/);
+      expect(s.nexts).toHaveLength(1);
+      expect(p.orchestration!.researcherChecks![moved.id]).toMatchObject({ ok: false, url });
+    });
+  });
+
   describe('usage limits (scheduler cooldowns)', () => {
     const limit = (minutes: number) => ({ kind: 'rate_limit' as const, message: `You have reached your usage limit. Try again in ${minutes} minutes.` });
 
@@ -341,8 +413,8 @@ describe('research loop with a researcher pool (opt-in)', () => {
       const [px0, px1, px2, gm1, gm2] = s.rp.researchers;
       s.convs.get(px0!.id)!.blocker = limit(20);
       s.convs.get(px1!.id)!.blocker = limit(20);
-      // Busy in the first step, so it is not sent before the limit is known.
-      s.convs.get(px2!.id)!.pending = { text: 'earlier answer', polls: 2, left: 2 };
+      // Busy in the first research step, so it is not sent before the limit is known (the session check reads it once first).
+      s.convs.get(px2!.id)!.pending = { text: 'earlier answer', polls: 3, left: 3 };
       s.convs.get(gm1!.id)!.blocker = limit(20);
       await s.engine.linkRegistry(s.id, s.rp.id);
       await s.engine.start(s.id);

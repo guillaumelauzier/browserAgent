@@ -144,6 +144,10 @@ export interface LoopOrchestrationLink {
   briefedGeneration?: number;
   /** Register rows of the last snapshot that opened the gate (#38). */
   registerSnapshot?: RegisterRow[];
+  /** Last session check of each pool researcher's conversation, by researcher ID. */
+  researcherChecks?: Record<string, SessionCheckResult>;
+  /** A round was asked for while the pool still needed its session check: it starts once the check passes. */
+  roundAfterCheck?: boolean;
 }
 
 export type CapabilityKind = 'drive_publish' | 'session_access' | 'quota' | 'ui';

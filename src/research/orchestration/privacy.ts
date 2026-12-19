@@ -59,6 +59,7 @@ export const PRIVATE_FIELD_INVENTORY: readonly PrivateFieldEntry[] = [
   { path: 'LoopProject.config.{description,documentFormat,workflowInstructions,completionCriteria}', store: 'IndexedDB loopProjects', what: 'Master prompt content' },
   { path: 'LoopProject.proposed.{perplexityUrl,geminiUrl,driveFolderId}', store: 'IndexedDB loopProjects', what: 'Coordinator-proposed URLs awaiting owner confirmation' },
   { path: 'LoopProject.sessionChecks.<session>.url', store: 'IndexedDB loopProjects', what: 'Observed conversation URL' },
+  { path: 'LoopProject.orchestration.researcherChecks.<researcherId>.url', store: 'IndexedDB loopProjects', what: 'Checked pool researcher conversation URL' },
   { path: 'ChatTurn.{url,text,reply}', store: 'IndexedDB loopTurns', what: 'Prompts sent and replies received (research history)' },
   { path: 'LoopAssignment (prompt, publication report, Drive file IDs)', store: 'IndexedDB loopAssignments', what: 'Research history' },
 ];
