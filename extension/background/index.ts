@@ -37,6 +37,7 @@ import { ApiAdapter } from '../../src/research/adapters/ApiAdapter';
 import { ManualAdapter } from '../../src/research/adapters/ManualAdapter';
 import { ResearchOrchestrator } from '../../src/research/ResearchOrchestrator';
 import { deadlineAlarmProject, deadlineScheduler } from '../../src/research/deadlineAlarms';
+import { createSettleWake } from '../../src/research/loop/settleWake';
 import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages';
 import { GoogleAuth, revokeToken, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { DRIVE_ENDPOINTS, DriveClient } from '../../src/integrations/google-drive/DriveClient';
@@ -384,6 +385,14 @@ async function updateLoopBadge(): Promise<void> {
   const attention = loops.some((p) => p.status === 'awaiting_user' || (p.status === 'paused' && !!p.blockedReason));
   await chrome.action.setBadgeText({ text: attention ? '!' : '' }).catch(() => undefined);
 }
+/** Settle notifications from research chat pages (#174): step the loop now, at most once a second. */
+const loopSettleWake = createSettleWake({
+  runtimeId: chrome.runtime.id,
+  wake: () => {
+    clearTimeout(loopTimer);
+    loopTimer = setTimeout(() => void loopEngine.tick().then(updateLoopBadge), 0);
+  },
+});
 // Long research outlives the worker: an alarm wakes it every minute to continue running loops.
 chrome.alarms?.create('bia-research-loop', { periodInMinutes: 1 });
 chrome.alarms?.onAlarm.addListener((a) => {
@@ -522,6 +531,8 @@ chrome.runtime.onConnect.addListener((port) => {
 });
 
 chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
+  // A research chat page's reply settled (#174): a dataless nudge that only steps the loop sooner.
+  if (loopSettleWake.handle(msg, sender)) return undefined;
   // Only accept requests from our own extension pages (side panel), never from content scripts,
   // which run inside web pages and could be influenced by them.
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;

@@ -545,9 +545,22 @@ export type ContentRequest =
   | { channel: 'bia'; type: 'extractText'; target?: ElementTarget; maxLength?: number }
   | { channel: 'bia'; type: 'inspect'; include: InspectPart[]; maxLinks: number; maxTextLength: number; mainOnly?: boolean }
   | { channel: 'bia'; type: 'waitFor'; condition: WaitCondition; timeoutMs: number }
-  | { channel: 'bia'; type: 'chatInspect'; platform: ChatPlatformId }
+  /** `settleMs` (#174): also report once (`CHAT_SETTLED_MESSAGE`) when no reply is being written and the page has been quiet that long. */
+  | { channel: 'bia'; type: 'chatInspect'; platform: ChatPlatformId; settleMs?: number }
   | { channel: 'bia'; type: 'chatInsert'; platform: ChatPlatformId; text: string }
   | { channel: 'bia'; type: 'chatSubmit'; platform: ChatPlatformId; expected: string };
+
+/**
+ * Sent by the content script of a research chat page (#174) when the page
+ * reports that a reply settled. It carries no data: the background only steps
+ * the research loop early, which then reads the page and applies its full rule.
+ */
+export const CHAT_SETTLED_MESSAGE = { channel: 'bia-chat', type: 'chatSettled' } as const;
+
+export function isChatSettledMessage(m: unknown): boolean {
+  const o = m as { channel?: unknown; type?: unknown } | null;
+  return !!o && typeof o === 'object' && o.channel === CHAT_SETTLED_MESSAGE.channel && o.type === CHAT_SETTLED_MESSAGE.type;
+}
 
 /* Research loop chat pages (Milestone 7). */
 export type ChatPlatformId = 'chatgpt' | 'perplexity' | 'gemini';
