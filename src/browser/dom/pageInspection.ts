@@ -17,7 +17,12 @@ export const MAX_INSPECT_LINKS = 200;
 const MAX_HEADINGS = 60;
 const TEXT_CAP = 200_000;
 
-const SENSITIVE_PARAM = /(token|secret|key|session|sid|auth|sig|signature|passw|pwd|code|ticket|jwt|otp|nonce|state|credential|hash)/i;
+/** Parameter-name parts that mark a credential-like value. Whole parts only: "keyword", "author" or "postcode" are kept. */
+const SENSITIVE_PARTS = new Set(['token', 'secret', 'key', 'apikey', 'session', 'sessionid', 'sid', 'auth', 'authorization', 'sig', 'signature', 'password', 'passwd', 'pass', 'pwd', 'code', 'ticket', 'jwt', 'otp', 'nonce', 'state', 'credential', 'credentials', 'hash', 'hmac', 'saml', 'samlresponse', 'assertion', 'bearer', 'secure']);
+function sensitiveParam(name: string): boolean {
+  const parts = name.replace(/([a-z0-9])([A-Z])/g, '$1_$2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+  return parts.some((p) => SENSITIVE_PARTS.has(p));
+}
 
 /** An http(s) address safe to show: no credentials, no token-like parameters, no value-carrying fragment. */
 export function safeLinkHref(raw: string, base: string): string | undefined {
@@ -30,7 +35,7 @@ export function safeLinkHref(raw: string, base: string): string | undefined {
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return undefined;
   u.username = '';
   u.password = '';
-  for (const name of [...u.searchParams.keys()]) if (SENSITIVE_PARAM.test(name)) u.searchParams.delete(name);
+  for (const name of [...u.searchParams.keys()]) if (sensitiveParam(name)) u.searchParams.delete(name);
   if (u.hash.includes('=')) u.hash = '';
   return u.toString();
 }

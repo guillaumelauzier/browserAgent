@@ -63,6 +63,10 @@ describe('#144 inspect-page benchmark (synthetic Qwen3)', () => {
       const r = await runInspectScenario(instruction);
       process.stdout.write(`BENCH ${JSON.stringify(r)}\n`);
       expect(r.modelCalls).toBeGreaterThan(0);
+      // The #144 claims this benchmark documents (they fail on the earlier commit, by design).
+      expect(r.status).toBe('completed');
+      expect(r.browserActions).not.toContain('click');
+      if (instruction.startsWith('Inspect this page')) expect(r.callsBeforeFirstAction).toBe(0);
     });
   }
 });
