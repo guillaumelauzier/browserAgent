@@ -6,6 +6,7 @@ import { testProvider } from '../agent/providers/providerFactory';
 import { hasConsent, type SessionRegistry } from '../research/SessionRegistry';
 import type { ResearchProjects } from '../research/ResearchProjects';
 import type { ResearchOrchestrator } from '../research/ResearchOrchestrator';
+import type { SourceVerifier } from '../research/SourceVerifier';
 
 export interface ResearchDeps {
   sessions: SessionRegistry;
@@ -13,6 +14,8 @@ export interface ResearchDeps {
   orchestrator: ResearchOrchestrator;
   publisher: Pick<ReportPublisher, 'prepare' | 'confirm' | 'check' | 'retry'>;
   makeProvider: (config: ModelProviderConfig, apiKey: string | undefined) => ModelProvider;
+  /** Checks cited sources by reading them, after approval (#7). */
+  sourceVerifier?: Pick<SourceVerifier, 'start' | 'status' | 'cancel'>;
   now?: () => number;
 }
 
@@ -87,7 +90,18 @@ export async function routeResearch(req: ResearchRequest, d: ResearchDeps): Prom
       return d.projects.sources(req.projectId);
     case 'researchSourceVerify':
       return d.projects.verifySource(req.projectId, req.evidenceId, { state: req.state, ...(req.note !== undefined && { note: req.note }) });
+    case 'researchSourcesCheck':
+      return verifier(d).start(req.projectId);
+    case 'researchSourcesCheckStatus':
+      return verifier(d).status(req.projectId);
+    case 'researchSourcesCheckCancel':
+      return verifier(d).cancel(req.projectId);
   }
+}
+
+function verifier(d: ResearchDeps): NonNullable<ResearchDeps['sourceVerifier']> {
+  if (!d.sourceVerifier) throw new AgentError('INVALID_STATE', 'Source checking is not available.');
+  return d.sourceVerifier;
 }
 
 /** Sends a fixed "Reply OK" prompt through the session's API. Needs consent for its origin. */

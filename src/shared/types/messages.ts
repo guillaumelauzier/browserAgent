@@ -16,6 +16,7 @@ import type { OpenSessionsPlan, SessionTabPreferences, SessionTabScope } from '.
 import type { AuthorizedStartGate, SessionTabRow } from '../../research/loop/sessionTabs';
 import type { PublicationFolder, PublicationFormat, PublishPreview, ResearchArtifact, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView, SourceVerificationState } from '../../research/types';
 import type { ProjectSources } from '../../research/ResearchProjects';
+import type { SourceCheckRun } from '../../research/SourceVerifier';
 import type { ShownLook } from '../../vision/LookStore';
 import type { WorkflowDefinition, WorkflowRun } from '../../workflows/types';
 import type { WorkflowSummary } from '../../workflows/WorkflowDefinitionRepository';
@@ -120,6 +121,9 @@ export type UiRequest =
   | { type: 'researchProjectArchive'; id: string; archived: boolean }
   | { type: 'researchSourcesList'; projectId: string }
   | { type: 'researchSourceVerify'; projectId: string; evidenceId: string; state: SourceVerificationState; note?: string }
+  | { type: 'researchSourcesCheck'; projectId: string }
+  | { type: 'researchSourcesCheckStatus'; projectId: string }
+  | { type: 'researchSourcesCheckCancel'; projectId: string }
   /* Workflows (Milestone 5) */
   | { type: 'wfList' }
   | { type: 'wfGet'; workflowId: string; version?: number }
@@ -268,6 +272,9 @@ export interface UiResponseMap extends MemoryResponseMap {
   researchProjectArchive: ResearchProject;
   researchSourcesList: ProjectSources;
   researchSourceVerify: ProjectSources;
+  researchSourcesCheck: SourceCheckRun;
+  researchSourcesCheckStatus: SourceCheckRun | null;
+  researchSourcesCheckCancel: SourceCheckRun | null;
   wfList: WorkflowSummary[];
   wfGet: WorkflowDefinition;
   wfPublish: { workflowId: string; version: number; unchanged: boolean };

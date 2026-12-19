@@ -296,7 +296,7 @@ export interface ResearchResponse {
 
 /** Why a link was not accepted as a source (#7). */
 export type SourceRejection = 'invalid' | 'scheme' | 'credentials' | 'private_host' | 'too_long';
-/** The user's verdict on a source. Nothing is fetched automatically. */
+/** The verdict on a source: the user's, or an approved automatic check of the page (#7). */
 export type SourceVerificationState = 'unverified' | 'verified' | 'disputed';
 
 export interface SourceVerification {
@@ -305,6 +305,12 @@ export interface SourceVerification {
   /** The source's aggregate fingerprint the verdict was made against. */
   fingerprint?: string;
   note?: string;
+  /** Who gave the verdict. Absent = the user (verdicts stored before automatic checks). Automatic checks never replace a user verdict. */
+  by?: 'user' | 'auto';
+  /** Automatic checks: when the page was read. */
+  fetchedAt?: number;
+  /** Automatic checks: normalised page text that matched the quote (from an untrusted page; display only). */
+  evidence?: string;
 }
 
 /** A source as recorded on the answer that cited it (#7). */

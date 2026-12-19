@@ -1,6 +1,7 @@
 import { AgentError } from '../shared/types/results';
 import type { ResearchRepository } from './ResearchRepository';
 import type { SessionRegistry } from './SessionRegistry';
+import { isManualVerdict, MAX_EVIDENCE_CHARS, sourceClaims, type SourceCheckVerdict } from './sourceCheck';
 import { aggregateFingerprint, deriveEvidence, groupSources, MAX_VERIFICATION_NOTE, sourceResponses, sourceState, type ProjectSource, type SourceUrlPolicy } from './sources';
 import type { ResearchProject, ResearchProjectDetail, ResearchProjectInput, ResearchProjectStatus, SourceRejection, SourceVerificationState } from './types';
 import { checkRoundDeadline } from './limits';
@@ -28,6 +29,16 @@ export interface ProjectSources {
   sources: ProjectSource[];
   /** Links refused by the source URL policy across the project's answers, by reason. */
   rejected: Partial<Record<SourceRejection, number>>;
+}
+
+/** A source as an automatic check sees it (#7): its quotes, and whether the user already decided. */
+export interface SourceCheckCandidate {
+  evidenceId: string;
+  canonicalUrl: string;
+  /** What the citing answers quote next to the link. */
+  claims: string[];
+  /** The user's own verdict stands: the check skips this source. */
+  manual: boolean;
 }
 
 /**
@@ -186,6 +197,54 @@ export class ResearchProjects {
         await this.repo.putResponse(r);
       }
       return this.readSources(detail);
+    });
+  }
+
+  /** The URL policy sources are recorded under; automatic checks apply the same one. */
+  get urlPolicy(): SourceUrlPolicy {
+    return this.sourcePolicy;
+  }
+
+  /** The project's sources with the quotes an automatic check compares against the page. */
+  sourceCheckCandidates(projectId: string): Promise<SourceCheckCandidate[]> {
+    return this.withSources(projectId, async () => {
+      const detail = await this.syncSources(projectId);
+      const responses = sourceResponses(detail);
+      return (await this.readSources(detail)).sources.map((s) => {
+        const claims: string[] = [];
+        for (const r of responses) {
+          if (!r.sources?.some((e) => e.evidenceId === s.evidenceId)) continue;
+          for (const c of sourceClaims(r.text, s.canonicalUrl, this.sourcePolicy)) if (!claims.includes(c)) claims.push(c);
+        }
+        return { evidenceId: s.evidenceId, canonicalUrl: s.canonicalUrl, claims, manual: isManualVerdict(s.verification) };
+      });
+    });
+  }
+
+  /**
+   * Records an automatic check's verdict on a source, unless the user has
+   * given one meanwhile (checked again here, under the same lock as the
+   * user's verdicts). Returns false when the user's verdict was kept.
+   */
+  async recordSourceCheck(projectId: string, evidenceId: string, verdict: SourceCheckVerdict & { state: 'verified' | 'disputed' }, fetchedAt: number): Promise<boolean> {
+    return this.withSources(projectId, async () => {
+      const detail = await this.syncSources(projectId);
+      const holders = sourceResponses(detail).filter((r) => r.sources?.some((e) => e.evidenceId === evidenceId));
+      if (!holders.length) throw new AgentError('NOT_FOUND', 'Source not found in this project.');
+      const current = (await this.readSources(detail)).sources.find((s) => s.evidenceId === evidenceId);
+      if (isManualVerdict(current?.verification)) return false;
+      const fingerprint = await aggregateFingerprint(holders.flatMap((r) => r.sources!.filter((e) => e.evidenceId === evidenceId).map((e) => e.fingerprint)));
+      const at = this.now();
+      const note = verdict.reason.slice(0, MAX_VERIFICATION_NOTE);
+      const evidence = verdict.evidence?.slice(0, MAX_EVIDENCE_CHARS + 2);
+      for (const r of holders) {
+        for (const e of r.sources!) {
+          if (e.evidenceId !== evidenceId) continue;
+          e.verification = { state: verdict.state, at, fingerprint, note, by: 'auto', fetchedAt, ...(evidence && { evidence }) };
+        }
+        await this.repo.putResponse(r);
+      }
+      return true;
     });
   }
 

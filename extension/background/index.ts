@@ -12,6 +12,7 @@ import { TabManager } from '../../src/browser/tabs/TabManager';
 import { EventHub } from '../../src/background/EventHub';
 import { routeRequest } from '../../src/background/router';
 import { ApprovalManager } from '../../src/security/approval/ApprovalManager';
+import { BrowserSourceReader, chromePageStatus, SourceVerifier } from '../../src/research/SourceVerifier';
 import { IndexedDbAuditLog } from '../../src/security/audit/AuditLog';
 import { openDatabase } from '../../src/storage/indexeddb/db';
 import { SettingsStore, chromeLocalArea } from '../../src/storage/settings/SettingsStore';
@@ -86,7 +87,8 @@ const audit = new IndexedDbAuditLog(getDb);
 // Milestone 6: research sessions refuse deletion while an active project uses them.
 const researchRepo = new IndexedDbResearchRepository(getDb);
 const researchSessions = new SessionRegistry(chromeLocalArea(), { inUse: (id) => researchRepo.sessionInUse(id) });
-const researchProjects = new ResearchProjects(researchRepo, researchSessions);
+// E2E builds also accept the local fixture server as a source (#7). Never in production builds.
+const researchProjects = new ResearchProjects(researchRepo, researchSessions, import.meta.env.MODE === 'e2e' ? { sourcePolicy: { allowOrigins: ['http://127.0.0.1:4173'] } } : {});
 const researchDispatcher = new AssignmentDispatcher({
   repo: researchRepo,
   sessions: researchSessions,
@@ -110,6 +112,8 @@ const tabs = new TabManager(chrome.tabs, chrome.storage.session);
 const navigation = new NavigationController(chrome.tabs, tabs, chromeHistoryNavigator);
 const content = new ContentBridge();
 const screenshots = new ScreenshotController();
+// Cited-source checks (#7): one approval for the listed sites, read-only background tabs.
+const sourceVerifier = new SourceVerifier({ projects: researchProjects, approvals, reader: new BrowserSourceReader({ tabs, navigation, content, pageStatus: chromePageStatus }), getDomainPolicy: async () => (await settings.get()).domainPolicy });
 
 const frameAccess = new FrameAccessTracker();
 const controller = new BrowserController({
@@ -393,7 +397,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
   return true;
 });
 
