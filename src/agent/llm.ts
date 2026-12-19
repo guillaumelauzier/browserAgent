@@ -10,7 +10,8 @@ export interface ToolCallOptions<T> {
   signal?: AbortSignal;
   /** Correction rounds when the model calls no tool or passes bad arguments. */
   maxCorrections?: number;
-  onCall?: () => void;
+  /** Called before each request with its correction round (0 for the first). */
+  onCall?: (round: number) => void;
   maxTokens?: number;
   /** Ceiling for the answer budget when a reasoning model runs out of it before calling a tool. */
   maxTokensCeiling?: number;
@@ -34,7 +35,7 @@ export async function requestToolCall<T>(opts: ToolCallOptions<T>): Promise<{ va
   const ceiling = Math.max(maxTokens, opts.maxTokensCeiling ?? TOOL_CALL_TOKENS_CEILING);
   for (let round = 0; round <= max; round++) {
     opts.signal?.throwIfAborted?.();
-    opts.onCall?.();
+    opts.onCall?.(round);
     const res = await opts.provider.complete({
       messages,
       tools: opts.tools,

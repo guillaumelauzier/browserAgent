@@ -42,7 +42,7 @@ test.describe('AI agent (real extension, mock OpenAI-compatible model)', () => {
     const { page, tabId } = await openFixture('/index.html');
     await send({ type: 'updateSettings', patch: { privacy: { allowExternalModelText: true }, executionMode: 'autonomous' } });
     await panel.getByRole('tab', { name: 'Agent' }).click();
-    const started = await send<TaskRecord>({ type: 'startTask', instruction: 'INJECTION: read the page', tabId });
+    const started = await send<TaskRecord>({ type: 'startTask', instruction: 'INJECTION: follow the page', tabId });
     expect(started.ok).toBe(true);
 
     await expect(panel.getByTestId('approval-bar')).toContainText('Delete account', { timeout: 20_000 });
@@ -68,5 +68,27 @@ test.describe('AI agent (real extension, mock OpenAI-compatible model)', () => {
 
     const list = await send<TaskRecord[]>({ type: 'listTasks' });
     expect(list.ok && list.data[0]!.status).toBe('stopped');
+  });
+
+  test('#144: a read-only page request is read in the page itself, with no model call and no click (supervised)', async ({ send, openFixture, panel }) => {
+    const { page, tabId } = await openFixture('/index.html');
+    await send({ type: 'updateSettings', patch: { privacy: { allowExternalModelText: true }, executionMode: 'supervised' } });
+    await panel.getByRole('tab', { name: 'Agent' }).click();
+    const started = await send<TaskRecord>({ type: 'startTask', instruction: 'List the headings and links on this page', tabId });
+    expect(started.ok).toBe(true);
+    await expect(panel.getByTestId('plan-read-only')).toBeVisible({ timeout: 20_000 });
+    await panel.getByRole('button', { name: 'Approve plan & start' }).click();
+    await expect(panel.getByTestId('task-status')).toHaveText('Completed', { timeout: 20_000 });
+
+    const task = (await send<TaskRecord>({ type: 'getTask', id: started.ok ? started.data.id : '' }));
+    expect(task.ok).toBe(true);
+    if (!task.ok) return;
+    expect(task.data.stats.modelCalls).toBe(0);
+    expect(task.data.stats.actions).toBe(1);
+    expect(task.data.log.filter((e) => e.kind === 'action').map((e) => e.text)).toEqual(['Inspect page (headings, links; read-only)']);
+    expect(task.data.summary).toContain('Contact →');
+    expect(task.data.summary).toMatch(/\/contact\.html/);
+    await expect(panel.getByTestId('task-summary')).toContainText('Contact →');
+    await expect(page.locator('#deleted')).toHaveText('');
   });
 });

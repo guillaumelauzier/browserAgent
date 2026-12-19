@@ -106,12 +106,13 @@ export function outlinePlan(steps: PlanStep[], indent = ''): string {
 export class TaskPlanner {
   constructor(private readonly provider: ModelProvider) {}
 
-  async plan(spec: TaskSpec, context: { activeUrl?: string; feedback?: string; previous?: Plan }, signal?: AbortSignal, onCall?: () => void): Promise<Plan> {
+  async plan(spec: TaskSpec, context: { activeUrl?: string; feedback?: string; previous?: Plan }, signal?: AbortSignal, onCall?: (round: number) => void): Promise<Plan> {
     const parts = [
       `Goal: ${spec.goal}`,
       `Inputs: ${JSON.stringify(spec.inputs)}`,
       spec.constraints.length ? `Constraints:\n- ${spec.constraints.join('\n- ')}` : '',
       spec.successCriteria.length ? `Success criteria:\n- ${spec.successCriteria.join('\n- ')}` : '',
+      spec.readOnly ? 'READ-ONLY TASK: plan only steps that read (inspect_page, extract_text, scroll). Never plan clicking, typing, submitting or navigating.' : '',
       spec.outputs?.length ? `Required outputs: the plan must remember these values (exact variable names): ${spec.outputs.join(', ')}. Placeholders like {{name}} refer to per-row input variables.` : '',
       context.activeUrl ? `Current page: ${context.activeUrl}` : '',
       context.previous ? `Previous plan (revise it):\n${outlinePlan(context.previous.steps)}` : '',

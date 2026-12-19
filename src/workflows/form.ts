@@ -173,6 +173,7 @@ export const ACTION_FIELDS: Record<ActionType, readonly (readonly [string, Actio
   closeTab: [],
   switchTab: [],
   listTabs: [],
+  inspectPage: [['maxLinks', 'int'], ['maxTextLength', 'int']],
   snapshot: [['viewportOnly', 'bool'], ['maxElements', 'int']],
   click: [['target', 'target']],
   // Shown so an existing definition can be read; the validator refuses it in a workflow.

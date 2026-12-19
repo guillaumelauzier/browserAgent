@@ -92,6 +92,11 @@ export interface ModelProvider {
 
 export interface TaskSpec {
   goal: string;
+  /**
+   * The task only reads pages (#144): the agent is offered read-only tools and
+   * any click, typing, submission or navigation is refused before execution.
+   */
+  readOnly?: boolean;
   /** Named inputs resolved from the instruction (e.g. urls, columns). */
   inputs: Record<string, unknown>;
   constraints: string[];
@@ -106,7 +111,12 @@ interface StepBase {
 }
 
 export type PlanStep =
-  | (StepBase & { kind: 'subgoal'; idempotent?: boolean })
+  | (StepBase & {
+      kind: 'subgoal';
+      idempotent?: boolean;
+      /** A read-only action carried out directly, without a model decision (deterministic fast path, #144). */
+      direct?: BrowserAction;
+    })
   | (StepBase & { kind: 'condition'; when: string; then: PlanStep[]; else?: PlanStep[] })
   | (StepBase & { kind: 'loop'; over: string; as: string; body: PlanStep[] })
   | (StepBase & { kind: 'ask_user'; question: string });
@@ -199,6 +209,48 @@ export interface TaskStats {
   modelCalls: number;
 }
 
+/** What the task is doing right now (#144): persisted when it changes, shown in the side panel. */
+export interface TaskStage {
+  /**
+   * interpreting / planning / model / summary: a model request is pending;
+   * parsing: its answer is being checked; reading_page: the page is being read
+   * for the next decision; browser: a browser action is running.
+   */
+  kind: 'interpreting' | 'planning' | 'model' | 'parsing' | 'reading_page' | 'browser' | 'summary';
+  /** Plain description, e.g. "Waiting for the model: decision 2 for step s1". */
+  label: string;
+  since: number;
+  stepKey?: string;
+  /** Model call number (task-wide) for a model stage. */
+  call?: number;
+}
+
+/** Performance of a task's runs (#144). Token counts are the server's own figures when it reports them. */
+export interface TaskMetrics {
+  model: { calls: number; retries: number; totalMs: number; maxMs: number; lastMs?: number; promptTokens: number; completionTokens: number; failures: number };
+  tools: { count: number; totalMs: number; maxMs: number; failures: number };
+  /** Decisions that led to no browser action, and the longest such streak. */
+  idleDecisions: number;
+  /** A prompt filled the server's runtime context window (it was probably cut). */
+  truncatedPrompts?: number;
+  firstActionMs?: number;
+  /** When the current run started executing (after plan approval). */
+  runStartedAt?: number;
+  /** The most recent model requests (no content: purpose, timing, token counts). */
+  recent: ModelCallRecord[];
+}
+
+export interface ModelCallRecord {
+  at: number;
+  purpose: string;
+  ms: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  finish?: string;
+  /** Error code when the request failed. */
+  error?: string;
+}
+
 export interface TaskRecord {
   id: string;
   instruction: string;
@@ -252,6 +304,14 @@ export interface TaskRecord {
   pageLoads?: number;
   /** Delegation (M10 gate 4, behind `agent.delegation.enabled`): this task's place in a delegation tree. */
   delegation?: TaskDelegation;
+  /** Current stage (#144). */
+  stage?: TaskStage;
+  /** Latency, token and retry figures (#144). */
+  metrics?: TaskMetrics;
+  /** Set when the plan was built without a model for a common read-only request (#144). */
+  fastPath?: { intent: import('./readOnly').FastPathIntent; needsModel: boolean };
+  /** Plans revised automatically after a step could not be completed (bounded, #144). */
+  replans?: number;
 }
 
 /**
@@ -306,6 +366,8 @@ export interface AgentContext {
   memory?: string;
   /** delegate_task is offered: this task is a coordinator (M10 gate 4, `agent.delegation.enabled`). */
   delegation?: boolean;
+  /** The task only reads pages: only read-only tools are offered (#144). */
+  readOnly?: boolean;
 }
 
 export type AgentDecision =

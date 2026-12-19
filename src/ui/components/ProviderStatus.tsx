@@ -27,7 +27,9 @@ export function ProviderStatusPanel({ view: v, busy, onRecheck }: { view: Status
     v.model ?? '',
     v.supportsTools === true ? 'tool calling' : '',
     v.supportsThinking ? 'reasoning' : '',
-    v.runtimeContext ? `context ${v.runtimeContext.toLocaleString('en')}` : v.contextLength ? `up to ${v.contextLength.toLocaleString('en')} tokens` : '',
+    // Both figures (#144): what the model supports and what the server actually allocated.
+    v.contextLength ? `model context ${v.contextLength.toLocaleString('en')}` : '',
+    v.runtimeContext ? `${v.loaded ? 'loaded' : 'runs'} with ${v.runtimeContext.toLocaleString('en')}` : '',
     v.localOnly ? 'local only' : '',
   ].filter(Boolean);
   return (
@@ -46,6 +48,11 @@ export function ProviderStatusPanel({ view: v, busy, onRecheck }: { view: Status
           {v.problems.join(' ')}
         </div>
       )}
+      {v.notes?.length ? (
+        <div className="small muted" data-testid="provider-status-notes">
+          {v.notes.join(' ')}
+        </div>
+      ) : null}
     </div>
   );
 }

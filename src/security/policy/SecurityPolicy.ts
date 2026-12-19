@@ -50,8 +50,8 @@ export interface PolicyDecision extends RiskAssessment {
   requiresApproval: boolean;
 }
 
-const READ_ONLY: ReadonlySet<BrowserAction['type']> = new Set(['listTabs', 'snapshot', 'extractText', 'waitFor', 'screenshot']);
-const PAGE_READ: ReadonlySet<BrowserAction['type']> = new Set(['snapshot', 'extractText', 'screenshot']);
+const READ_ONLY: ReadonlySet<BrowserAction['type']> = new Set(['listTabs', 'snapshot', 'extractText', 'inspectPage', 'waitFor', 'screenshot']);
+const PAGE_READ: ReadonlySet<BrowserAction['type']> = new Set(['snapshot', 'extractText', 'inspectPage', 'screenshot']);
 
 export type DomainVerdict = { allowed: true } | { allowed: false; reason: string };
 
