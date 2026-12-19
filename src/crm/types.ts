@@ -19,9 +19,22 @@ export interface SheetCell {
   value: string;
   /** Hyperlink target of the cell (link cell, HYPERLINK formula or rich-text link), if any. */
   link?: string;
-  /** Effective user-entered background colour, if any. */
+  /**
+   * Effective user-entered background colour, if any: the current
+   * `backgroundColorStyle.rgbColor` when set, else the deprecated
+   * `backgroundColor` (the style field wins in Google Sheets).
+   */
   background?: Rgb;
+  /**
+   * The cell holds a formula (`userEnteredValue.formulaValue`). Its displayed
+   * value may be blank, but the cell is never empty: replacing it needs an
+   * explicit overwrite approval.
+   */
+  formula?: boolean;
 }
+
+/** A cell with nothing in it: no displayed text, no link target, no formula. */
+export const isEmptyCell = (c: SheetCell | undefined): boolean => !c || (!c.value.trim() && !c.link && !c.formula);
 
 /** Contact fields the owner may capture (minimization: nothing else is accepted). */
 export const CONTACT_FIELDS = ['name', 'company', 'role', 'location', 'email', 'phone', 'website'] as const;

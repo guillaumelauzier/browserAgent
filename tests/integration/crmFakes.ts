@@ -5,8 +5,20 @@ import type { Rgb, SheetCell } from '../../src/crm/types';
 
 type Fault = 'permission' | 'timeout_not_applied' | 'timeout_applied' | 'rate_limited';
 
+/**
+ * A stored cell. Like Google Sheets, it keeps the deprecated
+ * `backgroundColor` (`background`) and the current
+ * `backgroundColorStyle.rgbColor` (`backgroundStyle`) separately; the style
+ * wins when both are set. `formula` marks a formula cell (its `value` is what
+ * it displays, possibly blank).
+ */
+export type FakeCell = SheetCell & { backgroundStyle?: Rgb };
+
+type RepeatCell = { range: { sheetId: number; startRowIndex: number; startColumnIndex: number }; cell: { userEnteredFormat: { backgroundColor?: Rgb; backgroundColorStyle?: { rgbColor?: Rgb } } }; fields: string };
+const FORMAT_FIELDS = new Set(['userEnteredFormat.backgroundColor', 'userEnteredFormat.backgroundColorStyle']);
+
 export class FakeSheet implements CrmSheetsTransport {
-  cells: SheetCell[][];
+  cells: FakeCell[][];
   /** Calls made, for assertions (no values, just kinds). */
   log: string[] = [];
   /** Next write/format call fails this way. */
@@ -19,7 +31,7 @@ export class FakeSheet implements CrmSheetsTransport {
   ignoreRows = new Set<number>();
 
   constructor(
-    rows: (string | SheetCell)[][],
+    rows: (string | FakeCell)[][],
     readonly sheetId = 7,
   ) {
     this.cells = rows.map((r) => r.map((c) => (typeof c === 'string' ? { value: c } : { ...c })));
@@ -29,7 +41,7 @@ export class FakeSheet implements CrmSheetsTransport {
     return new AgentError('DATA_SOURCE_ERROR', 'Google denied access: The caller does not have permission', false, { status: 403 });
   }
 
-  cell(row: number, col: number): SheetCell {
+  cell(row: number, col: number): FakeCell {
     const r = (this.cells[row - 1] ??= []);
     for (let i = r.length; i < col; i++) r.push({ value: '' });
     return r[col - 1]!;
@@ -40,9 +52,17 @@ export class FakeSheet implements CrmSheetsTransport {
     if (this.denyReads) throw FakeSheet.denied();
     const out: SheetCell[][] = [];
     for (let r = fromRow; r <= Math.min(toRow, this.cells.length); r++) {
-      out.push(Array.from({ length: lastCol }, (_, i) => structuredClone(this.cells[r - 1]?.[i] ?? { value: '' })));
+      out.push(Array.from({ length: lastCol }, (_, i) => FakeSheet.asRead(this.cells[r - 1]?.[i])));
     }
     return out;
+  }
+
+  /** What SheetsClient reports for a stored cell: the style colour first, the deprecated field as fallback. */
+  static asRead(c: FakeCell | undefined): SheetCell {
+    if (!c) return { value: '' };
+    const { backgroundStyle, background, ...rest } = structuredClone(c);
+    const bg = backgroundStyle ?? background;
+    return { ...rest, ...(bg && { background: bg }) };
   }
 
   private fault(f: Fault | undefined, apply: () => void): void {
@@ -60,7 +80,12 @@ export class FakeSheet implements CrmSheetsTransport {
     const f = this.nextWriteFault;
     this.nextWriteFault = undefined;
     this.fault(f, () => {
-      for (const c of cells) if (!this.ignoreRows.has(c.row)) this.cell(c.row, c.col).value = c.value;
+      for (const c of cells) {
+        if (this.ignoreRows.has(c.row)) continue;
+        const cell = this.cell(c.row, c.col);
+        cell.value = c.value; // RAW: a literal replaces any formula
+        delete cell.formula;
+      }
     });
   }
 
@@ -69,13 +94,21 @@ export class FakeSheet implements CrmSheetsTransport {
     const f = this.nextFormatFault;
     this.nextFormatFault = undefined;
     this.fault(f, () => {
-      for (const req of requests as { repeatCell: { range: { sheetId: number; startRowIndex: number; startColumnIndex: number }; cell: { userEnteredFormat: { backgroundColor?: Rgb } }; fields: string } }[]) {
+      for (const req of requests as { repeatCell: RepeatCell }[]) {
         const rc = req.repeatCell;
-        if (rc.range.sheetId !== this.sheetId || rc.fields !== 'userEnteredFormat.backgroundColor') throw new Error('unexpected format request');
+        const fields = rc.fields.split(',');
+        if (rc.range.sheetId !== this.sheetId || !fields.length || !fields.every((f) => FORMAT_FIELDS.has(f))) throw new Error('unexpected format request');
         const cell = this.cell(rc.range.startRowIndex + 1, rc.range.startColumnIndex + 1);
-        const bg = rc.cell.userEnteredFormat.backgroundColor;
-        if (bg) cell.background = bg;
-        else delete cell.background;
+        const fmt = rc.cell.userEnteredFormat;
+        // Only fields in the mask change; a masked field absent from the cell is reset.
+        if (fields.includes('userEnteredFormat.backgroundColor')) {
+          if (fmt.backgroundColor) cell.background = fmt.backgroundColor;
+          else delete cell.background;
+        }
+        if (fields.includes('userEnteredFormat.backgroundColorStyle')) {
+          if (fmt.backgroundColorStyle?.rgbColor) cell.backgroundStyle = fmt.backgroundColorStyle.rgbColor;
+          else delete cell.backgroundStyle;
+        }
       }
     });
   }

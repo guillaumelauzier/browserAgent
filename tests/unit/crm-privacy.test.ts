@@ -45,14 +45,31 @@ describe('LinkedIn manual-only guard (#75)', () => {
     expect(classifyAction({ type: 'click', target: { name: 'Contact info' } }, ctx).level).toBe('blocked');
   });
 
-  it('CRM code has no browser automation, page access or non-Sheets network path', () => {
-    const files = [...readdirSync(join(ROOT, 'src/crm')).map((f) => join(ROOT, 'src/crm', f)), join(ROOT, 'src/ui/pages/CrmPage.tsx')];
+  it('CRM code has no browser automation, page access, tab opening or non-Sheets network path', () => {
+    const files = [...readdirSync(join(ROOT, 'src/crm')).map((f) => join(ROOT, 'src/crm', f)), join(ROOT, 'src/ui/pages/CrmPage.tsx'), join(ROOT, 'src/background/crmRoutes.ts')];
     for (const f of files) {
       const src = readFileSync(f, 'utf8');
       expect(src, f).not.toMatch(/from '\.\.\/(\.\.\/)?browser\//);
       expect(src, f).not.toMatch(/chrome\.(tabs|scripting|windows|debugger|webNavigation)/);
       expect(src, f).not.toMatch(/\bfetch\(|XMLHttpRequest|executeAction|querySelector|innerText|\.navigate\(/);
+      // Opening or redirecting tabs from code (one owner click on a plain link is the only way to a profile).
+      expect(src, f).not.toMatch(/\bwindow\.open\s*\(|\bopen\s*\(\s*['"`]?https?:|\blocation\s*\.\s*(href\s*=(?!=)|assign\s*\(|replace\s*\()|\blocation\s*=(?!=)|\btabs\s*\.\s*(create|update|duplicate)\s*\(/);
     }
+    // The CRM's part of the background entry point: built from SheetsClient only, behind the endpoint guard.
+    const bg = readFileSync(join(ROOT, 'extension/background/index.ts'), 'utf8');
+    const crmSection = bg.split('\n').filter((l) => /\bcrm/i.test(l)).join('\n');
+    expect(crmSection).toMatch(/new CrmService\(\{[^\n]*sheetsEndpoint:/);
+    expect(crmSection).not.toMatch(/chrome\.(tabs|scripting|windows)|window\.open|\bfetch\(|tabs\.(create|update)/);
+  });
+
+  it('nothing in the extension opens or redirects a tab to LinkedIn from code', () => {
+    const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : /\.(ts|tsx)$/.test(e.name) ? [join(dir, e.name)] : []));
+    // A call that opens, updates or redirects a tab, followed (within the call) by a LinkedIn host.
+    const OPENS_LINKEDIN = /(?:window\.open|\btabs\s*\.\s*(?:create|update|duplicate)|\blocation\s*\.\s*(?:assign|replace)|\blocation(?:\.href)?\s*=(?!=))\s*\(?[^;]{0,200}linkedin\.com/i;
+    const offenders = [...walk(join(ROOT, 'src')), ...walk(join(ROOT, 'extension'))].filter((f) => OPENS_LINKEDIN.test(readFileSync(f, 'utf8')));
+    expect(offenders).toEqual([]);
+    // The scan itself catches the patterns it is meant to.
+    for (const bad of ["window.open('https://www.linkedin.com/in/x')", 'chrome.tabs.create({ url: `https://www.linkedin.com/in/${slug}` })', "tabs.update(id, { url: 'https://fr.linkedin.com/in/x' })", "location.href = 'https://linkedin.com/in/x'"]) expect(bad).toMatch(OPENS_LINKEDIN);
   });
 });
 
@@ -107,8 +124,12 @@ describe('local data: access, minimization, deletion and retention (#75)', () =>
     expect(text).not.toMatch(/ada|example\.test|linkedin|c-001|HYPERLINK/i);
   });
 
-  it('owner deletion removes everything kept about a contact; wipe removes everything', async () => {
+  it('owner deletion removes everything kept about a contact (sync jobs included); wipe removes everything', async () => {
     const { svc, area } = await setup();
+    await svc.review('crm:c-001', 'contact_info_found');
+    const job = await svc.preview();
+    await svc.approve(job.id, job.plans.flatMap((p) => p.changes.map((c) => ({ contactId: p.contactId, key: c.key, approved: true }))), true);
+    expect(JSON.stringify(area.data)).toContain('ada@example.test');
     await svc.deleteContact('crm:c-001');
     const view = await svc.view();
     expect(view.queue.some((q) => q.id === 'crm:c-001')).toBe(false);
