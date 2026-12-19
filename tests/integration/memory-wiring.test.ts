@@ -79,8 +79,8 @@ function setup(enabled: boolean) {
       db?.close();
       db = undefined;
     },
-    async run(instruction = 'Increment the synthetic counter') {
-      const task = await orch.start({ instruction, tabId: 1 });
+    async run(instruction = 'Increment the synthetic counter', memoryProjectId?: string) {
+      const task = await orch.start({ instruction, tabId: 1, ...(memoryProjectId !== undefined && { memoryProjectId }) });
       await orch.idle(task.id);
       return (await orch.get(task.id))!;
     },
@@ -199,5 +199,88 @@ describe('project memory wiring (M9, #10)', () => {
     expect(await routeMemory({ type: 'memoryList', projectId: PROJECT }, d)).toHaveLength(1);
     await expect(routeMemory({ type: 'memoryVerify', projectId: PROJECT, id: list[0]!.id, revision: 1, note: 'x' }, d)).rejects.toMatchObject({ code: 'NOT_FOUND' });
     await expect(routeMemory({ type: 'memoryList', projectId: 'bad project/id' }, d)).rejects.toMatchObject({ code: 'INVALID_ACTION' });
+  });
+
+  // #135 follow-up: explicit project, user-written and edited records, import.
+
+  it('an explicit per-task project replaces the site of the first page, and is validated', async () => {
+    const s = setup(true);
+    await seed(s);
+    const CHOSEN = 'project:synthetic-report';
+    const prov = { source: 'user' as const, actor: 'user', capturedAt: 1 };
+    const r = await s.store.create({ projectId: CHOSEN, kind: 'fact', title: 'Chosen project fact', content: 'CHOSEN-SYNTHETIC-0004', provenance: prov, retention: { kind: 'pinned' } });
+    await s.store.verify(CHOSEN, r.id, [{ kind: 'user_confirmation', ref: 'side-panel', summary: 'checked', observedAt: 2 }], 1);
+
+    const task = await s.run('Increment the synthetic counter', CHOSEN);
+    expect(task.memoryProjectId).toBe(CHOSEN);
+    const sent = s.model.sent();
+    expect(sent).toContain('CHOSEN-SYNTHETIC-0004');
+    expect(sent).not.toContain('VERIFIED-SYNTHETIC-0001');
+    expect(await s.store.query({ projectId: CHOSEN, tags: ['task-outcome'] })).toHaveLength(1);
+    expect(await s.store.query({ projectId: PROJECT, tags: ['task-outcome'] })).toHaveLength(0);
+
+    // Default (no choice, or an empty one) is unchanged: the site of the first page.
+    expect((await s.run('Again', '  ')).memoryProjectId).toBe(PROJECT);
+    await expect(s.orch.start({ instruction: 'Bad project', tabId: 1, memoryProjectId: 'bad project/id' })).rejects.toMatchObject({ code: 'INVALID_ACTION' });
+  });
+
+  it('user-written records start as hypotheses; edits need the shown revision and drop verification', async () => {
+    const s = setup(true);
+    const d = { store: s.store, now: s.now };
+    const created = (await routeMemory({ type: 'memoryCreate', record: { projectId: 'project:synthetic-notes', kind: 'procedure', title: 'Export steps', content: 'Open Synthetic menu, choose Export', tags: ['Howto'] } }, d)) as MemoryRecordView;
+    expect(created).toMatchObject({ status: 'hypothesis', trusted: false, revision: 1, tags: ['howto'], provenance: { source: 'user', actor: 'user' }, retention: { kind: 'pinned' } });
+    await expect(routeMemory({ type: 'memoryCreate', record: { projectId: 'project:synthetic-notes', kind: 'fact', title: 'Key', content: 'api_key=sk-SyntheticExample000000000000000000' } }, d)).rejects.toMatchObject({ code: 'INVALID_ACTION', details: { memoryCode: 'secret' } });
+
+    const verified = (await routeMemory({ type: 'memoryVerify', projectId: created.projectId, id: created.id, revision: 1, note: 'followed the steps' }, d)) as MemoryRecordView;
+    expect(verified.trusted).toBe(true);
+    await expect(routeMemory({ type: 'memoryRevise', projectId: created.projectId, id: created.id, revision: 2, patch: { title: 'Stale edit' } }, d)).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    const edited = (await routeMemory({ type: 'memoryRevise', projectId: created.projectId, id: created.id, revision: 1, patch: { kind: 'fact', content: 'The export lives in the Synthetic menu' } }, d)) as MemoryRecordView;
+    expect(edited).toMatchObject({ kind: 'fact', status: 'hypothesis', trusted: false, revision: 2, title: 'Export steps' });
+    expect(await routeMemory({ type: 'memoryProjects' }, d)).toEqual(['project:synthetic-notes']);
+  });
+
+  it('import is previewed without writing, gated on the approved digest, unverified and duplicate-safe', async () => {
+    const source = setup(true);
+    await seed(source);
+    const exported = ((await routeMemory({ type: 'memoryExport' }, { store: source.store, now: source.now })) as { json: string }).json;
+
+    const s = setup(true);
+    const d = { store: s.store, now: s.now };
+    // One record already present: it is a duplicate, never overwritten.
+    await s.store.create({ projectId: PROJECT, kind: 'fact', title: 'Unverified guess', content: 'HYPOTHESIS-SYNTHETIC-0002', provenance: { source: 'user', actor: 'user', capturedAt: 1 }, retention: { kind: 'pinned' } });
+    const before = await s.store.query({ projectId: PROJECT });
+
+    const preview = (await routeMemory({ type: 'memoryImportPreview', json: exported }, d)) as { digest: string; counts: Record<string, number>; items: { action: string; title?: string }[] };
+    expect(preview.counts).toEqual({ add: 2, duplicate: 1, invalid: 0, expired: 0 });
+    expect(preview.items.find((i) => i.title === 'Unverified guess')?.action).toBe('duplicate');
+    expect(await s.store.query({ projectId: PROJECT })).toEqual(before);
+    expect(await s.store.listProjects()).toEqual([PROJECT]);
+
+    await expect(routeMemory({ type: 'memoryImportApply', json: exported, digest: '0'.repeat(64) }, d)).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    await expect(routeMemory({ type: 'memoryImportApply', json: `${exported} `, digest: preview.digest }, d)).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    expect(await s.store.listProjects()).toEqual([PROJECT]);
+
+    const result = await routeMemory({ type: 'memoryImportApply', json: exported, digest: preview.digest }, d);
+    expect(result).toEqual({ added: 2, skipped: 1, projects: [PROJECT, 'site:other.example'].sort() });
+    for (const projectId of [PROJECT, 'site:other.example']) {
+      for (const r of await s.store.query({ projectId })) {
+        expect(r.status).toBe('hypothesis');
+        expect(isTrusted(r, s.now())).toBe(false);
+      }
+    }
+    const imported = (await s.store.query({ projectId: PROJECT, tags: ['imported'] }))[0]!;
+    expect(imported).toMatchObject({ title: 'Synthetic checkout path', evidence: [], provenance: { actor: 'import' } });
+    expect(await s.store.query({ projectId: PROJECT })).toHaveLength(2);
+
+    // Importing the same file again adds nothing.
+    const again = (await routeMemory({ type: 'memoryImportPreview', json: exported }, d)) as { digest: string; counts: Record<string, number> };
+    expect(again.counts).toMatchObject({ add: 0, duplicate: 3 });
+    expect(await routeMemory({ type: 'memoryImportApply', json: exported, digest: again.digest }, d)).toEqual({ added: 0, skipped: 3, projects: [] });
+
+    // Verified records imported this way never reach the model until the user verifies them here.
+    s.model.requests = [];
+    await s.run();
+    expect(s.model.sent()).not.toContain('VERIFIED-SYNTHETIC-0001');
+    await expect(routeMemory({ type: 'memoryImportPreview', json: '{"format":"other"}' }, d)).rejects.toMatchObject({ code: 'INVALID_ACTION' });
   });
 });

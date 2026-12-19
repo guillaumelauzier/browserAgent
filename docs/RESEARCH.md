@@ -606,6 +606,31 @@ Three limits, kept separate and typed in
 | Request timeout | `SessionApiConfig.timeoutMs`, per session (Settings → Research sessions → *Request timeout (s)*) | 5–600 s, default 120 s | That attempt becomes `uncertain` with `uncertainCause: 'timeout'`. Never re-sent automatically. |
 | Round deadline | `ResearchProject.roundDeadlineMs`, per project (New project → *Round deadline (min)*; changed or cleared later from the project's *Change deadline*), optional | 1 min – 7 days | Counted from `ResearchRun.collectingAt` (when the round was approved, or auto-dispatched), time paused excluded. Requests still in flight are cancelled once and become `uncertain` with `uncertainCause: 'round_deadline'`; pending requests are not sent automatically; `ResearchRun.deadlinePassedAt` is set and the project waits for the user (`blockedReason`). Requests the user sends again afterwards are not cancelled. |
 | Context budget | `SessionApiConfig.contextBudgetChars`, per session (*Context budget (characters)*), optional | 1,000 – 50,000,000 | Measured over the whole request, replayed conversation included. Over budget: nothing is sent (no attempt counted) and the assignment becomes `needs_user` with `overflow: { source: 'budget', measuredChars, budgetChars, messages, at }`. |
+| Token budget (#133) | `SessionApiConfig.contextBudgetTokens`, per session (*Context budget (tokens, estimated)*), optional; refused for the `custom` platform | 500 – 20,000,000 | Estimated locally over the whole request (see below). Enforced alongside the character budget when both are set. Over budget: as above, with `measuredTokens`, `budgetTokens` and `tokenEstimator` added to `overflow`. |
+
+**Token estimates (#133).** [`src/research/tokens.ts`](../src/research/tokens.ts)
+gives each configured platform a deterministic, local estimator; no
+tokenizer is downloaded or bundled. Each is a conservative
+characters-per-token heuristic, set below the family's typical English
+average so that it over-counts (blocks a little early) rather than
+under-counts:
+
+| Platform | Family | ASCII characters per token | Other code points | Framing |
+|---|---|---|---|---|
+| `chatgpt` | `openai` | 3 | 1 token each | 4 per message + 3 per request |
+| `gemini` | `gemini` | 3 | 1 token each | 4 per message + 3 per request |
+| `perplexity` | `perplexity` | 3 | 1 token each | 4 per message + 3 per request |
+| `grok` | `grok` | 3 | 1 token each | 4 per message + 3 per request |
+| `deepseek` | `deepseek` | 2.5 | 1 token each | 4 per message + 3 per request |
+| `custom` | none | — | — | — |
+
+A message counts `ceil(asciiChars / ratio)` plus one token per other code
+point (accented letters, CJK, emoji). `custom` has no known tokenizer, so its
+budget stays in characters: the registry refuses a token budget for it (also
+when a session's platform is changed to `custom`), and a token budget found on
+such a record anyway is refused at dispatch with `tokenEstimator: 'none'`
+rather than sent unmeasured. The estimate is not the provider's own count;
+provider "context too long" refusals are still recognised as below.
 
 **Context overflow is explicit, never a silent cut.** Besides the local
 budget, an API refusal that says the request is too long for the model's
@@ -672,8 +697,16 @@ below elapsed time, alarm wake-up after a restart); and
 `tests/e2e/research.spec.ts` (Change deadline in the real extension, with
 the `chrome.alarms` alarm moved and then removed).
 
-Not done yet: the context budget is measured in characters, not tokens, and
-is not applied to manual relays (the platform's own chat holds the context
+Token budget tests (#133): `tests/unit/research-tokens.test.ts` (estimator
+arithmetic, validation, the n-1 / n / n+1 boundary for every platform with an
+estimator and the character fallback for `custom`, both budgets together) and
+`tests/integration/research-token-budget.test.ts` (the dispatcher sends at
+n-1 and n estimated tokens and sends nothing at n+1, per platform; `custom` at
+the character boundary).
+
+Not done yet: token estimates are heuristics, not certified against each
+provider's real tokenizer or usage counts (#5); the context budget is not
+applied to manual relays (the platform's own chat holds the context
 there); no automatic summarising (only ever with a visible notice, if
 added); provider overflow formats are not certified against real services
 (#5).

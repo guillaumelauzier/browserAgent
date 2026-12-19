@@ -1,8 +1,9 @@
-import { MEMORY_LIMITS } from '../../storage/memory/records';
+import { MEMORY_LIMITS, idOf } from '../../storage/memory/records';
 import type { MemoryStore } from '../../storage/memory/MemoryStore';
 import { MemoryError } from '../../storage/memory/types';
 import type { Settings } from '../../shared/types/settings';
 import { createLogger } from '../../shared/logging/logger';
+import { AgentError } from '../../shared/types/results';
 import type { TaskRecord } from '../types';
 import { MEMORY_CONTEXT_DEFAULTS, renderVerifiedMemory } from './memory';
 
@@ -29,6 +30,19 @@ export function projectForUrl(url: string | undefined): string | undefined {
   const host = u.hostname.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
   const id = `site:${host}`;
   return host && id.length <= MEMORY_LIMITS.id && /^[A-Za-z0-9._:-]+$/.test(id) ? id : undefined;
+}
+
+/**
+ * An explicit project chosen for a task (#135), validated like any memory
+ * project id; empty or absent means the default (site of the first page).
+ */
+export function memoryProjectChoice(v: unknown): string | undefined {
+  if (v === undefined || v === null || (typeof v === 'string' && !v.trim())) return undefined;
+  try {
+    return idOf('memory project', v);
+  } catch (e) {
+    throw new AgentError('INVALID_ACTION', e instanceof Error ? e.message : 'invalid memory project', false);
+  }
 }
 
 /** What the orchestrator needs from memory. Absent or disabled: memory is neither read nor written. */

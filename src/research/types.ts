@@ -8,6 +8,9 @@
 export const RESEARCH_PLATFORMS = ['chatgpt', 'gemini', 'perplexity', 'grok', 'deepseek', 'custom'] as const;
 export type ResearchPlatform = (typeof RESEARCH_PLATFORMS)[number];
 
+/** Tokenizer families with a local token estimator (#133, see tokens.ts). */
+export type TokenFamily = 'openai' | 'gemini' | 'perplexity' | 'grok' | 'deepseek';
+
 export type SessionRole = 'coordinator' | 'researcher';
 /** `api`: official API. `manual`: the user relays prompts and answers through the conversation URL. */
 export type SessionTransport = 'api' | 'manual';
@@ -24,6 +27,12 @@ export interface SessionApiConfig {
    * explicit `ContextOverflow`, never a silent cut). Absent: no local limit.
    */
   contextBudgetChars?: number;
+  /**
+   * Context budget in estimated tokens (#133), for platforms with a token
+   * estimator (see tokens.ts; not `custom`). Enforced alongside
+   * `contextBudgetChars` when both are set. Absent: no token limit.
+   */
+  contextBudgetTokens?: number;
 }
 
 export interface SessionCheck {
@@ -257,6 +266,12 @@ export interface ContextOverflow {
   measuredChars: number;
   /** The session's context budget (source `budget`). */
   budgetChars?: number;
+  /** Estimated tokens of the request (#133), when the session has a token budget. */
+  measuredTokens?: number;
+  /** The session's token budget (#133), when one is set. */
+  budgetTokens?: number;
+  /** The estimator used for `measuredTokens` (tokens.ts), or `none` when the platform has none. */
+  tokenEstimator?: TokenFamily | 'none';
   messages: number;
   at: number;
 }
