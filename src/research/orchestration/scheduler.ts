@@ -13,7 +13,12 @@
  *    (ties by project ID); one start per project per round, so a project with a
  *    long queue cannot starve the others.
  *  - Per-provider budgets: at most `maxConcurrent` running and `maxPerWindow`
- *    starts in any sliding `windowMs`.
+ *    starts in any sliding `windowMs`, counted across every project; and,
+ *    when set, at most `maxConcurrentPerAccount` running on one signed-in
+ *    account (`accountKeyOf`: a Gemini `/u/N` index, else the provider).
+ *  - Cooldowns are pool-wide: a conversation, account or provider cooldown
+ *    holds that conversation/account/provider for every project sharing the
+ *    scheduler state, whichever project's researcher hit the limit.
  *  - Per-project parallelism: at most `maxParallelPerProject` running.
  *  - Researcher affinity: an item is bound to its researcher's own
  *    conversation (from the wave's roster snapshot) and is never reassigned.
@@ -60,6 +65,8 @@ export interface ProviderBudget {
   maxConcurrent: number;
   maxPerWindow: number;
   windowMs: number;
+  /** Optional: at most this many running at once on one account of this provider (all projects). */
+  maxConcurrentPerAccount?: number;
 }
 
 export interface SchedulerConfig {
@@ -78,11 +85,25 @@ export const DEFAULT_SCHEDULER_CONFIG: SchedulerConfig = {
   maxStartsPerTick: 8,
 };
 
-export type CooldownScope = 'provider' | 'conversation';
+export type CooldownScope = 'provider' | 'account' | 'conversation';
+
+/**
+ * The signed-in account a conversation runs on: `gemini:u<N>` for Gemini (the
+ * `/u/N` index in its address, u0 when absent), else the provider itself (one
+ * signed-in account per provider in this browser profile). Used to share a
+ * usage limit or a concurrency cap between conversations, and projects, on
+ * the same account. Never used to switch accounts.
+ */
+export function accountKeyOf(conversationKey: string): string {
+  const i = conversationKey.indexOf(':');
+  const platform = i < 0 ? conversationKey : conversationKey.slice(0, i);
+  if (platform !== 'gemini') return platform;
+  return `gemini:${conversationKey.slice(i + 1).match(/^(u\d{1,2}):/)?.[1] ?? 'u0'}`;
+}
 
 export interface Cooldown {
   scope: CooldownScope;
-  /** Provider name or conversation key. */
+  /** Provider name, account key (`accountKeyOf`) or conversation key. */
   key: string;
   until: number;
   reason: string;
@@ -136,7 +157,7 @@ export function validateConfig(c: SchedulerConfig): string[] {
   for (const p of RESEARCHER_PROVIDERS) {
     const b = c.budgets[p];
     if (!b) out.push(`No budget for ${p}.`);
-    else if (!nat(b.maxConcurrent) || !nat(b.maxPerWindow) || !Number.isInteger(b.windowMs) || b.windowMs < 1) out.push(`The ${p} budget is not valid.`);
+    else if (!nat(b.maxConcurrent) || !nat(b.maxPerWindow) || !Number.isInteger(b.windowMs) || b.windowMs < 1 || (b.maxConcurrentPerAccount !== undefined && !nat(b.maxConcurrentPerAccount))) out.push(`The ${p} budget is not valid.`);
   }
   if (!Number.isInteger(c.maxParallelPerProject) || c.maxParallelPerProject < 1) out.push('Per-project parallelism must be at least 1.');
   if (!Number.isInteger(c.maxStartsPerTick) || c.maxStartsPerTick < 1) out.push('Starts per tick must be at least 1.');
@@ -191,9 +212,11 @@ export type DeferReason =
   | 'project_blocked'
   | 'agent_blocked'
   | 'conversation_cooldown'
+  | 'account_cooldown'
   | 'provider_cooldown'
   | 'conversation_busy'
   | 'provider_concurrency'
+  | 'account_concurrency'
   | 'provider_window'
   | 'project_parallelism'
   | 'tick_limit';
@@ -223,8 +246,10 @@ export function planDispatch(state: SchedulerState, config: SchedulerConfig, now
 
   const runningByProvider = new Map<ResearcherProvider, number>();
   const runningByProject = new Map<string, number>();
+  const runningByAccount = new Map<string, number>();
   for (const { item } of state.running) {
     runningByProvider.set(item.provider, (runningByProvider.get(item.provider) ?? 0) + 1);
+    runningByAccount.set(accountKeyOf(item.conversationKey), (runningByAccount.get(accountKeyOf(item.conversationKey)) ?? 0) + 1);
     runningByProject.set(item.projectId, (runningByProject.get(item.projectId) ?? 0) + 1);
   }
   const windowStarts = new Map<ResearcherProvider, number>();
@@ -242,7 +267,9 @@ export function planDispatch(state: SchedulerState, config: SchedulerConfig, now
         ? 'agent_blocked'
         : cooling.has(`conversation:${it.conversationKey}`)
           ? 'conversation_cooldown'
-          : cooling.has(`provider:${it.provider}`)
+          : cooling.has(`account:${accountKeyOf(it.conversationKey)}`)
+            ? 'account_cooldown'
+            : cooling.has(`provider:${it.provider}`)
             ? 'provider_cooldown'
             : busy.has(it.conversationKey)
               ? 'conversation_busy'
@@ -266,6 +293,7 @@ export function planDispatch(state: SchedulerState, config: SchedulerConfig, now
     if ((runningByProject.get(it.projectId) ?? 0) >= config.maxParallelPerProject) return 'project_parallelism';
     const b = config.budgets[it.provider];
     if ((runningByProvider.get(it.provider) ?? 0) >= b.maxConcurrent) return 'provider_concurrency';
+    if (b.maxConcurrentPerAccount !== undefined && (runningByAccount.get(accountKeyOf(it.conversationKey)) ?? 0) >= b.maxConcurrentPerAccount) return 'account_concurrency';
     if ((windowStarts.get(it.provider) ?? 0) >= b.maxPerWindow) return 'provider_window';
     return undefined;
   };
@@ -283,6 +311,7 @@ export function planDispatch(state: SchedulerState, config: SchedulerConfig, now
       taken.add(it.conversationKey);
       runningByProject.set(pid, (runningByProject.get(pid) ?? 0) + 1);
       runningByProvider.set(it.provider, (runningByProvider.get(it.provider) ?? 0) + 1);
+      runningByAccount.set(accountKeyOf(it.conversationKey), (runningByAccount.get(accountKeyOf(it.conversationKey)) ?? 0) + 1);
       windowStarts.set(it.provider, (windowStarts.get(it.provider) ?? 0) + 1);
       progress = true;
     }
@@ -326,6 +355,55 @@ export function applyCooldown(state: SchedulerState, c: Cooldown, now: number): 
     if (c.until > cur.until) Object.assign(cur, { until: c.until, reason: c.reason });
   } else next.cooldowns.push({ ...c });
   return next;
+}
+
+/**
+ * Records a usage-limit notice seen on one conversation (#120). The first
+ * notice cools that conversation only. When another conversation on the same
+ * account is already cooling down, in this project or any other sharing the
+ * scheduler, the limit is the account's: an account cooldown holds every
+ * conversation on it, for every project, and `siblings` (conversation keys
+ * the caller knows) are cooled individually too so they show the reason. A
+ * conversation already cooling keeps its first deadline. Pure.
+ */
+export function recordQuotaCooldown(
+  state: SchedulerState,
+  c: { conversationKey: string; until: number; reason: string; accountReason?: string },
+  now: number,
+  siblings: readonly string[] = [],
+): { state: SchedulerState; scope?: 'conversation' | 'account' } {
+  const live = state.cooldowns.filter((x) => x.until > now);
+  if (live.some((x) => x.scope === 'conversation' && x.key === c.conversationKey)) return { state };
+  let next = applyCooldown(state, { scope: 'conversation', key: c.conversationKey, until: c.until, reason: c.reason }, now);
+  const account = accountKeyOf(c.conversationKey);
+  const shared = live.some((x) => (x.scope === 'account' && x.key === account) || (x.scope === 'conversation' && x.key !== c.conversationKey && accountKeyOf(x.key) === account));
+  if (!shared) return { state: next, scope: 'conversation' };
+  const reason = c.accountReason ?? c.reason;
+  next = applyCooldown(next, { scope: 'account', key: account, until: c.until, reason }, now);
+  for (const k of siblings) if (k !== c.conversationKey && accountKeyOf(k) === account) next = applyCooldown(next, { scope: 'conversation', key: k, until: c.until, reason }, now);
+  return { state: next, scope: 'account' };
+}
+
+/** The live cooldown that holds a conversation (its own, its account's or its provider's), or undefined. */
+export function activeCooldown(state: Pick<SchedulerState, 'cooldowns'>, conversationKey: string, provider: string, now: number): Cooldown | undefined {
+  const account = accountKeyOf(conversationKey);
+  return state.cooldowns.find((x) => x.until > now && ((x.scope === 'conversation' && x.key === conversationKey) || (x.scope === 'account' && x.key === account) || (x.scope === 'provider' && x.key === provider)));
+}
+
+/**
+ * Crash recovery for running items: an item whose conversation has no live
+ * lease (its worker stopped renewing and the lease expired, or it was
+ * released) is put back at the front of its project's queue, keeping its
+ * researcher affinity. The stale worker's fencing token is already below the
+ * next grant's, so it cannot submit (./leases.ts). Pure; returns the items
+ * reclaimed.
+ */
+export function reclaimStale(state: SchedulerState, live: readonly Pick<ConversationLease, 'conversationKey' | 'projectId' | 'expiresAt'>[], now: number): { state: SchedulerState; reclaimed: WorkItem[] } {
+  const held = new Set(live.filter((l) => l.expiresAt > now).map((l) => `${l.projectId}|${l.conversationKey}`));
+  const stale = state.running.filter((r) => !held.has(`${r.item.projectId}|${r.item.conversationKey}`)).map((r) => r.item);
+  let next = state;
+  for (const it of stale) next = markFinished(next, it.id, { requeue: true });
+  return { state: stale.length ? next : clone(state), reclaimed: stale.map((i) => structuredClone(i)) };
 }
 
 export function blockAgent(state: SchedulerState, b: BlockedAgent): SchedulerState {

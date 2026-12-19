@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { GoogleAuth, SCOPES, WebAuthFlowStrategy, parseRedirect, type IdentityApi, type TokenGrant, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
+import { afterEach, describe, expect, it } from 'vitest';
+import { GoogleAuth, SCOPES, WebAuthFlowStrategy, parseRedirect, revokeToken, type IdentityApi, type TokenGrant, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { GoogleSheetTable, SheetsClient, type FetchFn } from '../../src/integrations/google-sheets/SheetsClient';
+import { configureLogging, consoleSink, type LogRecord } from '../../src/shared/logging/logger';
+import { AgentError } from '../../src/shared/types/results';
 
 class Area {
   data: Record<string, unknown> = {};
@@ -146,8 +148,13 @@ describe('SheetsClient', () => {
   });
 
   it('maps 403/404 to clear errors without retrying', async () => {
-    const c = new SheetsClient(tokens(), fakeGoogle([json({ error: { message: 'The caller does not have permission' } }, 403)]).fetchFn, undefined, opts);
-    await expect(c.getValues('sid', 'A1')).rejects.toMatchObject({ code: 'DATA_SOURCE_ERROR', message: expect.stringContaining('does not have permission') });
+    const f = fakeGoogle([json({ error: { message: 'The caller does not have permission' } }, 403)]);
+    const c = new SheetsClient(tokens(), f.fetchFn, undefined, opts);
+    // A fixed, redacted message (#76): Google's free text is never copied.
+    const e = await c.getValues('sid', 'A1').catch((x: unknown) => x);
+    expect(e).toMatchObject({ code: 'DATA_SOURCE_ERROR', message: expect.stringContaining('denied access'), details: { status: 403, kind: 'permission_denied' } });
+    expect((e as Error).message).not.toContain('does not have permission');
+    expect(f.calls).toHaveLength(1);
     const c2 = new SheetsClient(tokens(), fakeGoogle([json({}, 404)]).fetchFn, undefined, opts);
     await expect(c2.getSpreadsheet('sid')).rejects.toMatchObject({ code: 'NOT_FOUND' });
   });
@@ -169,5 +176,74 @@ describe('SheetsClient', () => {
     expect(await table.readRow(1, 3)).toEqual(['a', 'b', '']);
     expect(decodeURIComponent(calls[2]!.url)).toContain("'Renamed'!A1:C1");
     expect(table.ref.sheetTitle).toBe('Renamed');
+  });
+});
+
+describe('Google token revocation (#76)', () => {
+  const TOKEN = 'ya29.Synthetic0000Token';
+  const revokeFetch = (res: Response | Error) => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    const fn = async (url: string, init: RequestInit) => {
+      calls.push({ url, init });
+      if (res instanceof Error) throw res;
+      return res;
+    };
+    return { calls, fn };
+  };
+
+  it('resolves only when Google confirms (2xx, or 400 invalid_token), without following redirects', async () => {
+    const ok = revokeFetch(new Response('{}', { status: 200 }));
+    await revokeToken(TOKEN, ok.fn);
+    expect(ok.calls[0]!.url).toBe('https://oauth2.googleapis.com/revoke');
+    expect(ok.calls[0]!.init).toMatchObject({ method: 'POST', redirect: 'manual' });
+    await revokeToken(TOKEN, revokeFetch(json({ error: 'invalid_token' }, 400)).fn);
+    await expect(revokeToken(TOKEN, revokeFetch(json({ error: 'invalid_request' }, 400)).fn)).rejects.toMatchObject({ details: { status: 400 } });
+    await expect(revokeToken(TOKEN, revokeFetch(new Response('', { status: 503 })).fn)).rejects.toMatchObject({ details: { status: 503 } });
+    await expect(revokeToken(TOKEN, revokeFetch(new TypeError('offline')).fn)).rejects.toBeInstanceOf(AgentError);
+  });
+
+  it('disconnect reports whether Google confirmed the revocation, and always forgets the token', async () => {
+    const session = new Area();
+    const failing = new GoogleAuth({ identity: identity(), session, local: new Area(), strategy: new CountingStrategy(), revoke: async () => Promise.reject(new AgentError('DATA_SOURCE_ERROR', 'x', true, { status: 503 })) });
+    await failing.getToken([SCOPES.sheets]);
+    expect(await failing.disconnect()).toBe('not_confirmed');
+    expect(session.data).toEqual({});
+    expect(await failing.disconnect()).toBe('no_token');
+    const ok = new GoogleAuth({ identity: identity(), session: new Area(), local: new Area(), strategy: new CountingStrategy(), revoke: async () => undefined });
+    await ok.getToken([SCOPES.sheets]);
+    expect(await ok.disconnect()).toBe('revoked');
+  });
+});
+
+describe('tokens never reach logs, errors or status (#76)', () => {
+  const TOKEN = 'ya29.Synthetic0000SecretToken';
+  afterEach(() => configureLogging({ level: 'info', sinks: [consoleSink] }));
+
+  it('across sign-in, 401 refresh, API errors, failed revoke and status', async () => {
+    const records: LogRecord[] = [];
+    configureLogging({ level: 'debug', sinks: [(r) => records.push(r)] });
+    const strategy: TokenStrategy = {
+      method: 'test',
+      acquire: async (scopes) => ({ token: TOKEN, expiresAt: Date.now() + 3_600_000, scopes: [...scopes, 'https://www.googleapis.com/auth/drive'] }),
+      invalidate: async () => undefined,
+    };
+    const auth = new GoogleAuth({ identity: identity(), session: new Area(), local: new Area(), strategy, revoke: (t) => revokeToken(t, async () => new Response('', { status: 500 })) });
+    const errors: unknown[] = [];
+    const { fetchFn, calls } = fakeGoogle([
+      json({}, 401),
+      json({ error: { code: 403, message: `echo ${TOKEN}`, status: 'PERMISSION_DENIED' } }, 403),
+      json({ error: { code: 429, message: TOKEN } }, 429),
+    ]);
+    const c = new SheetsClient(auth, fetchFn, undefined, { retries: 0, sleep: async () => undefined });
+    errors.push(await c.getValues('sid', 'A1').catch((e: unknown) => e));
+    errors.push(await c.batchUpdate('sid', [{ range: 'A1', values: [['x']] }]).catch((e: unknown) => e));
+    const status = await auth.status();
+    expect(await auth.disconnect()).toBe('not_confirmed');
+    // The token was used where it belongs: the Authorization header to Google.
+    expect((calls[0]!.init.headers as Record<string, string>).authorization).toBe(`Bearer ${TOKEN}`);
+    expect(records.length).toBeGreaterThan(0);
+    expect(records.some((r) => r.scope === 'google-auth' && r.data?.excessScopes === 1)).toBe(true);
+    const leaked = JSON.stringify({ records, status, errors: errors.map((e) => (e instanceof AgentError ? { m: e.message, d: e.details } : String(e))) });
+    expect(leaked).not.toContain('Synthetic0000SecretToken');
   });
 });

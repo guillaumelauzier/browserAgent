@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import { normalizeProfileUrl, profileUrlFromCell } from '../../src/crm/profileUrl';
 import { contactIdFor, identityKeys } from '../../src/crm/identity';
 import { importReviewQueue, queueCounts, recordOutcome, reopenItem, skipItem, statusText, type ReviewItem } from '../../src/crm/reviewQueue';
-import { CrmStore, memoryArea } from '../../src/crm/store';
+import { CrmService } from '../../src/crm/service';
+import { CrmStore, emptyCrmState, memoryArea } from '../../src/crm/store';
 import type { SheetCell } from '../../src/crm/types';
 
 const NOW = Date.UTC(2026, 11, 1);
@@ -108,6 +109,38 @@ describe('review outcomes (#71, #76)', () => {
     expect(statusText(r)).toMatch(/^Not verified/);
     // An earlier conclusive result is kept, not downgraded.
     expect(recordOutcome(recordOutcome(item, 'contact_info_found', NOW), o, NOW + 1).status).toBe('reviewed');
+  });
+
+  it.each(['login_wall', 'rate_limited', 'permission_error', 'transient_error'] as const)(
+    'an inconclusive revisit (%s) after a confirmed unavailable profile keeps the red row\'s outcome and status text',
+    (o) => {
+      const red = recordOutcome(item, 'profile_unavailable', NOW);
+      const revisit = recordOutcome(red, o, NOW + 86_400_000);
+      expect(revisit).toMatchObject({ status: 'unavailable', outcome: 'profile_unavailable', lastAttemptOutcome: o, verifiedOn: '2026-12-01', attempts: 2 });
+      expect(statusText(revisit)).toBe('Profile unavailable (confirmed)');
+      // The values written to the sheet keep the confirmed text and the formatting input stays conclusive.
+      const s = emptyCrmState();
+      s.queue = [revisit];
+      const [p] = new CrmService({ store: new CrmStore(memoryArea()), transport: () => { throw new Error('no transport'); }, newId: () => 'x' }).proposals(s);
+      expect(p).toMatchObject({ outcome: 'profile_unavailable', values: { reviewStatus: 'Profile unavailable (confirmed)', lastVerified: '2026-12-01' } });
+      // The same holds for a reviewed contact.
+      const found = recordOutcome(recordOutcome(item, 'no_contact_info', NOW), o, NOW + 1);
+      expect(found).toMatchObject({ status: 'reviewed', outcome: 'no_contact_info', lastAttemptOutcome: o });
+      expect(statusText(found)).toBe('Reviewed: no contact info available');
+    },
+  );
+
+  it('only a conclusive result changes the outcome behind the status', () => {
+    const red = recordOutcome(recordOutcome(item, 'profile_unavailable', NOW), 'login_wall', NOW + 1);
+    const back = recordOutcome(red, 'contact_info_found', NOW + 2);
+    expect(back).toMatchObject({ status: 'reviewed', outcome: 'contact_info_found', lastAttemptOutcome: 'contact_info_found' });
+    expect(statusText(back)).toBe('Reviewed: contact info recorded');
+  });
+
+  it('a red row stored before #76 with an inconclusive outcome still reads as unavailable', () => {
+    const legacy: ReviewItem = { ...item, status: 'unavailable', outcome: 'login_wall' };
+    expect(statusText(legacy)).toBe('Profile unavailable (confirmed)');
+    expect(recordOutcome(legacy, 'rate_limited', NOW).outcome).toBe('profile_unavailable');
   });
 
   it('skip, reopen and counts', () => {

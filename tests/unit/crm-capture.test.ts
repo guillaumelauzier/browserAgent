@@ -84,4 +84,14 @@ describe('suggestFromPaste (#72)', () => {
     expect(s.phones).toEqual(['+33 1 23 45 67 89']);
     expect(s.websites).toEqual(['https://example-analytics.test/team']);
   });
+
+  it('does not suggest dates, times or year ranges as phone numbers', () => {
+    const s = suggestFromPaste('Connected 2026-12-19\nBirthday 19/12/2026 14:30\nAt Example Labs 2019 - 2023\nUpdated 2026.12.01\nPhone +33 1 23 45 67 89\nMobile 555 010 0000');
+    expect(s.phones).toEqual(['+33 1 23 45 67 89', '555 010 0000']);
+    expect(suggestFromPaste('Member since 2026-12-19').phones).toEqual([]);
+    expect(suggestFromPaste('12/19/2026').phones).toEqual([]);
+    // Real numbers with dots or dashes are still offered.
+    expect(suggestFromPaste('Tel 06.12.34.56.78').phones).toEqual(['06.12.34.56.78']);
+    expect(suggestFromPaste('Tel 555-010-0000').phones).toEqual(['555-010-0000']);
+  });
 });
