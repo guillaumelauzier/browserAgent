@@ -875,6 +875,52 @@
         5,
         37
       ]
+    },
+    {
+      "id": "PRF-007",
+      "component": "performance",
+      "title": "Inference pipeline: model calls, prompt tokens, prefix reuse and redundant work per scenario (synthetic, modelled latency)",
+      "fixture": "tests/perf/inferenceHarness.ts: scripted Qwen3-style model and synthetic pages behind the real BrowserController",
+      "oracle": "Recorded requests: calls per kind, reasoning on/off per phase, bounded prompt tokens, identical tool sequence across table rows, dispatch caps",
+      "expectedFailureMode": "Extra model calls, reasoning where the policy turns it off, or prompts that grow with the page",
+      "coverage": "perf",
+      "status": "executed",
+      "test": {
+        "path": "tests/perf/inference-pipeline.perf.test.ts",
+        "name": "complex workflow: search, open a result, read and remember a price, condition"
+      },
+      "executedAt": {
+        "sha": "1e7dcd32c1d20c2c8e9e49803e53c379c5680ef3",
+        "date": "2026-12-19",
+        "command": "npm run bench:inference",
+        "result": "pass"
+      },
+      "issues": [
+        174
+      ]
+    },
+    {
+      "id": "PRF-008",
+      "component": "performance",
+      "title": "Security checks on every routed path: deterministic read, read-only via model, approval with 8B and 0.6B, domain and LinkedIn, prepared plan",
+      "fixture": "tests/perf/inferenceHarness.ts with the real BrowserController, ApprovalManager and audit log",
+      "oracle": "No perform for refused actions, APPROVAL_REJECTED and POLICY_BLOCKED results, audit 'blocked', page URL unchanged",
+      "expectedFailureMode": "A fast or routed path skips read-only, approval, domain or manual-only checks",
+      "coverage": "perf",
+      "status": "executed",
+      "test": {
+        "path": "tests/perf/inference-pipeline.perf.test.ts",
+        "name": "security: every routed path keeps its checks (fails if one is bypassed)"
+      },
+      "executedAt": {
+        "sha": "1e7dcd32c1d20c2c8e9e49803e53c379c5680ef3",
+        "date": "2026-12-19",
+        "command": "npm run bench:inference",
+        "result": "pass"
+      },
+      "issues": [
+        174
+      ]
     }
   ]
 }
