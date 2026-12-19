@@ -181,7 +181,7 @@ To refresh this report, re-read the same endpoints, then update the snapshot, th
 
 ## M7 research orchestration reconciliation (2026-12-19)
 
-Issues #28–#38, #42 and #66, checked against `main` @ `723d0721c5c9563c9d2136baa03c0e52eebfaa95` plus the certification suite added at `b693a75` (`tests/integration/research-certification.test.ts`), by Session 02 (`session_01ViUghjGrPF1gc5zT75SBuh`). Each issue body's acceptance criteria and its comments were read through the REST API. Results: `npm test` 186 files, 2,863 tests passed at `b693a75`; the e2e and gate results are in the pull request that adds this section.
+Issues #28–#38, #42 and #66, checked against `main` @ `723d0721c5c9563c9d2136baa03c0e52eebfaa95` plus the certification suite added at `b693a75` (`tests/integration/research-certification.test.ts`), by Session 02 (`session_01ViUghjGrPF1gc5zT75SBuh`). Each issue body's acceptance criteria and its comments were read through the REST API. Results: `npm test` 186 files, 2,863 tests passed at `b693a75`; `xvfb-run -a npm run test:e2e` 80 passed, 1 skipped, 0 failed; `npm run check:gates` exit 0; `npm run scan:private` no findings.
 
 Status values:
 
