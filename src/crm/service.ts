@@ -1,0 +1,271 @@
+/**
+ * CRM service (#70): composes the review queue, manual capture, ICP
+ * segmentation and Sheets sync over the local store. Used by the background
+ * routes; the side panel only renders what this returns.
+ */
+import { toCsv } from '../integrations/table/csv';
+import type { AuditEntry } from '../shared/types/messages';
+import { AgentError } from '../shared/types/results';
+import { clampRetention, purgeExpired, validateCapture, type CaptureInput, type ContactCapture, type FieldError } from './capture';
+import { segmentContact, validateTaxonomy, type IcpSubject, type IcpTaxonomy } from './icp';
+import { identityKeys } from './identity';
+import type { FieldApproval } from './plan';
+import { contactRef } from './redact';
+import { importReviewQueue, queueCounts, recordOutcome, reopenItem, skipItem, statusText, type QueueImportIssue, type ReviewItem } from './reviewQueue';
+import { describeSchemaProblem, lastColumn, resolveSchema, validateSchema, type CrmSchema } from './schema';
+import type { CrmConfig, CrmState, CrmStore } from './store';
+import { CrmSyncEngine, type ContactProposal, type CrmAuditEvent, type SyncJob } from './sync';
+import type { CrmSheetRef, CrmSheetsTransport } from './transport';
+import { CONTACT_FIELDS, REVIEW_OUTCOMES, type CrmColumnKey, type ReviewOutcome, type ReviewStatus } from './types';
+
+export interface CrmServiceDeps {
+  store: CrmStore;
+  transport: (ref: CrmSheetRef) => CrmSheetsTransport;
+  now?: () => number;
+  newId: () => string;
+  audit?: (entry: AuditEntry) => Promise<void>;
+}
+
+export interface CrmView {
+  config: Omit<CrmConfig, 'sheet'> & { sheet?: { sheetTitle: string; spreadsheetTitle?: string } };
+  queue: (ReviewItem & { statusText: string; hasCapture: boolean })[];
+  counts: Record<ReviewStatus, number>;
+  captures: ContactCapture[];
+  jobs: SyncJob[];
+}
+
+export type ReviewAction = ReviewOutcome | 'skip' | 'reopen';
+
+export interface ConfigPatch {
+  sheet?: CrmSheetRef & { spreadsheetTitle?: string };
+  schema?: CrmSchema;
+  retentionDays?: number;
+  taxonomy?: IcpTaxonomy;
+  batchRows?: number;
+}
+
+const MAX_IMPORT_ROWS = 5_000;
+
+export class CrmService {
+  private readonly now: () => number;
+
+  constructor(private readonly d: CrmServiceDeps) {
+    this.now = d.now ?? (() => Date.now());
+  }
+
+  /** Loads state, purging captures past their retention date. */
+  private async state(): Promise<CrmState> {
+    const s = await this.d.store.load();
+    const { kept, purged } = purgeExpired(s.captures, this.now());
+    if (purged.length) {
+      s.captures = kept;
+      await this.d.store.save(s);
+    }
+    return s;
+  }
+
+  async view(): Promise<CrmView> {
+    const s = await this.state();
+    const has = new Set(s.captures.map((c) => c.contactId));
+    const { sheet, ...rest } = s.config;
+    return {
+      // The spreadsheet ID stays in the background: the panel only needs the titles.
+      config: { ...rest, ...(sheet && { sheet: { sheetTitle: sheet.sheetTitle, ...(sheet.spreadsheetTitle && { spreadsheetTitle: sheet.spreadsheetTitle }) } }) },
+      queue: s.queue.map((i) => ({ ...i, statusText: statusText(i), hasCapture: has.has(i.id) })),
+      counts: queueCounts(s.queue),
+      captures: s.captures,
+      jobs: s.jobs,
+    };
+  }
+
+  async configure(patch: ConfigPatch): Promise<CrmView> {
+    if (patch.schema) {
+      const problems = validateSchema(patch.schema);
+      if (problems.length) throw new AgentError('INVALID_ACTION', problems.map(describeSchemaProblem).join(' '), false);
+    }
+    if (patch.taxonomy) {
+      const problems = validateTaxonomy(patch.taxonomy);
+      if (problems.length) throw new AgentError('INVALID_ACTION', problems.map((p) => `${p.segmentId}: ${p.message}`).join(' '), false);
+    }
+    await this.d.store.update((s) => {
+      if (patch.sheet) s.config.sheet = { spreadsheetId: patch.sheet.spreadsheetId, sheetId: patch.sheet.sheetId, sheetTitle: patch.sheet.sheetTitle, ...(patch.sheet.spreadsheetTitle && { spreadsheetTitle: patch.sheet.spreadsheetTitle }) };
+      if (patch.schema) s.config.schema = patch.schema;
+      if (patch.taxonomy) s.config.taxonomy = patch.taxonomy;
+      if (patch.retentionDays !== undefined) s.config.retention = clampRetention({ days: patch.retentionDays });
+      if (patch.batchRows !== undefined) s.config.batchRows = Math.min(100, Math.max(1, Math.round(patch.batchRows)));
+    });
+    return this.view();
+  }
+
+  private async transport(): Promise<{ s: CrmState; t: CrmSheetsTransport }> {
+    const s = await this.state();
+    if (!s.config.sheet) throw new AgentError('INVALID_STATE', 'Choose the CRM spreadsheet and worksheet first.', false);
+    return { s, t: this.d.transport(s.config.sheet) };
+  }
+
+  /** Reads the CRM rows (read-only) and refreshes the review queue. */
+  async importQueue(): Promise<{ view: CrmView; added: number; kept: number; issues: QueueImportIssue[] }> {
+    const { s, t } = await this.transport();
+    const schema = s.config.schema;
+    const [headerCells] = await t.readRows(schema.headerRow, schema.headerRow, 52);
+    const resolved = resolveSchema(schema, (headerCells ?? []).map((c) => c.value));
+    if (!resolved.ok) throw new AgentError('INVALID_STATE', resolved.problems.map(describeSchemaProblem).join(' '), false);
+    const ix = resolved.indexes;
+    if (!ix.profileUrl && !ix.crmId) throw new AgentError('INVALID_STATE', 'Map a profile or CRM ID column.', false);
+    const first = schema.headerRow + 1;
+    const rows = await t.readRows(first, schema.headerRow + MAX_IMPORT_ROWS, lastColumn(ix));
+    const res = importReviewQueue(rows, { profileUrl: ix.profileUrl ?? 0, ...(ix.crmId && { crmId: ix.crmId }), ...(ix.name && { name: ix.name }) }, s.queue, { firstRow: first, now: this.now() });
+    const inputs: Record<string, IcpSubject> = {};
+    for (const item of res.items) {
+      const cells = rows[item.rowHint - first] ?? [];
+      const subject: IcpSubject = {};
+      for (const k of ['role', 'company', 'location', 'industry', 'companySize', 'investmentFocus'] as const) {
+        const col = ix[k];
+        const v = col ? (cells[col - 1]?.value ?? '').trim().slice(0, 200) : '';
+        if (v) subject[k] = v;
+      }
+      if (Object.keys(subject).length) inputs[item.id] = subject;
+    }
+    await this.d.store.update((st) => {
+      st.queue = res.items;
+      st.inputs = inputs;
+    });
+    return { view: await this.view(), added: res.added, kept: res.kept, issues: res.issues };
+  }
+
+  async review(contactId: string, action: ReviewAction): Promise<CrmView> {
+    if (action !== 'skip' && action !== 'reopen' && !REVIEW_OUTCOMES.includes(action)) throw new AgentError('INVALID_ACTION', 'Unknown review outcome.', false);
+    await this.d.store.update((s) => {
+      const i = s.queue.findIndex((q) => q.id === contactId);
+      if (i < 0) throw new AgentError('NOT_FOUND', 'Contact not in the review queue.', false);
+      const item = s.queue[i]!;
+      s.queue[i] = action === 'skip' ? skipItem(item, this.now()) : action === 'reopen' ? reopenItem(item, this.now()) : recordOutcome(item, action, this.now());
+    });
+    return this.view();
+  }
+
+  /** Saves what the owner typed or pasted. Returns field errors instead of saving invalid input. */
+  async capture(input: CaptureInput): Promise<{ ok: true; view: CrmView } | { ok: false; errors: FieldError[] }> {
+    const s = await this.state();
+    if (!s.queue.some((q) => q.id === input.contactId)) throw new AgentError('NOT_FOUND', 'Contact not in the review queue.', false);
+    const r = validateCapture(input, { now: this.now(), retention: s.config.retention });
+    if (!r.ok) return r;
+    await this.d.store.update((st) => {
+      st.captures = [...st.captures.filter((c) => c.contactId !== input.contactId), r.capture];
+    });
+    return { ok: true, view: await this.view() };
+  }
+
+  /** Owner-requested deletion of everything kept locally about one contact. */
+  async deleteContact(contactId: string): Promise<CrmView> {
+    await this.d.store.update((s) => {
+      s.queue = s.queue.filter((q) => q.id !== contactId);
+      s.captures = s.captures.filter((c) => c.contactId !== contactId);
+      delete s.inputs[contactId];
+      s.owned = s.owned.filter((o) => o.contactId !== contactId);
+    });
+    return this.view();
+  }
+
+  async purgeExpired(): Promise<{ purged: number; view: CrmView }> {
+    const s = await this.d.store.load();
+    const { kept, purged } = purgeExpired(s.captures, this.now());
+    s.captures = kept;
+    await this.d.store.save(s);
+    return { purged: purged.length, view: await this.view() };
+  }
+
+  /** Deletes all local CRM data (configuration included). */
+  async wipe(): Promise<CrmView> {
+    await this.d.store.wipe();
+    return this.view();
+  }
+
+  /** Values proposed for each contact with something to write. Pure over state. */
+  proposals(s: CrmState): ContactProposal[] {
+    const captures = new Map(s.captures.map((c) => [c.contactId, c]));
+    const out: ContactProposal[] = [];
+    for (const item of s.queue) {
+      const cap = captures.get(item.id);
+      if (!cap && !item.outcome && item.status !== 'skipped') continue;
+      const values: Partial<Record<CrmColumnKey, string>> = {};
+      if (cap) {
+        for (const f of CONTACT_FIELDS) if (cap.fields[f]) values[f] = cap.fields[f];
+        values.source = `${cap.provenance.source.replace(/_/g, ' ')} ${cap.provenance.capturedOn}`;
+      }
+      if (item.outcome || item.status === 'skipped') values.reviewStatus = statusText(item);
+      if (item.verifiedOn) values.lastVerified = item.verifiedOn;
+      if (s.config.taxonomy.segments.length) {
+        const subject: IcpSubject = { ...s.inputs[item.id], ...(cap?.fields.role && { role: cap.fields.role }), ...(cap?.fields.company && { company: cap.fields.company }), ...(cap?.fields.location && { location: cap.fields.location }) };
+        const seg = segmentContact(s.config.taxonomy, subject);
+        if (seg.tags.length) values.icpTags = seg.tags.join(', ');
+        if (seg.tags.length || seg.unknown.length) values.icpRationale = seg.rationale;
+      }
+      out.push({ contactId: item.id, keys: identityKeys(item.crmId, item.profileUrl), ...(item.outcome && { outcome: item.outcome }), values });
+    }
+    return out;
+  }
+
+  private engine(s: CrmState, t: CrmSheetsTransport): CrmSyncEngine {
+    return new CrmSyncEngine({ repo: this.d.store, transport: t, now: this.now, newId: this.d.newId, batchRows: s.config.batchRows, audit: (e) => this.audit(e) });
+  }
+
+  async preview(): Promise<SyncJob> {
+    const { s, t } = await this.transport();
+    return this.engine(s, t).preview(s.config.schema, this.proposals(s));
+  }
+
+  async approve(jobId: string, approvals: FieldApproval[], formatting: boolean): Promise<SyncJob> {
+    const { s, t } = await this.transport();
+    return this.engine(s, t).approve(jobId, approvals, { formatting });
+  }
+
+  async run(jobId: string): Promise<SyncJob> {
+    const { s, t } = await this.transport();
+    return this.engine(s, t).run(jobId);
+  }
+
+  async pause(jobId: string): Promise<SyncJob> {
+    const { s, t } = await this.transport();
+    return this.engine(s, t).pause(jobId);
+  }
+
+  async resume(jobId: string): Promise<SyncJob> {
+    const { s, t } = await this.transport();
+    return this.engine(s, t).resume(jobId);
+  }
+
+  async reconcile(jobId: string): Promise<SyncJob> {
+    const { s, t } = await this.transport();
+    return this.engine(s, t).reconcile(jobId);
+  }
+
+  async cancel(jobId: string): Promise<SyncJob> {
+    const { s, t } = await this.transport();
+    return this.engine(s, t).cancel(jobId);
+  }
+
+  /** CSV of local captures, formula-guarded (cells starting with = + - @ get a leading '). */
+  async exportCsv(): Promise<string> {
+    const s = await this.state();
+    const header = ['contact', ...CONTACT_FIELDS, 'source', 'captured_on', 'lawful_basis'];
+    const rows = s.captures.map((c) => [c.contactId, ...CONTACT_FIELDS.map((f) => c.fields[f] ?? ''), c.provenance.source, c.provenance.capturedOn, c.provenance.lawfulBasis]);
+    return toCsv([header, ...rows], { guardFormulas: true });
+  }
+
+  private async audit(e: CrmAuditEvent): Promise<void> {
+    if (!this.d.audit) return;
+    const outcome: AuditEntry['outcome'] = e.outcome === 'verified' || e.outcome === 'reconciled' ? 'success' : e.outcome === 'blocked' ? 'blocked' : 'failure';
+    await this.d.audit({
+      timestamp: this.now(),
+      executionId: `crm-${contactRef(String(this.now()))}`,
+      initiator: 'user',
+      actionType: 'tableWrite',
+      action: { crm: e.kind, rows: e.rows, cells: e.cells, result: e.outcome },
+      origin: 'https://sheets.googleapis.com',
+      risk: 'sensitive',
+      outcome,
+      ...(e.failure && { errorCode: e.failure }),
+    });
+  }
+}

@@ -19,6 +19,13 @@ import type { WorkflowDefinition, WorkflowRun } from '../../workflows/types';
 import type { WorkflowSummary } from '../../workflows/WorkflowDefinitionRepository';
 import type { RunView, WorkflowRunner } from '../../workflows/WorkflowRunner';
 import type { UncertainDecision } from '../../workflows/checkpoints';
+import type { CaptureInput, FieldError } from '../../crm/capture';
+import type { IcpTaxonomy } from '../../crm/icp';
+import type { FieldApproval } from '../../crm/plan';
+import type { QueueImportIssue } from '../../crm/reviewQueue';
+import type { CrmSchema } from '../../crm/schema';
+import type { CrmView, ReviewAction } from '../../crm/service';
+import type { SyncJob } from '../../crm/sync';
 
 export type LocalTableSummary = Pick<LocalTableRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'> & { rows: number; columns: number };
 
@@ -143,6 +150,22 @@ export type UiRequest =
   | { type: 'loopDriveConnect'; content?: boolean }
   | { type: 'loopCommand'; command: LoopCommand }
   | { type: 'loopEmergencyStop' }
+  // CRM enrichment (#70). LinkedIn stays manual-only: no request here touches a page.
+  | { type: 'crmView' }
+  | { type: 'crmConfigure'; sheet?: { url: string; sheetId: number }; schema?: CrmSchema; retentionDays?: number; taxonomy?: IcpTaxonomy; batchRows?: number }
+  | { type: 'crmImport' }
+  | { type: 'crmReview'; contactId: string; action: ReviewAction }
+  | { type: 'crmCapture'; input: CaptureInput }
+  | { type: 'crmPreview' }
+  | { type: 'crmApprove'; jobId: string; approvals: FieldApproval[]; formatting: boolean }
+  | { type: 'crmPause'; jobId: string }
+  | { type: 'crmResume'; jobId: string }
+  | { type: 'crmReconcile'; jobId: string }
+  | { type: 'crmCancel'; jobId: string }
+  | { type: 'crmDeleteContact'; contactId: string }
+  | { type: 'crmPurge' }
+  | { type: 'crmWipe' }
+  | { type: 'crmExport' }
   | { type: 'loopTabsPrefs' }
   | { type: 'loopTabsSetPrefs'; prefs: Partial<SessionTabPreferences> }
   | { type: 'loopTabsPreview'; scope: SessionTabScope; forceNewTab?: boolean; includeDisabled?: boolean }
@@ -260,6 +283,21 @@ export interface UiResponseMap {
   loopDriveConnect: LoopDriveStatus;
   loopCommand: LoopCommandAck;
   loopEmergencyStop: { stopped: string[]; failed: { id: string; error: string }[] };
+  crmView: CrmView;
+  crmConfigure: CrmView;
+  crmImport: { view: CrmView; added: number; kept: number; issues: QueueImportIssue[] };
+  crmReview: CrmView;
+  crmCapture: { ok: true; view: CrmView } | { ok: false; errors: FieldError[] };
+  crmPreview: SyncJob;
+  crmApprove: SyncJob;
+  crmPause: SyncJob;
+  crmResume: SyncJob;
+  crmReconcile: SyncJob;
+  crmCancel: SyncJob;
+  crmDeleteContact: CrmView;
+  crmPurge: { purged: number; view: CrmView };
+  crmWipe: CrmView;
+  crmExport: { name: string; csv: string };
   loopTabsPrefs: SessionTabPreferences;
   loopTabsSetPrefs: SessionTabPreferences;
   loopTabsPreview: SessionTabPreview;
