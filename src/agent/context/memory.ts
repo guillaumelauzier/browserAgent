@@ -6,7 +6,8 @@ import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, sanitizeUntrusted } from './ContextMan
  * Opt-in bridge from project memory (#10) to a prompt section. Off by default:
  * nothing reaches a model unless a caller enables it. Only trusted records
  * (verified, unexpired, with evidence for their current revision) are rendered;
- * hypotheses and rejected records never are. Not yet wired into the agent loop.
+ * hypotheses and rejected records never are. Called per decision by
+ * TaskMemory (taskMemory.ts) when the `memory.enabled` setting is on.
  */
 export interface MemoryContextOptions {
   enabled: boolean;

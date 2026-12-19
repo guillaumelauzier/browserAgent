@@ -61,6 +61,8 @@ export function sanitize(s: Settings): Settings {
       maxTabsPerTask: Math.round(clamp(s.agent.maxTabsPerTask, 1, 20)),
       maxTaskMinutes: Math.round(clamp(s.agent.maxTaskMinutes, 1, 240)),
     },
+    // Opt-in only: anything but an explicit true is off.
+    memory: { enabled: s.memory?.enabled === true },
   };
 }
 

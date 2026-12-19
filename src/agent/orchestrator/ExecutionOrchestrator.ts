@@ -19,6 +19,7 @@ import { startKeepAlive } from './keepAlive';
 import type { PageLook } from '../../vision/PageVisualizer';
 import { imageToViewport, insideAny } from '../../vision/points';
 import type { TaskRepository } from './TaskRepository';
+import type { TaskMemoryPort } from '../context/taskMemory';
 import { checkAllowedDomains, checkRunBudget, checkTabAccess, recordTabResult, tabHolder, visibleTabs } from './taskGuards';
 import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PlanStep, type TaskRecord, type TaskSpec } from '../types';
 
@@ -47,6 +48,8 @@ export interface OrchestratorDeps {
   browserBusy?: () => string | undefined;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /** Project memory (M9, #10), behind the opt-in `memory.enabled` setting. Absent: memory is never used. */
+  memory?: TaskMemoryPort;
 }
 
 /** Thrown to unwind the run loop after the task's state was updated (pause, stop, waiting for the user). */
@@ -421,6 +424,8 @@ export class ExecutionOrchestrator {
       });
       this.addLog(task, 'summary', task.summary);
       task.status = 'completed';
+      // Kept as an unverified hypothesis only when memory is enabled; never fails the task.
+      await this.d.memory?.recordOutcome(task);
     } catch (err) {
       if (err instanceof Interrupt) {
         // State already updated by whoever interrupted.
@@ -785,6 +790,13 @@ export class ExecutionOrchestrator {
       task.currentUrl = p.url;
     } else {
       ctx.pageError = `${snap.error?.code}: ${snap.error?.message}`;
+    }
+    if (this.d.memory) {
+      const memory = await this.d.memory.contextFor(task, ctx.page?.url ?? task.currentUrl).catch((e: unknown) => {
+        log.warn('memory unavailable', { error: String(e) });
+        return '';
+      });
+      if (memory) ctx.memory = memory;
     }
     return ctx;
   }
