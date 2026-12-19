@@ -3,7 +3,7 @@ import type { ResolvedElement } from '../../shared/types/results';
 import type { DomainPolicySettings, ExecutionMode } from '../../shared/types/settings';
 import type { Initiator } from '../../shared/types/messages';
 import { domainMatches, hostnameOf, isRestrictedUrl } from '../../shared/util/url';
-import type { RiskAssessment, RiskLevel } from './types';
+import type { DomainProfile, DomainProfileMode, RiskAssessment, RiskLevel } from './types';
 import { classifyIcon, matchSensitiveEmoji, matchSensitiveLabel, normalizeLabel } from './sensitiveVocabulary';
 
 /**
@@ -37,6 +37,12 @@ export interface PolicyContext {
   initiator: Initiator;
   mode: ExecutionMode;
   domainPolicy: DomainPolicySettings;
+  /**
+   * Per-domain permission profiles of the work this action belongs to (a
+   * workflow's `domainProfiles`). Matched against the page and the embedded
+   * frame; the strictest match applies. They only add restrictions.
+   */
+  domainProfiles?: readonly DomainProfile[];
 }
 
 export interface PolicyDecision extends RiskAssessment {
@@ -78,6 +84,24 @@ function submitsForm(t: ResolvedElement): boolean {
   return t.tag === 'input' && (t.type === 'submit' || t.type === 'image');
 }
 
+/** Actions that change the page: what a read-only profile blocks and an approve-changes profile gates. */
+export const PAGE_CHANGING: ReadonlySet<BrowserAction['type']> = new Set(['click', 'clickAt', 'type', 'pressKey', 'select', 'check']);
+
+/** The strictest profile matching any of the URLs (read_only over approve_changes), or undefined. */
+export function profileFor(profiles: readonly DomainProfile[] | undefined, urls: readonly (string | undefined)[]): { mode: DomainProfileMode; domain: string } | undefined {
+  if (!profiles?.length) return undefined;
+  let best: { mode: DomainProfileMode; domain: string } | undefined;
+  for (const url of urls) {
+    const host = hostnameOf(url);
+    if (!host) continue;
+    for (const p of profiles) {
+      if (!domainMatches(host, p.domain)) continue;
+      if (!best || (p.mode === 'read_only' && best.mode !== 'read_only')) best = { mode: p.mode, domain: p.domain };
+    }
+  }
+  return best;
+}
+
 /**
  * Classifies an action. Pure function — no chrome APIs — so it is exhaustively
  * unit-testable and identical for every initiator.
@@ -105,6 +129,12 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
 
   if (isManualOnlyDomain(ctx.url) && (PAGE_READ.has(action.type) || 'target' in action || action.type === 'pressKey' || action.type === 'clickAt')) {
     raise('blocked', 'This site is manual-only: the agent may open pages but not read or interact with them. Please review it yourself.');
+  }
+
+  if (PAGE_CHANGING.has(action.type)) {
+    const profile = profileFor(ctx.domainProfiles, [ctx.url, ctx.frameUrl]);
+    if (profile?.mode === 'read_only') raise('blocked', `This workflow may only read pages on ${profile.domain} (read-only permission profile); the action was not performed.`);
+    else if (profile?.mode === 'approve_changes') raise('sensitive', `This workflow needs your approval for every change on ${profile.domain} (permission profile).`);
   }
 
   const t = ctx.target;

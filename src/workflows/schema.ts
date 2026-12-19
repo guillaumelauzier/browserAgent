@@ -20,6 +20,9 @@ export const WORKFLOW_LIMITS = {
   maxParameters: 50,
   maxCompletionCriteria: 20,
   maxAllowedDomains: 50,
+  maxBudgetActions: 10_000,
+  maxBudgetPages: 1_000,
+  maxBudgetMinutes: 24 * 60,
   maxRetryAttempts: 10,
   maxBackoffMs: 10 * 60_000,
   maxActionTimeoutMs: 5 * 60_000,
@@ -395,10 +398,51 @@ function domainList(c: Collector, v: unknown): string[] | undefined {
   return ok;
 }
 
+function budget(c: Collector, v: unknown): void {
+  if (v === undefined) return;
+  if (!isObj(v)) {
+    c.add('budget', 'Must be an object with maxActions, maxPages and/or maxMinutes.');
+    return;
+  }
+  strictKeys(c, 'budget', v, ['maxActions', 'maxPages', 'maxMinutes']);
+  if (v.maxActions === undefined && v.maxPages === undefined && v.maxMinutes === undefined) c.add('budget', 'Set at least one of maxActions, maxPages or maxMinutes, or omit the budget.');
+  intIn(c, 'budget.maxActions', v.maxActions, 1, WORKFLOW_LIMITS.maxBudgetActions);
+  intIn(c, 'budget.maxPages', v.maxPages, 1, WORKFLOW_LIMITS.maxBudgetPages);
+  intIn(c, 'budget.maxMinutes', v.maxMinutes, 1, WORKFLOW_LIMITS.maxBudgetMinutes);
+}
+
+const PROFILE_MODES = ['read_only', 'approve_changes'] as const;
+
+function domainProfiles(c: Collector, v: unknown): { domain: string; mode: (typeof PROFILE_MODES)[number] }[] | undefined {
+  if (v === undefined) return undefined;
+  if (!Array.isArray(v) || v.length === 0) {
+    c.add('domainProfiles', 'Must be a non-empty list of profiles, or omitted.');
+    return undefined;
+  }
+  if (v.length > WORKFLOW_LIMITS.maxAllowedDomains) c.add('domainProfiles', `At most ${WORKFLOW_LIMITS.maxAllowedDomains} profiles.`);
+  const out: { domain: string; mode: (typeof PROFILE_MODES)[number] }[] = [];
+  const seen = new Set<string>();
+  v.forEach((p, i) => {
+    const path = `domainProfiles[${i}]`;
+    if (!isObj(p)) {
+      c.add(path, 'Must be { domain, mode }.');
+      return;
+    }
+    strictKeys(c, path, p, ['domain', 'mode']);
+    const d = typeof p.domain === 'string' ? p.domain.trim().toLowerCase() : '';
+    if (!d || !/^(\*\.)?([a-z0-9-]+\.)*[a-z0-9-]+$/.test(d) || d.length > 253) c.add(`${path}.domain`, 'Must be a hostname such as example.com or *.example.com.');
+    else if (seen.has(d)) c.add(`${path}.domain`, `Duplicate profile for "${d}".`);
+    else seen.add(d);
+    if (!PROFILE_MODES.includes(p.mode as (typeof PROFILE_MODES)[number])) c.add(`${path}.mode`, `Must be one of ${PROFILE_MODES.join(', ')}.`);
+    else if (d) out.push({ domain: d, mode: p.mode as (typeof PROFILE_MODES)[number] });
+  });
+  return out;
+}
+
 export function validateWorkflowDefinition(raw: unknown): WorkflowValidationResult {
   const c = new Collector();
   if (!isObj(raw)) return { ok: false, errors: [{ path: '', message: 'A workflow definition must be an object.' }] };
-  strictKeys(c, '', raw, ['schemaVersion', 'id', 'name', 'description', 'version', 'parameters', 'steps', 'completionCriteria', 'allowedDomains']);
+  strictKeys(c, '', raw, ['schemaVersion', 'id', 'name', 'description', 'version', 'parameters', 'steps', 'completionCriteria', 'allowedDomains', 'budget', 'domainProfiles']);
   if (raw.schemaVersion !== undefined && raw.schemaVersion !== WORKFLOW_SCHEMA_VERSION) {
     c.add('schemaVersion', `Format ${String(raw.schemaVersion)} is not supported by this version of the extension (supports ${WORKFLOW_SCHEMA_VERSION}).`);
     return { ok: false, errors: c.errors };
@@ -409,6 +453,8 @@ export function validateWorkflowDefinition(raw: unknown): WorkflowValidationResu
   intIn(c, 'version', raw.version, 1, WORKFLOW_LIMITS.maxVersion, true);
   const params = parameters(c, raw.parameters);
   const domains = domainList(c, raw.allowedDomains);
+  budget(c, raw.budget);
+  const profiles = domainProfiles(c, raw.domainProfiles);
   steps({ c, ids: new Set(), count: 0, domains, params }, 'steps', raw.steps, params, 1);
   if (!Array.isArray(raw.completionCriteria)) c.add('completionCriteria', 'Must be a list (use [] for none).');
   else {
@@ -420,6 +466,7 @@ export function validateWorkflowDefinition(raw: unknown): WorkflowValidationResu
   const definition = JSON.parse(JSON.stringify(raw)) as WorkflowDefinition;
   definition.schemaVersion = WORKFLOW_SCHEMA_VERSION;
   if (domains) definition.allowedDomains = domains;
+  if (profiles) definition.domainProfiles = profiles;
   return { ok: true, definition };
 }
 

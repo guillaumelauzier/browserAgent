@@ -1,0 +1,75 @@
+# Documentation index
+
+Canonical entry point for project documentation. Each topic has one authoritative document; others link to it rather than repeating it. Owner for every document is the repository owner ([governance](../GOVERNANCE.md)); contributors propose changes by PR.
+
+Status values: **Implemented** (describes code on `main`, with automated mock/fixture evidence where noted), **Proposed** (requirements or design not yet built), **Policy** (rules that apply now), **Historical** (a point-in-time record). Live certification: **Not certified** unless stated; no document here records a live-certified provider or release.
+
+## Privacy
+
+| Document | Audience | Status | Owner |
+|---|---|---|---|
+| [PRIVACY.md](../PRIVACY.md) | All | Policy; release requirements not yet certified | Repository owner |
+| [Research loop security and privacy](RESEARCH-LOOP-SECURITY.md) | Developers, reviewers | Implemented (fixtures); known gaps listed | Repository owner |
+| [CRM enrichment and ICP segmentation](CRM.md) | Owner, developers, reviewers | Implemented (fake/mock Sheets fixtures); LinkedIn manual-only; not live-certified | Repository owner |
+
+## Governance and contribution
+
+| Document | Audience | Status | Owner |
+|---|---|---|---|
+| [GOVERNANCE.md](../GOVERNANCE.md) | All | Policy | Repository owner |
+| [CONTRIBUTING.md](../CONTRIBUTING.md) → [detailed rules](CONTRIBUTING.md) | Contributors | Policy | Repository owner |
+| [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md) | All | Policy | Repository owner |
+| [SUPPORT.md](../SUPPORT.md) | Users | Policy (no SLA) | Repository owner |
+| [AGENTS.md](../AGENTS.md), [CLAUDE.md](../CLAUDE.md) | Engineering agents | Policy | Repository owner |
+| [Agent handoff](AGENT-HANDOFF.md) | Engineering agents | Policy | Repository owner |
+| [Ownership and coordination](OWNERSHIP.md) | Contributors, agents | Policy; CODEOWNERS is Proposed | Repository owner |
+| [Issue/PR examples](examples/ISSUE-EXAMPLE.md), [PR example](examples/PR-EXAMPLE.md) | Contributors | Synthetic examples | Repository owner |
+| [Governance audit](AUDIT.md) | Reviewers | Historical (2026-12-18) | Repository owner |
+
+## Product and architecture
+
+| Document | Audience | Status | Owner |
+|---|---|---|---|
+| [About](ABOUT.md) | All | Implemented/Proposed matrix with source and test paths | Repository owner |
+| [Architecture](ARCHITECTURE.md) | Developers | Implemented (source of truth for module boundaries) | Repository owner |
+| [Architecture decisions](ARCHITECTURE-DECISIONS.md) | Developers | Accepted ADRs and Proposed entries | Repository owner |
+| [AI architecture](AI-ARCHITECTURE.md) | Developers | Implemented; routing/learning Proposed | Repository owner |
+| [Data architecture](DATA-ARCHITECTURE.md) | Developers | Implemented (IndexedDB v1–v4) | Repository owner |
+| [Vision (M4)](VISION.md), [vision contracts](VISION-CONTRACTS.md) | Developers | Partly implemented; contracts only for OCR | Repository owner |
+| [Workflows (M5)](WORKFLOWS.md) | Developers | Engine implemented; panel UI not yet | Repository owner |
+| [Roadmap](ROADMAP.md) | All | Plan | Repository owner |
+
+## Operations and development
+
+| Document | Audience | Status | Owner |
+|---|---|---|---|
+| [Operations](OPERATIONS.md) | Operators | Implemented controls; no full backup/restore; rollover manual | Repository owner |
+| [Development](DEVELOPMENT.md) | Developers | Implemented | Repository owner |
+| [Testing](TESTING.md) | Developers, reviewers | Policy; performance suite Proposed | Repository owner |
+
+## Research
+
+| Document | Audience | Status | Owner |
+|---|---|---|---|
+| [Research (M6)](RESEARCH.md) | Developers, researchers | Implemented (mock-tested) | Repository owner |
+| [Research architecture](RESEARCH-ARCHITECTURE.md) | Developers | Implemented | Repository owner |
+| [Research loop (M7)](RESEARCH-LOOP.md) | Researchers, developers | Implemented initial two-researcher loop (mock pages); not live-validated | Repository owner |
+| [Research orchestration spec](RESEARCH-ORCHESTRATION.md) | Developers | Proposed (expanded M7) | Repository owner |
+| [M7 integration contract](M7-INTEGRATION-CONTRACT.md) | Developers | Proposed sequence | Repository owner |
+| [Provider compatibility](PROVIDER-COMPATIBILITY.md) | All | Not certified | Repository owner |
+| [M6 report](MILESTONE-6-REPORT.md), [M7 report](MILESTONE-7-REPORT.md) | Reviewers | Historical | Repository owner |
+
+## Security
+
+| Document | Audience | Status | Owner |
+|---|---|---|---|
+| [SECURITY.md](../SECURITY.md) | All | Policy (private reporting) | Repository owner |
+| [Security architecture and threat model](SECURITY.md) | Developers, reviewers | Implemented controls; acceptance gates Proposed | Repository owner |
+| [Incident response](INCIDENT-RESPONSE.md) | Owner, contributors | Procedure; tabletop only, not exercised live | Repository owner |
+
+## Certification
+
+| Document | Audience | Status | Owner |
+|---|---|---|---|
+| [Real-service certification](REAL-SERVICE-CERTIFICATION.md) | Owner, reviewers | NOT EXECUTED | Repository owner |
+| [Release certification](RELEASE-CERTIFICATION.md) | Owner, reviewers | NOT CERTIFIED | Repository owner |

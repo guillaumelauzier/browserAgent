@@ -16,7 +16,14 @@ export interface SessionApiConfig {
   /** OpenAI-compatible base URL, without a trailing slash. */
   baseUrl: string;
   model: string;
+  /** Request timeout: how long one request may wait for its answer (5–600 s). See limits.ts. */
   timeoutMs: number;
+  /**
+   * Context budget (#6): the most characters one request may carry, the
+   * replayed conversation included. Over it the request is not sent (an
+   * explicit `ContextOverflow`, never a silent cut). Absent: no local limit.
+   */
+  contextBudgetChars?: number;
 }
 
 export interface SessionCheck {
@@ -88,6 +95,8 @@ export interface ResearchProjectInput {
   maxRounds?: number;
   autoDispatch?: boolean;
   budget?: ResearchBudget;
+  /** Round deadline in ms (#6): how long a research round may collect answers. Absent: none. */
+  roundDeadlineMs?: number;
 }
 
 /** Caps on what a project may spend. Requests count API sends (manual relays are free). */
@@ -143,6 +152,8 @@ export interface ResearchProject {
   /** When false (default), each round's assignments are approved before dispatch. */
   autoDispatch: boolean;
   budget: ResearchBudget;
+  /** Round deadline in ms (#6), counted from when a round's requests are approved for sending. Absent: none. */
+  roundDeadlineMs?: number;
   /** Why the project is waiting, when it is not an assignment's own state (e.g. budget reached). */
   blockedReason?: string;
   status: ResearchProjectStatus;
@@ -176,6 +187,10 @@ export interface ResearchRun {
   barrier?: RoundBarrierRecord;
   error?: string;
   startedAt: number;
+  /** When the round's research requests were approved for sending: the round deadline counts from here (#6). */
+  collectingAt?: number;
+  /** Set when the round deadline passed before every answer was in (#6). */
+  deadlinePassedAt?: number;
   finishedAt?: number;
 }
 
@@ -213,7 +228,38 @@ export interface ResearchAssignment {
   attempts: number;
   responseId?: string;
   error?: string;
+  /** Why the outcome is unknown, when `state` is `uncertain` (#6): reconciled by the user, never by a blind re-send. */
+  uncertainCause?: UncertainCause;
+  /** Explicit context overflow (#6): the request was too long and was not answered. Nothing was shortened. */
+  overflow?: ContextOverflow;
+  /** The provider's full reply when it could not be used as an answer (#6), kept locally for inspection. */
+  providerReply?: ProviderReply;
   updatedAt: number;
+}
+
+/** Why an attempt's outcome is unknown. */
+export type UncertainCause = 'timeout' | 'cancelled' | 'round_deadline' | 'connection' | 'gateway' | 'unreadable' | 'restart' | 'unexpected';
+
+/**
+ * A request that was too long for its session's context. `budget`: refused
+ * locally before sending (nothing left this machine). `provider`: the API
+ * refused it as too long (it was not answered).
+ */
+export interface ContextOverflow {
+  source: 'budget' | 'provider';
+  /** Characters the request carried, every replayed message included. */
+  measuredChars: number;
+  /** The session's context budget (source `budget`). */
+  budgetChars?: number;
+  messages: number;
+  at: number;
+}
+
+/** A provider reply that was not a usable answer, kept in full (secrets scrubbed) and never sent anywhere. */
+export interface ProviderReply {
+  httpStatus: number;
+  body: string;
+  at: number;
 }
 
 /** Where an answer was obtained, so later relays know which chat holds which context (#23). */
@@ -323,8 +369,10 @@ export type DispatchOutcome =
   /** Manual transport, sign-in, quota or a platform asking for a human. */
   | { status: 'needs_user'; reason: string; openUrl?: string }
   /** Sent but the result is unknown (e.g. timeout after sending): never re-sent automatically. */
-  | { status: 'uncertain'; message: string }
-  | { status: 'failed'; message: string; retryable: boolean };
+  | { status: 'uncertain'; message: string; cause?: UncertainCause; reply?: ProviderReply }
+  /** The provider refused the request as too long for its context (#6): not answered, nothing shortened. */
+  | { status: 'context_overflow'; message: string; measuredChars: number; messages: number; reply?: ProviderReply }
+  | { status: 'failed'; message: string; retryable: boolean; reply?: ProviderReply };
 
 export interface DispatchRequest {
   assignmentId: string;

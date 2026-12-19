@@ -8,7 +8,7 @@ import { newId } from '../shared/util/id';
 import { withTimeout } from '../shared/util/timeout';
 import { hostnameOf, normalizeNavigableUrl, originOf } from '../shared/util/url';
 import { classifyAction, framePolicy, type PolicyDecision } from '../security/policy/SecurityPolicy';
-import type { RiskLevel } from '../security/policy/types';
+import type { DomainProfile, RiskLevel } from '../security/policy/types';
 import type { ApprovalManager } from '../security/approval/ApprovalManager';
 import { staleReason, type ApprovedContext, type CurrentContext } from '../security/approval/revalidation';
 import { redactAction, type AuditLog } from '../security/audit/AuditLog';
@@ -53,6 +53,8 @@ export interface BrowserControllerDeps {
 
 export interface ExecuteOptions {
   initiator: Initiator;
+  /** Per-domain permission profiles of the calling work (a workflow run, M5 phase 5.4); they only tighten the policy. */
+  domainProfiles?: readonly DomainProfile[];
 }
 
 /**
@@ -121,7 +123,7 @@ export class BrowserController {
 
       // 2. Policy check without page access (domain, restricted pages, manual-only sites).
       const policyUrl = action.type === 'navigate' || action.type === 'openTab' ? normalizeNavigableUrl(action.url) ?? action.url : tab?.url;
-      const ctx = { url: policyUrl, initiator: opts.initiator, mode: settings.executionMode, domainPolicy: settings.domainPolicy };
+      const ctx = { url: policyUrl, initiator: opts.initiator, mode: settings.executionMode, domainPolicy: settings.domainPolicy, ...(opts.domainProfiles?.length && { domainProfiles: opts.domainProfiles }) };
       let decision = classifyAction(action, ctx);
       risk = decision.level;
       if (decision.level === 'blocked') {
