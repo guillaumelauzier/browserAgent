@@ -96,8 +96,52 @@ export interface TaxonomyProblem {
   message: string;
 }
 
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+const isOptionalNumber = (v: unknown) => v === undefined || (typeof v === 'number' && Number.isFinite(v));
+
+/**
+ * Runtime shape check (#76, P5): the taxonomy arrives as JSON the owner typed
+ * in the panel, so its TypeScript type cannot be trusted. Returns problems
+ * instead of throwing on a missing array or a wrong type.
+ */
+function shapeProblems(t: unknown): TaxonomyProblem[] {
+  if (!isRecord(t) || !Array.isArray(t.segments)) return [{ segmentId: '', message: 'The ICP segments must be an object with a "segments" list.' }];
+  const out: TaxonomyProblem[] = [];
+  t.segments.forEach((s: unknown, i) => {
+    if (!isRecord(s)) {
+      out.push({ segmentId: `#${i + 1}`, message: 'Each segment must be an object.' });
+      return;
+    }
+    const id = typeof s.id === 'string' && s.id ? s.id : `#${i + 1}`;
+    if (typeof s.id !== 'string') out.push({ segmentId: id, message: 'Segment id must be text.' });
+    if (typeof s.label !== 'string') out.push({ segmentId: id, message: 'Segment label must be text.' });
+    if (s.minMatches !== undefined && typeof s.minMatches !== 'number') out.push({ segmentId: id, message: 'minMatches must be a number.' });
+    if (!Array.isArray(s.criteria)) {
+      out.push({ segmentId: id, message: 'A segment needs a "criteria" list.' });
+      return;
+    }
+    for (const c of s.criteria as unknown[]) {
+      if (!isRecord(c)) {
+        out.push({ segmentId: id, message: 'Each criterion must be an object.' });
+        continue;
+      }
+      if (c.weight !== undefined && typeof c.weight !== 'number') out.push({ segmentId: id, message: 'Weight must be a number.' });
+      const m = c.match;
+      if (isRecord(m) && Array.isArray(m.anyOf)) {
+        if (m.anyOf.some((k) => typeof k !== 'string')) out.push({ segmentId: id, message: 'Keywords must be text.' });
+      } else if (isRecord(m) && isRecord(m.range)) {
+        if (!isOptionalNumber(m.range.min) || !isOptionalNumber(m.range.max)) out.push({ segmentId: id, message: 'Range min and max must be numbers.' });
+      } else out.push({ segmentId: id, message: 'A criterion needs "match" with "anyOf" (keywords) or "range".' });
+    }
+  });
+  return out;
+}
+
 /** Rejects malformed taxonomies and any criterion or label about a sensitive trait. */
-export function validateTaxonomy(t: IcpTaxonomy): TaxonomyProblem[] {
+export function validateTaxonomy(input: unknown): TaxonomyProblem[] {
+  const shape = shapeProblems(input);
+  if (shape.length) return shape;
+  const t = input as IcpTaxonomy;
   const out: TaxonomyProblem[] = [];
   const ids = new Set<string>();
   if (t.segments.length > 100) out.push({ segmentId: '', message: 'At most 100 segments.' });

@@ -3,6 +3,7 @@ import { columnLetter, parseSpreadsheetUrl, quoteSheet } from '../integrations/t
 import type { UiRequest, UiResponseMap } from '../shared/types/messages';
 import { AgentError } from '../shared/types/results';
 import { describeSchemaProblem, resolveSchema, type CrmSchema } from '../crm/schema';
+import { redactCrmError } from '../crm/redact';
 import type { CrmService } from '../crm/service';
 import type { SyncJob } from '../crm/sync';
 
@@ -27,11 +28,13 @@ const MAX_HEADER_COLS = 52;
  * Syncs started from the panel run in the background (#76): `crmApprove`
  * and `crmResume` return as soon as the job is running, so the panel can
  * poll `crmJobStatus` and reach Pause between batches. A run that throws is
- * remembered here so the panel can show why; nothing is retried.
+ * remembered here so the panel can show why; nothing is retried. The text
+ * kept is already redacted: `crmJobStatus` returns it as data, so the
+ * router's redaction of rejected requests never sees it (#76, P2).
  */
 const runs = new Map<string, { active: boolean; error?: string }>();
 
-const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const errText = (e: unknown) => redactCrmError(e).message;
 
 async function findJob(s: CrmService, jobId: string): Promise<SyncJob> {
   const job = (await s.view()).jobs.find((j) => j.id === jobId);
@@ -72,7 +75,8 @@ async function startInBackground(s: CrmService, jobId: string, work: () => Promi
 }
 
 /** Reads the header row of a worksheet (display values, trailing blanks kept). */
-async function readHeaders(sheets: CrmDeps['sheets'], url: string, sheetId: number, headerRow: number) {
+async function readHeaders(service: CrmService, sheets: CrmDeps['sheets'], url: string, sheetId: number, headerRow: number) {
+  service.assertNetworkAllowed();
   const parsed = parseSpreadsheetUrl(url);
   if (!parsed) throw new AgentError('INVALID_ACTION', 'Paste a Google Sheets link (docs.google.com/spreadsheets/d/…).');
   if (!Number.isInteger(headerRow) || headerRow < 1 || headerRow > 100) throw new AgentError('INVALID_ACTION', 'The header row must be between 1 and 100.', false);
@@ -96,7 +100,7 @@ export async function routeCrm(req: CrmRequest, d: CrmDeps): Promise<UiResponseM
     case 'crmView':
       return s.view();
     case 'crmInspectWorksheet': {
-      const { headers } = await readHeaders(d.sheets, req.url, req.sheetId, req.headerRow);
+      const { headers } = await readHeaders(s, d.sheets, req.url, req.sheetId, req.headerRow);
       return { headers };
     }
     case 'crmConfigure': {
@@ -104,7 +108,7 @@ export async function routeCrm(req: CrmRequest, d: CrmDeps): Promise<UiResponseM
       if (req.sheet) {
         // The mapping is checked against the chosen worksheet's header row before anything is saved.
         const schema: CrmSchema = req.schema ?? (await s.view()).config.schema;
-        const { info, ws, headers } = await readHeaders(d.sheets, req.sheet.url, req.sheet.sheetId, schema.headerRow);
+        const { info, ws, headers } = await readHeaders(s, d.sheets, req.sheet.url, req.sheet.sheetId, schema.headerRow);
         const resolved = resolveSchema(schema, headers);
         if (!resolved.ok) throw new AgentError('INVALID_STATE', `This worksheet does not match the mapping: ${resolved.problems.map(describeSchemaProblem).join(' ')}`, false);
         sheet = { spreadsheetId: info.spreadsheetId, sheetId: ws.sheetId, sheetTitle: ws.title, spreadsheetTitle: info.title };
@@ -121,6 +125,7 @@ export async function routeCrm(req: CrmRequest, d: CrmDeps): Promise<UiResponseM
       if (!req.url) return s.createWorksheet({ title: req.title });
       const parsed = parseSpreadsheetUrl(req.url);
       if (!parsed) throw new AgentError('INVALID_ACTION', 'Paste a Google Sheets link (docs.google.com/spreadsheets/d/…).');
+      s.assertNetworkAllowed();
       const info = await d.sheets.getSpreadsheet(parsed.spreadsheetId);
       return s.createWorksheet({ title: req.title, spreadsheetId: info.spreadsheetId, spreadsheetTitle: info.title });
     }

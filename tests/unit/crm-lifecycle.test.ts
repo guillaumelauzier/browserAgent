@@ -10,7 +10,7 @@ import { CrmService } from '../../src/crm/service';
 import { CrmStore, expireJobs, memoryArea, scrubJobs } from '../../src/crm/store';
 import type { SyncJob } from '../../src/crm/sync';
 import type { CellValueWrite, CrmSheetsTransport } from '../../src/crm/transport';
-import { FakeSheet, FakeWorkbook, syntheticCrm } from '../integration/crmFakes';
+import { FakeSheet, FakeWorkbook, HEADERS, syntheticCrm } from '../integration/crmFakes';
 
 const NOW = Date.UTC(2026, 11, 1);
 const DAY = 86_400_000;
@@ -256,5 +256,102 @@ describe('capture merge (#76)', () => {
     const r = await s.svc.capture({ contactId: 'crm:c-001', source: 'manual_entry', lawfulBasis: 'consent', ownerConfirmed: true, fields: { email: 'not-an-email' } });
     expect(r.ok).toBe(false);
     expect((await s.svc.view()).captures[0]!.fields).toEqual({ email: ADA_EMAIL });
+  });
+});
+
+describe('a contact whose ID changes keeps its data (#76, audit P4)', () => {
+  const DEE_EMAIL = 'dee.synthetic@example.test';
+  const crmIdCol = 1;
+
+  it('a row that gains a CRM ID moves the capture, ICP inputs, colour records and stored jobs to the new ID', async () => {
+    const s = setup();
+    await s.svc.configure({ sheet: REF, schema: SCHEMA, taxonomy: { segments: [{ id: 'sales', label: 'Sales lead', criteria: [{ dimension: 'role', attribute: 'role', match: { anyOf: ['vp sales'] } }] }] } });
+    await s.svc.importQueue();
+    // Row 5 (Dee) has no CRM ID: the contact is keyed by the profile.
+    expect((await s.svc.view()).queue.some((q) => q.id === 'li:dee-fixture')).toBe(true);
+    await s.svc.review('li:dee-fixture', 'profile_unavailable');
+    await s.svc.capture({ contactId: 'li:dee-fixture', source: 'manual_entry', lawfulBasis: 'consent', ownerConfirmed: true, fields: { email: DEE_EMAIL } });
+    const job = await s.svc.preview();
+    expect(job.plans.some((p) => p.contactId === 'li:dee-fixture')).toBe(true);
+    await s.store.update((st) => {
+      st.owned = [{ contactId: 'li:dee-fixture', key: 'profileUrl', color: 'red', sheetKey: 'k' }];
+    });
+
+    s.sheet.cell(5, crmIdCol).value = 'C-004';
+    const r = await s.svc.importQueue();
+    const dee = r.view.queue.find((q) => q.displayName === 'Dee Fixture')!;
+    expect(dee.id).toBe('crm:c-004');
+    expect(dee.status).toBe('unavailable');
+    expect(dee.hasCapture).toBe(true);
+    expect(r.view.captures.map((c) => c.contactId)).toEqual(['crm:c-004']);
+    expect(r.view.captures[0]!.fields.email).toBe(DEE_EMAIL);
+    const st = await s.store.load();
+    expect(Object.keys(st.inputs)).toContain('crm:c-004');
+    expect(Object.keys(st.inputs)).not.toContain('li:dee-fixture');
+    expect(st.owned).toEqual([{ contactId: 'crm:c-004', key: 'profileUrl', color: 'red', sheetKey: 'k' }]);
+    // No record is still filed under the old contact ID (row identity keys may still list the profile key).
+    expect(s.stored()).not.toContain('"contactId":"li:dee-fixture"');
+    expect(st.jobs[0]!.plans.map((p) => p.contactId)).toContain('crm:c-004');
+    // The new ID is proposed and exported; the old one is gone.
+    expect(s.svc.proposals(st).some((p) => p.contactId === 'crm:c-004' && p.values.email === DEE_EMAIL)).toBe(true);
+    expect(await s.svc.exportCsv()).toContain('crm:c-004');
+  });
+
+  it('a capture already saved under the new ID wins over the old one', async () => {
+    const s = setup();
+    await s.svc.configure({ sheet: REF, schema: SCHEMA });
+    await s.svc.importQueue();
+    await s.svc.capture({ contactId: 'li:dee-fixture', source: 'manual_entry', lawfulBasis: 'consent', ownerConfirmed: true, fields: { email: DEE_EMAIL } });
+    await s.store.update((st) => {
+      st.captures.push({ ...st.captures[0]!, contactId: 'crm:c-004', fields: { email: 'newer.synthetic@example.test' } });
+    });
+    s.sheet.cell(5, crmIdCol).value = 'C-004';
+    const r = await s.svc.importQueue();
+    expect(r.view.captures.map((c) => [c.contactId, c.fields.email])).toEqual([['crm:c-004', 'newer.synthetic@example.test']]);
+  });
+});
+
+describe('a sync whose job is deleted while it runs stops (#76, audit P3)', () => {
+  it('the engine never stores the deleted job again and writes nothing more', async () => {
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const sheet = syntheticCrm();
+    const writes: number[] = [];
+    const slow: CrmSheetsTransport = {
+      sheetId: sheet.sheetId,
+      readRows: (a, b, c) => sheet.readRows(a, b, c),
+      format: (r) => sheet.format(r),
+      writeValues: async (cells: readonly CellValueWrite[]) => {
+        writes.push(cells.length);
+        await gate;
+        return sheet.writeValues(cells);
+      },
+    };
+    const s = setup({ sheet, transport: () => slow });
+    await s.svc.configure({ sheet: REF, schema: SCHEMA, batchRows: 1 });
+    await s.svc.importQueue();
+    await s.svc.capture({ contactId: 'crm:c-001', source: 'manual_entry', lawfulBasis: 'consent', ownerConfirmed: true, fields: { email: ADA_EMAIL } });
+    await s.svc.review('crm:c-003', 'no_contact_info');
+    const job = await s.svc.preview();
+    expect(job.plans).toHaveLength(2);
+    await s.svc.approve(job.id, approveAll(job), false);
+    const running = s.svc.run(job.id);
+    await new Promise((r) => setTimeout(r, 0));
+    // The job record disappears mid-batch (wiped by a path other than the guarded routes).
+    await s.store.update((st) => {
+      st.jobs = [];
+    });
+    release();
+    await expect(running).rejects.toThrow(/deleted while it ran/);
+    expect(writes).toHaveLength(1);
+    expect((await s.store.load()).jobs).toEqual([]);
+    expect(sheet.cell(4, HEADERS.indexOf('Review status') + 1).value).toBe('');
+  });
+});
+
+describe('ICP segments from the panel JSON box (#76, audit P5)', () => {
+  it('a taxonomy of the wrong shape is refused with a validation message, not an internal error', async () => {
+    const s = setup();
+    await expect(s.svc.configure({ taxonomy: { segments: [{ id: 'a', label: 'A' }] } as never })).rejects.toMatchObject({ code: 'INVALID_ACTION', message: 'a: A segment needs a "criteria" list.' });
   });
 });

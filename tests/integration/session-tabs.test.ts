@@ -155,6 +155,50 @@ describe('SessionTabService', () => {
     expect(h.grouped.at(-1)).toEqual({ tabIds: [7], groupId: 901 });
   });
 
+  it('names each project group with its sanitized display name, and degrades to untitled groups without chrome.tabGroups', async () => {
+    const titles: { groupId: number; title: string }[] = [];
+    const grouped: number[][] = [];
+    const groups = {
+      group: async (tabIds: number[], groupId?: number) => {
+        grouped.push(tabIds);
+        return groupId ?? 700 + grouped.length;
+      },
+    };
+    const alpha = { ...roster('alpha', 1), name: 'Synthetic Alpha https://chatgpt.com/c/fixture-alpha-coord' };
+    const beta = { ...roster('beta', 1), name: `Synthetic Beta ${'x'.repeat(60)} 1FixtureDriveIdAbcdefghijklmnopq` };
+    const h = harness([alpha, beta], { groups: { ...groups, title: async (groupId, title) => void titles.push({ groupId, title }) } });
+    await h.svc.setPreferences({ groupByProject: true });
+    expect((await h.svc.open({ kind: 'all' })).opened).toBe(6);
+    expect(titles.map((t) => t.groupId)).toEqual([701, 702]);
+    expect(titles[0]!.title).toBe('Synthetic Alpha');
+    expect([...titles[1]!.title].length).toBeLessThanOrEqual(40);
+    expect(titles[1]!.title.startsWith('Synthetic Beta')).toBe(true);
+    for (const t of titles) expect(t.title).not.toMatch(/https?:|\/|chatgpt|fixture|Drive/i);
+    // A failing title (e.g. the group was closed meanwhile) does not fail the open.
+    const failing = harness([roster('gamma', 1)], { groups: { ...groups, title: async () => Promise.reject(new Error('No group with id')) } });
+    await failing.svc.setPreferences({ groupByProject: true });
+    expect((await failing.svc.open({ kind: 'all' })).opened).toBe(3);
+    // Without chrome.tabGroups (no title function) tabs are still grouped and opened.
+    grouped.length = 0;
+    const untitled = harness([roster('delta', 1)], { groups });
+    await untitled.svc.setPreferences({ groupByProject: true });
+    const r = await untitled.svc.open({ kind: 'all' });
+    expect(r.opened).toBe(3);
+    expect(r.warning).toBeUndefined();
+    expect(grouped).toHaveLength(1);
+  });
+
+  it('with the default limits, a 1 + 4 + 4 project opens on save without confirmation; 1 + 6 + 6 waits', async () => {
+    const h = harness([roster('alpha')], { limits: undefined });
+    await h.svc.setPreferences({ autoOpenOnSave: true });
+    expect(await h.svc.afterSave('alpha', undefined)).toBeUndefined();
+    expect(h.tabs.tabs.size).toBe(9);
+    const big = harness([roster('beta', 6)], { limits: undefined });
+    await big.svc.setPreferences({ autoOpenOnSave: true });
+    expect(await big.svc.afterSave('beta', undefined)).toMatch(/13 new tabs would be opened/);
+    expect(big.tabs.tabs.size).toBe(0);
+  });
+
   it('reuses existing user tabs without taking ownership, and never closes them', async () => {
     const h = harness([roster('alpha', 1)]);
     const userTab = h.tabs.userOpen('https://chatgpt.com/c/fixture-alpha-coord');

@@ -50,8 +50,18 @@ describe('session tabs with every owner preference on', () => {
     expect(h.tabs.tabs.size).toBe(0);
   });
 
-  it('a large restore waits for the owner and leaves a notice; the owner’s confirmed open clears it', async () => {
+  it('a standard 1 + 4 + 4 project is restored without confirmation (threshold 12)', async () => {
     const h = harness([roster('alpha')]);
+    await h.svc.setPreferences(ALL_ON);
+    await h.svc.open({ kind: 'project', projectId: 'alpha' });
+    h.tabs.tabs.clear();
+    const r = await h.make().restore();
+    expect(r).toMatchObject({ executed: true, opened: 9 });
+    expect(h.tabs.tabs.size).toBe(9);
+  });
+
+  it('a restore above 12 new tabs waits for the owner and leaves a notice; the owner’s confirmed open clears it', async () => {
+    const h = harness([roster('alpha', 6)]);
     await h.svc.setPreferences(ALL_ON);
     await h.svc.open({ kind: 'project', projectId: 'alpha' }, { confirmed: true });
     h.tabs.tabs.clear();
@@ -59,23 +69,23 @@ describe('session tabs with every owner preference on', () => {
     const r = await svc.restore();
     expect(r).toMatchObject({ executed: false, opened: 0 });
     expect(h.tabs.tabs.size).toBe(0);
-    expect(await svc.notice('alpha')).toMatchObject({ trigger: 'restore', text: expect.stringContaining('9 new tabs would be opened') });
+    expect(await svc.notice('alpha')).toMatchObject({ trigger: 'restore', text: expect.stringContaining('13 new tabs would be opened') });
     expect(JSON.stringify(h.store.data)).not.toMatch(/fixture-alpha/);
     // The owner's confirmed open goes through and clears it.
     const ok = await svc.open({ kind: 'project', projectId: 'alpha' }, { confirmed: true });
-    expect(ok.opened).toBe(9);
+    expect(ok.opened).toBe(13);
     expect(await svc.notice('alpha')).toBeUndefined();
   });
 
   it('a save that asks for a notice keeps the warning only for the projects held back', async () => {
-    const h = harness([roster('alpha'), roster('beta', 1)]);
+    const h = harness([roster('alpha', 6), roster('beta', 1)]);
     await h.svc.setPreferences(ALL_ON);
-    expect(await h.svc.afterSave('alpha', undefined, { recordNotice: true })).toMatch(/9 new tabs/);
+    expect(await h.svc.afterSave('alpha', undefined, { recordNotice: true })).toMatch(/13 new tabs/);
     expect(await h.svc.afterSave('beta', undefined, { recordNotice: true })).toBeUndefined();
     expect((await h.svc.notice('alpha'))?.trigger).toBe('save');
     expect(await h.svc.notice('beta')).toBeUndefined();
     // Without the option (a loop save, whose response carries the warning) nothing is kept.
-    const h2 = harness([roster('alpha')]);
+    const h2 = harness([roster('alpha', 6)]);
     await h2.svc.setPreferences(ALL_ON);
     await h2.svc.afterSave('alpha', undefined);
     expect(await h2.svc.notice('alpha')).toBeUndefined();
