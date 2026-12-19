@@ -52,13 +52,15 @@ function setup(opts: { plan?: unknown[]; settings?: SettingsPatch; execute?: (a:
   const model = new ScriptedModel(opts.plan ?? [{ id: 's1', kind: 'subgoal', description: 'Click increment' }], opts.block);
   let settings: Settings = mergeSettings(DEFAULT_SETTINGS, { privacy: { allowExternalModelText: true }, executionMode: 'autonomous', ...opts.settings });
   const actions: BrowserAction[] = [];
+  const actionOpts: unknown[] = [];
   const events: TaskRecord[] = [];
   let cancelled = 0;
   const orch = new ExecutionOrchestrator({
     repo,
-    executeAction: async (a) => {
+    executeAction: async (a, o) => {
       if (a.type === 'snapshot') return ok(a, 'not_applicable', snapshot(undefined, opts.title));
       actions.push(a);
+      actionOpts.push(o);
       return opts.execute ? opts.execute(a) : ok(a);
     },
     getProvider: async () => model,
@@ -75,6 +77,7 @@ function setup(opts: { plan?: unknown[]; settings?: SettingsPatch; execute?: (a:
     repo,
     model,
     actions,
+    actionOpts,
     events,
     cancelledApprovals: () => cancelled,
     setSettings: (p: SettingsPatch) => (settings = mergeSettings(settings, p)),
@@ -100,6 +103,22 @@ describe('ExecutionOrchestrator', () => {
     expect(done).toMatchObject({ workflowRunId: 'wfr_1', allowedDomains: ['shop.test'] });
     expect(s.actions).toEqual([]);
     expect(done.log.some((e) => e.kind === 'result' && e.outcome?.errorCode === 'POLICY_BLOCKED' && e.text.includes("outside this workflow's allowed sites"))).toBe(true);
+  });
+
+  it("hands a workflow's permission profiles to the controller with each of its step's actions (M5 phase 5.4)", async () => {
+    const s = setup();
+    const prepared = { instruction: 'Click', spec: { goal: 'Click', inputs: {}, constraints: [], successCriteria: [] }, plan: { steps: [{ id: 's1', kind: 'subgoal' as const, description: 'Click' }], revision: 1 }, variables: {}, tabId: 1, rowLabel: 'Step a' };
+    s.model.actor = [{ name: 'click', args: { ref: 'e1' } }, { name: 'step_done', args: { evidence: 'ok' } }];
+    const t = await s.orch.startPrepared({ ...prepared, workflowRunId: 'wfr_1', domainProfiles: [{ domain: 'example.test', mode: 'approve_changes' }] });
+    await s.orch.idle(t.id);
+    expect((await s.orch.get(t.id))!.domainProfiles).toEqual([{ domain: 'example.test', mode: 'approve_changes' }]);
+    expect(s.actions).toHaveLength(1);
+    expect(s.actionOpts).toEqual([{ domainProfiles: [{ domain: 'example.test', mode: 'approve_changes' }] }]);
+    // Ordinary tasks pass nothing extra.
+    const u = setup();
+    u.model.actor = [{ name: 'click', args: { ref: 'e1' } }, { name: 'step_done', args: { evidence: 'ok' } }];
+    await u.run();
+    expect(u.actionOpts).toEqual([undefined]);
   });
 
   it('requires consent and a provider before starting', async () => {

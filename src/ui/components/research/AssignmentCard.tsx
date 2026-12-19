@@ -72,6 +72,17 @@ export function AssignmentCard({ assignment: a, response, label, session, projec
         <div className="prompt">{a.prompt}</div>
       )}
       {a.error && <div className={`small ${a.state === 'failed' ? 'result-error' : 'warning-text'}`}>{a.error}</div>}
+      {a.overflow && (
+        <div className="small" data-testid="context-overflow">
+          <Badge tone="warning">Context overflow</Badge> {a.overflow.measuredChars.toLocaleString()} characters{a.overflow.budgetChars ? ` · budget ${a.overflow.budgetChars.toLocaleString()}` : ' · refused by the platform'}
+        </div>
+      )}
+      {a.providerReply && (
+        <details>
+          <summary className="small muted">Platform reply (HTTP {a.providerReply.httpStatus}, kept on this device)</summary>
+          <pre className="answer">{a.providerReply.body}</pre>
+        </details>
+      )}
       {response && (
         <div className="answer-block">
           <div className="small muted">

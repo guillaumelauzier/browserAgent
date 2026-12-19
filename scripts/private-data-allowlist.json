@@ -108,6 +108,10 @@
     {
       "literal": "otherFolder000001",
       "reason": "Synthetic Drive folder id (orchestration-assignment-protocol test)."
+    },
+    {
+      "literal": "00000000-0000-0000-0000-000000000000",
+      "reason": "All-zero placeholder conversation id in the docs/OPERATIONS.md configuration example."
     }
   ]
 }

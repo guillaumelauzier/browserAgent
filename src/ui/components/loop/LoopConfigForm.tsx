@@ -21,6 +21,7 @@ export function LoopConfigForm({ project, onDone, onCancel }: { project?: LoopPr
   const [minChars, setMinChars] = useState(String(c?.verification.minChars ?? 200));
   const [pubWait, setPubWait] = useState(String(Math.round((c?.verification.publicationTimeoutMs ?? 30 * 60_000) / 60_000)));
   const [researchWait, setResearchWait] = useState(String(Math.round((c?.researchTimeoutMs ?? 90 * 60_000) / 60_000)));
+  const [autoOpen, setAutoOpen] = useState(project?.autoOpenOnSave ?? false);
   const [auto, setAuto] = useState(project?.autoContinue ?? true);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -38,6 +39,7 @@ export function LoopConfigForm({ project, onDone, onCancel }: { project?: LoopPr
       verification: { mode, minChars: Number(minChars) || 200, publicationTimeoutMs: (Number(pubWait) || 30) * 60_000 },
       researchTimeoutMinutes: Number(researchWait) || 90,
       autoContinue: auto,
+      autoOpenOnSave: autoOpen,
     };
     try {
       onDone(project ? await request({ type: 'loopUpdate', id: project.id, input }) : await request({ type: 'loopCreate', input }));
@@ -108,6 +110,7 @@ export function LoopConfigForm({ project, onDone, onCancel }: { project?: LoopPr
             <Input inputMode="numeric" value={researchWait} onChange={(e) => setResearchWait(e.target.value)} aria-label="Research time limit" />
           </Field>
         </div>
+        <Toggle checked={autoOpen} onChange={setAutoOpen} label="Open configured conversations on save" description="Opens existing sessions in background tabs; does not send messages or start research." />
         <Toggle checked={auto} onChange={setAuto} label="Continue automatically" description='After both documents are verified, send "Next" without asking. Off: you click "Request Next" for each round.' />
         {error && <div className="banner-danger small" role="alert">{error}</div>}
         <div className="row end">

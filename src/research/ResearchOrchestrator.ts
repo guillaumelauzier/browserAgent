@@ -4,6 +4,7 @@ import type { AssignmentDispatcher } from './AssignmentDispatcher';
 import { barrierMessage, barrierRecord, evaluateBarrier, requiredResearchers, strandedBySkip, uncoveredByDelegation } from './barrier';
 import { DEFAULT_DELEGATION_LIMITS, parseDelegation, type DelegationResult, type DelegationTarget } from './delegation';
 import { coordinatorCorrection, coordinatorHandoff, coordinatorOpening, type CoordinatorContext, type HandoffAnswer } from './prompts';
+import { roundDeadlineMessage, roundDeadlineRemaining } from './limits';
 import { buildReport as assembleReport } from './report';
 import type { ResearchRepository } from './ResearchRepository';
 import type { SessionRegistry } from './SessionRegistry';
@@ -21,6 +22,13 @@ export interface ResearchOrchestratorDeps {
   newId?: () => string;
   /** Automatic requests to fix an unusable coordinator reply, per run. */
   maxCorrections?: number;
+  /**
+   * Schedules a wake-up for the round deadline (#6). Default setTimeout. MV3
+   * may stop the worker first; the deadline is then enforced from the clock
+   * when `recover()` advances the project after the restart.
+   */
+  setTimer?: (fn: () => void, ms: number) => unknown;
+  clearTimer?: (handle: unknown) => void;
 }
 
 export interface ApproveOptions {
@@ -55,6 +63,8 @@ interface StepBudget {
 export class ResearchOrchestrator {
   private readonly locks = new Map<string, Promise<unknown>>();
   private readonly work = new Set<Promise<unknown>>();
+  /** Round-deadline wake-ups, by project. */
+  private readonly timers = new Map<string, unknown>();
   private readonly now: () => number;
   private readonly newId: () => string;
 
@@ -110,6 +120,7 @@ export class ResearchOrchestrator {
         await this.d.repo.putAssignment(a);
       }
       run.status = 'collecting';
+      run.collectingAt = this.now();
       await this.d.repo.putRun(run);
       return this.advance(projectId);
     });
@@ -143,6 +154,7 @@ export class ResearchOrchestrator {
         await this.d.repo.putRun(run);
       }
       p.status = 'stopped';
+      this.clearDeadline(projectId);
       await this.save(p);
       return p;
     });
@@ -376,6 +388,50 @@ export class ResearchOrchestrator {
     }
   }
 
+  /**
+   * Round deadline (#6), checked from the clock on every step (so also after
+   * a restart). When it passes: requests still in flight are cancelled once
+   * and recorded as uncertain (cause `round_deadline`), nothing more is sent
+   * automatically, and the project waits for the user. Requests the user
+   * sends again afterwards are theirs and are not cancelled. Before it
+   * passes, a wake-up is scheduled for it.
+   */
+  private async roundDeadlinePassed(p: ResearchProject, run: ResearchRun, mine: ResearchAssignment[], step: StepBudget): Promise<boolean> {
+    const remaining = roundDeadlineRemaining(run, p.roundDeadlineMs, this.now());
+    if (remaining === undefined) return false;
+    if (remaining > 0) {
+      this.armDeadline(p.id, remaining);
+      return false;
+    }
+    if (!run.deadlinePassedAt) {
+      run.deadlinePassedAt = this.now();
+      await this.d.repo.putRun(run);
+      const reason = { cause: 'round_deadline' as const, message: `Round ${run.round} passed its deadline.` };
+      for (const a of mine) if (this.d.dispatcher.isInFlight(a.id)) this.d.dispatcher.cancel(a.id, reason);
+    }
+    step.blocked = roundDeadlineMessage(run.round, p.roundDeadlineMs!);
+    return true;
+  }
+
+  private armDeadline(projectId: string, ms: number): void {
+    this.clearDeadline(projectId);
+    const set = this.d.setTimer ?? ((fn: () => void, t: number) => setTimeout(fn, t));
+    this.timers.set(
+      projectId,
+      set(() => {
+        this.timers.delete(projectId);
+        this.kick(projectId);
+      }, ms),
+    );
+  }
+
+  private clearDeadline(projectId: string): void {
+    if (!this.timers.has(projectId)) return;
+    const clear = this.d.clearTimer ?? ((h: unknown) => clearTimeout(h as ReturnType<typeof setTimeout>));
+    clear(this.timers.get(projectId));
+    this.timers.delete(projectId);
+  }
+
   private context(p: ResearchProject): CoordinatorContext {
     return { title: p.title, question: p.question, maxRounds: p.maxRounds, researchers: p.researcherIds.map((id) => ({ name: p.sessionNames[id] ?? id })) };
   }
@@ -518,6 +574,7 @@ export class ResearchOrchestrator {
     }));
     for (const a of created) await this.d.repo.putAssignment(a);
     run.status = p.autoDispatch ? 'collecting' : 'awaiting_approval';
+    if (p.autoDispatch) run.collectingAt = this.now();
     await this.d.repo.putRun(run);
     if (!p.autoDispatch) return 'awaiting_user';
     for (const a of created) await this.trySend(p, a, step);
@@ -526,9 +583,11 @@ export class ResearchOrchestrator {
 
   private async collecting(p: ResearchProject, run: ResearchRun, detail: ResearchProjectDetail, step: StepBudget): Promise<ResearchProjectStatus> {
     const mine = detail.assignments.filter((a) => a.runId === run.id && a.kind !== 'coordinate').sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    if (!mine.every((a) => SETTLED.includes(a.state)) && (await this.roundDeadlinePassed(p, run, mine, step))) return 'awaiting_user';
     for (const a of mine) if (a.state === 'pending') await this.trySend(p, a, step);
     const waitingOnUser = mine.some((a) => NEEDS_USER.includes(a.state));
     if (!mine.every((a) => SETTLED.includes(a.state))) return waitingOnUser ? 'awaiting_user' : 'running';
+    this.clearDeadline(p.id);
 
     // Required researcher barrier (#21): no hand-off until each has a complete answer in this round.
     const barrier = evaluateBarrier(p, run.id, detail.assignments, detail.responses);
