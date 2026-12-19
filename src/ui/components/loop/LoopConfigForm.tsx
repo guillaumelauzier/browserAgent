@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { LoopConfigInput, LoopProject } from '../../../research/loop/types';
+import type { LoopConfigInput, LoopProject, LoopProtocolMode } from '../../../research/loop/types';
 import { request } from '../../api/client';
 import { Button, Card, Field, Input, Select, TextArea, Toggle } from '../primitives';
 import { errText } from '../research/labels';
@@ -30,6 +30,8 @@ export function LoopConfigForm({ project, onDone, onCancel }: { project?: LoopPr
       .catch(() => undefined);
   }, []);
   const [auto, setAuto] = useState(project?.autoContinue ?? true);
+  // Exact mode is the default for new projects; a saved loop keeps its protocol (absent: structured).
+  const [protocol, setProtocol] = useState<LoopProtocolMode>(project ? (c?.protocol ?? 'structured') : 'exact');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -46,6 +48,8 @@ export function LoopConfigForm({ project, onDone, onCancel }: { project?: LoopPr
       verification: { mode, minChars: Number(minChars) || 200, publicationTimeoutMs: (Number(pubWait) || 30) * 60_000 },
       researchTimeoutMinutes: Number(researchWait) || 90,
       autoContinue: auto,
+      protocol,
+      ...(protocol === 'exact' && { dispatchMode: 'sequential' as const }),
       ...(autoOpen !== undefined && { autoOpenOnSave: autoOpen }),
     };
     try {
@@ -67,6 +71,19 @@ export function LoopConfigForm({ project, onDone, onCancel }: { project?: LoopPr
           <TextArea rows={2} value={description} onChange={(e) => setDescription(e.target.value)} aria-label="Description" />
         </Field>
         <h3 className="section-title">ChatGPT coordinator</h3>
+        <Field
+          label="Coordinator protocol"
+          hint={
+            protocol === 'exact'
+              ? 'Exact: ChatGPT writes the research prompts. Each prompt is typed into its researcher conversation exactly as written, and the coordinator only ever receives "Next". Dispatch: one after another (sequential).'
+              : "Structured: the extension's own protocol (setup message, briefing, wrapped prompts and receipts)."
+          }
+        >
+          <Select value={protocol} onChange={(e) => setProtocol(e.target.value as LoopProtocolMode)} aria-label="Coordinator protocol">
+            <option value="exact">Exact (coordinator prompts verbatim)</option>
+            <option value="structured">Structured (extension protocol)</option>
+          </Select>
+        </Field>
         <Field label="Coordinator conversation URL" hint="An existing conversation (https://chatgpt.com/c/… or a project conversation). A new chat is never created.">
           <Input value={coordinatorUrl} onChange={(e) => setCoordinatorUrl(e.target.value)} aria-label="Coordinator URL" placeholder="https://chatgpt.com/c/…" />
         </Field>

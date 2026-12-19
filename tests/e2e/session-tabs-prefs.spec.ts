@@ -247,6 +247,8 @@ test.describe('session tabs with every owner preference on', () => {
     await panel.getByRole('button', { name: 'New loop' }).click();
     await panel.getByLabel('Project name').fill('E2E Prefs Start');
     await panel.getByLabel('Coordinator URL').fill(coordinator);
+    // This test covers the structured protocol's setup message (exact mode is the default for new projects).
+    await panel.getByLabel('Coordinator protocol').selectOption('structured');
     await panel.getByText('Continue automatically', { exact: true }).click();
     await expect(panel.getByRole('checkbox', { name: /Continue automatically/ })).not.toBeChecked();
     await panel.getByRole('button', { name: 'Create' }).click();

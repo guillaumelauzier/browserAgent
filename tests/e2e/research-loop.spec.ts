@@ -25,6 +25,8 @@ async function createAndInitialise(panel: Page) {
   await panel.getByRole('button', { name: 'New loop' }).click();
   await panel.getByLabel('Project name').fill('E2E Research');
   await panel.getByLabel('Coordinator URL').fill(COORD);
+  // This spec covers the structured protocol (exact mode is the default for new projects).
+  await panel.getByLabel('Coordinator protocol').selectOption('structured');
   await panel.getByRole('button', { name: 'Create' }).click();
   const dash = panel.getByTestId('loop-dashboard');
   await expect(dash).toBeVisible();

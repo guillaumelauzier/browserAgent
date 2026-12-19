@@ -15,6 +15,7 @@ import type { CoordinatorGeneration, RosterSnapshot } from '../orchestration/reg
 import type { RolloverIntent } from '../orchestration/rollover';
 import type { AttentionSession } from './sessionAttention';
 import type { AdapterState } from '../orchestration/adapters/types';
+import type { ExactCodeBlock, ExactSource } from './exactExtract';
 
 export const LOOP_AGENTS = ['perplexity', 'gemini'] as const;
 export type LoopAgent = (typeof LOOP_AGENTS)[number];
@@ -65,7 +66,35 @@ export interface LoopConfig {
   coordinatorTimeoutMs: number;
   /** Delivery receipt and register policy for "Next" (#8, #37, #38; see ./legacyPool.ts). Absent: default receipt checks, no register. */
   deliveryGate?: DeliveryGateSettings;
+  /**
+   * How the loop talks to the coordinator (P0 "Exact Continuous Research
+   * Loop", see ./exactLoop.ts). `exact`: ChatGPT is the coordinator and writes
+   * the prompts; the extension types each one into its researcher
+   * conversation byte-for-byte and sends the coordinator nothing but "Next".
+   * `structured` (or absent, for loops saved before exact mode): the
+   * extension's own protocol (setup message, briefing, nonce, wrapped prompts).
+   * New projects created in the side panel default to `exact`.
+   */
+  protocol?: LoopProtocolMode;
+  /** Exact mode only: how prompts are dispatched (see EXACT_DISPATCH_MODES). Absent: `sequential`. */
+  dispatchMode?: ExactDispatchMode;
 }
+
+export const LOOP_PROTOCOL_MODES = ['exact', 'structured'] as const;
+export type LoopProtocolMode = (typeof LOOP_PROTOCOL_MODES)[number];
+
+/**
+ * Exact-mode dispatch modes. Only `sequential` is implemented: every prompt of
+ * the wave is typed one after another (Perplexity 01…N, then Gemini 01…N),
+ * and "Next" is sent only once the whole wave is independently verified (and
+ * the register check passes). `prefetch` and `rolling` (owner decision
+ * 2026-12-19) are designed as further members of this union in a follow-up.
+ */
+export const EXACT_DISPATCH_MODES = ['sequential'] as const;
+export type ExactDispatchMode = (typeof EXACT_DISPATCH_MODES)[number];
+
+/** Whether the loop runs in exact mode. */
+export const isExactMode = (c: Pick<LoopConfig, 'protocol'>): boolean => c.protocol === 'exact';
 
 export type LoopStatus = 'draft' | 'running' | 'paused' | 'awaiting_user' | 'completed' | 'stopped' | 'failed';
 
@@ -217,7 +246,12 @@ export interface CapabilityRecord {
 /* Chat turns: every message the extension types into a conversation   */
 /* ------------------------------------------------------------------ */
 
-export type TurnKind = 'init' | 'next' | 'correction' | 'research' | 'publication_followup' | 'check' | 'receipts';
+/**
+ * `adopt` (exact mode): the coordinator's latest finished reply is read as the
+ * first wave without typing anything. Such a turn is created already
+ * `submitted`, with empty text, and is never typed.
+ */
+export type TurnKind = 'init' | 'next' | 'correction' | 'research' | 'publication_followup' | 'check' | 'receipts' | 'adopt';
 
 export type TurnState =
   /** Not sent. */
@@ -269,6 +303,8 @@ export interface ChatTurn {
    * finished.
    */
   replyPage?: { url: string; lastUserText: string; state: AdapterState; evidence: string; manual?: string };
+  /** Coordinator turns (exact mode): the reply's code blocks as the page reported them (exact text, what Copy copies). */
+  replyBlocks?: ExactCodeBlock[];
   error?: string;
   /** Why a `blocked` turn waits: sign-in/CAPTCHA/permission, a different conversation, or something else. */
   blockKind?: 'auth' | 'conversation' | 'other';
@@ -369,6 +405,25 @@ export interface LoopRound {
    * are read with the v1 protocol to the end (never re-asked or resent).
    */
   protocolV2?: { nonce: string };
+  /** Exact mode (./exactLoop.ts): how this wave was read and dispatched. */
+  exact?: LoopExactRound;
+}
+
+export interface LoopExactRound {
+  /** `latest`: the coordinator's latest finished reply was read (first wave); `next`: "Next" was sent. */
+  source: 'latest' | 'next';
+  /** Fingerprint of the reply the prompts came from: the same reply is never dispatched twice. */
+  replyFingerprint?: string;
+  format?: ExactSource | 'none';
+  warnings?: string[];
+  /** Every prompt of the reply was recorded (durable queue) at this time; nothing is typed before. */
+  recordedAt?: number;
+  /** Drive state of the research root (and submission folders) before the first prompt was typed. */
+  baseline?: FolderBaseline;
+  /** Every dispatchable prompt was submitted and its submitted message verified. */
+  allSubmittedAt?: number;
+  /** Last Master Register check, when one is configured. */
+  register?: { at: number; ok: boolean; problems: string[] };
 }
 
 /** An unlinked loop's wave in the pool model: roster snapshot of the derived registry, and the assignments it was dispatched with. */
@@ -497,6 +552,8 @@ export interface LoopAssignment {
    * assignments dispatched under v1, whose v1 publication report is read.
    */
   envelope?: LoopEnvelopeAssignment;
+  /** Exact mode (./exactLoop.ts): where the prompt came from, its researcher and what holds it. */
+  exact?: LoopExactAssignment;
   /** Drive checks made so far and when the next one is due. */
   verification: { attempts: number; lastAt?: number; nextAt?: number; lastMessage?: string; startedAt?: number };
   error?: string;
@@ -505,6 +562,38 @@ export interface LoopAssignment {
   researchDoneAt?: number;
   completedAt?: number;
   updatedAt: number;
+}
+
+export interface LoopExactAssignment {
+  /** Position of the prompt in the coordinator reply (0-based). */
+  index: number;
+  source: ExactSource;
+  /** The researcher reference as the coordinator wrote it (untrusted, bounded). */
+  identifier?: string;
+  /** The researcher the prompt goes to: a pool researcher ID, or the agent name of an unlinked loop. Absent while unmapped. */
+  researcherId?: string;
+  researcherLabel?: string;
+  /**
+   * Why this assignment waits for the owner. Only this assignment waits; the
+   * others of the wave proceed. `mapping`: no unambiguous researcher (never
+   * typed); `submitted_mismatch`: the conversation does not show the exact
+   * prompt after Send; `attribution`: the Drive document cannot be told apart.
+   */
+  hold?: { kind: 'mapping' | 'submitted_mismatch' | 'attribution'; reason: string; at: number; candidates?: { id: string; name: string; link?: string }[] };
+  /** The owner chose not to dispatch it (only before it was ever typed). */
+  skipped?: { at: number };
+  /** The submitted user message was checked against the prompt (or the owner confirmed it). */
+  submitVerified?: { at: number; via: 'page' | 'owner' };
+  /** How the Drive document was attributed. */
+  attribution?: 'researcher_folder' | 'root_time_window' | 'owner_pick';
+  /**
+   * Never set in exact mode: the researcher gets no file name or folder, so
+   * both are unknown. Kept explicit for provider-confirmation policies
+   * (`auto_exact` must hold when they are undefined). `LoopAssignment.expectedFile`
+   * and `driveFolderId` are empty strings for exact assignments.
+   */
+  expectedFile?: undefined;
+  folderId?: undefined;
 }
 
 export interface LoopEnvelopeAssignment {
@@ -565,6 +654,8 @@ export interface LoopProjectView extends LoopProjectDetail {
   /** Operations summary derived from the stored records (#40). */
   ops: OpsView;
   drive: { folderId?: string; folderUrl?: string; expected: number; verified: number; missing: string[]; /** Verified documents in every round so far. */ verifiedTotal: number };
+  /** Exact mode: the researchers the coordinator can address (labels and stable IDs, never URLs), for the owner's assign control. */
+  exactRoster?: { id: string; label: string; provider: LoopAgent; usable: boolean }[];
 }
 
 /** Input for creating or editing a loop's configuration. */
@@ -583,6 +674,9 @@ export interface LoopConfigInput {
   autoContinue?: boolean;
   /** Delivery gate policy (#8); validated by `buildConfig`. */
   deliveryGate?: DeliveryGateSettings;
+  /** Coordinator protocol; absent keeps the current one (`structured` for a new loop created without it). */
+  protocol?: LoopProtocolMode;
+  dispatchMode?: ExactDispatchMode;
 }
 
 /** Owner commands from the operations panel (#40). */

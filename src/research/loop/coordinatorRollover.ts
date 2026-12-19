@@ -240,6 +240,8 @@ export function waveCountersOf(detail: Pick<LoopProjectDetail, 'rounds'>): Rollo
 /** Why the owner cannot start a rollover for this loop now, or undefined. */
 export function rolloverStartProblem(detail: Pick<LoopProjectDetail, 'project' | 'turns'>, rp: RegistryProject | undefined, inProgress: boolean): string | undefined {
   const p = detail.project;
+  // Exact mode: the handoff is BrowserAgent-authored text, which exact mode never types (owner decision pending).
+  if (p.config.protocol === 'exact') return 'Exact mode sends the coordinator nothing but "Next", so the rollover handoff is not available. Start a new ChatGPT conversation yourself (with your own master prompt), then set it as the coordinator.';
   if (!p.orchestration) {
     if (!p.initializedAt) return 'Initialize the loop first: the new coordinator takes over a configuration that is already in force.';
   } else {

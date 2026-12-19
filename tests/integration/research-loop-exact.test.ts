@@ -1,0 +1,175 @@
+/**
+ * Exact mode end to end on fakes (P0 "Exact Continuous Research Loop"):
+ * 1 ChatGPT coordinator + 4 Perplexity + 4 Gemini researchers. Synthetic only;
+ * fixture-certified, live NOT executed.
+ */
+import { describe, expect, it } from 'vitest';
+import { LABELS, exactLoop, promptOf, waveReply } from './exactHarness';
+
+const order = (h: Awaited<ReturnType<typeof exactLoop>>) => h.rp.researchers.map((r) => r.conversationUrl!);
+
+describe('exact loop: full wave', () => {
+  it('reads the latest reply, submits all eight exact prompts once in order, verifies Drive independently, sends exactly "Next", then runs the second wave', async () => {
+    const h = await exactLoop({ waves: 2 });
+    await h.engine.start(h.id);
+    // Wave 1 dispatch: P01…P04 then G01…G04, each the exact prompt, each once.
+    await h.until(() => h.submitted().length >= 8);
+    const wave1 = h.submitted().slice(0, 8);
+    expect(wave1.map((s) => s.url)).toEqual(order(h));
+    expect(wave1.map((s) => s.text)).toEqual(LABELS.map((_, i) => promptOf(1, i)));
+    // Nothing was typed into the coordinator to start: the latest reply was read.
+    expect(h.world.userTexts(h.coord)).toEqual(['Owner master prompt (synthetic).']);
+
+    // Wave 2 after exactly "Next".
+    await h.until(() => h.submitted().length >= 17);
+    const all = h.submitted();
+    expect(all[8]).toEqual({ url: h.world.conv(h.coord).url, text: 'Next' });
+    expect(all.slice(9, 17).map((s) => s.url)).toEqual(order(h));
+    expect(all.slice(9, 17).map((s) => s.text)).toEqual(LABELS.map((_, i) => promptOf(2, i)));
+
+    // "Next" only after every wave-1 document was verified in Drive (and found in the register).
+    const v1 = await h.engine.view(h.id);
+    const firstWave = v1.assignments.filter((a) => a.round === 1);
+    expect(firstWave).toHaveLength(8);
+    for (const a of firstWave) {
+      expect(a.status).toBe('completed');
+      expect(a.artifact?.method).toBe('drive_api');
+      expect(a.exact?.attribution).toBe('researcher_folder');
+      expect(a.exact?.submitVerified?.via).toBe('page');
+      expect(a.completedAt!).toBeLessThanOrEqual(h.nextAt[0]!);
+      expect(a.expectedFile).toBe('');
+      expect(a.exact?.expectedFile).toBeUndefined();
+    }
+
+    // Wave 3: "Next" again, then a reply without prompts pauses for the owner; nothing is corrected.
+    const p = await h.until((x) => x.status === 'awaiting_user' && /no research prompt/i.test(x.blockedReason ?? ''));
+    expect(p.blockedReason).toMatch(/Nothing was dispatched and nothing was typed/);
+    expect(h.world.userTexts(h.coord)).toEqual(['Owner master prompt (synthetic).', 'Next', 'Next']);
+
+    // Every text typed anywhere is a coordinator prompt or "Next": no briefing, nonce, wrapper, marker or correction.
+    const allowed = new Set(['Next', ...[1, 2].flatMap((w) => LABELS.map((_, i) => promptOf(w, i)))]);
+    for (const t of h.typed()) expect(allowed.has(t.text)).toBe(true);
+    for (const t of h.typed()) expect(t.text).not.toMatch(/bia-|nonce|Browser Agent|research_delegation|bia\.assignments|delivery_receipt/);
+    // Each prompt was submitted exactly once.
+    const counts = new Map<string, number>();
+    for (const s of h.submitted()) counts.set(`${s.url}|${s.text}`, (counts.get(`${s.url}|${s.text}`) ?? 0) + 1);
+    for (const [k, n] of counts) if (!k.endsWith('|Next')) expect(n).toBe(1);
+  });
+
+  it('never sends "Next" while a document is missing (premature Next prevented)', async () => {
+    const h = await exactLoop({ waves: 2 });
+    // Gemini 04 finishes but never publishes.
+    const last = h.rp.researchers.at(-1)!;
+    h.convs.get(last.id)!.respond = () => ({ text: 'Done, but nothing published.', polls: 2 });
+    await h.engine.start(h.id);
+    await h.until(async () => (await h.engine.view(h.id)).assignments.filter((a) => a.status === 'completed').length === 7, 300);
+    for (let i = 0; i < 40; i++) await h.step();
+    expect(h.world.userTexts(h.coord)).not.toContain('Next');
+    const v = await h.engine.view(h.id);
+    expect(v.assignments.find((a) => a.exact?.researcherId === last.id)?.status).toMatch(/waiting_for_publication|timed_out/);
+    // No follow-up was typed into the researcher.
+    expect(h.world.userTexts(last.conversationUrl!)).toEqual([promptOf(1, 7)]);
+  });
+
+  it('holds only the prompt that cannot be mapped; the others proceed; the owner assigns it, then "Next"', async () => {
+    const labels = [...LABELS];
+    labels[6] = 'Unnamed researcher';
+    const h = await exactLoop({ waves: 1, reply: (w) => waveReply(w, labels) });
+    await h.engine.start(h.id);
+    await h.until(async () => (await h.engine.view(h.id)).assignments.filter((a) => a.status === 'completed').length === 7, 300);
+    for (let i = 0; i < 10; i++) await h.step();
+    let v = await h.engine.view(h.id);
+    const held = v.assignments.find((a) => a.exact?.hold)!;
+    expect(held.exact!.hold!.kind).toBe('mapping');
+    expect(held.prompt).toBe(promptOf(1, 6));
+    expect(h.submitted()).toHaveLength(7);
+    expect(h.world.userTexts(h.coord)).not.toContain('Next');
+    const g3 = h.rp.researchers.filter((r) => r.provider === 'gemini')[2]!;
+    await h.engine.exactResolve(held.id, { kind: 'assign', researcherId: g3.id });
+    await h.until(() => h.world.userTexts(h.coord).includes('Next'), 300);
+    expect(h.world.userTexts(g3.conversationUrl!)).toEqual([promptOf(1, 6)]);
+    v = await h.engine.view(h.id);
+    expect(v.assignments.filter((a) => a.round === 1).every((a) => a.status === 'completed')).toBe(true);
+  });
+
+  it('holds ambiguous root-folder attribution for the owner, who picks the document (checked in Drive)', async () => {
+    const h = await exactLoop({ waves: 1, ownFolders: false });
+    await h.engine.start(h.id);
+    await h.until(async () => (await h.engine.view(h.id)).assignments.some((a) => a.exact?.hold?.kind === 'attribution'), 300);
+    let v = await h.engine.view(h.id);
+    const a = v.assignments.find((x) => x.exact?.hold?.kind === 'attribution')!;
+    expect(a.exact!.hold!.candidates!.length).toBeGreaterThan(1);
+    expect(h.world.userTexts(h.coord)).not.toContain('Next');
+    // The owner picks a candidate that was created after this prompt was submitted.
+    const pick = a.exact!.hold!.candidates!.find((c) => c.name.startsWith(`Report ${a.exact!.researcherLabel!.replace(/(\D+)(\d)$/, '$1 0$2').replace('  ', ' ')}`)) ?? a.exact!.hold!.candidates![0]!;
+    await h.engine.exactResolve(a.id, { kind: 'pick', fileId: pick.id });
+    v = await h.engine.view(h.id);
+    const done = v.assignments.find((x) => x.id === a.id)!;
+    expect(done.status).toBe('completed');
+    expect(done.exact!.attribution).toBe('owner_pick');
+    expect(done.artifact!.method).toBe('drive_api');
+    // A file already counted cannot be picked twice.
+    const other = v.assignments.find((x) => x.exact?.hold?.kind === 'attribution' && x.id !== a.id);
+    if (other) await expect(h.engine.exactResolve(other.id, { kind: 'pick', fileId: pick.id })).rejects.toThrow(/already counts/);
+  });
+
+  it('resumes after a worker restart mid-dispatch without submitting any prompt twice', async () => {
+    const h = await exactLoop({ waves: 1 });
+    await h.engine.start(h.id);
+    await h.until(() => h.submitted().length >= 3);
+    // Crash right after Send of the third prompt, before its outcome was saved: the turn is back in `submitting`.
+    const v = await h.engine.view(h.id);
+    const third = v.turns.find((t) => t.kind === 'research' && t.text === promptOf(1, 2))!;
+    await h.repo.putTurn({ ...third, state: 'submitting' });
+    h.restart();
+    await h.engine.recover();
+    await h.until(() => h.world.userTexts(h.coord).includes('Next'), 300);
+    const counts = new Map<string, number>();
+    for (const s of h.submitted().filter((x) => x.text !== 'Next')) counts.set(s.text, (counts.get(s.text) ?? 0) + 1);
+    expect([...counts.values()].every((n) => n === 1)).toBe(true);
+    expect(counts.size).toBe(8);
+  });
+
+  it('pauses (never types a correction) when the reply cannot be read, then re-reads the latest reply on request', async () => {
+    const h = await exactLoop({ waves: 1, reply: (w) => (w === 1 ? 'Thinking about it… no prompts yet.' : waveReply(w)) });
+    await h.engine.start(h.id);
+    const p = await h.until((x) => x.status === 'awaiting_user');
+    expect(p.blockedReason).toMatch(/no research prompt/i);
+    expect(h.typed()).toEqual([]);
+    // The owner gets the coordinator to write the prompts (here: the reply is replaced) and asks to read again.
+    h.world.conv(h.coord).messages.push({ role: 'user', text: 'Owner follow-up (synthetic).' }, { role: 'assistant', text: waveReply(1) });
+    await h.engine.retryCoordinator(h.id);
+    await h.until(() => h.submitted().length >= 8, 300);
+    expect(h.typed().map((t) => t.text)).toEqual(LABELS.map((_, i) => promptOf(1, i)));
+  });
+
+  it('holds (never resends) when the conversation does not show the exact prompt after Send', async () => {
+    const h = await exactLoop({ waves: 1 });
+    const p2 = h.rp.researchers[1]!;
+    const conv = h.convs.get(p2.id)!;
+    const original = conv.respond;
+    conv.respond = (text, c) => {
+      c.messages.at(-1)!.text = 'A different message';
+      return original(text, c);
+    };
+    await h.engine.start(h.id);
+    const p = await h.until((x) => x.status === 'awaiting_user');
+    expect(p.blockedReason).toMatch(/does not match the prompt/);
+    // P01 and P02 went out; P03 waits behind the hold (sequential), and P02 is never typed again.
+    expect(h.submitted().map((s) => s.url)).toEqual([h.rp.researchers[0]!.conversationUrl!, p2.conversationUrl!].map((u) => h.world.conv(u).url));
+    const held = (await h.engine.view(h.id)).assignments.find((a) => a.exact?.hold?.kind === 'submitted_mismatch')!;
+    await h.engine.exactResolve(held.id, { kind: 'accept_submitted' });
+    await h.until(() => h.submitted().length >= 8, 300);
+    expect(h.world.userTexts(p2.conversationUrl!)).toHaveLength(1);
+  });
+
+  it('refuses BrowserAgent-authored text in exact mode (publication follow-up, rollover handoff)', async () => {
+    const h = await exactLoop({ waves: 1 });
+    await h.engine.start(h.id);
+    await h.until(() => h.submitted().length >= 1);
+    const a = (await h.engine.view(h.id)).assignments[0]!;
+    await expect(h.engine.requestPublication(a.id)).rejects.toThrow(/Exact mode/);
+    await h.engine.pause(h.id);
+    await expect(h.engine.rolloverBegin(h.id)).rejects.toThrow(/Exact mode/);
+  });
+});

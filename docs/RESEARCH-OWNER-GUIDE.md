@@ -168,6 +168,36 @@ The loop **holds** and waits for you, with the reason on the dashboard and a "!"
 
 **Pause**, **Stop** and **Emergency stop** (every loop) are always available. Stopping gives leases and scheduler slots back. Work already running on a site continues there.
 
+### 9a. Exact mode (default for new projects)
+
+In exact mode ChatGPT is the coordinator and writes the research prompts; the extension types each prompt into its researcher conversation exactly as written and sends the coordinator nothing but `Next`. It sends no setup message, briefing, nonce, header, footer, correction or follow-up. Details: [specification, Exact mode](RESEARCH-ORCHESTRATION.md#exact-mode-p0-exact-continuous-research-loop).
+
+**What the coordinator should output.** One prompt per researcher, each in its own code block (ChatGPT's copyable block), with a label line just above it naming the researcher session:
+
+````text
+### Perplexity 01
+```text
+<the full research prompt for Perplexity 01>
+```
+### Gemini 01
+```text
+<the full research prompt for Gemini 01>
+```
+````
+
+Also understood: a JSON block `{"assignments": [{"researcher": "Perplexity 01", "prompt": "…"}]}` (preferred when present), unlabelled blocks under a `## Perplexity` or `## Gemini` heading (mapped 1, 2, 3… in order), numbered lists (`1. Perplexity 01: …`) and short forms (`P1`, `G03`). "Perplexity 01" means the first Perplexity researcher of the pool, in pool order; a researcher's own label or ID also works.
+
+**How prompts are mapped and sent.** On Start the extension checks every session, reads the coordinator's latest finished reply (typing nothing), stores every prompt locally, then types them one at a time: Perplexity 01, 02, 03, 04, then Gemini 01–04. Each prompt is verified in the message box before Send, sent once, and checked in the conversation afterwards. When every document is found in Drive (and in the Master Register, when one is configured), it types `Next` and reads the coordinator's next reply.
+
+**What pauses, and what you do.**
+- A prompt with no clear researcher (no label, two labels, a researcher that does not exist or is disabled, two prompts for the same researcher): only that prompt waits. In "Exact mode — coordinator prompts", choose a researcher and "Assign and dispatch", or "Do not dispatch".
+- A reply with no prompt, or a page that was not showing a finished reply: the loop pauses; nothing is typed. Fix it in ChatGPT, then "Ask coordinator again" (re-reads the latest reply).
+- After Send the conversation does not show the prompt as written: that researcher waits; check the conversation and confirm.
+- A document that cannot be told apart from others in the research folder (several researchers writing into the same folder at once): pick the right one (it is still checked in Drive). Giving each researcher its own submission folder avoids this.
+- A document that does not appear in time: the wave waits. Ask the researcher yourself, then "Verify Drive".
+- Provider confirmations, sign-in, CAPTCHA, usage limits: as in section 9. "Next" is never sent while anything above is open.
+- Coordinator rollover is not automatic in exact mode yet (section 10): start a new ChatGPT conversation yourself and set it as the coordinator.
+
 ### 10. Coordinator rollover
 
 When the coordinator's conversation is full (context exhaustion is detected on the ChatGPT page), the loop holds and the **Coordinator rollover** card proposes a replacement. You can also start one whenever you want. Researcher conversations, researcher IDs, open assignments and wave numbers are never changed by a rollover.
