@@ -157,7 +157,7 @@ export async function diagnoseToolCalling(d: ToolDiagnosticDeps): Promise<ToolDi
           model: d.config.model,
           stream: false,
           ...(d.config.reasoning === 'off' && { think: false }),
-          options: { temperature: 0, num_predict: 512 },
+          options: { temperature: 0, num_predict: 1024 },
           messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: USER }],
           tools: [{ type: 'function', function: { name: TOOL.name, description: TOOL.description, parameters: TOOL.parameters } }],
         }),

@@ -104,7 +104,7 @@ export async function runSelfTest(d: SelfTestDeps, opts: { tabId?: number } = {}
     checks.push(c);
     return c;
   };
-  const tabChecks: SelfTestCheckId[] = ['restricted', 'host_permission', 'content_script', 'tab_info', 'inspect', 'snapshot'];
+  const tabChecks: SelfTestCheckId[] = ['restricted', 'host_permission', 'content_script', 'tab_info', 'inspect', 'visible_text', 'snapshot'];
 
   await run('build', async () => ({ ok: true, detail: `Background worker runs ${buildLabel(d.build)}` }));
 
@@ -123,7 +123,7 @@ export async function runSelfTest(d: SelfTestDeps, opts: { tabId?: number } = {}
       ? { ok: false, code: 'RESTRICTED_PAGE', detail: `${originOnly(tab?.url)} pages cannot be automated by extensions.` }
       : { ok: true, detail: 'An ordinary web page.' },
   );
-  if (!restricted.ok && !restricted.skipped) block(['host_permission', 'content_script', 'inspect', 'snapshot'], 'restricted');
+  if (!restricted.ok && !restricted.skipped) block(['host_permission', 'content_script', 'inspect', 'visible_text', 'snapshot'], 'restricted');
 
   await run('host_permission', async () => {
     const pattern = tab?.url ? originPermissionPattern(tab.url) : null;
@@ -143,7 +143,7 @@ export async function runSelfTest(d: SelfTestDeps, opts: { tabId?: number } = {}
     }
     return { ok: true, detail: `Answers; build ${p.build} matches.` };
   });
-  if (!content.ok && !content.skipped && content.code !== 'BUILD_MISMATCH') block(['inspect', 'snapshot'], 'content_script');
+  if (!content.ok && !content.skipped && content.code !== 'BUILD_MISMATCH') block(['inspect', 'visible_text', 'snapshot'], 'content_script');
 
   await run('tab_info', async () => {
     const t = await d.getTab(tabId);
@@ -158,6 +158,22 @@ export async function runSelfTest(d: SelfTestDeps, opts: { tabId?: number } = {}
     if (!r.success) return failed(r);
     const p = (r.result ?? {}) as Partial<PageInspection>;
     return { ok: true, detail: `${p.headings?.length ?? 0} heading(s), ${p.links?.length ?? 0} link(s)${p.linksOmitted ? ` (+${p.linksOmitted} omitted)` : ''}; title ${p.title ? 'present' : 'empty'}.` };
+  });
+
+  // The same reads a page-read task makes, with no model (#144): visible text and the tab list.
+  await run('visible_text', async () => {
+    const r = await d.executeAction({ type: 'inspectPage', include: ['text'], maxTextLength: 50_000, tabId });
+    if (!r.success) return failed(r);
+    const p = (r.result ?? {}) as Partial<PageInspection>;
+    const n = (p.text ?? '').length;
+    return { ok: true, detail: `${n.toLocaleString('en')} characters of visible text${p.textTruncated ? ' (truncated at 50,000)' : ''}.` };
+  });
+
+  await run('tab_list', async () => {
+    const r = await d.executeAction({ type: 'listTabs' });
+    if (!r.success) return failed(r);
+    const tabs = Array.isArray(r.result) ? r.result : [];
+    return { ok: tabs.length > 0, ...(!tabs.length && { code: 'NO_TABS' }), detail: `${tabs.length} tab(s) listed.` };
   });
 
   await run('snapshot', async () => {

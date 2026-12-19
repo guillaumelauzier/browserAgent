@@ -21,6 +21,7 @@ import type { ModelProviderConfig, TaskRecord } from '../../src/agent/types';
 import type { BrowserAction } from '../../src/shared/types/actions';
 import { DEFAULT_SETTINGS, mergeSettings, type ExecutionMode } from '../../src/shared/types/settings';
 import { BUILD_INFO } from '../../src/shared/buildInfo';
+import { AgentError } from '../../src/shared/types/results';
 import { CHAT_TITLE, CHAT_URL, chatLikeBrowser } from '../fixtures/chatLikePage';
 
 const cfg: ModelProviderConfig = { baseUrl: 'http://localhost:11434/v1', model: 'qwen3:8b', supportsVision: false, timeoutMs: 60_000 };
@@ -313,5 +314,53 @@ describe('#144 consolidated live tests 01–03: one deterministic pipeline, no m
     expect(s.model.requests).toHaveLength(1);
     expect(s.model.requests[0]!.tools).toEqual([]);
     expect(s.model.requests[0]!.user).not.toContain('Synthetic News'); // not a tab this task may use
+  });
+});
+
+describe('#144 deterministic reads do not depend on the model at all', () => {
+  function bare(o: { consent: boolean; delegation?: boolean }) {
+    const browser = chatLikeBrowser();
+    let providerAsked = 0;
+    const orch = new ExecutionOrchestrator({
+      repo: new MemoryTaskRepository(),
+      executeAction: browser.execute,
+      getProvider: async () => {
+        providerAsked++;
+        throw new AgentError('PROVIDER_NOT_CONFIGURED', 'Configure a model provider.');
+      },
+      getSettings: async () => mergeSettings(DEFAULT_SETTINGS, { privacy: { allowExternalModelText: o.consent }, executionMode: 'autonomous', ...(o.delegation && { agent: { delegation: { enabled: true } } as never }) }),
+      getTab: async () => browser.tab() as never,
+      cancelApprovals: () => undefined,
+      emit: () => undefined,
+      keepAlive: () => () => undefined,
+      sleep: async () => undefined,
+      ...(o.delegation && { delegation: {} as never }),
+    });
+    return { orch, browser, providerAsked: () => providerAsked };
+  }
+
+  it('the seven reads run with no provider configured and without the consent to send page content to a model', async () => {
+    for (const prompt of ['Read the current webpage title only.', 'Extract the visible text from the current webpage.', 'List my open tabs']) {
+      const s = bare({ consent: false });
+      const t0 = await s.orch.start({ instruction: prompt, tabId: 1 });
+      await s.orch.idle(t0.id);
+      const t = await s.orch.get(t0.id);
+      expect(t.status).toBe('completed');
+      expect(s.providerAsked()).toBe(0);
+    }
+  });
+
+  it('anything that needs the model still asks for the consent and a provider first', async () => {
+    await expect(bare({ consent: false }).orch.start({ instruction: 'Summarize this page', tabId: 1 })).rejects.toMatchObject({ code: 'CONSENT_REQUIRED' });
+    await expect(bare({ consent: true }).orch.start({ instruction: 'Summarize this page', tabId: 1 })).rejects.toMatchObject({ code: 'PROVIDER_NOT_CONFIGURED' });
+  });
+
+  it('with delegation on, a simple read is not made a coordinator task', async () => {
+    const s = bare({ consent: true, delegation: true });
+    const t0 = await s.orch.start({ instruction: 'Extract all links from the current webpage. Do not interact with any elements.', tabId: 1 });
+    expect(t0.delegation).toBeUndefined();
+    expect(t0.scope?.mode).toBe('page_read');
+    await s.orch.idle(t0.id);
+    expect((await s.orch.get(t0.id)).status).toBe('completed');
   });
 });

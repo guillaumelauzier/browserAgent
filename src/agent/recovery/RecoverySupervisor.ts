@@ -210,17 +210,18 @@ export function timeoutAdvice(t: TimeoutDetails | undefined, localName?: string)
   const where = 'Settings → Model provider → Timeouts';
   if (!t) return localName ? `${who} did not answer in time. See ${where}; a smaller model or Reasoning: Auto shortens answers.` : 'The model provider did not answer in time.';
   const s = (ms: number) => `${Math.round(ms / 1000)} s`;
+  // The provider's message already says what arrived and when; this adds the likely cause and where to change it.
   switch (t.limit) {
     case 'first_token':
-      return `Nothing arrived within ${s(t.limitMs)}: the model was still loading or reading the prompt.${localName === 'Ollama' ? ' Check `ollama ps`: if the model is not listed it is loaded on each request (set OLLAMA_KEEP_ALIVE); a large context size also slows the first token.' : ''} The first-token limit is in ${where}.`;
+      return `The model was still loading or reading the prompt.${localName === 'Ollama' ? ' Check `ollama ps`: if the model is not listed it is loaded again for each request (set OLLAMA_KEEP_ALIVE); a large context size also slows the first token.' : ''} The first-token limit is in ${where}.`;
     case 'idle':
-      return `The answer started${t.firstTokenMs !== undefined ? ` after ${s(t.firstTokenMs)}` : ''} and then stopped arriving for ${s(t.limitMs)} (the server may be overloaded or swapping). The idle limit is in ${where}.`;
+      return `The answer started${t.firstTokenMs !== undefined ? ` after ${s(t.firstTokenMs)}` : ''} and then stopped arriving (the server may be overloaded or swapping). The idle limit is in ${where}.`;
     case 'reasoning_budget':
-      return `The model reasoned for ${t.reasoningChars.toLocaleString('en')} characters without starting its answer, and again with reasoning off. Set Reasoning to Off, or use a model that answers directly.`;
+      return `It was asked again with reasoning off and did not answer either. Set Reasoning to Off, or use a model that answers directly.`;
     default:
       return t.streamed
-        ? `After ${s(t.elapsedMs)} the answer was still arriving (${t.reasoningChars.toLocaleString('en')} characters of reasoning, ${(t.contentChars + t.toolCallChars).toLocaleString('en')} of answer). Reasoning: Auto or Off shortens answers; the phase limits are in ${where}.`
-        : `No answer within ${s(t.limitMs)}; the answer was not streamed, so how far the model got is unknown. Turn streaming on in ${where} to see progress.`;
+        ? `The answer was still arriving. Reasoning: Auto or Off shortens answers; the phase limits are in ${where}.`
+        : `Turn on "Stream answers" in ${where} to see progress and to detect a stalled answer early.`;
   }
 }
 

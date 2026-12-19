@@ -39,6 +39,7 @@ function deps(over: Partial<SelfTestDeps> = {}) {
     executeAction: async (a) => {
       actions.push(a);
       if (a.type === 'inspectPage') return ok(a, { url: PAGE_URL, title: PAGE_TITLE, headings: [{ level: 1, text: PAGE_TEXT }], links: [{ text: ELEMENT_NAME, href: `${PAGE_URL}/x`, sameOrigin: true }], linksOmitted: 3 });
+      if (a.type === 'listTabs') return ok(a, [{ id: 7, url: PAGE_URL, title: PAGE_TITLE, active: true }]);
       if (a.type === 'snapshot') return ok(a, { url: PAGE_URL, title: PAGE_TITLE, elements: [{ ref: 'e1001', name: ELEMENT_NAME }], truncated: 0 });
       throw new Error(`unexpected action ${a.type}`);
     },
@@ -54,12 +55,14 @@ describe('browser self-test', () => {
   it('runs the checks in order, reads only, and always names the given tab', async () => {
     const { d, actions } = deps();
     const r = await runSelfTest(d, { tabId: 7 });
-    expect(r.checks.map((c) => c.id)).toEqual(['build', 'active_tab', 'restricted', 'host_permission', 'content_script', 'tab_info', 'inspect', 'snapshot', 'provider']);
+    expect(r.checks.map((c) => c.id)).toEqual(['build', 'active_tab', 'restricted', 'host_permission', 'content_script', 'tab_info', 'inspect', 'visible_text', 'tab_list', 'snapshot', 'provider']);
     expect(r.checks.every((c) => c.ok)).toBe(true);
     expect(r.build.commit).toBe(BUILD.commit);
     // Read-only actions only, each with the explicit tab id (never the working tab).
-    expect(actions.map((a) => a.type)).toEqual(['inspectPage', 'snapshot']);
-    expect(actions.every((a) => a.tabId === 7)).toBe(true);
+    expect(actions.map((a) => a.type)).toEqual(['inspectPage', 'inspectPage', 'listTabs', 'snapshot']);
+    expect(actions.filter((a) => a.type !== 'listTabs').every((a) => a.tabId === 7)).toBe(true);
+    // Visible text is read as a page-read task reads it (#144), with no model.
+    expect(actions[1]).toMatchObject({ include: ['text'], maxTextLength: 50_000 });
     expect(actions[0]).toMatchObject({ include: ['meta', 'headings', 'links'], maxLinks: 20, maxTextLength: 0 });
     const byId = Object.fromEntries(r.checks.map((c) => [c.id, c]));
     expect(byId.active_tab!.detail).toBe('Tab 7 on https://chat.example.test');
@@ -77,9 +80,9 @@ describe('browser self-test', () => {
     const r = await runSelfTest(d, {});
     const byId = Object.fromEntries(r.checks.map((c) => [c.id, c]));
     expect(byId.active_tab).toMatchObject({ ok: false, code: 'TAB_NOT_FOUND' });
-    for (const id of ['restricted', 'host_permission', 'content_script', 'tab_info', 'inspect', 'snapshot']) expect(byId[id]).toMatchObject({ ok: false, skipped: true, code: 'SKIPPED' });
+    for (const id of ['restricted', 'host_permission', 'content_script', 'tab_info', 'inspect', 'visible_text', 'snapshot']) expect(byId[id]).toMatchObject({ ok: false, skipped: true, code: 'SKIPPED' });
     expect(byId.provider!.ok).toBe(true);
-    expect(actions).toEqual([]);
+    expect(actions.filter((a) => a.type !== 'listTabs')).toEqual([]); // the tab list needs no page
   });
 
   it('a restricted page skips injection and page reads', async () => {
@@ -92,7 +95,7 @@ describe('browser self-test', () => {
     expect(byId.inspect).toMatchObject({ skipped: true });
     expect(byId.tab_info!.ok).toBe(true);
     expect(injected).toEqual([]);
-    expect(actions).toEqual([]);
+    expect(actions.filter((a) => a.type !== 'listTabs')).toEqual([]); // the tab list needs no page
   });
 
   it('missing host access is reported but does not stop the test (activeTab may allow it)', async () => {
@@ -117,7 +120,7 @@ describe('browser self-test', () => {
     expect(byId.content_script).toMatchObject({ ok: false, code: 'PERMISSION_REQUIRED' });
     expect(byId.content_script!.detail).not.toContain('/c/abc123');
     expect(byId.inspect).toMatchObject({ skipped: true });
-    expect(failing.actions).toEqual([]);
+    expect(failing.actions.filter((a) => a.type !== 'listTabs')).toEqual([]);
 
     const stale = deps({ content: { ensureInjected: async () => undefined, probe: async () => ({ state: 'ok', build: '000000000000' }) } });
     const s = await runSelfTest(stale.d, { tabId: 7 });
@@ -239,7 +242,7 @@ describe('diagnostics export', () => {
     const tasks = Array.from({ length: 14 }, (_, i) => task({ id: `task_${i}` }));
     const diag = new Diagnostics({ ...d, ...exportDeps(tasks), providerStatus: async () => PROVIDER });
     const st = await diag.selfTest({ tabId: 7 });
-    expect(st.checks).toHaveLength(9);
+    expect(st.checks).toHaveLength(11);
     const data = JSON.parse((await diag.export()).json) as Record<string, any>;
     expect(data.tasks).toHaveLength(10);
     expect(data.lastSelfTest.checks.map((c: { id: string }) => c.id)).toContain('inspect');

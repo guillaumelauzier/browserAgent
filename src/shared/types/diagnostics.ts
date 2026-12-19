@@ -1,9 +1,9 @@
 /** Browser self-test and diagnostics export contracts (#144), shared by the background worker and the side panel. */
 import type { BuildInfo } from '../buildInfo';
 
-export type SelfTestCheckId = 'build' | 'active_tab' | 'restricted' | 'host_permission' | 'content_script' | 'tab_info' | 'inspect' | 'snapshot' | 'provider';
+export type SelfTestCheckId = 'build' | 'active_tab' | 'restricted' | 'host_permission' | 'content_script' | 'tab_info' | 'inspect' | 'visible_text' | 'tab_list' | 'snapshot' | 'provider';
 
-export const SELF_TEST_ORDER: readonly SelfTestCheckId[] = ['build', 'active_tab', 'restricted', 'host_permission', 'content_script', 'tab_info', 'inspect', 'snapshot', 'provider'];
+export const SELF_TEST_ORDER: readonly SelfTestCheckId[] = ['build', 'active_tab', 'restricted', 'host_permission', 'content_script', 'tab_info', 'inspect', 'visible_text', 'tab_list', 'snapshot', 'provider'];
 
 export const SELF_TEST_LABEL: Record<SelfTestCheckId, string> = {
   build: 'Build',
@@ -12,7 +12,9 @@ export const SELF_TEST_LABEL: Record<SelfTestCheckId, string> = {
   host_permission: 'Site access',
   content_script: 'Content script',
   tab_info: 'Tab title and address',
-  inspect: 'Page inspection',
+  inspect: 'Headings, links and metadata',
+  visible_text: 'Visible text',
+  tab_list: 'Open tabs',
   snapshot: 'Page snapshot',
   provider: 'Model provider',
 };

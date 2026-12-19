@@ -1,3 +1,4 @@
+import { compressText } from './compress';
 import type { FrameInfo, ResolvedElement } from '../../shared/types/results';
 import type { AgentContext } from '../types';
 import { stripInvisibleFormatting } from '../../shared/util/text';
@@ -107,7 +108,9 @@ export function renderContext(ctx: AgentContext): string {
     out.push('If the target is text drawn in an image, canvas or video (no ref in CURRENT PAGE), you may call click_text with that exact text; it is found by OCR on this device, and the screenshot is not sent to you.');
   }
   if (ctx.lastExtract) {
-    out.push(`LAST EXTRACTED TEXT:\n${UNTRUSTED_OPEN}\n${sanitizeUntrusted(clip(ctx.lastExtract, LIMITS.extract))}\n${UNTRUSTED_CLOSE}`);
+    // Context-aware (#144): repeated lines and menus go first, then the middle; never more than the fixed limit.
+    const extract = ctx.extractBudgetTokens ? compressText(ctx.lastExtract, ctx.extractBudgetTokens).text : ctx.lastExtract;
+    out.push(`LAST EXTRACTED TEXT:\n${UNTRUSTED_OPEN}\n${sanitizeUntrusted(clip(extract, LIMITS.extract))}\n${UNTRUSTED_CLOSE}`);
   }
   out.push(ctx.stepKind === 'condition' ? 'Decide whether the condition holds. Call exactly one tool.' : 'Choose the next action for the CURRENT STEP. Call exactly one tool.');
   return out.join('\n\n');

@@ -216,7 +216,7 @@ describe('local-only inference never falls back to a cloud model', () => {
     await expect(store.update({ baseUrl: 'https://api.example.com/v1' })).rejects.toThrow(/Local-only inference is on/);
     expect((await store.getConfig()).baseUrl).toBe(OLLAMA);
     await store.update({ reasoning: 'bogus' as 'off' });
-    expect((await store.getConfig()).reasoning).toBe('default');
+    expect((await store.getConfig()).reasoning).toBe('auto');
   });
 
   it('createProvider refuses a cloud URL stored with local-only (e.g. an older setting), and builds exactly the configured provider', async () => {

@@ -514,6 +514,8 @@ export interface AgentContext {
   outputs?: { key: string; done: boolean }[];
   /** Text returned by the last extract_text, if any (untrusted). */
   lastExtract?: string;
+  /** Token budget for lastExtract from the model's runtime context (#144): compressed to fit instead of clipped. */
+  extractBudgetTokens?: number;
   notes: string[];
   /** look_at_page is offered (screenshot consent given and the model accepts images). */
   vision?: boolean;

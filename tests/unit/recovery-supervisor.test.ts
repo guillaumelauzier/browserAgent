@@ -147,10 +147,10 @@ describe('provider escalation (M8)', () => {
     expect(providerEscalation(new AgentError('MODEL_ERROR', 'HTTP 404', false, { reason: 'http', status: 404 }), ollama).message).toContain('ollama pull qwen2.5:7b');
     expect(providerEscalation(new AgentError('MODEL_ERROR', 'timed out', true, { reason: 'timeout' }), ollama).message).toMatch(/Ollama did not answer in time.*Timeouts/);
     const first = { limit: 'first_token' as const, limitMs: 30_000, elapsedMs: 30_000, streamed: true, reasoningChars: 0, contentChars: 0, toolCallChars: 0 };
-    expect(providerEscalation(new AgentError('MODEL_ERROR', 'No answer', true, { reason: 'timeout', timeout: first }), ollama).message).toMatch(/Nothing arrived within 30 s.*loading or reading the prompt.*ollama ps/);
+    expect(providerEscalation(new AgentError('MODEL_ERROR', 'No answer', true, { reason: 'timeout', timeout: first }), ollama).message).toMatch(/still loading or reading the prompt.*ollama ps.*first-token limit/);
     const long = { ...first, limit: 'total' as const, limitMs: 60_000, elapsedMs: 60_000, firstTokenMs: 2_000, reasoningChars: 9_000 };
-    expect(providerEscalation(new AgentError('MODEL_ERROR', 'timed out', true, { reason: 'timeout', timeout: long }), ollama).message).toMatch(/still arriving \(9,000 characters of reasoning, 0 of answer\)/);
-    expect(providerEscalation(new AgentError('MODEL_ERROR', 'timed out', true, { reason: 'timeout', timeout: { ...first, limit: 'total' as const, streamed: false } }), ollama).message).toMatch(/not streamed/);
+    expect(providerEscalation(new AgentError('MODEL_ERROR', 'timed out', true, { reason: 'timeout', timeout: long }), ollama).message).toMatch(/answer was still arriving.*Reasoning: Auto or Off/);
+    expect(providerEscalation(new AgentError('MODEL_ERROR', 'timed out', true, { reason: 'timeout', timeout: { ...first, limit: 'total' as const, streamed: false } }), ollama).message).toMatch(/Stream answers/);
     expect(providerEscalation(new AgentError('MODEL_ERROR', 'bad', true, { reason: 'invalid_output' }), { kind: 'llamacpp' as const, model: 'm' }).message).toMatch(/not proof that the model lacks tool calling.*Test tool calling/);
     expect(providerEscalation(new AgentError('MODEL_ERROR', 'HTTP 401', false, { reason: 'http', status: 401 })).message).toMatch(/API key.*paused/);
   });

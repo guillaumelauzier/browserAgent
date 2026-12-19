@@ -9,12 +9,13 @@ import { ActionSelector } from '../selector/ActionSelector';
 import { RecoverySupervisor, providerEscalation, type ElementLookup } from '../recovery/RecoverySupervisor';
 import { detectLocalProvider } from '../providers/localProviders';
 import { isReasoningBudget } from '../providers/requestPolicy';
+import { DEFAULT_CONTEXT_TOKENS, fitInspection, promptBudget } from '../context/compress';
 import { ResultVerifier } from '../verification/ResultVerifier';
 import { TaskInterpreter } from '../interpreter/TaskInterpreter';
 import { TaskPlanner, outlinePlan } from '../planner/TaskPlanner';
 import { PAGE_ANSWER_SYSTEM, SUMMARY_SYSTEM } from '../prompts';
 import { requestText } from '../llm';
-import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, sanitizeUntrusted } from '../context/ContextManager';
+import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, renderContext, sanitizeUntrusted } from '../context/ContextManager';
 import { READ_ONLY_ACTION_TYPES, isIdempotent } from '../tools/browserTools';
 import { compactReadOnlyPlan, formatFastPathAnswer, isReadOnlyPageInstruction, renderInspection } from '../readOnly';
 import { decideScope, hostOf, isReadScope, sameDocument } from '../scope';
@@ -179,11 +180,22 @@ export class ExecutionOrchestrator {
     if (!instruction) throw new AgentError('INVALID_ACTION', 'Instruction is empty.');
     if (instruction.length > 8_000) throw new AgentError('INVALID_ACTION', 'Instruction is too long (max 8000 characters).');
     const settings = await this.d.getSettings();
-    if (!settings.privacy.allowExternalModelText) {
-      throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy) to use the agent.');
+    // The task's authorization boundary, from the user's own words and the tab it starts on (#144); fixed from now on.
+    // A simple read of the current page or the tabs is never delegated: it needs no coordinator and no model.
+    const startTab = input.tabId !== undefined ? await this.d.getTab(input.tabId).catch(() => undefined) : undefined;
+    const tabFacts = startTab && input.tabId !== undefined ? { tab: { id: input.tabId, url: startTab.url, title: startTab.title } } : {};
+    const delegating = settings.agent.delegation?.enabled === true && !!this.d.delegation;
+    let scope = decideScope({ instruction, ...tabFacts });
+    if (scope.mode !== 'page_read' && delegating) scope = decideScope({ instruction, ...tabFacts, embedded: true });
+    // Formatted page reads never reach the model (#144): they need neither the consent to send page content nor a provider.
+    const usesModel = !(scope.mode === 'page_read' && scope.answer === 'format');
+    if (usesModel) {
+      if (!settings.privacy.allowExternalModelText) {
+        throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy) to use the agent.');
+      }
+      await this.d.getProvider(); // throws PROVIDER_NOT_CONFIGURED early
+      await this.d.preflight?.(); // a local server that cannot serve the task: advice now, not halfway through
     }
-    await this.d.getProvider(); // throws PROVIDER_NOT_CONFIGURED early
-    await this.d.preflight?.(); // a local server that cannot serve the task: advice now, not halfway through
     if (this.handles.size) throw new AgentError('INVALID_STATE', 'Another task is running. Pause or stop it first.');
     const busy = this.d.browserBusy?.();
     if (busy) throw new AgentError('INVALID_STATE', busy);
@@ -207,14 +219,12 @@ export class ExecutionOrchestrator {
       task.ownedTabs = [input.tabId];
     }
     task.build = BUILD_INFO.commit;
-    // The task's authorization boundary, from the user's own words and the tab it starts on (#144); fixed from now on.
-    const startTab = input.tabId !== undefined ? await this.d.getTab(input.tabId).catch(() => undefined) : undefined;
-    task.scope = decideScope({ instruction, ...(startTab && input.tabId !== undefined && { tab: { id: input.tabId, url: startTab.url, title: startTab.title } }), embedded: settings.agent.delegation?.enabled === true && !!this.d.delegation });
+    task.scope = scope;
     task.log.push({ at: t, kind: 'info', text: `${SCOPE_TEXT[task.scope.mode]} (build ${BUILD_INFO.commit.slice(0, 12)})` });
     // #135: an explicit memory project replaces the site of the first page (used only while memory is enabled).
     if (memoryProjectId) task.memoryProjectId = memoryProjectId;
     // M10 gate 4: with delegation on, a new task is a coordinator (ADR-014 D1).
-    if (settings.agent.delegation?.enabled === true && this.d.delegation) task.delegation = { treeId: task.id, role: 'coordinator' };
+    if (delegating && scope.mode !== 'page_read') task.delegation = { treeId: task.id, role: 'coordinator' };
     await this.save(task);
     this.launch(task.id);
     return task;
@@ -517,7 +527,10 @@ export class ExecutionOrchestrator {
     let task = await this.load(id);
     try {
       // Every model request is counted, timed and shown as the task's stage as it happens (#144).
-      const provider = this.instrument(() => task, await this.d.getProvider(), h);
+      // The provider is built on the first model request: a formatted page read never needs one (#144).
+      let inner: Promise<ModelProvider> | undefined;
+      const lazy: ModelProvider = { complete: async (r) => (await (inner ??= this.d.getProvider())).complete(r) };
+      const provider = this.instrument(() => task, lazy, h);
       // Correction rounds of one request (the model called no tool or a bad one) are retries.
       const onCall = (round?: number) => {
         if (round) metricsOf(task).model.retries++;
@@ -645,8 +658,10 @@ export class ExecutionOrchestrator {
         const local = cfg ? detectLocalProvider(cfg.baseUrl) : undefined;
         const { classification, message } = providerEscalation(err, cfg && { ...cfg, ...(local && { kind: local.kind }) });
         task.status = 'paused';
-        task.error = message;
-        this.addLog(task, 'error', `[${classification.class}] ${message}`);
+        // Which request failed (#144): "interpreting the instruction", "answering from the page read", a decision…
+        const during = err instanceof AgentError && err.code === 'MODEL_ERROR' && h.purpose ? `While ${h.purpose.label}: ` : '';
+        task.error = `${during}${message}`;
+        this.addLog(task, 'error', `[${classification.class}] ${task.error}`);
       } else {
         task.status = 'failed';
         task.error = err instanceof Error ? err.message : String(err);
@@ -1253,7 +1268,13 @@ export class ExecutionOrchestrator {
 
   /** The answer to a question or summary about the page, written by the model from the read only, with no tools (#144). */
   private async answerFromPage(task: TaskRecord, provider: ModelProvider, signal: AbortSignal): Promise<string> {
-    const rendered = typeof task.variables.__page_rendered === 'string' ? task.variables.__page_rendered : '';
+    // Context-aware (#144): the read is compressed to the model's runtime context instead of being cut by the server.
+    const contextTokens = await this.d.runtimeContext?.().catch(() => undefined);
+    const budget = promptBudget({ ...(contextTokens && { contextTokens }), maxOutputTokens: 800, fixedText: `${PAGE_ANSWER_SYSTEM}\n${task.instruction}` });
+    const read = task.variables.__page as PageInspection | undefined;
+    const fitted = read ? fitInspection(read, budget) : undefined;
+    if (fitted?.omittedChars) this.addLog(task, 'info', `The page read was compressed to fit the model's ${contextTokens ?? DEFAULT_CONTEXT_TOKENS}-token context (${fitted.omittedChars.toLocaleString('en')} characters left out: ${fitted.steps.join(', ')}).`);
+    const rendered = fitted ? renderInspection(fitted.inspection) : '';
     const tabs = Array.isArray(task.variables.__tabs) ? formatFastPathAnswer('tabs', task.variables.__tabs as TabInfo[]) : '';
     const page = [tabs, rendered].filter(Boolean).join('\n\n');
     const content = [
@@ -1515,7 +1536,12 @@ export class ExecutionOrchestrator {
       history: task.log.filter((e) => e.kind !== 'plan' && e.kind !== 'summary').slice(-14).map(historyLine),
       notes,
     };
-    if (lastExtract !== undefined) ctx.lastExtract = lastExtract;
+    if (lastExtract !== undefined) {
+      // A small local context (Ollama's default is 4,096 tokens) gets a compressed read, not a cut one (#144).
+      const contextTokens = await this.d.runtimeContext?.().catch(() => undefined);
+      ctx.extractBudgetTokens = promptBudget({ ...(contextTokens && { contextTokens }), maxOutputTokens: 1_024, fixedText: `${READ_DECISION_OVERHEAD}${renderContext(ctx)}`, ceilingTokens: 1_700 });
+      ctx.lastExtract = lastExtract;
+    }
     if (task.spec?.outputs?.length) ctx.outputs = task.spec.outputs.map((key) => ({ key, done: task.variables[key] !== undefined && task.variables[key] !== null && task.variables[key] !== '' }));
     // Observing is not an "action" for budgets or stats.
     const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: 200 }));
@@ -1626,6 +1652,9 @@ export function describeProgress(p: InferenceProgress): string {
   if (p.phase === 'reasoning') return `reasoning, ${n(p.reasoningChars)} characters so far`;
   return `answering, ${n(p.contentChars + p.toolCallChars)} characters so far${p.reasoningChars ? ` after ${n(p.reasoningChars)} of reasoning` : ''}`;
 }
+
+/** The system prompt and tool definitions of a decision, roughly (they are not part of the rendered context). */
+const READ_DECISION_OVERHEAD = ' '.repeat(6_000);
 
 export const SCOPE_TEXT: Record<NonNullable<TaskRecord['scope']>['mode'], string> = {
   page_read: 'Scope: read the current page only (nothing is clicked, typed, submitted or navigated).',

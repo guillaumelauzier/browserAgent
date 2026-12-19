@@ -111,7 +111,7 @@ describe('ProviderStore', () => {
     const v = await store.update({ baseUrl: 'https://llm.test/v1///', model: ' m ', apiKey: 'sk-abcdef1234', timeoutMs: 1 });
     expect(v).toMatchObject({ baseUrl: 'https://llm.test/v1', model: 'm', configured: true, hasApiKey: true, apiKeyHint: '••••1234', timeoutMs: 5000 });
     expect(JSON.stringify(v)).not.toContain('sk-abcdef');
-    expect(await createProvider(store)).toBeInstanceOf(OpenAICompatibleProvider);
+    expect(typeof (await createProvider(store)).complete).toBe('function'); // wrapped by the per-phase request policy (#144)
 
     // Omitting the key keeps it; an empty string removes it.
     expect((await store.update({ model: 'n' })).hasApiKey).toBe(true);
