@@ -4,6 +4,7 @@ import { Badge } from './primitives';
 const NAV: { id: PageId; label: string }[] = [
   { id: 'agent', label: 'Agent' },
   { id: 'data', label: 'Data' },
+  { id: 'crm', label: 'CRM' },
   { id: 'research', label: 'Research' },
   { id: 'loop', label: 'Loop' },
   { id: 'control', label: 'Browser' },

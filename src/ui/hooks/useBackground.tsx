@@ -11,7 +11,7 @@ import { LIMITS } from '../../shared/constants';
 import { request, subscribe } from '../api/client';
 import { useActiveTab, type ActiveTabState } from './useActiveTab';
 
-export type PageId = 'agent' | 'data' | 'research' | 'loop' | 'control' | 'inspector' | 'timeline' | 'history' | 'settings';
+export type PageId = 'agent' | 'data' | 'crm' | 'research' | 'loop' | 'control' | 'inspector' | 'timeline' | 'history' | 'settings';
 
 /** Pages grouped under the "Browser" tab. */
 export const BROWSER_PAGES: PageId[] = ['control', 'inspector', 'timeline'];

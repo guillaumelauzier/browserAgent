@@ -1,0 +1,78 @@
+import { describe, expect, it } from 'vitest';
+import { COLORS, formatApplied, guardClears, planFormatting, toSheetsRequests, updateOwnership, type OwnedFormat } from '../../src/crm/formatting';
+import type { SheetCell } from '../../src/crm/types';
+
+const idx = { profileUrl: 1, email: 2, phone: 3, website: 4, reviewStatus: 5 };
+const blank = (): SheetCell[] => [{ value: 'https://www.linkedin.com/in/x' }, { value: '' }, { value: '' }, { value: '' }, { value: '' }];
+const YELLOW = { red: 1, green: 1, blue: 0 };
+
+describe('planFormatting (#76)', () => {
+  it('grey on empty contact-info cells only when no contact info was confirmed', () => {
+    const cells = blank();
+    cells[1] = { value: 'kept@example.test' };
+    const ops = planFormatting('li:x', 'no_contact_info', 4, cells, idx, []);
+    expect(ops.map((o) => [o.key, o.action, o.color, o.row, o.column])).toEqual([
+      ['phone', 'apply', 'grey', 4, 3],
+      ['website', 'apply', 'grey', 4, 4],
+    ]);
+  });
+
+  it('red on profile and status cells only when the profile is confirmed unavailable', () => {
+    const ops = planFormatting('li:x', 'profile_unavailable', 4, blank(), idx, []);
+    expect(ops.map((o) => [o.key, o.color])).toEqual([
+      ['profileUrl', 'red'],
+      ['reviewStatus', 'red'],
+    ]);
+  });
+
+  it.each(['login_wall', 'rate_limited', 'permission_error', 'transient_error'] as const)('%s never colours and never clears', (o) => {
+    const owned: OwnedFormat[] = [{ contactId: 'li:x', key: 'profileUrl', color: 'red' }];
+    expect(planFormatting('li:x', o, 4, blank(), idx, owned)).toEqual([]);
+    expect(planFormatting('li:x', undefined, 4, blank(), idx, owned)).toEqual([]);
+  });
+
+  it('successful re-verification clears only extension-owned formatting and restores the previous colour', () => {
+    const owned: OwnedFormat[] = [
+      { contactId: 'li:x', key: 'profileUrl', color: 'red', previous: YELLOW },
+      { contactId: 'li:x', key: 'reviewStatus', color: 'red' },
+      { contactId: 'li:other', key: 'email', color: 'grey' },
+    ];
+    const ops = planFormatting('li:x', 'contact_info_found', 4, blank(), idx, owned);
+    expect(ops).toEqual([
+      { contactId: 'li:x', key: 'profileUrl', row: 4, column: 1, action: 'clear', restore: YELLOW },
+      { contactId: 'li:x', key: 'reviewStatus', row: 4, column: 5, action: 'clear' },
+    ]);
+    const reqs = toSheetsRequests(ops, 9) as { repeatCell: { range: unknown; cell: unknown; fields: string } }[];
+    expect(reqs[0]!.repeatCell).toEqual({ range: { sheetId: 9, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 0, endColumnIndex: 1 }, cell: { userEnteredFormat: { backgroundColor: YELLOW } }, fields: 'userEnteredFormat.backgroundColor' });
+    expect(reqs[1]!.repeatCell.cell).toEqual({ userEnteredFormat: {} });
+  });
+
+  it('does not re-apply a colour already owned and present', () => {
+    const cells = blank();
+    cells[2] = { value: '', background: COLORS.grey };
+    cells[3] = { value: '', background: COLORS.grey };
+    const owned: OwnedFormat[] = [
+      { contactId: 'li:x', key: 'phone', color: 'grey' },
+      { contactId: 'li:x', key: 'website', color: 'grey' },
+    ];
+    expect(planFormatting('li:x', 'no_contact_info', 4, cells, idx, owned).map((o) => o.key)).toEqual(['email']);
+  });
+
+  it('leaves cells the owner recoloured alone and forgets the ownership', () => {
+    const owned: OwnedFormat[] = [{ contactId: 'li:x', key: 'profileUrl', color: 'red' }];
+    const ops = planFormatting('li:x', 'contact_info_found', 4, blank(), idx, owned);
+    const cells = blank();
+    cells[0] = { value: 'x', background: YELLOW };
+    const g = guardClears(ops, owned, () => cells);
+    expect(g.ops).toEqual([]);
+    expect(g.forget).toEqual(owned);
+  });
+
+  it('ownership records the colour that was there before', () => {
+    const op = { contactId: 'li:x', key: 'phone' as const, row: 4, column: 3, action: 'apply' as const, color: 'grey' as const };
+    expect(updateOwnership([], [op], () => YELLOW)).toEqual([{ contactId: 'li:x', key: 'phone', color: 'grey', previous: YELLOW }]);
+    expect(updateOwnership([], [op], () => ({ red: 1, green: 1, blue: 1 }))).toEqual([{ contactId: 'li:x', key: 'phone', color: 'grey' }]);
+    expect(formatApplied(op, { value: '', background: COLORS.grey })).toBe(true);
+    expect(formatApplied({ ...op, action: 'clear', color: undefined }, { value: '' })).toBe(true);
+  });
+});

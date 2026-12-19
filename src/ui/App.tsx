@@ -5,6 +5,7 @@ import { BackgroundProvider, useBackground } from './hooks/useBackground';
 import { AgentPage } from './pages/AgentPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { DataPage } from './pages/DataPage';
+import { CrmPage } from './pages/CrmPage';
 import { ResearchPage } from './pages/ResearchPage';
 import { LoopPage } from './pages/LoopPage';
 import { BrowserTabs } from './components/BrowserTabs';
@@ -22,6 +23,7 @@ function Shell() {
         <AccessBanner />
         {page === 'agent' && <AgentPage />}
         {page === 'data' && <DataPage />}
+        {page === 'crm' && <CrmPage />}
         {page === 'research' && <ResearchPage />}
         {page === 'loop' && <LoopPage />}
         {(page === 'control' || page === 'inspector' || page === 'timeline') && <BrowserTabs />}
