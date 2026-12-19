@@ -107,9 +107,12 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
     case 'loopTabsStatus': {
       const t = tabsOf(d);
       const project = (await e.view(req.projectId)).project;
-      const [tabs, prefs] = await Promise.all([t.status(project.id), t.preferences()]);
-      const [mapped] = loopSessionTabProjects([project]);
-      return { rows: mapped ? sessionTabRows(mapped, tabs) : [], prefs, gate: authorizedStartGate(project, prefs, tabs) };
+      // Picks up a committed coordinator rollover or an edited pool before reporting.
+      await t.reconcile();
+      const [tabs, prefs, all] = await Promise.all([t.status(project.id), t.preferences(), t.projects()]);
+      // A linked loop is planned from its researcher pool; otherwise the loop's own roster.
+      const mapped = all.find((x) => x.id === project.id) ?? loopSessionTabProjects([project])[0];
+      return { rows: mapped ? sessionTabRows(mapped, tabs) : [], prefs, gate: authorizedStartGate(project, prefs, tabs, mapped) };
     }
     case 'loopDriveStatus':
       return driveStatus(d);

@@ -76,7 +76,18 @@ export interface ConfiguredSessionTab {
    * a provider whose URLs do not carry one cannot be verified and is refused.
    */
   account?: string;
+  /** Registry-linked coordinator only: the active coordinator generation (#31). Display, and moves the tab on rollover. */
+  generation?: number;
+  /** Registry-linked researcher only: the owner-written role (display only, never a URL). */
+  roleText?: string;
+  /**
+   * Opening is refused for now, whatever the trigger: a coordinator rollover
+   * is capturing the new conversation and must not be raced (#31).
+   */
+  hold?: SessionTabHold;
 }
+
+export type SessionTabHold = 'rollover_in_progress';
 
 export interface SessionTabProject {
   id: string;
@@ -106,8 +117,26 @@ export interface SessionTabAssociation {
   owned: boolean;
   state: SessionTabState;
   attention?: SessionTabAttention;
+  /** Registry-linked coordinator: the generation this association is for. */
+  generation?: number;
+  /**
+   * Registry-linked coordinator: tabs that showed an earlier (now archived)
+   * generation. They are never reopened or navigated, and are closed only by
+   * an explicit owner close, and only if the extension opened them.
+   */
+  previous?: PreviousSessionTab[];
   updatedAt: number;
 }
+
+export interface PreviousSessionTab {
+  ref: string;
+  tabId: number;
+  owned: boolean;
+  generation?: number;
+}
+
+/** At most this many earlier-generation tabs are remembered per session. */
+export const MAX_PREVIOUS_TABS = 5;
 
 export const associationKey = (projectId: string, sessionId: string) => JSON.stringify([projectId, sessionId]);
 
@@ -130,7 +159,7 @@ export type SessionTabAction =
   | { kind: 'open'; projectId: string; sessionId: string; url: string; active: boolean; group?: string };
 
 export type SessionTabRejection = 'invalid_url' | 'wrong_account' | 'duplicate_session' | 'duplicate_conversation' | 'ambiguous_tabs' | 'missing_identity';
-export type SessionTabSkip = 'disabled' | 'archived' | 'needs_attention' | 'not_associated' | 'restore_off';
+export type SessionTabSkip = 'disabled' | 'archived' | 'needs_attention' | 'not_associated' | 'restore_off' | 'rollover_in_progress';
 
 export interface SessionTabPreviewRow {
   projectId: string;
@@ -141,6 +170,8 @@ export interface SessionTabPreviewRow {
   platform: LoopPlatform;
   /** Non-reversible conversation reference, safe to display and log. */
   ref: string;
+  /** Coordinator generation, for registry-linked projects. */
+  generation?: number;
   action: 'open' | 'reuse' | 'skip' | 'reject';
   reason?: SessionTabRejection | SessionTabSkip;
   tabId?: number;
@@ -157,6 +188,8 @@ export interface OpenSessionsPlan {
   requiresConfirmation: boolean;
   /** Project id → name, for the projects whose new tabs are grouped. */
   groups: Record<string, string>;
+  /** For the owner, when the plan is ok but some session was held back (a coordinator rollover). Never a URL. */
+  notice?: string;
 }
 
 export interface OpenSessionsInput {
@@ -187,6 +220,8 @@ const REASON_TEXT: Record<SessionTabRejection, string> = {
   ambiguous_tabs: 'Several tabs show the same conversation; close the extra tabs first.',
   missing_identity: 'A session has no project or session identity.',
 };
+
+export const ROLLOVER_HOLD_TEXT = 'A coordinator rollover is in progress: the coordinator tab is not opened until the new coordinator is activated or the rollover is rolled back.';
 
 const roleOf = (s: ConfiguredSessionTab): SessionRole => s.role ?? (s.sessionId === 'coordinator' ? 'coordinator' : 'researcher');
 
@@ -236,6 +271,7 @@ export function planOpenSessions(input: OpenSessionsInput): OpenSessionsPlan {
   let firstRejection: SessionTabRejection | undefined;
   let newTabs = 0;
   let focused = false;
+  let held = false;
 
   for (const p of input.projects) {
     for (const s of p.sessions) {
@@ -248,6 +284,7 @@ export function planOpenSessions(input: OpenSessionsInput): OpenSessionsPlan {
         role: roleOf(s),
         platform: s.platform,
         ref: conversationRef(s.url),
+        ...(s.generation !== undefined && { generation: s.generation }),
         action: 'skip',
       };
       preview.push(row);
@@ -260,6 +297,12 @@ export function planOpenSessions(input: OpenSessionsInput): OpenSessionsPlan {
         row.reason = reason;
       };
 
+      if (s.hold) {
+        // Even an explicit request waits: the rollover owns the coordinator until it finishes.
+        skip(s.hold);
+        held = true;
+        continue;
+      }
       const override = explicit && single && input.includeDisabled === true;
       if (!override && (!p.enabled || !s.enabled)) {
         skip('disabled');
@@ -337,11 +380,12 @@ export function planOpenSessions(input: OpenSessionsInput): OpenSessionsPlan {
     }
   }
 
+  if (held && single && actions.length === 0 && !firstRejection) return { ok: false, reason: ROLLOVER_HOLD_TEXT, actions: [], preview, newTabs: 0, requiresConfirmation: false, groups: {} };
   if (firstRejection) return { ok: false, reason: REASON_TEXT[firstRejection], actions: [], preview, newTabs: 0, requiresConfirmation: false, groups: {} };
   if (newTabs > limits.maxPerBatch) {
     return { ok: false, reason: `Opening ${newTabs} tabs at once exceeds the limit of ${limits.maxPerBatch}. Open one project at a time.`, actions: [], preview, newTabs, requiresConfirmation: false, groups: {} };
   }
-  return { ok: true, actions, preview, newTabs, requiresConfirmation: newTabs > limits.confirmAbove, groups };
+  return { ok: true, actions, preview, newTabs, requiresConfirmation: newTabs > limits.confirmAbove, groups, ...(held && { notice: ROLLOVER_HOLD_TEXT }) };
 }
 
 export type SessionTabPlan = { ok: true; actions: SessionTabAction[] } | { ok: false; reason: string };

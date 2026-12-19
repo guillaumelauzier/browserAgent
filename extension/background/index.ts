@@ -49,7 +49,8 @@ import { IndexedDbRolloverStore, RolloverManager } from '../../src/research/orch
 import { IndexedDbSchedulerStateStore } from '../../src/research/orchestration/scheduler';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
-import { SessionTabService, loopSessionTabProjects, type TabGroupsPort } from '../../src/research/loop/sessionTabs';
+import { SessionTabService, type TabGroupsPort } from '../../src/research/loop/sessionTabs';
+import { sessionTabProjectsFor } from '../../src/research/loop/sessionTabPool';
 import { checkDomain } from '../../src/security/policy/SecurityPolicy';
 import { DrivePublicationVerifier } from '../../src/research/loop/DriveVerifier';
 import { startKeepAlive } from '../../src/agent/orchestrator/keepAlive';
@@ -253,6 +254,8 @@ const driveEndpoints = E2E ? { drive: 'http://127.0.0.1:4173/mock-google/drive/v
 const loopRepo = new IndexedDbLoopRepository(getDb);
 /** Expanded orchestration project registry (#28): local IndexedDB only (#44). */
 const registryStore = new IndexedDbRegistryStore(getDb);
+/** Coordinator rollover (#31): shared by the engine (dispatch freeze) and session tabs (coordinator tab held). */
+const rolloverManager = new RolloverManager({ intents: new IndexedDbRolloverStore(getDb), registry: registryStore, now: () => Date.now() });
 let loopTimer: ReturnType<typeof setTimeout> | undefined;
 let stopKeepAlive: (() => void) | undefined;
 const loopChat = new BrowserChatDriver({ tabs, navigation, content, getDomainPolicy: async () => (await settings.get()).domainPolicy });
@@ -278,7 +281,8 @@ const sessionTabs = new SessionTabService({
   inspect: (tabId, platform) => loopChat.inspect(tabId, platform),
   ...(tabGroups && { groups: tabGroups }),
   store: chrome.storage.local,
-  listProjects: async () => loopSessionTabProjects(await loopRepo.listProjects()),
+  // Linked loops read their researcher pool (active coordinator generation, every researcher) from the registry on every plan.
+  listProjects: async () => sessionTabProjectsFor(await loopRepo.listProjects(), { registry: registryStore, rollover: rolloverManager }),
 });
 const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   repo: loopRepo,
@@ -295,7 +299,7 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
     leases: new IndexedDbLeaseStore(getDb),
     drive: new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] }),
     sheets,
-    rollover: new RolloverManager({ intents: new IndexedDbRolloverStore(getDb), registry: registryStore, now: () => Date.now() }),
+    rollover: rolloverManager,
     prompts: new PromptLibrary(new IndexedDbPromptStore(getDb)),
     // One holder for this extension: the fencing token, persisted with each assignment, is what survives worker restarts.
     holder: 'research-loop-engine',
