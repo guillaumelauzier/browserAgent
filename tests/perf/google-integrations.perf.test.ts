@@ -2,8 +2,9 @@
  * Google integrations benchmark (#174 performance programme, #5 Session 03):
  * Google Drive delivery verification, the Master Register gate, CRM sync to
  * Google Sheets, multi-project Drive polling and local storage, measured on the
- * real DriveClient, SheetsClient, deliveryReceipt, registerGate, CrmSyncEngine
- * and IndexedDB/CRM stores, with fake fetch and synthetic ids only.
+ * real DriveClient and SheetsClient (behind the production read ports of
+ * src/research/verification/drivePorts.ts for research), deliveryReceipt,
+ * registerGate, CrmSyncEngine and IndexedDB/CRM stores, with fake fetch and synthetic ids only.
  *
  * SYNTHETIC, Linux container, FAKE FETCH, MODELLED latency. Every request is
  * answered by an in-memory fake; nothing reaches Google. "modelledSerialMs" is
@@ -34,6 +35,7 @@ import { DEFAULT_SCHEMA } from '../../src/crm/schema';
 import { openDatabase } from '../../src/storage/indexeddb/db';
 import { IndexedDbAuditLog } from '../../src/security/audit/AuditLog';
 import { IndexedDbLoopRepository } from '../../src/research/loop/LoopRepository';
+import { createDriveReadPort, createSheetsReadPort } from '../../src/research/verification/drivePorts';
 import { checkBudgets, formatBudgetReport, parseBudgets, type BenchRow } from './googleBudgets';
 
 export const MODE = 'synthetic, Linux container, fake fetch, modelled latency';
@@ -143,8 +145,9 @@ class FakeDrive {
     };
   }
 }
+/** The production read port (#199 drivePorts) over the real DriveClient, as the loop engine wires it. */
 const driveClient = (d: FakeDrive, c: Counter, realSleep = false) =>
-  new DriveClient(tokenSource(c), d.fetch(c, realSleep), { drive: 'https://drive.example.test/drive/v3', upload: 'https://drive.example.test/upload' }, { sleep: async () => undefined });
+  createDriveReadPort(new DriveClient(tokenSource(c), d.fetch(c, realSleep), { drive: 'https://drive.example.test/drive/v3', upload: 'https://drive.example.test/upload' }, { sleep: async () => undefined }));
 
 /* ------------------------------------------------------------------ */
 /* Fake Sheets v4 (values.get, spreadsheets.get, batchUpdate)          */
@@ -326,7 +329,7 @@ describe(`Google integrations benchmark (${MODE})`, () => {
         receipts,
         requireContentVerification: true,
         drive: { registerSpreadsheetId: 'SyntheticRegister0000', registerRange: 'Register!A1:G501', libraryFolderIds },
-        sheets: sheetsClient(sheet, c),
+        sheets: createSheetsReadPort(sheetsClient(sheet, c)),
         drivePort: driveClient(d, c),
       });
       expect(gate.open).toBe(true);

@@ -109,7 +109,7 @@ An **independent oracle** is evidence produced outside the code under test: a fa
 
 None of these numbers is a live, Google or Apple silicon measurement.
 
-**Baseline on `main` @ `6f04c30`** (the same counts as the read-only audit on `3adb1c6`):
+**Baseline on `main` @ `6f04c30`.** The counts are unchanged after merging `6a2186e` (#199 read ports, #200), and identical to the read-only audit on `3adb1c6`. Research reads go through the production `createDriveReadPort` / `createSheetsReadPort` from #199:
 
 | Scenario | Requests | By kind | Rows read | Modelled | Notes |
 |---|---|---|---|---|---|
