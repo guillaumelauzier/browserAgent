@@ -49,7 +49,7 @@ import { checkLoopConversationUrl, sameConversation } from './identity';
 import { localRolloverManager, loopAsRegistryProject } from './localRollover';
 import type { LoopRepository } from './LoopRepository';
 import { legacyRegistry, legacyRoster, requiredLegacyAgents } from './legacyPool';
-import { briefing, masterPromptVersion, resolvedForBarrier, type LoopOrchestrationDeps } from './orchestrationLink';
+import { briefing, masterPromptVersion, pinnedPromptVersion, promptPin, resolvedForBarrier, type LoopOrchestrationDeps } from './orchestrationLink';
 import { handoffPrompt } from './protocol';
 import type { ChatTurn, LoopEventLevel, LoopProject, LoopProjectDetail, TurnState } from './types';
 
@@ -265,10 +265,11 @@ export class LoopRollover {
       const rp = await s.registry.get(s.projectId);
       const problem = rolloverStartProblem({ ...detail, project: p }, rp, !!rp && (await s.manager.isFrozen(rp.id)));
       if (problem) throw new AgentError('INVALID_STATE', problem);
-      const promptVersionId = s.local ? undefined : (await this.d.prompts?.resolve(rp!.id))?.id;
+      // The new generation is pinned to the then-active master prompt version (#30).
+      const pin = s.local ? {} : promptPin(await masterPromptVersion({ prompts: this.d.prompts }, rp!.id, this.now()));
       const proposed = p.orchestration ? !!p.orchestration.rolloverProposal : !!p.coordinatorProposal;
       const carry = s.local ? legacyCarryOf(detail) : { pending: pendingWorkOf(detail), waves: waveCountersOf(detail) };
-      const i = await this.guard(() => s.manager.begin(rp!.id, proposed ? 'context_exhausted' : 'owner_request', { ...carry, ...(promptVersionId && { promptVersionId }) }));
+      const i = await this.guard(() => s.manager.begin(rp!.id, proposed ? 'context_exhausted' : 'owner_request', { ...carry, ...pin }));
       await io.event(
         p,
         'warning',
@@ -305,7 +306,7 @@ export class LoopRollover {
         text = `${handoffPrompt(p.config)}\n\n${briefing(version, derived, legacyRoster(p, 'handoff', now), intent.pending)}`;
       } else {
         const now = this.now();
-        const version = await masterPromptVersion({ prompts: this.d.prompts }, rp.id, now);
+        const version = await pinnedPromptVersion({ prompts: this.d.prompts }, rp.id, intent.promptVersionId, now);
         text = briefing(version, rp, snapshotRoster(rp, 'handoff', now), intent.pending);
       }
       await this.guard(() => s.manager.prepareHandoff(intent.id, text));

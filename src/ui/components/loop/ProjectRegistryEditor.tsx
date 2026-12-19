@@ -2,22 +2,29 @@ import { useCallback, useEffect, useState } from 'react';
 import {
   EXPORT_WARNING,
   draftFromProject,
-  emptyDraft,
   exportDraftJson,
   importDraftJson,
+  newProjectDraft,
   newRow,
   type DraftPreview,
   type DraftRow,
   type ProjectDraft,
 } from '../../../research/orchestration/configDraft';
 import type { RegistryProject, ResearcherProvider } from '../../../research/orchestration/registry';
+
+const LINK_PLACEHOLDER: Record<ResearcherProvider, string> = {
+  perplexity: 'https://www.perplexity.ai/search/…',
+  gemini: 'https://gemini.google.com/app/…',
+};
 import type { LoopProject } from '../../../research/loop/types';
 import { request } from '../../api/client';
 import { Badge, Button, Card, Field, Input, Select, TextArea } from '../primitives';
 import { errText } from '../research/labels';
 
 /**
- * Side-panel editor for expanded research projects (#29): any number of
+ * Side-panel editor for expanded research projects (#29): a new project
+ * starts with four Perplexity and four Gemini rows with empty links (one
+ * coordinator plus eight researchers), and any number of
  * Perplexity and Gemini researchers with stable IDs, roles, priorities,
  * required flags and conversation links, plus Drive and register mappings.
  * Changes are previewed as a roster diff and saved in one compare-and-set
@@ -113,7 +120,7 @@ export function ProjectRegistryEditor({ loops, onClose }: { loops: LoopProject[]
           ))}
         </ul>
         <div className="row gap">
-          <Button size="sm" variant="primary" onClick={() => edit(emptyDraft())}>
+          <Button size="sm" variant="primary" onClick={() => edit(newProjectDraft())}>
             New project
           </Button>
           {loops.length > 0 && (
@@ -140,7 +147,7 @@ export function ProjectRegistryEditor({ loops, onClose }: { loops: LoopProject[]
         <TextArea rows={2} value={draft.description} onChange={(e) => change({ description: e.target.value })} />
       </Field>
       <Field label="ChatGPT coordinator conversation" hint={draft.projectId ? 'Replacing the coordinator is a handover, not an edit.' : 'An existing conversation link (https://chatgpt.com/c/…).'}>
-        <Input value={draft.coordinatorUrl} disabled={!!draft.projectId} onChange={(e) => change({ coordinatorUrl: e.target.value })} />
+        <Input value={draft.coordinatorUrl} placeholder="https://chatgpt.com/c/…" disabled={!!draft.projectId} onChange={(e) => change({ coordinatorUrl: e.target.value })} />
       </Field>
       <Field label="Google Drive folder">
         <Input value={draft.driveFolder} onChange={(e) => change({ driveFolder: e.target.value })} />
@@ -155,6 +162,11 @@ export function ProjectRegistryEditor({ loops, onClose }: { loops: LoopProject[]
       </div>
 
       <h4>Researchers ({draft.rows.length})</h4>
+      {!draft.projectId && (
+        <p className="muted small" data-testid="roster-hint">
+          A new project starts with four Perplexity and four Gemini researchers. Paste each one&apos;s existing conversation link, or remove or disable the rows you do not need; you can add more at any time.
+        </p>
+      )}
       <table className="table small">
         <thead>
           <tr>
@@ -183,7 +195,7 @@ export function ProjectRegistryEditor({ loops, onClose }: { loops: LoopProject[]
                 <Input aria-label="Label" value={r.label} onChange={(e) => changeRow(i, { label: e.target.value })} />
               </td>
               <td>
-                <Input aria-label="Conversation link" value={r.conversationUrl} onChange={(e) => changeRow(i, { conversationUrl: e.target.value })} />
+                <Input aria-label="Conversation link" value={r.conversationUrl} placeholder={LINK_PLACEHOLDER[r.provider]} onChange={(e) => changeRow(i, { conversationUrl: e.target.value })} />
               </td>
               <td>
                 <Input aria-label="Role" value={r.role} onChange={(e) => changeRow(i, { role: e.target.value })} />
