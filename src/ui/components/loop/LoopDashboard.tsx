@@ -361,7 +361,7 @@ function TurnLine({ turn }: { turn: ChatTurn }) {
     failed: 'Failed',
     blocked: 'Needs you',
   };
-  const kind: Record<ChatTurn['kind'], string> = { init: 'Setup message', next: '"Next"', correction: 'Correction request', research: 'Research prompt', publication_followup: 'Publication request', check: 'Check' };
+  const kind: Record<ChatTurn['kind'], string> = { init: 'Setup message', next: '"Next"', correction: 'Correction request', research: 'Research prompt', publication_followup: 'Publication request', check: 'Check', receipts: 'Verified receipts' };
   return (
     <div>
       <span className="strong">{kind[turn.kind]}</span>: {label[turn.state]}

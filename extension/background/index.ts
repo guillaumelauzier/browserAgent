@@ -39,6 +39,10 @@ import { ReportPublisher } from '../../src/research/ReportPublisher';
 import { IndexedDbLoopRepository } from '../../src/research/loop/LoopRepository';
 import { redactPrivate } from '../../src/shared/privacy/redaction';
 import { IndexedDbRegistryStore } from '../../src/research/orchestration/RegistryStore';
+import { IndexedDbLeaseStore } from '../../src/research/orchestration/leases';
+import { IndexedDbPromptStore, PromptLibrary } from '../../src/research/orchestration/promptLibrary';
+import { IndexedDbRolloverStore, RolloverManager } from '../../src/research/orchestration/rollover';
+import { IndexedDbSchedulerStateStore } from '../../src/research/orchestration/scheduler';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
 import { SessionTabService, loopSessionTabProjects, type TabGroupsPort } from '../../src/research/loop/sessionTabs';
@@ -238,6 +242,18 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   sessionTabs: { afterSave: (id, choice) => sessionTabs.afterSave(id, choice), reconcile: () => sessionTabs.reconcile() },
   // Read-only Drive access: metadata to find and check documents, text only if content checks are on.
   verifier: new DrivePublicationVerifier(new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveMetadata] }), new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] })),
+  // Researcher pools, only for loops the owner links to a registry project. Drive and the register are read-only here.
+  orchestration: {
+    registry: registryStore,
+    scheduler: { store: new IndexedDbSchedulerStateStore(getDb) },
+    leases: new IndexedDbLeaseStore(getDb),
+    drive: new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] }),
+    sheets,
+    rollover: new RolloverManager({ intents: new IndexedDbRolloverStore(getDb), registry: registryStore, now: () => Date.now() }),
+    prompts: new PromptLibrary(new IndexedDbPromptStore(getDb)),
+    // One holder for this extension: the fencing token, persisted with each assignment, is what survives worker restarts.
+    holder: 'research-loop-engine',
+  },
   emit: (project) => {
     hub.emit({ type: 'loop', project });
     void updateLoopBadge();

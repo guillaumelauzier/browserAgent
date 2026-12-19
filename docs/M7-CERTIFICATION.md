@@ -41,6 +41,18 @@ The coordinator, the researchers, Drive and Sheets are simulated: `orchestration
 | Oracle negative control | Duplicate and concurrent dispatches are detected |
 | Delivery and register gate | All published + exact register rows → gate open. False "published" claims, wrong folder and stale files → no receipt, gate closed. Missing, duplicate or conflicting register rows, or access denied → gate closed |
 
+The real `ResearchLoopEngine` with a linked pool (`tests/integration/research-loop-pool.test.ts`, fake chat pages, Drive and register):
+
+| Scenario | Assertion |
+|---|---|
+| Full wave, then completion | "Next" carries the briefing (IDs, no URLs) and a nonce; one prompt per researcher conversation; content-checked receipts; IDs-only receipts to the coordinator; gate opens; leases and scheduler slots released; no second briefing |
+| Register not updated | Phase `reconciling`, "Next" refused; after the owner fixes the register, resume re-checks and the round completes |
+| Lease taken over before the send | Nothing is typed into that conversation; it is sent once the conversation is free, with a fresh token |
+| Rollover in progress | "Next" is held and nothing reaches the coordinator; after rollback it is sent |
+| Reply without the nonce | v2 correction request; nothing dispatched until a valid reply |
+| Optional researcher fails | The wave completes; the failure is listed as not delivered and is not recorded in the register |
+| Link refusals; stop | Missing pool or register refused; no unlink mid-wave; stop releases leases and scheduler slots |
+
 ## Live certification runbook (owner-authorized only)
 
 Not executed. Before running it, the owner must approve all of the following, and the results must be recorded in issue #42:

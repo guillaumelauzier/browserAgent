@@ -129,6 +129,8 @@ export type UiRequest =
   | { type: 'loopResume'; id: string }
   | { type: 'loopStop'; id: string }
   | { type: 'loopRequestNext'; id: string }
+  /** Opt-in researcher pool: link the loop to a registry project, or unlink it with null. */
+  | { type: 'loopLinkRegistry'; id: string; registryProjectId: string | null }
   | { type: 'loopRetryCoordinator'; id: string; confirmDuplicate?: boolean }
   | { type: 'loopRetryAgent'; id: string; agent: LoopAgent; confirmDuplicate?: boolean }
   | { type: 'loopResolveUncertain'; turnId: string; sent: boolean }
@@ -247,6 +249,7 @@ export interface UiResponseMap {
   loopResume: LoopProject;
   loopStop: LoopProject;
   loopRequestNext: LoopProject;
+  loopLinkRegistry: LoopProject;
   loopRetryCoordinator: LoopProject;
   loopRetryAgent: LoopProject;
   loopResolveUncertain: LoopProject;

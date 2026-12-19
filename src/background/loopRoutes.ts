@@ -68,6 +68,8 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
       return e.stop(req.id);
     case 'loopRequestNext':
       return e.requestNext(req.id);
+    case 'loopLinkRegistry':
+      return e.linkRegistry(req.id, req.registryProjectId);
     case 'loopRetryCoordinator':
       return e.retryCoordinator(req.id, { confirmDuplicate: req.confirmDuplicate === true });
     case 'loopRetryAgent':
