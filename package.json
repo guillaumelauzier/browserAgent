@@ -13,7 +13,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "npm run build:e2e && playwright test --trace off",
-    "scan:private": "node scripts/scan-private-data.mjs"
+    "scan:private": "node scripts/scan-private-data.mjs",
+    "audit:repo-security": "node scripts/audit-repo-security.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",
