@@ -23,7 +23,7 @@ import type { AuditEntry } from '../../shared/types/messages';
 import type { MemoryStore } from '../../storage/memory/MemoryStore';
 import { MEMORY_LIMITS } from '../../storage/memory/records';
 import type { RetentionPolicy } from '../../storage/memory/types';
-import { remaining } from './budget';
+import { remaining, totalSpent } from './budget';
 import { toNewMemoryRecord, type ChildFailureDisposition, type DelegatedResult, type ReportedFailure } from './childOutcomes';
 import { ADR014_LEASE_TTL_MS, ADR014_SIMULATION_OPTIONS, READ_TOOLS, WRITE_TOOLS, adr014Roles, adr014RootGrant, type TaskScope } from './defaults';
 import { DurableDelegation, type DelegationLogStore } from './durableLog';
@@ -96,7 +96,18 @@ export type ChildSettlement =
 export interface DelegationView {
   treeId: string;
   now: number;
-  agents: Array<Pick<AgentNode, 'id' | 'parentId' | 'roleId' | 'depth' | 'status' | 'task' | 'reason'> & { remaining: Budget; grant: CapabilityGrant }>;
+  agents: Array<
+    Pick<AgentNode, 'id' | 'parentId' | 'roleId' | 'depth' | 'status' | 'task' | 'reason'> & {
+      remaining: Budget;
+      grant: CapabilityGrant;
+      /** Budget granted when the agent was created (gate 5 shows used/remaining against it). */
+      granted: Budget;
+      /** Charged to the ledger by the agent and its finished subtree. */
+      spent: Budget;
+      /** Reserved for its unfinished children. */
+      reserved: Budget;
+    }
+  >;
   leases: Lease[];
   uncertain: UncertainRecord[];
   quarantined: string[];
@@ -496,6 +507,9 @@ export class DelegationService {
           ...(a.reason !== undefined && { reason: a.reason }),
           remaining: remaining(a.budget),
           grant: structuredClone(a.grant),
+          granted: { ...a.budget.granted },
+          spent: totalSpent(a.budget),
+          reserved: { ...a.budget.reserved },
         })),
         leases: [...sim.leases.leases.values()].map((l) => ({ ...l })),
         uncertain: [...sim.uncertain.values()].map((u) => structuredClone(u)),

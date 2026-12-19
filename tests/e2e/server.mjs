@@ -134,6 +134,13 @@ function decide(body) {
     }
     return toolReply('step_done', { evidence: 'Clicked the red square; the canvas repainted around the point.' });
   }
+  if (goal.includes('DELEGATEHOLD')) {
+    // M10 gate 5: the helper waits for the user, so the panel shows a live subtree to stop.
+    if (/helper_s1_reader_/.test(last)) return toolReply('step_done', { evidence: 'The reader helper finished.' });
+    if (!tools.includes('delegate_task')) return toolReply('give_up', { reason: 'delegate_task not offered' });
+    return toolReply('delegate_task', { role: 'reader', instruction: 'HELPERHOLD: read the counter page, then wait for the user', required: false, reason: 'Reading is a separate subtask.' });
+  }
+  if (goal.includes('HELPERHOLD')) return toolReply('ask_user', { question: 'Synthetic helper question: which counter?' });
   if (goal.includes('DELEGATE')) {
     // M10 gate 4: a coordinator hands the read to a reader helper and finishes once the helper's verified value is in VALUES.
     if (/helper_s1_reader_/.test(last)) return toolReply('step_done', { evidence: 'The reader helper read the counter page; its verified result is in VALUES.' });
