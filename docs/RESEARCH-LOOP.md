@@ -534,8 +534,9 @@ check for a sign-in page or CAPTCHA.
   is the identity in `identity.ts`. A trailing slash, a query string or a
   fragment does not make it another conversation; another Gemini account
   (`/u/N/`) does. *Force new tab* works only for an owner request. Automatic opening never adds a second tab on a
-  conversation. Batches of more than 6 new tabs need the owner to confirm the
-  preview, and the hard cap is 30. Automatic triggers (save, restore) cannot
+  conversation. Batches of more than 12 new tabs need the owner to confirm the
+  preview (`SESSION_TAB_CONFIRM_ABOVE` in `SessionTabPlan.ts`, raised from 6
+  by owner decision on 2026-12-19), and the hard cap is 30. Automatic triggers (save, restore) cannot
   confirm a batch.
 * **Executor** (`SessionTabService`): it opens tabs through `TabManager` in
   the background, without making them the agent's working tab, and checks
@@ -561,7 +562,7 @@ check for a sign-in page or CAPTCHA.
   `chrome.storage.session`), because `onStartup` was not delivered in
   automated Chromium relaunched on the same profile. That marker is also
   cleared when the extension is reloaded or updated, so a restore runs then
-  too. It runs at most once per browser session. More than 6 new tabs (all
+  too. It runs at most once per browser session. More than 12 new tabs (all
   projects together) are not opened: the *Session tabs* card shows the
   warning, and the owner opens them from the preview. Restoring never starts
   research. When a
@@ -571,9 +572,17 @@ check for a sign-in page or CAPTCHA.
 * **Grouping** uses `chrome.tabs.group`, which needs no extra permission.
   Only the new tabs the extension opens for a project are grouped, one group
   per project. A tab that is reused, such as one the owner opened, is never
-  moved into the group. Groups have no title, because a title needs the
-  `tabGroups` permission, which the manifest does not request. No manifest
-  permission was added. After a restart, Chrome restores its own groups, but
+  moved into the group. The group is titled with the project's display name
+  through `chrome.tabGroups.update`, which needs the `tabGroups` permission
+  (added by owner decision on 2026-12-19; justified in
+  [Chrome Web Store readiness](CHROME-WEB-STORE.md#permission-justification)).
+  The title comes from `sessionGroupTitle` (pure, `SessionTabPlan.ts`):
+  control and bidi characters are removed, whitespace is collapsed, words
+  that look like a URL, a host, an e-mail address or a long opaque ID (such
+  as a Drive ID) are dropped, and the rest is cut to 40 characters; an empty
+  result becomes "Research". A conversation URL or private ID is never used.
+  Without `chrome.tabGroups` (an older browser, or a test double) the group
+  stays untitled and the tabs open as usual. After a restart, Chrome restores its own groups, but
   the extension does not know their new IDs. A reopened tab therefore goes
   into a new group.
 * **Preferences** are stored locally, set by the owner under *Session tabs →
@@ -585,11 +594,14 @@ check for a sign-in page or CAPTCHA.
   save* choice overrides `autoOpenOnSave`. Opening on save covers creating
   or editing a loop and saving a researcher pool (`orchSave`) that a loop is
   linked to. Linking a pool to a loop does not open tabs. The pool's Drive
-  folder is never opened as a tab: the session check reads it through the
-  Drive API. Batches of more than 6 new tabs also wait on save. With
-  1 coordinator + 4 Perplexity + 4 Gemini, that is 9 tabs, so the first save
-  needs one confirmation from the preview. A loop save shows the warning on
-  the Loop page. A pool save shows it in the *Session tabs* card.
+  folder is never opened as a tab. This is a deliberate owner decision
+  (2026-12-19), not a gap: the session check reads the folder through the
+  Drive API, and a Drive tab would add a private link to the tab strip
+  without helping the loop. Batches of more than 12 new tabs also wait on
+  save. A standard 1 coordinator + 4 Perplexity + 4 Gemini project is 9
+  tabs, so it opens on its first save without a confirmation; a larger pool
+  (for example 1 + 7 + 6) waits. A loop save shows the warning on the Loop
+  page. A pool save shows it in the *Session tabs* card.
   `startAuthorizedResearch` only shows a *Start authorized research* button.
   The button appears once every gate in `authorizedStartGate` passes: the
   project is initialised, the proposed configuration is accepted, the loop
@@ -645,7 +657,7 @@ planned from the registry instead (`sessionTabPool.ts`):
 * The dashboard shows each pool session's stable ID, its role (with the
   generation for the coordinator), its provider and a *Held* note during a
   rollover. The start gate lists a held coordinator as not ready. The bulk
-  preview still needs confirmation above 6 new tabs.
+  preview still needs confirmation above 12 new tabs.
 
 Tests: `tests/unit/session-tab-pool.test.ts` (adapter and held planner) and
 `tests/integration/session-tabs-pool.test.ts`. The integration tests cover

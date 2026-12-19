@@ -18,6 +18,7 @@ import {
   associationKey,
   normalizeSessionTabPreferences,
   planOpenSessions,
+  sessionGroupTitle,
   shouldOpenOnSave,
   type ConfiguredSessionTab,
   type OpenSessionsPlan,
@@ -32,7 +33,7 @@ import {
 } from './SessionTabPlan';
 import { LOOP_AGENTS, SESSION_LABEL, SESSION_PLATFORM, type LoopPlatform, type LoopProject, type LoopSessionKey } from './types';
 
-/** Optional tab grouping (chrome.tabs.group; a title needs chrome.tabGroups, used only when available). */
+/** Optional tab grouping (chrome.tabs.group); the group title uses chrome.tabGroups ("tabGroups" permission) and is skipped when that API is absent. */
 export interface TabGroupsPort {
   group(tabIds: number[], groupId?: number): Promise<number>;
   title?(groupId: number, title: string): Promise<void>;
@@ -287,7 +288,7 @@ export class SessionTabService {
         try {
           const gid = await this.d.groups.group(tabIds, s.groups[projectId]).catch(() => this.d.groups!.group(tabIds));
           s.groups[projectId] = gid;
-          await this.d.groups.title?.(gid, plan.groups[projectId] ?? 'Research').catch(() => undefined);
+          await this.d.groups.title?.(gid, sessionGroupTitle(plan.groups[projectId])).catch(() => undefined);
         } catch {
           // Grouping is cosmetic; the tabs are open either way.
         }

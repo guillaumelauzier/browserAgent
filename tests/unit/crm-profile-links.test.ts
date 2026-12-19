@@ -67,3 +67,32 @@ describe('CRM transport: multi-link cells pick the LinkedIn profile link', () =>
     expect(profileUrlFromCell(b)).toMatchObject({ ok: true, slug: 'synthetic-text' });
   });
 });
+
+describe('CRM transport: =HYPERLINK formula cells (#76)', () => {
+  it('a =HYPERLINK cell with its hyperlink set: the link is the identity, the label is the value, and a second read gives the same cell', async () => {
+    const raw = { formattedValue: 'Ada Synthetic', hyperlink: 'https://www.linkedin.com/in/synthetic-ada', userEnteredValue: { formulaValue: '=HYPERLINK("https://www.linkedin.com/in/synthetic-ada","Ada Synthetic")' } };
+    const [a] = (await transport([raw]).readRows(2, 2, 1))[0]!;
+    const [b] = (await transport([raw]).readRows(2, 2, 1))[0]!;
+    expect(a).toEqual({ value: 'Ada Synthetic', link: 'https://www.linkedin.com/in/synthetic-ada', formula: true });
+    expect(b).toEqual(a);
+    expect(profileUrlFromCell(a)).toMatchObject({ ok: true, slug: 'synthetic-ada' });
+  });
+
+  it('falls back to the literal URL of the formula when the API leaves hyperlink empty', async () => {
+    const t = transport([
+      { formattedValue: 'Ada Synthetic', userEnteredValue: { formulaValue: '=HYPERLINK("https://www.linkedin.com/in/synthetic-ada/","Ada Synthetic")' } },
+      { formattedValue: 'Bo', userEnteredValue: { formulaValue: '=hyperlink( "https://linkedin.com/in/synthetic-bo" ; "Bo" )' } },
+    ]);
+    const [a, b] = (await t.readRows(2, 2, 2))[0]!;
+    expect(a).toEqual({ value: 'Ada Synthetic', link: 'https://www.linkedin.com/in/synthetic-ada/', formula: true });
+    expect(profileUrlFromCell(a)).toMatchObject({ ok: true, url: 'https://www.linkedin.com/in/synthetic-ada' });
+    expect(profileUrlFromCell(b)).toMatchObject({ ok: true, slug: 'synthetic-bo' });
+  });
+
+  it('a computed first argument is never guessed: the cell falls back to its text', async () => {
+    const t = transport([{ formattedValue: 'Ada Synthetic', userEnteredValue: { formulaValue: '=HYPERLINK("https://www.linkedin.com/in/"&B2,"Ada Synthetic")' } }]);
+    const [a] = (await t.readRows(2, 2, 1))[0]!;
+    expect(a).toEqual({ value: 'Ada Synthetic', formula: true });
+    expect(profileUrlFromCell(a)).toMatchObject({ ok: false });
+  });
+});

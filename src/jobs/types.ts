@@ -58,7 +58,11 @@ export const TERMINAL_JOB_STATUSES: JobStatus[] = ['completed', 'failed', 'stopp
 export interface ManualEntry {
   row: number;
   url?: string;
-  /** Why the row is manual: LinkedIn rows are always manual (no automated reading of profiles). */
+  /**
+   * Why the row is manual: LinkedIn rows are always manual (no automated
+   * navigation or reading of profiles). For `linkedin`, `url` is never opened
+   * by the extension: it is shown as a link the user clicks.
+   */
   reason: 'manual_mode' | 'linkedin';
   inputs: { header: string; value: string }[];
   fields: { variable: string; header: string; current: string }[];

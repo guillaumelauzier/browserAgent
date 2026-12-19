@@ -25,7 +25,8 @@ Terminal without losing settings, follow [docs/UPDATING.md](docs/UPDATING.md);
   manually. Results are written back and read back to verify them, existing
   values are kept unless you allow overwriting, progress is tracked in a status
   column, duplicates are skipped, and jobs resume after interruptions.
-  LinkedIn rows are always manual: the profile opens and you enter the values.
+  LinkedIn rows are always manual: the job never opens LinkedIn; it shows a
+  link you open yourself, then you enter the values.
 
 * **AI agent**: describe a goal in plain language. The agent turns it into a
   task spec and a plan (with conditions, loops and questions for you), then

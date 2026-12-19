@@ -207,7 +207,14 @@ export class SheetsClient {
       (row.values ?? []).map((c): GridCell => {
         const links = [
           ...new Set(
-            [c.hyperlink, ...(c.textFormatRuns ?? []).map((t) => t.format?.link?.uri), ...(c.chipRuns ?? []).map((t) => t.chip?.richLinkProperties?.uri), c.userEnteredFormat?.textFormat?.link?.uri].filter(
+            [
+              c.hyperlink,
+              ...(c.textFormatRuns ?? []).map((t) => t.format?.link?.uri),
+              ...(c.chipRuns ?? []).map((t) => t.chip?.richLinkProperties?.uri),
+              c.userEnteredFormat?.textFormat?.link?.uri,
+              // Last resort: the API left `hyperlink` empty for a =HYPERLINK("url", "label") formula.
+              c.hyperlink ? undefined : hyperlinkFormulaUrl(c.userEnteredValue?.formulaValue),
+            ].filter(
               (u): u is string => typeof u === 'string' && u.length > 0,
             ),
           ),
@@ -307,4 +314,19 @@ export class GoogleSheetTable implements TableSource {
       ),
     );
   }
+}
+
+/**
+ * The link target of a `=HYPERLINK("url", "label")` formula, when its first
+ * argument is a literal http(s) URL (#76). A computed first argument (a cell
+ * reference, a concatenation) is not evaluated: undefined. Accepts either
+ * argument separator (`,` or `;`, by locale) and `""` escapes. The formula
+ * text itself never becomes a cell value.
+ */
+export function hyperlinkFormulaUrl(formula: string | undefined): string | undefined {
+  if (!formula) return undefined;
+  const m = /^\s*=\s*HYPERLINK\s*\(\s*"((?:[^"]|"")*)"\s*(?:[,;][\s\S]*)?\)\s*$/i.exec(formula);
+  if (!m) return undefined;
+  const url = m[1]!.replace(/""/g, '"').trim();
+  return /^https?:\/\/\S+$/i.test(url) ? url : undefined;
 }

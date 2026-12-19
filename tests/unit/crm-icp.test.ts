@@ -50,6 +50,32 @@ describe('validateTaxonomy (#74)', () => {
     expect(mentionsSensitiveTrait('Gender')).toBe('gender');
   });
 
+  it('returns validation messages for JSON of the wrong shape instead of throwing (#76, P5)', () => {
+    const cases: unknown[] = [
+      null,
+      [],
+      'segments',
+      {},
+      { segments: 'a' },
+      { segments: [null] },
+      { segments: [{ id: 'a', label: 'A' }] },
+      { segments: [{ id: 1, label: ['A'], criteria: [] }] },
+      { segments: [{ id: 'a', label: 'A', criteria: [null] }] },
+      { segments: [{ id: 'a', label: 'A', criteria: [{ dimension: 'role', attribute: 'role' }] }] },
+      { segments: [{ id: 'a', label: 'A', criteria: [{ dimension: 'role', attribute: 'role', match: { anyOf: 'partner' } }] }] },
+      { segments: [{ id: 'a', label: 'A', criteria: [{ dimension: 'role', attribute: 'role', match: { anyOf: [1] } }] }] },
+      { segments: [{ id: 'a', label: 'A', criteria: [{ dimension: 'companySize', attribute: 'companySize', match: { range: { min: '5' } } }] }] },
+      { segments: [{ id: 'a', label: 'A', criteria: [{ dimension: 'role', attribute: 'role', match: { anyOf: ['x'] }, weight: '2' }] }] },
+    ];
+    for (const t of cases) {
+      let problems: { message: string }[] = [];
+      expect(() => (problems = validateTaxonomy(t))).not.toThrow();
+      expect(problems.length).toBeGreaterThan(0);
+      for (const p of problems) expect(p.message).not.toMatch(/undefined|Cannot read/);
+    }
+    expect(validateTaxonomy({ segments: [{ id: 'a', label: 'A' }] }).map((p) => p.message)).toEqual(['A segment needs a "criteria" list.']);
+  });
+
   it('rejects malformed taxonomies', () => {
     const bad = validateTaxonomy({
       segments: [
