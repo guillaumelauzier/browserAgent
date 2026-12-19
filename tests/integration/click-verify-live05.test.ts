@@ -17,6 +17,8 @@ import { el, fail, ok } from '../agent/helpers';
 
 const URL = 'https://add-remove.example.test/';
 const EXACT = 'Click the Add Element button exactly once. Verify that one Delete button appears. Complete the task.';
+/** The same task with a sentence the compiler does not take: the model plans it, and the engine runs the planned steps. */
+const PLANNED = 'Click the Add Element button exactly once. Verify that one Delete button appears. Then summarize what changed.';
 const PLAN3 = [
   { id: 's1', kind: 'subgoal' as const, description: 'Click the Add Element button exactly once' },
   { id: 's2', kind: 'subgoal' as const, description: 'Verify that one Delete button appears' },
@@ -111,11 +113,11 @@ function setup(model: Model, p = page(), mode: ExecutionMode = 'autonomous') {
 
 describe('Live Test 05: click exactly once → verify one Delete button → complete', () => {
   for (const mode of ['autonomous', 'supervised'] as const) {
-    it(`the exact prompt (${mode}): 2 model calls (goal, plan), exactly one click, one Delete button, 0 failures, deterministic report`, async () => {
+    it(`a model-planned variant (${mode}): 2 model calls (goal, plan), exactly one click, one Delete button, 0 failures, deterministic report`, async () => {
       const model = new Model(PLAN3);
       const s = setup(model, page(), mode);
       const started = performance.now();
-      const t = await s.run(EXACT);
+      const t = await s.run(PLANNED);
       expect(performance.now() - started).toBeLessThan(5_000);
       expect(t.status).toBe('completed');
       expect(t.completed).toEqual(['s1', 's2', 's3']);
@@ -135,10 +137,43 @@ describe('Live Test 05: click exactly once → verify one Delete button → comp
     });
   }
 
+  for (const mode of ['autonomous', 'supervised'] as const) {
+    it(`the exact prompt (${mode}): compiled with 0 model calls, exactly one click, one Delete button, report from the evidence`, async () => {
+      const model = new Model(PLAN3);
+      const s = setup(model, page(), mode);
+      const started = performance.now();
+      const t = await s.run(EXACT);
+      expect(performance.now() - started).toBeLessThan(5_000);
+      expect(t.status).toBe('completed');
+      expect(t.fastPath).toEqual({ intent: 'interaction', needsModel: false });
+      expect(model.calls).toBe(0);
+      expect(t.stats.modelCalls).toBe(0);
+      expect(s.page.actions.map((a) => a.type)).toEqual(['click']);
+      expect(s.page.deletes()).toBe(1);
+      expect(t.stats.failed).toBe(0);
+      expect(t.plan!.steps.map((x) => x.description)).toEqual(['Click the "Add Element" button once', 'Verify that 1 "Delete" button(s) appear']);
+      expect(t.summary).toBe('Clicked the "Add Element" button once (verified). Verified on the page: 1 new visible "Delete" button(s) (before 0, after 1; expected 1 new). Completed 2 plan steps: 1 verified, 0 failed.');
+      expect(t.metrics!.primitives!.map((x) => [x.kind, x.ok])).toEqual([
+        ['click', true],
+        ['verify', true],
+      ]);
+    });
+  }
+
+  it('compiled path, the click fails: the model takes over and does not repeat the failed click', async () => {
+    const model = new Model(PLAN3, () => ['click', { ref: 'e2' }]);
+    const p = page();
+    const failing = { ...p, execute: async (a: BrowserAction) => (a.type === 'click' ? (p.actions.push(a), fail(a, 'ELEMENT_NOT_INTERACTABLE')) : p.execute(a)) };
+    const s = setup(model, failing as typeof p);
+    const t = await s.run(EXACT);
+    expect(p.clicks()).toHaveLength(1);
+    expect(t.log.some((l) => /already failed in this step/.test(l.text))).toBe(true);
+  });
+
   it('one combined step ("click … exactly once and verify …") is done the same way', async () => {
     const model = new Model([{ id: 's1', kind: 'subgoal', description: 'Click the Add Element button exactly once and verify that one Delete button appears' }]);
     const s = setup(model);
-    const t = await s.run(EXACT);
+    const t = await s.run(PLANNED);
     expect(t.status).toBe('completed');
     expect(s.page.clicks()).toHaveLength(1);
     expect(model.actor + model.summary).toBe(0);
@@ -148,7 +183,7 @@ describe('Live Test 05: click exactly once → verify one Delete button → comp
   it('postcondition not met: the click is not repeated by the engine, and a model re-click of the same control is refused', async () => {
     const model = new Model(PLAN3.slice(0, 1), () => ['click', { ref: 'e2' }]);
     const s = setup(model, page({ addsNothing: true }));
-    const t = await s.run(EXACT);
+    const t = await s.run(PLANNED);
     expect(s.page.clicks()).toHaveLength(1);
     expect(t.log.some((l) => /Postcondition not met yet/.test(l.text))).toBe(true);
     expect(t.log.some((l) => /REFUSED \(POLICY_BLOCKED\): The "Add Element" button was already clicked once/.test(l.text))).toBe(true);
@@ -158,7 +193,7 @@ describe('Live Test 05: click exactly once → verify one Delete button → comp
   it('a model-driven step (no named control in the step) still never clicks the named control twice', async () => {
     const model = new Model([{ id: 's1', kind: 'subgoal', description: 'Add one element to the list' }], () => ['click', { ref: 'e2' }]);
     const s = setup(model);
-    const t = await s.run(EXACT);
+    const t = await s.run(PLANNED);
     expect(s.page.clicks()).toHaveLength(1);
     expect(s.page.deletes()).toBe(1);
     expect(t.log.some((l) => /already clicked once/.test(l.text))).toBe(true);
@@ -167,7 +202,7 @@ describe('Live Test 05: click exactly once → verify one Delete button → comp
   it('an ambiguous control (two "Add Element" buttons) is left to the model, nothing is clicked by the engine', async () => {
     const model = new Model(PLAN3.slice(0, 1), () => ['give_up', { reason: 'Two Add Element buttons.' }]);
     const s = setup(model, page({ twoAddButtons: true }));
-    const t = await s.run(EXACT);
+    const t = await s.run(PLANNED);
     expect(s.page.clicks()).toHaveLength(0);
     expect(model.actor).toBe(1);
     expect(t.log.some((l) => /2 matching controls/.test(l.text))).toBe(true);
@@ -176,7 +211,7 @@ describe('Live Test 05: click exactly once → verify one Delete button → comp
   it('a truncated snapshot (counts unreliable) is left to the model', async () => {
     const model = new Model(PLAN3.slice(0, 1), () => ['give_up', { reason: 'stop' }]);
     const s = setup(model, page({ truncated: true }));
-    await s.run(EXACT);
+    await s.run(PLANNED);
     expect(s.page.clicks()).toHaveLength(0);
     expect(model.actor).toBe(1);
   });
@@ -184,7 +219,7 @@ describe('Live Test 05: click exactly once → verify one Delete button → comp
   it('a step naming a control the owner did not name is not clicked by the engine (plan text is model-written)', async () => {
     const model = new Model([{ id: 's1', kind: 'subgoal', description: 'Click the Delete button exactly once' }], () => ['give_up', { reason: 'stop' }]);
     const s = setup(model);
-    await s.run('Click the Add Element button exactly once.');
+    await s.run('Click the Add Element button exactly once. Then summarize what changed.');
     expect(s.page.clicks()).toHaveLength(0);
     expect(model.actor).toBe(1);
   });

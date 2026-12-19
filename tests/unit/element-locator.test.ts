@@ -129,3 +129,13 @@ describe('DOMInspector sensitive fields', () => {
     expect(locator.locate({ role: 'button', name: 'Shadow action' }).element.textContent).toBe('Shadow action');
   });
 });
+
+describe('expandable state (Live Test 08)', () => {
+  it('reports aria-expanded and the open state of a native <details> on its <summary>', () => {
+    setup('<button aria-expanded="false" aria-controls="p">Shipping details</button><div id="p" hidden>x</div><details><summary>FAQ</summary>a</details><details open><summary>Returns</summary>b</details>');
+    const els = inspector.snapshot().elements;
+    expect(els.find((e) => e.name === 'Shipping details')?.expanded).toBe(false);
+    expect(els.find((e) => e.tag === 'summary' && e.name === 'FAQ')?.expanded).toBe(false);
+    expect(els.find((e) => e.tag === 'summary' && e.name === 'Returns')?.expanded).toBe(true);
+  });
+});
