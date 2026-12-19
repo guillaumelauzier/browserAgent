@@ -13,6 +13,10 @@
  * `abandon` (internal bookkeeping, not applied); see reconcile.ts.
  */
 import type { ActionType } from '../../shared/types/actions';
+import { DEFAULT_RECOVERY_LIMITS } from '../recovery/RecoverySupervisor';
+import { createRecord, isTrusted, verifyRecord, rejectRecord } from '../../storage/memory/records';
+import { MemoryError, type VerificationEvidenceInput } from '../../storage/memory/types';
+import { childFailureDisposition, NON_RETRYABLE_DISPOSITIONS, normalizeChildFailure, toMemoryProvenance, type ChildFailure, type ChildResultInput, type ChildResultProvenance, type DelegatedResult, type ReportedFailure } from './childOutcomes';
 import { addBudget, exceededDimension, isValidBudget, newLedger, remaining, subBudget, totalSpent } from './budget';
 import { checkDelegatedGrant, intersectGrants, validateGrant } from './capabilities';
 import { acquireLease, checkFence, expireLeases, newLeaseState, orderContenders, releaseAllHeldBy, releaseLease, type LeaseState } from './leases';
@@ -35,20 +39,28 @@ import {
 
 export type SimCommand =
   | { type: 'createRoot'; agentId: AgentId; roleId: string; grant: CapabilityGrant; budget: Budget }
-  | { type: 'delegate'; parentId: AgentId; agentId: AgentId; roleId: string; grant: CapabilityGrant; budget: Budget; required?: boolean }
+  | { type: 'delegate'; parentId: AgentId; agentId: AgentId; roleId: string; grant: CapabilityGrant; budget: Budget; required?: boolean; task?: string }
   | { type: 'acquire'; agentId: AgentId; resource: ResourceKey; ttlMs: number }
   | { type: 'arbitrate'; requests: LeaseRequest[] }
   | { type: 'release'; agentId: AgentId; resource: ResourceKey }
   | { type: 'act'; agentId: AgentId; tool: ActionType; effect: EffectClass; cost: Budget; resource?: ResourceKey; fence?: number }
   | { type: 'tick'; to: number }
   | { type: 'complete'; agentId: AgentId }
-  | { type: 'fail'; agentId: AgentId; reason: string }
+  /** With `failure` (gate 3), the parent applies ADR-014 D2 to the M8 classification; without it, the failure is unclassified (role policy). */
+  | { type: 'fail'; agentId: AgentId; reason: string; failure?: ReportedFailure }
   | { type: 'cancel'; agentId: AgentId; reason: string }
   | { type: 'resume'; agentId: AgentId }
   /** The worker restarted: every running agent pauses until the user resumes it. */
   | { type: 'restart' }
   /** A person's decision about an uncertain command: continue (state checked) or stop the agents it touched. */
-  | { type: 'resolveUncertain'; seq: number; decision: 'continue' | 'stop' };
+  | { type: 'resolveUncertain'; seq: number; decision: 'continue' | 'stop' }
+  /** A child returns a result to its parent (gate 3): stored unverified, with provenance. */
+  | { type: 'report'; agentId: AgentId; result: ChildResultInput }
+  /** The receiving parent records M9 verification evidence for a result. */
+  | { type: 'verifyResult'; agentId: AgentId; resultId: string; evidence: VerificationEvidenceInput[] }
+  | { type: 'rejectResult'; agentId: AgentId; resultId: string; reason: string }
+  /** The receiving parent promotes a result to a fact it relies on; refused unless the result is verified. */
+  | { type: 'promote'; agentId: AgentId; resultId: string };
 
 /**
  * Commands that can have an effect outside the simulation (a task started, a
@@ -69,7 +81,12 @@ export type SimEvent =
   | { type: 'action'; agentId: AgentId; tool: ActionType; resource?: ResourceKey; fence?: number }
   | { type: 'agent_paused'; agentId: AgentId; reason: string }
   | { type: 'uncertain'; seq: number; agents: AgentId[]; resources: ResourceKey[] }
-  | { type: 'uncertain_resolved'; seq: number; decision: 'continue' | 'stop' };
+  | { type: 'uncertain_resolved'; seq: number; decision: 'continue' | 'stop' }
+  | { type: 'child_retry'; agentId: AgentId; attempt: number; failureClass: ChildFailure['class'] }
+  | { type: 'result_reported'; resultId: string; agentId: AgentId; recipient: AgentId }
+  | { type: 'result_verified'; resultId: string; by: AgentId }
+  | { type: 'result_rejected'; resultId: string; by: AgentId }
+  | { type: 'result_promoted'; resultId: string; by: AgentId };
 
 /** Write-ahead record: the intent is logged before it is applied. */
 export interface LogEntry {
@@ -94,10 +111,15 @@ export interface SimulationOptions {
    * (ADR-014 D4: research conversations wait for the M7 lease work).
    */
   leaseTtlMs?: Readonly<Record<string, number>>;
+  /** Deterministic retries per child for retry-safe failures (gate 3); default M8 `maxRetries`. */
+  maxChildRetries?: number;
 }
 
 const refuse = <T>(code: Refusal['code'], message: string): Outcome<T> => ({ ok: false, refusal: { code, message } });
 const ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const TASK = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const EVIDENCE_REF = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+const MAX_EVIDENCE_REFS = 50;
 
 export class MultiAgentSimulation {
   readonly agents = new Map<AgentId, AgentNode>();
@@ -108,6 +130,8 @@ export class MultiAgentSimulation {
   readonly uncertain = new Map<number, UncertainRecord>();
   /** Resources no one may lease (or renew) until the uncertain command (seq) is resolved. */
   readonly quarantine = new Map<ResourceKey, number>();
+  /** Child results by id (gate 3). */
+  readonly results = new Map<string, DelegatedResult>();
   private readonly roles: ReadonlyMap<string, AgentRole>;
   private clock: number;
 
@@ -122,6 +146,17 @@ export class MultiAgentSimulation {
 
   get now(): number {
     return this.clock;
+  }
+
+  get maxChildRetries(): number {
+    return this.options.maxChildRetries ?? DEFAULT_RECOVERY_LIMITS.maxRetries;
+  }
+
+  /** The root of the tree an agent belongs to. */
+  rootOf(id: AgentId): AgentNode | undefined {
+    let a = this.agents.get(id);
+    while (a?.parentId !== undefined) a = this.agents.get(a.parentId);
+    return a;
   }
 
   /** Rebuilds a simulation from a log; outcomes must match exactly. */
@@ -275,6 +310,7 @@ export class MultiAgentSimulation {
       case 'fail': {
         const a = this.live(c.agentId);
         if (!a.ok) return a;
+        if (c.failure !== undefined) return this.failClassified(a.value, c.reason, c.failure);
         this.failAgent(a.value, c.reason, [a.value.id]);
         return { ok: true, value: undefined };
       }
@@ -299,7 +335,169 @@ export class MultiAgentSimulation {
         return this.restart();
       case 'resolveUncertain':
         return this.resolveUncertain(c.seq, c.decision);
+      case 'report':
+        return this.report(c.agentId, c.result);
+      case 'verifyResult':
+        return this.verifyResult(c.agentId, c.resultId, c.evidence);
+      case 'rejectResult':
+        return this.rejectResult(c.agentId, c.resultId, c.reason);
+      case 'promote':
+        return this.promote(c.agentId, c.resultId);
     }
+  }
+
+  /**
+   * ADR-014 D2 from the M8 classification (gate 3; see childOutcomes.ts).
+   * `retry` keeps the child running; `uncertain` pauses it, quarantines what
+   * it may have written and escalates to the parent; `denied` and
+   * `role_policy` fail it so the parent applies the role policy.
+   */
+  private failClassified(a: AgentNode, reason: string, reported: ReportedFailure): Outcome<unknown> {
+    const n = normalizeChildFailure(reported);
+    if (!n.ok) return n;
+    const f = n.value;
+    const failures = a.failures ?? [];
+    const retries = failures.filter((x) => x.disposition === 'retry').length;
+    const remainingActions = a.status === 'running' ? remaining(a.budget).actions : 0;
+    const disposition = childFailureDisposition(f, { retries, maxRetries: this.maxChildRetries, remainingActions });
+    a.failures = [...failures, { ...f, disposition, at: this.clock }];
+    switch (disposition) {
+      case 'retry':
+        this.events.push({ type: 'child_retry', agentId: a.id, attempt: retries + 1, failureClass: f.class });
+        return { ok: true, value: disposition };
+      case 'uncertain':
+        this.uncertainFailure(a, f);
+        return { ok: true, value: disposition };
+      default:
+        this.failAgent(a, `${reason} (${f.class})`, [a.id]);
+        return { ok: true, value: disposition };
+    }
+  }
+
+  /**
+   * A failure that may have had an effect: never retried. The agent pauses,
+   * every resource it holds a lease on or was granted is quarantined at its
+   * current fence, and its parent is asked. `resolveUncertain` decides.
+   */
+  private uncertainFailure(a: AgentNode, f: ChildFailure): void {
+    const seq = this.log.length;
+    const held = [...this.leases.leases.values()].filter((l) => l.holder === a.id).map((l) => l.resource);
+    const resources = [...new Set([...held, ...a.grant.resources])].sort();
+    const rec: UncertainRecord = {
+      seq,
+      commandType: 'fail',
+      agents: [a.id],
+      resources,
+      fences: Object.fromEntries(resources.map((r) => [r, this.leases.fences.get(r) ?? 0])),
+      message: `${a.id} stopped with ${f.code} (${f.class}); its last action may or may not have taken effect. Check, then continue or stop.`,
+    };
+    this.uncertain.set(seq, rec);
+    for (const r of resources) this.quarantine.set(r, seq);
+    a.status = 'awaiting_user';
+    a.reason = rec.message;
+    this.events.push({ type: 'uncertain', seq, agents: rec.agents, resources });
+    const parent = a.parentId !== undefined ? this.agents.get(a.parentId) : undefined;
+    if (parent && parent.status === 'running') {
+      parent.status = 'awaiting_user';
+      parent.reason = `child ${a.id} may have had an effect (${f.class})`;
+      this.events.push({ type: 'agent_escalated', agentId: parent.id, reason: parent.reason });
+    }
+  }
+
+  private report(agentId: AgentId, input: ChildResultInput): Outcome<DelegatedResult> {
+    const a = this.live(agentId);
+    if (!a.ok) return a;
+    const child = a.value;
+    if (child.status !== 'running') return refuse('INVALID_INPUT', `${agentId} is ${child.status}; it cannot report until resumed.`);
+    const recipient = child.parentId !== undefined ? this.agents.get(child.parentId) : undefined;
+    if (!recipient) return refuse('INVALID_INPUT', `${agentId} has no parent to report to.`);
+    if (typeof input !== 'object' || input === null) return refuse('INVALID_INPUT', 'A result is required.');
+    if (typeof input.id !== 'string' || !ID.test(input.id)) return refuse('INVALID_INPUT', `Invalid result id "${String(input.id)}".`);
+    if (this.results.has(input.id)) return refuse('INVALID_INPUT', `Result id ${input.id} is already used.`);
+    const refs = input.evidenceRefs;
+    if (!Array.isArray(refs) || refs.length > MAX_EVIDENCE_REFS || !refs.every((r) => typeof r === 'string' && EVIDENCE_REF.test(r))) {
+      return refuse('INVALID_INPUT', `Evidence references must be at most ${MAX_EVIDENCE_REFS} local ids.`);
+    }
+    const task = child.task ?? child.id;
+    const provenance: ChildResultProvenance = {
+      source: 'agent',
+      actor: child.id,
+      ref: task,
+      capturedAt: this.clock,
+      childId: child.id,
+      roleId: child.roleId,
+      task,
+      recipient: recipient.id,
+      evidenceRefs: [...new Set(refs)],
+      verified: false,
+    };
+    let record;
+    try {
+      // M9 validation: lengths, kind and refusal of anything credential-shaped. Always a hypothesis.
+      record = createRecord({ projectId: this.rootOf(child.id)!.id, kind: input.kind, title: input.title, content: input.content, provenance: toMemoryProvenance(provenance), retention: { kind: 'pinned' } }, input.id, this.clock);
+    } catch (e) {
+      if (e instanceof MemoryError) return refuse('INVALID_INPUT', `Result ${input.id}: ${e.message}.`);
+      throw e;
+    }
+    const result: DelegatedResult = { provenance, record };
+    this.results.set(input.id, result);
+    this.events.push({ type: 'result_reported', resultId: input.id, agentId: child.id, recipient: recipient.id });
+    return { ok: true, value: result };
+  }
+
+  /** Only the running recipient may verify, reject or promote a result. */
+  private recipientOf(agentId: AgentId, resultId: string): Outcome<DelegatedResult> {
+    const a = this.live(agentId);
+    if (!a.ok) return a;
+    if (a.value.status !== 'running') return refuse('INVALID_INPUT', `${agentId} is ${a.value.status}.`);
+    const r = this.results.get(resultId);
+    if (!r) return refuse('INVALID_INPUT', `No result ${resultId}.`);
+    if (r.provenance.recipient !== agentId) return refuse('NOT_GRANTED', `${agentId} did not receive result ${resultId}.`);
+    return { ok: true, value: r };
+  }
+
+  private verifyResult(agentId: AgentId, resultId: string, evidence: VerificationEvidenceInput[]): Outcome<undefined> {
+    const got = this.recipientOf(agentId, resultId);
+    if (!got.ok) return got;
+    const r = got.value;
+    if (r.record.status !== 'hypothesis') return refuse('INVALID_INPUT', `Result ${resultId} is already ${r.record.status}.`);
+    if (!Array.isArray(evidence) || evidence.some((e) => typeof e?.observedAt !== 'number' || e.observedAt < r.provenance.capturedAt || e.observedAt > this.clock)) {
+      return refuse('INVALID_INPUT', 'Verification evidence must be observed after the result was reported and not in the future.');
+    }
+    try {
+      r.record = verifyRecord(r.record, evidence, r.record.revision, this.clock);
+    } catch (e) {
+      if (e instanceof MemoryError) return refuse(e.code === 'insufficient_evidence' ? 'UNVERIFIED' : 'INVALID_INPUT', `Result ${resultId}: ${e.message}.`);
+      throw e;
+    }
+    this.events.push({ type: 'result_verified', resultId, by: agentId });
+    return { ok: true, value: undefined };
+  }
+
+  private rejectResult(agentId: AgentId, resultId: string, reason: string): Outcome<undefined> {
+    const got = this.recipientOf(agentId, resultId);
+    if (!got.ok) return got;
+    const r = got.value;
+    if (r.promotedAt !== undefined) return refuse('INVALID_INPUT', `Result ${resultId} was already promoted.`);
+    try {
+      r.record = rejectRecord(r.record, reason, this.clock);
+    } catch (e) {
+      if (e instanceof MemoryError) return refuse('INVALID_INPUT', `Result ${resultId}: ${e.message}.`);
+      throw e;
+    }
+    this.events.push({ type: 'result_rejected', resultId, by: agentId });
+    return { ok: true, value: undefined };
+  }
+
+  private promote(agentId: AgentId, resultId: string): Outcome<undefined> {
+    const got = this.recipientOf(agentId, resultId);
+    if (!got.ok) return got;
+    const r = got.value;
+    if (r.promotedAt !== undefined) return refuse('INVALID_INPUT', `Result ${resultId} was already promoted.`);
+    if (!isTrusted(r.record, this.clock)) return refuse('UNVERIFIED', `Result ${resultId} is ${r.record.status}; only verified results can be promoted.`);
+    r.promotedAt = this.clock;
+    this.events.push({ type: 'result_promoted', resultId, by: agentId });
+    return { ok: true, value: undefined };
   }
 
   private restart(): Outcome<AgentId[]> {
@@ -318,7 +516,13 @@ export class MultiAgentSimulation {
     const rec = this.uncertain.get(seq);
     if (!rec) return refuse('INVALID_INPUT', `Command #${seq} is not waiting for a decision.`);
     this.uncertain.delete(seq);
-    for (const r of rec.resources) if (this.quarantine.get(r) === seq) this.quarantine.delete(r);
+    for (const r of rec.resources) {
+      if (this.quarantine.get(r) !== seq) continue;
+      // Another open record may cover the same resource; it keeps the hold.
+      const other = [...this.uncertain.values()].find((u) => u.resources.includes(r));
+      if (other) this.quarantine.set(r, other.seq);
+      else this.quarantine.delete(r);
+    }
     for (const id of rec.agents) {
       const a = this.agents.get(id);
       if (!a || TERMINAL_AGENT_STATUSES.includes(a.status)) continue;
@@ -385,6 +589,15 @@ export class MultiAgentSimulation {
     if (parent.status !== 'running') return refuse('DELEGATION_LIMIT', `${parent.id} is ${parent.status} and cannot delegate.`);
     const checked = this.newAgentChecks(c.agentId, c.roleId, c.grant, c.budget);
     if (!checked.ok) return checked;
+    if (c.task !== undefined) {
+      if (typeof c.task !== 'string' || !TASK.test(c.task)) return refuse('INVALID_INPUT', `Invalid task label "${String(c.task)}".`);
+      const siblings = parent.children.map((id) => this.agents.get(id)!);
+      const busy = siblings.find((x) => x.task === c.task && !TERMINAL_AGENT_STATUSES.includes(x.status));
+      if (busy) return refuse('DELEGATION_LIMIT', `Task ${c.task} is already delegated to ${busy.id}.`);
+      // Gate 3: work that ended in a denial or a possible effect is never delegated again automatically.
+      const blocked = siblings.find((s) => s.task === c.task && NON_RETRYABLE_DISPOSITIONS.includes(s.failures?.at(-1)?.disposition ?? 'role_policy'));
+      if (blocked) return refuse('NOT_RETRYABLE', `Task ${c.task} ended with ${blocked.failures!.at(-1)!.class} in ${blocked.id}; it is not delegated again without the user.`);
+    }
     if (parent.grant.maxDelegationDepth < 1) return refuse('DELEGATION_LIMIT', `${parent.id} may not delegate further.`);
     if (this.activeChildren(parent).length >= parent.grant.maxChildren) {
       return refuse('DELEGATION_LIMIT', `${parent.id} already has ${parent.grant.maxChildren} active child agent(s).`);
@@ -401,6 +614,7 @@ export class MultiAgentSimulation {
     parent.budget.reserved = addBudget(parent.budget.reserved, c.budget);
     const node = this.addNode(c.agentId, parent, role, grant, c.budget, parent.depth + 1);
     if (role.asChild) node.failurePolicy = c.required && role.asChild.whenRequired ? role.asChild.whenRequired : role.asChild.onFailure;
+    if (c.task !== undefined) node.task = c.task;
     return { ok: true, value: node };
   }
 

@@ -9,6 +9,9 @@ import { addBudget, remaining, ZERO_BUDGET } from './budget';
 import { checkDelegatedGrant } from './capabilities';
 import { isLive } from './leases';
 import type { MultiAgentSimulation } from './simulation';
+import { DENIAL_CLASSES, NON_RETRYABLE_DISPOSITIONS } from './childOutcomes';
+import { recoveryTierOf } from '../recovery/failureTaxonomy';
+import { currentEvidence, insufficientEvidence } from '../../storage/memory/records';
 
 const eq = (a: Budget, b: Budget) => BUDGET_KEYS.every((k) => a[k] === b[k]);
 const show = (b: Budget) => `{actions:${b.actions}, modelCalls:${b.modelCalls}, activeMs:${b.activeMs}}`;
@@ -106,5 +109,59 @@ export function checkInvariants(sim: MultiAgentSimulation): string[] {
     }
   }
   for (const [r, seq] of sim.quarantine) if (!sim.uncertain.has(seq)) v.push(`${r}: quarantined by resolved or unknown command #${seq}`);
+
+  // 9. Classified child failures (gate 3): the disposition follows from the
+  //    M8 class, retries stay within the limit, and denied or uncertain work
+  //    is never delegated again by the same parent.
+  for (const a of nodes) {
+    const failures = a.failures ?? [];
+    failures.forEach((f, i) => {
+      if (f.tier !== recoveryTierOf(f.class)) v.push(`${a.id}: failure ${i} has tier ${f.tier}, not ${recoveryTierOf(f.class)}`);
+      if (f.class === 'uncertain_effect' && f.effect !== 'possible') v.push(`${a.id}: failure ${i} is uncertain_effect with effect ${f.effect}`);
+      if ((f.effect === 'possible') !== (f.disposition === 'uncertain')) v.push(`${a.id}: failure ${i} with effect ${f.effect} has disposition ${f.disposition}`);
+      if (f.effect === 'none' && DENIAL_CLASSES.includes(f.class) !== (f.disposition === 'denied')) v.push(`${a.id}: failure ${i} (${f.class}) has disposition ${f.disposition}`);
+      if (f.disposition === 'retry' && (f.tier !== 'deterministic' || !f.retrySafe)) v.push(`${a.id}: failure ${i} (${f.class}) was retried without being retry-safe`);
+      if ((f.disposition === 'denied' || f.disposition === 'role_policy') && i < failures.length - 1) v.push(`${a.id}: failure ${i} (${f.disposition}) was followed by more work`);
+    });
+    const retries = failures.filter((f) => f.disposition === 'retry').length;
+    if (retries > sim.maxChildRetries) v.push(`${a.id}: ${retries} retries exceed ${sim.maxChildRetries}`);
+    const last = failures.at(-1);
+    if (last && (last.disposition === 'denied' || last.disposition === 'role_policy') && a.status !== 'failed') v.push(`${a.id}: ${last.disposition} failure but status ${a.status}`);
+    if (last?.disposition === 'uncertain' && a.status === 'failed') v.push(`${a.id}: uncertain failure recorded as failed`);
+    const seen = new Map<string, string>();
+    for (const c of a.children.map((id) => sim.agents.get(id)!)) {
+      if (c.task === undefined) continue;
+      const twin = a.children.map((id) => sim.agents.get(id)!).find((x) => x !== c && x.task === c.task && !terminal(x) && !terminal(c));
+      if (twin) v.push(`${c.id}: task ${c.task} is also delegated to live ${twin.id}`);
+      const blocker = seen.get(c.task);
+      if (blocker) v.push(`${c.id}: task ${c.task} delegated again after ${blocker} ended non-retryable`);
+      const d = c.failures?.at(-1)?.disposition;
+      if (d && NON_RETRYABLE_DISPOSITIONS.includes(d)) seen.set(c.task, c.id);
+    }
+  }
+
+  // 10. Child results (gate 3): provenance names the reporting child, its
+  //     role, task and parent, is never marked verified, and only results the
+  //     recipient verified with sufficient M9 evidence are promoted.
+  for (const [id, r] of sim.results) {
+    const p = r.provenance;
+    if (r.record.id !== id) v.push(`result ${id}: record id ${r.record.id}`);
+    if (p.verified !== false) v.push(`result ${id}: provenance claims verified`);
+    if (p.source !== 'agent' || p.actor !== p.childId || p.ref !== p.task) v.push(`result ${id}: provenance fields disagree`);
+    const child = sim.agents.get(p.childId);
+    if (!child) v.push(`result ${id}: unknown child ${p.childId}`);
+    else {
+      if (child.parentId !== p.recipient) v.push(`result ${id}: recipient ${p.recipient} is not the parent of ${child.id}`);
+      if (child.roleId !== p.roleId) v.push(`result ${id}: role ${p.roleId} is not ${child.roleId}`);
+      if ((child.task ?? child.id) !== p.task) v.push(`result ${id}: task ${p.task} is not ${child.task ?? child.id}`);
+      if (sim.rootOf(child.id)?.id !== r.record.projectId) v.push(`result ${id}: stored outside its tree`);
+    }
+    const mp = r.record.provenance;
+    if (mp.source !== p.source || mp.actor !== p.actor || mp.ref !== p.ref || mp.capturedAt !== p.capturedAt) v.push(`result ${id}: memory provenance differs`);
+    if (p.capturedAt > sim.now) v.push(`result ${id}: captured in the future`);
+    if (r.record.status === 'verified' && insufficientEvidence(r.record.kind, currentEvidence(r.record))) v.push(`result ${id}: verified without sufficient evidence`);
+    if (r.record.evidence.some((e) => e.observedAt < p.capturedAt)) v.push(`result ${id}: evidence observed before the result existed`);
+    if (r.promotedAt !== undefined && (r.record.status !== 'verified' || r.record.verifiedAt === undefined || r.promotedAt < r.record.verifiedAt)) v.push(`result ${id}: promoted without verification`);
+  }
   return v;
 }

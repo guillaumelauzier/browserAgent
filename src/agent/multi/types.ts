@@ -15,6 +15,7 @@
  */
 import type { ActionType } from '../../shared/types/actions';
 import type { ExecutionMode } from '../../shared/types/settings';
+import type { ChildFailureRecord } from './childOutcomes';
 
 /** Opaque, stable agent identifier (never derived from array position). */
 export type AgentId = string;
@@ -141,6 +142,10 @@ export interface AgentNode {
   failureCause?: AgentId[];
   /** Policy the parent applies if this agent fails (from its role's `asChild`); else the parent's `onChildFailure`. */
   failurePolicy?: ChildFailurePolicy;
+  /** Code-assigned label of the work delegated to this agent (gate 3); results carry it as provenance. */
+  task?: string;
+  /** Classified (M8) failures this agent reported, in order (gate 3). */
+  failures?: ChildFailureRecord[];
 }
 
 /** A shared resource key: `tab:<id>` or a granted resource key. */
@@ -175,6 +180,8 @@ export type RefusalCode =
   | 'NOT_GRANTED'
   | 'CHILDREN_ACTIVE'
   | 'UNCERTAIN_PENDING'
+  | 'NOT_RETRYABLE'
+  | 'UNVERIFIED'
   | 'INVALID_INPUT';
 
 /**

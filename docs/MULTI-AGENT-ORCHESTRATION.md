@@ -1,6 +1,6 @@
 # Multi-agent orchestration (M10, design)
 
-Status: **accepted design (ADR-014) with an executable contract model and durable delegation records; not yet wired into the runtime.** Issue #11. Nothing here is wired into the extension runtime: the background worker, side panel, research loop and workflow engine are unchanged. The typed contracts, the ADR-014 defaults, a deterministic in-memory simulation and its durable write-ahead log live in `src/agent/multi/` and are covered by `tests/unit/multi-agent-orchestration.test.ts` and `tests/unit/multi-agent-durable-delegation.test.ts`. Rollout needs the gates in [Rollout gates](#rollout-gates); gates 1 (ADR-014) and 2 (durable records and restart reconciliation) are done.
+Status: **accepted design (ADR-014) with an executable contract model, durable delegation records, and classified child outcomes with provenance; not yet wired into the runtime.** Issue #11. Nothing here is wired into the extension runtime: the background worker, side panel, research loop and workflow engine are unchanged. The typed contracts, the ADR-014 defaults, a deterministic in-memory simulation and its durable write-ahead log live in `src/agent/multi/` and are covered by `tests/unit/multi-agent-orchestration.test.ts`, `tests/unit/multi-agent-durable-delegation.test.ts` and `tests/unit/multi-agent-child-outcomes.test.ts`. Rollout needs the gates in [Rollout gates](#rollout-gates). Gates 1 (ADR-014), 2 (durable records and restart reconciliation) and 3 (M8 classification of child failures, M9 provenance for child results) are done for the contract model.
 
 Read with [architecture](ARCHITECTURE.md), [AI architecture](AI-ARCHITECTURE.md), [security](SECURITY.md), [workflows](WORKFLOWS.md), [research orchestration](RESEARCH-ORCHESTRATION.md) and the [M7 integration contract](M7-INTEGRATION-CONTRACT.md).
 
@@ -99,6 +99,63 @@ In a runtime, an uncertain external write after lease expiry follows the existin
 - **Cancellation cascades** deepest first: every live descendant is cancelled before its parent, leases are released and budgets settled.
 - An agent cannot complete while it has live children (`CHILDREN_ACTIVE`); terminal agents refuse every command (`AGENT_TERMINAL`).
 
+### Classified child failures (gate 3)
+
+`src/agent/multi/childOutcomes.ts`; applied by the simulation. A child reports a failure as `fail { failure }` with its M8 classification from `classifyActionResult` or `classifyProviderError` (`src/agent/recovery/failureTaxonomy.ts`, [recovery](RECOVERY.md)).
+
+The parent does not take the report on trust:
+- the tier is looked up from the class (`recoveryTierOf`);
+- `uncertain_effect` always means a possible effect;
+- a possible effect is never retry-safe;
+- an unknown class or malformed code is refused (`INVALID_INPUT`) and changes nothing.
+
+ADR-014 D2 is then applied to the classified failure (`childFailureDisposition`). The rules are checked in this order:
+
+| Disposition | When | What happens |
+|---|---|---|
+| `uncertain` | effect `possible` (`uncertain_effect`) | Never retried and never failed. The child pauses (`awaiting_user`). Every resource it holds a lease on, or was granted, is quarantined at its current fence (an uncertain record, as in gate 2). The parent pauses whatever the role policy. A person resolves it with `resolveUncertain`. |
+| `denied` | `policy`, `permission`, `user_decision`, `stale_approval` | Never retried. The child fails and the parent applies the role policy. That parent cannot delegate the same task again (`NOT_RETRYABLE`). |
+| `retry` | deterministic tier (`transient`, `navigation`), retry-safe, no effect, fewer than M8 `maxRetries` (2) retries so far, and at least one action left in the child's own budget | The child keeps running and retries within its budget (`child_retry` event). The parent is not involved. |
+| `role_policy` | everything else: replannable classes, escalation-tier and provider classes, exhausted retries or budget | The child fails. The parent applies D2 for the child's role: required reader → `fail`; others → `escalate`. |
+
+Related rules:
+- A delegation can carry a code-assigned `task` label. A task is delegated to at most one live child at a time (`DELEGATION_LIMIT`). After a denied or uncertain outcome, the same parent cannot delegate that task again (`NOT_RETRYABLE`). The user can still start new work.
+- An unclassified `fail` keeps the gate 1 behaviour, which is the same as `role_policy` for class `internal`.
+- `SimulationOptions.maxChildRetries` overrides the retry limit.
+
+### Child results and provenance (gate 3)
+
+A child returns a result to its parent with `report { result: { id, kind, title, content, evidenceRefs } }`.
+
+The result is stored as an M9 memory record built by `createRecord` (`src/storage/memory/records.ts`):
+- it is always a `hypothesis`;
+- its `projectId` is the tree's root id, so one tree's results are kept apart from another's;
+- M9 validation applies: length limits, and anything credential-shaped is refused.
+
+Its provenance (`ChildResultProvenance`) extends M9 `MemoryProvenance` with these fields, fixed when the result is reported:
+
+| Field | Value |
+|---|---|
+| `source` | `agent` |
+| `actor` / `childId` | the child |
+| `ref` / `task` | the delegated task |
+| `capturedAt` | the clock time of the report |
+| `roleId` | the child's role |
+| `recipient` | the child's parent |
+| `evidenceRefs` | the local ids the child offers as support |
+| `verified` | always `false` |
+
+A child cannot claim its result is verified; any such field is ignored. `toMemoryProvenance` and `toNewMemoryRecord` hand the result to the M9 store unchanged.
+
+Only the recipient, while running, may act on the result:
+- `verifyResult` records M9 verification evidence through `verifyRecord`. The evidence must be observed between the report and now, and must be sufficient for the kind; for example, a citation alone never verifies a procedure (`UNVERIFIED`).
+- `rejectResult` rejects it.
+- `promote` relies on it. Promotion is refused unless `isTrusted` holds (`UNVERIFIED`).
+
+The reporting child, its siblings and its grandparent are refused (`NOT_GRANTED`).
+
+These are ordinary logged commands, so `DurableDelegation` persists them and replay reproduces results, verification and promotion exactly. They are internal commands: if one is interrupted by a restart, it is abandoned (not applied), so an interrupted report leaves no result and an interrupted promotion leaves the result unpromoted.
+
 ## Determinism, durability and replay
 
 Every command is validated by deterministic code, never by a model. The simulation appends each command to its log **before** applying it and records the outcome after (write-ahead, like workflow checkpoints). A refused command changes no state. `MultiAgentSimulation.replay(roles, log, startAt, options)` rebuilds identical agents, leases, quarantines and events and throws if any recorded outcome, sequence number or clock diverges.
@@ -115,7 +172,14 @@ Every command is validated by deterministic code, never by a model. The simulati
   - Then a `restart` command pauses every agent still running. Nothing continues until the user resumes it.
   - Reconciliation is idempotent; its outcomes and the `restart` entry are saved before the log is used again.
 - **User decision.** `resume` is refused (`UNCERTAIN_PENDING`) for an agent with an unresolved uncertain command. `resolveUncertain { seq, decision }` lifts the quarantine and either continues (the agents it paused resume) or stops (their subtrees are cancelled, budgets returned). The next lease then gets a strictly higher fence.
-- **Invariants.** `checkInvariants` adds: agents with an unresolved uncertain command are not running; a quarantined resource's fence has not moved; every quarantine belongs to an open uncertain record.
+- **Invariants.** `checkInvariants` adds: agents with an unresolved uncertain command are not running; a quarantined resource's fence has not moved; every quarantine belongs to an open uncertain record. Resolving one record keeps the hold if another open record covers the same resource.
+- **Gate 3 invariants.**
+  - Every recorded failure's tier matches its class, and a possible effect is always `uncertain`.
+  - Denials are always `denied`; a retry is always deterministic and retry-safe, and retries stay within the limit.
+  - `denied` and `role_policy` failures leave the agent `failed`.
+  - No task is held by two live siblings, and none is delegated again after a denied or uncertain outcome.
+  - Every result's provenance matches its child, role, task, parent and tree and says `verified: false`.
+  - A verified result has sufficient current evidence observed after the report, and a promoted result is verified.
 
 ## Evaluation and fault injection
 
@@ -145,6 +209,21 @@ Every command is validated by deterministic code, never by a model. The simulati
 | Store | no outcome overwrite, atomic commits, duplicate keys refused, newer records refused, per-log isolation |
 | Seeded crash injection | 5 seeds × 150 commands under ADR-014 roles, crashing after every command: reconciled state satisfies `checkInvariants`, no agent left running, the interrupted command unchanged, replay equal, second reconciliation a no-op |
 
+`tests/unit/multi-agent-child-outcomes.test.ts` (gate 3; fake-indexeddb, synthetic fixtures):
+
+| Case | Evidence |
+|---|---|
+| Normalization | tier from the class; `uncertain_effect` and possible effects never retry-safe; a reported tier is ignored; malformed reports refused without changing state |
+| Disposition table | all 22 M8 classes mapped; retries stop at `maxRetries`, an empty child budget, or `maxChildRetries: 0` |
+| M8 integration | classifications straight from `classifyActionResult` (timeout of a non-idempotent click → uncertain; of a snapshot → retry; approval rejected → denied) |
+| Class × role | 22 classes × 5 child cases (reader, required reader, writer, researcher, sub-coordinator): child and parent status, sibling cancelled only when the failure propagates, uncertain records and quarantine, `NOT_RETRYABLE` re-delegation after denied or uncertain outcomes |
+| Uncertain write | lease fence held through expiry until a person resolves it; then fence 2 |
+| Provenance | every field; a child's `verified: true` claim ignored; M9 `createRecord` accepts `toNewMemoryRecord` |
+| Verification and promotion | only the recipient; empty, early, future or (for procedures) citation-only evidence refused; rejected results cannot be verified or promoted; no double promotion |
+| Durability | classified failures and results replay exactly after reopen; interrupted report, verification, promotion and uncertain failure are abandoned |
+| Oracle | forged provenance, unverified promotion, wrong disposition and re-delegated denial detected |
+| Fault injection | 5 seeds × 300 random commands with classified failures, reports, verification, promotion and rejection; invariants after every step; refused commands side-effect free; replay equal; every disposition and the gate 3 refusals exercised |
+
 Before rollout, the same oracle must run against the real orchestrator with mock browser and provider fixtures.
 
 ## Dependencies on other milestones
@@ -153,14 +232,14 @@ Before rollout, the same oracle must run against the real orchestrator with mock
 |---|---|---|
 | M5 (#4, #18–#20) | Durable checkpoints and uncertain-step reconciliation for each agent; per-task tab ownership and budgets; workflow `allowedDomains` | Partly delivered (engine 5.1, #18–#20); workflow-level budgets and per-domain profiles open |
 | M7 (#8, #21–#23, #28–#44) | Stable opaque agent ids, conversation leases, fair scheduling and ambiguous-send reconciliation (#36/#39); researcher roles must map onto this lease and grant model rather than fork it | Initial loop delivered; expanded contract open |
-| M8 (#9) | Deterministic failure taxonomy that decides when a child is `failed` versus retried; reliable usage reporting for model-call/token budgets | Open |
-| M9 (#10) | Verified versus hypothetical records so child results are stored with provenance; isolation so one tree cannot read another's memory | Open |
+| M8 (#9) | Deterministic failure taxonomy that decides when a child is `failed` versus retried; reliable usage reporting for model-call/token budgets | Taxonomy used by gate 3 (`FAILURE_CLASSES`, `recoveryTierOf` exported additively); usage reporting open |
+| M9 (#10) | Verified versus hypothetical records so child results are stored with provenance; isolation so one tree cannot read another's memory | Record, provenance and verification rules reused by gate 3; persisting promoted results to the memory store is gate 4 |
 
 ## Rollout gates
 
 1. [ADR-014](ARCHITECTURE-DECISIONS.md#adr-014--specialized-agent-delegation-m10) accepted by the owner, with decisions D1–D6 (roles, failure policies, delegation limits, lease TTLs, priority source, budget dimensions) recorded in #11. Status: Accepted (2026-12-19, defaults as written).
 2. M5 checkpoints extended to delegation records; restart reconciliation tests (crash after delegate, after lease, during write) pass. Status: done for the contract model (durable log and reconciliation in `src/agent/multi/`); the runtime must persist through the same module when wired in gate 4.
-3. M8 taxonomy wired into `fail` decisions; M9 provenance for child results.
+3. M8 taxonomy wired into `fail` decisions; M9 provenance for child results. Status: done for the contract model (`src/agent/multi/childOutcomes.ts` and the simulation's `fail { failure }`, `report`, `verifyResult`, `rejectResult` and `promote` commands, with invariants). The runtime must report every child failure with its M8 classification, and only promoted results may enter the parent's reasoning as facts, when wired in gate 4.
 4. Runtime enforcement reuses `checkDelegatedGrant`, the budget ledger and the lease table unchanged, with `checkInvariants` in tests and audit.
 5. UI shows the delegation tree, each agent's grant, budget and leases, and lets the user stop any subtree.
 6. Fault-injection and E2E suites with mock providers pass; live use stays behind existing consent and approval; no claim of live certification without owner-authorized runs.
@@ -172,3 +251,8 @@ Before rollout, the same oracle must run against the real orchestrator with mock
 - Token and money budgets are not modelled.
 - Arbitration priority comes from the role when the role defines one (all ADR-014 roles do); custom roles without `priority` still use the request's value.
 - Conversation leases (`conv:`) have no TTL until the M7 per-conversation lease (#36) lands.
+- Gate 3 limitations:
+  - `task` labels are optional in the contract model; gate 4 must assign one to every delegation.
+  - `NOT_RETRYABLE` is scoped to the same parent and task label; new work the user starts is not blocked.
+  - An interrupted `fail` report is abandoned like any internal command. The child is paused by `restart`, and its own M5 checkpoint reconciles the uncertain step.
+  - Promoted results are not yet written to the M9 store.
