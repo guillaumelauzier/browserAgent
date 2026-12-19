@@ -32,7 +32,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 |---|---|---|---|---|---|
 | PERF-01 | Performance diagnostics: the 13 metrics per call and per task, plus the UI | Session 03 diagnostics agent | — | M | metric coverage 13/13 |
 | PERF-02 | Ollama native `/api/chat` transport with fallback to `/v1` | unclaimed | PERF-01 (names) | M | timings available (0 → 4 fields) |
-| PERF-03 | Reasoning control per role and phase (`think`, budgets) | unclaimed | PERF-02 (native `think`); works with `/no_think` without it | S | reasoning tokens per task (↓) |
+| PERF-03 | Reasoning control per role and phase (`think`, budgets) | Session 03 | PERF-02 (native `think`); works with `/no_think` without it | S | reasoning tokens per task (↓) |
 | PERF-04 | Multi-model routing by role, with fallback when a model is missing | unclaimed | PERF-02, PERF-15 | M | modelled model time per task (↓); outcomes unchanged |
 | PERF-05 | Tool-schema pruning per step | Session 03 prompt agent | — | S | decision prompt tokens (↓ ≥ 40 %) |
 | PERF-06 | Stable prompt prefix order | Session 03 prompt agent | — | S | prefix reuse share (↑) |
@@ -98,6 +98,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** reasoning tokens in the complex workflow (2 400 → ≤ 600 in Balanced).
 - **Security:** no change to tool parsing or limits.
 - **Size:** S.
+- **Result (synthetic, Linux container, modelled latency):** `src/agent/perf/reasoning.ts` (`reasoningFor(phase, resolveProfile(settings), { stepFailures, idleDecisions })` → `{ think, budgetChars }`), carried on the transport-neutral `CompletionRequest.reasoningControl` and applied by `withRequestPolicy` only when the provider's Reasoning is Auto. The OpenAI-compatible transport sends `/no_think` (Qwen3 only) for think off and keeps the #144 budget, now from the profile, for think on; no new wire field. The native transport (PERF-02) is to map it to `think: false/true`. Diagnostics record the effective value (`ModelCallRecord.reasoning`, plus `reasoningBudgetChars`, `reasoningEscalated`). Complex workflow, Balanced: reasoning tokens 2 400 → 0 (8 → 0 reasoning calls; modelled qwen3:8b warm 153.8 s → 65.0 s); Advanced 3 050; escalation scenario: 2 reasoning calls, both escalated decisions of the stalled step. Simple interaction 1 200 → 0, table job 4 250 → 0 (14 → 0 reasoning calls; the template's interpret and plan follow the profile too), memory pressure 600 → 0. Today's Auto behaviour (planning off, decisions on) is no longer reachable as a profile; Advanced is the closest (plan on as well). Not measured on Apple Silicon or a live Ollama.
 
 ### PERF-04 — Multi-model routing
 - **Goal:** `routeRequest` maps phase and complexity to a role and a model, with fallback when a model is missing and a rationale in diagnostics ([spec §5](PERFORMANCE-ARCHITECTURE.md#5-multi-model-routing)).

@@ -37,26 +37,47 @@ export function reasoningFor(config: ModelProviderConfig, phase: RequestPhase | 
 }
 
 /** The limits of one request. The first-token and idle limits only apply to streamed answers (progress known). */
-export function limitsFor(config: ModelProviderConfig, req: Pick<CompletionRequest, 'phase' | 'onProgress'>, reasoning: 'default' | 'off'): RequestLimits {
+export function limitsFor(config: ModelProviderConfig, req: Pick<CompletionRequest, 'phase' | 'onProgress'>, reasoning: 'default' | 'off', budgetChars?: number): RequestLimits {
   const totalMs = phaseTotalMs(config, req.phase);
   const limits: RequestLimits = { totalMs };
   const streamed = !!req.onProgress && config.stream !== false;
   if (streamed) {
     limits.firstTokenMs = Math.min(totalMs, clampMs(config.timeouts?.firstTokenMs, DEFAULT_FIRST_TOKEN_MS));
     limits.idleMs = Math.min(totalMs, clampMs(config.timeouts?.idleMs, DEFAULT_IDLE_MS));
-    const budget = config.reasoningBudgetChars ?? DEFAULT_REASONING_BUDGET_CHARS;
+    const budget = budgetChars ?? config.reasoningBudgetChars ?? DEFAULT_REASONING_BUDGET_CHARS;
     // Only where a retry without reasoning is possible (Qwen3's switch): other models are never cut mid-thought.
     if (reasoning === 'default' && budget > 0 && supportsNoThinkSwitch(config.model)) limits.reasoningChars = budget;
   }
   return limits;
 }
 
+/**
+ * The reasoning a request is sent with (PERF-03). In order: the caller's
+ * explicit `reasoning` (e.g. the retry without reasoning); a provider set to
+ * Off or Model default; the profile policy's `reasoningControl` (Auto only),
+ * whose budget replaces the provider's; the #144 phase default.
+ */
+export function effectiveReasoning(config: ModelProviderConfig, req: Pick<CompletionRequest, 'phase' | 'reasoning' | 'reasoningControl'>): { reasoning: 'default' | 'off'; budgetChars?: number } {
+  if (req.reasoning) return { reasoning: req.reasoning };
+  const mode = config.reasoning ?? 'auto';
+  if (mode === 'auto' && req.reasoningControl) {
+    const c = req.reasoningControl;
+    if (c.think === 'off') return { reasoning: 'off' };
+    return c.budgetChars !== undefined ? { reasoning: 'default', budgetChars: c.budgetChars } : { reasoning: 'default' };
+  }
+  return { reasoning: reasoningFor(config, req.phase) };
+}
+
 /** A provider whose requests get the limits and reasoning of their phase, unless the caller set them. */
 export function withRequestPolicy(inner: ModelProvider, config: ModelProviderConfig): ModelProvider {
   return {
     complete: (req) => {
-      const reasoning = req.reasoning ?? reasoningFor(config, req.phase);
-      return inner.complete({ ...req, reasoning, limits: req.limits ?? limitsFor(config, req, reasoning) });
+      const { reasoning, budgetChars } = effectiveReasoning(config, req);
+      if (req.onReasoningApplied) {
+        const budget = budgetChars ?? config.reasoningBudgetChars ?? DEFAULT_REASONING_BUDGET_CHARS;
+        req.onReasoningApplied(reasoning === 'off' ? { think: 'off' } : { think: 'on', ...(budget > 0 && { budgetChars: budget }) });
+      }
+      return inner.complete({ ...req, reasoning, limits: req.limits ?? limitsFor(config, req, reasoning, budgetChars) });
     },
   };
 }
