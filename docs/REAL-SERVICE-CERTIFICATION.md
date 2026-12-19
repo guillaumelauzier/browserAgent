@@ -42,3 +42,15 @@ One JSON file per case, `<YYYY-MM-DD>_<caseId>.json`: schema, case id, provider,
 
 ### Not yet covered
 Live execution and its dated evidence; browser-session (consumer UI) adapters (#32–#34); Drive write/publication and register verification against real accounts (#42); Sheets cases; provider-specific citation formats beyond `citations`/`search_results`.
+
+## Local model recovery (#134)
+
+Status: **NOT EXECUTED.** The owner runs the procedure in
+[local recovery validation](LOCAL-RECOVERY-VALIDATION.md): the M8 failure
+taxonomy, the recovery supervisor and the #144 read-only inspection, checked
+against a local Ollama server (llama.cpp optional), on synthetic fixture pages.
+The results are posted on #134 with the template in that document.
+
+| Date (UTC) | Candidate SHA | Server / model | Result summary | Evidence |
+| --- | --- | --- | --- | --- |
+| (none yet) | | | | |

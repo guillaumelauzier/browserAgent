@@ -434,8 +434,10 @@ check for a sign-in page or CAPTCHA.
   refuses the whole batch. Disabled sessions and archived or finished
   projects are skipped, except when the owner explicitly asks for one
   session. An existing tab on the exact conversation is reused (and focused
-  for a single open when background opening is off). *Force new tab* works
-  only for an owner request. Automatic opening never adds a second tab on a
+  for a single open when background opening is off). "Exact conversation"
+  is the identity in `identity.ts`. A trailing slash, a query string or a
+  fragment does not make it another conversation; another Gemini account
+  (`/u/N/`) does. *Force new tab* works only for an owner request. Automatic opening never adds a second tab on a
   conversation. Batches of more than 6 new tabs need the owner to confirm the
   preview, and the hard cap is 30. Automatic triggers (save, restore) cannot
   confirm a batch.
@@ -450,27 +452,57 @@ check for a sign-in page or CAPTCHA.
 * **Associations** (`chrome.storage.local`, key `loop.sessionTabs`, local
   only) map project and session to a tab. They store a non-reversible
   conversation reference, not the URL. A closed tab marks the session
-  *missing*. After a restart, tabs Chrome restored are adopted by URL.
-  Missing tabs are reopened only with *Restore missing tabs*. When a
+  *missing*, and so does a remembered tab that no longer exists (checked
+  before every open and status request), so the dashboard and the start gate
+  never count a tab from before a restart. A closed tab is not reopened by
+  itself.
+* **Restore after a browser restart.** About 5 seconds after the browser
+  starts, the extension adopts the tabs Chrome restored, matched by
+  conversation. It no longer counts them as tabs it opened, so *Close tabs
+  opened by the extension* leaves them alone. It then reopens missing sessions that had a tab, only if
+  *Restore missing tabs* is on. It runs on `runtime.onStartup` and also on
+  the first service-worker start of a browser session (marker in
+  `chrome.storage.session`), because `onStartup` was not delivered in
+  automated Chromium relaunched on the same profile. That marker is also
+  cleared when the extension is reloaded or updated, so a restore runs then
+  too. It runs at most once per browser session. More than 6 new tabs (all
+  projects together) are not opened: the *Session tabs* card shows the
+  warning, and the owner opens them from the preview. Restoring never starts
+  research. When a
   session's conversation changes (an edited link, or accepting the
   coordinator's proposed configuration), the association moves to the new
   conversation and the old tab is left open.
 * **Grouping** uses `chrome.tabs.group`, which needs no extra permission.
-  Groups have no title, because a title needs the `tabGroups` permission,
-  which the manifest does not request. No manifest permission was added.
+  Only the new tabs the extension opens for a project are grouped, one group
+  per project. A tab that is reused, such as one the owner opened, is never
+  moved into the group. Groups have no title, because a title needs the
+  `tabGroups` permission, which the manifest does not request. No manifest
+  permission was added. After a restart, Chrome restores its own groups, but
+  the extension does not know their new IDs. A reopened tab therefore goes
+  into a new group.
 * **Preferences** are stored locally, set by the owner under *Session tabs →
   Tab preferences*, and default to the conservative values:
   `autoOpenOnSave: false`, `reuseExistingTabs: true`, `groupByProject:
   false`, `restoreMissingTabs: false`, `openInBackground: true` and
-  `startAuthorizedResearch: false`. A project's own *Open configured
-  conversations on save* choice overrides `autoOpenOnSave`.
+  `startAuthorizedResearch: false`. An owner who wants other values turns
+  them on in the panel. A project's own *Open configured conversations on
+  save* choice overrides `autoOpenOnSave`. Opening on save covers creating
+  or editing a loop and saving a researcher pool (`orchSave`) that a loop is
+  linked to. Linking a pool to a loop does not open tabs. The pool's Drive
+  folder is never opened as a tab: the session check reads it through the
+  Drive API. Batches of more than 6 new tabs also wait on save. With
+  1 coordinator + 4 Perplexity + 4 Gemini, that is 9 tabs, so the first save
+  needs one confirmation from the preview. A loop save shows the warning on
+  the Loop page. A pool save shows it in the *Session tabs* card.
   `startAuthorizedResearch` only shows a *Start authorized research* button.
   The button appears once every gate in `authorizedStartGate` passes: the
   project is initialised, the proposed configuration is accepted, the loop
-  is draft or paused with nothing blocked, a round budget is set (one wave
+  is draft, paused, or ready and waiting for the owner (the session check
+  passed, one wave at a time) with nothing blocked, a round budget is set (one wave
   or a continuous limit), and every enabled session's tab is open on its
-  conversation. The owner still clicks the button, and the engine checks
-  everything again.
+  conversation. The owner still clicks the button and confirms, and the
+  engine checks everything again. Nothing starts after an automatic open or
+  a restore.
 * **Requests**: the UI calls `loopTabs*` messages. Only the extension's own
   pages are accepted, never web pages, and previews returned to the UI
   contain no URLs.
@@ -527,7 +559,27 @@ next to an unlinked loop, a rollover moving the association, a refusal
 during the freeze and a rollback, restart recovery, the status route, and
 no lease, scheduler or sent-text side effects. `tests/e2e/session-tabs.spec.ts`
 opens a linked 2 + 2 pool through the real extension against local mock
-pages. All of this is mock-only, with no live certification.
+pages.
+
+`tests/e2e/session-tabs-prefs.spec.ts` turns every owner preference on and
+checks the following through the real extension:
+
+* Saving a loop opens its sessions in the background, in one group.
+* An owner's tab on the same conversation, with a query and a fragment, is
+  reused and stays out of the group.
+* Saving again opens nothing.
+* Saving a linked pool opens every researcher. Two projects get two groups.
+* A 1 + 4 + 4 pool waits for the owner's confirmation.
+* The *Start authorized research* button appears only once every gate
+  passes, and research starts only on the owner's click.
+* A relaunch of the same profile (with and without Chrome's own session
+  restore) adopts the restored tabs and reopens the missing one without
+  duplicates. A 12-tab restore waits for the owner.
+
+`tests/integration/session-tabs-prefs.test.ts` covers stale tabs, notices,
+address variants and the ready gate. All of this is mock-only, with no live
+certification. A real Chrome restart of an installed (not command-line
+loaded) extension has not been observed.
 
 ### Coordinator rollover (#31, `coordinatorRollover.ts`, `localRollover.ts`, `CoordinatorRolloverCard.tsx`)
 

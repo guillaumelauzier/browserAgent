@@ -113,3 +113,143 @@ describe('ChatPage (content side, 7.3)', () => {
     expect(ins.lastAssistantText.length).toBe(250_000);
   });
 });
+
+describe('ChatPage page variants (#32–#34)', () => {
+  const inspect = (platform: Platform) => new ChatPage(document).inspect(platform);
+
+  it('reads the alternative layouts each profile lists', () => {
+    // ChatGPT: textarea composer and the composer-submit button id.
+    document.body.innerHTML = `<div data-message-author-role="user">q</div><div data-message-author-role="assistant">a</div>
+      <textarea name="prompt-textarea"></textarea><button id="composer-submit-button">↑</button>`;
+    expect(inspect('chatgpt')).toMatchObject({ composer: { found: true }, canSend: true, userCount: 1, assistantCount: 1 });
+    // Perplexity: rich-text composer and answer containers by test id.
+    document.body.innerHTML = `<h1 class="group/query">q</h1><div data-testid="answer">a</div>
+      <div id="ask-input" contenteditable="true"></div><button aria-label="Submit">→</button>`;
+    expect(inspect('perplexity')).toMatchObject({ composer: { found: true }, canSend: true, userCount: 1, assistantCount: 1 });
+    // Gemini: container classes instead of custom elements.
+    document.body.innerHTML = `<div class="user-query-container">q</div><div class="model-response-text">a</div>
+      <rich-textarea><div contenteditable="true"></div></rich-textarea><button aria-label="Send message">➤</button>`;
+    expect(inspect('gemini')).toMatchObject({ composer: { found: true }, canSend: true, userCount: 1, assistantCount: 1 });
+  });
+
+  it('finds localized Send and Stop buttons through the semantic fallback', () => {
+    for (const [send, stop] of [['Envoyer', 'Arrêter'], ['Senden', 'Stopp'], ['Enviar', 'Detener']]) {
+      document.body.innerHTML = `<div data-message-author-role="assistant">a</div><div contenteditable="true" role="textbox"></div><button>${send}</button>`;
+      expect(inspect('chatgpt').canSend, send).toBe(true);
+      document.body.insertAdjacentHTML('beforeend', `<button aria-label="${stop}">■</button>`);
+      expect(inspect('chatgpt').generating, stop).toBe(true);
+    }
+  });
+
+  it('never takes an inline edit box inside a message for the composer', () => {
+    document.body.innerHTML = `<div data-message-author-role="user"><textarea>edited question</textarea><button>Send</button></div>
+      <div data-message-author-role="assistant">a</div>`;
+    const ins = inspect('chatgpt');
+    expect(ins.composer.found).toBe(false);
+    expect(ins.canSend).toBe(false);
+    // With the page's own composer present, the edit box is ignored too.
+    document.body.insertAdjacentHTML('beforeend', '<div id="prompt-textarea" contenteditable="true"></div>');
+    expect(inspect('chatgpt').composer).toEqual({ found: true, length: 0 });
+  });
+
+  it('reports a signed-out page that still offers a message box', () => {
+    document.body.innerHTML = `${FIXTURES.perplexity}<button data-testid="login-button">Log in</button>`;
+    expect(inspect('perplexity').blocker?.kind).toBe('login');
+    document.body.innerHTML = `${FIXTURES.chatgpt}<button data-testid="login-button">Log in</button>`;
+    expect(inspect('chatgpt').blocker?.kind).toBe('login');
+    // A bare "Sign in" button beside a working message box is not enough (it may be unrelated).
+    document.body.innerHTML = `${FIXTURES.gemini}<button>Sign in</button>`;
+    expect(inspect('gemini').blocker).toBeUndefined();
+  });
+
+  it('recognises localized sign-in buttons on a page without a message box', () => {
+    for (const name of ['Se connecter', 'Anmelden', 'Iniciar sesión']) {
+      document.body.innerHTML = `<button>${name}</button>`;
+      expect(inspect('gemini').blocker?.kind, name).toBe('login');
+    }
+  });
+
+  it('recognises challenge pages by widget, title and wording', () => {
+    for (const html of ['<div class="cf-turnstile"></div>', '<input type="hidden" name="cf-turnstile-response">', '<div id="challenge-stage"></div>', '<form id="captcha-form"></form>']) {
+      document.body.innerHTML = html;
+      expect(inspect('perplexity').blocker?.kind, html).toBe('captcha');
+    }
+    for (const title of ['Just a moment...', 'Un instant…', 'Nur einen Moment…', 'Un momento…', 'Attention Required! | Cloudflare']) {
+      document.body.innerHTML = '<p>Checking</p>';
+      document.title = title;
+      expect(inspect('chatgpt').blocker?.kind, title).toBe('captcha');
+    }
+    document.title = 'Fixture';
+    document.body.innerHTML = '<p>Our systems have detected unusual traffic from your computer network.</p>';
+    expect(inspect('gemini').blocker?.kind).toBe('captcha');
+    document.body.innerHTML = '<p>Verify you are human by completing the action below.</p>';
+    expect(inspect('perplexity').blocker?.kind).toBe('captcha');
+    // The same words inside a conversation with a working message box are research, not a challenge.
+    mount('gemini');
+    document.querySelector('model-response')!.textContent = 'Sites show "verify you are human" checks when traffic looks unusual.';
+    expect(inspect('gemini').blocker).toBeUndefined();
+  });
+
+  it('labels banners: errors, usage limits and a full conversation', () => {
+    const cases: [string, 'error' | 'rate_limit'][] = [
+      ['Something went wrong. Please try again.', 'error'],
+      ['A network error occurred.', 'error'],
+      ['Une erreur s’est produite.', 'error'],
+      ['Etwas ist schiefgelaufen.', 'error'],
+      ['Algo salió mal.', 'error'],
+      ["You've reached our limit of messages per hour.", 'rate_limit'],
+      ['Vous avez atteint votre limite. Réessayez dans 2 heures.', 'rate_limit'],
+      ['Zu viele Anfragen. Versuchen Sie es in 5 Minuten erneut.', 'rate_limit'],
+      ['Has alcanzado tu límite.', 'rate_limit'],
+      // A full conversation is an error for the rollover, never a usage limit, even when it says "limit".
+      ['This conversation has reached its limit. Start a new chat.', 'error'],
+      ['Error: context limit reached', 'error'],
+      ["You've reached the maximum length for this conversation.", 'error'],
+      ['Cette conversation est trop longue.', 'error'],
+      ['Diese Unterhaltung ist zu lang.', 'error'],
+      ['Esta conversación es demasiado larga.', 'error'],
+    ];
+    for (const [text, kind] of cases) {
+      mount('chatgpt');
+      document.body.insertAdjacentHTML('beforeend', `<div role="alert">${text}</div>`);
+      expect(inspect('chatgpt').blocker, text).toEqual({ kind, message: text });
+    }
+    // An unrelated alert (a toast) is not a blocker.
+    mount('chatgpt');
+    document.body.insertAdjacentHTML('beforeend', '<div role="alert">Copied to clipboard</div>');
+    expect(inspect('chatgpt').blocker).toBeUndefined();
+  });
+
+  it('reports a streaming reply without reading it as finished, and an empty reply as empty', () => {
+    mount('perplexity');
+    document.body.insertAdjacentHTML('beforeend', '<div id="markdown-content-1">Partial ans</div><button aria-label="Stop generating response">■</button>');
+    expect(inspect('perplexity')).toMatchObject({ generating: true, assistantCount: 2, lastAssistantText: 'Partial ans' });
+    mount('gemini');
+    document.querySelector('model-response')!.after(document.createElement('user-query'), document.createElement('model-response'));
+    document.querySelectorAll('model-response')[1]!.textContent = '   ';
+    expect(inspect('gemini')).toMatchObject({ assistantCount: 2, lastAssistantText: '' });
+  });
+
+  it('cuts a reply at the inspection cap so the adapters can refuse it', () => {
+    mount('chatgpt');
+    document.querySelector('main')!.insertAdjacentHTML('beforeend', `<div data-message-author-role="assistant">${'y'.repeat(1_000_050)}</div>`);
+    expect(inspect('chatgpt').lastAssistantText.length).toBe(1_000_000);
+  });
+
+  it('reports Perplexity deep research running and done', () => {
+    document.body.innerHTML = `${FIXTURES.perplexity}<div data-testid="deep-research-status" data-state="running">Researching · 18 sources</div>`;
+    expect(inspect('perplexity').research).toEqual({ state: 'running', text: 'Researching · 18 sources' });
+    document.body.innerHTML = `${FIXTURES.perplexity}<div data-testid="deep-research-status" data-state="done">Research complete</div>`;
+    expect(inspect('perplexity').research?.state).toBe('done');
+  });
+
+  it('reports a Gemini plan behind a localized approval button, never clicking it', () => {
+    for (const name of ['Lancer la recherche', 'Recherche starten', 'Iniciar investigación', 'Start research']) {
+      document.body.innerHTML = `${FIXTURES.gemini}<model-response><div>Plan<button>${name}</button></div></model-response>`;
+      let clicked = false;
+      document.querySelector('model-response:last-of-type button')!.addEventListener('click', () => (clicked = true));
+      expect(inspect('gemini').research?.state, name).toBe('plan');
+      expect(clicked).toBe(false);
+    }
+  });
+});

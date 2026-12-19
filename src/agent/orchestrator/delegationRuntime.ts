@@ -113,6 +113,8 @@ export class DelegationRuntime {
       child.ownedTabs = [tabId];
     }
     if (task.allowedDomains?.length) child.allowedDomains = [...task.allowedDomains];
+    // A read-only coordinator's helper is read-only too (#144): it cannot navigate or change pages on its behalf.
+    if (task.spec?.readOnly || task.forceReadOnly) child.forceReadOnly = true;
     await this.h.save(child);
     dlg.waitingFor = childId;
     task.status = 'paused';
