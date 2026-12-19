@@ -52,7 +52,7 @@ export interface WorkflowDefinition {
  * Per-run limits declared by a workflow. Each is checked before a step's
  * intent is saved, so reaching one never leaves a step half-done.
  *  maxActions — browser actions: action steps plus the actions of agent steps;
- *  maxPages   — page loads started by action steps (navigate, openTab, back, forward, reload);
+ *  maxPages   — page loads (navigate, openTab, back, forward, reload) of action steps and agent steps;
  *  maxMinutes — time the run spends running (not time paused or waiting for a person).
  */
 export interface WorkflowBudget {

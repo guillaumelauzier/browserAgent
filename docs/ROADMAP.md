@@ -289,9 +289,12 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
   validation problem shown, run form from the parameters, run list and view
   with budget use, steps and log, the uncertain-step decisions, pause,
   resume, stop, export and delete.
-* ◐ **5.3 Authoring**: a JSON editor with validation and one built-in
-  example. Open: save a finished agent task as a draft workflow, a form
-  editor, an example library.
+* ✅ **5.3 Authoring**: save a finished agent task as a draft workflow
+  (its successful actions with role/name targets instead of refs; typed
+  values become parameters; never published automatically), a JSON editor
+  with validation and four built-in examples. Agent steps get what is left
+  of the workflow's action and page budget as their own limits. Open: a
+  form editor.
 
 * Workflow definitions (id, inputs, steps, conditions, retry rules, checkpoints,
   completion criteria), template library, editor.

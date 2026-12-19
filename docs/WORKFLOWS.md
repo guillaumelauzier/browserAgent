@@ -166,8 +166,8 @@ started with.
 
 | Field | Counts | Range |
 |---|---|---|
-| `maxActions` | browser actions of action steps, plus the actions of agent steps once each agent task ends | 1–10 000 |
-| `maxPages` | page loads started by action steps (`navigate`, `openTab`, `back`, `forward`, `reload`), including attempts that failed after dispatch | 1–1 000 |
+| `maxActions` | browser actions of action steps and of agent steps | 1–10 000 |
+| `maxPages` | page loads (`navigate`, `openTab`, `back`, `forward`, `reload`) started by action steps and agent steps, including attempts that failed after dispatch | 1–1 000 |
 | `maxMinutes` | running time (`usage.activeMs`): added at every save, so time paused or waiting for a person does not count, and it survives a worker restart | 1–1 440 |
 
 * The check runs **before a step's intent is saved** (`WorkflowRunner.checkBudget`).
@@ -176,6 +176,20 @@ started with.
   limit and step. A bigger budget needs a new version.
 * Usage is kept on the run (`run.usage`: `agentActions`, `pages`,
   `activeMs`); the panel shows it against the budget.
+* **Agent steps get what is left.** Before an agent step (or condition)
+  starts, the runner computes the remaining `maxActions` and `maxPages` and
+  passes them as `startPrepared({ workflowLimits })` →
+  `TaskRecord.workflowLimits`. The orchestrator checks them with
+  `checkWorkflowLimits` (`taskGuards.ts`): the action limit before every
+  decision, the page limit before a page load is dispatched (the refused
+  load is logged as `REFUSED (BUDGET_EXCEEDED)` and nothing runs). Unlike
+  the agent's own per-task limits, which pause for a raise, reaching a
+  workflow limit **fails the task**, because a pinned budget cannot be
+  raised. The runner then fails the run with `BUDGET_EXCEEDED` and records
+  the step as failed (it may have done part of its work; the message says
+  so). A step that fails for any other reason inside its limits is still
+  uncertain and waits for the person. The task's page loads
+  (`TaskRecord.pageLoads`) are added to `usage.pages` when it ends.
 * Limits that still apply on top: the engine's 2000 step starts per run, and
   the agent's own per-task limits (Settings → Agent) inside agent steps.
 
@@ -225,23 +239,86 @@ background behaviour.
 * **Publish a workflow**: paste JSON (or **Load example**); every validation
   problem is listed with its path.
 
+## 2d. Phase 5.3: authoring
+
+### Save a task as a workflow
+
+`src/workflows/authoring.ts` (`draftFromTask`), the `wfDraftFromTask`
+request, and the **Save a task as a workflow…** picker on the Workflows page.
+
+* **Recording.** When an agent action succeeds, the orchestrator keeps a
+  replayable copy on the task's result log entry (`AgentLogEntry.recorded`,
+  built by `src/agent/orchestrator/actionRecord.ts`):
+  * the snapshot ref is replaced by a **described target**: the role and
+    accessible name of the element the controller resolved (falling back to
+    its visible text or placeholder, then to the non-ref fields the model
+    used). An action whose element cannot be described is not recorded;
+  * **typed text is never kept** (`text: ""`); a password, one-time-code or
+    payment field is marked `sensitive`;
+  * tab ids and timeouts are dropped, and the host of the page is kept;
+  * `snapshot`, `screenshot`, `listTabs`, `switchTab`, `closeTab`,
+    `clickAt` and failed actions are not recorded.
+* **Drafting** (finished tasks only: completed, failed or stopped):
+  * every recorded action becomes an action step `s1`, `s2`, … with
+    `idempotent` from the agent's own rule (`isIdempotent`);
+  * each typed field becomes a required `string` parameter `text_N`
+    (no default); the same field typed twice shares one parameter;
+  * `allowedDomains` lists the hosts the actions ran on and opened;
+  * a suggested budget: `maxActions` = 2 × steps + 5, `maxPages` =
+    2 × page loads + 2;
+  * the id is `from-task-<slug>`, made unique against the library; version 1;
+  * actions with template braces or addresses the extension may not open
+    are left out, and the draft's notes say how many;
+  * notes also say when the draft does not start by opening a page, when the
+    task did not complete, and when the task's log (last 300 entries) may
+    have lost early actions.
+* **Never published automatically.** The request returns
+  `{ definition, notes, problems }` (`problems` is the schema validation of
+  the draft; empty for every draft the tests build). The page puts the JSON
+  in the editor with the notes; the person edits it and presses **Publish**,
+  which validates it again like any other definition.
+
+### Built-in examples
+
+`src/workflows/examples.ts` (`WORKFLOW_EXAMPLES`), offered in the editor's
+**Examples…** picker. All synthetic (`example.com`), each with a budget and a
+permission profile, and each validated in the tests:
+
+| Example | Shows |
+|---|---|
+| Read a page heading | navigate + extract, read-only profile |
+| Search a site | a typed parameter, `pressKey`, a retry rule, approve-changes profile |
+| Read several pages | `forEach` over a list given one address per line |
+| Summarize, then check with a person | an agent step and `pauseForUser` |
+
+### Workflows tab dot
+
+`useWorkflowsWaiting` (`src/ui/components/workflows/`) keeps the ids of runs
+with `pending` from `wfRuns` and the `workflowRun` event; the Workflows tab
+shows a dot while any run needs the person.
+
 ## 3. Phases
 
 | Phase | Scope | Status |
 |---|---|---|
 | 5.1 | Engine: pinned versions, input checks, deterministic action steps through the controller, agent steps and conditions through the agent, loops, pause for the user, checkpoints and decisions on uncertain steps, allowed sites, restart recovery, export, routes | ✅ |
 | 5.2 | Workflows page in the side panel: library, import and publish with errors shown, a run form built from the parameters, run view with steps and log, the decision buttons, history and export | ✅ first version (§2c) |
-| 5.3 | Authoring: save a finished agent task as a draft workflow (its actions with described targets instead of refs), a JSON editor with validation, built-in examples | partial: JSON editor with validation and one example; saving a task as a workflow is open |
+| 5.3 | Authoring: save a finished agent task as a draft workflow (its actions with described targets instead of refs), a JSON editor with validation, built-in examples | ✅ (§2d): save a task as a draft, JSON editor with validation, four examples; no form editor |
 | 5.4 | Budgets and profiles: per-workflow budgets (actions, pages, minutes) and per-domain permission profiles | ✅ (§2b) |
 
 ## 4. Limits
 
-* Authoring is JSON only: there is no "save this task as a workflow" and no
-  form editor yet (5.3). The page has no nav-dot for runs that need the
-  person; the run list marks them.
-* Budgets: an agent step's actions are counted when its task ends, so one
-  agent step can go past `maxActions` (it is held by the agent's own
-  per-task limits); its page loads are not counted in `maxPages`.
+* Authoring is JSON: a draft from a task, or an example, is edited as JSON.
+  There is no form editor.
+* A draft repeats the task's actions as they were. Values the agent read or
+  remembered, its decisions and its conditions are not turned into steps;
+  wrap such parts in an agent step by hand. A task from before this version
+  has no recorded actions and cannot be saved.
+* A described target matches by role and name (case-insensitive substring),
+  so a page with several equal controls may need `nth` or `exact` added by
+  hand.
+* Budgets: `maxMinutes` is checked between steps, so one agent step can run
+  past it (its own per-task time limit still applies).
 * A budget cannot be raised for a run in progress: publish a new version and
   start a new run.
 * A table job's row that starts while a run is going is refused, and the
@@ -253,6 +330,26 @@ background behaviour.
   stored in definitions. `openTab` moves the run to the new tab.
 
 ## 5. Tests
+
+Phase 5.3 and the agent-step budget:
+
+* `tests/unit/workflow-authoring.test.ts` (12): recording (described target
+  from the resolved element, no typed text, sensitive fields, what is left
+  out, fallbacks); `checkWorkflowLimits`; drafts (valid as built, shared
+  parameters, allowed sites, budget, idempotence, unique ids, notes, refused
+  tasks, left-out actions); every example validates.
+* `tests/integration/workflow-agent-limits.test.ts` (4): the remaining
+  budget handed to each agent step; only the limits set; an agent step
+  stopped at its limits fails the run with `BUDGET_EXCEEDED`, while other
+  failures stay uncertain; agent page loads count in `usage.pages`.
+* `tests/integration/orchestrator.test.ts` (+3): the task fails before going
+  past `maxActions` or loading a page past `maxPages`; ordinary tasks are
+  unchanged; successful actions are recorded without refs, tab ids or typed
+  text.
+* `tests/e2e/workflows.spec.ts` (+1, and the nav-dot in the 5.2 test): a
+  mock-model task clicks Increment three times; the Workflows page drafts it
+  (role/name targets, `127.0.0.1`), nothing is published until **Publish**,
+  and the published draft moves the real counter from 3 to 6 with no model.
 
 Phase 5.2 and 5.4:
 

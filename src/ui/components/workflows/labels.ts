@@ -1,5 +1,6 @@
 import type { WorkflowCheckpointState, WorkflowDefinition, WorkflowRunStatus } from '../../../workflows/types';
 import type { Tone } from '../primitives';
+import { WORKFLOW_EXAMPLES } from '../../../workflows/examples';
 
 export const RUN_LABEL: Record<WorkflowRunStatus, string> = { queued: 'Queued', running: 'Running', paused: 'Paused', completed: 'Completed', failed: 'Failed', stopped: 'Stopped' };
 export const RUN_TONE: Record<WorkflowRunStatus, Tone> = { queued: 'neutral', running: 'accent', paused: 'warning', completed: 'success', failed: 'danger', stopped: 'neutral' };
@@ -7,22 +8,8 @@ export const CHECKPOINT_TONE: Record<WorkflowCheckpointState, Tone> = { intent: 
 
 export const PROFILE_LABEL = { read_only: 'read only', approve_changes: 'approve every change' } as const;
 
-/** A built-in, synthetic example: reads a page's heading, with a budget and a read-only profile. */
-export const EXAMPLE_WORKFLOW: WorkflowDefinition = {
-  id: 'example-read-heading',
-  name: 'Read a page heading',
-  description: 'Opens a page and reads its main heading. Read-only: it never clicks or types.',
-  version: 1,
-  parameters: [{ name: 'page', type: 'url', required: true, default: 'https://example.com/', description: 'The page to read.' }],
-  steps: [
-    { id: 'open', type: 'action', action: { type: 'navigate', url: '{{page}}' }, idempotent: true },
-    { id: 'heading', type: 'action', action: { type: 'extractText', target: { selector: 'h1' } }, idempotent: true },
-  ],
-  completionCriteria: ['The heading text was read.'],
-  allowedDomains: ['example.com'],
-  budget: { maxActions: 10, maxPages: 2, maxMinutes: 5 },
-  domainProfiles: [{ domain: 'example.com', mode: 'read_only' }],
-};
+/** The first built-in example (see src/workflows/examples.ts for the library). */
+export const EXAMPLE_WORKFLOW: WorkflowDefinition = WORKFLOW_EXAMPLES[0]!.definition;
 
 /** Field-level problems from a refused publish (the background sends them as error details). */
 export function validationErrors(e: unknown): { path: string; message: string }[] {

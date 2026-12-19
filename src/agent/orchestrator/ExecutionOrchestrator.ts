@@ -23,8 +23,9 @@ import { resolveVisualTarget, type VisualResolution } from '../../vision/visualT
 import { checkEndpoint } from '../../security/credentials';
 import type { TaskRepository } from './TaskRepository';
 import type { TaskMemoryPort } from '../context/taskMemory';
-import { checkAllowedDomains, checkRunBudget, checkTabAccess, recordTabResult, tabHolder, visibleTabs } from './taskGuards';
-import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PlanStep, type TaskRecord, type TaskSpec } from '../types';
+import { checkAllowedDomains, checkRunBudget, checkTabAccess, checkWorkflowLimits, PAGE_LOAD_ACTIONS, recordTabResult, tabHolder, visibleTabs } from './taskGuards';
+import { recordAction } from './actionRecord';
+import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PlanStep, type TaskRecord, type TaskSpec, type WorkflowTaskLimits } from '../types';
 
 const log = createLogger('orchestrator');
 
@@ -177,6 +178,7 @@ export class ExecutionOrchestrator {
     workflowRunId?: string;
     allowedDomains?: string[];
     domainProfiles?: DomainProfile[];
+    workflowLimits?: WorkflowTaskLimits;
     rowLabel: string;
   }): Promise<TaskRecord> {
     const settings = await this.d.getSettings();
@@ -208,6 +210,7 @@ export class ExecutionOrchestrator {
     if (input.workflowRunId) task.workflowRunId = input.workflowRunId;
     if (input.allowedDomains?.length) task.allowedDomains = [...input.allowedDomains];
     if (input.domainProfiles?.length) task.domainProfiles = input.domainProfiles.map((p) => ({ ...p }));
+    if (input.workflowLimits) task.workflowLimits = { ...input.workflowLimits };
     if (input.tabId !== undefined) {
       task.tabId = input.tabId;
       task.ownedTabs = [input.tabId];
@@ -685,13 +688,15 @@ export class ExecutionOrchestrator {
         case 'action': {
           const action = this.bindTab(task, decision.action);
           if (decision.reason) this.addLog(task, 'thought', decision.reason, key);
-          const refused = checkTabAccess(task, action, settings.agent) ?? checkAllowedDomains(task, action);
+          const overBudget = checkWorkflowLimits(task, action);
+          const refused = overBudget ?? checkTabAccess(task, action, settings.agent) ?? checkAllowedDomains(task, action);
           if (refused) {
             // Refused before execution: nothing happened, so there is nothing uncertain to recover.
             this.addLog(task, 'action', summarizeAction(action), key);
             task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `REFUSED (${refused.code}): ${refused.message}`, outcome: { success: false, verification: 'not_applicable', errorCode: refused.code } });
             notes.push(refused.message);
             await this.save(task);
+            if (overBudget) throw new AgentError('BUDGET_EXCEEDED', overBudget.message, false);
             continue;
           }
           // Unsafe recovery: the same action again after an attempt whose outcome is unknown. The user decides.
@@ -737,6 +742,9 @@ export class ExecutionOrchestrator {
 
   /** Pauses the task (resumable after raising the limit) when a run budget is exhausted. */
   private async checkBudgets(task: TaskRecord, h: RunHandle, key?: string, current?: Settings): Promise<void> {
+    // A workflow's budget cannot be raised mid-run: the step fails instead of pausing.
+    const wf = checkWorkflowLimits(task);
+    if (wf) throw new AgentError('BUDGET_EXCEEDED', wf.message, false);
     const settings = current ?? (await this.d.getSettings());
     const over = checkRunBudget(settings.agent, { actions: task.stats.actions, modelCalls: task.stats.modelCalls, activeMs: (task.activeMs ?? 0) + Math.max(0, this.now() - h.startedAt) });
     if (!over) return;
@@ -806,6 +814,7 @@ export class ExecutionOrchestrator {
   /** Executes one action with a checkpoint around it. */
   private async perform(task: TaskRecord, key: string, action: BrowserAction): Promise<ActionResult> {
     const summary = summarizeAction(action);
+    const pageUrl = task.currentUrl;
     task.inFlight = { stepKey: key, action, idempotent: isIdempotent(action), startedAt: this.now(), summary };
     this.addLog(task, 'action', summary, key);
     await this.save(task);
@@ -814,6 +823,7 @@ export class ExecutionOrchestrator {
 
     delete task.inFlight;
     task.stats.actions++;
+    if (PAGE_LOAD_ACTIONS.has(action.type)) task.pageLoads = (task.pageLoads ?? 0) + 1;
     if (!result.success) task.stats.failed++;
     else if (result.verification.status === 'verified') task.stats.verified++;
     else if (result.verification.status !== 'not_applicable') task.stats.unverified++;
@@ -827,6 +837,8 @@ export class ExecutionOrchestrator {
       text: describeResult(result),
       outcome: { success: result.success, verification: result.verification.status, ...(result.error && { errorCode: result.error.code }) },
     };
+    const recorded = recordAction(action, result, pageUrl);
+    if (recorded) entry.recorded = recorded;
     task.log.push(entry);
     await this.save(task);
     return result;

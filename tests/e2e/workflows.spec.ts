@@ -1,6 +1,7 @@
 import { expect, FIXTURE, test } from './fixtures';
 import type { AuditEntry } from '../../src/shared/types/messages';
 import type { WorkflowRun } from '../../src/workflows/types';
+import type { TaskRecord } from '../../src/agent/types';
 import type { RunView } from '../../src/workflows/WorkflowRunner';
 
 const counterFlow = {
@@ -194,7 +195,10 @@ test.describe('Workflows (real extension, no model)', () => {
     await panel.getByTestId('wf-runs').getByRole('button', { name: /UI noop/ }).click();
     await expect(panel.getByTestId('wf-pending')).toContainText('Step "press" may or may not have happened', { timeout: 20_000 });
     await expect(panel.getByTestId('wf-usage-actions')).toContainText('1 / 5');
+    // The Workflows tab shows a dot while a run needs the person.
+    await expect(panel.getByTestId('wf-nav-dot')).toBeVisible();
     await panel.getByRole('button', { name: 'Mark done' }).click();
+    await expect(panel.getByTestId('wf-nav-dot')).toBeHidden();
     await expect.poll(async () => {
       const a = await send<{ id: string }[]>({ type: 'getPendingApprovals' });
       return a.ok ? a.data.length : 0;
@@ -208,5 +212,43 @@ test.describe('Workflows (real extension, no model)', () => {
     }, { timeout: 20_000 }).toBe('completed');
     await expect(page.locator('#count')).toHaveText('1');
     await expect(panel.getByTestId('wf-checkpoints')).toContainText('completed');
+  });
+
+  test('saves a finished agent task as a draft workflow, publishes it by hand and runs it without the model (M5 phase 5.3)', async ({ panel, send, openFixture }) => {
+    const p = await send({ type: 'updateProvider', patch: { baseUrl: `${FIXTURE}/v1`, model: 'mock-model', apiKey: 'test-key-0000' } });
+    expect(p.ok).toBe(true);
+    await send({ type: 'updateSettings', patch: { privacy: { allowExternalModelText: true } } });
+    const { page, tabId } = await openFixture('/index.html');
+    const started = await send<TaskRecord>({ type: 'startTask', instruction: 'COUNTER: click Increment three times', tabId });
+    const taskId = started.ok ? started.data.id : '';
+    await expect.poll(async () => {
+      const t = await send<TaskRecord>({ type: 'getTask', id: taskId });
+      return t.ok ? t.data.status : 'error';
+    }, { timeout: 20_000 }).toBe('completed');
+    await expect(page.locator('#count')).toHaveText('3');
+
+    await panel.getByRole('tab', { name: 'Workflows' }).click();
+    await panel.getByLabel('Save a finished task as a workflow').selectOption(taskId);
+    await expect(panel.getByTestId('wf-draft-notes')).toContainText('Draft, not published');
+    const editor = panel.getByLabel('Workflow definition (JSON)');
+    await expect(editor).toHaveValue(/"name": "Increment"/);
+    const draft = JSON.parse(await editor.inputValue()) as { id: string; steps: { action: { type: string; target?: Record<string, unknown> } }[]; allowedDomains: string[] };
+    // Described targets, never snapshot refs; the hosts it ran on.
+    expect(draft.steps.map((st) => st.action)).toEqual([0, 1, 2].map(() => ({ type: 'click', target: { role: 'button', name: 'Increment' } })));
+    expect(draft.allowedDomains).toEqual(['127.0.0.1']);
+    // Nothing is published until the person presses Publish.
+    const before = await send<{ workflowId: string }[]>({ type: 'wfList' });
+    expect(before.ok && before.data.some((w) => w.workflowId === draft.id)).toBe(false);
+    await panel.getByRole('button', { name: 'Publish' }).click();
+    await expect(panel.getByTestId('wf-library')).toContainText('Draft: COUNTER');
+
+    // The published draft repeats the clicks through the controller, with no model involved.
+    const run = await send<WorkflowRun>({ type: 'wfRunStart', workflowId: draft.id, inputs: {}, tabId });
+    const runId = run.ok ? run.data.id : '';
+    await expect.poll(async () => {
+      const r = await send<RunView>({ type: 'wfRunGet', runId });
+      return r.ok ? r.data.run.status : 'error';
+    }, { timeout: 20_000 }).toBe('completed');
+    await expect(page.locator('#count')).toHaveText('6');
   });
 });
