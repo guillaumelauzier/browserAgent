@@ -1,4 +1,5 @@
 import { DEFAULT_SETTINGS, mergeSettings, type Settings, type SettingsPatch } from '../../shared/types/settings';
+import { validatePerformance } from '../../agent/perf/profiles';
 
 const KEY = 'settings';
 
@@ -22,7 +23,9 @@ export class SettingsStore {
   async get(): Promise<Settings> {
     if (this.cache) return this.cache;
     const raw = (await this.area.get(KEY))[KEY] as SettingsPatch | undefined;
-    this.cache = raw ? mergeSettings(DEFAULT_SETTINGS, raw) : DEFAULT_SETTINGS;
+    const merged = raw ? mergeSettings(DEFAULT_SETTINGS, raw) : DEFAULT_SETTINGS;
+    // Stored performance values are validated on load too: invalid ones fall back to the profile default, never throw.
+    this.cache = { ...merged, performance: validatePerformance(merged.performance) };
     return this.cache;
   }
 
@@ -65,6 +68,8 @@ export function sanitize(s: Settings): Settings {
     },
     // Opt-in only: anything but an explicit true is off.
     memory: { enabled: s.memory?.enabled === true },
+    // Performance profile (PERF-15): only known, valid profile parameters are kept.
+    performance: validatePerformance(s.performance),
   };
 }
 

@@ -55,6 +55,25 @@ connection: server and version, model, tool calling, reasoning and context.
 It re-checks every 30 s while shown, and **Check again** re-checks now. A check
 reads the server's own endpoints and never sends a prompt.
 
+### llama.cpp server (`llama-server`)
+
+- **Base URL.** `http://localhost:8080/v1` (any loopback host on port 8080 is
+  recognised as llama.cpp). Start it with `--jinja` so tool calls work.
+- **Prompt cache.** The extension sends `cache_prompt: true` with every chat
+  request to a llama.cpp server, so the server reuses the slot's KV cache for
+  the prompt prefix it has already read (the stable system prompt, tools and
+  page). The field goes to llama.cpp only: never to Ollama, LM Studio, another
+  local server or a remote provider (PERF-22, #174).
+- **Recommended server flag on the Mac.** `--cache-reuse 256` lets the server
+  reuse cached chunks even when a middle part of the prompt changed.
+  Documented, not certified: no live llama.cpp run has been recorded, and the
+  effect on the M3 Pro is unmeasured.
+- **Timings.** llama.cpp's `timings` (`prompt_n`, `prompt_ms`, `predicted_n`,
+  `predicted_ms`, `cache_n`) fill tokens in, prompt evaluation, tokens out,
+  generation time, tokens per second and cached tokens in the task diagnostics,
+  for JSON and streamed answers, without the "estimated" flag (see
+  [performance diagnostics](#performance-diagnostics-174)).
+
 ## 3. Before every task
 
 A task starts, or a paused task resumes, only when the local server can serve
@@ -370,6 +389,41 @@ with privacy canaries.
 **Synthetic figures are not certification.** The tests in this repository run
 against a mock server with modelled latency on Linux. Live numbers for the
 MacBook come only from the owner's own runs.
+
+### Performance profiles (#174, PERF-15)
+
+**Settings → Performance** (just under Model provider) picks one of three
+profiles. Balanced is the default, and settings saved before profiles existed
+load as Balanced. The values come from
+[spec §16](PERFORMANCE-ARCHITECTURE.md#16-performance-profiles)
+(`src/agent/perf/profiles.ts`):
+
+| Parameter | Fast | Balanced (default) | Advanced |
+| --- | --- | --- | --- |
+| Keep model loaded (`keep_alive`, minutes, 0–120) | 30 | 10 | 5 |
+| Context window (`num_ctx`) | 8 192 | 8 192 | 16 384 |
+| Reasoning budget (characters) | 2 000 | 4 000 | 6 000 |
+| Page elements per decision | 60 | 100 | 150 |
+| Send only the tools a step can use | on | on | off |
+| Skip the planner for single-step tasks | on | on | off |
+| Complete verified steps without a model call | on | on | off |
+| Summarize from the verified log when possible | on | on | off |
+| Warm up the model when the panel opens | on | on | off |
+
+- Fast favours speed: smaller models, short reasoning, models kept loaded
+  longest. Advanced favours thoroughness: larger models, more reasoning and page
+  context, and models unloaded sooner.
+- Every value is editable for the selected profile. An edit applies to that
+  profile only; **Reset to profile defaults** removes the edits. Invalid values
+  (for example `keep_alive` 121, -1 or 1.5) are not saved, and a stored invalid
+  value falls back to the profile default.
+- Profiles change models, prompts and timing only. They never change approvals,
+  execution mode, site rules, read-only enforcement or privacy settings, and a
+  test checks that those fields stay identical under every profile.
+- **Today the choice is stored, not yet used.** The agent starts reading these
+  values in later #174 items: reasoning control (PERF-03), model routing
+  (PERF-04), the element cap (PERF-07), `keep_alive` and warm-up (PERF-16) and
+  `num_ctx` (PERF-25).
 
 ## 8. Tests
 

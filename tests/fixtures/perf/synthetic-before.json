@@ -1,0 +1,22 @@
+{
+  "mode": "synthetic, Linux container, modelled latency",
+  "env": { "mode": "synthetic, Linux container, modelled latency", "label": "synthetic, Linux container, modelled latency", "node": "v0.0.0", "platform": "linux x64", "cpu": "Synthetic CPU", "cpus": 4, "sha": "0000000000000000000000000000000000000000", "at": "2026-01-01T00:00:00.000Z" },
+  "rows": [
+    { "scenario": "read: title", "label": "synthetic, Linux container, modelled latency", "status": "completed", "modelCalls": 0, "promptTokens": 0, "prefixReuseShare": 0, "browserOps": 1, "browserOpTypes": ["inspectPage"] },
+    {
+      "scenario": "simple interaction (form)",
+      "label": "synthetic, Linux container, modelled latency",
+      "status": "completed",
+      "modelCalls": 7,
+      "byPurpose": { "interpret": 1, "plan": 1, "decide": 4, "summary": 1 },
+      "promptTokens": 12000,
+      "prefixReuseShare": 0.4,
+      "approvalsAsked": 1,
+      "redundant": { "duplicateRequests": 0, "unchangedPageResends": 1 },
+      "modelled": { "qwen3:8b warm": { "ttftMs": 900, "totalModelMs": 30000 } },
+      "callsPerRow": [5, 5]
+    },
+    { "scenario": "removed later", "label": "synthetic, Linux container, modelled latency", "modelCalls": 3 }
+  ],
+  "extra": { "complexDecisionCalls": 6 }
+}
