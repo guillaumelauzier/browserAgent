@@ -60,6 +60,8 @@ export function sanitize(s: Settings): Settings {
       maxModelCallsPerTask: Math.round(clamp(s.agent.maxModelCallsPerTask, 10, 2000)),
       maxTabsPerTask: Math.round(clamp(s.agent.maxTabsPerTask, 1, 20)),
       maxTaskMinutes: Math.round(clamp(s.agent.maxTaskMinutes, 1, 240)),
+      // Delegation (M10 gate 4) is opt-in: anything but an explicit true is off.
+      ...(s.agent.delegation?.enabled === true && { delegation: { enabled: true } }),
     },
     // Opt-in only: anything but an explicit true is off.
     memory: { enabled: s.memory?.enabled === true },

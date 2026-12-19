@@ -60,6 +60,10 @@ export type UiRequest =
   | { type: 'resumeTask'; id: string }
   | { type: 'stopTask'; id: string }
   | { type: 'answerTask'; id: string; text: string }
+  /** Delegation (M10 gate 4): the tree a task belongs to (null when it does not delegate). */
+  | { type: 'delegationView'; id: string }
+  /** Delegation (M10 gate 4): the user's decision on an uncertain delegation command of the task's tree. */
+  | { type: 'delegationResolveUncertain'; id: string; seq: number; decision: 'continue' | 'stop' }
   | { type: 'listTasks'; limit?: number }
   | { type: 'getTask'; id: string }
   | { type: 'deleteTask'; id: string }
@@ -212,6 +216,8 @@ export interface UiResponseMap extends MemoryResponseMap {
   resumeTask: TaskRecord;
   stopTask: TaskRecord;
   answerTask: TaskRecord;
+  delegationView: unknown;
+  delegationResolveUncertain: TaskRecord;
   listTasks: TaskRecord[];
   getTask: TaskRecord;
   deleteTask: true;
@@ -418,7 +424,7 @@ export interface AuditEntry {
   timestamp: number;
   executionId: string;
   initiator: Initiator;
-  actionType: BrowserAction['type'] | 'tableWrite' | 'publish' | 'chatMessage';
+  actionType: BrowserAction['type'] | 'tableWrite' | 'publish' | 'chatMessage' | 'delegation';
   /** Redacted action (typed text replaced by its length). */
   action: Record<string, unknown>;
   origin?: string;
