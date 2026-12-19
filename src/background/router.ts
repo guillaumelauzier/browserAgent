@@ -18,6 +18,7 @@ import { isResearchRequest, routeResearch, type ResearchDeps } from './researchR
 import { isLoopRequest, routeLoop, type LoopDeps } from './loopRoutes';
 import { isOrchestrationRequest, routeOrchestration, type OrchestrationDeps } from './orchestrationRoutes';
 import { isWorkflowRequest, routeWorkflow, type WorkflowDeps } from './workflowRoutes';
+import { isCrmRequest, routeCrm, type CrmDeps } from './crmRoutes';
 
 export interface RouterDeps {
   controller: BrowserController;
@@ -38,6 +39,8 @@ export interface RouterDeps {
   orchestration?: OrchestrationDeps;
   /** Reusable workflows (M5). Absent: workflow requests are refused. */
   workflows?: WorkflowDeps;
+  /** CRM enrichment (#70). Absent: CRM requests are refused. */
+  crm?: CrmDeps;
 }
 
 /** Handles side-panel requests. Pure dispatch: all behaviour lives in the injected services. */
@@ -57,6 +60,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isOrchestrationRequest(req)) {
     if (!d.orchestration) throw new AgentError('INVALID_STATE', 'The project registry is not available.', false);
     return routeOrchestration(req, d.orchestration);
+  }
+  if (isCrmRequest(req)) {
+    if (!d.crm) throw new AgentError('INVALID_STATE', 'The CRM is not available.', false);
+    return routeCrm(req, d.crm);
   }
   if (isWorkflowRequest(req)) {
     if (!d.workflows) throw new AgentError('INVALID_STATE', 'Workflows are not available.', false);

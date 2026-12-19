@@ -228,9 +228,42 @@ function mockGoogle(req, res, url, body) {
     return mockDrive(req, res, p, url, body);
   }
   if (p === '/drive/v3/files') return send(200, { files: Object.entries(spreadsheets).map(([id, s]) => ({ id, name: s.title })) });
+  // CRM (#76): spreadsheets:batchUpdate with background-only repeatCell requests.
+  const fm = p.match(/^\/sheets\/v4\/spreadsheets\/([^/:]+):batchUpdate$/);
+  if (fm) {
+    const fbook = spreadsheets[decodeURIComponent(fm[1])];
+    if (!fbook) return send(404, { error: { message: 'Requested entity was not found.' } });
+    for (const rq of body.requests ?? []) {
+      const rc = rq.repeatCell;
+      const sheet = rc && fbook.sheets.find((s) => s.sheetId === rc.range.sheetId);
+      if (!sheet || rc.fields !== 'userEnteredFormat.backgroundColor') return send(400, { error: { message: 'unsupported request' } });
+      sheet.formats ??= {};
+      const key = `${rc.range.startRowIndex + 1},${rc.range.startColumnIndex + 1}`;
+      if (rc.cell.userEnteredFormat.backgroundColor) sheet.formats[key] = rc.cell.userEnteredFormat.backgroundColor;
+      else delete sheet.formats[key];
+    }
+    return send(200, { replies: [] });
+  }
   const m = p.match(/^\/sheets\/v4\/spreadsheets\/([^/]+)(\/values\/(.+)|\/values:batchUpdate)?$/);
   const book = m && spreadsheets[decodeURIComponent(m[1])];
   if (!book) return send(404, { error: { message: 'Requested entity was not found.' } });
+  if (!m[2] && url.searchParams.get('includeGridData') === 'true') {
+    // CRM (#71): grid data with hyperlinks (`links` map "row,col" → url) and backgrounds.
+    const r = parseRange(url.searchParams.get('ranges') ?? '');
+    const sheet = r && book.sheets.find((s) => s.title === r.sheet);
+    if (!sheet) return send(400, { error: { message: 'Unable to parse range' } });
+    const rowData = [];
+    for (let row = r.r1; row <= Math.min(r.r2, sheet.values.length); row++) {
+      const values = [];
+      for (let col = r.c1; col <= r.c2; col++) {
+        const key = `${row},${col}`;
+        const v = sheet.values[row - 1]?.[col - 1] ?? '';
+        values.push({ ...(v !== '' && { formattedValue: v }), ...(sheet.links?.[key] && { hyperlink: sheet.links[key] }), ...(sheet.formats?.[key] && { userEnteredFormat: { backgroundColor: sheet.formats[key] } }) });
+      }
+      rowData.push({ values });
+    }
+    return send(200, { sheets: [{ data: [{ rowData }] }] });
+  }
   if (!m[2]) {
     return send(200, {
       spreadsheetId: m[1],
