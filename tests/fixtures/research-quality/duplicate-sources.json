@@ -1,0 +1,56 @@
+{
+  "description": "The same quote cited three times: once verbatim twice, once with tracking parameters, www and a trailing slash. One evidence item remains.",
+  "policy": {
+    "now": 1800000000000,
+    "maxSourceAgeDays": 365
+  },
+  "delivery": "verified",
+  "evidence": [
+    {
+      "sourceUrl": "https://www.example.com/reports/widgets/?utm_source=chat&b=2&a=1",
+      "quote": "Widget output rose  12% in 2026.",
+      "publishedAt": 1797408000000,
+      "citedBy": "agent-pplx-01",
+      "fromPlatform": true
+    },
+    {
+      "sourceUrl": "https://www.example.com/reports/widgets/?utm_source=chat&b=2&a=1",
+      "quote": "Widget output rose 12% in 2026.",
+      "publishedAt": 1797408000000,
+      "citedBy": "agent-pplx-01"
+    },
+    {
+      "sourceUrl": "http://EXAMPLE.com/reports/widgets?a=1&b=2#section-3",
+      "quote": "Widget output rose 12% in 2026.",
+      "citedBy": "agent-gem-01"
+    }
+  ],
+  "claims": [
+    {
+      "id": "c1",
+      "text": "Widget output rose 12% in 2026.",
+      "evidenceRefs": [
+        {
+          "ref": 0,
+          "stance": "supports"
+        },
+        {
+          "ref": 2,
+          "stance": "supports"
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "evidenceCount": 1,
+    "duplicates": [
+      "exact",
+      "canonical_url"
+    ],
+    "canonicalUrl": "https://example.com/reports/widgets?a=1&b=2",
+    "claims": {
+      "c1": "supported"
+    },
+    "accuracy": "all_supported"
+  }
+}

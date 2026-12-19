@@ -4,11 +4,14 @@ import type { Settings, SettingsPatch } from './settings';
 import type { RiskLevel } from '../../security/policy/types';
 import type { ProviderConfigView, TaskRecord } from '../../agent/types';
 import type { ProviderConfigPatch } from '../../agent/providers/ProviderStore';
+import type { ProviderTestResult } from '../../agent/providers/providerFactory';
 import type { GoogleAuthStatus } from '../../integrations/google-sheets/GoogleAuth';
 import type { DriveFile, SpreadsheetInfo } from '../../integrations/google-sheets/SheetsClient';
 import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/types';
 import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../jobs/types';
 import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
+import type { OpenSessionsPlan, SessionTabPreferences, SessionTabScope } from '../../research/loop/SessionTabPlan';
+import type { AuthorizedStartGate, SessionTabRow } from '../../research/loop/sessionTabs';
 import type { PublicationFolder, PublicationFormat, PublishPreview, ResearchArtifact, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView } from '../../research/types';
 import type { ShownLook } from '../../vision/LookStore';
 import type { WorkflowDefinition, WorkflowRun } from '../../workflows/types';
@@ -157,7 +160,13 @@ export type UiRequest =
   | { type: 'crmDeleteContact'; contactId: string }
   | { type: 'crmPurge' }
   | { type: 'crmWipe' }
-  | { type: 'crmExport' };
+  | { type: 'crmExport' }
+  | { type: 'loopTabsPrefs' }
+  | { type: 'loopTabsSetPrefs'; prefs: Partial<SessionTabPreferences> }
+  | { type: 'loopTabsPreview'; scope: SessionTabScope; forceNewTab?: boolean; includeDisabled?: boolean }
+  | { type: 'loopTabsOpen'; scope: SessionTabScope; forceNewTab?: boolean; includeDisabled?: boolean; confirmed?: boolean }
+  | { type: 'loopTabsClose'; projectId: string; sessionId?: string }
+  | { type: 'loopTabsStatus'; projectId: string };
 
 export interface UiResponseMap {
   executeAction: ActionResult;
@@ -182,7 +191,7 @@ export interface UiResponseMap {
   getLastLook: ShownLook | null;
   getProvider: ProviderConfigView;
   updateProvider: ProviderConfigView;
-  testProvider: { latencyMs: number; reply: string };
+  testProvider: ProviderTestResult;
   googleStatus: GoogleAuthStatus;
   googleSetClientId: GoogleAuthStatus;
   googleConnect: GoogleAuthStatus;
@@ -280,6 +289,24 @@ export interface UiResponseMap {
   crmPurge: { purged: number; view: CrmView };
   crmWipe: CrmView;
   crmExport: { name: string; csv: string };
+  loopTabsPrefs: SessionTabPreferences;
+  loopTabsSetPrefs: SessionTabPreferences;
+  loopTabsPreview: SessionTabPreview;
+  loopTabsOpen: SessionTabOpenView;
+  loopTabsClose: { closed: number; kept: number };
+  loopTabsStatus: { rows: SessionTabRow[]; prefs: SessionTabPreferences; gate: AuthorizedStartGate };
+}
+
+/** A session tab plan as the UI sees it: roles, providers and references, never the conversation URLs. */
+export type SessionTabPreview = Omit<OpenSessionsPlan, 'actions'>;
+export interface SessionTabOpenView {
+  plan: SessionTabPreview;
+  executed: boolean;
+  opened: number;
+  reused: number;
+  needsAttention: number;
+  failed: number;
+  warning?: string;
 }
 
 /** Google Drive access for research-loop verification. */

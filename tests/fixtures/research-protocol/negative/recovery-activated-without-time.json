@@ -1,0 +1,24 @@
+{
+  "description": "Activation is recorded with its time.",
+  "expectError": "is required when state is \"activated\"",
+  "document": {
+    "kind": "coordinator-recovery",
+    "schemaVersion": 1,
+    "projectId": "proj-synthetic-001",
+    "fromGeneration": 1,
+    "toGeneration": 2,
+    "state": "activated",
+    "previousConversationRef": "chatgpt#0a1b2c3d",
+    "pendingAssignmentIds": [
+      "asg-0002"
+    ],
+    "lastAcceptedRound": 1,
+    "usedResearchIds": [
+      "SYN-001"
+    ],
+    "frozenAt": 1800000100000,
+    "reason": "Context window exhausted (synthetic).",
+    "successorConversationRef": "chatgpt#0f0e0d0c",
+    "masterPromptVersion": "v3:0123abcd"
+  }
+}

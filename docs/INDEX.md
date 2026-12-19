@@ -45,7 +45,9 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 |---|---|---|---|
 | [Operations](OPERATIONS.md) | Operators | Implemented controls; no full backup/restore; rollover manual | Repository owner |
 | [Development](DEVELOPMENT.md) | Developers | Implemented | Repository owner |
-| [Testing](TESTING.md) | Developers, reviewers | Policy; performance suite Proposed | Repository owner |
+| [Testing](TESTING.md) | Developers, reviewers | Policy; synthetic performance suite implemented | Repository owner |
+| [Benchmark scenario catalog](BENCHMARKS.md) | Developers, reviewers | Implemented catalog (executed vs proposed scenarios); no live scenarios executed | Repository owner |
+| [Performance and scalability](PERFORMANCE.md) | Developers | Implemented synthetic benchmark with measured results; budgets partly Proposed | Repository owner |
 
 ## Research
 
@@ -56,7 +58,9 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Research loop (M7)](RESEARCH-LOOP.md) | Researchers, developers | Implemented initial two-researcher loop (mock pages); not live-validated | Repository owner |
 | [Research orchestration spec](RESEARCH-ORCHESTRATION.md) | Developers | Proposed (expanded M7) | Repository owner |
 | [M7 integration contract](M7-INTEGRATION-CONTRACT.md) | Developers | Proposed sequence | Repository owner |
-| [Provider compatibility](PROVIDER-COMPATIBILITY.md) | All | Not certified | Repository owner |
+| [Provider compatibility](PROVIDER-COMPATIBILITY.md) | All | Not certified; machine-checked fixture matrix | Repository owner |
+| [Research protocol schemas](schemas/README.md) | Developers | Implemented contract and validator (v1); not yet used by the engine | Repository owner |
+| [Research quality and provenance](RESEARCH-QUALITY.md) | Developers, researchers | Implemented pure functions; not yet wired into reports | Repository owner |
 | [M6 report](MILESTONE-6-REPORT.md), [M7 report](MILESTONE-7-REPORT.md) | Reviewers | Historical | Repository owner |
 
 ## Security

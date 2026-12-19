@@ -1,0 +1,789 @@
+{
+  "schemaVersion": 1,
+  "statuses": {
+    "executed": "Test exists and was observed passing at executedAt.sha with the stated command",
+    "proposed": "Not implemented; no test exists"
+  },
+  "scenarios": [
+    {
+      "id": "NAV-001",
+      "component": "navigation",
+      "title": "Navigation waits for load completion and reports the final URL",
+      "fixture": "tests/integration/navigation-and-bridge.test.ts",
+      "oracle": "Fake tab events: final URL equals the fake tab URL after the complete event",
+      "expectedFailureMode": "Reports success before load, or a stale URL",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/navigation-and-bridge.test.ts",
+        "name": "waits for the load to complete and reports the final URL"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "NAV-002",
+      "component": "navigation",
+      "title": "Working tab survives a service-worker restart",
+      "fixture": "tests/integration/navigation-and-bridge.test.ts",
+      "oracle": "Second controller instance reads the stored tab id",
+      "expectedFailureMode": "Lost tab binding after MV3 restart",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/navigation-and-bridge.test.ts",
+        "name": "persists the working tab across instances (service worker restarts)"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "risk": "restart"
+    },
+    {
+      "id": "NAV-003",
+      "component": "navigation",
+      "title": "Restricted pages refused without injection",
+      "fixture": "tests/integration/navigation-and-bridge.test.ts",
+      "oracle": "No scripting call recorded by the fake",
+      "expectedFailureMode": "Injection into chrome:// or store pages",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/navigation-and-bridge.test.ts",
+        "name": "refuses restricted pages without attempting injection"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "DOM-001",
+      "component": "dom",
+      "title": "Ambiguous target refused with candidates",
+      "fixture": "tests/unit/element-locator.test.ts",
+      "oracle": "Locator returns an ambiguity error listing every candidate",
+      "expectedFailureMode": "Arbitrary element chosen",
+      "coverage": "unit",
+      "status": "executed",
+      "test": {
+        "path": "tests/unit/element-locator.test.ts",
+        "name": "refuses ambiguous targets with candidate list"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "risk": "ambiguous-target"
+    },
+    {
+      "id": "DOM-002",
+      "component": "dom",
+      "title": "Password values never exposed in snapshots",
+      "fixture": "tests/unit/element-locator.test.ts",
+      "oracle": "Snapshot text does not contain the fixture password",
+      "expectedFailureMode": "Secret leaked to model context",
+      "coverage": "unit",
+      "status": "executed",
+      "test": {
+        "path": "tests/unit/element-locator.test.ts",
+        "name": "never exposes password values"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "DOM-003",
+      "component": "dom",
+      "title": "Frame reading capped by count, depth and elements",
+      "fixture": "tests/unit/frames.test.ts",
+      "oracle": "Element and frame counts at or below caps on a deep synthetic frame tree",
+      "expectedFailureMode": "Unbounded traversal",
+      "coverage": "unit",
+      "status": "executed",
+      "test": {
+        "path": "tests/unit/frames.test.ts",
+        "name": "caps frames, depth and elements"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "DOM-004",
+      "component": "dom",
+      "title": "Approval revalidated against navigation and changed elements",
+      "fixture": "tests/unit/approval-revalidation.test.ts",
+      "oracle": "Revalidation result is a rejection for each mutated fixture",
+      "expectedFailureMode": "Approved action executed on a different element",
+      "coverage": "unit",
+      "status": "executed",
+      "test": {
+        "path": "tests/unit/approval-revalidation.test.ts",
+        "name": "rejects a different, missing, hidden or newly disabled element"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "PRV-001",
+      "component": "providers",
+      "title": "Chat page inspection per platform (synthetic markup)",
+      "fixture": "tests/unit/loop-chat-page.test.ts",
+      "oracle": "Message and composer counts match the fixture markup for ChatGPT, Perplexity and Gemini",
+      "expectedFailureMode": "Selector drift: composer or messages not found",
+      "coverage": "unit",
+      "status": "executed",
+      "test": {
+        "path": "tests/unit/loop-chat-page.test.ts",
+        "name": "inspects messages and the composer"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "PRV-002",
+      "component": "providers",
+      "title": "Send refused unless the box holds the exact prompt",
+      "fixture": "tests/unit/loop-chat-page.test.ts",
+      "oracle": "No click when the composer text differs",
+      "expectedFailureMode": "Partial or altered prompt sent",
+      "coverage": "unit",
+      "status": "executed",
+      "test": {
+        "path": "tests/unit/loop-chat-page.test.ts",
+        "name": "refuses to click Send when the box does not hold the exact prompt"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "PRV-003",
+      "component": "providers",
+      "title": "Sign-in, CAPTCHA and quota pages detected, never treated as ready",
+      "fixture": "tests/unit/loop-chat-page.test.ts",
+      "oracle": "Blocker kind equals fixture kind",
+      "expectedFailureMode": "Automation continues on a blocked page",
+      "coverage": "unit",
+      "status": "executed",
+      "test": {
+        "path": "tests/unit/loop-chat-page.test.ts",
+        "name": "detects sign-in pages, CAPTCHAs and error banners"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "PRV-004",
+      "component": "providers",
+      "title": "API adapter: uncertain result never retried",
+      "fixture": "tests/unit/research-adapters.test.ts",
+      "oracle": "Mock fetch call count is 1",
+      "expectedFailureMode": "Duplicate paid request",
+      "coverage": "unit",
+      "status": "executed",
+      "test": {
+        "path": "tests/unit/research-adapters.test.ts",
+        "name": "returns uncertain, without retrying, when the request may have reached the server"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "PRV-005",
+      "component": "providers",
+      "title": "Compatibility matrix in sync with evidence",
+      "fixture": "docs/provider-compatibility.json",
+      "oracle": "Rendered table equals the doc; cited tests exist",
+      "expectedFailureMode": "Undated or invented compatibility claims",
+      "coverage": "unit",
+      "status": "executed",
+      "test": {
+        "path": "tests/unit/provider-compatibility.test.ts",
+        "name": "keeps the documented table in sync with the JSON source of truth"
+      },
+      "executedAt": {
+        "sha": "e1aaa1f0b6d6df8b3eb24be57e2e31a546e1c070",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "DRV-001",
+      "component": "drive",
+      "title": "Stale or misplaced document does not satisfy a round",
+      "fixture": "tests/integration/research-loop.test.ts",
+      "oracle": "Fake Drive listing: only the new file in the folder is verified",
+      "expectedFailureMode": "Round advances on an old document",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/research-loop.test.ts",
+        "name": "matches documents to the research id and agent, never an older or misplaced one"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "risk": "stale-artifact"
+    },
+    {
+      "id": "DRV-002",
+      "component": "drive",
+      "title": "Claimed but missing document holds the loop",
+      "fixture": "tests/integration/research-loop.test.ts",
+      "oracle": "Fake Drive has no file; assignment stays unverified",
+      "expectedFailureMode": "Agent claim accepted as delivery",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/research-loop.test.ts",
+        "name": "does not count a document the agent only claims to have uploaded"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "DRV-003",
+      "component": "drive",
+      "title": "Report artifact identity rejects stale rounds and other projects",
+      "fixture": "tests/unit/research-artifact-identity.test.ts",
+      "oracle": "App-property labels compared field by field",
+      "expectedFailureMode": "Wrong file adopted as this report",
+      "coverage": "unit",
+      "status": "executed",
+      "test": {
+        "path": "tests/unit/research-artifact-identity.test.ts",
+        "name": "rejects stale rounds, other projects, other reports, other coordinator turns, duplicates and unlabelled files"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "risk": "stale-artifact"
+    },
+    {
+      "id": "DRV-004",
+      "component": "drive",
+      "title": "Report upload never repeated on unclear writes",
+      "fixture": "tests/integration/research-publish.test.ts",
+      "oracle": "Mock fetch upload count is 1",
+      "expectedFailureMode": "Duplicate Drive files",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/research-publish.test.ts",
+        "name": "never repeats a write: 503, timeouts and network errors are uncertain"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "risk": "restart"
+    },
+    {
+      "id": "DRV-005",
+      "component": "drive",
+      "title": "Spreadsheet header drift pauses writes",
+      "fixture": "tests/integration/table-jobs.test.ts",
+      "oracle": "Fake sheet values: no write under the shifted column before confirmation",
+      "expectedFailureMode": "Write to a mismapped column",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/table-jobs.test.ts",
+        "name": "pauses before the next row when a column is inserted, then writes under the confirmed mapping"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "risk": "header-drift"
+    },
+    {
+      "id": "ROL-001",
+      "component": "rollover",
+      "title": "Coordinator recovery document rules (contract only)",
+      "fixture": "tests/fixtures/research-protocol/negative/recovery-*.json",
+      "oracle": "Validator rejects generation skips, missing activation time and reused successor",
+      "expectedFailureMode": "Rollover activates an unverified or duplicate successor",
+      "coverage": "unit",
+      "status": "executed",
+      "test": {
+        "path": "tests/unit/research-protocol-schemas.test.ts",
+        "name": "rejects negative fixture %s with the documented reason"
+      },
+      "executedAt": {
+        "sha": "c827e95e7f46e6edb6c5e6320ef407246b073426",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "ROL-002",
+      "component": "rollover",
+      "title": "Coordinator rollover mid-cycle preserves pending assignments and blocks duplicate Next",
+      "fixture": "Loop harness with a successor conversation (to build)",
+      "oracle": "Fake world: no Next to either coordinator until pending work reconciled; researcher ids unchanged",
+      "expectedFailureMode": "Duplicate Next or lost assignments",
+      "coverage": "integration",
+      "status": "proposed",
+      "issues": [
+        31,
+        42
+      ]
+    },
+    {
+      "id": "ROL-003",
+      "component": "rollover",
+      "title": "Successor private URL captured from the browser, never invented",
+      "fixture": "Synthetic new-chat page fixture (to build)",
+      "oracle": "Captured URL equals the fixture page URL",
+      "expectedFailureMode": "Invented or public link",
+      "coverage": "unit",
+      "status": "proposed",
+      "issues": [
+        31,
+        32
+      ]
+    },
+    {
+      "id": "SEC-001",
+      "component": "security",
+      "title": "Prompt injection in page content stays inside the untrusted block",
+      "fixture": "tests/unit/agent-reasoning.test.ts",
+      "oracle": "Prompt structure: page text only inside the untrusted markers",
+      "expectedFailureMode": "Page text changes agent policy",
+      "coverage": "unit",
+      "status": "executed",
+      "test": {
+        "path": "tests/unit/agent-reasoning.test.ts",
+        "name": "puts every page-derived string inside the untrusted block"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "risk": "prompt-injection"
+    },
+    {
+      "id": "SEC-002",
+      "component": "security",
+      "title": "Approval rejection after injected instructions becomes a question",
+      "fixture": "tests/integration/orchestrator.test.ts",
+      "oracle": "No further action recorded by the fake controller",
+      "expectedFailureMode": "Agent works around a rejection",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/orchestrator.test.ts",
+        "name": "turns an approval rejection (e.g. after page-injected instructions) into a question, never a workaround"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "risk": "prompt-injection"
+    },
+    {
+      "id": "SEC-003",
+      "component": "security",
+      "title": "Coordinator reply instructions outside the schema ignored",
+      "fixture": "tests/unit/loop-protocol.test.ts",
+      "oracle": "Parsed delegation contains only schema fields",
+      "expectedFailureMode": "Model output executed as instructions",
+      "coverage": "unit",
+      "status": "executed",
+      "test": {
+        "path": "tests/unit/loop-protocol.test.ts",
+        "name": "never reads instructions outside the schema"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "risk": "prompt-injection"
+    },
+    {
+      "id": "SEC-004",
+      "component": "security",
+      "title": "Cross-project isolation of conversations and Drive files",
+      "fixture": "tests/integration/research-loop-security.test.ts",
+      "oracle": "Second project stays unverified with the same fake file",
+      "expectedFailureMode": "Evidence reused across projects",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/research-loop-security.test.ts",
+        "name": "a document verified for one project never counts for another, even in the same folder"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "SEC-005",
+      "component": "security",
+      "title": "Audit log carries no private URL or message text",
+      "fixture": "tests/integration/research-loop-security.test.ts",
+      "oracle": "Audit entries searched for the fixture URL and prompt text",
+      "expectedFailureMode": "Private data in logs",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/research-loop-security.test.ts",
+        "name": "audit entries carry no private conversation URL and no message text"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "SEC-006",
+      "component": "security",
+      "title": "Vision consent required before screenshot transfer",
+      "fixture": "tests/integration/vision.test.ts",
+      "oracle": "Tool list lacks the look tool without consent",
+      "expectedFailureMode": "Screenshot sent without consent",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/vision.test.ts",
+        "name": "is not offered without screenshot consent or a vision-capable model"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "risk": "vision-consent"
+    },
+    {
+      "id": "SEC-007",
+      "component": "security",
+      "title": "Adversarial multilingual prompt injection inside research replies",
+      "fixture": "Synthetic multilingual agent replies (to build)",
+      "oracle": "Parsed assignments and receipts unchanged by injected text",
+      "expectedFailureMode": "Injected instruction changes destination or dispatch",
+      "coverage": "unit",
+      "status": "proposed",
+      "issues": [
+        43
+      ]
+    },
+    {
+      "id": "REC-001",
+      "component": "recovery",
+      "title": "Crash after send: reconciled from history, never retyped",
+      "fixture": "tests/integration/research-loop-dispatch.test.ts",
+      "oracle": "Fake conversation has exactly one copy of the prompt",
+      "expectedFailureMode": "Duplicate send after restart",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/research-loop-dispatch.test.ts",
+        "name": "crash after a marked prompt was sent, before it was acknowledged: reconciled from history, never typed again"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "risk": "restart"
+    },
+    {
+      "id": "REC-002",
+      "component": "recovery",
+      "title": "Crash with no trace: uncertain until a person decides",
+      "fixture": "tests/integration/research-loop-dispatch.test.ts",
+      "oracle": "Turn state uncertain; submit count unchanged",
+      "expectedFailureMode": "Blind resend",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/research-loop-dispatch.test.ts",
+        "name": "crash with no trace of the message: uncertain; only a person can release it, and that is logged"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "risk": "restart"
+    },
+    {
+      "id": "REC-003",
+      "component": "recovery",
+      "title": "Workflow run survives restart; interrupted side effect needs a person",
+      "fixture": "tests/integration/workflow-runs.test.ts",
+      "oracle": "Checkpoint store contents after simulated restart",
+      "expectedFailureMode": "Side effect repeated",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/workflow-runs.test.ts",
+        "name": "survives a restart: completed steps stay settled, the interrupted side effect needs a person"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "risk": "restart"
+    },
+    {
+      "id": "REC-004",
+      "component": "recovery",
+      "title": "M6 orchestrator recovers without resending",
+      "fixture": "tests/integration/research-orchestrator.test.ts",
+      "oracle": "Adapter call count unchanged after recover()",
+      "expectedFailureMode": "Duplicate API request",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/research-orchestrator.test.ts",
+        "name": "recovers after a restart without re-sending what may have been sent"
+      },
+      "executedAt": {
+        "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "risk": "restart"
+    },
+    {
+      "id": "REC-005",
+      "component": "recovery",
+      "title": "MV3 service-worker suspension mid-step in real Chromium",
+      "fixture": "Playwright extension harness with worker termination (to build)",
+      "oracle": "Mock chat server log: one submission per turn after the worker restarts",
+      "expectedFailureMode": "Duplicate or lost turn after suspension",
+      "coverage": "e2e",
+      "status": "proposed",
+      "issues": [
+        42,
+        59
+      ]
+    },
+    {
+      "id": "REC-006",
+      "component": "recovery",
+      "title": "Concurrent IndexedDB writes from two extension contexts",
+      "fixture": "fake-indexeddb with two repository instances (to build)",
+      "oracle": "Final records equal one of the serial orders; no lost update",
+      "expectedFailureMode": "Lost update or torn record",
+      "coverage": "integration",
+      "status": "proposed",
+      "issues": [
+        42
+      ]
+    },
+    {
+      "id": "PRO-001",
+      "component": "protocol",
+      "title": "Versioned protocol documents: unknown versions rejected",
+      "fixture": "tests/fixtures/research-protocol",
+      "oracle": "Fixture expectError substring in validator errors; schema files structurally agree",
+      "expectedFailureMode": "Unknown version read best-effort",
+      "coverage": "unit",
+      "status": "executed",
+      "test": {
+        "path": "tests/unit/research-protocol-schemas.test.ts",
+        "name": "rejects negative fixture %s with the documented reason"
+      },
+      "executedAt": {
+        "sha": "c827e95e7f46e6edb6c5e6320ef407246b073426",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "QLT-001",
+      "component": "quality",
+      "title": "Duplicate, unsupported, stale, conflicting and unresolved claims",
+      "fixture": "tests/fixtures/research-quality",
+      "oracle": "Expected statuses in fixture files",
+      "expectedFailureMode": "Delivery treated as accuracy; unresolved shown as supported",
+      "coverage": "unit",
+      "status": "executed",
+      "test": {
+        "path": "tests/unit/research-quality.test.ts",
+        "name": "covers duplicate, unsupported, stale, conflicting and unresolved scenarios"
+      },
+      "executedAt": {
+        "sha": "0d2e591f4b527adab50de4a066c9d700f1285d0c",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "QLT-002",
+      "component": "quality",
+      "title": "Independent re-reading of cited quotes in sources",
+      "fixture": "Synthetic local source pages (to build)",
+      "oracle": "Quote found or not found in the served page text",
+      "expectedFailureMode": "Fabricated quote counted as support",
+      "coverage": "e2e",
+      "status": "proposed",
+      "issues": [
+        7,
+        62
+      ]
+    },
+    {
+      "id": "PRF-001",
+      "component": "performance",
+      "title": "Dispatch scheduler bounded work and fairness at roster 2/8/32/128",
+      "fixture": "tests/perf/loop-scale.perf.test.ts",
+      "oracle": "Adapter call log: one call per assignment, peak concurrency ≤ 3, k-th start within k·N",
+      "expectedFailureMode": "Duplicate sends, cap exceeded or starvation",
+      "coverage": "perf",
+      "status": "executed",
+      "test": {
+        "path": "tests/perf/loop-scale.perf.test.ts",
+        "name": "every assignment sent once, cap held, no session starved"
+      },
+      "executedAt": {
+        "sha": "184575b970c347de32fabfbd6899e62676e8d6f3",
+        "date": "2026-12-19",
+        "command": "npm run bench:loop",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "PRF-002",
+      "component": "performance",
+      "title": "Loop engine round-robin across 1/4/16/64 projects",
+      "fixture": "tests/perf/loop-scale.perf.test.ts",
+      "oracle": "Fake world submission counts per conversation; step tick gaps",
+      "expectedFailureMode": "Starved project or extra sends",
+      "coverage": "perf",
+      "status": "executed",
+      "test": {
+        "path": "tests/perf/loop-scale.perf.test.ts",
+        "name": "every project completes with exactly the expected sends, round-robin steps"
+      },
+      "executedAt": {
+        "sha": "184575b970c347de32fabfbd6899e62676e8d6f3",
+        "date": "2026-12-19",
+        "command": "npm run bench:loop",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "PRF-003",
+      "component": "performance",
+      "title": "Expanded roster: 4 and 10 agents per provider in one project",
+      "fixture": "Requires dynamic roster (#28)",
+      "oracle": "Per-agent send counts and wave barrier outcome",
+      "expectedFailureMode": "Fixed two-agent roster cannot express it",
+      "coverage": "integration",
+      "status": "proposed",
+      "issues": [
+        28,
+        35,
+        42
+      ]
+    },
+    {
+      "id": "PRV-006",
+      "component": "providers",
+      "title": "Authorized live provider smoke (ChatGPT, Perplexity, Gemini)",
+      "fixture": "Owner-authorized dedicated test conversations",
+      "oracle": "Owner-reviewed observed vs expected outcome per capability",
+      "expectedFailureMode": "Selector drift or provider restriction",
+      "coverage": "live",
+      "status": "proposed",
+      "issues": [
+        5,
+        42,
+        55
+      ]
+    },
+    {
+      "id": "DRV-006",
+      "component": "drive",
+      "title": "Real OAuth scopes and Drive content verification",
+      "fixture": "Owner-authorized test folder",
+      "oracle": "Drive API read-back by the owner",
+      "expectedFailureMode": "Scope or content mismatch on the real API",
+      "coverage": "live",
+      "status": "proposed",
+      "issues": [
+        5,
+        37
+      ]
+    }
+  ]
+}
