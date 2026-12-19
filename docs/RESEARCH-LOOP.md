@@ -117,6 +117,34 @@ wait, the assignment becomes "timed out". You can then:
 * check Drive again;
 * confirm the document yourself (recorded as *confirmed by you*, not as verified by the API).
 
+### Drive rate limits and production read ports (items 21, 33)
+
+Google answers a Drive rate limit either with HTTP 429 or with HTTP 403 and
+the reason `rateLimitExceeded` / `userRateLimitExceeded` (in
+`error.errors[0].reason`, or `error.status: RATE_LIMIT_EXCEEDED`).
+`DriveClient` reads that machine reason only, never Google's free text:
+
+* A **read** answered with a 429 or a 403 rate limit is retried with the
+  existing bounded backoff: at most 2 retries, waiting `Retry-After` when
+  given (capped at 30 s), otherwise 0.5 s then 1 s.
+* A **write** (folder creation, upload) is never retried, rate limit or not:
+  a lost reply may hide a created file.
+* A rate limit still failing after the retries is a retryable
+  `DATA_SOURCE_ERROR` with `details.kind: 'rate_limit'`, the reason and
+  `httpStatus: 403` (no `status: 403`, so it is never read as "no access").
+  Any other 403 stays a non-retryable refusal (`status: 403`,
+  `kind: 'permission_denied'`).
+
+`src/research/verification/drivePorts.ts` adapts `DriveClient` and
+`SheetsClient` to the read-only `DriveReadPort` and `SheetsReadPort` of the
+delivery and register gates (`createDriveReadPort`, `createSheetsReadPort`,
+with an optional `getSheetMetadata`: worksheet titles and row counts, no
+values). `toInaccessibleReason` maps an error to the gate's reason: `auth`
+(401, expired or revoked sign-in), `denied` (any 403 that is not a rate
+limit), `not_found` (404, trashed) and `error` (everything else, including an
+exhausted rate limit: try again later). Tested against a fake Google HTTP
+endpoint only; not live-certified.
+
 ### Capabilities and remediation (#41, `capabilities.ts`)
 
 Each conversation keeps four capabilities. Each one is *unknown*,
