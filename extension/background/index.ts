@@ -186,6 +186,8 @@ const orchestrator = new ExecutionOrchestrator({
   preflight: (opts) => providerHealth.preflight(opts),
   // The context the local server allocated (Ollama /api/ps), to report a prompt that filled it (#144).
   runtimeContext: async () => (await providerHealth.status()).runtimeContext,
+  // PERF-24 (#174): an all-verified act task's summary is written from the verified log (no model call).
+  summaryFromLog: true,
   describeProvider: async () => {
     const c = await providers.getConfig();
     return { baseUrl: c.baseUrl, model: c.model };

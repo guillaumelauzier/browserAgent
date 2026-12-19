@@ -417,6 +417,8 @@ export interface TaskRecord {
   safety?: SafetyEvent[];
   /** Final report computed from the records, not from the model (#144). */
   report?: TaskReport;
+  /** PERF-24 (#174): `log` when the summary was written by code from the verified action log (no model call). */
+  summarySource?: 'log';
 }
 
 /** What a page-read task was asked for, in the user's words (#144). */

@@ -347,6 +347,8 @@ export interface RunOptions {
   model?: ModelProviderConfig['model'];
   reasoning?: ModelProviderConfig['reasoning'];
   runtimeContext?: number;
+  /** PERF-24: summary from the verified log (on in production, extension/background/index.ts). Default true. */
+  summaryFromLog?: boolean;
   settings?: (s: Settings) => void;
   /** Approve (true) or reject (false) every approval the controller asks for. */
   approve?: boolean;
@@ -386,6 +388,7 @@ export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
     keepAlive: () => () => undefined,
     sleep: async () => undefined,
     ...(o.runtimeContext && { runtimeContext: async () => o.runtimeContext }),
+    summaryFromLog: o.summaryFromLog ?? true,
   });
   return { orch, model, audit, actions, env, settings };
 }

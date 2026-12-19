@@ -220,11 +220,15 @@ describe(`deterministic page reads (${LABEL})`, () => {
 describe(`interactions and workflows (${LABEL})`, () => {
   it('simple interaction: type two fields and submit a synthetic form', async () => {
     const r = await runTask({ instruction: 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.', site: formSite(), decide: formModel });
-    report('simple interaction (form)', r, { approvalsAsked: r.approvalsAsked });
+    const summaryCalls = r.calls.filter((c) => c.purpose === 'summary').length;
+    report('simple interaction (form)', r, { approvalsAsked: r.approvalsAsked, summaryCalls, summarySource: r.task.summarySource ?? 'model' });
     expect(r.task.status).toBe('completed');
     expect(r.actions.filter((a) => a.ok && a.type !== 'snapshot').map((a) => a.type)).toEqual(['type', 'type', 'click']);
-    // interpret + plan + 3 acting decisions + step_done + summary
-    expect(r.calls.map((c) => c.purpose)).toEqual(['interpret', 'plan', 'decide', 'decide', 'decide', 'decide', 'summary']);
+    // interpret + plan + 3 acting decisions + step_done; every step is verified, so the summary comes from the log (PERF-24).
+    expect(r.calls.map((c) => c.purpose)).toEqual(['interpret', 'plan', 'decide', 'decide', 'decide', 'decide']);
+    expect(summaryCalls).toBe(0);
+    expect(r.task.summarySource).toBe('log');
+    expect(r.task.summary).toMatch(/Click button "Submit" \(verified\)/);
   });
 
   it('complex workflow: search, open a result, read and remember a price, condition', async () => {
@@ -235,6 +239,9 @@ describe(`interactions and workflows (${LABEL})`, () => {
     expect(r.calls.filter((c) => c.purpose === 'interpret')).toHaveLength(1);
     expect(r.calls.filter((c) => c.purpose === 'plan')).toHaveLength(1);
     expect(r.calls.filter((c) => c.purpose === 'condition')).toHaveLength(1);
+    // A remembered price and a condition need wording: the model still writes the summary (PERF-24 keeps this path).
+    expect(r.calls.filter((c) => c.purpose === 'summary')).toHaveLength(1);
+    expect(r.task.summarySource).toBeUndefined();
     // Each decision re-sends the full system prompt and tool schemas: counted, so a regression shows.
     extra.complexDecisionCalls = r.calls.filter((c) => c.purpose === 'decide').length;
   });
@@ -268,6 +275,9 @@ describe(`interactions and workflows (${LABEL})`, () => {
       const before = e.model.calls.length;
       const t = await drive(e.orch, await e.orch.startPrepared({ instruction: 'Fill the synthetic form', spec: tpl.spec, plan: tpl.plan, variables: { name: `Synthetic Row ${i}`, email: `row${i}@example.test` }, tabId: 1, jobId: 'job-synthetic', rowLabel: `row ${i + 1}` }));
       expect(t.status).toBe('completed');
+      // PERF-24: each row's actions are all verified and nothing needs wording, so no summary call.
+      expect(t.summarySource).toBe('log');
+      expect(e.model.calls.slice(before).filter((c) => c.purpose === 'summary')).toHaveLength(0);
       perRow.push(e.model.calls.length - before);
       sequences.push(e.model.calls.slice(before).map((c) => c.answer).join('>'));
     }
