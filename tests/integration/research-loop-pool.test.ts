@@ -11,12 +11,12 @@ import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import type { LoopProject } from '../../src/research/loop/types';
 import { MemoryLeaseStore } from '../../src/research/orchestration/leases';
 import { REGISTER_COLUMNS } from '../../src/research/orchestration/registerGate';
-import { updateResearcher, type RegistryProject } from '../../src/research/orchestration/registry';
+import { createProject, updateResearcher, type NewResearcherInput, type RegistryProject } from '../../src/research/orchestration/registry';
 import { MemoryRegistryStore } from '../../src/research/orchestration/RegistryStore';
 import { MemoryRolloverStore, RolloverManager } from '../../src/research/orchestration/rollover';
 import { MemorySchedulerStateStore } from '../../src/research/orchestration/scheduler';
 import { FakeDrive, FakeSheet } from '../orchestrationDriveFakes';
-import { FOLDER_ID, SHEET_ID, fixtureProject, geminiUrl, perplexityUrl } from '../orchestrationFixtures';
+import { FOLDER_ID, SHEET_ID, T0, chatgptUrl, fixtureProject, geminiUrl, perplexityUrl, seqRandom } from '../orchestrationFixtures';
 import { Clock, FakeChatWorld, FakeDrive as LegacyDrive, type Conversation, type Scripted } from './loopFakes';
 
 interface PoolOptions {
@@ -26,6 +26,8 @@ interface PoolOptions {
   waves?: number;
   /** A wrong nonce in the first reply. */
   staleNonce?: boolean;
+  /** A custom roster instead of 2 Perplexity + 2 Gemini. */
+  researchers?: NewResearcherInput[];
 }
 
 async function pool(o: PoolOptions = {}) {
@@ -36,7 +38,10 @@ async function pool(o: PoolOptions = {}) {
   const sheet = new FakeSheet();
   sheet.values = [[...REGISTER_COLUMNS]];
   const registry = new MemoryRegistryStore();
-  const rp: RegistryProject = await registry.save(fixtureProject({ id: 'prj-pool', tag: 'pool', perplexity: 2, gemini: 2 }), null);
+  const project = o.researchers
+    ? createProject({ id: 'prj-pool', name: 'Fixture pool', coordinatorUrl: chatgptUrl('pool-coord-1'), researchers: o.researchers, drive: { folderId: FOLDER_ID, registerSpreadsheetId: SHEET_ID, registerRange: 'Register!A1:H' } }, T0, seqRandom('poolx'))
+    : fixtureProject({ id: 'prj-pool', tag: 'pool', perplexity: 2, gemini: 2 });
+  const rp: RegistryProject = await registry.save(project, null);
   const leases = new MemoryLeaseStore();
   const schedulerStore = new MemorySchedulerStateStore();
   const rollover = new RolloverManager({ intents: new MemoryRolloverStore(), registry, now: clock.now });
@@ -284,5 +289,78 @@ describe('research loop with a researcher pool (opt-in)', () => {
     expect(state.running).toEqual([]);
     expect(state.queue).toEqual([]);
     expect(await s.leases.live(s.clock.t)).toEqual([]);
+  });
+  describe('usage limits (scheduler cooldowns)', () => {
+    const limit = (minutes: number) => ({ kind: 'rate_limit' as const, message: `You have reached your usage limit. Try again in ${minutes} minutes.` });
+
+    it('cools down only the conversation at its limit, then sends once the time has passed', async () => {
+      const s = await pool();
+      const first = s.rp.researchers[0]!;
+      const conv = s.convs.get(first.id)!;
+      conv.blocker = limit(5);
+      await s.engine.linkRegistry(s.id, s.rp.id);
+      await s.engine.start(s.id);
+      await s.until((x) => x.phase === 'researching', 10);
+      await s.step(2);
+      expect(s.prompts(first.id)).toEqual([]);
+      // The other Perplexity researcher is not held: the limit is per conversation, not per provider.
+      expect(s.prompts(s.rp.researchers[1]!.id)).toHaveLength(1);
+      const state = (await s.schedulerStore.load())!;
+      expect(state.cooldowns).toEqual([expect.objectContaining({ scope: 'conversation', key: expect.stringMatching(/^perplexity:/), reason: expect.stringMatching(/usage limit/) })]);
+      // Five minutes from the notice, as the page said.
+      expect(state.cooldowns[0]!.until - s.clock.t).toBeLessThanOrEqual(5 * 60_000);
+      // The unsent assignment gave its slot back; it is queued again, not running.
+      expect(state.running.map((r) => r.item.agentId)).not.toContain(first.id);
+      expect(state.queue.map((q) => q.agentId)).toContain(first.id);
+      const v = await s.engine.view(s.id);
+      expect(v.project.capabilities?.perplexity?.quota?.state ?? 'unknown').not.toBe('blocked');
+      const turn = v.turns.find((t) => t.researcherId === first.id)!;
+      expect(turn.state).toBe('pending');
+      expect(turn.error).toMatch(/usage limit until about/);
+      expect(v.events.some((e) => /no new work goes to its conversation until about/.test(e.message))).toBe(true);
+
+      // The notice goes away; the prompt still waits for the cooldown, then is sent once.
+      delete conv.blocker;
+      await s.step(2);
+      expect(s.prompts(first.id)).toEqual([]);
+      s.clock.tick(5 * 60_000);
+      await s.until((x) => x.phase === 'ready');
+      expect(s.prompts(first.id)).toHaveLength(1);
+    });
+
+    it('treats a second conversation at its limit on the same account as an account-wide limit', async () => {
+      const s = await pool({
+        researchers: [
+          { provider: 'perplexity', conversationUrl: perplexityUrl('acct-px-0'), role: 'A' },
+          { provider: 'perplexity', conversationUrl: perplexityUrl('acct-px-1'), role: 'B' },
+          { provider: 'perplexity', conversationUrl: perplexityUrl('acct-px-2'), role: 'C' },
+          { provider: 'gemini', conversationUrl: geminiUrl('acct-gm-1', 1), role: 'D' },
+          { provider: 'gemini', conversationUrl: geminiUrl('acct-gm-2', 2), role: 'E' },
+        ],
+      });
+      const [px0, px1, px2, gm1, gm2] = s.rp.researchers;
+      s.convs.get(px0!.id)!.blocker = limit(20);
+      s.convs.get(px1!.id)!.blocker = limit(20);
+      // Busy in the first step, so it is not sent before the limit is known.
+      s.convs.get(px2!.id)!.pending = { text: 'earlier answer', polls: 2, left: 2 };
+      s.convs.get(gm1!.id)!.blocker = limit(20);
+      await s.engine.linkRegistry(s.id, s.rp.id);
+      await s.engine.start(s.id);
+      await s.until((x) => x.phase === 'researching', 10);
+      await s.step(4);
+      const cooling = (await s.schedulerStore.load())!.cooldowns.map((c) => c.key);
+      const key = (r: typeof px0) => cooling.find((k) => k.includes(r!.conversationUrl!.split('fixture-')[1]!));
+      // Both Perplexity conversations at the limit, and the third one on the same account.
+      expect(key(px0)).toBeDefined();
+      expect(key(px1)).toBeDefined();
+      expect(key(px2)).toBeDefined();
+      expect(s.prompts(px2!.id)).toEqual([]);
+      // Gemini account 1 is at its limit; account 2 is another account and keeps working.
+      expect(key(gm1)).toBeDefined();
+      expect(key(gm2)).toBeUndefined();
+      expect(s.prompts(gm2!.id)).toHaveLength(1);
+      const v = await s.engine.view(s.id);
+      expect(v.events.some((e) => /the limit is the account's/.test(e.message))).toBe(true);
+    });
   });
 });

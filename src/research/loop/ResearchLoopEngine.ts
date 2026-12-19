@@ -9,15 +9,16 @@ import { deliveryGateProblem, evaluateWaveReceipts, freezeRoster, issueReceipt, 
 import { checkRegister, reconciliationRecord, registerGateMessage, type RegisterReader } from './registerReconciliation';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
 import { deriveOps } from './opsView';
-import { MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
+import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
+import { detectQuota } from '../orchestration/adapters/common';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
 import type { LoopRepository } from './LoopRepository';
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage, parseDeliveryReport, parseWaveEnvelope } from '../orchestration/assignmentProtocol';
 import { baselineFolder, verifyDelivery, type DeliveryReceipt as PoolReceipt } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate } from '../orchestration/registerGate';
-import { snapshotRoster, type RegistryProject } from '../orchestration/registry';
-import { SchedulerError, acquireForPlan, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, workItemId, type SchedulerState } from '../orchestration/scheduler';
+import { conversationKeyOf, snapshotRoster, type RegistryProject } from '../orchestration/registry';
+import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, applyCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, workItemId, type SchedulerState } from '../orchestration/scheduler';
 import {
   asVerifyResult,
   briefing,
@@ -1319,8 +1320,27 @@ export class ResearchLoopEngine {
       return;
     }
     if (!sameConversation(ins.url, turn.url)) return this.blockTurn(p, turn, `The ${SESSION_LABEL[turn.session]} tab now shows ${ins.url}, not the configured conversation ${turn.url}.`, 'conversation');
-    if (observeInspection(p, turn.session, ins, this.now())) await this.save(p);
+    // Pool researchers' usage limits are kept per conversation in the shared scheduler (below), not per provider.
+    const pooled = !!turn.researcherId && !!p.orchestration;
+    const seen = pooled && ins.blocker?.kind === 'rate_limit' ? { composer: ins.composer } : ins;
+    if (observeInspection(p, turn.session, seen, this.now())) await this.save(p);
     if (ins.blocker && (ins.blocker.kind === 'login' || ins.blocker.kind === 'captcha')) return this.blockTurn(p, turn, ins.blocker.message, 'auth');
+    if (pooled) {
+      // A usage-limit notice (banner, or a short new reply that is the notice) cools the conversation down (#33, #34, #36).
+      const quota = detectQuota(ins, turn.state === 'submitted' && !!turn.baseline && ins.assistantCount > turn.baseline.assistantCount);
+      if (quota) await this.coolDown(p, turn, quota);
+      if (turn.state === 'pending') {
+        const hold = await this.cooldownHold(turn);
+        if (hold) {
+          if (turn.error !== hold) {
+            turn.error = hold;
+            await save();
+          }
+          await this.yieldSlot(turn);
+          return;
+        }
+      }
+    }
 
     if (turn.state === 'submitting') {
       // Interrupted while sending (worker or browser restart). The page decides.
@@ -1806,6 +1826,75 @@ export class ResearchLoopEngine {
     delete a.v2.finished;
     await this.d.repo.putAssignment(a);
     return undefined;
+  }
+
+  /**
+   * Records a usage-limit cooldown for a pool researcher's conversation in the
+   * shared scheduler, so no new work is planned for it until the time the page
+   * gave (or the default). When another conversation on the same account is
+   * already cooling down, the limit is the account's: every pool conversation
+   * on that account waits too. The first deadline is kept while the notice
+   * stays up.
+   */
+  private async coolDown(p: LoopProject, turn: ChatTurn, q: { evidence: string; retryAfterMs?: number }): Promise<void> {
+    const key = conversationKeyOf(turn.url);
+    if (!key) return;
+    const now = this.now();
+    const until = now + Math.min(Math.max(q.retryAfterMs ?? DEFAULT_QUOTA_COOLDOWN_MS, 60_000), SCHEDULER_LIMITS.maxCooldownMs);
+    const account = (k: string) => `${k.split(':')[0]}:${k.match(/^gemini:(u\d+):/)?.[1] ?? ''}`;
+    const siblings = (await this.pool(p)).researchers
+      .filter((r) => r.provider === turn.session && r.conversationUrl)
+      .map((r) => conversationKeyOf(r.conversationUrl)!)
+      .filter((k) => k !== key && account(k) === account(key));
+    let added: 'conversation' | 'account' | undefined;
+    await this.mutateScheduler((st) => {
+      added = undefined;
+      const cooling = new Set(st.cooldowns.filter((c) => c.scope === 'conversation' && c.until > now).map((c) => c.key));
+      if (cooling.has(key)) return st;
+      let next = applyCooldown(st, { scope: 'conversation', key, until, reason: q.evidence }, now);
+      added = 'conversation';
+      if (siblings.some((k) => cooling.has(k))) {
+        for (const k of siblings) next = applyCooldown(next, { scope: 'conversation', key: k, until, reason: `Same account as ${turn.researcherId}: ${q.evidence}` }, now);
+        added = 'account';
+      }
+      return next;
+    });
+    if (!added) return;
+    const when = new Date(until).toISOString().slice(11, 16);
+    const message =
+      added === 'account'
+        ? `${turn.researcherId} is at its usage limit too, so the limit is the account's: every ${SESSION_LABEL[turn.session]} researcher on that account waits until about ${when} UTC.`
+        : `${turn.researcherId} is at its usage limit: no new work goes to its conversation until about ${when} UTC (${q.evidence}).`;
+    await this.event(p, 'warning', message, { session: turn.session, ...(turn.assignmentId && { assignmentId: turn.assignmentId }) });
+    this.d.notify?.(p, message);
+  }
+
+  /**
+   * A pool assignment that has not been sent and must wait for a cooldown
+   * gives its scheduler slot and lease back, so other conversations can use
+   * them; the scheduler starts it again once the cooldown has passed.
+   */
+  private async yieldSlot(turn: ChatTurn): Promise<void> {
+    const a = turn.assignmentId ? await this.d.repo.getAssignment(turn.assignmentId) : undefined;
+    if (!a?.v2?.dispatched || a.v2.finished || turn.submittedAt || a.turnIds.length > 1) return;
+    const id = a.v2.workItemId;
+    await this.mutateScheduler((st) => markFinished(st, id, { requeue: true }));
+    if (a.v2.lease) await this.orch().leases.release(a.v2.conversationKey, a.v2.lease.fencingToken, this.now());
+    delete a.v2.lease;
+    delete a.v2.dispatched;
+    a.updatedAt = this.now();
+    await this.d.repo.putAssignment(a);
+  }
+
+  /** Why a pool message must wait for a usage-limit cooldown, or undefined. */
+  private async cooldownHold(turn: ChatTurn): Promise<string | undefined> {
+    const o = this.orch();
+    const key = conversationKeyOf(turn.url);
+    const now = this.now();
+    const st = await o.scheduler.store.load(o.scheduler.poolId);
+    const c = st?.cooldowns.find((x) => x.until > now && ((x.scope === 'conversation' && x.key === key) || (x.scope === 'provider' && x.key === turn.session)));
+    if (!c) return undefined;
+    return `${turn.researcherId} is at its usage limit until about ${new Date(c.until).toISOString().slice(11, 16)} UTC. Nothing new is sent to it before then.`;
   }
 
   /** Releases the leases and scheduler slots of finished (or, with `drop`, abandoned) pool assignments. */
