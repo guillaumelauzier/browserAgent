@@ -63,8 +63,29 @@ All requests were `GET`; status is the HTTP status returned to the audit.
 ### Added with this change (in-repo, non-administrative, reviewable)
 
 - `.github/dependabot.yml`: weekly version-update PRs for npm and GitHub Actions (at most 5 open each; dev-dependency minor/patch grouped). Nothing merges automatically.
-- `.github/workflows/dependency-review.yml`: `actions/dependency-review-action` pinned to commit `bbc44d14a204704ccc493733616cd1e93a0321ec` (tag `v5.0.1`, a lightweight tag; the commit was fetched and checked on 2026-12-19), `permissions: contents: read`, fails a PR that introduces a dependency with a high or critical advisory. It relies on the dependency graph, which public repositories have by default.
 - `scripts/audit-repo-security.mjs` and `npm run audit:repo-security` to repeat this inventory.
+
+### Dependency review workflow: withdrawn until the dependency graph is enabled
+
+A `dependency-review` workflow was tried in PR #97. It failed with `Forbidden` on the dependency-graph compare API (run 50420601629, 2026-12-19): the repository's dependency graph is not enabled, and only the owner can enable it (Settings → Code security). The workflow is therefore not committed. Once the owner enables the dependency graph, add it as `.github/workflows/dependency-review.yml`:
+
+```yaml
+name: Dependency review
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  dependency-review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: high
+```
+
+The pinned commit is tag `v5.0.1`, a lightweight tag. The commit was fetched and checked on 2026-12-19.
 
 ## Proposed remediations (each requires owner approval; none applied)
 
