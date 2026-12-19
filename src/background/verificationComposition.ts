@@ -19,6 +19,7 @@ import type { ProjectVerificationProfile, ScopeEntry } from '../research/verific
 import type { DeliveryReceipt } from '../research/orchestration/deliveryReceipt';
 import type { RegistryStore } from '../research/orchestration/RegistryStore';
 import type { LoopRepository } from '../research/loop/LoopRepository';
+import type { LoopVerificationHook } from '../research/loop/hubGate';
 
 /** The loop's read-only Drive and Sheets ports (`LoopOrchestrationDeps.drive` / `.sheets`). */
 export function createLoopReadPorts(drive: DriveReadSource, sheets: SheetsReadSource): ProjectPorts {
@@ -89,4 +90,20 @@ export function createBackgroundVerificationHub(deps: BackgroundVerificationDeps
     (e: unknown) => onSeedError?.(e),
   );
   return { hub, ready };
+}
+
+/**
+ * The engine's view of the hub (`LoopEngineDeps.verification`): linked loops'
+ * delivery and register gates go through `hub.verifier(projectId)` once the
+ * ledger is seeded, and each receipt the loop accepts is recorded in the
+ * ledger (in memory, no Google request).
+ */
+export function loopVerificationHook(v: { hub: VerificationHub; ready?: Promise<void> }): LoopVerificationHook {
+  return {
+    async verifierFor(projectId) {
+      await v.ready;
+      return v.hub.verifier(projectId);
+    },
+    record: (projectId, receipt) => v.hub.ledger.record(projectId, receipt),
+  };
 }

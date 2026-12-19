@@ -48,7 +48,7 @@ import { chromeOffscreenHost, OffscreenOcrEngine } from '../../src/vision/Offscr
 import { LookStore } from '../../src/vision/LookStore';
 import { ReportPublisher } from '../../src/research/ReportPublisher';
 import { IndexedDbLoopRepository } from '../../src/research/loop/LoopRepository';
-import { createBackgroundVerificationHub, createLoopReadPorts } from '../../src/background/verificationComposition';
+import { createBackgroundVerificationHub, createLoopReadPorts, loopVerificationHook } from '../../src/background/verificationComposition';
 import { FileIndexStore, VerificationProfileStore } from '../../src/research/verification/profileStore';
 import { redactPrivate } from '../../src/shared/privacy/redaction';
 import { IndexedDbRegistryStore } from '../../src/research/orchestration/RegistryStore';
@@ -377,6 +377,8 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
     // One holder for this extension: the fencing token, persisted with each assignment, is what survives worker restarts.
     holder: 'research-loop-engine',
   },
+  // Project-scoped gates (#201) for linked loops only: cross-project folders, registers and duplicates hold the assignment for the owner.
+  verification: loopVerificationHook(verification),
   emit: (project) => {
     hub.emit({ type: 'loop', project });
     void updateLoopBadge();

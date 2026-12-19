@@ -21,6 +21,7 @@ import type { LoopRepository } from './LoopRepository';
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage, parseDeliveryReport } from '../orchestration/assignmentProtocol';
 import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
+import { hubDeliveryHold, hubRegisterProblems, recordReceipt, withScopeHolds, type LoopVerificationHook } from './hubGate';
 import { conversationKeyOf, legacyRegistryProjectId, snapshotRoster, type RegistryProject } from '../orchestration/registry';
 import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, activeCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, recordQuotaCooldown, workItemId, type SchedulerState } from '../orchestration/scheduler';
 import {
@@ -138,6 +139,12 @@ export interface LoopEngineDeps {
    * to a registry project use it; without it no loop can be linked.
    */
   orchestration?: LoopOrchestrationDeps;
+  /**
+   * Project-scoped verification (#201, see ./hubGate.ts), for linked loops
+   * only. It can only add holds to the delivery and register gates; without
+   * it the loop behaves as before.
+   */
+  verification?: LoopVerificationHook;
 }
 
 export const DEFAULT_VERIFICATION = { mode: 'metadata' as const, minChars: 200, publicationTimeoutMs: 30 * 60_000 };
@@ -2508,6 +2515,9 @@ export class ResearchLoopEngine {
     const baseline = detail.rounds.find((r) => r.id === a.roundId)?.wave?.baseline;
     if (!baseline || !rp.drive.folderId) return { status: 'error', message: 'The wave has no Drive baseline; nothing can be verified.', auth: false };
     const v2 = a.v2!;
+    const hook = p.orchestration ? this.d.verification : undefined;
+    const scoped = hook && (await hubDeliveryHold(hook, rp.id, { waveId: v2.waveId, assignment: { assignmentId: v2.assignmentId, agentId: v2.agentId, expectedFile: a.expectedFile, driveFolderId: a.driveFolderId, evidenceIds: v2.evidenceIds }, ...(v2.report && { report: v2.report }), dispatchedAt, baseline, now: this.now }));
+    if (scoped) return scoped;
     const check = await verifyDelivery(this.orch().drive, {
       projectId: rp.id,
       waveId: v2.waveId,
@@ -2521,7 +2531,7 @@ export class ResearchLoopEngine {
       receipts: claimed.map((fileId) => ({ fileId, assignmentId: '' })),
       now: this.now,
     });
-    return asVerifyResult(check);
+    return recordReceipt(hook, rp.id, asVerifyResult(check));
   }
 
   /** Every document of the wave is verified: the receipts go to the coordinator, then the register gate decides. */
@@ -2588,7 +2598,9 @@ export class ResearchLoopEngine {
       sheets: o.sheets,
       drivePort: o.drive,
     });
-    const g: GateResult = waveCheck.ok ? register : { open: false, problems: [...waveCheck.gaps.map((x) => ({ kind: 'unverified_receipt' as const, message: x.message, ...(x.assignmentId && { assignmentId: x.assignmentId }) })), ...register.problems], snapshot: register.snapshot };
+    const hook = this.d.verification;
+    const scoped = hook ? await hubRegisterProblems(hook, rp.id, { waveId: wave.waveId!, receipts: mine.filter((a) => a.v2!.receipt).map((a) => a.v2!.receipt!), requiredAssignmentIds: mine.filter((a) => a.v2!.required).map((a) => a.v2!.assignmentId), ...(p.orchestration!.registerSnapshot && { previousSnapshot: p.orchestration!.registerSnapshot }), requireContentVerification: true }) : [];
+    const g: GateResult = withScopeHolds(waveCheck.ok ? register : { open: false, problems: [...waveCheck.gaps.map((x) => ({ kind: 'unverified_receipt' as const, message: x.message, ...(x.assignmentId && { assignmentId: x.assignmentId }) })), ...register.problems], snapshot: register.snapshot }, scoped);
     wave.gate = { open: g.open, at: this.now(), problems: g.problems.map((x) => x.message) };
     if (!g.open) {
       await this.d.repo.putRound(round);

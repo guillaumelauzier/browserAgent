@@ -32,6 +32,11 @@ export interface PoolOptions {
   shared?: PoolShared;
   /** A custom roster instead of the default counts. */
   researchers?: NewResearcherInput[];
+  /** The project's own Drive root and register worksheet (default the shared fixture folder and `Register!A1:H`). */
+  folderId?: string;
+  registerRange?: string;
+  /** Where a researcher writes its document (default the project's folder): a misplaced delivery. */
+  deliverInto?: (agentId: string) => string;
 }
 
 /** The durable stores and fakes one extension instance owns. */
@@ -51,14 +56,16 @@ export async function pool(o: PoolOptions = {}) {
   const clock = o.shared?.clock ?? new Clock();
   const world = o.shared?.world ?? new FakeChatWorld(clock);
   const drive = o.shared?.drive ?? new FakeDrive(clock.t);
-  drive.folder(FOLDER_ID);
+  const folderId = o.folderId ?? FOLDER_ID;
+  drive.folder(folderId);
   const sheet = o.shared?.sheet ?? new FakeSheet();
   if (!o.shared) sheet.values = [[...REGISTER_COLUMNS]];
   const registry = o.shared?.registry ?? new MemoryRegistryStore();
   const tag = o.tag ?? 'pool';
   const project = o.researchers
-    ? createProject({ id: `prj-${tag}`, name: 'Fixture pool', coordinatorUrl: chatgptUrl(`${tag}-coord-1`), researchers: o.researchers, drive: { folderId: FOLDER_ID, registerSpreadsheetId: SHEET_ID, registerRange: 'Register!A1:H' } }, T0, seqRandom(`${tag}x`))
+    ? createProject({ id: `prj-${tag}`, name: 'Fixture pool', coordinatorUrl: chatgptUrl(`${tag}-coord-1`), researchers: o.researchers, drive: { folderId, registerSpreadsheetId: SHEET_ID, registerRange: o.registerRange ?? 'Register!A1:H' } }, T0, seqRandom(`${tag}x`))
     : fixtureProject({ id: `prj-${tag}`, tag, perplexity: o.perplexity ?? 2, gemini: o.gemini ?? 2 });
+  if (o.folderId || o.registerRange) project.drive = { ...project.drive, folderId, ...(o.registerRange && { registerRange: o.registerRange }) };
   const rp: RegistryProject = await registry.save(project, null);
   const leases = o.shared?.leases ?? new MemoryLeaseStore();
   const schedulerStore = o.shared?.schedulerStore ?? new MemorySchedulerStateStore();
@@ -102,7 +109,7 @@ export async function pool(o: PoolOptions = {}) {
     const waveId = text.match(/wave (W-\d+)/)![1]!;
     const evidence = (text.match(/evidence IDs ([^ ]+(?:, [^ ]+)*) in the document/)?.[1] ?? '').split(', ').filter(Boolean);
     drive.now = clock.t;
-    const id = drive.doc(file, FOLDER_ID, `Report for ${assignmentId}. Evidence ${evidence.join(' ')}. ` + 'Synthetic findings. '.repeat(20));
+    const id = drive.doc(file, o.deliverInto?.(agentId) ?? folderId, `Report for ${assignmentId}. Evidence ${evidence.join(' ')}. ` + 'Synthetic findings. '.repeat(20));
     return { text: 'Findings.\n```json\n' + JSON.stringify({ type: 'delivery_receipt', assignment_id: assignmentId, agent_id: agentId, wave_id: waveId, document_title: file, drive_url: `https://docs.google.com/document/d/${id}/edit`, file_id: id, evidence_ids: evidence, status: 'published' }) + '\n```', polls: 2 };
   };
   const convs = new Map<string, Conversation>();
@@ -110,7 +117,7 @@ export async function pool(o: PoolOptions = {}) {
 
   // The session check reads the pool's Drive folder through the loop's verifier.
   const legacyDrive = new LegacyDrive(clock);
-  legacyDrive.folders.set(FOLDER_ID, 'Fixture pool folder');
+  legacyDrive.folders.set(folderId, 'Fixture pool folder');
   const deps: ConstructorParameters<typeof ResearchLoopEngine>[0] = {
     repo,
     chat: world,
