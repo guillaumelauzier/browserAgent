@@ -333,7 +333,8 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
 ## Reporting
 
 Report vulnerabilities privately to the repository owner; do not open public
-issues for security bugs.
+issues for security bugs. For suspected incidents follow
+[incident response](INCIDENT-RESPONSE.md).
 
 
 ## Threat model and residual risk register
