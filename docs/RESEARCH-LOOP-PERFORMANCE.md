@@ -80,7 +80,7 @@ This part covers many projects running at once. It records:
 - engine-level measurements over the existing v2 pool path;
 - MV3 worker-termination tests at every step boundary of a wave;
 - a research-backed design note;
-- the defects these runs found (D1–D3), and their fixes in PR_DURABLE, with before and after numbers.
+- the defects these runs found (D1–D3), and their fixes in #224, with before and after numbers.
 
 > **All numbers below are SYNTHETIC.** They were measured in a Linux container (4 vCPU, shared with other jobs), with seeded models of provider timing and in-memory fakes. They are not live ChatGPT, Perplexity, Gemini or Google measurements. They are not Apple Silicon numbers, and they certify nothing. Capacity shown here is **not** permission to exceed any provider's limits.
 
@@ -228,7 +228,7 @@ Setup:
 | 8 | 72 | 64 | 26.5 / 49.1 / 60.5 ms | 66 / 95 | 54.1 | 1 | 24 | 1 | 168 | **5** | 0 |
 | 16 | 144 | 165 | 143.9 / 261.4 / 344.4 ms | 58 / 96 | 54.9 | 1 | 24 | 1 | 336 | **22** | 0 |
 
-**After the fixes** (PR_DURABLE, code at `c2799cc`; same harness and settings):
+**After the fixes** (#224, code at `c2799cc`; same harness and settings):
 
 | Projects | Tabs | Ticks | Tick wall p50 / p95 / max | Durable writes per tick p50 / p95 | Total durable writes | Events per wave | Drive listFolder / fileMeta / Sheets reads per wave | Submits | Owner resumes after a scheduler conflict | CAS retries / deferred steps | Local model calls |
 |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -284,11 +284,11 @@ Fencing:
 - After the lease lapses, a new owner gets a higher token, and the dead worker's token fails `validateFence` (`superseded`).
 - A worker that stalls after its write-ahead record (a zombie) loses its project step lease to the new worker. The new worker holds the message as `uncertain` for a person. When the zombie wakes, its step-lease check right before Send fails, so it does not click Send, and its stale write of the turn is refused (compare-and-set). Before the fixes the zombie's Send went through.
 
-Two engine instances stepping the **same** project at the same moment are now protected (D1, fixed in PR_DURABLE). [`research-loop-concurrency.test.ts`](../tests/integration/research-loop-concurrency.test.ts) runs the REC-008 scenario: two engines advance the same project concurrently through two waves, in both orders, and through the report's reproduction. No message is sent twice.
+Two engine instances stepping the **same** project at the same moment are now protected (D1, fixed in #224). [`research-loop-concurrency.test.ts`](../tests/integration/research-loop-concurrency.test.ts) runs the REC-008 scenario: two engines advance the same project concurrently through two waves, in both orders, and through the report's reproduction. No message is sent twice.
 
 ### Defects found (reproductions) and fixes
 
-All three are **fixed in PR_DURABLE** (code at `c2799cc`). The helpers are in [`src/research/loop/durability.ts`](../src/research/loop/durability.ts) and [`src/research/orchestration/leases.ts`](../src/research/orchestration/leases.ts); the engine calls them at a few points.
+All three are **fixed in #224** (code at `c2799cc`). The helpers are in [`src/research/loop/durability.ts`](../src/research/loop/durability.ts) and [`src/research/orchestration/leases.ts`](../src/research/orchestration/leases.ts); the engine calls them at a few points.
 
 **D1. Two live engine instances over the same storage could both send the same message.** Severity: latent. **Fixed.**
 - **Impact.** MV3 runs one service-worker instance per extension, and only the background constructs an engine. It would become real if a second context ever stepped the loop over the same IndexedDB.
@@ -349,7 +349,7 @@ Sources were cited from knowledge and **not re-fetched**, because network access
   - **Idempotency keys.** Dispatch ledger fingerprints and `bia-` markers identify a message. Without them, a retry is unsafe ([Stripe: Designing robust and predictable APIs with idempotency](https://stripe.com/blog/idempotency); [AWS Builders' Library: Making retries safe with idempotent APIs](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/)).
   - **Fencing.** A lease alone cannot stop a paused holder. The token must be checked by the guarded resource, or as close to the side effect as possible ([Kleppmann: How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html); Gray and Cheriton, *Leases*, SOSP 1989).
   - **At-most-once with verification.** A chat page has no idempotent API. After an unclear send, the only safe choices are verify on the page, or ask a person (Helland, *Life beyond Distributed Transactions*, CIDR 2007).
-- **Gaps (closed in PR_DURABLE).** D1 and D2 were the places where the loop departed from these rules: a fence validated against shared state rather than the holder's own token, and leases acquired before their intent was recorded. The fix fences per holder and generation, and reclaims unrecorded leases only when nothing may have been sent.
+- **Gaps (closed in #224).** D1 and D2 were the places where the loop departed from these rules: a fence validated against shared state rather than the holder's own token, and leases acquired before their intent was recorded. The fix fences per holder and generation, and reclaims unrecorded leases only when nothing may have been sent.
 - **Retries.** Retry contention needs backoff with jitter, not a fixed small budget ([AWS Builders' Library: Timeouts, retries and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/)). This was D3, fixed the same way.
 
 **Chrome MV3 service-worker lifecycle** ([Extension service worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle); [Migrate to a service worker](https://developer.chrome.com/docs/extensions/develop/migrate/to-service-workers); [chrome.alarms](https://developer.chrome.com/docs/extensions/reference/api/alarms); [chrome.storage](https://developer.chrome.com/docs/extensions/reference/api/storage)):
@@ -386,7 +386,7 @@ The two kinds of evidence are kept apart. Synthetic results never count as live,
 | Simulation, parts C1–C7 | Linux 6.18 x64 container, 4 vCPU (shared; load average 13–18 during the runs), Node v22.23.5 | tests at `e177f0e` on `main` `6f04c30` | `npm run bench:research` | 14/14 passed; tables above |
 | Engine, part D, 1/4/8/16 projects | same | same | `npm run bench:research` | passed; D3 measured (5 and 22 owner resumes) |
 | MV3 termination at 11 boundaries + repeated deaths + fencing + stalled zombie | same | same | `npm test` (file alone: 16/16 passed) | passed; D2 stall measured |
-| Engine, part D, after the D1–D3 fixes | same container, Node v22.23.5 | `c2799cc` (PR_DURABLE) | `npm run bench:research` | 14/14 passed; owner resumes 0 at every size |
+| Engine, part D, after the D1–D3 fixes | same container, Node v22.23.5 | `c2799cc` (#224) | `npm run bench:research` | 14/14 passed; owner resumes 0 at every size |
 | MV3 termination after the fixes; REC-008 two live engines; 16 concurrent projects with one and two engines | same | `c2799cc` | `npm test` | passed; stall 0 at every boundary, first page action 20–21 s after a kill |
 | No model client in dispatch and monitoring (static) | same | same | `npm test` | passed |
 
