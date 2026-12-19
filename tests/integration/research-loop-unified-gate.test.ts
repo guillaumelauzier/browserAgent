@@ -20,6 +20,7 @@ import type { DeliveryGateSettings, LoopAgent, LoopProject } from '../../src/res
 import { COORD, FOLDER, GEM, PPLX } from './loopFakes';
 import { setup, until, type Options } from './loopHarness';
 import { pool } from './poolHarness';
+import { chatgptUrl } from '../orchestrationFixtures';
 
 const SHEET = '1SyntheticRegisterAbCdEf';
 const HEADER = [...REGISTER_COLUMNS];
@@ -394,7 +395,7 @@ describe('behavioural oracles on a legacy two-agent loop', () => {
 
   it('cross-project isolation: a document proving another project\'s assignment blocks Next', async () => {
     const { s, id, px } = await done();
-    const other = await s.engine.create({ projectName: 'Other synthetic', coordinatorUrl: 'https://chatgpt.com/g/g-p-proj123456/c/coord-9999-0000' });
+    const other = await s.engine.create({ projectName: 'Other synthetic', coordinatorUrl: chatgptUrl('legacy-other-coord') });
     await s.repo.putAssignment({ ...px, id: 'other-a1', projectId: other.id, roundId: 'other-r1', poolReceipt: undefined });
     await expect(s.engine.requestNext(id)).rejects.toThrow(/an assignment in another project/);
     expect(nexts(s)).toBe(1);
@@ -500,7 +501,7 @@ describe('behavioural oracles on a linked researcher pool', () => {
 
   it('cross-project isolation: a document claimed by another loop keeps Next blocked', async () => {
     const { s, as } = await reconciling();
-    const other = await s.engine.create({ projectName: 'Other synthetic', coordinatorUrl: 'https://chatgpt.com/c/fixture-other-coordinator' });
+    const other = await s.engine.create({ projectName: 'Other synthetic', coordinatorUrl: chatgptUrl('other-coordinator') });
     await s.repo.putAssignment({ ...as[0]!, id: 'other-a1', projectId: other.id, roundId: 'other-r1', v2: undefined });
     await blocked(s, /an assignment in another project/);
   });

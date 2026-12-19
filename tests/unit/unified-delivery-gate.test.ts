@@ -14,14 +14,15 @@ import { deliveryGateProblem, freezeLegacyWave, fromStoredReceipt, lastFrozenWav
 import { evaluateWaveDeliveries, fingerprint, normalizedTextFingerprint, recheckReceipt, waveGateMessage, type DeliveryReceipt as PoolReceipt, type WaveGapReason } from '../../src/research/orchestration/deliveryReceipt';
 import { evaluateRegisterGate, parseRegister, receiptsMessage, runRegisterGate, REGISTER_MAX_ROWS, type GateProblemKind } from '../../src/research/orchestration/registerGate';
 import { migrateLegacyLoopProject } from '../../src/research/orchestration/registry';
+import { chatgptUrl, geminiUrl, perplexityUrl } from '../orchestrationFixtures';
 import type { DeliveryReceipt as StoredReceipt, LoopAgentConfig, LoopAssignment, LoopConfig, LoopProject, LoopRound, VerifiedArtifact } from '../../src/research/loop/types';
 
 const FOLDER = '1SyntheticFolderAbCdEf';
 const T0 = Date.parse('2026-01-01T00:00:00Z');
 const iso = (ms: number) => new Date(ms).toISOString();
-const PPLX = 'https://www.perplexity.ai/search/synthetic-thread-0001';
-const GEM = 'https://gemini.google.com/app/0123456789abcdef';
-const COORD = 'https://chatgpt.com/c/00000000-0000-4000-8000-000000000001';
+const PPLX = perplexityUrl('ugate-px');
+const GEM = geminiUrl('ugate-gm');
+const COORD = chatgptUrl('ugate-coord');
 const agents = (gemini = true): Record<'perplexity' | 'gemini', LoopAgentConfig> => ({ perplexity: { role: 'r', enabled: true, url: PPLX }, gemini: { role: 'r', enabled: gemini, url: GEM } });
 
 function project(over: Partial<LoopConfig> = {}, gemini = true): Pick<LoopProject, 'id' | 'config' | 'status' | 'createdAt' | 'updatedAt'> {
