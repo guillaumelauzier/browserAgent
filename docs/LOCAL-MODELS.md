@@ -2,7 +2,8 @@
 
 Status: **Implemented and tested with synthetic servers only.** No live Ollama
 or llama.cpp run has been recorded. Live evidence belongs in
-[real-service certification](REAL-SERVICE-CERTIFICATION.md) (#134).
+[real-service certification](REAL-SERVICE-CERTIFICATION.md); the owner
+procedure is [local recovery validation](LOCAL-RECOVERY-VALIDATION.md) (#134).
 
 This guide sets up BrowserAgent with a model that runs on your own machine.
 The main example is Ollama with Qwen3 8B on an Apple-silicon Mac. llama.cpp's
