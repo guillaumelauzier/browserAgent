@@ -1,0 +1,336 @@
+/**
+ * Master register reconciliation gate (#38).
+ *
+ * After a wave's deliveries are verified (#37), the coordinator receives the
+ * verified receipts (`receiptsMessage`) and integrates them into the
+ * authoritative master register (a Google Sheet) and the permanent libraries.
+ * "Next" stays blocked until the register is read back independently and
+ *
+ *  - has the required columns (case/space-insensitive; extra columns allowed);
+ *  - lists every receipt's evidence ID exactly once, with the receipt's
+ *    assignment, wave and file ID, an integrated status and a timestamp not
+ *    older than the delivered revision;
+ *  - has no row for this wave that no verified receipt backs;
+ *  - preserves history: every row of the previous verified snapshot is still
+ *    there with the same evidence/assignment/wave/file IDs (status and
+ *    updated_at may progress; rows may only be appended);
+ *  - (optional) library rows point at files whose current Drive ancestry
+ *    reaches a configured library folder;
+ *  - every receipt is a Drive content-verified receipt when content
+ *    verification is mandatory (metadata-only or user-attested is not enough),
+ *    and, when a Drive port is given, still passes `recheckReceipt`.
+ *
+ * Missing, duplicate, conflicting or stale rows, removed history, schema
+ * errors and access denial all close the gate. The sheet is only read.
+ */
+import type { DriveFileMeta } from '../../integrations/google-drive/DriveClient';
+import { AgentError, toActionError } from '../../shared/types/results';
+import { EVIDENCE_ID_RE } from './assignmentProtocol';
+import { recheckReceipt, walkAncestry, RECEIPT_LIMITS, type DeliveryReceipt, type DriveReadPort } from './deliveryReceipt';
+import type { RegistryDriveMapping } from './registry';
+
+/** Read-only Sheets access. `SheetsClient` satisfies it. */
+export interface SheetsReadPort {
+  getValues(spreadsheetId: string, range: string): Promise<string[][]>;
+}
+
+export const REGISTER_COLUMNS = ['evidence_id', 'assignment_id', 'wave_id', 'file_id', 'status', 'updated_at'] as const;
+export type RegisterColumn = (typeof REGISTER_COLUMNS)[number];
+
+/** Statuses meaning "integrated into the register". */
+export const INTEGRATED_STATUSES = ['integrated', 'verified', 'active', 'archived', 'library'] as const;
+/** Statuses meaning "moved into a permanent library". */
+export const LIBRARY_STATUSES = ['archived', 'library'] as const;
+
+export interface RegisterRow {
+  /** 1-based row number within the read range (the header is row `headerRow`). */
+  row: number;
+  evidenceId: string;
+  assignmentId: string;
+  waveId: string;
+  fileId: string;
+  status: string;
+  updatedAt: string;
+}
+
+export type ParsedRegister = { ok: true; rows: RegisterRow[]; headerRow: number; extraColumns: string[]; rowErrors: string[] } | { ok: false; errors: string[] };
+
+export type GateProblemKind = 'missing' | 'duplicate' | 'conflict' | 'stale' | 'history_removed' | 'unverified_receipt' | 'schema' | 'access_denied' | 'library_missing';
+
+export interface GateProblem {
+  kind: GateProblemKind;
+  message: string;
+  evidenceId?: string;
+  assignmentId?: string;
+  fileId?: string;
+  row?: number;
+}
+
+export interface GateResult {
+  open: boolean;
+  problems: GateProblem[];
+  /** The register rows read; store as `previousSnapshot` once the gate opens. */
+  snapshot: RegisterRow[];
+}
+
+const normHeader = (s: string) =>
+  s
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, '_');
+
+const key = (s: string) => s.trim().toLowerCase();
+
+/**
+ * Parses the register: the first non-empty row is the header. Blank rows are
+ * skipped. A data row without a valid evidence ID is a row error (it closes
+ * the gate: the register must be machine-checkable).
+ */
+export function parseRegister(values: readonly (readonly string[])[]): ParsedRegister {
+  const headerIdx = values.findIndex((r) => r.some((c) => c.trim()));
+  if (headerIdx < 0) return { ok: false, errors: ['The register is empty (no header row).'] };
+  const header = values[headerIdx]!.map(normHeader);
+  const col = {} as Record<RegisterColumn, number>;
+  const errors: string[] = [];
+  for (const c of REGISTER_COLUMNS) {
+    const i = header.indexOf(c);
+    if (i < 0) errors.push(`The register has no "${c}" column.`);
+    else if (header.indexOf(c, i + 1) >= 0) errors.push(`The register has two "${c}" columns.`);
+    else col[c] = i;
+  }
+  if (errors.length) return { ok: false, errors };
+  const extraColumns = header.filter((h) => h && !(REGISTER_COLUMNS as readonly string[]).includes(h));
+  const rows: RegisterRow[] = [];
+  const rowErrors: string[] = [];
+  for (let i = headerIdx + 1; i < values.length; i++) {
+    const r = values[i]!;
+    if (!r.some((c) => c.trim())) continue;
+    const get = (c: RegisterColumn) => (r[col[c]] ?? '').trim();
+    const row: RegisterRow = { row: i + 1, evidenceId: get('evidence_id'), assignmentId: get('assignment_id'), waveId: get('wave_id'), fileId: get('file_id'), status: get('status'), updatedAt: get('updated_at') };
+    if (!EVIDENCE_ID_RE.test(row.evidenceId)) {
+      rowErrors.push(`Row ${row.row} has no valid evidence_id.`);
+      continue;
+    }
+    rows.push(row);
+  }
+  return { ok: true, rows, headerRow: headerIdx + 1, extraColumns, rowErrors };
+}
+
+/**
+ * The message sent to the coordinator before reconciliation: IDs only (no
+ * file names, links, fingerprints or document text), so nothing private
+ * leaves beyond the opaque Drive file IDs the coordinator must record.
+ */
+export function receiptsMessage(projectId: string, waveId: string, receipts: readonly DeliveryReceipt[]): string {
+  const payload = {
+    type: 'verified_receipts',
+    project_id: projectId,
+    wave_id: waveId,
+    receipts: receipts.map((r) => ({ assignment_id: r.assignmentId, agent_id: r.agentId, file_id: r.fileId, revision: r.revisionKey, evidence_ids: r.evidenceIds })),
+  };
+  return [
+    `Verified deliveries for wave ${waveId}: each document below was checked independently in Google Drive.`,
+    `Integrate exactly these evidence IDs into the master register (columns: ${REGISTER_COLUMNS.join(', ')}), one row per evidence ID, appending only — do not delete or rewrite earlier rows. Do not add rows for anything not listed. Reply when the register is updated; "Next" stays blocked until it is verified.`,
+    '```json',
+    JSON.stringify(payload, null, 2),
+    '```',
+  ].join('\n');
+}
+
+export interface RegisterGateInput {
+  projectId: string;
+  waveId: string;
+  /** The wave's receipts (#37). */
+  receipts: readonly DeliveryReceipt[];
+  /** Assignments of the wave that must have a receipt (e.g. required researchers'). */
+  requiredAssignmentIds?: readonly string[];
+  /** The register's values as read, or the read failure. */
+  register: { values: string[][] } | { error: GateProblem };
+  /** Rows of the last snapshot that opened the gate. */
+  previousSnapshot?: readonly RegisterRow[];
+  /** Metadata-only and user-attested receipts do not count when true. */
+  requireContentVerification: boolean;
+  /** Receipt problems found by `recheckReceipt` (file ID → message). */
+  recheckProblems?: Readonly<Record<string, string>>;
+  /** Library check: folders counted as permanent libraries, and each library row's current file ancestry. */
+  library?: { folderIds: readonly string[]; ancestry: Readonly<Record<string, readonly string[] | undefined>> };
+}
+
+/** Pure evaluation of the gate. */
+export function evaluateRegisterGate(input: RegisterGateInput): GateResult {
+  const problems: GateProblem[] = [];
+  const close = (p: GateProblem) => problems.push(p);
+  if ('error' in input.register) return { open: false, problems: [input.register.error], snapshot: [] };
+
+  // Receipts first: they are what the register must reflect.
+  const receiptByAssignment = new Map<string, DeliveryReceipt>();
+  for (const r of input.receipts) {
+    const where = { assignmentId: r.assignmentId, fileId: r.fileId };
+    if (r.projectId !== input.projectId || r.waveId !== input.waveId) close({ kind: 'unverified_receipt', message: `The receipt for ${r.assignmentId} is for another project or wave.`, ...where });
+    else if (input.requireContentVerification && (r.method !== 'drive_api' || r.content !== 'checked' || !r.contentFingerprint)) {
+      close({ kind: 'unverified_receipt', message: `The receipt for ${r.assignmentId} is ${r.method === 'user_attested' ? 'user-attested' : 'metadata-only'}; content verification is mandatory.`, ...where });
+    } else if (r.content === 'checked' && r.evidenceIds.some((id) => !r.evidenceIdsFound.includes(id))) {
+      close({ kind: 'unverified_receipt', message: `The receipt for ${r.assignmentId} does not show all its evidence IDs in the document.`, ...where });
+    }
+    const recheck = input.recheckProblems?.[r.fileId];
+    if (recheck) close({ kind: 'unverified_receipt', message: recheck, ...where });
+    if (receiptByAssignment.has(key(r.assignmentId))) close({ kind: 'duplicate', message: `Two receipts for assignment ${r.assignmentId}.`, ...where });
+    receiptByAssignment.set(key(r.assignmentId), r);
+  }
+  const fileOwners = new Map<string, string>();
+  for (const r of input.receipts) {
+    const owner = fileOwners.get(r.fileId);
+    if (owner && key(owner) !== key(r.assignmentId)) close({ kind: 'duplicate', message: `One file is the receipt for both ${owner} and ${r.assignmentId}.`, fileId: r.fileId });
+    fileOwners.set(r.fileId, r.assignmentId);
+  }
+  for (const a of input.requiredAssignmentIds ?? []) {
+    if (!receiptByAssignment.has(key(a))) close({ kind: 'unverified_receipt', message: `Assignment ${a} has no verified delivery receipt.`, assignmentId: a });
+  }
+
+  const parsed = parseRegister(input.register.values);
+  if (!parsed.ok) {
+    for (const e of parsed.errors) close({ kind: 'schema', message: e });
+    return { open: false, problems, snapshot: [] };
+  }
+  for (const e of parsed.rowErrors) close({ kind: 'schema', message: e });
+  const rows = parsed.rows;
+
+  const byEvidence = new Map<string, RegisterRow[]>();
+  for (const row of rows) byEvidence.set(key(row.evidenceId), [...(byEvidence.get(key(row.evidenceId)) ?? []), row]);
+  for (const [, list] of byEvidence) {
+    if (list.length > 1) close({ kind: 'duplicate', message: `Evidence ID ${list[0]!.evidenceId} appears in ${list.length} register rows (${list.map((r) => r.row).join(', ')}).`, evidenceId: list[0]!.evidenceId });
+  }
+
+  // Every receipt evidence ID: exactly one matching, integrated, fresh row.
+  const expected = new Set<string>();
+  const integrated = new Set<string>(INTEGRATED_STATUSES);
+  for (const r of input.receipts) {
+    const ids = r.evidenceIds;
+    if (!ids.length && !rows.some((row) => key(row.assignmentId) === key(r.assignmentId) && row.fileId === r.fileId)) {
+      close({ kind: 'missing', message: `The register has no row for assignment ${r.assignmentId}'s file.`, assignmentId: r.assignmentId, fileId: r.fileId });
+    }
+    for (const id of ids) {
+      expected.add(key(id));
+      const list = byEvidence.get(key(id)) ?? [];
+      const where = { evidenceId: id, assignmentId: r.assignmentId, fileId: r.fileId };
+      if (!list.length) {
+        close({ kind: 'missing', message: `Evidence ID ${id} (${r.assignmentId}) is not in the register.`, ...where });
+        continue;
+      }
+      if (list.length > 1) continue; // reported above
+      const row = list[0]!;
+      if (row.fileId !== r.fileId || key(row.assignmentId) !== key(r.assignmentId)) {
+        close({ kind: 'conflict', message: `Register row ${row.row} records ${id} with a different ${row.fileId !== r.fileId ? 'file' : 'assignment'} than the verified receipt.`, ...where, row: row.row });
+        continue;
+      }
+      if (key(row.waveId) !== key(r.waveId)) {
+        close({ kind: 'stale', message: `Register row ${row.row} records ${id} for wave ${row.waveId || '(none)'}, not ${r.waveId}.`, ...where, row: row.row });
+        continue;
+      }
+      if (!integrated.has(key(row.status))) {
+        close({ kind: 'stale', message: `Register row ${row.row} has status "${row.status || '(empty)'}", not integrated.`, ...where, row: row.row });
+        continue;
+      }
+      const updated = Date.parse(row.updatedAt);
+      const delivered = Date.parse(r.revision.modifiedTime);
+      if (!Number.isFinite(updated) || (Number.isFinite(delivered) && updated < delivered - RECEIPT_LIMITS.clockSkewMs)) {
+        close({ kind: 'stale', message: `Register row ${row.row} was last updated before the verified delivery of ${id} (or has no valid updated_at).`, ...where, row: row.row });
+      }
+    }
+  }
+
+  // Rows for this wave that no verified receipt backs.
+  for (const row of rows) {
+    if (key(row.waveId) !== key(input.waveId) || expected.has(key(row.evidenceId))) continue;
+    const receipt = receiptByAssignment.get(key(row.assignmentId));
+    if (receipt && !receipt.evidenceIds.length && row.fileId === receipt.fileId) continue;
+    close({ kind: 'conflict', message: `Register row ${row.row} records ${row.evidenceId} for wave ${row.waveId}, but no verified receipt contains it.`, evidenceId: row.evidenceId, row: row.row });
+  }
+
+  // History: earlier verified rows stay, with the same identifying IDs.
+  for (const prev of input.previousSnapshot ?? []) {
+    const now = byEvidence.get(key(prev.evidenceId)) ?? [];
+    if (!now.length) {
+      close({ kind: 'history_removed', message: `Evidence ID ${prev.evidenceId} (row ${prev.row} of the last verified register) was removed.`, evidenceId: prev.evidenceId });
+      continue;
+    }
+    if (!now.some((r) => r.fileId === prev.fileId && key(r.assignmentId) === key(prev.assignmentId) && key(r.waveId) === key(prev.waveId))) {
+      close({ kind: 'history_removed', message: `Evidence ID ${prev.evidenceId} was rewritten since the last verified register.`, evidenceId: prev.evidenceId });
+    }
+  }
+
+  // Library rows must point at files inside a configured library folder.
+  if (input.library) {
+    const libs = new Set(input.library.folderIds);
+    const libraryStatuses = new Set<string>(LIBRARY_STATUSES);
+    for (const row of rows) {
+      if (!libraryStatuses.has(key(row.status)) || !expected.has(key(row.evidenceId))) continue;
+      const chain = input.library.ancestry[row.fileId];
+      if (!chain || !chain.some((f) => libs.has(f))) close({ kind: 'library_missing', message: `Register row ${row.row} says ${row.evidenceId} is in a library, but its file is not in a configured library folder.`, evidenceId: row.evidenceId, fileId: row.fileId, row: row.row });
+    }
+  }
+
+  return { open: problems.length === 0, problems, snapshot: rows };
+}
+
+function readProblem(e: unknown): GateProblem {
+  const err = e instanceof AgentError ? e : toActionError(e);
+  const status = (err as { details?: { status?: number } }).details?.status;
+  if (err.code === 'AUTH_REQUIRED' || err.code === 'NOT_FOUND' || status === 403 || status === 404) {
+    return { kind: 'access_denied', message: 'The master register cannot be read with this Google account (sign-in, permission or not found). "Next" stays blocked.' };
+  }
+  return { kind: 'access_denied', message: `The master register could not be read: ${err.message}. "Next" stays blocked.` };
+}
+
+export interface RunRegisterGateInput extends Omit<RegisterGateInput, 'register' | 'recheckProblems' | 'library'> {
+  drive: Pick<RegistryDriveMapping, 'registerSpreadsheetId' | 'registerRange' | 'libraryFolderIds'>;
+  sheets: SheetsReadPort;
+  /** When given, receipts are re-checked and library rows' ancestry is walked. */
+  drivePort?: DriveReadPort;
+}
+
+/**
+ * Reads the configured register (read-only), re-checks receipts in Drive when
+ * a port is given, and evaluates the gate.
+ */
+export async function runRegisterGate(input: RunRegisterGateInput): Promise<GateResult> {
+  const { drive, sheets, drivePort, ...rest } = input;
+  if (!drive.registerSpreadsheetId || !drive.registerRange) {
+    return { open: false, problems: [{ kind: 'schema', message: 'No master register is configured for this project.' }], snapshot: [] };
+  }
+  let register: RegisterGateInput['register'];
+  try {
+    register = { values: await sheets.getValues(drive.registerSpreadsheetId, drive.registerRange) };
+  } catch (e) {
+    register = { error: readProblem(e) };
+  }
+  const recheckProblems: Record<string, string> = {};
+  let library: RegisterGateInput['library'];
+  if (drivePort) {
+    for (const r of input.receipts) {
+      const c = await recheckReceipt(r, drivePort, { libraryFolderIds: drive.libraryFolderIds });
+      if (c.status !== 'valid') recheckProblems[r.fileId] = `The verified file for ${r.assignmentId} ${c.status === 'inaccessible' ? 'can no longer be read' : `was ${c.status}`}: ${c.message}`;
+    }
+    if (drive.libraryFolderIds.length && 'values' in register) {
+      const parsed = parseRegister(register.values);
+      const libs = new Set(drive.libraryFolderIds);
+      const ancestry: Record<string, string[] | undefined> = {};
+      const libraryStatuses = new Set<string>(LIBRARY_STATUSES);
+      if (parsed.ok) {
+        for (const row of parsed.rows) {
+          if (!libraryStatuses.has(key(row.status)) || row.fileId in ancestry) continue;
+          let meta: DriveFileMeta | undefined;
+          try {
+            meta = await drivePort.fileMeta(row.fileId);
+          } catch {
+            meta = undefined;
+          }
+          const walk = meta && !meta.trashed ? await walkAncestry(drivePort, meta, libs, RECEIPT_LIMITS.maxDepth) : undefined;
+          ancestry[row.fileId] = walk?.ok ? walk.chain : undefined;
+        }
+      }
+      library = { folderIds: drive.libraryFolderIds, ancestry };
+    }
+  }
+  return evaluateRegisterGate({ ...rest, register, ...(Object.keys(recheckProblems).length && { recheckProblems }), ...(library && { library }) });
+}

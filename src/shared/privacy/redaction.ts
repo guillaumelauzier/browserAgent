@@ -1,0 +1,150 @@
+/**
+ * Private-data redaction (#44). Pure, dependency-free helpers shared by the
+ * logger (every record), diagnostics and the orchestration privacy module.
+ *
+ * Private: conversation URLs on ChatGPT, Perplexity and Gemini, Google Drive
+ * and Docs/Sheets URLs, Drive-like ids next to a folder/file/spreadsheet key,
+ * and prompt or configuration values under private-looking keys. A redacted
+ * value names only the kind of data (`[private:chatgpt-conversation]`), never
+ * a hash or a part of the identifier.
+ */
+
+export type PrivateKind =
+  | 'chatgpt-conversation'
+  | 'chatgpt-project'
+  | 'chatgpt-url'
+  | 'perplexity-conversation'
+  | 'perplexity-url'
+  | 'gemini-conversation'
+  | 'gemini-url'
+  | 'drive-folder'
+  | 'drive-file'
+  | 'google-document'
+  | 'google-spreadsheet'
+  | 'google-presentation'
+  | 'google-docs-url'
+  | 'drive-id';
+
+const HOST_RE = String.raw`(?:chatgpt\.com|chat\.openai\.com|perplexity\.ai|gemini\.google\.com|drive\.google\.com|docs\.google\.com)`;
+/** A private-host URL, with or without scheme/subdomain; the path is optional (a bare origin is not private). */
+const PRIVATE_URL_RE = new RegExp(String.raw`(?:https?:\/\/)?(?:[a-z0-9-]+\.)*${HOST_RE}(?::\d+)?(\/[^\s"'<>\`)\]]*)?`, 'gi');
+/** A Drive-like id after a folder/file/spreadsheet key: `folderId=1AbC…`, `"registerSpreadsheetId": "…"`. */
+const DRIVE_ID_RE = /\b((?:drive[_-]?)?(?:folder|file|spreadsheet|sheet|document|doc|register[_-]?spreadsheet|library[_-]?folder)[_-]?ids?)("?\s*[:=]\s*["']?)([A-Za-z0-9_-]{10,200})/gi;
+
+function hostOf(match: string): string {
+  const noScheme = match.replace(/^https?:\/\//i, '');
+  return noScheme.split(/[/:?#]/)[0]!.toLowerCase();
+}
+
+/** The kind of private URL, or undefined when the URL carries no private identifier (a bare origin). */
+export function classifyPrivateUrl(url: string): PrivateKind | undefined {
+  const host = hostOf(url);
+  const path = url.replace(/^https?:\/\//i, '').slice(host.length).replace(/^:\d+/, '');
+  if (!path || path === '/' || /^\/?[?#]?$/.test(path)) return undefined;
+  const has = (re: RegExp) => re.test(path);
+  if (host.endsWith('chatgpt.com') || host.endsWith('chat.openai.com')) {
+    if (has(/\/c\/[A-Za-z0-9_-]/)) return 'chatgpt-conversation';
+    if (has(/^\/g\/[A-Za-z0-9_-]/)) return 'chatgpt-project';
+    return 'chatgpt-url';
+  }
+  if (host.endsWith('perplexity.ai')) return has(/^\/search\/[A-Za-z0-9_-]/) ? 'perplexity-conversation' : 'perplexity-url';
+  if (host.endsWith('gemini.google.com')) return has(/\/(?:app|gem)\/[A-Za-z0-9_-]/) ? 'gemini-conversation' : 'gemini-url';
+  if (host.endsWith('drive.google.com')) return has(/\/folders\//) ? 'drive-folder' : 'drive-file';
+  if (host.endsWith('docs.google.com')) {
+    if (has(/^\/(?:u\/\d+\/)?document\//)) return 'google-document';
+    if (has(/^\/(?:u\/\d+\/)?spreadsheets\//)) return 'google-spreadsheet';
+    if (has(/^\/(?:u\/\d+\/)?presentation\//)) return 'google-presentation';
+    return 'google-docs-url';
+  }
+  return undefined;
+}
+
+/** Replaces private URLs and Drive-like ids in free text with `[private:<kind>]`. Other text is kept. */
+export function redactPrivate(text: string): string {
+  if (!text) return text;
+  const out = text.replace(PRIVATE_URL_RE, (match: string) => {
+    // Sentence punctuation after a link is not part of it.
+    const tail = /[.,;:!?]+$/.exec(match)?.[0] ?? '';
+    const url = match.slice(0, match.length - tail.length);
+    const kind = classifyPrivateUrl(url);
+    return kind ? `[private:${kind}]${tail}` : match;
+  });
+  return out.replace(DRIVE_ID_RE, (_m: string, key: string, sep: string) => `${key}${sep}[private:drive-id]`);
+}
+
+/**
+ * Keys whose values are private configuration or prompt content. Compared on
+ * the key lower-cased with `-`/`_` removed: `conversationUrl`, `coordinator_url`,
+ * `masterPrompt`, `folderId`, `registerSpreadsheetId`, `libraryFolderIds`, …
+ */
+export const PRIVATE_KEY_RE = /(url|uri|href|link|prompt|instructions|conversation|coordinator|researchers|folderid|spreadsheetid|fileid|registerrange|drive|transcript|reply|answer|^text$|^body$)/;
+const normKey = (k: string) => k.toLowerCase().replace(/[-_]/g, '');
+export const isPrivateKey = (k: string) => PRIVATE_KEY_RE.test(normKey(k));
+
+export const PRIVATE_PLACEHOLDER = '[private]';
+export const SECRET_PLACEHOLDER = '[redacted]';
+
+export interface RedactOptions {
+  /** Keys whose values are secrets (replaced by `[redacted]`), checked before private keys. */
+  secretKeys?: RegExp;
+  /** Extra scrubbing for every string (e.g. bearer tokens); runs after URL redaction. */
+  scrub?: (s: string) => string;
+  /** Depth past which values are replaced by `[truncated]`. Default 8. */
+  maxDepth?: number;
+}
+
+/**
+ * Deep redaction of structured data (log data, diagnostics). Values under
+ * private keys become `[private]`, secret keys `[redacted]`, every other string
+ * goes through {@link redactPrivate}. Arrays and nested objects are walked;
+ * cycles become `[circular]`. The input is never modified.
+ */
+export function redactValue<T>(value: T, opts: RedactOptions = {}): T {
+  const maxDepth = opts.maxDepth ?? 8;
+  const seen = new WeakSet<object>();
+  const str = (s: string) => (opts.scrub ? opts.scrub(redactPrivate(s)) : redactPrivate(s));
+  const walk = (v: unknown, depth: number): unknown => {
+    if (typeof v === 'string') return str(v);
+    if (!v || typeof v !== 'object') return v;
+    if (depth >= maxDepth) return '[truncated]';
+    if (seen.has(v)) return '[circular]';
+    seen.add(v);
+    if (v instanceof Error) return { name: v.name, message: str(v.message) };
+    if (Array.isArray(v)) return v.map((x) => walk(x, depth + 1));
+    const out: Record<string, unknown> = {};
+    for (const [k, x] of Object.entries(v as Record<string, unknown>)) {
+      if (opts.secretKeys?.test(k)) out[k] = SECRET_PLACEHOLDER;
+      else if (isPrivateKey(k) && x !== undefined && x !== null && typeof x !== 'boolean' && typeof x !== 'number') out[k] = PRIVATE_PLACEHOLDER;
+      else out[k] = walk(x, depth + 1);
+    }
+    return out;
+  };
+  return walk(value, 0) as T;
+}
+
+export interface PrivateLeak {
+  kind: PrivateKind | 'canary';
+  /** Offset of the match in the text. */
+  index: number;
+  /** A preview that does not reveal the identifier. */
+  preview: string;
+}
+
+/**
+ * Private URLs and Drive-like ids in `text`, plus every occurrence of an exact
+ * `canary` string. For tests and pre-export checks; the preview never contains
+ * the identifier.
+ */
+export function findPrivateLeaks(text: string, canaries: readonly string[] = []): PrivateLeak[] {
+  const out: PrivateLeak[] = [];
+  for (const m of text.matchAll(PRIVATE_URL_RE)) {
+    const kind = classifyPrivateUrl(m[0].replace(/[.,;:!?]+$/, ''));
+    if (kind) out.push({ kind, index: m.index ?? 0, preview: `[private:${kind}]` });
+  }
+  for (const m of text.matchAll(DRIVE_ID_RE)) out.push({ kind: 'drive-id', index: m.index ?? 0, preview: `${m[1]}=[private:drive-id]` });
+  for (const c of canaries) {
+    if (!c) continue;
+    for (let i = text.indexOf(c); i >= 0; i = text.indexOf(c, i + 1)) out.push({ kind: 'canary', index: i, preview: '[canary]' });
+  }
+  return out.sort((a, b) => a.index - b.index);
+}

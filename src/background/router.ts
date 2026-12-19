@@ -16,6 +16,7 @@ import type { Envelope, UiRequest } from '../shared/types/messages';
 import { isDataRequest, routeData, type DataDeps } from './dataRoutes';
 import { isResearchRequest, routeResearch, type ResearchDeps } from './researchRoutes';
 import { isLoopRequest, routeLoop, type LoopDeps } from './loopRoutes';
+import { isOrchestrationRequest, routeOrchestration, type OrchestrationDeps } from './orchestrationRoutes';
 import { isWorkflowRequest, routeWorkflow, type WorkflowDeps } from './workflowRoutes';
 import { isCrmRequest, routeCrm, type CrmDeps } from './crmRoutes';
 import { isMemoryRequest, routeMemory, type MemoryDeps } from './memoryRoutes';
@@ -35,6 +36,8 @@ export interface RouterDeps {
   /** Screenshots last shown to the model, per task (memory only). */
   looks?: LookStore;
   loop: LoopDeps;
+  /** Project registry (#28/#29). Absent: registry requests are refused. */
+  orchestration?: OrchestrationDeps;
   /** Reusable workflows (M5). Absent: workflow requests are refused. */
   workflows?: WorkflowDeps;
   /** CRM enrichment (#70). Absent: CRM requests are refused. */
@@ -57,6 +60,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isDataRequest(req)) return routeData(req, d.data);
   if (isResearchRequest(req)) return routeResearch(req, d.research);
   if (isLoopRequest(req)) return routeLoop(req, d.loop);
+  if (isOrchestrationRequest(req)) {
+    if (!d.orchestration) throw new AgentError('INVALID_STATE', 'The project registry is not available.', false);
+    return routeOrchestration(req, d.orchestration);
+  }
   if (isCrmRequest(req)) {
     if (!d.crm) throw new AgentError('INVALID_STATE', 'The CRM is not available.', false);
     return routeCrm(req, d.crm);

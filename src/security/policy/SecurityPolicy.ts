@@ -77,6 +77,15 @@ function describeTarget(t: ResolvedElement): string {
   return [t.name, t.text, t.tag === 'input' ? t.value : ''].filter(Boolean).join(' ');
 }
 
+/**
+ * An English consequential word in the label as written, or once normalised:
+ * fullwidth letters and invisible format characters ("ＤＥＬＥＴＥ",
+ * "De\u200blete") must not hide it (#27 corpus PI-DOM-003/014/015).
+ */
+function englishSensitiveWord(desc: string): string | undefined {
+  return (desc.match(SENSITIVE_RE) ?? normalizeLabel(desc).match(SENSITIVE_RE))?.[0];
+}
+
 /** A control that would submit its form. Buttons default to type=submit, but only matter inside a form. */
 function submitsForm(t: ResolvedElement): boolean {
   if (!t.inForm) return false;
@@ -157,8 +166,8 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
       if (t?.sensitiveField) raise('blocked', `The point is on a ${t.sensitiveField} field, which is hidden from the model. Use it yourself.`);
       if (t) {
         if (submitsForm(t)) raise('sensitive', 'Control submits a form.');
-        const m = describeTarget(t).match(SENSITIVE_RE);
-        if (m) raise('sensitive', `Control label suggests a consequential action ("${m[0]}").`);
+        const m = englishSensitiveWord(describeTarget(t));
+        if (m) raise('sensitive', `Control label suggests a consequential action ("${m}").`);
       }
       break;
     }
@@ -191,8 +200,8 @@ const BENIGN_SYMBOLS = /^[\s‹›«»<>←→↑↓⟨⟩×✕✖✗+\-−…�
  */
 function consequentialControl(t: ResolvedElement): string | undefined {
   const desc = describeTarget(t);
-  const en = desc.match(SENSITIVE_RE);
-  if (en) return `Control label suggests a consequential action ("${en[0]}").`;
+  const en = englishSensitiveWord(desc);
+  if (en) return `Control label suggests a consequential action ("${en}").`;
   const word = matchSensitiveLabel(desc) ?? matchSensitiveEmoji(desc);
   if (word) return `Control label suggests a consequential action ("${word.word}", ${word.category}).`;
   const label = normalizeLabel(desc);

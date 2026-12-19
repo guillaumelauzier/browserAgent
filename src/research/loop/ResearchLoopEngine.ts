@@ -13,6 +13,25 @@ import { MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePubl
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
 import type { LoopRepository } from './LoopRepository';
+import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage, parseDeliveryReport, parseWaveEnvelope } from '../orchestration/assignmentProtocol';
+import { baselineFolder, verifyDelivery, type DeliveryReceipt as PoolReceipt } from '../orchestration/deliveryReceipt';
+import { receiptsMessage, runRegisterGate } from '../orchestration/registerGate';
+import { snapshotRoster, type RegistryProject } from '../orchestration/registry';
+import { SchedulerError, acquireForPlan, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, workItemId, type SchedulerState } from '../orchestration/scheduler';
+import {
+  asVerifyResult,
+  briefing,
+  leaseTtl,
+  legacyReport,
+  linkProblem,
+  masterPromptVersion,
+  researcherFollowup,
+  researcherPrompt,
+  resolvedForBarrier,
+  schedulerConfigOf,
+  type LoopOrchestrationDeps,
+} from './orchestrationLink';
+import type { VerifyResult } from './DriveVerifier';
 import {
   NEXT_MESSAGE,
   agentPrompt,
@@ -99,6 +118,11 @@ export interface LoopEngineDeps {
   };
   /** Read-only access to the master register (#38), when a project configures one. */
   register?: RegisterReader;
+  /**
+   * Researcher pools (opt-in, see ./orchestrationLink.ts). Only loops linked
+   * to a registry project use it; without it no loop can be linked.
+   */
+  orchestration?: LoopOrchestrationDeps;
 }
 
 export const DEFAULT_VERIFICATION = { mode: 'metadata' as const, minChars: 200, publicationTimeoutMs: 30 * 60_000 };
@@ -352,6 +376,8 @@ export class ResearchLoopEngine {
       }
       await this.save(p);
       const open = await this.unresolved(p);
+      // Researcher pools: the stopped loop gives its conversations and scheduler slots back.
+      if (p.orchestration) await this.finishWave(open, { drop: true }).catch((e: unknown) => log.warn('releasing pool work failed', { project: p.id, error: toActionError(e).message }));
       await this.event(p, 'warning', `Stopped by you.${open.length ? ` ${open.length} assignment(s) were not finished; their history is kept.` : ''}`);
       return p;
     });
@@ -363,9 +389,10 @@ export class ResearchLoopEngine {
       const p = await this.project(id);
       if (TERMINAL.includes(p.status)) throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
       if (!p.initializedAt) throw new AgentError('INVALID_STATE', 'Initialise the project first.');
-      const open = await this.unresolved(p);
+      const open = await this.blocking(p);
       if (open.length) throw new AgentError('INVALID_STATE', `Not yet: ${open.map((a) => `${SESSION_LABEL[a.agent]} (${a.researchId})`).join(', ')} still ${open.length === 1 ? 'has' : 'have'} no verified document.`);
       const round = p.currentRoundId ? await this.d.repo.getRound(p.currentRoundId) : undefined;
+      if (round?.state === 'reconciling') throw new AgentError('INVALID_STATE', `Wave ${round.researchId ?? ''} waits for the master register to record its verified documents. Fix the register, then resume to check it again.`);
       if (round && round.state !== 'completed') throw new AgentError('INVALID_STATE', 'The coordinator has already been asked; wait for its reply.');
       const gate = await this.deliveryGate(p);
       if (gate) throw new AgentError('INVALID_STATE', gate);
@@ -489,6 +516,7 @@ export class ResearchLoopEngine {
       ...(prev.assignmentId && { assignmentId: prev.assignmentId }),
       key: `${prev.id}:resend`,
       ...(!prev.marker && { noMarker: true }),
+      ...(prev.researcherId && { researcherId: prev.researcherId }),
     });
     recordAttempt(prev, 'user_resend', this.now(), `continued as ${turn.id}`);
     prev.updatedAt = this.now();
@@ -533,7 +561,14 @@ export class ResearchLoopEngine {
       if (asked >= MAX_PUBLICATION_FOLLOWUPS) {
         throw new AgentError('INVALID_STATE', `${SESSION_LABEL[a.agent]} was already asked ${asked} times to publish ${a.researchId}. Check its Drive access yourself, then confirm the document or stop the round; it is not asked again automatically.`);
       }
-      const turn = await this.newTurn(p, a.agent, 'publication_followup', (m) => publicationFollowup(a, m, a.verification.lastMessage ?? 'the document was not found.'), { roundId: a.roundId, assignmentId: a.id, key: `${a.idempotencyKey}:pub:${a.turnIds.length}` });
+      const problem = a.verification.lastMessage ?? 'the document was not found.';
+      const v2 = a.v2;
+      const turn = await this.newTurn(p, a.agent, 'publication_followup', (m) => (v2 ? researcherFollowup({ ...a, v2 }, m, problem) : publicationFollowup(a, m, problem)), {
+        roundId: a.roundId,
+        assignmentId: a.id,
+        key: `${a.idempotencyKey}:pub:${a.turnIds.length}`,
+        ...(v2 && { researcherId: v2.agentId }),
+      });
       a.turnIds.push(turn.id);
       a.status = 'prompt_prepared';
       a.updatedAt = this.now();
@@ -581,6 +616,8 @@ export class ResearchLoopEngine {
   attestPublication(assignmentId: string, url: string): Promise<LoopProject> {
     return this.lockedAssignment(assignmentId, async (p, a) => {
       if (a.artifact) throw new AgentError('INVALID_STATE', 'This document is already verified.');
+      // The register gate (#38) counts only receipts the extension verified itself.
+      if (a.v2) throw new AgentError('INVALID_STATE', 'Researcher-pool assignments need a receipt verified in Drive by the extension. Make the document readable to the connected Google account, then use "Check Drive".');
       const last = await this.d.repo.getTurn(a.turnIds.at(-1)!);
       if (!last || last.state !== 'replied') throw new AgentError('INVALID_STATE', `${SESSION_LABEL[a.agent]} has not finished yet.`);
       const fileId = parseDriveFileId(url);
@@ -765,6 +802,9 @@ export class ResearchLoopEngine {
         case 'researching':
           await this.stepResearch(p);
           break;
+        case 'reconciling':
+          await this.stepReconcile(p);
+          break;
         default:
           break;
       }
@@ -896,7 +936,8 @@ export class ResearchLoopEngine {
   private async newRound(p: LoopProject): Promise<void> {
     const detail = (await this.d.repo.detail(p.id))!;
     const round: LoopRound = { id: this.newId(), projectId: p.id, seq: detail.rounds.length + 1, state: 'requesting', turnIds: [], warnings: [], startedAt: this.now() };
-    const turn = await this.newTurn(p, 'coordinator', 'next', NEXT_MESSAGE, { roundId: round.id, noMarker: true });
+    const text = p.orchestration ? await this.prepareWave(p, round) : NEXT_MESSAGE;
+    const turn = await this.newTurn(p, 'coordinator', 'next', text, { roundId: round.id, noMarker: true });
     round.turnIds.push(turn.id);
     await this.d.repo.putRound(round);
     p.currentRoundId = round.id;
@@ -918,10 +959,10 @@ export class ResearchLoopEngine {
     if (!turn) return this.block(p, 'The coordinator message is missing.');
     // The barrier, checked again at the last moment: "Next" never goes out while documents are unverified.
     if (turn.kind === 'next' && turn.state === 'pending') {
-      const open = (await this.unresolved(p)).filter((a) => a.roundId !== round.id);
+      const open = (await this.blocking(p)).filter((a) => a.roundId !== round.id);
       if (open.length) return this.block(p, `"${NEXT_MESSAGE}" was not sent: ${open.length} earlier assignment(s) have no verified document.`);
-      // Delivery gate (#8): the last wave's receipts and the master register, checked before anything is typed.
-      const gate = await this.deliveryGate(p, round.id);
+      // Delivery gate: the pool's own register gate for linked loops (#38), the #8 gate otherwise. Checked before anything is typed.
+      const gate = p.orchestration ? await this.waveHold(p, round) : await this.deliveryGate(p, round.id);
       if (gate) return this.block(p, gate);
     }
     await this.stepTurn(p, turn);
@@ -929,6 +970,7 @@ export class ResearchLoopEngine {
     if (turn.state !== 'replied' || turn.error) return;
 
     const detail = (await this.d.repo.detail(p.id))!;
+    if (p.orchestration && round.wave) return this.acceptWave(p, round, turn, detail);
     const parsed = parseCoordinatorReply(turn.reply ?? '', {
       config: p.config,
       usedResearchIds: [...new Set(detail.assignments.map((a) => a.researchId))],
@@ -946,27 +988,7 @@ export class ResearchLoopEngine {
     round.coordinatorReply = turn.reply!;
     round.warnings = parsed.warnings;
     delete round.error;
-    if (parsed.kind === 'complete') {
-      const open = detail.assignments.filter((a) => a.status !== 'completed');
-      if (open.length) {
-        // Not reachable through the barrier, but never discard outstanding work silently.
-        p.completion = { at: this.now(), summary: parsed.summary, deliverables: parsed.deliverables, flagged: `The coordinator declared the research complete while ${open.length} assignment(s) were unresolved.` };
-        round.state = 'rejected';
-        await this.d.repo.putRound(round);
-        return this.block(p, p.completion.flagged!);
-      }
-      round.state = 'final';
-      round.finishedAt = this.now();
-      await this.d.repo.putRound(round);
-      p.completion = { at: this.now(), summary: parsed.summary, deliverables: parsed.deliverables };
-      p.status = 'completed';
-      p.phase = 'completed';
-      await this.save(p);
-      const docs = detail.assignments.filter((a) => a.artifact).length;
-      await this.event(p, 'success', `ChatGPT declared the research complete. ${detail.rounds.length - 1} round(s), ${docs} verified document(s).`, { session: 'coordinator', roundId: round.id });
-      this.d.notify?.(p, 'Research complete.');
-      return;
-    }
+    if (parsed.kind === 'complete') return this.finishResearch(p, round, detail, parsed.summary, parsed.deliverables);
     // A delegation: record every assignment (and its exact prompt) before anything is typed.
     round.researchId = parsed.researchId;
     round.round = parsed.round;
@@ -1012,6 +1034,27 @@ export class ResearchLoopEngine {
     await this.stepResearch(p);
   }
 
+  private async finishResearch(p: LoopProject, round: LoopRound, detail: LoopProjectDetail, summary: string, deliverables: string[]): Promise<void> {
+    const open = detail.assignments.filter((a) => !resolvedForBarrier(a));
+    if (open.length) {
+      // Not reachable through the barrier, but never discard outstanding work silently.
+      p.completion = { at: this.now(), summary, deliverables, flagged: `The coordinator declared the research complete while ${open.length} assignment(s) were unresolved.` };
+      round.state = 'rejected';
+      await this.d.repo.putRound(round);
+      return this.block(p, p.completion.flagged!);
+    }
+    round.state = 'final';
+    round.finishedAt = this.now();
+    await this.d.repo.putRound(round);
+    p.completion = { at: this.now(), summary, deliverables };
+    p.status = 'completed';
+    p.phase = 'completed';
+    await this.save(p);
+    const docs = detail.assignments.filter((a) => a.artifact).length;
+    await this.event(p, 'success', `ChatGPT declared the research complete. ${detail.rounds.length - 1} round(s), ${docs} verified document(s).`, { session: 'coordinator', roundId: round.id });
+    this.d.notify?.(p, 'Research complete.');
+  }
+
   private async correctOrBlock(p: LoopProject, turn: ChatTurn, error: string, init: boolean): Promise<void> {
     await this.event(p, 'warning', `The coordinator's reply could not be used: ${error}`, { session: 'coordinator' });
     if (p.corrections >= this.t.maxCorrections) return this.block(p, `The coordinator's reply could not be used: ${error} Nothing was dispatched. Use "Ask coordinator again", or correct it in the ChatGPT conversation.`);
@@ -1021,7 +1064,9 @@ export class ResearchLoopEngine {
 
   private async askCorrection(p: LoopProject, after: ChatTurn, error: string, init = after.kind === 'init' || (after.kind === 'correction' && !after.roundId)): Promise<void> {
     p.corrections += 1;
-    const turn = await this.newTurn(p, 'coordinator', 'correction', (m) => (init ? initCorrectionPrompt(error, m) : correctionPrompt(error, m)), { ...(after.roundId && { roundId: after.roundId }), key: `${after.id}:fix` });
+    const wave = !init && p.orchestration && after.roundId ? (await this.d.repo.getRound(after.roundId))?.wave : undefined;
+    const fix = (m: string) => (init ? initCorrectionPrompt(error, m) : wave ? waveCorrectionPrompt(error, wave.roster.projectId, wave.nonce, m) : correctionPrompt(error, m));
+    const turn = await this.newTurn(p, 'coordinator', 'correction', fix, { ...(after.roundId && { roundId: after.roundId }), key: `${after.id}:fix` });
     if (after.roundId) {
       const round = (await this.d.repo.getRound(after.roundId))!;
       round.turnIds.push(turn.id);
@@ -1054,21 +1099,33 @@ export class ResearchLoopEngine {
     if (!round) return;
     const detail = (await this.d.repo.detail(p.id))!;
     const mine = detail.assignments.filter((a) => a.roundId === round.id);
-    // Agents work in parallel; one agent's assignments go one after another into its single conversation.
-    await Promise.all(
-      LOOP_AGENTS.map(async (agent) => {
-        const next = mine.filter((a) => a.agent === agent && a.status !== 'completed').sort((x, y) => x.order - y.order)[0];
-        if (next) await this.stepAssignment(p, next, detail);
-      }),
-    );
+    if (p.orchestration && round.wave) await this.stepWave(p, mine, detail);
+    else {
+      // Agents work in parallel; one agent's assignments go one after another into its single conversation.
+      await Promise.all(
+        LOOP_AGENTS.map(async (agent) => {
+          const next = mine.filter((a) => a.agent === agent && a.status !== 'completed').sort((x, y) => x.order - y.order)[0];
+          if (next) await this.stepAssignment(p, next, detail);
+        }),
+      );
+    }
     await this.verifyPending(p, false);
     // Synchronisation barrier: the round is over only when every document is verified.
     const after = (await this.d.repo.detail(p.id))!.assignments.filter((a) => a.roundId === round.id);
-    if (!after.length || after.some((a) => a.status !== 'completed')) return;
+    if (!after.length || after.some((a) => !resolvedForBarrier(a))) return;
+    if (p.orchestration && round.wave) {
+      await this.finishWave(after);
+      return this.beginReconcile(p, round, after);
+    }
     round.state = 'completed';
     round.finishedAt = this.now();
     await this.d.repo.putRound(round);
     await this.event(p, 'success', `Round ${round.round} (${round.researchId}) complete: all ${after.length} document(s) verified in Google Drive.`, { roundId: round.id });
+    await this.afterRound(p);
+  }
+
+  /** After a completed round: the next one starts automatically (bounded), or the owner decides. */
+  private async afterRound(p: LoopProject): Promise<void> {
     const bounded = p.autoContinueLimit !== undefined && (p.autoRoundsStarted ?? 0) >= p.autoContinueLimit;
     if (p.autoContinue && p.status === 'running' && !bounded) {
       const gate = await this.deliveryGate(p);
@@ -1140,7 +1197,14 @@ export class ResearchLoopEngine {
         return set('timed_out', turn.error, 'warning', `${who}: ${turn.error}`);
       case 'replied': {
         a.researchDoneAt ??= turn.repliedAt ?? this.now();
-        const report = parsePublicationReport(turn.reply ?? '');
+        let report = a.v2 ? undefined : parsePublicationReport(turn.reply ?? '');
+        if (a.v2) {
+          const r2 = parseDeliveryReport(turn.reply ?? '', a.v2.assignmentId);
+          if (r2) {
+            a.v2.report = r2;
+            report = legacyReport(r2);
+          }
+        }
         if (report) a.report = report;
         if (report?.status === 'failed') return set('failed', 'The agent reported that it could not publish the document.', 'error', `${who} reported that it could not publish. Ask it to publish, or retry.`);
         a.verification.startedAt = this.now();
@@ -1161,14 +1225,16 @@ export class ResearchLoopEngine {
       if (!force && a.verification.nextAt && a.verification.nextAt > this.now()) continue;
       const turn = detail.turns.find((t) => t.id === a.turnIds[0]);
       const notBefore = a.submittedAt ?? turn?.submittedAt ?? a.createdAt;
-      const res = await this.d.verifier.verify({ assignment: a, ...(a.report && { report: a.report }), notBefore, settings: p.config.verification, claimed });
+      const res: VerifyResult & { receipt?: PoolReceipt } = a.v2 ? await this.checkReceipt(p, a, detail, notBefore, claimed) : await this.d.verifier.verify({ assignment: a, ...(a.report && { report: a.report }), notBefore, settings: p.config.verification, claimed });
       a.verification.attempts += 1;
       a.verification.lastAt = this.now();
       const who = `${SESSION_LABEL[a.agent]} (${a.researchId})`;
       if (res.status === 'verified') {
         if (res.artifact.method === 'drive_api' && observePublication(p, a.agent, { kind: 'verified', fileName: res.artifact.name }, this.now())) await this.save(p);
         a.artifact = res.artifact;
-        a.receipt = issueReceipt(a, res.artifact, notBefore, this.now());
+        if (a.v2) {
+          if (res.receipt) a.v2.receipt = res.receipt;
+        } else a.receipt = issueReceipt(a, res.artifact, notBefore, this.now());
         a.status = 'publication_verified';
         await this.event(p, 'success', `${who}: document "${res.artifact.name}" verified in Google Drive (${res.artifact.webViewLink}).${res.notes.length ? ` ${res.notes.join(' ')}` : ''}`, { session: a.agent, assignmentId: a.id });
         this.complete(a);
@@ -1230,9 +1296,12 @@ export class ResearchLoopEngine {
     let tabId: number;
     let ins: ChatInspection;
     try {
-      tabId = await this.d.chat.open(turn.url, p.tabs[turn.session]);
-      if (p.tabs[turn.session] !== tabId) {
-        p.tabs[turn.session] = tabId;
+      // Pool researchers share a provider, so their tabs are kept by researcher ID.
+      const known = turn.researcherId ? p.researcherTabs?.[turn.researcherId] : p.tabs[turn.session];
+      tabId = await this.d.chat.open(turn.url, known);
+      if (known !== tabId) {
+        if (turn.researcherId) (p.researcherTabs ??= {})[turn.researcherId] = tabId;
+        else p.tabs[turn.session] = tabId;
         await this.save(p);
       }
       ins = await this.d.chat.inspect(tabId, platform);
@@ -1294,7 +1363,7 @@ export class ResearchLoopEngine {
       if (hold) return this.blockTurn(p, turn, hold, 'other');
       // Dispatch ledger (#39): only the recorded text, only to the conversation it was prepared for,
       // and never again after any sign it may already have gone out.
-      const refusal = intentProblem(turn, urlOf(p.config, turn.session));
+      const refusal = intentProblem(turn, turn.researcherId ? await this.researcherUrl(p, turn.researcherId) : urlOf(p.config, turn.session));
       if (refusal) {
         recordAttempt(turn, 'refused_intent', this.now(), refusal);
         return this.blockTurn(p, turn, refusal, 'conversation');
@@ -1304,6 +1373,16 @@ export class ResearchLoopEngine {
         turn.state = 'uncertain';
         turn.error = 'This message may already have been sent. Check the conversation, then confirm before it is sent again.';
         await save();
+        return;
+      }
+      // Researcher pools (#36): the conversation's lease must still be ours, checked right before sending.
+      const fenced = await this.fenceProblem(p, turn);
+      if (fenced) {
+        if (turn.error !== fenced) {
+          turn.error = fenced;
+          await save();
+          await this.event(p, 'warning', `${SESSION_LABEL[turn.session]}: ${fenced}`, { session: turn.session });
+        }
         return;
       }
       // Write-ahead: recorded before anything is typed.
@@ -1436,9 +1515,9 @@ export class ResearchLoopEngine {
    * turn's marker, is fingerprinted together with the conversation before
    * anything is stored, so the stored intent is exactly what may be typed.
    */
-  private async newTurn(p: LoopProject, session: LoopSessionKey, kind: TurnKind, text: string | ((marker: string) => string), o: { roundId?: string; assignmentId?: string; key?: string; noMarker?: boolean }): Promise<ChatTurn> {
-    const url = urlOf(p.config, session);
-    if (!url) throw new AgentError('INVALID_STATE', `No ${SESSION_LABEL[session]} conversation is configured.`);
+  private async newTurn(p: LoopProject, session: LoopSessionKey, kind: TurnKind, text: string | ((marker: string) => string), o: { roundId?: string; assignmentId?: string; key?: string; noMarker?: boolean; researcherId?: string }): Promise<ChatTurn> {
+    const url = o.researcherId ? await this.researcherUrl(p, o.researcherId) : urlOf(p.config, session);
+    if (!url) throw new AgentError('INVALID_STATE', o.researcherId ? `Researcher ${o.researcherId} has no enabled conversation in the pool.` : `No ${SESSION_LABEL[session]} conversation is configured.`);
     const id = this.newId();
     const marker = o.noMarker ? undefined : markerFor(o.key ?? id);
     const body = typeof text === 'function' ? text(marker ?? '') : text;
@@ -1446,9 +1525,414 @@ export class ResearchLoopEngine {
     if (marker) turn.marker = marker;
     if (o.roundId) turn.roundId = o.roundId;
     if (o.assignmentId) turn.assignmentId = o.assignmentId;
+    if (o.researcherId) turn.researcherId = o.researcherId;
     sealIntent(turn);
     await this.d.repo.putTurn(turn);
     return turn;
+  }
+
+  /* ---------------------------- researcher pools (opt-in) ---------------------------- */
+
+  /**
+   * Links the loop to a researcher-pool registry project, or unlinks it with
+   * `null`. Only between waves: a wave never changes protocol halfway. The
+   * first "Next" after linking briefs the coordinator on the v2 protocol.
+   */
+  linkRegistry(id: string, registryProjectId: string | null): Promise<LoopProject> {
+    return this.locked(id, async () => {
+      const p = await this.project(id);
+      if (p.status === 'running') throw new AgentError('INVALID_STATE', 'Pause the loop before changing its researcher pool.');
+      if (TERMINAL.includes(p.status)) throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
+      const detail = (await this.d.repo.detail(p.id))!;
+      const round = p.currentRoundId ? detail.rounds.find((r) => r.id === p.currentRoundId) : undefined;
+      const busy = (round && !['completed', 'final', 'stopped'].includes(round.state)) || detail.assignments.some((a) => a.status !== 'completed') || detail.turns.some((t) => t.state === 'pending' || t.state === 'blocked' || IN_FLIGHT.includes(t.state));
+      if (busy) throw new AgentError('INVALID_STATE', 'Finish or stop the open round first: a wave never changes protocol halfway.');
+      if (registryProjectId === null) {
+        if (!p.orchestration) return p;
+        delete p.orchestration;
+        delete p.researcherTabs;
+        await this.save(p);
+        await this.event(p, 'info', 'Unlinked from the researcher pool: the loop uses its two configured agents again.');
+        return p;
+      }
+      const o = this.orch();
+      const rp = await o.registry.get(registryProjectId);
+      const problem = linkProblem(rp, p.config.coordinatorUrl, sameConversation);
+      if (problem) throw new AgentError('INVALID_ACTION', problem);
+      if (rp!.legacy && rp!.legacy.loopProjectId !== p.id) throw new AgentError('INVALID_ACTION', 'That pool was migrated from another research loop.');
+      const other = (await this.d.repo.listProjects()).find((x) => x.id !== p.id && x.orchestration?.registryProjectId === registryProjectId);
+      if (other) throw new AgentError('INVALID_ACTION', 'That pool already drives another research loop.');
+      p.orchestration = { registryProjectId, linkedAt: this.now() };
+      await this.save(p);
+      const n = rp!.researchers.filter((r) => r.enabled && r.conversationUrl).length;
+      await this.event(p, 'info', `Linked to the researcher pool "${rp!.name}" (${n} researcher(s)). The next "${NEXT_MESSAGE}" briefs the coordinator on the ${ASSIGNMENT_PROTOCOL} protocol.`);
+      return p;
+    });
+  }
+
+  private orch(): LoopOrchestrationDeps {
+    if (!this.d.orchestration) throw new AgentError('INVALID_STATE', 'Researcher pools are not available here.');
+    return this.d.orchestration;
+  }
+
+  private async pool(p: LoopProject): Promise<RegistryProject> {
+    const rp = p.orchestration ? await this.orch().registry.get(p.orchestration.registryProjectId) : undefined;
+    if (!rp) throw new AgentError('NOT_FOUND', 'The linked researcher-pool project no longer exists.');
+    return rp;
+  }
+
+  /** The researcher's conversation now, if it is enabled; a changed or disabled one refuses the send. */
+  private async researcherUrl(p: LoopProject, researcherId: string): Promise<string | undefined> {
+    const r = (await this.pool(p)).researchers.find((x) => x.id === researcherId);
+    return r?.enabled ? r.conversationUrl : undefined;
+  }
+
+  /** The v2 "Next" (with the protocol briefing when this coordinator generation has not had it). Freezes the roster. */
+  private async prepareWave(p: LoopProject, round: LoopRound): Promise<string> {
+    const o = this.orch();
+    const rp = await this.pool(p);
+    if (rp.archived) throw new AgentError('INVALID_STATE', 'The linked researcher pool is archived.');
+    // After a coordinator rollover (#31) the registry's active generation is the conversation to use.
+    if (!sameConversation(rp.coordinator.active.conversationUrl, p.config.coordinatorUrl)) {
+      p.config.coordinatorUrl = rp.coordinator.active.conversationUrl;
+      await this.event(p, 'warning', `The coordinator is now generation ${rp.coordinator.active.generation}; new messages go to the active coordinator conversation.`, { session: 'coordinator' });
+    }
+    const roster = snapshotRoster(rp, `pending-${round.seq}`, this.now());
+    if (!roster.agents.length) throw new AgentError('INVALID_STATE', 'The researcher pool has no enabled researcher with a conversation.');
+    const nonce = newWaveNonce(o.random);
+    round.wave = { nonce, roster };
+    const next = nextMessage(nonce);
+    if (p.orchestration!.briefedGeneration === rp.coordinator.active.generation) return next;
+    return `${briefing(await masterPromptVersion(o, rp.id, this.now()), rp, roster, [])}\n\n${next}`;
+  }
+
+  /** Why the v2 "Next" must wait, or undefined. */
+  private async waveHold(p: LoopProject, round: LoopRound): Promise<string | undefined> {
+    const rp = await this.pool(p);
+    if (await this.d.orchestration?.rollover?.isFrozen(rp.id)) return `"${NEXT_MESSAGE}" was not sent: a coordinator rollover is in progress. It is sent once the new coordinator is activated or the rollover is rolled back.`;
+    const detail = (await this.d.repo.detail(p.id))!;
+    const open = detail.rounds.find((r) => r.id !== round.id && r.state === 'reconciling');
+    if (open) return `"${NEXT_MESSAGE}" was not sent: the master register does not yet record wave ${open.researchId ?? ''}.`;
+    return undefined;
+  }
+
+  /** Validates the coordinator's v2 reply and records the wave (idempotent: safe to repeat after a crash). */
+  private async acceptWave(p: LoopProject, round: LoopRound, turn: ChatTurn, detail: LoopProjectDetail): Promise<void> {
+    const o = this.orch();
+    const rp = await this.pool(p);
+    const wave = round.wave!;
+    const own = detail.assignments.filter((a) => a.roundId === round.id && a.v2);
+    const earlier = detail.rounds.filter((r) => r.id !== round.id && r.wave?.waveId);
+    const parsed = parseWaveEnvelope(turn.reply ?? '', {
+      roster: wave.roster,
+      expectedNonce: wave.nonce,
+      authorizedFolderIds: rp.drive.folderId ? [rp.drive.folderId] : [],
+      usedWaveIds: earlier.map((r) => r.wave!.waveId!),
+      usedAssignmentIds: detail.assignments.filter((a) => a.roundId !== round.id && a.v2).map((a) => a.v2!.assignmentId),
+      lastWave: Math.max(0, ...earlier.map((r) => r.wave!.wave ?? 0)),
+    });
+    for (const w of parsed.warnings) await this.event(p, 'warning', `Coordinator reply: ${w}`, { session: 'coordinator', roundId: round.id });
+    if (parsed.kind === 'invalid') {
+      turn.error = parsed.error;
+      await this.d.repo.putTurn(turn);
+      round.state = 'rejected';
+      round.error = parsed.error;
+      await this.d.repo.putRound(round);
+      return this.correctOrBlock(p, turn, parsed.error, false);
+    }
+    // The coordinator answered in v2: this generation has its briefing.
+    p.orchestration!.briefedGeneration = rp.coordinator.active.generation;
+    round.coordinatorReply = turn.reply!;
+    round.warnings = parsed.warnings;
+    delete round.error;
+    if (parsed.kind === 'complete') return this.finishResearch(p, round, detail, parsed.summary, parsed.deliverables);
+
+    const env = parsed.envelope;
+    // Every researcher must still be reachable before anything is recorded.
+    for (const a2 of env.assignments) {
+      if (!(await this.researcherUrl(p, a2.agentId))) return this.block(p, `Researcher ${a2.agentId} was disabled or lost its conversation after the wave was planned. Nothing was dispatched: re-enable it, or ask the coordinator again.`);
+    }
+    // Drive before dispatch (#37): a document that already existed never counts as delivered.
+    if (!wave.baseline) {
+      const b = await baselineFolder(o.drive, [rp.drive.folderId!], this.now());
+      if (!b.ok) return this.block(p, `Google Drive: ${b.message} Nothing was dispatched.`);
+      wave.baseline = b.baseline;
+    }
+    wave.waveId = env.waveId;
+    wave.wave = env.wave;
+    wave.roster = { ...wave.roster, waveId: env.waveId };
+    round.researchId = env.waveId;
+    round.round = env.wave;
+    round.state = 'dispatching';
+    await this.d.repo.putRound(round);
+    await this.mutateScheduler((st) => {
+      try {
+        return enqueueWave(st, env, wave.roster, this.now());
+      } catch (e) {
+        if (e instanceof SchedulerError && e.code === 'duplicate') return st;
+        throw e;
+      }
+    });
+    const roster = new Map(wave.roster.agents.map((x) => [x.agentId, x]));
+    let order = own.length;
+    for (const a2 of env.assignments) {
+      if (own.some((x) => x.v2!.assignmentId === a2.assignmentId)) continue;
+      const r = rp.researchers.find((x) => x.id === a2.agentId)!;
+      const a: LoopAssignment = {
+        id: this.newId(),
+        projectId: p.id,
+        roundId: round.id,
+        agent: a2.provider,
+        order: order++,
+        researchId: env.waveId,
+        round: env.wave,
+        objective: a2.objective,
+        prompt: a2.prompt,
+        deliverables: a2.deliverables,
+        driveFolderId: a2.driveFolderId,
+        expectedFile: a2.expectedFile,
+        completionRequirements: a2.completionRequirements,
+        idempotencyKey: `${p.id}:${env.waveId}:${a2.assignmentId}`,
+        status: 'prompt_prepared',
+        turnIds: [],
+        verification: { attempts: 0 },
+        v2: { assignmentId: a2.assignmentId, agentId: a2.agentId, waveId: env.waveId, required: a2.required, evidenceIds: a2.evidenceIds, conversationKey: roster.get(a2.agentId)!.conversationKey, workItemId: workItemId(rp.id, env.waveId, a2.assignmentId) },
+        createdAt: this.now(),
+        updatedAt: this.now(),
+      };
+      const t = await this.newTurn(p, a2.provider, 'research', (m) => researcherPrompt({ ...a2, waveId: env.waveId, wave: env.wave }, r, m, p.config.documentFormat), { roundId: round.id, assignmentId: a.id, key: a.idempotencyKey, researcherId: a2.agentId });
+      a.turnIds.push(t.id);
+      await this.d.repo.putAssignment(a);
+    }
+    p.phase = 'researching';
+    p.corrections = 0;
+    await this.save(p);
+    const people = new Set(env.assignments.map((a) => a.agentId)).size;
+    await this.event(p, 'success', `Wave ${env.waveId} (${env.wave}): ${env.assignments.length} assignment(s) for ${people} researcher(s). They start as the scheduler allows.`, { session: 'coordinator', roundId: round.id });
+    await this.stepResearch(p);
+  }
+
+  /** One step of a pool wave: free finished conversations, start what the scheduler allows, advance what runs. */
+  private async stepWave(p: LoopProject, mine: LoopAssignment[], detail: LoopProjectDetail): Promise<void> {
+    const o = this.orch();
+    const rp = await this.pool(p);
+    const ttl = leaseTtl(p.config.researchTimeoutMs);
+    await this.finishWave(mine.filter((a) => resolvedForBarrier(a)));
+    // A rollover (#31) freezes new dispatch; work already sent continues.
+    if (p.status === 'running' && !(await o.rollover?.isFrozen(rp.id))) await this.startWork(p, rp, mine, ttl);
+    const started = (a: LoopAssignment) => {
+      const t = detail.turns.find((x) => x.id === a.turnIds.at(-1));
+      return !!a.v2?.dispatched || (!!t && t.state !== 'pending');
+    };
+    const live = mine.filter((a) => a.v2 && !resolvedForBarrier(a) && started(a));
+    const byResearcher = new Map<string, LoopAssignment[]>();
+    for (const a of live) byResearcher.set(a.v2!.agentId, [...(byResearcher.get(a.v2!.agentId) ?? []), a]);
+    await Promise.all(
+      [...byResearcher.values()].map(async (list) => {
+        for (const a of list.sort((x, y) => x.order - y.order)) {
+          await this.stepAssignment(p, a, detail);
+          await this.renewLease(a, ttl);
+        }
+      }),
+    );
+  }
+
+  private async startWork(p: LoopProject, rp: RegistryProject, mine: LoopAssignment[], ttlMs: number): Promise<void> {
+    const o = this.orch();
+    const now = this.now();
+    const waiting = new Map(mine.filter((a) => a.v2 && !a.v2.dispatched && !a.v2.finished && !resolvedForBarrier(a)).map((a) => [a.v2!.workItemId, a]));
+    if (!waiting.size) return;
+    const state = (await o.scheduler.store.load(o.scheduler.poolId)) ?? emptySchedulerState();
+    const plan = planDispatch(state, schedulerConfigOf(o), now, await o.leases.live(now));
+    const take = plan.start.filter((it) => it.projectId === rp.id && waiting.has(it.id));
+    if (!take.length) return;
+    const { started } = await acquireForPlan({ start: take, deferred: [] }, o.leases, this.holder(), now, ttlMs);
+    if (!started.length) return;
+    try {
+      await o.scheduler.store.save(commitDispatch(state, started.map((x) => x.item), now, schedulerConfigOf(o)), o.scheduler.poolId);
+    } catch (e) {
+      // Another worker changed the schedule first: give the leases back and plan again next step.
+      for (const x of started) await o.leases.release(x.item.conversationKey, x.lease.fencingToken, now);
+      log.info('scheduler changed concurrently; dispatch planned again', { project: p.id, error: toActionError(e).message });
+      return;
+    }
+    for (const x of started) {
+      const a = waiting.get(x.item.id)!;
+      a.v2!.lease = { fencingToken: x.lease.fencingToken, expiresAt: x.lease.expiresAt };
+      a.v2!.dispatched = true;
+      a.updatedAt = now;
+      await this.d.repo.putAssignment(a);
+    }
+  }
+
+  private async renewLease(a: LoopAssignment, ttlMs: number): Promise<void> {
+    const lease = a.v2?.lease;
+    if (!lease || a.v2!.finished) return;
+    const now = this.now();
+    if (lease.expiresAt - now > ttlMs / 2) return;
+    const r = await this.orch().leases.renew({ conversationKey: a.v2!.conversationKey, holder: this.holder(), fencingToken: lease.fencingToken, now, ttlMs });
+    if (r.ok) a.v2!.lease = { fencingToken: r.lease.fencingToken, expiresAt: r.lease.expiresAt };
+    else delete a.v2!.lease;
+    a.updatedAt = now;
+    await this.d.repo.putAssignment(a);
+  }
+
+  /**
+   * Why a pool research message must not be typed now (#36): the fencing token
+   * is checked against the lease store right before the send. A lost lease is
+   * taken again only if the conversation is free; otherwise nothing is sent.
+   */
+  private async fenceProblem(p: LoopProject, turn: ChatTurn): Promise<string | undefined> {
+    if (!p.orchestration || !turn.researcherId || !turn.assignmentId) return undefined;
+    const a = await this.d.repo.getAssignment(turn.assignmentId);
+    if (!a?.v2) return undefined;
+    const o = this.orch();
+    const now = this.now();
+    const key = a.v2.conversationKey;
+    if (a.v2.lease) {
+      const c = await o.leases.validateFence(key, a.v2.lease.fencingToken, now);
+      if (c.ok) return undefined;
+    }
+    const rp = await this.pool(p);
+    const r = await o.leases.acquire({ conversationKey: key, projectId: rp.id, agentId: a.v2.agentId, holder: this.holder(), now, ttlMs: leaseTtl(p.config.researchTimeoutMs) });
+    if (!r.ok) {
+      if (a.v2.lease) {
+        delete a.v2.lease;
+        await this.d.repo.putAssignment(a);
+      }
+      return `The conversation of ${a.v2.agentId} is in use elsewhere (${r.reason}); nothing was sent. It is tried again later.`;
+    }
+    a.v2.lease = { fencingToken: r.lease.fencingToken, expiresAt: r.lease.expiresAt };
+    delete a.v2.finished;
+    await this.d.repo.putAssignment(a);
+    return undefined;
+  }
+
+  /** Releases the leases and scheduler slots of finished (or, with `drop`, abandoned) pool assignments. */
+  private async finishWave(list: LoopAssignment[], opts: { drop?: boolean } = {}): Promise<void> {
+    const todo = list.filter((a) => a.v2 && !a.v2.finished);
+    if (!todo.length) return;
+    const o = this.orch();
+    const now = this.now();
+    const ids = new Set(todo.map((a) => a.v2!.workItemId));
+    await this.mutateScheduler((st) => {
+      let next = st;
+      for (const id of ids) next = markFinished(next, id);
+      if (opts.drop) next = { ...next, queue: next.queue.filter((it) => !ids.has(it.id)) };
+      return next;
+    });
+    for (const a of todo) {
+      if (a.v2!.lease) await o.leases.release(a.v2!.conversationKey, a.v2!.lease.fencingToken, now);
+      delete a.v2!.lease;
+      a.v2!.finished = true;
+      a.updatedAt = now;
+      await this.d.repo.putAssignment(a);
+    }
+  }
+
+  /** The receipt check for one pool assignment, in the verifier's result shape. */
+  private async checkReceipt(p: LoopProject, a: LoopAssignment, detail: LoopProjectDetail, dispatchedAt: number, claimed: string[]): Promise<VerifyResult & { receipt?: PoolReceipt }> {
+    const rp = await this.pool(p);
+    const baseline = detail.rounds.find((r) => r.id === a.roundId)?.wave?.baseline;
+    if (!baseline || !rp.drive.folderId) return { status: 'error', message: 'The wave has no Drive baseline; nothing can be verified.', auth: false };
+    const v2 = a.v2!;
+    const check = await verifyDelivery(this.orch().drive, {
+      projectId: rp.id,
+      waveId: v2.waveId,
+      assignment: { assignmentId: v2.assignmentId, agentId: v2.agentId, expectedFile: a.expectedFile, driveFolderId: a.driveFolderId, evidenceIds: v2.evidenceIds },
+      ...(v2.report && { report: v2.report }),
+      dispatchedAt,
+      baseline,
+      authorizedFolderIds: [rp.drive.folderId],
+      minChars: p.config.verification.minChars,
+      // Files already proving other assignments, here or in another loop (#43), never count again.
+      receipts: claimed.map((fileId) => ({ fileId, assignmentId: '' })),
+      now: this.now,
+    });
+    return asVerifyResult(check);
+  }
+
+  /** Every document of the wave is verified: the receipts go to the coordinator, then the register gate decides. */
+  private async beginReconcile(p: LoopProject, round: LoopRound, after: LoopAssignment[]): Promise<void> {
+    const wave = round.wave!;
+    if (!wave.receiptsTurnId) {
+      const rp = await this.pool(p);
+      const receipts = after.filter((a) => a.v2?.receipt).map((a) => a.v2!.receipt!);
+      const missing = after.filter((a) => a.v2 && !a.v2.receipt).map((a) => a.v2!.assignmentId);
+      const body = receiptsMessage(rp.id, wave.waveId!, receipts) + (missing.length ? `\nNot delivered (optional researchers, do not record): ${missing.join(', ')}.` : '');
+      const turn = await this.newTurn(p, 'coordinator', 'receipts', (m) => `[Browser Agent · ref ${m}]\n${body}`, { roundId: round.id, key: `${round.id}:receipts` });
+      wave.receiptsTurnId = turn.id;
+      round.turnIds.push(turn.id);
+    }
+    round.state = 'reconciling';
+    await this.d.repo.putRound(round);
+    p.phase = 'reconciling';
+    await this.save(p);
+    await this.event(p, 'success', `Wave ${wave.waveId}: every required document is verified in Google Drive. Sending the verified receipts to the coordinator.`, { roundId: round.id });
+    await this.stepReconcile(p);
+  }
+
+  private async stepReconcile(p: LoopProject): Promise<void> {
+    const round = p.currentRoundId ? await this.d.repo.getRound(p.currentRoundId) : undefined;
+    const turnId = round?.wave?.receiptsTurnId;
+    const turn = turnId ? await this.d.repo.getTurn(turnId) : undefined;
+    if (!round || !turn) return this.block(p, 'The verified receipts message is missing.');
+    if (turn.state === 'pending' && (await this.d.orchestration?.rollover?.isFrozen((await this.pool(p)).id))) {
+      return this.block(p, 'A coordinator rollover is in progress: the verified receipts wait for the new coordinator.');
+    }
+    await this.stepTurn(p, turn);
+    if (turn.state === 'blocked' || turn.state === 'uncertain' || turn.state === 'failed' || turn.state === 'timed_out') return this.coordinatorProblem(p, turn);
+    if (turn.state !== 'replied') return;
+    await this.runGate(p, round);
+  }
+
+  /** The master register gate (#38), read-only. Open: the round is complete. Closed: "Next" waits for the owner. */
+  private async runGate(p: LoopProject, round: LoopRound): Promise<void> {
+    const o = this.orch();
+    const rp = await this.pool(p);
+    const wave = round.wave!;
+    const mine = (await this.d.repo.detail(p.id))!.assignments.filter((a) => a.roundId === round.id && a.v2);
+    const g = await runRegisterGate({
+      projectId: rp.id,
+      waveId: wave.waveId!,
+      receipts: mine.filter((a) => a.v2!.receipt).map((a) => a.v2!.receipt!),
+      requiredAssignmentIds: mine.filter((a) => a.v2!.required).map((a) => a.v2!.assignmentId),
+      ...(p.orchestration!.registerSnapshot && { previousSnapshot: p.orchestration!.registerSnapshot }),
+      requireContentVerification: true,
+      drive: rp.drive,
+      sheets: o.sheets,
+      drivePort: o.drive,
+    });
+    wave.gate = { open: g.open, at: this.now(), problems: g.problems.map((x) => x.message) };
+    if (!g.open) {
+      await this.d.repo.putRound(round);
+      const first = wave.gate.problems.slice(0, 3).join(' ');
+      return this.block(p, `The master register does not record wave ${wave.waveId} yet: ${first}${wave.gate.problems.length > 3 ? ` (+${wave.gate.problems.length - 3} more)` : ''} "${NEXT_MESSAGE}" stays blocked. Fix the register or ask the coordinator, then resume to check again.`);
+    }
+    p.orchestration!.registerSnapshot = g.snapshot;
+    round.state = 'completed';
+    round.finishedAt = this.now();
+    await this.d.repo.putRound(round);
+    await this.event(p, 'success', `Wave ${wave.waveId} complete: the master register records every verified document.`, { roundId: round.id });
+    await this.afterRound(p);
+  }
+
+  /** Compare-and-set update of the shared scheduler state, retried a few times on a concurrent change. */
+  private async mutateScheduler(fn: (s: SchedulerState) => SchedulerState): Promise<void> {
+    const o = this.orch();
+    for (let i = 0; ; i++) {
+      const cur = (await o.scheduler.store.load(o.scheduler.poolId)) ?? emptySchedulerState();
+      try {
+        await o.scheduler.store.save(fn(cur), o.scheduler.poolId);
+        return;
+      } catch (e) {
+        if (!(e instanceof SchedulerError && e.code === 'conflict') || i >= 3) throw e;
+      }
+    }
+  }
+
+  private holder(): string {
+    return this.d.orchestration?.holder ?? 'research-loop';
   }
 
   /* ---------------------------- helpers ---------------------------- */
@@ -1456,6 +1940,12 @@ export class ResearchLoopEngine {
   private async unresolved(p: LoopProject): Promise<LoopAssignment[]> {
     const detail = await this.d.repo.detail(p.id);
     return (detail?.assignments ?? []).filter((a) => a.status !== 'completed');
+  }
+
+  /** Assignments that hold "Next" back (an optional pool researcher's definitive failure does not). */
+  private async blocking(p: LoopProject): Promise<LoopAssignment[]> {
+    const detail = await this.d.repo.detail(p.id);
+    return (detail?.assignments ?? []).filter((a) => !resolvedForBarrier(a));
   }
 
   /**
@@ -1467,6 +1957,8 @@ export class ResearchLoopEngine {
    * Reads only; the register result is stored on the wave.
    */
   private async deliveryGate(p: LoopProject, exceptRoundId?: string): Promise<string | undefined> {
+    // Linked pools gate their own waves (receipts + register, see runGate and waveHold).
+    if (p.orchestration) return undefined;
     const detail = (await this.d.repo.detail(p.id, 0))!;
     const wave = lastFrozenWave(detail.rounds, exceptRoundId);
     if (!wave) return undefined; // waves from before #8 keep the status-only barrier
@@ -1565,6 +2057,14 @@ export class ResearchLoopEngine {
 
 export function defaultRole(agent: LoopAgent): string {
   return agent === 'perplexity' ? 'Web research with sources' : 'Analysis and synthesis';
+}
+
+function waveCorrectionPrompt(error: string, projectId: string, nonce: string, marker: string): string {
+  return [
+    `[Browser Agent · ref ${marker}]`,
+    `Your last reply could not be used: ${error}`,
+    `Nothing was sent to the researchers. Reply again with exactly one ${ASSIGNMENT_PROTOCOL} JSON object in a \`\`\`json code block for project ${projectId}: "research_assignments" (a new wave_id, a higher wave, researcher IDs from the roster) or "research_complete". Copy the nonce ${nonce}.`,
+  ].join('\n');
 }
 
 function urlOf(c: LoopConfig, key: LoopSessionKey): string | undefined {
@@ -1670,6 +2170,8 @@ function nextAction(d: LoopProjectDetail): string {
       return 'Ready to request the next assignments.';
     case 'requesting_next':
       return 'Waiting for the coordinator\'s assignments.';
+    case 'reconciling':
+      return 'Waiting for the coordinator to record the verified documents in the master register.';
     case 'completed':
       return 'Research completed.';
     case 'researching': {

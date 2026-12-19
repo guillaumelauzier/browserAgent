@@ -8,6 +8,10 @@
  */
 
 import type { OpsView } from './opsView';
+import type { DeliveryReportV2 } from '../orchestration/assignmentProtocol';
+import type { DeliveryReceipt as PoolReceipt, FolderBaseline } from '../orchestration/deliveryReceipt';
+import type { RegisterRow } from '../orchestration/registerGate';
+import type { RosterSnapshot } from '../orchestration/registry';
 
 export const LOOP_AGENTS = ['perplexity', 'gemini'] as const;
 export type LoopAgent = (typeof LOOP_AGENTS)[number];
@@ -71,6 +75,8 @@ export type LoopPhase =
   | 'ready'
   | 'requesting_next'
   | 'researching'
+  /** Linked projects (#42): verified receipts sent to the coordinator; "Next" waits for the register gate. */
+  | 'reconciling'
   | 'completed';
 
 export interface SessionCheckResult {
@@ -120,8 +126,24 @@ export interface LoopProject {
   completion?: { at: number; summary: string; deliverables: string[]; flagged?: string };
   /** What each conversation has been observed to be able to do (#41, see ./capabilities.ts). */
   capabilities?: Partial<Record<LoopSessionKey, Partial<Record<CapabilityKind, CapabilityRecord>>>>;
+  /**
+   * Opt-in link to a researcher-pool registry project (see ./orchestrationLink.ts).
+   * Absent: the legacy two-agent loop, unchanged.
+   */
+  orchestration?: LoopOrchestrationLink;
+  /** Browser tabs of pool researchers, by stable researcher ID (linked projects only). */
+  researcherTabs?: Record<string, number>;
   createdAt: number;
   updatedAt: number;
+}
+
+export interface LoopOrchestrationLink {
+  registryProjectId: string;
+  linkedAt: number;
+  /** Coordinator generation that has been given the v2 protocol briefing. */
+  briefedGeneration?: number;
+  /** Register rows of the last snapshot that opened the gate (#38). */
+  registerSnapshot?: RegisterRow[];
 }
 
 export type CapabilityKind = 'drive_publish' | 'session_access' | 'quota' | 'ui';
@@ -139,7 +161,7 @@ export interface CapabilityRecord {
 /* Chat turns: every message the extension types into a conversation   */
 /* ------------------------------------------------------------------ */
 
-export type TurnKind = 'init' | 'next' | 'correction' | 'research' | 'publication_followup' | 'check';
+export type TurnKind = 'init' | 'next' | 'correction' | 'research' | 'publication_followup' | 'check' | 'receipts';
 
 export type TurnState =
   /** Not sent. */
@@ -174,6 +196,8 @@ export interface ChatTurn {
   marker?: string;
   /** The conversation URL the turn was sent to. */
   url: string;
+  /** Linked projects: the pool researcher (stable ID) whose conversation this is. */
+  researcherId?: string;
   state: TurnState;
   attempts: number;
   baseline?: TurnBaseline;
@@ -235,6 +259,8 @@ export type RoundState =
   /** The coordinator's reply could not be used; a correction was asked or the user must act. */
   | 'rejected'
   | 'dispatching'
+  /** Linked projects: every document verified; waiting for the coordinator to update the register. */
+  | 'reconciling'
   | 'completed'
   /** The coordinator declared the research complete. */
   | 'final'
@@ -255,12 +281,28 @@ export interface LoopRound {
   coordinatorReply?: string;
   warnings: string[];
   error?: string;
+  /** Linked projects (#35, #37, #38): the wave this round asked for. */
+  wave?: LoopWave;
   startedAt: number;
   finishedAt?: number;
   /** Required roster frozen when the wave was dispatched (#8). Rounds from before #8 have none. */
   roster?: WaveRoster;
   /** Last master register reconciliation of this wave (#38), when a register is configured. */
   reconciliation?: RegisterReconciliationRecord;
+}
+
+export interface LoopWave {
+  /** Written into "Next"; the reply must echo it. */
+  nonce: string;
+  /** Roster frozen when "Next" was prepared. */
+  roster: RosterSnapshot;
+  waveId?: string;
+  wave?: number;
+  /** Drive folder state before any assignment of the wave was dispatched. */
+  baseline?: FolderBaseline;
+  /** The coordinator turn carrying the verified receipts. */
+  receiptsTurnId?: string;
+  gate?: { open: boolean; at: number; problems: string[] };
 }
 
 export type AssignmentStatus =
@@ -344,8 +386,10 @@ export interface LoopAssignment {
   turnIds: string[];
   report?: PublicationReport;
   artifact?: VerifiedArtifact;
-  /** Delivery receipt issued from the verified artifact (#37, see ./deliveryGate.ts). */
+  /** Delivery receipt issued from the verified artifact (#37, see ./deliveryGate.ts). Legacy loops only. */
   receipt?: DeliveryReceipt;
+  /** Linked projects: the v2 assignment, its conversation lease and its receipt. */
+  v2?: LoopAssignmentV2;
   /** Drive checks made so far and when the next one is due. */
   verification: { attempts: number; lastAt?: number; nextAt?: number; lastMessage?: string; startedAt?: number };
   error?: string;
@@ -354,6 +398,26 @@ export interface LoopAssignment {
   researchDoneAt?: number;
   completedAt?: number;
   updatedAt: number;
+}
+
+export interface LoopAssignmentV2 {
+  assignmentId: string;
+  agentId: string;
+  waveId: string;
+  /** From the roster snapshot, never from the coordinator. */
+  required: boolean;
+  evidenceIds: string[];
+  conversationKey: string;
+  /** Scheduler work item (`projectId/waveId/assignmentId`). */
+  workItemId: string;
+  /** The scheduler gave it a slot (it keeps the slot until finished, even if the lease is lost). */
+  dispatched?: boolean;
+  /** Held while the conversation is ours; the token is checked right before every send. */
+  lease?: { fencingToken: number; expiresAt: number };
+  report?: DeliveryReportV2;
+  receipt?: PoolReceipt;
+  /** Lease released and scheduler slot freed. */
+  finished?: boolean;
 }
 
 /* ------------------------------------------------------------------ */

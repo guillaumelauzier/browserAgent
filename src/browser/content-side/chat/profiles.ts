@@ -20,6 +20,12 @@ export interface ChatProfile {
   login: string[];
   /** Error banners inside the conversation (rate limits, failed generations). */
   errors: string[];
+  /**
+   * Deep-research markup (optional, #33/#34): a plan card waiting for the
+   * user's approval, a running-research indicator and a finished report.
+   * Read only: the plan's approval button is never clicked by the extension.
+   */
+  research?: { plan: string[]; running: string[]; done: string[] };
 }
 
 export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
@@ -40,6 +46,11 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     assistantMessages: ['[id^="markdown-content-"]', '[data-testid="answer"]'],
     login: ['button[data-testid="login-button"]', 'a[href*="/auth/signin"]'],
     errors: ['[data-testid="answer-error"]'],
+    research: {
+      plan: [],
+      running: ['[data-testid="research-progress"]', '[data-testid="deep-research-status"][data-state="running"]'],
+      done: ['[data-testid="deep-research-status"][data-state="done"]'],
+    },
   },
   gemini: {
     composer: ['rich-textarea .ql-editor[contenteditable="true"]', 'rich-textarea [contenteditable="true"]', 'div.ql-editor[contenteditable="true"]'],
@@ -49,6 +60,11 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     assistantMessages: ['model-response', '.model-response-text'],
     login: ['a[href*="accounts.google.com/ServiceLogin"]', 'a[aria-label="Sign in"]'],
     errors: ['.error-message', 'model-response .response-error'],
+    research: {
+      plan: ['deep-research-confirmation-widget', '[data-test-id="research-plan"]'],
+      running: ['deep-research-immersive-panel .research-in-progress', '[data-test-id="research-in-progress"]'],
+      done: ['deep-research-immersive-panel .research-complete', '[data-test-id="research-complete"]'],
+    },
   },
 };
 

@@ -26,7 +26,7 @@ Record baseline commit, Node/npm versions, OS, browser version, command, start/e
 | Stale research artifact | Round does not advance |
 | Vision consent denied | No external screenshot transfer |
 
-Last three include planned coverage; do not report as existing tests. Add fixtures under the relevant unit/integration/E2E directory. For performance record bounded action count, latency and memory with workload and environment; no invented thresholds. See #12–#27.
+Prompt injection oracles are exercised by the synthetic [prompt injection corpus](PROMPT-INJECTION-CORPUS.md) (#27). Last three include planned coverage; do not report as existing tests. Add fixtures under the relevant unit/integration/E2E directory. For performance record bounded action count, latency and memory with workload and environment; no invented thresholds. See #12–#27.
 
 ## Continuous integration (#12)
 
@@ -34,7 +34,7 @@ Last three include planned coverage; do not report as existing tests. Add fixtur
 
 | Job | Steps (each with its own `timeout-minutes`) | Job limit |
 |---|---|---|
-| `checks` | `npm ci` → `npm audit --audit-level=high` → `npm audit signatures` → `npm run typecheck` → `npm test` → `npm run build` | 20 min |
+| `checks` | `npm ci` → `npm run scan:private` → `npm audit --audit-level=high` → `npm audit signatures` → `npm run typecheck` → `npm test` → `npm run build` | 20 min |
 | `e2e` | `npm ci` → `npx playwright install --with-deps chromium` (version from the lockfile) → `xvfb-run -a npm run test:e2e`; on failure, `test-results/` is uploaded for 7 days | 25 min |
 
 Invariants, enforced by `tests/unit/ci-workflow.test.ts` (part of `npm test`, so a change that breaks them fails CI):

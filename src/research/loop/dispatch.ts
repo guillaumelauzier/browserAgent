@@ -57,7 +57,7 @@ export function sealIntent(turn: ChatTurn): ChatTurn {
  * immediately before the write-ahead. A turn without a fingerprint was
  * recorded by an older version and is sealed on first use instead.
  */
-export function intentProblem(turn: ChatTurn, configuredUrl: string | undefined): string | undefined {
+export function intentProblem(turn: Pick<ChatTurn, 'text' | 'fingerprint' | 'conversationKey' | 'url'>, configuredUrl: string | undefined): string | undefined {
   if (turn.fingerprint && turn.fingerprint !== promptFingerprint(turn.text)) {
     return 'The prepared message changed after it was recorded, so it was not sent. Prepare it again.';
   }

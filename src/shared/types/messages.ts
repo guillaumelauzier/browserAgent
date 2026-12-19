@@ -9,6 +9,8 @@ import type { GoogleAuthStatus } from '../../integrations/google-sheets/GoogleAu
 import type { DriveFile, SpreadsheetInfo } from '../../integrations/google-sheets/SheetsClient';
 import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/types';
 import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../jobs/types';
+import type { PreviewResult, ProjectDraft } from '../../research/orchestration/configDraft';
+import type { RegistryProject } from '../../research/orchestration/registry';
 import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
 import type { OpenSessionsPlan, SessionTabPreferences, SessionTabScope } from '../../research/loop/SessionTabPlan';
 import type { AuthorizedStartGate, SessionTabRow } from '../../research/loop/sessionTabs';
@@ -145,6 +147,8 @@ export type UiRequest =
   | { type: 'loopResume'; id: string }
   | { type: 'loopStop'; id: string }
   | { type: 'loopRequestNext'; id: string }
+  /** Opt-in researcher pool: link the loop to a registry project, or unlink it with null. */
+  | { type: 'loopLinkRegistry'; id: string; registryProjectId: string | null }
   | { type: 'loopRetryCoordinator'; id: string; confirmDuplicate?: boolean }
   | { type: 'loopRetryAgent'; id: string; agent: LoopAgent; confirmDuplicate?: boolean }
   | { type: 'loopResolveUncertain'; turnId: string; sent: boolean }
@@ -179,6 +183,11 @@ export type UiRequest =
   | { type: 'loopTabsOpen'; scope: SessionTabScope; forceNewTab?: boolean; includeDisabled?: boolean; confirmed?: boolean }
   | { type: 'loopTabsClose'; projectId: string; sessionId?: string }
   | { type: 'loopTabsStatus'; projectId: string }
+  /* Expanded orchestration: project registry and editor (#28, #29). */
+  | { type: 'orchList' }
+  | { type: 'orchPreview'; draft: ProjectDraft }
+  | { type: 'orchSave'; draft: ProjectDraft; confirmDestructive?: boolean }
+  | { type: 'orchMigrateLegacy'; loopId: string }
   // Project memory (M9, #10).
   | MemoryRequest;
 
@@ -283,6 +292,7 @@ export interface UiResponseMap extends MemoryResponseMap {
   loopResume: LoopProject;
   loopStop: LoopProject;
   loopRequestNext: LoopProject;
+  loopLinkRegistry: LoopProject;
   loopRetryCoordinator: LoopProject;
   loopRetryAgent: LoopProject;
   loopResolveUncertain: LoopProject;
@@ -294,6 +304,10 @@ export interface UiResponseMap extends MemoryResponseMap {
   loopDriveConnect: LoopDriveStatus;
   loopCommand: LoopCommandAck;
   loopEmergencyStop: { stopped: string[]; failed: { id: string; error: string }[] };
+  orchList: RegistryProject[];
+  orchPreview: PreviewResult;
+  orchSave: RegistryProject;
+  orchMigrateLegacy: RegistryProject;
   crmView: CrmView;
   crmConfigure: CrmView;
   crmImport: { view: CrmView; added: number; kept: number; issues: QueueImportIssue[] };
@@ -461,6 +475,13 @@ export interface ChatInspection {
   /** Time since the page last changed. */
   quietMs: number;
   blocker?: { kind: 'login' | 'captcha' | 'error' | 'rate_limit'; message: string };
+  /**
+   * Deep-research status when the page shows one (#33, #34): a research plan
+   * waiting for the user's approval, research running, or a finished report.
+   * Absent on pages without deep-research markup. The extension never
+   * approves a plan itself.
+   */
+  research?: { state: 'plan' | 'running' | 'done'; text: string };
 }
 
 export interface ChatInsertResult {

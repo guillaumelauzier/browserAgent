@@ -25,6 +25,9 @@ jobs:
       - name: Install from lockfile
         run: npm ci
         timeout-minutes: 5
+      - name: Scan tracked files for private URLs and secrets (#44)
+        run: npm run scan:private
+        timeout-minutes: 2
       - name: Audit dependencies (high and critical)
         run: npm audit --audit-level=high
         timeout-minutes: 2

@@ -1,0 +1,193 @@
+/**
+ * Research orchestration privacy boundary (#44). See PRIVACY.md.
+ *
+ *  - Inventory of every private field the orchestration keeps, where it is
+ *    stored, and the sinks it must never reach.
+ *  - Redaction for logs and diagnostics (re-exported from the shared module the
+ *    logger uses, so every log record is redacted by construction).
+ *  - Owner-initiated local backup export with an explicit warning, and an
+ *    all-or-nothing import that validates before anything is written.
+ *
+ * Nothing here talks to the network or to chrome.storage.sync. The registry is
+ * stored in IndexedDB (`orchestrationRegistry`), which is local to this browser
+ * profile; that is not protection against a compromised device.
+ */
+import { redactPrivate } from '../../shared/privacy/redaction';
+import { REGISTRY_SCHEMA_VERSION, validateProject, validateRegistry, type RegistryProject } from './registry';
+
+export { classifyPrivateUrl, findPrivateLeaks, isPrivateKey, redactPrivate, redactValue, type PrivateKind, type PrivateLeak } from '../../shared/privacy/redaction';
+
+export interface PrivateFieldEntry {
+  /** Dotted path; `[]` marks an array element. */
+  path: string;
+  /** Where the value lives (always local to this browser profile). */
+  store: string;
+  what: string;
+}
+
+/**
+ * Every private field of the orchestration data model. These values must
+ * never be written to GitHub (code, fixtures, issues, PRs, commits), CI logs or
+ * artifacts, telemetry, crash reports, diagnostics, console logs, the audit
+ * log, chrome.storage.sync, or any webpage or agent other than the provider
+ * conversation they belong to. Real values exist only in local extension
+ * storage and in an owner-made local backup file.
+ */
+export const PRIVATE_FIELD_INVENTORY: readonly PrivateFieldEntry[] = [
+  // Expanded registry (#28), IndexedDB store `orchestrationRegistry`.
+  { path: 'RegistryProject.name', store: 'IndexedDB orchestrationRegistry', what: 'Real project name' },
+  { path: 'RegistryProject.description', store: 'IndexedDB orchestrationRegistry', what: 'Project description (may describe the research)' },
+  { path: 'RegistryProject.coordinator.active.conversationUrl', store: 'IndexedDB orchestrationRegistry', what: 'Active ChatGPT coordinator conversation URL' },
+  { path: 'RegistryProject.coordinator.archived[].conversationUrl', store: 'IndexedDB orchestrationRegistry', what: 'Archived coordinator generations (rollover history, #31)' },
+  { path: 'RegistryProject.researchers[].conversationUrl', store: 'IndexedDB orchestrationRegistry', what: 'Perplexity / Gemini researcher conversation URLs' },
+  { path: 'RegistryProject.researchers[].role', store: 'IndexedDB orchestrationRegistry', what: 'Researcher role text (part of the prompt)' },
+  { path: 'RegistryProject.researchers[].account', store: 'IndexedDB orchestrationRegistry', what: 'Account binding (Google account index and label)' },
+  { path: 'RegistryProject.drive.folderId', store: 'IndexedDB orchestrationRegistry', what: 'Google Drive output folder ID' },
+  { path: 'RegistryProject.drive.registerSpreadsheetId', store: 'IndexedDB orchestrationRegistry', what: 'Research register spreadsheet ID' },
+  { path: 'RegistryProject.drive.registerRange', store: 'IndexedDB orchestrationRegistry', what: 'Register sheet range' },
+  { path: 'RegistryProject.drive.libraryFolderIds[]', store: 'IndexedDB orchestrationRegistry', what: 'Reference library folder IDs' },
+  { path: 'RegistryProject.legacy.loopProjectId', store: 'IndexedDB orchestrationRegistry', what: 'Mapping to the legacy loop project' },
+  // Master prompts and durable state (#30/#31/#36).
+  { path: 'orchestrationPrompts[*] (master prompt versions)', store: 'IndexedDB orchestrationPrompts', what: 'Master prompt text and versions' },
+  { path: 'orchestrationState[*] (leases, rollover intents, receipts)', store: 'IndexedDB orchestrationState', what: 'Execution history, including new coordinator URLs written by rollover' },
+  // Legacy research loop (M7), IndexedDB `loopProjects` / `loopTurns` / `loopAssignments`.
+  { path: 'LoopProject.config.projectName', store: 'IndexedDB loopProjects', what: 'Real project name' },
+  { path: 'LoopProject.config.coordinatorUrl', store: 'IndexedDB loopProjects', what: 'ChatGPT coordinator conversation URL' },
+  { path: 'LoopProject.config.agents.<agent>.url', store: 'IndexedDB loopProjects', what: 'Perplexity / Gemini conversation URLs' },
+  { path: 'LoopProject.config.agents.<agent>.role', store: 'IndexedDB loopProjects', what: 'Agent role text' },
+  { path: 'LoopProject.config.driveFolderId', store: 'IndexedDB loopProjects', what: 'Google Drive folder ID' },
+  { path: 'LoopProject.config.{description,documentFormat,workflowInstructions,completionCriteria}', store: 'IndexedDB loopProjects', what: 'Master prompt content' },
+  { path: 'LoopProject.proposed.{perplexityUrl,geminiUrl,driveFolderId}', store: 'IndexedDB loopProjects', what: 'Coordinator-proposed URLs awaiting owner confirmation' },
+  { path: 'LoopProject.sessionChecks.<session>.url', store: 'IndexedDB loopProjects', what: 'Observed conversation URL' },
+  { path: 'ChatTurn.{url,text,reply}', store: 'IndexedDB loopTurns', what: 'Prompts sent and replies received (research history)' },
+  { path: 'LoopAssignment (prompt, publication report, Drive file IDs)', store: 'IndexedDB loopAssignments', what: 'Research history' },
+];
+
+/** Where private fields must never go. Tests and the CI scan cover each one. */
+export const PROHIBITED_SINKS = [
+  'the chrome.storage sync area (synchronised to the Google account)',
+  'console / logger / audit log (redacted instead)',
+  'diagnostics and crash reports',
+  'telemetry (the extension has none)',
+  'GitHub code, fixtures, issues, PRs, commits and CI logs or artifacts',
+  'web pages and agents other than the conversation the value belongs to',
+  'public share links (never created)',
+] as const;
+
+/* ------------------------------------------------------------------ */
+/* Local backup export / import                                        */
+/* ------------------------------------------------------------------ */
+
+export const BACKUP_FORMAT = 'bia-registry-backup' as const;
+export const BACKUP_VERSION = 1 as const;
+
+export const BACKUP_WARNING =
+  'PRIVATE BACKUP. This file contains your real coordinator (including archived generations), Perplexity and Gemini conversation URLs, ' +
+  'Google Drive folder and register IDs and project mappings. Keep it on this device or your own private storage. ' +
+  'Do not share it, upload it, attach it to an issue or chat, or commit it to a repository. ' +
+  'Anyone with this file can find your private conversations and documents. A local file is not protected if the device is compromised.';
+
+export class PrivacyError extends Error {
+  constructor(
+    message: string,
+    readonly code: 'confirmation_required' | 'invalid_backup',
+    readonly problems: string[] = [],
+  ) {
+    super(message);
+    this.name = 'PrivacyError';
+  }
+}
+
+export interface RegistryBackup {
+  format: typeof BACKUP_FORMAT;
+  version: typeof BACKUP_VERSION;
+  warning: string;
+  exportedAt: number;
+  projects: RegistryProject[];
+}
+
+export interface BackupExport {
+  /** Show this to the owner before saving the file. */
+  warning: string;
+  /** Suggested local file name (matches a .gitignore pattern). */
+  fileName: string;
+  json: string;
+}
+
+/**
+ * Serialises the registry for an owner-made local backup. Refuses unless the
+ * owner explicitly confirmed (an action, never automatic). The file is handed
+ * back to the caller for a local download only: nothing is uploaded or shared.
+ */
+export function exportRegistryBackup(projects: readonly RegistryProject[], opts: { ownerConfirmed: boolean; now?: number }): BackupExport {
+  if (opts.ownerConfirmed !== true) {
+    throw new PrivacyError('Exporting the registry needs your explicit confirmation: the backup contains private conversation URLs and Drive IDs.', 'confirmation_required');
+  }
+  const now = opts.now ?? Date.now();
+  const backup: RegistryBackup = { format: BACKUP_FORMAT, version: BACKUP_VERSION, warning: BACKUP_WARNING, exportedAt: now, projects: projects.map((p) => structuredClone(p)) };
+  const day = new Date(now).toISOString().slice(0, 10);
+  return { warning: BACKUP_WARNING, fileName: `bia-registry-backup-${day}.json`, json: JSON.stringify(backup, null, 2) };
+}
+
+export type BackupImport = { ok: true; projects: RegistryProject[] } | { ok: false; errors: string[] };
+
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/** Shape check before validateProject, which assumes the structure exists. */
+function shapeProblems(p: unknown, i: number): string[] {
+  const at = `Project ${i + 1}`;
+  if (!isObj(p)) return [`${at} is not an object.`];
+  const out: string[] = [];
+  if (typeof p.id !== 'string') out.push(`${at}: missing id.`);
+  if (typeof p.name !== 'string') out.push(`${at}: missing name.`);
+  const c = p.coordinator;
+  if (!isObj(c) || !isObj(c.active) || typeof c.active.conversationUrl !== 'string' || !Array.isArray(c.archived) || !c.archived.every((g) => isObj(g) && typeof g.conversationUrl === 'string')) {
+    out.push(`${at}: the coordinator is malformed.`);
+  }
+  if (!Array.isArray(p.researchers) || !p.researchers.every(isObj)) out.push(`${at}: the researchers are malformed.`);
+  if (!Array.isArray(p.retiredAgentIds)) out.push(`${at}: retiredAgentIds is missing.`);
+  if (!isObj(p.drive) || !Array.isArray(p.drive.libraryFolderIds)) out.push(`${at}: the Drive mapping is malformed.`);
+  return out;
+}
+
+/**
+ * Parses and validates a backup. All-or-nothing: either every project is valid
+ * (individually, and together with `existing` projects that the backup does
+ * not replace) and all are returned, or nothing is returned and the caller
+ * writes nothing. Error messages never echo URLs from the file.
+ */
+export function importRegistryBackup(json: string, existing: readonly RegistryProject[] = []): BackupImport {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(json);
+  } catch {
+    return { ok: false, errors: ['The backup is not valid JSON.'] };
+  }
+  if (!isObj(parsed) || parsed.format !== BACKUP_FORMAT) return { ok: false, errors: ['This is not a BrowserAgent registry backup.'] };
+  if (parsed.version !== BACKUP_VERSION) return { ok: false, errors: [`Unsupported backup version ${String(parsed.version)}.`] };
+  if (!Array.isArray(parsed.projects)) return { ok: false, errors: ['The backup has no project list.'] };
+
+  const errors: string[] = [];
+  const projects: RegistryProject[] = [];
+  parsed.projects.forEach((raw, i) => {
+    const shape = shapeProblems(raw, i);
+    if (shape.length) {
+      errors.push(...shape);
+      return;
+    }
+    const p = raw as RegistryProject;
+    if (p.schemaVersion !== REGISTRY_SCHEMA_VERSION) {
+      errors.push(`Project ${i + 1}: unsupported registry schema version.`);
+      return;
+    }
+    const problems = validateProject(p);
+    if (problems.length) errors.push(...problems.map((m) => `Project ${i + 1}: ${m}`));
+    else projects.push(structuredClone(p));
+  });
+  if (errors.length) return { ok: false, errors: errors.map(redactPrivate) };
+
+  const replaced = new Set(projects.map((p) => p.id));
+  const cross = validateRegistry([...existing.filter((p) => !replaced.has(p.id)), ...projects]);
+  if (cross.length) return { ok: false, errors: cross.map(redactPrivate) };
+  return { ok: true, projects };
+}

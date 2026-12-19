@@ -20,6 +20,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "npm run build:e2e && playwright test --trace off",
+    "scan:private": "node scripts/scan-private-data.mjs",
+    "audit:repo-security": "node scripts/audit-repo-security.mjs",
     "test:smoke:live": "vitest run -c vitest.live.config.ts",
     "check:privacy": "node scripts/privacy-scan.mjs",
     "check:docs": "node scripts/check-docs.mjs",

@@ -6,4 +6,12 @@ test-results/
 playwright-report/
 *.log
 .DS_Store
+# Private local configuration and backups (#44): never commit real project
+# configuration, conversation URLs, Drive IDs or registry backups.
+.env*
+*.local.json
+local-config/
+*-registry-backup*.json
+bia-backup-*.json
+*.private.json
 release-out/

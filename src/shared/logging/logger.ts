@@ -1,5 +1,11 @@
-/** Structured logger. Records are JSON-serialisable; secrets must be redacted by callers. */
+/**
+ * Structured logger. Records are JSON-serialisable. Every message and data
+ * object is redacted before it reaches the ring buffer or a sink: secret keys
+ * and token-like strings (#26), private conversation/Drive URLs and private
+ * configuration or prompt values (#44, see src/shared/privacy/redaction.ts).
+ */
 import { scrubSecrets } from '../../security/credentials';
+import { redactPrivate, redactValue } from '../privacy/redaction';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 const LEVEL_ORDER: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
@@ -18,20 +24,17 @@ const SECRET_KEYS = /(api[-_]?key|token|password|secret|authorization|cookie)/i;
 
 export function redact(data: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
   if (!data) return data;
-  const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(data)) out[k] = SECRET_KEYS.test(k) ? '[redacted]' : redactValue(v);
-  return out;
+  // Values too: an error message can carry a bearer token or key (#26) or a private URL (#44).
+  return redactValue(data, { secretKeys: SECRET_KEYS, scrub: (s) => scrubSecrets(s) });
 }
 
-/** Values too: an error message can carry a bearer token or key (#26), also inside arrays (#13). */
-function redactValue(v: unknown): unknown {
-  if (typeof v === 'string') return scrubSecrets(v);
-  if (Array.isArray(v)) return v.map(redactValue);
-  if (v && typeof v === 'object') return redact(v as Record<string, unknown>);
-  return v;
+/** A log message with secrets and private URLs removed. */
+export function redactMessage(msg: string): string {
+  return scrubSecrets(redactPrivate(msg));
 }
 
-const consoleSink: LogSink = (r) => {
+/** The default sink: the extension's own console. */
+export const consoleSink: LogSink = (r) => {
   const line = `[bia:${r.scope}] ${r.msg}`;
   const fn = r.level === 'error' ? console.error : r.level === 'warn' ? console.warn : r.level === 'debug' ? console.debug : console.info;
   if (r.data) fn(line, r.data);
@@ -63,8 +66,7 @@ export interface Logger {
 export function createLogger(scope: string): Logger {
   const emit = (level: LogLevel, msg: string, data?: Record<string, unknown>) => {
     if (LEVEL_ORDER[level] < LEVEL_ORDER[minLevel]) return;
-    // Messages are scrubbed like values: callers interpolate error text into them (#13).
-    const rec: LogRecord = { ts: Date.now(), level, scope, msg: scrubSecrets(msg) };
+    const rec: LogRecord = { ts: Date.now(), level, scope, msg: redactMessage(msg) };
     const red = redact(data);
     if (red) rec.data = red;
     ring.push(rec);

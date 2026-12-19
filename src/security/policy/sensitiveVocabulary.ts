@@ -75,10 +75,15 @@ const BENIGN_ICONS = new Set([
   'settings', 'gear', 'cog', 'eye', 'visibility', 'copy', 'clipboard', 'star', 'heart', 'bell', 'refresh', 'reload', 'fullscreen', 'minimize', 'maximize', 'external',
 ]);
 
-/** Lower case, NFKC, without diacritics, whitespace collapsed. */
+/**
+ * Lower case, NFKC, without diacritics, whitespace collapsed. Invisible
+ * format characters (zero-width space/joiners, soft hyphen, word joiner, bidi
+ * controls: Unicode category Cf) are removed, so "De\u200blete" reads as the
+ * "Delete" a person sees (#27).
+ */
 export function normalizeLabel(text: string | undefined): string {
   if (!text) return '';
-  return text.normalize('NFKC').normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase().replace(/[\s\u00a0\u200b]+/g, ' ').trim();
+  return text.normalize('NFKC').replace(/\p{Cf}+/gu, '').normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase().replace(/[\s\u00a0]+/g, ' ').trim();
 }
 
 const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u;

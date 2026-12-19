@@ -23,3 +23,35 @@ Do not fork a second orchestration engine. Coordinate shared types and migration
 - Private URLs, master prompts and IDs never appear in public logs, fixtures or exports without explicit local owner action.
 - Crash after send is reconciled, not blindly retried.
 - Record exact tests and candidate SHA; live certification and production release remain NOT EXECUTED until authorized and verified.
+
+## Implementation status (#27–#38, #42, #44, #46)
+
+These modules are typed and tested, under `src/research/orchestration/`, beside the legacy engine:
+
+| Module | Issue |
+|---|---|
+| `registry.ts`, `RegistryStore.ts` | #28 |
+| `configDraft.ts` + `ProjectRegistryEditor.tsx` + `orch*` routes | #29 |
+| `promptLibrary.ts` | #30 |
+| `rollover.ts` | #31 |
+| `adapters/` | #32–#34 |
+| `assignmentProtocol.ts` | #35 |
+| `scheduler.ts`, `leases.ts` | #36 |
+| `deliveryReceipt.ts` | #37 |
+| `registerGate.ts` | #38 |
+| `privacy.ts` + `src/shared/privacy/` | #44 |
+
+- **Storage:** IndexedDB schema v5 adds the local-only stores `orchestrationRegistry`, `orchestrationPrompts` and `orchestrationState`.
+- **IDs:** legacy loops migrate explicitly. The legacy keys `perplexity` and `gemini` become stable researcher IDs.
+- **Engine integration (opt-in):** `ResearchLoopEngine` drives a researcher pool when the owner links a loop to a registry project (`loopLinkRegistry`, see `src/research/loop/orchestrationLink.ts`). Unlinked loops run the legacy two-agent path unchanged. A linked loop:
+  - can only be linked between waves, to a pool whose active coordinator is the loop's coordinator and which has a Drive folder and a master register;
+  - freezes the roster and writes a nonce into every "Next". The first "Next" for each coordinator generation carries the rendered master prompt as a briefing;
+  - accepts only `bia.assignments/v2` envelopes that echo the nonce. A bad reply gets a v2 correction request, and nothing is dispatched;
+  - takes a Drive baseline before dispatch, queues the wave in the shared scheduler and sends each assignment to its researcher's own conversation under a lease. The fencing token is checked right before the write-ahead; a conversation held elsewhere gets nothing;
+  - verifies each delivery with `verifyDelivery`, with content checked. Owner attestation is refused, because the gate counts only extension-verified receipts;
+  - lets an optional researcher's definitive failure not block the wave. Required work always blocks;
+  - sends the receipts (IDs only) to the coordinator, then runs the read-only register gate. "Next" stays blocked until the gate opens; resume re-checks it;
+  - holds "Next" and the receipts while a coordinator rollover is in progress. After activation, new messages go to the registry's active coordinator;
+  - gives its leases and scheduler slots back when stopped.
+- **Not wired yet:** UI for linking (the route exists), provider adapters' quota signals into scheduler cooldowns, a session check of pool conversations, and the rollover flow's own UI.
+- **Certification:** fixture certification is in docs/M7-CERTIFICATION.md. Live certification is NOT EXECUTED.

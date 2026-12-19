@@ -16,6 +16,7 @@ import { IndexedDbAuditLog } from '../../src/security/audit/AuditLog';
 import { openDatabase } from '../../src/storage/indexeddb/db';
 import { SettingsStore, chromeLocalArea } from '../../src/storage/settings/SettingsStore';
 import { createLogger } from '../../src/shared/logging/logger';
+import { restrictStorageToTrustedContexts } from '../../src/shared/privacy/storageAccess';
 import { ExecutionOrchestrator } from '../../src/agent/orchestrator/ExecutionOrchestrator';
 import { IndexedDbTaskRepository } from '../../src/agent/orchestrator/TaskRepository';
 import { ProviderStore } from '../../src/agent/providers/ProviderStore';
@@ -37,6 +38,12 @@ import { PageVisualizer, providerTransferGate } from '../../src/vision/PageVisua
 import { LookStore } from '../../src/vision/LookStore';
 import { ReportPublisher } from '../../src/research/ReportPublisher';
 import { IndexedDbLoopRepository } from '../../src/research/loop/LoopRepository';
+import { redactPrivate } from '../../src/shared/privacy/redaction';
+import { IndexedDbRegistryStore } from '../../src/research/orchestration/RegistryStore';
+import { IndexedDbLeaseStore } from '../../src/research/orchestration/leases';
+import { IndexedDbPromptStore, PromptLibrary } from '../../src/research/orchestration/promptLibrary';
+import { IndexedDbRolloverStore, RolloverManager } from '../../src/research/orchestration/rollover';
+import { IndexedDbSchedulerStateStore } from '../../src/research/orchestration/scheduler';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
 import { SessionTabService, loopSessionTabProjects, type TabGroupsPort } from '../../src/research/loop/sessionTabs';
@@ -60,6 +67,11 @@ import { MemoryStore, openMemoryDatabase } from '../../src/storage/memory/Memory
 import { TaskMemory } from '../../src/agent/context/taskMemory';
 
 const log = createLogger('background');
+
+// #44: private configuration lives in local extension storage; content scripts (inside web pages) must not read it.
+void restrictStorageToTrustedContexts({ local: chrome.storage.local, session: chrome.storage.session }).then((results) => {
+  for (const r of results) if (!r.restricted && r.area === 'session') log.warn('could not restrict session storage to trusted contexts', { reason: r.reason });
+});
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 const getDb = () => (dbPromise ??= openDatabase().catch((e: unknown) => {
@@ -225,6 +237,8 @@ void reportPublisher.recover().catch((e: unknown) => log.error('publication reco
 
 const driveEndpoints = E2E ? { drive: 'http://127.0.0.1:4173/mock-google/drive/v3', upload: 'http://127.0.0.1:4173/mock-google/upload/drive/v3' } : DRIVE_ENDPOINTS;
 const loopRepo = new IndexedDbLoopRepository(getDb);
+/** Expanded orchestration project registry (#28): local IndexedDB only (#44). */
+const registryStore = new IndexedDbRegistryStore(getDb);
 let loopTimer: ReturnType<typeof setTimeout> | undefined;
 let stopKeepAlive: (() => void) | undefined;
 const loopChat = new BrowserChatDriver({ tabs, navigation, content, getDomainPolicy: async () => (await settings.get()).domainPolicy });
@@ -260,6 +274,18 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   sessionTabs: { afterSave: (id, choice) => sessionTabs.afterSave(id, choice), reconcile: () => sessionTabs.reconcile() },
   // Read-only Drive access: metadata to find and check documents, text only if content checks are on.
   verifier: new DrivePublicationVerifier(new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveMetadata] }), new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] })),
+  // Researcher pools, only for loops the owner links to a registry project. Drive and the register are read-only here.
+  orchestration: {
+    registry: registryStore,
+    scheduler: { store: new IndexedDbSchedulerStateStore(getDb) },
+    leases: new IndexedDbLeaseStore(getDb),
+    drive: new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] }),
+    sheets,
+    rollover: new RolloverManager({ intents: new IndexedDbRolloverStore(getDb), registry: registryStore, now: () => Date.now() }),
+    prompts: new PromptLibrary(new IndexedDbPromptStore(getDb)),
+    // One holder for this extension: the fencing token, persisted with each assignment, is what survives worker restarts.
+    holder: 'research-loop-engine',
+  },
   emit: (project) => {
     hub.emit({ type: 'loop', project });
     void updateLoopBadge();
@@ -276,7 +302,8 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
       origin: new URL(e.url).origin,
       risk: 'sensitive',
       outcome: e.outcome,
-      targetSummary: `${e.session} conversation ${e.url}`,
+      // #44: the audit trail records which kind of conversation, never its private link.
+      targetSummary: `${e.session} conversation ${redactPrivate(e.url)}`,
     }),
   schedule: (ms) => {
     clearTimeout(loopTimer);
@@ -366,7 +393,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
   return true;
 });
 

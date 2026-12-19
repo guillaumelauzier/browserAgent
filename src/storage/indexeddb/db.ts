@@ -21,6 +21,9 @@ export const STORES = {
   loopAssignments: 'loopAssignments',
   loopTurns: 'loopTurns',
   loopEvents: 'loopEvents',
+  orchestrationRegistry: 'orchestrationRegistry',
+  orchestrationPrompts: 'orchestrationPrompts',
+  orchestrationState: 'orchestrationState',
 } as const;
 
 export type StoreName = (typeof STORES)[keyof typeof STORES];
@@ -53,6 +56,14 @@ function migrate(db: IDBDatabase, oldVersion: number): void {
     for (const name of [STORES.loopRounds, STORES.loopAssignments, STORES.loopTurns, STORES.loopEvents]) {
       db.createObjectStore(name, { keyPath: 'id' }).createIndex('projectId', 'projectId');
     }
+  }
+  if (oldVersion < 5) {
+    // Expanded orchestration (#28/#30/#31/#36): the local-only project registry,
+    // immutable master prompt versions, and durable orchestration state (leases,
+    // rollover intents, receipts). Private owner data: never synced (#44).
+    db.createObjectStore(STORES.orchestrationRegistry, { keyPath: 'id' });
+    db.createObjectStore(STORES.orchestrationPrompts, { keyPath: 'id' }).createIndex('scope', 'scope');
+    db.createObjectStore(STORES.orchestrationState, { keyPath: 'id' }).createIndex('kind', 'kind');
   }
 }
 
