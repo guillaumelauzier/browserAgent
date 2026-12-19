@@ -23,7 +23,7 @@ const { BuildLine } = await import('../../src/ui/pages/AgentPage');
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
-const BUILD = { version: '0.1.0', commit: 'abc123def456', commitDate: '2026-12-19T10:00:00Z', modified: false };
+const BUILD = { version: '0.1.0', commit: 'abc123def456', dirty: false, buildDate: '2026-12-19T10:00:00Z', dateSource: 'commit' as const };
 const PAGE = 'https://chat.example.test/c/abc123';
 
 function task(over: Partial<TaskRecord> = {}): TaskRecord {
@@ -112,9 +112,9 @@ describe('task report', () => {
 });
 
 describe('build line', () => {
-  it('the Agent page shows the build (dev in tests)', () => {
+  it('the Agent page shows the build (unknown in tests)', () => {
     expect(renderToStaticMarkup(<BuildLine />)).toContain('data-testid="build-id"');
-    expect(renderToStaticMarkup(<BuildLine />)).toContain('Build dev · dev');
+    expect(renderToStaticMarkup(<BuildLine />)).toContain('Build unknown · unknown');
   });
 
   it('Settings warns when panel and worker builds differ', () => {
@@ -126,7 +126,7 @@ describe('build line', () => {
 });
 
 const RESULT: SelfTestResult = {
-  build: { version: 'dev', commit: 'dev', commitDate: '', modified: false },
+  build: { version: 'dev', commit: 'dev', dirty: false, buildDate: 'unknown', dateSource: 'unknown' as const },
   at: 1,
   checks: [
     { id: 'build', ok: true, detail: 'Background worker runs dev · dev', ms: 0 },
@@ -179,7 +179,7 @@ describe('Settings → Diagnostics', () => {
 
   it('runs the self-test on the panel window active tab and exports JSON', async () => {
     request.mockImplementation(async (req: { type: string }) => {
-      if (req.type === 'getBuildInfo') return { version: 'dev', commit: 'dev', commitDate: '', modified: false };
+      if (req.type === 'getBuildInfo') return { version: 'unknown', commit: 'unknown', dirty: false, buildDate: 'unknown', dateSource: 'unknown' as const };
       if (req.type === 'browserSelfTest') return RESULT;
       if (req.type === 'exportDiagnostics') return { name: 'bia-diagnostics-2026-12-19.json', json: '{"format":"bia-diagnostics"}' };
       throw new Error(req.type);
@@ -197,7 +197,7 @@ describe('Settings → Diagnostics', () => {
   });
 
   it('warns when the background runs another build', async () => {
-    request.mockImplementation(async () => ({ version: '0.1.0', commit: 'feedfeedfeed', commitDate: '', modified: false }));
+    request.mockImplementation(async () => ({ version: '0.1.0', commit: 'feedfeedfeed', dirty: false, buildDate: 'unknown', dateSource: 'unknown' as const }));
     act(() => root.render(<DiagnosticsSettings />));
     await flush();
     expect(container.querySelector('[data-testid="build-differs"]')?.textContent).toContain(BUILD_DIFFERS);

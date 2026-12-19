@@ -181,6 +181,20 @@ describe('registry routes (#29)', () => {
     expect(preview.ok).toBe(true);
   });
 
+  it('a saved pool hands its ID to the session-tab hook (#66); a refused save or a failing hook changes nothing', async () => {
+    const calls: string[] = [];
+    const d = { ...deps(), afterSave: async (id: string) => void calls.push(id) };
+    const saved = (await routeOrchestration({ type: 'orchSave', draft: newDraft(4, 4) }, d)) as RegistryProject;
+    expect(calls).toEqual([saved.id]);
+    const draft = draftFromProject(saved);
+    draft.rows.pop();
+    await expect(routeOrchestration({ type: 'orchSave', draft }, d)).rejects.toThrow(/Confirm 1 destructive/);
+    expect(calls).toEqual([saved.id]);
+    const failing = { ...d, afterSave: async () => Promise.reject(new Error('synthetic tab failure')) };
+    const ok = (await routeOrchestration({ type: 'orchSave', draft, confirmDestructive: true }, failing)) as RegistryProject;
+    expect(ok.revision).toBe(1);
+  });
+
   it('migrates a legacy loop once', async () => {
     const d = deps();
     const lp: LoopProject = {

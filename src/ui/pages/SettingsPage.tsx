@@ -7,6 +7,7 @@ import { ProviderSettings } from '../components/ProviderSettings';
 import { GoogleSettings } from '../components/GoogleSettings';
 import { ResearchSessions } from '../components/ResearchSessions';
 import { MemorySettings } from '../components/MemorySettings';
+import { BuildInfoCard } from '../components/BuildInfoCard';
 import { DiagnosticsSettings } from '../components/DiagnosticsSettings';
 
 const MODES: { id: ExecutionMode; title: string; desc: string }[] = [
@@ -200,6 +201,8 @@ export function SettingsPage() {
           description="Off by default. When on, a new task becomes a coordinator: it may read pages itself, but every page change goes to a helper task with narrower permissions, one tab and a fixed share of the task's limits (20 actions, 40 model calls, 10 minutes). Helpers follow the same site rules and approvals, and a writer helper's plan always waits for your approval. The task shows its helpers with their permissions, budgets and tab locks, and lets you stop any helper. Turning this off stops coordinators from delegating more work."
         />
       </Card>
+
+      <BuildInfoCard />
     </div>
   );
 }

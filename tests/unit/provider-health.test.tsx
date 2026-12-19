@@ -16,7 +16,7 @@ import type { KeyValueArea } from '../../src/storage/settings/SettingsStore';
 import { ProviderStatusPanel } from '../../src/ui/components/ProviderStatus';
 import { isLocalBaseUrl, modelLabel } from '../../src/ui/components/ProviderSettings';
 
-const EXT = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop';
+const EXT = 'chrome-extension://fakefakefakefakefakefakefakefake';
 const OLLAMA = 'http://localhost:11434/v1';
 
 type Route = { status?: number; body?: unknown } | 'down' | 'hang';

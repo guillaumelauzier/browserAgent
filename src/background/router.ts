@@ -22,6 +22,7 @@ import { isOrchestrationRequest, routeOrchestration, type OrchestrationDeps } fr
 import { isWorkflowRequest, routeWorkflow, type WorkflowDeps } from './workflowRoutes';
 import { isCrmRequest, routeCrm, type CrmDeps } from './crmRoutes';
 import { redactCrmError } from '../crm/redact';
+import { redactPanelError } from '../shared/privacy/panelError';
 import { isMemoryRequest, routeMemory, type MemoryDeps } from './memoryRoutes';
 import type { Diagnostics } from './diagnostics';
 import { BUILD_INFO, type BuildInfo } from '../shared/buildInfo';
@@ -65,7 +66,8 @@ export async function routeRequest(req: UiRequest, d: RouterDeps): Promise<Envel
     const data = await dispatch(req, d);
     return { ok: true, data };
   } catch (err) {
-    return { ok: false, error: toActionError(err) };
+    // Private URLs and secrets never reach the panel (#44 G3); CRM errors are already masked below.
+    return { ok: false, error: redactPanelError(toActionError(err)) };
   }
 }
 

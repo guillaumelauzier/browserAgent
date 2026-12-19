@@ -26,6 +26,8 @@
 | `activeTab` | operate the current tab after the user clicks the action, without a host grant. No API names it; the grant is implicit on the action click. Under review before removal: see [Chrome Web Store readiness](CHROME-WEB-STORE.md#activetab-review) | none |
 | `tabs` | read tab URL/title for navigation verification and the tab list | "Read your browsing history" |
 | `alarms` | wake the service worker once a minute to advance a research loop the user started (`chrome.alarms` in `extension/background/index.ts`) | none |
+| `offscreen` | host the bundled local OCR engine, only when the user turned on local OCR (see [Chrome Web Store readiness](CHROME-WEB-STORE.md#permission-justification)) | none |
+| `tabGroups` | name the tab group of a research project's session tabs (#66) with the project's display name, sanitized and cut to 40 characters, never a URL or private ID (`sessionGroupTitle` in `src/research/loop/SessionTabPlan.ts`). Used only when the owner turned on *Group tabs by project*; touches only groups the extension created. Owner decision 2026-12-19 | none |
 | `optional_host_permissions: <all_urls>` | requested at runtime from a user gesture in the panel: one origin (`https://example.com/*`) at a time, or all sites (`<all_urls>`, which screenshots need) | shown when requested |
 
 | `optional_permissions: identity` | Google sign-in; requested when the user clicks "Connect Google" | shown when requested |
@@ -72,8 +74,9 @@ optional permission (M4).
     Limitations: word lists cannot cover every language or phrasing; a
     labelled control is judged by its label, not its icon; canvas-drawn
     controls have no DOM hints.
-  * LinkedIn (`linkedin.com` and subdomains): navigation only; snapshots, text
-    extraction and element actions are blocked (manual-only policy, see below).
+  * LinkedIn (`linkedin.com` and subdomains): snapshots, text extraction and
+    element actions are blocked; table jobs and the CRM never navigate there
+    either (manual-only policy, see below).
 * **Approval**: sensitive actions wait for explicit Approve/Reject in the side
   panel (default timeout: 5 minutes → rejected). In every execution mode.
   Late answers count as timeouts, and an approved action is revalidated
@@ -325,13 +328,29 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
 
 * Never bypass CAPTCHAs, paywalls, logins, rate limits or bot-detection. If one
   is detected the agent pauses and asks the user.
-* **LinkedIn**: the agent may open a profile URL the user supplied, then pauses
-  for the user to read the page and enter any values manually. It does not
-  read, extract or copy LinkedIn profile/contact data. Enforced in policy: all
-  element actions and text extraction on `linkedin.com` are blocked for the
-  agent. In table jobs, any row whose URL or input is a LinkedIn link is
-  handled manually: the extension opens the profile, and the user types the
-  values. No model is involved.
+* **LinkedIn is manual-only everywhere** (owner decision 2026-12-19). The
+  extension never reads, extracts, scrolls, clicks or copies LinkedIn
+  profile/contact data, and the parts that work from data (table jobs, CRM)
+  never open LinkedIn either: the owner opens the page with a plain link and
+  types what they saw.
+  * Agent: all element actions, snapshots, text extraction, screenshots and
+    OCR on `linkedin.com` (and subdomains) are blocked in policy. The agent
+    can still navigate to a LinkedIn URL it is given and then pauses for the
+    user; removing that navigation is tracked as a follow-up.
+  * Table jobs (Data tab): any row whose page column or an input column is a
+    LinkedIn link (`linkedin.com` or a subdomain, with or without `https://`)
+    is handled manually. The job does **not** navigate, open, focus or script
+    a tab for it: the row waits ("awaiting you") and the side panel shows an
+    *Open the LinkedIn page yourself* link (`target="_blank"`,
+    `rel="noopener noreferrer"`). The user clicks it, types the values, and
+    the job continues with the next row. No model is involved. Non-LinkedIn
+    rows in manual review still open in the working tab.
+    Source: [TableJobRunner.ts](../src/jobs/TableJobRunner.ts) (`openManual`).
+    Tests: [table-jobs](../tests/integration/table-jobs.test.ts) (fake tabs
+    API: no tab call for LinkedIn rows), [crm-privacy](../tests/unit/crm-privacy.test.ts)
+    (static scan: every code path that navigates or opens a tab is pinned and
+    reviewed), [data.spec](../tests/e2e/data.spec.ts) (real extension: link
+    shown, no request to LinkedIn).
 * **CRM enrichment** ([CRM.md](CRM.md)): the same rule. "Open profile" is a
   plain link the owner clicks; the owner records what they saw and types the
   details. Writes to the owner's sheet are approval-gated, verified and
@@ -372,24 +391,28 @@ The research loop's trust boundaries, cross-project isolation and redaction are 
 
 ## Secret hygiene evidence (#2)
 
-Sanitized summary of a scan run on 2026-12-19 against `main` @ `f41a3fa55991b8324e168b8d3436f6b62ca0b5d7`. It lists counts and finding classes only. No value, fingerprint or private identifier is recorded here or in GitHub. History was **not** rewritten.
+Sanitized summary of scans run on 2026-12-19. The first run was on `main` @ `f41a3fa55991b8324e168b8d3436f6b62ca0b5d7`. The history counts were refreshed for #44 on `main` @ `6b69b6d` and on `main` @ `83062f1` with the scanner rules added by #44 (LinkedIn profile, Google OAuth client ID, Sheets API URL, extension ID). It lists counts and finding classes only. No value, fingerprint or private identifier is recorded here or in GitHub. History was **not** rewritten.
 
 | Scan | Command | Scope | Result |
 |---|---|---|---|
-| Working tree, #44 patterns | `npm run scan:private` | 640 tracked text files | 0 findings |
-| Working tree, release gate rules | `node scripts/privacy-scan.mjs` (CI adds `--dist dist`) | 641 text files, 5 binary or oversized skipped, 27 reviewed allowlist entries | 0 findings |
-| History | `npm run scan:history -- origin/main` ([`scripts/scan-history.mjs`](../scripts/scan-history.mjs)) | All 303 commits reachable from `main` (merge resolutions included), 107,739 added lines; lockfile and binary diffs skipped (5) | 20 findings in 5 commits and 6 paths, all in test files |
+| Working tree, #44 patterns | `npm run scan:private` | 707 tracked text files (#44 branch) | 0 findings |
+| Working tree, release gate rules | `npm run check:privacy -- --dist dist` | 723 text files, 10 binary or oversized skipped, 27 reviewed allowlist entries (#44 branch) | 0 findings |
+| History, rules before #44 | `npm run scan:history` at `6b69b6d` ([`scripts/scan-history.mjs`](../scripts/scan-history.mjs)) | All 377 commits reachable from `main` (merge resolutions included), 122,958 added lines; lockfile and binary diffs skipped (5) | 22 findings in 6 commits and 7 paths, all in test files |
+| History, #44 rules | `node scripts/scan-history.mjs origin/main` at `83062f1` | 393 commits, 125,818 added lines; 5 diffs skipped | 26 findings in 8 commits and 9 paths, all in test files (the same 22, plus 4 below) |
 
 History findings by class:
 
 | Class | Findings | Commits | Paths |
 |---|---|---|---|
-| ChatGPT conversation URL | 5 (+2 from the #44 pattern set) | 2 (+1) | 2 (+2) |
+| ChatGPT conversation URL | 6 (+3 from the #44 pattern set) | 3 (+2) | 3 (+3) |
 | Gemini conversation URL | 4 | 3 | 3 |
 | Google Docs document URL | 3 | 2 | 2 |
 | Google Drive folder URL | 3 | 2 | 2 |
 | Perplexity thread URL | 3 | 2 | 2 |
-| API keys, OAuth tokens or secrets, GitHub tokens, cloud access keys, bearer credentials, private keys | **0** | 0 | 0 |
+| Chrome extension ID (rule added by #44) | 2 (+2 from the #44 pattern set) | 2 | 2 |
+| API keys, OAuth tokens or secrets, OAuth client IDs, GitHub tokens, cloud access keys, bearer credentials, private keys | **0** | 0 | 0 |
+
+**New since the first run.** Two findings (one per scanner) come from a commit for #32 in `tests/unit/coordinator-reply.test.ts`. Its fixture conversation IDs are visibly synthetic (`coord-0000-…`, `other-1111-…`), the scanner markers do not recognise them, and the file no longer contains them. The four extension-ID findings are the same made-up 32-letter ID in two unit tests (`provider-health.test.tsx`, `vision-local-ocr.test.ts`). #44 replaced it in the working tree with an ID the scanners recognise as synthetic. None of these is a real conversation or extension.
 
 **Assessment.** Each history finding was reviewed locally. All of them are synthetic test fixtures that the scanners' placeholder markers do not recognise: privacy canaries that the tests assemble on purpose, benchmark and fixture conversation IDs, and made-up Drive or document IDs. Later commits replaced most of them with marked placeholders. None is a real conversation, document, folder or credential, so no history rewrite, key rotation or owner action is needed. The history scan is not a CI gate, because these historical fixtures cannot change. Run it again when the scanner rules change, or before a release. Its output never prints matched values, and its `--details` lines (commit, path, class) are for private follow-up only. If a run ever finds a credential class, rotate the credential first and report only the path, commit and class to the owner privately.
 

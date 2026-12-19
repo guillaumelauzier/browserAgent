@@ -376,3 +376,6 @@ details > summary { cursor: pointer; }
 .wf-item-controls { gap: 2px; }
 .wf-field-problems { margin: 0; padding-left: 16px; }
 .provider-status { display: grid; gap: 4px; margin-bottom: 8px; }
+
+/* Private-data export confirmation (#44). */
+.export-warning { border: 1px solid var(--warning); background: var(--warning-soft); border-radius: 6px; padding: 8px; }

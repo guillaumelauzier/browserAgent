@@ -46,6 +46,13 @@
         { "file": "src/vision/OffscreenOcrEngine.ts", "pattern": "chrome.offscreen.Reason.WORKERS" },
         { "file": "extension/offscreen/ocr.ts", "pattern": "createTesseractRunner" }
       ]
+    },
+    "tabGroups": {
+      "feature": "Names the tab group of a research project's session tabs with the project's display name (sanitized and cut to 40 characters; never a URL or private ID), when the user turned on grouping by project. Grouping itself uses chrome.tabs.group. Reads and changes only groups the extension created; no browsing data.",
+      "evidence": [
+        { "file": "extension/background/index.ts", "pattern": "tabGroupsApi.update(groupId, { title: sessionGroupTitle(title) })" },
+        { "file": "src/research/loop/SessionTabPlan.ts", "pattern": "export function sessionGroupTitle" }
+      ]
     }
   },
   "optional_permissions": {

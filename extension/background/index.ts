@@ -56,6 +56,7 @@ import { IndexedDbSchedulerStateStore } from '../../src/research/orchestration/s
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
 import { SessionTabService, type TabGroupsPort } from '../../src/research/loop/sessionTabs';
+import { sessionGroupTitle } from '../../src/research/loop/SessionTabPlan';
 import { sessionTabProjectsFor } from '../../src/research/loop/sessionTabPool';
 import { checkDomain } from '../../src/security/policy/SecurityPolicy';
 import { DrivePublicationVerifier } from '../../src/research/loop/DriveVerifier';
@@ -296,16 +297,16 @@ let loopTimer: ReturnType<typeof setTimeout> | undefined;
 let stopKeepAlive: (() => void) | undefined;
 const loopChat = new BrowserChatDriver({ tabs, navigation, content, getDomainPolicy: async () => (await settings.get()).domainPolicy });
 /**
- * Optional tab grouping: chrome.tabs.group needs no extra permission. A group
- * title needs chrome.tabGroups ("tabGroups" permission), which this extension
- * does not request, so groups stay untitled unless that API is present.
+ * Tab grouping (#66): chrome.tabs.group needs no extra permission. The group
+ * title (the project's sanitized display name, see sessionGroupTitle) uses
+ * chrome.tabGroups ("tabGroups" permission); without that API groups stay untitled.
  */
 const tabGroupsApi = (chrome as { tabGroups?: typeof chrome.tabGroups }).tabGroups;
 const tabGroups: TabGroupsPort | undefined =
   typeof chrome.tabs.group === 'function'
     ? {
         group: (tabIds, groupId) => chrome.tabs.group({ tabIds: tabIds as [number, ...number[]], ...(groupId !== undefined && { groupId }) }),
-        ...(tabGroupsApi && { title: async (groupId: number, title: string) => void (await tabGroupsApi.update(groupId, { title: title.slice(0, 40) })) }),
+        ...(tabGroupsApi && { title: async (groupId: number, title: string) => void (await tabGroupsApi.update(groupId, { title: sessionGroupTitle(title) })) }),
       }
     : undefined;
 /** Session tabs (#66): navigation only, local-only associations and preferences. */
@@ -456,10 +457,30 @@ chrome.tabs.onUpdated.addListener((tabId, info) => {
 });
 // After a browser restart: adopt tabs Chrome restored; reopen missing ones only if the owner enabled it.
 // The delay lets Chrome finish restoring its own tabs first, so they are adopted rather than duplicated.
-chrome.runtime.onStartup.addListener(() => {
-  setTimeout(() => void sessionTabs.restore().catch((e: unknown) => log.warn('session tab restore failed', { error: String(e) })), 5_000);
-});
+// runtime.onStartup is not always delivered (it was not in automated Chromium with the same profile),
+// so the first service-worker start of a browser session also counts: chrome.storage.session is empty
+// then (it is also emptied when the extension is reloaded or updated). Runs at most once per session.
+const SESSION_TABS_BOOT = 'loop.sessionTabs.boot';
+let sessionTabsBoot: Promise<void> | undefined;
+function restoreSessionTabsOnce(): Promise<void> {
+  sessionTabsBoot ??= (async () => {
+    if ((await chrome.storage.session.get(SESSION_TABS_BOOT))[SESSION_TABS_BOOT]) return;
+    await chrome.storage.session.set({ [SESSION_TABS_BOOT]: Date.now() });
+    setTimeout(() => void sessionTabs.restore().catch((e: unknown) => log.warn('session tab restore failed', { error: String(e) })), 5_000);
+  })();
+  return sessionTabsBoot;
+}
+chrome.runtime.onStartup.addListener(() => void restoreSessionTabsOnce().catch(() => undefined));
+void restoreSessionTabsOnce().catch(() => undefined);
 void sessionTabs.reconcile().catch(() => undefined);
+
+/** A saved researcher pool (#66): the loops linked to it open their session tabs when the owner chose so. */
+async function sessionTabsAfterPoolSave(registryProjectId: string): Promise<void> {
+  for (const lp of await loopRepo.listProjects()) {
+    if (lp.orchestration?.registryProjectId !== registryProjectId) continue;
+    await sessionTabs.afterSave(lp.id, lp.autoOpenOnSave, { recordNotice: true });
+  }
+}
 
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== EVENT_PORT_NAME) return;
@@ -474,7 +495,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore }, diagnostics, build: BUILD_INFO }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets: crmSheets }, memory: { store: memoryStore }, diagnostics, build: BUILD_INFO }).then(sendResponse);
   return true;
 });
 

@@ -47,6 +47,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 |---|---|---|---|
 | [Operations](OPERATIONS.md) | Operators | Implemented controls; no full backup/restore; rollover manual | Repository owner |
 | [Development](DEVELOPMENT.md) | Developers | Implemented | Repository owner |
+| [Updating a local install](UPDATING.md) | Owner | Procedure; Chromium e2e and Linux transcript verified, macOS Chrome UI steps owner-run | Repository owner |
 | [Testing](TESTING.md) | Developers, reviewers | Policy; synthetic performance suite implemented | Repository owner |
 | [Benchmark scenario catalog](BENCHMARKS.md) | Developers, reviewers | Implemented catalog (executed vs proposed scenarios); no live scenarios executed | Repository owner |
 | [Performance and scalability](PERFORMANCE.md) | Developers | Implemented synthetic benchmark with measured results; budgets partly Proposed | Repository owner |
@@ -62,6 +63,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [M7 integration contract](M7-INTEGRATION-CONTRACT.md) | Developers | Proposed sequence | Repository owner |
 | [Provider compatibility](PROVIDER-COMPATIBILITY.md) | All | Not certified; machine-checked fixture matrix | Repository owner |
 | [Local models (Ollama, Qwen3)](LOCAL-MODELS.md) | Owner, users, developers | Implemented (synthetic servers); install and troubleshooting; not live-certified | Repository owner |
+| [Local recovery validation](LOCAL-RECOVERY-VALIDATION.md) | Owner | Owner checklist and results template (#134); NOT EXECUTED | Repository owner |
 | [Live retest of #144](LIVE-TESTING-144.md) | Owner | Instructions; live results pending the owner's retest | Repository owner |
 | [Research protocol schemas](schemas/README.md) | Developers | Implemented contract and validator (v1); not yet used by the engine | Repository owner |
 | [Research quality and provenance](RESEARCH-QUALITY.md) | Developers, researchers | Implemented pure functions; not yet wired into reports | Repository owner |
@@ -80,5 +82,6 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | Document | Audience | Status | Owner |
 |---|---|---|---|
 | [Real-service certification](REAL-SERVICE-CERTIFICATION.md) | Owner, reviewers | NOT EXECUTED | Repository owner |
+| [Live evidence template (Google OAuth)](templates/live-evidence-template.md) | Owner | Fill-in template; no evidence recorded | Repository owner |
 | [Release certification](RELEASE-CERTIFICATION.md) | Owner, reviewers | NOT CERTIFIED | Repository owner |
 | [Production certification report](PRODUCTION-CERTIFICATION.md) | Owner, reviewers | Historical (2026-12-19, main `f58c35d`): gate results, capability matrix, open live gates, owner-only settings; NOT CERTIFIED FOR PRODUCTION RELEASE | Repository owner |

@@ -16,7 +16,7 @@ import { findPrivateLeaks, originOnly, withoutRefsAndPaths } from '../../src/sha
 import type { LogRecord } from '../../src/shared/logging/logger';
 import { CANARIES } from '../privacyCanaries';
 
-const BUILD = { version: '0.1.0', commit: 'abc123def456', commitDate: '2026-12-19T00:00:00Z', modified: false };
+const BUILD = { version: '0.1.0', commit: 'abc123def456', dirty: false, buildDate: '2026-12-19T00:00:00Z', dateSource: 'commit' as const };
 const PAGE_URL = 'https://chat.example.test/c/abc123';
 const PAGE_TITLE = 'Quarterly plan for Project Nightingale';
 const INSTRUCTION = 'Tell me the title of this page, nothing else (canary-instruction-7731)';
@@ -300,9 +300,9 @@ describe('router', () => {
     expect(await routeRequest({ type: 'browserSelfTest', tabId: -1 }, d)).toMatchObject({ ok: false, error: { code: 'INVALID_ACTION' } });
   });
 
-  it('without the service: refused; getBuildInfo falls back to the bundle (dev in tests)', async () => {
+  it('without the service: refused; getBuildInfo falls back to the bundle (unknown in tests)', async () => {
     expect(await routeRequest({ type: 'exportDiagnostics' }, routerDeps())).toMatchObject({ ok: false, error: { code: 'INVALID_STATE' } });
     expect(await routeRequest({ type: 'browserSelfTest', tabId: 1 }, routerDeps())).toMatchObject({ ok: false, error: { code: 'INVALID_STATE' } });
-    expect(await routeRequest({ type: 'getBuildInfo' }, routerDeps())).toMatchObject({ ok: true, data: { commit: 'dev', version: 'dev' } });
+    expect(await routeRequest({ type: 'getBuildInfo' }, routerDeps())).toMatchObject({ ok: true, data: { commit: 'unknown', version: 'unknown' } });
   });
 });

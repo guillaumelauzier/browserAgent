@@ -259,7 +259,7 @@ export function AgentPage() {
 export function BuildLine() {
   return (
     <div className="muted small" data-testid="build-id" title="Settings → Diagnostics runs a browser self-test">
-      Build {buildLabel()}
+      {buildLabel()}
     </div>
   );
 }

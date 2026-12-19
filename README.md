@@ -14,7 +14,9 @@ npm run build
 
 Load `dist/` as an unpacked extension at `chrome://extensions` (Developer
 mode). Then click the toolbar icon to open the side panel. See
-[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+[docs/DEVELOPMENT.md](docs/DEVELOPMENT.md). To update a local install from
+Terminal without losing settings, follow [docs/UPDATING.md](docs/UPDATING.md);
+**Settings → About this build** shows the version, commit and build date that run.
 
 ## What works today
 
@@ -23,7 +25,8 @@ mode). Then click the toolbar icon to open the side panel. See
   manually. Results are written back and read back to verify them, existing
   values are kept unless you allow overwriting, progress is tracked in a status
   column, duplicates are skipped, and jobs resume after interruptions.
-  LinkedIn rows are always manual: the profile opens and you enter the values.
+  LinkedIn rows are always manual: the job never opens LinkedIn; it shows a
+  link you open yourself, then you enter the values.
 
 * **AI agent**: describe a goal in plain language. The agent turns it into a
   task spec and a plan (with conditions, loops and questions for you), then
@@ -62,7 +65,7 @@ Start with the [documentation index](docs/INDEX.md): every document by category,
 * Security: [SECURITY.md](SECURITY.md) (private reporting), [security architecture](docs/SECURITY.md), [incident response](docs/INCIDENT-RESPONSE.md)
 * Governance: [GOVERNANCE.md](GOVERNANCE.md), [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [ownership](docs/OWNERSHIP.md)
 * Product and architecture: [about](docs/ABOUT.md), [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md)
-* Operations: [operations](docs/OPERATIONS.md), [development](docs/DEVELOPMENT.md)
+* Operations: [operations](docs/OPERATIONS.md), [development](docs/DEVELOPMENT.md), [updating a local install](docs/UPDATING.md)
 * Research: [research loop](docs/RESEARCH-LOOP.md), [orchestration spec](docs/RESEARCH-ORCHESTRATION.md), [provider compatibility](docs/PROVIDER-COMPATIBILITY.md)
 * Certification (not yet certified): [real-service](docs/REAL-SERVICE-CERTIFICATION.md), [release](docs/RELEASE-CERTIFICATION.md)
 

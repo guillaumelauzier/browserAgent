@@ -15,13 +15,13 @@ export const BUILD_DIFFERS = 'The side panel and the background run different bu
 
 /** The panel's build and the worker's, with a warning when they differ. */
 export function BuildIdentity({ panel, worker }: { panel: BuildInfo; worker: BuildInfo | null | 'error' }) {
-  const differs = worker !== null && worker !== 'error' && (worker.commit !== panel.commit || worker.modified !== panel.modified);
+  const differs = worker !== null && worker !== 'error' && (worker.commit !== panel.commit || worker.dirty !== panel.dirty);
   return (
     <div className="stack small">
       <div data-testid="settings-build-id">
         <span className="muted">Build: </span>
         <code>{buildLabel(panel)}</code>
-        {panel.commitDate && <span className="muted"> · {panel.commitDate.slice(0, 10)}</span>}
+        {panel.buildDate !== 'unknown' && <span className="muted"> · {panel.buildDate.slice(0, 10)}</span>}
       </div>
       {worker === 'error' && <div className="warning-text">The background worker did not report its build.</div>}
       {differs && (

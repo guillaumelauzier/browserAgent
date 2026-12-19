@@ -3,8 +3,10 @@
  * logger (every record), diagnostics and the orchestration privacy module.
  *
  * Private: conversation URLs on ChatGPT, Perplexity and Gemini, Google Drive
- * and Docs/Sheets URLs, Drive-like ids next to a folder/file/spreadsheet key,
- * and prompt or configuration values under private-looking keys. A redacted
+ * and Docs/Sheets URLs, Sheets and Drive REST API URLs that name a document,
+ * LinkedIn profile links, Drive-like ids next to a folder/file/spreadsheet key,
+ * and prompt or configuration values under private-looking keys. Contact data
+ * (emails, phone numbers) is masked by {@link redactContactData} where asked. A redacted
  * value names only the kind of data (`[private:chatgpt-conversation]`), never
  * a hash or a part of the identifier.
  */
@@ -23,9 +25,12 @@ export type PrivateKind =
   | 'google-spreadsheet'
   | 'google-presentation'
   | 'google-docs-url'
-  | 'drive-id';
+  | 'drive-id'
+  | 'linkedin-profile'
+  | 'sheets-api'
+  | 'drive-api';
 
-const HOST_RE = String.raw`(?:chatgpt\.com|chat\.openai\.com|perplexity\.ai|gemini\.google\.com|drive\.google\.com|docs\.google\.com)`;
+const HOST_RE = String.raw`(?:chatgpt\.com|chat\.openai\.com|perplexity\.ai|gemini\.google\.com|drive\.google\.com|docs\.google\.com|linkedin\.com|sheets\.googleapis\.com|googleapis\.com)`;
 /** A private-host URL, with or without scheme/subdomain; the path is optional (a bare origin is not private). */
 const PRIVATE_URL_RE = new RegExp(String.raw`(?:https?:\/\/)?(?:[a-z0-9-]+\.)*${HOST_RE}(?::\d+)?(\/[^\s"'<>\`)\]]*)?`, 'gi');
 /** A Drive-like id after a folder/file/spreadsheet key: `folderId=1AbC…`, `"registerSpreadsheetId": "…"`. */
@@ -56,6 +61,11 @@ export function classifyPrivateUrl(url: string): PrivateKind | undefined {
     if (has(/^\/(?:u\/\d+\/)?presentation\//)) return 'google-presentation';
     return 'google-docs-url';
   }
+  // Profile links only: company pages, jobs and bare origins are not personal data.
+  if (host === 'linkedin.com' || host.endsWith('.linkedin.com')) return has(/^\/(?:in|pub)\/[^/?#\s]/) ? 'linkedin-profile' : undefined;
+  // REST API URLs that name a document (#44 G4). Other googleapis.com paths (OAuth, userinfo) are kept.
+  if (host === 'sheets.googleapis.com') return has(/^\/v\d+\/spreadsheets\/[A-Za-z0-9_-]/) ? 'sheets-api' : undefined;
+  if (host === 'www.googleapis.com' || host === 'googleapis.com') return has(/^\/(?:upload\/)?drive\/v\d+\/files\/[A-Za-z0-9_-]/) ? 'drive-api' : undefined;
   return undefined;
 }
 
@@ -70,6 +80,30 @@ export function redactPrivate(text: string): string {
     return kind ? `[private:${kind}]${tail}` : match;
   });
   return out.replace(DRIVE_ID_RE, (_m: string, key: string, sep: string) => `${key}${sep}[private:drive-id]`);
+}
+
+/** An email address, optionally as a `mailto:` link. Shared with src/crm/redact.ts. */
+export const EMAIL_RE = /(?:mailto:)?[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+/** A phone-number-shaped run of digits. Shared with src/crm/redact.ts, which applies it as it is. */
+export const PHONE_RE = /(?:tel:)?\+?\d[\d\s().-]{5,}\d/g;
+
+/** Digit runs that look like a phone number but are dates, times, IP addresses or versions. */
+const NOT_A_PHONE = /^(?:\d{4}-\d{2}-\d{2}(?:[T\s].*)?|\d{1,2}:\d{2}(?::\d{2})?|\d+(?:\.\d+){1,3})$/;
+
+/**
+ * Masks emails as `[email]` and phone numbers as `[phone]` in free text
+ * (#44 G2). Used by the logger. Dates, times, IP addresses, version numbers
+ * and runs of fewer than 7 digits are kept, so diagnostics stay readable.
+ */
+export function redactContactData(text: string): string {
+  if (!text) return text;
+  return text.replace(EMAIL_RE, '[email]').replace(PHONE_RE, (m: string, at: number, all: string) => {
+    // Digits inside a word (an id, a token, a hash) are not a phone number.
+    if (/[A-Za-z0-9_-]/.test(all.charAt(at - 1)) || /[A-Za-z_]/.test(all.charAt(at + m.length))) return m;
+    const bare = m.replace(/^tel:/, '');
+    if (NOT_A_PHONE.test(bare.trim())) return m;
+    return (bare.match(/\d/g)?.length ?? 0) >= 7 ? '[phone]' : m;
+  });
 }
 
 /**
@@ -91,6 +125,8 @@ export interface RedactOptions {
   scrub?: (s: string) => string;
   /** Depth past which values are replaced by `[truncated]`. Default 8. */
   maxDepth?: number;
+  /** Also mask emails and phone numbers in every string ({@link redactContactData}). */
+  contactData?: boolean;
 }
 
 /**
@@ -102,7 +138,9 @@ export interface RedactOptions {
 export function redactValue<T>(value: T, opts: RedactOptions = {}): T {
   const maxDepth = opts.maxDepth ?? 8;
   const seen = new WeakSet<object>();
-  const str = (s: string) => (opts.scrub ? opts.scrub(redactPrivate(s)) : redactPrivate(s));
+  // Contact data last: secrets are scrubbed whole before their digits could read as a phone number.
+  const scrubbed = (s: string) => (opts.scrub ? opts.scrub(redactPrivate(s)) : redactPrivate(s));
+  const str = (s: string) => (opts.contactData ? redactContactData(scrubbed(s)) : scrubbed(s));
   const walk = (v: unknown, depth: number): unknown => {
     if (typeof v === 'string') return str(v);
     if (!v || typeof v !== 'object') return v;

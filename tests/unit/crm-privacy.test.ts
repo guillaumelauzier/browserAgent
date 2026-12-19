@@ -71,6 +71,54 @@ describe('LinkedIn manual-only guard (#75)', () => {
     // The scan itself catches the patterns it is meant to.
     for (const bad of ["window.open('https://www.linkedin.com/in/x')", 'chrome.tabs.create({ url: `https://www.linkedin.com/in/${slug}` })', "tabs.update(id, { url: 'https://fr.linkedin.com/in/x' })", "location.href = 'https://linkedin.com/in/x'"]) expect(bad).toMatch(OPENS_LINKEDIN);
   });
+
+  /**
+   * Owner decision 2026-12-19: LinkedIn is manual-only everywhere. URLs taken
+   * from data (table rows, CRM cells) never appear as literals, so the scan
+   * above cannot see them. These checks pin every place that navigates or
+   * opens a tab from code: a new one fails here until it has been reviewed
+   * for manual-only (LinkedIn) URLs and added below with its reason.
+   */
+  it('every code path that navigates or opens a tab is reviewed for LinkedIn (manual-only)', () => {
+    const walk = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(join(dir, e.name)) : /\.(ts|tsx)$/.test(e.name) ? [join(dir, e.name)] : []));
+    // A navigate/openTab action built with a URL value, or a direct tab/window opening call.
+    const NAVIGATES = /type:\s*'(?:navigate|openTab)',\s*url[,: }]|\btabs\s*\.\s*(?:create|update|duplicate)\s*\(|\bwindow\.open\s*\(|\blocation\s*\.\s*(?:assign|replace)\s*\(|\blocation(?:\.href)?\s*=(?!=)/;
+    const REVIEWED: Record<string, string> = {
+      'src/jobs/TableJobRunner.ts': 'Data-tab table jobs: LinkedIn rows are never navigated (guard asserted below and in tests/integration/table-jobs.test.ts)',
+      'src/browser/navigation/NavigationController.ts': 'browser layer executing an action already checked by SecurityPolicy',
+      'src/browser/tabs/TabManager.ts': 'browser layer executing an action already checked by SecurityPolicy',
+      'src/agent/tools/browserTools.ts': 'agent tool call, checked by SecurityPolicy and the approval gates',
+      'src/research/SourceVerifier.ts': 'research source check: opens the cited source in a background tab; reading LinkedIn is blocked by SecurityPolicy',
+      'src/ui/pages/ControlPage.tsx': 'the user types the URL and clicks Go / Open (user action)',
+      'src/ui/components/ResearchSessions.tsx': 'user click on a research conversation link',
+      'src/ui/components/research/AssignmentCard.tsx': 'user click on a research conversation link',
+      'src/ui/components/workflows/WorkflowForm.tsx': 'workflow editor: adds an empty navigate step for the user to fill in',
+      'src/workflows/form.ts': 'workflow editor default step with an empty URL',
+      'src/workflows/examples.ts': 'example workflows; the URL is a user-supplied input',
+    };
+    const found = [...walk(join(ROOT, 'src')), ...walk(join(ROOT, 'extension'))]
+      .filter((f) => NAVIGATES.test(readFileSync(f, 'utf8')))
+      .map((f) => f.slice(ROOT.length + 1).split('\\').join('/'))
+      .sort();
+    expect(found, 'A new code path navigates or opens a tab: make sure it never targets LinkedIn (manual-only), then list it here.').toEqual(Object.keys(REVIEWED).sort());
+
+    // The Data tab (job runner and its UI) has no other way to reach a tab or window.
+    const dataFiles = [...walk(join(ROOT, 'src/jobs')), ...walk(join(ROOT, 'src/ui/components/data')), join(ROOT, 'src/ui/pages/DataPage.tsx')];
+    for (const f of dataFiles) {
+      const src = readFileSync(f, 'utf8');
+      expect(src, f).not.toMatch(/chrome\.(tabs|scripting|windows|debugger|webNavigation)|\bwindow\.open\s*\(|type:\s*'(openTab|switchTab|back|forward|reload)'/);
+    }
+    // The runner's only navigation sits behind the manual-only check of the URL it would open.
+    const runner = readFileSync(join(ROOT, 'src/jobs/TableJobRunner.ts'), 'utf8');
+    const navigations = [...runner.matchAll(/type:\s*'navigate'/g)];
+    expect(navigations).toHaveLength(1);
+    expect(runner).toMatch(/const manualOnly = linkedIn !== undefined \|\| isManualOnlyDomain\(url\);/);
+    const before = runner.slice(Math.max(0, navigations[0]!.index! - 400), navigations[0]!.index!);
+    expect(before).toMatch(/if \(!manualOnly\) \{[^}]*$/);
+    // The row's LinkedIn link is a plain anchor the user clicks, never opened by code.
+    const card = readFileSync(join(ROOT, 'src/ui/components/data/JobCard.tsx'), 'utf8');
+    expect(card).toMatch(/<a href=\{m\.url\} target="_blank" rel="noopener noreferrer"/);
+  });
 });
 
 describe('redaction (#75)', () => {

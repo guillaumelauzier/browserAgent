@@ -29,6 +29,22 @@ Send only necessary task data to explicitly authorized providers and Google inte
 
 **Release gate.** A release is blocked while the private-data scan or the privacy tests fail, or when any private-data leak is known. If a real URL or ID is ever committed, treat it as exposed: remove it, rotate or replace the conversation/folder where possible, and report it privately (see [SECURITY.md](SECURITY.md)).
 
+## CRM, Google and other local data (#44)
+
+**Also private.** The CRM store (contacts, emails, phone numbers, LinkedIn profile links, the spreadsheet and sheet IDs; `chrome.storage.local`), the Google OAuth client ID (`chrome.storage.local`) and access token (`chrome.storage.session`, cleared when the browser closes), the model provider API key (`chrome.storage.local`), memory records, local tables, workflow runs and the audit log (IndexedDB). `PRIVATE_FIELD_INVENTORY` lists each one with its store.
+
+**Logs.** On top of the rules above, the logger masks LinkedIn profile links (`[private:linkedin-profile]`), Sheets and Drive REST API URLs that name a document (`[private:sheets-api]`, `[private:drive-api]`), emails (`[email]`) and phone numbers (`[phone]`). Dates, times, IP addresses and version numbers are kept.
+
+**Audit log and History.** The audit log stores private conversation, Drive, Docs, Sheets and LinkedIn profile addresses as `[private:<kind>]`, and Drive file IDs from report publishing as `[private:drive-id]`. The log itself enforces this on every write (`redactAuditEntry` in `src/security/audit/AuditLog.ts`), so a new writer cannot forget it. Approval prompts and the live timeline still show the real address, because the owner approves the real target; only what is stored and shown in History is masked.
+
+**Errors in the panel.** Every error the side panel receives has private URLs and secrets masked in its message and details (`src/shared/privacy/panelError.ts`). CRM errors are also masked for contact data before that step.
+
+**Exports.** Every local download (memory JSON, local table CSV, workflow run JSON; the CRM CSV once wired) first shows this warning and starts only after **Download**: "This file contains private data stored only in this browser. Anyone with the file can read it. Keep it out of shared folders, email and GitHub." The extension's own export names (`crm-captures*.csv`, `memory-*.json`, `workflow-run-*.json`, `bia-*.csv`) and packaging keys (`*.pem`, `*.crx`) are git-ignored in case one is saved inside a clone. Settings → Memory states that local storage is not protection against a compromised device.
+
+**Scanners and CI artifacts.** Both scanners also flag LinkedIn profile URLs with a generated suffix, Google OAuth client IDs, Sheets API URLs that name a spreadsheet and `chrome-extension://` origins with a real-looking ID. Values with a synthetic marker (`Example`, `Synthetic`, `0000`, `fake`, …) stay exempt. In CI, Playwright results are privacy-scanned before the failure upload, and they are not uploaded if the scan finds anything (the repository is public, so its artifacts are public).
+
+**Not yet available.** The registry backup and restore (`exportRegistryBackup`/`importRegistryBackup`) have no button in the panel yet, so `BACKUP_WARNING` is not shown anywhere.
+
 ## Verification
 Test import/export, logs, crash recovery, rollover, cross-project access and CI artifacts using synthetic data. Block release on private-data leakage. See [security policy](SECURITY.md), [architecture](docs/SECURITY.md) and #43–#44. Report vulnerabilities privately.
 

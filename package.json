@@ -26,6 +26,7 @@
     "scan:private": "node scripts/scan-private-data.mjs",
     "audit:repo-security": "node scripts/audit-repo-security.mjs",
     "test:smoke:live": "vitest run -c vitest.live.config.ts",
+    "smoke:preflight": "node scripts/live/smoke-preflight.mjs",
     "check:privacy": "node scripts/privacy-scan.mjs",
     "check:docs": "node scripts/check-docs.mjs",
     "check:inventory": "node scripts/component-inventory.mjs --check",

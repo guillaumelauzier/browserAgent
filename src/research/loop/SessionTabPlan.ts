@@ -16,7 +16,7 @@ export interface SessionTabPreferences {
   reuseExistingTabs: boolean;
   /** Put the tabs the extension opens for a project into one tab group. */
   groupByProject: boolean;
-  /** After a restart or a closed tab, reopen sessions that had a tab (bounded, never above the confirmation threshold). */
+  /** When the browser starts, reopen sessions that had a tab and lost it (bounded: a batch above the confirmation threshold waits for the owner). A closed tab is not reopened before then. */
   restoreMissingTabs: boolean;
   /** New tabs do not take focus. */
   openInBackground: boolean;
@@ -152,7 +152,42 @@ export interface SessionTabLimits {
   confirmAbove: number;
 }
 
-export const DEFAULT_SESSION_TAB_LIMITS: Readonly<SessionTabLimits> = Object.freeze({ maxPerBatch: 30, confirmAbove: 6 });
+/**
+ * Owner decision (2026-12-19): a standard 1 coordinator + 4 Perplexity + 4
+ * Gemini project (9 tabs) opens without a confirmation; a batch above 12 new
+ * tabs still waits for the owner. The one place this threshold is set.
+ */
+export const SESSION_TAB_CONFIRM_ABOVE = 12;
+
+export const DEFAULT_SESSION_TAB_LIMITS: Readonly<SessionTabLimits> = Object.freeze({ maxPerBatch: 30, confirmAbove: SESSION_TAB_CONFIRM_ABOVE });
+
+/** Longest tab-group title, in characters (the ellipsis included). */
+export const MAX_GROUP_TITLE = 40;
+/** Title used when a project name is empty or holds nothing safe to show. */
+export const DEFAULT_GROUP_TITLE = 'Research';
+
+/** Words that look like a URL, a host, an e-mail address or a long opaque ID (a Drive/Sheets ID, a token). */
+const UNSAFE_WORD = /^(?:[a-z][a-z0-9+.-]*:\S+|www\.\S*|\S*\/\S*|\S+@\S+|\S+\.(?:com|net|org|io|ai|app|dev|google|test|example)\b\S*|(?=[A-Za-z0-9_-]*[0-9_-])[A-Za-z0-9_-]{20,})$/i;
+
+/**
+ * The tab-group title for a project (#66): its display name, never a URL or a
+ * private ID. Control and bidi characters are removed, whitespace collapsed,
+ * every word that looks like a URL, host, e-mail address or opaque ID dropped,
+ * and the rest cut to {@link MAX_GROUP_TITLE} characters. Pure.
+ */
+export function sessionGroupTitle(name: unknown): string {
+  if (typeof name !== 'string') return DEFAULT_GROUP_TITLE;
+  const words = name
+    .normalize('NFC')
+    // eslint-disable-next-line no-control-regex
+    .replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]/g, ' ')
+    .split(/\s+/)
+    .filter((w) => w && !UNSAFE_WORD.test(w));
+  const text = words.join(' ').trim();
+  if (!text) return DEFAULT_GROUP_TITLE;
+  const chars = [...text];
+  return chars.length <= MAX_GROUP_TITLE ? text : `${chars.slice(0, MAX_GROUP_TITLE - 1).join('').trimEnd()}…`;
+}
 
 export type SessionTabAction =
   | { kind: 'reuse'; projectId: string; sessionId: string; tabId: number; focus?: boolean }
@@ -186,7 +221,7 @@ export interface OpenSessionsPlan {
   newTabs: number;
   /** The owner must confirm the preview before anything is opened. */
   requiresConfirmation: boolean;
-  /** Project id → name, for the projects whose new tabs are grouped. */
+  /** Project id → tab-group title ({@link sessionGroupTitle}), for the projects whose new tabs are grouped. */
   groups: Record<string, string>;
   /** For the owner, when the plan is ok but some session was held back (a coordinator rollover). Never a URL. */
   notice?: string;
@@ -374,7 +409,7 @@ export function planOpenSessions(input: OpenSessionsInput): OpenSessionsPlan {
       row.action = 'open';
       newTabs++;
       const group = prefs.groupByProject ? p.id : undefined;
-      if (group) groups[p.id] = p.name;
+      if (group) groups[p.id] = sessionGroupTitle(p.name);
       actions.push({ kind: 'open', projectId: p.id, sessionId: s.sessionId, url: checked.url, active: wantFocus, ...(group && { group }) });
       if (wantFocus) focused = true;
     }

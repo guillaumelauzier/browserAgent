@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
-import { buildDefine, buildInfo, outDirFor, pkg, root } from './vite.shared.ts';
+import { buildInfoDefine, currentBuildInfo, outDirFor, pkg, root } from './vite.shared.ts';
 import { bundledNotices } from './scripts/sbom.mjs';
 
 /**
@@ -18,7 +18,8 @@ function manifestPlugin(mode: string): Plugin {
       const manifest = JSON.parse(readFileSync(resolve(root, 'extension/manifest.json'), 'utf8')) as Record<string, unknown>;
       manifest.version = pkg.version;
       // #144: chrome://extensions shows version_name, so the owner can see which commit Chrome loaded.
-      manifest.version_name = `${pkg.version} (${buildInfo.commit}${buildInfo.modified ? ', modified' : ''})`;
+      const b = currentBuildInfo();
+      manifest.version_name = `${pkg.version} (${b.commit === 'unknown' ? 'unknown' : b.commit.slice(0, 12)}${b.dirty ? ', modified' : ''})`;
       // Optional: a "Chrome extension" OAuth client for chrome.identity.getAuthToken. Without it, the
       // user enters a web client ID in Settings and sign-in uses launchWebAuthFlow. Never a secret.
       const clientId = process.env.BIA_GOOGLE_CLIENT_ID;
@@ -81,8 +82,8 @@ export default defineConfig(({ mode }) => ({
   root: resolve(root, 'extension'),
   publicDir: resolve(root, 'extension/public'),
   base: '/',
+  define: buildInfoDefine(),
   plugins: [react(), manifestPlugin(mode), noticesPlugin(), ocrAssetsPlugin()],
-  define: buildDefine,
   resolve: { alias: { '@': resolve(root, 'src') } },
   build: {
     outDir: outDirFor(mode),

@@ -64,6 +64,16 @@ export const PRIVATE_FIELD_INVENTORY: readonly PrivateFieldEntry[] = [
   { path: 'LoopProject.coordinatorRollover.{oldUrl,newUrl,handoff}', store: 'IndexedDB loopProjects', what: 'Unlinked loop rollover intent: coordinator URLs and the handoff text' },
   { path: 'ChatTurn.{url,text,reply}', store: 'IndexedDB loopTurns', what: 'Prompts sent and replies received (research history)' },
   { path: 'LoopAssignment (prompt, publication report, Drive file IDs)', store: 'IndexedDB loopAssignments', what: 'Research history' },
+  // Outside orchestration (#44 G12): the same rules apply to every private value the extension keeps.
+  { path: 'CrmState.{queue,captures,inputs} (contacts, emails, phones, LinkedIn profile links)', store: 'chrome.storage.local crm', what: 'CRM contact data (#70/#75)' },
+  { path: 'CrmState.config and sync jobs (spreadsheet ID, sheet ID, sheet intents)', store: 'chrome.storage.local crm', what: 'CRM spreadsheet reference' },
+  { path: 'google.clientId', store: 'chrome.storage.local', what: 'Google OAuth client ID the owner entered' },
+  { path: 'Google access token (and google.grant)', store: 'chrome.storage.session', what: 'OAuth access token, cleared when the browser closes' },
+  { path: 'provider.apiKey', store: 'chrome.storage.local', what: 'Model provider API key (shown only as a 4-character hint)' },
+  { path: 'Memory records (content, provenance)', store: 'IndexedDB browser-intelligence-agent-memory', what: 'Per-site notes from completed tasks' },
+  { path: 'Local tables (rows)', store: 'IndexedDB tables', what: 'Imported CSV data' },
+  { path: 'Workflow runs and checkpoints (inputs, step results)', store: 'IndexedDB checkpoints', what: 'Workflow run history' },
+  { path: 'AuditEntry.{action,targetSummary,origin}', store: 'IndexedDB audit', what: 'Action history (private addresses masked on write)' },
 ];
 
 /** Where private fields must never go. Tests and the CI scan cover each one. */

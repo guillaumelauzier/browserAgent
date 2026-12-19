@@ -169,6 +169,9 @@ describe('Sheets sync (#73, #76)', () => {
     const r = await svc.run(job.id);
     expect(r.status).toBe('blocked');
     expect(r.blockedReason).toMatch(/Nothing was written/);
+    // A CRM sync cannot resume past a column change: the remedy is a new preview, not Resume.
+    expect(r.blockedReason).toMatch(/Preview again\.$/);
+    expect(r.blockedReason).not.toMatch(/Resume/);
     expect(JSON.stringify(sheet.cells)).toBe(before);
     expect(sheet.log.some((l) => l.startsWith('write') || l.startsWith('format'))).toBe(false);
     expect(audit.at(-1)).toMatchObject({ outcome: 'blocked' });
@@ -188,6 +191,24 @@ describe('Sheets sync (#73, #76)', () => {
     expect(sheet.cell(2, col('Business email')).value).toBe('');
     expect(r.results.find((x) => x.contactId === 'crm:c-003')).toMatchObject({ result: 'verified' });
     expect(sheet.cell(4, col('Review status')).value).toBe('Profile unavailable (confirmed)');
+  });
+
+  it('rows sorted between the preview and the write are conflicts: nothing is written to the row now at the old position', async () => {
+    const { svc, sheet, init } = setup();
+    await init();
+    await captureAda(svc);
+    await svc.review('crm:c-003', 'profile_unavailable');
+    const job = await svc.preview();
+    await svc.approve(job.id, approveAll(job), true);
+    // The owner sorts the data rows (Z→A by CRM ID) after the preview.
+    const [header, ...data] = sheet.cells;
+    sheet.cells = [header!, ...data.reverse()];
+    const before = JSON.stringify(sheet.cells);
+    const r = await svc.run(job.id);
+    expect(r.results.find((x) => x.contactId === 'crm:c-001')).toMatchObject({ result: 'conflict' });
+    expect(r.results.find((x) => x.contactId === 'crm:c-003')).toMatchObject({ result: 'conflict' });
+    expect(JSON.stringify(sheet.cells)).toBe(before);
+    expect(sheet.log.some((l) => l.startsWith('write') || l.startsWith('format'))).toBe(false);
   });
 
   it('denied permission: nothing written, blocked, audited as failure', async () => {

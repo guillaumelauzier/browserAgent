@@ -222,14 +222,16 @@ describe('TableJobRunner (agent mode)', () => {
     expect(job.rows[2]).toMatchObject({ outcome: 'error', note: expect.stringMatching(/could not be confirmed/) });
   });
 
-  it('handles LinkedIn rows manually: opens the profile, never runs the agent on it', async () => {
+  it('handles LinkedIn rows manually: never opens the profile, never runs the agent on it', async () => {
     const s = await setup([['Company', 'Email', 'Profile'], ['Acme', '', 'https://www.linkedin.com/in/someone'], ['Beta', '', '']], { settings: { executionMode: 'autonomous' } });
     const job0 = await s.runner.create(cfg({ urlColumn: 3 }));
     await s.settle();
     let job = await s.runner.get(job0.id);
     expect(job.status).toBe('awaiting_user');
+    // The URL is kept only so the side panel can show it as a link the user clicks.
     expect(job.current?.manual).toMatchObject({ reason: 'linkedin', row: 2, url: 'https://www.linkedin.com/in/someone' });
-    expect(s.actions).toEqual([{ type: 'navigate', url: 'https://www.linkedin.com/in/someone' }]);
+    expect(job.current?.manual?.openError).toBeUndefined();
+    expect(s.actions).toEqual([]);
     expect(s.model.actorCalls).toBe(0);
 
     await s.runner.submitManual(job.id, { values: { email: 'typed@acme.test', company: 'ignored' } });
@@ -470,5 +472,92 @@ describe('TableJobRunner (column changes before writes, #14)', () => {
     await expect(s.runner.remapColumns(job0.id, { nope: 1 })).rejects.toThrow(/Unknown column binding/);
     await expect(s.runner.remapColumns(job0.id, { 'var:company': 2 })).rejects.toThrow(/same column/);
     await expect(s.runner.remapColumns(job0.id, { 'var:email': 0 })).rejects.toThrow(/Invalid column/);
+  });
+});
+
+/**
+ * Runtime guard (owner decision 2026-12-19): LinkedIn is manual-only everywhere.
+ * The runner's browser access goes through `executeAction`; here it is backed by
+ * a fake tabs API that records every tab call, so any navigation, tab opening or
+ * focusing caused by a LinkedIn row would show up.
+ */
+describe('TableJobRunner: LinkedIn rows are never navigated (manual-only)', () => {
+  const PROFILE = 'https://www.linkedin.com/in/synthetic-example-0000';
+
+  function fakeTabs() {
+    const calls: { op: 'create' | 'update' | 'navigate' | 'focus' | 'script'; url?: string }[] = [];
+    const executeAction = async (a: BrowserAction) => {
+      if (a.type === 'navigate') calls.push({ op: 'navigate', url: a.url });
+      else if (a.type === 'openTab') calls.push({ op: 'create', url: a.url });
+      else if (a.type === 'switchTab') calls.push({ op: 'focus' });
+      else if (['back', 'forward', 'reload'].includes(a.type)) calls.push({ op: 'update' });
+      else calls.push({ op: 'script' });
+      return ok(a);
+    };
+    return { calls, executeAction };
+  }
+
+  async function runWith(rows: string[][], config: Partial<JobConfig>) {
+    const tables = new MemoryLocalTables();
+    const t = { id: 'tbl1', name: 'Leads', rows, createdAt: 0, updatedAt: 0 };
+    await tables.put(t);
+    const table = new LocalTable(tables, t);
+    const settings = mergeSettings(DEFAULT_SETTINGS, { executionMode: 'autonomous' });
+    const tabs = fakeTabs();
+    const jobRepo = new MemoryJobRepository();
+    const tasks = {
+      startPrepared: async () => {
+        throw new Error('the agent must not run on a LinkedIn row');
+      },
+    };
+    const runner = new TableJobRunner({
+      repo: jobRepo,
+      openSource: async () => table,
+      tasks: tasks as unknown as ConstructorParameters<typeof TableJobRunner>[0]['tasks'],
+      executeAction: tabs.executeAction,
+      getSettings: async () => settings,
+      audit: async () => undefined,
+      emit: () => undefined,
+    });
+    const job = await runner.create(cfg({ mode: 'manual', ...config }));
+    for (let i = 0; i < 20; i++) {
+      await runner.idle();
+      await new Promise((res) => setTimeout(res, 0));
+    }
+    return { runner, job: await runner.get(job.id), tabs, cells: async () => (await tables.get('tbl1'))!.rows };
+  }
+
+  it.each([
+    ['page column', [['Company', 'Email', 'Profile'], ['Synthetic Co', '', PROFILE]], { urlColumn: 3 }],
+    ['scheme-less page column', [['Company', 'Email', 'Profile'], ['Synthetic Co', '', 'linkedin.com/in/synthetic-example-0000']], { urlColumn: 3 }],
+    ['regional subdomain', [['Company', 'Email', 'Profile'], ['Synthetic Co', '', 'https://fr.linkedin.com/in/synthetic-example-0000']], { urlColumn: 3 }],
+    ['input column', [['Company', 'Email'], [PROFILE, '']], {}],
+  ] as const)('%s: no tab is created, updated, navigated, focused or scripted; the row waits for the user', async (_name, rows, config) => {
+    const s = await runWith(rows.map((r) => [...r]), config);
+    expect(s.tabs.calls).toEqual([]);
+    expect(s.job.status).toBe('awaiting_user');
+    expect(s.job.current?.manual?.reason).toBe('linkedin');
+    expect(s.job.current?.manual?.url).toMatch(/^https:\/\/([a-z]+\.)?linkedin\.com\/in\/synthetic-example-0000$/);
+    expect(s.job.log.at(-1)?.text).toMatch(/not opened automatically/);
+
+    // The user types the values: the row is written and marked manual, still without any tab call.
+    await s.runner.submitManual(s.job.id, { values: { email: 'synthetic@example.test' } });
+    await s.runner.idle();
+    const done = await s.runner.get(s.job.id);
+    expect(done.rows[2]).toMatchObject({ outcome: 'manual' });
+    expect((await s.cells())[1]).toContain('synthetic@example.test');
+    expect(s.tabs.calls).toEqual([]);
+  });
+
+  it('non-LinkedIn rows keep opening the page in the working tab', async () => {
+    const s = await runWith([['Company', 'Email', 'Page'], ['Synthetic Co', '', 'https://example.test/contact']], { urlColumn: 3 });
+    expect(s.tabs.calls).toEqual([{ op: 'navigate', url: 'https://example.test/contact' }]);
+    expect(s.job.current?.manual?.reason).toBe('manual_mode');
+  });
+
+  it('a look-alike host is not treated as LinkedIn', async () => {
+    const s = await runWith([['Company', 'Email', 'Page'], ['Synthetic Co', '', 'https://linkedin.com.example.test/in/x']], { urlColumn: 3 });
+    expect(s.tabs.calls).toEqual([{ op: 'navigate', url: 'https://linkedin.com.example.test/in/x' }]);
+    expect(s.job.current?.manual?.reason).toBe('manual_mode');
   });
 });

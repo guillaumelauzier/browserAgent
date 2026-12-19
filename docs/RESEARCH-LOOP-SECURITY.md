@@ -26,7 +26,7 @@ Review baseline: main `3fe889d`. The controls below are verified by tests; the f
 ## Privacy
 
 * No cookies or passwords. The manifest has no `cookies` permission, and the loop reads no credentials from pages. Typing into password fields is blocked by the global policy.
-* Private conversation URLs, master prompts and Drive ids stay in local IndexedDB (`loopProjects`, `loopTurns`). They are not sent anywhere except to the platform the owner configured. They are kept out of the audit log and the console (see above). Local-only configuration and export rules are tracked in #44/#47.
+* Private conversation URLs, master prompts and Drive ids stay in local IndexedDB (`loopProjects`, `loopTurns`). They are not sent anywhere except to the platform the owner configured. They are kept out of the audit log and the console (see above). Local-only configuration, export warnings and audit redaction are described in [PRIVACY.md](../PRIVACY.md) (#44).
 * No public share links. The loop never calls any Drive write or permissions API. Documents are linked by their `webViewLink` (`docs.google.com` / `drive.google.com`) and keep whatever sharing the agent's own account gave them.
 
 ## Adversarial fixtures

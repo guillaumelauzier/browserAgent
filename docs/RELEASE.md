@@ -7,6 +7,7 @@ Status: process and dry-run tooling implemented (#51); no version has been publi
 - MAJOR: incompatible change to stored data without migration, removed features, or new install-time permissions. MINOR: new features, new optional permissions, schema migrations. PATCH: fixes only, no permission or schema change.
 - Chrome manifest versions accept only dot-separated integers, so release versions carry no pre-release or build suffix. Use the manifest `version_name` for a human label if one is ever needed. `release:dry-run` rejects other formats.
 - `package.json` is the single source of the version. `extension/manifest.json` keeps the `0.0.0` placeholder; the build (`vite.config.ts`) writes `package.json`'s version into `dist/manifest.json`. The dry run fails if the source manifest has any other value or the built manifest differs from `package.json`.
+- Build identification (Session 03 items 18–19; part of #46, #76): the build embeds the version, the commit SHA (with `-dirty` when tracked files had uncommitted changes) and a build date taken from `SOURCE_DATE_EPOCH` or the commit time, never the clock (`scripts/build-info.mjs` → `src/shared/buildInfo.ts`). **Settings → About this build** shows them next to the manifest version Chrome loaded, so a running build can be traced to its commit. Two builds of one clean commit embed identical values. A build without git shows `unknown`. `npm run check:manifest` also fails when the source manifest is neither `0.0.0` nor package.json's version, or (with `--dist`) when the built manifest's version differs from package.json.
 - Any new install-time permission or host permission is at least a MINOR bump, must be justified in [CHROME-WEB-STORE.md](CHROME-WEB-STORE.md) (enforced by `check:manifest`) and triggers a user-visible re-consent in Chrome.
 
 ## Changelog
@@ -43,7 +44,7 @@ This installs an unpublished build for testing; it is not a release.
 2. Unzip it into a new empty directory (Chrome cannot load a zip directly). Keep the directory: Chrome loads the extension from it on every start.
 3. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select that directory (the one that contains `manifest.json`). To load straight from a source checkout, select `dist/` after `npm run build` instead.
 4. Pin the extension and open the side panel. Grant site access only when asked, then follow [FIRST-RUN.md](FIRST-RUN.md).
-5. To update, replace the directory's contents with the new package and select **Reload** on the extension card. Stored data stays in the browser profile. To remove the extension and its data, select **Remove**.
+5. To update, replace the directory's contents with the new package and select **Reload** on the extension card. Stored data stays in the browser profile under the extension ID, which for an unpacked extension depends on the directory path: keep the same directory. To remove the extension and its data, select **Remove**. For a source checkout, follow [UPDATING.md](UPDATING.md) (Terminal steps, backup, rollback and what survives).
 
 Do not install `dist-e2e/` (`npm run build:e2e`): it is a test build with extra host permissions and a different name, and the package audit rejects it.
 
@@ -54,13 +55,14 @@ Do not install `dist-e2e/` (`npm run build:e2e`): it is a test build with extra 
 
 ## Rollback
 - Chrome Web Store does not install older versions over newer ones. To roll back, rebuild the last good tag with a **higher** PATCH version (for example 1.2.1 containing 1.2.0's code) and submit it; keep the bad version's evidence.
-- If data migrations ran, the rollback build must read the newer stored data or include a down-migration; otherwise prefer a forward fix. Storage schema changes must document this before release.
+- If data migrations ran, the rollback build must read the newer stored data or include a down-migration; otherwise prefer a forward fix. Storage schema changes must document this before release. Today no store has a down-migration: a build with a lower IndexedDB `DB_VERSION` than the stored one cannot open the database (see [UPDATING.md](UPDATING.md#rollback) for local rollbacks).
 - If the published build leaks data or misbehaves, the owner can unpublish or pause rollout in the developer dashboard; record the incident and rotate any exposed credentials.
 
 ## Release checklist
 - [ ] Release issue opened with candidate SHA; all PRs merged through branch protection.
 - [ ] CI green on the candidate SHA (typecheck, unit/integration, build, privacy, docs, SBOM, manifest audit, release dry run, Chromium E2E).
 - [ ] `package.json` version bumped; CHANGELOG entry dated; source manifest still `0.0.0`.
+- [ ] The candidate build, loaded unpacked, shows the candidate SHA without `-dirty` in **Settings → About this build**.
 - [ ] `npm run check:sbom` passed; license review in [SUPPLY-CHAIN.md](SUPPLY-CHAIN.md) updated; `THIRD_PARTY_NOTICES.txt` present in the package (the build emits it and fails when a bundled dependency has no license text).
 - [ ] `npm run check:privacy -- --dist dist` passed on the exact package; no private data in screenshots or listing.
 - [ ] `npm run release:dry-run -- --out release-out` reports evidence complete; digests recorded; independent rebuild matches.

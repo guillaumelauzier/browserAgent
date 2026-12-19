@@ -5,6 +5,7 @@ import type { Settings } from '../shared/types/settings';
 import { createLogger } from '../shared/logging/logger';
 import { newId } from '../shared/util/id';
 import { normalizeNavigableUrl } from '../shared/util/url';
+import { isManualOnlyDomain } from '../security/policy/SecurityPolicy';
 import type { Plan, TaskRecord, TaskSpec } from '../agent/types';
 import { outlinePlan } from '../agent/planner/TaskPlanner';
 import { detectHeaderRow, variableNames } from '../integrations/table/header';
@@ -67,8 +68,10 @@ export interface JobRunnerDeps {
  * - before writing, the header row is re-read and compared with the job's
  *   column snapshot; if a used column was inserted, moved, renamed or removed
  *   the job pauses without writing until the user confirms a new mapping;
- * - LinkedIn rows are always manual: the page is opened and the user types
- *   the values (no automated reading of profiles);
+ * - LinkedIn rows are always manual and never automated (owner decision
+ *   2026-12-19, docs/SECURITY.md): the runner does not navigate, open, focus
+ *   or script a tab for them. The row waits with a link the user clicks
+ *   themselves, then the user types the values;
  * - after an interruption the job is paused, never resumed by itself.
  */
 export class TableJobRunner {
@@ -540,21 +543,26 @@ export class TableJobRunner {
     const cfg = job.config;
     const rawUrl = linkedIn ?? (cfg.urlColumn ? values[cfg.urlColumn - 1] : undefined);
     const url = rawUrl ? normalizeNavigableUrl(rawUrl) ?? undefined : undefined;
+    // Manual-only (LinkedIn) is decided on the URL that would be opened, whatever column it came from.
+    const manualOnly = linkedIn !== undefined || isManualOnlyDomain(url);
     const entry: ManualEntry = {
       row,
-      reason: linkedIn !== undefined ? 'linkedin' : 'manual_mode',
+      reason: manualOnly ? 'linkedin' : 'manual_mode',
       inputs: inputColumns(cfg.columns).map((c) => ({ header: c.header, value: inputs[c.variable] ?? '' })),
       fields: outputColumns(cfg.columns).map((c) => ({ variable: c.variable, header: c.header, current: values[c.index - 1] ?? '' })),
     };
     if (url) {
       entry.url = url;
-      // Opening the page is the only automated step; reading it is left to the user.
-      const res = await this.d.executeAction({ type: 'navigate', url, ...(cfg.tabId !== undefined && { tabId: cfg.tabId }) });
-      if (!res.success) entry.openError = res.error?.message ?? 'Could not open the page.';
+      if (!manualOnly) {
+        // Opening a non-LinkedIn page is the only automated step; reading it is left to the user.
+        const res = await this.d.executeAction({ type: 'navigate', url, ...(cfg.tabId !== undefined && { tabId: cfg.tabId }) });
+        if (!res.success) entry.openError = res.error?.message ?? 'Could not open the page.';
+      }
+      // LinkedIn: no navigation, tab or script. The side panel shows `url` as a link the user clicks themselves.
     }
     job.current = { row, manual: entry };
     job.status = 'awaiting_user';
-    this.addLog(job, linkedIn !== undefined ? 'LinkedIn row: opened the profile; waiting for you to enter the values.' : 'Waiting for you to enter the values.', row);
+    this.addLog(job, manualOnly ? 'LinkedIn row: not opened automatically (manual-only). Open the profile link yourself, then enter the values.' : 'Waiting for you to enter the values.', row);
   }
 
   /** Applies a task's final state to the job (row result, or mirrored waiting/paused state). */
@@ -701,6 +709,8 @@ export class TableJobRunner {
 
   private linkedInUrl(cfg: JobConfig, values: string[]): string | undefined {
     if (cfg.urlColumn && isLinkedInUrl(values[cfg.urlColumn - 1] ?? '')) return values[cfg.urlColumn - 1]!.trim();
+    // A scheme-less page cell (`linkedin.com/in/…`) would be opened as https: it is LinkedIn too.
+    if (cfg.urlColumn && isManualOnlyDomain(normalizeNavigableUrl(values[cfg.urlColumn - 1] ?? '') ?? undefined)) return values[cfg.urlColumn - 1]!.trim();
     for (const c of inputColumns(cfg.columns)) {
       const v = values[c.index - 1] ?? '';
       if (isLinkedInUrl(v)) return v.trim();

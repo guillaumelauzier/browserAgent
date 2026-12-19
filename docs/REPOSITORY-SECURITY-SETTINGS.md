@@ -1,6 +1,6 @@
 # Repository security settings inventory
 
-Issue #46. A **read-only** inventory of the GitHub repository's security settings for `guillaumelauzier/browserAgent`. No setting was changed: every observation below comes from a `GET` request. Administrative changes require the owner's approval and are listed as proposals, not applied. Protection is never disabled.
+Issue #46. A **read-only** inventory of the GitHub repository's security settings for `guillaumelauzier/browserAgent`, plus an [owner runbook](#owner-runbook-applying-the-hardening-46) for applying the proposals. No setting was changed by an agent: every observation below comes from a `GET` request. Administrative changes require the owner's approval and are listed as proposals, not applied. Protection is never disabled.
 
 ## How it was gathered
 
@@ -129,6 +129,74 @@ Proposal 1 above in concrete form. It is not applied: only the owner can change 
 ### CI versus independent execution
 
 CI evidence is not live certification. The `checks` and `e2e` jobs run against mocks, fakes and local fixture servers only (no job reads a secret, `tests/unit/ci-workflow.test.ts`). Real-provider, Google OAuth, Drive and Sheets behaviour is verified only by an owner-run, opt-in session (`npm run test:smoke:live`, #5; live Sheets for #76), recorded separately in [REAL-SERVICE-CERTIFICATION.md](REAL-SERVICE-CERTIFICATION.md). The [component inventory](COMPONENT-INVENTORY.md) marks those components NEEDS VERIFICATION until such a run is recorded.
+
+## Re-audit 2026-12-19 (main 6b69b6d)
+
+Session 03 re-ran the audit read-only (`npm run audit:repo-security`, then `scripts/admin/repo-security.sh` in its default dry-run mode) against `main` at `6b69b6dbf11e8be800d545cdf84ad9675ef506c5`. Every request was a `GET`, and no setting was changed. The results are the same as in the earlier re-audit:
+
+| Endpoint (`repos/{repo}/…`, GET) | HTTP | Observed |
+|---|---|---|
+| *(repository)* | 200 | public, default branch `main`; secret scanning and push protection **enabled**; non-provider patterns, validity checks and Dependabot security updates disabled; `delete_branch_on_merge = false` |
+| `rulesets`, `rulesets?includes_parents=true` | 200 | empty list |
+| `rules/branches/main` | 200 | empty list |
+| `branches/main/protection`, `branches/main/protection/required_status_checks` | 404 | "Branch not protected" |
+| `branches/main` | 200 | `protected = false`, required checks `enforcement_level = off` |
+| `vulnerability-alerts` | 403 | refused by this session's network proxy (true state unknown) |
+| `automated-security-fixes` | 403 | refused by the proxy |
+| `dependabot/alerts?per_page=1` | 403 | "Dependabot alerts are disabled for this repository." |
+| `code-scanning/default-setup` | 200 | `state = not-configured`; languages detected: actions, javascript, javascript-typescript, typescript |
+| `code-scanning/alerts?per_page=1` | 403 | "Resource not accessible by integration" |
+| `secret-scanning/alerts?per_page=1` | 403 | refused by the proxy |
+| `private-vulnerability-reporting` | 200 | `enabled = false` |
+| `actions/permissions`, `actions/permissions/workflow`, `actions/permissions/selected-actions`, `actions/permissions/access` | 403 | refused by the proxy ("Access to this GitHub Actions path is not permitted") |
+| `environments` | 403 | refused by the proxy |
+| `releases?per_page=5` | 200 | no releases |
+| `immutable-releases` | 200 | `enabled = false`, `enforced_by_owner = false` |
+| `commits/6b69b6d…/check-runs` | 200 | check runs **`checks`** and **`e2e`**, app `github-actions` (id 15368), both `success` |
+
+The required status checks in the ruleset below use exactly these names and this app id.
+
+## Owner runbook: applying the hardening (#46)
+
+Only the owner can change these settings: agents do not run `--apply`. [`scripts/admin/repo-security.sh`](../scripts/admin/repo-security.sh) runs on macOS with the system bash 3.2 and BSD tools, and uses your own `gh` login. The exact requests and bodies come from [`scripts/admin/repo-security-plan.mjs`](../scripts/admin/repo-security-plan.mjs), which is unit-tested in `tests/unit/repo-security-plan.test.ts`. Those tests also run the shell script against a stub `gh` and check that a dry run, `--verify` and an unconfirmed `--apply` send only `GET`s.
+
+```zsh
+brew install gh                         # once, if needed
+gh auth login                           # your own account (repository admin)
+cd ~/path/to/browserAgent && git pull   # your local clone, on main
+
+scripts/admin/repo-security.sh          # 1. dry run: current state and the exact request per change; changes nothing
+scripts/admin/repo-security.sh --apply  # 2. asks "Apply <change>? [y/N]" for each change that is not already in place
+scripts/admin/repo-security.sh --verify # 3. re-reads everything and prints a PASS/FAIL table; exit 1 if anything is not in place
+```
+
+- **Choosing changes.** `--only <change-id>` limits any mode to one change, for example `--apply --only ruleset-main`.
+- **Idempotent.** Each change is read first and skipped when it already passes. The ruleset is found again by its name (`main-protection (bia #46)`) and updated with `PUT` instead of being created twice. If you create it in the browser instead, use exactly that name so that `--verify` finds it.
+- **Applying.** `--apply` needs a terminal for the confirmation. Without one (piped, or run from another tool) it applies nothing. A request that fails is reported, and the script moves on to the next change.
+- **Evidence.** Paste the `--verify` table on #46. It holds no secrets.
+
+| Change id | Proposal | Request (`repos/{repo}/…`) | Browser click path (Settings) |
+|---|---|---|---|
+| `ruleset-main` | 1 | `POST rulesets` (or `PUT rulesets/{id}`): target `~DEFAULT_BRANCH`; rules `deletion`, `non_fast_forward`, `pull_request` (0 approvals, dismiss stale approvals, conversation resolution required), `required_status_checks` (`checks`, `e2e` from GitHub Actions, branch must be up to date); bypass: repository admin role only | Rules → Rulesets → New ruleset → New branch ruleset. Name `main-protection (bia #46)`, Enforcement Active. Bypass list → Repository admin. Target branches → Include default branch. Rules: Restrict deletions; Block force pushes; Require a pull request before merging (Required approvals 0, Dismiss stale approvals, Require conversation resolution); Require status checks to pass (Require branches to be up to date; add `checks` and `e2e`, source GitHub Actions). Create |
+| `vulnerability-alerts` | 2 | `PUT vulnerability-alerts` | Code security (named "Advanced Security" on some accounts) → Dependabot alerts → Enable |
+| `automated-security-fixes` | 2 | `PUT automated-security-fixes` (after alerts) | Code security → Dependabot security updates → Enable |
+| `private-vulnerability-reporting` | 3 | `PUT private-vulnerability-reporting` | Code security → Private vulnerability reporting → Enable |
+| `codeql-default-setup` | 4 | `PATCH code-scanning/default-setup` `{"state":"configured","languages":["javascript-typescript","actions"],"query_suite":"default"}` | Code security → Code scanning → CodeQL analysis → Set up → Default; keep JavaScript/TypeScript and GitHub Actions; Enable CodeQL |
+| `immutable-releases` | 9 | `PUT immutable-releases` | General → Releases → Enable release immutability |
+| `actions-token-permissions` | 6 | `PUT actions/permissions/workflow` `{"default_workflow_permissions":"read","can_approve_pull_request_reviews":false}` | Actions → General → Workflow permissions → "Read repository contents and packages permissions"; clear "Allow GitHub Actions to create and approve pull requests"; Save |
+
+**Trade-offs to accept before applying**
+- **0 required approvals.** This is a single-owner repository. GitHub never counts the author's own approval, so with 1 required approval the owner could not merge without bypassing. The ruleset therefore requires a pull request, green `checks` and `e2e`, and resolved conversations, but no approving review. That stops direct pushes and force pushes and keeps CI as the gate, but nobody independently reviews the code before merging. Raise the count to 1 as soon as a second reviewer exists (in the ruleset, or `required_approving_review_count` in `rulesetBody()` followed by `--apply`).
+- **Admin bypass ("Always").** This keeps an emergency escape hatch, for example when CI itself is broken. GitHub records each bypass in the ruleset's insights; note any bypass on the issue. To also stop admins pushing directly to `main`, change the bypass mode to "For pull requests only" in the ruleset.
+- **"Require branches to be up to date".** Stacked agent PRs must be updated from `main` before each merge, which takes more CI runs but means the checks ran on exactly what gets merged.
+- **CodeQL default setup** adds a CodeQL workflow run on pushes and PRs (Actions minutes; free for public repositories). Its alerts appear under Security → Code scanning.
+- **Read-only `GITHUB_TOKEN`.** `.github/workflows/ci.yml` already declares `contents: read`, so CI is unaffected. Dependabot PRs use their own token.
+
+Not covered by the script; change these in the browser if you want them:
+- proposal 5, secret scanning validity checks and non-provider patterns: Code security → Secret Protection;
+- proposal 10, delete head branches: General → Pull Requests → Automatically delete head branches;
+- proposal 8, OpenSSF Scorecard: a workflow, not a setting;
+- Dependency review: only after the dependency graph is enabled.
 
 ## Limitations
 
