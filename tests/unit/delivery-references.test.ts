@@ -1,0 +1,97 @@
+/** M03: free-text Drive references are strict, bounded pointers. Synthetic IDs only. */
+import { describe, expect, it } from 'vitest';
+import { describeReferences, extractDeliveryReferences, parseDeliveryUrl, pointerReport, REFERENCE_LIMITS } from '../../src/research/orchestration/deliveryReferences';
+import { replyDriveLinks } from '../../src/research/loop/deliveryFlow';
+
+const ID = 'fixtureDoc0000001AbCd';
+const ID2 = 'fixtureSheet00002AbCd';
+
+describe('parseDeliveryUrl', () => {
+  it.each([
+    [`https://docs.google.com/document/d/${ID}/edit`, 'doc'],
+    [`https://docs.google.com/document/u/1/d/${ID}/edit?usp=sharing`, 'doc'],
+    [`https://docs.google.com/spreadsheets/d/${ID}/edit#gid=0`, 'sheet'],
+    [`https://docs.google.com/presentation/d/${ID}/edit`, 'file'],
+    [`https://drive.google.com/file/d/${ID}/view`, 'file'],
+    [`https://drive.google.com/open?id=${ID}`, 'file'],
+    [`https://drive.google.com/drive/folders/${ID}`, 'folder'],
+    [`https://drive.google.com/drive/u/0/folders/${ID}?usp=drive_link`, 'folder'],
+  ])('classifies %s as %s', (url, kind) => {
+    expect(parseDeliveryUrl(url)).toEqual({ kind, id: ID });
+  });
+
+  it.each([
+    `http://docs.google.com/document/d/${ID}/edit`,
+    `https://docs.google.com.evil.example/document/d/${ID}/edit`,
+    `https://evil.example/docs.google.com/document/d/${ID}`,
+    `https://user:pw@docs.google.com/document/d/${ID}/edit`,
+    `https://docs.google.com:8443/document/d/${ID}/edit`,
+    `https://drive.google.com/document/d/${ID}/edit`,
+    `https://docs.google.com/file/d/${ID}/view`,
+    'https://docs.google.com/document/d/short/edit',
+    'https://docs.google.com/document/create',
+    `javascript:alert('${ID}')`,
+    'not a url',
+  ])('rejects %s', (url) => {
+    expect(parseDeliveryUrl(url)).toBeUndefined();
+  });
+});
+
+describe('extractDeliveryReferences', () => {
+  it('finds URLs in prose, trims punctuation, dedupes and keeps order', () => {
+    const text = `Report: https://docs.google.com/document/d/${ID}/edit. Log (https://docs.google.com/spreadsheets/d/${ID2}/edit), again https://docs.google.com/document/d/${ID}/view; folder https://drive.google.com/drive/folders/fixtureFolder0001AbCd`;
+    expect(extractDeliveryReferences(text)).toEqual([
+      { kind: 'doc', id: ID, via: 'text_url' },
+      { kind: 'sheet', id: ID2, via: 'text_url' },
+      { kind: 'folder', id: 'fixtureFolder0001AbCd', via: 'text_url' },
+    ]);
+  });
+
+  it('reads anchors of the latest response first and ignores other hosts', () => {
+    const refs = extractDeliveryReferences('See the link.', [
+      { href: 'https://example.com/x', text: 'x' },
+      { href: `https://docs.google.com/document/d/${ID}/edit`, text: 'Report' },
+    ]);
+    expect(refs).toEqual([{ kind: 'doc', id: ID, via: 'link' }]);
+  });
+
+  it('accepts bare IDs only when labelled, and only long ones with a digit', () => {
+    expect(extractDeliveryReferences(`File ID: ${ID}`)).toEqual([{ kind: 'file', id: ID, via: 'labelled_id' }]);
+    expect(extractDeliveryReferences(`Spreadsheet ID = "${ID2}"`)).toEqual([{ kind: 'sheet', id: ID2, via: 'labelled_id' }]);
+    expect(extractDeliveryReferences(`folder_id: ${ID}`)).toEqual([{ kind: 'folder', id: ID, via: 'labelled_id' }]);
+    expect(extractDeliveryReferences(`The document ${ID} is ready.`)).toEqual([]);
+    expect(extractDeliveryReferences('Document ID: somewordsonlyhere')).toEqual([]);
+  });
+
+  it('a success claim without a link is no reference', () => {
+    expect(extractDeliveryReferences('I created the Google Doc in your folder. Done!')).toEqual([]);
+  });
+
+  it('is bounded', () => {
+    const many = Array.from({ length: 50 }, (_, i) => `https://docs.google.com/document/d/fixtureDoc${String(i).padStart(8, '0')}/edit`).join(' ');
+    expect(extractDeliveryReferences(many)).toHaveLength(REFERENCE_LIMITS.maxReferences);
+    const late = ' '.repeat(REFERENCE_LIMITS.maxTextChars) + `https://docs.google.com/document/d/${ID}/edit`;
+    expect(extractDeliveryReferences(late)).toEqual([]);
+  });
+});
+
+describe('pointerReport', () => {
+  it('prefers the first Doc, never a folder, and marks the pointer as free text', () => {
+    const refs = extractDeliveryReferences(`Folder https://drive.google.com/drive/folders/${ID2} sheet https://docs.google.com/spreadsheets/d/fixtureSheet0003AbCd/edit doc https://docs.google.com/document/d/${ID}/edit`);
+    expect(pointerReport('W-001-A1', refs)).toEqual({ assignmentId: 'W-001-A1', status: 'other', evidenceIds: [], fileId: ID, source: 'free_text' });
+    expect(pointerReport('W-001-A1', extractDeliveryReferences(`https://drive.google.com/drive/folders/${ID2}`))).toBeUndefined();
+    expect(describeReferences(refs)).toBe('1 Google Doc link(s), 1 Google Sheet link(s)');
+    expect(describeReferences(refs)).not.toContain(ID);
+  });
+});
+
+describe('replyDriveLinks', () => {
+  it('keeps only Drive anchors, bounded, from an untrusted inspection', () => {
+    expect(replyDriveLinks(undefined)).toEqual([]);
+    expect(replyDriveLinks({ links: 'x' })).toEqual([]);
+    const links = [{ href: 'javascript:alert(1)', text: 'x' }, { href: `https://docs.google.com/document/d/${ID}/edit`, text: 'Report' }, { href: 42 }];
+    expect(replyDriveLinks({ links })).toEqual([{ href: `https://docs.google.com/document/d/${ID}/edit`, text: 'Report' }]);
+    const lots = Array.from({ length: 80 }, () => ({ href: `https://docs.google.com/document/d/${ID}/edit`, text: '' }));
+    expect(replyDriveLinks({ links: lots })).toHaveLength(20);
+  });
+});

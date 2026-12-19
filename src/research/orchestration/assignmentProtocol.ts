@@ -60,6 +60,64 @@ export interface AssignmentV2 {
   /** Evidence/resource IDs the coordinator expects this assignment to produce (#38). */
   evidenceIds: string[];
   completionRequirements: string[];
+  /**
+   * Additive, optional (M03, Perplexity 32–34): further parts of the research
+   * package besides the main document, e.g. an evidence-log Sheet with a
+   * minimum row count. Absent on envelopes that do not declare any.
+   */
+  requiredDeliverables?: RequiredDeliverable[];
+}
+
+/** One declared part of an assignment's research package (M03). */
+export interface RequiredDeliverable {
+  kind: 'doc' | 'sheet';
+  /** Case-insensitive text the part's file name must contain. */
+  nameContains: string;
+  /** Sheets only: data rows (header excluded) the sheet must hold. */
+  minRows?: number;
+  /** `evidence_log`: the package's evidence log (reported as such when missing). */
+  role?: 'evidence_log';
+}
+
+export const PACKAGE_LIMITS = { maxParts: 5, maxNameChars: 120, maxRows: 100_000 };
+
+/**
+ * Parses `required_deliverables` (and the `evidence_log` shorthand) of one
+ * assignment. Undefined when neither is present; an error string when either
+ * is malformed. Every value is bounded; unknown keys are ignored.
+ */
+export function parseRequiredDeliverables(a: Record<string, unknown>): RequiredDeliverable[] | string | undefined {
+  const raw = a.required_deliverables;
+  const log = a.evidence_log;
+  if ((raw === undefined || raw === null) && (log === undefined || log === null || log === false)) return undefined;
+  const items: unknown[] = [];
+  if (raw !== undefined && raw !== null) {
+    if (!Array.isArray(raw)) return '"required_deliverables" must be a list.';
+    items.push(...raw);
+  }
+  if (log !== undefined && log !== null && log !== false) {
+    if (log === true) items.push({ kind: 'sheet', role: 'evidence_log' });
+    else if (isRecord(log)) items.push({ kind: 'sheet', ...log, role: 'evidence_log' });
+    else return '"evidence_log" must be true or an object.';
+  }
+  if (items.length > PACKAGE_LIMITS.maxParts) return `At most ${PACKAGE_LIMITS.maxParts} required deliverables per assignment.`;
+  const out: RequiredDeliverable[] = [];
+  for (const it of items) {
+    if (!isRecord(it)) return 'Each required deliverable must be an object.';
+    const kind = it.kind;
+    if (kind !== 'doc' && kind !== 'sheet') return 'A required deliverable\'s "kind" must be "doc" or "sheet".';
+    const role = it.role === 'evidence_log' ? 'evidence_log' : undefined;
+    const name = typeof it.name_contains === 'string' ? clean(it.name_contains) : role ? 'Evidence Log' : '';
+    if (!name || name.length > PACKAGE_LIMITS.maxNameChars || /[\\/]/.test(name)) return 'A required deliverable needs a short "name_contains" without slashes.';
+    const d: RequiredDeliverable = { kind, nameContains: name };
+    if (it.min_rows !== undefined && it.min_rows !== null) {
+      if (kind !== 'sheet' || typeof it.min_rows !== 'number' || !Number.isInteger(it.min_rows) || it.min_rows < 0 || it.min_rows > PACKAGE_LIMITS.maxRows) return '"min_rows" must be a whole number, and only on a sheet.';
+      d.minRows = it.min_rows;
+    }
+    if (role) d.role = role;
+    out.push(d);
+  }
+  return out;
 }
 
 export interface WaveEnvelope {
@@ -193,8 +251,10 @@ export function parseWaveEnvelope(reply: string, ctx: EnvelopeContext): Envelope
     if (!deliverables || !requirements) return invalid(`${n}: deliverables and completion requirements must be short lists.`);
     if (!evidenceIds) return invalid(`${n}: "evidence_ids" must be a list of short IDs.`);
     if (a.required !== undefined && a.required !== entry.required) warnings.push(`${n}: "required" from the reply was ignored; the roster decides.`);
+    const parts = parseRequiredDeliverables(a);
+    if (typeof parts === 'string') return invalid(`${n}: ${parts}`);
 
-    out.push({ assignmentId, agentId, provider: entry.provider, required: entry.required, objective, prompt, deliverables, expectedFile, driveFolderId: folder, evidenceIds, completionRequirements: requirements });
+    out.push({ assignmentId, agentId, provider: entry.provider, required: entry.required, objective, prompt, deliverables, expectedFile, driveFolderId: folder, evidenceIds, completionRequirements: requirements, ...(parts?.length && { requiredDeliverables: parts }) });
   }
 
   const missing = ctx.roster.agents.filter((a) => a.required && !perAgent.has(a.agentId)).map((a) => a.agentId);
@@ -265,6 +325,12 @@ export interface DeliveryReportV2 {
   url?: string;
   status: 'published' | 'failed' | 'other';
   evidenceIds: string[];
+  /**
+   * Additive (M03): `free_text` when the pointer came from a Drive link in a
+   * prose reply (./deliveryReferences.ts) rather than a JSON receipt. Either
+   * way it is only a pointer for the independent Drive check.
+   */
+  source?: 'json' | 'free_text';
 }
 
 const isDelivery = (v: unknown) => isRecord(v) && (v.type === 'delivery_receipt' || v.type === 'publication_report') && 'assignment_id' in v;
@@ -288,6 +354,7 @@ export function parseDeliveryReport(reply: string, assignmentId: string): Delive
     assignmentId,
     status: status === 'published' ? 'published' : status === 'failed' ? 'failed' : 'other',
     evidenceIds: list(o.evidence_ids, EVIDENCE_ID_RE, ENVELOPE_LIMITS.maxEvidenceIds) ?? [],
+    source: 'json',
   };
   const agentId = str(o.agent_id, 64);
   if (agentId) r.agentId = agentId;

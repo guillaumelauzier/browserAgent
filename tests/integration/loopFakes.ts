@@ -24,12 +24,14 @@ export interface Scripted {
   polls?: number;
   error?: string;
   onDone?: () => void;
+  /** Anchors of the reply (the optional `ChatInspection.links` of the M03 foundation), for free-text delivery tests. */
+  links?: { href: string; text: string }[];
 }
 
 export interface Conversation {
   url: string;
   platform: ChatPlatformId;
-  messages: { role: 'user' | 'assistant'; text: string }[];
+  messages: { role: 'user' | 'assistant'; text: string; links?: { href: string; text: string }[] }[];
   composer: string;
   pending?: Scripted & { left: number };
   lastChange: number;
@@ -104,7 +106,7 @@ export class FakeChatWorld implements ChatDriver {
         const done = c.pending;
         delete c.pending;
         if (done.error) c.blocker = { kind: 'error', message: done.error };
-        else c.messages.push({ role: 'assistant', text: done.text });
+        else c.messages.push({ role: 'assistant', text: done.text, ...(done.links && { links: done.links }) });
         c.lastChange = this.clock.now();
         done.onDone?.();
       }
@@ -125,6 +127,9 @@ export class FakeChatWorld implements ChatDriver {
       quietMs: this.clock.now() - c.lastChange,
     };
     if (c.blocker) out.blocker = c.blocker;
+    // Forward-compatible with the optional `links` field (latest response only).
+    const links = assistants.at(-1)?.links;
+    if (links) Object.assign(out, { links });
     return out;
   }
 
