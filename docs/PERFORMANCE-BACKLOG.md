@@ -325,6 +325,6 @@ The items within one wave are independent and can be separate PRs in parallel. A
 | 3 | Granular backlog | this document (this PR) |
 | 4 | Diagnostics | PERF-01 (diagnostics agent) |
 | 5 | Automated regression benchmarks | `bench:inference` (this PR), `bench:guard` (#176), `bench:research` (#178), PERF-23 |
-| 6 | Before/after report | after waves B–C, using PERF-23 |
+| 6 | Before/after report | [PERFORMANCE-REPORT.md](PERFORMANCE-REPORT.md) (after waves A–B and PERF-03, using PERF-23); to be refreshed after waves C–D |
 | 7 | M3 Pro live runbook | PERF-21 (Session 01) |
 | 8 | Tested implementation in scoped PRs | one PR per item above |
