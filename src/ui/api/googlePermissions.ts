@@ -7,3 +7,9 @@ export function requestGooglePermissions(): Promise<boolean> {
   if (E2E) return Promise.resolve(true);
   return chrome.permissions.request({ permissions: ['identity'], origins: GOOGLE_API_ORIGINS });
 }
+
+/** Whether Chrome already holds Google sign-in and API access (read-only check, no prompt). */
+export function hasGooglePermissions(): Promise<boolean> {
+  if (E2E) return Promise.resolve(true);
+  return chrome.permissions.contains({ permissions: ['identity'], origins: GOOGLE_API_ORIGINS }).catch(() => false);
+}

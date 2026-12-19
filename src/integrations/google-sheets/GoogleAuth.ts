@@ -220,19 +220,30 @@ export class GoogleAuth {
   /** Returns a token covering `scopes`. Non-interactive calls never open a window. */
   async getToken(scopes: string[], interactive = false): Promise<string> {
     const s = await this.strategy();
-    if (!s) throw new AgentError('AUTH_REQUIRED', 'Google sign-in is not set up. Add an OAuth client ID in Settings → Google account.', false);
+    if (!s) throw new AgentError('AUTH_REQUIRED', 'Google sign-in is not set up. Add an OAuth client ID in Settings → Google account.', false, { kind: 'not_configured' });
     const g = await this.cached();
     if (g && g.expiresAt - now() > 60_000 && scopes.every((x) => g.scopes.includes(x))) return g.token;
     // Ask for everything already granted plus the new scopes (incremental authorisation).
     const want = [...new Set([...(g?.scopes ?? []), ...scopes])];
     const grant = await s.acquire(want, interactive);
     const missing = scopes.filter((x) => !grant.scopes.includes(x));
-    if (missing.length) throw new AgentError('AUTH_REQUIRED', `Google access was granted without: ${missing.join(', ')}.`, true);
+    if (missing.length) throw new AgentError('AUTH_REQUIRED', `Google access was granted without: ${missing.join(', ')}.`, true, { kind: 'scope_insufficient' });
     await this.d.session.set({ [GRANT_KEY]: grant });
     // Least privilege: scopes this extension never requests (identity scopes aside) are counted, never named.
     const excess = grant.scopes.filter((x) => !KNOWN_SCOPES.has(x) && !IDENTITY_SCOPES.has(x)).length;
     log.info('google token acquired', { method: s.method, scopes: grant.scopes.length, ...(excess && { excessScopes: excess }) });
     return grant.token;
+  }
+
+  /**
+   * Runs a read-only check (e.g. tokeninfo) with the token already held.
+   * Never opens a sign-in window; the token is passed to `check` only and
+   * never returned. Throws `not_signed_in` when no live token is held.
+   */
+  async withCurrentToken<T>(check: (token: string) => Promise<T>): Promise<T> {
+    const g = await this.cached();
+    if (!g || g.expiresAt <= now()) throw new AgentError('AUTH_REQUIRED', 'Connect your Google account first.', true, { kind: 'not_signed_in' });
+    return check(g.token);
   }
 
   /** Drops a token the API rejected (401) so the next call obtains a fresh one. */

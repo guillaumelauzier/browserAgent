@@ -35,7 +35,7 @@ import { ManualAdapter } from '../../src/research/adapters/ManualAdapter';
 import { ResearchOrchestrator } from '../../src/research/ResearchOrchestrator';
 import { deadlineAlarmProject, deadlineScheduler } from '../../src/research/deadlineAlarms';
 import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages';
-import { GoogleAuth, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
+import { GoogleAuth, revokeToken, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { DRIVE_ENDPOINTS, DriveClient } from '../../src/integrations/google-drive/DriveClient';
 import { OffscreenAnnotator, OffscreenRedactor } from '../../src/vision/annotate';
 import { PageVisualizer, providerTransferGate } from '../../src/vision/PageVisualizer';
@@ -258,7 +258,9 @@ const sessionArea = {
   remove: (k: string) => chrome.storage.session.remove(k),
 };
 const manifestClientId = (chrome.runtime.getManifest() as { oauth2?: { client_id?: string } }).oauth2?.client_id;
-const google = new GoogleAuth({ identity, session: sessionArea, local: chromeLocalArea(), ...(manifestClientId && { manifestClientId }), ...(e2eStrategy && { strategy: e2eStrategy }) });
+// E2E builds revoke against the mock (tests/e2e/server.mjs). Production uses Google's endpoint (default).
+const e2eRevoke = E2E ? (t: string) => revokeToken(t, (_u, i) => fetch('http://127.0.0.1:4173/mock-google/oauth2/revoke', i)) : undefined;
+const google = new GoogleAuth({ identity, session: sessionArea, local: chromeLocalArea(), ...(manifestClientId && { manifestClientId }), ...(e2eStrategy && { strategy: e2eStrategy }), ...(e2eRevoke && { revoke: e2eRevoke }) });
 const sheets = new SheetsClient(google, undefined, E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS);
 // CRM enrichment (#70): same authorized client. Idempotent reads (GET) are retried a
 // bounded number of times; writes never are, so an uncertain write is reconciled by
@@ -452,7 +454,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: 'http://127.0.0.1:4173/mock-google/oauth2/tokeninfo' }) }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
   return true;
 });
 

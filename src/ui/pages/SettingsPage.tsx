@@ -7,6 +7,7 @@ import { ProviderSettings } from '../components/ProviderSettings';
 import { GoogleSettings } from '../components/GoogleSettings';
 import { ResearchSessions } from '../components/ResearchSessions';
 import { MemorySettings } from '../components/MemorySettings';
+import { DiagnosticsLink } from '../components/diagnostics/DiagnosticsLink';
 
 const MODES: { id: ExecutionMode; title: string; desc: string }[] = [
   { id: 'assisted', title: 'Assisted', desc: 'The agent proposes every action and waits for your approval.' },
@@ -127,6 +128,7 @@ export function SettingsPage() {
 
       <GoogleSettings />
       <ResearchSessions />
+      <DiagnosticsLink />
 
       <Card title="Agent limits">
         <div className="grid-2">

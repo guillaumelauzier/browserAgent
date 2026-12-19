@@ -11,6 +11,7 @@ import type { SpreadsheetInfo } from '../../integrations/google-sheets/SheetsCli
 import { parseSpreadsheetUrl } from '../../integrations/table/a1';
 import { request } from '../api/client';
 import { Badge, Button, Card, Empty, Field, Input, Select, TextArea, Toggle } from '../components/primitives';
+import { GoogleStatusNotice } from '../components/google/GoogleStatusNotice';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -120,6 +121,7 @@ export function CrmPage() {
         <p className="muted small">
           LinkedIn is manual-only: open each profile yourself, then record what you saw and type the professional details you are authorized to keep. Nothing is read from LinkedIn and nothing is written to your sheet without your approval.
         </p>
+        <GoogleStatusNotice />
         {error && <p className="result-error small" role="alert">{error}</p>}
         {notice && <p className="muted small" role="status">{notice}</p>}
       </Card>

@@ -251,6 +251,22 @@ function gridSize(s) {
   return { rowCount: s.rowCount ?? Math.max(1000, s.values.length), columnCount: s.columnCount ?? Math.max(26, ...s.values.map((r) => r.length)) };
 }
 
+// Setup wizard (#76): scopes the mock tokeninfo endpoint reports for the e2e token (set by the test).
+let tokeninfoScopes = ['https://www.googleapis.com/auth/spreadsheets'];
+
+/** Mock OAuth endpoints (form bodies): tokeninfo and revoke. Synthetic values only. */
+function mockOauth(res, p, text) {
+  const send = (status, b) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(b));
+  const form = new URLSearchParams(text);
+  if (p === '/oauth2/tokeninfo') {
+    if (form.get('access_token') !== 'e2e-token') return send(400, { error: 'invalid_token', error_description: 'Invalid Value' });
+    // email/aud/sub are present like Google's reply; the extension must drop them.
+    return send(200, { scope: tokeninfoScopes.join(' '), expires_in: '3599', email: 'synthetic.owner@example.test', aud: 'Synthetic0000.apps.googleusercontent.com', sub: '000000000000000000000' });
+  }
+  if (p === '/oauth2/revoke') return send(form.get('token') === 'e2e-token' ? 200 : 400, form.get('token') === 'e2e-token' ? {} : { error: 'invalid_token' });
+  return send(404, { error: 'not mocked' });
+}
+
 function mockGoogle(req, res, url, body) {
   const send = (status, b) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(b));
   const p = url.pathname.replace('/mock-google', '');
@@ -259,6 +275,10 @@ function mockGoogle(req, res, url, body) {
     return send(200, {});
   }
   if (p === '/state') return send(200, spreadsheets);
+  if (p === '/tokeninfo-scopes') {
+    tokeninfoScopes = Array.isArray(body.scopes) ? body.scopes : ['https://www.googleapis.com/auth/spreadsheets'];
+    return send(200, {});
+  }
   if (p === '/drive-reset') {
     driveFiles = [];
     dropNextUpload = !!body.dropNextUpload;
@@ -376,6 +396,7 @@ async function handle(req, res) {
     return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
   }
   if (url.pathname === '/mock-vision/last') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(lastVisionImage));
+  if (url.pathname.startsWith('/mock-google/oauth2/')) return mockOauth(res, url.pathname.replace('/mock-google', ''), await readText(req));
   if (url.pathname.startsWith('/mock-google/')) {
     const isDriveWrite = req.method === 'POST' && (url.pathname.includes('/upload/') || url.pathname.endsWith('/drive/v3/files'));
     return mockGoogle(req, res, url, isDriveWrite ? await readText(req) : req.method === 'POST' ? await readBody(req) : {});

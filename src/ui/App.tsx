@@ -14,6 +14,8 @@ import { ControlPage } from './pages/ControlPage';
 import { InspectorPage } from './pages/InspectorPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { TimelinePage } from './pages/TimelinePage';
+import { DiagnosticsPage } from './pages/DiagnosticsPage';
+import { GoogleSetupWizard } from './components/google/GoogleSetupWizard';
 
 function Shell() {
   const { page } = useBackground();
@@ -34,6 +36,8 @@ function Shell() {
         {page === 'timeline' && <TimelinePage />}
         {page === 'history' && <HistoryPage />}
         {page === 'settings' && <SettingsPage />}
+        {page === 'diagnostics' && <DiagnosticsPage />}
+        {page === 'googleSetup' && <GoogleSetupWizard />}
       </main>
       <ApprovalBar />
     </div>
