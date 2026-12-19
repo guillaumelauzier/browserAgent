@@ -19,17 +19,20 @@
  *   by row, written below the last data row after re-reading the sheet, and
  *   matched by their identity marker (CRM ID / normalized profile URL) so an
  *   uncertain append is reconciled by reading back and never duplicated;
- * - pause/resume and a redacted audit trail (counts and outcomes only).
+ * - pause/resume and a redacted audit trail (counts and outcomes only);
+ * - every job and every formatting ownership record is bound to one worksheet
+ *   (spreadsheet ID + sheet ID): a job previewed on one worksheet is never
+ *   approved, run, resumed or reconciled against another.
  */
 import { AgentError } from '../shared/types/results';
 import { MAX_TABLE_COLS } from '../integrations/table/types';
 import { describeDrift } from '../jobs/columns';
 import { formatApplied, guardClears, planFormatting, toSheetsRequests, updateOwnership, type FormatOp, type OwnedFormat } from './formatting';
 import { identityKeys } from './identity';
-import { approvedChanges, diffRow, findRow, indexRows, rowHash, type FieldApproval, type FieldChange, type RowPlan } from './plan';
+import { approvedChanges, diffRow, findRow, indexRows, rowFingerprint, rowIdentityKeys, sheetBindingKey, type FieldApproval, type FieldChange, type RowPlan } from './plan';
 import { describeSchemaProblem, detectHeaderDrift, lastColumn, resolveSchema, type ColumnIndexes, type CrmSchema } from './schema';
 import { classifyFailure, padCells, type CellValueWrite, type CrmSheetsTransport, type FailureKind } from './transport';
-import type { CrmColumnKey, ReviewOutcome, SheetCell } from './types';
+import { isEmptyCell, type CrmColumnKey, type ReviewOutcome, type SheetCell } from './types';
 
 export interface ContactProposal {
   contactId: string;
@@ -91,6 +94,12 @@ export interface SyncJob {
   createdAt: number;
   updatedAt: number;
   status: SyncJobStatus;
+  /**
+   * Worksheet the job was previewed on (`sheetBindingKey` of spreadsheet ID +
+   * sheet ID; never the ID itself). Absent on jobs stored before binding:
+   * those are never approved or run, only reconciled.
+   */
+  sheetKey?: string;
   headerRow: number;
   headerSnapshot: string[];
   indexes: ColumnIndexes;
@@ -140,11 +149,20 @@ export interface SyncDeps {
   batchRows?: number;
   /** Data rows read at preview (default 2000). */
   maxRows?: number;
+  /**
+   * The configured worksheet the transport points at. Jobs and formatting
+   * ownership are bound to it; without it only the transport's sheet ID is
+   * used (tests).
+   */
+  sheet?: { spreadsheetId: string; sheetId: number };
 }
 
 export const MAX_BATCH_ROWS = 100;
 
 const values = (cells: readonly SheetCell[]) => cells.map((c) => c.value);
+const sameKeys = (a: readonly string[] | undefined, b: readonly string[]) => !!a && a.length === b.length && a.every((k) => b.includes(k));
+
+export const WORKSHEET_CHANGED = 'The CRM worksheet changed since this preview; nothing was written. Preview again.';
 const sameText = (a: string, b: string) => a.trim().replace(/\s+/g, ' ') === b.trim().replace(/\s+/g, ' ');
 
 /** Pause requests for running jobs, shared by every engine instance in this worker (also persisted on the job). */
@@ -152,6 +170,43 @@ const pauseFlags = new Set<string>();
 
 export class CrmSyncEngine {
   constructor(private readonly d: SyncDeps) {}
+
+  /** The worksheet this engine reads and writes (see `SyncJob.sheetKey`). */
+  get sheetKey(): string {
+    return sheetBindingKey(this.d.sheet?.spreadsheetId, this.d.sheet?.sheetId ?? this.d.transport.sheetId);
+  }
+
+  /**
+   * Refuses a job bound to another worksheet. A job that can still be
+   * approved or run is cancelled (preview again); one with an open write
+   * intent is left as it is, to be reconciled on its own worksheet.
+   */
+  private async assertBound(job: SyncJob, purpose: 'write' | 'reconcile'): Promise<void> {
+    if (job.sheetKey === this.sheetKey) return;
+    // Jobs stored before binding: reading back is allowed, writing is not.
+    if (purpose === 'reconcile' && !job.sheetKey) return;
+    if (purpose === 'reconcile' || job.status === 'needs_reconciliation') {
+      throw new AgentError('INVALID_STATE', 'This sync wrote to a different worksheet than the one configured now. Choose that worksheet again to reconcile it; nothing was read or written.', false);
+    }
+    if (job.status !== 'completed' && job.status !== 'cancelled') {
+      job.status = 'cancelled';
+      job.blockedReason = WORKSHEET_CHANGED;
+      await this.save(job);
+    }
+    throw new AgentError('INVALID_STATE', WORKSHEET_CHANGED, false);
+  }
+
+  /** Ownership records of this worksheet, and the rest (kept untouched). */
+  private async ownedHere(): Promise<{ mine: OwnedFormat[]; others: OwnedFormat[] }> {
+    const all = await this.d.repo.getOwned();
+    const key = this.sheetKey;
+    return { mine: all.filter((o) => o.sheetKey === key), others: all.filter((o) => o.sheetKey !== key) };
+  }
+
+  private async putOwnedHere(others: readonly OwnedFormat[], mine: readonly OwnedFormat[]): Promise<void> {
+    const key = this.sheetKey;
+    await this.d.repo.putOwned([...others, ...mine.map((o) => ({ ...o, sheetKey: key }))]);
+  }
 
   private get batchRows(): number {
     return Math.min(MAX_BATCH_ROWS, Math.max(1, Math.round(this.d.batchRows ?? 25)));
@@ -172,7 +227,7 @@ export class CrmSyncEngine {
     const first = schema.headerRow + 1;
     const rows = await this.d.transport.readRows(first, schema.headerRow + (this.d.maxRows ?? 2_000), lastCol);
     const index = indexRows(rows, indexes, first);
-    const owned = await this.d.repo.getOwned();
+    const { mine: owned } = await this.ownedHere();
     const plans: JobPlan[] = [];
     const issues: SyncJob['issues'] = [];
     const appends: AppendPlan[] = [];
@@ -189,10 +244,10 @@ export class CrmSyncEngine {
         continue;
       }
       const cells = padCells(hit.cells, lastCol);
-      const changes = diffRow(values(cells), indexes, p.values);
+      const changes = diffRow(cells, indexes, p.values);
       const formatPreview = planFormatting(p.contactId, p.outcome, hit.row, cells, indexes, owned);
       if (!changes.some((c) => c.kind !== 'unchanged') && !formatPreview.length) continue;
-      plans.push({ contactId: p.contactId, row: hit.row, rowHash: rowHash(values(cells)), changes, formatPreview, ...(p.outcome && { outcome: p.outcome }) });
+      plans.push({ contactId: p.contactId, row: hit.row, rowHash: rowFingerprint(cells), keys: rowIdentityKeys(cells, indexes), changes, formatPreview, ...(p.outcome && { outcome: p.outcome }) });
     }
     plans.sort((a, b) => a.row - b.row);
     const now = this.d.now();
@@ -201,6 +256,7 @@ export class CrmSyncEngine {
       createdAt: now,
       updatedAt: now,
       status: 'awaiting_approval',
+      sheetKey: this.sheetKey,
       headerRow: schema.headerRow,
       headerSnapshot: header.slice(0, lastCol),
       indexes,
@@ -229,6 +285,7 @@ export class CrmSyncEngine {
   async approve(jobId: string, approvals: readonly FieldApproval[], opts: { formatting: boolean; append?: readonly string[] }): Promise<SyncJob> {
     const job = await this.mustGet(jobId);
     if (job.status !== 'awaiting_approval') throw new AgentError('INVALID_STATE', 'This sync is not waiting for approval.', false);
+    await this.assertBound(job, 'write');
     job.approvals = approvals.map((a) => ({ contactId: a.contactId, key: a.key, approved: a.approved === true, ...(a.allowOverwrite === true && { allowOverwrite: true }) }));
     job.approveFormatting = opts.formatting === true;
     const offered = new Set((job.appends ?? []).map((a) => a.contactId));
@@ -258,6 +315,7 @@ export class CrmSyncEngine {
     const job = await this.mustGet(jobId);
     if (job.status === 'needs_reconciliation') throw new AgentError('INVALID_STATE', 'Reconcile the uncertain write first.', false);
     if (job.status !== 'paused' && job.status !== 'blocked' && job.status !== 'ready') throw new AgentError('INVALID_STATE', `Cannot resume a ${job.status} sync.`, false);
+    await this.assertBound(job, 'write');
     delete job.pauseRequested;
     pauseFlags.delete(jobId);
     delete job.blockedReason;
@@ -269,6 +327,7 @@ export class CrmSyncEngine {
   async run(jobId: string): Promise<SyncJob> {
     let job = await this.mustGet(jobId);
     if (job.status !== 'ready') throw new AgentError('INVALID_STATE', `Cannot run a ${job.status} sync.`, false);
+    await this.assertBound(job, 'write');
     job.status = 'running';
     await this.save(job);
     const pauseNow = (j: SyncJob) => {
@@ -429,7 +488,7 @@ export class CrmSyncEngine {
         } else this.result(job, r.contactId, 'conflict', 'The new row reads back with different values.');
       } else {
         const target = padCells(read[r.row - first], job.lastCol);
-        if (target.every((c) => !c.value.trim())) this.result(job, r.contactId, 'not_applied', 'The row was not added; approve again in a new preview to retry.');
+        if (target.every((c) => isEmptyCell(c))) this.result(job, r.contactId, 'not_applied', 'The row was not added; approve again in a new preview to retry.');
         else this.result(job, r.contactId, 'conflict', 'The target row holds something else; nothing was overwritten.');
       }
     }
@@ -453,8 +512,9 @@ export class CrmSyncEngine {
     const formatCandidates: JobPlan[] = [];
     for (const plan of batch) {
       const cells = at(current, plan.row);
-      if (rowHash(values(cells)) !== plan.rowHash) {
-        this.result(job, plan.contactId, 'conflict', 'The row changed since the preview; nothing was written to it.');
+      const wroteBefore = plan.changes.some((c) => c.applied);
+      if (!this.sameRow(job, plan, cells)) {
+        this.result(job, plan.contactId, 'conflict', wroteBefore ? 'The row changed after our verified write; formatting was not applied.' : 'The row changed since the preview; nothing was written to it.');
         continue;
       }
       const changes: FieldChange[] = approvedChanges(plan, job.approvals);
@@ -497,6 +557,17 @@ export class CrmSyncEngine {
       }
       const ok = this.verifyValues(job, valueRows, (row) => at(readBack, row));
       intent.status = ok === valueRows.length ? 'verified' : 'partial';
+      // Verified rows now read as we wrote them: remember that, so a batch
+      // re-run after a later failure (e.g. formatting refused) neither writes
+      // them again nor mistakes our own write for a concurrent edit.
+      for (const r of valueRows) {
+        if (job.results.find((x) => x.contactId === r.contactId)?.result !== 'verified') continue;
+        const plan = batch.find((p) => p.contactId === r.contactId)!;
+        const written = new Set(r.cells.map((c) => c.key));
+        plan.changes = plan.changes.map((c) => (written.has(c.key) ? { ...c, applied: true } : c));
+        plan.rowHash = rowFingerprint(at(readBack, r.row));
+        if (IDENTITY_KEYS.some((k) => written.has(k))) plan.keys = rowIdentityKeys(at(readBack, r.row), job.indexes);
+      }
       await this.audit({ kind: 'values', rows: valueRows.length, cells: writes.length, outcome: intent.status === 'verified' ? 'verified' : 'partial' });
     }
 
@@ -504,11 +575,22 @@ export class CrmSyncEngine {
       const r = job.results.find((x) => x.contactId === id);
       return !r || r.result === 'verified';
     };
-    const formatPlans = formatCandidates.filter((p) => verifiedOrUntouched(p.contactId));
+    const formatPlans = formatCandidates.filter((p) => {
+      if (!verifiedOrUntouched(p.contactId)) return false;
+      // Identity re-checked on the latest read, right before the format request.
+      if (!p.keys || sameKeys(p.keys, rowIdentityKeys(at(readBack, p.row), job.indexes))) return true;
+      this.result(job, p.contactId, 'conflict', 'The row no longer carries this contact; formatting was not applied.');
+      return false;
+    });
     if (formatPlans.length) {
-      const owned = await this.d.repo.getOwned();
+      const { mine: owned, others } = await this.ownedHere();
       const planned = formatPlans.flatMap((p) => planFormatting(p.contactId, p.outcome, p.row, at(readBack, p.row), job.indexes, owned));
-      const { ops, forget } = guardClears(planned, owned, (row) => at(readBack, row));
+      const { ops: guarded, forget } = guardClears(planned, owned, (row) => at(readBack, row));
+      // The colour before ours is saved with the intent (kept even if the write is settled by reconcile).
+      const ops = guarded.map((op) => {
+        const bg = op.action === 'apply' ? at(readBack, op.row)[op.column - 1]?.background : undefined;
+        return bg ? { ...op, previous: bg } : op;
+      });
       let nextOwned = owned.filter((o) => !forget.includes(o));
       if (ops.length) {
         const intent: WriteIntent = { id: this.d.newId(), kind: 'format', status: 'pending', createdAt: this.d.now(), rows: [], formats: ops };
@@ -522,7 +604,7 @@ export class CrmSyncEngine {
           intent.status = f.definite ? 'failed' : 'uncertain';
           job.status = f.definite ? 'blocked' : 'needs_reconciliation';
           if (f.definite) job.blockedReason = `Formatting was refused (${f.kind}); values written so far are verified.`;
-          await this.d.repo.putOwned(nextOwned);
+          await this.putOwnedHere(others, nextOwned);
           await this.audit({ kind: 'format', rows: formatPlans.length, cells: ops.length, outcome: f.definite ? 'failed' : 'uncertain', failure: f.kind });
           return true;
         }
@@ -532,11 +614,11 @@ export class CrmSyncEngine {
         } catch {
           intent.status = 'uncertain';
           job.status = 'needs_reconciliation';
-          await this.d.repo.putOwned(nextOwned);
+          await this.putOwnedHere(others, nextOwned);
           return true;
         }
         const applied = ops.filter((op) => formatApplied(op, at(after, op.row)[op.column - 1]));
-        nextOwned = updateOwnership(nextOwned, applied, (op) => at(readBack, op.row)[op.column - 1]?.background);
+        nextOwned = updateOwnership(nextOwned, applied);
         intent.status = applied.length === ops.length ? 'verified' : 'partial';
         for (const p of formatPlans) {
           const mineOk = ops.filter((o) => o.contactId === p.contactId).every((o) => applied.includes(o));
@@ -547,9 +629,15 @@ export class CrmSyncEngine {
       } else {
         for (const p of formatPlans) if (!job.results.some((r) => r.contactId === p.contactId)) this.result(job, p.contactId, 'verified');
       }
-      await this.d.repo.putOwned(nextOwned);
+      await this.putOwnedHere(others, nextOwned);
     }
     return false;
+  }
+
+  /** Whether a row is still the one the plan was computed against: same fingerprint (links and formulas included) and same identity. */
+  private sameRow(job: SyncJob, plan: JobPlan, cells: SheetCell[]): boolean {
+    if (rowFingerprint(cells) !== plan.rowHash) return false;
+    return !plan.keys || sameKeys(plan.keys, rowIdentityKeys(cells, job.indexes));
   }
 
   /** Marks each row verified / not applied / conflict from what is in the sheet now. Returns the verified count. */
@@ -574,8 +662,10 @@ export class CrmSyncEngine {
    */
   async reconcile(jobId: string): Promise<SyncJob> {
     const job = await this.mustGet(jobId);
+    await this.assertBound(job, 'reconcile');
     const open = job.intents.filter((i) => i.status === 'pending' || i.status === 'uncertain');
-    let owned = await this.d.repo.getOwned();
+    const { mine, others } = await this.ownedHere();
+    let owned = mine;
     const first = job.headerRow + 1;
     for (const intent of open) {
       if (intent.kind === 'append') {
@@ -597,14 +687,14 @@ export class CrmSyncEngine {
       if (intent.kind === 'values') this.verifyValues(job, intent.rows, at);
       else {
         const applied = (intent.formats ?? []).filter((op) => formatApplied(op, at(op.row)[op.column - 1]));
-        // The colour before our write is unknown here: restore to default on a later clear.
-        owned = updateOwnership(owned, applied, () => undefined);
+        // The colour before our write was saved with the intent (op.previous).
+        owned = updateOwnership(owned, applied);
         for (const op of intent.formats ?? []) if (!applied.includes(op)) this.result(job, op.contactId, 'not_applied', 'Formatting was not applied.');
       }
       intent.status = 'reconciled';
       await this.audit({ kind: 'reconcile', rows: rows.length, cells: intent.kind === 'values' ? intent.rows.reduce((n, r) => n + r.cells.length, 0) : rows.length, outcome: 'reconciled' });
     }
-    await this.d.repo.putOwned(owned);
+    await this.putOwnedHere(others, owned);
     if (job.status === 'needs_reconciliation' || job.status === 'running') {
       // The interrupted batch is done (verified, not applied or conflict); the next run starts after it.
       const updates = open.filter((i) => i.kind !== 'append');

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { COLORS, formatApplied, guardClears, planFormatting, toSheetsRequests, updateOwnership, type OwnedFormat } from '../../src/crm/formatting';
+import { BACKGROUND_FIELDS, COLORS, effectiveBackground, formatApplied, guardClears, planFormatting, toSheetsRequests, updateOwnership, type OwnedFormat } from '../../src/crm/formatting';
 import type { SheetCell } from '../../src/crm/types';
 
 const idx = { profileUrl: 1, email: 2, phone: 3, website: 4, reviewStatus: 5 };
@@ -43,7 +43,7 @@ describe('planFormatting (#76)', () => {
       { contactId: 'li:x', key: 'reviewStatus', row: 4, column: 5, action: 'clear' },
     ]);
     const reqs = toSheetsRequests(ops, 9) as { repeatCell: { range: unknown; cell: unknown; fields: string } }[];
-    expect(reqs[0]!.repeatCell).toEqual({ range: { sheetId: 9, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 0, endColumnIndex: 1 }, cell: { userEnteredFormat: { backgroundColor: YELLOW } }, fields: 'userEnteredFormat.backgroundColor' });
+    expect(reqs[0]!.repeatCell).toEqual({ range: { sheetId: 9, startRowIndex: 3, endRowIndex: 4, startColumnIndex: 0, endColumnIndex: 1 }, cell: { userEnteredFormat: { backgroundColor: YELLOW, backgroundColorStyle: { rgbColor: YELLOW } } }, fields: 'userEnteredFormat.backgroundColor,userEnteredFormat.backgroundColorStyle' });
     expect(reqs[1]!.repeatCell.cell).toEqual({ userEnteredFormat: {} });
   });
 
@@ -74,5 +74,40 @@ describe('planFormatting (#76)', () => {
     expect(updateOwnership([], [op], () => ({ red: 1, green: 1, blue: 1 }))).toEqual([{ contactId: 'li:x', key: 'phone', color: 'grey' }]);
     expect(formatApplied(op, { value: '', background: COLORS.grey })).toBe(true);
     expect(formatApplied({ ...op, action: 'clear', color: undefined }, { value: '' })).toBe(true);
+  });
+
+  it('a formula showing blank is not missing contact info: never greyed', () => {
+    const cells = blank();
+    cells[2] = { value: '', formula: true };
+    expect(planFormatting('li:x', 'no_contact_info', 4, cells, idx, []).map((o) => o.key)).toEqual(['email', 'website']);
+  });
+
+  it('ownership keeps the previous colour saved with the op (reconcile path) and the worksheet binding', () => {
+    const op = { contactId: 'li:x', key: 'phone' as const, row: 4, column: 3, action: 'apply' as const, color: 'grey' as const, previous: YELLOW };
+    expect(updateOwnership([], [op])).toEqual([{ contactId: 'li:x', key: 'phone', color: 'grey', previous: YELLOW }]);
+    expect(updateOwnership([], [op], undefined, 'k1')).toEqual([{ contactId: 'li:x', key: 'phone', color: 'grey', previous: YELLOW, sheetKey: 'k1' }]);
+  });
+});
+
+describe('background style field (#76)', () => {
+  it('writes the current backgroundColorStyle with the deprecated field as fallback; a clear resets both', () => {
+    const reqs = toSheetsRequests(
+      [
+        { contactId: 'li:x', key: 'phone', row: 2, column: 3, action: 'apply', color: 'grey' },
+        { contactId: 'li:x', key: 'email', row: 2, column: 2, action: 'clear' },
+      ],
+      9,
+    ) as { repeatCell: { cell: unknown; fields: string } }[];
+    expect(reqs[0]!.repeatCell.cell).toEqual({ userEnteredFormat: { backgroundColor: COLORS.grey, backgroundColorStyle: { rgbColor: COLORS.grey } } });
+    expect(reqs[0]!.repeatCell.fields).toBe(BACKGROUND_FIELDS);
+    expect(BACKGROUND_FIELDS.split(',').sort()).toEqual(['userEnteredFormat.backgroundColor', 'userEnteredFormat.backgroundColorStyle']);
+    expect(reqs[1]!.repeatCell).toMatchObject({ cell: { userEnteredFormat: {} }, fields: BACKGROUND_FIELDS });
+  });
+
+  it('reads the style colour first and the deprecated field as fallback', () => {
+    expect(effectiveBackground({ backgroundColor: { red: 1, green: 1, blue: 1 }, backgroundColorStyle: { rgbColor: { red: 1, green: 1 } } })).toEqual(YELLOW);
+    expect(effectiveBackground({ backgroundColor: { red: 1 } })).toEqual({ red: 1, green: 0, blue: 0 });
+    expect(effectiveBackground({ backgroundColorStyle: {} })).toBeUndefined();
+    expect(effectiveBackground(undefined)).toBeUndefined();
   });
 });
