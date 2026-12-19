@@ -101,6 +101,7 @@ export type UiRequest =
   | { type: 'researchPublishPrepare'; artifactId: string }
   | { type: 'researchPublishConfirm'; prepareId: string; format: PublicationFormat; folder: PublicationFolder }
   | { type: 'researchPublishCheck'; artifactId: string; key: string }
+  | { type: 'researchPublishRetry'; artifactId: string; key: string }
   | { type: 'researchProjectDelete'; id: string }
   | { type: 'researchProjectStart'; id: string }
   | { type: 'researchProjectStop'; id: string }
@@ -252,6 +253,7 @@ export interface UiResponseMap extends MemoryResponseMap {
   researchPublishPrepare: PublishPreview;
   researchPublishConfirm: ResearchArtifact;
   researchPublishCheck: ResearchArtifact;
+  researchPublishRetry: ResearchArtifact;
   researchProjectDelete: true;
   researchProjectStart: ResearchProject;
   researchProjectStop: ResearchProject;
