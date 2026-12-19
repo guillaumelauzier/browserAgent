@@ -11,6 +11,7 @@ import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/
 import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../jobs/types';
 import type { PreviewResult, ProjectDraft } from '../../research/orchestration/configDraft';
 import type { RegistryProject } from '../../research/orchestration/registry';
+import type { LoopRolloverView } from '../../research/loop/coordinatorRollover';
 import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
 import type { OpenSessionsPlan, SessionTabPreferences, SessionTabScope } from '../../research/loop/SessionTabPlan';
 import type { AuthorizedStartGate, SessionTabRow } from '../../research/loop/sessionTabs';
@@ -193,6 +194,12 @@ export type UiRequest =
   | { type: 'orchPreview'; draft: ProjectDraft }
   | { type: 'orchSave'; draft: ProjectDraft; confirmDestructive?: boolean }
   | { type: 'orchMigrateLegacy'; loopId: string }
+  /* Coordinator rollover of a linked loop (#31): owner-initiated; the owner creates the new conversation and pastes its link. */
+  | { type: 'orchRolloverStatus'; loopId: string }
+  | { type: 'orchRolloverStart'; loopId: string }
+  | { type: 'orchRolloverCapture'; loopId: string; url: string }
+  | { type: 'orchRolloverConfirm'; loopId: string; reply: string }
+  | { type: 'orchRolloverCancel'; loopId: string }
   // Project memory (M9, #10).
   | MemoryRequest;
 
@@ -317,6 +324,11 @@ export interface UiResponseMap extends MemoryResponseMap {
   orchPreview: PreviewResult;
   orchSave: RegistryProject;
   orchMigrateLegacy: RegistryProject;
+  orchRolloverStatus: LoopRolloverView;
+  orchRolloverStart: LoopRolloverView;
+  orchRolloverCapture: LoopRolloverView;
+  orchRolloverConfirm: LoopRolloverView;
+  orchRolloverCancel: LoopRolloverView;
   crmView: CrmView;
   crmConfigure: CrmView;
   crmImport: { view: CrmView; added: number; kept: number; issues: QueueImportIssue[] };

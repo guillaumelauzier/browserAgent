@@ -46,6 +46,7 @@ import { IndexedDbRegistryStore } from '../../src/research/orchestration/Registr
 import { IndexedDbLeaseStore } from '../../src/research/orchestration/leases';
 import { IndexedDbPromptStore, PromptLibrary } from '../../src/research/orchestration/promptLibrary';
 import { IndexedDbRolloverStore, RolloverManager } from '../../src/research/orchestration/rollover';
+import { LoopRollover } from '../../src/research/loop/coordinatorRollover';
 import { IndexedDbSchedulerStateStore } from '../../src/research/orchestration/scheduler';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
@@ -255,7 +256,8 @@ const loopRepo = new IndexedDbLoopRepository(getDb);
 /** Expanded orchestration project registry (#28): local IndexedDB only (#44). */
 const registryStore = new IndexedDbRegistryStore(getDb);
 /** Coordinator rollover (#31): shared by the engine (dispatch freeze) and session tabs (coordinator tab held). */
-const rolloverManager = new RolloverManager({ intents: new IndexedDbRolloverStore(getDb), registry: registryStore, now: () => Date.now() });
+const rolloverIntents = new IndexedDbRolloverStore(getDb);
+const rolloverManager = new RolloverManager({ intents: rolloverIntents, registry: registryStore, now: () => Date.now() });
 let loopTimer: ReturnType<typeof setTimeout> | undefined;
 let stopKeepAlive: (() => void) | undefined;
 const loopChat = new BrowserChatDriver({ tabs, navigation, content, getDomainPolicy: async () => (await settings.get()).domainPolicy });
@@ -284,6 +286,7 @@ const sessionTabs = new SessionTabService({
   // Linked loops read their researcher pool (active coordinator generation, every researcher) from the registry on every plan.
   listProjects: async () => sessionTabProjectsFor(await loopRepo.listProjects(), { registry: registryStore, rollover: rolloverManager }),
 });
+const loopPrompts = new PromptLibrary(new IndexedDbPromptStore(getDb));
 const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   repo: loopRepo,
   // E2E builds poll the local mock chat pages faster; production keeps the defaults.
@@ -300,7 +303,7 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
     drive: new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] }),
     sheets,
     rollover: rolloverManager,
-    prompts: new PromptLibrary(new IndexedDbPromptStore(getDb)),
+    prompts: loopPrompts,
     // One holder for this extension: the fencing token, persisted with each assignment, is what survives worker restarts.
     holder: 'research-loop-engine',
   },
@@ -345,8 +348,13 @@ chrome.alarms?.create('bia-research-loop', { periodInMinutes: 1 });
 chrome.alarms?.onAlarm.addListener((a) => {
   if (a.name === 'bia-research-loop') void loopEngine.tick().then(updateLoopBadge);
 });
-void loopEngine
+/** Owner-initiated coordinator rollover of linked loops (#31): the owner creates the new conversation; nothing is automated against ChatGPT. */
+const loopRollover = new LoopRollover({ engine: loopEngine, repo: loopRepo, registry: registryStore, manager: rolloverManager, intents: rolloverIntents, prompts: loopPrompts });
+// A rollover interrupted by a restart is reconciled (and a committed one adopted) before any loop continues.
+void loopRollover
   .recover()
+  .catch((e: unknown) => log.error('coordinator rollover recovery failed', { error: String(e) }))
+  .then(() => loopEngine.recover())
   .then(updateLoopBadge)
   .catch((e: unknown) => log.error('research loop recovery failed', { error: String(e) }));
 const localTables = new IndexedDbLocalTables(getDb);
@@ -411,7 +419,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo, rollover: loopRollover }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
   return true;
 });
 
