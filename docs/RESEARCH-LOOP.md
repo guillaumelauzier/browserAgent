@@ -529,7 +529,7 @@ no lease, scheduler or sent-text side effects. `tests/e2e/session-tabs.spec.ts`
 opens a linked 2 + 2 pool through the real extension against local mock
 pages. All of this is mock-only, with no live certification.
 
-### Coordinator rollover of a linked loop (#31, `coordinatorRollover.ts`, `CoordinatorRolloverCard.tsx`)
+### Coordinator rollover (#31, `coordinatorRollover.ts`, `localRollover.ts`, `CoordinatorRolloverCard.tsx`)
 
 Owner-initiated only. `LoopRollover` drives `RolloverManager` under the
 engine's per-loop lock (`ResearchLoopEngine.withLoop`):
@@ -552,15 +552,30 @@ engine's per-loop lock (`ResearchLoopEngine.withLoop`):
   resealed), and marks messages sent to the old conversation and never
   answered as failed, so the owner decides whether to ask again.
 
-Context exhaustion (`detectContextExhaustion`) on a linked loop's
-coordinator page blocks that message and records
-`orchestration.rolloverProposal`; it never starts a rollover.
+Context exhaustion (`detectContextExhaustion`) on a coordinator page
+blocks that message and records `orchestration.rolloverProposal` (linked)
+or `coordinatorProposal` (unlinked, once initialized). It never starts a
+rollover.
+
+**Loops without a researcher pool** go through the same `LoopRollover`
+steps. `localRolloverManager` (`localRollover.ts`) runs `RolloverManager`
+over the loop itself. The intent is `LoopProject.coordinatorRollover`. The
+"registry" is the loop's coordinator: `coordinatorGeneration`,
+`coordinatorArchive` and `coordinatorRevision`, which the activation's
+compare-and-set checks.
+
+- The handoff is `handoffPrompt(config)`, the same protocol v2 briefing an
+  unlinked loop prefixes to its first "Next" (#35), and the recovery handoff.
+- Adoption records `coordinatorAdopted`. `localRolloverHolds` holds until
+  then, so a restart between activation and adoption still types nothing
+  until `recover()` has re-addressed the held messages.
 
 Tests: `tests/integration/research-loop-rollover.test.ts` (owner flow,
 mid-wave freeze, a restart after every transition and inside activation,
 wrong project, wrong nonce, invalid links, a lost compare-and-set, cancel,
 context exhaustion), `tests/unit/loop-rollover-card.test.tsx` and
-`tests/e2e/coordinator-rollover.spec.ts`.
+`tests/e2e/coordinator-rollover.spec.ts`; unlinked loops in
+`tests/integration/research-loop-rollover-unlinked.test.ts`.
 
 ## Phases and tests
 

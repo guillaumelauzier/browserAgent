@@ -100,6 +100,13 @@ export function initPrompt(config: LoopConfig, marker: string): string {
     '```',
     ...(known.length ? ['', 'Already configured by the user:', ...known] : []),
     '',
+    ...delegationInstructions(),
+  ].join('\n');
+}
+
+/** How the coordinator answers "Next": shared by the setup message and the rollover handoff (#31). */
+function delegationInstructions(): string[] {
+  return [
     `From then on, every time you receive "${NEXT_MESSAGE}", reply with exactly one JSON object in a \`\`\`json code block:`,
     '```json',
     JSON.stringify(
@@ -130,6 +137,34 @@ export function initPrompt(config: LoopConfig, marker: string): string {
     '```json',
     JSON.stringify({ type: 'research_complete', project: 'project name', completion: true, final_summary: 'summary', final_deliverables: ['Google Drive document URL'] }, null, 2),
     '```',
+  ];
+}
+
+/**
+ * The configuration an unlinked loop hands to a new coordinator conversation
+ * (rollover, #31): the role and the configuration already in force. Unlike the
+ * setup message, it asks for no configuration. The caller appends the same
+ * protocol v2 briefing the loop's first "Next" uses (#35), so the new
+ * coordinator answers in `bia.assignments/v2`.
+ */
+export function handoffPrompt(config: LoopConfig): string {
+  const known: string[] = [];
+  for (const a of LOOP_AGENTS) {
+    const c = config.agents[a];
+    if (!c.enabled) known.push(`- ${SESSION_LABEL[a]}: not used in this project.`);
+    else known.push(`- ${SESSION_LABEL[a]}${c.url ? ` conversation (use exactly): ${c.url}` : ''}${c.role ? `; role: ${c.role}` : ''}`);
+  }
+  if (config.driveFolderId) known.push(`- Google Drive folder (use exactly): ${driveFolderUrl(config.driveFolderId)}`);
+  if (config.documentFormat) known.push(`- Document format: ${config.documentFormat}`);
+  if (config.workflowInstructions) known.push(`- Workflow: ${config.workflowInstructions}`);
+  if (config.completionCriteria) known.push(`- Complete when: ${config.completionCriteria}`);
+  return [
+    `You are the research coordinator for the project "${config.projectName}".${config.description ? ` ${config.description}` : ''}`,
+    '',
+    'This conversation coordinates two research agents, each in its own persistent conversation: Perplexity and Gemini. A browser extension types your assignments into their conversations, checks in Google Drive that each agent published its document, and then sends you "Next" with a nonce to ask for the next assignments.',
+    '',
+    'The project is already set up; do not send a research_config object. Configuration in force:',
+    ...known,
   ].join('\n');
 }
 
