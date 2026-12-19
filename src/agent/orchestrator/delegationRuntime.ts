@@ -44,7 +44,19 @@ export class DelegationRuntime {
   async view(id: string): Promise<unknown> {
     const task = await this.h.load(id);
     if (!task.delegation || !this.h.delegation) return null;
+    await this.endTreeOfEndedRoot(task.delegation.treeId);
     return (await this.h.delegation.view(task.delegation.treeId)) ?? null;
+  }
+
+  /**
+   * Gate 6: a root task that ended while the worker stopped before its tree
+   * recorded it (the stop was saved, `rootEnded` was not) ends its tree now.
+   * Recovery skips finished tasks, so this happens when the tree is next shown.
+   */
+  private async endTreeOfEndedRoot(treeId: string): Promise<void> {
+    const root = await this.h.repo.get(treeId);
+    if (!root || !TERMINAL_STATUSES.includes(root.status)) return;
+    await this.h.delegation!.rootEnded(treeId, root.status as 'completed' | 'failed' | 'stopped', root.error ?? '').catch((e: unknown) => log.error('ending a delegation tree failed', { error: String(e) }));
   }
 
   /** The user's decision on an uncertain delegation command (background route; same as answering "continue"/"stop"). */

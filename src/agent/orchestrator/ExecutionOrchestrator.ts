@@ -855,6 +855,17 @@ export class ExecutionOrchestrator {
               this.checkSignals(task, rt.h);
               await this.sleep(rec.delayMs);
               attempt++;
+              // M10 gate 6: a retry is another browser action, so a delegated agent's budget and delegation gate apply to it too.
+              if (task.delegation) {
+                await this.checkBudgets(task, rt.h, key);
+                const gate = await this.delegation.delegationGate(task, action);
+                if (gate) {
+                  task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `REFUSED (${gate.code}): ${gate.message}`, outcome: { success: false, verification: 'not_applicable', errorCode: gate.code } });
+                  notes.push(gate.message);
+                  await this.save(task);
+                  break;
+                }
+              }
               continue;
             }
             if (rec.kind === 'reselect') {

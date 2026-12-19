@@ -7,7 +7,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ExecutionOrchestrator } from '../../src/agent/orchestrator/ExecutionOrchestrator';
 import { MemoryTaskRepository } from '../../src/agent/orchestrator/TaskRepository';
-import { DelegationService, DELEGATED_RESULT_TAG, scopeForTask } from '../../src/agent/multi/DelegationService';
+import { DelegationService, DELEGATED_CHILD_BUDGET, DELEGATED_RESULT_TAG, scopeForTask } from '../../src/agent/multi/DelegationService';
 import { IndexedDbDelegationLogStore, openDelegationDatabase, type DelegationLogStore, type LogCommit } from '../../src/agent/multi/durableLog';
 import { adr014Roles, ADR014_SIMULATION_OPTIONS } from '../../src/agent/multi/defaults';
 import { reconcileLog } from '../../src/agent/multi/reconcile';
@@ -503,5 +503,114 @@ describe('delegation runtime (M10 gate 4)', () => {
       ['uncertain', 1],
       ['applied', 2],
     ]);
+  });
+
+  describe('gate 6 regressions found by fault injection (tests/integration/delegation-fault-injection.test.ts)', () => {
+    type View = { agents: { id: string; status: string }[]; uncertain: { seq: number }[]; quarantined: string[] };
+
+    it("stopping the coordinator is the user's stop decision on an open uncertain command: the ended tree no longer asks for one", async () => {
+      const s = setup({ actors: { COORD: coordinator('writer', 'WRITER: click Save'), WRITER: writer }, execute: (a) => (a.type === 'click' ? fail(a, 'TIMEOUT') : ok(a)) });
+      const t = await s.orch.start({ instruction: 'COORD: save', tabId: 1 });
+      await s.orch.settled();
+      const [helper] = await s.helpers(t.id);
+      await s.orch.approvePlan(helper!.id, true);
+      await s.orch.settled();
+      expect(((await s.orch.delegationView(t.id)) as View).uncertain).toHaveLength(1);
+      await s.orch.stop(t.id);
+      const view = (await s.orch.delegationView(t.id)) as View;
+      expect(view.uncertain).toEqual([]);
+      expect(view.quarantined).toEqual([]);
+      expect(view.agents.find((a) => a.id === t.id)!.status).toBe('cancelled');
+      const { sim, violations } = await s.oracle(await s.task(t.id));
+      expect(violations).toEqual([]);
+      expect(sim.log.some((e) => e.command.type === 'resolveUncertain' && e.outcome === 'applied' && e.command.decision === 'stop')).toBe(true);
+      expect(s.actions.filter((a) => a.type === 'click')).toHaveLength(1);
+    });
+
+    it('stopping a helper whose write is uncertain resolves it as stop, so the coordinator cannot complete with the decision still open', async () => {
+      const repo = new MemoryTaskRepository();
+      const name = `delegation-runtime-gate6-${++dbCounter}`;
+      const inner = new IndexedDbDelegationLogStore(() => openDelegationDatabase(name));
+      let pendingClick = false;
+      const flaky = new FlakyStore(inner, (type) => type === 'act' && pendingClick);
+      const writerActor: Actor = ({ actions }) => {
+        if (actions === 0) {
+          pendingClick = true;
+          return { name: 'click', args: { ref: 'e1' } };
+        }
+        return { name: 'step_done', args: { evidence: 'Clicked Save; verified.' } };
+      };
+      const a = setup({ actors: { COORD: coordinator('writer', 'WRITER: click Save'), WRITER: writerActor }, store: flaky, repo });
+      const t = await a.orch.start({ instruction: 'COORD: save', tabId: 1 });
+      await a.orch.settled();
+      const [helper] = await a.helpers(t.id);
+      await a.orch.approvePlan(helper!.id, true);
+      await a.orch.settled();
+      expect(flaky.failed).toBe(true);
+
+      const b = setup({ actors: { COORD: coordinator('writer', 'WRITER: click Save'), WRITER: writer }, store: inner, repo });
+      await b.orch.recover();
+      expect(((await b.orch.delegationView(t.id)) as View).uncertain).toHaveLength(1);
+      // The user stops the helper instead of answering the uncertain question.
+      await b.orch.stop(helper!.id);
+      const view = (await b.orch.delegationView(t.id)) as View;
+      expect(view.uncertain).toEqual([]);
+      expect(view.quarantined).toEqual([]);
+      expect(view.agents.find((x) => x.id === helper!.id)!.status).toBe('cancelled');
+      // The coordinator asks whether to go on without the helper; going on completes it, with no decision left open.
+      expect((await repo.get(t.id))!.status).toBe('awaiting_user');
+      await b.orch.answer(t.id, 'go on');
+      await b.orch.settled();
+      expect((await repo.get(t.id))!.status).toBe('completed');
+      const { sim, violations } = await b.oracle((await repo.get(t.id))!);
+      expect(violations).toEqual([]);
+      expect(sim.agents.get(t.id)!.status).toBe('completed');
+      expect(sim.uncertain.size).toBe(0);
+      expect(b.audit.some((e) => (e.action as { message?: string }).message?.includes(`The user stopped helper ${helper!.id}`))).toBe(true);
+      // The interrupted click was never dispatched, and nothing repeated it.
+      expect([...a.actions, ...b.actions].filter((x) => x.type === 'click')).toEqual([]);
+    });
+
+    it("a retried action is charged and gated like any other: a helper's transient retries never exceed its delegated budget", async () => {
+      const s = setup({ actors: { COORD: coordinator('reader', 'READER: read'), READER: reader }, execute: (a) => (a.type === 'extractText' ? fail(a, 'TIMEOUT', true) : ok(a)) });
+      const id = await s.start('COORD: find');
+      const [helper] = await s.helpers(id);
+      expect(helper!.status).toBe('failed');
+      expect(helper!.stats.actions).toBeGreaterThan(3); // retries happened
+      expect(helper!.stats.actions).toBeLessThanOrEqual(DELEGATED_CHILD_BUDGET.actions);
+      const { sim, violations } = await s.oracle(await s.task(id));
+      expect(violations).toEqual([]);
+      // Every browser action of the helper, retries included, went through the delegation gate and the ledger.
+      const acts = sim.log.filter((e) => e.command.type === 'act' && e.command.agentId === helper!.id && e.outcome === 'applied');
+      expect(acts).toHaveLength(helper!.stats.actions);
+      expect(s.actions.filter((a) => a.type === 'extractText')).toHaveLength(helper!.stats.actions);
+    });
+
+    it('a Stop interrupted before the tree recorded it: the tree is ended (and its decision resolved) when it is next shown', async () => {
+      const repo = new MemoryTaskRepository();
+      const name = `delegation-runtime-gate6-${++dbCounter}`;
+      const inner = new IndexedDbDelegationLogStore(() => openDelegationDatabase(name));
+      let armed = false;
+      const flaky = new FlakyStore(inner, () => armed);
+      const a = setup({ actors: { COORD: coordinator('writer', 'WRITER: click Save'), WRITER: writer }, execute: (x) => (x.type === 'click' ? fail(x, 'TIMEOUT') : ok(x)), store: flaky, repo });
+      const t = await a.orch.start({ instruction: 'COORD: save', tabId: 1 });
+      await a.orch.settled();
+      const [helper] = await a.helpers(t.id);
+      await a.orch.approvePlan(helper!.id, true);
+      await a.orch.settled();
+      // The worker stops while the tree records the user's Stop: the task is saved as stopped, the tree is not.
+      armed = true;
+      await expect(a.orch.stop(t.id)).rejects.toThrow('could not be saved');
+      expect(flaky.failed).toBe(true);
+      expect((await repo.get(t.id))!.status).toBe('stopped');
+
+      const b = setup({ actors: {}, store: inner, repo });
+      await b.orch.recover(); // finished tasks are not recovered
+      const view = (await b.orch.delegationView(t.id)) as View;
+      expect(view.uncertain).toEqual([]);
+      expect(view.quarantined).toEqual([]);
+      expect(view.agents.find((x) => x.id === t.id)!.status).toBe('cancelled');
+      expect((await b.oracle((await repo.get(t.id))!)).violations).toEqual([]);
+    });
   });
 });
