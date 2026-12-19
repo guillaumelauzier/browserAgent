@@ -2,7 +2,7 @@
 
 Issue #2. A point-in-time reconciliation of GitHub issues, pull requests, labels and milestones against `main` @ `f41a3fa55991b8324e168b8d3436f6b62ca0b5d7`, read on 2026-12-19 through the GitHub REST API (`issues?state=all&per_page=100&page=N`, `pulls?state=all`, `milestones?state=all`, `labels`, and each issue's timeline for cross-references).
 
-**Nothing was changed on GitHub.** Labels, milestones and issue states are proposed below for the owner to apply. Agents must not apply them.
+**Applied on 2026-12-19 at the owner's request** (see [Applied changes](#applied-changes)): the proposed labels, the milestones and the five new issues (P1–P5 became #133–#137), plus record comments on #23 and #24. Issue states and repository settings were not changed. Agents must not change labels, milestones or issue states without the owner's request.
 
 ## Snapshot
 
@@ -154,6 +154,21 @@ Each closes a "closed, but a documented gap remains" finding. Create them only i
 | P3 | M9: memory project choice, record kinds and import | The three items in MEMORY.md "Not yet done" | Unit and E2E tests; import validated and approval-gated |
 | P4 | M4: OCR threshold calibration and languages | Calibrate `localOcr` thresholds on a synthetic real-site corpus; decide on extra language data | Recorded precision on a fixed corpus; an ADR for languages |
 | P5 | Security: remove or adopt `HostPermissionManager` | Dead wrapper in `src/security/permissions` | No unused module; the inventory row becomes COMPLETE |
+
+## Applied changes
+
+Applied 2026-12-19 by session `session_01ViUghijP34vPorJ1F632FF` at the owner's request, through the GitHub REST API:
+
+- **Labels:** the 12 labels in [Proposed labels](#proposed-labels) were created and applied to 68 issues. Numbers in a range that are pull requests were skipped.
+- **Milestones:** all nine were created and assigned as listed in [Proposed milestones](#proposed-milestones). M4, M5, M8, M9 and M10 were then closed, because all their issues are closed.
+- **New issues:**
+  - P1 → #133
+  - P2 → #134
+  - P3 → #135
+  - P4 → #136
+  - P5 → #137
+- **D3:** comments on #23 and #24 link PR #65. Both issues stay closed.
+- **Not applied:** repository settings and branch protection (#46, owner only). No issue was opened or closed.
 
 ## Open work at this snapshot
 
