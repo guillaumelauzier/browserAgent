@@ -8,6 +8,8 @@ Status: design baseline; real-service validation outstanding. Existing API/manua
 | Perplexity | Persistent researcher sessions, prompt submission, completion, Drive receipts | Not verified |
 | Gemini | Persistent researcher sessions, research progress, completion, Drive receipts | Not verified |
 | Google Drive/Docs/Sheets | Authorized read-only artifact and register verification | Real OAuth/content verification outstanding |
+| Ollama (agent model, local) | OpenAI-compatible chat with tool calling; capability probe (`/api/tags`, `/api/show`) | Synthetic fixtures only (M8, [RECOVERY.md](RECOVERY.md)); live server not verified |
+| llama.cpp server (agent model, local) | OpenAI-compatible chat; tool calling with `--jinja`; probe (`/health`, `/props`, `/v1/models`) | Synthetic fixtures only (M8); live server not verified |
 
 Adapters must verify account and conversation identity, use semantic locators, distinguish streaming/research/error/quota states, preserve full text, and reconcile ambiguous sends. Respect provider terms and limits; use supported APIs or manual relay when automation is unsupported. Never bypass CAPTCHA, login or quotas. Connected Drive access does not prove write capability.
 

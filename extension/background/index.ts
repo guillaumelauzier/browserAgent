@@ -110,6 +110,10 @@ const orchestrator = new ExecutionOrchestrator({
   repo: new IndexedDbTaskRepository(getDb),
   executeAction: (action, opts) => controller.executeAction(action, { initiator: 'agent', ...opts }),
   getProvider: () => createProvider(providers),
+  describeProvider: async () => {
+    const c = await providers.getConfig();
+    return { baseUrl: c.baseUrl, model: c.model };
+  },
   getSettings: () => settings.get(),
   getTab: (tabId) => tabs.get(tabId).catch(() => undefined),
   cancelApprovals: () => approvals.cancelAll(),
