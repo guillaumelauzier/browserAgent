@@ -242,6 +242,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** — (enabler).
 - **Security:** kept apart from security settings in the UI and the types.
 - **Size:** M.
+- **Result:** `Settings.performance` (optional; absent loads as Balanced), `src/agent/perf/profiles.ts` (`PROFILE_DEFAULTS`, `resolveProfile`, `validatePerformance`), validation in `SettingsStore`, and Settings → Performance with per-profile overrides and "Reset to profile defaults". A test diffs the security fields (execution mode, approval timeout, domain policy, privacy, agent limits, memory) under every profile and a hostile override: identical. Settings and UI only: no runtime consumer yet, so `bench:inference` rows are unchanged (synthetic, Linux container, modelled latency). Consumers: PERF-03, PERF-04, PERF-07, PERF-16, PERF-25, and the existing `summaryFromLog` orchestrator option (PERF-24).
 
 ### PERF-16 — Warm-up and keep-alive (Session 01)
 - **Goal:** send the profile's `keep_alive`, and warm the routed models when the panel opens or a task starts if `/api/ps` shows them cold ([spec §10](PERFORMANCE-ARCHITECTURE.md#10-model-warm-up-and-keep-alive)).
