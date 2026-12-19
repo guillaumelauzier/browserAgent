@@ -184,6 +184,8 @@ function decide(body) {
  */
 const PERF_DEFAULTS = { report: 'usage', stream: false, firstTokenDelayMs: 0, perTokenDelayMs: 0, cachedTokens: 0, loadMs: 0 };
 let perfConfig = { ...PERF_DEFAULTS };
+/** Chat-completion requests since the last /mock-model/requests/reset (synthetic request counter). */
+let chatRequests = 0;
 
 const approxTokens = (text) => Math.max(1, Math.ceil(text.length / 4));
 
@@ -503,7 +505,14 @@ async function handle(req, res) {
     perfConfig = { ...PERF_DEFAULTS };
     return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
   }
+  // Chat-completion requests received (PERF-13 e2e: a native route makes none). Read with GET, cleared with /reset.
+  if (url.pathname === '/mock-model/requests') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ count: chatRequests }));
+  if (url.pathname === '/mock-model/requests/reset') {
+    chatRequests = 0;
+    return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
+  }
   if (url.pathname === '/v1/chat/completions' && req.method === 'POST') {
+    chatRequests++;
     const reqBody = await readBody(req);
     const out = decide(reqBody);
     const send = (b) => {
