@@ -198,8 +198,34 @@ describe('resolveVisualTarget: coordinate fallback', () => {
     });
   });
 
+  it('a target on a drawing surface (canvas) is a point, never a ref click on its centre', () => {
+    const canvas = el({ ref: 'e9', role: 'generic', tag: 'canvas', box: { x: 100, y: 100, width: 400, height: 200 } });
+    const snap = snapshot({ elements: [canvas] });
+    expect(resolveVisualTarget(request({ snapshot: snap }))).toMatchObject({ status: 'refused', reason: 'no_dom_element', message: expect.stringMatching(/drawn area/) });
+    expect(resolveVisualTarget(request({ snapshot: snap, consent: { screenshots: true, pointFallback: true } }))).toMatchObject({ status: 'point', action: { type: 'clickAt', x: 300, y: 200 } });
+  });
+
   it('refuses an empty or oversized query', () => {
     expect(resolveVisualTarget(request({ query: '  ' }))).toMatchObject({ status: 'refused', reason: 'invalid_request' });
     expect(resolveVisualTarget(request({ query: 'x'.repeat(201) }))).toMatchObject({ status: 'refused', reason: 'invalid_request' });
+  });
+});
+
+describe('resolveVisualTarget: a point the agent chose (click_at, pointIsEvidence)', () => {
+  const named = el({ ref: 'e2', name: 'Export', box: { x: 10, y: 10, width: 60, height: 20 } });
+
+  it('does not replace the point with a same-named element elsewhere, and refuses the contradiction', () => {
+    expect(resolveVisualTarget(request({ pointIsEvidence: true, snapshot: snapshot({ elements: [named, iconButton] }) }))).toMatchObject({ status: 'refused', reason: 'ambiguous' });
+    // Nothing under the point either: still a contradiction, even with point consent.
+    expect(resolveVisualTarget(request({ pointIsEvidence: true, snapshot: snapshot({ elements: [named] }), consent: { screenshots: true, pointFallback: true } }))).toMatchObject({ status: 'refused', reason: 'ambiguous' });
+  });
+
+  it('needs screenshot consent even when an element is named like the description', () => {
+    expect(resolveVisualTarget(request({ pointIsEvidence: true, snapshot: snapshot({ elements: [named] }), consent: { screenshots: false, pointFallback: true } }))).toMatchObject({ status: 'refused', reason: 'consent_denied' });
+  });
+
+  it('uses the element under the point when it is the one named like the description', () => {
+    const exportBtn = el({ ref: 'e4', name: 'Export', box: iconButton.box });
+    expect(resolveVisualTarget(request({ pointIsEvidence: true, snapshot: snapshot({ elements: [exportBtn, other] }) }))).toMatchObject({ status: 'ref', ref: 'e4', basis: 'dom_at_target' });
   });
 });

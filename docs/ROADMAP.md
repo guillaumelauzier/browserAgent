@@ -249,14 +249,18 @@ tab, other document or URL, zoom, resize, scroll) with a retryable
 `STALE_REF`, and maps points without clamping (outside points are refused).
 Any coordinate action must still pass the normal policy and approval checks.
 
-Delivered (#3, not yet wired into the orchestrator): `src/vision/visualTarget.ts`
+Delivered (#3): `src/vision/visualTarget.ts`
 resolves OCR or vision candidates DOM-first. A unique element named like the
 query is used by ref; otherwise the screenshot is used only with screenshot
 consent, a matching capture and a fresh frame, and the element under the
 target is used by ref. Near ties, overlapping unrelated elements, masked
 areas, disabled targets and stale captures are refused; a point (`clickAt`,
 still approved) is built only when no element is there and the caller allows
-it. See [VISION-CONTRACTS.md](VISION-CONTRACTS.md).
+it. The agent's `click_at` goes through it: an element under the point is
+clicked by ref, and only a point on no element (or on a canvas, image or video)
+stays a `clickAt`. `look_at_page` now enforces #15's origin-bound screenshot
+consent and redacts the raw capture through `prepareScreenshotTransfer` before
+annotating it. See [VISION-CONTRACTS.md](VISION-CONTRACTS.md).
 
 ## Milestone 5 — Advanced workflows (in progress)
 

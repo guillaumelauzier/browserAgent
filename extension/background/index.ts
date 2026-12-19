@@ -32,8 +32,8 @@ import { deadlineAlarmProject, deadlineScheduler } from '../../src/research/dead
 import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages';
 import { GoogleAuth, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { DRIVE_ENDPOINTS, DriveClient } from '../../src/integrations/google-drive/DriveClient';
-import { OffscreenAnnotator } from '../../src/vision/annotate';
-import { PageVisualizer } from '../../src/vision/PageVisualizer';
+import { OffscreenAnnotator, OffscreenRedactor } from '../../src/vision/annotate';
+import { PageVisualizer, providerTransferGate } from '../../src/vision/PageVisualizer';
 import { LookStore } from '../../src/vision/LookStore';
 import { ReportPublisher } from '../../src/research/ReportPublisher';
 import { IndexedDbLoopRepository } from '../../src/research/loop/LoopRepository';
@@ -129,7 +129,12 @@ const memoryStore = new MemoryStore({
 void memoryStore.purgeExpired().catch((e: unknown) => log.warn('memory purge failed', { error: String(e) }));
 // The last screenshot shown to the model per task, for the panel's "what the model saw" (memory only).
 const looks = new LookStore();
-const pageVisualizer = new PageVisualizer({ executeAction: (action) => controller.executeAction(action, { initiator: 'agent' }), annotator: new OffscreenAnnotator() });
+const pageVisualizer = new PageVisualizer({
+  executeAction: (action) => controller.executeAction(action, { initiator: 'agent' }),
+  annotator: new OffscreenAnnotator(),
+  // #15: a screenshot leaves only with consent for the provider's origin, after redaction.
+  transfer: providerTransferGate({ provider: () => providers.getConfig(), settings: () => settings.get(), redactor: new OffscreenRedactor() }),
+});
 const orchestrator = new ExecutionOrchestrator({
   repo: new IndexedDbTaskRepository(getDb),
   executeAction: (action, opts) => controller.executeAction(action, { initiator: 'agent', ...opts }),

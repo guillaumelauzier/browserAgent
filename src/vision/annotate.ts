@@ -1,4 +1,5 @@
 import type { MarkPlan, PlanResult } from './marks';
+import type { Rect, Redactor } from './screenshotBoundary';
 
 export type AnnotateResult = { ok: true; image: string; plan: MarkPlan } | { ok: false; reason: string };
 
@@ -63,6 +64,32 @@ export class OffscreenAnnotator implements ImageAnnotator {
 
       const out = await canvas.convertToBlob({ type: 'image/jpeg', quality: this.quality });
       return { ok: true, image: await toDataUrl(out), plan };
+    } finally {
+      bitmap.close();
+    }
+  }
+}
+
+/**
+ * The #15 `Redactor` for the extension: paints opaque boxes over image-pixel
+ * rectangles of the raw capture with OffscreenCanvas (service worker, no page
+ * access) and re-encodes it as PNG. It reports only the rectangles it painted.
+ */
+export class OffscreenRedactor implements Redactor {
+  async redact(dataUrl: string, rects: readonly Rect[]): Promise<{ dataUrl: string; covered: Rect[] }> {
+    const bitmap = await createImageBitmap(await (await fetch(dataUrl)).blob());
+    try {
+      const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
+      const g = canvas.getContext('2d');
+      if (!g) throw new Error('drawing is not available in this browser');
+      g.drawImage(bitmap, 0, 0);
+      g.fillStyle = '#000';
+      const covered: Rect[] = [];
+      for (const r of rects) {
+        g.fillRect(r.x, r.y, r.width, r.height);
+        covered.push({ ...r });
+      }
+      return { dataUrl: await toDataUrl(await canvas.convertToBlob({ type: 'image/png' })), covered };
     } finally {
       bitmap.close();
     }
