@@ -11,6 +11,8 @@ Extends [AGENTS.md](../AGENTS.md) and [agent handoff](AGENT-HANDOFF.md); authori
 | Release | When done, blocked or abandoning, comment explicitly. | Handoff fields from [agent handoff](AGENT-HANDOFF.md), including head SHA and what remains. |
 | Stale | A claim with no heartbeat, commit or release for 7 days is *stale*. | Anyone may comment proposing reassignment; the repository owner decides. A stale claim is not silently taken over. |
 
+The 3-day heartbeat and 7-day stale thresholds were confirmed by the repository owner on 2026-12-19.
+
 A claim is not a lock: two sessions can claim the same issue at once. The earlier comment timestamp has priority unless the owner decides otherwise.
 
 ## Module boundary map
