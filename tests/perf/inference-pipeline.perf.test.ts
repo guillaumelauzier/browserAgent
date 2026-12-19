@@ -348,12 +348,13 @@ describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
   });
 
   it('reasoning escalation (PERF-03): Balanced decisions reason only after 2 idle decisions in a step, stay on for that step, and reset per step', async () => {
-    // s2: two clicks on a ref that is not on the page (refused before dispatch: no browser action), then the right click.
+    // s2: two clicks on refs that are not on the page (refused before dispatch: no browser action), then the right click.
+    // The refs differ, so Live Test 04's stop on a repeated identical refusal does not end the step before the third decision.
     // Decisions 1–2 of s2 run without reasoning; 3 and later reason (budgeted); s3 starts again without.
     const stalling = (c: CallView): Wire => {
       if (c.purpose === 'decide' && step(c.user) === 's2' && !onPage(c.user, '/item/a') && stalls < 2) {
         stalls++;
-        return { name: 'click', args: { ref: 'e99' } };
+        return { name: 'click', args: { ref: stalls === 1 ? 'e99' : 'e98' } };
       }
       return shopModel(c);
     };
@@ -450,7 +451,9 @@ describe.skipIf(!!LIVE)(`context window and memory pressure (${LABEL})`, () => {
         // are pruned per step (PERF-05, #186: measured 3,915 with it merged locally). Without pruning: 5,405.
         const decides = actor.calls.filter((c) => c.purpose === 'decide');
         const big = decides.reduce((a, c) => (c.promptTokens > a.promptTokens ? c : a));
-        expect(big.promptTokens - big.toolsTokens).toBeLessThanOrEqual(3_000); // page + task text, whatever the tools (baseline 3 963)
+        // Live Test 04 adds the owner's instruction, authorization, plan markers and verified results to every decision.
+        // Main measured 2 936 here; this tree measured 3 047. The full prompt stayed under the 4 096 context.
+        expect(big.promptTokens - big.toolsTokens).toBeLessThanOrEqual(3_120); // page + task text, whatever the tools (baseline 3 963)
         expect(big.promptTokens).toBeLessThanOrEqual(big.toolsTokens <= 1_100 ? 4_096 : 5_500); // baseline 6 434
         for (const c of decides) {
           expect(c.canonical).toContain('[e3] link "Synthetic link 3"'); // the target stays listed
