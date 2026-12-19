@@ -103,6 +103,12 @@ export interface OrchestratorDeps {
    */
   summaryFromLog?: boolean;
   /**
+   * PERF-08 (#174): consecutive decisions on one document continue one conversation, so an
+   * unchanged page is not sent again and a changed one only as a delta (ActionSelector). Absent or
+   * false: every decision is one stateless call. Refs are still validated at dispatch.
+   */
+  snapshotDelta?: boolean;
+  /**
    * PERF-13 (#174): run the rule-parsed single-action forms (open a URL, click or type into a control named in the
    * instruction, scroll) and quoted-text searches of the current page without a model call, when the target is
    * unambiguous. The action goes through the same dispatch checks and approvals as a model-chosen one; anything
@@ -655,7 +661,8 @@ export class ExecutionOrchestrator {
       metricsOf(task).runStartedAt ??= this.now();
       await this.save(task);
 
-      const selector = new ActionSelector(provider);
+      // PERF-08: follow-ups only while no other model request went out (the local prompt cache still holds the conversation).
+      const selector = new ActionSelector(provider, this.d.snapshotDelta === true ? { contextTokens: () => this.d.runtimeContext?.() ?? Promise.resolve(undefined), requests: () => task.stats.modelCalls } : undefined);
       // Live Test 08: the elements the owner said to leave unchanged, recorded before anything is done.
       await this.captureProtected(task);
       await this.execSteps(task, task.plan.steps, '', { provider, selector, h, onCall });
@@ -2483,6 +2490,8 @@ export class ExecutionOrchestrator {
     if (snap.success) {
       const p = snap.result as PageSnapshot;
       ctx.page = { url: p.url, title: p.title, elements: p.elements, headings: p.headings, truncated: p.truncated, frames: p.frames };
+      // PERF-08: a delta is only sent within one document.
+      ctx.document = { id: p.documentId, ...(p.generation !== undefined && { generation: p.generation }) };
       task.currentUrl = p.url;
     } else {
       ctx.pageError = `${snap.error?.code}: ${snap.error?.message}`;
