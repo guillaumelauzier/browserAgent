@@ -28,7 +28,7 @@ Status: process and dry-run tooling implemented (#51); no version has been publi
 Observed on 2026-12-19 (base `e4aa2bf`, Linux x64, Node 22.23.5, npm 10.9.9): two clean `npm run build` runs produced the same package digest. Builds on other platforms or toolchain versions have not been compared; record the digest from an independent machine before certifying reproducibility.
 
 ### One-command installation package
-`npm run package` ([scripts/package-extension.mjs](../scripts/package-extension.mjs)) deletes `dist/`, runs `npm run build` with `SOURCE_DATE_EPOCH` set to the commit time (the build embeds no timestamp today; the variable is set for any tool that honours it), applies the same package audit as `check:manifest`, and writes into the git-ignored `release-artifacts/`:
+`npm run package` ([scripts/package-extension.mjs](../scripts/package-extension.mjs)) deletes `dist/`, runs `npm run build` with the caller's environment unchanged (the embedded build date is `SOURCE_DATE_EPOCH` if you set it, else the commit time, so the package is byte-identical to a plain `npm run build` of the same commit), applies the same package audit as `check:manifest`, and writes into the git-ignored `release-artifacts/`:
 - `<name>-<version>.zip`: the same deterministic store-only zip as the dry run (sorted entries, 1980-01-01 timestamps);
 - `<name>-<version>.zip.sha256`: `sha256sum -c` line for the zip;
 - `SHA256SUMS`: `sha256sum -c` manifest of the unpacked files;

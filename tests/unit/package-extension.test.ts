@@ -1,7 +1,7 @@
 /** Reproducible installation package: order-independent, byte-identical zip and checksums. */
 import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { buildPackage } from '../../scripts/package-extension.mjs';
+import { buildEnv, buildPackage } from '../../scripts/package-extension.mjs';
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const sha = (b: Uint8Array | string) => createHash('sha256').update(b).digest('hex');
@@ -60,5 +60,15 @@ describe('buildPackage', () => {
     expect(() => buildPackage([...FILES, FILES[0]!], META)).toThrow(/duplicate/);
     expect(() => buildPackage([{ path: '../x.js', bytes: enc('') }], META)).toThrow(/unsafe/);
     expect(() => buildPackage([{ path: '/abs.js', bytes: enc('') }], META)).toThrow(/unsafe/);
+  });
+});
+
+describe('buildEnv', () => {
+  it('does not inject SOURCE_DATE_EPOCH, so a package build embeds what a plain build embeds', () => {
+    expect(buildEnv({ PATH: '/usr/bin' })).toEqual({ PATH: '/usr/bin' });
+    expect(buildEnv({ PATH: '/usr/bin' })).not.toHaveProperty('SOURCE_DATE_EPOCH');
+  });
+  it('keeps a SOURCE_DATE_EPOCH the caller set', () => {
+    expect(buildEnv({ SOURCE_DATE_EPOCH: '1700000000' })).toEqual({ SOURCE_DATE_EPOCH: '1700000000' });
   });
 });
