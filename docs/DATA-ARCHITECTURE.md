@@ -21,7 +21,7 @@ Settings and provider configuration use Chrome local storage; Google tokens are 
 
 ## Migration requirements
 
-Preserve existing records and identifiers, test upgrade from every supported version, handle blocked connections, validate cascade deletion and interruption recovery. Retention, export, deletion and provenance for future memory are proposed requirements (#10), not existing guarantees. See [security](SECURITY.md) and [testing](TESTING.md).
+Preserve existing records and identifiers, test upgrade from every supported version, handle blocked connections, validate cascade deletion and interruption recovery. Project memory (#10) uses a separate database, `browser-intelligence-agent-memory` v1 (`records` store, `projectId` index), with record-level schema versions, provenance, retention and deletion; see [memory](MEMORY.md). Memory export remains a proposed requirement. See [security](SECURITY.md) and [testing](TESTING.md).
 
 ## Additive record fields (no migration)
 

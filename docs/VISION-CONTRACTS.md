@@ -40,3 +40,18 @@ Source: [visualTarget.ts](../src/vision/visualTarget.ts). Tests: [vision-visual-
 `visualRefusalError` converts a refusal into an `AgentError`. Nothing in this module captures, clicks or calls a model.
 
 Limitations: not yet called by the orchestrator (the agent's `click_at` still uses `pointToAction` on the attached look); the name match is exact after normalisation, with no fuzzy matching; the consent input is the existing external-screenshot setting, and a separate local-only OCR consent belongs to the screenshot consent boundary (#15).
+
+## Screenshot consent and redaction boundary (#15)
+
+Source: [screenshotBoundary.ts](../src/vision/screenshotBoundary.ts), [router.ts](../src/background/router.ts) (`withScreenshotConsentOrigin`), [settings.ts](../src/shared/types/settings.ts). Tests: [screenshot-boundary](../tests/unit/screenshot-boundary.test.ts).
+
+Before #15: `privacy.allowExternalModelScreenshots` was a bare boolean with no record of which provider it was given for. Since M4 ([VISION.md](VISION.md) §5), `look_at_page` sends masked set-of-marks screenshots ([PageVisualizer](../src/vision/PageVisualizer.ts)) when that boolean is on and the provider accepts images, re-checking the boolean at capture.
+
+Capture and transfer are now separate decisions:
+
+* **Capture** stays a local page read under the action policy (domain rules, manual-only sites, Chrome's capture permission). Unchanged.
+* **Transfer consent** is the existing toggle plus `privacy.screenshotConsentOrigin`, which only the background sets: turning the toggle on records the configured provider's origin (refused if no provider is configured); turning it off clears it; a UI patch cannot set it. A bare `true` from before #15, or consent recorded for another origin, does not count.
+* **`prepareScreenshotTransfer`** is the only way an image may leave: it checks consent for the destination origin, that the provider accepts images, that the page is allowed and not manual-only, that the capture is a PNG/JPEG data URL of the same tab and URL as the view and at most 15 s old. It then plans redaction (password, one-time-code and payment fields, email and phone inputs, and caller-supplied regions; padded, scaled from CSS to image pixels, clamped) and calls a `Redactor`. The redactor must report covering every planned region and return a changed image. Finally consent is read again, so revocation during redaction wins.
+* Every failure is a refusal with a code (`NO_CONSENT`, `CONSENT_ORIGIN_MISMATCH`, `CONSENT_REVOKED`, `NO_VISION_PROVIDER`, `PAGE_NOT_ALLOWED`, `STALE_CAPTURE`, `MALFORMED_CAPTURE`, `REDACTION_FAILED`) and no image.
+
+Limitations: the M4 `look_at_page` path does not call `prepareScreenshotTransfer` and does not check `screenshotConsentOrigin` yet, so origin binding is recorded but not enforced there; a pre-#15 `true` still counts as consent on that path; regions come from the DOM snapshot, so text drawn in canvas or images is not detected; redaction coverage is checked from the redactor's report, not by reading pixels back.

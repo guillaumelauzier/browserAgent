@@ -14,6 +14,12 @@ export interface PrivacySettings {
   allowExternalModelText: boolean;
   /** User consent to send screenshots to the configured vision provider. */
   allowExternalModelScreenshots: boolean;
+  /**
+   * The provider origin screenshot consent was given for (#15). Set by the
+   * background when the user turns screenshots on; consent does not carry
+   * over to another provider.
+   */
+  screenshotConsentOrigin?: string;
 }
 
 export interface AgentLimits {

@@ -21,6 +21,7 @@ export function LoopPage() {
   const current = loops.find((p) => p.id === selected);
   return (
     <div className="page">
+      {current?.tabOpenWarning && <div className="banner-danger small" role="alert">{current.tabOpenWarning}</div>}
       {mode === 'create' || (mode === 'edit' && current) ? (
         <LoopConfigForm
           {...(mode === 'edit' && current && { project: current })}
