@@ -478,7 +478,16 @@ export type RecheckResult =
  * folder chain under the same authorized folder, not trashed, and — when its
  * revision moved on — still carry the same content (same fingerprint).
  */
-export async function recheckReceipt(receipt: DeliveryReceipt, port: DriveReadPort, opts: { maxDepth?: number; checkContent?: boolean } = {}): Promise<RecheckResult> {
+export async function recheckReceipt(
+  receipt: DeliveryReceipt,
+  port: DriveReadPort,
+  opts: {
+    maxDepth?: number;
+    checkContent?: boolean;
+    /** Permanent library folders the file may have been moved into after integration (#38); its content must be unchanged. */
+    libraryFolderIds?: readonly string[];
+  } = {},
+): Promise<RecheckResult> {
   const label = `"${receipt.name || receipt.fileId}"`;
   let f: DriveFileMeta;
   try {
@@ -487,14 +496,18 @@ export async function recheckReceipt(receipt: DeliveryReceipt, port: DriveReadPo
     return { status: 'inaccessible', ...classify(e, label) };
   }
   if (f.trashed) return { status: 'trashed', message: `${label} is in the trash.` };
-  const anc = await walkAncestry(port, f, new Set([receipt.authorizedFolderId]), opts.maxDepth ?? RECEIPT_LIMITS.maxDepth);
+  const libraries = new Set(opts.libraryFolderIds ?? []);
+  libraries.delete(receipt.authorizedFolderId);
+  const anc = await walkAncestry(port, f, new Set([receipt.authorizedFolderId, ...libraries]), opts.maxDepth ?? RECEIPT_LIMITS.maxDepth);
   if (!anc.ok) {
     if (anc.inaccessible) return { status: 'inaccessible', ...anc.inaccessible };
     if (anc.trashed) return { status: 'trashed', message: `${label} is in a trashed folder.` };
     return { status: 'moved', message: `${label} is no longer in its authorized Drive folder.` };
   }
-  if (anc.chain.join('/') !== receipt.ancestry.join('/')) return { status: 'moved', message: `${label} was moved to another folder after it was verified.` };
-  if (revisionKey(f) === receipt.revisionKey) return { status: 'valid', notes: [] };
+  const inLibrary = libraries.has(anc.root);
+  if (!inLibrary && anc.chain.join('/') !== receipt.ancestry.join('/')) return { status: 'moved', message: `${label} was moved to another folder after it was verified.` };
+  if (revisionKey(f) === receipt.revisionKey) return { status: 'valid', notes: inLibrary ? [`${label} is now in a library folder.`] : [] };
+  if (inLibrary && !receipt.contentFingerprint) return { status: 'changed', message: `${label} moved to a library folder and its content cannot be compared (metadata-only receipt).` };
   if (opts.checkContent === false || !receipt.contentFingerprint) return { status: 'changed', message: `${label} changed after it was verified.` };
   let text: string;
   try {
@@ -503,5 +516,5 @@ export async function recheckReceipt(receipt: DeliveryReceipt, port: DriveReadPo
     return { status: 'inaccessible', ...classify(e, `The text of ${label}`) };
   }
   if ((await fingerprint(text)) !== receipt.contentFingerprint) return { status: 'changed', message: `${label}'s content changed after it was verified.` };
-  return { status: 'valid', notes: [`${label} has a new revision with identical content.`] };
+  return { status: 'valid', notes: [inLibrary ? `${label} is now in a library folder with identical content.` : `${label} has a new revision with identical content.`] };
 }
