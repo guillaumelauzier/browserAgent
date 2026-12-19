@@ -3,8 +3,12 @@
 A ChatGPT conversation you already have acts as the research coordinator.
 The extension types each assignment into your existing Perplexity and Gemini
 conversations. It then checks in Google Drive, through the Drive API, that
-each agent published its document. Only when both documents are verified
-does it send ChatGPT the single word `Next`. This repeats until the
+each agent published its document. Only when every required document is
+verified (and, when a master register is configured, the register records
+them) does it send ChatGPT `Next`. A loop linked to a researcher pool uses
+any number of Perplexity and Gemini conversations instead of the two
+configured agents (see docs/M7-INTEGRATION-CONTRACT.md); the owner's setup
+guide is [RESEARCH-OWNER-GUIDE.md](RESEARCH-OWNER-GUIDE.md). This repeats until the
 coordinator declares the research complete or you stop the loop.
 
 ## Read this first: automating chat websites

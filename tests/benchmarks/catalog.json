@@ -764,12 +764,22 @@
     {
       "id": "PRF-003",
       "component": "performance",
-      "title": "Expanded roster: 4 and 10 agents per provider in one project",
-      "fixture": "Requires dynamic roster (#28)",
+      "title": "Expanded roster: 1, 4 and 10 agents per provider in one project",
+      "fixture": "Pool harness (tests/integration/poolHarness.ts): fake chat pages, fake Drive and register",
       "oracle": "Per-agent send counts and wave barrier outcome",
       "expectedFailureMode": "Fixed two-agent roster cannot express it",
       "coverage": "integration",
-      "status": "proposed",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/research-loop-pool-scale.test.ts",
+        "name": "Gemini: each researcher dispatched once, roster frozen, gate opens on valid receipts"
+      },
+      "executedAt": {
+        "sha": "723d0721c5c9563c9d2136baa03c0e52eebfaa95",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
       "issues": [
         28,
         35,

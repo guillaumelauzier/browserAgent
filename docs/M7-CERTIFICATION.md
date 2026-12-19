@@ -1,13 +1,68 @@
 # Expanded research orchestration certification (#42)
 
-Status: NOT CERTIFIED. Deterministic fixture certification passes in CI; authorized real-service certification has not been executed.
+Status: NOT CERTIFIED. Fixture certification: **FIXTURE-CERTIFIED** at `b693a75` (every scenario in the matrix below passes on fixtures and mock pages). Live certification: **NOT EXECUTED**.
 
 This document separates two levels of evidence:
 
-1. **Deterministic fixture certification:** executed in CI. `tests/integration/orchestration-certification.test.ts` uses the harness in `tests/integration/orchestrationHarness.ts`.
-2. **Authorized real-service certification:** **NOT EXECUTED.** It requires explicit owner approval, test-only folders and conversations, and a recorded candidate SHA. A fixture pass is not live certification.
+1. **Deterministic fixture certification (FIXTURE-CERTIFIED):** executed with `npm test` and, for the browser rows, `npm run test:e2e`. Fake chat pages, fake tabs, mock chat sites, a fake Drive and a fake register; synthetic URLs and IDs only. A fixture pass is not live certification.
+2. **Authorized real-service certification (NOT EXECUTED):** the owner-run pilot in [the owner guide](RESEARCH-OWNER-GUIDE.md#part-2-authorized-live-pilot). It requires explicit owner approval, test-only conversations, folder and register, and a recorded candidate SHA.
 
-## What the fixture harness drives
+## Certification matrix
+
+Results were observed at commit `b693a7543b82c0c0f5d554c29749b287466b74ca` (branch `claude/upbeat-bardeen-5cis0w-cert`, base main `723d072`): `npm test` 186 files, 2,863 tests passed. The e2e rows are from `xvfb-run -a npm run test:e2e` at the same commit: 80 passed, 1 skipped, 0 failed. "Live" is NOT EXECUTED for every row.
+
+The combined end-to-end scenarios are in [`tests/integration/research-certification.test.ts`](../tests/integration/research-certification.test.ts). It drives, in one test each:
+
+- the pool save route (`orchSave`) and the pool-save tab hook of the background worker;
+- `SessionTabService` with the owner's six preferences on, and the dashboard's `loopTabsStatus` start gate;
+- `ResearchLoopEngine` with a linked pool, the shared scheduler and leases, Drive receipts, the register gate and the manual rollover.
+
+Rows marked "existing" point at tests that already proved a part; they are not repeated.
+
+| Scenario | Test file — test | Level | Result at `b693a75` | Live |
+|---|---|---|---|---|
+| **a. 1 coordinator + 4 Perplexity + 4 Gemini** | | | | |
+| a1. Save → 9 background tabs in one named group, an open tab reused, no Drive tab, nothing typed → start gate open, nothing starts by itself → owner click → full wave (8 prompts, 8 content-checked receipts, IDs-only receipts message, register gate open) → no Next by itself → "Next" exactly once (a second request refused) | `tests/integration/research-certification.test.ts` — “save opens 9 background tabs in one named group …” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| a2. Three consecutive waves, 8 distinct researchers per wave, Next blocked by the barrier until delivery (existing) | `tests/integration/orchestration-certification.test.ts` — “4 Perplexity + 4 Gemini researchers, three waves …” | integration (orchestration modules) | FIXTURE-CERTIFIED | NOT EXECUTED |
+| a3. Register not updated: phase `reconciling`, Next refused, owner fix + resume re-checks (existing) | `tests/integration/research-loop-pool.test.ts` — “keeps "Next" blocked until the master register records the wave” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| a4. In the real extension: saving a linked pool opens every researcher; two projects get two named groups; 1 + 4 + 4 opens directly; above 12 waits (existing) | `tests/e2e/session-tabs-prefs.spec.ts` — “saving a linked researcher pool opens every researcher …” | e2e (mock pages) | FIXTURE-CERTIFIED | NOT EXECUTED |
+| a5. In the real extension: Start authorized research appears only once every gate passes and starts only on the owner's click (unlinked loop) (existing) | `tests/e2e/session-tabs-prefs.spec.ts` — “Start authorized research appears only once every gate passes …” | e2e (mock pages) | FIXTURE-CERTIFIED | NOT EXECUTED |
+| **b. Expanded pools** | | | | |
+| b1. 1 + 8 + 8: a save above 12 tabs waits with a notice (no URLs); confirmed open of 17; full wave, 16 prompts once each, 16-agent roster frozen, gate open | `tests/integration/research-certification.test.ts` — “1 + 8 + 8: a save above 12 tabs waits for the owner …” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| b2. 10 + 10 registry: 21 tabs planned, confirmation required | `tests/integration/research-certification.test.ts` — “a 10 + 10 registry plans 21 session tabs …” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| b3. 1, 4 and 10 per provider through the engine; a researcher added mid-wave is not in the frozen wave (existing) | `tests/integration/research-loop-pool-scale.test.ts` — “… each researcher dispatched once, roster frozen, gate opens on valid receipts” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| b4. 10 + 10: one required researcher without a document keeps Next blocked (existing) | `tests/integration/research-loop-pool-scale.test.ts` — “10 + 10: one required researcher without a document keeps "Next" blocked” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| b5. Expansion to 10 + 10 and a removal during wave 1 (existing) | `tests/integration/orchestration-certification.test.ts` — “expansion beyond four between waves never mutates the running wave roster” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| **c. Two projects at once** | | | | |
+| c1. Two 1 + 4 + 4 projects, interleaved waves under one engine: one live lease per conversation at every step, every lease bound to its own project, prompts and receipts never cross projects, both gates open (shared register with `project_id`) | `tests/integration/research-certification.test.ts` — “interleaved waves under one engine …” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| c2. Another project's acquire of a leased conversation is refused | `tests/integration/research-certification.test.ts` — “a live lease held by another project refuses the conversation” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| c3. Fairness, per-provider and per-account caps, one conversation in two projects refused (config, scheduler, lease), cooldowns across projects (existing) | `tests/integration/multi-project-scheduling.test.ts` (all tests) | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| c4. Another project's register rows or documents never open this project's gate (existing) | `tests/integration/research-loop-pool-scale.test.ts` — “cross-project isolation through the engine (#28)” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| **d. Restart mid-wave** | | | | |
+| d1. Browser and service-worker restart mid-wave with two prompts not yet typed: Chrome restores 7 of 9 tabs, restore reopens 2 and adopts 7 (no duplicates), `recover()`, no premature Next, every researcher gets exactly one prompt; a second restart between waves sends nothing and opens nothing | `tests/integration/research-certification.test.ts` — “a browser and service-worker restart mid-wave …” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| d2. An uncertain research prompt holds the wave and is not resent; a restarted worker finishes the wave without sending anything twice (existing) | `tests/integration/research-loop-unified-gate.test.ts` — “uncertain: a research prompt that may have been sent …”, “no blind resend after restart: a restarted worker finishes the wave …” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| d3. Durable queue and leases across a restart (existing) | `tests/integration/orchestration-certification.test.ts` — “restart mid-wave: durable queue and leases prevent duplicate dispatch” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| d4. Relaunch of the same Chromium profile: missing tabs restored without duplicates; a batch above 12 waits (existing) | `tests/e2e/session-tabs-prefs.spec.ts` — “after a browser restart, missing session tabs are restored …” | e2e (mock pages) | FIXTURE-CERTIFIED | NOT EXECUTED |
+| d5. 1/8/32/64 projects recovered over fake-indexeddb, nothing resent (existing) | `tests/perf/sw-recovery.perf.test.ts` (`npm run bench:recovery`, catalog PRF-004) | perf | not re-run here | NOT EXECUTED |
+| **e. Coordinator replacement mid-wave** | | | | |
+| e1. Manual rollover with four assignments outstanding: wrong-provider link refused; generation 2 active, generation 1 archived (exactly one active); researcher IDs and links unchanged; the same assignment IDs, none re-dispatched; receipts only to the new coordinator; researcher tabs are the same tabs, the coordinator session follows generation 2, the old tab is not closed; the next "Next" once, to the new coordinator | `tests/integration/research-certification.test.ts` — “manual rollover: researcher sessions, tabs and outstanding assignments are kept …” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| e2. A restart after every rollover transition leaves one active coordinator, no premature dispatch and no resend (existing) | `tests/integration/research-loop-rollover.test.ts` — “restart after "%s" …” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| e3. A researcher prompt already leased but not typed waits for the rollover, then is typed once (existing) | `tests/integration/research-loop-rollover.test.ts` — “a researcher prompt already leased but not yet typed …” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| e4. In the real extension: owner rollover, generation 2 active, nothing typed (existing) | `tests/e2e/coordinator-rollover.spec.ts` — “owner rollover: start, paste link, confirm …” | e2e (mock pages) | FIXTURE-CERTIFIED | NOT EXECUTED |
+| e5. Automatic rollover after one approval | `tests/integration/research-loop-rollover-auto.test.ts` | integration | FIXTURE-CERTIFIED (merged in #167; re-run on this branch after merging main: 37/37 with the certification suite) | NOT EXECUTED |
+| **Delivery and register negative controls** | | | | |
+| f1. False Drive claims, wrong folder, stale files; missing, duplicate or conflicting register rows; access denied (existing) | `tests/integration/orchestration-certification.test.ts` — “advancement requires independent delivery and register evidence (#42)” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+| f2. Behavioural oracles on a linked pool: missing, uncertain, stale, wrong folder, duplicate, moved, legacy header, wrong wave, cross-project (existing) | `tests/integration/research-loop-unified-gate.test.ts` — “behavioural oracles on a linked researcher pool” | integration | FIXTURE-CERTIFIED | NOT EXECUTED |
+
+**E2E run:** `xvfb-run -a npm run test:e2e` at `b693a75`: 80 passed, 1 skipped (the opt-in tab benchmark), 0 failed. `npm run check:gates`: exit 0; `npm run scan:private`: no findings.
+
+### Not covered by fixtures
+
+- A linked researcher-pool **wave in the real extension** (Chromium with mock chat pages): the e2e mock (`tests/e2e/mockChat.mjs`) serves two-agent loops only and has no mock register, so pool waves are certified through the engine with fake pages (rows a1–e1), and the browser-level rows cover tabs, the start gate and the rollover card.
+- The setup wizard (PR #169) is not on main and is not certified here. Automatic rollover (#167) is covered by row e5 on fakes and mock pages only.
+- Live provider markup, live Drive and Sheets, real Chrome restarts of an installed extension: owner pilot only.
+
+## What the orchestration-module harness drives (`orchestrationHarness.ts`)
 
 The harness drives the real modules, not copies of them:
 
@@ -28,7 +83,7 @@ The coordinator, the researchers, Drive and Sheets are simulated: `orchestration
 - a dispatch to a non-member or to the wrong conversation;
 - a required researcher without work in a wave.
 
-## Scenarios (all pass at the PR head)
+## Orchestration-module scenarios (existing, pass at `b693a75`)
 
 | Scenario | Oracle / assertion |
 |---|---|
@@ -55,7 +110,7 @@ The real `ResearchLoopEngine` with a linked pool (`tests/integration/research-lo
 
 ## Live certification runbook (owner-authorized only)
 
-Not executed. Before running it, the owner must approve all of the following, and the results must be recorded in issue #42:
+NOT EXECUTED. The detailed, step-by-step pilot (stages 1 + 1 + 1 and 1 + 4 + 4, stop conditions, sanitized evidence) is in the [owner guide](RESEARCH-OWNER-GUIDE.md#part-2-authorized-live-pilot). Summary: before running it, the owner must approve all of the following, and the results must be recorded in issue #42:
 
 - dedicated test conversations (1 coordinator, ≥4 Perplexity, ≥4 Gemini) on the owner's own accounts;
 - a test Drive folder and a test register spreadsheet;
@@ -72,5 +127,6 @@ Steps:
 
 ## Known limitations
 
-- The orchestration modules are not yet wired into `ResearchLoopEngine` or the service worker's tick. The live loop still runs the legacy two-agent engine. Wiring them in is the next integration step and needs its own review.
-- The browser adapters (#32–#34) and their deep-research selectors have been checked only against jsdom fixtures.
+- The orchestration modules are wired into `ResearchLoopEngine` for loops linked to a researcher pool, and unlinked loops use the same delivery and register gate as an implicit pool of two (see [M7 integration contract](M7-INTEGRATION-CONTRACT.md)). The earlier statement that the live loop ran only the legacy two-agent engine is no longer true.
+- The browser adapters (#32–#34) and their deep-research selectors have been checked only against jsdom fixtures and local mock pages.
+- The fixture harness uses a constant random source, so nonces repeat inside one harness; nonce freshness is covered separately in `tests/integration/research-loop-protocol-v2.test.ts`.
