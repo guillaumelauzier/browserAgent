@@ -214,7 +214,7 @@ Assessment: Every criterion is met by fixtures, and none depends on a provider p
 | Bulk JSON import/export with warning; local-only storage | `exportDraftJson`/`importDraftJson`, `EXPORT_WARNING`; e2e “JSON export and import round-trip” | met by fixtures |
 | Validation, roster-diff preview, destructive confirmation; invalid/duplicate/cancel keep prior config | `previewDraft`, `assertConfirmed`; e2e tests “invalid conversation URL…”, “removing an agent is destructive…”, “cancel and back…” | met by fixtures |
 | No fixed four-agent limit | e2e “a new project starts with … four Perplexity and four Gemini rows … and stays expandable” | met by fixtures |
-| Setup wizard (owner request 2026-12-19) | `src/research/orchestration/setupWizard.ts`, `wizardRoutes.ts`, `SetupWizard.tsx`; `tests/unit/setup-wizard*.test.ts*`, `tests/e2e/setup-wizard.spec.ts` | met by fixtures |
+| Setup wizard (owner request 2026-12-19) | `src/research/orchestration/setupWizard.ts`, `wizardRoutes.ts`, `SetupWizard.tsx`; `tests/integration/setup-wizard.test.ts`, `tests/unit/setup-wizard-*.test.ts*`, `tests/e2e/setup-wizard.spec.ts` | met by fixtures |
 
 Assessment: The issue's own criteria are met by fixtures. The owner-requested setup wizard (#169) is covered by unit, component and e2e tests on mock pages; live use is not certified.
 
