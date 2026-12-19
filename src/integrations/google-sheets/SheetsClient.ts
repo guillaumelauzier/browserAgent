@@ -33,6 +33,8 @@ export interface GridCell {
   value: string;
   link?: string;
   background?: { red: number; green: number; blue: number };
+  /** The cell holds a formula (it may display blank). */
+  formula?: boolean;
 }
 
 export interface DriveFile {
@@ -145,8 +147,8 @@ export class SheetsClient {
    * (CRM review queue and formatting, #71/#76). Read-only.
    */
   async getGridData(spreadsheetId: string, range: string): Promise<GridCell[][]> {
-    const fields = 'sheets.data(startRow,rowData.values(formattedValue,hyperlink,textFormatRuns.format.link.uri,userEnteredFormat.backgroundColor))';
-    type RawCell = { formattedValue?: string; hyperlink?: string; textFormatRuns?: { format?: { link?: { uri?: string } } }[]; userEnteredFormat?: { backgroundColor?: { red?: number; green?: number; blue?: number } } };
+    const fields = 'sheets.data(startRow,rowData.values(formattedValue,hyperlink,textFormatRuns.format.link.uri,userEnteredFormat.backgroundColor,userEnteredFormat.backgroundColorStyle.rgbColor,userEnteredValue.formulaValue))';
+    type RawCell = { formattedValue?: string; hyperlink?: string; textFormatRuns?: { format?: { link?: { uri?: string } } }[]; userEnteredFormat?: { backgroundColor?: { red?: number; green?: number; blue?: number }; backgroundColorStyle?: { rgbColor?: { red?: number; green?: number; blue?: number } } }; userEnteredValue?: { formulaValue?: string } };
     type Raw = { sheets?: { data?: { rowData?: { values?: RawCell[] }[] }[] }[] };
     const p = new URLSearchParams({ ranges: range, includeGridData: 'true', fields });
     const r = await this.request<Raw>(`${this.endpoints.sheets}/spreadsheets/${encodeURIComponent(spreadsheetId)}?${p.toString()}`);
@@ -154,11 +156,13 @@ export class SheetsClient {
     return rows.map((row) =>
       (row.values ?? []).map((c): GridCell => {
         const link = c.hyperlink ?? c.textFormatRuns?.find((t) => t.format?.link?.uri)?.format?.link?.uri;
-        const bg = c.userEnteredFormat?.backgroundColor;
+        // The current style field wins over the deprecated one, as in Google Sheets.
+        const bg = c.userEnteredFormat?.backgroundColorStyle?.rgbColor ?? c.userEnteredFormat?.backgroundColor;
         return {
           value: c.formattedValue ?? '',
           ...(link && { link }),
           ...(bg && { background: { red: bg.red ?? 0, green: bg.green ?? 0, blue: bg.blue ?? 0 } }),
+          ...(c.userEnteredValue?.formulaValue !== undefined && { formula: true }),
         };
       }),
     );
