@@ -113,6 +113,30 @@ describe('exact loop: full wave', () => {
     if (other) await expect(h.engine.exactResolve(other.id, { kind: 'pick', fileId: pick.id })).rejects.toThrow(/already counts/);
   });
 
+  it('re-checks the other held documents after each pick: the last one needs no pick, then "Next"', async () => {
+    const h = await exactLoop({ waves: 1, ownFolders: false });
+    await h.engine.start(h.id);
+    await h.until(async () => {
+      const open = (await h.engine.view(h.id)).assignments.filter((a) => a.exact && a.status !== 'completed');
+      return open.length > 0 && open.every((a) => a.exact!.hold?.kind === 'attribution');
+    }, 300);
+    let picks = 0;
+    for (;;) {
+      const v = await h.engine.view(h.id);
+      const held = v.assignments.find((x) => x.exact?.hold?.kind === 'attribution');
+      if (!held) break;
+      const own = held.exact!.hold!.candidates!.find((c) => c.name.includes(held.exact!.researcherLabel!.split(' ').pop()!.padStart(2, '0')) && c.name.toLowerCase().includes(held.exact!.researcherLabel!.split(' ')[0]!.toLowerCase()));
+      await h.engine.exactResolve(held.id, { kind: 'pick', fileId: (own ?? held.exact!.hold!.candidates![0]!).id });
+      picks += 1;
+    }
+    const wave = (await h.repo.detail(h.id))!.assignments.filter((a) => a.exact);
+    expect(wave.length).toBe(8);
+    expect(wave.every((a) => a.status === 'completed')).toBe(true);
+    expect(picks).toBeLessThan(wave.length);
+    expect(wave.filter((a) => a.exact!.attribution === 'root_time_window').length).toBeGreaterThan(0);
+    await h.until(() => h.world.userTexts(h.coord).includes('Next'), 300);
+  });
+
   it('resumes after a worker restart mid-dispatch without submitting any prompt twice', async () => {
     const h = await exactLoop({ waves: 1 });
     await h.engine.start(h.id);

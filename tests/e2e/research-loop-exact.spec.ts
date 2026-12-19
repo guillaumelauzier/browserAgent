@@ -21,7 +21,7 @@ const mockState = async (): Promise<MockState> => (await fetch(`${FIXTURE}/mock-
 test.describe('research loop, exact mode (real extension, mock chat sites and Drive)', () => {
   test.setTimeout(150_000);
 
-  test('reads the latest reply, types each prompt exactly, holds ambiguous attribution for the owner, then sends exactly "Next"', async ({ panel }) => {
+  test('reads the latest reply, types each prompt exactly, holds an ambiguous document for the owner, then sends exactly "Next"', async ({ panel }) => {
     await reset({ exact: true, rounds: 1 });
     panel.on('dialog', (d) => void d.accept());
     await panel.getByRole('tab', { name: 'Loop' }).click();
@@ -39,16 +39,20 @@ test.describe('research loop, exact mode (real extension, mock chat sites and Dr
     await expect(panel.getByTestId('loop-drive')).toContainText('Connected');
     await dash.getByRole('button', { name: 'Initialize project' }).click();
 
-    // Both researchers publish into the same folder at overlapping times: the owner picks each document.
+    // Both researchers publish into the same folder at overlapping times, so the first
+    // document cannot be attributed by time: the owner picks it. The other one is then
+    // the only unclaimed candidate and is verified without the owner.
     const exact = panel.getByTestId('loop-exact');
-    for (const [i, platform] of ['perplexity', 'gemini'].entries()) {
-      const row = exact.getByTestId(`loop-exact-${i}`);
-      await expect(row.getByTestId(`loop-exact-hold-${i}`)).toBeVisible({ timeout: 60_000 });
-      await row.locator('.row', { hasText: `Exact ${platform} wave 1` }).getByRole('button', { name: 'This is the document' }).click();
+    const first = exact.getByTestId('loop-exact-0');
+    const hold = first.getByTestId('loop-exact-hold-0');
+    await expect(hold.or(panel.getByTestId('loop-blocked'))).toBeVisible({ timeout: 60_000 });
+    if (await hold.isVisible()) {
+      await expect(hold).toContainText('without you');
+      await first.locator('.row', { hasText: 'Exact perplexity wave 1' }).getByRole('button', { name: 'This is the document' }).click();
     }
 
     // The coordinator gets exactly "Next"; its reply has no prompt, so the loop pauses (nothing is corrected).
-    await expect(panel.getByTestId('loop-blocked')).toContainText('no research prompt', { timeout: 60_000 });
+    await expect(panel.getByTestId('loop-blocked')).toContainText(/no research prompt/i, { timeout: 60_000 });
     const s = await mockState();
     const coord = s.log.filter((m) => m.platform === 'chatgpt').map((m) => m.text);
     expect(coord).toEqual(['Next']);

@@ -62,6 +62,8 @@ export interface ExactHost {
   now(): number;
   newId(): string;
   replyQuietMs: number;
+  /** Pause between page reads while a freshly loaded conversation renders (default: a real timer). */
+  wait?: (ms: number) => Promise<void>;
   verifyIntervalMs: number;
   verifyMaxIntervalMs: number;
   newTurn(p: LoopProject, session: LoopSessionKey, kind: TurnKind, text: string, o: { roundId?: string; assignmentId?: string; noMarker?: boolean; researcherId?: string }): Promise<ChatTurn>;
@@ -111,6 +113,10 @@ export function submittedMatches(lastUserText: string, prompt: string): boolean 
   const want = collapse(prompt).slice(0, 500);
   return want.length > 0 && shown === want;
 }
+
+/** How long the first read of the coordinator waits for a freshly loaded page to render its messages. */
+export const EXACT_PAGE_SETTLE = { attempts: 10, intervalMs: 500 } as const;
+const defaultWait = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
 export class ExactLoop {
   constructor(private readonly h: ExactHost) {}
@@ -170,6 +176,11 @@ export class ExactLoop {
       const tabId = await this.h.chat.open(p.config.coordinatorUrl, p.tabs.coordinator);
       p.tabs.coordinator = tabId;
       ins = await this.h.chat.inspect(tabId, 'chatgpt');
+      // A conversation page that just loaded may not have rendered its messages yet: look again briefly before concluding it has no reply.
+      for (let i = 0; i < EXACT_PAGE_SETTLE.attempts && !ins.assistantCount && !ins.generating; i++) {
+        await (this.h.wait ?? defaultWait)(EXACT_PAGE_SETTLE.intervalMs);
+        ins = await this.h.chat.inspect(tabId, 'chatgpt');
+      }
     } catch (e) {
       await this.h.block(p, `The coordinator conversation could not be read: ${e instanceof Error ? e.message : String(e)} Nothing was typed.`);
       return undefined;
@@ -585,9 +596,30 @@ export class ExactLoop {
         this.complete(a);
         await this.h.repo.putAssignment(a);
         await this.h.event(p, 'success', `You picked "${f.name}" for ${x.researcherLabel ?? SESSION_LABEL[a.agent]}; it was checked in Google Drive.`, { session: a.agent, assignmentId: a.id, roundId: a.roundId });
+        await this.recheckHeldAttributions(p, a.roundId);
         return;
       }
     }
+  }
+
+  /**
+   * The owner's pick claims one candidate: the wave's other attribution holds
+   * are checked again (a hold whose only other candidate was that document is
+   * now unambiguous). One that is still ambiguous is held again.
+   */
+  private async recheckHeldAttributions(p: LoopProject, roundId: string): Promise<void> {
+    const detail = (await this.h.repo.detail(p.id))!;
+    const held = detail.assignments.filter((b) => b.roundId === roundId && b.exact?.hold?.kind === 'attribution' && !b.artifact);
+    if (!held.length) return;
+    for (const b of held) {
+      delete b.exact!.hold;
+      delete b.error;
+      b.status = 'waiting_for_publication';
+      b.verification.nextAt = 0;
+      b.updatedAt = this.h.now();
+      await this.h.repo.putAssignment(b);
+    }
+    await this.verify(p, true);
   }
 }
 
