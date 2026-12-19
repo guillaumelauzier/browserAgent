@@ -141,3 +141,25 @@ export function checkRunBudget(limits: Pick<AgentLimits, 'maxActionsPerTask' | '
   }
   return undefined;
 }
+
+/** Actions that load a page: counted against a workflow's maxPages (same set as the workflow engine). */
+export const PAGE_LOAD_ACTIONS: ReadonlySet<BrowserAction['type']> = new Set(['navigate', 'openTab', 'back', 'forward', 'reload']);
+
+/**
+ * The limits a workflow run gave this task (what was left of its budget, M5).
+ * Checked before each decision (actions) and before a page load is
+ * dispatched, so the task never goes past the workflow's budget and nothing
+ * is left half-done. Without `action`, only the action limit is checked.
+ */
+export function checkWorkflowLimits(task: Pick<TaskRecord, 'workflowLimits' | 'stats' | 'pageLoads'>, action?: BrowserAction): GuardRefusal | undefined {
+  const l = task.workflowLimits;
+  if (!l) return undefined;
+  if (l.maxActions !== undefined && task.stats.actions >= l.maxActions) {
+    return { code: 'BUDGET_EXCEEDED', message: `The workflow's budget allowed this step ${l.maxActions} browser action(s), and they are used up.` };
+  }
+  const pages = task.pageLoads ?? 0;
+  if (action && PAGE_LOAD_ACTIONS.has(action.type) && l.maxPages !== undefined && pages >= l.maxPages) {
+    return { code: 'BUDGET_EXCEEDED', message: `The workflow's budget allowed this step ${l.maxPages} page load(s), and they are used up.` };
+  }
+  return undefined;
+}

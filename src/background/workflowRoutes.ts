@@ -2,12 +2,16 @@ import type { UiRequest, UiResponseMap } from '../shared/types/messages';
 import { AgentError } from '../shared/types/results';
 import type { WorkflowDefinitionRepository } from '../workflows/WorkflowDefinitionRepository';
 import type { WorkflowRunner } from '../workflows/WorkflowRunner';
+import { draftFromTask } from '../workflows/authoring';
+import type { TaskRecord } from '../agent/types';
 
 export interface WorkflowDeps {
   definitions: WorkflowDefinitionRepository;
   runner: WorkflowRunner;
   /** The tab a run starts in when none is named: the active tab. */
   activeTabId: () => Promise<number | undefined>;
+  /** Reads an agent task, for "Save as workflow" (phase 5.3). */
+  getTask?: (taskId: string) => Promise<TaskRecord>;
 }
 
 type WorkflowRequest = Extract<UiRequest, { type: `wf${string}` }>;
@@ -58,5 +62,12 @@ export async function routeWorkflow(req: WorkflowRequest, d: WorkflowDeps): Prom
       return true as const;
     case 'wfRunExport':
       return r.export(req.runId);
+    case 'wfDraftFromTask': {
+      // A draft only: the person reviews it in the editor and publishes it themselves.
+      if (!d.getTask) throw new AgentError('INVALID_STATE', 'Saving a task as a workflow is not available here.', false);
+      const task = await d.getTask(req.taskId);
+      const existing = new Set((await d.definitions.list()).map((w) => w.workflowId));
+      return draftFromTask(task, existing);
+    }
   }
 }

@@ -1,5 +1,6 @@
 import { BROWSER_PAGES, useBackground, type PageId } from '../hooks/useBackground';
 import { Badge } from './primitives';
+import { useWorkflowsWaiting } from './workflows/useWorkflowsWaiting';
 
 const NAV: { id: PageId; label: string }[] = [
   { id: 'agent', label: 'Agent' },
@@ -19,6 +20,7 @@ const MODE_LABEL = { assisted: 'Assisted', supervised: 'Supervised', autonomous:
 
 export function Header() {
   const { page, setPage, running, settings, activeTab, approvals, tasks, jobs, researchProjects, loops } = useBackground();
+  const workflowsWaiting = useWorkflowsWaiting();
   const loopWaiting = loops.some((p) => p.status === 'awaiting_user' || (p.status === 'paused' && !!p.blockedReason));
   const researchWaiting = researchProjects.some((p) => p.status === 'awaiting_user');
   const jobWaiting = jobs.some((j) => j.status === 'awaiting_user' || j.status === 'awaiting_plan_approval');
@@ -60,6 +62,7 @@ export function Header() {
             {n.id === 'data' && jobWaiting && <span className="nav-dot" />}
             {n.id === 'research' && researchWaiting && <span className="nav-dot" />}
             {n.id === 'loop' && loopWaiting && <span className="nav-dot" />}
+            {n.id === 'workflows' && workflowsWaiting && <span className="nav-dot" data-testid="wf-nav-dot" />}
           </button>
         ))}
       </nav>

@@ -20,7 +20,7 @@
  * retries need an idempotent step, a retry rule and an error that proves the
  * action did not run, or a step declared idempotent.
  */
-import type { Plan, TaskRecord, TaskSpec } from '../agent/types';
+import type { Plan, TaskRecord, TaskSpec, WorkflowTaskLimits } from '../agent/types';
 import { TERMINAL_STATUSES } from '../agent/types';
 import type { BrowserAction } from '../shared/types/actions';
 import { AgentError, type ActionResult, type ErrorCode, type TabInfo } from '../shared/types/results';
@@ -43,6 +43,8 @@ export interface WorkflowTaskPort {
     workflowRunId?: string;
     allowedDomains?: string[];
     domainProfiles?: DomainProfile[];
+    /** What is left of the run's budget; the task fails before going past it. */
+    workflowLimits?: WorkflowTaskLimits;
     rowLabel: string;
   }): Promise<TaskRecord>;
   get(id: string): Promise<TaskRecord>;
@@ -413,6 +415,20 @@ export class WorkflowRunner {
     if (b.maxMinutes !== undefined && activeMs >= b.maxMinutes * 60_000) over(`this workflow's budget allows ${b.maxMinutes} minute(s) of running time per run`);
   }
 
+  /**
+   * What is left of the workflow's action and page budget, handed to an agent
+   * step as its own limits so one agent step cannot go past the budget.
+   */
+  private remainingBudget(st: RunState): WorkflowTaskLimits | undefined {
+    const b = st.def.budget;
+    if (!b || (b.maxActions === undefined && b.maxPages === undefined)) return undefined;
+    const u = usageOf(st.run);
+    const limits: WorkflowTaskLimits = {};
+    if (b.maxActions !== undefined) limits.maxActions = Math.max(0, b.maxActions - (st.run.stats?.actions ?? 0) - u.agentActions);
+    if (b.maxPages !== undefined) limits.maxPages = Math.max(0, b.maxPages - u.pages);
+    return limits;
+  }
+
   private async walk(st: RunState, list: readonly WorkflowStep[], prefix: readonly string[], iterations: readonly number[], vars: Record<string, unknown>): Promise<void> {
     for (const step of list) {
       await this.checkSignals(st);
@@ -543,6 +559,7 @@ export class WorkflowRunner {
         constraints: st.def.allowedDomains?.length ? [`Stay on these sites: ${st.def.allowedDomains.join(', ')}.`] : [],
         successCriteria: [],
       };
+      const limits = this.remainingBudget(st);
       try {
         task = await this.d.tasks.startPrepared({
           instruction: text,
@@ -553,6 +570,7 @@ export class WorkflowRunner {
           workflowRunId: st.run.id,
           ...(st.def.allowedDomains?.length && { allowedDomains: st.def.allowedDomains }),
           ...(st.def.domainProfiles?.length && { domainProfiles: st.def.domainProfiles }),
+          ...(limits && { workflowLimits: limits }),
           rowLabel: `Workflow "${st.def.name}", step ${id}`,
         });
       } catch (e) {
@@ -579,9 +597,15 @@ export class WorkflowRunner {
       throw new Interrupt();
     }
     if (typeof final.tabId === 'number' && final.tabId !== st.run.tabId) await this.save(st, (r) => (r.tabId = final.tabId));
-    // The task has ended: its browser actions count towards the run's action budget.
+    // The task has ended: its browser actions and page loads count towards the run's budget.
     const used = usageOf(st.run);
-    st.run = { ...st.run, usage: { ...used, agentActions: used.agentActions + (final.stats?.actions ?? 0) } };
+    st.run = { ...st.run, usage: { ...used, agentActions: used.agentActions + (final.stats?.actions ?? 0), pages: used.pages + (final.pageLoads ?? 0) } };
+    if (final.status === 'failed' && !st.h.stop && usedUpLimits(final)) {
+      // The agent stopped at the limits the run gave it: the budget is spent, so the run fails like an action step past it would.
+      const why = final.error ?? "the workflow's budget is used up";
+      await this.commit(st, finishStep(st.run, st.cps, ref, { ok: false, error: { code: 'BUDGET_EXCEEDED', message: why } }, this.now()));
+      throw new AgentError('BUDGET_EXCEEDED', `Step "${id}" stopped at the workflow's budget (${why}). It may have done part of its work; check the page. Publish a new version with a higher budget to allow more.`, false);
+    }
 
     if (final.status === 'completed') {
       const result = kind === 'condition' ? final.variables[`__cond:c`] : undefined;
@@ -644,6 +668,15 @@ const PAGE_LOADS: ReadonlySet<BrowserAction['type']> = new Set(['navigate', 'ope
 /** The run's budget usage; zero for runs saved before usage was recorded. */
 export function usageOf(run: WorkflowRun): WorkflowRunUsage {
   return run.usage ?? { agentActions: 0, pages: 0, activeMs: 0 };
+}
+
+/** Whether an agent task used up the limits a workflow run gave it. */
+function usedUpLimits(task: TaskRecord): boolean {
+  const l = task.workflowLimits;
+  if (!l) return false;
+  if (l.maxActions !== undefined && (task.stats?.actions ?? 0) >= l.maxActions) return true;
+  // A page load refused at the limit is logged as a refused result.
+  return l.maxPages !== undefined && (task.pageLoads ?? 0) >= l.maxPages && task.log.some((e) => e.kind === 'result' && e.outcome?.errorCode === 'BUDGET_EXCEEDED');
 }
 
 /** Whether any step needs the model (agent steps and conditions). */

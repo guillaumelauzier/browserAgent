@@ -121,6 +121,53 @@ describe('ExecutionOrchestrator', () => {
     expect(u.actionOpts).toEqual([undefined]);
   });
 
+  it("holds a workflow's agent step to what is left of the workflow's budget: actions (M5)", async () => {
+    const s = setup();
+    const prepared = { instruction: 'Click', spec: { goal: 'Click', inputs: {}, constraints: [], successCriteria: [] }, plan: { steps: [{ id: 's1', kind: 'subgoal' as const, description: 'Click' }], revision: 1 }, variables: {}, tabId: 1, rowLabel: 'Step a' };
+    s.model.actor = [{ name: 'click', args: { ref: 'e1' } }, { name: 'click', args: { ref: 'e1' } }, { name: 'step_done', args: { evidence: 'ok' } }];
+    const t = await s.orch.startPrepared({ ...prepared, workflowRunId: 'wfr_1', workflowLimits: { maxActions: 1 } });
+    await s.orch.idle(t.id);
+    const done = (await s.orch.get(t.id))!;
+    // The second click is never decided: the task fails before going past the limit, instead of pausing for a raise.
+    expect(s.actions).toHaveLength(1);
+    expect(done.status).toBe('failed');
+    expect(done.error).toBe("The workflow's budget allowed this step 1 browser action(s), and they are used up.");
+    expect(done.workflowLimits).toEqual({ maxActions: 1 });
+  });
+
+  it("holds a workflow's agent step to what is left of the workflow's budget: page loads (M5)", async () => {
+    const s = setup();
+    const prepared = { instruction: 'Open', spec: { goal: 'Open', inputs: {}, constraints: [], successCriteria: [] }, plan: { steps: [{ id: 's1', kind: 'subgoal' as const, description: 'Open' }], revision: 1 }, variables: {}, tabId: 1, rowLabel: 'Step a' };
+    s.model.actor = [{ name: 'navigate', args: { url: 'https://site.test/a' } }, { name: 'navigate', args: { url: 'https://site.test/b' } }, { name: 'step_done', args: { evidence: 'ok' } }];
+    const t = await s.orch.startPrepared({ ...prepared, workflowRunId: 'wfr_1', workflowLimits: { maxActions: 10, maxPages: 1 } });
+    await s.orch.idle(t.id);
+    const done = (await s.orch.get(t.id))!;
+    expect(s.actions.map((a) => a.type)).toEqual(['navigate']);
+    expect(done.pageLoads).toBe(1);
+    expect(done.status).toBe('failed');
+    // The refused load is logged as not performed, before anything was dispatched.
+    expect(done.log.some((e) => e.kind === 'result' && e.outcome?.errorCode === 'BUDGET_EXCEEDED' && e.text.includes('1 page load(s)'))).toBe(true);
+    // Ordinary tasks have no workflow limits.
+    const u = setup();
+    u.model.actor = [{ name: 'click', args: { ref: 'e1' } }, { name: 'click', args: { ref: 'e1' } }, { name: 'step_done', args: { evidence: 'ok' } }];
+    const plain = await u.run();
+    expect(plain.workflowLimits).toBeUndefined();
+    expect(u.actions).toHaveLength(2);
+  });
+
+  it('records each successful action in replayable form, for "Save as workflow" (M5 phase 5.3)', async () => {
+    const s = setup({ execute: (a) => ({ ...ok(a), target: el({ ref: 'e1', role: 'button', name: 'Increment' }) }) });
+    s.model.actor = [{ name: 'click', args: { ref: 'e1' } }, { name: 'type_text', args: { ref: 'e1', text: 'Synthetic secret 0000' } }, { name: 'step_done', args: { evidence: 'ok' } }];
+    const done = await s.run();
+    const recorded = done.log.filter((e) => e.recorded).map((e) => e.recorded);
+    expect(recorded).toEqual([
+      { action: { type: 'click', target: { role: 'button', name: 'Increment' } }, host: 'site.test' },
+      { action: { type: 'type', target: { role: 'button', name: 'Increment' }, text: '' }, host: 'site.test' },
+    ]);
+    // Neither refs, tab ids nor typed text are kept.
+    expect(JSON.stringify(recorded)).not.toMatch(/"ref"|tabId|Synthetic secret/);
+  });
+
   it('requires consent and a provider before starting', async () => {
     const s = setup({ settings: { privacy: { allowExternalModelText: false } } });
     await expect(s.orch.start({ instruction: 'x' })).rejects.toMatchObject({ code: 'CONSENT_REQUIRED' });
