@@ -137,3 +137,15 @@ Status: NOT EXECUTED. The owner runs this with a dedicated Google test account a
 - screenshots that show the account.
 
 Do not open the service worker's DevTools to copy a token. Paste the filled template on #5 together with the candidate SHA.
+
+## Local model recovery (#134)
+
+Status: **NOT EXECUTED.** The owner runs the procedure in
+[local recovery validation](LOCAL-RECOVERY-VALIDATION.md): the M8 failure
+taxonomy, the recovery supervisor and the #144 read-only inspection, checked
+against a local Ollama server (llama.cpp optional), on synthetic fixture pages.
+The results are posted on #134 with the template in that document.
+
+| Date (UTC) | Candidate SHA | Server / model | Result summary | Evidence |
+| --- | --- | --- | --- | --- |
+| (none yet) | | | | |

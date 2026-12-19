@@ -84,6 +84,8 @@ export interface OpenSessionsOptions {
   includeDisabled?: boolean;
   /** The owner confirmed the preview of a large batch. */
   confirmed?: boolean;
+  /** Save trigger only: keep a warning for the dashboard (the save's own response does not show it). */
+  recordNotice?: boolean;
 }
 
 export interface OpenSessionsResult {
@@ -98,10 +100,18 @@ export interface OpenSessionsResult {
   warning?: string;
 }
 
+/** A warning from an automatic open (restore, a pool save) that nobody saw in a response. Never a URL. */
+export interface SessionTabNotice {
+  text: string;
+  trigger: Exclude<SessionTabTrigger, 'user'>;
+  at: number;
+}
+
 interface Stored {
   prefs?: unknown;
   associations?: Record<string, SessionTabAssociation>;
   groups?: Record<string, number>;
+  notices?: Record<string, SessionTabNotice>;
 }
 
 const STORE_KEY = 'loop.sessionTabs';
@@ -125,7 +135,7 @@ export class SessionTabService {
 
   private async load(): Promise<Required<Stored>> {
     const raw = ((await this.d.store.get(STORE_KEY))[STORE_KEY] ?? {}) as Stored;
-    return { prefs: raw.prefs ?? {}, associations: { ...raw.associations }, groups: { ...raw.groups } };
+    return { prefs: raw.prefs ?? {}, associations: { ...raw.associations }, groups: { ...raw.groups }, notices: { ...raw.notices } };
   }
 
   private async write(s: Required<Stored>): Promise<void> {
@@ -171,6 +181,11 @@ export class SessionTabService {
       }));
   }
 
+  /** The last automatic-open warning for a project (a large restore or pool-save batch waiting for the owner), if any. */
+  async notice(projectId: string): Promise<SessionTabNotice | undefined> {
+    return (await this.load()).notices[projectId];
+  }
+
   /** The configured projects as the planner sees them (registry pools included). No URLs leave the background. */
   projects(): Promise<SessionTabProject[]> {
     return this.d.listProjects();
@@ -198,62 +213,92 @@ export class SessionTabService {
   /** Opens (or reuses) the sessions in scope. Large batches wait for `confirmed`; automatic triggers never confirm themselves. */
   open(scope: SessionTabScope, opts: OpenSessionsOptions = {}): Promise<OpenSessionsResult> {
     return this.serial(async () => {
-      const trigger = opts.trigger ?? 'user';
-      await this.reconcileLocked();
-      const plan = await this.preview(scope, opts);
-      const result: OpenSessionsResult = { plan, executed: false, opened: 0, reused: 0, needsAttention: 0, failed: 0 };
-      if (!plan.ok) return { ...result, warning: plan.reason ?? 'The sessions could not be opened.' };
-      if (plan.requiresConfirmation && !(trigger === 'user' && opts.confirmed === true)) {
-        return { ...result, warning: `${plan.newTabs} new tabs would be opened. Review the preview and confirm from the dashboard.` };
-      }
-      const projects = await this.d.listProjects();
-      const sessionOf = (projectId: string, sessionId: string) => projects.find((p) => p.id === projectId)?.sessions.find((x) => x.sessionId === sessionId);
-      const s = await this.load();
-      const newByProject = new Map<string, number[]>();
-      for (const action of plan.actions) {
-        const session = sessionOf(action.projectId, action.sessionId);
-        if (!session) continue;
-        const key = associationKey(action.projectId, action.sessionId);
-        const prev = s.associations[key];
-        const ref = conversationRef(session.url);
-        if (action.kind === 'reuse') {
-          const tab = await this.d.tabs.get(action.tabId).catch(() => undefined);
-          if (!tab || !sameConversation(tab.url, session.url)) {
-            result.failed++;
-            continue;
-          }
-          s.associations[key] = { ...carried(prev, session), projectId: action.projectId, sessionId: action.sessionId, ref, tabId: tab.id, owned: prev?.tabId === tab.id && prev.ref === ref ? prev.owned : false, state: 'open', updatedAt: this.now() };
-          if (action.focus) await this.d.tabs.activate(tab.id).catch(() => undefined);
-          result.reused++;
-          continue;
-        }
-        const assoc: SessionTabAssociation = { ...carried(prev, session), ...(await this.openOne(session, action.url, action.active, ref)) };
-        s.associations[key] = assoc;
-        if (assoc.state === 'needs_attention') result.needsAttention++;
-        else if (assoc.tabId === undefined) result.failed++;
-        else result.opened++;
-        if (assoc.tabId !== undefined && action.group) newByProject.set(action.group, [...(newByProject.get(action.group) ?? []), assoc.tabId]);
-        // Persist after every tab, so a crash mid-batch keeps the tabs already opened.
-        await this.write(s);
-      }
-      if (this.d.groups) {
-        for (const [projectId, tabIds] of newByProject) {
-          try {
-            const gid = await this.d.groups.group(tabIds, s.groups[projectId]).catch(() => this.d.groups!.group(tabIds));
-            s.groups[projectId] = gid;
-            await this.d.groups.title?.(gid, plan.groups[projectId] ?? 'Research').catch(() => undefined);
-          } catch {
-            // Grouping is cosmetic; the tabs are open either way.
-          }
-        }
-      }
-      await this.write(s);
-      result.executed = true;
-      const problems = result.needsAttention + result.failed;
-      if (problems) result.warning = `${problems} session tab(s) need attention (sign-in, CAPTCHA, policy or an unexpected page). Nothing was sent.`;
-      if (plan.notice) result.warning = [result.warning, plan.notice].filter(Boolean).join(' ');
+      const result = await this.openLocked(scope, opts);
+      if (opts.trigger === 'restore' || (opts.trigger === 'save' && opts.recordNotice)) await this.recordNotice(scope, opts.trigger, result);
+      else if ((opts.trigger ?? 'user') === 'user' && result.executed && scope.kind !== 'session') await this.recordNotice(scope, 'save', undefined);
       return result;
     });
+  }
+
+  /**
+   * Keeps the warning of an automatic open for the projects it held back, so
+   * the dashboard can show it; clears it once a later open of those projects
+   * went through. Nothing here opens a tab.
+   */
+  private async recordNotice(scope: SessionTabScope, trigger: SessionTabNotice['trigger'], result: OpenSessionsResult | undefined): Promise<void> {
+    const s = await this.load();
+    const inScope = (id: string) => scope.kind === 'all' || scope.projectId === id;
+    const held = result && !result.executed && result.warning ? new Set(result.plan.preview.filter((r) => r.action === 'open' || r.action === 'reject').map((r) => r.projectId)) : new Set<string>();
+    let changed = false;
+    for (const id of Object.keys(s.notices)) {
+      if (inScope(id) && !held.has(id)) {
+        delete s.notices[id];
+        changed = true;
+      }
+    }
+    for (const id of held) {
+      s.notices[id] = { text: result!.warning!, trigger, at: this.now() };
+      changed = true;
+    }
+    if (changed) await this.write(s);
+  }
+
+  private async openLocked(scope: SessionTabScope, opts: OpenSessionsOptions): Promise<OpenSessionsResult> {
+    const trigger = opts.trigger ?? 'user';
+    await this.reconcileLocked();
+    const plan = await this.preview(scope, opts);
+    const result: OpenSessionsResult = { plan, executed: false, opened: 0, reused: 0, needsAttention: 0, failed: 0 };
+    if (!plan.ok) return { ...result, warning: plan.reason ?? 'The sessions could not be opened.' };
+    if (plan.requiresConfirmation && !(trigger === 'user' && opts.confirmed === true)) {
+      return { ...result, warning: `${plan.newTabs} new tabs would be opened. Review the preview and confirm from the dashboard.` };
+    }
+    const projects = await this.d.listProjects();
+    const sessionOf = (projectId: string, sessionId: string) => projects.find((p) => p.id === projectId)?.sessions.find((x) => x.sessionId === sessionId);
+    const s = await this.load();
+    const newByProject = new Map<string, number[]>();
+    for (const action of plan.actions) {
+      const session = sessionOf(action.projectId, action.sessionId);
+      if (!session) continue;
+      const key = associationKey(action.projectId, action.sessionId);
+      const prev = s.associations[key];
+      const ref = conversationRef(session.url);
+      if (action.kind === 'reuse') {
+        const tab = await this.d.tabs.get(action.tabId).catch(() => undefined);
+        if (!tab || !sameConversation(tab.url, session.url)) {
+          result.failed++;
+          continue;
+        }
+        s.associations[key] = { ...carried(prev, session), projectId: action.projectId, sessionId: action.sessionId, ref, tabId: tab.id, owned: prev?.tabId === tab.id && prev.ref === ref ? prev.owned : false, state: 'open', updatedAt: this.now() };
+        if (action.focus) await this.d.tabs.activate(tab.id).catch(() => undefined);
+        result.reused++;
+        continue;
+      }
+      const assoc: SessionTabAssociation = { ...carried(prev, session), ...(await this.openOne(session, action.url, action.active, ref)) };
+      s.associations[key] = assoc;
+      if (assoc.state === 'needs_attention') result.needsAttention++;
+      else if (assoc.tabId === undefined) result.failed++;
+      else result.opened++;
+      if (assoc.tabId !== undefined && action.group) newByProject.set(action.group, [...(newByProject.get(action.group) ?? []), assoc.tabId]);
+      // Persist after every tab, so a crash mid-batch keeps the tabs already opened.
+      await this.write(s);
+    }
+    if (this.d.groups) {
+      for (const [projectId, tabIds] of newByProject) {
+        try {
+          const gid = await this.d.groups.group(tabIds, s.groups[projectId]).catch(() => this.d.groups!.group(tabIds));
+          s.groups[projectId] = gid;
+          await this.d.groups.title?.(gid, plan.groups[projectId] ?? 'Research').catch(() => undefined);
+        } catch {
+          // Grouping is cosmetic; the tabs are open either way.
+        }
+      }
+    }
+    await this.write(s);
+    result.executed = true;
+    const problems = result.needsAttention + result.failed;
+    if (problems) result.warning = `${problems} session tab(s) need attention (sign-in, CAPTCHA, policy or an unexpected page). Nothing was sent.`;
+    if (plan.notice) result.warning = [result.warning, plan.notice].filter(Boolean).join(' ');
+    return result;
   }
 
   private async openOne(session: ConfiguredSessionTab, url: string, active: boolean, ref: string): Promise<SessionTabAssociation> {
@@ -329,6 +374,8 @@ export class SessionTabService {
     const [s, projects] = await Promise.all([this.load(), this.d.listProjects()]);
     let changed = false;
     let openTabs: { id: number; url: string }[] | undefined;
+    // undefined when the tab list cannot be read: then no association is judged stale.
+    let liveIds: Set<number> | undefined | null = null;
     for (const [key, a] of Object.entries(s.associations)) {
       const session = projects.find((p) => p.id === a.projectId)?.sessions.find((x) => x.sessionId === a.sessionId);
       if (!session) {
@@ -337,7 +384,19 @@ export class SessionTabService {
         continue;
       }
       const ref = conversationRef(session.url);
-      if (ref === a.ref) continue;
+      if (ref === a.ref) {
+        if (a.tabId === undefined) continue;
+        // The remembered tab is gone without an onRemoved event (a browser restart, or the service
+        // worker was asleep): the session is missing, so the dashboard and the start gate never count
+        // a tab that does not exist. Restore (or an owner open) brings it back.
+        if (liveIds === null) liveIds = await this.d.tabs.list().then((l) => new Set(l.map((t) => t.id)), () => undefined);
+        if (!liveIds || liveIds.has(a.tabId)) continue;
+        const next: SessionTabAssociation = { ...a, owned: false, state: a.state === 'needs_attention' ? a.state : 'missing', updatedAt: this.now() };
+        delete next.tabId;
+        s.associations[key] = next;
+        changed = true;
+        continue;
+      }
       changed = true;
       if (session.generation === undefined) {
         // Unlinked projects: the association re-points and the old tab is simply forgotten.
@@ -446,10 +505,10 @@ export class SessionTabService {
   }
 
   /** After a project's configuration was saved. Returns a warning for the owner, if any. */
-  async afterSave(projectId: string, projectChoice: boolean | undefined): Promise<string | undefined> {
+  async afterSave(projectId: string, projectChoice: boolean | undefined, opts: { recordNotice?: boolean } = {}): Promise<string | undefined> {
     await this.reconcile();
     if (!shouldOpenOnSave(projectChoice, await this.preferences())) return undefined;
-    return (await this.open({ kind: 'project', projectId }, { trigger: 'save' })).warning;
+    return (await this.open({ kind: 'project', projectId }, { trigger: 'save', ...(opts.recordNotice && { recordNotice: true }) })).warning;
   }
 }
 
@@ -546,8 +605,9 @@ export interface AuthorizedStartGate {
 /**
  * Whether the dashboard may offer "Start authorized research" for a project.
  * Every existing gate must pass: the owner's preference, a project the owner
- * initialised and whose coordinator-proposed configuration was accepted, no
- * pending block, a bounded round budget, and every enabled session's tab open
+ * initialised and whose coordinator-proposed configuration was accepted, a
+ * loop that is draft, paused or ready and waiting for the owner, no pending
+ * block, a bounded round budget, and every enabled session's tab open
  * on the right conversation (no sign-in, CAPTCHA or unexpected page). The
  * owner still clicks; the engine re-checks everything on start.
  */
@@ -562,7 +622,9 @@ export function authorizedStartGate(
   if (!prefs.startAuthorizedResearch) reasons.push('Starting from the session tabs is turned off in the tab preferences.');
   if (!project.initializedAt) reasons.push('The project has not been initialised by the owner.');
   if (project.proposed) reasons.push('The coordinator-proposed configuration has not been accepted.');
-  if (project.status !== 'draft' && project.status !== 'paused') reasons.push(`The loop is ${project.status}.`);
+  // Ready and waiting for the owner's Start (the session check passed, one wave at a time) counts like draft or paused.
+  const ready = project.status === 'awaiting_user' && project.phase === 'ready';
+  if (project.status !== 'draft' && project.status !== 'paused' && !ready) reasons.push(`The loop is ${project.status}.`);
   if (project.blockedReason) reasons.push('The loop is waiting for the owner.');
   if (project.autoContinue && project.autoContinueLimit === undefined) reasons.push('Set a round limit (continuous mode with a limit, or one wave) before starting.');
   const mapped = sessions ?? loopSessionTabProjects([project])[0];

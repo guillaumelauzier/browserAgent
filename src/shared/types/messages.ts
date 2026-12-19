@@ -18,7 +18,7 @@ import type { PromptActivation, PromptCreateResult, PromptLibraryView } from '..
 import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
 import type { RolloverView } from '../../research/loop/rolloverFlow';
 import type { OpenSessionsPlan, SessionTabPreferences, SessionTabScope } from '../../research/loop/SessionTabPlan';
-import type { AuthorizedStartGate, SessionTabRow } from '../../research/loop/sessionTabs';
+import type { AuthorizedStartGate, SessionTabNotice, SessionTabRow } from '../../research/loop/sessionTabs';
 import type { PublicationFolder, PublicationFormat, PublishPreview, ResearchArtifact, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView, SourceVerificationState } from '../../research/types';
 import type { ProjectSources } from '../../research/ResearchProjects';
 import type { SourceCheckRun } from '../../research/SourceVerifier';
@@ -385,7 +385,8 @@ export interface UiResponseMap extends MemoryResponseMap {
   loopTabsPreview: SessionTabPreview;
   loopTabsOpen: SessionTabOpenView;
   loopTabsClose: { closed: number; kept: number };
-  loopTabsStatus: { rows: SessionTabRow[]; prefs: SessionTabPreferences; gate: AuthorizedStartGate };
+  /** `notice`: a warning from an automatic open (restore, pool save) still waiting for the owner. */
+  loopTabsStatus: { rows: SessionTabRow[]; prefs: SessionTabPreferences; gate: AuthorizedStartGate; notice?: SessionTabNotice };
 }
 
 /** A session tab plan as the UI sees it: roles, providers and references, never the conversation URLs. */

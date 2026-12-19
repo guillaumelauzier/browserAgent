@@ -5,10 +5,22 @@ import { accessibleName, collapse } from '../../dom/accessibility';
 import { isDisabled, isVisible } from '../../dom/DOMInspector';
 import { ClickController } from '../../interaction/ClickController';
 import { TypingController, readValue } from '../../interaction/TypingController';
+import {
+  ALERT_HINT_RE,
+  CHALLENGE_TEXT_RE,
+  CHALLENGE_TITLE_RE,
+  findContextExhaustion,
+  LIMIT_HINT_RE,
+  LOGIN_NAME_RE,
+  MAX_INSPECTED_REPLY_CHARS,
+  SEND_NAME_RE,
+  START_RESEARCH_NAME_RE,
+  STOP_NAME_RE,
+} from '../../../research/orchestration/adapters/notices';
 import { CAPTCHA_SELECTORS, CHAT_PROFILES, type ChatPlatform, type ChatProfile } from './profiles';
 
 const MARKER_RE = /bia-[0-9a-f]{12}/g;
-const MAX_REPLY_CHARS = 1_000_000;
+const MAX_REPLY_CHARS = MAX_INSPECTED_REPLY_CHARS;
 
 /** Same comparison on both sides: whitespace differences from rich editors do not count. */
 const norm = (s: string) => collapse(s).replace(/\s+/g, ' ').trim();
@@ -73,30 +85,63 @@ export class ChatPage {
     return [];
   }
 
-  private buttonNamed(re: RegExp): HTMLElement | undefined {
-    return Array.from(this.doc.querySelectorAll('button, [role="button"]')).find((b) => isVisible(b) && re.test(accessibleName(b))) as HTMLElement | undefined;
+  private buttonNamed(re: RegExp, p?: ChatProfile): HTMLElement | undefined {
+    return Array.from(this.doc.querySelectorAll('button, [role="button"]')).find((b) => isVisible(b) && re.test(accessibleName(b)) && !(p && this.inMessage(b, p))) as HTMLElement | undefined;
+  }
+
+  /**
+   * Whether an element sits inside a message of the conversation (an inline
+   * edit box with its own Send, a quoted form in a reply). The semantic
+   * fallbacks never pick those: only the page's own composer is typed into.
+   */
+  private inMessage(el: Element, p: ChatProfile): boolean {
+    for (const s of [...p.userMessages, ...p.assistantMessages]) {
+      try {
+        if (el.closest(s)) return true;
+      } catch {
+        /* invalid selector on this engine */
+      }
+    }
+    return false;
   }
 
   private composer(p: ChatProfile): Element | undefined {
-    return this.first(p.composer) ?? this.first(['[role="textbox"][contenteditable="true"]', 'div[contenteditable="true"]', 'textarea']);
+    const profiled = this.first(p.composer);
+    if (profiled) return profiled;
+    for (const s of ['[role="textbox"][contenteditable="true"]', 'div[contenteditable="true"]', 'textarea']) {
+      const el = Array.from(this.doc.querySelectorAll(s)).find((e) => isVisible(e) && !this.inMessage(e, p));
+      if (el) return el;
+    }
+    return undefined;
   }
 
   private sendButton(p: ChatProfile): HTMLElement | undefined {
-    return (this.first(p.send) as HTMLElement | undefined) ?? this.buttonNamed(/^(send|submit)\b/i);
+    return (this.first(p.send) as HTMLElement | undefined) ?? this.buttonNamed(SEND_NAME_RE, p);
   }
 
   private stopButton(p: ChatProfile): Element | undefined {
-    return this.first(p.stop) ?? this.buttonNamed(/^stop\b/i);
+    return this.first(p.stop) ?? this.buttonNamed(STOP_NAME_RE, p);
   }
 
+  /**
+   * Sign-in, challenge and error banners. The profile's sign-in markers mean
+   * signed out even when a message box is shown (signed-out ChatGPT and
+   * Perplexity still offer one); a bare "Log in" button counts only without
+   * one. A banner naming a full conversation is an error, never a usage limit,
+   * even when it says "limit" (the engine cools usage limits down; a full
+   * conversation needs a rollover, #31).
+   */
   private blocker(p: ChatProfile, composerFound: boolean): ChatInspection['blocker'] {
-    if (this.first(CAPTCHA_SELECTORS, false) || /^just a moment/i.test(this.doc.title)) return { kind: 'captcha', message: 'The site is showing a human-verification check (CAPTCHA). Complete it yourself, then resume.' };
-    if (this.first(p.login) && !composerFound) return { kind: 'login', message: 'You are signed out of this site. Sign in, then resume.' };
-    if (!composerFound && this.buttonNamed(/^(log ?in|sign ?in)$/i)) return { kind: 'login', message: 'You are signed out of this site. Sign in, then resume.' };
-    const err = this.first(p.errors) ?? Array.from(this.doc.querySelectorAll('[role="alert"]')).find((e) => isVisible(e) && /error|went wrong|limit|try again|unusual activity/i.test(e.textContent ?? ''));
+    const captcha = { kind: 'captcha' as const, message: 'The site is showing a human-verification check (CAPTCHA). Complete it yourself, then resume.' };
+    if (this.first(CAPTCHA_SELECTORS, false) || CHALLENGE_TITLE_RE.test(this.doc.title.trim())) return captcha;
+    if (!composerFound && CHALLENGE_TEXT_RE.test(collapse(this.doc.body?.textContent).slice(0, 5_000))) return captcha;
+    const signedOut = { kind: 'login' as const, message: 'You are signed out of this site. Sign in, then resume.' };
+    if (this.first(p.login)) return signedOut;
+    if (!composerFound && this.buttonNamed(LOGIN_NAME_RE)) return signedOut;
+    const err = this.first(p.errors) ?? Array.from(this.doc.querySelectorAll('[role="alert"]')).find((e) => isVisible(e) && ALERT_HINT_RE.test(e.textContent ?? ''));
     if (err) {
       const text = collapse(err.textContent).slice(0, 300) || 'The site shows an error.';
-      return { kind: /limit|too many/i.test(text) ? 'rate_limit' : 'error', message: text };
+      return { kind: !findContextExhaustion(text) && LIMIT_HINT_RE.test(text) ? 'rate_limit' : 'error', message: text };
     }
     return undefined;
   }
@@ -109,7 +154,7 @@ export class ChatPage {
   private research(p: ChatProfile): ChatInspection['research'] {
     const r = p.research;
     const text = (el: Element) => collapse(el.textContent).slice(0, 500);
-    const plan = (r && this.first(r.plan)) ?? this.buttonNamed(/^start research$/i);
+    const plan = (r && this.first(r.plan)) ?? this.buttonNamed(START_RESEARCH_NAME_RE);
     if (plan) {
       const card = plan.closest('model-response, [data-testid="answer"], deep-research-confirmation-widget, section') ?? plan;
       return { state: 'plan', text: text(card) };
