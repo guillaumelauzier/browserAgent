@@ -1,7 +1,7 @@
 import { AgentError } from '../../shared/types/results';
 import { createLogger } from '../../shared/logging/logger';
 import { checkEndpoint, credentialFor, isRedirect, scrubSecrets, type BoundCredential } from '../../security/credentials';
-import type { ChatMessage, CompletionRequest, CompletionResponse, ModelProvider, ModelProviderConfig, ToolCall } from '../types';
+import type { ChatMessage, CompletionRequest, CompletionResponse, InferenceProgress, ModelProvider, ModelProviderConfig, RequestLimits, TimeoutDetails, ToolCall } from '../types';
 import { detectLocalProvider, ollamaOriginAdvice } from './localProviders';
 import { NO_THINK, normalizeArguments, recoverToolCalls, splitReasoning, supportsNoThinkSwitch } from './modelOutput';
 
@@ -116,7 +116,10 @@ export class OpenAICompatibleProvider implements ModelProvider {
   async complete(req: CompletionRequest): Promise<CompletionResponse> {
     const url = `${this.config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
     if (req.signal?.aborted) throw cancelled();
-    const noThink = this.config.reasoning === 'off' && supportsNoThinkSwitch(this.config.model);
+    const limits: RequestLimits = req.limits ?? { totalMs: this.config.timeoutMs };
+    const mode = req.reasoning ?? (this.config.reasoning === 'off' ? 'off' : 'default');
+    const noThink = mode === 'off' && supportsNoThinkSwitch(this.config.model);
+    const wantStream = !!req.onProgress && this.config.stream !== false;
     const body: Record<string, unknown> = {
       model: this.config.model,
       messages: (noThink ? withNoThink(req.messages) : req.messages).map(toWire),
@@ -127,73 +130,535 @@ export class OpenAICompatibleProvider implements ModelProvider {
       body.tools = req.tools.map((t) => ({ type: 'function', function: { name: t.name, description: t.description, parameters: t.parameters } }));
       body.tool_choice = req.toolChoice ?? 'auto';
     }
+    if (wantStream) {
+      body.stream = true;
+      body.stream_options = { include_usage: true };
+    }
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     const cred = this.credential();
     const decision = credentialFor(cred, url);
     if (decision.send) headers.authorization = `Bearer ${decision.secret}`;
     else if (decision.reason) throw new AgentError('PROVIDER_NOT_CONFIGURED', `The API key was not sent. ${decision.reason}`, false);
     const scrub = (text: string) => scrubSecrets(text, [cred?.secret]);
+    const offeredTools = (req.tools ?? []).map((t) => t.name);
 
     for (let attempt = 0; ; attempt++) {
       const ctrl = new AbortController();
       const onAbort = () => ctrl.abort();
       req.signal?.addEventListener('abort', onAbort);
-      const timer = setTimeout(() => ctrl.abort(), this.config.timeoutMs);
-      let res: Response;
-      try {
-        res = await this.fetchFn(url, { method: 'POST', headers, body: JSON.stringify(body), signal: ctrl.signal, redirect: 'manual' });
-      } catch (err) {
-        if (req.signal?.aborted) throw cancelled();
-        const timedOut = ctrl.signal.aborted;
-        if (attempt < this.maxRetries && (!timedOut || this.retryTimeouts)) {
-          log.warn('model request failed, retrying', { attempt, timedOut });
+      const watch = new RequestWatch(limits, wantStream, () => ctrl.abort(), wantStream ? req.onProgress : undefined);
+      /** A limit fired: retried like before (never for the reasoning budget), else reported with its details. */
+      const limitFired = async (): Promise<'retry'> => {
+        const err = watch.error();
+        if (err.details?.reason !== 'reasoning_budget' && attempt < this.maxRetries && this.retryTimeouts) {
+          log.warn('model request timed out, retrying', { attempt, limit: watch.fired });
           await backoff(attempt, undefined, req.signal);
+          return 'retry';
+        }
+        throw err;
+      };
+      try {
+        let res: Response;
+        try {
+          res = await this.fetchFn(url, { method: 'POST', headers, body: JSON.stringify(body), signal: ctrl.signal, redirect: 'manual' });
+        } catch (err) {
+          watch.stop();
+          if (req.signal?.aborted) throw cancelled();
+          if (watch.fired) {
+            await limitFired();
+            continue;
+          }
+          if (attempt < this.maxRetries) {
+            log.warn('model request failed, retrying', { attempt, timedOut: false });
+            await backoff(attempt, undefined, req.signal);
+            continue;
+          }
+          throw new AgentError('MODEL_ERROR', `Cannot reach the model provider: ${scrub(errMsg(err))}`, true, { reason: 'offline' });
+        }
+
+        if (isRedirect(res)) {
+          watch.stop();
+          throw new AgentError('MODEL_ERROR', 'The model provider redirected the request elsewhere; it was not followed and the API key was not sent there. Check the base URL.', false, { redirect: true });
+        }
+        if (!res.ok) {
+          watch.stop();
+          const text = await res.text().catch(() => '');
+          if (RETRY_STATUSES.has(res.status) && attempt < this.maxRetries) {
+            const retryAfter = Number(res.headers.get('retry-after'));
+            await backoff(attempt, Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : undefined, req.signal);
+            continue;
+          }
+          const hint = this.statusHint(res.status);
+          throw new AgentError('MODEL_ERROR', `Model provider returned HTTP ${res.status}.${hint} ${truncate(scrub(providerMessage(text)), 300)}`.trim(), RETRY_STATUSES.has(res.status), { status: res.status, reason: 'http' });
+        }
+
+        const isStream = wantStream && !!res.body && /text\/event-stream/i.test(res.headers.get('content-type') ?? '');
+        watch.headers(isStream);
+        let answer: WireAnswer;
+        try {
+          answer = isStream ? await readStream(res, watch, ctrl.signal, scrub) : await readJson(res, ctrl.signal);
+        } catch (err) {
+          watch.stop();
+          if (req.signal?.aborted) throw cancelled();
+          if (watch.fired) {
+            await limitFired();
+            continue;
+          }
+          if (err instanceof AgentError) throw err;
+          if (isStream && attempt < this.maxRetries) {
+            log.warn('model stream broke off, retrying', { attempt });
+            await backoff(attempt, undefined, req.signal);
+            continue;
+          }
+          throw new AgentError('MODEL_ERROR', `The connection to the model provider broke off: ${scrub(errMsg(err))}`, true, { reason: 'offline' });
+        }
+        watch.finish();
+        if (req.signal?.aborted) throw cancelled();
+        if (watch.fired) {
+          await limitFired();
           continue;
         }
-        throw new AgentError('MODEL_ERROR', timedOut ? `Model request timed out after ${this.config.timeoutMs} ms.` : `Cannot reach the model provider: ${scrub(errMsg(err))}`, true, { reason: timedOut ? 'timeout' : 'offline' });
+
+        const fr = answer.finishReason;
+        const parsed = fromWire(answer.message, offeredTools);
+        const out: CompletionResponse = {
+          message: parsed.message,
+          finishReason: fr === 'stop' || fr === 'tool_calls' || fr === 'length' || fr === 'content_filter' ? fr : 'unknown',
+        };
+        if (parsed.recovered) {
+          out.recoveredToolCalls = true;
+          log.info('tool call recovered from the answer text', { tools: parsed.message.toolCalls?.map((c) => c.name) });
+        }
+        if (parsed.cutOffInReasoning) out.reasoningCutOff = true;
+        if (answer.usage) out.usage = { inputTokens: answer.usage.prompt_tokens ?? 0, outputTokens: answer.usage.completion_tokens ?? 0 };
+        return out;
       } finally {
-        clearTimeout(timer);
+        watch.stop();
         req.signal?.removeEventListener('abort', onAbort);
       }
-
-      if (isRedirect(res)) {
-        throw new AgentError('MODEL_ERROR', 'The model provider redirected the request elsewhere; it was not followed and the API key was not sent there. Check the base URL.', false, { redirect: true });
-      }
-      if (!res.ok) {
-        const text = await res.text().catch(() => '');
-        if (RETRY_STATUSES.has(res.status) && attempt < this.maxRetries) {
-          const retryAfter = Number(res.headers.get('retry-after'));
-          await backoff(attempt, Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : undefined, req.signal);
-          continue;
-        }
-        const hint = this.statusHint(res.status);
-        throw new AgentError('MODEL_ERROR', `Model provider returned HTTP ${res.status}.${hint} ${truncate(scrub(providerMessage(text)), 300)}`.trim(), RETRY_STATUSES.has(res.status), { status: res.status, reason: 'http' });
-      }
-
-      let json: { choices?: { message?: WireMessage; finish_reason?: string }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
-      try {
-        json = (await res.json()) as typeof json;
-      } catch {
-        throw new AgentError('MODEL_ERROR', 'Model provider returned invalid JSON.', true, { reason: 'invalid_json' });
-      }
-      const choice = json.choices?.[0];
-      if (!choice) throw new AgentError('MODEL_ERROR', 'Model provider returned no choices.', true, { reason: 'no_choices' });
-      const fr = choice.finish_reason;
-      const parsed = fromWire(choice.message, (req.tools ?? []).map((t) => t.name));
-      const out: CompletionResponse = {
-        message: parsed.message,
-        finishReason: fr === 'stop' || fr === 'tool_calls' || fr === 'length' || fr === 'content_filter' ? fr : 'unknown',
-      };
-      if (parsed.recovered) {
-        out.recoveredToolCalls = true;
-        log.info('tool call recovered from the answer text', { tools: parsed.message.toolCalls?.map((c) => c.name) });
-      }
-      if (parsed.cutOffInReasoning) out.reasoningCutOff = true;
-      if (json.usage) out.usage = { inputTokens: json.usage.prompt_tokens ?? 0, outputTokens: json.usage.completion_tokens ?? 0 };
-      return out;
     }
   }
 }
+
+interface WireUsage {
+  prompt_tokens?: number;
+  completion_tokens?: number;
+}
+
+/** One answer, however it arrived (a JSON body or an assembled stream). */
+interface WireAnswer {
+  message: WireMessage | undefined;
+  finishReason?: string;
+  usage?: WireUsage;
+}
+
+/** Rejects when the request is aborted, so a body read never outlives its limits. */
+function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) return Promise.reject(new DOMException('aborted', 'AbortError'));
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(new DOMException('aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(v);
+      },
+      (e: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(e);
+      },
+    );
+  });
+}
+
+async function readJson(res: Response, signal: AbortSignal): Promise<WireAnswer> {
+  let json: { choices?: { message?: WireMessage; finish_reason?: string }[]; usage?: WireUsage };
+  const text = await untilAborted(res.text(), signal);
+  try {
+    json = JSON.parse(text) as typeof json;
+  } catch {
+    throw new AgentError('MODEL_ERROR', 'Model provider returned invalid JSON.', true, { reason: 'invalid_json' });
+  }
+  const choice = json.choices?.[0];
+  if (!choice) throw new AgentError('MODEL_ERROR', 'Model provider returned no choices.', true, { reason: 'no_choices' });
+  const out: WireAnswer = { message: choice.message };
+  if (choice.finish_reason) out.finishReason = choice.finish_reason;
+  if (json.usage) out.usage = json.usage;
+  return out;
+}
+
+interface StreamChunk {
+  choices?: {
+    delta?: {
+      content?: string | null;
+      reasoning_content?: string | null;
+      reasoning?: string | null;
+      tool_calls?: { index?: number; id?: string; type?: string; function?: { name?: string; arguments?: string | Record<string, unknown> } }[];
+    };
+    finish_reason?: string | null;
+  }[];
+  usage?: WireUsage | null;
+  error?: { message?: string } | string;
+}
+
+/**
+ * Reads a server-sent-events answer (`stream: true`) and assembles the same
+ * message a JSON answer carries, so reasoning, recovery and cut-off checks
+ * stay identical. Progress and limits are fed as the deltas arrive.
+ */
+async function readStream(res: Response, watch: RequestWatch, signal: AbortSignal, scrub: (s: string) => string): Promise<WireAnswer> {
+  const reader = res.body!.getReader();
+  const onAbort = () => void reader.cancel().catch(() => undefined);
+  signal.addEventListener('abort', onAbort, { once: true });
+  const decoder = new TextDecoder();
+  const acc = new StreamAssembler();
+  let buffer = '';
+  let pending: string[] = [];
+  let done = false;
+  const handle = (payload: string): boolean => {
+    if (payload === '[DONE]') return true;
+    let chunk: StreamChunk;
+    try {
+      chunk = JSON.parse(payload) as StreamChunk;
+    } catch {
+      return false;
+    }
+    if (chunk.error) {
+      const msg = typeof chunk.error === 'string' ? chunk.error : (chunk.error.message ?? 'unknown error');
+      throw new AgentError('MODEL_ERROR', `The model provider reported an error while answering: ${truncate(scrub(msg), 300)}`, true, { reason: 'stream_error' });
+    }
+    acc.add(chunk);
+    watch.update(acc.counts());
+    return false;
+  };
+  const line = (raw: string) => {
+    if (raw === '') {
+      // End of an event: a data payload split over several lines.
+      if (pending.length) {
+        const joined = pending.join('\n');
+        pending = [];
+        if (handle(joined.trim())) done = true;
+      }
+      return;
+    }
+    if (raw.startsWith(':')) return;
+    if (!raw.startsWith('data:')) return;
+    const data = raw.slice(5).replace(/^ /, '');
+    if (!pending.length) {
+      const t = data.trim();
+      if (t === '[DONE]') {
+        done = true;
+        return;
+      }
+      try {
+        JSON.parse(t);
+      } catch {
+        pending.push(data);
+        return;
+      }
+      if (handle(t)) done = true;
+      return;
+    }
+    pending.push(data);
+  };
+  try {
+    while (!done) {
+      const { value, done: ended } = await reader.read();
+      if (signal.aborted) break;
+      if (ended) {
+        buffer += decoder.decode();
+        if (buffer) line(buffer.replace(/\r$/, ''));
+        line('');
+        break;
+      }
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n');
+      buffer = lines.pop() ?? '';
+      for (const l of lines) {
+        line(l.replace(/\r$/, ''));
+        if (done) break;
+      }
+    }
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+    if (done || signal.aborted) void reader.cancel().catch(() => undefined);
+  }
+  if (signal.aborted) throw new DOMException('aborted', 'AbortError');
+  if (!acc.sawChoice) throw new AgentError('MODEL_ERROR', 'Model provider returned no choices.', true, { reason: 'no_choices' });
+  return acc.answer();
+}
+
+interface StreamCounts {
+  reasoningChars: number;
+  contentChars: number;
+  toolCallChars: number;
+}
+
+/**
+ * Counts reasoning inside a leading `<think>` block of streamed content (Qwen
+ * through Ollama) without rescanning the whole text on every delta.
+ */
+class ThinkCounter {
+  raw = '';
+  private state: 'start' | 'think' | 'answer' = 'start';
+  private thinkStart = 0;
+  private thinkEnd = -1;
+  private answerStart = 0;
+  private scanFrom = 0;
+
+  push(s: string): void {
+    this.raw += s;
+    if (this.state === 'start') {
+      const lead = this.raw.length - this.raw.trimStart().length;
+      const head = this.raw.slice(lead, lead + 7).toLowerCase();
+      if (!head) return;
+      if (head === '<think>') {
+        this.state = 'think';
+        this.thinkStart = lead + 7;
+        this.scanFrom = this.thinkStart;
+      } else if ('<think>'.startsWith(head)) {
+        return; // maybe the start of a <think> tag
+      } else {
+        this.state = 'answer';
+        this.answerStart = lead;
+      }
+    }
+    if (this.state === 'think') {
+      const i = this.raw.slice(this.scanFrom).search(/<\/think>/i);
+      if (i < 0) {
+        this.scanFrom = Math.max(this.thinkStart, this.raw.length - 7);
+        return;
+      }
+      this.thinkEnd = this.scanFrom + i;
+      this.answerStart = this.thinkEnd + 8;
+      this.state = 'answer';
+    }
+    while (this.answerStart < this.raw.length && /\s/.test(this.raw[this.answerStart]!)) this.answerStart++;
+  }
+
+  get reasoningChars(): number {
+    if (this.state === 'think') return this.raw.length - this.thinkStart;
+    return this.thinkEnd >= 0 ? this.thinkEnd - this.thinkStart : 0;
+  }
+
+  get contentChars(): number {
+    return this.state === 'answer' ? this.raw.length - this.answerStart : 0;
+  }
+}
+
+class StreamAssembler {
+  sawChoice = false;
+  private readonly content = new ThinkCounter();
+  private reasoning = '';
+  private finishReason?: string;
+  private usage?: WireUsage;
+  private readonly calls = new Map<number, { id?: string; name: string; args: string | Record<string, unknown> }>();
+  private toolCallChars = 0;
+
+  add(chunk: StreamChunk): void {
+    if (chunk.usage) this.usage = chunk.usage;
+    const choice = chunk.choices?.[0];
+    if (!choice) return;
+    this.sawChoice = true;
+    if (choice.finish_reason) this.finishReason = choice.finish_reason;
+    const d = choice.delta;
+    if (!d) return;
+    if (typeof d.content === 'string') this.content.push(d.content);
+    const r = d.reasoning_content ?? d.reasoning;
+    if (typeof r === 'string') this.reasoning += r;
+    for (const [k, tc] of (d.tool_calls ?? []).entries()) {
+      const index = typeof tc.index === 'number' ? tc.index : k;
+      const call = this.calls.get(index) ?? { name: '', args: '' };
+      if (tc.id) call.id = tc.id;
+      const fn = tc.function;
+      if (fn?.name) {
+        call.name += fn.name;
+        this.toolCallChars += fn.name.length;
+      }
+      if (fn?.arguments !== undefined && fn.arguments !== null) {
+        if (typeof fn.arguments === 'string') {
+          call.args = typeof call.args === 'string' ? call.args + fn.arguments : fn.arguments;
+          this.toolCallChars += fn.arguments.length;
+        } else {
+          call.args = fn.arguments;
+          this.toolCallChars += JSON.stringify(fn.arguments).length;
+        }
+      }
+      this.calls.set(index, call);
+    }
+  }
+
+  counts(): StreamCounts {
+    return { reasoningChars: this.reasoning.length + this.content.reasoningChars, contentChars: this.content.contentChars, toolCallChars: this.toolCallChars };
+  }
+
+  answer(): WireAnswer {
+    const message: WireMessage = { role: 'assistant', content: this.content.raw || null };
+    if (this.reasoning) message.reasoning = this.reasoning;
+    if (this.calls.size) {
+      message.tool_calls = [...this.calls.entries()]
+        .sort(([a], [b]) => a - b)
+        .map(([, c]) => {
+          const call: WireToolCall = { type: 'function', function: { name: c.name, arguments: c.args } };
+          if (c.id) call.id = c.id;
+          return call;
+        });
+    }
+    const out: WireAnswer = { message };
+    if (this.finishReason) out.finishReason = this.finishReason;
+    if (this.usage) out.usage = this.usage;
+    return out;
+  }
+}
+
+const PROGRESS_INTERVAL_MS = 250;
+
+/**
+ * The limits of one request attempt (#144): total, first token, idle and
+ * reasoning budget. The first to fire aborts the request and is reported with
+ * what had arrived by then, so the error says which part was slow.
+ */
+class RequestWatch {
+  fired?: TimeoutDetails['limit'];
+  private readonly startedAt = Date.now();
+  private firstTokenAt?: number;
+  private firedAt?: number;
+  private counts: StreamCounts = { reasoningChars: 0, contentChars: 0, toolCallChars: 0 };
+  private totalTimer?: ReturnType<typeof setTimeout>;
+  private firstTimer?: ReturnType<typeof setTimeout>;
+  private idleTimer?: ReturnType<typeof setTimeout>;
+  private phase?: InferenceProgress['phase'];
+  private lastEmit = 0;
+
+  constructor(
+    private readonly limits: RequestLimits,
+    private streamed: boolean,
+    private readonly abort: () => void,
+    private readonly onProgress?: (p: InferenceProgress) => void,
+  ) {
+    this.totalTimer = setTimeout(() => this.fire('total'), limits.totalMs);
+    if (limits.firstTokenMs) this.firstTimer = setTimeout(() => this.fire('first_token'), limits.firstTokenMs);
+    this.emit(true);
+  }
+
+  /** Response headers arrived. A plain JSON answer is complete once its body is read: no first-token or idle limit. */
+  headers(streamed: boolean): void {
+    this.streamed = streamed;
+    if (!streamed) this.clearFirst();
+  }
+
+  /** A streamed delta arrived. */
+  update(counts: StreamCounts): void {
+    if (this.fired) return;
+    this.counts = counts;
+    const now = Date.now();
+    if (this.firstTokenAt === undefined) {
+      this.firstTokenAt = now;
+      this.clearFirst();
+    }
+    if (this.limits.idleMs) {
+      if (this.idleTimer) clearTimeout(this.idleTimer);
+      this.idleTimer = setTimeout(() => this.fire('idle'), this.limits.idleMs);
+    }
+    const budget = this.limits.reasoningChars;
+    if (budget && counts.reasoningChars >= budget && counts.contentChars === 0 && counts.toolCallChars === 0) {
+      this.fire('reasoning_budget');
+      return;
+    }
+    this.emit(false);
+  }
+
+  /** The answer is complete: a final progress report. */
+  finish(): void {
+    this.stop();
+    if (this.streamed && !this.fired) this.emit(true, true);
+  }
+
+  stop(): void {
+    if (this.totalTimer) clearTimeout(this.totalTimer);
+    this.clearFirst();
+    if (this.idleTimer) clearTimeout(this.idleTimer);
+    this.totalTimer = this.idleTimer = undefined;
+  }
+
+  private clearFirst(): void {
+    if (this.firstTimer) clearTimeout(this.firstTimer);
+    this.firstTimer = undefined;
+  }
+
+  private fire(limit: TimeoutDetails['limit']): void {
+    if (this.fired) return;
+    this.fired = limit;
+    this.firedAt = Date.now();
+    this.stop();
+    if (this.streamed) this.emit(true, true);
+    this.abort();
+  }
+
+  private progress(): InferenceProgress {
+    const c = this.counts;
+    const phase: InferenceProgress['phase'] = c.contentChars > 0 || c.toolCallChars > 0 ? 'answering' : c.reasoningChars > 0 ? 'reasoning' : 'waiting';
+    const p: InferenceProgress = { phase, elapsedMs: Date.now() - this.startedAt, ...c };
+    if (this.firstTokenAt !== undefined) p.firstTokenMs = this.firstTokenAt - this.startedAt;
+    return p;
+  }
+
+  /** Reports progress: on a phase change, at most every 250 ms otherwise, or when forced. A failing callback is ignored. */
+  private emit(force: boolean, final = false): void {
+    if (!this.onProgress) return;
+    const p = this.progress();
+    const now = Date.now();
+    if (!force && !final && p.phase === this.phase && now - this.lastEmit < PROGRESS_INTERVAL_MS) return;
+    this.phase = p.phase;
+    this.lastEmit = now;
+    try {
+      this.onProgress(p);
+    } catch {
+      /* progress is informational only */
+    }
+  }
+
+  /** The error for the limit that fired, with its details. */
+  error(): AgentError {
+    const limit = this.fired ?? 'total';
+    const elapsedMs = (this.firedAt ?? Date.now()) - this.startedAt;
+    const c = this.counts;
+    const limitMs = limit === 'first_token' ? (this.limits.firstTokenMs ?? 0) : limit === 'idle' ? (this.limits.idleMs ?? 0) : limit === 'reasoning_budget' ? 0 : this.limits.totalMs;
+    const timeout: TimeoutDetails = { limit, limitMs, elapsedMs, streamed: this.streamed, ...c };
+    if (this.firstTokenAt !== undefined) timeout.firstTokenMs = this.firstTokenAt - this.startedAt;
+    const received = (and: boolean) =>
+      c.toolCallChars
+        ? `${num(c.reasoningChars)} characters of reasoning, ${num(c.contentChars)} of answer and ${num(c.toolCallChars)} of tool calls`
+        : `${num(c.reasoningChars)} characters of reasoning${and ? ' and' : ','} ${num(c.contentChars)} of answer`;
+    let message: string;
+    switch (limit) {
+      case 'first_token':
+        message = this.streamed
+          ? `No answer from the model within ${secs(limitMs)} s: nothing was received (the model may still be loading, or reading a long prompt). Model request timed out.`
+          : `No response from the model within ${secs(limitMs)} s; progress is unknown because the answer was not streamed (the model may still be loading, or reading a long prompt). Model request timed out.`;
+        break;
+      case 'idle':
+        message = `The model stopped sending for ${secs(limitMs)} s after ${received(true)}. Model request timed out.`;
+        break;
+      case 'reasoning_budget':
+        message = `The model reasoned for ${num(c.reasoningChars)} characters without starting an answer; the request was stopped (reasoning budget).`;
+        break;
+      default:
+        message = !this.streamed
+          ? `Model request timed out after ${secs(limitMs)} s (progress unknown: the answer was not streamed).`
+          : this.firstTokenAt === undefined
+            ? `Model request timed out after ${secs(limitMs)} s (nothing was received).`
+            : `Model request timed out after ${secs(limitMs)} s (received ${received(false)}).`;
+    }
+    return new AgentError('MODEL_ERROR', message, true, { reason: limit === 'reasoning_budget' ? 'reasoning_budget' : 'timeout', timeout });
+  }
+}
+
+const num = (n: number) => n.toLocaleString('en-US');
+const secs = (ms: number) => {
+  const s = ms / 1000;
+  return Number.isInteger(s) ? String(s) : s < 10 ? s.toFixed(1).replace(/\.0$/, '') : String(Math.round(s));
+};
 
 /** A cancelled request: never retried, never resent. */
 const cancelled = () => new AgentError('MODEL_ERROR', 'Model request cancelled.', false, { cancelled: true, reason: 'cancelled' });
