@@ -535,12 +535,10 @@ describe('save-time session opening (#66)', () => {
     const p = await s.create();
     expect(p.tabs).toEqual({});
   });
-  it('keeps saved configuration but refuses overlapping project conversations', async () => {
+  it('refuses overlapping project conversations before opening tabs', async () => {
     const s = setup();
     await s.create();
-    const p = await s.engine.create({ projectName: 'Other synthetic project', coordinatorUrl: COORD, autoOpenOnSave: true });
-    expect(p.tabs).toEqual({});
-    expect(p.tabOpenWarning).toBeDefined();
-    expect((await s.repo.getProject(p.id))?.status).toBe('draft');
+    await expect(s.engine.create({ projectName: 'Other synthetic project', coordinatorUrl: COORD, autoOpenOnSave: true })).rejects.toThrow(/already used/);
+    expect(s.world.userTexts(COORD)).toHaveLength(0);
   });
 });

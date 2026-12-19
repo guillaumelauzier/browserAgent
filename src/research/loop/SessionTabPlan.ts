@@ -71,7 +71,9 @@ export function planSessionTabs(
     const matches = existing.filter(t => sameConversation(t.url, checked.url));
     if (preferences.reuseExistingTabs && matches.length > 1) return { ok: false, reason: 'Ambiguous existing tabs.' };
     if (preferences.reuseExistingTabs && matches.length === 1) {
-      actions.push({ kind: 'reuse', projectId: s.projectId, sessionId: s.sessionId, tabId: matches[0].id });
+      const match = matches[0];
+      if (!match) return { ok: false, reason: 'Existing tab match missing.' };
+      actions.push({ kind: 'reuse', projectId: s.projectId, sessionId: s.sessionId, tabId: match.id });
     } else {
       if (++newTabs > maxNewTabs) return { ok: false, reason: 'New tab budget exceeded.' };
       actions.push({ kind: 'open', projectId: s.projectId, sessionId: s.sessionId, url: checked.url, active: !preferences.openInBackground });
