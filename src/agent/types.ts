@@ -320,7 +320,26 @@ export type PendingInput =
       uncertainSeq?: number;
     }
   /** The last action may or may not have run (worker restarted mid-action). */
-  | { kind: 'uncertain_resume'; description: string };
+  | { kind: 'uncertain_resume'; description: string }
+  /**
+   * A human-verification challenge (#157) is showing on the task's tab. Nothing
+   * is sent to that page until it is gone; the task then continues from its
+   * checkpoint (by itself, or when the owner presses Continue).
+   */
+  | {
+      kind: 'verification';
+      tabId?: number;
+      /** Origin of the page (scheme and host only). */
+      origin: string;
+      challenge: import('../shared/types/results').ChallengeKind;
+      detectedAt: number;
+      checks: number;
+      lastCheckedAt?: number;
+      /** The page asked again soon after an earlier verification: no automatic continue (#157 repeat prevention). */
+      repeated?: boolean;
+      /** Why the last check could not tell (tab closed, page not answering). */
+      note?: string;
+    };
 
 export type AgentLogKind = 'info' | 'plan' | 'thought' | 'action' | 'result' | 'user' | 'error' | 'summary';
 
@@ -605,6 +624,8 @@ export interface TaskRecord {
     /** Live Test 08: elements the owner said to leave unchanged, with their state before the task. */
     protected?: { ref: string; label: string; state: string; was: string }[];
   };
+  /** Human-verification challenges met by this task (#157), oldest first; origins only. */
+  verifications?: { origin: string; challenge: import('../shared/types/results').ChallengeKind; at: number; outcome?: 'passed' | 'stopped'; endedAt?: number }[];
   log: AgentLogEntry[];
   stats: TaskStats;
   createdAt: number;

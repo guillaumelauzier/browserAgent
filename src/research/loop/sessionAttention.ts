@@ -90,7 +90,7 @@ export function tabAttentionKind(a: SessionTabAttention): AttentionKind | undefi
 
 export const ATTENTION_TEXT: Record<AttentionKind, string> = {
   signed_out: 'is signed out',
-  captcha: 'shows a CAPTCHA',
+  captcha: 'needs human verification (CAPTCHA)',
   wrong_account: 'is on another account',
   wrong_conversation: 'shows another page or conversation',
   provider_confirmation: 'asks for confirmation',

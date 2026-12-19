@@ -1,5 +1,5 @@
 import type { BrowserAction, ClickAtAction, InspectPageAction } from '../../shared/types/actions';
-import { AgentError, type ActionResult, type PageInspection, type PageSnapshot, type ResolvedElement, type TabInfo } from '../../shared/types/results';
+import { AgentError, type ActionResult, type ChallengeSignal, type PageInspection, type PageSnapshot, type ResolvedElement, type TabInfo } from '../../shared/types/results';
 import type { DomainPolicySettings, Settings } from '../../shared/types/settings';
 import type { DomainProfile } from '../../security/policy/types';
 import { createLogger } from '../../shared/logging/logger';
@@ -41,10 +41,11 @@ import { checkAllowedDomains, checkRunBudget, checkTabAccess, checkWorkflowLimit
 import { recordAction } from './actionRecord';
 import { DelegationStorageError, classifyHelperError, reportedFailure, type DelegationService } from '../multi/DelegationService';
 import { DelegationRuntime } from './delegationRuntime';
-import type { FailureClassification } from '../recovery/failureTaxonomy';
+import { recoveryTierOf, type FailureClassification } from '../recovery/failureTaxonomy';
 import { compileInstruction, compileSentence, compileStep, constraintsOf, describePrimitive, describeState, fieldLabel, protectedLabel, resolveControl, resolveDropdown, resolveField, resolveProtected, resolveSection, resolveToggle, sentences, stateOf, targetLabel, valueMatches, valueRefusal, type DomCheck, type Primitive } from '../deterministic/primitives';
 import { countControls, describePostcondition, isCompletionStep, isVerifyOnlyStep, matchingControls, parseClickIntent, parsePostcondition, postconditionHolds, type Postcondition } from './clickVerify';
 import { asksAboutElementRef, isWhatNextQuestion, metadataReadOf, navigationCompletesStep, navigationStepRefusal, navigationTarget, sameDestination } from './planAdvance';
+import { CHALLENGE_LABEL } from '../../shared/util/challengeHosts';
 import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PagePart, type PlanStep, type SafetyEvent, type TaskMetrics, type CompletionRequest, type CompletionResponse, type InferenceProgress, type RequestPhase, type TimeoutDetails, type TaskRecord, type TaskSpec, type TaskStage, type WorkflowTaskLimits } from '../types';
 
 const log = createLogger('orchestrator');
@@ -80,6 +81,14 @@ export interface OrchestratorDeps {
   locateText?: (tabId: number | undefined, text: string, signal: AbortSignal) => Promise<OcrLocation>;
   /** Called with each screenshot actually shown to the model, so the panel can show it (kept in memory only). */
   onLook?: (taskId: string, look: PageLook) => void;
+  /**
+   * Human-verification challenge on a tab (#157): the signal, or null when the
+   * page shows none. Throws when the page cannot tell (loading, not answering).
+   * Read-only. Absent: only snapshots report challenges.
+   */
+  checkChallenge?: (tabId: number | undefined) => Promise<ChallengeSignal | null>;
+  /** A task starts ('required') or stops ('cleared') waiting for human verification: focus, notification and badge (#157). */
+  onVerification?: (task: TaskRecord, event: 'required' | 'cleared') => void;
   /** Other work holding the browser (a workflow run, M5), as a message; undefined when free. */
   browserBusy?: () => string | undefined;
   sleep?: (ms: number) => Promise<void>;
@@ -142,6 +151,19 @@ class Interrupt extends Error {
 class HelperFailure extends Error {
   constructor(readonly classification: FailureClassification) {
     super(`${classification.message} (${classification.class})`);
+  }
+}
+
+/** A site that asks for verification again within this time after one was completed is not resumed automatically (#157). */
+export const VERIFICATION_REPEAT_WINDOW_MS = 10 * 60_000;
+
+function originOf(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.origin : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -429,6 +451,8 @@ export class ExecutionOrchestrator {
     const task = await this.load(id);
     const pending = task.pending;
     if (task.status !== 'awaiting_user' || !pending || pending.kind === 'plan_approval') throw new AgentError('INVALID_STATE', 'This task is not waiting for an answer.');
+    // Human verification (#157): "continue" is never taken on trust; the page is checked first.
+    if (pending.kind === 'verification') return this.checkVerification(id, { manual: true });
     const answer = text.trim().slice(0, 4_000);
     if (!answer) throw new AgentError('INVALID_ACTION', 'Answer is empty.');
     if (pending.kind === 'question' && pending.uncertainSeq !== undefined) return this.delegation.answerUncertain(task, pending.uncertainSeq, answer);
@@ -472,15 +496,82 @@ export class ExecutionOrchestrator {
     }
     const task = await this.load(id);
     if (TERMINAL_STATUSES.includes(task.status)) return task;
+    const verifying = task.pending?.kind === 'verification';
+    if (verifying) this.endVerification(task, 'stopped');
     task.status = 'stopped';
     delete task.pending;
     this.addLog(task, 'info', 'Stopped by user.');
     await this.save(task);
+    if (verifying) this.d.onVerification?.(task, 'cleared');
     if (task.delegation) {
       await this.delegation.afterDelegatedRun(task);
       await this.delegation.stopHelpers(task);
     }
     return task;
+  }
+
+  /**
+   * Human verification (#157): checks the task's tab, read-only. While the
+   * challenge shows, the task keeps waiting. Once it is gone the task continues
+   * from its checkpoint, by itself (autoResume, not right after an earlier
+   * verification on the same site) or when the owner asks (`manual`).
+   */
+  async checkVerification(id: string, opts: { manual?: boolean } = {}): Promise<TaskRecord> {
+    const task = await this.load(id);
+    const p = task.pending;
+    if (task.status !== 'awaiting_user' || p?.kind !== 'verification') return task;
+    const now = this.now();
+    p.checks++;
+    p.lastCheckedAt = now;
+    const tab = p.tabId !== undefined ? await this.d.getTab(p.tabId).catch(() => undefined) : undefined;
+    if (p.tabId !== undefined && !tab) {
+      p.note = 'The tab with the challenge was closed. Stop the task, or start it again on that page.';
+      await this.save(task);
+      return task;
+    }
+    let signal: ChallengeSignal | null;
+    try {
+      signal = this.d.checkChallenge ? await this.d.checkChallenge(p.tabId) : null;
+    } catch {
+      p.note = 'The page did not answer yet (it may still be loading). It is checked again shortly.';
+      await this.save(task);
+      return task;
+    }
+    if (signal?.blocking) {
+      delete p.note;
+      if (opts.manual) this.addLog(task, 'info', `The verification on ${p.origin} is still showing. Complete it in the tab; the task continues once it is gone.`);
+      await this.save(task);
+      return task;
+    }
+    const settings = await this.d.getSettings();
+    if (!opts.manual && (p.repeated || !settings.humanVerification.autoResume)) {
+      p.note = p.repeated
+        ? 'The challenge is gone. The site asked again soon after an earlier verification, so the task waits for you: press Continue when you are ready.'
+        : 'The challenge is gone. Press Continue to resume the task.';
+      await this.save(task);
+      return task;
+    }
+    if (this.handles.size && !this.handles.has(id)) {
+      p.note = 'The challenge is gone; another task is running, so this one continues when it ends.';
+      await this.save(task);
+      return task;
+    }
+    this.endVerification(task, 'passed');
+    this.addLog(task, 'info', `Verification completed on ${p.origin}. Continuing from the saved step${task.currentStepDescription ? ` ("${task.currentStepDescription}")` : ''}; the page is read again before anything else.`, task.currentStepKey);
+    // The page changed: nothing read before the challenge is reused.
+    delete task.variables.__last_read;
+    delete task.pending;
+    delete task.error;
+    task.status = 'running';
+    await this.save(task);
+    this.d.onVerification?.(task, 'cleared');
+    this.launch(id);
+    return task;
+  }
+
+  /** Ids of tasks waiting for human verification (#157), for the background's checks. */
+  async verificationTaskIds(): Promise<string[]> {
+    return (await this.d.repo.list(200)).filter((t) => t.status === 'awaiting_user' && t.pending?.kind === 'verification').map((t) => t.id);
   }
 
   async get(id: string): Promise<TaskRecord> {
@@ -823,6 +914,54 @@ export class ExecutionOrchestrator {
     this.addLog(task, 'thought', `Asking the user: ${question}`, task.currentStepKey);
     await this.save(task);
     throw new Interrupt('awaiting_user');
+  }
+
+  /** Checks the task's tab for a human-verification challenge (#157) and waits for the owner if one shows. */
+  private async guardChallenge(task: TaskRecord): Promise<void> {
+    if (!this.d.checkChallenge) return;
+    const signal = await this.d.checkChallenge(task.tabId).catch(() => null);
+    if (signal?.blocking) await this.holdForVerification(task, signal);
+  }
+
+  /**
+   * A human-verification challenge is showing (#157): the task waits, with its
+   * checkpoint (plan, completed steps, variables) kept, and nothing is sent to
+   * the page. BrowserAgent never solves or interacts with the challenge.
+   */
+  private async holdForVerification(task: TaskRecord, signal: ChallengeSignal, url?: string): Promise<never> {
+    const origin = originOf(url ?? task.currentUrl) ?? 'this site';
+    const label = CHALLENGE_LABEL[signal.kind];
+    if (task.delegation?.parentTaskId) {
+      // A helper never asks the owner: it ends, and its coordinator meets the challenge on its own tab.
+      throw new HelperFailure({ class: 'user_decision', tier: recoveryTierOf('user_decision'), effect: 'none', retrySafe: true, code: 'POLICY_BLOCKED', message: `Human verification required on ${origin} (${label}); a helper never interacts with it` });
+    }
+    const now = this.now();
+    // Repeat prevention: the same site asking again soon after a verification is not looped through automatically.
+    const repeated = (task.verifications ?? []).some((v) => v.origin === origin && v.outcome === 'passed' && v.endedAt !== undefined && now - v.endedAt < VERIFICATION_REPEAT_WINDOW_MS);
+    (task.verifications ??= []).push({ origin, challenge: signal.kind, at: now });
+    task.status = 'awaiting_user';
+    task.pending = { kind: 'verification', ...(task.tabId !== undefined && { tabId: task.tabId }), origin, challenge: signal.kind, detectedAt: now, checks: 0, ...(repeated && { repeated: true }) };
+    delete task.stage;
+    this.addLog(
+      task,
+      'info',
+      `Human verification required on ${origin} (${label}). The task is paused with its progress kept, and nothing is sent to the page. BrowserAgent never interacts with the challenge: complete it in the tab yourself.${repeated ? ' The site asked again soon after an earlier verification, so the task will wait for you to press Continue.' : ''}`,
+      task.currentStepKey,
+    );
+    await this.save(task);
+    this.d.onVerification?.(task, 'required');
+    throw new Interrupt('awaiting_user');
+  }
+
+  /** Records how the latest open verification ended. */
+  private endVerification(task: TaskRecord, outcome: 'passed' | 'stopped'): void {
+    const p = task.pending;
+    if (p?.kind !== 'verification') return;
+    const open = [...(task.verifications ?? [])].reverse().find((v) => v.origin === p.origin && !v.outcome);
+    if (open) {
+      open.outcome = outcome;
+      open.endedAt = this.now();
+    }
   }
 
   private async execSteps(task: TaskRecord, steps: PlanStep[], prefix: string, rt: Runtime): Promise<void> {
@@ -2224,6 +2363,8 @@ export class ExecutionOrchestrator {
       // No step key: answering retries the read (a step-keyed question would complete the step instead).
       await this.waitForUser(task, `${refused.message} Stop the task, or answer to try again.`);
     }
+    // A challenge page is not the page to read (#157): the task waits for the owner instead.
+    if (action.type !== 'listTabs') await this.guardChallenge(task);
     const result = await this.perform(task, key, action);
     if (!result.success) {
       const code = result.error?.code;
@@ -2541,6 +2682,8 @@ export class ExecutionOrchestrator {
     if (recorded) entry.recorded = recorded;
     task.log.push(entry);
     await this.save(task);
+    // A page load or a failed action may have led to a challenge (#157): wait for the owner rather than retry.
+    if ((PAGE_LOAD_ACTIONS.has(action.type) || !result.success) && action.type !== 'listTabs') await this.guardChallenge(task);
     return result;
   }
 
@@ -2585,6 +2728,8 @@ export class ExecutionOrchestrator {
       // PERF-08: a delta is only sent within one document.
       ctx.document = { id: p.documentId, ...(p.generation !== undefined && { generation: p.generation }) };
       task.currentUrl = p.url;
+      // Before any decision (#157): a challenge on the page pauses the task; no model call, no action.
+      if (p.challenge?.blocking) await this.holdForVerification(task, p.challenge, p.url);
     } else {
       ctx.pageError = `${snap.error?.code}: ${snap.error?.message}`;
     }
