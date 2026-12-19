@@ -209,6 +209,10 @@ and `src/agent/tools/browserTools.ts`:
   uploads until the user checks Drive. Each upload and check is audited
   (RESEARCH.md §15).
 
+## Screenshot transfer (#15) and OCR results (#16)
+
+Turning screenshot sharing on records the configured provider's origin in the background (`privacy.screenshotConsentOrigin`); a UI patch cannot set it, and turning sharing off clears it. `prepareScreenshotTransfer` is a fail-closed transfer contract that checks that origin. The M4 `look_at_page` path ([VISION.md](VISION.md) §5) does its own masking and consent checks and does not yet check the recorded origin. OCR output is untrusted and validated against its capture. See [vision contracts](VISION-CONTRACTS.md).
+
 ## Credential origin isolation (#26)
 
 Source: [credentials.ts](../src/security/credentials.ts), [ProviderStore](../src/agent/providers/ProviderStore.ts), [OpenAICompatibleProvider](../src/agent/providers/OpenAICompatibleProvider.ts), [SessionRegistry](../src/research/SessionRegistry.ts), [ApiAdapter](../src/research/adapters/ApiAdapter.ts), [SheetsClient](../src/integrations/google-sheets/SheetsClient.ts), [DriveClient](../src/integrations/google-drive/DriveClient.ts), [logger](../src/shared/logging/logger.ts). Tests: [credential-isolation](../tests/unit/credential-isolation.test.ts).
