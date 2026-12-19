@@ -1,7 +1,7 @@
 import { resolve } from 'node:path';
 import { defineConfig } from 'vitest/config';
 
-/** Synthetic benchmarks (#59): `npm run bench:loop`. Not part of `npm test`. */
+/** Synthetic benchmarks (#59): `npm run bench:loop`, `bench:recovery`, `bench:idb`. Not part of `npm test`. */
 export default defineConfig({
   resolve: { alias: { '@': resolve(import.meta.dirname, 'src') } },
   test: {
