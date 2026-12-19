@@ -372,6 +372,8 @@ export interface TaskRecord {
   clarifications?: Record<string, number>;
   /** Plan steps (by key) the browser carried out and verified without a model decision, with their report line (Live Test 04). */
   deterministic?: Record<string, string>;
+  /** Clicks the deterministic click-and-verify engine made, by step key, with the baseline count of the expected control (Live Test 05). */
+  clicks?: Record<string, { name: string; role: 'button' | 'link'; times: number; clicked: number; before?: number }>;
   log: AgentLogEntry[];
   stats: TaskStats;
   createdAt: number;

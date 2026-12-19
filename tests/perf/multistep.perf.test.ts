@@ -91,6 +91,46 @@ const SCENARIOS = {
   refusalLoop: { steps: [{ id: 's1', kind: 'subgoal', description: 'Find the installation section' }] as Step[], act: (): [string, Record<string, unknown>] => ['click', { ref: 'e99' }] },
 };
 
+/** Live Test 05: a synthetic add/remove page driven through the orchestrator; `steps` decides whether the engine applies. */
+async function runClick(steps: Step[], act: (n: number) => [string, Record<string, unknown>]) {
+  let deletes = 0;
+  const clicks: BrowserAction[] = [];
+  const page = (): PageSnapshot => ({
+    url: START,
+    title: 'Add/remove',
+    documentId: 'd',
+    viewport: { width: 1, height: 1, scrollX: 0, scrollY: 0, scrollHeight: 1, scrollWidth: 1 },
+    elements: [el({ ref: 'e2', role: 'button', name: 'Add Element', tag: 'button' }), ...Array.from({ length: deletes }, (_, i) => el({ ref: `e${10 + i}`, role: 'button', name: 'Delete', tag: 'button' }))],
+    truncated: 0,
+    frames: [],
+    headings: [],
+  });
+  const model = new Model(steps, act);
+  const orch = new ExecutionOrchestrator({
+    repo: new MemoryTaskRepository(),
+    executeAction: async (a): Promise<ActionResult> => {
+      if (a.type === 'snapshot') return ok(a, 'not_applicable', page());
+      if (a.type === 'click') {
+        clicks.push(a);
+        if (a.target.ref === 'e2') deletes++;
+      }
+      return ok(a, 'verified', { url: START });
+    },
+    getProvider: async () => model,
+    getSettings: async () => mergeSettings(DEFAULT_SETTINGS, { privacy: { allowExternalModelText: true }, executionMode: 'autonomous' }),
+    getTab: async (id) => ({ id, windowId: 1, url: START, title: 'Add/remove', active: true, status: 'complete', agentControlled: false }) as never,
+    cancelApprovals: () => undefined,
+    emit: () => undefined,
+    keepAlive: () => () => undefined,
+    sleep: async () => undefined,
+  });
+  const t0 = performance.now();
+  const started = await orch.start({ instruction: 'Click the Add Element button exactly once. Verify that one Delete button appears. Complete the task.', tabId: 1 });
+  await orch.idle(started.id);
+  const ms = performance.now() - t0;
+  return { ms, task: await orch.get(started.id), clicks: clicks.length, deletes, calls: 2 + model.actor + model.summary };
+}
+
 describe('multi-step browser task benchmark (Live Test 04)', () => {
   const rows: string[] = [];
 
@@ -136,5 +176,35 @@ describe('multi-step browser task benchmark (Live Test 04)', () => {
     }
     rows.push(`C refusal loop    model decisions ${MAX_IDENTICAL_REFUSALS} then a plan revision for the owner, browser actions 0; overhead median ${pct(times, 50).toFixed(2)} ms, p95 ${pct(times, 95).toFixed(2)} ms`);
     console.log(`\nMulti-step browser task benchmark (${RUNS} runs each; fakes; not a live measurement)\n${rows.join('\n')}\n`);
+  });
+
+  it('D. Live Test 05 before/after: model-driven click-and-verify vs the deterministic engine', async () => {
+    // Before: a step the engine does not handle; the model clicks, then checks and declares the step done (the live run
+    // also asked for screenshots and replanned: 9 calls). After: the planner's own wording for the exact prompt.
+    const before = { steps: [{ id: 's1', kind: 'subgoal', description: 'Add one element to the list and check the result' }] as Step[], act: (n: number): [string, Record<string, unknown>] => (n === 1 ? ['click', { ref: 'e2' }] : ['step_done', { evidence: 'One Delete button is listed.' }]) };
+    const after = {
+      steps: [
+        { id: 's1', kind: 'subgoal', description: 'Click the Add Element button exactly once' },
+        { id: 's2', kind: 'subgoal', description: 'Verify that one Delete button appears' },
+        { id: 's3', kind: 'subgoal', description: 'Complete the task' },
+      ] as Step[],
+      act: (): [string, Record<string, unknown>] => ['give_up', { reason: 'not expected' }],
+    };
+    const res: Record<string, { calls: number; times: number[] }> = { before: { calls: 0, times: [] }, after: { calls: 0, times: [] } };
+    for (const [name, sc] of Object.entries({ before, after })) {
+      for (let i = 0; i < RUNS; i++) {
+        const r = await runClick(sc.steps, sc.act);
+        expect(r.task.status).toBe('completed');
+        expect(r.clicks).toBe(1);
+        expect(r.deletes).toBe(1);
+        expect(r.task.stats.failed).toBe(0);
+        res[name]!.calls = r.calls;
+        res[name]!.times.push(r.ms);
+      }
+    }
+    expect(res.after!.calls).toBe(2);
+    expect(res.after!.calls).toBeLessThan(res.before!.calls);
+    for (const [name, r] of Object.entries(res)) rows.push(`D LT05 ${name.padEnd(6)}   model calls ${r.calls} (incl. goal + plan), clicks 1; overhead median ${pct(r.times, 50).toFixed(2)} ms, p95 ${pct(r.times, 95).toFixed(2)} ms`);
+    console.log(`\nLive Test 05 before/after (${RUNS} runs each; fakes; not a live measurement)\n${rows.filter((x) => x.startsWith('D')).join('\n')}\n`);
   });
 });
