@@ -322,11 +322,59 @@ check for a sign-in page or CAPTCHA.
   pages are accepted, never web pages, and previews returned to the UI
   contain no URLs.
 
-The loop engine still drives a fixed roster (one coordinator, one
-Perplexity, one Gemini). `loopSessionTabProjects` maps that roster into the
-generic session list, so the tab layer is ready for larger rosters. Opening
-tabs for more than one researcher per provider in the real dashboard needs
-the variable roster (#28/#29).
+**Unlinked loops** keep their fixed roster (one coordinator, one
+Perplexity, one Gemini). `loopSessionTabProjects` maps it into the generic
+session list, unchanged.
+
+**Loops linked to a researcher pool** (`orchestrationLink.ts`, #28/#29) are
+planned from the registry instead (`sessionTabPool.ts`):
+
+* `poolSessionTabProject` (pure) maps the registry project to the planner's
+  session list. The list holds the **active** coordinator generation, under
+  the stable session ID `coordinator` and labelled with its generation, and
+  every researcher that has a conversation. Any number of researchers per
+  provider is allowed. Each researcher's session ID is its stable researcher
+  ID, and the row shows its label, provider, owner-written role and
+  enabled flag. A Gemini account binding (`/u/N`) becomes the planner's
+  account check. Archived coordinator generations and removed researchers
+  are never in the list. Disabled researchers are listed but skipped. A
+  finished loop or an archived pool is archived for tab purposes. If the
+  pool no longer exists, nothing is opened.
+* `sessionTabProjectsFor` reads the registry (and the rollover state) every
+  time a plan is made. A committed rollover or an edited roster is therefore
+  picked up without any new event or coupling. It only reads: it never
+  acquires a lease, bumps a fencing token, enqueues scheduler work or sends
+  text. Tests check that lease, scheduler, rollover and registry state are
+  unchanged after opening, restoring, saving and closing pool tabs.
+* **Coordinator rollover (#31).** While a rollover for the pool is not in a
+  terminal state, the coordinator is *held*. Opening or focusing its tab is
+  refused for every trigger, even an explicit forced open, with the reason
+  "A coordinator rollover is in progress". Researchers still open. This
+  keeps a tab from racing the rollover's capture of the new conversation.
+  Once the rollover activates the new generation, the next reconcile (run
+  before every open and every dashboard status request) moves the
+  `coordinator` association to the new conversation. If exactly one tab
+  already shows it, that tab is adopted (not owned). Otherwise the
+  association becomes *missing* and opens on the next open or restore. The
+  archived generation's tab is kept in the association's `previous` list.
+  It is never reopened, navigated or closed by restore, save or open. Only
+  an explicit *Close tabs opened by the extension* closes it, and only if
+  the extension opened it and it still shows that generation. A rolled-back
+  rollover releases the hold, and generation 1 stays.
+* The dashboard shows each pool session's stable ID, its role (with the
+  generation for the coordinator), its provider and a *Held* note during a
+  rollover. The start gate lists a held coordinator as not ready. The bulk
+  preview still needs confirmation above 6 new tabs.
+
+Tests: `tests/unit/session-tab-pool.test.ts` (adapter and held planner) and
+`tests/integration/session-tabs-pool.test.ts`. The integration tests cover
+1 coordinator + 4 Perplexity + 4 Gemini, expansion to 6 + 6, a disabled
+and a removed researcher, two linked projects with identical researcher IDs
+next to an unlinked loop, a rollover moving the association, a refusal
+during the freeze and a rollback, restart recovery, the status route, and
+no lease, scheduler or sent-text side effects. `tests/e2e/session-tabs.spec.ts`
+opens a linked 2 + 2 pool through the real extension against local mock
+pages. All of this is mock-only, with no live certification.
 
 ## Phases and tests
 

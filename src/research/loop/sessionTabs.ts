@@ -14,12 +14,14 @@ import { sameConversation } from './identity';
 import { conversationRef } from './isolation';
 import {
   DEFAULT_SESSION_TAB_PREFERENCES,
+  MAX_PREVIOUS_TABS,
   associationKey,
   normalizeSessionTabPreferences,
   planOpenSessions,
   shouldOpenOnSave,
   type ConfiguredSessionTab,
   type OpenSessionsPlan,
+  type PreviousSessionTab,
   type SessionTabAssociation,
   type SessionTabAttention,
   type SessionTabLimits,
@@ -62,6 +64,10 @@ export interface SessionTabStatus {
   owned: boolean;
   state: SessionTabAssociation['state'];
   attention?: SessionTabAttention;
+  /** Registry-linked coordinator: the generation the tab is for. */
+  generation?: number;
+  /** Tabs still remembered for earlier coordinator generations (closed only by an explicit owner close). */
+  previousTabs?: number;
   updatedAt: number;
 }
 
@@ -144,7 +150,23 @@ export class SessionTabService {
     const s = await this.load();
     return Object.values(s.associations)
       .filter((a) => !projectId || a.projectId === projectId)
-      .map(({ projectId: p, sessionId, ref, tabId, owned, state, attention, updatedAt }) => ({ projectId: p, sessionId, ref, ...(tabId !== undefined && { tabId }), owned, state, ...(attention && { attention }), updatedAt }));
+      .map(({ projectId: p, sessionId, ref, tabId, owned, state, attention, generation, previous, updatedAt }) => ({
+        projectId: p,
+        sessionId,
+        ref,
+        ...(tabId !== undefined && { tabId }),
+        owned,
+        state,
+        ...(attention && { attention }),
+        ...(generation !== undefined && { generation }),
+        ...(previous?.length && { previousTabs: previous.length }),
+        updatedAt,
+      }));
+  }
+
+  /** The configured projects as the planner sees them (registry pools included). No URLs leave the background. */
+  projects(): Promise<SessionTabProject[]> {
+    return this.d.listProjects();
   }
 
   /* ----------------------------- planning ----------------------------- */
@@ -193,12 +215,12 @@ export class SessionTabService {
             result.failed++;
             continue;
           }
-          s.associations[key] = { projectId: action.projectId, sessionId: action.sessionId, ref, tabId: tab.id, owned: prev?.tabId === tab.id && prev.ref === ref ? prev.owned : false, state: 'open', updatedAt: this.now() };
+          s.associations[key] = { ...carried(prev, session), projectId: action.projectId, sessionId: action.sessionId, ref, tabId: tab.id, owned: prev?.tabId === tab.id && prev.ref === ref ? prev.owned : false, state: 'open', updatedAt: this.now() };
           if (action.focus) await this.d.tabs.activate(tab.id).catch(() => undefined);
           result.reused++;
           continue;
         }
-        const assoc = await this.openOne(session, action.url, action.active, ref);
+        const assoc: SessionTabAssociation = { ...carried(prev, session), ...(await this.openOne(session, action.url, action.active, ref)) };
         s.associations[key] = assoc;
         if (assoc.state === 'needs_attention') result.needsAttention++;
         else if (assoc.tabId === undefined) result.failed++;
@@ -222,6 +244,7 @@ export class SessionTabService {
       result.executed = true;
       const problems = result.needsAttention + result.failed;
       if (problems) result.warning = `${problems} session tab(s) need attention (sign-in, CAPTCHA, policy or an unexpected page). Nothing was sent.`;
+      if (plan.notice) result.warning = [result.warning, plan.notice].filter(Boolean).join(' ');
       return result;
     });
   }
@@ -240,14 +263,33 @@ export class SessionTabService {
     return { ...owned, state: 'open' };
   }
 
-  /** Closes the tabs the extension opened for these sessions and still showing them. Other tabs are never closed. */
+  /**
+   * Closes the tabs the extension opened for these sessions and still showing
+   * them, including tabs it opened for an earlier coordinator generation that
+   * still show that generation. Other tabs are never closed. This is the only
+   * path that closes a tab, and only an explicit owner request reaches it.
+   */
   close(projectId: string, sessionId?: string): Promise<{ closed: number; kept: number }> {
     return this.serial(async () => {
       const [s, projects] = await Promise.all([this.load(), this.d.listProjects()]);
       let closed = 0;
       let kept = 0;
       for (const [key, a] of Object.entries(s.associations)) {
-        if (a.projectId !== projectId || (sessionId && a.sessionId !== sessionId) || a.tabId === undefined) continue;
+        if (a.projectId !== projectId || (sessionId && a.sessionId !== sessionId)) continue;
+        if (a.previous?.length) {
+          for (const old of a.previous) {
+            const tab = await this.d.tabs.get(old.tabId).catch(() => undefined);
+            if (old.owned && tab && conversationRef(tab.url) === old.ref) {
+              await this.d.tabs.close(tab.id).catch(() => undefined);
+              closed++;
+            } else if (tab) {
+              kept++;
+            }
+          }
+          s.associations[key] = { ...a };
+          delete s.associations[key].previous;
+        }
+        if (a.tabId === undefined) continue;
         const url = projects.find((p) => p.id === a.projectId)?.sessions.find((x) => x.sessionId === a.sessionId)?.url;
         const tab = await this.d.tabs.get(a.tabId).catch(() => undefined);
         if (a.owned && tab && url && sameConversation(tab.url, url)) {
@@ -256,7 +298,7 @@ export class SessionTabService {
         } else if (tab) {
           kept++;
         }
-        s.associations[key] = { ...a, state: 'missing', owned: false, updatedAt: this.now() };
+        s.associations[key] = { ...s.associations[key]!, state: 'missing', owned: false, updatedAt: this.now() };
         delete s.associations[key].tabId;
         delete s.associations[key].attention;
       }
@@ -279,6 +321,7 @@ export class SessionTabService {
   private async reconcileLocked(): Promise<void> {
     const [s, projects] = await Promise.all([this.load(), this.d.listProjects()]);
     let changed = false;
+    let openTabs: { id: number; url: string }[] | undefined;
     for (const [key, a] of Object.entries(s.associations)) {
       const session = projects.find((p) => p.id === a.projectId)?.sessions.find((x) => x.sessionId === a.sessionId);
       if (!session) {
@@ -287,10 +330,33 @@ export class SessionTabService {
         continue;
       }
       const ref = conversationRef(session.url);
-      if (ref !== a.ref) {
+      if (ref === a.ref) continue;
+      changed = true;
+      if (session.generation === undefined) {
+        // Unlinked projects: the association re-points and the old tab is simply forgotten.
         s.associations[key] = { projectId: a.projectId, sessionId: a.sessionId, ref, owned: false, state: 'missing', updatedAt: this.now() };
-        changed = true;
+        continue;
       }
+      // A registry coordinator rollover (#31) committed a new active generation: the association
+      // moves to it. The archived generation's tab is remembered (never reopened or navigated) so an
+      // explicit owner close can still close it if the extension opened it.
+      const previous: PreviousSessionTab[] = [...(a.previous ?? [])];
+      if (a.tabId !== undefined) previous.push({ ref: a.ref, tabId: a.tabId, owned: a.owned, ...(a.generation !== undefined && { generation: a.generation }) });
+      // A tab already showing the new conversation (typically the one the owner created it in) is adopted, never owned.
+      openTabs ??= (await this.d.tabs.list().catch(() => [])).map((t) => ({ id: t.id, url: t.url }));
+      const matches = openTabs.filter((t) => sameConversation(t.url, session.url));
+      const adopt = matches.length === 1 ? matches[0] : undefined;
+      s.associations[key] = {
+        projectId: a.projectId,
+        sessionId: a.sessionId,
+        ref,
+        ...(adopt && { tabId: adopt.id }),
+        owned: false,
+        state: adopt ? 'open' : 'missing',
+        generation: session.generation,
+        ...(previous.length && { previous: previous.slice(-MAX_PREVIOUS_TABS) }),
+        updatedAt: this.now(),
+      };
     }
     if (changed) await this.write(s);
   }
@@ -301,8 +367,14 @@ export class SessionTabService {
       const s = await this.load();
       let changed = false;
       for (const [key, a] of Object.entries(s.associations)) {
+        if (a.previous?.some((x) => x.tabId === tabId)) {
+          const previous = a.previous.filter((x) => x.tabId !== tabId);
+          s.associations[key] = { ...a, ...(previous.length && { previous }) };
+          if (!previous.length) delete s.associations[key].previous;
+          changed = true;
+        }
         if (a.tabId !== tabId) continue;
-        const next: SessionTabAssociation = { ...a, owned: false, state: 'missing', updatedAt: this.now() };
+        const next: SessionTabAssociation = { ...s.associations[key]!, owned: false, state: 'missing', updatedAt: this.now() };
         delete next.tabId;
         delete next.attention;
         s.associations[key] = next;
@@ -316,10 +388,21 @@ export class SessionTabService {
   onTabNavigated(tabId: number, url: string): Promise<void> {
     return this.serial(async () => {
       const s = await this.load();
-      const hits = Object.entries(s.associations).filter(([, a]) => a.tabId === tabId);
-      if (!hits.length) return;
-      const projects = await this.d.listProjects();
       let changed = false;
+      // An earlier generation's tab that leaves its conversation is no longer the extension's to close.
+      for (const [key, a] of Object.entries(s.associations)) {
+        if (!a.previous?.some((x) => x.tabId === tabId && x.ref !== conversationRef(url))) continue;
+        const previous = a.previous.filter((x) => x.tabId !== tabId);
+        s.associations[key] = { ...a, ...(previous.length && { previous }) };
+        if (!previous.length) delete s.associations[key].previous;
+        changed = true;
+      }
+      const hits = Object.entries(s.associations).filter(([, a]) => a.tabId === tabId);
+      if (!hits.length) {
+        if (changed) await this.write(s);
+        return;
+      }
+      const projects = await this.d.listProjects();
       for (const [key, a] of hits) {
         const configured = projects.find((p) => p.id === a.projectId)?.sessions.find((x) => x.sessionId === a.sessionId)?.url;
         if (configured && sameConversation(url, configured)) {
@@ -349,6 +432,11 @@ export class SessionTabService {
     if (!shouldOpenOnSave(projectChoice, await this.preferences())) return undefined;
     return (await this.open({ kind: 'project', projectId }, { trigger: 'save' })).warning;
   }
+}
+
+/** Fields an association keeps across a reuse or a reopen: earlier-generation tabs and the generation. */
+function carried(prev: SessionTabAssociation | undefined, session: ConfiguredSessionTab): Pick<SessionTabAssociation, 'previous' | 'generation'> {
+  return { ...(prev?.previous?.length && { previous: prev.previous }), ...(session.generation !== undefined && { generation: session.generation }) };
 }
 
 /** A sign-in page is recognised by its address (accounts.google.com, /login, /auth). */
@@ -392,11 +480,18 @@ export function loopSessionTabProjects(projects: readonly LoopProject[]): Sessio
 
 /** One configured session with its tab state, for the dashboard (no URL). */
 export interface SessionTabRow {
+  /** For a researcher pool, the stable researcher ID. */
   sessionId: string;
   label: string;
   role: 'coordinator' | 'researcher';
   platform: LoopPlatform;
   enabled: boolean;
+  /** Registry-linked coordinator: active generation. */
+  generation?: number;
+  /** Registry-linked researcher: the owner-written role. */
+  roleText?: string;
+  /** Opening is held (a coordinator rollover is in progress). */
+  hold?: ConfiguredSessionTab['hold'];
   state: SessionTabAssociation['state'];
   attention?: SessionTabAttention;
 }
@@ -404,7 +499,18 @@ export interface SessionTabRow {
 export function sessionTabRows(project: SessionTabProject, tabs: readonly SessionTabStatus[]): SessionTabRow[] {
   return project.sessions.map((s) => {
     const t = tabs.find((x) => x.projectId === project.id && x.sessionId === s.sessionId && x.ref === conversationRef(s.url));
-    return { sessionId: s.sessionId, label: s.label ?? s.sessionId, role: s.role ?? (s.sessionId === 'coordinator' ? 'coordinator' : 'researcher'), platform: s.platform, enabled: s.enabled, state: t?.state ?? 'missing', ...(t?.attention && { attention: t.attention }) };
+    return {
+      sessionId: s.sessionId,
+      label: s.label ?? s.sessionId,
+      role: s.role ?? (s.sessionId === 'coordinator' ? 'coordinator' : 'researcher'),
+      platform: s.platform,
+      enabled: s.enabled,
+      ...(s.generation !== undefined && { generation: s.generation }),
+      ...(s.roleText && { roleText: s.roleText }),
+      ...(s.hold && { hold: s.hold }),
+      state: t?.state ?? 'missing',
+      ...(t?.attention && { attention: t.attention }),
+    };
   });
 }
 
@@ -426,7 +532,13 @@ export interface AuthorizedStartGate {
  * on the right conversation (no sign-in, CAPTCHA or unexpected page). The
  * owner still clicks; the engine re-checks everything on start.
  */
-export function authorizedStartGate(project: LoopProject, prefs: Readonly<SessionTabPreferences> = DEFAULT_SESSION_TAB_PREFERENCES, tabs: readonly SessionTabStatus[] = []): AuthorizedStartGate {
+export function authorizedStartGate(
+  project: LoopProject,
+  prefs: Readonly<SessionTabPreferences> = DEFAULT_SESSION_TAB_PREFERENCES,
+  tabs: readonly SessionTabStatus[] = [],
+  /** The project's sessions as planned (a linked researcher pool); defaults to the loop's own roster. */
+  sessions?: SessionTabProject,
+): AuthorizedStartGate {
   const reasons: string[] = [];
   if (!prefs.startAuthorizedResearch) reasons.push('Starting from the session tabs is turned off in the tab preferences.');
   if (!project.initializedAt) reasons.push('The project has not been initialised by the owner.');
@@ -434,9 +546,13 @@ export function authorizedStartGate(project: LoopProject, prefs: Readonly<Sessio
   if (project.status !== 'draft' && project.status !== 'paused') reasons.push(`The loop is ${project.status}.`);
   if (project.blockedReason) reasons.push('The loop is waiting for the owner.');
   if (project.autoContinue && project.autoContinueLimit === undefined) reasons.push('Set a round limit (continuous mode with a limit, or one wave) before starting.');
-  const [mapped] = loopSessionTabProjects([project]);
+  const mapped = sessions ?? loopSessionTabProjects([project])[0];
   for (const s of mapped?.sessions ?? []) {
     if (!s.enabled) continue;
+    if (s.hold) {
+      reasons.push(`${s.label ?? s.sessionId}: a coordinator rollover is in progress.`);
+      continue;
+    }
     const t = tabs.find((x) => x.projectId === project.id && x.sessionId === s.sessionId);
     const label = s.label ?? s.sessionId;
     if (!t || t.ref !== conversationRef(s.url) || t.state === 'missing') reasons.push(`${label}: open the session tab first.`);

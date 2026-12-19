@@ -54,3 +54,61 @@ test('Open sessions opens each configured conversation in its own tab without se
   await expect.poll(() => open().length, { timeout: 15_000 }).toBe(0);
   expect(unrelated.isClosed()).toBe(false);
 });
+
+// The same through a loop linked to a researcher pool (#66 with #28/#31): the
+// tab list comes from the registry (active coordinator generation, every
+// researcher by stable ID, two per provider here). Set-up goes through the
+// extension's own messages; opening goes through the dashboard.
+test('a loop linked to a researcher pool opens the active coordinator and every researcher by stable ID', async ({ panel, context, send }) => {
+  test.setTimeout(90_000);
+  await reset();
+  const pool = {
+    coordinator: `${FIXTURE}/mock-chat/chatgpt/c/coord-pool-0001`,
+    researchers: [
+      ['perplexity', `${FIXTURE}/mock-chat/perplexity/c/pplx-pool-0001`],
+      ['perplexity', `${FIXTURE}/mock-chat/perplexity/c/pplx-pool-0002`],
+      ['gemini', `${FIXTURE}/mock-chat/gemini/c/gem-pool-0001`],
+      ['gemini', `${FIXTURE}/mock-chat/gemini/c/gem-pool-0002`],
+    ] as const,
+  };
+  const ok = <T,>(r: { ok: boolean; data?: T; error?: { message: string } }): T => {
+    if (!r.ok) throw new Error(r.error?.message);
+    return r.data as T;
+  };
+  const rp = ok(
+    await send<{ id: string; researchers: { id: string; label: string }[] }>({
+      type: 'orchSave',
+      draft: {
+        baseRevision: null,
+        name: 'E2E synthetic pool',
+        description: '',
+        coordinatorUrl: pool.coordinator,
+        driveFolder: 'fixtureFolder0001',
+        registerSpreadsheetId: 'fixtureSheet00001',
+        registerRange: 'Register!A1:H',
+        rows: pool.researchers.map(([provider, conversationUrl], i) => ({ provider, label: `Synthetic ${provider} ${i}`, conversationUrl, role: '', priority: 50, enabled: true, required: true })),
+      },
+    }),
+  );
+  const loop = ok(await send<{ id: string }>({ type: 'loopCreate', input: { projectName: 'E2E Pool Tabs', coordinatorUrl: pool.coordinator, autoContinue: false } }));
+  ok(await send({ type: 'loopLinkRegistry', id: loop.id, registryProjectId: rp.id }));
+
+  await panel.reload();
+  await panel.getByRole('tab', { name: 'Loop' }).click();
+  const tabsCard = panel.getByTestId('loop-session-tabs');
+  await expect(tabsCard).toBeVisible();
+  await expect(panel.getByTestId('loop-tab-coordinator')).toContainText('generation 1');
+  expect(rp.researchers).toHaveLength(4);
+  for (const r of rp.researchers) await expect(panel.getByTestId(`loop-tab-${r.id}`)).toContainText(r.id);
+
+  await tabsCard.getByRole('button', { name: 'Open sessions', exact: true }).click();
+  await expect(panel.getByTestId('loop-tabs-result')).toContainText('Opened 5, reused 0', { timeout: 30_000 });
+  const open = () => context.pages().map((p) => p.url()).filter((u) => u.includes('/mock-chat/'));
+  expect(open().sort()).toEqual([pool.coordinator, ...pool.researchers.map(([, u]) => u)].sort());
+  for (const r of rp.researchers) await expect(panel.getByTestId(`loop-tab-${r.id}`)).toContainText('Tab open');
+
+  // Nothing typed or sent; the loop did not start.
+  expect(await mockLog()).toEqual([]);
+  await tabsCard.getByRole('button', { name: 'Close tabs opened by the extension' }).click();
+  await expect.poll(() => open().length, { timeout: 15_000 }).toBe(0);
+});

@@ -29,7 +29,10 @@ const REASON: Record<NonNullable<SessionTabPreviewRow['reason']>, string> = {
   needs_attention: 'needs attention',
   not_associated: 'no previous tab',
   restore_off: 'restore off',
+  rollover_in_progress: 'coordinator rollover in progress',
 };
+
+const roleText = (role: SessionTabRow['role'], generation?: number) => (role === 'coordinator' ? (generation !== undefined ? `Coordinator · generation ${generation}` : 'Coordinator') : 'Researcher');
 
 const PREF_TEXT: { key: keyof SessionTabPreferences; label: string; description: string }[] = [
   { key: 'autoOpenOnSave', label: 'Open sessions when a configuration is saved', description: 'Navigation only: no message is sent and nothing starts.' },
@@ -95,6 +98,8 @@ export function SessionTabsPanel({ projectId, status, refreshKey, act }: { proje
     });
 
   const rows = info?.rows ?? [];
+  // A loop linked to a researcher pool: show the stable researcher IDs.
+  const pool = rows.some((r) => r.generation !== undefined);
   return (
     <Card
       title="Session tabs"
@@ -132,6 +137,7 @@ export function SessionTabsPanel({ projectId, status, refreshKey, act }: { proje
           <div className="confirm-box" data-testid="loop-tabs-preview">
             <div className="strong">{preview.plan.ok ? `${preview.plan.newTabs} new tab(s) will be opened` : 'These sessions cannot be opened'}</div>
             {!preview.plan.ok && <div className="banner-danger small">{preview.plan.reason}</div>}
+            {preview.plan.notice && <div className="muted">{preview.plan.notice}</div>}
             <PreviewTable rows={preview.plan.preview} />
             <div className="row end">
               <Button size="sm" variant="ghost" onClick={() => setPreview(null)}>
@@ -155,6 +161,7 @@ export function SessionTabsPanel({ projectId, status, refreshKey, act }: { proje
           <thead>
             <tr>
               <th>Session</th>
+              {pool && <th>ID</th>}
               <th>Role</th>
               <th>Provider</th>
               <th>Tab</th>
@@ -164,12 +171,21 @@ export function SessionTabsPanel({ projectId, status, refreshKey, act }: { proje
             {rows.map((t) => (
               <tr key={t.sessionId} data-testid={`loop-tab-${t.sessionId}`}>
                 <td>{t.label}</td>
-                <td>{t.role === 'coordinator' ? 'Coordinator' : 'Researcher'}</td>
+                {pool && (
+                  <td>
+                    <code>{t.sessionId}</code>
+                  </td>
+                )}
+                <td>
+                  {roleText(t.role, t.generation)}
+                  {t.roleText && <div className="muted">{t.roleText}</div>}
+                </td>
                 <td>{PLATFORM[t.platform]}</td>
                 <td>
                   {t.enabled ? <Badge tone={STATE_TONE[t.state]}>{STATE_TEXT[t.state]}</Badge> : <Badge>Disabled</Badge>}
                   {t.attention && <span className="muted"> {ATTENTION[t.attention]}</span>}
-                  {t.enabled && t.state !== 'open' && (
+                  {t.hold && <span className="muted" data-testid={`loop-tab-hold-${t.sessionId}`}> Held: {REASON[t.hold]}</span>}
+                  {t.enabled && !t.hold && t.state !== 'open' && (
                     <Button size="sm" variant="ghost" disabled={busy} onClick={() => void open({ kind: 'session', projectId, sessionId: t.sessionId })}>
                       {t.state === 'missing' ? 'Open' : 'Reopen'}
                     </Button>
@@ -215,7 +231,7 @@ function PreviewTable({ rows }: { rows: SessionTabPreviewRow[] }) {
           <tr key={`${r.projectId}/${r.sessionId}`}>
             <td>{r.projectName}</td>
             <td>{r.label}</td>
-            <td>{r.role === 'coordinator' ? 'Coordinator' : 'Researcher'}</td>
+            <td>{roleText(r.role, r.generation)}</td>
             <td>{PLATFORM[r.platform]}</td>
             <td>
               {r.action === 'open' ? 'Open' : r.action === 'reuse' ? 'Reuse tab' : r.action === 'reject' ? 'Refused' : 'Skip'}
