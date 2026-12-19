@@ -6,6 +6,7 @@
  * Synthetic only: fake chat pages, fake Drive, fake register.
  */
 import { describe, expect, it } from 'vitest';
+import { checkLoopConversationUrl } from '../../src/research/loop/identity';
 import { updateResearcher } from '../../src/research/orchestration/registry';
 import { SHEET_ID, chatgptUrl, geminiUrl, perplexityUrl } from '../orchestrationFixtures';
 import { pool } from './poolHarness';
@@ -400,6 +401,22 @@ describe('research loop with a researcher pool (opt-in)', () => {
       v = await s.engine.view(s.id);
       expect(v.rounds.at(-1)!.researchId).toBe('W-002');
       expect(s.world.userTexts(s.coord)).toHaveLength(oldTexts);
+    });
+
+    it('captures the address the page shows, as the ChatGPT adapter validates it (#32)', async () => {
+      const s = await pool();
+      await s.engine.linkRegistry(s.id, s.rp.id);
+      await s.engine.rolloverBegin(s.id);
+      const conv = successor(s);
+      // The tab shows the same conversation with a query and a fragment: what is stored is the page's address, checked by the adapter.
+      conv.redirectTo = `${newCoord}?model=synthetic#latest`;
+      await s.engine.rolloverCapture(s.id, newCoord);
+      const intent = (await s.engine.rolloverStatus(s.id))!;
+      expect(intent.state).toBe('handoff_prepared');
+      const checked = checkLoopConversationUrl('chatgpt', conv.redirectTo);
+      const captured = (await s.intents.list()).map((i) => i.newUrl);
+      expect(captured).toEqual(['url' in checked ? checked.url : 'not a conversation']);
+      expect(s.world.userTexts(newCoord)).toEqual([]);
     });
 
     it('checks an unclear send on the page and never types the handoff twice', async () => {

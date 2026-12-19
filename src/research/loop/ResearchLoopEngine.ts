@@ -3,10 +3,14 @@ import { createLogger } from '../../shared/logging/logger';
 import type { ChatInspection } from '../../shared/types/messages';
 import { DEFAULT_SESSION_TAB_PREFERENCES, planOpenSessions } from './SessionTabPlan';
 import { loopSessionTabProjects } from './sessionTabs';
+import { ATTENTION_TEXT, blockKindOf, holdSession, pageAttention, tabAttentionKind, type AttentionSession, type SessionAttention } from './sessionAttention';
+import type { SessionTabAttention } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
 import { exhaustionProposal, rolloverHolds, type LoopIo } from './coordinatorRollover';
+import { noteReplyPage, readWaveReply } from './coordinatorReply';
+import { captureConversationUrl } from '../orchestration/adapters/chatgpt';
 import type { PublicationVerifier } from './DriveVerifier';
-import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, lastFrozenWave, legacyReceipt, legacyWaveInput, receiptOf, waveBinding } from './legacyPool';
+import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, fromEnvelope, lastFrozenWave, legacyEnvelopeContext, legacyReceipt, legacyRegistry, legacyRoster, legacyWaveInput, receiptOf, requiredLegacyAgents, waveBinding, type LegacyCoordinatorReply } from './legacyPool';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
 import { deriveOps } from './opsView';
 import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
@@ -14,10 +18,10 @@ import { detectQuota } from '../orchestration/adapters/common';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
 import type { LoopRepository } from './LoopRepository';
-import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage, parseDeliveryReport, parseWaveEnvelope } from '../orchestration/assignmentProtocol';
+import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage, parseDeliveryReport } from '../orchestration/assignmentProtocol';
 import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
-import { conversationKeyOf, snapshotRoster, type RegistryProject } from '../orchestration/registry';
+import { conversationKeyOf, legacyRegistryProjectId, snapshotRoster, type RegistryProject } from '../orchestration/registry';
 import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, applyCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, workItemId, type SchedulerState } from '../orchestration/scheduler';
 import {
   asVerifyResult,
@@ -298,6 +302,8 @@ export class ResearchLoopEngine {
       await this.assertIsolated(p.id, p.config);
       const turn = await this.newTurn(p, 'coordinator', 'init', (m) => initPrompt(p.config, m), {});
       p.pendingTurnId = turn.id;
+      // The setup message describes the v1 format: the next "Next" briefs the coordinator on v2 again (#35).
+      delete p.protocolV2BriefedAt;
       p.phase = 'initializing';
       p.status = 'running';
       p.corrections = 0;
@@ -375,6 +381,17 @@ export class ResearchLoopEngine {
       const p = await this.project(id);
       if (p.status !== 'paused' && p.status !== 'awaiting_user') throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
       await this.assertIsolated(p.id, p.config);
+      // A session that needed the owner (#66) is checked again before anything else happens.
+      if (p.attentionHold) {
+        const still = await this.recheckAttention(p);
+        if (still.length) {
+          p.blockedReason = `Still needs attention: ${still.join(' ')} Nothing was sent. Fix it, then resume again.`;
+          await this.save(p);
+          await this.event(p, 'error', p.blockedReason);
+          return p;
+        }
+        await this.event(p, 'info', 'The sessions that needed attention check out again.');
+      }
       p.status = p.phase === 'confirming_config' ? 'awaiting_user' : 'running';
       delete p.blockedReason;
       // Blocked turns (sign-in, CAPTCHA, changed conversation) are checked again from where they stopped.
@@ -455,6 +472,8 @@ export class ResearchLoopEngine {
       }
       if (p.status === 'awaiting_user' || (p.status === 'paused' && p.blockedReason)) p.status = 'running';
       delete p.blockedReason;
+      // The owner acted; the page is checked again before anything is typed (stepTurn).
+      delete p.attentionHold;
       await this.save(p);
       await this.event(p, 'info', 'Retrying the coordinator.', { session: 'coordinator' });
       return this.step(p);
@@ -491,6 +510,7 @@ export class ResearchLoopEngine {
       a.updatedAt = this.now();
       await this.d.repo.putAssignment(a);
       if (p.status === 'awaiting_user') p.status = 'running';
+      delete p.attentionHold;
       await this.save(p);
       await this.event(p, 'info', `Retrying ${SESSION_LABEL[agent]} (${a.researchId}).`, { session: agent, assignmentId: a.id });
       return this.step(p);
@@ -1013,7 +1033,10 @@ export class ResearchLoopEngine {
       const tabId = await this.d.chat.open(url, tab.get());
       tab.set(tabId);
       const ins = await this.d.chat.inspect(tabId, SESSION_PLATFORM[key]);
-      if (!sameConversation(ins.url, url)) return { problem: `The tab shows ${ins.url}, not the configured conversation.` };
+      if (!sameConversation(ins.url, url)) {
+        const a = pageAttention(ins, url, SESSION_LABEL[key]);
+        return { problem: a && a.kind !== 'wrong_conversation' ? a.message : `The tab shows ${ins.url}, not the configured conversation.` };
+      }
       if (ins.blocker && !(quotaUsable && ins.blocker.kind === 'rate_limit')) return { problem: ins.blocker.message };
       if (!ins.composer.found) return { problem: 'The message box was not found (is the page fully loaded and signed in?).' };
       return { inspection: ins, tabId };
@@ -1040,7 +1063,7 @@ export class ResearchLoopEngine {
     }
     const detail = (await this.d.repo.detail(p.id))!;
     const round: LoopRound = { id: this.newId(), projectId: p.id, seq: detail.rounds.length + 1, state: 'requesting', turnIds: [], warnings: [], startedAt: this.now() };
-    const text = p.orchestration ? await this.prepareWave(p, round) : NEXT_MESSAGE;
+    const text = p.orchestration ? await this.prepareWave(p, round) : await this.prepareLegacyNext(p, round);
     const turn = await this.newTurn(p, 'coordinator', 'next', text, { roundId: round.id, noMarker: true });
     round.turnIds.push(turn.id);
     await this.d.repo.putRound(round);
@@ -1075,11 +1098,16 @@ export class ResearchLoopEngine {
 
     const detail = (await this.d.repo.detail(p.id))!;
     if (p.orchestration && round.wave) return this.acceptWave(p, round, turn, detail);
-    const parsed = parseCoordinatorReply(turn.reply ?? '', {
-      config: p.config,
-      usedResearchIds: [...new Set(detail.assignments.map((a) => a.researchId))],
-      lastRound: Math.max(0, ...detail.assignments.map((a) => a.round)),
-    });
+    // Protocol v2 for rounds asked for since #35; a round stored under v1 is read with v1 to the end.
+    const read = round.protocolV2 ? readWaveReply(turn, p.config.coordinatorUrl, legacyEnvelopeContext(p, detail, round.id, round.protocolV2.nonce, this.now())) : undefined;
+    if (read?.kind === 'page') return this.unreadReply(p, round, turn, read.error);
+    const parsed: LegacyCoordinatorReply = read
+      ? fromEnvelope(read)
+      : parseCoordinatorReply(turn.reply ?? '', {
+          config: p.config,
+          usedResearchIds: [...new Set(detail.assignments.map((a) => a.researchId))],
+          lastRound: Math.max(0, ...detail.assignments.map((a) => a.round)),
+        });
     for (const w of parsed.warnings) await this.event(p, 'warning', `Coordinator reply: ${w}`, { session: 'coordinator', roundId: round.id });
     if (parsed.kind === 'invalid') {
       turn.error = parsed.error;
@@ -1092,6 +1120,8 @@ export class ResearchLoopEngine {
     round.coordinatorReply = turn.reply!;
     round.warnings = parsed.warnings;
     delete round.error;
+    // The coordinator answered in v2: it has had its briefing.
+    if (round.protocolV2) p.protocolV2BriefedAt ??= this.now();
     if (parsed.kind === 'complete') return this.finishResearch(p, round, detail, parsed.summary, parsed.deliverables);
     // A delegation: record every assignment (and its exact prompt) before anything is typed.
     round.researchId = parsed.researchId;
@@ -1115,10 +1145,11 @@ export class ResearchLoopEngine {
         driveFolderId: pa.driveFolderId,
         expectedFile: pa.expectedFile,
         completionRequirements: pa.completionRequirements,
-        idempotencyKey: `${p.id}:${pa.researchId}:${pa.agent}:${pa.expectedFile.toLowerCase()}`,
+        idempotencyKey: pa.envelope ? `${p.id}:${pa.envelope.waveId}:${pa.envelope.assignmentId}` : `${p.id}:${pa.researchId}:${pa.agent}:${pa.expectedFile.toLowerCase()}`,
         status: 'prompt_prepared',
         turnIds: [],
         verification: { attempts: 0 },
+        ...(pa.envelope && { envelope: pa.envelope }),
         createdAt: this.now(),
         updatedAt: this.now(),
       };
@@ -1160,6 +1191,21 @@ export class ResearchLoopEngine {
     this.d.notify?.(p, 'Research complete.');
   }
 
+  /**
+   * The ChatGPT page was not showing a finished reply when it settled (#32):
+   * a usage-limit notice, a plan, an unreadable page. Nothing is read or
+   * dispatched, and no correction is typed into it; the owner looks first.
+   */
+  private async unreadReply(p: LoopProject, round: LoopRound, turn: ChatTurn, error: string): Promise<void> {
+    turn.error = error;
+    await this.d.repo.putTurn(turn);
+    round.state = 'rejected';
+    round.error = error;
+    await this.d.repo.putRound(round);
+    await this.event(p, 'warning', error, { session: 'coordinator', roundId: round.id });
+    return this.block(p, `${error} Use "Ask coordinator again" once the conversation is ready.`);
+  }
+
   private async correctOrBlock(p: LoopProject, turn: ChatTurn, error: string, init: boolean): Promise<void> {
     await this.event(p, 'warning', `The coordinator's reply could not be used: ${error}`, { session: 'coordinator' });
     if (p.corrections >= this.t.maxCorrections) return this.block(p, `The coordinator's reply could not be used: ${error} Nothing was dispatched. Use "Ask coordinator again", or correct it in the ChatGPT conversation.`);
@@ -1169,8 +1215,10 @@ export class ResearchLoopEngine {
 
   private async askCorrection(p: LoopProject, after: ChatTurn, error: string, init = after.kind === 'init' || (after.kind === 'correction' && !after.roundId)): Promise<void> {
     p.corrections += 1;
-    const wave = !init && p.orchestration && after.roundId ? (await this.d.repo.getRound(after.roundId))?.wave : undefined;
-    const fix = (m: string) => (init ? initCorrectionPrompt(error, m) : wave ? waveCorrectionPrompt(error, wave.roster.projectId, wave.nonce, m) : correctionPrompt(error, m));
+    const r = !init && after.roundId ? await this.d.repo.getRound(after.roundId) : undefined;
+    // A v2 round (linked, or unlinked since #35) is corrected in v2 with the same nonce; a v1 round stays v1.
+    const v2 = p.orchestration ? (r?.wave && { projectId: r.wave.roster.projectId, nonce: r.wave.nonce }) : r?.protocolV2 && { projectId: legacyRegistryProjectId(p.id), nonce: r.protocolV2.nonce };
+    const fix = (m: string) => (init ? initCorrectionPrompt(error, m) : v2 ? waveCorrectionPrompt(error, v2.projectId, v2.nonce, m) : correctionPrompt(error, m));
     const turn = await this.newTurn(p, 'coordinator', 'correction', fix, { ...(after.roundId && { roundId: after.roundId }), key: `${after.id}:fix` });
     if (after.roundId) {
       const round = (await this.d.repo.getRound(after.roundId))!;
@@ -1302,11 +1350,13 @@ export class ResearchLoopEngine {
         return set('timed_out', turn.error, 'warning', `${who}: ${turn.error}`);
       case 'replied': {
         a.researchDoneAt ??= turn.repliedAt ?? this.now();
-        let report = a.v2 ? undefined : parsePublicationReport(turn.reply ?? '');
-        if (a.v2) {
-          const r2 = parseDeliveryReport(turn.reply ?? '', a.v2.assignmentId);
+        // v2 assignments (pools, and unlinked waves since #35) read the v2 delivery report; v1 ones the v1 report.
+        const v2 = a.v2 ?? a.envelope;
+        let report = v2 ? undefined : parsePublicationReport(turn.reply ?? '');
+        if (v2) {
+          const r2 = parseDeliveryReport(turn.reply ?? '', v2.assignmentId);
           if (r2) {
-            a.v2.report = r2;
+            v2.report = r2;
             report = legacyReport(r2);
           }
         }
@@ -1425,12 +1475,15 @@ export class ResearchLoopEngine {
       }
       return;
     }
-    if (!sameConversation(ins.url, turn.url)) return this.blockTurn(p, turn, `The ${SESSION_LABEL[turn.session]} tab now shows ${ins.url}, not the configured conversation ${turn.url}.`, 'conversation');
-    // Pool researchers' usage limits are kept per conversation in the shared scheduler (below), not per provider.
+    // Needs the owner (#66): another page, conversation or account stops the turn before anything else is read.
+    const attention = pageAttention(ins, turn.url, SESSION_LABEL[turn.session]);
+    if (attention && (attention.kind === 'wrong_account' || !sameConversation(ins.url, turn.url))) return this.needsAttention(p, turn, attention);
+    // Pool researchers' usage limits are kept per conversation in the shared scheduler (below), not per provider,
+    // and a sign-in or CAPTCHA on one pool conversation is that researcher's (#66), not the whole provider's.
     const pooled = !!turn.researcherId && !!p.orchestration;
-    const seen = pooled && ins.blocker?.kind === 'rate_limit' ? { composer: ins.composer } : ins;
+    const seen = pooled && (ins.blocker?.kind === 'rate_limit' || attention) ? { composer: ins.composer } : ins;
     if (observeInspection(p, turn.session, seen, this.now())) await this.save(p);
-    if (ins.blocker && (ins.blocker.kind === 'login' || ins.blocker.kind === 'captcha')) return this.blockTurn(p, turn, ins.blocker.message, 'auth');
+    if (attention) return this.needsAttention(p, turn, attention);
     // A full coordinator conversation (#31) only proposes a rollover to the owner; it never starts one.
     const full = exhaustionProposal(p, turn, ins, this.now());
     if (full) {
@@ -1589,6 +1642,8 @@ export class ResearchLoopEngine {
     if (hasReply && !ins.generating) {
       const hash = fnv(text);
       if (turn.poll?.hash === hash && this.now() - turn.poll.since >= this.t.replyQuietMs && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
+        // The ChatGPT adapter's view of the page, kept to read the reply as a wave (#32).
+        if (turn.session === 'coordinator') turn.replyPage = noteReplyPage(ins, turn.url, base, turn.poll.since, this.now(), this.t.replyQuietMs);
         turn.state = 'replied';
         turn.reply = text;
         turn.repliedAt = this.now();
@@ -1610,6 +1665,104 @@ export class ResearchLoopEngine {
       turn.error = `No finished reply within ${Math.round(this.timeoutFor(p, turn) / 60_000)} min. The platform may still be working: retry to keep waiting.`;
       await save();
     }
+  }
+
+  /**
+   * A session needs the owner (#66): signed out, CAPTCHA, another account or
+   * another page. Nothing is typed into it. The turn is blocked (an interrupted
+   * send becomes uncertain, never retyped) and:
+   *  - the coordinator or a required researcher holds the loop until the owner
+   *    resumes, and resume checks the session again first;
+   *  - an optional pool researcher is only a warning (#120): its assignment is
+   *    set aside so the wave barrier does not wait for it.
+   */
+  private async needsAttention(p: LoopProject, turn: ChatTurn, a: SessionAttention): Promise<void> {
+    const optional = await this.optionalResearcher(p, turn);
+    if (optional && turn.state !== 'submitting') {
+      turn.state = 'failed';
+      turn.error = `${a.message} Optional researcher ${turn.researcherId}: set aside, so the wave does not wait for it.${turn.submittedAt ? '' : ' Nothing was sent.'}`;
+      turn.updatedAt = this.now();
+      await this.d.repo.putTurn(turn);
+      await this.event(p, 'warning', `${SESSION_LABEL[turn.session]}: ${turn.error}`, { session: turn.session, ...(turn.assignmentId && { assignmentId: turn.assignmentId }) });
+      return;
+    }
+    await this.blockTurn(p, turn, a.message, blockKindOf(a.kind));
+    const held: AttentionSession = { session: turn.session, ...(turn.researcherId && { researcherId: turn.researcherId }), kind: a.kind };
+    const who = turn.researcherId ? `Researcher ${turn.researcherId}` : SESSION_LABEL[turn.session];
+    const reason = `${who} ${ATTENTION_TEXT[a.kind]}: ${a.message} The loop waits; nothing more is typed into that conversation. Fix it, then resume: it is checked again first.`;
+    p.attentionHold = { at: this.now(), reason, sessions: holdSession(p.attentionHold?.sessions, held) };
+    // The coordinator's own problem handling sets the loop's state (coordinatorProblem).
+    if (turn.session === 'coordinator') return this.save(p);
+    return this.block(p, reason);
+  }
+
+  /** Whether the turn is for a pool researcher the wave does not wait for. */
+  private async optionalResearcher(p: LoopProject, turn: ChatTurn): Promise<boolean> {
+    if (!p.orchestration || !turn.researcherId || !turn.assignmentId) return false;
+    const a = await this.d.repo.getAssignment(turn.assignmentId);
+    return !!a?.v2 && !a.v2.required;
+  }
+
+  /**
+   * A session tab of a running loop was noticed leaving its conversation or
+   * showing a sign-in or CAPTCHA (#117 session tab state, between steps). The
+   * loop stops before its next step can type into it: the coordinator and
+   * required researchers hold the loop, an optional researcher is a warning.
+   * The page is checked again before any message is typed in all cases.
+   */
+  sessionNeedsAttention(projectId: string, sessionId: string, attention: SessionTabAttention): Promise<LoopProject> {
+    return this.locked(projectId, async () => {
+      const p = await this.project(projectId);
+      const kind = tabAttentionKind(attention);
+      if (p.status !== 'running' || !kind) return p;
+      let held: AttentionSession;
+      let who: string;
+      if (sessionId === 'coordinator') {
+        held = { session: 'coordinator', kind };
+        who = SESSION_LABEL.coordinator;
+      } else if (p.orchestration) {
+        const r = (await this.pool(p).catch(() => undefined))?.researchers.find((x) => x.id === sessionId);
+        if (!r?.enabled || !r.conversationUrl) return p;
+        if (!r.required) {
+          await this.event(p, 'warning', `Optional researcher ${r.label} (${r.id}) ${ATTENTION_TEXT[kind]}. The wave does not wait for it; nothing is typed into it until its page checks out again.`, { session: r.provider });
+          return p;
+        }
+        held = { session: r.provider, researcherId: r.id, kind };
+        who = `Researcher ${r.label} (${r.id})`;
+      } else if ((LOOP_AGENTS as readonly string[]).includes(sessionId) && p.config.agents[sessionId as LoopAgent].enabled) {
+        held = { session: sessionId as LoopAgent, kind };
+        who = SESSION_LABEL[sessionId as LoopAgent];
+      } else return p;
+      const reason = `${who} ${ATTENTION_TEXT[kind]} (noticed in its tab). The loop waits; nothing more is typed into that conversation. Fix it, then resume: it is checked again first.`;
+      p.attentionHold = { at: this.now(), reason, sessions: holdSession(p.attentionHold?.sessions, held) };
+      await this.block(p, reason);
+      return p;
+    });
+  }
+
+  /** Checks every held session again (#66). Returns the problems still there; an empty list releases the hold. */
+  private async recheckAttention(p: LoopProject): Promise<string[]> {
+    const problems: string[] = [];
+    let left: AttentionSession[] = [];
+    for (const h of p.attentionHold?.sessions ?? []) {
+      const url = h.researcherId ? await this.researcherUrl(p, h.researcherId).catch(() => undefined) : urlOf(p.config, h.session);
+      const who = h.researcherId ? `Researcher ${h.researcherId}` : SESSION_LABEL[h.session];
+      // A researcher that was disabled or removed meanwhile gets nothing; the engine refuses its turns anyway.
+      if (!url) {
+        if (!h.researcherId) problems.push(`${who}: no conversation is configured.`);
+        continue;
+      }
+      const tabs = (p.researcherTabs ??= {});
+      const tab = h.researcherId ? { get: () => tabs[h.researcherId!], set: (id: number) => (tabs[h.researcherId!] = id) } : undefined;
+      const r = await this.probe(p, h.session, url, tab, !!h.researcherId);
+      if (r.problem) {
+        problems.push(`${who}: ${r.problem}`);
+        left = holdSession(left, h);
+      }
+    }
+    if (left.length) p.attentionHold = { ...p.attentionHold!, sessions: left };
+    else delete p.attentionHold;
+    return problems;
   }
 
   private async blockTurn(p: LoopProject, turn: ChatTurn, message: string, kind: NonNullable<ChatTurn['blockKind']>): Promise<void> {
@@ -1728,7 +1881,10 @@ export class ResearchLoopEngine {
       if (!sameConversation(ins.url, url)) throw new AgentError('INVALID_STATE', 'The tab does not show that conversation. Open it, then capture it again.');
       if (ins.blocker) throw new AgentError('INVALID_STATE', `The new conversation shows a problem: ${ins.blocker.message}`);
       if (!ins.composer.found) throw new AgentError('INVALID_STATE', 'The message box of the new conversation was not found (is the page fully loaded and signed in?).');
-      await rolloverCall(() => r.captureConversation(i.id, ins.url));
+      // The address the page shows, through the ChatGPT adapter's capture rule (#32): an existing conversation, captured once.
+      const cap = captureConversationUrl(undefined, ins.url);
+      if (cap.kind !== 'captured') throw new AgentError('INVALID_STATE', 'The tab does not show an existing ChatGPT conversation. Open it, then capture it again.');
+      await rolloverCall(() => r.captureConversation(i.id, cap.url));
       const rp = await this.pool(p);
       const version = await masterPromptVersion(this.orch(), rp.id, this.now());
       const prompt = briefing(version, rp, snapshotRoster(rp, 'rollover', this.now()), []);
@@ -1942,9 +2098,11 @@ export class ResearchLoopEngine {
       const busy = (round && !['completed', 'final', 'stopped'].includes(round.state)) || detail.assignments.some((a) => a.status !== 'completed') || detail.turns.some((t) => t.state === 'pending' || t.state === 'blocked' || IN_FLIGHT.includes(t.state));
       if (busy) throw new AgentError('INVALID_STATE', 'Finish or stop the open round first: a wave never changes protocol halfway.');
       if (p.orchestration && (await this.d.orchestration?.rollover?.isFrozen(p.orchestration.registryProjectId))) throw new AgentError('INVALID_STATE', 'A coordinator rollover is in progress: activate or roll it back first.');
+      // The roster changes either way: the next "Next" briefs the coordinator again (#35).
       if (registryProjectId === null) {
         if (!p.orchestration) return p;
         delete p.orchestration;
+        delete p.protocolV2BriefedAt;
         delete p.researcherTabs;
         await this.save(p);
         await this.event(p, 'info', 'Unlinked from the researcher pool: the loop uses its two configured agents again.');
@@ -1958,6 +2116,7 @@ export class ResearchLoopEngine {
       const other = (await this.d.repo.listProjects()).find((x) => x.id !== p.id && x.orchestration?.registryProjectId === registryProjectId);
       if (other) throw new AgentError('INVALID_ACTION', 'That pool already drives another research loop.');
       p.orchestration = { registryProjectId, linkedAt: this.now() };
+      delete p.protocolV2BriefedAt;
       await this.save(p);
       const n = rp!.researchers.filter((r) => r.enabled && r.conversationUrl).length;
       await this.event(p, 'info', `Linked to the researcher pool "${rp!.name}" (${n} researcher(s)). The next "${NEXT_MESSAGE}" briefs the coordinator on the ${ASSIGNMENT_PROTOCOL} protocol.`);
@@ -1982,6 +2141,22 @@ export class ResearchLoopEngine {
     return r?.enabled ? r.conversationUrl : undefined;
   }
 
+  /**
+   * The "Next" of an unlinked loop (#35): protocol v2 with a fresh nonce, and
+   * the same briefing linked loops get (rendered master prompt with the
+   * derived pool of two, by researcher ID, never URLs) until the coordinator
+   * has answered a v2 "Next".
+   */
+  private async prepareLegacyNext(p: LoopProject, round: LoopRound): Promise<string> {
+    const nonce = newWaveNonce(this.d.orchestration?.random);
+    round.protocolV2 = { nonce };
+    const next = nextMessage(nonce);
+    if (p.protocolV2BriefedAt) return next;
+    const now = this.now();
+    const rp = legacyRegistry(p, now, requiredLegacyAgents(p));
+    return `${nonceLine(nonce)}\n${briefing(await masterPromptVersion(this.d.orchestration ?? {}, rp.id, now), rp, legacyRoster(p, 'briefing', now), [])}\n\n${next}`;
+  }
+
   /** The v2 "Next" (with the protocol briefing when this coordinator generation has not had it). Freezes the roster. */
   private async prepareWave(p: LoopProject, round: LoopRound): Promise<string> {
     const o = this.orch();
@@ -1998,7 +2173,7 @@ export class ResearchLoopEngine {
     round.wave = { nonce, roster };
     const next = nextMessage(nonce);
     if (p.orchestration!.briefedGeneration === rp.coordinator.active.generation) return next;
-    return `${briefing(await masterPromptVersion(o, rp.id, this.now()), rp, roster, [])}\n\n${next}`;
+    return `${nonceLine(nonce)}\n${briefing(await masterPromptVersion(o, rp.id, this.now()), rp, roster, [])}\n\n${next}`;
   }
 
   /** Why the v2 "Next" must wait, or undefined. */
@@ -2018,7 +2193,7 @@ export class ResearchLoopEngine {
     const wave = round.wave!;
     const own = detail.assignments.filter((a) => a.roundId === round.id && a.v2);
     const earlier = detail.rounds.filter((r) => r.id !== round.id && r.wave?.waveId);
-    const parsed = parseWaveEnvelope(turn.reply ?? '', {
+    const parsed = readWaveReply(turn, p.config.coordinatorUrl, {
       roster: wave.roster,
       expectedNonce: wave.nonce,
       authorizedFolderIds: rp.drive.folderId ? [rp.drive.folderId] : [],
@@ -2026,6 +2201,7 @@ export class ResearchLoopEngine {
       usedAssignmentIds: detail.assignments.filter((a) => a.roundId !== round.id && a.v2).map((a) => a.v2!.assignmentId),
       lastWave: Math.max(0, ...earlier.map((r) => r.wave!.wave ?? 0)),
     });
+    if (parsed.kind === 'page') return this.unreadReply(p, round, turn, parsed.error);
     for (const w of parsed.warnings) await this.event(p, 'warning', `Coordinator reply: ${w}`, { session: 'coordinator', roundId: round.id });
     if (parsed.kind === 'invalid') {
       turn.error = parsed.error;
@@ -2629,9 +2805,19 @@ export function defaultRole(agent: LoopAgent): string {
   return agent === 'perplexity' ? 'Web research with sources' : 'Analysis and synthesis';
 }
 
+/**
+ * The nonce tag at the start of a long coordinator message (#32): ChatPage
+ * reports only the first 500 characters of the last user message, and the
+ * adapter reads a reply only when that text carries this round's tag.
+ */
+function nonceLine(nonce: string): string {
+  return `[bia nonce ${nonce}]`;
+}
+
 function waveCorrectionPrompt(error: string, projectId: string, nonce: string, marker: string): string {
   return [
     `[Browser Agent · ref ${marker}]`,
+    nonceLine(nonce),
     `Your last reply could not be used: ${error}`,
     `Nothing was sent to the researchers. Reply again with exactly one ${ASSIGNMENT_PROTOCOL} JSON object in a \`\`\`json code block for project ${projectId}: "research_assignments" (a new wave_id, a higher wave, researcher IDs from the roster) or "research_complete". Copy the nonce ${nonce}.`,
   ].join('\n');

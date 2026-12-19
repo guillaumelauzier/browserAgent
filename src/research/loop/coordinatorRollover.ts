@@ -34,7 +34,7 @@
  */
 import type { ChatInspection } from '../../shared/types/messages';
 import { AgentError } from '../../shared/types/results';
-import { detectContextExhaustion } from '../orchestration/adapters/chatgpt';
+import { captureConversationUrl, detectContextExhaustion } from '../orchestration/adapters/chatgpt';
 import { snapshotRoster, type RegistryProject } from '../orchestration/registry';
 import type { RegistryStore } from '../orchestration/RegistryStore';
 import { RolloverError, TERMINAL_ROLLOVER, checkReady, type PendingWork, type RolloverIntent, type RolloverManager, type RolloverState, type RolloverStore, type RolloverTrigger } from '../orchestration/rollover';
@@ -225,9 +225,14 @@ export class LoopRollover {
     return this.d.engine.withLoop(loopId, async (p, io) => {
       const { rp, intent } = await this.inProgress(p);
       if (intent.state === 'requested') {
-        const checked = checkLoopConversationUrl('chatgpt', typeof url === 'string' ? url : '');
-        if ('error' in checked) throw new AgentError('INVALID_ACTION', checked.error);
-        await this.guard(() => this.d.manager.captureConversation(intent.id, checked.url));
+        // Through the ChatGPT adapter's capture rule (#32): only an existing conversation address is captured, once.
+        const raw = typeof url === 'string' ? url : '';
+        const cap = captureConversationUrl(undefined, raw);
+        if (cap.kind !== 'captured') {
+          const checked = checkLoopConversationUrl('chatgpt', raw);
+          throw new AgentError('INVALID_ACTION', 'error' in checked ? checked.error : 'Paste the link of an existing ChatGPT conversation.');
+        }
+        await this.guard(() => this.d.manager.captureConversation(intent.id, cap.url));
       } else if (intent.state !== 'conversation_captured') {
         throw new AgentError('INVALID_STATE', 'The new conversation was already captured for this rollover.');
       }

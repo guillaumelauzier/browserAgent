@@ -52,7 +52,7 @@ export function setup(o: Options = {}) {
           file = drive.publish(task.file);
           // The agent's reply is written once the document exists.
           const c = world.conv(name === 'perplexity' ? PPLX : GEM);
-          c.messages.at(-1)!.text = `Findings for ${task.researchId}…\n${reportJson(task.researchId, name, file)}`;
+          c.messages.at(-1)!.text = `Findings for ${task.researchId}…\n${reportJson(task.researchId, name, file, task.assignmentId)}`;
         };
       },
     } as Scripted;

@@ -113,7 +113,7 @@ async function seed(n: number, factory: IDBFactory, dbName: string) {
           polls: AGENT_POLLS,
           onDone: () => {
             const file = drive.publish(task.file, { folder: u.folder });
-            world.conv(url).messages.at(-1)!.text = `Findings for ${task.researchId}.\n${reportJson(task.researchId, agent, file)}`;
+            world.conv(url).messages.at(-1)!.text = `Findings for ${task.researchId}.\n${reportJson(task.researchId, agent, file, task.assignmentId)}`;
           },
         };
       });

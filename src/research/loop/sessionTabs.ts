@@ -54,6 +54,13 @@ export interface SessionTabServiceDeps {
   now?: () => number;
   loadTimeoutMs?: number;
   limits?: Partial<SessionTabLimits>;
+  /**
+   * Called when a session tab that was open on its conversation starts to need
+   * attention (sign-in, CAPTCHA or another page), so a running loop can stop
+   * typing into it (#66, see ResearchLoopEngine.sessionNeedsAttention). Never
+   * called for tabs that were already in that state.
+   */
+  onAttention?(projectId: string, sessionId: string, attention: SessionTabAttention): void;
 }
 
 export interface SessionTabStatus {
@@ -403,6 +410,7 @@ export class SessionTabService {
         return;
       }
       const projects = await this.d.listProjects();
+      const noticed: [string, string, SessionTabAttention][] = [];
       for (const [key, a] of hits) {
         const configured = projects.find((p) => p.id === a.projectId)?.sessions.find((x) => x.sessionId === a.sessionId)?.url;
         if (configured && sameConversation(url, configured)) {
@@ -414,10 +422,21 @@ export class SessionTabService {
           }
           continue;
         }
-        s.associations[key] = { ...a, state: 'needs_attention', attention: blockerFromUrl(url) ?? 'unexpected_navigation', updatedAt: this.now() };
+        const attention = blockerFromUrl(url) ?? 'unexpected_navigation';
+        const became = a.state !== 'needs_attention' || a.attention !== attention;
+        s.associations[key] = { ...a, state: 'needs_attention', attention, updatedAt: this.now() };
         changed = true;
+        if (became) noticed.push([a.projectId, a.sessionId, attention]);
       }
       if (changed) await this.write(s);
+      // After the state is stored: a running loop pauses before it types into this session (#66).
+      for (const [projectId, sessionId, attention] of noticed) {
+        try {
+          this.d.onAttention?.(projectId, sessionId, attention);
+        } catch {
+          /* the loop re-checks the page before typing anyway */
+        }
+      }
     });
   }
 
@@ -440,7 +459,7 @@ function carried(prev: SessionTabAssociation | undefined, session: ConfiguredSes
 }
 
 /** A sign-in page is recognised by its address (accounts.google.com, /login, /auth). */
-function blockerFromUrl(url: string): SessionTabAttention | undefined {
+export function blockerFromUrl(url: string): SessionTabAttention | undefined {
   try {
     const u = new URL(url);
     if (u.hostname === 'accounts.google.com' || /\/(log-?in|sign-?in|auth)(\/|$)/i.test(u.pathname)) return 'login';
