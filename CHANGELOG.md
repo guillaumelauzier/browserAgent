@@ -1,0 +1,29 @@
+# Changelog
+
+All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html) as described in [docs/RELEASE.md](docs/RELEASE.md).
+
+No version has been published, tagged or submitted to the Chrome Web Store. Entries summarise the git history; they are not test or certification evidence (see [docs/RELEASE-CERTIFICATION.md](docs/RELEASE-CERTIFICATION.md)).
+
+## [Unreleased]
+
+### Added
+- Release gates run in CI after the build: privacy scan of tracked files and build output (#47), offline documentation link/anchor/Mermaid/schema checks (#63), lockfile-derived dependency inventory and license gate (#52), manifest permission justification and package-content audit (#60), and a release dry-run with version, changelog and checksum verification (#51).
+- Release, supply-chain and Chrome Web Store readiness documentation.
+
+## [0.1.0] - not released
+
+Development baseline. `package.json` has carried 0.1.0 since the first milestone commit; it was never tagged or published.
+
+### Added
+- Manifest V3 extension with a side panel, background service worker and on-demand content script; semantic element targeting, typed browser actions, verification and recovery (Milestones 0–1).
+- Agent planning, tool calling and an OpenAI-compatible provider with origin-bound API keys (Milestone 2, #26).
+- Google Sheets table jobs with column-drift detection before writes (Milestone 3, #14).
+- Vision: set-of-marks screenshots, point clicks, embedded frames, visual checks, screenshot freshness and OCR/target confidence contracts (Milestone 4, #16, #17).
+- Workflow schema validation, versioned definitions, run checkpoints and the workflow engine (Milestone 5 in progress, #18, #19).
+- Research sessions, delegation, rounds, budgets, reports and Drive publishing with verification and completion barriers (Milestone 6, #21, #22, #23).
+- Research loop: dispatch ledger, provider capability checks and remediation, operations view and emergency stop, cross-project isolation and audit redaction (Milestone 7, #39, #40, #41, #43).
+- Multi-tab ownership and execution budgets, approval expiry and revalidation, multilingual and icon-only sensitive action detection (#20, #24, #25).
+- Governance, architecture, security, privacy, testing and certification documentation; CI running typecheck, unit/integration tests, build and Chromium E2E.
+
+[Unreleased]: https://github.com/guillaumelauzier/browserAgent/commits/main
+[0.1.0]: https://github.com/guillaumelauzier/browserAgent/commits/main

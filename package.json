@@ -17,7 +17,13 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "npm run build:e2e && playwright test --trace off",
-    "test:smoke:live": "vitest run -c vitest.live.config.ts"
+    "test:smoke:live": "vitest run -c vitest.live.config.ts",
+    "check:privacy": "node scripts/privacy-scan.mjs",
+    "check:docs": "node scripts/check-docs.mjs",
+    "check:sbom": "node scripts/sbom.mjs --check",
+    "check:manifest": "node scripts/manifest-audit.mjs",
+    "release:dry-run": "node scripts/release-dry-run.mjs",
+    "check:gates": "npm run check:privacy -- --dist dist && npm run check:docs && npm run check:sbom && npm run check:manifest -- --dist dist && npm run release:dry-run"
   },
   "dependencies": {
     "react": "^19.3.1",
