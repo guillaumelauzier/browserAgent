@@ -285,6 +285,13 @@ export interface ChatTurn {
   repliedAt?: number;
   deadline?: number;
   updatedAt: number;
+  /**
+   * Compare-and-set revision (#174 D1): `putTurn` stores the turn only when
+   * the stored revision equals this one, then increments it. A worker that
+   * read the turn before another worker changed it cannot write it back.
+   * Absent on turns stored before this field existed (read as 0).
+   */
+  version?: number;
 }
 
 /**

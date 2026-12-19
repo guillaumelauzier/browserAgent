@@ -540,7 +540,7 @@ async function engineRun(projects: number) {
     const tickMs: number[] = [];
     const writes: number[] = [];
     let ownerNext = 0;
-    /** Owner resumes needed because the shared scheduler's compare-and-set retries ran out (see the design note, defect D3). */
+    /** Owner resumes needed because the shared scheduler's compare-and-set retries ran out (defect D3; 0 since the fix). */
     let casResumes = 0;
     let ticks = 0;
     for (; ticks < 2_000; ticks++) {
@@ -593,6 +593,10 @@ async function engineRun(projects: number) {
       submits: ctl.count('chat.submit'),
       ownerNext,
       casResumes,
+      // #174 D3 fix: contention is serialised in-process, retried with jitter across processes, deferred on exhaustion.
+      schedulerCasRetries: engine.durability.schedulerCasRetries,
+      schedulerDeferrals: engine.durability.schedulerDeferrals,
+      stepLeaseRefusals: engine.durability.stepLeaseRefusals,
       localModelCalls: fetchSpy.mock.calls.length,
     };
     return row;
@@ -656,6 +660,8 @@ describe('multi-project research performance (synthetic, #174)', () => {
       const row = await engineRun(projects);
       expect(row.localModelCalls).toBe(0);
       expect(row.submits).toBe(projects * (ENGINE_WAVES * 8 + ENGINE_WAVES + ENGINE_WAVES + 1));
+      // D3 (fixed): no project is ever blocked for the owner by scheduler contention.
+      expect(row.casResumes).toBe(0);
       results.engine.push(row);
       console.log('[bench:research] D', JSON.stringify(row));
     });

@@ -86,4 +86,4 @@ export function probe<T extends object>(target: T, name: string, ctl: WorkerCont
 }
 
 /** Write-like methods of the durable stores (repository, scheduler, leases). */
-export const WRITE_OPS = /^(repo\.(put|add|delete)|scheduler\.save|leases\.(acquire|renew|release|unbind))/;
+export const WRITE_OPS = /^(repo\.(put|add|delete)|scheduler\.save|leases\.(acquire|renew|release|unbind|takeover))/;
