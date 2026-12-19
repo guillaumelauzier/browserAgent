@@ -15,6 +15,10 @@
  * - Duplicates: the same file, evidence ID or text in two projects holds the
  *   assignment (at delivery) and the wave (at the register gate).
  * - Register: the hub's project-scoped register check must open too.
+ * - Admission: the project profile's admission rules (`verifier.admit`) must
+ *   admit every receipt of the wave once the register is read. Admission is
+ *   wave-level (it needs the wave's receipts and register rows), so it runs
+ *   at the register gate, never as a pass, and reads no Google data.
  *
  * Unlinked loops have no project scope: they never reach this module, and
  * their receipts are not recorded in the hub's ledger. Reads only; nothing
@@ -81,6 +85,11 @@ export async function hubRegisterProblems(hook: LoopVerificationHook, projectId:
     return [{ kind: 'schema', message: HUB_UNAVAILABLE }];
   }
   const out: GateProblem[] = gate.open ? [] : gate.problems.length ? [...gate.problems] : [{ kind: 'schema', message: 'The project-scoped register check did not open.' }];
+  // Profile admission (Session 03): reads no Google data (the ledger and the gate's register snapshot only); a held wave never advances.
+  for (const h of verifier.admit({ waveId: input.waveId, ...(input.requiredAssignmentIds && { requiredAssignmentIds: input.requiredAssignmentIds }), gate }).held) {
+    if (h.reason === 'register_closed' && out.length) continue; // the closed register is already reported
+    out.push({ kind: 'unverified_receipt', message: `Admission (${h.reason}): ${h.message} Held for the owner.`, ...(h.assignmentId && { assignmentId: h.assignmentId }) });
+  }
   const wave = new Set(input.receipts.map((r) => r.assignmentId.toLowerCase()));
   for (const d of verifier.crossProjectDuplicates()) if (wave.has(d.assignmentId.toLowerCase())) out.push({ kind: 'duplicate', message: `Duplicate across projects: ${d.message}`, assignmentId: d.assignmentId });
   return out;

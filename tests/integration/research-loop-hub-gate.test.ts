@@ -148,6 +148,54 @@ describe('research loop: project-scoped verification hub gates (#201)', () => {
     expect(b.nexts).toHaveLength(1);
   });
 
+  it('a failed profile admission holds the wave with its reason, reads nothing from Google, and sends no Next', async () => {
+    const a = await pool({ tag: 'hub-adm', folderId: FOLDER_A, registerRange: 'RegisterA!A1:H' });
+    // The coordinator records rows as "integrated"; this project only admits "verified" rows.
+    const { hook } = hubOver(a.shared, [normalizeProfile({ projectId: 'prj-hub-adm', admission: { admittedStatuses: ['verified'] } }, a.clock.t)]);
+    const reads: number[] = [];
+    withHook(a, {
+      ...hook,
+      verifierFor: async (id) => {
+        const v = await hook.verifierFor(id);
+        return {
+          ...v,
+          admit: (input) => {
+            const before = a.drive.calls.length + a.sheet.calls.length;
+            const r = v.admit(input);
+            reads.push(a.drive.calls.length + a.sheet.calls.length - before);
+            return r;
+          },
+        };
+      },
+    });
+    await a.engine.linkRegistry(a.id, a.rp.id);
+    await a.engine.start(a.id);
+    const p = await a.until((x) => x.status === 'awaiting_user' && /Admission \(status_not_admitted\)/.test(x.blockedReason ?? ''));
+    expect(p.phase).toBe('reconciling');
+    expect(p.blockedReason).toMatch(/register status is not one this project admits\. Held for the owner\./);
+    expect(reads.length).toBeGreaterThan(0);
+    expect(reads.every((n) => n === 0)).toBe(true);
+    const round = (await a.repo.detail(a.id))!.rounds.at(-1)!;
+    expect(round.state).not.toBe('completed');
+    expect(round.wave?.gate?.open).toBe(false);
+    await a.step(20);
+    expect(a.nexts).toHaveLength(1);
+    await expect(a.engine.requestNext(a.id)).rejects.toThrow();
+    expect(a.nexts).toHaveLength(1);
+  });
+
+  it('a passing profile admission changes nothing: the wave completes as without one', async () => {
+    const a = await pool({ tag: 'hub-adm-ok', folderId: FOLDER_A, registerRange: 'RegisterA!A1:H' });
+    const { hook } = hubOver(a.shared, [normalizeProfile({ projectId: 'prj-hub-adm-ok', admission: { admittedStatuses: ['integrated'] }, deliveryPolicy: { requiredDeliverables: [{ kind: 'document', name: 'W-001-A1-Report' }] } }, a.clock.t)]);
+    withHook(a, hook);
+    await a.engine.linkRegistry(a.id, a.rp.id);
+    await a.engine.start(a.id);
+    const p = await a.until((x) => x.status === 'awaiting_user' && x.phase === 'ready');
+    expect(p.blockedReason).toMatch(/Round complete/);
+    expect((await a.repo.detail(a.id))!.rounds.at(-1)!.wave?.gate).toMatchObject({ open: true, problems: [] });
+    expect(a.nexts).toHaveLength(1);
+  });
+
   it('keeps the direct path for an unlinked loop: the hub is never asked and nothing is recorded', async () => {
     const calls: string[] = [];
     const spy: LoopVerificationHook = {
