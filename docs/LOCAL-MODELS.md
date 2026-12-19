@@ -493,6 +493,12 @@ All of these use synthetic servers and synthetic wire fixtures.
 - `tests/integration/content-bridge-build.test.ts` (#144): a content script of
   another build is replaced; a busy page is pinged again first; a build
   without `content.js` names the fix; refs of an earlier script stay unknown.
+  Live Test 05 regression: when the worker and `content.js` on disk report
+  different builds (rebuilt without reloading the extension), the script is
+  injected once, not before every request; re-injecting it each time replaced
+  the page's element registry, so every clicked ref was "stale"
+  (`tests/e2e/stale-ref-rebuild.spec.ts`, `npm run bench:bridge`). Reload the
+  extension after every rebuild all the same.
 - `tests/unit/task-integrity.test.tsx` (#144): error codes in Activity, the
   last-failure line and hints, build warnings, the report, Settings →
   Diagnostics.
