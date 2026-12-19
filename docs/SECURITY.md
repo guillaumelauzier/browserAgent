@@ -193,6 +193,22 @@ and `src/agent/tools/browserTools.ts`:
   uploads until the user checks Drive. Each upload and check is audited
   (RESEARCH.md §15).
 
+## Credential origin isolation (#26)
+
+Source: [credentials.ts](../src/security/credentials.ts), [ProviderStore](../src/agent/providers/ProviderStore.ts), [OpenAICompatibleProvider](../src/agent/providers/OpenAICompatibleProvider.ts), [SessionRegistry](../src/research/SessionRegistry.ts), [ApiAdapter](../src/research/adapters/ApiAdapter.ts), [SheetsClient](../src/integrations/google-sheets/SheetsClient.ts), [DriveClient](../src/integrations/google-drive/DriveClient.ts), [logger](../src/shared/logging/logger.ts). Tests: [credential-isolation](../tests/unit/credential-isolation.test.ts).
+
+Audit (before #26): the agent provider key and research session keys were stored as bare strings with no origin. Changing a base URL (or re-consenting a research session to a new origin) sent the existing key to the new host. Credentialed `fetch` calls used the default `redirect: 'follow'`. The agent provider accepted base URLs with credentials, query or fragment and sent keys over http to any host. Provider error bodies (which may echo the key) were shown and logged as received; the logger redacted secret-named fields but not secret values inside strings. Google tokens were kept in session storage only and a 401 already invalidated the cached token and retried once (unchanged).
+
+Now:
+
+* Keys are stored as `{ secret, origin }`. A key is returned only while the configured base URL has that origin; changing the origin without entering a new key deletes it (moving back does not restore it). Pre-#26 bare keys are bound on first read: the provider key to the configured base URL, research keys to the session's consent origin (a session whose base URL no longer matches its consent gets no key).
+* A key is attached only to a request whose origin equals its bound origin, over https or http to localhost/127.0.0.1/[::1]. Otherwise nothing is sent: the agent provider fails with `PROVIDER_NOT_CONFIGURED`; a research dispatch becomes `needs_user` (certainly not sent). A LAN server over http still works without a key.
+* Base URLs with credentials, query or fragment are rejected for the agent provider (research sessions already rejected them).
+* Every credentialed request (model provider, research API, Google Sheets and Drive) uses `redirect: 'manual'`; a redirect is reported, not followed, and not retried. A research API or Drive write answered by a redirect is `failed` (nothing was processed), not `uncertain`.
+* Provider error text is scrubbed of the key and token-shaped strings (bearer values, `sk-`/`pplx-`/`xai-` keys, `ya29.` tokens, `AIza` keys, token query parameters) before it is shown; the logger applies the same scrubbing to every string value.
+
+Limitations: http keys to LAN hosts are no longer sent (use https or a localhost tunnel); scrubbing is pattern-based and cannot recognise every vendor format, so the verbatim key is also removed where known; Google tokens are obtained through `chrome.identity` and were not exercised against real Google (synthetic tests only).
+
 ## Approval expiry and stale targets (#24)
 
 Source: [`ApprovalManager`](../src/security/approval/ApprovalManager.ts),
@@ -309,7 +325,7 @@ Assets: user credentials, browser sessions, page contents, screenshots, research
 | Prompt injection | Untrusted content boundaries, validated tools, policy outside model | Adversarial corpus #27 |
 | Consequential action disguised as benign | English keyword and structural classification, approval gate | Multilingual/icon-only cases #25 |
 | Stale approval or target | Timeout and volatile fail-closed approvals; late answers settle as timeouts; tab URL, document id and element identity revalidated after approval (`APPROVAL_STALE`) (#24) | Check-then-act window between revalidation and the click; elements with identical identity fields are indistinguishable |
-| Credential exposure | Local key storage, provider-origin consent, session Google tokens | Local attacker and redaction review #26 |
+| Credential exposure | Local key storage, origin-bound keys, no credentialed redirects, scrubbed errors and logs (#26), session Google tokens | Local attacker with profile access; pattern-based scrubbing |
 | Duplicate external writes | Uncertain state and explicit reconciliation | Crash/timeout and duplicate fixtures #6, #22 |
 | Screenshot disclosure | Separate consent contract; visual provider not implemented | Redaction and freshness #15–#17 |
 | Spreadsheet corruption | Read-back and overwrite controls | Header drift #14 |

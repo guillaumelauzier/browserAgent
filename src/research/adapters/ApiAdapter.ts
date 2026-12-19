@@ -1,10 +1,12 @@
 import { providerMessage, type FetchFn } from '../../agent/providers/OpenAICompatibleProvider';
+import { checkEndpoint, credentialFor, isRedirect, scrubSecrets, type BoundCredential } from '../../security/credentials';
 import { hasConsent } from '../SessionRegistry';
 import type { DispatchOutcome, DispatchRequest, ResearchPlatformAdapter, ResearchSession, SessionCheck } from '../types';
 
 export interface ApiAdapterOptions {
   fetchFn?: FetchFn;
-  getKey: (sessionId: string) => Promise<string | undefined>;
+  /** The session's key with its origin. A bare string is bound to the session's API base URL. */
+  getKey: (sessionId: string) => Promise<BoundCredential | string | undefined>;
   /** Retries for 429/503 only (the server says it did not process the request). */
   rateLimitRetries?: number;
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -92,8 +94,17 @@ export class ApiAdapter implements ResearchPlatformAdapter {
     if (!hasConsent(session)) return { status: 'needs_user', reason: `Allow sending research prompts to ${session.name} in Settings → Research sessions.` };
     const url = `${session.api.baseUrl}/chat/completions`;
     const headers: Record<string, string> = { 'content-type': 'application/json' };
-    const key = await this.opts.getKey(session.id);
-    if (key) headers.authorization = `Bearer ${key}`;
+    const raw = await this.opts.getKey(session.id);
+    let cred: BoundCredential | undefined;
+    if (typeof raw === 'string') {
+      const c = checkEndpoint(session.api.baseUrl);
+      if (raw && 'origin' in c) cred = { secret: raw, origin: c.origin };
+    } else cred = raw;
+    const decision = credentialFor(cred, url);
+    // Not sent: nothing left this machine.
+    if (!decision.send && decision.reason) return { status: 'needs_user', reason: `${session.name}: the API key was not sent. ${decision.reason}` };
+    if (decision.send) headers.authorization = `Bearer ${decision.secret}`;
+    const scrub = (text: string) => scrubSecrets(text, [cred?.secret]);
     const body = JSON.stringify({ model: session.api.model, messages: req.messages, stream: false });
     const retries = this.opts.rateLimitRetries ?? 2;
 
@@ -111,19 +122,23 @@ export class ApiAdapter implements ResearchPlatformAdapter {
       let res: Response;
       let text: string;
       try {
-        res = await this.fetchFn(url, { method: 'POST', headers, body, signal: ctrl.signal });
+        res = await this.fetchFn(url, { method: 'POST', headers, body, signal: ctrl.signal, redirect: 'manual' });
         text = await res.text();
       } catch (err) {
         // The request may have reached the server: never re-send automatically.
-        const why = timedOut ? `No answer within ${Math.round(session.api.timeoutMs / 1000)} s` : req.signal?.aborted ? 'Cancelled while waiting for the answer' : `Connection failed (${err instanceof Error ? err.message : String(err)})`;
+        const why = timedOut ? `No answer within ${Math.round(session.api.timeoutMs / 1000)} s` : req.signal?.aborted ? 'Cancelled while waiting for the answer' : `Connection failed (${scrub(err instanceof Error ? err.message : String(err))})`;
         return { status: 'uncertain', message: `${why}. ${session.name} may still have received the prompt.` };
       } finally {
         clearTimeout(timer);
         req.signal?.removeEventListener('abort', onAbort);
       }
 
+      if (isRedirect(res)) {
+        // A redirect answers instead of processing; it is not followed, so the key goes nowhere else.
+        return { status: 'failed', message: `${session.name} redirected the request elsewhere (HTTP ${res.status || 'redirect'}); it was not followed and the API key was not sent there. Check the API base URL.`, retryable: false };
+      }
       if (!res.ok) {
-        const detail = providerMessage(text).slice(0, 300);
+        const detail = scrub(providerMessage(text)).slice(0, 300);
         const quota = res.status === 402 || /insufficient_quota|quota|billing/i.test(detail);
         if (res.status === 401 || res.status === 403) return { status: 'needs_user', reason: `${session.name} refused the API key (HTTP ${res.status}). Check the key in Settings → Research sessions. ${detail}`.trim() };
         if (quota) return { status: 'needs_user', reason: `${session.name} reports a quota or billing limit (HTTP ${res.status}). ${detail}`.trim() };
