@@ -13,6 +13,11 @@
  * `npm run bench:inference`; BENCH_OUT=<file.json> writes the raw results and
  * BENCH_SHA=<sha> labels them. Asserts invariants (counts and security
  * outcomes), never timings.
+ *
+ * PERF-23 live mode: BENCH_LIVE=1 BENCH_BASE_URL=http://127.0.0.1:11434
+ * BENCH_MODELS=qwen3:0.6b runs only the live subset (./inferenceLive.ts)
+ * against a loopback server and skips every synthetic block. Without
+ * BENCH_LIVE nothing below changes.
  */
 import { writeFileSync } from 'node:fs';
 import { estimateTokens } from '../../src/agent/context/compress';
@@ -60,9 +65,13 @@ import {
   type SitePage,
   type Wire,
 } from './inferenceHarness';
+import { liveConfigFrom, runLive, type LiveScenario } from './inferenceLive';
 
 const SIZES: ModelSize[] = ['qwen3:0.6b', 'qwen3:1.7b', 'qwen3:4b', 'qwen3:8b'];
 const LABEL = 'synthetic, Linux container, modelled latency';
+/** PERF-23: undefined unless BENCH_LIVE=1; throws (aborting the run) on CI or a non-loopback BENCH_BASE_URL. */
+const LIVE = liveConfigFrom(process.env);
+let liveDoc: Awaited<ReturnType<typeof runLive>> | undefined;
 const rows: Record<string, unknown>[] = [];
 const extra: Record<string, unknown> = {};
 
@@ -222,7 +231,7 @@ const meanDecisionPrompt = (calls: readonly CallRecord[]) => {
 /* 1. Deterministic page reads                                         */
 /* ------------------------------------------------------------------ */
 
-describe(`deterministic page reads (${LABEL})`, () => {
+describe.skipIf(!!LIVE)(`deterministic page reads (${LABEL})`, () => {
   const READS: [string, string][] = [
     ['read: title', 'Read the current webpage title only. Do not click or navigate.'],
     ['read: visible text', 'Extract the visible text from the current webpage. Do not interact with any elements.'],
@@ -251,7 +260,7 @@ describe(`deterministic page reads (${LABEL})`, () => {
 /* 2–3. Interactions and workflows                                     */
 /* ------------------------------------------------------------------ */
 
-describe(`interactions and workflows (${LABEL})`, () => {
+describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
   it('simple interaction: type two fields and submit a synthetic form', async () => {
     const r = await runTask({ instruction: 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.', site: formSite(), decide: formModel });
     const ws = withinStep(r.calls);
@@ -343,7 +352,7 @@ describe(`interactions and workflows (${LABEL})`, () => {
 /* 4. Context window, model size, cold/warm, memory pressure           */
 /* ------------------------------------------------------------------ */
 
-describe(`context window and memory pressure (${LABEL})`, () => {
+describe.skipIf(!!LIVE)(`context window and memory pressure (${LABEL})`, () => {
   it('context 2,048 / 4,096 / 16,384 tokens: page answer on a 40,000-character page', async () => {
     const out: Record<string, unknown> = {};
     for (const ctx of [2_048, 4_096, 16_384]) {
@@ -481,7 +490,7 @@ function serialServer(order: string[], cap: number, ms: number): { makespanMs: n
   return { makespanMs: t, maxInFlightMs };
 }
 
-describe(`research orchestration (${LABEL})`, () => {
+describe.skipIf(!!LIVE)(`research orchestration (${LABEL})`, () => {
   it('M6 dispatch: 3 sessions × 2 assignments, sequential (cap 1) vs parallel (cap 3)', async () => {
     const out: Record<string, unknown> = {};
     for (const cap of [1, 3]) {
@@ -642,7 +651,7 @@ describe(`research orchestration (${LABEL})`, () => {
 /* 6. CRM preview / sync                                               */
 /* ------------------------------------------------------------------ */
 
-describe(`CRM preview and sync (${LABEL})`, () => {
+describe.skipIf(!!LIVE)(`CRM preview and sync (${LABEL})`, () => {
   it('preview (dry run) then approved sync of two new rows: no model, bounded Sheets calls', async () => {
     const sheet = syntheticCrm();
     const audit: AuditEntry[] = [];
@@ -785,7 +794,7 @@ describe(`llama.cpp provider figures and prompt cache (PERF-22, ${LABEL})`, () =
 /* 7. Security and authorization regressions, per routed path          */
 /* ------------------------------------------------------------------ */
 
-describe('security: every routed path keeps its checks (fails if one is bypassed)', () => {
+describe.skipIf(!!LIVE)('security: every routed path keeps its checks (fails if one is bypassed)', () => {
   it('deterministic read (no model): a blocked domain is still refused before the page is read', async () => {
     const site = docsSite();
     const r = await runTask({ instruction: 'Extract the visible text from the current webpage. Do not interact with any elements.', site, decide: never, settings: (s) => (s.domainPolicy.block = ['shop.example.test']) });
@@ -862,7 +871,7 @@ describe('security: every routed path keeps its checks (fails if one is bypassed
 /* PERF-11: task complexity classifier (rules)                         */
 /* ------------------------------------------------------------------ */
 
-describe(`complexity classifier: rule agreement and bench scenarios decided by rules (${LABEL})`, () => {
+describe.skipIf(!!LIVE)(`complexity classifier: rule agreement and bench scenarios decided by rules (${LABEL})`, () => {
   // Every bench:inference scenario that starts from a user instruction, with the class spec §3 gives it. The form
   // scenario names three actions, so spec §3 rule 3 makes it a multi-step workflow, not a single-step interaction.
   const BENCH: [string, string, TaskClass][] = [
@@ -915,9 +924,34 @@ describe(`complexity classifier: rule agreement and bench scenarios decided by r
   });
 });
 
+/* ------------------------------------------------------------------ */
+/* PERF-23 live mode (BENCH_LIVE=1 only; never in CI)                  */
+/* ------------------------------------------------------------------ */
+
+describe.runIf(!!LIVE)('live mode: synthetic scenarios against a loopback model server', () => {
+  const SHOP = 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.';
+  const FORM = 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.';
+  const scenarios: LiveScenario[] = [
+    { name: 'read: title', options: () => ({ instruction: 'Read the current webpage title only. Do not click or navigate.', site: docsSite(), decide: never }) },
+    { name: 'simple interaction (form), cold', cold: true, options: () => ({ instruction: FORM, site: formSite(), decide: never }) },
+    { name: 'simple interaction (form), warm', options: () => ({ instruction: FORM, site: formSite(), decide: never }) },
+    { name: 'complex workflow (shop)', options: () => ({ instruction: SHOP, site: shopSite(), decide: never }) },
+    { name: 'simple interaction (form), reasoning on', options: () => ({ instruction: FORM, site: formSite(), decide: never, reasoning: 'default' }) },
+    { name: 'simple interaction (form), reasoning off', options: () => ({ instruction: FORM, site: formSite(), decide: never, reasoning: 'off' }) },
+  ];
+  it('runs the live subset and records the server timings (no assertion on timings or outcomes)', async () => {
+    liveDoc = await runLive(LIVE!, scenarios, { fetchImpl: (u, i) => fetch(u, i), sha: process.env.BENCH_SHA ?? 'unset', log: (l) => console.log(l) });
+    expect(liveDoc.mode).toBe('live');
+  }, 3_600_000);
+});
+
 afterAll(() => {
-  const env = { label: LABEL, node: process.version, platform: `${process.platform} ${process.arch}`, cpu: cpus()[0]?.model ?? 'unknown', cpus: cpus().length, sha: process.env.BENCH_SHA ?? 'unset', at: new Date().toISOString() };
+  if (LIVE) {
+    if (liveDoc && process.env.BENCH_OUT) writeFileSync(process.env.BENCH_OUT, `${JSON.stringify(liveDoc, null, 2)}\n`);
+    return;
+  }
+  const env = { mode: LABEL, label: LABEL, node: process.version, platform: `${process.platform} ${process.arch}`, cpu: cpus()[0]?.model ?? 'unknown', cpus: cpus().length, sha: process.env.BENCH_SHA ?? 'unset', at: new Date().toISOString() };
   const assumptions = { tokenEstimate: TOKEN_ESTIMATE, latency: LATENCY_ASSUMPTIONS, quantization: QUANT_ASSUMPTIONS, outputTokens: OUTPUT_TOKENS, reasoningTokens: REASONING_TOKENS, browserOpMs: BROWSER_OP_MS };
-  const out = { env, assumptions, rows, extra };
+  const out = { mode: LABEL, env, assumptions, rows, extra };
   if (process.env.BENCH_OUT) writeFileSync(process.env.BENCH_OUT, `${JSON.stringify(out, null, 2)}\n`);
 });

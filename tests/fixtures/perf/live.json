@@ -1,0 +1,8 @@
+{
+  "mode": "live",
+  "env": { "mode": "live", "label": "live", "node": "v0.0.0", "platform": "darwin arm64", "os": "Synthetic OS 0.0", "cpu": "Synthetic CPU", "cpus": 12, "totalMemGB": 18, "server": "http://127.0.0.1:11434", "models": ["qwen3:0.6b"], "sha": "0000000000000000000000000000000000000000", "at": "2026-01-03T00:00:00.000Z" },
+  "rows": [
+    { "scenario": "qwen3:0.6b · read: title", "label": "live", "model": "qwen3:0.6b", "status": "completed", "taskWallMs": 40, "modelCalls": 0, "modelWallMs": 0, "serverSource": "none" }
+  ],
+  "extra": {}
+}

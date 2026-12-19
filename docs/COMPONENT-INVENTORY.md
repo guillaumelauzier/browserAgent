@@ -52,6 +52,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `scripts/manifest-audit.mjs` | COMPLETE | 1 | 194 | 1 | 8 | CI step check:manifest; manifest-audit.test.ts. | no open issue |
 | `scripts/manifest-permissions.json` | COMPLETE | 1 | 73 | 0 | - | Permission justifications read by check:manifest. | no open issue |
 | `scripts/package-extension.mjs` | COMPLETE | 1 | 114 | 1 | 5 | Reproducible installation package (npm run package): clean build, sorted fixed-timestamp zip, SHA256SUMS, never publishes; package-extension.test.ts. Results in docs/PRODUCTION-CERTIFICATION.md. | no open issue |
+| `scripts/perf-compare.mjs` | COMPLETE | 1 | 241 | 1 | 12 | Offline before/after report for bench:inference JSON (npm run perf:compare, PERF-23 #174): per-scenario Markdown, refuses synthetic vs live unless --allow-mixed; perf-compare.test.ts on synthetic fixtures. Tooling only, no live call. | #174 |
 | `scripts/privacy-allowlist.json` | COMPLETE | 1 | 168 | 0 | - | Reviewed synthetic exceptions (fingerprints only) for check:privacy and scan:history. | no open issue |
 | `scripts/privacy-scan.mjs` | COMPLETE | 1 | 212 | 3 | 18 | CI step check:privacy (tracked files and dist); privacy-scan.test.ts. | no open issue |
 | `scripts/private-data-allowlist.json` | COMPLETE | 1 | 117 | 0 | - | Reviewed fictional literals for scan:private (#44). | no open issue |
