@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://browser-agent.invalid/schemas/research/project-roster.v1.json",
+  "version": "1",
   "title": "Research project roster v1",
   "description": "Who works on a research project: one active coordinator generation and an arbitrary list of researcher agents with stable opaque ids. Conversation URLs are private and stay in local configuration; only non-reversible references appear here. Snapshot the revision per wave.",
   "type": "object",

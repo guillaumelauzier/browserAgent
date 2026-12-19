@@ -9,7 +9,7 @@ Versioned, machine-readable contracts for the research orchestration documents d
 | [receipt.v1.json](receipt.v1.json) | `receipt` | The agent's untrusted publication claim plus the extension's own read-only Drive check | #37, #22 |
 | [coordinator-recovery.v1.json](coordinator-recovery.v1.json) | `coordinator-recovery` | Persisted intent of a coordinator rollover: frozen dispatch, pending work, successor verification, activation or rollback | #31, #30 |
 
-All schemas are JSON Schema draft 2020-12 with `$id` under `https://browser-agent.invalid/schemas/research/` (a non-resolvable placeholder host; the files in this folder are authoritative). Every document has `kind` and an integer `schemaVersion` constant.
+All schemas are JSON Schema draft 2020-12 with `$id` under `https://browser-agent.invalid/schemas/research/` (a non-resolvable placeholder host; the files in this folder are authoritative). Every document has `kind` and an integer `schemaVersion` constant. Each schema file also carries a top-level string `version` annotation equal to its `schemaVersion` (required by the docs gate; not a validation keyword).
 
 ## Status
 

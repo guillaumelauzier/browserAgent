@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://browser-agent.invalid/schemas/research/coordinator-recovery.v1.json",
+  "version": "1",
   "title": "Coordinator recovery (rollover) v1",
   "description": "Persisted intent of a coordinator generation rollover (#31): dispatch frozen, pending work and used research ids preserved, successor verified before atomic activation, rollback on failure. Researcher ids and wave ids are unchanged by a rollover.",
   "type": "object",

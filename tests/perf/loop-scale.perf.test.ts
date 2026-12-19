@@ -206,9 +206,9 @@ async function loopBench(roster: number) {
   const drive = new FakeDrive(clock);
   const repo = new MemoryLoopRepository();
   const urls = Array.from({ length: projects }, (_, i) => ({
-    coord: `https://chatgpt.com/c/bench-coord-${pad(i)}`,
-    pplx: `https://www.perplexity.ai/search/bench-pplx-${pad(i)}`,
-    gem: `https://gemini.google.com/app/benchgem${pad(i)}`,
+    coord: `https://chatgpt.com/c/synthetic-bench-coord-${pad(i)}`,
+    pplx: `https://www.perplexity.ai/search/synthetic-bench-pplx-${pad(i)}`,
+    gem: `https://gemini.google.com/app/syntheticbenchgem${pad(i)}`,
     folder: `1BenchFolder${pad(i)}AbCd`,
   }));
   for (const [i, u] of urls.entries()) {

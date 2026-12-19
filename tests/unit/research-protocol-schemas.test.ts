@@ -83,6 +83,7 @@ describe('JSON Schema files agree with the runtime validator', () => {
     const schema = schemaOf(kind);
     expect(schema.$schema).toBe('https://json-schema.org/draft/2020-12/schema');
     expect(schema.$id).toBe(schemaId(kind));
+    expect(schema.version, 'string version annotation (docs gate)').toBe(String(CURRENT_SCHEMA_VERSION[kind]));
     const props = schema.properties as Record<string, Json>;
     expect(props.kind!.const).toBe(kind);
     expect(props.schemaVersion!.const).toBe(CURRENT_SCHEMA_VERSION[kind]);

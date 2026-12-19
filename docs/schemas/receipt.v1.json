@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://browser-agent.invalid/schemas/research/receipt.v1.json",
+  "version": "1",
   "title": "Research delivery receipt v1",
   "description": "An agent's untrusted publication claim (reported) and the extension's own read-only Drive check (verification). A verified receipt proves delivery, not accuracy (docs/RESEARCH-QUALITY.md).",
   "type": "object",
