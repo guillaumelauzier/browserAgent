@@ -32,6 +32,8 @@ jobs:
         run: npm run check:sbom
       - name: Manifest permission justification and package contents
         run: npm run check:manifest -- --dist dist
+      - name: Release dry run (version, changelog, checksums; never publishes)
+        run: npm run release:dry-run
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 25
