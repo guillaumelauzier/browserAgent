@@ -125,14 +125,14 @@ describe('RecoverySupervisor (M8)', () => {
 
     const tight = new RecoverySupervisor({ ...DEFAULT_RECOVERY_LIMITS, maxReplansPerTask: 2 });
     const t: RecoveryLedger = { replans: 2 };
-    expect(tight.afterResult(fail(click, 'STALE_REF'), step(), t).decision).toMatchObject({ kind: 'ask_user', question: expect.stringContaining('limit for one task') });
+    expect(tight.afterResult(fail(click, 'TARGET_NOT_FOUND'), step(), t).decision).toMatchObject({ kind: 'ask_user', question: expect.stringContaining('limit for one task') });
     // Without a ledger (stateless callers) nothing is counted.
-    expect(sup.afterResult(fail(click, 'STALE_REF'), step({ stepReplans: 99 })).decision).toMatchObject({ kind: 'reselect' });
+    expect(sup.afterResult(fail(click, 'TARGET_NOT_FOUND'), step({ stepReplans: 99 })).decision).toMatchObject({ kind: 'reselect' });
   });
 
   it('tier 3: permission, user rejection, budget and repeated failure go to the user', () => {
     const l: RecoveryLedger = { replans: 0 };
-    expect(sup.afterResult(fail(click, 'PERMISSION_REQUIRED', false, { url: 'https://a.test' }), step(), l).decision).toMatchObject({ kind: 'ask_user', question: expect.stringContaining('https://a.test') });
+    expect(sup.afterResult(fail(click, 'PERMISSION_REQUIRED', false, { url: 'https://a.test' }), step(), l).decision).toMatchObject({ kind: 'ask_user', question: expect.stringMatching(/access to a\.test\./) });
     expect(sup.afterResult(fail(click, 'APPROVAL_REJECTED'), step(), l).decision).toMatchObject({ kind: 'ask_user' });
     expect(sup.afterResult(fail(click, 'BUDGET_EXCEEDED'), step(), l).decision).toMatchObject({ kind: 'ask_user' });
     expect(sup.afterResult(fail(nav, 'TIMEOUT', true), step({ consecutiveFailures: 4 }), l).decision).toMatchObject({ kind: 'ask_user' });
@@ -145,8 +145,13 @@ describe('provider escalation (M8)', () => {
     const ollama = { kind: 'ollama' as const, baseUrl: 'http://localhost:11434/v1', model: 'qwen2.5:7b' };
     expect(providerEscalation(new AgentError('MODEL_ERROR', 'Cannot reach the model provider: fetch failed', true, { reason: 'offline' }), ollama).message).toMatch(/Ollama is not reachable at http:\/\/localhost:11434\/v1.*ollama serve.*paused/);
     expect(providerEscalation(new AgentError('MODEL_ERROR', 'HTTP 404', false, { reason: 'http', status: 404 }), ollama).message).toContain('ollama pull qwen2.5:7b');
-    expect(providerEscalation(new AgentError('MODEL_ERROR', 'timed out', true, { reason: 'timeout' }), ollama).message).toMatch(/raise the timeout/);
-    expect(providerEscalation(new AgentError('MODEL_ERROR', 'bad', true, { reason: 'invalid_output' }), { kind: 'llamacpp' as const, model: 'm' }).message).toMatch(/tool-calling support/);
+    expect(providerEscalation(new AgentError('MODEL_ERROR', 'timed out', true, { reason: 'timeout' }), ollama).message).toMatch(/Ollama did not answer in time.*Timeouts/);
+    const first = { limit: 'first_token' as const, limitMs: 30_000, elapsedMs: 30_000, streamed: true, reasoningChars: 0, contentChars: 0, toolCallChars: 0 };
+    expect(providerEscalation(new AgentError('MODEL_ERROR', 'No answer', true, { reason: 'timeout', timeout: first }), ollama).message).toMatch(/still loading or reading the prompt.*ollama ps.*first-token limit/);
+    const long = { ...first, limit: 'total' as const, limitMs: 60_000, elapsedMs: 60_000, firstTokenMs: 2_000, reasoningChars: 9_000 };
+    expect(providerEscalation(new AgentError('MODEL_ERROR', 'timed out', true, { reason: 'timeout', timeout: long }), ollama).message).toMatch(/answer was still arriving.*Reasoning: Auto or Off/);
+    expect(providerEscalation(new AgentError('MODEL_ERROR', 'timed out', true, { reason: 'timeout', timeout: { ...first, limit: 'total' as const, streamed: false } }), ollama).message).toMatch(/Stream answers/);
+    expect(providerEscalation(new AgentError('MODEL_ERROR', 'bad', true, { reason: 'invalid_output' }), { kind: 'llamacpp' as const, model: 'm' }).message).toMatch(/not proof that the model lacks tool calling.*Test tool calling/);
     expect(providerEscalation(new AgentError('MODEL_ERROR', 'HTTP 401', false, { reason: 'http', status: 401 })).message).toMatch(/API key.*paused/);
   });
 });

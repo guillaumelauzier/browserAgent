@@ -65,9 +65,9 @@ Start with the [documentation index](docs/INDEX.md): every document by category,
 * Security: [SECURITY.md](SECURITY.md) (private reporting), [security architecture](docs/SECURITY.md), [incident response](docs/INCIDENT-RESPONSE.md)
 * Governance: [GOVERNANCE.md](GOVERNANCE.md), [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [ownership](docs/OWNERSHIP.md)
 * Product and architecture: [about](docs/ABOUT.md), [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md)
-* Operations: [operations](docs/OPERATIONS.md), [development](docs/DEVELOPMENT.md), [updating a local install](docs/UPDATING.md)
+* Operations: [operations](docs/OPERATIONS.md), [development](docs/DEVELOPMENT.md), [updating a local install](docs/UPDATING.md), [CRM setup guide](docs/CRM-SETUP.md)
 * Research: [research loop](docs/RESEARCH-LOOP.md), [orchestration spec](docs/RESEARCH-ORCHESTRATION.md), [provider compatibility](docs/PROVIDER-COMPATIBILITY.md)
-* Certification (not yet certified): [real-service](docs/REAL-SERVICE-CERTIFICATION.md), [release](docs/RELEASE-CERTIFICATION.md)
+* Certification (not yet certified): [real-service](docs/REAL-SERVICE-CERTIFICATION.md), [live CRM Sheets test](docs/LIVE-SHEETS-TEST.md), [release](docs/RELEASE-CERTIFICATION.md)
 
 ## License
 

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Synthetic SPA</title></head>
+<body>
+  <!-- Synthetic page (#144 snapshot lifecycle): a list that re-renders like React, a sidebar that collapses, and pushState routes. -->
+  <nav id="sidebar"></nav>
+  <main>
+    <ul id="list"></ul>
+    <p id="log">none</p>
+    <button id="rerender">Re-render list</button>
+  </main>
+  <script>
+    const clicks = [];
+    function renderSidebar(open) {
+      const nav = document.getElementById('sidebar');
+      nav.innerHTML = open ? '<a href="#" id="nav-settings">Settings</a> <button id="collapse">Collapse sidebar</button>' : '<button id="expand">Expand sidebar</button>';
+      if (open) {
+        nav.querySelector('#nav-settings').addEventListener('click', (e) => { e.preventDefault(); clicks.push('settings'); document.getElementById('log').textContent = clicks.join(','); });
+        nav.querySelector('#collapse').addEventListener('click', () => renderSidebar(false));
+      } else nav.querySelector('#expand').addEventListener('click', () => renderSidebar(true));
+    }
+    function renderList(items) {
+      const ul = document.getElementById('list');
+      ul.innerHTML = items.map((t) => `<li><button data-item="${t}">Show ${t}</button></li>`).join('');
+      ul.querySelectorAll('button').forEach((b) => b.addEventListener('click', () => { clicks.push(b.dataset.item); document.getElementById('log').textContent = clicks.join(','); }));
+    }
+    window.spa = { renderList, renderSidebar, go: (path) => history.pushState(null, '', path) };
+    document.getElementById('rerender').addEventListener('click', () => renderList(['A', 'B']));
+    renderSidebar(true);
+    renderList(['A', 'B']);
+  </script>
+</body>
+</html>

@@ -11,6 +11,7 @@ import type { SpreadsheetInfo } from '../../integrations/google-sheets/SheetsCli
 import { request } from '../api/client';
 import { Badge, Button, Card, Empty, Field, Input, Select, TextArea, Toggle } from '../components/primitives';
 import { GoogleStatusNotice } from '../components/google/GoogleStatusNotice';
+import { ConfirmedExportButton } from '../components/ExportWarning';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -180,14 +181,15 @@ export function CrmPage() {
       <Card title="Your data">
         <p className="muted small">Kept only in this browser. Captures are deleted after {view.config.retention.days} day(s).</p>
         <div className="row wrap">
-          <Button size="sm" disabled={busy} onClick={() => void run(async () => {
+          {/* #44 G7: the CSV holds contacts' emails and phones, so the owner confirms the private-data warning first. */}
+          <ConfirmedExportButton disabled={busy} onExport={() => void run(async () => {
             const r = await request({ type: 'crmExport' });
             const a = document.createElement('a');
             a.href = URL.createObjectURL(new Blob([r.csv], { type: 'text/csv' }));
             a.download = r.name;
             a.click();
             URL.revokeObjectURL(a.href);
-          })}>Export captures (CSV)</Button>
+          })}>Export captures (CSV)</ConfirmedExportButton>
           {item && <Button size="sm" variant="danger" disabled={busy} onClick={() => void run(async () => { setView(await request({ type: 'crmDeleteContact', contactId: item.id })); setSelected(null); })}>Delete this contact's local data</Button>}
           <Button size="sm" variant="danger" disabled={busy || syncing} title={syncing ? 'Pause the sync first.' : undefined} onClick={() => { if (confirm('Delete all local CRM data?')) void run(async () => { setView(await request({ type: 'crmWipe' })); setJob(null); }); }}>Delete all CRM data</Button>
         </div>
@@ -228,7 +230,7 @@ function SheetSetup({ view, busy, run, onView }: { view: CrmView; busy: boolean;
   return (
     <Card title="CRM sheet">
       {s && <p className="small">Using <b>{s.spreadsheetTitle ?? 'spreadsheet'}</b> › {s.sheetTitle}</p>}
-      <Field label="Spreadsheet link" hint="Your own CRM. Connect Google in the Data tab first.">
+      <Field label="Spreadsheet link" hint="Your own CRM. Connect Google first (Set up Google, or Settings → Google account).">
         <Input
           value={url}
           onChange={(e) => {

@@ -31,6 +31,8 @@ export async function requestToolCall<T>(opts: ToolCallOptions<T>): Promise<{ va
   const max = opts.maxCorrections ?? 2;
   let lastProblem = '';
   let lastFinish: string | undefined;
+  // What the last answer without a usable call contained (#144): shown to the user instead of blaming the model's tool support.
+  let lastShape: AnswerShape | undefined;
   let maxTokens = opts.maxTokens ?? DEFAULT_TOOL_CALL_TOKENS;
   const ceiling = Math.max(maxTokens, opts.maxTokensCeiling ?? TOOL_CALL_TOKENS_CEILING);
   for (let round = 0; round <= max; round++) {
@@ -47,6 +49,7 @@ export async function requestToolCall<T>(opts: ToolCallOptions<T>): Promise<{ va
     const calls = res.message.toolCalls ?? [];
     const call = calls[0];
     if (!call) {
+      lastShape = answerShape(res, opts.tools.map((t) => t.name));
       const names = opts.tools.map((t) => t.name).join(', ');
       // Only the actionable text is replayed: reasoning is never sent back.
       const said = typeof res.message.content === 'string' ? res.message.content : '';
@@ -73,7 +76,34 @@ export async function requestToolCall<T>(opts: ToolCallOptions<T>): Promise<{ va
       // Other calls in the same message are ignored by design: one decision per turn.
     }
   }
-  throw new AgentError('MODEL_ERROR', `The model did not produce a valid tool call (${lastProblem}).`, true, { reason: 'invalid_output', finishReason: lastFinish });
+  throw new AgentError('MODEL_ERROR', `The model did not produce a valid tool call (${lastProblem}${lastShape ? `; ${describeShape(lastShape)}` : ''}).`, true, {
+    reason: 'invalid_output',
+    finishReason: lastFinish,
+    ...(lastShape && { answer: lastShape }),
+    rounds: max + 1,
+  });
+}
+
+/** What an answer without a usable tool call contained (counts only, never the text). */
+export interface AnswerShape {
+  finishReason: string;
+  contentChars: number;
+  reasoningChars: number;
+  /** A call to an offered tool was written inside the reasoning (not used: reasoning is never acted on). */
+  callInReasoning: boolean;
+}
+
+export function answerShape(res: { message: { content: unknown; reasoning?: string }; finishReason: string }, offered: readonly string[]): AnswerShape {
+  const content = typeof res.message.content === 'string' ? res.message.content : '';
+  const reasoning = res.message.reasoning ?? '';
+  const callInReasoning = /<tool_call>/i.test(reasoning) || offered.some((n) => new RegExp(`"name"\\s*:\\s*"${n}"`).test(reasoning));
+  return { finishReason: res.finishReason, contentChars: content.trim().length, reasoningChars: reasoning.length, callInReasoning };
+}
+
+export function describeShape(s: AnswerShape): string {
+  const parts = [`finish reason ${s.finishReason}`, s.contentChars ? `${s.contentChars} characters of text` : 'no text', s.reasoningChars ? `${s.reasoningChars} characters of reasoning` : 'no reasoning'];
+  if (s.callInReasoning) parts.push('a tool call was written inside the reasoning only');
+  return `last answer: ${parts.join(', ')}`;
 }
 
 /** Plain text completion (used for summaries). */

@@ -1,0 +1,9 @@
+CRM ID	LinkedIn	Name	Company	Role	Location	Business email	Business phone	Website	Industry	Company size	Investment focus	ICP tags	ICP rationale	Source	Last verified	Review status
+C-0001	https://www.linkedin.com/in/bia-synthetic-ada-0001	Ada Example	Example Analytics Ltd	Head of Data	Example City			https://example.com/ada	Software	51-200 employees						
+C-0002	linkedin.com/in/bia-synthetic-ben-0002	Ben Example	Example Robotics	VP Engineering	Example Town	ben@example.org	212-555-0102		Robotics	201-500 employees						
+C-0003	https://www.linkedin.com/in/bia-synthetic-cleo-0003	Cleo Example	Example Foods	Buyer					Food	11-50 employees						
+C-0004	https://www.linkedin.com/in/bia-synthetic-dev-0004	Dev Example	Example Partners	Principal		dev@example.com			Private equity	11-50 employees						
+	https://www.linkedin.com/in/bia-synthetic-eli-0005	Eli Example	Example Ventures	Partner	Example City				Venture capital	11-50 employees	Climate					
+C-0006	=HYPERLINK("https://www.linkedin.com/in/bia-synthetic-fay-0006","Fay Example profile")	Fay Example	Example Media	Editor					Media							
+C-0007	https://www.linkedin.com/in/bia-synthetic-gus-0007	Gus Example	Example Studio	Designer				=HYPERLINK("https://example.org/gus","Gus Example site")	Design							
+C-0008	https://www.linkedin.com/in/bia-synthetic-hal-0008	Hal Example	Example Capital	Managing Partner			212-555-0108		Venture capital	51-200 employees	Energy					

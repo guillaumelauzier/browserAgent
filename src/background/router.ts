@@ -9,6 +9,7 @@ import type { LookStore } from '../vision/LookStore';
 import type { ExecutionOrchestrator } from '../agent/orchestrator/ExecutionOrchestrator';
 import type { ProviderStore } from '../agent/providers/ProviderStore';
 import { createProvider, testProvider } from '../agent/providers/providerFactory';
+import { diagnoseToolCalling } from '../agent/providers/toolCallDiagnostic';
 import type { ProviderHealth } from '../agent/providers/ProviderHealth';
 import { AgentError, toActionError } from '../shared/types/results';
 import type { SettingsPatch } from '../shared/types/settings';
@@ -24,6 +25,8 @@ import { isCrmRequest, routeCrm, type CrmDeps } from './crmRoutes';
 import { redactCrmError } from '../crm/redact';
 import { redactPanelError } from '../shared/privacy/panelError';
 import { isMemoryRequest, routeMemory, type MemoryDeps } from './memoryRoutes';
+import type { Diagnostics } from './diagnostics';
+import { BUILD_INFO, type BuildInfo } from '../shared/buildInfo';
 
 export interface RouterDeps {
   controller: BrowserController;
@@ -52,6 +55,10 @@ export interface RouterDeps {
   crm?: CrmDeps;
   /** Project memory review (M9, #10). Absent: memory requests are refused. */
   memory?: MemoryDeps;
+  /** Browser self-test and diagnostics export (#144). Absent: those requests are refused. */
+  diagnostics?: Pick<Diagnostics, 'selfTest' | 'export'>;
+  /** The worker's build (#144); defaults to the bundle's own. */
+  build?: BuildInfo;
 }
 
 /** Handles side-panel requests. Pure dispatch: all behaviour lives in the injected services. */
@@ -155,6 +162,12 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
     case 'testProvider':
       d.providerHealth?.invalidate();
       return testProvider(await createProvider(d.providers, { ...(d.extensionOrigin && { extensionOrigin: d.extensionOrigin }) }), await d.providers.getConfig());
+    case 'testToolCalling': {
+      // One request, no retries: what came back is shown as it is (#144).
+      const config = await d.providers.getConfig();
+      const provider = await createProvider(d.providers, { maxRetries: 0, ...(d.extensionOrigin && { extensionOrigin: d.extensionOrigin }) });
+      return diagnoseToolCalling({ config, provider });
+    }
     case 'providerStatus': {
       if (!d.providerHealth) throw new AgentError('INVALID_STATE', 'Provider status is not available here.');
       return d.providerHealth.status(req.force === true);
@@ -164,6 +177,16 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
       if (typeof req.baseUrl !== 'string' || req.baseUrl.length > 2_000) throw new AgentError('INVALID_ACTION', 'Give the local server\'s base URL.');
       return d.providerHealth.models(req.baseUrl);
     }
+    case 'getBuildInfo':
+      return d.build ?? BUILD_INFO;
+    case 'browserSelfTest': {
+      if (!d.diagnostics) throw new AgentError('INVALID_STATE', 'The self-test is not available here.');
+      if (req.tabId !== undefined && (!Number.isInteger(req.tabId) || req.tabId < 0)) throw new AgentError('INVALID_ACTION', 'tabId must be a tab id.');
+      return d.diagnostics.selfTest(req.tabId !== undefined ? { tabId: req.tabId } : {});
+    }
+    case 'exportDiagnostics':
+      if (!d.diagnostics) throw new AgentError('INVALID_STATE', 'Diagnostics are not available here.');
+      return d.diagnostics.export();
     default:
       throw new AgentError('INVALID_ACTION', `Unknown request ${(req as { type?: string }).type}`);
   }

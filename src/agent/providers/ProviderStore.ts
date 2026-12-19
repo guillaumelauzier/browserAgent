@@ -75,7 +75,22 @@ export class ProviderStore {
     }
     next.model = next.model.trim();
     if (next.localOnly && next.baseUrl && !detectLocalProvider(next.baseUrl)) throw new AgentError('INVALID_ACTION', localOnlyRefusal(next.baseUrl));
-    if (next.reasoning !== undefined && next.reasoning !== 'default' && next.reasoning !== 'off') next.reasoning = 'default';
+    if (next.reasoning !== undefined && next.reasoning !== 'default' && next.reasoning !== 'off' && next.reasoning !== 'auto') next.reasoning = 'auto';
+    // Per-phase limits (#144): each 5–300 s, or unset (then the request timeout, or the default first-token/idle limit).
+    if (next.timeouts) {
+      const t: NonNullable<typeof next.timeouts> = {};
+      for (const k of ['planningMs', 'inferenceMs', 'firstTokenMs', 'idleMs'] as const) {
+        const v = Number(next.timeouts[k]);
+        if (Number.isFinite(v) && v > 0) t[k] = Math.min(300_000, Math.max(5_000, Math.round(v)));
+      }
+      if (Object.keys(t).length) next.timeouts = t;
+      else delete next.timeouts;
+    }
+    if (next.stream !== undefined) next.stream = next.stream !== false;
+    if (next.reasoningBudgetChars !== undefined) {
+      const b = Number(next.reasoningBudgetChars);
+      next.reasoningBudgetChars = Number.isFinite(b) && b > 0 ? Math.min(100_000, Math.max(500, Math.round(b))) : 0;
+    }
     if (next.localOnly !== undefined) next.localOnly = next.localOnly === true;
     next.timeoutMs = Math.min(300_000, Math.max(5_000, next.timeoutMs || DEFAULT_PROVIDER_CONFIG.timeoutMs));
     const origin = originOf(next.baseUrl);

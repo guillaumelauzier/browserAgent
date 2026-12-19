@@ -4,6 +4,7 @@ import type { RegistryStore } from '../research/orchestration/RegistryStore';
 import type { LoopRollover } from '../research/loop/coordinatorRollover';
 import type { LoopRepository } from '../research/loop/LoopRepository';
 import { AgentError } from '../shared/types/results';
+import { buildRegistryBackup, planRegistryRestore, restoreWrites, type RestoreResult } from '../research/orchestration/backupRestore';
 import {
   DEFAULT_MASTER_TEMPLATE,
   MAX_TEMPLATE_CHARS,
@@ -112,8 +113,38 @@ export async function routeOrchestration(req: OrchRequest, d: OrchestrationDeps)
     case 'orchPromptActivate':
     case 'orchPromptRollback':
       return routePrompts(req, d, now);
+    case 'orchBackupExport':
+      if (req.confirmed !== true) throw new AgentError('INVALID_ACTION', 'Exporting the registry needs your explicit confirmation.');
+      return buildRegistryBackup(await d.registry.list(), true, now);
+    case 'orchBackupPreview':
+      return planRegistryRestore(req.json, await d.registry.list());
+    case 'orchBackupRestore':
+      return restore(req, d);
   }
 }
+
+/**
+ * Applies a planned restore (#44 G6). Re-plans against the current registry,
+ * refuses unless the owner confirmed and nothing changed since the preview,
+ * then writes every project in one all-or-nothing step.
+ */
+async function restore(req: Extract<OrchRequest, { type: 'orchBackupRestore' }>, d: OrchestrationDeps): Promise<RestoreResult> {
+  if (req.confirmed !== true) return { ok: false, code: 'not_confirmed', problemCount: 1 };
+  if (!d.registry.saveMany) throw new AgentError('INVALID_STATE', 'Restoring a backup is not available here.');
+  const existing = await d.registry.list();
+  const plan = planRegistryRestore(req.json, existing);
+  if (!plan.ok) return plan;
+  if (plan.stateToken !== req.stateToken) return { ok: false, code: 'changed', problemCount: 1 };
+  try {
+    await d.registry.saveMany(restoreWrites(req.json as string, existing));
+  } catch (e) {
+    // A concurrent edit or a store-level check: report a fixed code, never the store's message.
+    if (e instanceof RegistryError) return { ok: false, code: e.code === 'conflict' ? 'changed' : 'conflicts', problemCount: Math.max(1, e.problems.length) };
+    throw e;
+  }
+  return { ok: true, counts: plan.counts };
+}
+
 
 type PromptRequest = Extract<OrchRequest, { type: `orchPrompt${string}` }>;
 

@@ -3,35 +3,101 @@ import type { SnapshotOptions } from '../../shared/types/messages';
 import { LIMITS } from '../../shared/constants';
 import { accessibleName, collapse, contentText, getRole, isContentEditable } from './accessibility';
 import { iconHint } from './iconHint';
+import { pageKey } from '../../shared/util/pageKey';
+
+/**
+ * What a ref named when it was handed out (#144): enough to recognise the
+ * same control after a re-render, never enough to guess between two.
+ */
+export interface RefFingerprint {
+  role: string;
+  name: string;
+  tag: string;
+  href?: string;
+  type?: string;
+  placeholder?: string;
+  /** Where it sits: ancestor tags and roles, its form and the dialog or landmark around it (#144). */
+  context?: string;
+  sensitive?: string;
+}
+
+/** A ref's record: the element (held weakly), what it was, and when and where it was issued. */
+export interface RefRecord {
+  el: WeakRef<Element>;
+  fp?: RefFingerprint;
+  /** Snapshot generation the ref was last described in (0 = before any snapshot). */
+  generation: number;
+  /** The page address (without fragment) it was last described at; a single-page app changes it without a new document. */
+  page: string;
+}
+
+export { pageKey };
 
 /**
  * Per-document element reference table. Refs are short strings ("e12") that
  * stay stable for the same element for the lifetime of the document, so a
  * snapshot taken earlier can be acted on later. Elements are held weakly.
+ *
+ * Numbering starts at a random base per instance (#144): after the content
+ * script is re-injected (extension reload, new build), a ref from the earlier
+ * instance's snapshot can never silently name a different element of the new
+ * one; it is "Unknown ref" and the agent reads the page again. Tests that need
+ * fixed numbers pass `start` (the first ref is e<start + 1>).
+ *
+ * Each ref also records its fingerprint, the snapshot generation and the page
+ * address it was last described at (#144 snapshot lifecycle), so the locator
+ * can tell a detached or recycled element from the one the model chose, and a
+ * ref from before a single-page navigation from one issued after it.
  */
 export class RefRegistry {
-  private seq = 0;
-  private readonly byRef = new Map<string, WeakRef<Element>>();
+  private seq: number;
+  /** Bumped by every snapshot; refs remember the generation they were last listed in. */
+  generation = 0;
+
+  constructor(start?: number) {
+    this.seq = start ?? 1000 * (1 + Math.floor(Math.random() * 9000));
+  }
+  private readonly byRef = new Map<string, RefRecord>();
   private readonly byEl = new WeakMap<Element, string>();
 
-  refFor(el: Element): string {
-    const existing = this.byEl.get(el);
-    if (existing) return existing;
-    const ref = `e${++this.seq}`;
-    this.byEl.set(el, ref);
-    this.byRef.set(ref, new WeakRef(el));
+  refFor(el: Element, fp?: RefFingerprint, page?: string): string {
+    let ref = this.byEl.get(el);
+    if (!ref) {
+      ref = `e${++this.seq}`;
+      this.byEl.set(el, ref);
+    }
+    const prev = this.byRef.get(ref);
+    // Describing an element again refreshes what its ref stands for: the model's latest view of it.
+    this.byRef.set(ref, { el: prev?.el ?? new WeakRef(el), generation: this.generation, page: page ?? prev?.page ?? '', ...((fp ?? prev?.fp) && { fp: fp ?? prev?.fp }) });
     return ref;
   }
 
   /** Returns the element if it is still alive and attached. */
   get(ref: string): Element | undefined {
-    const el = this.byRef.get(ref)?.deref();
+    const el = this.byRef.get(ref)?.el.deref();
     if (!el || !el.isConnected) return undefined;
     return el;
   }
 
+  /** The ref's record, attached or not (undefined: never issued by this document's registry). */
+  record(ref: string): RefRecord | undefined {
+    return this.byRef.get(ref);
+  }
+
   has(ref: string): boolean {
     return this.byRef.has(ref);
+  }
+
+  /** The ref already issued for an element, without issuing one. */
+  peek(el: Element): string | undefined {
+    return this.byEl.get(el);
+  }
+
+  /** Starts a new snapshot generation. */
+  nextGeneration(): number {
+    // Forget refs whose elements were collected, so the table does not grow without bound on long-lived pages.
+    if (this.byRef.size > 5000) for (const [r, rec] of this.byRef) if (!rec.el.deref()) this.byRef.delete(r);
+    return ++this.generation;
   }
 }
 
@@ -162,6 +228,43 @@ export function frameContentBox(f: Element): BoundingBox {
   };
 }
 
+/** What identifies a control across re-renders: role, accessible name, tag and, where present, its address, type and placeholder. */
+export function fingerprintOf(el: Element, role = getRole(el), name = accessibleName(el).slice(0, LIMITS.elementTextLength), tag = el.tagName.toLowerCase()): RefFingerprint {
+  const fp: RefFingerprint = { role, name: collapse(name), tag };
+  if (tag === 'a') {
+    const href = (el as HTMLAnchorElement).href;
+    if (href) fp.href = href;
+  }
+  const type = el.getAttribute('type');
+  if (type) fp.type = type.toLowerCase();
+  const ph = el.getAttribute('placeholder');
+  if (ph) fp.placeholder = collapse(ph);
+  fp.context = contextOf(el);
+  const sens = sensitiveFieldKind(el);
+  if (sens) fp.sensitive = sens;
+  return fp;
+}
+
+/**
+ * Where a control sits, stable across a re-render of the same markup: up to
+ * six ancestor tags with their roles, the form it belongs to, and the label
+ * of the dialog or landmark around it. Two "Edit" buttons in different cards
+ * or forms differ here.
+ */
+export function contextOf(el: Element): string {
+  const path: string[] = [];
+  let n = el.parentElement;
+  for (let i = 0; n && i < 6 && n.tagName !== 'BODY'; i++, n = n.parentElement) {
+    const role = n.getAttribute('role');
+    path.push(role ? `${n.tagName.toLowerCase()}[${role}]` : n.tagName.toLowerCase());
+  }
+  const form = el.closest('form');
+  const formId = form ? `form:${form.getAttribute('name') ?? form.getAttribute('id') ?? form.getAttribute('action') ?? ''}` : '';
+  const region = el.parentElement?.closest('dialog, [role="dialog"], [role="alertdialog"], [aria-label], [aria-labelledby], section, article, aside, nav, header, footer');
+  const regionLabel = region ? `${region.tagName.toLowerCase()}:${collapse(accessibleName(region)).slice(0, 60)}` : '';
+  return [path.join('<'), formId, regionLabel].join('|');
+}
+
 export class DOMInspector {
   readonly documentId: string;
 
@@ -200,10 +303,12 @@ export class DOMInspector {
     const box = rectOf(el);
     const tag = el.tagName.toLowerCase();
     const visible = isVisible(el);
+    const role = getRole(el);
+    const name = accessibleName(el).slice(0, LIMITS.elementTextLength);
     const d: ResolvedElement = {
-      ref: this.refs.refFor(el),
-      role: getRole(el),
-      name: accessibleName(el).slice(0, LIMITS.elementTextLength),
+      ref: this.refs.refFor(el, fingerprintOf(el, role, name, tag), this.doc.location?.href ? pageKey(this.doc.location.href) : undefined),
+      role,
+      name,
       tag,
       editable: isEditable(el),
       visible,
@@ -252,6 +357,7 @@ export class DOMInspector {
   }
 
   snapshot(options: SnapshotOptions = {}): PageSnapshot {
+    const generation = this.refs.nextGeneration();
     const max = Math.max(1, Math.min(options.maxElements ?? LIMITS.snapshotMaxElements, 2000));
     const win = this.doc.defaultView ?? window;
     const all = this.interactiveElements()
@@ -294,6 +400,7 @@ export class DOMInspector {
       url: this.doc.location?.href ?? '',
       title: this.doc.title,
       documentId: this.documentId,
+      generation,
       viewport: {
         width: win.innerWidth,
         height: win.innerHeight,

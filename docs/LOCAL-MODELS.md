@@ -150,12 +150,24 @@ and keep simple page questions cheap.
     or value-carrying fragments.
   - Only a fixed set of `<meta>` names is read.
   - Domain rules and manual-only sites apply as for any page read.
-- **No model for common requests.** These requests about the current page are
-  planned without the model, with one direct read: the address and title,
-  headings, links, metadata, visible text, or a list of tabs. The answer is
-  formatted from what was read, so they take 0 model calls. "Inspect" or
-  "summarise this page" makes one call, to write the summary. Supervised mode
-  still asks you to approve the one-step plan.
+- **No model for the seven simple reads.** A request that only asks for the
+  current tab's address, its title, its visible text, its headings, its links
+  and their destinations, its metadata, or the list of open tabs is a page
+  read (scope `page_read`). Code decides this from your words when the task
+  starts; the model is never asked. Prohibitions such as "do not click or
+  navigate" or "do not interact with any elements" are limits, not requests.
+  A page read:
+  - makes 0 model calls: no interpretation, no planning, no answer writing;
+  - needs neither a configured provider nor the consent to send page content;
+  - reads the title and address from Chrome's tab record (no page access),
+    the other parts with one read of the page, and the tab list from Chrome;
+  - reads visible text whole, up to 50,000 characters;
+  - is never delegated, even with delegation on;
+  - completes only when the read covers what was asked, from the page the
+    task started on.
+
+  "Summarise this page" or a question about it makes one call, with no tools,
+  to write the answer. Supervised mode still asks you to approve the plan.
 - **Fewer steps.** The planner is told which tools exist and that reading a
   page is one step. A read-only plan of several reading steps is combined into
   one. What was read is carried into the next step on the same page.
@@ -173,10 +185,141 @@ and keep simple page questions cheap.
   while nothing has acted on the page since. Page content kept for the answer
   is deleted when the task ends.
 
-Benchmark: `npm run bench:inspect`. It is synthetic: a scripted Qwen3-style
-server and a fixture page.
+Benchmarks: `npm run bench:inspect` and `npm run bench:pageread` (the seven
+simple reads through the whole task pipeline). Both are synthetic: a scripted
+Qwen3-style server or none, and a fixture page.
 
-## 7. Tests
+### Time limits, reasoning and progress
+
+A slow model is not handled by one long timeout. Settings → Model provider:
+
+| Setting | Applies to | Default |
+| --- | --- | --- |
+| Request timeout | Any request without its own limit | 60 s |
+| Timeouts per phase → Planning | Understanding the instruction, planning, revising a plan | The request timeout |
+| Timeouts per phase → Inference | Each decision during a step, writing an answer | The request timeout |
+| Timeouts per phase → First token | Streamed answers: nothing received yet | 30 s |
+| Timeouts per phase → Idle | Streamed answers: no new token once the answer started | 20 s |
+| Agent limits → Browser action timeout | One page action (read, click, type) | 15 s |
+
+- **Streaming.** With "Stream answers" on (the default), answers are
+  streamed. The stage line shows what has arrived, for example
+  `reasoning, 1,200 characters so far`. A stalled answer is stopped by the
+  idle limit instead of waiting for the whole timeout.
+- **Reasoning: Auto** (the default). Qwen3 gets its `/no_think` switch for
+  understanding the instruction, planning and writing answers, where
+  reasoning only adds time. Decisions keep reasoning, with a budget of 6,000
+  characters (about 1,500 tokens). A decision that passes the budget without
+  starting its answer is stopped and asked once more with reasoning off; the
+  second answer is used, or its failure reported. "Model default" keeps
+  reasoning everywhere, with the same budget; "Off" turns it off everywhere.
+- **Context.** Page text sent to the model is compressed to the context the
+  server allocated (Ollama's default is 4,096 tokens): repeated lines and
+  menu-like runs go first, then the middle of the text, with a marker that
+  says how much was left out. The task log says when this happened.
+- **Timings.** The metrics line shows time spent planning, in inference and
+  in browser actions.
+- **Cancellation.** Pause cancels the request in flight. A local server is
+  never sent the same request again behind your back.
+- **Timeout messages.** The message names the request that failed and the
+  limit that fired, with what had arrived:
+  - first token: "nothing was received": the model was loading or reading
+    the prompt. Check `ollama ps`; set `OLLAMA_KEEP_ALIVE` so it stays
+    loaded.
+  - idle: the answer started, then stopped arriving.
+  - total: how much reasoning and answer had arrived.
+  - not streamed: progress is unknown.
+
+**Test tool calling.** Settings → Model provider → **Test tool calling** sends
+one synthetic request with one test tool, as an agent decision would, and
+shows each stage: capability (what the server reports), request, response
+(finish reason, sizes, tokens), tool call (structured, recovered from text,
+written only in the reasoning, or none), arguments, and a local no-op
+execution. For Ollama, a failed call is compared with the native `/api/chat`
+endpoint. The verdict separates a model without tool support from a request
+that failed and from an answer without a usable call.
+
+**Provider benchmark.** `npm run bench:provider` measures time to the first
+token, total time and reasoning for one planning, one decision and one answer
+request, with reasoning Auto and Model default. Against your own server:
+
+```bash
+BIA_BENCH_BASE_URL=http://localhost:11434/v1 BIA_BENCH_MODEL=qwen3:8b npm run bench:provider
+```
+
+It sends 7 small synthetic requests to that server and nothing else. Without
+the variables it runs against a synthetic server.
+
+## 7. Diagnostics and build identity (#144)
+
+Before a live test, check that Chrome runs the build you just made.
+
+**Read the build id.** Every build is stamped with the commit it came from.
+
+| Where | What it shows |
+| --- | --- |
+| `chrome://extensions` | The version name, for example `0.1.0 (6b69b6dbf11e)`. `, modified` means the working tree had uncommitted changes. |
+| Agent page, bottom line | `Build 0.1.0 · 6b69b6dbf11e`. |
+| Settings → Diagnostics | The panel's build. A red line appears when the background worker runs another build. Reload the extension and reopen the panel. |
+| A task card | "Created by build X; this build is Y." when the task came from another build. |
+
+Compare the commit with `git rev-parse --short=12 HEAD`. If they differ, run
+`npm run build` and press reload on `chrome://extensions`. `npm run dev` also
+builds the content script (`content.js`). A build without it fails with
+`CONTENT_SCRIPT_UNAVAILABLE`: "The extension build is incomplete".
+
+After a reload, the page may still hold the content script of the earlier
+build. The extension asks the page which build it runs and replaces an older
+script. Element references from the earlier script then read as unknown, and
+the agent reads the page again. You never need to resolve a reference.
+
+**Run the browser self-test.** Open the page to test, then Settings →
+Diagnostics → **Run browser self-test**. It only reads the active tab of the
+panel's window. It never clicks, types or navigates. Checks, in order:
+
+| Check | Passes when |
+| --- | --- |
+| Build | The worker runs the same build as the panel. |
+| Simple reads without the model | Each of the #144 live-test reads 01–07 (title, visible text, links, address, headings, metadata, tabs), in the owner's exact words, is planned as a direct read with 0 model calls. `ROUTED_TO_MODEL` names the tests that this build would send to the model. Needs no page and no model provider. |
+| Active tab | The window has an active tab. Shows its id and site only. |
+| Page can be automated | The page is not `chrome://`, the Web Store or similar. |
+| Site access | Access to the site is granted. A failure here is a warning: access given by opening the panel may still allow reading. |
+| Content script | The page answers a ping with this build. |
+| Tab title and address | Chrome reports them. Shows the title's length, never its text. |
+| Title: browser and page agree | The title Chrome reports for the tab (what a title task answers with) equals the page's own title. `TITLE_MISMATCH` shows both lengths, never the text. |
+| Headings, links and metadata | A read-only inspection returns. Shows counts of headings and links. |
+| Visible text | The visible text is read as a page-read task reads it. Shows its length. |
+| Open tabs | Chrome lists the tabs. Shows the count. |
+| Page snapshot | A snapshot returns. Shows the element count. |
+| Model provider | The provider is configured and ready. Shows kind and status only. |
+
+A check that depends on a failed one is listed as skipped. Each row shows an
+error code and the time it took. Only **Model provider** needs a model: every
+other check runs with Ollama stopped.
+
+**Failed actions in a task.** Each failed or refused action in Activity shows
+its error code. The task card shows the last failure with a hint, for example
+`PERMISSION_REQUIRED`: allow site access, then resume. The card also shows the
+report computed from the task's records: objective met or not, actions
+executed and verified, authorization (within scope or VIOLATION), and whether
+the document stayed the same.
+
+**Export diagnostics.** Settings → Diagnostics → **Export diagnostics**
+downloads `bia-diagnostics-YYYY-MM-DD.json`. Attach it to a bug report.
+
+| Contains | Never contains |
+| --- | --- |
+| Build, export time, browser major version | Instructions, goals, summaries, answers |
+| Execution mode, delegation on/off, local-only | Page text, titles, element names |
+| Provider kind, status, model name, server origin, context sizes | URL paths, conversation ids, API keys |
+| The last self-test (codes, counts, timings) | Log text, variables, questions |
+| Last 10 tasks: status, scope mode, counts, error codes, action kinds, report, safety event kinds | Data attached to log records |
+| Recent log messages (level, scope, message without URL paths) | |
+
+The export is built from an allow-list, then redacted again. Read it before
+you share it.
+
+## 8. Tests
 
 All of these use synthetic servers and synthetic wire fixtures.
 
@@ -209,6 +352,32 @@ All of these use synthetic servers and synthetic wire fixtures.
   action), and a task paused by a server interruption resumes only once the
   server answers again.
 - `tests/unit/local-providers.test.ts`: the earlier probe tests.
+- `tests/unit/diagnostics.test.ts` (#144): self-test order, read-only actions
+  on the given tab only, skipped checks; the export's allow-list, checked with
+  private canaries; the router requests.
+- `tests/integration/content-bridge-build.test.ts` (#144): a content script of
+  another build is replaced; a busy page is pinged again first; a build
+  without `content.js` names the fix; refs of an earlier script stay unknown.
+- `tests/unit/task-integrity.test.tsx` (#144): error codes in Activity, the
+  last-failure line and hints, build warnings, the report, Settings →
+  Diagnostics.
+- `tests/unit/task-scope.test.ts` (#144): which wordings are page reads,
+  prohibitions such as "do not interact with any elements", requests that
+  stay model-driven, and the direct plan of each read.
+- `tests/integration/owner-retest-144.test.ts` (#144): the owner's live tests
+  01–03 and the other simple reads on a chat-like page with a long sidebar,
+  0 model calls each; reads with no provider and no consent; delegation on;
+  a page that changed; dispatch refusals; a task from an earlier build.
+- `tests/integration/slow-inference-144.test.ts` (#144): a streamed
+  Qwen3-style server that is slow to start, reasons past its budget, or stops
+  sending; pause cancels the request in flight.
+- `tests/unit/provider-streaming.test.ts`, `tests/unit/request-policy.test.ts`,
+  `tests/unit/compress.test.ts`, `tests/unit/tool-call-diagnostic.test.ts`
+  (#144): streamed answers and limits, the per-phase policy, context
+  compression, and each verdict of "Test tool calling".
+- `tests/e2e/page-read.spec.ts` (#144, real extension in Chromium): the seven
+  simple reads started from the side panel, approved, and completed with a
+  model server that never answers and receives no request; the self-test.
 - `tests/e2e/local-model.spec.ts` (real extension in Chromium, synthetic Ollama on port 11434):
   - model discovery in the side panel and the status line;
   - a missing model refuses the task before anything runs;

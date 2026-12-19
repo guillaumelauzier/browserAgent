@@ -15,6 +15,7 @@ import { PageStateObserver } from '../observation/PageStateObserver';
 import { verifyClick, verifyScroll, verifyState, verifyTyping } from '../verification/BrowserActionVerifier';
 import { ChatPage } from './chat/ChatPage';
 import { inspectDocument } from '../dom/pageInspection';
+import { BUILD_INFO } from '../../shared/buildInfo';
 
 export interface PageControllerOptions {
   settleQuietMs?: number;
@@ -87,6 +88,8 @@ export class PageController {
   private async dispatch(req: ContentRequest): Promise<ContentResponseMap[keyof ContentResponseMap]> {
     switch (req.type) {
       case 'ping':
+        // The build lets the background replace a content script left by another build (#144).
+        return { ...this.pageInfo(), build: BUILD_INFO.commit };
       case 'pageInfo':
         return this.pageInfo();
       case 'snapshot':

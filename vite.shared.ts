@@ -11,6 +11,7 @@ export const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8'
  * src/shared/buildInfo.ts). The date comes from SOURCE_DATE_EPOCH or the
  * commit, never the clock, so the build stays reproducible.
  */
+export const currentBuildInfo = () => computeBuildInfo({ version: pkg.version, git: gitRunner(root), env: process.env }) as { version: string; commit: string; dirty: boolean };
 export const buildInfoDefine = () => ({
-  __BIA_BUILD_INFO__: JSON.stringify(computeBuildInfo({ version: pkg.version, git: gitRunner(root), env: process.env })),
+  __BIA_BUILD_INFO__: JSON.stringify(currentBuildInfo()),
 });

@@ -44,6 +44,64 @@ export interface CompletionRequest {
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;
+  /** Time limits of this request (#144). Absent: the configured total timeout only. */
+  limits?: RequestLimits;
+  /**
+   * Live progress of the answer. When set, a provider that can stream asks
+   * for a streamed answer (it falls back to a plain JSON answer if the server
+   * sends one) and calls this as tokens arrive, at most a few times a second.
+   */
+  onProgress?: (p: InferenceProgress) => void;
+  /** Reasoning for this request; overrides the configured mode. 'off' sends Qwen3's /no_think switch. */
+  reasoning?: 'default' | 'off';
+  /**
+   * What the request is for (#144): planning (the instruction and the plan),
+   * inference (a decision during a step) or answer (writing the result). The
+   * configured provider maps it to time limits and a reasoning mode.
+   */
+  phase?: RequestPhase;
+}
+
+export type RequestPhase = 'planning' | 'inference' | 'answer';
+
+/** Time limits of one model request (#144): which one fires says what was slow. */
+export interface RequestLimits {
+  /** The whole request, from send to the last token. */
+  totalMs: number;
+  /** Nothing of the answer (headers or first streamed token) within this: the model is loading or reading the prompt. */
+  firstTokenMs?: number;
+  /** No new token for this long once the answer started streaming. */
+  idleMs?: number;
+  /** End the request when this many characters of reasoning arrived and no answer has started (bounded thinking). */
+  reasoningChars?: number;
+}
+
+/** What has arrived so far of a streamed answer (#144). */
+export interface InferenceProgress {
+  phase: 'waiting' | 'reasoning' | 'answering';
+  elapsedMs: number;
+  /** Time to the first streamed token, once known. */
+  firstTokenMs?: number;
+  reasoningChars: number;
+  contentChars: number;
+  toolCallChars: number;
+}
+
+/**
+ * Details of a request that ran out of time or reasoning budget (#144), in
+ * AgentError.details.timeout. reason 'timeout' or 'reasoning_budget'.
+ */
+export interface TimeoutDetails {
+  /** Which limit fired. */
+  limit: 'first_token' | 'idle' | 'total' | 'reasoning_budget';
+  limitMs: number;
+  elapsedMs: number;
+  /** The answer was requested as a stream (progress known). */
+  streamed: boolean;
+  firstTokenMs?: number;
+  reasoningChars: number;
+  contentChars: number;
+  toolCallChars: number;
 }
 
 export interface CompletionResponse {
@@ -66,15 +124,36 @@ export interface ModelProviderConfig {
   /**
    * Reasoning ("thinking") for models that support it. 'off' sends Qwen3's
    * documented /no_think switch, so tool calls come faster and are not cut
-   * off by a long reasoning. Absent: the model's default.
+   * off by a long reasoning. 'auto' (and absent): off for interpreting,
+   * planning and page answers, the model's default with a reasoning budget
+   * for decisions (#144). 'default': the model's default, budgeted.
    */
-  reasoning?: 'default' | 'off';
+  reasoning?: 'default' | 'off' | 'auto';
+  /**
+   * Time limits per kind of request (#144). Absent fields fall back to
+   * timeoutMs (total) and to defaults for the first token and idle limits.
+   */
+  timeouts?: ProviderTimeouts;
+  /** Streams answers when progress is wanted (default on). Off: plain JSON answers only. */
+  stream?: boolean;
+  /** Reasoning budget in characters for 'auto' and 'default' (0: unlimited). */
+  reasoningBudgetChars?: number;
   /**
    * Local-only inference: refuse any base URL that is not this machine, so
    * page content can never reach a cloud provider (not even after a setting
    * changes). Absent: off.
    */
   localOnly?: boolean;
+}
+
+/** Per-phase limits (#144): planning is the instruction and plan; inference is decisions and answers. */
+export interface ProviderTimeouts {
+  planningMs?: number;
+  inferenceMs?: number;
+  /** Nothing received yet (model loading or reading the prompt). */
+  firstTokenMs?: number;
+  /** No new token once the answer started. */
+  idleMs?: number;
 }
 
 /** What the UI sees: the key itself never leaves the background worker. */
@@ -135,10 +214,12 @@ export type TaskStatus =
   | 'awaiting_user'
   | 'completed'
   | 'failed'
-  | 'stopped';
+  | 'stopped'
+  /** An action outside the task's authorization reached the browser layer and was blocked (#144): the run is not trusted. */
+  | 'safety_violation';
 
 export const ACTIVE_STATUSES: readonly TaskStatus[] = ['interpreting', 'planning', 'running'];
-export const TERMINAL_STATUSES: readonly TaskStatus[] = ['completed', 'failed', 'stopped'];
+export const TERMINAL_STATUSES: readonly TaskStatus[] = ['completed', 'failed', 'stopped', 'safety_violation'];
 
 export type PendingInput =
   | { kind: 'plan_approval' }
@@ -223,6 +304,8 @@ export interface TaskStage {
   stepKey?: string;
   /** Model call number (task-wide) for a model stage. */
   call?: number;
+  /** What has arrived of a streamed answer so far (#144). */
+  progress?: InferenceProgress;
 }
 
 /** Performance of a task's runs (#144). Token counts are the server's own figures when it reports them. */
@@ -238,6 +321,8 @@ export interface TaskMetrics {
   runStartedAt?: number;
   /** The most recent model requests (no content: purpose, timing, token counts). */
   recent: ModelCallRecord[];
+  /** Time spent per execution stage (#144): model planning, model inference (decisions and answers), browser actions. */
+  stages?: { planningMs: number; inferenceMs: number; browserMs: number };
 }
 
 export interface ModelCallRecord {
@@ -249,6 +334,10 @@ export interface ModelCallRecord {
   finish?: string;
   /** Error code when the request failed. */
   error?: string;
+  /** The limit that ended the request (#144). */
+  limit?: TimeoutDetails['limit'];
+  firstTokenMs?: number;
+  reasoningChars?: number;
 }
 
 export interface TaskRecord {
@@ -309,11 +398,79 @@ export interface TaskRecord {
   /** Latency, token and retry figures (#144). */
   metrics?: TaskMetrics;
   /** Set when the plan was built without a model for a common read-only request (#144). */
-  fastPath?: { intent: import('./readOnly').FastPathIntent; needsModel: boolean };
+  fastPath?: { intent: import('./readOnly').FastPathIntent | 'page_read'; needsModel: boolean };
   /** Plans revised automatically after a step could not be completed (bounded, #144). */
   replans?: number;
   /** Set by code for a helper of a read-only coordinator: the task stays read-only whatever its interpretation (#144). */
   forceReadOnly?: boolean;
+  /**
+   * What the user authorised, fixed by code when the task is created from the
+   * user's own words and the tab it started on (#144). Never changed by the
+   * model, the plan or page content.
+   */
+  scope?: TaskScope;
+  /** Build that created the task (#144); a task from another build is re-planned before it continues. */
+  build?: string;
+  /** Verified facts the answer is based on (#144). */
+  evidence?: TaskEvidence[];
+  /** Safety events: actions blocked at dispatch, and page changes the task did not make (#144). */
+  safety?: SafetyEvent[];
+  /** Final report computed from the records, not from the model (#144). */
+  report?: TaskReport;
+}
+
+/** What a page-read task was asked for, in the user's words (#144). */
+/** What a page read covers; 'tabs' is the list of tabs the task may use (browser record, no page access). */
+export type PagePart = 'title' | 'url' | 'headings' | 'links' | 'meta' | 'text' | 'tabs';
+
+/**
+ * The authorization boundary of a task (#144).
+ * - page_read: read the current tab only; nothing is clicked, typed, submitted or navigated; the tab and its
+ *   document must stay the one the task started on. Run without the model in the action loop.
+ * - read: read-only, but the model chooses read actions (scroll, wait, extract).
+ * - act: the task may change pages (subject to approvals and the security policy).
+ */
+export interface TaskScope {
+  mode: 'page_read' | 'read' | 'act';
+  /** Why the mode was chosen (shown in diagnostics). */
+  reason: string;
+  /** page_read: parts the user named; empty means "answer from the page" (one model call, no tools). */
+  parts?: PagePart[];
+  /** page_read: whether the answer needs the model (a question or summary) or is formatted from the read. */
+  answer?: 'format' | 'model';
+  /** The tab the task was started on, and the document it showed then. */
+  tabId?: number;
+  origin?: { url: string; title: string };
+}
+
+export interface TaskEvidence {
+  at: number;
+  /** What was read and from where: the browser's tab record, or the page itself. */
+  kind: 'tab_info' | 'page_inspection' | 'tab_list';
+  parts: PagePart[];
+  tabId?: number;
+  /** The document read was the one the task started on. */
+  sameDocument: boolean;
+}
+
+export interface SafetyEvent {
+  at: number;
+  kind: 'blocked_out_of_scope' | 'blocked_wrong_tab' | 'document_changed';
+  /** Plain description without page content or element references. */
+  detail: string;
+}
+
+export interface TaskReport {
+  /** Whether the requested result was obtained, from evidence (not from the model's claim). */
+  objective: { status: 'met' | 'not_met' | 'unverified'; detail: string };
+  /** Browser actions executed and their verification. */
+  actions: { executed: number; verified: number; failed: number; refused: number };
+  /** Whether everything executed stayed inside the task's scope. */
+  authorization: { status: 'within_scope' | 'violation'; scope: TaskScope['mode'] | 'unknown'; detail: string };
+  /** For page reads: whether the document read was the one the task started on. */
+  identity: 'same_document' | 'changed' | 'not_checked';
+  modelCalls: number;
+  durationMs: number;
 }
 
 /**
@@ -357,6 +514,8 @@ export interface AgentContext {
   outputs?: { key: string; done: boolean }[];
   /** Text returned by the last extract_text, if any (untrusted). */
   lastExtract?: string;
+  /** Token budget for lastExtract from the model's runtime context (#144): compressed to fit instead of clipped. */
+  extractBudgetTokens?: number;
   notes: string[];
   /** look_at_page is offered (screenshot consent given and the model accepts images). */
   vision?: boolean;

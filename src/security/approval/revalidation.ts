@@ -11,6 +11,7 @@
  */
 import type { BrowserAction } from '../../shared/types/actions';
 import type { ResolvedElement, TabInfo } from '../../shared/types/results';
+import { pageKey } from '../../shared/util/pageKey';
 
 /** What the user saw when approving. */
 export interface ApprovedContext {
@@ -29,8 +30,8 @@ export interface CurrentContext {
   targetError?: string;
 }
 
-/** URLs compared without the fragment (in-page anchors do not change the page). */
-const pageUrl = (u: string) => u.replace(/#.*$/, '');
+/** URLs compared without an in-page anchor; a hash route ("#/inbox/2") is another page (#144). */
+const pageUrl = (u: string) => pageKey(u);
 
 /** Fields that identify the element the user approved. Position and viewport state may change. */
 const IDENTITY: (keyof ResolvedElement)[] = ['role', 'tag', 'name', 'type', 'href', 'sensitiveField', 'inForm'];

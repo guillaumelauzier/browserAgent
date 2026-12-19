@@ -111,7 +111,7 @@ Status: NOT EXECUTED. The owner runs this with a dedicated Google test account a
 - An OAuth client configured as in DEVELOPMENT.md ("Using tables" → Google setup): a Chrome-extension client built in with `BIA_GOOGLE_CLIENT_ID`, or a Web application client entered in **Settings → Google account**. The client ID is public, but do not paste it into issues.
 - A **dedicated Google test account** (`test-account-A` in the record), never a personal account.
 - An **isolated test spreadsheet** (`synthetic-sheet-1`) created in that account, with synthetic rows only. For example, a header row `Name, Company, Profile URL` and rows such as `Example Person 1, Example Co, https://example.com/profile-1`.
-- The Google connection wizard is being built separately. Until it lands, use **Data → Connect Google**.
+- Connect through **Settings → Google account → Connect Google (step by step)** (the setup wizard; [CRM-SETUP.md](CRM-SETUP.md#3-connect-google-setup-wizard)) or **Data → Connect Google**.
 
 **Steps** (numbered as in the template)
 1. **G1–G3: sign-in and scopes.**
@@ -119,12 +119,12 @@ Status: NOT EXECUTED. The owner runs this with a dedicated Google test account a
    - After you consent, compare with Google Account → Security → *Your connections to third-party apps & services*.
 2. **G4: read-only open.**
    - Paste the link of `synthetic-sheet-1` in **Data**, pick the worksheet and press **Preview** only.
-   - Do not start a job, run a CRM sync or edit cells: live writes need the separate owner authorization tracked in #76.
+   - Do not start a job, run a CRM sync or edit cells here. Live CRM writes belong to the separate [CRM live Google Sheets test](#crm-live-google-sheets-test-76), on its own synthetic spreadsheet.
    - Afterwards, the sheet's version history must show no new edit.
 3. **G5–G7: token revoke.**
    - Press **Disconnect**. The extension forgets the token and asks Google to revoke it.
    - Preview again: the extension must ask you to connect again.
-   - In the Google Account page, confirm that the extension's access is gone. The panel does not yet show whether Google confirmed the revoke (`GoogleAuth.disconnect` returns `revoked` or `not_confirmed`, but the UI does not display it). Surfacing that result is a follow-up for the connection wizard.
+   - In the Google Account page, confirm that the extension's access is gone. The wizard's **Disconnect** also shows whether Google confirmed the revoke; the Data tab's **Disconnect** does not.
 4. **G8–G9: re-consent and decline.**
    - Connect again: the consent screen must appear again with the same scopes, and Preview must work.
    - Then disconnect, connect once more and press **Cancel** on the consent screen. The panel must show a clear "not connected" state.
@@ -137,6 +137,16 @@ Status: NOT EXECUTED. The owner runs this with a dedicated Google test account a
 - screenshots that show the account.
 
 Do not open the service worker's DevTools to copy a token. Paste the filled template on #5 together with the candidate SHA.
+
+## CRM live Google Sheets test (#76)
+
+Status: NOT EXECUTED. The owner authorized it on 2026-12-19, to be run by the owner, with their own Google account, on a new spreadsheet holding only the synthetic contacts of [`docs/templates/crm-live-test-sheet.tsv`](templates/crm-live-test-sheet.tsv). No agent runs it.
+
+The step-by-step procedure, the expected value of every cell and colour, cleanup, and what a pass does and does not certify are in [LIVE-SHEETS-TEST.md](LIVE-SHEETS-TEST.md). Results go in the S rows of [the evidence template](templates/live-evidence-template.md#crm-live-google-sheets-test-76), with two Diagnostics redacted reports, posted on #76. [`tests/integration/crm-live-test-fixture.test.ts`](../tests/integration/crm-live-test-fixture.test.ts) rehearses the same steps against the fake worksheet so that the expected values stay in step with the code; that rehearsal is not live evidence.
+
+| Date (UTC) | Candidate SHA | Result summary | Evidence |
+| --- | --- | --- | --- |
+| (none yet) | | | |
 
 ## Local model recovery (#134)
 

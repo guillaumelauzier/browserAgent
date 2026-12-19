@@ -267,7 +267,7 @@ describe('#144 review fixes', () => {
       executeAction: async (a) => (a.type === 'inspectPage' && fails-- > 0 ? ({ success: false, action: a, verification: { status: 'failed', evidence: [] }, error: { code: 'TIMEOUT', message: 'Page still loading.', retryable: true }, durationMs: 1, timestamp: 0 }) as never : browser.execute(a)),
       getProvider: async () => new OpenAICompatibleProvider(cfg, undefined, server.fetchFn, 0, false),
       getSettings: async () => mergeSettings(DEFAULT_SETTINGS, { privacy: { allowExternalModelText: true }, executionMode: 'autonomous' }),
-      getTab: async () => undefined,
+      getTab: async () => ({ id: 1, url: FIXTURE_URL, title: 'Example Docs — Start', active: true, agentControlled: false }) as never,
       cancelApprovals: () => undefined,
       emit: () => undefined,
       keepAlive: () => () => undefined,

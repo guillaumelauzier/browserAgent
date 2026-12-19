@@ -18,6 +18,30 @@ export interface RegistryStore {
    */
   save(next: RegistryProject, expectedRevision: number | null): Promise<RegistryProject>;
   delete(id: string, expectedRevision: number): Promise<void>;
+  /**
+   * Backup restore (#44 G6): writes every project in one step, each
+   * compare-and-set on its own expected revision, and checks the whole
+   * resulting registry. Either all are written or none. Optional so that
+   * narrow test doubles need not implement it.
+   */
+  saveMany?(writes: readonly RegistryWrite[]): Promise<RegistryProject[]>;
+}
+
+export interface RegistryWrite {
+  project: RegistryProject;
+  expectedRevision: number | null;
+}
+
+/** Prepares every write against the stored projects as they will be after the earlier writes. */
+function prepareMany(writes: readonly RegistryWrite[], all: RegistryProject[]): RegistryProject[] {
+  const ids = writes.map((w) => w.project.id);
+  if (new Set(ids).size !== ids.length) throw new RegistryError('The same project appears twice in one restore.', 'invalid');
+  const current = new Map(all.map((p) => [p.id, p]));
+  const stored = writes.map((w) => prepare(w.project, current.get(w.project.id), w.expectedRevision, []));
+  const written = new Set(ids);
+  const problems = validateRegistry([...all.filter((p) => !written.has(p.id)), ...stored]);
+  if (problems.length) throw new RegistryError(problems[0]!, 'invalid', problems);
+  return stored;
 }
 
 function prepare(next: RegistryProject, current: RegistryProject | undefined, expectedRevision: number | null, others: RegistryProject[]): RegistryProject {
@@ -54,6 +78,11 @@ export class MemoryRegistryStore implements RegistryStore {
     if (!cur) return;
     if (cur.revision !== expectedRevision) throw new RegistryError('The project was changed elsewhere; reload before deleting.', 'conflict');
     this.projects.delete(id);
+  }
+  async saveMany(writes: readonly RegistryWrite[]) {
+    const stored = prepareMany(writes, [...this.projects.values()]);
+    for (const p of stored) this.projects.set(p.id, structuredClone(p));
+    return stored.map((p) => structuredClone(p));
   }
 }
 
@@ -99,5 +128,22 @@ export class IndexedDbRegistryStore implements RegistryStore {
     }
     if (cur) store.delete(id);
     await transactionDone(tx);
+  }
+  async saveMany(writes: readonly RegistryWrite[]) {
+    const db = await this.getDb();
+    const tx = db.transaction(STORES.orchestrationRegistry, 'readwrite');
+    const store = tx.objectStore(STORES.orchestrationRegistry);
+    const all = (await requestToPromise(store.getAll())) as RegistryProject[];
+    let stored: RegistryProject[];
+    try {
+      stored = prepareMany(writes, all);
+    } catch (e) {
+      tx.abort();
+      await transactionDone(tx).catch(() => undefined);
+      throw e;
+    }
+    for (const p of stored) store.put(p);
+    await transactionDone(tx);
+    return stored;
   }
 }

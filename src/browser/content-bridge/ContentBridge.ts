@@ -1,11 +1,15 @@
 import { AgentError } from '../../shared/types/results';
-import type { ContentRequestBody, ContentResponseMap, Envelope } from '../../shared/types/messages';
+import type { ContentRequestBody, ContentResponseMap, Envelope, PageInfo } from '../../shared/types/messages';
+import { BUILD_INFO } from '../../shared/buildInfo';
 import { CONTENT_SCRIPT_FILE, TIMEOUTS } from '../../shared/constants';
 import { createLogger } from '../../shared/logging/logger';
 import { withTimeout } from '../../shared/util/timeout';
 import { isRestrictedUrl, originPermissionPattern } from '../../shared/util/url';
 
 const log = createLogger('content-bridge');
+
+/** A content script's answer to a ping (#144). */
+export type ContentProbe = { state: 'ok'; build?: string } | { state: 'timeout' } | { state: 'absent' };
 
 /** Which frame of the tab a request goes to. Default: the top document (frame 0). */
 export interface FrameTarget {
@@ -91,9 +95,22 @@ export class ContentBridge implements ContentPort, FramePort {
     return this.api.permissionsContains(pattern).catch(() => false);
   }
 
+  /**
+   * Makes sure the frame runs this build's content script (#144).
+   * - It answers a ping with this build: nothing to do.
+   * - It answers with another build (or none: a build before #144): it is
+   *   re-injected; the new instance tears the old one down, and refs from the
+   *   old instance become unknown instead of naming other elements.
+   * - The ping times out (a busy page): one more ping with three times the
+   *   timeout before re-injecting, so a slow page is not given a second script.
+   * - A channel error (no receiver, invalidated context, no answer): injected at once.
+   */
   async ensureInjected(tabId: number, frame: FrameTarget = { frameId: 0 }): Promise<void> {
     const { frameId } = frame;
-    if (await this.ping(tabId, frameId)) return;
+    let probe = await this.probe(tabId, frameId);
+    if (probe.state === 'timeout') probe = await this.probe(tabId, frameId, TIMEOUTS.contentPing * 3);
+    if (probe.state === 'ok' && probe.build === BUILD_INFO.commit) return;
+    if (probe.state === 'ok') log.info('content script from another build; re-injecting', { frameId, build: probe.build ?? 'none', expected: BUILD_INFO.commit });
     const url = frameId === 0 ? await this.api.getTabUrl(tabId).catch(() => undefined) : frame.urlHint;
     if (url !== undefined && isRestrictedUrl(url)) {
       throw new AgentError('RESTRICTED_PAGE', `The extension cannot automate ${url ? new URL(url).protocol + '//' : 'this'} pages.`, false, { url });
@@ -103,25 +120,39 @@ export class ContentBridge implements ContentPort, FramePort {
     } catch (err) {
       throw this.classifyInjectionError(err, url, frameId);
     }
-    if (!(await this.ping(tabId, frameId))) {
+    const after = await this.probe(tabId, frameId, TIMEOUTS.contentPing * 3);
+    if (after.state !== 'ok') {
       throw new AgentError('CONTENT_SCRIPT_UNAVAILABLE', 'Content script did not respond after injection.', true);
     }
+    // The file on disk is what this worker will inject from now on; a different build here means the
+    // extension was rebuilt without being reloaded. Work with it, but say so in the log.
+    if (after.build !== BUILD_INFO.commit) log.warn('injected content script reports another build: reload the extension', { frameId, build: after.build ?? 'none', expected: BUILD_INFO.commit });
   }
 
-  private async ping(tabId: number, frameId: number): Promise<boolean> {
+  /**
+   * Pings the frame's content script (#144): `ok` with the build it reports,
+   * `timeout` when it did not answer in time (the page may be busy), or
+   * `absent` (no receiver, a closed channel, an error envelope or no answer).
+   */
+  async probe(tabId: number, frameId = 0, timeoutMs: number = TIMEOUTS.contentPing): Promise<ContentProbe> {
     try {
-      const res = (await withTimeout(this.api.sendMessage(tabId, { channel: 'bia', type: 'ping' }, { frameId }), TIMEOUTS.contentPing, 'ping')) as Envelope<unknown> | undefined;
-      return !!res && res.ok;
-    } catch {
-      return false;
+      const res = (await withTimeout(this.api.sendMessage(tabId, { channel: 'bia', type: 'ping' }, { frameId }), timeoutMs, 'ping')) as Envelope<PageInfo> | undefined;
+      if (!res || !res.ok) return { state: 'absent' };
+      const build = typeof res.data?.build === 'string' ? res.data.build : undefined;
+      return build !== undefined ? { state: 'ok', build } : { state: 'ok' };
+    } catch (err) {
+      return err instanceof AgentError && err.code === 'TIMEOUT' ? { state: 'timeout' } : { state: 'absent' };
     }
   }
 
   private classifyInjectionError(err: unknown, url: string | undefined, frameId = 0): AgentError {
     const m = err instanceof Error ? err.message : String(err);
     log.warn('injection failed', { message: m, url, frameId });
+    if (/could not load file/i.test(m)) {
+      return new AgentError('CONTENT_SCRIPT_UNAVAILABLE', 'The extension build is incomplete (content script missing): run npm run build and reload the extension.', false, { missingFile: CONTENT_SCRIPT_FILE });
+    }
     if (frameId !== 0 && /no frame with id|frame.*(removed|not found)/i.test(m)) {
-      return new AgentError('STALE_REF', 'The embedded frame is gone. Take a new snapshot.', false, { frameId });
+      return new AgentError('STALE_REF', 'The embedded frame is gone. Choose from the current page.', false, { frameId });
     }
     if (/cannot access|missing host permission|permission/i.test(m)) {
       const pattern = url ? originPermissionPattern(url) : null;

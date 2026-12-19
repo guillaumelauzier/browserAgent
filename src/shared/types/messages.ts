@@ -5,6 +5,7 @@ import type { RiskLevel } from '../../security/policy/types';
 import type { ProviderConfigView, TaskRecord } from '../../agent/types';
 import type { ProviderConfigPatch } from '../../agent/providers/ProviderStore';
 import type { ProviderTestResult } from '../../agent/providers/providerFactory';
+import type { ToolDiagnosticReport } from '../../agent/providers/toolCallDiagnostic';
 import type { ProviderStatusView } from '../../agent/providers/ProviderHealth';
 import type { LocalModelList } from '../../agent/providers/localProviders';
 import type { GoogleAuthStatus, RevokeOutcome } from '../../integrations/google-sheets/GoogleAuth';
@@ -14,6 +15,7 @@ import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/
 import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../jobs/types';
 import type { PreviewResult, ProjectDraft } from '../../research/orchestration/configDraft';
 import type { RegistryProject } from '../../research/orchestration/registry';
+import type { RegistryBackupFile, RestorePlan, RestoreResult } from '../../research/orchestration/backupRestore';
 import type { LoopRolloverView } from '../../research/loop/coordinatorRollover';
 import type { PromptActivation, PromptCreateResult, PromptLibraryView } from '../../research/orchestration/promptLibrary';
 import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
@@ -37,6 +39,8 @@ import type { CrmSchema } from '../../crm/schema';
 import type { CrmView, ReviewAction } from '../../crm/service';
 import type { SyncJob } from '../../crm/sync';
 import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
+import type { BuildInfo } from '../buildInfo';
+import type { DiagnosticsFile, SelfTestResult } from './diagnostics';
 
 export type LocalTableSummary = Pick<LocalTableRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'> & { rows: number; columns: number };
 
@@ -79,8 +83,16 @@ export type UiRequest =
   | { type: 'getProvider' }
   | { type: 'updateProvider'; patch: ProviderConfigPatch }
   | { type: 'testProvider' }
+  /** One synthetic tool request, stage by stage: capability, request, response, tool call, arguments, execution (#144). */
+  | { type: 'testToolCalling' }
   | { type: 'providerStatus'; force?: boolean }
   | { type: 'listLocalModels'; baseUrl: string }
+  /** The background worker's build (#144), compared by the panel with its own. */
+  | { type: 'getBuildInfo' }
+  /** Read-only browser self-test on the given tab (#144); never the agent's working tab by default. */
+  | { type: 'browserSelfTest'; tabId?: number }
+  /** Diagnostics export, allow-listed and redacted (#144). */
+  | { type: 'exportDiagnostics' }
   | { type: 'googleStatus' }
   | { type: 'googleSetClientId'; clientId: string }
   | { type: 'googleConnect'; browse?: boolean }
@@ -229,6 +241,10 @@ export type UiRequest =
   | { type: 'orchPromptRollback'; scope: string }
   /* Project setup wizard (#29, #66): read-only plan of the session tabs a draft would open once saved and linked. */
   | { type: 'wizardTabsPreview'; draft: ProjectDraft; loopId?: string }
+  /* Registry backup and restore (#44 G6): owner-confirmed local file only; restore is planned, then applied on confirmation. */
+  | { type: 'orchBackupExport'; confirmed: boolean }
+  | { type: 'orchBackupPreview'; json: string }
+  | { type: 'orchBackupRestore'; json: string; confirmed: boolean; stateToken: string }
   // Project memory (M9, #10).
   | MemoryRequest;
 
@@ -258,8 +274,12 @@ export interface UiResponseMap extends MemoryResponseMap {
   getProvider: ProviderConfigView;
   updateProvider: ProviderConfigView;
   testProvider: ProviderTestResult;
+  testToolCalling: ToolDiagnosticReport;
   providerStatus: ProviderStatusView;
   listLocalModels: LocalModelList;
+  getBuildInfo: BuildInfo;
+  browserSelfTest: SelfTestResult;
+  exportDiagnostics: DiagnosticsFile;
   googleStatus: GoogleAuthStatus;
   googleSetClientId: GoogleAuthStatus;
   googleConnect: GoogleAuthStatus;
@@ -373,6 +393,9 @@ export interface UiResponseMap extends MemoryResponseMap {
   orchPromptActivate: PromptActivation;
   orchPromptRollback: PromptActivation;
   wizardTabsPreview: WizardTabsPreview;
+  orchBackupExport: RegistryBackupFile;
+  orchBackupPreview: RestorePlan;
+  orchBackupRestore: RestoreResult;
   crmView: CrmView;
   crmConfigure: CrmView;
   crmImport: { view: CrmView; added: number; kept: number; issues: QueueImportIssue[] };
@@ -515,7 +538,14 @@ export interface PerformResult {
   changes?: PageChangeSummary;
 }
 
-export interface PageInfo { url: string; title: string; readyState: DocumentReadyState; documentId: string }
+export interface PageInfo {
+  url: string;
+  title: string;
+  readyState: DocumentReadyState;
+  documentId: string;
+  /** In a ping reply: the commit of the content script's build (#144), so a script from another build is replaced. */
+  build?: string;
+}
 
 export type ContentRequest =
   | { channel: 'bia'; type: 'ping' }
@@ -528,7 +558,7 @@ export type ContentRequest =
   | { channel: 'bia'; type: 'hitTest'; x: number; y: number; expect: ClickAtAction['expect'] }
   | { channel: 'bia'; type: 'perform'; action: PageAction; timeoutMs: number }
   | { channel: 'bia'; type: 'extractText'; target?: ElementTarget; maxLength?: number }
-  | { channel: 'bia'; type: 'inspect'; include: InspectPart[]; maxLinks: number; maxTextLength: number }
+  | { channel: 'bia'; type: 'inspect'; include: InspectPart[]; maxLinks: number; maxTextLength: number; mainOnly?: boolean }
   | { channel: 'bia'; type: 'waitFor'; condition: WaitCondition; timeoutMs: number }
   | { channel: 'bia'; type: 'chatInspect'; platform: ChatPlatformId }
   | { channel: 'bia'; type: 'chatInsert'; platform: ChatPlatformId; text: string }

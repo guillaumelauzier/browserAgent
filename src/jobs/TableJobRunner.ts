@@ -261,7 +261,7 @@ export class TableJobRunner {
         await this.save(job);
         if (cur.taskId) {
           const task = await this.d.tasks.get(cur.taskId).catch(() => undefined);
-          if (task && !['completed', 'failed', 'stopped'].includes(task.status)) await this.d.tasks.stop(cur.taskId);
+          if (task && !['completed', 'failed', 'stopped', 'safety_violation'].includes(task.status)) await this.d.tasks.stop(cur.taskId);
         }
         job.rows[cur.row] = { outcome: 'pending', note: 'job stopped' };
         await this.writeStatus(job, cur.row, 'stopped').catch(() => undefined);
@@ -574,6 +574,7 @@ export class TableJobRunner {
         await this.finishRow(job, row, task.variables, false);
         break;
       case 'failed':
+      case 'safety_violation':
         await this.failRow(job, row, task.error ?? 'The agent failed.');
         break;
       case 'stopped':

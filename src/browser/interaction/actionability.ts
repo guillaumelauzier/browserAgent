@@ -22,7 +22,7 @@ function describeShort(el: Element): string {
  * Returns the point a pointer would hit.
  */
 export function assertActionable(el: Element, opts: { checkOcclusion?: boolean } = {}): Point {
-  if (!el.isConnected) throw new AgentError('STALE_REF', 'Element is no longer attached to the page.');
+  if (!el.isConnected) throw new AgentError('STALE_REF', 'The element was removed from the page.', false, { reason: 'detached' });
   if (isDisabled(el)) throw new AgentError('TARGET_NOT_INTERACTABLE', `${describeShort(el)} is disabled.`, true);
   const point = scrollIntoViewAndGetPoint(el);
   if (!isVisible(el)) throw new AgentError('TARGET_NOT_INTERACTABLE', `${describeShort(el)} is not visible.`, true);

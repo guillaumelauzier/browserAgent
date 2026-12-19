@@ -3,6 +3,7 @@ import type { AgentLogEntry } from '../../../agent/types';
 import type { ShownLook } from '../../../vision/LookStore';
 import { request } from '../../api/client';
 import { formatTime } from '../format';
+import { Badge } from '../primitives';
 
 const KIND_LABEL: Partial<Record<AgentLogEntry['kind'], string>> = { action: 'Action', user: 'You', error: 'Error', plan: 'Plan', summary: 'Summary' };
 
@@ -36,6 +37,11 @@ export function TaskLog({ entries, taskId }: { entries: AgentLogEntry[]; taskId?
               </span>
             )}
             {e.stepKey && <span className="log-step">{e.stepKey}</span>}
+            {e.outcome && !e.outcome.success && e.outcome.errorCode && (
+              <span data-testid="log-error-code">
+                <Badge tone={e.outcome.errorCode === 'POLICY_BLOCKED' || e.outcome.errorCode === 'APPROVAL_REJECTED' ? 'warning' : 'danger'}>{e.outcome.errorCode}</Badge>
+              </span>
+            )}
           </div>
           <div className="log-text">{e.text}</div>
           {taskId && i === lastLook && <LastLook taskId={taskId} />}
