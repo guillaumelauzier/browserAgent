@@ -115,6 +115,11 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
       return d.orchestrator.stop(req.id);
     case 'answerTask':
       return d.orchestrator.answer(req.id, req.text);
+    case 'delegationView':
+      return d.orchestrator.delegationView(req.id);
+    case 'delegationResolveUncertain':
+      if (req.decision !== 'continue' && req.decision !== 'stop') throw new AgentError('INVALID_ACTION', 'decision must be "continue" or "stop".', false);
+      return d.orchestrator.resolveDelegationUncertain(req.id, req.seq, req.decision);
     case 'listTasks':
       return d.orchestrator.list(req.limit);
     case 'getTask':

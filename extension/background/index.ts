@@ -13,7 +13,9 @@ import { EventHub } from '../../src/background/EventHub';
 import { routeRequest } from '../../src/background/router';
 import { ApprovalManager } from '../../src/security/approval/ApprovalManager';
 import { BrowserSourceReader, chromePageStatus, SourceVerifier } from '../../src/research/SourceVerifier';
-import { IndexedDbAuditLog } from '../../src/security/audit/AuditLog';
+import { IndexedDbAuditLog, redactUrlsInText } from '../../src/security/audit/AuditLog';
+import { DelegationService } from '../../src/agent/multi/DelegationService';
+import { IndexedDbDelegationLogStore, openDelegationDatabase } from '../../src/agent/multi/durableLog';
 import { openDatabase } from '../../src/storage/indexeddb/db';
 import { SettingsStore, chromeLocalArea } from '../../src/storage/settings/SettingsStore';
 import { createLogger } from '../../src/shared/logging/logger';
@@ -181,6 +183,20 @@ const orchestrator = new ExecutionOrchestrator({
   // The agent waits while a workflow run holds the browser (its own steps excepted).
   browserBusy: () => workflowRunner.activeLabel(),
   memory: new TaskMemory({ store: memoryStore, getSettings: () => settings.get() }),
+  // M10 gate 4: used only by tasks started with agent.delegation.enabled; its own database, opened on first use.
+  delegation: new DelegationService({
+    store: () => {
+      let db: Promise<IDBDatabase> | null = null;
+      return new IndexedDbDelegationLogStore(() => (db ??= openDelegationDatabase().catch((e: unknown) => {
+        db = null;
+        throw e;
+      })));
+    },
+    now: () => Date.now(),
+    audit: (entry) => audit.append(entry),
+    memory: memoryStore,
+    redact: redactUrlsInText,
+  }),
 });
 
 /* ---------------- Reusable workflows (Milestone 5) ---------------- */

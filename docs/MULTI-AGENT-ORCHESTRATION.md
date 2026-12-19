@@ -1,6 +1,6 @@
 # Multi-agent orchestration (M10, design)
 
-Status: **accepted design (ADR-014) with an executable contract model, durable delegation records, and classified child outcomes with provenance; not yet wired into the runtime.** Issue #11. Nothing here is wired into the extension runtime: the background worker, side panel, research loop and workflow engine are unchanged. The typed contracts, the ADR-014 defaults, a deterministic in-memory simulation and its durable write-ahead log live in `src/agent/multi/` and are covered by `tests/unit/multi-agent-orchestration.test.ts`, `tests/unit/multi-agent-durable-delegation.test.ts` and `tests/unit/multi-agent-child-outcomes.test.ts`. Rollout needs the gates in [Rollout gates](#rollout-gates). Gates 1 (ADR-014), 2 (durable records and restart reconciliation) and 3 (M8 classification of child failures, M9 provenance for child results) are done for the contract model.
+Status: **accepted design (ADR-014) with an executable contract model, durable delegation records, classified child outcomes with provenance, and runtime wiring behind an experimental setting that is off by default.** Issue #11. The typed contracts, the ADR-014 defaults, a deterministic in-memory simulation and its durable write-ahead log live in `src/agent/multi/` and are covered by `tests/unit/multi-agent-orchestration.test.ts`, `tests/unit/multi-agent-durable-delegation.test.ts` and `tests/unit/multi-agent-child-outcomes.test.ts`. Gate 4 wires them into the task orchestrator through `src/agent/multi/DelegationService.ts` when `agent.delegation.enabled` is literally `true` ([Runtime wiring](#runtime-wiring-gate-4)); with the setting off, behaviour is unchanged and the delegation database is never opened. Rollout needs the gates in [Rollout gates](#rollout-gates). Gates 1 (ADR-014), 2 (durable records and restart reconciliation), 3 (M8 classification of child failures, M9 provenance for child results) and 4 (runtime enforcement) are done; gates 5 (UI) and 6 (fault-injection and E2E suites) remain.
 
 Read with [architecture](ARCHITECTURE.md), [AI architecture](AI-ARCHITECTURE.md), [security](SECURITY.md), [workflows](WORKFLOWS.md), [research orchestration](RESEARCH-ORCHESTRATION.md) and the [M7 integration contract](M7-INTEGRATION-CONTRACT.md).
 
@@ -181,6 +181,41 @@ Every command is validated by deterministic code, never by a model. The simulati
   - Every result's provenance matches its child, role, task, parent and tree and says `verified: false`.
   - A verified result has sufficient current evidence observed after the report, and a promoted result is verified.
 
+## Runtime wiring (gate 4)
+
+`src/agent/multi/DelegationService.ts` (policy, durable log, audit) and `src/agent/orchestrator/delegationRuntime.ts` (task-record glue), called through thin hooks in `src/agent/orchestrator/ExecutionOrchestrator.ts`; wired in `extension/background/index.ts`.
+
+**Setting.** `Settings.agent.delegation.enabled`, off unless literally `true` (`SettingsStore.sanitize` drops anything else). Since gate 5 it is a Settings toggle (Agent limits → "Delegate to helper agents (experimental)"); the background `updateSettings` request sets it too. With it off, or with no service wired, no `delegate_task` tool is offered, no task gets a delegation record and the delegation database is never opened (the service opens its store on first use only).
+
+**Coordinator.** A task started (`startTask`) while the setting is on is a coordinator (`TaskRecord.delegation.role = 'coordinator'`; table-job and workflow tasks never are). In act steps it is offered `delegate_task { role: reader | writer, instruction, required? }`. The model chooses only the role, the instruction and `required`; the label, grant, budget, limits, lease TTLs and priorities are code-owned. ADR-014 D1 holds at runtime: a coordinator's own page changes are refused before execution (`NOT_GRANTED`, "use delegate_task with a writer helper"), before and after its tree starts.
+
+**Delegation.** The tree starts at the first delegation (`createRoot`, root grant `adr014RootGrant(scopeForTask(task))`: the task's tabs and allowed sites, read and page-write tools, never `spend`; root budget = what is left of the task's run limits). Each `delegate_task` becomes a `delegate` command persisted through `DurableDelegation` before anything starts:
+- Grant: the role's grant on the coordinator's working tab only, no resources, no further delegation. `checkDelegatedGrant`, the role narrowing, D3 limits and the exclusive-holder rule run unchanged in the model.
+- Budget: `DELEGATED_CHILD_BUDGET` (20 actions, 40 model calls, 10 minutes) reserved from the coordinator's ledger; more than is left is refused (`BUDGET_EXCEEDED`) and nothing starts.
+- Task label: always assigned, `<step>.<role>.<FNV-1a of the normalized instruction>`, so the same work is never held by two live helpers and is not delegated again after a denied or uncertain outcome (`NOT_RETRYABLE`).
+- A refusal is returned to the model as a note and logged; nothing starts.
+
+**Helpers.** A helper is an ordinary orchestrator task (`delegation.parentTaskId`): it interprets, plans, decides and acts through the same controller, policy, approvals, verification and recovery. Its execution mode is its grant's (a writer is at most `supervised`, so its plan always waits for the user's approval). The coordinator pauses while its helper runs (one task runs at a time) and resumes when the helper ends; `resume` of a waiting coordinator is refused. Before each action of any agent in a tree, `beforeAction` records it as an `act` command charged to its ledger (1 action); a page change first acquires or renews the agent's lease on `tab:<id>` (D4: 60 s) and presents its fence. A refused action is logged as `REFUSED (<code>)` and never reaches the browser. A helper's model calls and active time are enforced per task against its reserved budget; when one is used up the helper fails (it cannot be raised mid-run).
+
+**Helper failures.** A helper does not ask the user about a classified failure: a possible effect, a policy or approval denial, a permission or budget failure, or recovery running out ends it with the M8 classification from `RecoverySupervisor` (other errors are classified by `classifyHelperError` with the same taxonomy). The coordinator reports it with `fail { failure }` and applies D2: `retry` relaunches the helper within its budget; `uncertain` puts the decision to the user on the coordinator (below) with the tab held at its fence; `denied`/`role_policy` either fail the coordinator (required reader) or ask the user on it. A helper the user stops is cancelled in the tree; stopping a coordinator cancels its subtree and stops its helper tasks.
+
+**Results and memory.** A completed helper reports its summary and remembered values as a result (`report`, an M9 hypothesis with provenance). The coordinator verifies it with `task_outcome` evidence only when every step of the helper passed the result verifier (no step accepted "on the model's evidence only"), then promotes it. Only a promoted result enters the coordinator's context: as `helper_<label>` in VALUES (the untrusted block); the history line names the label only. Helpers' own outcomes are not recorded to memory. When `memory.enabled` is on, a promoted result is also written to the coordinator's site project with its provenance and tag `delegated-result`, as an unverified hypothesis with a 30-day TTL (the M9 trust rule: only the user verifies memory).
+
+**Restart and uncertain commands.** On worker start, `recover()` first reconciles the log of every unfinished tree (`DurableDelegation.open` → `reconcileLog`), then pauses interrupted tasks as before. Each uncertain command is put to the user on the root task as a question (`pending.uncertainSeq`); the tasks it touched stay paused (`resume` is refused with "Needs your decision") and its resources stay quarantined, even after their leases expire. The user answers "continue" or "stop" (or the background route `delegationResolveUncertain { id, seq, decision }`); agents whose task has ended or never started are then cancelled, and the root stays paused until resumed. A log that cannot be saved pauses the task; the tree is reopened, and so reconciled, on next use. `delegationView { id }` returns the tree (agents, grants, remaining budgets, leases, uncertain records, quarantine) for gate 5.
+
+**Audit.** Every applied command is followed by `checkInvariants`; violations are written to the audit log as `actionType: 'delegation'`, `errorCode: 'DELEGATION_INVARIANT'`, redacted with `redactUrlsInText`, and do not stop the user's work. Delegations (applied or refused), uncertain records found on restart and the user's decisions are audited too.
+
+## Side panel (gate 5)
+
+`src/ui/components/agent/DelegationTree.tsx`, shown by `src/ui/pages/AgentPage.tsx` in a "Delegation" card for any task that carries `delegation` (a coordinator or one of its helpers); the Settings toggle is in `src/ui/pages/SettingsPage.tsx`.
+
+- **Toggle.** Off by default, with an explanation of what changes (coordinator, helpers with narrower permissions, one tab, `DELEGATED_CHILD_BUDGET`, same site rules and approvals, writer plans always approved by the user). With it off, tasks carry no `delegation`, `delegationView` returns null and no card is rendered.
+- **Tree.** Fed by `delegationView`, reloaded whenever a task of the tree changes. Helpers are nested under their parent. Each agent shows its role, status (and its task's status when it differs), its task's goal, the work label, its grant (effects, execution mode, tabs, sites, delegation limits, tools), its budget per dimension as used / granted / left (and what is reserved for unfinished helpers), and the tab leases it holds with fence and expiry on the tree's clock, plus resources held until an uncertain command is decided. The view gained `granted`, `spent` (ledger, own plus finished subtree) and `reserved` per agent, additively. Because the ledger charges actions only (gate 4), a helper's model calls and active time come from its own task's counters (the larger of ledger and task is shown as used).
+- **Stop subtree.** Every live helper has a Stop button (`aria-label` "Stop <role> helper and its helpers"); it uses the existing `stopTask` route with the agent id (agent ids are task ids), so the runtime's own cascade runs: the helper is cancelled in the tree with its subtree, its helpers are stopped, and the coordinator asks the user whether to continue without its result. The root is stopped with the task's own Stop. No new background route was needed.
+- **Uncertain commands.** Each unresolved record is shown above the tree with what is uncertain (its redacted message, the command type, the resources held) and Continue / Stop buttons that call `delegationResolveUncertain { id, seq, decision }` (the existing question on the root task still works too).
+- **Results awaiting verification.** The runtime does not expose a user verify/reject step for helper results: the coordinator verifies a result from the helper's own result verification, and only promoted results reach it. With `memory.enabled`, promoted results are kept as unverified hypotheses that the user verifies or rejects in Settings → Project memory (tag `delegated-result`); the card says so.
+- **Privacy and accessibility.** Reasons, goals, domains and uncertain messages are passed through `redactUrlsInText` (the audit and timeline helper: credentials and token parameters) and `redactPrivate` (private conversation and Drive/Docs URLs and ids) before display. Buttons are native and labelled; the tree is nested labelled lists; a polite live region announces agent statuses and how many decisions are needed.
+
 ## Evaluation and fault injection
 
 `tests/unit/multi-agent-orchestration.test.ts` (synthetic fixtures only):
@@ -224,7 +259,23 @@ Every command is validated by deterministic code, never by a model. The simulati
 | Oracle | forged provenance, unverified promotion, wrong disposition and re-delegated denial detected |
 | Fault injection | 5 seeds × 300 random commands with classified failures, reports, verification, promotion and rejection; invariants after every step; refused commands side-effect free; replay equal; every disposition and the gate 3 refusals exercised |
 
-Before rollout, the same oracle must run against the real orchestrator with mock browser and provider fixtures.
+`tests/integration/delegation-runtime.test.ts` (gate 4; real `ExecutionOrchestrator`, mock provider and tabs, fake-indexeddb; the oracle is run on the durable log after each scenario):
+
+| Case | Evidence |
+|---|---|
+| Setting off | no `delegate_task` in any model request, no delegation record, store factory never called (also with no service wired) |
+| Delegate → reader completes → promote | helper task on the coordinator's tab with a code label; result verified and promoted; only then in the coordinator's VALUES; provenance; audit entry; no invariant violation |
+| Memory | promoted result written with provenance and tag only when `memory.enabled`; never with a status |
+| Unverified result | a helper step accepted on its own word: result not promoted, not in the coordinator's context |
+| Coordinator writes / writer helper | coordinator click refused (`NOT_GRANTED`); writer runs `supervised` (plan approval); its click is logged with `tab:1` fence 1; lease released at the end; coordinator `resume` refused while waiting |
+| Budget exhaustion | delegation larger than the ledger refused (`BUDGET_EXCEEDED`), nothing starts, audited |
+| Failure per class | policy → `denied`, user asked, same work refused `NOT_RETRYABLE`; timeout of a click → `uncertain`, tab quarantined until "stop", never retried; transient → `retry` and completes; unexpected error of a required reader fails the coordinator, of an optional one asks the user |
+| Stop | stopping the coordinator cancels the helper task and the subtree |
+| Lease conflict | a second writer cannot write a tab another holds (`LEASE_CONFLICT`); a coordinator cannot write; reads need no lease |
+| Restart mid-delegation | delegate interrupted before its outcome was saved: reconciled as uncertain on restart, root asks, "stop" cancels the phantom helper, nothing re-delegated automatically |
+| Restart mid-write | writer's click logged but not settled: click never dispatched; helper paused, tab held past lease expiry (`UNCERTAIN_PENDING`), helper resume refused until "continue"; then the next write gets fence 2 |
+
+`tests/unit/delegation-runtime-policy.test.ts`: the setting is on only for literal `true`; `delegate_task` is offered only to coordinators in act steps and accepts only `reader`/`writer` (budgets or other fields from the model are ignored); labels; helper error classification; `checkInvariants` violations reach the audit log redacted. `tests/e2e/delegation.spec.ts` (real extension, mock model server): off by default the tool is not offered; on, a coordinator delegates to one reader helper end to end, the verified result is promoted, kept in memory as a hypothesis, and the tree view shows both agents completed with no leases or uncertain records. Gate 5 adds: off, the Settings toggle is unchecked and the task page has no tree; the toggle turns delegation on, a coordinator delegates to a reader helper that waits for the user, the panel's tree shows both agents with the reader's grant, budget (of 20 actions, 40 model calls, 10 minutes) and leases, the root has no subtree Stop, and the reader's Stop cancels it in the tree (the coordinator then asks the user); turning the toggle off clears the setting. `tests/unit/delegation-tree.test.tsx` (jsdom): nesting, grant, budget used/left (ledger and helper task counters, never negative), lease fence and expiry, live region, Stop only on live helpers and by agent id, uncertain Continue/Stop through the route with redacted text, nothing rendered when the route returns null, reload when a tree task changes, and refusals reported.
 
 ## Dependencies on other milestones
 
@@ -233,20 +284,20 @@ Before rollout, the same oracle must run against the real orchestrator with mock
 | M5 (#4, #18–#20) | Durable checkpoints and uncertain-step reconciliation for each agent; per-task tab ownership and budgets; workflow `allowedDomains` | Partly delivered (engine 5.1, #18–#20); workflow-level budgets and per-domain profiles open |
 | M7 (#8, #21–#23, #28–#44) | Stable opaque agent ids, conversation leases, fair scheduling and ambiguous-send reconciliation (#36/#39); researcher roles must map onto this lease and grant model rather than fork it | Initial loop delivered; expanded contract open |
 | M8 (#9) | Deterministic failure taxonomy that decides when a child is `failed` versus retried; reliable usage reporting for model-call/token budgets | Taxonomy used by gate 3 (`FAILURE_CLASSES`, `recoveryTierOf` exported additively); usage reporting open |
-| M9 (#10) | Verified versus hypothetical records so child results are stored with provenance; isolation so one tree cannot read another's memory | Record, provenance and verification rules reused by gate 3; persisting promoted results to the memory store is gate 4 |
+| M9 (#10) | Verified versus hypothetical records so child results are stored with provenance; isolation so one tree cannot read another's memory | Record, provenance and verification rules reused by gate 3; gate 4 writes promoted results to the memory store (as hypotheses, only with `memory.enabled`) |
 
 ## Rollout gates
 
 1. [ADR-014](ARCHITECTURE-DECISIONS.md#adr-014--specialized-agent-delegation-m10) accepted by the owner, with decisions D1–D6 (roles, failure policies, delegation limits, lease TTLs, priority source, budget dimensions) recorded in #11. Status: Accepted (2026-12-19, defaults as written).
 2. M5 checkpoints extended to delegation records; restart reconciliation tests (crash after delegate, after lease, during write) pass. Status: done for the contract model (durable log and reconciliation in `src/agent/multi/`); the runtime must persist through the same module when wired in gate 4.
 3. M8 taxonomy wired into `fail` decisions; M9 provenance for child results. Status: done for the contract model (`src/agent/multi/childOutcomes.ts` and the simulation's `fail { failure }`, `report`, `verifyResult`, `rejectResult` and `promote` commands, with invariants). The runtime must report every child failure with its M8 classification, and only promoted results may enter the parent's reasoning as facts, when wired in gate 4.
-4. Runtime enforcement reuses `checkDelegatedGrant`, the budget ledger and the lease table unchanged, with `checkInvariants` in tests and audit.
-5. UI shows the delegation tree, each agent's grant, budget and leases, and lets the user stop any subtree.
+4. Runtime enforcement reuses `checkDelegatedGrant`, the budget ledger and the lease table unchanged, with `checkInvariants` in tests and audit. Status: done behind `agent.delegation.enabled` (default off); see [Runtime wiring](#runtime-wiring-gate-4).
+5. UI shows the delegation tree, each agent's grant, budget and leases, and lets the user stop any subtree. Status: done (Settings toggle, tree, subtree Stop, uncertain Continue/Stop); see [Side panel](#side-panel-gate-5).
 6. Fault-injection and E2E suites with mock providers pass; live use stays behind existing consent and approval; no claim of live certification without owner-authorized runs.
 
 ## Known limitations
 
-- Contract model only: durable records and restart reconciliation exist but are not called by the background worker; no browser or provider calls, no UI. Roles are not stored with the log, so a role or TTL change between versions makes replay throw (detected, not silently reinterpreted).
+- Roles are not stored with the log (the runtime re-derives them from the `createRoot` grant), so a role or TTL change between versions makes replay throw (detected, not silently reinterpreted; the tree's tasks then pause on the storage error).
 - Single-process clock; distributed leases are out of scope (the extension is one worker).
 - Token and money budgets are not modelled.
 - Arbitration priority comes from the role when the role defines one (all ADR-014 roles do); custom roles without `priority` still use the request's value.
@@ -256,3 +307,16 @@ Before rollout, the same oracle must run against the real orchestrator with mock
   - `NOT_RETRYABLE` is scoped to the same parent and task label; new work the user starts is not blocked.
   - An interrupted `fail` report is abandoned like any internal command. The child is paused by `restart`, and its own M5 checkpoint reconciles the uncertain step.
   - Promoted results are not yet written to the M9 store.
+- Gate 4 limitations:
+  - Experimental and off by default; the panel toggle and tree view landed in gate 5.
+  - Helpers run one at a time on the coordinator's working tab; the coordinator waits. Only `reader` and `writer` are delegated: `researcher` waits for conversation leases (#36), and sub-coordinators are not offered.
+  - The ledger charges browser actions; a helper's model calls and active time are enforced per task against its reservation, not charged to the ledger, and the coordinator's own model calls are limited by its run limits as before.
+  - Leases cover tabs only (`resources` is empty); `sheet:` leases need the Sheets writer to name its range.
+  - A helper's instruction is model output that becomes its goal; it cannot widen the helper's grant, and a writer helper's plan always needs the user's approval (THREAT-MODEL T9).
+  - The coordinator verifies a result from the helper's own result verification (`task_outcome`), not by re-reading the page.
+  - An interrupted `act` whose outcome was saved is reconciled by the helper task's own M5 checkpoint (`inFlight`), not by the delegation log.
+- Gate 5 limitations:
+  - The tree reloads on task events; lease expiry is shown against the tree's clock when it was loaded, not counted down live.
+  - The panel switches to a newly started helper task (existing behaviour for new live tasks); the tree is shown on helpers too, so the coordinator stays reachable from History.
+  - No user verify/reject step for helper results before promotion (the runtime verifies them); memory hypotheses are verified in Settings → Project memory.
+  - A helper's active time comes from its task record, which adds a run's time when the run ends, so it lags while the helper runs.
