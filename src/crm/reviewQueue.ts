@@ -57,6 +57,12 @@ export interface QueueImportResult {
   added: number;
   kept: number;
   issues: QueueImportIssue[];
+  /**
+   * Contacts whose ID changed at this import (old ID → new ID), for example
+   * a row that gained a CRM ID (`li:<slug>` → `crm:<id>`). What is kept
+   * under the old ID must move to the new one (#76, P4).
+   */
+  remap: Map<string, string>;
 }
 
 export const MAX_QUEUE_ITEMS = 5_000;
@@ -74,6 +80,7 @@ export function importReviewQueue(rows: SheetCell[][], cols: QueueColumns, exist
   const issues: QueueImportIssue[] = [];
   let added = 0;
   let kept = 0;
+  const remap = new Map<string, string>();
   rows.forEach((cells, i) => {
     const row = opts.firstRow + i;
     if (cells.every((c) => !c.value.trim() && !c.link)) return;
@@ -98,6 +105,7 @@ export function importReviewQueue(rows: SheetCell[][], cols: QueueColumns, exist
     const base: ReviewItem = prev
       ? { ...prev, id, displayName, rowHint: row }
       : { id, displayName, rowHint: row, status: 'pending', attempts: 0, updatedAt: opts.now };
+    if (prev && prev.id !== id) remap.set(prev.id, id);
     if (prev) kept++;
     else added++;
     const item: ReviewItem = { ...base };
@@ -112,7 +120,7 @@ export function importReviewQueue(rows: SheetCell[][], cols: QueueColumns, exist
     }
     items.push(item);
   });
-  return { items, added, kept, issues };
+  return { items, added, kept, issues, remap };
 }
 
 const isoDay = (now: number) => new Date(now).toISOString().slice(0, 10);

@@ -7,6 +7,7 @@
 import { describe, expect, it } from 'vitest';
 import { routeCrm, type CrmDeps } from '../../src/background/crmRoutes';
 import type { FieldApproval } from '../../src/crm/plan';
+import { redactCrmError } from '../../src/crm/redact';
 import { CrmService } from '../../src/crm/service';
 import { CrmStore, memoryArea } from '../../src/crm/store';
 import type { SyncJob } from '../../src/crm/sync';
@@ -20,8 +21,20 @@ const URL = `https://docs.google.com/spreadsheets/d/${SPREADSHEET_ID}/edit#gid=7
 const SCHEMA = { headerRow: 1, columns: { crmId: 'CRM ID', name: 'Name', profileUrl: 'LinkedIn', email: 'Business email', phone: 'Business phone', website: 'Website', reviewStatus: 'Review status', lastVerified: 'Last verified', source: 'Source' } };
 const sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms));
 
-function setup() {
+/**
+ * `failSetAfterWrite`: every local storage write fails after the first sheet
+ * write (a full quota, say), with this message, until `stopFailing()`.
+ * `sheetsEndpoint`: the endpoint the service is built with (guard tests).
+ */
+function setup(opts: { failSetAfterWrite?: string; sheetsEndpoint?: string } = {}) {
   const sheet = syntheticCrm();
+  const area = memoryArea();
+  let failSet = false;
+  const realSet = area.set;
+  area.set = async (items) => {
+    if (failSet) throw new Error(opts.failSetAfterWrite ?? 'storage write failed');
+    return realSet(items);
+  };
   // Writes wait for the test to open the gate, so a run can be observed mid-batch.
   let open: () => void = () => undefined;
   let gate = new Promise<void>((r) => (open = r));
@@ -30,12 +43,13 @@ function setup() {
     readRows: (a, b, c) => sheet.readRows(a, b, c),
     writeValues: async (cells: readonly CellValueWrite[]) => {
       await gate;
-      return sheet.writeValues(cells);
+      await sheet.writeValues(cells);
+      if (opts.failSetAfterWrite !== undefined) failSet = true;
     },
     format: (r) => sheet.format(r),
   };
   let n = 0;
-  const service = new CrmService({ store: new CrmStore(memoryArea()), transport: () => gated, now: () => NOW, newId: () => `id${++n}` });
+  const service = new CrmService({ store: new CrmStore(area), transport: () => gated, now: () => NOW, newId: () => `id${++n}`, ...(opts.sheetsEndpoint !== undefined && { sheetsEndpoint: opts.sheetsEndpoint }) });
   const ranges: string[] = [];
   const sheets: CrmDeps['sheets'] = {
     getSpreadsheet: async (id) => ({ spreadsheetId: id, title: 'Synthetic CRM', sheets: [{ sheetId: 7, title: 'Contacts', index: 0, rowCount: 1000, columnCount: 15 }] }),
@@ -47,7 +61,8 @@ function setup() {
   };
   const deps: CrmDeps = { service, sheets, tick: () => sleep(1) };
   const call = <T extends UiRequest>(req: T) => routeCrm(req as Extract<UiRequest, { type: `crm${string}` }>, deps);
-  return { sheet, service, ranges, call, release: () => open(), reset: () => (gate = new Promise<void>((r) => (open = r))) };
+  const redacted = <T extends UiRequest>(req: T) => call(req).catch((e: unknown) => Promise.reject(redactCrmError(e)));
+  return { sheet, service, ranges, call, redacted, area, release: () => open(), reset: () => (gate = new Promise<void>((r) => (open = r))), stopFailing: () => (failSet = false) };
 }
 
 async function ready(t: ReturnType<typeof setup>): Promise<SyncJob> {
@@ -149,5 +164,103 @@ describe('worksheet selection validates the mapping (#76, requirement 3)', () =>
     expect((await t.service.view()).config.sheet).toBeUndefined();
     const v = await t.call({ type: 'crmConfigure', sheet: { url: URL, sheetId: 7 }, schema: SCHEMA });
     expect(v).toMatchObject({ config: { sheet: { sheetTitle: 'Contacts', spreadsheetTitle: 'Synthetic CRM' }, schema: SCHEMA } });
+  });
+});
+
+describe('a background run that throws (#76, audit P1/P2)', () => {
+  it('settles the job as paused (no write in flight); Pause, Resume and Cancel work again', async () => {
+    const t = setup({ failSetAfterWrite: 'storage write failed' });
+    const job = await ready(t);
+    await t.call({ type: 'crmApprove', jobId: job.id, approvals: approveAll(job), formatting: false });
+    t.release();
+    const r = await settle(t, job.id);
+    t.stopFailing();
+    expect(r.error).toBe('storage write failed');
+    // The batch's write was verified before storage failed: nothing is in flight.
+    expect(r.job.status).toBe('paused');
+    expect(r.job.pauseRequested).toBeUndefined();
+    const cancelled = (await t.call({ type: 'crmCancel', jobId: job.id })) as SyncJob;
+    expect(cancelled.status).toBe('cancelled');
+  });
+
+  it('settles the job as needing reconciliation when a write intent is still open', async () => {
+    const t = setup();
+    const job = await ready(t);
+    // Storage fails when the write intent is persisted: a write may be in flight from here on.
+    const set = t.area.set;
+    t.area.set = async (items) => {
+      if (JSON.stringify(items).includes('"kind":"values","status":"pending"')) throw new Error('storage write failed');
+      return set(items);
+    };
+    // The run fails before it is seen running, so the approval itself reports the error.
+    await expect(t.call({ type: 'crmApprove', jobId: job.id, approvals: approveAll(job), formatting: false })).rejects.toThrow('storage write failed');
+    t.release();
+    const r = await settle(t, job.id);
+    expect(r.error).toBe('storage write failed');
+    expect(r.job.status).toBe('needs_reconciliation');
+    await expect(t.call({ type: 'crmResume', jobId: job.id })).rejects.toThrow(/Reconcile the uncertain write first/);
+  });
+
+  it('Pause frees a job left "running" with no active run (resume and cancel then work)', async () => {
+    const t = setup();
+    const job = await ready(t);
+    await t.call({ type: 'crmApprove', jobId: job.id, approvals: approveAll(job), formatting: false });
+    t.release();
+    await settle(t, job.id);
+    // A job stored as running with no run behind it (as left by a run that died mid-way).
+    const stuck = (await t.call({ type: 'crmPreview' })) as SyncJob;
+    const store = (t.service as unknown as { d: { store: CrmStore } }).d.store;
+    await store.putJob({ ...stuck, status: 'running', approvals: approveAll(stuck) });
+    const paused = (await t.call({ type: 'crmPause', jobId: stuck.id })) as SyncJob;
+    expect(paused.status).toBe('paused');
+    expect(paused.pauseRequested).toBeUndefined();
+    expect(((await t.call({ type: 'crmCancel', jobId: stuck.id })) as SyncJob).status).toBe('cancelled');
+  });
+
+  it('crmJobStatus reports the error redacted: no email, profile link or spreadsheet ID', async () => {
+    const t = setup({ failSetAfterWrite: `failed for synthetic.person@example.test https://www.linkedin.com/in/ada-example ${URL}` });
+    const job = await ready(t);
+    await t.redacted({ type: 'crmApprove', jobId: job.id, approvals: approveAll(job), formatting: false });
+    t.release();
+    const r = await settle(t, job.id);
+    t.stopFailing();
+    expect(r.error).toBeDefined();
+    expect(r.error).not.toMatch(/example\.test|linkedin|SYNTHETICcrm/);
+    expect(r.error).toContain('[email]');
+    expect(r.error).toContain('[profile]');
+  });
+});
+
+describe('one sync at a time (#76, audit P6)', () => {
+  it('refuses a new preview and another approval while a sync runs; allowed again once it ends', async () => {
+    const t = setup();
+    const job = await ready(t);
+    await t.call({ type: 'crmApprove', jobId: job.id, approvals: approveAll(job), formatting: false });
+    await expect(t.call({ type: 'crmPreview' })).rejects.toThrow(/A sync is running. Pause it first, then preview again/);
+    await expect(t.call({ type: 'crmApprove', jobId: job.id, approvals: [], formatting: false })).rejects.toThrow(/A sync is running/);
+    expect((await t.service.view()).jobs).toHaveLength(1);
+    t.release();
+    expect((await settle(t, job.id)).job.status).toBe('completed');
+    expect(((await t.call({ type: 'crmPreview' })) as SyncJob).status).toBe('awaiting_approval');
+  });
+
+  it('refuses "Delete all CRM data" while a sync runs (the run would store its job back and keep writing)', async () => {
+    const t = setup();
+    const job = await ready(t);
+    await t.call({ type: 'crmApprove', jobId: job.id, approvals: approveAll(job), formatting: false });
+    await expect(t.call({ type: 'crmWipe' })).rejects.toThrow(/A sync is running. Pause it first, then delete all CRM data/);
+    t.release();
+    expect((await settle(t, job.id)).job.status).toBe('completed');
+    expect(((await t.call({ type: 'crmWipe' })) as { jobs: SyncJob[] }).jobs).toHaveLength(0);
+  });
+});
+
+describe('the CRM endpoint guard covers the route reads (#76)', () => {
+  it('a service whose endpoint is not the Sheets API refuses worksheet and header reads before any request', async () => {
+    const t = setup({ sheetsEndpoint: 'https://www.linkedin.com/v4' });
+    await expect(t.call({ type: 'crmInspectWorksheet', url: URL, sheetId: 7, headerRow: 1 })).rejects.toMatchObject({ code: 'POLICY_BLOCKED' });
+    await expect(t.call({ type: 'crmConfigure', sheet: { url: URL, sheetId: 7 }, schema: SCHEMA })).rejects.toMatchObject({ code: 'POLICY_BLOCKED' });
+    await expect(t.call({ type: 'crmCreateWorksheet', url: URL, title: 'New' })).rejects.toMatchObject({ code: 'POLICY_BLOCKED' });
+    expect(t.ranges).toEqual([]);
   });
 });
