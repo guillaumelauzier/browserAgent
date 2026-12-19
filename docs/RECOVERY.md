@@ -189,7 +189,8 @@ tests fail.
 ## 5. Limitations
 
 * **Not run against live servers.** No live Ollama or llama.cpp server was
-  used; the probe responses are synthetic and modelled on the documented
+  used. The owner procedure is
+  [local recovery validation](LOCAL-RECOVERY-VALIDATION.md) (#134); the probe responses are synthetic and modelled on the documented
   endpoints. Field names such as `chat_template_caps` (llama.cpp) and
   `capabilities` (Ollama) differ between server versions. A missing field
   reads as "unknown", never as supported.
