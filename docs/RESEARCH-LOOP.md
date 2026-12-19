@@ -387,6 +387,102 @@ adversarial fixtures.
 Links written by models are clickable only if they point to
 `docs.google.com` or `drive.google.com`.
 
+### Project setup wizard (#29, #30, #66, `SetupWizard.tsx`, `setupWizard.ts`)
+
+Loop page → **Set up a project**. A guided path over the existing pieces: it
+has no configuration store, engine or tab logic of its own, and every write
+goes through the same routes as the "Researcher pools", "Master prompts" and
+dashboard cards. Status: implemented and fixture-tested (unit, integration
+and e2e against the local mock chat pages). **Live certification: NOT
+EXECUTED.**
+
+1. **Project.** A new project (the `newProjectDraft` roster: one coordinator
+   plus four Perplexity and four Gemini rows), or an existing researcher
+   pool to edit (`draftFromProject`). Name and description.
+2. **Links.** The ChatGPT coordinator link (locked for a saved project:
+   replacing it is a rollover) and one row per researcher with provider,
+   label, conversation link, role, priority, enabled and required. Rows can
+   be added, removed or disabled with no fixed count. Each link is checked
+   as you type, with the message tied to its field (`aria-describedby`,
+   `aria-invalid`): provider host and conversation path (the loop's own
+   `conversationIdentity` rules), a link of the wrong provider for the row,
+   the same conversation twice in the draft, and a conversation already used
+   by another stored project or an unlinked research loop
+   (`linkProblems`). **Paste many** takes one or more links per line
+   (bullets, numbering and commas are ignored), sends the single ChatGPT link
+   to an empty coordinator field, fills empty enabled rows of each provider
+   in order, then adds rows; unusable lines are listed by line number,
+   never by link (`splitPasteMany`, `applyPasteMany`).
+3. **Master prompt.** Shows what a coordinator of this project is briefed
+   with today (project override, else global, else the built-in template)
+   with a 12-character digest and a preview, from `orchPromptList`. Choices:
+   keep it; pin a specific version (a project version is activated; a global
+   version is copied into a new project override and activated, so the
+   global prompt does not change); or write a project override, validated
+   live with `orchPromptValidate`. Applied after the save with
+   `orchPromptCreate` / `orchPromptActivate`. Already pinned coordinator
+   generations keep their version.
+4. **Drive and register.** Drive folder (link or ID), register spreadsheet
+   (Sheets link or ID), sheet name and cells, checked locally
+   (`mappingProblems`; the range is composed as `Sheet!A1:H`, quoted when
+   needed). **Check access** is optional and read-only: it uses the existing
+   `sheetsOpen` metadata route (title and sheet names through the owner's
+   Google connection) and never writes. There is no Drive folder check,
+   because no read-only folder route exists for the panel; the pool's session
+   check reads the folder before the first "Next".
+5. **Review.** A summary (counts, never links or IDs), the research loop to
+   link (create one, link an existing unlinked loop with the same
+   coordinator, or save the pool only; linking needs the folder and the
+   register, as `linkProblem` requires), **Check everything**: the roster
+   diff and destructive-change confirmation from `orchPreview` (the same
+   `PreviewView` as the editor), and the session tabs that would open from
+   `wizardTabsPreview`. That route is read-only: it runs `planOpenSessions`
+   for the draft's preview against every other configured project, the open
+   tabs, the stored associations and the owner's preferences, and returns
+   the plan without URLs: sessions, new versus reused tabs, skipped or
+   refused sessions with the reason, grouping, background opening, and
+   whether the batch is above the confirmation threshold
+   (`DEFAULT_SESSION_TAB_LIMITS.confirmAbove`). Any edit invalidates the
+   check; Save needs a fresh one.
+6. **Save and start.**
+   * `orchSave`: one compare-and-set write to the local registry
+     (IndexedDB). If it fails nothing else happens.
+   * The prompt choice, then the loop: `loopCreate` (named after the project,
+     same coordinator and folder, **one wave at a time**, `autoContinue:
+     false`) and `loopLinkRegistry`, or `loopLinkRegistry` on the chosen loop.
+   * Session tabs follow the owner's preferences. Editing a pool that is
+     already linked relies on `orchSave`'s after-save hook (#153), which opens
+     the linked loop's tabs and leaves a notice when a batch waits; the
+     wizard shows the tab state and that notice. On a first link the save ran
+     before the link, so the hook had nothing to open: when
+     `autoOpenOnSave` is on the wizard asks `loopTabsOpen` for the project,
+     unconfirmed. A batch above the threshold is never self-confirmed: the
+     wizard shows the plan and **Open N tabs**. Opening is navigation only.
+   * The existing start gate (`loopTabsStatus` → `authorizedStartGate`) with
+     its reasons. **Start authorized research** appears only when
+     `startAuthorizedResearch` is on and every gate passes, and research
+     starts only when the owner clicks it and confirms (`loopCommand` start
+     with `expectedStatus`). Initialising the loop is still the owner's action
+     on the dashboard.
+
+Privacy: the draft lives only in React state; nothing is written to
+`localStorage` (a test checks it). Conversation, Drive and Sheets links
+appear only inside input fields, never in text, events, notifications or
+route responses; errors name the provider, the row or the other project.
+
+Keyboard: the step list is a `nav` of buttons with `aria-current="step"`,
+focus moves to the step heading on every step change, Back is always
+available, and Next checks the steps being left.
+
+Tests: `tests/unit/setup-wizard-links.test.ts` (helpers),
+`tests/unit/setup-wizard-component.test.tsx` (the component against the real
+routes with fake tabs), `tests/integration/setup-wizard.test.ts` (the
+preview route; save, link and open for 1 + 4 + 4 and 1 + 8 + 8; the
+after-save hook on an edit) and `tests/e2e/setup-wizard.spec.ts` (the real
+extension with mock links: nine grouped background tabs after confirmation,
+the start gate, Start only on click; an expanded 1 + 8 + 8 pool waiting for
+the confirmation).
+
 ### Operations panel (#40, `opsView.ts`, `OpsPanel.tsx`)
 
 `view()` returns `ops`, which is derived only from the stored project,

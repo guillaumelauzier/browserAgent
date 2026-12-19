@@ -376,3 +376,10 @@ details > summary { cursor: pointer; }
 .wf-item-controls { gap: 2px; }
 .wf-field-problems { margin: 0; padding-left: 16px; }
 .provider-status { display: grid; gap: 4px; margin-bottom: 8px; }
+
+/* Project setup wizard (#29, #66). */
+.wizard-steps { display: flex; flex-wrap: wrap; gap: 4px; list-style: none; margin: 0 0 8px; padding: 0; }
+.wizard-step { border: 1px solid var(--border); border-radius: var(--radius-sm); background: transparent; color: var(--text-2); font-size: 12px; padding: 2px 6px; cursor: pointer; }
+.wizard-step.current { border-color: var(--accent); color: var(--text); font-weight: 600; background: var(--accent-soft); }
+.wizard-step:disabled { cursor: default; opacity: 0.6; }
+.wizard-step:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }

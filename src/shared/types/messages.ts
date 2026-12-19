@@ -17,7 +17,7 @@ import type { LoopRolloverView } from '../../research/loop/coordinatorRollover';
 import type { PromptActivation, PromptCreateResult, PromptLibraryView } from '../../research/orchestration/promptLibrary';
 import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
 import type { RolloverView } from '../../research/loop/rolloverFlow';
-import type { OpenSessionsPlan, SessionTabPreferences, SessionTabScope } from '../../research/loop/SessionTabPlan';
+import type { OpenSessionsPlan, SessionTabLimits, SessionTabPreferences, SessionTabScope } from '../../research/loop/SessionTabPlan';
 import type { AuthorizedStartGate, SessionTabNotice, SessionTabRow } from '../../research/loop/sessionTabs';
 import type { PublicationFolder, PublicationFormat, PublishPreview, ResearchArtifact, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView, SourceVerificationState } from '../../research/types';
 import type { ProjectSources } from '../../research/ResearchProjects';
@@ -222,6 +222,8 @@ export type UiRequest =
   | { type: 'orchPromptCreate'; scope: string; template: string; note?: string }
   | { type: 'orchPromptActivate'; scope: string; versionId: string }
   | { type: 'orchPromptRollback'; scope: string }
+  /* Project setup wizard (#29, #66): read-only plan of the session tabs a draft would open once saved and linked. */
+  | { type: 'wizardTabsPreview'; draft: ProjectDraft; loopId?: string }
   // Project memory (M9, #10).
   | MemoryRequest;
 
@@ -362,6 +364,7 @@ export interface UiResponseMap extends MemoryResponseMap {
   orchPromptCreate: PromptCreateResult;
   orchPromptActivate: PromptActivation;
   orchPromptRollback: PromptActivation;
+  wizardTabsPreview: WizardTabsPreview;
   crmView: CrmView;
   crmConfigure: CrmView;
   crmImport: { view: CrmView; added: number; kept: number; issues: QueueImportIssue[] };
@@ -391,6 +394,18 @@ export interface UiResponseMap extends MemoryResponseMap {
 
 /** A session tab plan as the UI sees it: roles, providers and references, never the conversation URLs. */
 export type SessionTabPreview = Omit<OpenSessionsPlan, 'actions'>;
+
+/** The setup wizard's tab preview (#29, #66): what saving and linking the draft would open. Planning only, no URLs. */
+export type WizardTabsPreview =
+  | { ok: false; problems: string[] }
+  | {
+      ok: true;
+      plan: SessionTabPreview;
+      prefs: SessionTabPreferences;
+      limits: SessionTabLimits;
+      /** The existing loop the plan is for; absent when the wizard will create one. */
+      loop?: { id: string; name: string };
+    };
 export interface SessionTabOpenView {
   plan: SessionTabPreview;
   executed: boolean;

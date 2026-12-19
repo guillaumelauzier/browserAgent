@@ -18,6 +18,7 @@ import { isDataRequest, routeData, type DataDeps } from './dataRoutes';
 import { isResearchRequest, routeResearch, type ResearchDeps } from './researchRoutes';
 import { isLoopRequest, routeLoop, type LoopDeps } from './loopRoutes';
 import { isOrchestrationRequest, routeOrchestration, type OrchestrationDeps } from './orchestrationRoutes';
+import { isWizardRequest, routeWizard } from './wizardRoutes';
 import { isWorkflowRequest, routeWorkflow, type WorkflowDeps } from './workflowRoutes';
 import { isCrmRequest, routeCrm, type CrmDeps } from './crmRoutes';
 import { redactCrmError } from '../crm/redact';
@@ -69,6 +70,11 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isOrchestrationRequest(req)) {
     if (!d.orchestration) throw new AgentError('INVALID_STATE', 'The project registry is not available.', false);
     return routeOrchestration(req, d.orchestration);
+  }
+  if (isWizardRequest(req)) {
+    if (!d.orchestration) throw new AgentError('INVALID_STATE', 'The project registry is not available.', false);
+    // Read-only: composed from the registry, the loops and the session tab service already wired here.
+    return routeWizard(req, { registry: d.orchestration.registry, loops: () => d.loop.engine.list(), ...(d.loop.sessionTabs && { sessionTabs: d.loop.sessionTabs }), tabs: d.tabs });
   }
   if (isCrmRequest(req)) {
     if (!d.crm) throw new AgentError('INVALID_STATE', 'The CRM is not available.', false);
