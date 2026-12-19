@@ -136,8 +136,8 @@ describe('coordinator rollover of a linked loop (#31)', () => {
     const { s } = t;
     const first = s.rp.researchers[0]!;
     const conv = s.convs.get(first.id)!;
-    // The page is busy when the assignment is leased, so nothing is typed in that step.
-    conv.pending = { text: 'earlier answer', polls: 3, left: 3 };
+    // The page is busy when the assignment is leased, so nothing is typed in that step (the session check reads it once first).
+    conv.pending = { text: 'earlier answer', polls: 4, left: 4 };
     await s.engine.start(s.id);
     await s.until((x) => x.phase === 'researching', 10);
     await s.step(1);
