@@ -41,6 +41,7 @@ export const DEFAULT_CRM_CONFIG: CrmConfig = { schema: DEFAULT_SCHEMA, retention
 export const emptyCrmState = (): CrmState => ({ version: 1, config: structuredClone(DEFAULT_CRM_CONFIG), queue: [], captures: [], inputs: {}, owned: [], jobs: [], sheetIntents: [] });
 
 const KEY = 'crm';
+const DAY_MS = 86_400_000;
 const MAX_JOBS = 10;
 
 export class CrmStore implements CrmJobRepo {
@@ -101,6 +102,61 @@ export class CrmStore implements CrmJobRepo {
       s.owned = structuredClone(list);
     });
   }
+}
+
+/** Whether a write of this job may still be in flight (must be reconciled before its record goes away). */
+export const hasOpenIntent = (job: SyncJob): boolean => job.intents.some((i) => i.status === 'pending' || i.status === 'uncertain');
+
+/** Drops the plans of `ids` before `cursor`, moving the cursor back by as many. */
+function dropBefore<T extends { contactId: string }>(list: readonly T[], cursor: number, ids: ReadonlySet<string>): { list: T[]; cursor: number } {
+  let removedBefore = 0;
+  list.forEach((p, i) => {
+    if (i < cursor && ids.has(p.contactId)) removedBefore++;
+  });
+  return { list: list.filter((p) => !ids.has(p.contactId)), cursor: cursor - removedBefore };
+}
+
+/**
+ * Removes every trace of the given contacts from stored sync jobs (#76,
+ * bug A): plans (cell values before and after), new-row plans, approvals,
+ * results, issues and the rows of write intents (values and identity keys).
+ * Cursors are adjusted so a paused job still resumes at the same contact.
+ * The rest of each job (other contacts, row numbers, header) is kept.
+ */
+export function scrubJobs(jobs: readonly SyncJob[], ids: ReadonlySet<string>): SyncJob[] {
+  if (!ids.size) return [...jobs];
+  return jobs.map((job) => {
+    const plans = dropBefore(job.plans, job.cursor, ids);
+    const next: SyncJob = {
+      ...job,
+      plans: plans.list,
+      cursor: plans.cursor,
+      issues: job.issues.filter((i) => !ids.has(i.contactId)),
+      approvals: job.approvals.filter((a) => !ids.has(a.contactId)),
+      results: job.results.filter((r) => !ids.has(r.contactId)),
+      intents: job.intents.map((i) => ({
+        ...i,
+        rows: i.rows.filter((r) => !ids.has(r.contactId)),
+        ...(i.formats && { formats: i.formats.filter((f) => !ids.has(f.contactId)) }),
+      })),
+    };
+    if (job.appends) {
+      const appends = dropBefore(job.appends, job.appendCursor ?? 0, ids);
+      next.appends = appends.list;
+      if (job.appendCursor !== undefined) next.appendCursor = appends.cursor;
+    }
+    if (job.approvedAppends) next.approvedAppends = job.approvedAppends.filter((id) => !ids.has(id));
+    return next;
+  });
+}
+
+/**
+ * Jobs kept after retention: a job last touched more than `days` ago is
+ * dropped (its plans hold contact values), unless a write may still be in
+ * flight (it must be reconciled first).
+ */
+export function expireJobs(jobs: readonly SyncJob[], now: number, days: number): SyncJob[] {
+  return jobs.filter((j) => hasOpenIntent(j) || j.status === 'running' || j.updatedAt + days * DAY_MS > now);
 }
 
 /** In-memory KeyValueArea for tests. */

@@ -54,3 +54,13 @@ export function profileUrlFromCell(cell: { value: string; link?: string } | unde
   }
   return normalizeProfileUrl(cell.value);
 }
+
+/**
+ * Picks the link of a multi-link cell (#76): the first candidate that is a
+ * valid LinkedIn profile link, otherwise the first candidate. Order is the
+ * cell's own order (cell hyperlink, rich-text runs, chips, cell format).
+ */
+export function pickProfileLink(candidates: readonly string[] | undefined): string | undefined {
+  if (!candidates?.length) return undefined;
+  return candidates.find((u) => normalizeProfileUrl(u).ok) ?? candidates[0];
+}

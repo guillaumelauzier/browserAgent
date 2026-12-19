@@ -164,8 +164,12 @@ export interface GoogleAuthDeps {
   manifestClientId?: string;
   /** Overrides strategy selection (e2e tests). */
   strategy?: TokenStrategy;
+  /** Revokes a token at Google; resolves only when Google confirmed it (default: `revokeToken`). */
   revoke?: (token: string) => Promise<void>;
 }
+
+/** What `disconnect` could confirm: the token was revoked at Google, or only forgotten locally. */
+export type RevokeOutcome = 'revoked' | 'not_confirmed' | 'no_token';
 
 /**
  * Google sign-in facade. Tokens are kept only in session storage (memory),
@@ -225,7 +229,9 @@ export class GoogleAuth {
     const missing = scopes.filter((x) => !grant.scopes.includes(x));
     if (missing.length) throw new AgentError('AUTH_REQUIRED', `Google access was granted without: ${missing.join(', ')}.`, true);
     await this.d.session.set({ [GRANT_KEY]: grant });
-    log.info('google token acquired', { method: s.method, scopes: grant.scopes.length });
+    // Least privilege: scopes this extension never requests (identity scopes aside) are counted, never named.
+    const excess = grant.scopes.filter((x) => !KNOWN_SCOPES.has(x) && !IDENTITY_SCOPES.has(x)).length;
+    log.info('google token acquired', { method: s.method, scopes: grant.scopes.length, ...(excess && { excessScopes: excess }) });
     return grant.token;
   }
 
@@ -236,19 +242,49 @@ export class GoogleAuth {
     await (await this.strategy())?.invalidate(token);
   }
 
-  async disconnect(): Promise<void> {
+  /**
+   * Forgets the token locally, then revokes it at Google. Returns whether
+   * Google confirmed the revocation; a failure is logged without the token.
+   */
+  async disconnect(): Promise<RevokeOutcome> {
     const g = await this.cached();
     await this.d.session.remove(GRANT_KEY);
-    if (!g) return;
+    if (!g) return 'no_token';
     await (await this.strategy())?.invalidate(g.token);
-    await (this.d.revoke ?? revokeToken)(g.token).catch((e: unknown) => log.warn('token revoke failed', { error: errMsg(e) }));
+    try {
+      await (this.d.revoke ?? ((t: string) => revokeToken(t)))(g.token);
+      return 'revoked';
+    } catch (e) {
+      log.warn('token revoke not confirmed', { status: e instanceof AgentError ? e.details?.status : undefined });
+      return 'not_confirmed';
+    }
   }
 }
 
-async function revokeToken(token: string): Promise<void> {
-  await fetch('https://oauth2.googleapis.com/revoke', {
-    method: 'POST',
-    headers: { 'content-type': 'application/x-www-form-urlencoded' },
-    body: new URLSearchParams({ token }).toString(),
-  });
+const KNOWN_SCOPES: ReadonlySet<string> = new Set(Object.values(SCOPES));
+const IDENTITY_SCOPES: ReadonlySet<string> = new Set(['openid', 'email', 'profile', 'https://www.googleapis.com/auth/userinfo.email', 'https://www.googleapis.com/auth/userinfo.profile']);
+
+/**
+ * Revokes a token at Google's OAuth endpoint. Resolves only on a 2xx, or a
+ * 400 `invalid_token` (the token is already unusable); otherwise throws an
+ * AgentError carrying the status only. Redirects are not followed.
+ */
+export async function revokeToken(token: string, fetchFn: (url: string, init: RequestInit) => Promise<Response> = (u, i) => fetch(u, i)): Promise<void> {
+  let res: Response;
+  try {
+    res = await fetchFn('https://oauth2.googleapis.com/revoke', {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ token }).toString(),
+      redirect: 'manual',
+    });
+  } catch {
+    throw new AgentError('DATA_SOURCE_ERROR', 'Could not reach Google to revoke access.', true);
+  }
+  if (res.ok) return;
+  if (res.status === 400) {
+    const body = (await res.json().catch(() => undefined)) as { error?: unknown } | undefined;
+    if (body?.error === 'invalid_token') return;
+  }
+  throw new AgentError('DATA_SOURCE_ERROR', 'Google did not confirm that access was revoked.', true, { status: res.status });
 }
