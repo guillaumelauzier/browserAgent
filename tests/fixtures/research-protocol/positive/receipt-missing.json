@@ -1,0 +1,18 @@
+{
+  "kind": "receipt",
+  "schemaVersion": 1,
+  "projectId": "proj-synthetic-001",
+  "assignmentId": "asg-0002",
+  "agentId": "gemini",
+  "researchId": "SYN-001",
+  "round": 1,
+  "reported": {
+    "status": "published",
+    "documentTitle": "SYN-001-Gemini-Research"
+  },
+  "verification": {
+    "status": "missing",
+    "checkedAt": 1800000060000,
+    "message": "No document for SYN-001 (Gemini) in the folder yet."
+  }
+}

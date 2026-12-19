@@ -1,0 +1,28 @@
+{
+  "description": "Legacy records without a version need an explicit importer.",
+  "expectError": "schemaVersion must be a positive integer",
+  "document": {
+    "kind": "assignment",
+    "projectId": "proj-synthetic-001",
+    "waveId": "round-0001",
+    "round": 1,
+    "researchId": "SYN-001",
+    "assignmentId": "asg-0001",
+    "agentId": "perplexity",
+    "provider": "perplexity",
+    "prompt": "Summarise public documentation about example widgets.",
+    "destination": {
+      "driveFolderId": "1SyntheticFolderAbCdEf"
+    },
+    "expectedFile": "SYN-001-Perplexity-Research",
+    "required": true,
+    "idempotencyKey": "bia-0123456789ab",
+    "objective": "Example widget overview",
+    "deliverables": [
+      "Google Doc"
+    ],
+    "completionRequirements": [
+      "Cite sources"
+    ]
+  }
+}

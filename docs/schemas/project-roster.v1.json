@@ -1,0 +1,132 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://browser-agent.invalid/schemas/research/project-roster.v1.json",
+  "title": "Research project roster v1",
+  "description": "Who works on a research project: one active coordinator generation and an arbitrary list of researcher agents with stable opaque ids. Conversation URLs are private and stay in local configuration; only non-reversible references appear here. Snapshot the revision per wave.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "schemaVersion",
+    "projectId",
+    "revision",
+    "coordinator",
+    "agents"
+  ],
+  "properties": {
+    "kind": {
+      "const": "project-roster"
+    },
+    "schemaVersion": {
+      "const": 1,
+      "description": "Integer schema version. Readers reject unknown or newer versions; older versions are migrated explicitly (ADR-013)."
+    },
+    "projectId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "description": "Stable opaque project id."
+    },
+    "revision": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Increases on every roster change; a wave records the revision it started with."
+    },
+    "coordinator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "generation",
+        "provider"
+      ],
+      "properties": {
+        "generation": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "provider": {
+          "enum": [
+            "chatgpt",
+            "gemini",
+            "perplexity",
+            "grok",
+            "deepseek",
+            "custom"
+          ]
+        },
+        "conversationRef": {
+          "type": "string",
+          "pattern": "^(chatgpt|perplexity|gemini)#[0-9a-f]{8}$"
+        }
+      }
+    },
+    "agents": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 256,
+      "description": "Agent ids are unique (case-insensitive); conversation references are unique and differ from the coordinator's; a required agent is enabled. Uniqueness is checked by the runtime validator (JSON Schema uniqueItems cannot express per-field uniqueness).",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "agentId",
+          "provider",
+          "enabled",
+          "required"
+        ],
+        "properties": {
+          "agentId": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+            "not": {
+              "pattern": "^[Cc][Oo][Oo][Rr][Dd][Ii][Nn][Aa][Tt][Oo][Rr]$"
+            },
+            "description": "Stable opaque id, never an array index. Legacy two-agent loops keep 'perplexity' and 'gemini'."
+          },
+          "provider": {
+            "enum": [
+              "chatgpt",
+              "gemini",
+              "perplexity",
+              "grok",
+              "deepseek",
+              "custom"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "required": {
+            "type": "boolean"
+          },
+          "role": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 500
+          },
+          "conversationRef": {
+            "type": "string",
+            "pattern": "^(chatgpt|perplexity|gemini)#[0-9a-f]{8}$"
+          }
+        },
+        "if": {
+          "properties": {
+            "required": {
+              "const": true
+            }
+          }
+        },
+        "then": {
+          "properties": {
+            "enabled": {
+              "const": true
+            }
+          }
+        }
+      }
+    },
+    "driveFolderId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{10,200}$"
+    }
+  }
+}
