@@ -218,5 +218,9 @@ export const SCOPE_LABEL: Record<string, string> = {
   'https://www.googleapis.com/auth/drive.metadata.readonly': 'Drive file names (browse, read-only)',
   'https://www.googleapis.com/auth/drive.file': 'Drive files this extension created',
   'https://www.googleapis.com/auth/drive.readonly': 'Drive files (read-only, research checks)',
+  // Owner-approved identity scopes (#5 item 2): non-sensitive, never required.
+  openid: 'Sign-in identity (optional)',
+  email: 'Your account’s e-mail address (optional, shows which account is connected)',
+  'https://www.googleapis.com/auth/userinfo.email': 'Your account’s e-mail address (optional, shows which account is connected)',
 };
 export const scopeLabel = (s: string) => SCOPE_LABEL[s] ?? (s.startsWith('https://') ? s.replace('https://www.googleapis.com/auth/', '') : s);

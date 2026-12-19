@@ -336,6 +336,9 @@ function gridSize(s) {
 
 // Setup wizard (#76): scopes the mock tokeninfo endpoint reports for the e2e token (set by the test).
 let tokeninfoScopes = ['https://www.googleapis.com/auth/spreadsheets'];
+// Account identity (#5 items 2, 9): the synthetic account the mock tokeninfo reports (switchable by the test).
+const DEFAULT_ACCOUNT = { email: 'synthetic.owner@example.test', sub: '000000000000000000000' };
+let tokeninfoAccount = { ...DEFAULT_ACCOUNT };
 
 /** Mock OAuth endpoints (form bodies): tokeninfo and revoke. Synthetic values only. */
 function mockOauth(res, p, text) {
@@ -344,7 +347,7 @@ function mockOauth(res, p, text) {
   if (p === '/oauth2/tokeninfo') {
     if (form.get('access_token') !== 'e2e-token') return send(400, { error: 'invalid_token', error_description: 'Invalid Value' });
     // email/aud/sub are present like Google's reply; the extension must drop them.
-    return send(200, { scope: tokeninfoScopes.join(' '), expires_in: '3599', email: 'synthetic.owner@example.test', aud: 'Synthetic0000.apps.googleusercontent.com', sub: '000000000000000000000' });
+    return send(200, { scope: tokeninfoScopes.join(' '), expires_in: '3599', email: tokeninfoAccount.email, aud: 'Synthetic0000.apps.googleusercontent.com', sub: tokeninfoAccount.sub });
   }
   if (p === '/oauth2/revoke') return send(form.get('token') === 'e2e-token' ? 200 : 400, form.get('token') === 'e2e-token' ? {} : { error: 'invalid_token' });
   return send(404, { error: 'not mocked' });
@@ -362,6 +365,10 @@ function mockGoogle(req, res, url, body) {
   if (p === '/state') return send(200, spreadsheets);
   if (p === '/tokeninfo-scopes') {
     tokeninfoScopes = Array.isArray(body.scopes) ? body.scopes : ['https://www.googleapis.com/auth/spreadsheets'];
+    return send(200, {});
+  }
+  if (p === '/tokeninfo-account') {
+    tokeninfoAccount = typeof body.email === 'string' && typeof body.sub === 'string' ? { email: body.email, sub: body.sub } : { ...DEFAULT_ACCOUNT };
     return send(200, {});
   }
   if (p === '/format-requests') return send(200, formatRequests);
