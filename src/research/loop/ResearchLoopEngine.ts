@@ -8,6 +8,7 @@ import type { SessionTabAttention } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
 import { exhaustionProposal, rolloverHolds, type LoopIo } from './coordinatorRollover';
 import { noteReplyPage, readWaveReply } from './coordinatorReply';
+import { captureConversationUrl } from '../orchestration/adapters/chatgpt';
 import type { PublicationVerifier } from './DriveVerifier';
 import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, fromEnvelope, lastFrozenWave, legacyEnvelopeContext, legacyReceipt, legacyRegistry, legacyRoster, legacyWaveInput, receiptOf, requiredLegacyAgents, waveBinding, type LegacyCoordinatorReply } from './legacyPool';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
@@ -1880,7 +1881,10 @@ export class ResearchLoopEngine {
       if (!sameConversation(ins.url, url)) throw new AgentError('INVALID_STATE', 'The tab does not show that conversation. Open it, then capture it again.');
       if (ins.blocker) throw new AgentError('INVALID_STATE', `The new conversation shows a problem: ${ins.blocker.message}`);
       if (!ins.composer.found) throw new AgentError('INVALID_STATE', 'The message box of the new conversation was not found (is the page fully loaded and signed in?).');
-      await rolloverCall(() => r.captureConversation(i.id, ins.url));
+      // The address the page shows, through the ChatGPT adapter's capture rule (#32): an existing conversation, captured once.
+      const cap = captureConversationUrl(undefined, ins.url);
+      if (cap.kind !== 'captured') throw new AgentError('INVALID_STATE', 'The tab does not show an existing ChatGPT conversation. Open it, then capture it again.');
+      await rolloverCall(() => r.captureConversation(i.id, cap.url));
       const rp = await this.pool(p);
       const version = await masterPromptVersion(this.orch(), rp.id, this.now());
       const prompt = briefing(version, rp, snapshotRoster(rp, 'rollover', this.now()), []);
