@@ -48,3 +48,16 @@ Invariants, enforced by `tests/unit/ci-workflow.test.ts` (part of `npm test`, so
 Tighten the audit threshold to `moderate` once the dependency tree allows it. Changing a pinned action means updating both the SHA and the tag comment. The test checks only the SHA format, so check upstream that the SHA belongs to the tag.
 
 Last known `main` result before this change: run 50415889147 (`e4aa2bf`). `checks` passed. `e2e` failed in `vision.spec.ts:10`, because #25 now asks for approval before clicking an unlabelled icon button and the test did not expect it. The test now waits for that approval and asserts that nothing on the page changes before approval.
+
+## Release and documentation gates
+Dependency-free Node scripts under `scripts/` run in the CI `checks` job after the build; their pure functions are unit-tested in `tests/unit`. Run them all locally with `npm run check:gates` after `npm run build`.
+
+| Command | Script | Fails on |
+|---|---|---|
+| `npm run check:privacy -- --dist dist` | `scripts/privacy-scan.mjs` | Secrets or private conversation/Drive URLs in tracked files or build output (#47) |
+| `npm run check:docs` | `scripts/check-docs.mjs` | Broken relative links or anchors (case-sensitive, GitHub slug rules), malformed Mermaid blocks, invalid `docs/schemas/*.json`, certification documents without an explicit `Status:` (#63) |
+| `npm run check:sbom` | `scripts/sbom.mjs` | Installed tree differs from `package-lock.json`, unknown or strong-copyleft licenses, packages without registry source or `sha512` integrity (#52) |
+| `npm run check:manifest -- --dist dist` | `scripts/manifest-audit.mjs` | A manifest permission, host permission or content script without a justification and live source evidence in `scripts/manifest-permissions.json` or a mention in `docs/CHROME-WEB-STORE.md`; disallowed package files (source maps, `.env`, tests, sources, keys); E2E or drifted packaged manifest (#60) |
+| `npm run release:dry-run` | `scripts/release-dry-run.mjs` | Version drift between `package.json`, `extension/manifest.json` and the built manifest; missing `[Unreleased]` or version entry in `CHANGELOG.md`; missing LICENSE; package audit problems. Prints the checksum manifest digest and deterministic zip hash; reports publication blockers without failing (#51) |
+
+`check:docs` never fetches external links; it lists their hosts as information. Its Mermaid check is structural (diagram type, balanced quotes and brackets), not a full parser.
