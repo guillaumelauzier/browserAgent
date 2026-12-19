@@ -35,17 +35,3 @@ export const perplexityAdapter: ProviderAdapter = {
   },
 };
 
-/**
- * Mode and model shown on a Perplexity thread (Milestone 03, #33): evidence
- * only. Owner decision: when they differ from the optional, local expected
- * values, record a warning and keep going; the extension never changes the
- * mode or model picker. Returns the evidence line and the drift warnings.
- */
-export function perplexityLabels(ins: Pick<ChatInspection, 'modeLabel' | 'modelLabel'>, expected: { mode?: string; model?: string } = {}): { evidence?: string; warnings: string[] } {
-  const n = (s?: string) => (s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
-  const parts = [ins.modeLabel && `mode "${ins.modeLabel}"`, ins.modelLabel && `model "${ins.modelLabel}"`].filter(Boolean);
-  const warnings: string[] = [];
-  if (expected.mode && ins.modeLabel && n(expected.mode) !== n(ins.modeLabel)) warnings.push(`Perplexity shows mode "${ins.modeLabel}", not the expected "${expected.mode}". Kept going; the mode was not changed.`);
-  if (expected.model && ins.modelLabel && n(expected.model) !== n(ins.modelLabel)) warnings.push(`Perplexity shows model "${ins.modelLabel}", not the expected "${expected.model}". Kept going; the model was not changed.`);
-  return { ...(parts.length && { evidence: `Shown: ${parts.join(', ')} (evidence only).` }), warnings };
-}

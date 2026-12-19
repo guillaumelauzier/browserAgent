@@ -9,7 +9,7 @@ Status: NOT CERTIFIED: FIXTURE-CERTIFIED (synthetic fixtures); live NOT EXECUTED
 | "Ask a follow-up" / "Ask anything" composer found by accessible name (textarea or contenteditable) | `profiles.ts` (Perplexity) | `tests/unit/loop-chat-page-perplexity.test.ts` |
 | Submit / Stop buttons, turn wrapper, answer body (`.prose`) | `profiles.ts`, `ChatPage.ts` | same, `tests/unit/loop-chat-page-signals.test.ts` |
 | Sources above the answer: titles and `https` links only | `profiles.ts` `sources` | same |
-| Mode (Search / Research / Labs) and model labels recorded as evidence only; drift warns, never changes the picker | `perplexityLabels` in `adapters/perplexity.ts` | `tests/unit/perplexity-labels.test.ts` |
+| Mode (Search / Research / Labs) and model labels read as evidence only (`modeLabel`, `modelLabel`); drift is warned by the provider-neutral label-drift module of the Gemini PR (#210); the picker is never touched | `profiles.ts` `mode`, `model` | `tests/unit/loop-chat-page-perplexity.test.ts` |
 | Related questions read, never pressed | `profiles.ts` `suggestions` | `tests/unit/loop-chat-page-perplexity.test.ts`, `tests/integration/research-loop-provider-confirmation.test.ts` |
 | Stopped answer held for the owner, never read as final | `profiles.ts` `interrupted`, `replyHold` | same integration test |
 | Sign-in, CAPTCHA, usage limits, errors | existing adapter (#33 hardening) | `tests/unit/orchestration-adapter-perplexity.test.ts`, `orchestration-adapter-hardening.test.ts` |
@@ -43,5 +43,5 @@ Record for each step: date, commit, expected vs observed, and any selector or wo
 - Whether Perplexity shows confirmations as buttons, a dialog or plain text is unknown. A plain-text request is never answered automatically (the extension never types "yes"); answering it stays with the owner.
 - The parser reads English, French, German and Spanish wording; other languages parse as `unknown` and hold.
 - The folder can be matched by Drive link or labelled ID, or by the folder name the owner typed into the policy; Drive access stays read-only, so the extension cannot look folder names up.
-- Expected mode/model values are not yet configurable per researcher; `perplexityLabels` is ready for that configuration.
+- Mode/model drift warnings come from the provider-neutral label-drift module of the Gemini PR (#210), not from this PR; this PR only supplies the Perplexity selectors.
 - No Playwright end-to-end run covers the confirmation card; it is covered by jsdom (content side) and engine integration tests.
