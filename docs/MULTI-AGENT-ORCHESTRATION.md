@@ -114,7 +114,7 @@ Before rollout, the same oracle must run against the real orchestrator with mock
 
 ## Rollout gates
 
-1. An ADR accepting this design (role list, failure policies, lease TTLs) with owner approval.
+1. [ADR-014](ARCHITECTURE-DECISIONS.md#adr-014--specialized-agent-delegation-m10) accepted by the owner, with decisions D1–D6 (roles, failure policies, delegation limits, lease TTLs, priority source, budget dimensions) recorded in #11. Status today: Proposed.
 2. M5 checkpoints extended to delegation records; restart reconciliation tests (crash after delegate, after lease, during write) pass.
 3. M8 taxonomy wired into `fail` decisions; M9 provenance for child results.
 4. Runtime enforcement reuses `checkDelegatedGrant`, the budget ledger and the lease table unchanged, with `checkInvariants` in tests and audit.
