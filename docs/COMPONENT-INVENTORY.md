@@ -105,7 +105,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `src/shared/util` | COMPLETE | 4 | 142 | 2 | 61 | URL and misc helpers; unit tests. | no open issue |
 | `src/storage` | COMPLETE | 0 | 0 | 0 | - | Directory only (no own files). | no open issue |
 | `src/storage/indexeddb` | COMPLETE | 1 | 98 | 14 | 167 | Schema and migrations (v1-v4 and later stores); fake-indexeddb in unit and integration tests, IndexedDB latency perf bench (#59). | no open issue |
-| `src/storage/memory` | PARTIAL | 3 | 579 | 7 | 225 | M9 memory store (#10 closed): records, trust rule, purge, Settings review/export/delete; memory.spec.ts E2E. Explicit project choice, other record kinds and import are not done (MEMORY.md). | no open issue (proposed in BACKLOG-RECONCILIATION.md) |
+| `src/storage/memory` | COMPLETE | 4 | 720 | 8 | 234 | M9 memory store (#10 closed) and follow-up #135: records, trust rule, purge, Settings review/export/delete, user-written and edited records (fact, procedure, observation), approval-gated import (preview, digest, unverified, duplicate-safe), explicit per-task project; unit, integration and memory.spec.ts E2E. Not done: automatic procedure capture from workflows/research (MEMORY.md). | #135 |
 | `src/storage/settings` | COMPLETE | 1 | 78 | 11 | 126 | SettingsStore with defaults and validation; unit and integration tests. | no open issue |
 | `src/ui` | COMPLETE | 2 | 426 | 0 | - | App shell and styles; every E2E spec loads it. | no open issue |
 | `src/ui/api` | COMPLETE | 2 | 64 | 1 | 7 | Typed client to the background and Google permission request; unit test and E2E. | no open issue |
@@ -136,4 +136,4 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 
 - **Live behaviour is unverified** for everything that talks to a model API, Google OAuth, Drive, Sheets or a chat site. The owner runs the live smoke matrix locally (#5, owner decision 2026-12-19); Sheets for CRM waits on an owner test (#70, #76); M7 live certification is NOT EXECUTED (#42).
 - **Expanded M7** (`src/research/orchestration`, `src/research/loop`) is partial: #28–#38, #42, #44 and #66 are open, with draft PRs #128 (#28, #31) and #130 (#37) in flight.
-- **Closed issues with documented gaps and no open issue:** live local-model validation (#9), memory project choice and import (#10), token-based context budget (#6), OCR threshold calibration (#3), and the unused `src/security/permissions` wrapper. Proposed follow-up issues are in [BACKLOG-RECONCILIATION.md](BACKLOG-RECONCILIATION.md).
+- **Closed issues with documented gaps and no open issue:** live local-model validation (#9), token-based context budget (#6), OCR threshold calibration (#3), and the unused `src/security/permissions` wrapper. Proposed follow-up issues are in [BACKLOG-RECONCILIATION.md](BACKLOG-RECONCILIATION.md).
