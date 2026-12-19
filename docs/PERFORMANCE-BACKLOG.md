@@ -227,6 +227,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Acceptance test:** existing `loop-scale` invariants, plus local-origin peak concurrency equal to the cap.
 - **Metric:** peak concurrent requests on a local origin (3 → 1).
 - **Security:** budgets, per-session serialisation and the minimum interval are unchanged.
+- **Result:** peak concurrent requests on a local origin 3 → 1 (local-only roster) and 2 → 1 (mixed roster); a remote roster keeps 3 and a mixed roster's remote sessions keep 2. Modelled longest send-to-answer time on one qwen3:8b server 80.3 s → 26.8 s; modelled makespan unchanged (160.6 s): one local server answers one request at a time either way. Synthetic, Linux container, modelled latency (`bench:inference`, "M6 dispatch on a local origin"); not measured on Apple Silicon or a live Ollama.
 - **Size:** S.
 
 ### PERF-15 — Performance profiles

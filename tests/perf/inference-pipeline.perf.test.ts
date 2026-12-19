@@ -374,6 +374,52 @@ function makespan(jobs: { session: string; ms: number }[], cap: number, minGapMs
   return end;
 }
 
+/** ModelledApi that also counts concurrent requests per base-URL origin (PERF-14). */
+class OriginApi extends ModelledApi {
+  private readonly byOrigin = new Map<string, number>();
+  readonly peakByOrigin = new Map<string, number>();
+  override async dispatch(s: ResearchSession, req: DispatchRequest): Promise<DispatchOutcome> {
+    const o = new URL(s.api!.baseUrl).origin;
+    const n = (this.byOrigin.get(o) ?? 0) + 1;
+    this.byOrigin.set(o, n);
+    this.peakByOrigin.set(o, Math.max(this.peakByOrigin.get(o) ?? 0, n));
+    try {
+      return await super.dispatch(s, req);
+    } finally {
+      this.byOrigin.set(o, (this.byOrigin.get(o) ?? 1) - 1);
+    }
+  }
+}
+
+/**
+ * One model server that answers one request at a time, in arrival order, fed by
+ * a gate that keeps at most `cap` requests in flight to it and one per session.
+ * Returns the makespan and the longest time a request spent between send and answer.
+ */
+function serialServer(order: string[], cap: number, ms: number): { makespanMs: number; maxInFlightMs: number } {
+  const pending = [...order];
+  const inFlight: { session: string; finish: number }[] = [];
+  let t = 0;
+  let serverFree = 0;
+  let maxInFlightMs = 0;
+  while (pending.length || inFlight.length) {
+    for (let i = 0; i < pending.length && inFlight.length < Math.max(1, cap); ) {
+      const s = pending[i]!;
+      if (inFlight.some((x) => x.session === s)) {
+        i++;
+        continue;
+      }
+      pending.splice(i, 1);
+      serverFree = Math.max(serverFree, t) + ms;
+      inFlight.push({ session: s, finish: serverFree });
+      maxInFlightMs = Math.max(maxInFlightMs, serverFree - t);
+    }
+    inFlight.sort((a, b) => a.finish - b.finish);
+    t = inFlight.shift()!.finish;
+  }
+  return { makespanMs: t, maxInFlightMs };
+}
+
 describe(`research orchestration (${LABEL})`, () => {
   it('M6 dispatch: 3 sessions × 2 assignments, sequential (cap 1) vs parallel (cap 3)', async () => {
     const out: Record<string, unknown> = {};
@@ -409,6 +455,56 @@ describe(`research orchestration (${LABEL})`, () => {
     extra.researchDispatch = out;
     rows.push({ scenario: 'research: M6 dispatch sequential vs parallel', label: LABEL, modelCalls: 0, note: 'Remote research sessions; no local model call by the extension', ...out });
     console.log(`BENCH ${JSON.stringify({ scenario: 'M6 dispatch', label: LABEL, ...out })}`);
+  });
+
+  it('M6 dispatch on a local origin (PERF-14): 3 local sessions, then 3 local + 3 remote, × 2 assignments, default gate', async () => {
+    const LOCAL_URL = 'http://localhost:11434/v1';
+    const REMOTE_URL = 'https://api.example.test/v1';
+    // Modelled: one local qwen3:8b Ollama answering one request at a time (OLLAMA_NUM_PARALLEL=1), ~1,500 prompt + 600 output tokens.
+    const a8 = LATENCY_ASSUMPTIONS['qwen3:8b'];
+    const localMs = (1_500 / a8.promptTokPerS + 600 / a8.genTokPerS) * 1000;
+    const out: Record<string, Record<string, number>> = {};
+    for (const [name, ids] of [
+      ['local only', ['l1', 'l2', 'l3']],
+      ['mixed', ['l1', 'r1', 'l2', 'r2', 'l3', 'r3']],
+    ] as [string, string[]][]) {
+      const repo = new MemoryResearchRepository();
+      const mk = (id: string, baseUrl: string): ResearchSession => ({ id, name: id, platform: 'custom', role: 'researcher', transport: 'api', api: { baseUrl, model: 'synthetic', timeoutMs: 60_000 }, enabled: true, consentAt: 1, consentOrigin: new URL(baseUrl).origin, createdAt: 1, updatedAt: 1 });
+      const sessions = new Map(ids.map((id) => [id, mk(id, id.startsWith('l') ? LOCAL_URL : REMOTE_URL)]));
+      await repo.putProject({ id: 'p1', title: 'Synthetic', question: 'Synthetic question?', coordinatorId: 'l1', researcherIds: ids, sessionNames: Object.fromEntries(ids.map((i) => [i, i])), maxRounds: 1, autoDispatch: true, budget: {}, status: 'running', createdAt: 1, updatedAt: 1 });
+      await repo.putRun({ id: 'run1', projectId: 'p1', round: 1, status: 'collecting', corrections: 0, final: false, startedAt: 1 });
+      const assignments: ResearchAssignment[] = [];
+      for (let k = 0; k < 2; k++) for (const [i, sid] of ids.entries()) assignments.push({ id: `a-${sid}-${k}`, projectId: 'p1', runId: 'run1', kind: 'research', order: k * ids.length + i, sessionId: sid, prompt: `Synthetic prompt ${k}`, idempotencyKey: `k-${sid}-${k}`, state: 'pending', attempts: 0, updatedAt: 1 });
+      for (const a of assignments) await repo.putAssignment(a);
+      const api = new OriginApi();
+      let n = 0;
+      // The production default caps: none passed (3 overall).
+      const d = new AssignmentDispatcher({ repo, sessions: { record: async (id) => sessions.get(id)! }, adapters: { api, manual: new ManualAdapter() }, gate: new SessionGate({ minIntervalMs: 0 }), newId: () => `resp-${++n}` });
+      const done = await Promise.all(assignments.map((a) => d.dispatch(a.id)));
+      expect(done.every((a) => a.state === 'completed' && a.attempts === 1)).toBe(true);
+      expect(api.peak).toBeLessThanOrEqual(3);
+      expect(api.peakPerSession).toBe(1);
+      const localPeak = api.peakByOrigin.get('http://localhost:11434') ?? 0;
+      const remotePeak = api.peakByOrigin.get('https://api.example.test') ?? 0;
+      const local = serialServer(api.order.filter((s) => s.startsWith('l')), localPeak, localMs);
+      // PERF-14 (regression guard): one request at a time on the local origin (was 3), so none queues inside the server.
+      expect(localPeak).toBe(1);
+      expect(local.maxInFlightMs).toBeLessThanOrEqual(Math.ceil(localMs));
+      // Remote origins keep the slots the local server cannot use.
+      if (name === 'mixed') expect(remotePeak).toBe(2);
+      out[name] = {
+        adapterCalls: api.order.length,
+        peakConcurrent: api.peak,
+        localPeakConcurrent: localPeak,
+        remotePeakConcurrent: remotePeak,
+        // Requests sent to a one-at-a-time server queue inside it: the longest time from send to answer, against the request timeout.
+        modelledLocalMaxInFlightMs: Math.round(local.maxInFlightMs),
+        modelledLocalMakespanMs: Math.round(local.makespanMs),
+      };
+    }
+    extra.researchDispatchLocal = out;
+    rows.push({ scenario: 'research: M6 dispatch on a local origin (PERF-14)', label: LABEL, modelCalls: 0, note: 'Default gate; local = http://localhost:11434 (synthetic), remote = api.example.test', ...out });
+    console.log(`BENCH ${JSON.stringify({ scenario: 'M6 dispatch local origin', label: LABEL, ...out })}`);
   });
 
   it('M7 loop step: reply completion detected by polling + quiet time (default timing)', async () => {
