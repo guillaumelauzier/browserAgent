@@ -37,6 +37,7 @@ import { PageVisualizer } from '../../src/vision/PageVisualizer';
 import { LookStore } from '../../src/vision/LookStore';
 import { ReportPublisher } from '../../src/research/ReportPublisher';
 import { IndexedDbLoopRepository } from '../../src/research/loop/LoopRepository';
+import { redactPrivate } from '../../src/shared/privacy/redaction';
 import { IndexedDbRegistryStore } from '../../src/research/orchestration/RegistryStore';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
@@ -221,7 +222,8 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
       origin: new URL(e.url).origin,
       risk: 'sensitive',
       outcome: e.outcome,
-      targetSummary: `${e.session} conversation ${e.url}`,
+      // #44: the audit trail records which kind of conversation, never its private link.
+      targetSummary: `${e.session} conversation ${redactPrivate(e.url)}`,
     }),
   schedule: (ms) => {
     clearTimeout(loopTimer);
