@@ -1,0 +1,16 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fixture: Add/Remove Elements</title></head>
+<body>
+  <h3>Add/Remove Elements</h3>
+  <button id="add" onclick="addElement()">Add Element</button>
+  <div id="elements"></div>
+  <script>
+    function addElement() {
+      const b = document.createElement('button');
+      b.className = 'added-manually';
+      b.textContent = 'Delete';
+      b.onclick = () => b.remove();
+      document.getElementById('elements').appendChild(b);
+    }
+  </script>
+</body></html>

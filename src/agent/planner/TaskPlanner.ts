@@ -133,3 +133,29 @@ export class TaskPlanner {
     return { steps: value, revision: (context.previous?.revision ?? 0) + 1 };
   }
 }
+
+/**
+ * The plan with each step's state (Live Test 04): [done], [now] or [next], so
+ * every decision knows what is finished and what follows. Keys are the
+ * orchestrator's step keys ("s2", "s3[1]/s3a", "s4/s4a").
+ */
+export function outlinePlanProgress(steps: PlanStep[], completed: readonly string[], currentKey: string | undefined, prefix = '', indent = ''): string {
+  const done = new Set(completed);
+  return steps
+    .map((s) => {
+      const key = `${prefix}${s.id}`;
+      const state = done.has(key) ? '[done]' : currentKey === key || currentKey?.startsWith(`${key}/`) || currentKey?.startsWith(`${key}[`) ? '[now]' : '[next]';
+      const head = `${indent}- ${state} [${s.id}] ${s.description}`;
+      switch (s.kind) {
+        case 'condition':
+          return [`${head} (if: ${s.when})`, outlinePlanProgress(s.then, completed, currentKey, `${key}/`, `${indent}    then `), s.else ? outlinePlanProgress(s.else, completed, currentKey, `${key}/`, `${indent}    else `) : ''].filter(Boolean).join('\n');
+        case 'loop':
+          return [`${head} (for each ${s.as} in ${s.over})`, outlinePlan(s.body, `${indent}    `)].join('\n');
+        case 'ask_user':
+          return `${head} (ask user: ${s.question})`;
+        default:
+          return head;
+      }
+    })
+    .join('\n');
+}
