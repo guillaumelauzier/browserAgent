@@ -8,6 +8,7 @@ import { useBackground } from '../../hooks/useBackground';
 import { Badge, Button, Card, Input, type Tone } from '../primitives';
 import { PROJECT_LABEL, PROJECT_TONE, errText } from '../research/labels';
 import { OpsPanel } from './OpsPanel';
+import { ProviderConfirmationCard } from './ProviderConfirmationCard';
 import { CoordinatorRolloverCard } from './CoordinatorRolloverCard';
 import { PoolLinkCard } from './PoolLinkCard';
 import { SessionTabsPanel } from './SessionTabsPanel';
@@ -248,6 +249,8 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
       )}
 
       <OpsPanel id={id} ops={view.ops} status={p.status} busy={busy} act={act} />
+
+      <ProviderConfirmationCard project={p} busy={busy} act={act} />
 
       <SessionTabsPanel projectId={id} status={p.status} refreshKey={loopRev} act={act} />
 

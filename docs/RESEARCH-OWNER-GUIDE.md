@@ -168,6 +168,12 @@ The loop **holds** and waits for you, with the reason on the dashboard and a "!"
 
 **Pause**, **Stop** and **Emergency stop** (every loop) are always available. Stopping gives leases and scheduler slots back. Work already running on a site continues there.
 
+#### Provider confirmations (Perplexity, Milestone 03)
+
+Perplexity often asks before it creates a Google Doc or Sheet. By default the loop **always pauses** on such a request: the "Provider confirmations" card shows what was asked (the parsed operation: Doc or Sheet, filename, folder, research ID) and how it compares with the approved assignment. Answer it yourself in the conversation, then resume.
+
+Opt-in, per project, stored only on this device: **Answer "yes" automatically to exact matches**. With it on, the extension presses the provider's own "Yes" button **once per assignment**, and only when Perplexity asks to create exactly one Google Doc or Sheet whose type, filename, folder and research ID all match the approved assignment. A missing field (on either side), a different name, folder or type, several deliverables, any mention of delete, overwrite, share, publish, move, rename, payment or permissions, a plain-text question with no button, or a second request for the same assignment still pauses for you. If Perplexity names the folder by name rather than link, type that name into the card; otherwise only a folder link or ID can match. The opt-in is off by default; turning it on asks you to confirm. Fixture-certified only; see the [Perplexity live checklist](PERPLEXITY-LIVE-CERTIFICATION.md).
+
 ### 10. Coordinator rollover
 
 When the coordinator's conversation is full (context exhaustion is detected on the ChatGPT page), the loop holds and the **Coordinator rollover** card proposes a replacement. You can also start one whenever you want. Researcher conversations, researcher IDs, open assignments and wave numbers are never changed by a rollover.

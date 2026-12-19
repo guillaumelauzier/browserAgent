@@ -2,7 +2,7 @@ import type { ContentPort } from '../../browser/content-bridge/ContentBridge';
 import type { NavigationPort } from '../../browser/navigation/NavigationController';
 import type { TabsPort } from '../../browser/tabs/TabManager';
 import { checkDomain } from '../../security/policy/SecurityPolicy';
-import type { ChatInsertResult, ChatInspection, ChatPlatformId, ChatSubmitResult } from '../../shared/types/messages';
+import type { ChatConfirmResult, ChatInsertResult, ChatInspection, ChatPlatformId, ChatSubmitResult } from '../../shared/types/messages';
 import type { DomainPolicySettings } from '../../shared/types/settings';
 import { AgentError } from '../../shared/types/results';
 import { sameConversation } from './identity';
@@ -19,6 +19,13 @@ export interface ChatDriver {
   inspect(tabId: number, platform: ChatPlatformId, opts?: { settleMs?: number }): Promise<ChatInspection>;
   insert(tabId: number, platform: ChatPlatformId, text: string): Promise<ChatInsertResult>;
   submit(tabId: number, platform: ChatPlatformId, expected: string): Promise<ChatSubmitResult>;
+  /**
+   * Milestone 03 (#33), optional: presses the single affirmative answer of the
+   * provider confirmation the page shows, only if it is still exactly
+   * `expectedText`. Only the owner's `auto_exact` policy calls it; drivers
+   * without it never answer (the loop holds for the owner).
+   */
+  confirm?(tabId: number, platform: ChatPlatformId, expectedText: string): Promise<ChatConfirmResult>;
   /** Brings the tab to the front for the user (Open conversation). */
   show(url: string, knownTabId?: number): Promise<number>;
 }
@@ -93,5 +100,9 @@ export class BrowserChatDriver implements ChatDriver, NewChatOpener {
 
   submit(tabId: number, platform: ChatPlatformId, expected: string) {
     return this.d.content.request(tabId, { type: 'chatSubmit', platform, expected }, 15_000);
+  }
+
+  confirm(tabId: number, platform: ChatPlatformId, expectedText: string) {
+    return this.d.content.request(tabId, { type: 'chatConfirm', platform, expectedText }, 15_000);
   }
 }

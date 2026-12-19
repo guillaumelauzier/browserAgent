@@ -29,7 +29,8 @@ describe('provider confirmation and stopped replies hold for the owner (Mileston
     const held = await until(s, id, (x) => x.status !== 'running');
     expect(held.status).toBe('awaiting_user');
     expect(held.blockedReason).toMatch(/Perplexity asks for confirmation: Perplexity asks for confirmation before it goes on \(answers offered: yes \/ no\)/);
-    expect(held.attentionHold?.sessions).toEqual([{ session: 'perplexity', kind: 'provider_confirmation' }]);
+    // #33: the held session also carries the parsed operation and its checks (default policy: ask).
+    expect(held.attentionHold?.sessions).toEqual([expect.objectContaining({ session: 'perplexity', kind: 'provider_confirmation', review: expect.objectContaining({ mode: 'ask' }) })]);
     const turn = (await s.engine.view(id)).turns.find((t) => t.session === 'perplexity')!;
     expect(turn).toMatchObject({ state: 'blocked', blockKind: 'other' });
     expect(turn.reply).toBeUndefined();

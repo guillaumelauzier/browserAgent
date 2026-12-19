@@ -7,6 +7,8 @@
  * document in Drive itself, and only then sends "Next" to the coordinator.
  */
 
+import type { ConfirmationPolicy } from './confirmationPolicy';
+import type { ConfirmationLedgerEntry } from './dispatch';
 import type { OpsView } from './opsView';
 import type { DeliveryReportV2 } from '../orchestration/assignmentProtocol';
 import type { DeliveryReceipt as PoolReceipt, FolderBaseline } from '../orchestration/deliveryReceipt';
@@ -164,6 +166,12 @@ export interface LoopProject {
    * again or linked/unlinked, so the next "Next" briefs it again.
    */
   protocolV2BriefedAt?: number;
+  /**
+   * Milestone 03 (#33): the owner's local policy for provider confirmation
+   * requests (see ./confirmationPolicy.ts). Absent: `ask`, every confirmation
+   * pauses for the owner. `auto_exact` is an explicit opt-in.
+   */
+  providerConfirmations?: ConfirmationPolicy;
   createdAt: number;
   updatedAt: number;
 }
@@ -280,6 +288,13 @@ export interface ChatTurn {
   ack?: { at: number; via: DispatchAckVia };
   /** Every typing attempt and reconciliation, oldest first (capped). */
   attemptLog?: DispatchAttempt[];
+  /**
+   * Provider confirmations answered under the owner's `auto_exact` policy
+   * (Milestone 03, #33, see ./dispatch.ts), written before the answer button
+   * is pressed. Any entry on any turn of an assignment blocks further
+   * automatic answers for that assignment.
+   */
+  confirmations?: ConfirmationLedgerEntry[];
   createdAt: number;
   submittedAt?: number;
   repliedAt?: number;

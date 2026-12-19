@@ -3,6 +3,7 @@ import { createLogger } from '../../shared/logging/logger';
 import type { ChatInspection } from '../../shared/types/messages';
 import { DEFAULT_SESSION_TAB_PREFERENCES, planOpenSessions } from './SessionTabPlan';
 import { loopSessionTabProjects } from './sessionTabs';
+import { answerConfirmation, attachReview, confirmationContext } from './confirmationAnswer';
 import { ATTENTION_TEXT, blockKindOf, holdSession, pageAttention, replyHold, tabAttentionKind, type AttentionSession, type SessionAttention } from './sessionAttention';
 import type { SessionTabAttention } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
@@ -1658,8 +1659,22 @@ export class ResearchLoopEngine {
     // Milestone 03: a new, quiet reply that asks for confirmation or was stopped is never read as finished.
     // It is held for the owner on the #66 attention path (replyHold is the single decision); nothing is typed.
     if (ins.assistantCount > base.assistantCount && !ins.generating && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
-      const hold = replyHold(ins, { label: SESSION_LABEL[turn.session], session: turn.session, ...(turn.researcherId && { researcherId: turn.researcherId }), ...(turn.assignmentId && { assignmentId: turn.assignmentId }) });
-      if (hold.action === 'hold') return this.needsAttention(p, turn, hold.attention);
+      // #33: a confirmation is parsed and compared with the approved assignment (policy context); auto_exact answers once.
+      const policy = ins.confirmation ? await confirmationContext(this.d.repo, p, turn, platform) : undefined;
+      const label = SESSION_LABEL[turn.session];
+      const hold = replyHold(ins, { label, session: turn.session, ...(turn.researcherId && { researcherId: turn.researcherId }), ...(turn.assignmentId && { assignmentId: turn.assignmentId }), ...(policy && { confirmation: policy }) });
+      const held =
+        hold.action === 'confirm'
+          ? await answerConfirmation({ repo: this.d.repo, chat: this.d.chat, now: this.now, event: (level, m) => this.event(p, level, m, { session: turn.session, ...(turn.assignmentId && { assignmentId: turn.assignmentId }) }) }, turn, tabId, platform, label, ins.confirmation!.text, hold)
+          : hold.action === 'hold'
+            ? hold.attention
+            : undefined;
+      if (hold.action === 'confirm' && !held) return;
+      if (held) {
+        await this.needsAttention(p, turn, held);
+        if (attachReview(p, turn, held.review)) await this.save(p);
+        return;
+      }
     }
     if (ins.blocker && !ins.generating && (ins.blocker.kind === 'error' || ins.blocker.kind === 'rate_limit') && turn.poll && this.now() - turn.poll.since >= this.t.replyQuietMs) {
       turn.state = 'failed';

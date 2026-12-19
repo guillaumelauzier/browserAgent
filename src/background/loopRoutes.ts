@@ -1,5 +1,6 @@
 import { SCOPES, type GoogleAuth } from '../integrations/google-sheets/GoogleAuth';
 import type { ResearchLoopEngine } from '../research/loop/ResearchLoopEngine';
+import { setConfirmationPolicy } from '../research/loop/confirmationAnswer';
 import { authorizedStartGate, loopSessionTabProjects, sessionTabRows, type SessionTabService } from '../research/loop/sessionTabs';
 import type { OpenSessionsPlan, SessionTabScope } from '../research/loop/SessionTabPlan';
 import { AgentError } from '../shared/types/results';
@@ -106,6 +107,8 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
       return e.command(req.command);
     case 'loopEmergencyStop':
       return e.emergencyStopAll();
+    case 'loopConfirmationPolicy':
+      return setConfirmationPolicy(e, req);
     case 'loopTabsPrefs':
       return tabsOf(d).preferences();
     case 'loopTabsSetPrefs':

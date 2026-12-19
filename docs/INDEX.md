@@ -89,6 +89,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 |---|---|---|---|
 | [Real-service certification](REAL-SERVICE-CERTIFICATION.md) | Owner, reviewers | NOT EXECUTED | Repository owner |
 | [M7 research orchestration certification](M7-CERTIFICATION.md) | Owner, reviewers | NOT CERTIFIED: fixture matrix FIXTURE-CERTIFIED; live NOT EXECUTED | Repository owner |
+| [Perplexity live certification checklist (#33)](PERPLEXITY-LIVE-CERTIFICATION.md) | Owner, reviewers | NOT CERTIFIED: FIXTURE-CERTIFIED; live NOT EXECUTED (owner-supervised checklist) | Repository owner |
 | [Live evidence template (Google OAuth, CRM Sheets test)](templates/live-evidence-template.md) | Owner | Fill-in template; no evidence recorded | Repository owner |
 | [Live Google Sheets test runbook (CRM, #76)](LIVE-SHEETS-TEST.md), [synthetic test sheet](templates/crm-live-test-sheet.tsv) | Owner | NOT EXECUTED: owner-authorized, owner-run on a dedicated synthetic spreadsheet; rehearsed against the fake worksheet only | Repository owner |
 | [Release certification](RELEASE-CERTIFICATION.md) | Owner, reviewers | NOT CERTIFIED | Repository owner |

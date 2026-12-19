@@ -47,6 +47,8 @@ export interface Conversation {
   noV2?: boolean;
   /** Latest-response signals the page reports (Milestone 03: confirmation, interrupted, suggestions…). */
   signals?: Partial<Pick<ChatInspection, 'confirmation' | 'interrupted' | 'suggestions' | 'links' | 'sources'>>;
+  /** #33: what pressing a confirmation answer does (default: the request goes away). `again`: the same request comes back. */
+  confirmOutcome?: 'answered' | 'unclear' | 'refused' | 'again';
 }
 
 /**
@@ -159,6 +161,19 @@ export class FakeChatWorld implements ChatDriver {
       return { sent: 'unclear' as const, evidence: [], userCount: c.messages.filter((m) => m.role === 'user').length };
     }
     return { sent: 'verified' as const, evidence: ['new message'], userCount: c.messages.filter((m) => m.role === 'user').length };
+  }
+
+  /** #33: presses the affirmative answer of the confirmation the page shows (synthetic). */
+  async confirm(tabId: number, _p: ChatPlatformId, expectedText: string) {
+    const c = this.byTab(tabId);
+    this.calls.push({ op: 'confirm', url: c.url, text: expectedText });
+    const conf = c.signals?.confirmation;
+    if (!conf || conf.via === 'text' || conf.text !== expectedText || c.confirmOutcome === 'refused') return { outcome: 'refused' as const, reason: 'synthetic refusal' };
+    const option = conf.options.find((o) => /^(yes|create|confirm)/i.test(o)) ?? conf.options[0];
+    if (c.confirmOutcome === 'unclear') return { outcome: 'unclear' as const, ...(option && { option }) };
+    if (c.confirmOutcome !== 'again') delete c.signals!.confirmation;
+    c.lastChange = this.clock.now();
+    return { outcome: 'answered' as const, ...(option && { option }) };
   }
 
   submissions(url?: string) {
