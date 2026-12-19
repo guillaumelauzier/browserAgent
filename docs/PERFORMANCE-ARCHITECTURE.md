@@ -2,6 +2,8 @@
 
 Status: **Specification (proposed).** Nothing in sections 3–17 is implemented by this document. The current-state facts are cited from `main` @ `ec19776`. Measurements are in the [baseline](PERFORMANCE-BASELINE.md) and are **synthetic, Linux container, modelled latency**, never Apple Silicon results. The work items are in the [backlog](PERFORMANCE-BACKLOG.md).
 
+Official-documentation facts behind §9, §10, §15 and §18 (Ollama, llama.cpp, MLX), and behind the Google Drive and Sheets performance work, are cited in [performance research](PERFORMANCE-RESEARCH.md), with corrections to this document listed there (§7).
+
 Scope: issue #174 deliverables 1 (this spec), 2 ([baseline](PERFORMANCE-BASELINE.md)), 3 ([backlog](PERFORMANCE-BACKLOG.md)) and the start of 5 (`npm run bench:inference`). It builds on #144 / #168 (deterministic reads, request limits, reasoning budget, compression, snapshot lifecycle) and #59 ([PERFORMANCE.md](PERFORMANCE.md), [BENCHMARKS.md](BENCHMARKS.md)).
 
 ## Owner decisions (2026-12-19)

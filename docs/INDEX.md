@@ -55,6 +55,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Performance architecture (#174)](PERFORMANCE-ARCHITECTURE.md) | Developers, owner | Specification (proposed): classifier, routing, reasoning, prompts, DOM delta, caching, warm-up, compilation, profiles, diagnostics metrics, live protocol | Repository owner |
 | [Inference baseline (#174)](PERFORMANCE-BASELINE.md) | Developers, reviewers | Implemented `bench:inference`; synthetic, Linux container, modelled latency; not live | Repository owner |
 | [Performance backlog (#174)](PERFORMANCE-BACKLOG.md) | Developers | Plan (PERF-01…PERF-25, owners and waves) | Repository owner |
+| [Performance research (#174)](PERFORMANCE-RESEARCH.md) | Developers, owner | Research note: Ollama, llama.cpp, MLX, Drive changes feed and Sheets API facts from official docs (retrieved 2026-12-19), with implications and live open questions; nothing measured, not live-certified | Repository owner |
 
 ## Research
 
