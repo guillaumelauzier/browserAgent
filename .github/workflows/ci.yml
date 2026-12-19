@@ -3,6 +3,7 @@ on:
   push:
     branches: [main]
   pull_request:
+# Least privilege: the token can only read the repository; no job reads any secret.
 permissions:
   contents: read
 concurrency:
@@ -13,38 +14,72 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      # Actions are pinned to full commit SHAs (tag in the trailing comment).
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22'
+          node-version-file: .nvmrc
           cache: npm
-      - run: npm ci
-      - run: npm run typecheck
-      - run: npm test
-      - run: npm run build
+      - name: Install from lockfile
+        run: npm ci
+        timeout-minutes: 5
+      - name: Audit dependencies (high and critical)
+        run: npm audit --audit-level=high
+        timeout-minutes: 2
+      - name: Verify registry signatures
+        run: npm audit signatures
+        timeout-minutes: 2
+      - name: Typecheck
+        run: npm run typecheck
+        timeout-minutes: 5
+      - name: Unit and integration tests
+        run: npm test
+        timeout-minutes: 10
+      - name: Production build
+        run: npm run build
+        timeout-minutes: 5
       - name: Privacy gate (tracked files and build output)
         run: npm run check:privacy -- --dist dist
+        timeout-minutes: 2
       - name: Documentation links, anchors, Mermaid and schemas
         run: npm run check:docs
+        timeout-minutes: 2
       - name: Dependency inventory and license gate
         run: npm run check:sbom
+        timeout-minutes: 2
       - name: Manifest permission justification and package contents
         run: npm run check:manifest -- --dist dist
+        timeout-minutes: 2
       - name: Release dry run (version, changelog, checksums; never publishes)
         run: npm run release:dry-run
+        timeout-minutes: 2
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
-          node-version: '22'
+          node-version-file: .nvmrc
           cache: npm
-      - run: npm ci
-      - run: npx playwright install --with-deps chromium
-      - run: xvfb-run -a npm run test:e2e
+      - name: Install from lockfile
+        run: npm ci
+        timeout-minutes: 5
+      - name: Install Chromium for the pinned Playwright
+        run: npx playwright install --with-deps chromium
+        timeout-minutes: 8
+      - name: Chromium E2E (real extension, local mock services)
+        run: xvfb-run -a npm run test:e2e
+        timeout-minutes: 15
+      - name: Upload Playwright results on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-results
+          path: test-results/
+          retention-days: 7
+          if-no-files-found: ignore

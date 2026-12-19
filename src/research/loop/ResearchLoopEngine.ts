@@ -1,6 +1,7 @@
 import { AgentError, toActionError } from '../../shared/types/results';
 import { createLogger } from '../../shared/logging/logger';
 import type { ChatInspection } from '../../shared/types/messages';
+import { DEFAULT_SESSION_TAB_PREFERENCES, planSessionTabs, type ConfiguredSessionTab } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
 import type { PublicationVerifier } from './DriveVerifier';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
@@ -147,6 +148,7 @@ export class ResearchLoopEngine {
       tabs: {},
       corrections: 0,
       autoContinue: input.autoContinue ?? true,
+      autoOpenOnSave: input.autoOpenOnSave === true,
       createdAt: t,
       updatedAt: t,
     };
@@ -154,6 +156,7 @@ export class ResearchLoopEngine {
       await this.assertIsolated(p.id, p.config);
       await this.save(p);
       await this.event(p, 'info', `Project "${p.config.projectName}" configured.`);
+      if (p.autoOpenOnSave) await this.openConfiguredTabs(p);
       return p;
     });
   }
@@ -180,9 +183,11 @@ export class ResearchLoopEngine {
       }
       p.config = next;
       if (input.autoContinue !== undefined) p.autoContinue = input.autoContinue;
+      if (input.autoOpenOnSave !== undefined) p.autoOpenOnSave = input.autoOpenOnSave === true;
       delete p.blockedReason;
       await this.save(p);
       await this.event(p, 'info', 'Configuration updated.');
+      if (p.autoOpenOnSave) await this.openConfiguredTabs(p);
       return p;
     });
   }
@@ -569,6 +574,36 @@ export class ResearchLoopEngine {
       await this.save(p);
       return this.step(p);
     });
+  }
+
+  /** Save-time navigation only: never initialize, submit, or start research. */
+  private async openConfiguredTabs(p: LoopProject): Promise<void> {
+    const sessions = (project: LoopProject): ConfiguredSessionTab[] =>
+      (['coordinator', ...LOOP_AGENTS] as LoopSessionKey[]).flatMap(key => {
+        const url = urlOf(project.config, key);
+        if (!url || (key !== 'coordinator' && !project.config.agents[key].enabled)) return [];
+        return [{ projectId: project.id, sessionId: key, platform: SESSION_PLATFORM[key], url, enabled: true }];
+      });
+    try {
+      const all = await this.d.repo.listProjects();
+      const roster = all.flatMap(sessions);
+      const validation = planSessionTabs(roster, [], DEFAULT_SESSION_TAB_PREFERENCES, roster.length);
+      if (!validation.ok) throw new Error('Configured conversations are invalid or overlap.');
+      const own = sessions(p);
+      const plan = planSessionTabs(own, [], DEFAULT_SESSION_TAB_PREFERENCES, 3);
+      if (!plan.ok) throw new Error('Session tab preflight failed.');
+      for (const action of plan.actions) {
+        if (action.kind !== 'open') continue;
+        const key = action.sessionId as LoopSessionKey;
+        p.tabs[key] = await this.d.chat.open(action.url, p.tabs[key]);
+        await this.save(p);
+      }
+      delete p.tabOpenWarning;
+    } catch {
+      // Configuration was already saved. Never report a failed save or leak URLs.
+      p.tabOpenWarning = 'Configuration saved, but some session tabs could not be opened. Check permissions, sign-in and conversation mappings.';
+    }
+    await this.save(p);
   }
 
   /** Opens a session's conversation for the user, in the loop's tab. */
