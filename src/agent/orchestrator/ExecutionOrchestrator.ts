@@ -15,7 +15,7 @@ import { resolveProfile } from '../perf/profiles';
 import { isEscalated, reasoningFor as profileReasoning, type ReasoningContext, type ReasoningPhase } from '../perf/reasoning';
 import { ResultVerifier } from '../verification/ResultVerifier';
 import { TaskInterpreter } from '../interpreter/TaskInterpreter';
-import { TaskPlanner, outlinePlan, outlinePlanProgress } from '../planner/TaskPlanner';
+import { TaskPlanner, interpretAndPlan, singleStepSpecAndPlan, outlinePlan, outlinePlanProgress } from '../planner/TaskPlanner';
 import { PAGE_ANSWER_SYSTEM, SUMMARY_SYSTEM } from '../prompts';
 import { summaryFromVerifiedLog } from './logSummary';
 import { requestText } from '../llm';
@@ -109,6 +109,13 @@ export interface OrchestratorDeps {
    * ambiguous falls back to the model. Absent or false: every task uses the model pipeline, as before.
    */
   nativeRoutes?: boolean;
+  /**
+   * PERF-10 (#174): fewer planning calls before the first action. A single-step `simple` task (PERF-11 rules) is
+   * planned in code when the profile's `skipPlannerForSingleStep` is on; any other new task is interpreted and planned
+   * in one `submit_task_and_plan` call. The scope floor, plan approval and every dispatch check are unchanged.
+   * Absent or false: interpret and plan are two calls, as before.
+   */
+  fewerPlanningCalls?: boolean;
 }
 
 /** Thrown to unwind the run loop after the task's state was updated (pause, stop, waiting for the user). */
@@ -616,12 +623,21 @@ export class ExecutionOrchestrator {
           return;
         }
       }
+      // PERF-10: a plan made with the spec (in code, or by the same model call); the floor and approval below still apply.
+      let preplanned: Plan | undefined;
+      const planning = !task.spec && !task.plan && this.d.fewerPlanningCalls === true ? await this.planningRoute(task) : undefined;
+      if (!task.spec && planning === 'code') {
+        ({ spec: task.spec, plan: preplanned } = singleStepSpecAndPlan(task.instruction));
+        this.addLog(task, 'thought', 'One action on one named control: planned without the model (one step). The model chooses the action; approvals and site rules apply as usual.');
+      }
       if (!task.spec) {
         task.status = 'interpreting';
-        h.purpose = { kind: 'interpreting', label: 'interpreting the instruction' };
+        h.purpose = planning === 'combined' ? { kind: 'planning', label: 'interpreting and planning the instruction' } : { kind: 'interpreting', label: 'interpreting the instruction' };
         await this.save(task);
         const tab = task.tabId !== undefined ? await this.d.getTab(task.tabId).catch(() => undefined) : undefined;
-        task.spec = await new TaskInterpreter(provider).interpret(task.instruction, { ...(tab && { activeUrl: tab.url, activeTitle: tab.title }) }, h.abort.signal, onCall);
+        const context = { ...(tab && { activeUrl: tab.url, activeTitle: tab.title }) };
+        if (planning === 'combined') ({ spec: task.spec, plan: preplanned } = await interpretAndPlan(provider, task.instruction, context, h.abort.signal, onCall));
+        else task.spec = await new TaskInterpreter(provider).interpret(task.instruction, context, h.abort.signal, onCall);
         // The user's own words about the current page or tabs can make a task read-only even when the model did not
         // say so (never the other way round); a read-only coordinator's helper is always read-only.
         if (!task.spec.readOnly && (task.forceReadOnly || isReadScope(task.scope) || (!task.scope && isReadOnlyPageInstruction(task.instruction)))) task.spec.readOnly = true;
@@ -633,11 +649,14 @@ export class ExecutionOrchestrator {
       if (task.spec && !task.spec.readOnly && (task.forceReadOnly || isReadScope(task.scope))) task.spec.readOnly = true;
       this.checkSignals(task, h);
       if (!task.plan) {
-        task.status = 'planning';
-        h.purpose = { kind: 'planning', label: 'planning' };
-        await this.save(task);
-        const tab = task.tabId !== undefined ? await this.d.getTab(task.tabId).catch(() => undefined) : undefined;
-        task.plan = await new TaskPlanner(provider).plan(task.spec, { ...(tab && { activeUrl: tab.url }) }, h.abort.signal, onCall);
+        if (preplanned) task.plan = preplanned;
+        else {
+          task.status = 'planning';
+          h.purpose = { kind: 'planning', label: 'planning' };
+          await this.save(task);
+          const tab = task.tabId !== undefined ? await this.d.getTab(task.tabId).catch(() => undefined) : undefined;
+          task.plan = await new TaskPlanner(provider).plan(task.spec, { ...(tab && { activeUrl: tab.url }) }, h.abort.signal, onCall);
+        }
         if (task.spec.readOnly) {
           const compact = compactReadOnlyPlan(task.plan);
           if (compact !== task.plan) this.addLog(task, 'info', `Read-only task: the ${task.plan.steps.length} reading steps were combined into one (one page read answers them).`);
@@ -1452,6 +1471,20 @@ export class ExecutionOrchestrator {
     const page = snap.result as PageSnapshot;
     task.currentUrl = page.url;
     return page;
+  }
+
+  /**
+   * PERF-10: how a new task is planned. 'code': a single-step `simple` act task by the PERF-11 rules, when the
+   * profile's `skipPlannerForSingleStep` is on (Fast and Balanced); it runs after the Milestone 02 compiler and the
+   * PERF-13 native route, so it never takes their forms. 'combined': any other task, one interpret-and-plan call.
+   * Undefined: two calls, as before (option off, or a table job, workflow or delegated task).
+   */
+  private async planningRoute(task: TaskRecord): Promise<'code' | 'combined' | undefined> {
+    if (!this.fastPathAllowed(task) || task.delegation) return undefined;
+    const profile = await this.d.getSettings().then(resolveProfile, () => resolveProfile(undefined));
+    if (!profile.skipPlannerForSingleStep || !task.scope || task.scope.mode !== 'act' || task.forceReadOnly || task.tabId === undefined) return 'combined';
+    const d = classifyByRules(task.scope, task.instruction);
+    return d.source === 'rules' && d.complexity === 'simple' && d.taskClass === 'simple_interaction' && d.steps === 1 && !d.readOnly ? 'code' : 'combined';
   }
 
   /**
