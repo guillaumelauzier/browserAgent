@@ -128,5 +128,50 @@ test.describe('research projects (real extension, mock model API)', () => {
     expect((await view()).usage.total.requests).toBe(3);
     await call({ type: 'researchProjectDelete', id: p.id });
   });
-});
 
+  test('changes and clears the round deadline of a running project, with a chrome.alarms wake-up (#6)', async ({ panel, send }) => {
+    const call = async <T,>(msg: Record<string, unknown>) => {
+      const r = await send<T>(msg);
+      if (!r.ok) throw new Error(r.error.message);
+      return r.data;
+    };
+    // Manual researcher: the round waits for the user, so it stays open while the deadline is changed.
+    const res = await call<{ id: string }>({ type: 'researchSessionCreate', input: { name: 'Deadline researcher', platform: 'gemini', role: 'researcher', transport: 'manual', conversationUrl: 'https://gemini.google.com/app/1' } });
+    const coord = await call<{ id: string }>({ type: 'researchSessionCreate', input: { name: 'Deadline coordinator', platform: 'custom', role: 'coordinator', transport: 'api', api: { baseUrl: `${FIXTURE}/v1`, model: 'mock' }, consent: true } });
+    const p = await call<{ id: string }>({ type: 'researchProjectCreate', input: { title: 'Deadline example', question: 'What is MOCKTOPIC?', coordinatorId: coord.id, researcherIds: [res.id], maxRounds: 1, autoDispatch: true, roundDeadlineMs: 10 * 60_000 } });
+    await call({ type: 'researchProjectStart', id: p.id });
+    type View = { project: { status: string; roundDeadlineMs?: number }; runs: { status: string }[] };
+    const view = () => call<View>({ type: 'researchProjectGet', id: p.id });
+    await expect.poll(async () => (await view()).runs[0]?.status, { timeout: 15_000 }).toBe('collecting');
+
+    const alarmName = `bia-research-deadline:${p.id}`;
+    const alarm = () => panel.evaluate(async (n) => (await chrome.alarms.get(n))?.scheduledTime ?? null, alarmName);
+    await expect.poll(alarm).not.toBeNull();
+    expect((await alarm())! - Date.now()).toBeGreaterThan(8 * 60_000);
+
+    // Out-of-range values are refused by the route.
+    const bad = await send({ type: 'researchProjectSetRoundDeadline', id: p.id, roundDeadlineMs: 1_000 });
+    expect(bad.ok).toBe(false);
+
+    await panel.getByRole('tab', { name: 'Research' }).click();
+    const box = panel.getByTestId('research-round-deadline');
+    await expect(box).toContainText('Round deadline: 10 min');
+    await box.getByRole('button', { name: 'Change deadline' }).click();
+    await box.getByLabel('Change round deadline in minutes').fill('45');
+    await box.getByRole('button', { name: 'Save deadline' }).click();
+    await expect(box).toContainText('Round deadline: 45 min');
+    expect((await view()).project.roundDeadlineMs).toBe(45 * 60_000);
+    await expect.poll(async () => ((await alarm()) ?? 0) - Date.now()).toBeGreaterThan(40 * 60_000);
+
+    // Clearing it removes the wake-up.
+    await box.getByRole('button', { name: 'Change deadline' }).click();
+    await box.getByLabel('Change round deadline in minutes').fill('');
+    await box.getByRole('button', { name: 'Save deadline' }).click();
+    await expect(box).toContainText('Round deadline: none');
+    expect((await view()).project.roundDeadlineMs).toBeUndefined();
+    await expect.poll(alarm).toBeNull();
+
+    await call({ type: 'researchProjectStop', id: p.id });
+    await call({ type: 'researchProjectDelete', id: p.id });
+  });
+});

@@ -113,6 +113,23 @@ export class MemoryStore {
     return q.limit !== undefined ? out.slice(0, Math.max(0, q.limit)) : out;
   }
 
+  /** Ids of every project that has at least one stored record (readable or not), sorted. */
+  async listProjects(): Promise<string[]> {
+    const db = await this.d.getDb();
+    const index = db.transaction(RECORDS, 'readonly').objectStore(RECORDS).index('projectId');
+    return new Promise((resolve, reject) => {
+      const out: string[] = [];
+      const req = index.openKeyCursor(null, 'nextunique');
+      req.onsuccess = () => {
+        const c = req.result;
+        if (!c) return resolve(out);
+        if (typeof c.key === 'string') out.push(c.key);
+        c.continue();
+      };
+      req.onerror = () => reject(req.error ?? new Error('Failed to list memory projects'));
+    });
+  }
+
   /** Deletes one record (whatever its schema version). Returns whether it existed. */
   async delete(projectId: string, id: string): Promise<boolean> {
     const db = await this.d.getDb();

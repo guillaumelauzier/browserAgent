@@ -61,6 +61,8 @@ export async function routeResearch(req: ResearchRequest, d: ResearchDeps): Prom
       return d.orchestrator.resume(req.id);
     case 'researchProjectSetBudget':
       return d.orchestrator.setBudget(req.id, req.budget);
+    case 'researchProjectSetRoundDeadline':
+      return d.orchestrator.setRoundDeadline(req.id, req.roundDeadlineMs ?? undefined);
     case 'researchRunApprove':
       return d.orchestrator.approve(req.projectId, req.runId, { ...(req.skip && { skip: req.skip }), ...(req.edits && { edits: req.edits }) });
     case 'researchCoordinatorRetry':

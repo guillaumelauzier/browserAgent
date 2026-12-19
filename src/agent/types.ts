@@ -212,6 +212,8 @@ export interface TaskRecord {
   error?: string;
   /** Recovery limits used and an action whose outcome is unknown (Milestone 8). */
   recovery?: RecoveryLedger;
+  /** Memory project of the task (M9, #10): fixed by the first page it observes while memory is enabled. */
+  memoryProjectId?: string;
   /** Set when the task processes one row of a table job. */
   jobId?: string;
   rowLabel?: string;
@@ -250,6 +252,8 @@ export interface AgentContext {
   vision?: boolean;
   /** A screenshot taken for this decision only (untrusted page content). */
   screenshot?: { image: string; url: string; refs: string[]; maskedFields: number; maskedFrames: number; width?: number; height?: number };
+  /** Rendered VERIFIED PROJECT MEMORY section (M9, #10); absent unless memory is enabled and has trusted records. */
+  memory?: string;
 }
 
 export type AgentDecision =

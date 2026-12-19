@@ -2,6 +2,7 @@ import type { AuditEntry } from '../../shared/types/messages';
 import type { BrowserAction } from '../../shared/types/actions';
 import { LIMITS } from '../../shared/constants';
 import { scrubSecrets } from '../credentials';
+import { normalizeNavigableUrl } from '../../shared/util/url';
 import { STORES, requestToPromise, transactionDone } from '../../storage/indexeddb/db';
 
 export interface AuditLog {
@@ -21,9 +22,45 @@ export function redactAction(action: BrowserAction): Record<string, unknown> {
     copy.text = `[${action.text.length} chars]`;
   }
   if ((action.type === 'navigate' || action.type === 'openTab') && typeof action.url === 'string') {
-    copy.url = redactUrl(action.url);
+    copy.url = redactNavigationUrl(action.url);
   }
   return copy;
+}
+
+/**
+ * A navigate/openTab action as the side panel shows it (timeline, approval
+ * prompt): the address without credentials or token parameters (#13). The
+ * action that executes keeps the real address; only this copy is redacted.
+ */
+export function redactActionForDisplay<A extends BrowserAction>(action: A): A {
+  if ((action.type !== 'navigate' && action.type !== 'openTab') || typeof action.url !== 'string') return action;
+  const url = redactNavigationUrl(action.url);
+  return url === action.url ? action : { ...action, url };
+}
+
+/**
+ * Like redactUrl, for an address as the user or model typed it: a schemeless
+ * "user:pw@host" is read the way navigation reads it (https://user:pw@host/).
+ */
+export function redactNavigationUrl(raw: string): string {
+  const normalized = normalizeNavigableUrl(raw);
+  if (normalized) {
+    try {
+      const u = new URL(normalized);
+      if (u.username || u.password) return redactUrl(normalized);
+    } catch {
+      /* fall through */
+    }
+  }
+  // Not navigable as written ("user:pw@host" reads as a "user:" scheme): still drop a leading userinfo.
+  return redactUrl(raw).replace(/^((?:[a-z][a-z0-9+.-]*:)?\/\/)?[^\s/?#@]+@/i, '$1redacted@');
+}
+
+const URL_IN_TEXT = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`]+/gi;
+
+/** Free text (summaries, evidence, error messages) with every embedded URL redacted. */
+export function redactUrlsInText(text: string): string {
+  return scrubSecrets(text.replace(URL_IN_TEXT, (u) => redactUrl(u)));
 }
 
 /** A URL without embedded credentials or token query parameters, for logs and audit. */

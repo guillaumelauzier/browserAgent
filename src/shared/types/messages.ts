@@ -27,6 +27,7 @@ import type { QueueImportIssue } from '../../crm/reviewQueue';
 import type { CrmSchema } from '../../crm/schema';
 import type { CrmView, ReviewAction } from '../../crm/service';
 import type { SyncJob } from '../../crm/sync';
+import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
 
 export type LocalTableSummary = Pick<LocalTableRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'> & { rows: number; columns: number };
 
@@ -103,6 +104,8 @@ export type UiRequest =
   | { type: 'researchProjectPause'; id: string }
   | { type: 'researchProjectResume'; id: string }
   | { type: 'researchProjectSetBudget'; id: string; budget: ResearchBudget }
+  /** Changes the round deadline of an existing project (#6); null clears it. */
+  | { type: 'researchProjectSetRoundDeadline'; id: string; roundDeadlineMs: number | null }
   | { type: 'researchRunApprove'; projectId: string; runId: string; skip?: string[]; edits?: Record<string, string> }
   | { type: 'researchCoordinatorRetry'; projectId: string }
   | { type: 'researchAssignmentResend'; id: string; confirmDuplicate?: boolean }
@@ -160,7 +163,8 @@ export type UiRequest =
   | { type: 'crmReview'; contactId: string; action: ReviewAction }
   | { type: 'crmCapture'; input: CaptureInput }
   | { type: 'crmPreview' }
-  | { type: 'crmApprove'; jobId: string; approvals: FieldApproval[]; formatting: boolean }
+  | { type: 'crmApprove'; jobId: string; approvals: FieldApproval[]; formatting: boolean; append?: string[] }
+  | { type: 'crmCreateWorksheet'; title: string; url?: string }
   | { type: 'crmPause'; jobId: string }
   | { type: 'crmResume'; jobId: string }
   | { type: 'crmReconcile'; jobId: string }
@@ -174,9 +178,11 @@ export type UiRequest =
   | { type: 'loopTabsPreview'; scope: SessionTabScope; forceNewTab?: boolean; includeDisabled?: boolean }
   | { type: 'loopTabsOpen'; scope: SessionTabScope; forceNewTab?: boolean; includeDisabled?: boolean; confirmed?: boolean }
   | { type: 'loopTabsClose'; projectId: string; sessionId?: string }
-  | { type: 'loopTabsStatus'; projectId: string };
+  | { type: 'loopTabsStatus'; projectId: string }
+  // Project memory (M9, #10).
+  | MemoryRequest;
 
-export interface UiResponseMap {
+export interface UiResponseMap extends MemoryResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;
@@ -239,6 +245,7 @@ export interface UiResponseMap {
   researchProjectPause: ResearchProject;
   researchProjectResume: ResearchProject;
   researchProjectSetBudget: ResearchProject;
+  researchProjectSetRoundDeadline: ResearchProject;
   researchRunApprove: ResearchProject;
   researchCoordinatorRetry: ResearchProject;
   researchAssignmentResend: ResearchAssignment;
@@ -294,6 +301,7 @@ export interface UiResponseMap {
   crmCapture: { ok: true; view: CrmView } | { ok: false; errors: FieldError[] };
   crmPreview: SyncJob;
   crmApprove: SyncJob;
+  crmCreateWorksheet: CrmView;
   crmPause: SyncJob;
   crmResume: SyncJob;
   crmReconcile: SyncJob;

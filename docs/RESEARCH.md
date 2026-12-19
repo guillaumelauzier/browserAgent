@@ -603,7 +603,7 @@ Three limits, kept separate and typed in
 | Limit | Where | Range | When it is reached |
 |---|---|---|---|
 | Request timeout | `SessionApiConfig.timeoutMs`, per session (Settings → Research sessions → *Request timeout (s)*) | 5–600 s, default 120 s | That attempt becomes `uncertain` with `uncertainCause: 'timeout'`. Never re-sent automatically. |
-| Round deadline | `ResearchProject.roundDeadlineMs`, per project (New project → *Round deadline (min)*), optional | 1 min – 7 days | Counted from `ResearchRun.collectingAt` (when the round was approved, or auto-dispatched). Requests still in flight are cancelled once and become `uncertain` with `uncertainCause: 'round_deadline'`; pending requests are not sent automatically; `ResearchRun.deadlinePassedAt` is set and the project waits for the user (`blockedReason`). Requests the user sends again afterwards are not cancelled. |
+| Round deadline | `ResearchProject.roundDeadlineMs`, per project (New project → *Round deadline (min)*; changed or cleared later from the project's *Change deadline*), optional | 1 min – 7 days | Counted from `ResearchRun.collectingAt` (when the round was approved, or auto-dispatched), time paused excluded. Requests still in flight are cancelled once and become `uncertain` with `uncertainCause: 'round_deadline'`; pending requests are not sent automatically; `ResearchRun.deadlinePassedAt` is set and the project waits for the user (`blockedReason`). Requests the user sends again afterwards are not cancelled. |
 | Context budget | `SessionApiConfig.contextBudgetChars`, per session (*Context budget (characters)*), optional | 1,000 – 50,000,000 | Measured over the whole request, replayed conversation included. Over budget: nothing is sent (no attempt counted) and the assignment becomes `needs_user` with `overflow: { source: 'budget', measuredChars, budgetChars, messages, at }`. |
 
 **Context overflow is explicit, never a silent cut.** Besides the local
@@ -627,9 +627,33 @@ summary. Answers themselves were already stored in full.
 interrupted sends `uncertain` (`restart`), and `ResearchOrchestrator.recover()`
 advances each driven project from its stored state and the clock: a round
 whose deadline passed while the worker was stopped is blocked; one still
-within its deadline re-arms its wake-up for the time left. The wake-up uses
-`setTimeout` (injectable as `setTimer`/`clearTimer`); MV3 may stop the worker
-before it fires, in which case the deadline is enforced at the next start.
+within its deadline re-arms its wake-up for the time left.
+
+**Paused time does not count (follow-up).** Pausing a project while a round
+collects stores `ResearchRun.pausedAt` and disarms the wake-up; resuming adds
+the pause to `ResearchRun.pausedMs`. `roundDeadlineRemaining` excludes both,
+so the time left is frozen while paused, also across a restart. A pause
+before the round is approved changes nothing (the deadline has not started).
+
+**Changing the deadline (follow-up).** Route
+`researchProjectSetRoundDeadline { id, roundDeadlineMs: number | null }`
+(`ResearchOrchestrator.setRoundDeadline`; `null` clears it), shown as
+*Round deadline … Change deadline* on the project. Same 1 min – 7 days
+validation; refused on completed, stopped or failed projects. It applies to
+the current round too, counted from its approval. Extending or clearing a
+deadline that had passed clears `deadlinePassedAt`: requests it cancelled stay
+`uncertain` for the user, approved requests not yet sent go out. Shortening it
+below the time already spent ends the round's wait at once, as at expiry.
+
+**Wake-up that survives the worker stopping (follow-up).**
+[`src/research/deadlineAlarms.ts`](../src/research/deadlineAlarms.ts)
+`deadlineScheduler` arms both a `setTimeout` and a one-shot `chrome.alarms`
+alarm `bia-research-deadline:<projectId>`; whichever fires first wakes the
+project (`ResearchOrchestrator.wake`), after research recovery has run. The
+step is idempotent and the deadline is judged from the clock, so a second or
+late alarm (Chrome may deliver up to ~30 s late) is harmless. Clearing,
+pausing, stopping or settling the round clears both. Without `chrome.alarms`
+(unit tests) only `setTimeout` is used.
 
 Tests (synthetic fixtures, fake clock and fake timers):
 `tests/unit/research-limits.test.ts` (policy, settings, request timeout to
@@ -638,12 +662,20 @@ the millisecond, cancel, provider overflow, full reply kept and scrubbed) and
 not shortened, provider overflow, round deadline to the millisecond, no
 cancel of a user re-send, restart past and before the deadline).
 
-Not done yet: time spent paused still counts toward the round deadline;
-the deadline cannot be changed after a project is created; the context
-budget is measured in characters, not tokens, and is not applied to manual
-relays (the platform's own chat holds the context there); no automatic
-summarising (only ever with a visible notice, if added); `chrome.alarms` is
-not used for the wake-up.
+Follow-up tests: `tests/unit/research-deadline-alarms.test.ts` (paused-time
+arithmetic, alarm naming, alarm plus timeout armed and cleared together, an
+alarm outliving the worker's timeouts, fallback without `chrome.alarms`);
+`tests/integration/research-limits.test.ts` (paused time excluded to the
+millisecond, pause before approval, change/extend/clear/refuse, shortening
+below elapsed time, alarm wake-up after a restart); and
+`tests/e2e/research.spec.ts` (Change deadline in the real extension, with
+the `chrome.alarms` alarm moved and then removed).
+
+Not done yet: the context budget is measured in characters, not tokens, and
+is not applied to manual relays (the platform's own chat holds the context
+there); no automatic summarising (only ever with a visible notice, if
+added); provider overflow formats are not certified against real services
+(#5).
 
 ## 17. Hardening (#7): source provenance, project search and archive
 
