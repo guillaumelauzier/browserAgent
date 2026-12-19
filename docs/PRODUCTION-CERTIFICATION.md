@@ -101,6 +101,15 @@ Re-run on 2026-12-19 on `main` @ `0cc1314` merged into this PR's branch (all fou
 
 Not run here: `npm audit signatures` (the session's network blocks the Sigstore host; CI runs it) and `scan:history` (unchanged since the first run: synthetic fixture URLs only). The verdict is unchanged: **NOT CERTIFIED FOR PRODUCTION RELEASE**.
 
+## Addendum: version identification and local updates (items 18–19)
+
+Added on 2026-12-19 by the version-identification PR (part of #46, #76). The verdict is unchanged.
+
+- **What changed.** The build now embeds the version, the commit SHA (with `-dirty` when tracked files had uncommitted changes) and a build date (`SOURCE_DATE_EPOCH`, else the commit time). **Settings → About this build** shows them. As a result, the package digest is reproducible **per commit**: two builds of the same clean commit are byte-identical, but any new commit, even one that only changes docs, changes the embedded SHA and therefore the digest. Earlier digests in this report were measured before this change and cannot be compared with later ones.
+- **Version consistency.** `package.json` (0.1.0) is the single source. `extension/manifest.json` keeps the `0.0.0` placeholder, the build writes 0.1.0 into `dist/manifest.json`, and the zip is named `browser-intelligence-agent-0.1.0.zip`. `check:manifest` (CI) now fails when the built manifest's version differs from package.json. Before, only `release:dry-run` and `npm run package` checked this.
+- **`npm run package` twice** on branch commit `57b372a` (clean tree, `SOURCE_DATE_EPOCH` 1797698440): both runs gave package digest `sha256:11643700968cba5d6ba4bd254dc8b9dbe3c1ecdff60f7c2418853a1128796833` (20 files, 8,529,069 bytes) and zip `sha256:e0d89c96ead50ab93f52d934ee456170e32db3c14e9e0125c46ac6beddaf1e00` (8,531,507 bytes), with manifest version 0.1.0. A fresh clone of the same commit, in another directory, gave the same two digests. `sha256sum -c SHA256SUMS` passed on the unzipped archive.
+- **Install and update (Linux container, Chromium).** `npm ci && npm run build` in a fresh clone passed the manifest audit, and the built `dist/` loaded in Chromium with Settings showing `0.1.0 57b372a 2026-12-19T16:40:40Z`. The [UPDATING.md](UPDATING.md) commands updated a clone from `8e91120` to the branch head. A rollback with `git switch --detach` was also exercised. The e2e spec `build-info-update.spec.ts` checks that a new build in the same folder keeps the extension ID, `chrome.storage.local` and IndexedDB data. The macOS Chrome UI steps are owner-run and not verified.
+
 ## Capability matrix
 
 Four separate questions per area. **Implemented**: code on `main`. **Tested (mock/CI)**: automated tests with mocks, fakes or local fixture servers, run in CI. **Live-certified**: a recorded, owner-authorized run against the real service ([REAL-SERVICE-CERTIFICATION.md](REAL-SERVICE-CERTIFICATION.md)). None exists for any area. **Production-ready**: may be "yes" only if live-certified wherever live behaviour matters, and only together with the release gates.
