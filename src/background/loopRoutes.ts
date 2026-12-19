@@ -4,12 +4,16 @@ import { authorizedStartGate, loopSessionTabProjects, sessionTabRows, type Sessi
 import type { OpenSessionsPlan, SessionTabScope } from '../research/loop/SessionTabPlan';
 import { AgentError } from '../shared/types/results';
 import type { LoopDriveStatus, SessionTabPreview, UiRequest, UiResponseMap } from '../shared/types/messages';
+import type { RegistryStore } from '../research/orchestration/RegistryStore';
+import { isTabCentreRequest, routeTabCentre } from './loopTabCentreRoutes';
 
 export interface LoopDeps {
   engine: ResearchLoopEngine;
   google: Pick<GoogleAuth, 'status' | 'getToken'>;
   /** Session tabs (#66). Requests reach it only from the extension's own pages (see the background message listener). */
   sessionTabs?: SessionTabService;
+  /** Researcher pools, for assigning tabs from the tab control centre (compare-and-set saves). */
+  registry?: Pick<RegistryStore, 'get' | 'list' | 'save'>;
 }
 
 const ID = /^[\w:.-]{1,200}$/;
@@ -43,6 +47,7 @@ export function isLoopRequest(req: UiRequest): req is LoopRequest {
 /** The continuous research loop (Milestone 7). */
 export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiResponseMap[LoopRequest['type']]> {
   const e = d.engine;
+  if (isTabCentreRequest(req)) return routeTabCentre(req, { engine: e, ...(d.sessionTabs && { sessionTabs: d.sessionTabs }), ...(d.registry && { registry: d.registry }) });
   switch (req.type) {
     case 'loopList':
       return e.list();

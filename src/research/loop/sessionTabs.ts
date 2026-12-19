@@ -10,9 +10,12 @@
 import type { TabsPort } from '../../browser/tabs/TabManager';
 import type { KeyValueArea } from '../../storage/settings/SettingsStore';
 import type { ChatInspection } from '../../shared/types/messages';
-import { sameConversation } from './identity';
+import { AgentError } from '../../shared/types/results';
+import { providerOfUrl, sameConversation } from './identity';
+import { buildTabInventory, conversationKey, parseConversationImport, planRebind, type ImportPlan, type TabInventory } from './tabInventory';
 import { conversationRef } from './isolation';
 import {
+  DEFAULT_SESSION_TAB_LIMITS,
   DEFAULT_SESSION_TAB_PREFERENCES,
   MAX_PREVIOUS_TABS,
   associationKey,
@@ -547,6 +550,157 @@ export class SessionTabService {
           /* the loop re-checks the page before typing anyway */
         }
       }
+    });
+  }
+
+  /* ----------------------------- tab control centre ----------------------------- */
+
+  /**
+   * Every open tab with the session it shows (./tabInventory.ts). Before it
+   * is built, associations are reconciled and re-bound to the tabs Chrome
+   * restored after a restart (tab ids change; conversations do not). Read and
+   * bookkeeping only: no tab is opened, moved or closed.
+   */
+  inventory(): Promise<TabInventory> {
+    return this.serial(async () => {
+      await this.reconcileLocked();
+      await this.rebindLocked();
+      const [tabs, projects, s] = await Promise.all([this.d.tabs.list(), this.d.listProjects(), this.load()]);
+      return buildTabInventory({ tabs, projects, associations: Object.values(s.associations) });
+    });
+  }
+
+  /** Re-binds remembered sessions to the tabs that show their conversations (after a browser restart). Returns how many were re-bound. */
+  rebind(): Promise<number> {
+    return this.serial(async () => {
+      await this.reconcileLocked();
+      return this.rebindLocked();
+    });
+  }
+
+  private async rebindLocked(): Promise<number> {
+    const [s, tabs, projects] = await Promise.all([this.load(), this.d.tabs.list().catch(() => undefined), this.d.listProjects()]);
+    if (!tabs) return 0;
+    const actions = planRebind({ associations: Object.values(s.associations), tabs, projects });
+    for (const a of actions) {
+      const key = associationKey(a.projectId, a.sessionId);
+      const prev = s.associations[key]!;
+      // Adopted, never owned: a re-bound tab is not closed by the extension (its earlier tab id is gone).
+      const next: SessionTabAssociation = { ...prev, tabId: a.tabId, owned: false, state: prev.state === 'needs_attention' && prev.attention !== 'unexpected_navigation' ? prev.state : 'open', updatedAt: this.now() };
+      if (next.state === 'open') delete next.attention;
+      s.associations[key] = next;
+    }
+    if (actions.length) await this.write(s);
+    return actions.length;
+  }
+
+  /** Records that an existing tab shows a session (after the owner assigned it). Never navigates or owns it. */
+  adopt(projectId: string, sessionId: string, tabId: number): Promise<boolean> {
+    return this.serial(async () => {
+      await this.reconcileLocked();
+      const [s, projects, tab] = await Promise.all([this.load(), this.d.listProjects(), this.d.tabs.get(tabId).catch(() => undefined)]);
+      const session = projects.find((p) => p.id === projectId)?.sessions.find((x) => x.sessionId === sessionId);
+      if (!session || !tab || !sameConversation(tab.url, session.url)) return false;
+      const key = associationKey(projectId, sessionId);
+      s.associations[key] = { ...carried(s.associations[key], session), projectId, sessionId, ref: conversationRef(session.url), tabId, owned: false, state: 'open', updatedAt: this.now() };
+      await this.write(s);
+      return true;
+    });
+  }
+
+  /**
+   * Opens one supported provider page the owner typed or pasted (navigation
+   * only). An existing conversation that a tab already shows is focused, never
+   * opened twice. The domain policy is checked here, at execution time.
+   */
+  async openUrl(raw: string, opts: { active?: boolean } = {}): Promise<{ tabId: number; reused: boolean }> {
+    const url = String(raw ?? '').trim();
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      throw new AgentError('INVALID_ACTION', 'Paste a full link (https://…).');
+    }
+    if (!providerOfUrl(parsed.toString())) throw new AgentError('INVALID_ACTION', 'Only ChatGPT, Perplexity and Gemini pages can be opened from the tab control centre.');
+    parsed.hash = '';
+    const target = parsed.toString();
+    if (conversationKey(target)) {
+      const open = (await this.d.tabs.list()).filter((t) => sameConversation(t.url, target));
+      if (open.length) {
+        await this.d.tabs.activate(open[0]!.id);
+        return { tabId: open[0]!.id, reused: true };
+      }
+    }
+    if (!(await this.d.isAllowed(target).catch(() => false))) throw new AgentError('POLICY_BLOCKED', 'Blocked by your domain policy.');
+    const tab = await this.d.tabs.open(target, opts.active !== false, { makeWorking: false });
+    return { tabId: tab.id, reused: false };
+  }
+
+  /** The plan for a pasted list of conversation links (nothing is opened). */
+  async previewImport(text: string): Promise<ImportPlan> {
+    const [tabs, projects] = await Promise.all([this.d.tabs.list(), this.d.listProjects()]);
+    return parseConversationImport(text, { tabs, projects });
+  }
+
+  /**
+   * Opens the conversations of a pasted list in background tabs: one tab per
+   * conversation, none for a conversation already open, and above the
+   * confirmation threshold only after the owner confirmed the preview. Each
+   * link is checked against the domain policy again before its tab opens.
+   * Nothing is typed or sent.
+   */
+  importLinks(text: string, opts: { confirmed?: boolean } = {}): Promise<{ plan: ImportPlan; executed: boolean; opened: number; blocked: number; failed: number; warning?: string }> {
+    return this.serial(async () => {
+      const plan = await this.previewImport(text);
+      const limits = { ...DEFAULT_SESSION_TAB_LIMITS, ...this.d.limits };
+      const result = { plan, executed: false, opened: 0, blocked: 0, failed: 0 };
+      if (plan.newTabs > limits.maxPerBatch) return { ...result, warning: `Opening ${plan.newTabs} tabs at once exceeds the limit of ${limits.maxPerBatch}.` };
+      if (plan.newTabs > limits.confirmAbove && opts.confirmed !== true) return { ...result, warning: `${plan.newTabs} new tabs would be opened. Review the list and confirm.` };
+      for (const row of plan.rows) {
+        if (row.status !== 'open' || !row.url) continue;
+        if (!(await this.d.isAllowed(row.url).catch(() => false))) {
+          result.blocked++;
+          continue;
+        }
+        const tab = await this.d.tabs.open(row.url, false, { makeWorking: false }).catch(() => undefined);
+        if (tab) result.opened++;
+        else result.failed++;
+      }
+      result.executed = true;
+      const problems = [result.blocked && `${result.blocked} link(s) blocked by your domain policy`, result.failed && `${result.failed} tab(s) could not be opened`].filter(Boolean);
+      return problems.length ? { ...result, warning: `${problems.join('; ')}. Nothing was sent.` } : result;
+    });
+  }
+
+  /** Brings a tab to the front (owner click). */
+  async focus(tabId: number): Promise<void> {
+    await this.d.tabs.activate(tabId);
+  }
+
+  /**
+   * Closes the selected tabs that repeat a conversation another open tab
+   * already shows, after the owner confirmed. The tab kept for the
+   * conversation, and every tab that is not such a duplicate, is never closed.
+   */
+  closeDuplicates(tabIds: readonly number[]): Promise<{ closed: number; kept: number }> {
+    return this.serial(async () => {
+      const [tabs, projects, s] = await Promise.all([this.d.tabs.list(), this.d.listProjects(), this.load()]);
+      const inv = buildTabInventory({ tabs, projects, associations: Object.values(s.associations) });
+      const wanted = new Set(tabIds);
+      let closed = 0;
+      let kept = 0;
+      for (const t of inv.tabs) {
+        if (!wanted.has(t.tabId)) continue;
+        if (t.duplicateOf === undefined) {
+          kept++;
+          continue;
+        }
+        await this.d.tabs.close(t.tabId).then(
+          () => closed++,
+          () => kept++,
+        );
+      }
+      return { closed, kept };
     });
   }
 

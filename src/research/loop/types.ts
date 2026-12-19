@@ -159,6 +159,13 @@ export interface LoopProject {
    */
   attentionHold?: { at: number; reason: string; sessions: AttentionSession[] };
   /**
+   * Sessions the owner paused from the tab control centre, by planner session
+   * ID (`coordinator`, `perplexity`, `gemini`, or a pool researcher's stable ID).
+   * Nothing new is typed into a paused session; replies already on their way
+   * are still read. Local only; cleared by the owner's per-session resume.
+   */
+  sessionPauses?: Record<string, { at: number }>;
+  /**
    * Unlinked loops (#35): when the coordinator first answered a protocol v2
    * "Next" (it has had the v2 briefing). Cleared when the loop is initialised
    * again or linked/unlinked, so the next "Next" briefs it again.
