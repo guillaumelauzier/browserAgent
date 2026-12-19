@@ -244,17 +244,25 @@ test.describe('session tabs with every owner preference on', () => {
     const start = panel.getByTestId('loop-start-authorized');
     await expect(start).toBeVisible({ timeout: 15_000 });
 
-    // Every gate passes, yet nothing starts by itself: only the setup message was sent.
+    // Every gate passes, yet nothing starts by itself: the loop's own record of every message it
+    // typed holds only the setup message. (The record, not the mock server's log, which other test
+    // runs sharing the server can write to: these mock conversations are the research-loop spec's.)
+    const loopId = ok(await send<{ id: string; config: { projectName: string } }[]>({ type: 'loopList' })).find((l) => l.config.projectName === 'E2E Prefs Start')!.id;
+    const typed = async () => ok(await send<{ turns: { session: string; kind: string; text: string }[] }>({ type: 'loopGet', id: loopId })).turns;
     await panel.waitForTimeout(4_000);
-    let sent = await sentTo(ids);
-    expect(sent.map((m) => m.platform)).toEqual(['chatgpt']);
-    expect(sent[0]!.text).toContain('research loop setup');
+    expect((await typed()).map((t) => `${t.session}:${t.kind}`)).toEqual(['coordinator:init']);
+    expect(ok(await send<{ project: { status: string; phase: string } }>({ type: 'loopGet', id: loopId })).project).toMatchObject({ status: 'awaiting_user', phase: 'ready' });
 
     // The owner clicks Start (and confirms): only now does "Next" reach the coordinator.
     await start.click();
-    await expect.poll(async () => (await sentTo(ids)).filter((m) => m.platform === 'chatgpt').length, { timeout: 30_000 }).toBeGreaterThan(1);
-    sent = await sentTo(ids);
-    expect(sent.filter((m) => m.platform === 'chatgpt')[1]!.text).toMatch(/(^|\n)Next\n/);
+    await expect.poll(async () => (await typed()).filter((t) => t.kind === 'next').length, { timeout: 30_000 }).toBe(1);
+    const next = (await typed()).find((t) => t.kind === 'next')!;
+    expect(next.session).toBe('coordinator');
+    expect(next.text).toMatch(/(^|\n)Next\n/);
+    // The mock page received exactly that message (identified by its nonce line).
+    const nonce = next.text.trim().split('\n').pop()!;
+    expect(nonce).toMatch(/^\[bia nonce n-[a-z0-9]+\]$/);
+    await expect.poll(async () => (await sentTo(ids)).some((m) => m.platform === 'chatgpt' && m.text.includes(nonce)), { timeout: 30_000 }).toBe(true);
     await expect(start).toHaveCount(0);
   });
 });
