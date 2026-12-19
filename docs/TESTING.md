@@ -25,3 +25,13 @@ Record baseline commit, Node/npm versions, OS, browser version, command, start/e
 | Vision consent denied | No external screenshot transfer |
 
 Last three include planned coverage; do not report as existing tests. Add fixtures under the relevant unit/integration/E2E directory. For performance record bounded action count, latency and memory with workload and environment; no invented thresholds. See #12–#27.
+
+## Release and documentation gates
+Dependency-free Node scripts under `scripts/` run in the CI `checks` job after the build; their pure functions are unit-tested in `tests/unit`. Run them all locally with `npm run check:gates` after `npm run build`.
+
+| Command | Script | Fails on |
+|---|---|---|
+| `npm run check:privacy -- --dist dist` | `scripts/privacy-scan.mjs` | Secrets or private conversation/Drive URLs in tracked files or build output (#47) |
+| `npm run check:docs` | `scripts/check-docs.mjs` | Broken relative links or anchors (case-sensitive, GitHub slug rules), malformed Mermaid blocks, invalid `docs/schemas/*.json`, certification documents without an explicit `Status:` (#63) |
+
+`check:docs` never fetches external links; it lists their hosts as information. Its Mermaid check is structural (diagram type, balanced quotes and brackets), not a full parser.

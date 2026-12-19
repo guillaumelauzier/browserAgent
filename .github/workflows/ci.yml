@@ -26,6 +26,8 @@ jobs:
       - run: npm run build
       - name: Privacy gate (tracked files and build output)
         run: npm run check:privacy -- --dist dist
+      - name: Documentation links, anchors, Mermaid and schemas
+        run: npm run check:docs
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 25
