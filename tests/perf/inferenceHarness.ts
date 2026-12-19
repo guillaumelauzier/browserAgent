@@ -16,6 +16,8 @@ import { MemoryTaskRepository } from '../../src/agent/orchestrator/TaskRepositor
 import { OpenAICompatibleProvider } from '../../src/agent/providers/OpenAICompatibleProvider';
 import { estimateTokens } from '../../src/agent/context/compress';
 import { withRequestPolicy } from '../../src/agent/providers/requestPolicy';
+import { buildProvider } from '../../src/agent/providers/providerFactory';
+import type { NativeRuntime } from '../../src/agent/providers/OllamaNativeProvider';
 import type { ModelProviderConfig, TaskRecord } from '../../src/agent/types';
 import { BrowserController } from '../../src/browser/BrowserController';
 import { ApprovalManager } from '../../src/security/approval/ApprovalManager';
@@ -205,6 +207,64 @@ export function scriptedModel(decide: (c: CallView) => Wire) {
   return { fetchFn, calls };
 }
 
+/**
+ * PERF-02: a modelled Ollama `/api/chat` in front of the scripted model
+ * (synthetic, not a real server). Native requests are turned into the
+ * OpenAI-compatible body the scripted model reads (`think: false` becomes the
+ * same `/no_think` switch the `/v1` path sends, so the recorded prompts and
+ * counts match), and its answers into Ollama's native shape with
+ * nanosecond timings modelled from the ASSUMPTIONS row of `size`:
+ * `load_duration` on the first request after a cold start (0 once loaded, or
+ * after an empty-messages warm-up), `prompt_eval_cached_count` from the prefix
+ * shared with the previous request, and prompt/eval durations from the token
+ * rates. Records what each request carried (num_ctx, keep_alive, think).
+ */
+export function nativeOllamaModel(scripted: ReturnType<typeof scriptedModel>, size: ModelSize = 'qwen3:8b') {
+  const a = LATENCY_ASSUMPTIONS[size];
+  let loaded = false;
+  const sent: { path: string; messages: number; numCtx?: number; keepAlive?: unknown; think?: unknown; loadMs?: number }[] = [];
+  const fetchFn = async (url: string, init: RequestInit): Promise<Response> => {
+    const path = new URL(url).pathname;
+    if (path !== '/api/chat') return scripted.fetchFn(url, init);
+    const body = JSON.parse(String(init.body)) as { messages: { role: string; content: string; tool_calls?: { function: { name: string; arguments: unknown } }[] }[]; tools?: unknown[]; think?: boolean; keep_alive?: unknown; options?: { num_ctx?: number } };
+    const rec: (typeof sent)[number] = { path, messages: body.messages.length, ...(body.options?.num_ctx !== undefined && { numCtx: body.options.num_ctx }), ...(body.keep_alive !== undefined && { keepAlive: body.keep_alive }), ...(body.think !== undefined && { think: body.think }) };
+    sent.push(rec);
+    const loadMs = loaded ? 0 : a.loadMs;
+    loaded = true;
+    rec.loadMs = loadMs;
+    const json = (o: unknown) => new Response(JSON.stringify(o), { headers: { 'content-type': 'application/json' } });
+    if (!body.messages.length) return json({ model: 'synthetic', message: { role: 'assistant', content: '' }, done: true, done_reason: 'load', load_duration: loadMs * 1e6 });
+    const lastUser = body.messages.map((m) => m.role).lastIndexOf('user');
+    const messages = body.messages.map((m, i) => ({
+      role: m.role,
+      content: i === lastUser && body.think === false ? `${m.content}\n\n/no_think` : m.content,
+      ...(m.tool_calls && { tool_calls: m.tool_calls.map((c, k) => ({ id: `call_${k}`, type: 'function', function: { name: c.function.name, arguments: JSON.stringify(c.function.arguments) } })) }),
+    }));
+    const res = await scripted.fetchFn(url, { ...init, body: JSON.stringify({ model: 'synthetic', messages, ...(body.tools && { tools: body.tools }) }) });
+    const out = (await res.json()) as { choices: { message: { content?: string | null; tool_calls?: { function: { name: string; arguments: string } }[] } }[] };
+    const msg = out.choices[0]!.message;
+    const call = scripted.calls.at(-1)!;
+    const think = /^<think>([\s\S]*?)<\/think>\s*/.exec(msg.content ?? '');
+    const content = think ? (msg.content ?? '').slice(think[0].length) : (msg.content ?? '');
+    const evalCount = call.outputTokens + call.reasoningTokens;
+    const cached = call.prefixReuseTokens;
+    return json({
+      model: 'synthetic',
+      message: { role: 'assistant', content, ...(think?.[1]?.trim() && { thinking: think[1].trim() }), ...(msg.tool_calls && { tool_calls: msg.tool_calls.map((c) => ({ function: { name: c.function.name, arguments: JSON.parse(c.function.arguments) as unknown } })) }) },
+      done: true,
+      done_reason: 'stop',
+      load_duration: loadMs * 1e6,
+      prompt_eval_count: call.promptTokens,
+      prompt_eval_cached_count: cached,
+      prompt_eval_duration: ((call.promptTokens - cached) / a.promptTokPerS) * 1e9,
+      eval_count: evalCount,
+      eval_duration: (evalCount / a.genTokPerS) * 1e9,
+      total_duration: (loadMs / 1000 + (call.promptTokens - cached) / a.promptTokPerS + evalCount / a.genTokPerS) * 1e9,
+    });
+  };
+  return { fetchFn, sent, calls: scripted.calls };
+}
+
 /* ------------------------------------------------------------------ */
 /* Synthetic site behind the real BrowserController                    */
 /* ------------------------------------------------------------------ */
@@ -359,6 +419,14 @@ export interface RunOptions {
   baseUrl?: string;
   fetchFn?: (url: string, init: RequestInit) => Promise<Response>;
   timeoutMs?: number;
+  /**
+   * PERF-02: the transport, as providerFactory.buildProvider selects it. 'openai' (default for the synthetic scripted
+   * model) keeps the OpenAI-compatible client; 'auto' uses production selection (native /api/chat for an Ollama on
+   * port 11434), which live mode uses. The synthetic native rows pass a fetchFn from `nativeOllamaModel`.
+   */
+  transport?: 'openai' | 'auto';
+  /** PERF-16/25: the profile's num_ctx and keep_alive for the native transport (default Balanced). */
+  runtime?: NativeRuntime;
 }
 
 export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
@@ -388,7 +456,11 @@ export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
       return r;
     },
     // As in production (providerFactory.createProvider): the per-phase request policy, no resend of timed-out local requests.
-    getProvider: async () => withRequestPolicy(new OpenAICompatibleProvider(cfg, undefined, fetchFn, 2, false), cfg),
+    // PERF-02: 'auto' is production selection (buildProvider): native /api/chat for an Ollama, with its /v1 fallback.
+    getProvider: async () =>
+      (o.transport ?? (o.baseUrl ? 'auto' : 'openai')) === 'auto'
+        ? buildProvider(cfg, undefined, { fetchFn, maxRetries: 2, ...(o.runtime && { runtime: () => o.runtime! }) })
+        : withRequestPolicy(new OpenAICompatibleProvider(cfg, undefined, fetchFn, 2, false), cfg),
     getSettings: async () => settings,
     getTab: async (id) => o.site.tabs.get(id).catch(() => undefined),
     cancelApprovals: () => undefined,

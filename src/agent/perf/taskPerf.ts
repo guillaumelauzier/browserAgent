@@ -81,6 +81,19 @@ export function recordCallPerf(m: TaskMetrics, res: CompletionResponse, ms: numb
     perf.timeouts += res.attempts.timeouts;
     perf.providerRetries += res.attempts.retries;
   }
+  // PERF-02/16/25: the transport and what it was sent with (enums and numbers only).
+  const tr = res.transport;
+  if (tr) {
+    out.transport = tr.kind;
+    if (tr.fallback) out.transportFallback = tr.fallback;
+    if (tr.numCtx !== undefined) out.numCtx = tr.numCtx;
+    if (tr.keepAliveMinutes !== undefined) out.keepAliveMinutes = tr.keepAliveMinutes;
+    if (tr.thinkNotDisabled) out.thinkNotDisabled = true;
+    if (tr.contextFit) {
+      out.contextCompressedChars = Math.max(0, tr.contextFit.originalChars - tr.contextFit.keptChars);
+      recordCompression(m, tr.contextFit.originalChars, tr.contextFit.keptChars);
+    }
+  }
   if (!sm) return out;
   out.source = sm.source;
   if (sm.estimated) {

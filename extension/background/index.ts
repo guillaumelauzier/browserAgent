@@ -28,6 +28,8 @@ import { IndexedDbTaskRepository } from '../../src/agent/orchestrator/TaskReposi
 import { ProviderStore } from '../../src/agent/providers/ProviderStore';
 import { createProvider } from '../../src/agent/providers/providerFactory';
 import { ProviderHealth } from '../../src/agent/providers/ProviderHealth';
+import { ModelWarmUp } from '../../src/agent/providers/warmUp';
+import { resolveProfile } from '../../src/agent/perf/profiles';
 import { OpenAICompatibleProvider } from '../../src/agent/providers/OpenAICompatibleProvider';
 import { SessionRegistry } from '../../src/research/SessionRegistry';
 import { IndexedDbResearchRepository } from '../../src/research/ResearchRepository';
@@ -155,6 +157,8 @@ const providerHealth = new ProviderHealth({
   extensionOrigin,
   hostAccess: (origin) => chrome.permissions.contains({ origins: [`${new URL(origin).protocol}//${new URL(origin).hostname}/*`] }),
 });
+/** PERF-16 (#174): warm-up on panel open, debounced; never remote, never content. */
+const modelWarmUp = new ModelWarmUp({ getConfig: () => providers.getConfig(), getProfile: async () => resolveProfile(await settings.get()) });
 // Project memory (M9, #10): its own database; used by tasks only when the user turns memory on.
 let memoryDbPromise: Promise<IDBDatabase> | null = null;
 const memoryStore = new MemoryStore({
@@ -183,7 +187,8 @@ const ocrLocator = new OcrLocator({
 const orchestrator = new ExecutionOrchestrator({
   repo: new IndexedDbTaskRepository(getDb),
   executeAction: (action, opts) => controller.executeAction(action, { initiator: 'agent', ...opts }),
-  getProvider: () => createProvider(providers, { extensionOrigin }),
+  // PERF-02/16/25 (#174): a local Ollama gets its native transport, with the profile's num_ctx and keep_alive per request.
+  getProvider: () => createProvider(providers, { extensionOrigin, runtime: async () => resolveProfile(await settings.get()) }),
   preflight: (opts) => providerHealth.preflight(opts),
   // The context the local server allocated (Ollama /api/ps), to report a prompt that filled it (#144).
   runtimeContext: async () => (await providerHealth.status()).runtimeContext,
@@ -532,6 +537,8 @@ chrome.runtime.onConnect.addListener((port) => {
     return;
   }
   hub.attach(port);
+  // PERF-16 (#174): load the local Ollama model while the owner types (profile setting; loopback Ollama only, no content).
+  void modelWarmUp.onPanelOpen();
   // Heartbeat messages from the panel keep the worker alive during long actions.
   port.onMessage.addListener(() => undefined);
 });

@@ -135,6 +135,29 @@ export interface CompletionResponse {
   timing?: { streamed: boolean; firstTokenMs?: number };
   /** Limits that fired and attempts resent inside the provider before this answer (#174). */
   attempts?: { timeouts: number; retries: number };
+  /** Which wire protocol answered and what it was sent with (#174 PERF-02/16/25). Numbers and enums only. */
+  transport?: TransportInfo;
+}
+
+/**
+ * The transport of one model request (#174 PERF-02, PERF-16, PERF-25):
+ * Ollama's native `/api/chat` or an OpenAI-compatible `/chat/completions`.
+ * Numbers and enums only, never prompt or answer text.
+ */
+export interface TransportInfo {
+  kind: 'ollama_native' | 'openai_compatible';
+  /** Native `/api/chat` was not available (HTTP 404 or 405, or not an Ollama answer), so the request went to `/v1`. */
+  fallback?: 'http_404' | 'http_405' | 'not_native';
+  /** Native only: `options.num_ctx` sent (PERF-25). */
+  numCtx?: number;
+  /** Native only: `keep_alive` sent, in minutes (PERF-16). */
+  keepAliveMinutes?: number;
+  /** Native only: `think` sent; absent means the model default. */
+  think?: boolean;
+  /** `think: false` was sent but reasoning came back: Ollama uses the lowest level for models that cannot disable it. */
+  thinkNotDisabled?: true;
+  /** PERF-25: the prompt was compressed to fit `num_ctx` minus the output reserve (estimated tokens, characters removed). */
+  contextFit?: { estimatedTokens: number; budgetTokens: number; originalChars: number; keptChars: number };
 }
 
 /**
@@ -468,6 +491,16 @@ export interface ModelCallRecord {
   evalMs?: number;
   loadMs?: number;
   streamed?: boolean;
+  /** PERF-02: the wire protocol that answered, and why a native request fell back to `/v1`. */
+  transport?: TransportInfo['kind'];
+  transportFallback?: TransportInfo['fallback'];
+  /** PERF-25 / PERF-16: `num_ctx` and `keep_alive` (minutes) sent on the native transport. */
+  numCtx?: number;
+  keepAliveMinutes?: number;
+  /** PERF-02: `think: false` was sent but the model reasoned anyway (reported as reasoning 'on'). */
+  thinkNotDisabled?: true;
+  /** PERF-25: the prompt was compressed to fit the context window (characters removed). */
+  contextCompressedChars?: number;
 }
 
 export interface TaskRecord {

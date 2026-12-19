@@ -100,7 +100,7 @@ checks the server again first.
 | Task paused: "did not answer in time" | The answer took longer than the request timeout. This is common for the first request, while the model loads into memory. | Raise the timeout, or use a smaller model. Check `ollama ps` to see whether the model is loaded. |
 | Task paused: "did not produce a usable tool call" | The model answered in prose after the correction rounds. | Try **Reasoning: Off**, a larger model, or a shorter task. |
 | A task stays Running with 0 actions | Usually the model is slow, not stuck. A local 8B model takes about 10–20 s per decision. | Read the task's **Stage** line: "Waiting for the model … (call N)" with a growing time means inference is pending. The metrics line shows the average time per request. Pause cancels the pending request. With no stage change for minutes, see the server log. |
-| Answers ignore earlier page content | Ollama runs a model with a fixed context (`num_ctx`). It **cuts a longer prompt silently**, and the OpenAI-compatible endpoint cannot change `num_ctx` per request. | Raise the server's default with `OLLAMA_CONTEXT_LENGTH=16384` (set it like `OLLAMA_ORIGINS`). Alternatively, create a variant with `PARAMETER num_ctx 16384` in a Modelfile. The status shows both figures: the model's maximum (`model context 40,960`) and what Ollama allocated for the loaded model (`loaded with 4,096`, from `/api/ps`). Below 8,192 it adds this advice. A request that fills the allocated context is logged as probably cut, and counted in the task's metrics. Token budgets that refuse to send an over-long request are tracked in #133. |
+| Answers ignore earlier page content | Ollama runs a model with a fixed context (`num_ctx`). It **cuts a longer prompt silently**, and the OpenAI-compatible endpoint cannot change `num_ctx` per request. With the native transport (PERF-25) the extension sends the profile's context window and compresses or refuses a prompt that would not fit, so this applies only after a fallback to `/v1`. | On the native transport, raise **Context window** in Settings → Performance. Otherwise raise the server's default with `OLLAMA_CONTEXT_LENGTH=16384` (set it like `OLLAMA_ORIGINS`). Alternatively, create a variant with `PARAMETER num_ctx 16384` in a Modelfile. The status shows both figures: the model's maximum (`model context 40,960`) and what Ollama allocated for the loaded model (`loaded with 4,096`, from `/api/ps`). Below 8,192 it adds this advice. A request that fills the allocated context is logged as probably cut, and counted in the task's metrics. Token budgets that refuse to send an over-long request are tracked in #133. |
 
 ## 5. How answers are read
 
@@ -378,16 +378,81 @@ format):
 
 | Server | Token counts | Prompt eval / generation time | Load time | Cache hits |
 | --- | --- | --- | --- | --- |
-| Ollama, OpenAI-compatible `/v1` (what the extension uses today) | `usage` (streamed only with `stream_options.include_usage`, which the extension sends) | no | no | no |
-| Ollama native `/api/chat` (`prompt_eval_count`, `prompt_eval_duration`, `eval_count`, `eval_duration`, `load_duration`, `total_duration`, nanoseconds) | yes | yes | yes | no |
+| Ollama native `/api/chat` (what the extension uses for Ollama, PERF-02: `prompt_eval_count`, `prompt_eval_duration`, `eval_count`, `eval_duration`, `load_duration`, `total_duration`, nanoseconds) | yes | yes | yes | when sent (`prompt_eval_cached_count`) |
+| Ollama, OpenAI-compatible `/v1` (the fallback when `/api/chat` is unavailable) | `usage` (streamed only with `stream_options.include_usage`, which the extension sends) | no | no | no |
 | llama.cpp server (`timings`: `prompt_n`, `prompt_ms`, `predicted_n`, `predicted_ms`, `cache_n`) | yes | yes | no | yes |
 | OpenAI and most compatible servers (`usage`, `prompt_tokens_details.cached_tokens`) | yes | no | no | when sent |
 | A server that sends none of these | estimated (characters ÷ 4) | no | no | no |
 
-With Ollama through `/v1`, prompt evaluation, model loading and cache hits read
-"not reported by this server", and tokens per second is client-measured on
-streamed answers. A native Ollama transport is planned separately (#174
-backlog); its answers will feed the same parser.
+Figures the server reported are shown as they are; figures the extension had
+to estimate carry **estimated**. With Ollama on its native API every call has
+the four timing fields (tokens in, prompt evaluation, tokens out, generation)
+and the load time. Only after a fallback to `/v1` do prompt evaluation, model
+loading and cache hits read "not reported by this server". Ollama documents
+`prompt_eval_cached_count` for `/api/generate`; if `/api/chat` does not send
+it, the cache hit rate reads "not reported" rather than being derived from
+durations (research note §2.2, `docs/PERFORMANCE-RESEARCH.md`, PR #206).
+
+### Ollama native transport, warm-up and context window (#174, PERF-02, PERF-16, PERF-25)
+
+An Ollama on this machine (detected by port 11434, as before) is driven over
+its native `POST /api/chat` (`src/agent/providers/OllamaNativeProvider.ts`).
+Nothing changes in Settings: the base URL stays `http://localhost:11434/v1`;
+the extension uses the same origin's `/api/chat`.
+
+- **Why native.** Only the native API returns the server's own timings, and
+  only it takes `options.num_ctx`, `keep_alive` and `think` per request; the
+  OpenAI-compatible `/v1` has none of them (research note §2.2,
+  `docs/PERFORMANCE-RESEARCH.md`, PR #206).
+- **Fallback.** If `/api/chat` answers 404 (not "model not found") or 405, or
+  the answer is not an Ollama one, the extension uses `/v1` for the rest of
+  the browser session. Each call's diagnostics record the transport
+  (`ollama_native` or `openai_compatible`) and the fallback reason
+  (`http_404`, `http_405`, `not_native`). A missing model is reported with
+  `ollama pull`, never a fallback.
+- **Reasoning.** Off sends `think: false` (no `/no_think` in the prompt). On,
+  when the profile asks for it (Advanced, or a Balanced decision after two
+  failed or idle decisions), sends `think: true` for Qwen3; other models keep
+  their default, because `think: true` is an error for a model without the
+  thinking capability. Ollama documents that a model which cannot turn
+  thinking off uses its lowest level for `false`; when reasoning comes back
+  anyway the call is recorded as reasoning **on**. Level strings (`low`,
+  `medium`, `high`, `max`) are not sent. On the `/v1` fallback, reasoning off
+  sends `reasoning_effort: "none"` (Ollama's documented off switch) together
+  with `/no_think`, for Qwen3 only. The reasoning budget (#144) applies on both.
+- **Context window (`num_ctx`).** Always sent: the profile's **Context window**
+  (Balanced 8 192). Ollama's documented defaults disagree (2 048, 4 096 or
+  based on VRAM), so the extension never relies on one. Before sending, the
+  estimated prompt (characters ÷ 3.5, the conservative rule of `compress.ts`)
+  must fit `num_ctx` minus what the answer needs (`maxTokens`, else 1 024
+  tokens, plus a budgeted reasoning). When it does not, only page data inside
+  the untrusted-content blocks is compressed, with a visible
+  "characters omitted" marker; the system prompt, instruction, history and
+  tools are never cut. If that is not enough the request is not sent and the
+  task says so with advice ("Raise Context window in Settings → Performance").
+  Ollama can no longer cut a prompt silently. A larger context uses more
+  memory, and a different `num_ctx` makes Ollama reload the model, so the
+  value is fixed per profile. This also means `OLLAMA_CONTEXT_LENGTH` no
+  longer decides the context for the extension's requests: the profile does.
+- **Keep model loaded (`keep_alive`).** The profile's value (Fast 30, Balanced
+  10, Advanced 5 minutes) goes with every native request; 0 unloads the model
+  after each answer.
+- **Warm-up when the panel opens.** With **Warm up the model when the panel
+  opens** on (Fast and Balanced), opening the side panel sends Ollama's
+  documented load request: `{model, messages: [], keep_alive, options:
+  {num_ctx}}`, no messages, so no page content or text of yours. It goes only
+  to an Ollama on a loopback address (127.0.0.1, localhost, [::1]), never to
+  another server or a cloud provider. It is skipped when `/api/ps` shows the
+  model loaded with the same context for more than another minute, at most
+  one is in flight, and none follows within 30 s of the last. A task that
+  starts while the model is cold is not warmed separately: its first call
+  loads the model, as before.
+- **Not live-certified.** All of this is tested against mock servers on a
+  Linux container (unit tests, `tests/e2e/local-model.spec.ts`, and
+  `bench:inference` rows with modelled latency). It has not been run against a
+  real Ollama or on Apple Silicon. The owner-run live mode
+  (`BENCH_LIVE=1 BENCH_BASE_URL=http://127.0.0.1:11434 BENCH_MODELS=qwen3:0.6b npm run bench:inference`)
+  now drives the native transport.
 
 **The report is redacted.** It holds only numbers, fixed labels, the model
 name and the routing rationale. It never includes the instruction, the answer,
@@ -439,10 +504,13 @@ load as Balanced. The values come from
     falls back to); "Summarize from the verified log" (PERF-24; off asks the
     model for every summary, except a native route's, which is always written
     from its verified log).
-  - **Stored, not used yet** (their features do not exist): keep model loaded
-    and warm-up (PERF-16), context window (PERF-25), skip the planner for
-    single-step tasks (PERF-10), complete verified steps without a model call
-    (PERF-09). Model routing (PERF-04) is not a profile value yet.
+  - **Live with Ollama's native transport** (read per request, not once per
+    run): keep model loaded and context window (PERF-16, PERF-25), and the
+    warm-up when the panel opens (PERF-16). See "Ollama native transport"
+    above. Other servers ignore them.
+  - **Stored, not used yet** (their features do not exist): skip the planner
+    for single-step tasks (PERF-10), complete verified steps without a model
+    call (PERF-09). Model routing (PERF-04) is not a profile value yet.
   - Balanced behaves exactly as before these values were wired; tested with a
     mock model on a Linux container (`tests/integration/orchestrator-profile-wiring.test.ts`),
     not on a live Ollama.

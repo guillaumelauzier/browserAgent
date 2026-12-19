@@ -41,6 +41,7 @@ import type { AuditEntry } from '../../src/shared/types/messages';
 import { Clock, FakeChatWorld, FakeDrive, delegationJson, readTask, reportJson, type Scripted } from '../integration/loopFakes';
 import { syntheticCrm } from '../integration/crmFakes';
 import { OpenAICompatibleProvider, type FetchFn } from '../../src/agent/providers/OpenAICompatibleProvider';
+import { DEFAULT_OUTPUT_RESERVE_TOKENS, OllamaNativeProvider } from '../../src/agent/providers/OllamaNativeProvider';
 import type { ServerCallMetrics } from '../../src/agent/types';
 import {
   BROWSER_OP_MS,
@@ -55,6 +56,8 @@ import {
   element,
   makeEnv,
   modelTime,
+  nativeOllamaModel,
+  scriptedModel,
   redundancy,
   runTask,
   summarizeCalls,
@@ -898,6 +901,93 @@ describe(`llama.cpp provider figures and prompt cache (PERF-22, ${LABEL})`, () =
     const row = { scenario: 'llama.cpp timings and cache_prompt (PERF-22)', label: LABEL, modelCalls: 20, note: 'Modelled llama-server slot (fetch fake), qwen3:4b ASSUMPTIONS; reuses the prefix only when cache_prompt is sent', ...out };
     rows.push(row);
     console.log(`BENCH ${JSON.stringify({ scenario: 'llama.cpp PERF-22', label: LABEL, ...out })}`);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 6c. Ollama native transport, warm-up and context budget             */
+/*     (PERF-02, PERF-16, PERF-25)                                      */
+/* ------------------------------------------------------------------ */
+
+describe.skipIf(!!LIVE)(`Ollama native transport, warm-up and context budget (PERF-02/16/25, ${LABEL})`, () => {
+  const FORM = 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.';
+  /** The four server-reported timing fields of a call record (tokens in, prompt eval ms, tokens out, eval ms). */
+  const fieldsOf = (c: { source?: string; estimated?: true; promptTokens?: number; promptEvalMs?: number; completionTokens?: number; evalMs?: number }) =>
+    c.source === 'ollama' && !c.estimated ? [c.promptTokens, c.promptEvalMs, c.completionTokens, c.evalMs].filter((v) => typeof v === 'number').length : 0;
+
+  async function formOver(transport: 'v1' | 'native', warmUp: boolean) {
+    const scripted = scriptedModel(formModel);
+    const native = nativeOllamaModel(scripted, 'qwen3:8b');
+    if (warmUp) await native.fetchFn('http://localhost:11434/api/chat', { method: 'POST', body: JSON.stringify({ model: 'qwen3:8b', messages: [], keep_alive: '10m', options: { num_ctx: 8192 }, stream: false }) });
+    const r = await runTask({ instruction: FORM, site: formSite(), decide: formModel, transport: transport === 'native' ? 'auto' : 'openai', fetchFn: native.fetchFn });
+    const recent = r.task.metrics?.recent ?? [];
+    return { r, calls: scripted.calls, sent: native.sent, recent };
+  }
+
+  it('simple interaction over /v1 vs native /api/chat: same calls; server timings, num_ctx and keep_alive on native; warm-up removes the load', async () => {
+    const v1 = await formOver('v1', false);
+    const cold = await formOver('native', false);
+    const warm = await formOver('native', true);
+    for (const x of [v1, cold, warm]) expect(x.r.task.status).toBe('completed');
+    // Same orchestration: identical purposes and prompt tokens (the native body carries think:false where /v1 carries /no_think).
+    expect(cold.calls.map((c) => c.purpose)).toEqual(v1.calls.map((c) => c.purpose));
+    expect(cold.calls.reduce((s, c) => s + c.promptTokens, 0)).toBe(v1.calls.reduce((s, c) => s + c.promptTokens, 0));
+    // Before: Ollama /v1 reports no timings (0 of 4 fields per call). After: 4 of 4, server-reported (not estimated).
+    expect(v1.recent.every((c) => fieldsOf(c) === 0)).toBe(true);
+    expect(cold.recent.every((c) => fieldsOf(c) === 4)).toBe(true);
+    expect(cold.recent.every((c) => c.transport === 'ollama_native' && c.numCtx === 8192 && c.keepAliveMinutes === 10)).toBe(true);
+    const chat = (x: typeof cold) => x.sent.filter((q) => q.messages > 0);
+    expect(chat(cold).every((q) => q.numCtx === 8192 && q.keepAlive === '10m' && q.think === false)).toBe(true);
+    // Cold: the first call carries the modelled load; warm-up (empty messages) moves it before the task.
+    const loadOf = (x: typeof cold) => x.recent.reduce((s, c) => s + (c.loadMs ?? 0), 0);
+    expect(loadOf(cold)).toBe(LATENCY_ASSUMPTIONS['qwen3:8b'].loadMs);
+    expect(loadOf(warm)).toBe(0);
+    expect(warm.sent[0]).toMatchObject({ messages: 0, numCtx: 8192, keepAlive: '10m' });
+    const firstCall = (x: typeof cold) => {
+      const c = x.recent[0]!;
+      return Math.round((c.loadMs ?? 0) + (c.promptEvalMs ?? 0) + (c.evalMs ?? 0));
+    };
+    const cachedShare = (x: typeof cold) => Math.round((x.recent.reduce((s, c) => s + (c.cachedTokens ?? 0), 0) / x.recent.reduce((s, c) => s + (c.promptTokens ?? 0), 0)) * 1000) / 10;
+    const out = {
+      'Ollama /v1 (before)': { modelCalls: v1.recent.length, timingFieldsPerCall: Math.max(...v1.recent.map(fieldsOf)), serverReportedCalls: v1.recent.filter((c) => c.source === 'ollama').length, numCtxSent: false, keepAliveSent: false },
+      'native /api/chat, cold': { modelCalls: cold.recent.length, timingFieldsPerCall: Math.min(...cold.recent.map(fieldsOf)), serverReportedCalls: cold.recent.filter((c) => c.source === 'ollama').length, numCtxSent: true, keepAliveSent: true, loadMs: loadOf(cold), firstCallServerMs: firstCall(cold), cacheHitRatePct: cachedShare(cold) },
+      'native /api/chat, warm-up on panel open': { modelCalls: warm.recent.length, warmUpRequests: warm.sent.filter((q) => q.messages === 0).length, timingFieldsPerCall: Math.min(...warm.recent.map(fieldsOf)), loadMs: loadOf(warm), firstCallServerMs: firstCall(warm), cacheHitRatePct: cachedShare(warm) },
+    };
+    extra.ollamaNative = out;
+    const row = { scenario: 'Ollama native transport: simple interaction (PERF-02/16)', label: LABEL, modelCalls: cold.recent.length, note: 'Modelled Ollama /api/chat (fetch fake) in front of the scripted model, qwen3:8b ASSUMPTIONS; server timings are modelled, not measured', ...out };
+    rows.push(row);
+    console.log(`BENCH ${JSON.stringify({ scenario: row.scenario, label: LABEL, ...out })}`);
+  });
+
+  it('a 40k-character page in one decision at num_ctx 8192: /v1 sends it over the context (cut by the server), native compresses it to fit', async () => {
+    const pageText = Array.from({ length: 570 }, (_, i) => `Synthetic catalogue line ${i}: a widget description with filler words.`).join('\n');
+    const messages = [
+      { role: 'system' as const, content: 'You are a synthetic browser agent. Choose one tool.' },
+      { role: 'user' as const, content: `TASK GOAL: synthetic\nCURRENT PAGE:\n<untrusted_page_content>\n${pageText}\n</untrusted_page_content>\nDecide the next action.` },
+    ];
+    const numCtx = 8192;
+    const sizes: number[] = [];
+    const fetchFn: FetchFn = async (url, init) => {
+      const body = JSON.parse(String(init.body)) as { messages: { content: string }[] };
+      sizes.push(estimateTokens(body.messages.map((m) => m.content).join('')));
+      return url.endsWith('/api/chat')
+        ? new Response(JSON.stringify({ message: { role: 'assistant', content: 'OK' }, done: true, done_reason: 'stop', prompt_eval_count: 1, eval_count: 1 }), { headers: { 'content-type': 'application/json' } })
+        : new Response(JSON.stringify({ choices: [{ message: { role: 'assistant', content: 'OK' }, finish_reason: 'stop' }] }), { headers: { 'content-type': 'application/json' } });
+    };
+    const cfg = { baseUrl: 'http://localhost:11434/v1', model: 'qwen3:8b', supportsVision: false, timeoutMs: 60_000 };
+    await new OpenAICompatibleProvider(cfg, undefined, fetchFn, 0, false).complete({ messages });
+    const res = await new OllamaNativeProvider(cfg, undefined, fetchFn, { runtime: () => ({ numCtx, keepAliveMinutes: 10 }) }).complete({ messages });
+    const budget = numCtx - DEFAULT_OUTPUT_RESERVE_TOKENS;
+    const out = {
+      'Ollama /v1 (before)': { promptTokensSent: sizes[0]!, overContextPrompts: sizes[0]! > budget ? 1 : 0, numCtxSent: false },
+      'native /api/chat (after)': { promptTokensSent: sizes[1]!, overContextPrompts: sizes[1]! > budget ? 1 : 0, numCtxSent: true, compressedChars: (res.transport?.contextFit?.originalChars ?? 0) - (res.transport?.contextFit?.keptChars ?? 0) },
+    };
+    expect(out['Ollama /v1 (before)'].overContextPrompts).toBe(1);
+    expect(out['native /api/chat (after)'].overContextPrompts).toBe(0);
+    extra.contextBudget = out;
+    const row = { scenario: 'context budget: 40k-character page at num_ctx 8192 (PERF-25)', label: LABEL, modelCalls: 2, budgetTokens: budget, ...out };
+    rows.push(row);
+    console.log(`BENCH ${JSON.stringify({ scenario: row.scenario, label: LABEL, ...out })}`);
   });
 });
 
