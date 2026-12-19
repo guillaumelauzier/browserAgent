@@ -26,6 +26,11 @@ test.describe('research sessions (real extension, mock model API)', () => {
     await card.getByLabel('API base URL').fill(`${FIXTURE}/v1`);
     await card.getByLabel('Model name').fill('mock-model');
     await card.getByLabel('Session API key').fill('e2e-research-key-4321');
+    // #133: no token estimator for a custom platform, so a token budget is refused; characters stay available.
+    await card.getByLabel('Context budget in tokens').fill('8000');
+    await card.getByRole('button', { name: 'Save session' }).click();
+    await expect(card.getByRole('status')).toContainText('Tokens cannot be estimated for a custom platform');
+    await card.getByLabel('Context budget in tokens').fill('');
     await card.getByRole('button', { name: 'Save session' }).click();
     await expect(card.getByRole('status')).toContainText('Confirm that research prompts');
     await card.getByText('Allow sending research prompts').click();
