@@ -39,8 +39,11 @@ const tool = (name: string, args: Record<string, unknown>): CompletionResponse =
 class Model implements ModelProvider {
   actor = 0;
   summary = 0;
+  /** Every model call (goal, plan, decisions, summary). */
+  total = 0;
   constructor(private steps: Step[], private act: (n: number) => [string, Record<string, unknown>]) {}
   async complete(req: CompletionRequest): Promise<CompletionResponse> {
+    this.total++;
     const names = (req.tools ?? []).map((t) => t.name);
     if (names.includes('submit_task')) return tool('submit_task', { goal: 'Open the guide and report its title', inputs: {}, constraints: [], success_criteria: [] });
     if (names.includes('submit_plan')) return tool('submit_plan', { steps: this.steps });
@@ -92,7 +95,7 @@ const SCENARIOS = {
 };
 
 /** Live Test 05: a synthetic add/remove page driven through the orchestrator; `steps` decides whether the engine applies. */
-async function runClick(steps: Step[], act: (n: number) => [string, Record<string, unknown>]) {
+async function runClick(steps: Step[], act: (n: number) => [string, Record<string, unknown>], instruction = 'Click the Add Element button exactly once. Verify that one Delete button appears. Complete the task.') {
   let deletes = 0;
   const clicks: BrowserAction[] = [];
   const page = (): PageSnapshot => ({
@@ -125,10 +128,10 @@ async function runClick(steps: Step[], act: (n: number) => [string, Record<strin
     sleep: async () => undefined,
   });
   const t0 = performance.now();
-  const started = await orch.start({ instruction: 'Click the Add Element button exactly once. Verify that one Delete button appears. Complete the task.', tabId: 1 });
+  const started = await orch.start({ instruction, tabId: 1 });
   await orch.idle(started.id);
   const ms = performance.now() - t0;
-  return { ms, task: await orch.get(started.id), clicks: clicks.length, deletes, calls: 2 + model.actor + model.summary };
+  return { ms, task: await orch.get(started.id), clicks: clicks.length, deletes, calls: model.total };
 }
 
 describe('multi-step browser task benchmark (Live Test 04)', () => {
@@ -180,7 +183,8 @@ describe('multi-step browser task benchmark (Live Test 04)', () => {
 
   it('D. Live Test 05 before/after: model-driven click-and-verify vs the deterministic engine', async () => {
     // Before: a step the engine does not handle; the model clicks, then checks and declares the step done (the live run
-    // also asked for screenshots and replanned: 9 calls). After: the planner's own wording for the exact prompt.
+    // also asked for screenshots and replanned: 9 calls). After: the exact prompt, compiled without the model
+    // (the plan steps below are then unused).
     const before = { steps: [{ id: 's1', kind: 'subgoal', description: 'Add one element to the list and check the result' }] as Step[], act: (n: number): [string, Record<string, unknown>] => (n === 1 ? ['click', { ref: 'e2' }] : ['step_done', { evidence: 'One Delete button is listed.' }]) };
     const after = {
       steps: [
@@ -193,7 +197,8 @@ describe('multi-step browser task benchmark (Live Test 04)', () => {
     const res: Record<string, { calls: number; times: number[] }> = { before: { calls: 0, times: [] }, after: { calls: 0, times: [] } };
     for (const [name, sc] of Object.entries({ before, after })) {
       for (let i = 0; i < RUNS; i++) {
-        const r = await runClick(sc.steps, sc.act);
+        // "Before" adds a sentence the compiler does not take, so the model drives it as in the live run.
+        const r = await runClick(sc.steps, sc.act, name === 'before' ? 'Click the Add Element button exactly once. Verify that one Delete button appears. Then summarize the page.' : undefined);
         expect(r.task.status).toBe('completed');
         expect(r.clicks).toBe(1);
         expect(r.deletes).toBe(1);
@@ -202,9 +207,9 @@ describe('multi-step browser task benchmark (Live Test 04)', () => {
         res[name]!.times.push(r.ms);
       }
     }
-    expect(res.after!.calls).toBe(2);
+    expect(res.after!.calls).toBe(0);
     expect(res.after!.calls).toBeLessThan(res.before!.calls);
-    for (const [name, r] of Object.entries(res)) rows.push(`D LT05 ${name.padEnd(6)}   model calls ${r.calls} (incl. goal + plan), clicks 1; overhead median ${pct(r.times, 50).toFixed(2)} ms, p95 ${pct(r.times, 95).toFixed(2)} ms`);
+    for (const [name, r] of Object.entries(res)) rows.push(`D LT05 ${name.padEnd(6)}   model calls ${r.calls}, clicks 1; overhead median ${pct(r.times, 50).toFixed(2)} ms, p95 ${pct(r.times, 95).toFixed(2)} ms`);
     console.log(`\nLive Test 05 before/after (${RUNS} runs each; fakes; not a live measurement)\n${rows.filter((x) => x.startsWith('D')).join('\n')}\n`);
   });
 });
