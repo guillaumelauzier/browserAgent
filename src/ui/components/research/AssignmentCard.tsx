@@ -74,7 +74,9 @@ export function AssignmentCard({ assignment: a, response, label, session, projec
       {a.error && <div className={`small ${a.state === 'failed' ? 'result-error' : 'warning-text'}`}>{a.error}</div>}
       {a.overflow && (
         <div className="small" data-testid="context-overflow">
-          <Badge tone="warning">Context overflow</Badge> {a.overflow.measuredChars.toLocaleString()} characters{a.overflow.budgetChars ? ` · budget ${a.overflow.budgetChars.toLocaleString()}` : ' · refused by the platform'}
+          <Badge tone="warning">Context overflow</Badge> {a.overflow.measuredChars.toLocaleString()} characters
+          {a.overflow.measuredTokens !== undefined && ` · ~${a.overflow.measuredTokens.toLocaleString()} tokens (estimated)`}
+          {a.overflow.source === 'provider' ? ' · refused by the platform' : [a.overflow.budgetChars && `budget ${a.overflow.budgetChars.toLocaleString()} characters`, a.overflow.budgetTokens && `budget ${a.overflow.budgetTokens.toLocaleString()} tokens`].filter(Boolean).map((t) => ` · ${t}`).join('')}
         </div>
       )}
       {a.providerReply && (

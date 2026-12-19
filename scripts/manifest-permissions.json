@@ -62,8 +62,9 @@
     "<all_urls>": {
       "feature": "Per-site (or, if the user chooses, all-site) access requested at runtime from the side panel so the agent can read and operate pages; Google API origins when connecting Google; provider API origins the user configures. <all_urls> is also what captureVisibleTab requires.",
       "evidence": [
-        { "file": "src/ui/hooks/useActiveTab.ts", "pattern": "chrome.permissions.request({ origins })" },
-        { "file": "src/ui/hooks/useActiveTab.ts", "pattern": "'<all_urls>'" },
+        { "file": "src/ui/hooks/useActiveTab.ts", "pattern": "hostPermissions().request(url)" },
+        { "file": "src/security/permissions/HostPermissionManager.ts", "pattern": "this.api.request({ origins: [pattern] })" },
+        { "file": "src/security/permissions/HostPermissionManager.ts", "pattern": "'<all_urls>'" },
         { "file": "src/ui/api/googlePermissions.ts", "pattern": "GOOGLE_API_ORIGINS" },
         { "file": "src/ui/components/ProviderSettings.tsx", "pattern": "chrome.permissions.request({ origins: [pattern] })" }
       ]

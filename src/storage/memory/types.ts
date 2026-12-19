@@ -88,6 +88,8 @@ export interface NewMemoryRecord {
 }
 
 export interface MemoryRevision {
+  /** Changing the kind is a content change: it starts a new revision (a fact's evidence may not verify a procedure). */
+  kind?: MemoryKind;
   title?: string;
   content?: string;
   tags?: string[];

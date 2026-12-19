@@ -2,7 +2,7 @@ import type { KeyValueArea } from '../storage/settings/SettingsStore';
 import { AgentError } from '../shared/types/results';
 import { readStoredCredential, type BoundCredential } from '../security/credentials';
 import { PLATFORMS, checkApiBaseUrl, checkConversationUrl } from './platforms';
-import { checkContextBudget, DEFAULT_RESEARCH_TIMEOUT_MS, normalizeRequestTimeout } from './limits';
+import { checkContextBudget, checkTokenBudget, DEFAULT_RESEARCH_TIMEOUT_MS, normalizeRequestTimeout } from './limits';
 import {
   RESEARCH_PLATFORMS,
   type ResearchSession,
@@ -248,16 +248,24 @@ function build(base: ResearchSession, input: ResearchSessionPatch, now: number):
     // Request timeout and context budget are separate limits (#6); see limits.ts.
     const budget = checkContextBudget(merged.contextBudgetChars);
     if ('error' in budget) throw invalid(budget.error);
+    const tokenBudget = checkTokenBudget(merged.contextBudgetTokens, s.platform);
+    if ('error' in tokenBudget) throw invalid(tokenBudget.error);
     s.api = {
       baseUrl: (merged.baseUrl ?? '').trim() || PLATFORMS[s.platform].defaultApiBaseUrl || '',
       model: (merged.model ?? '').trim(),
       timeoutMs: normalizeRequestTimeout(merged.timeoutMs),
       ...(budget.value !== undefined && { contextBudgetChars: budget.value }),
+      ...(tokenBudget.value !== undefined && { contextBudgetTokens: tokenBudget.value }),
     };
   } else if (s.transport === 'api' && !s.api && PLATFORMS[s.platform].defaultApiBaseUrl) {
     s.api = { baseUrl: PLATFORMS[s.platform].defaultApiBaseUrl!, model: '', timeoutMs: DEFAULT_RESEARCH_TIMEOUT_MS };
   }
   if (s.api) {
+    // Re-checked on every change (#133): a platform change can leave a token budget with no estimator.
+    if (input.api === undefined && s.api.contextBudgetTokens) {
+      const t = checkTokenBudget(s.api.contextBudgetTokens, s.platform);
+      if ('error' in t) throw invalid(t.error);
+    }
     if (s.api.model.length > MAX_MODEL) throw invalid('That model name is too long.');
     if (s.api.baseUrl) {
       const r = checkApiBaseUrl(s.api.baseUrl);
