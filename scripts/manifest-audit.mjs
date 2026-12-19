@@ -93,6 +93,26 @@ export function cspProblems(csp) {
   return problems;
 }
 
+/**
+ * Version identification: package.json is the single source of the version.
+ * The source manifest keeps the `0.0.0` placeholder (or equals package.json),
+ * and a built manifest must carry package.json's version exactly, so the
+ * version Chrome shows, the zip name and the CHANGELOG agree
+ * (docs/RELEASE.md#versioning).
+ * @param {Record<string, unknown>} source extension/manifest.json
+ * @param {string} packageVersion package.json version
+ * @param {Record<string, unknown>} [built] the built manifest, when a package is inspected
+ * @returns {string[]} problems
+ */
+export function versionProblems(source, packageVersion, built) {
+  /** @type {string[]} */
+  const problems = [];
+  const src = String(source.version);
+  if (src !== '0.0.0' && src !== packageVersion) problems.push(`extension/manifest.json version "${src}" must be the 0.0.0 placeholder or equal package.json "${packageVersion}"`);
+  if (built && String(built.version) !== packageVersion) problems.push(`built manifest version "${String(built.version)}" differs from package.json "${packageVersion}" (stale or modified build?)`);
+  return problems;
+}
+
 /** Disallowed files in a store package, with the reason. */
 export const DISALLOWED = [
   { re: /\.map$/i, why: 'source map (production packages ship without source maps)' },
@@ -172,9 +192,12 @@ function main(argv) {
   }
   const source = JSON.parse(readFileSync(join(root, 'extension/manifest.json'), 'utf8'));
   const table = JSON.parse(readFileSync(join(root, 'scripts/manifest-permissions.json'), 'utf8'));
+  const packageVersion = String(JSON.parse(readFileSync(join(root, 'package.json'), 'utf8')).version);
   const problems = auditManifest(source, table, (f) => readIfExists(join(root, f)), readIfExists(join(root, 'docs/CHROME-WEB-STORE.md')) ?? '');
   const d = declared(source);
   let pkgNote = '';
+  /** @type {Record<string, unknown> | undefined} */
+  let built;
   if (dist) {
     const dir = resolve(root, dist);
     if (!existsSync(dir)) {
@@ -183,9 +206,11 @@ function main(argv) {
     }
     const files = listFiles(dir);
     const packaged = readIfExists(join(dir, 'manifest.json'));
-    problems.push(...inspectPackage(files, packaged ? JSON.parse(packaged) : undefined, source, (f) => readIfExists(join(dir, f))));
-    pkgNote = `; package ${dist}: ${files.length} files inspected`;
+    built = packaged ? JSON.parse(packaged) : undefined;
+    problems.push(...inspectPackage(files, built, source, (f) => readIfExists(join(dir, f))));
+    pkgNote = `; package ${dist}: ${files.length} files inspected, version ${built?.version ?? '(none)'}`;
   }
+  problems.push(...versionProblems(source, packageVersion, built));
   for (const p of problems) console.log(`manifest-audit: FAIL ${p}`);
   console.log(`manifest-audit: ${SECTIONS.map((s) => `${s} ${(d[s] ?? []).length}`).join(', ')}${pkgNote}; ${problems.length} problems`);
   return problems.length ? 1 : 0;
