@@ -386,6 +386,13 @@ export interface ChatInspection {
   /** Time since the page last changed. */
   quietMs: number;
   blocker?: { kind: 'login' | 'captcha' | 'error' | 'rate_limit'; message: string };
+  /**
+   * Deep-research status when the page shows one (#33, #34): a research plan
+   * waiting for the user's approval, research running, or a finished report.
+   * Absent on pages without deep-research markup. The extension never
+   * approves a plan itself.
+   */
+  research?: { state: 'plan' | 'running' | 'done'; text: string };
 }
 
 export interface ChatInsertResult {
