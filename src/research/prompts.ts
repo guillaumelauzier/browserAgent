@@ -1,4 +1,5 @@
 import type { DispatchRequest, ResearchProject } from './types';
+import { GAP, invisibleTolerant } from '../shared/util/text';
 
 /** Earlier exchanges with this researcher in the same project, oldest first. */
 export interface PriorExchange {
@@ -75,7 +76,9 @@ export function coordinatorOpening(c: CoordinatorContext): string {
 }
 
 /** Stops a response from closing its own block early, including spaced variants such as "< /untrusted_research_response" (#13). */
-const escapeBlock = (s: string) => s.replace(/<(\s*\/?\s*untrusted_research_response)/gi, '&lt;$1');
+/** Escapes `<` of any open/close variant, spaced or split by invisible format characters (#13). */
+const BLOCK_TAG = new RegExp(`<(?=${GAP}\\/?${GAP}${invisibleTolerant('untrusted_research_response')})`, 'giu');
+const escapeBlock = (s: string) => s.replace(BLOCK_TAG, '&lt;');
 const attr = (s: string) => s.replace(/[<>"&\n]/g, ' ');
 
 /**
