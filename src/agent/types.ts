@@ -613,6 +613,8 @@ export interface AgentContext {
   /** Most recent history entries for this task, oldest first. */
   history: string[];
   page?: Pick<PageSnapshot, 'url' | 'title' | 'elements' | 'headings' | 'truncated' | 'frames'>;
+  /** Elements listed per decision, ranked by relevance to the step (PERF-07, #174); default 100 (Balanced). PERF-15's `maxElementsPerDecision` sets it. */
+  maxElements?: number;
   pageError?: string;
   /** Required outputs and whether each has been remembered. */
   outputs?: { key: string; done: boolean }[];
