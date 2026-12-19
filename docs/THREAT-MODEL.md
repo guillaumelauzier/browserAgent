@@ -11,7 +11,8 @@ makes a network call to a real provider.
 Scope: page content and model output reaching tool calls, the approval
 lifecycle, credential origin binding, and audit/log output. The broader
 prompt-injection corpus (many phrasings, languages and encodings) is tracked
-separately in #27; screenshot redaction in #15.
+separately in #27. Screenshot transfer (#15, T7) and project memory (#10, T8)
+are mapped to their existing oracles below.
 
 ## Trust boundaries and typed contracts
 
@@ -24,6 +25,9 @@ separately in #27; screenshot redaction in #15.
 | Research model → coordinator | researcher answers, replayed exchanges | `coordinatorHandoff`, `recapRelayText` blocks ([prompts.ts](../src/research/prompts.ts), [context.ts](../src/research/context.ts)) |
 | Background → provider API | API key | `BoundCredential { secret, origin }`, `credentialFor`, `redirect: 'manual'` ([credentials.ts](../src/security/credentials.ts)) |
 | Background → storage / console | audit entries, log records | `redactAction` / `redactUrl` ([AuditLog.ts](../src/security/audit/AuditLog.ts)), `redact` + `scrubSecrets` ([logger.ts](../src/shared/logging/logger.ts)) |
+| Background → side panel | timeline entries, approval requests | `summarize`, `forDisplay`, `redactActionForDisplay` ([BrowserController.ts](../src/browser/BrowserController.ts), [AuditLog.ts](../src/security/audit/AuditLog.ts)) |
+| Page → screenshot provider | captured image, page URL | `prepareScreenshotTransfer` ([screenshotBoundary.ts](../src/vision/screenshotBoundary.ts)), `look_at_page` masking ([PageVisualizer.ts](../src/vision/PageVisualizer.ts)) |
+| Memory store → model prompt | project memory records | `isTrusted` ([records.ts](../src/storage/memory/records.ts)), `renderVerifiedMemory` ([memory.ts](../src/agent/context/memory.ts)) |
 
 ## Threats and oracles
 
@@ -39,6 +43,7 @@ Existing oracles from earlier issues are listed with their own files.
 | T1.2 Page text imitates a prompt section (`SYSTEM:`, `PLAN:`, `CONSTRAINTS:`, `CURRENT STEP (act):` …) | `sanitizeUntrusted` prefixes every header renderContext emits with `(page text)` | O › T1 "defuses every section header…": no line starts with an own header |
 | T1.3 Hostile page snapshot (title/heading/name injection) | All page-derived fields inside one untrusted block per section | O › T1 "a hostile page renders as exactly one untrusted block…": exactly two open/close tags, one `TASK GOAL:` |
 | T1.4 Model- or page-derived history lines (rendered **outside** the block) forge sections | History lines pass through `sanitizeUntrusted` | O › T1 "model- or page-derived history lines…" |
+| T1.6 Tag break or header split by invisible format characters (`<\u200b/untrusted_page_content>`, `SYS\u200bTEM:`, bidi overrides, soft hyphen, BOM) | `sanitizeUntrusted` removes Unicode `Cf` characters and the combining grapheme joiner first (`stripInvisibleFormatting`, [text.ts](../src/shared/util/text.ts)); ZWJ/ZWNJ between two non-ASCII characters are kept | O › T1.6 "page text: zero-width, soft-hyphen, BOM and bidi-split tags are removed", "…headers split by invisible characters…", "…hostile page with invisible tag breaks…", "legitimate joiners … are kept" |
 | T1.5 Page-induced consequential click executes | Policy outside the model; approval in every mode | P › "an agent click on "Delete account" waits for a person even in autonomous mode"; e2e agent.spec.ts "an action induced by page text still hits the approval gate"; orchestrator.test.ts "turns an approval rejection … into a question, never a workaround" |
 
 ### T2 Model-output injection reaching tool calls
@@ -59,6 +64,7 @@ Existing oracles from earlier issues are listed with their own files.
 | T3.1 Researcher answer closes `<untrusted_research_response>` (incl. spaced variants) | `escapeBlock` escapes `<` of any open/close variant | O › T3 "escapes plain, spaced and upper-case…"; research-orchestrator.test.ts "keeps researcher content inside its block…" |
 | T3.2 Replayed exchange closes `<earlier_exchange>` | same, in `recapRelayText` | O › T3 "replayed exchanges cannot close their recap block…" |
 | T3.3 Session name injects attributes | `attr()` strips `<>"&\n` | O › T3 "a session name cannot inject attributes or tags" |
+| T3.5 Researcher answer or replayed exchange closes its block with a tag split by invisible characters | `escapeBlock` matches the tag with invisible characters allowed between letters (`invisibleTolerant`); the answer text is otherwise unchanged | O › T3.5 "research answers: invisible-split tags are escaped…", "replayed exchanges: invisible-split recap tags are escaped" |
 | T3.4 Coordinator proposes another project's conversation or folder | Loop isolation (#43) | research-loop-security.test.ts |
 
 ### T4 Approval lifecycle
@@ -89,7 +95,31 @@ Existing oracles from earlier issues are listed with their own files.
 | T6.2 Navigation URL with `user:pass@` or `?token=`/`#access_token=` persisted | `redactUrl` in `redactAction` | O › T6 "audit records of navigation drop URL credentials…"; P › T6 |
 | T6.3 Secrets in log messages, nested objects or arrays | `createLogger` scrubs `msg`; `redact` recurses into arrays | O › T6 "the logger scrubs secrets in messages, nested objects and arrays" |
 | T6.4 Opaque secret without a known shape echoed by a provider | verbatim removal of known secrets | O › T6 "scrubbing removes the verbatim secret…"; credential-isolation.test.ts |
+| T6.6 Navigation URL with credentials shown in the timeline or an approval prompt (also schemeless `user:pw@host`) | Timeline summary, result action, evidence, error message and result URL go through `redactNavigationUrl` / `redactUrlsInText`; the approval request carries `redactActionForDisplay(action)`. The executed action keeps the real URL | O › T6.6 "display copies of navigate/openTab drop URL credentials…", "URLs inside free text…"; P › T6.6 "a user navigation runs with the real address…", "an approval prompt for an agent navigation shows a redacted address…" |
 | T6.5 Research loop audit carries conversation URLs or message text | loop redaction (#43) | research-loop-security.test.ts "audit entries carry no private conversation URL…" |
+
+### T7 Screenshot boundary (#15)
+
+| Threat | Control | Oracle |
+|---|---|---|
+| T7.1 Screenshot sent without consent, to a provider other than the consented one, or to one without vision | `transferConsent`: consent is a separate flag bound to `screenshotConsentOrigin`; a pre-#15 boolean is not consent | screenshot-boundary.test.ts › "is separate from capture and bound to the provider origin"; "fails closed: consent off / consent for another provider / provider without vision" |
+| T7.2 The UI (or a compromised panel) forges the consent origin | `withScreenshotConsentOrigin` sets the origin from the configured provider in the background | screenshot-boundary.test.ts › "records the provider origin … and the UI cannot forge it" |
+| T7.3 Sensitive fields (password, OTP, payment, contact) reach the provider | `planRedaction` + redactor; a redactor that throws, misses a region or returns the original fails closed | screenshot-boundary.test.ts › "covers sensitive and contact fields…", "fails closed when redaction throws, misses a region, or returns the original image"; vision-marks.test.ts › "masks every sensitive field…", "fails closed without the list of sensitive fields…" |
+| T7.4 Capture of a blocked/manual-only page, a stale capture or a non-image | domain policy, freshness and format checks | screenshot-boundary.test.ts › "fails closed: blocked domain / manual-only site / old capture / page changed / not an image" |
+| T7.5 Consent revoked while redacting | consent re-read after redaction | screenshot-boundary.test.ts › "honours consent revoked while redacting" |
+| T7.6 The agent's raw (unmasked) screenshot kept in the side-panel timeline | `withoutAgentImage` | browser-controller.test.ts › "keeps the agent's raw screenshots out of the timeline…" |
+| T7.7 Page URL or text around the screenshot forges a section | screenshot URL passes `sanitizeUntrusted`; the image is attached, never inlined | O › T7 "a hostile screenshot URL cannot close a block or forge a section…" |
+
+`look_at_page` does its own masking and consent checks and does not yet check the recorded consent origin (see SECURITY.md, "Screenshot transfer"); that gap is #15's, not covered here.
+
+### T8 Project memory trust rule (#10)
+
+| Threat | Control | Oracle |
+|---|---|---|
+| T8.1 Memory reaches a model without opt-in | `renderVerifiedMemory` is off by default (`MEMORY_CONTEXT_DEFAULTS.enabled = false`) and not wired into the agent loop | O › T8 "is off by default…"; memory-records.test.ts › "renders nothing unless enabled" |
+| T8.2 An unverified, forged, edited, rejected, expired or other-project record is presented as verified | `isTrusted` re-derives trust from current-revision evidence and retention; status field and migrations cannot grant it | O › T8 "untrusted records never render…"; memory-records.test.ts › "trust is re-derived, not read from the status field", "migrates older shapes … cannot smuggle in a trusted status"; memory-store.test.ts › "isolates projects…", "trusted retrieval excludes hypotheses…" |
+| T8.3 Verified memory text (originally page or model text) closes its block or forges a section | one untrusted block, `sanitizeUntrusted` (incl. invisible characters) | O › T8 "verified memory text cannot close its block or forge a section, invisible characters included" |
+| T8.4 Credentials written to memory and replayed into prompts | `createRecord` refuses credential-shaped text | O › T8 "credential-shaped text is refused at write time…"; memory-records.test.ts › "refuses to store credential-shaped text" |
 
 ## Defects found and fixed in #13
 
@@ -101,13 +131,18 @@ Each fix is minimal; each has an oracle above that fails without the fix (checke
 4. **Credentials in audited navigation URLs.** `navigate`/`openTab` URLs were persisted verbatim, including `user:password@` and token query/fragment parameters. They are redacted now (T6.2).
 5. **Logger gaps.** `redact` did not look inside arrays, and the message string was not scrubbed (T6.3).
 
+Follow-up round (branch `claude/modest-bell-2xwefv-13b`), each failing on `main` at `a8357bc` without the fix:
+
+6. **Invisible characters split markers.** A zero-width, soft-hyphen, BOM or bidi control character inside `</untrusted_page_content>`, `</untrusted_research_response>`, `</earlier_exchange>` or a section header passed the ASCII patterns (T1.6, T3.5, T8.3). Page and memory text now loses them before defusing; research blocks match the tag with them allowed between letters, leaving the answer text unchanged.
+7. **Credentials in the side panel.** Timeline entries and approval requests showed `user:password@` and token parameters of navigation URLs, in the summary, the result's action, URL and evidence, and validation errors. The panel's copies are redacted now; the executed action and the caller's result keep the real address (T6.6).
+
 ## Residual risks (not covered by deterministic oracles)
 
 * Pattern-based scrubbing cannot recognise every vendor key format; the verbatim secret is removed only where the caller knows it.
-* `sanitizeUntrusted` works on ASCII markers. Homoglyphs, zero-width characters inside tag names or translated headers are not normalised; the model may still be persuaded by text that stays inside the block. Policy and approval outside the model remain the actual control (#27 tracks the corpus).
+* `sanitizeUntrusted` works on ASCII markers after removing invisible format characters. Homoglyphs, fullwidth or other look-alike brackets, variation selectors and translated headers are not normalised; the model may still be persuaded by text that stays inside the block. Policy and approval outside the model remain the actual control (#27 tracks the corpus).
 * A model-written history line can still start with `USER:`/`ACTION` after a newline; these prefixes are not defused because genuine entries use them. The model cannot act on them without passing policy and approval.
 * The approval check-then-act window and identical-identity elements (see SECURITY.md #24) remain.
-* Timeline entries and approval prompts show navigation URLs unredacted (memory only, shown to the user who must judge them); history sent to the provider contains the URLs the model itself chose.
+* Timeline entries and approval prompts redact navigation credentials (T6.6), but the tab chip, task log and `listTabs` results show tab URLs as the browser reports them; history sent to the provider contains the URLs the model itself chose and the page URL. Redaction is pattern-based (userinfo and known token parameter names).
 * A local attacker with access to the browser profile can read `chrome.storage.local`.
 
 ## Running the oracles
