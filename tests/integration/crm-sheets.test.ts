@@ -33,6 +33,16 @@ function setup(sheet: FakeSheet = syntheticCrm(), opts: { batchRows?: number; ar
 const approveAll = (job: { plans: { contactId: string; changes: { key: string }[] }[] }, overwrite = false): FieldApproval[] =>
   job.plans.flatMap((p) => p.changes.map((c) => ({ contactId: p.contactId, key: c.key as FieldApproval['key'], approved: true, ...(overwrite && { allowOverwrite: true }) })));
 
+/**
+ * Sets the stored worksheet directly, keeping jobs, queue and colour ownership.
+ * The service's own worksheet switch clears or refuses that state (#76 lifecycle);
+ * these tests check that the sync engine's binding still refuses a job whose stored
+ * state outlived a switch (defence in depth, e.g. state written by an older version).
+ */
+async function forceSheet(store: CrmStore, sheet: { spreadsheetId: string; sheetId: number; sheetTitle: string }) {
+  await store.update((s) => { s.config.sheet = { ...sheet }; });
+}
+
 async function captureAda(svc: CrmService) {
   const r = await svc.capture({ contactId: 'crm:c-001', source: 'manual_entry', lawfulBasis: 'legitimate_interest', ownerConfirmed: true, fields: { email: 'ada@example.test', phone: '+33 1 23 45 67 89', website: 'example-analytics.test' } });
   expect(r.ok).toBe(true);
@@ -414,20 +424,20 @@ describe('sync engine correctness (#76 hardening)', () => {
   });
 
   it('a job previewed on one worksheet is never approved or run on another, even an identical copy (BUG-E)', async () => {
-    const { svc, sheet, init } = setup();
+    const { svc, sheet, store, init } = setup();
     await init();
     await captureAda(svc);
     const job = await svc.preview();
-    // The owner switches to a duplicated worksheet: same header, same rows.
-    await svc.configure({ sheet: { ...REF_A, sheetId: 8, sheetTitle: 'Contacts (copy)' } });
+    // Stored state now points at a duplicated worksheet: same header, same rows.
+    await forceSheet(store, { ...REF_A, sheetId: 8, sheetTitle: 'Contacts (copy)' });
     await expect(svc.approve(job.id, approveAll(job), false)).rejects.toThrow(/worksheet changed/);
     expect((await svc.view()).jobs.find((j) => j.id === job.id)!.status).toBe('cancelled');
 
     // A job approved on A and then run after switching is refused too.
-    await svc.configure({ sheet: REF_A });
+    await forceSheet(store, REF_A);
     const j2 = await svc.preview();
     await svc.approve(j2.id, approveAll(j2), false);
-    await svc.configure({ sheet: REF_B });
+    await forceSheet(store, REF_B);
     await expect(svc.run(j2.id)).rejects.toThrow(/worksheet changed/);
     await expect(svc.resume(j2.id)).rejects.toThrow();
     expect(sheet.log.some((l) => l.startsWith('write'))).toBe(false);
@@ -436,17 +446,17 @@ describe('sync engine correctness (#76 hardening)', () => {
   });
 
   it('an uncertain write is reconciled only on its own worksheet (BUG-E)', async () => {
-    const { svc, sheet, init } = setup();
+    const { svc, sheet, store, init } = setup();
     await init();
     await captureAda(svc);
     const job = await svc.preview();
     await svc.approve(job.id, approveAll(job), false);
     sheet.nextWriteFault = 'timeout_applied';
     await svc.run(job.id);
-    await svc.configure({ sheet: REF_B });
+    await forceSheet(store, REF_B);
     await expect(svc.reconcile(job.id)).rejects.toThrow(/different worksheet/);
     expect((await svc.view()).jobs.find((j) => j.id === job.id)!.status).toBe('needs_reconciliation');
-    await svc.configure({ sheet: REF_A });
+    await forceSheet(store, REF_A);
     expect((await svc.reconcile(job.id)).results.find((x) => x.contactId === 'crm:c-001')).toMatchObject({ result: 'verified' });
   });
 
@@ -465,7 +475,7 @@ describe('sync engine correctness (#76 hardening)', () => {
     expect(a.cell(4, col('LinkedIn')).background).toEqual(COLORS.red);
     // Sheet B is a copy whose red the owner set themselves.
     b.cell(4, col('LinkedIn')).background = COLORS.red;
-    await svc.configure({ sheet: REF_B });
+    await forceSheet(store, REF_B);
     await svc.review('crm:c-003', 'contact_info_found');
     job = await svc.preview();
     await svc.approve(job.id, approveAll(job), true);
@@ -473,7 +483,7 @@ describe('sync engine correctness (#76 hardening)', () => {
     expect(b.cell(4, col('LinkedIn')).background).toEqual(COLORS.red);
     expect(b.log.some((l) => l.startsWith('format'))).toBe(false);
     // Back on A, our own red is cleared as before.
-    await svc.configure({ sheet: REF_A });
+    await forceSheet(store, REF_A);
     job = await svc.preview();
     await svc.approve(job.id, approveAll(job), true);
     await svc.run(job.id);
