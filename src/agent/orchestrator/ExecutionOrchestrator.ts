@@ -1296,6 +1296,17 @@ export class ExecutionOrchestrator {
             if (rec.kind === 'ask_user') await this.waitForUser(task, rec.question);
             throw new AgentError('INVALID_STATE', rec.kind === 'abort' ? rec.reason : 'Unrecoverable error.');
           }
+          // PERF-09: after a verified action, a step whose criterion code can check (stepCriterion.ts) and that the
+          // step's results meet is done without a step_done decision. Never for conditions, read-only tasks, helpers,
+          // or a step with an uncertain, unverified or failed result; anything else goes to the model as before.
+          if (kind === 'act' && rt.profile.completeVerifiedSteps && !readOnly && !task.delegation && !ledger.uncertain) {
+            const evidence = this.verifier.completesStep(description, stepResults);
+            if (evidence) {
+              this.addLog(task, 'thought', `Step done in code: ${evidence}.`, key);
+              await this.save(task);
+              return true;
+            }
+          }
           continue;
         }
       }

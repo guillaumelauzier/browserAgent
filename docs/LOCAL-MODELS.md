@@ -438,11 +438,13 @@ load as Balanced. The values come from
     offers the step every tool it could be offered, the same set a pruned offer
     falls back to); "Summarize from the verified log" (PERF-24; off asks the
     model for every summary, except a native route's, which is always written
-    from its verified log).
+    from its verified log); "Complete verified steps without a model call"
+    (PERF-09; on in Fast and Balanced: a search or open-a-result step ends in
+    code after its verified actions, see the backlog entry; off asks the model
+    for `step_done` after every step).
   - **Stored, not used yet** (their features do not exist): keep model loaded
     and warm-up (PERF-16), context window (PERF-25), skip the planner for
-    single-step tasks (PERF-10), complete verified steps without a model call
-    (PERF-09). Model routing (PERF-04) is not a profile value yet.
+    single-step tasks (PERF-10). Model routing (PERF-04) is not a profile value yet.
   - Balanced behaves exactly as before these values were wired; tested with a
     mock model on a Linux container (`tests/integration/orchestrator-profile-wiring.test.ts`),
     not on a live Ollama.
