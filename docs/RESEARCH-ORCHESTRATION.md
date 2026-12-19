@@ -48,21 +48,25 @@ Implementation status (#36): `scheduler.ts` and `leases.ts` are used by every li
 
 Not implemented: freeing a conversation from an archived project's lease binding, and the engine limiter for `maxActiveProjects`. Live behaviour is not certified.
 
-### The exact "Next" (owner decision 2026-12-19)
+### "Next": exact mode (owner decision) and the legacy protocol-v2 nonce line
 
-The owner decided to keep the nonce line. What the extension types into the coordinator to ask for the next wave is exactly:
+**Owner decision (latest, 2026-12-19):** BrowserAgent sends the coordinator exactly `Next`: no nonce line and no BrowserAgent briefing. This is the new `exact` loop mode, which becomes the default for new projects. It is built in its own change (branch `claude/upbeat-bardeen-5cis0w-exact`) and is **not on main yet**; until it lands, the behaviour described below is what the code does.
+
+**Legacy option: structured protocol v2.** The protocol-v2 mode (`bia.assignments/v2`) keeps its nonce line, and remains available only as an explicit legacy option. In that mode the extension types:
 
 ```
 Next
 [bia nonce n-<16 characters>]
 ```
 
-The first "Next" a coordinator generation receives (before it has answered once in `bia.assignments/v2`) is preceded by the briefing (master prompt and roster), with the same nonce tag also at its start so ChatGPT's 500-character view of the message keeps it. Every later "Next" is the two lines above and nothing else.
+The first "Next" a coordinator generation receives in that mode (before it has answered once in `bia.assignments/v2`) is preceded by the briefing (master prompt and roster), with the same nonce tag also at its start so ChatGPT's 500-character view of the message keeps it.
 
-Why the nonce line stays:
+What the nonce line does in the legacy mode:
 
 - **It matches a reply to its round.** The coordinator echoes the nonce in its envelope, and the reply is read only when the last user message carries that round's tag (`readCoordinatorReply`). A reply to anything else (a message the owner typed, an earlier "Next", another wave) is refused as stale instead of being dispatched.
 - **It prevents duplicates.** The nonce is written ahead with the round, so after a restart or an uncertain send the engine recognises its own message in the conversation and never sends a second "Next" or dispatches the same wave twice.
+
+How exact mode keeps those guarantees without a nonce is specified with that mode.
 
 ### Cut-off coordinator replies (item 25)
 

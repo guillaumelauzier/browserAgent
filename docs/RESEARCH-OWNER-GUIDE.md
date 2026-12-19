@@ -226,6 +226,8 @@ The session tab of the coordinator is held during a rollover. Afterwards it foll
 | The agent's Ollama status is red | Ollama not running, origin not allowed, or model missing | [Local models](LOCAL-MODELS.md). It does not affect the research loop |
 | Coordinator held, "The coordinator's reply was cut off" | ChatGPT stopped part-way through its reply (an open code block or assignment list, or a **Continue generating** button) | In the coordinator conversation, press ChatGPT's **Continue generating** yourself (the extension never does), wait for the reply to finish, then **Resume**. If ChatGPT answered in a new message instead, use **Ask coordinator again** |
 
+About "Next": your latest decision is that BrowserAgent sends the coordinator exactly `Next`, with no nonce line and no briefing of its own. That is the new `exact` loop mode, the default for new projects once it lands in its own update; it is not in this build yet. Until then, and afterwards only in the explicit legacy protocol-v2 mode, "Next" carries a nonce line (`[bia nonce …]`) and the first one carries the briefing. See [the specification](RESEARCH-ORCHESTRATION.md#next-exact-mode-owner-decision-and-the-legacy-protocol-v2-nonce-line).
+
 ### 14. Research scheduling
 
 **Settings → Research scheduling** sets how much researcher-pool work runs at once. Values are checked before they are saved (out-of-range values are refused with a reason) and apply to the next start without restarting anything; work already running is not stopped.
