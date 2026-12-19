@@ -4,6 +4,8 @@ import { LIMITS } from '../../shared/constants';
 import { scrubSecrets } from '../credentials';
 import { normalizeNavigableUrl } from '../../shared/util/url';
 import { STORES, requestToPromise, transactionDone } from '../../storage/indexeddb/db';
+import { redactPrivate } from '../../shared/privacy/redaction';
+import { redactStrings } from '../../shared/privacy/panelError';
 
 export interface AuditLog {
   append(entry: AuditEntry): Promise<void>;
@@ -14,7 +16,10 @@ export interface AuditLog {
 /**
  * Removes user-typed content from an action before it is persisted, and
  * credentials from navigation addresses: user:password@ and token-shaped
- * query parameters (#13).
+ * query parameters (#13). Private conversation, Drive, Docs, Sheets and
+ * LinkedIn profile addresses are stored as `[private:<kind>]` (#44 G1).
+ * Approval prompts and the timeline use {@link redactActionForDisplay}, which
+ * keeps the real address, because the owner approves the real target.
  */
 export function redactAction(action: BrowserAction): Record<string, unknown> {
   const copy: Record<string, unknown> = { ...action };
@@ -22,9 +27,32 @@ export function redactAction(action: BrowserAction): Record<string, unknown> {
     copy.text = `[${action.text.length} chars]`;
   }
   if ((action.type === 'navigate' || action.type === 'openTab') && typeof action.url === 'string') {
-    copy.url = redactNavigationUrl(action.url);
+    copy.url = redactPrivate(redactNavigationUrl(action.url));
   }
   return copy;
+}
+
+/**
+ * The entry as it is persisted (#44 G1): every string in `action` and
+ * `targetSummary` has private URLs and secrets masked, and `origin` keeps only
+ * the scheme, host and port. A central guard, so a writer that forgets to
+ * redact cannot store a private address. Already-redacted text is unchanged.
+ */
+export function redactAuditEntry(entry: AuditEntry): AuditEntry {
+  const out: AuditEntry = { ...entry, action: redactStrings(entry.action) as Record<string, unknown> };
+  if (entry.targetSummary !== undefined) out.targetSummary = redactStrings(entry.targetSummary) as string;
+  if (entry.origin !== undefined) out.origin = originOnly(entry.origin);
+  return out;
+}
+
+function originOnly(origin: string): string {
+  try {
+    const u = new URL(origin);
+    if (u.origin && u.origin !== 'null') return u.origin;
+  } catch {
+    /* not a URL: mask it as text */
+  }
+  return redactStrings(origin) as string;
 }
 
 /**
@@ -89,7 +117,7 @@ export class IndexedDbAuditLog implements AuditLog {
     const db = await this.getDb();
     const tx = db.transaction(STORES.audit, 'readwrite');
     const store = tx.objectStore(STORES.audit);
-    const { id: _ignored, ...rest } = entry;
+    const { id: _ignored, ...rest } = redactAuditEntry(entry);
     store.add(rest);
     // Cap size: delete oldest beyond maxEntries.
     const count = await requestToPromise(store.count());
@@ -140,7 +168,7 @@ export class MemoryAuditLog implements AuditLog {
   readonly entries: AuditEntry[] = [];
   private nextId = 1;
   async append(entry: AuditEntry): Promise<void> {
-    this.entries.push({ ...entry, id: this.nextId++ });
+    this.entries.push({ ...redactAuditEntry(entry), id: this.nextId++ });
   }
   async recent(limit = 100): Promise<AuditEntry[]> {
     return this.entries.slice(-limit).reverse();

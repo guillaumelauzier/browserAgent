@@ -28,4 +28,9 @@ export const CANARIES: Record<string, string> = {
   'claude-conversation': j('https://clau', 'de.ai/chat/', ID),
   'google-doc': j('https://docs.', 'google.com/spreadsheets/d/', LONG.slice(0, 40), '/edit'),
   'google-drive': j('https://drive.', 'google.com/drive/folders/', LONG.slice(0, 30)),
+  // CRM and Google shapes (#44 G5).
+  'linkedin-profile': j('https://www.linked', 'in.com/in/', 'jane-roe-', '8a1f3c27'),
+  'google-oauth-client-id': j('48213', '9757-', LONG.slice(0, 32).toLowerCase(), '.apps.google', 'usercontent.com'),
+  'sheets-api-url': j('https://sheets.', 'googleapis.com/v4/spreadsheets/', LONG.slice(0, 40)),
+  'chrome-extension-id': j('chrome-', 'extension://', 'mbcdhgkjlnpaobji', 'kmepfhgkdlonbacd'),
 };

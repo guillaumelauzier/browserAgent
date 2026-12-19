@@ -7,6 +7,7 @@ import { request } from '../../api/client';
 import { requestGooglePermissions } from '../../api/googlePermissions';
 import { useBackground } from '../../hooks/useBackground';
 import { Button, Card, Empty, Field, Input, Select } from '../primitives';
+import { ExportWarning } from '../ExportWarning';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 
@@ -151,6 +152,8 @@ function LocalSource({ onPick }: { onPick: (ref: TableSourceRef) => void }) {
   const [tables, setTables] = useState<LocalTableSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const file = useRef<HTMLInputElement>(null);
+  /** The table waiting for the private-data confirmation before its CSV downloads (#44). */
+  const [pendingExport, setPendingExport] = useState<string | null>(null);
   const load = () => void request({ type: 'tablesList' }).then(setTables).catch((e: unknown) => setError(errText(e)));
   useEffect(load, []);
 
@@ -197,7 +200,7 @@ function LocalSource({ onPick }: { onPick: (ref: TableSourceRef) => void }) {
                   {t.rows} rows · {t.columns} columns
                 </span>
               </button>
-              <Button size="sm" variant="ghost" onClick={() => void request({ type: 'tableExport', id: t.id }).then((r) => download(r.name, r.csv)).catch((e: unknown) => setError(errText(e)))}>
+              <Button size="sm" variant="ghost" disabled={pendingExport !== null} onClick={() => setPendingExport(t.id)}>
                 Export
               </Button>
               <Button
@@ -213,6 +216,16 @@ function LocalSource({ onPick }: { onPick: (ref: TableSourceRef) => void }) {
             </li>
           ))}
         </ul>
+      )}
+      {pendingExport && (
+        <ExportWarning
+          onConfirm={() => {
+            const id = pendingExport;
+            setPendingExport(null);
+            void request({ type: 'tableExport', id }).then((r) => download(r.name, r.csv)).catch((e: unknown) => setError(errText(e)));
+          }}
+          onCancel={() => setPendingExport(null)}
+        />
       )}
       {error && <div className="result-error small" role="alert">{error}</div>}
     </div>

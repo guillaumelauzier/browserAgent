@@ -383,3 +383,6 @@ details > summary { cursor: pointer; }
 .wizard-step.current { border-color: var(--accent); color: var(--text); font-weight: 600; background: var(--accent-soft); }
 .wizard-step:disabled { cursor: default; opacity: 0.6; }
 .wizard-step:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+
+/* Private-data export confirmation (#44). */
+.export-warning { border: 1px solid var(--warning); background: var(--warning-soft); border-radius: 6px; padding: 8px; }

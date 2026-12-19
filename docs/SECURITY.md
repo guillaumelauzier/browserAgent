@@ -391,24 +391,28 @@ The research loop's trust boundaries, cross-project isolation and redaction are 
 
 ## Secret hygiene evidence (#2)
 
-Sanitized summary of a scan run on 2026-12-19 against `main` @ `f41a3fa55991b8324e168b8d3436f6b62ca0b5d7`. It lists counts and finding classes only. No value, fingerprint or private identifier is recorded here or in GitHub. History was **not** rewritten.
+Sanitized summary of scans run on 2026-12-19. The first run was on `main` @ `f41a3fa55991b8324e168b8d3436f6b62ca0b5d7`. The history counts were refreshed for #44 on `main` @ `6b69b6d` and on `main` @ `83062f1` with the scanner rules added by #44 (LinkedIn profile, Google OAuth client ID, Sheets API URL, extension ID). It lists counts and finding classes only. No value, fingerprint or private identifier is recorded here or in GitHub. History was **not** rewritten.
 
 | Scan | Command | Scope | Result |
 |---|---|---|---|
-| Working tree, #44 patterns | `npm run scan:private` | 640 tracked text files | 0 findings |
-| Working tree, release gate rules | `node scripts/privacy-scan.mjs` (CI adds `--dist dist`) | 641 text files, 5 binary or oversized skipped, 27 reviewed allowlist entries | 0 findings |
-| History | `npm run scan:history -- origin/main` ([`scripts/scan-history.mjs`](../scripts/scan-history.mjs)) | All 303 commits reachable from `main` (merge resolutions included), 107,739 added lines; lockfile and binary diffs skipped (5) | 20 findings in 5 commits and 6 paths, all in test files |
+| Working tree, #44 patterns | `npm run scan:private` | 707 tracked text files (#44 branch) | 0 findings |
+| Working tree, release gate rules | `npm run check:privacy -- --dist dist` | 723 text files, 10 binary or oversized skipped, 27 reviewed allowlist entries (#44 branch) | 0 findings |
+| History, rules before #44 | `npm run scan:history` at `6b69b6d` ([`scripts/scan-history.mjs`](../scripts/scan-history.mjs)) | All 377 commits reachable from `main` (merge resolutions included), 122,958 added lines; lockfile and binary diffs skipped (5) | 22 findings in 6 commits and 7 paths, all in test files |
+| History, #44 rules | `node scripts/scan-history.mjs origin/main` at `83062f1` | 393 commits, 125,818 added lines; 5 diffs skipped | 26 findings in 8 commits and 9 paths, all in test files (the same 22, plus 4 below) |
 
 History findings by class:
 
 | Class | Findings | Commits | Paths |
 |---|---|---|---|
-| ChatGPT conversation URL | 5 (+2 from the #44 pattern set) | 2 (+1) | 2 (+2) |
+| ChatGPT conversation URL | 6 (+3 from the #44 pattern set) | 3 (+2) | 3 (+3) |
 | Gemini conversation URL | 4 | 3 | 3 |
 | Google Docs document URL | 3 | 2 | 2 |
 | Google Drive folder URL | 3 | 2 | 2 |
 | Perplexity thread URL | 3 | 2 | 2 |
-| API keys, OAuth tokens or secrets, GitHub tokens, cloud access keys, bearer credentials, private keys | **0** | 0 | 0 |
+| Chrome extension ID (rule added by #44) | 2 (+2 from the #44 pattern set) | 2 | 2 |
+| API keys, OAuth tokens or secrets, OAuth client IDs, GitHub tokens, cloud access keys, bearer credentials, private keys | **0** | 0 | 0 |
+
+**New since the first run.** Two findings (one per scanner) come from a commit for #32 in `tests/unit/coordinator-reply.test.ts`. Its fixture conversation IDs are visibly synthetic (`coord-0000-…`, `other-1111-…`), the scanner markers do not recognise them, and the file no longer contains them. The four extension-ID findings are the same made-up 32-letter ID in two unit tests (`provider-health.test.tsx`, `vision-local-ocr.test.ts`). #44 replaced it in the working tree with an ID the scanners recognise as synthetic. None of these is a real conversation or extension.
 
 **Assessment.** Each history finding was reviewed locally. All of them are synthetic test fixtures that the scanners' placeholder markers do not recognise: privacy canaries that the tests assemble on purpose, benchmark and fixture conversation IDs, and made-up Drive or document IDs. Later commits replaced most of them with marked placeholders. None is a real conversation, document, folder or credential, so no history rewrite, key rotation or owner action is needed. The history scan is not a CI gate, because these historical fixtures cannot change. Run it again when the scanner rules change, or before a release. Its output never prints matched values, and its `--details` lines (commit, path, class) are for private follow-up only. If a run ever finds a credential class, rotate the credential first and report only the path, commit and class to the owner privately.
 

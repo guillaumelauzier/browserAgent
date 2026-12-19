@@ -14,6 +14,8 @@ export const APP_FOLDER_NAME = 'Browser Agent research';
 const FOLDER_PROP = { key: 'biaFolder', value: 'research' } as const;
 const KEY_PROP = IDENTITY_PROPS.key;
 const DRIVE_ORIGIN = 'https://drive.google.com';
+/** Stands in for a Drive file ID in the audit log (#44 G1). */
+const DRIVE_ID_PLACEHOLDER = '[private:drive-id]';
 
 export interface DriveApi {
   account(): Promise<DriveAccount>;
@@ -549,12 +551,13 @@ export class ReportPublisher {
         folder: pub.folder,
         bytes: pub.bytes,
         state: pub.state,
-        ...(pub.fileId && { fileId: pub.fileId }),
+        // Drive file IDs are private research history (#44 G1): the audit records that a file exists, not which.
+        ...(pub.fileId && { fileId: DRIVE_ID_PLACEHOLDER }),
         ...(pub.verification && { verification: pub.verification.status }),
         ...(pub.split && {
           parts: pub.split.of,
           partsVerified: pub.split.parts.filter((p) => p.state === 'verified').length,
-          partFileIds: [...pub.split.parts, pub.split.index].filter((p) => p.state !== 'pending' && p.state !== 'failed').map((p) => p.fileId),
+          partFileIds: [...pub.split.parts, pub.split.index].filter((p) => p.state !== 'pending' && p.state !== 'failed').map(() => DRIVE_ID_PLACEHOLDER),
           attempt: pub.split.attempts,
         }),
       },
