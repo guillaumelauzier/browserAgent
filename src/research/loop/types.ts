@@ -12,6 +12,7 @@ import type { DeliveryReportV2 } from '../orchestration/assignmentProtocol';
 import type { DeliveryReceipt as PoolReceipt, FolderBaseline } from '../orchestration/deliveryReceipt';
 import type { RegisterRow } from '../orchestration/registerGate';
 import type { RosterSnapshot } from '../orchestration/registry';
+import type { AttentionSession } from './sessionAttention';
 
 export const LOOP_AGENTS = ['perplexity', 'gemini'] as const;
 export type LoopAgent = (typeof LOOP_AGENTS)[number];
@@ -135,6 +136,12 @@ export interface LoopProject {
   researcherTabs?: Record<string, number>;
   /** Unlinked loops with a master register (#8): register rows of the last snapshot that opened the gate. */
   registerSnapshot?: RegisterRow[];
+  /**
+   * Sessions that needed the owner while the loop ran (#66, see ./sessionAttention.ts):
+   * signed out, CAPTCHA, another account or another page. The loop waits; resume
+   * checks each of them again before anything is typed.
+   */
+  attentionHold?: { at: number; reason: string; sessions: AttentionSession[] };
   createdAt: number;
   updatedAt: number;
 }

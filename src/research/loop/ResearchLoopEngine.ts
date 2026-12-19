@@ -3,6 +3,8 @@ import { createLogger } from '../../shared/logging/logger';
 import type { ChatInspection } from '../../shared/types/messages';
 import { DEFAULT_SESSION_TAB_PREFERENCES, planOpenSessions } from './SessionTabPlan';
 import { loopSessionTabProjects } from './sessionTabs';
+import { ATTENTION_TEXT, blockKindOf, holdSession, pageAttention, tabAttentionKind, type AttentionSession, type SessionAttention } from './sessionAttention';
+import type { SessionTabAttention } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
 import { exhaustionProposal, rolloverHolds, type LoopIo } from './coordinatorRollover';
 import type { PublicationVerifier } from './DriveVerifier';
@@ -358,6 +360,17 @@ export class ResearchLoopEngine {
       const p = await this.project(id);
       if (p.status !== 'paused' && p.status !== 'awaiting_user') throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
       await this.assertIsolated(p.id, p.config);
+      // A session that needed the owner (#66) is checked again before anything else happens.
+      if (p.attentionHold) {
+        const still = await this.recheckAttention(p);
+        if (still.length) {
+          p.blockedReason = `Still needs attention: ${still.join(' ')} Nothing was sent. Fix it, then resume again.`;
+          await this.save(p);
+          await this.event(p, 'error', p.blockedReason);
+          return p;
+        }
+        await this.event(p, 'info', 'The sessions that needed attention check out again.');
+      }
       p.status = p.phase === 'confirming_config' ? 'awaiting_user' : 'running';
       delete p.blockedReason;
       // Blocked turns (sign-in, CAPTCHA, changed conversation) are checked again from where they stopped.
@@ -438,6 +451,8 @@ export class ResearchLoopEngine {
       }
       if (p.status === 'awaiting_user' || (p.status === 'paused' && p.blockedReason)) p.status = 'running';
       delete p.blockedReason;
+      // The owner acted; the page is checked again before anything is typed (stepTurn).
+      delete p.attentionHold;
       await this.save(p);
       await this.event(p, 'info', 'Retrying the coordinator.', { session: 'coordinator' });
       return this.step(p);
@@ -474,6 +489,7 @@ export class ResearchLoopEngine {
       a.updatedAt = this.now();
       await this.d.repo.putAssignment(a);
       if (p.status === 'awaiting_user') p.status = 'running';
+      delete p.attentionHold;
       await this.save(p);
       await this.event(p, 'info', `Retrying ${SESSION_LABEL[agent]} (${a.researchId}).`, { session: agent, assignmentId: a.id });
       return this.step(p);
@@ -992,7 +1008,10 @@ export class ResearchLoopEngine {
       const tabId = await this.d.chat.open(url, tab.get());
       tab.set(tabId);
       const ins = await this.d.chat.inspect(tabId, SESSION_PLATFORM[key]);
-      if (!sameConversation(ins.url, url)) return { problem: `The tab shows ${ins.url}, not the configured conversation.` };
+      if (!sameConversation(ins.url, url)) {
+        const a = pageAttention(ins, url, SESSION_LABEL[key]);
+        return { problem: a && a.kind !== 'wrong_conversation' ? a.message : `The tab shows ${ins.url}, not the configured conversation.` };
+      }
       if (ins.blocker && !(quotaUsable && ins.blocker.kind === 'rate_limit')) return { problem: ins.blocker.message };
       if (!ins.composer.found) return { problem: 'The message box was not found (is the page fully loaded and signed in?).' };
       return { inspection: ins, tabId };
@@ -1404,12 +1423,15 @@ export class ResearchLoopEngine {
       }
       return;
     }
-    if (!sameConversation(ins.url, turn.url)) return this.blockTurn(p, turn, `The ${SESSION_LABEL[turn.session]} tab now shows ${ins.url}, not the configured conversation ${turn.url}.`, 'conversation');
-    // Pool researchers' usage limits are kept per conversation in the shared scheduler (below), not per provider.
+    // Needs the owner (#66): another page, conversation or account stops the turn before anything else is read.
+    const attention = pageAttention(ins, turn.url, SESSION_LABEL[turn.session]);
+    if (attention && (attention.kind === 'wrong_account' || !sameConversation(ins.url, turn.url))) return this.needsAttention(p, turn, attention);
+    // Pool researchers' usage limits are kept per conversation in the shared scheduler (below), not per provider,
+    // and a sign-in or CAPTCHA on one pool conversation is that researcher's (#66), not the whole provider's.
     const pooled = !!turn.researcherId && !!p.orchestration;
-    const seen = pooled && ins.blocker?.kind === 'rate_limit' ? { composer: ins.composer } : ins;
+    const seen = pooled && (ins.blocker?.kind === 'rate_limit' || attention) ? { composer: ins.composer } : ins;
     if (observeInspection(p, turn.session, seen, this.now())) await this.save(p);
-    if (ins.blocker && (ins.blocker.kind === 'login' || ins.blocker.kind === 'captcha')) return this.blockTurn(p, turn, ins.blocker.message, 'auth');
+    if (attention) return this.needsAttention(p, turn, attention);
     // A full coordinator conversation (#31) only proposes a rollover to the owner; it never starts one.
     const full = exhaustionProposal(p, turn, ins, this.now());
     if (full) {
@@ -1585,6 +1607,104 @@ export class ResearchLoopEngine {
       turn.error = `No finished reply within ${Math.round(this.timeoutFor(p, turn) / 60_000)} min. The platform may still be working: retry to keep waiting.`;
       await save();
     }
+  }
+
+  /**
+   * A session needs the owner (#66): signed out, CAPTCHA, another account or
+   * another page. Nothing is typed into it. The turn is blocked (an interrupted
+   * send becomes uncertain, never retyped) and:
+   *  - the coordinator or a required researcher holds the loop until the owner
+   *    resumes, and resume checks the session again first;
+   *  - an optional pool researcher is only a warning (#120): its assignment is
+   *    set aside so the wave barrier does not wait for it.
+   */
+  private async needsAttention(p: LoopProject, turn: ChatTurn, a: SessionAttention): Promise<void> {
+    const optional = await this.optionalResearcher(p, turn);
+    if (optional && turn.state !== 'submitting') {
+      turn.state = 'failed';
+      turn.error = `${a.message} Optional researcher ${turn.researcherId}: set aside, so the wave does not wait for it.${turn.submittedAt ? '' : ' Nothing was sent.'}`;
+      turn.updatedAt = this.now();
+      await this.d.repo.putTurn(turn);
+      await this.event(p, 'warning', `${SESSION_LABEL[turn.session]}: ${turn.error}`, { session: turn.session, ...(turn.assignmentId && { assignmentId: turn.assignmentId }) });
+      return;
+    }
+    await this.blockTurn(p, turn, a.message, blockKindOf(a.kind));
+    const held: AttentionSession = { session: turn.session, ...(turn.researcherId && { researcherId: turn.researcherId }), kind: a.kind };
+    const who = turn.researcherId ? `Researcher ${turn.researcherId}` : SESSION_LABEL[turn.session];
+    const reason = `${who} ${ATTENTION_TEXT[a.kind]}: ${a.message} The loop waits; nothing more is typed into that conversation. Fix it, then resume: it is checked again first.`;
+    p.attentionHold = { at: this.now(), reason, sessions: holdSession(p.attentionHold?.sessions, held) };
+    // The coordinator's own problem handling sets the loop's state (coordinatorProblem).
+    if (turn.session === 'coordinator') return this.save(p);
+    return this.block(p, reason);
+  }
+
+  /** Whether the turn is for a pool researcher the wave does not wait for. */
+  private async optionalResearcher(p: LoopProject, turn: ChatTurn): Promise<boolean> {
+    if (!p.orchestration || !turn.researcherId || !turn.assignmentId) return false;
+    const a = await this.d.repo.getAssignment(turn.assignmentId);
+    return !!a?.v2 && !a.v2.required;
+  }
+
+  /**
+   * A session tab of a running loop was noticed leaving its conversation or
+   * showing a sign-in or CAPTCHA (#117 session tab state, between steps). The
+   * loop stops before its next step can type into it: the coordinator and
+   * required researchers hold the loop, an optional researcher is a warning.
+   * The page is checked again before any message is typed in all cases.
+   */
+  sessionNeedsAttention(projectId: string, sessionId: string, attention: SessionTabAttention): Promise<LoopProject> {
+    return this.locked(projectId, async () => {
+      const p = await this.project(projectId);
+      const kind = tabAttentionKind(attention);
+      if (p.status !== 'running' || !kind) return p;
+      let held: AttentionSession;
+      let who: string;
+      if (sessionId === 'coordinator') {
+        held = { session: 'coordinator', kind };
+        who = SESSION_LABEL.coordinator;
+      } else if (p.orchestration) {
+        const r = (await this.pool(p).catch(() => undefined))?.researchers.find((x) => x.id === sessionId);
+        if (!r?.enabled || !r.conversationUrl) return p;
+        if (!r.required) {
+          await this.event(p, 'warning', `Optional researcher ${r.label} (${r.id}) ${ATTENTION_TEXT[kind]}. The wave does not wait for it; nothing is typed into it until its page checks out again.`, { session: r.provider });
+          return p;
+        }
+        held = { session: r.provider, researcherId: r.id, kind };
+        who = `Researcher ${r.label} (${r.id})`;
+      } else if ((LOOP_AGENTS as readonly string[]).includes(sessionId) && p.config.agents[sessionId as LoopAgent].enabled) {
+        held = { session: sessionId as LoopAgent, kind };
+        who = SESSION_LABEL[sessionId as LoopAgent];
+      } else return p;
+      const reason = `${who} ${ATTENTION_TEXT[kind]} (noticed in its tab). The loop waits; nothing more is typed into that conversation. Fix it, then resume: it is checked again first.`;
+      p.attentionHold = { at: this.now(), reason, sessions: holdSession(p.attentionHold?.sessions, held) };
+      await this.block(p, reason);
+      return p;
+    });
+  }
+
+  /** Checks every held session again (#66). Returns the problems still there; an empty list releases the hold. */
+  private async recheckAttention(p: LoopProject): Promise<string[]> {
+    const problems: string[] = [];
+    let left: AttentionSession[] = [];
+    for (const h of p.attentionHold?.sessions ?? []) {
+      const url = h.researcherId ? await this.researcherUrl(p, h.researcherId).catch(() => undefined) : urlOf(p.config, h.session);
+      const who = h.researcherId ? `Researcher ${h.researcherId}` : SESSION_LABEL[h.session];
+      // A researcher that was disabled or removed meanwhile gets nothing; the engine refuses its turns anyway.
+      if (!url) {
+        if (!h.researcherId) problems.push(`${who}: no conversation is configured.`);
+        continue;
+      }
+      const tabs = (p.researcherTabs ??= {});
+      const tab = h.researcherId ? { get: () => tabs[h.researcherId!], set: (id: number) => (tabs[h.researcherId!] = id) } : undefined;
+      const r = await this.probe(p, h.session, url, tab, !!h.researcherId);
+      if (r.problem) {
+        problems.push(`${who}: ${r.problem}`);
+        left = holdSession(left, h);
+      }
+    }
+    if (left.length) p.attentionHold = { ...p.attentionHold!, sessions: left };
+    else delete p.attentionHold;
+    return problems;
   }
 
   private async blockTurn(p: LoopProject, turn: ChatTurn, message: string, kind: NonNullable<ChatTurn['blockKind']>): Promise<void> {

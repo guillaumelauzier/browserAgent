@@ -352,7 +352,7 @@ describe('research loop: failures and recovery (7.8)', () => {
     expect(sent[1]!.match(/bia-[0-9a-f]{12}/)![0]).not.toBe(sent[0]!.match(/bia-[0-9a-f]{12}/)![0]);
   });
 
-  it('a signed-out agent needs the user while the other agent carries on', async () => {
+  it('a signed-out agent holds the loop for the user; the other agent\'s work is kept, nothing is retyped (#66)', async () => {
     const s = setup({ userUrls: true });
     s.world.conv(GEM).blocker = { kind: 'login', message: 'You are signed out of this site. Sign in, then resume.' };
     const p0 = await s.create();
@@ -360,14 +360,19 @@ describe('research loop: failures and recovery (7.8)', () => {
     await s.engine.initialize(p0.id);
     await until(s, p0.id, (x) => x.phase === 'researching');
     s.world.conv(GEM).blocker = { kind: 'login', message: 'You are signed out of this site. Sign in, then resume.' };
-    await until(s, p0.id, async () => (await s.engine.view(p0.id)).assignments.some((a) => a.agent === 'perplexity' && a.status === 'completed'));
+    // Before #66 the loop kept running past a signed-out required agent; it now waits for the owner.
+    const held = await until(s, p0.id, (x) => x.status !== 'running');
+    expect(held.status).toBe('awaiting_user');
+    expect(held.blockedReason).toMatch(/Gemini is signed out/);
     const v = await s.engine.view(p0.id);
     const gem = v.assignments.find((a) => a.agent === 'gemini')!;
     expect(gem.status).toBe('auth_required');
-    expect(v.project.status).toBe('running');
     s.world.conv(GEM).blocker = undefined;
     await s.engine.retryAgent(p0.id, 'gemini');
     await until(s, p0.id, () => s.world.userTexts(COORD).filter((t) => t === 'Next').length === 2);
+    // Each agent got its prompt exactly once.
+    expect(s.world.userTexts(PPLX)).toHaveLength(1);
+    expect(s.world.userTexts(GEM)).toHaveLength(1);
   });
 
   it('pauses when the coordinator conversation changes unexpectedly (E)', async () => {

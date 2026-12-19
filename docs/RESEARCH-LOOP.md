@@ -304,7 +304,7 @@ adversarial fixtures.
 | | Scenario | Behaviour |
 | --- | --- | --- |
 | A | One agent finishes first | Its document is verified. The loop waits for the other; no `Next`. |
-| B | Perplexity or Gemini conversation unavailable | That agent is set to *auth required* or *manual intervention*. The other continues. |
+| B | Perplexity or Gemini conversation unavailable | That agent is set to *auth required* or *manual intervention*. A required agent holds the loop for the owner (#66, below); research already sent to the other agent keeps running on its platform and its reply is read after resume. |
 | C | Agent fails or shows an error | That assignment fails. "Retry" asks before resending a received prompt. |
 | D | Malformed coordinator reply | One automatic correction request, then the loop waits for you. Nothing is dispatched. |
 | E | Coordinator conversation changed or missing | The loop pauses. A new chat is never created and another conversation is never substituted. |
@@ -312,6 +312,31 @@ adversarial fixtures.
 | G | Agent claims an upload that is not in Drive | Not verified. You get the follow-up, recheck and attest options. |
 | H | Browser or worker restart | Recovery from stored state. Markers settle interrupted sends. |
 | I | Login, CAPTCHA, rate limit | Detected on the page. The affected conversation pauses, and you are notified. |
+| J | A session needs attention while the loop runs (#66): signed out, CAPTCHA, another Google account (`/u/N`) or another page | Nothing is typed into it. The coordinator or a required researcher holds the loop (*awaiting you*, or *paused* for a changed coordinator conversation) and records the session in `LoopProject.attentionHold`. "Resume" checks each held session again first and keeps waiting while one still fails. A message that may have gone out stays *uncertain* and is never retyped. An optional pool researcher is only a warning: its assignment is set aside (failed, nothing sent) so the wave does not wait for it. |
+
+### Sessions that need attention mid-wave (#66, `sessionAttention.ts`)
+
+* **Where it is checked.** Every message is checked against the live page right
+  before typing, and every reply while it is awaited (`stepTurn`). The checks
+  are the existing ones: conversation identity, the Gemini account check of
+  the provider adapter (`checkGeminiAccount`), the page's sign-in or CAPTCHA
+  banner, and the session tabs' sign-in/CAPTCHA address rule
+  (`blockerFromUrl`).
+* **Between steps.** When the session tab service (#117) notices a tab of a
+  running loop leaving its conversation or showing a sign-in or CAPTCHA, it
+  calls `ResearchLoopEngine.sessionNeedsAttention`. The loop is held before
+  its next step can type. Policy and load failures of the tab do not hold it.
+* **Who blocks.** The coordinator and required researchers hold the loop.
+  An optional pool researcher only warns, as in the pool session check
+  (#120). A sign-in or CAPTCHA on one pool conversation is recorded for that
+  researcher, not as a provider-wide capability hold.
+* **Resume.** Only the owner resumes. Resume opens and inspects each held
+  session first (the same probe as the session check). While one still needs
+  attention, the loop keeps waiting with the reason; nothing is sent.
+* **Tests:** `tests/integration/research-loop-attention.test.ts` (signed out
+  mid-wave, wrong account, signed out while researching, an interrupted send,
+  the coordinator, the session tab trigger, optional and required pool
+  researchers).
 
 ## Dashboard (side panel → Loop)
 

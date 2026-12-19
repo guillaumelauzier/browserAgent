@@ -303,6 +303,8 @@ const sessionTabs = new SessionTabService({
   store: chrome.storage.local,
   // Linked loops read their researcher pool (active coordinator generation, every researcher) from the registry on every plan.
   listProjects: async () => sessionTabProjectsFor(await loopRepo.listProjects(), { registry: registryStore, rollover: rolloverManager }),
+  // A session tab that leaves its conversation or shows a sign-in/CAPTCHA holds a running loop before it types into it (#66).
+  onAttention: (projectId, sessionId, attention) => void loopEngine.sessionNeedsAttention(projectId, sessionId, attention).catch((e: unknown) => log.warn('session attention not applied', { error: String(e) })),
 });
 const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   repo: loopRepo,
