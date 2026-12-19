@@ -16,6 +16,7 @@ Accepted entries below summarize existing architecture and M6 report; proposals 
 | 010 | Full Drive vs limited scope | drive.file and optional identity | Restricted destinations | Accepted |
 | 011 | Blind retry vs reconciliation | Write-ahead sending and uncertain state | User resolves ambiguity | Accepted |
 | 012 | Separate vs existing recovery | Extend existing orchestrator | Requires interface review | Proposed |
+| 013 | Implicit record shapes vs versioned protocol documents | JSON Schema 2020-12 files plus a dependency-free runtime validator; explicit `schemaVersion`, closed objects, forward-only migration table | Unknown versions rejected; new fields need a version bump | Accepted (contract); runtime adoption proposed |
 
 Evidence: [architecture](ARCHITECTURE.md), [security](SECURITY.md), [M6 report](MILESTONE-6-REPORT.md). New ADRs must record context, alternatives, decision, rationale, consequences, status and evidence commit.
 
@@ -116,3 +117,13 @@ Evidence: [architecture](ARCHITECTURE.md), [security](SECURITY.md), [M6 report](
 - Decision and rationale: Extend existing orchestrator.
 - Consequences: Requires interface review.
 - Evidence: [AI architecture](AI-ARCHITECTURE.md) (proposal).
+
+### ADR-013 — Versioned research protocol documents
+
+- Status: Accepted for the contract and validator; adoption by the loop engine, storage and UI is Proposed (#28, #31, #35, #37).
+- Context: The research loop's roster, assignments, receipts and coordinator rollover were implicit in TypeScript records (`src/research/loop/types.ts`) and in snake_case JSON exchanged with the coordinator (`loop/protocol.ts`). Dynamic rosters (#28), rollover (#31) and receipts (#37) need contracts that several sessions can implement against, that survive extension upgrades and that reject what an older build cannot understand.
+- Alternatives: (a) keep types only in TypeScript — no machine-readable contract, no version gate; (b) JSON Schema with a validation library such as ajv — adds a dependency and a second source of truth at runtime; (c) open objects that ignore unknown fields — silently drops data written by a newer build; (d) JSON Schema files plus a small handwritten validator sharing one shape table, closed objects and an explicit version gate.
+- Decision and rationale: (d). Four schemas under [docs/schemas](schemas/README.md) (`project-roster`, `assignment`, `receipt`, `coordinator-recovery`, each `v1`) with `kind` and integer `schemaVersion` constants. `src/research/protocol/schemas.ts` validates the same rules plus cross-field rules (uniqueness, required ⇒ enabled, generation step, verified ⇒ file evidence) and the wave rules in `checkWave`. A test asserts the schema files and the validator's `SCHEMA_SHAPES` agree on required and allowed fields and identifier patterns.
+- Compatibility rules: readers reject unknown kinds, missing versions and versions newer than they know (no best-effort reading); objects are closed, so any new field is a new version; a version-n document is upgraded only by `MIGRATIONS[kind][n]` (n → n+1), chained, and a gap is an error; migrations are pure and never drop data silently; legacy records without a version are mapped by explicit importers (`rosterFromLoopConfig`, `assignmentFromLoop`) that keep legacy agent ids (`perplexity`, `gemini`). Private conversation URLs never appear in these documents; only non-reversible `conversationRef` values do.
+- Consequences: additive only — no change to existing loop types, IndexedDB schema or engine behaviour; documents can be exchanged and stored once the engine adopts them. Every field addition costs a version bump and a migration. The wire format from the coordinator stays snake_case; mapping is documented in [docs/schemas/README.md](schemas/README.md).
+- Evidence: base commit e4aa2bf; implementation, fixtures and the agreement test in the PR for #56 (head SHA recorded in the PR and the #56 handoff). Tests: `tests/unit/research-protocol-schemas.test.ts`.

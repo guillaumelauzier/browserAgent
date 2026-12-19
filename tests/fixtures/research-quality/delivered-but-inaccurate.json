@@ -1,0 +1,24 @@
+{
+  "description": "Delivery verified in Drive, yet the only claim is unsupported: delivery does not imply accuracy.",
+  "policy": {
+    "now": 1800000000000,
+    "maxSourceAgeDays": 365
+  },
+  "delivery": "verified",
+  "evidence": [],
+  "claims": [
+    {
+      "id": "c1",
+      "text": "The example market doubled.",
+      "evidenceRefs": []
+    }
+  ],
+  "expect": {
+    "evidenceCount": 0,
+    "duplicates": [],
+    "claims": {
+      "c1": "unsupported"
+    },
+    "accuracy": "has_issues"
+  }
+}
