@@ -108,4 +108,105 @@ test.describe('Workflows (real extension, no model)', () => {
     expect(await page.evaluate(() => (window as unknown as { noops: number }).noops)).toBe(1);
     await expect(page.locator('#count')).toHaveText('1');
   });
+
+  test('a read-only permission profile blocks changes and a budget stops the run before the step past it (M5 phase 5.4)', async ({ send, openFixture }) => {
+    const { page, tabId } = await openFixture('/index.html');
+    const inc = { id: 'inc', type: 'action', action: { type: 'click', target: { role: 'button', name: 'Increment' } }, idempotent: false };
+    const readOnly = { ...counterFlow, id: 'e2e-readonly', parameters: [], steps: [{ ...inc, id: 'inc1' }], domainProfiles: [{ domain: '127.0.0.1', mode: 'read_only' }] };
+    expect((await send({ type: 'wfPublish', definition: readOnly })).ok).toBe(true);
+    const r1 = await send<WorkflowRun>({ type: 'wfRunStart', workflowId: 'e2e-readonly', inputs: {}, tabId });
+    const run1 = r1.ok ? r1.data.id : '';
+    let view: RunView | undefined;
+    await expect
+      .poll(async () => {
+        const r = await send<RunView>({ type: 'wfRunGet', runId: run1 });
+        view = r.ok ? r.data : undefined;
+        return view?.run.status;
+      }, { timeout: 20_000 })
+      .toBe('paused');
+    // Refused by the policy before the page was touched: not uncertain, nothing clicked.
+    expect(view!.run.pending).toBeUndefined();
+    expect(view!.run.error).toContain('POLICY_BLOCKED');
+    await expect(page.locator('#count')).toHaveText('0');
+    const audit = await send<AuditEntry[]>({ type: 'getAuditLog' });
+    expect(audit.ok && audit.data.some((e) => e.initiator === 'workflow' && e.actionType === 'click' && e.outcome === 'blocked')).toBe(true);
+    await send({ type: 'wfRunStop', runId: run1 });
+
+    const budgeted = { ...counterFlow, id: 'e2e-budget', parameters: [], steps: [{ ...inc, id: 'a' }, { ...inc, id: 'b' }, { ...inc, id: 'c' }], budget: { maxActions: 2 } };
+    expect((await send({ type: 'wfPublish', definition: budgeted })).ok).toBe(true);
+    const r2 = await send<WorkflowRun>({ type: 'wfRunStart', workflowId: 'e2e-budget', inputs: {}, tabId });
+    const run2 = r2.ok ? r2.data.id : '';
+    await expect
+      .poll(async () => {
+        const r = await send<RunView>({ type: 'wfRunGet', runId: run2 });
+        view = r.ok ? r.data : undefined;
+        return view?.run.status;
+      }, { timeout: 20_000 })
+      .toBe('failed');
+    expect(view!.run.error).toContain('Step "c" was not started');
+    expect(view!.checkpoints.some((c) => c.stepPath[0] === 'c')).toBe(false);
+    await expect(page.locator('#count')).toHaveText('2');
+  });
+
+  test('the Workflows page publishes with errors shown, lists runs and settles an uncertain step (M5 phase 5.2)', async ({ panel, send, openFixture }) => {
+    const { page, tabId } = await openFixture('/index.html');
+    await panel.getByRole('tab', { name: 'Workflows' }).click();
+    const editor = panel.getByLabel('Workflow definition (JSON)');
+
+    // Invalid JSON, then an invalid definition: each problem is listed with its path.
+    await editor.fill('{ not json');
+    await panel.getByRole('button', { name: 'Publish' }).click();
+    await expect(panel.getByTestId('wf-publish-error')).toContainText('Not valid JSON');
+    await editor.fill(JSON.stringify({ ...counterFlow, id: 'ui-bad', budget: {}, domainProfiles: [{ domain: '127.0.0.1', mode: 'anything' }] }));
+    await panel.getByRole('button', { name: 'Publish' }).click();
+    await expect(panel.getByTestId('wf-publish-problems')).toContainText('budget');
+    await expect(panel.getByTestId('wf-publish-problems')).toContainText('domainProfiles[0].mode');
+
+    const flow = {
+      ...counterFlow,
+      id: 'ui-noop',
+      name: 'UI noop',
+      parameters: [],
+      steps: [
+        { id: 'press', type: 'action', action: { type: 'click', target: { role: 'button', name: 'Does nothing' } }, idempotent: false },
+        { id: 'inc', type: 'action', action: { type: 'click', target: { role: 'button', name: 'Increment' } }, idempotent: false },
+      ],
+      budget: { maxActions: 5 },
+      domainProfiles: [{ domain: '127.0.0.1', mode: 'approve_changes' }],
+    };
+    await editor.fill(JSON.stringify(flow));
+    await panel.getByRole('button', { name: 'Publish' }).click();
+    await expect(panel.getByTestId('wf-library')).toContainText('UI noop');
+    await expect(panel.getByTestId('wf-budget')).toContainText('5 actions');
+    await expect(panel.getByTestId('wf-profiles')).toContainText('127.0.0.1: approve every change');
+
+    // approve_changes: every click waits for a person even in autonomous mode; approve each one.
+    const started = await send<WorkflowRun>({ type: 'wfRunStart', workflowId: 'ui-noop', inputs: {}, tabId });
+    const runId = started.ok ? started.data.id : '';
+    await expect.poll(async () => {
+      const a = await send<{ id: string }[]>({ type: 'getPendingApprovals' });
+      return a.ok ? a.data.length : 0;
+    }, { timeout: 20_000 }).toBe(1);
+    const first = await send<{ id: string }[]>({ type: 'getPendingApprovals' });
+    await send({ type: 'resolveApproval', id: first.ok ? first.data[0]!.id : '', approved: true });
+
+    // The click had no visible effect: the run waits for the person in the panel.
+    await panel.getByTestId('wf-runs').getByRole('button', { name: /UI noop/ }).click();
+    await expect(panel.getByTestId('wf-pending')).toContainText('Step "press" may or may not have happened', { timeout: 20_000 });
+    await expect(panel.getByTestId('wf-usage-actions')).toContainText('1 / 5');
+    await panel.getByRole('button', { name: 'Mark done' }).click();
+    await expect.poll(async () => {
+      const a = await send<{ id: string }[]>({ type: 'getPendingApprovals' });
+      return a.ok ? a.data.length : 0;
+    }, { timeout: 20_000 }).toBe(1);
+    const second = await send<{ id: string }[]>({ type: 'getPendingApprovals' });
+    await send({ type: 'resolveApproval', id: second.ok ? second.data[0]!.id : '', approved: true });
+    await expect(panel.getByTestId('wf-run')).toBeVisible();
+    await expect.poll(async () => {
+      const r = await send<RunView>({ type: 'wfRunGet', runId });
+      return r.ok ? r.data.run.status : 'error';
+    }, { timeout: 20_000 }).toBe('completed');
+    await expect(page.locator('#count')).toHaveText('1');
+    await expect(panel.getByTestId('wf-checkpoints')).toContainText('completed');
+  });
 });

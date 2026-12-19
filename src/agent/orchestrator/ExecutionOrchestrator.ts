@@ -1,6 +1,7 @@
 import type { BrowserAction, ClickAtAction } from '../../shared/types/actions';
 import { AgentError, type ActionResult, type PageSnapshot, type TabInfo } from '../../shared/types/results';
 import type { Settings } from '../../shared/types/settings';
+import type { DomainProfile } from '../../security/policy/types';
 import { createLogger } from '../../shared/logging/logger';
 import { newId } from '../../shared/util/id';
 import { summarize as summarizeAction } from '../../browser/BrowserController';
@@ -24,7 +25,8 @@ const log = createLogger('orchestrator');
 
 export interface OrchestratorDeps {
   repo: TaskRepository;
-  executeAction: (action: BrowserAction) => Promise<ActionResult>;
+  /** `domainProfiles` (a workflow's permission profiles, M5 phase 5.4) are applied by the security policy. */
+  executeAction: (action: BrowserAction, opts?: { domainProfiles?: readonly DomainProfile[] }) => Promise<ActionResult>;
   getProvider: () => Promise<ModelProvider>;
   getSettings: () => Promise<Settings>;
   getTab: (tabId: number) => Promise<TabInfo | undefined>;
@@ -165,6 +167,7 @@ export class ExecutionOrchestrator {
     jobId?: string;
     workflowRunId?: string;
     allowedDomains?: string[];
+    domainProfiles?: DomainProfile[];
     rowLabel: string;
   }): Promise<TaskRecord> {
     const settings = await this.d.getSettings();
@@ -195,6 +198,7 @@ export class ExecutionOrchestrator {
     if (input.jobId) task.jobId = input.jobId;
     if (input.workflowRunId) task.workflowRunId = input.workflowRunId;
     if (input.allowedDomains?.length) task.allowedDomains = [...input.allowedDomains];
+    if (input.domainProfiles?.length) task.domainProfiles = input.domainProfiles.map((p) => ({ ...p }));
     if (input.tabId !== undefined) {
       task.tabId = input.tabId;
       task.ownedTabs = [input.tabId];
@@ -710,7 +714,7 @@ export class ExecutionOrchestrator {
     this.addLog(task, 'action', summary, key);
     await this.save(task);
 
-    const result = await this.d.executeAction(action);
+    const result = task.domainProfiles?.length ? await this.d.executeAction(action, { domainProfiles: task.domainProfiles }) : await this.d.executeAction(action);
 
     delete task.inFlight;
     task.stats.actions++;
