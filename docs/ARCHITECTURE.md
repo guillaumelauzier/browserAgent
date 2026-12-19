@@ -320,7 +320,8 @@ TableSource (GoogleSheetTable | LocalTable)
       create: read table → validate mapping → select rows (status, dedupe, range)
       agent mode: ExecutionOrchestrator.prepareTemplate() once → plan approval
       per row:  re-read row → status "processing" → startPrepared(task with row values)
-                (LinkedIn row or manual mode → open page, wait for typed values)
+                (manual mode → open page, wait for typed values;
+                 LinkedIn row → never opened: show a link the user clicks, wait for typed values)
       on task end: read row → plan outputs (no overwrite) → write → read back → status
 ```
 

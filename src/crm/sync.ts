@@ -26,7 +26,7 @@
  */
 import { AgentError } from '../shared/types/results';
 import { MAX_TABLE_COLS } from '../integrations/table/types';
-import { describeDrift } from '../jobs/columns';
+import type { ColumnDrift } from '../jobs/columns';
 import { formatApplied, guardClears, planFormatting, toSheetsRequests, updateOwnership, type FormatOp, type OwnedFormat } from './formatting';
 import { identityKeys } from './identity';
 import { approvedChanges, diffRow, findRow, indexRows, rowFingerprint, rowIdentityKeys, sheetBindingKey, type FieldApproval, type FieldChange, type RowPlan } from './plan';
@@ -161,6 +161,24 @@ export const MAX_BATCH_ROWS = 100;
 
 const values = (cells: readonly SheetCell[]) => cells.map((c) => c.value);
 const sameKeys = (a: readonly string[] | undefined, b: readonly string[]) => !!a && a.length === b.length && a.every((k) => b.includes(k));
+
+/** Shown when a sync's job was deleted (Delete all CRM data, retention) while it ran: the run stops. */
+export const JOB_DELETED = 'This sync was deleted while it ran. It stopped; nothing more was written.';
+
+/**
+ * Header drift reason for a CRM sync. Unlike a Data-tab job, a CRM sync
+ * cannot be resumed past a column change (Resume re-checks the same header
+ * snapshot): the remedy is a new preview.
+ */
+export function describeCrmDrift(d: ColumnDrift): string {
+  const parts = d.entries.map((e) => {
+    const name = `"${e.header || `column ${e.expected}`}"`;
+    if (e.kind === 'moved') return `${name} moved from column ${e.expected}${e.suggested ? ` to column ${e.suggested}` : ''}`;
+    if (e.kind === 'renamed') return `${name} in column ${e.expected} is now "${e.found}"`;
+    return `${name} is no longer in column ${e.expected}`;
+  });
+  return `The CRM worksheet's columns changed since this preview: ${parts.join('; ')}. Nothing was written. Check the column mapping, then Preview again.`;
+}
 
 export const WORKSHEET_CHANGED = 'The CRM worksheet changed since this preview; nothing was written. Preview again.';
 const sameText = (a: string, b: string) => a.trim().replace(/\s+/g, ' ') === b.trim().replace(/\s+/g, ' ');
@@ -376,7 +394,7 @@ export class CrmSyncEngine {
     const drift = detectHeaderDrift(job.indexes, job.headerSnapshot, header);
     if (!drift) return false;
     job.status = 'blocked';
-    job.blockedReason = describeDrift(drift);
+    job.blockedReason = describeCrmDrift(drift);
     await this.audit({ kind: 'blocked', rows: 0, cells: 0, outcome: 'blocked' });
     return true;
   }
@@ -743,7 +761,12 @@ export class CrmSyncEngine {
     return j;
   }
 
+  /**
+   * Saves a job that exists. A job that disappeared (deleted while it ran) is
+   * never stored again: the run stops before any further write (#76, P3).
+   */
   private async save(job: SyncJob): Promise<SyncJob> {
+    if (!(await this.d.repo.getJob(job.id))) throw new AgentError('INVALID_STATE', JOB_DELETED, false);
     job.updatedAt = this.d.now();
     await this.d.repo.putJob(job);
     return job;

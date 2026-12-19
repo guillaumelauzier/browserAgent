@@ -106,13 +106,11 @@ describe('session tabs for a linked researcher pool', () => {
     expect(mapped!.sessions.filter((s) => s.platform === 'perplexity')).toHaveLength(4);
     expect(mapped!.sessions.filter((s) => s.platform === 'gemini')).toHaveLength(4);
 
-    const r = await h.svc.open({ kind: 'project', projectId: loopId });
-    // 9 new tabs is above the confirmation threshold of 6: the bulk preview waits for the owner.
-    expect(r.executed).toBe(false);
-    expect(r.plan.requiresConfirmation).toBe(true);
-    expect(r.plan.newTabs).toBe(9);
-    expect(h.tabs.tabs.size).toBe(0);
-    const ok = await h.svc.open({ kind: 'project', projectId: loopId }, { confirmed: true });
+    // 9 new tabs is within the confirmation threshold of 12 (owner decision 2026-12-19): no preview needed.
+    const ok = await h.svc.open({ kind: 'project', projectId: loopId });
+    expect(ok.executed).toBe(true);
+    expect(ok.plan.requiresConfirmation).toBe(false);
+    expect(ok.plan.newTabs).toBe(9);
     expect(ok.opened).toBe(9);
     const status = await h.svc.status(loopId);
     expect(status.map((s) => s.sessionId).sort()).toEqual(['coordinator', ...rp.researchers.map((x) => x.id)].sort());

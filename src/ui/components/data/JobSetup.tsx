@@ -156,7 +156,7 @@ export function JobSetup({ source, onCancel }: { source: TableSourceRef; onCance
               {options}
             </Select>
           </Field>
-          <Field label="Page to open" hint="For manual review and LinkedIn rows.">
+          <Field label="Page to open" hint="For manual review. LinkedIn pages are shown as a link you open yourself.">
             <Select value={urlColumn ?? ''} onChange={(e) => setUrlColumn(e.target.value ? Number(e.target.value) : undefined)} aria-label="URL column">
               <option value="">None</option>
               {options}
@@ -206,7 +206,7 @@ export function JobSetup({ source, onCancel }: { source: TableSourceRef; onCance
             <div className="muted small">The plan is made once for all rows{' '}and shown for approval (except in autonomous mode). Output columns: {columns.filter((c) => c.role === 'output').map((c) => c.variable).join(', ') || 'none'}.</div>
           </>
         )}
-        <div className="muted small">LinkedIn rows are always handled manually: the profile is opened and you enter the values.</div>
+        <div className="muted small">LinkedIn rows are always handled manually: the job never opens LinkedIn. It waits with a link you click yourself, then you enter the values.</div>
         {preview && (
           <div className="preview" data-testid="job-preview">
             <strong>{preview.toProcess}</strong> row(s) to process
