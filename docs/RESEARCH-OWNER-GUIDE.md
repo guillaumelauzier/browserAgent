@@ -1,0 +1,314 @@
+# Research orchestration: owner configuration and live-testing guide
+
+Status: owner guide for the M7 research loop with researcher pools, as of main `723d072` (2026-12-19). Everything it describes is **fixture-certified only** (fake chat pages, mock pages, fake Drive and register; see [M7 certification](M7-CERTIFICATION.md)). **Live certification: NOT EXECUTED.** The pilot in [part 2](#part-2-authorized-live-pilot) is how the owner produces that evidence.
+
+One pull request was open when this guide was last updated. Where it changes a step, the guide says so:
+
+- **PR #169**, the project setup wizard. Until it merges, use the **Researcher pools** editor (section 5).
+Automatic coordinator replacement after one approval (PR #167) is merged; section 10 describes both the manual and the automatic path.
+
+Every example value here is fictional. Your real conversation links, Drive folder and spreadsheet IDs, master prompts and research history stay in this browser's local storage. Never paste them into GitHub, issues, pull requests, logs or screenshots.
+
+## Part 1: configuration
+
+### 1. Install or update the extension
+
+1. Install Node.js 22 or newer and Chrome 116 or newer.
+2. In your clone, run `npm ci`, then `npm run build`. The extension is in `dist/`.
+3. Open `chrome://extensions` and turn on **Developer mode**. Click **Load unpacked** and select `dist/`.
+4. Pin the extension and click its icon to open the side panel.
+5. After a rebuild, click the reload icon on the extension card. **Settings** shows the version, build commit and build date. Note the commit: it is the *candidate SHA* for any live test.
+
+Use a dedicated Chrome profile for research. In that profile, sign in to ChatGPT, Perplexity, Gemini and Google. Keep other browsing out of it. See [updating a local install](UPDATING.md) for updates and [operations](OPERATIONS.md) for permissions.
+
+### 2. The local model (Ollama with Qwen3 8B) and what it is for
+
+The extension has two separate parts:
+
+| Part | Uses the local model? | What it needs |
+|---|---|---|
+| **Agent** (Agent page: read pages, click, fill forms, workflows) | Yes. Ollama with `qwen3:8b`, or another provider set in **Settings → Model provider**. | [Local models](LOCAL-MODELS.md): `ollama pull qwen3:8b`, the **Ollama (local)** preset, **Detect installed models**, **Test connection**. The #145 preflight refuses a task when the server, the origin, the model or tool calling is missing. |
+| **Research loop** (Loop page: coordinator, researcher pools, Drive and register checks) | **No.** | Your existing ChatGPT, Perplexity and Gemini conversations, open and signed in in this browser profile, plus a Google connection for Drive and Sheets. |
+
+The research loop does not call any model provider. The code under `src/research/loop/` and `src/research/orchestration/` imports nothing from the agent's model providers. It types into your existing conversations and reads them back through the browser, as you would. The coordinator's thinking happens in ChatGPT, and the research in Perplexity and Gemini. So:
+
+- you can run the research loop with Ollama stopped;
+- a slow or failing local model never holds a research wave;
+- the **Local-only inference** setting applies to the agent, not to the research loop, which by design sends your prompts to ChatGPT, Perplexity and Gemini.
+
+The local model matters for the research pilot only if you also run agent tasks in the same session. Keep those separate during the pilot, so you can tell which part caused what you observe.
+
+### 3. Google connection
+
+On the Loop page, **Connect Google Drive** asks for read-only Drive scopes:
+
+- `drive.metadata.readonly` finds and checks the documents;
+- `drive.readonly` reads their text when content checks are on, which researcher pools always use.
+
+The master register is read with the Sheets `spreadsheets` scope. The research loop only reads the register; it never writes cells. Use a **test** Drive folder and a **test** register for the pilot.
+
+### 4. Session-tab preferences
+
+The **Session tabs** card on a loop's dashboard has **Tab preferences**. They are stored in this browser only (`chrome.storage.local`). New installations start conservative; set your six choices there:
+
+| Preference (label) | What it does | Your choice |
+|---|---|---|
+| **Open sessions when a configuration is saved** (`autoOpenOnSave`) | Saving a loop, or a researcher pool linked to a loop, opens that project's conversation tabs. A per-loop setting, **Open configured conversations on save**, overrides it. | on |
+| **Reuse tabs already showing a conversation** (`reuseExistingTabs`) | A tab already on the exact conversation is used instead of a new one. A trailing slash, a query or a fragment is the same conversation; another Gemini account (`/u/N/`) is not. Automatic opening never adds a second tab for a conversation. | on |
+| **Group tabs by project** (`groupByProject`) | The tabs the extension opens for a project go into one tab group named after the project. The name is sanitized: no URLs, hosts, e-mail addresses or ID-like words, at most 40 characters, "Research" when empty. Your own tabs are never moved into a group. | on |
+| **Restore missing session tabs** (`restoreMissingTabs`) | About 5 seconds after the browser starts, the extension adopts the tabs Chrome restored, then reopens the sessions that had a tab and lost it. It runs once per browser session, and also after an extension reload or update. | on |
+| **Open in the background** (`openInBackground`) | New tabs do not take focus. | on |
+| **Offer to start authorized research** (`startAuthorizedResearch`) | Shows **Start authorized research** once every gate passes. It never starts anything by itself; you click, and the engine checks everything again. | on |
+
+Limits and rules:
+
+- **12-tab threshold.** A batch of more than 12 new tabs waits for you: the card shows the preview and an **Open N tabs** button. A 1 coordinator + 4 Perplexity + 4 Gemini project (9 tabs) opens directly. A 1 + 8 + 8 project (17 tabs) waits. Automatic opening (on save or restore) can never confirm a large batch; it leaves a notice in the card instead. The hard cap is 30 tabs per batch.
+- **No Drive tab.** The Drive folder is never opened as a tab.
+- Opening tabs only navigates. It never types, sends a prompt, takes a lease or starts the loop. The only page read is a check for a sign-in page or a CAPTCHA.
+- **Close tabs opened by the extension** closes only tabs the extension opened that still show their conversation. Your own tabs, and tabs adopted after a restart, are left alone.
+
+### 5. Create a researcher pool
+
+**With the setup wizard (PR #169, once merged):** Loop page → **Set up a project**. It walks through the links, the master prompt, Drive and the register, a review with the tab preview, then save, link and start. It uses the same registry, prompt library, session tabs and start gate as the steps below.
+
+**On main today:** Loop page → **Researcher pools** → **New project**.
+
+1. **Coordinator.** Paste the link of an existing ChatGPT conversation (`https://chatgpt.com/c/…`, or `/g/<gpt>/c/…`). It must be a conversation you created. The extension never creates conversations or public share links.
+2. **Researchers.** A new project starts with four Perplexity rows and four Gemini rows, all with empty links. For each row:
+   - **Conversation link**: an existing Perplexity thread (`/search/<slug>`) or Gemini chat (`/app/<id>`, `/u/N/app/<id>` for another Google account);
+   - **Role**: free text for the coordinator, for example "market sizing";
+   - **Priority**, **Required** and **Enabled**.
+
+   **Add Perplexity**, **Add Gemini** and **Remove** change the roster. There is no fixed size: up to 50 researchers per provider. Each researcher gets a stable ID, which never changes and is never reused.
+3. **Drive folder**: the ID of the folder where researchers publish.
+4. **Register spreadsheet ID** and **Register range** (for example `Register!A1:H`): the master register (section 7).
+5. **Preview** shows the roster diff and every problem; **Save** stores it. Saving refuses:
+   - an enabled row without a link;
+   - a link to the wrong provider, or one that is not a conversation;
+   - the same conversation twice;
+   - a conversation used by another project.
+
+   Removing a researcher needs an extra confirmation.
+
+**Export JSON** shows the configuration for a local backup, with a warning that it contains private links. **Import JSON** loads such a file into a draft, which you preview and save. Keep exports on your own machine.
+
+### 6. Master prompts and versions
+
+Loop page → **Master prompts** (`PromptLibraryEditor`).
+
+- **Global (all projects)** holds the default master prompt. Each project can have its own override.
+- Every save creates a new, immutable version with a short SHA-256 digest. **Activate** makes a version current. Activating an older version is recorded as a rollback.
+- When a coordinator generation is first briefed, it is pinned to the active version and its digest. Later briefings of that generation use exactly that version. A pinned version that is missing or altered stops the briefing.
+- A rollover pins the new generation to the version active when the rollover began.
+- With no active version, the built-in template is used and nothing is pinned.
+
+The editor shows which generations are pinned to which version. Master prompt text is private: never paste it into GitHub.
+
+### 7. Drive folder and master register
+
+**Drive.** Researchers publish their documents into the pool's folder, using the exact name the assignment gives. The extension then checks each document through the Drive API:
+
+- the document is in the folder and is newer than the wave's baseline;
+- it is not trashed, and its name and evidence IDs match the assignment;
+- its text is long enough (content check).
+
+A researcher's claim alone never counts. A missing, stale, wrong-folder, duplicate or unreadable document blocks the wave. Folder listings stop at 1,000 files; past that, the check fails closed.
+
+**Register formats:**
+
+| Format | Header (first row; extra columns allowed) | Who can use it |
+|---|---|---|
+| Six-column | `evidence_id`, `assignment_id`, `wave_id`, `file_id`, `status`, `updated_at`, plus optional `project_id` | Required for researcher pools |
+| Legacy | `research_id`, `agent`, `file_id` | Unlinked two-agent loops only (the six-column format also works there) |
+
+After a wave's documents are verified, the loop sends the coordinator a `verified_receipts` message with IDs only, never links. The coordinator must then write one row per evidence ID, with an integrated status: `integrated`, `verified`, `active`, `archived` or `library`.
+
+"Next" stays blocked until the register, read back, lists every receipt exactly once. These close the gate:
+
+- missing, duplicate or conflicting rows;
+- rows for this wave that no receipt backs;
+- earlier rows that were removed;
+- access denied.
+
+A shared register keeps projects apart with the `project_id` column.
+
+### 8. Link the pool to a loop, then start
+
+1. Loop page → **New loop**. Enter a **Project name** and the pool's coordinator link as **Coordinator URL**, then **Create**. Untick **Continue automatically** for the pilot (one wave per click).
+2. **Initialize project** sends the coordinator one setup message. Review what it proposes and accept it with **Use this configuration**.
+3. On the dashboard's **Researcher pool** card, choose the pool and **Link to researcher pool**. Linking works only between waves, and only to a pool whose active coordinator is this loop's coordinator and which has a Drive folder, a register and at least one enabled researcher.
+4. The session tabs open (preference on), or press **Open sessions**. The card shows each session's state: **Tab open**, **No tab** or **Needs attention**.
+5. **Start authorized research** appears only when all of these hold:
+   - your preference is on;
+   - the loop is initialized and its configuration accepted;
+   - the loop is waiting for you, with no block;
+   - a round budget is set (one wave, or continuous with a limit);
+   - every enabled session's tab is open on the right conversation, with no sign-in or CAPTCHA page.
+
+   Clicking it (and confirming) is your authorization. **Start research loop** on the dashboard does the same thing without the tab gate.
+
+Before the first "Next", the loop runs a **session check**: it opens the coordinator and every enabled researcher's conversation and checks the Drive folder. A required researcher that is signed out, shows another conversation or has no message box stops the loop before "Next". An optional one is only a warning.
+
+### 9. What happens in a wave, and when the loop holds
+
+One wave:
+
+1. **"Next"**: the loop types `Next` with a fresh nonce into the coordinator. The first "Next" of a coordinator generation also carries the master-prompt briefing, which names researchers by ID, never by link.
+2. **Assignments**: the coordinator replies with a `bia.assignments/v2` JSON envelope that echoes the nonce. A reply without the nonce, or with unknown researchers or duplicates, gets one correction request, and nothing is dispatched.
+3. **Dispatch**: the loop takes a Drive baseline, then sends each assignment to its researcher's own conversation, one message at a time per conversation, under a lease. Two projects never share a conversation.
+4. **Monitoring**: the loop waits for each reply to finish, reads the delivery receipt, then checks the document in Drive (section 7).
+5. **Receipts**: when every required document is verified, the loop sends the IDs-only receipts to the coordinator.
+6. **Register gate**: the loop reads the register. When the gate opens, the round is complete. The next "Next" is sent only when you ask (**Request Next manually** or **Start**), or automatically in continuous mode within its limit.
+
+The loop **holds** and waits for you, with the reason on the dashboard and a "!" on the toolbar icon, when:
+
+- **a session needs attention**: a sign-in page, a CAPTCHA, or a tab that left its conversation. Fix it in the tab yourself, then **Resume**. The loop never bypasses these;
+- **a usage limit** appears on a conversation: that conversation cools down until the time the page gives (30 minutes by default). Its message waits; the other conversations keep working. A second limit on the same account makes the cooldown account-wide, in every project. The loop never switches accounts to get around a limit;
+- **a send is uncertain** (the click may or may not have reached the site): the message is never retyped by itself. Look in the conversation and choose **It was sent** or **It was not sent — send it** (decision tree in [operations](OPERATIONS.md#6-recovery-decision-tree-for-uncertain-submissions));
+- **a document cannot be verified**, or **the register does not record the wave**: fix the cause (ask the researcher to publish, or fix the register), then **Resume**. The gate is checked again;
+- **Gemini shows a deep-research plan**: approve it yourself in the tab. The loop never clicks it;
+- **the coordinator's conversation is full**: the loop proposes a rollover (section 10).
+
+**Pause**, **Stop** and **Emergency stop** (every loop) are always available. Stopping gives leases and scheduler slots back. Work already running on a site continues there.
+
+### 10. Coordinator rollover
+
+When the coordinator's conversation is full (context exhaustion is detected on the ChatGPT page), the loop holds and the **Coordinator rollover** card proposes a replacement. You can also start one whenever you want. Researcher conversations, researcher IDs, open assignments and wave numbers are never changed by a rollover.
+
+**Manual (on main today):**
+
+1. **Start coordinator rollover**. Refused while a coordinator message is in flight. From then on, "Next", the receipts and every message not yet typed are held. Researchers already working continue, and their documents are still verified.
+2. Create a new ChatGPT conversation yourself and paste its link as **New coordinator conversation link** → **Use this conversation**.
+3. Copy the **Coordinator handoff** into that conversation and send it yourself. It contains the pinned master prompt and a bounded recovery handoff.
+4. Paste the coordinator's whole reply as **New coordinator reply** → **Confirm new coordinator**. The reply must echo the project ID and the handoff nonce.
+5. Generation 2 becomes active and generation 1 is archived, in one compare-and-set save. **Resume**: the held messages go to the new coordinator once.
+
+**Cancel rollover** keeps the old coordinator. A reply naming another project, three bad replies, or a concurrent change to the pool roll back by themselves.
+
+**Automatic after approval (PR #167):** **Replace automatically** asks you once. The extension then:
+
+1. opens ChatGPT's new-chat page in a background tab and checks it (signed in, no CAPTCHA, empty);
+2. types the handoff once and captures the new `/c/` address locally;
+3. reads and checks the confirmation, then activates the new generation.
+
+Any problem rolls back to the manual path. An unclear send is never retyped. The ChatGPT account cannot be detected from the page, so make sure the profile is signed in to the right account.
+
+The session tab of the coordinator is held during a rollover. Afterwards it follows the new generation. The old coordinator's tab is never closed by the extension.
+
+### 11. Restarts
+
+- **The loop runs only while Chrome is open.** After a service-worker sleep, the minute alarm resumes it. After Chrome restarts, `recover()` runs first.
+- **Interrupted sends are checked, not repeated.** A message whose marker is found in the conversation counts as sent. Otherwise it becomes *uncertain*, and you decide.
+- **Leases and the queue are stored.** A restarted worker takes its own leases again before sending, so no conversation gets two prompts.
+- **Rollovers recover.** A rollover interrupted by a restart is reconciled. A generation activated just before a restart is adopted once.
+- **Tabs are restored** per your preference (section 4). Restored tabs are adopted, not duplicated. A batch above 12 waits for you.
+
+### 12. Privacy
+
+- Conversation links, Drive and spreadsheet IDs, master prompts, project configurations, tab associations and research history stay in this browser (IndexedDB and `chrome.storage.local`). The extension has no server.
+- The dashboard, notices, logs and audit entries show IDs and short labels, never conversation links.
+- Never paste a link, an ID, a prompt, a reply or a screenshot of a conversation into a GitHub issue or pull request. Use the sanitized evidence format below.
+- A JSON export contains private links: keep it local.
+
+### 13. Troubleshooting
+
+| Symptom | Likely cause | What to do |
+|---|---|---|
+| Tabs did not open on save | The preference is off, or the loop has **Open configured conversations on save** off, or the batch is above 12 | Check the preferences; use **Open sessions** or **Open N tabs** in the card |
+| A session shows **Needs attention** | Sign-in page, CAPTCHA, or the tab left its conversation | Fix it in the tab; then **Open sessions** or **Resume** |
+| **Start authorized research** is missing | A gate fails | The card lists the reasons. Typical: not initialized, configuration not accepted, a tab not open, continuous mode without a limit |
+| "The pool's active coordinator is not this loop's coordinator" | The loop and the pool use different coordinator links | Use the same conversation in both, or replace the coordinator by rollover |
+| Linking refused: "no master register" | The pool has no spreadsheet or range | Fill **Register spreadsheet ID** and **Register range** |
+| Saving the pool refused: conversation used by another project | Each conversation belongs to one project | Use another conversation, or archive the other project |
+| Wave stuck on one researcher | No document, wrong name or folder, or still researching (Gemini plan waiting for approval) | Open that researcher's tab. **Ask … to publish**, or approve the plan yourself |
+| Phase *reconciling*, "master register does not record wave W-00n" | The coordinator did not write the rows, or wrote them wrong | Fix the register (section 7), then **Resume** |
+| "Unknown whether it was sent" | An unclear click or a restart during a send | Look in the conversation; choose **It was sent** or **It was not sent — send it** |
+| A conversation is in **Usage-limit cooldown** | The site showed a usage limit | Wait. Do not switch accounts |
+| "message box not found" | Not signed in, or the site changed its page layout | Sign in. If the layout changed, stop and report it without links (the selectors are not live-certified) |
+| Coordinator held, "rollover is in progress" | A rollover was started and not finished | Finish it or **Cancel rollover** |
+| The agent's Ollama status is red | Ollama not running, origin not allowed, or model missing | [Local models](LOCAL-MODELS.md). It does not affect the research loop |
+
+## Part 2: authorized live pilot
+
+This is the owner-run real-service certification for #42. It is **NOT EXECUTED** until you run it and record the evidence. Nothing in it may run without your explicit authorization. Follow [real-service certification](REAL-SERVICE-CERTIFICATION.md) for the general rules and its evidence fields.
+
+### Preconditions
+
+- [ ] You authorize the pilot, its budget (number of waves and messages per provider), and the use of your own accounts.
+- [ ] You checked the ChatGPT, Perplexity and Gemini terms for your accounts.
+- [ ] A dedicated Chrome profile, signed in to each service and to a **test** Google account.
+- [ ] Test conversations only: 1 ChatGPT coordinator; 1 Perplexity and 1 Gemini thread for stage A; 4 and 4 for stage B. Use a harmless topic.
+- [ ] A test Drive folder and a test register spreadsheet with the six-column header.
+- [ ] A build of the candidate SHA (`npm ci && npm run build`), loaded unpacked. Record the SHA shown in Settings.
+- [ ] A local folder for evidence, outside the repository (for example `~/bia-live-evidence`).
+- [ ] Ollama stopped, or not used for agent tasks during the pilot (section 2).
+
+### Stop conditions: stop the pilot at once (Emergency stop) if
+
+- a prompt is sent twice to the same conversation, or to a conversation not in the project;
+- "Next" is sent before the register gate opened;
+- anything is typed into a page with a sign-in, a CAPTCHA or a usage-limit notice;
+- a conversation link, prompt or document text appears anywhere outside this browser (a log, a notification you did not expect, a file);
+- the provider shows a warning about automated use;
+- the budget is reached.
+
+Record a stop as `FAIL` or `BLOCKED` with the step number. Do not retry it to make it pass.
+
+### Stage A: 1 coordinator + 1 Perplexity + 1 Gemini
+
+| Step | Do | Observe and record |
+|---|---|---|
+| A1 | Set the six tab preferences (section 4). Create the pool with 1 + 1 + 1 (remove the extra rows), test folder, test register. Save. | Saving succeeds. No tab opens yet if no loop is linked. |
+| A2 | Create the loop, untick **Continue automatically**, **Initialize project**, accept the configuration, then link the pool. | Link accepted. The 3 tabs open in the background, in one group named after the project. A tab you already had open is reused. Nothing is typed anywhere. |
+| A3 | Wait 2 minutes without clicking Start. | No message is sent in any conversation. **Start authorized research** is shown. |
+| A4 | Click **Start authorized research** and confirm. | The session check passes. One "Next" reaches the coordinator, with the briefing. |
+| A5 | Let the wave run. | Each researcher gets exactly one prompt. Each publishes one document in the test folder. The dashboard shows each document verified (with text). |
+| A6 | Watch the coordinator. | One `verified_receipts` message, with IDs only. The coordinator writes the register rows. |
+| A7 | If the register is not updated, check that the loop stays in *reconciling* and refuses **Request Next manually**. Fix the register by hand if needed, then **Resume**. | Gate opens only when the rows are exact. The round completes. No second "Next" is sent by itself. |
+| A8 | **Request Next manually** once. | Exactly one new "Next" (no briefing this time). |
+
+### Stage B: 1 coordinator + 4 Perplexity + 4 Gemini
+
+Only after stage A passed.
+
+| Step | Do | Observe and record |
+|---|---|---|
+| B1 | Add rows until the pool has 4 + 4. Save. | 9 session tabs in total, opened without a confirmation (9 ≤ 12), no duplicates. |
+| B2 | Start one wave. | 8 prompts, one per researcher conversation. 8 documents verified. Receipts and register gate as in A5–A7. |
+| B3 | Three consecutive waves (one click each). | Wave IDs continue (W-001, W-002, W-003). No duplicate prompt. "Next" only after each gate. |
+| B4 | **Restart during a wave**: while some researchers are still working, quit Chrome and reopen the profile. | Missing tabs are restored without duplicates. No prompt is sent twice. Any uncertain send is shown for your decision. "Next" waits for the gate. |
+| B5 | **Rollover during a wave**: start a coordinator rollover while researchers are working (manual, or **Replace automatically**). | Researcher conversations and open assignments unchanged. Their documents are still verified. Generation 2 active, generation 1 archived. The receipts go to the new coordinator once. |
+| B6 (optional) | A usage limit, a sign-in page or a Gemini deep-research plan, if one appears naturally. Never provoke one against the provider's terms. | The loop holds that conversation only and tells you; it never bypasses or switches accounts. |
+| B7 (optional) | A second project at the same time, with its own conversations, folder and register. | No conversation used by both projects. Each project's receipts and register rows are its own. |
+
+### What evidence to capture
+
+One record per step, in your local evidence folder. Use the fields of [real-service certification](REAL-SERVICE-CERTIFICATION.md#evidence):
+
+```text
+date (UTC):            2026-12-20
+candidate SHA:         <40-character commit shown in Settings>
+stage / step:          B4
+providers / interface: ChatGPT web, Perplexity web, Gemini web (consumer UI), as of <date>
+pool size:             1 + 4 + 4
+expected:              no duplicate prompt; missing tabs restored; Next waits for the gate
+observed:              9 tabs after restart (2 reopened, 7 adopted); prompts per researcher: 1,1,1,1,1,1,1,1; uncertain sends: 0
+result:                PASS | FAIL | BLOCKED | NOT RUN
+limitations:           <for example: Chrome restored all tabs itself, so nothing was reopened>
+reviewer:              owner
+```
+
+Useful sanitized counts: prompts per researcher (by label, "Perplexity 1"…), "Next" count per wave, documents verified per wave, register gate result, tabs opened, reused and restored, coordinator generation, and holds with their reason category.
+
+**Never record:** conversation links or IDs, Drive or spreadsheet IDs, document names that reveal the topic, prompt or reply text, master prompt text, e-mail addresses or account names, or screenshots that show any of these. Researcher IDs from the dashboard (for example `perplexity-…`) are random and may be included; still check that they do not contain anything you typed.
+
+### Reporting results
+
+1. Review every record for the items above.
+2. Post one comment on #42 with:
+   - the candidate SHA and the date;
+   - a table of step → result (PASS/FAIL/BLOCKED/NOT RUN), with a one-line sanitized observation each;
+   - the limitations.
+3. Keep the raw evidence local.
+4. A failure is reported as a failure, with the step and the sanitized symptom, and a new issue if needed. Do not rerun until it passes and report only the pass.
+5. Live certification of #42 is reached only when stages A and B pass at one candidate SHA. Until then, the status stays **NOT EXECUTED** or **IN PROGRESS** in [M7 certification](M7-CERTIFICATION.md).
