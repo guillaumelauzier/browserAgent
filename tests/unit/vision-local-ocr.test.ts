@@ -109,7 +109,7 @@ describe('local OCR mapping (#3)', () => {
 });
 
 describe('packaged engine paths (#3)', () => {
-  const origin = 'chrome-extension://abcdefghijklmnopabcdefghijklmnop/';
+  const origin = 'chrome-extension://fakefakefakefakefakefakefakefake/';
   it('points every engine file into the package', () => {
     const p = extensionOcrPaths((f) => `${origin}${f}`);
     expect(p).toEqual({ workerPath: `${origin}ocr/worker.min.js`, corePath: `${origin}ocr/tesseract-core-simd-lstm.wasm.js`, langPath: `${origin}ocr` });

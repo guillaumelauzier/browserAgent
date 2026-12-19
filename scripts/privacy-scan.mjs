@@ -39,6 +39,11 @@ export const RULES = [
   { id: 'claude-conversation', description: 'Claude chat/share/project URL', re: new RegExp(`claude\\.ai/(?:chat|share|project)/${ID}{8,}`, 'g') },
   { id: 'google-doc', description: 'Google Docs/Sheets/Slides/Forms document URL', re: new RegExp(`docs\\.google\\.com/(?:document|spreadsheets|presentation|forms)/d/(?:e/)?${ID}{15,}`, 'g') },
   { id: 'google-drive', description: 'Google Drive folder/file URL', re: new RegExp(`drive\\.google\\.com/(?:drive/(?:u/\\d+/)?folders/|file/d/|open\\?id=)${ID}{10,}`, 'g') },
+  // CRM and Google shapes (#44 G5). Generic fixture slugs (`/in/someone`) do not match: only LinkedIn's random suffix does.
+  { id: 'linkedin-profile', description: 'LinkedIn profile URL with a generated suffix', re: /linkedin\.com\/(?:in|pub)\/[A-Za-z0-9%_-]*-(?:[0-9a-f]{6,}|\d{5,})(?![A-Za-z0-9])/g },
+  { id: 'google-oauth-client-id', description: 'Google OAuth client ID', re: /\b\d{6,}-[a-z0-9]{20,}\.apps\.googleusercontent\.com/g },
+  { id: 'sheets-api-url', description: 'Google Sheets API URL naming a spreadsheet', re: new RegExp(`sheets\\.googleapis\\.com/v\\d+/spreadsheets/${ID}{25,}`, 'g') },
+  { id: 'chrome-extension-id', description: 'Chrome extension origin with a real-looking ID', re: /chrome-extension:\/\/[a-p]{32}(?![a-z])/g },
 ];
 
 /** Markers that identify an obviously synthetic placeholder value. */
