@@ -55,6 +55,19 @@ export interface CompletionRequest {
   /** Reasoning for this request; overrides the configured mode. 'off' sends Qwen3's /no_think switch. */
   reasoning?: 'default' | 'off';
   /**
+   * Reasoning chosen by the profile policy for this phase (#174 PERF-03,
+   * src/agent/perf/reasoning.ts). Transport-neutral: the OpenAI-compatible
+   * transport maps think 'off' to Qwen3's /no_think switch and 'on' to the
+   * model default with `budgetChars` as its reasoning budget; the Ollama
+   * native transport (PERF-02) maps it to `think: false` / `think: true`.
+   * Used only when the provider's Reasoning setting is Auto; an explicit
+   * `reasoning` above, or a provider set to Off or Model default, wins.
+   * Never sent to a server as a field.
+   */
+  reasoningControl?: { think: 'off' | 'on'; budgetChars?: number };
+  /** Called once by the request policy with the reasoning it applied (diagnostics record the effective value). */
+  onReasoningApplied?: (applied: { think: 'off' | 'on'; budgetChars?: number }) => void;
+  /**
    * What the request is for (#144): planning (the instruction and the plan),
    * inference (a decision during a step) or answer (writing the result). The
    * configured provider maps it to time limits and a reasoning mode.
@@ -438,8 +451,16 @@ export interface ModelCallRecord {
   model?: string;
   /** ok; retry: a retry that answered; timeout: a limit fired; error: any other failure. */
   outcome?: 'ok' | 'retry' | 'timeout' | 'error';
-  /** Reasoning was requested off (Qwen3 /no_think) or left on. */
+  /**
+   * The reasoning the request was sent with: the effective value the request
+   * policy applied (profile, phase, escalation and provider setting; PERF-03),
+   * or the requested value when no policy ran. 'off' is Qwen3's /no_think.
+   */
   reasoning?: 'on' | 'off';
+  /** PERF-03: the reasoning budget in characters chosen with reasoning on (enforced on streamed Qwen3 answers). */
+  reasoningBudgetChars?: number;
+  /** PERF-03: a decision whose reasoning was turned on by escalation (failed or idle decisions in its step). */
+  reasoningEscalated?: true;
   source?: ServerCallMetrics['source'];
   estimated?: true;
   cachedTokens?: number;

@@ -11,6 +11,8 @@ import { detectLocalProvider } from '../providers/localProviders';
 import { isReasoningBudget } from '../providers/requestPolicy';
 import { DEFAULT_CONTEXT_TOKENS, compressText, fitInspection, promptBudget } from '../context/compress';
 import { perfOf, recordCallPerf, recordCompression, routingFor, DETERMINISTIC_ROUTING, NATIVE_ROUTING } from '../perf/taskPerf';
+import { resolveProfile } from '../perf/profiles';
+import { isEscalated, reasoningFor as profileReasoning, type ReasoningContext, type ReasoningPhase } from '../perf/reasoning';
 import { ResultVerifier } from '../verification/ResultVerifier';
 import { TaskInterpreter } from '../interpreter/TaskInterpreter';
 import { TaskPlanner, outlinePlan, outlinePlanProgress } from '../planner/TaskPlanner';
@@ -135,7 +137,7 @@ interface RunHandle {
   /** Cancels a pending model request when the user pauses (a model request has no page effects). */
   pauseModel: AbortController;
   /** What the pending model request is for (stage diagnostics, #144). */
-  purpose?: { kind: TaskStage['kind']; label: string; stepKey?: string };
+  purpose?: { kind: TaskStage['kind']; label: string; stepKey?: string; reasoning?: ReasoningContext };
   /** When this run started (for the running-time budget). */
   startedAt: number;
   pause: boolean;
@@ -273,16 +275,19 @@ export class ExecutionOrchestrator {
     if (!settings.privacy.allowExternalModelText) {
       throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy) to use the agent.');
     }
-    const provider = await this.d.getProvider();
+    const inner = await this.d.getProvider();
+    // PERF-03: the template's interpret and plan calls get the profile's reasoning too (nothing else about them changes).
+    const profile = resolveProfile(settings);
+    const provider = (phase: ReasoningPhase): ModelProvider => ({ complete: (r) => inner.complete(r.reasoning || r.reasoningControl ? r : { ...r, reasoningControl: profileReasoning(phase, profile) }) });
     await this.d.preflight?.();
     let calls = 0;
     const onCall = () => void calls++;
     const tab = input.tabId !== undefined ? await this.d.getTab(input.tabId).catch(() => undefined) : undefined;
     const header = `This instruction is applied to each row of a table. Per-row inputs: ${input.inputs.map((v) => `{{${v}}}`).join(', ') || '(none)'}. Values to collect per row: ${input.outputs.join(', ') || '(none)'}.`;
-    const spec = await new TaskInterpreter(provider).interpret(`${input.instruction.trim()}\n\n${header}`, { ...(tab && { activeUrl: tab.url, activeTitle: tab.title }) }, input.signal, onCall);
+    const spec = await new TaskInterpreter(provider('interpret')).interpret(`${input.instruction.trim()}\n\n${header}`, { ...(tab && { activeUrl: tab.url, activeTitle: tab.title }) }, input.signal, onCall);
     spec.inputs = Object.fromEntries(input.inputs.map((v) => [v, `{{${v}}} (per-row value)`]));
     spec.outputs = [...input.outputs];
-    const plan = await new TaskPlanner(provider).plan(spec, { ...(tab && { activeUrl: tab.url }) }, input.signal, onCall);
+    const plan = await new TaskPlanner(provider('plan')).plan(spec, { ...(tab && { activeUrl: tab.url }) }, input.signal, onCall);
     return { spec, plan, modelCalls: calls };
   }
 
@@ -871,6 +876,10 @@ export class ExecutionOrchestrator {
     let lastExtract: string | undefined = carried?.text !== undefined && carried.url === task.currentUrl ? carried.text : undefined;
     let decisions = 0;
     let consecutiveFailures = 0;
+    // PERF-03: failed decisions and the longest run of idle decisions in this step (neither decreases within it):
+    // they escalate reasoning, which then stays on for the rest of the step.
+    let stepFailures = 0;
+    let peakIdle = 0;
     let stepReplans = 0;
     // Automatic re-reads after a stale element in this step (#144), and the last action's target identity.
     let staleRefreshes = 0;
@@ -974,7 +983,7 @@ export class ExecutionOrchestrator {
         }
         pendingLook = undefined; // one decision only
       }
-      rt.h.purpose = { kind: 'model', label: `choosing decision ${decisions} for step ${key}`, stepKey: key };
+      rt.h.purpose = { kind: 'model', label: `choosing decision ${decisions} for step ${key}`, stepKey: key, reasoning: { stepFailures, idleDecisions: (peakIdle = Math.max(peakIdle, idle - 1)) } };
       let decision = await rt.selector.decide(ctx, rt.h.abort.signal, rt.onCall, (tool) => this.addLog(task, 'thought', `Tool ${tool} refused: it was not offered for this step (not run). Asked again with every tool.`, key));
       this.checkSignals(task, rt.h);
       // Refs resolved by code (a point or text click) come from a fresh lookup; refs the model wrote must be on the current page.
@@ -1225,6 +1234,7 @@ export class ExecutionOrchestrator {
               const el = action.target && 'ref' in action.target && action.target.ref ? lookup?.(action.target.ref) : undefined;
               if (asked && el && el.role === asked.role && sameName(asked.name, el.name)) ((task.clicks ??= {})[`${key}:model`] ??= { name: asked.name, role: asked.role, times: asked.times, clicked: 0 }).clicked++;
             }
+            if (!result.success && !stale) stepFailures++;
             if (result.success && action.type === 'extractText') lastExtract = (result.result as { text?: string } | undefined)?.text ?? '';
             if (result.success && action.type === 'inspectPage' && result.result && typeof result.result === 'object') lastExtract = renderInspection(result.result as PageInspection);
             if (result.success && (action.type === 'inspectPage' || action.type === 'extractText') && lastExtract !== undefined) task.variables.__last_read = { url: task.currentUrl, text: lastExtract };
@@ -1309,10 +1319,18 @@ export class ExecutionOrchestrator {
       const call = task.stats.modelCalls;
       const purpose = h.purpose ?? { kind: 'model' as const, label: 'model request' };
       const phase: RequestPhase = req.phase ?? PHASE_OF[purpose.kind];
+      // PERF-03: reasoning from the performance profile, the phase and the step's failed or idle decisions.
+      // Only a suggestion: an explicit request value or the provider's Off / Model default setting wins (requestPolicy).
+      // Read while the stage is saved below, so the request does not go out later than before.
+      const profileP = this.d.getSettings().then(resolveProfile, () => resolveProfile(undefined));
+      const rPhase = reasoningPhaseOf(purpose.kind, phase);
+      let applied: { think: 'off' | 'on'; budgetChars?: number } | undefined;
       const t0 = this.now();
       const base = `Waiting for the model: ${purpose.label} (call ${call}${budgetRetry ? ', without reasoning' : ''})`;
       task.stage = { kind: purpose.kind, label: base, since: t0, call, ...(purpose.stepKey && { stepKey: purpose.stepKey }) };
       await this.save(task);
+      const profile = await profileP;
+      const control = req.reasoning || req.reasoningControl ? req.reasoningControl : profileReasoning(rPhase, profile, purpose.reasoning);
       const signal = req.signal && typeof AbortSignal.any === 'function' ? AbortSignal.any([req.signal, h.pauseModel.signal]) : (req.signal ?? h.pauseModel.signal);
       // Live progress of a streamed answer (#144): shown on the stage line, saved at most once a second.
       let lastSave = t0;
@@ -1343,7 +1361,10 @@ export class ExecutionOrchestrator {
             ms,
             phase,
             ...(name && { model: name }),
-            reasoning: (budgetRetry || req.reasoning === 'off' ? 'off' : 'on') as 'off' | 'on',
+            // The effective value the request policy applied (PERF-03), else the requested one.
+            reasoning: applied?.think ?? ((budgetRetry || req.reasoning === 'off' ? 'off' : 'on') as 'off' | 'on'),
+            ...(applied?.think === 'on' && applied.budgetChars !== undefined && { reasoningBudgetChars: applied.budgetChars }),
+            ...(applied?.think === 'on' && rPhase === 'decide' && profile.profile === 'balanced' && isEscalated(purpose.reasoning) && { reasoningEscalated: true as const }),
             ...(last?.firstTokenMs !== undefined && { firstTokenMs: last.firstTokenMs }),
             ...(last?.reasoningChars && { reasoningChars: last.reasoningChars }),
             ...extra,
@@ -1352,7 +1373,18 @@ export class ExecutionOrchestrator {
       };
       let res;
       try {
-        res = await inner.complete({ ...req, phase, signal, onProgress, ...(budgetRetry && { reasoning: 'off' as const }) });
+        res = await inner.complete({
+          ...req,
+          phase,
+          signal,
+          onProgress,
+          ...(control && { reasoningControl: control }),
+          onReasoningApplied: (a) => {
+            applied = a;
+            req.onReasoningApplied?.(a);
+          },
+          ...(budgetRetry && { reasoning: 'off' as const }),
+        });
       } catch (e) {
         name = await namePromise;
         m.model.failures++;
@@ -2547,6 +2579,15 @@ const PHASE_OF: Record<TaskStage['kind'], RequestPhase> = {
   reading_page: 'inference',
   browser: 'inference',
 };
+
+/** PERF-03: the reasoning phase of a model stage (finer than the request phase). */
+function reasoningPhaseOf(kind: TaskStage['kind'], phase: RequestPhase): ReasoningPhase {
+  if (kind === 'interpreting') return 'interpret';
+  if (kind === 'summary') return 'summary';
+  if (phase === 'planning') return 'plan';
+  if (phase === 'answer') return 'answer';
+  return 'decide';
+}
 
 /** "reasoning, 1,200 characters so far" / "answering, …" / "nothing received yet". */
 export function describeProgress(p: InferenceProgress): string {
