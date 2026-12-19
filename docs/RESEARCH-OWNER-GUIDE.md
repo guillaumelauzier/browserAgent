@@ -235,10 +235,19 @@ About "Next": your latest decision is that BrowserAgent sends the coordinator ex
 | Setting | Default | Allowed |
 |---|---|---|
 | Researchers per project at once | 8 (a full wave of 4 Perplexity + 4 Gemini) | 1–32 |
-| Projects active at once | 3 | 1–20 (stored now; enforced by a follow-up change) |
+| Projects active at once | 3; other started projects queue ("Queued — waiting for a free project slot"), never refused | 1–20 |
+| Browser actions at once (typing a prompt, clicking Send), all projects | 4 | 1–16 |
+| Page inspections at once (read-only), all projects | 8 | 1–32, not below browser actions |
+| Local model calls at once (research layer) | 1 | 1–4 |
 | Perplexity / Gemini: running at once, all projects together | 8 each; extra work queues | 1–16 |
 | Perplexity / Gemini: starts per hour, all projects together | 20 each | 1–200 |
 | Perplexity / Gemini: running at once per signed-in account | none (optional) | 1–16, not above the provider value |
+
+**Projects active at once.** Only that many running projects take research steps (read pages, type, send, check Drive) at once. A project you start beyond the limit is not refused: it shows **Queued — waiting for a free project slot** with its position in the **Capacity** card of the loop page, and starts as soon as a slot frees. Slots are handed out first come, first served; a project keeps its slot for the whole wave, and when it finishes a wave while others wait it gives its slot to the next one and queues again behind them (round robin between waves, never mid-wave). Pausing, a hold that needs you, stopping or completing a project frees its slot; resuming queues it again. The queue order survives a browser or worker restart. **Emergency stop** clears every slot and the queue. A coordinator rollover you approved is followed whatever the slots say. Lowering the number never interrupts a wave: the extra projects leave at their next wave boundary.
+
+**Browser actions and inspections.** At most 4 typing/Send actions and 8 read-only page checks run at once across every research conversation, so many projects do not flood Chrome. They apply only to the research loop's own conversations (not to the agent's tasks), always on the conversation's own tab, never on the tab you are looking at.
+
+**Local model calls.** The research loop makes no model calls for dispatch, monitoring, delivery checks or scheduling (tested). The setting bounds any research-layer local inference to 1 at a time by default; the agent's own model calls are configured separately.
 
 **Reset to defaults** restores the table's defaults. A provider usage limit always wins: a conversation, account or provider that showed a limit stays paused until it resets, whatever these numbers say, and the extension never switches accounts.
 
@@ -254,7 +263,12 @@ About "Next": your latest decision is that BrowserAgent sends the coordinator ex
 | Coordinator history | Rollover at the 200-generation cap | 200 archived coordinator generations per project; older ones are pruned and counted |
 | Backup file | Round trip and version 1 import | 5 MB |
 
+| Projects active at once | 6 projects with 3 slots (at most 3 touch a page in any step, the others queue and are admitted in start order, all complete, `research-capacity.test.ts`); 16 projects with 3 slots, served round robin (`project-admission.test.ts`) | 3 by default, at most 20 (section 14) |
+| Browser actions | 10 typing and 12 inspections requested at once: 4 and 8 run (`research-browser-limits.test.ts`) | 4 typing/Send and 8 inspections by default, at most 16 and 32 |
+
 These numbers are what the fixtures exercise; they are not permission to exceed a provider's own limits.
+
+**Capacity card.** The loop page shows, for the selected project, its slot (active or queued and its position), browser actions in use, a resource sample and wave timings: prompt ready → typed → submitted → reply complete, Drive verification time, wave verified → "Next", and time spent waiting for a slot (the last 200 per project, kept on this device). The resource sample is read-only and uses no extra permission: open, loading and discarded tabs (and how many are research tabs), extension storage use, memory where Chrome reports it, and how quickly the background responds. It is taken after loop steps at most once a minute and never pauses, opens or closes anything. **Settings → Diagnostics → Export** includes these counts and timings, numbered "project 1", "project 2"… with no names, IDs or links.
 
 ### 16. Full local backup
 

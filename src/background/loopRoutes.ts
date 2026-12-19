@@ -1,5 +1,6 @@
 import { SCOPES, type GoogleAuth } from '../integrations/google-sheets/GoogleAuth';
 import type { ResearchLoopEngine } from '../research/loop/ResearchLoopEngine';
+import type { LoopCapacity } from '../research/loop/capacity';
 import { authorizedStartGate, loopSessionTabProjects, sessionTabRows, type SessionTabService } from '../research/loop/sessionTabs';
 import type { OpenSessionsPlan, SessionTabScope } from '../research/loop/SessionTabPlan';
 import { AgentError } from '../shared/types/results';
@@ -10,6 +11,8 @@ export interface LoopDeps {
   google: Pick<GoogleAuth, 'status' | 'getToken'>;
   /** Session tabs (#66). Requests reach it only from the extension's own pages (see the background message listener). */
   sessionTabs?: SessionTabService;
+  /** Capacity view (items 62, 63, 69): read-only. */
+  capacity?: Pick<LoopCapacity, 'view'>;
 }
 
 const ID = /^[\w:.-]{1,200}$/;
@@ -106,6 +109,11 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
       return e.command(req.command);
     case 'loopEmergencyStop':
       return e.emergencyStopAll();
+    case 'loopCapacity': {
+      if (!d.capacity) throw new AgentError('INVALID_STATE', 'The capacity view is not available.');
+      if (req.projectId !== undefined && (typeof req.projectId !== 'string' || !ID.test(req.projectId))) throw new AgentError('INVALID_ACTION', 'Unknown project.');
+      return d.capacity.view(req.projectId);
+    }
     case 'loopTabsPrefs':
       return tabsOf(d).preferences();
     case 'loopTabsSetPrefs':

@@ -76,10 +76,24 @@ export interface SchedulerConfig {
   maxStartsPerTick: number;
   /**
    * Owner decision 2026-12-19: research loops that may be active at once
-   * (default 3). Stored and validated with the other settings; the engine
-   * limiter that applies it arrives in a follow-up, planDispatch ignores it.
+   * (default 3). Applied by the engine's project admission
+   * (src/research/loop/projectAdmission.ts); planDispatch ignores it.
    */
   maxActiveProjects?: number;
+  /**
+   * Page actions that type or click Send in research conversations at once,
+   * across every project (default 4). Applied by the research loop's chat
+   * driver limiter (src/research/loop/chatActionLimiter.ts); planDispatch ignores it.
+   */
+  maxConcurrentBrowserActions?: number;
+  /** Read-only page inspections of research conversations at once (default 8). Same limiter. */
+  maxConcurrentInspections?: number;
+  /**
+   * Local model calls made by research-layer code at once (default 1). The
+   * research loop makes none for dispatch or monitoring; the limiter
+   * (src/research/loop/localInferenceLimit.ts) is for research-layer callers only.
+   */
+  maxLocalInference?: number;
 }
 
 export const DEFAULT_SCHEDULER_CONFIG: SchedulerConfig = {
@@ -92,6 +106,9 @@ export const DEFAULT_SCHEDULER_CONFIG: SchedulerConfig = {
   maxParallelPerProject: 8,
   maxStartsPerTick: 8,
   maxActiveProjects: 3,
+  maxConcurrentBrowserActions: 4,
+  maxConcurrentInspections: 8,
+  maxLocalInference: 1,
 };
 
 export type CooldownScope = 'provider' | 'account' | 'conversation';
@@ -171,6 +188,10 @@ export function validateConfig(c: SchedulerConfig): string[] {
   if (!Number.isInteger(c.maxParallelPerProject) || c.maxParallelPerProject < 1) out.push('Per-project parallelism must be at least 1.');
   if (!Number.isInteger(c.maxStartsPerTick) || c.maxStartsPerTick < 1) out.push('Starts per tick must be at least 1.');
   if (c.maxActiveProjects !== undefined && (!Number.isInteger(c.maxActiveProjects) || c.maxActiveProjects < 1)) out.push('Active projects must be at least 1.');
+  for (const [k, label] of [['maxConcurrentBrowserActions', 'Browser actions'], ['maxConcurrentInspections', 'Page inspections'], ['maxLocalInference', 'Local model calls']] as const) {
+    const v = c[k];
+    if (v !== undefined && (!Number.isInteger(v) || v < 1)) out.push(`${label} at once must be at least 1.`);
+  }
   return out;
 }
 
