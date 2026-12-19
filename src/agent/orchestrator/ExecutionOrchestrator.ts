@@ -5,7 +5,8 @@ import { createLogger } from '../../shared/logging/logger';
 import { newId } from '../../shared/util/id';
 import { summarize as summarizeAction } from '../../browser/BrowserController';
 import { ActionSelector } from '../selector/ActionSelector';
-import { ErrorRecoveryManager } from '../recovery/ErrorRecoveryManager';
+import { RecoverySupervisor, providerEscalation, type ElementLookup } from '../recovery/RecoverySupervisor';
+import { detectLocalProvider } from '../providers/localProviders';
 import { ResultVerifier } from '../verification/ResultVerifier';
 import { TaskInterpreter } from '../interpreter/TaskInterpreter';
 import { TaskPlanner, outlinePlan } from '../planner/TaskPlanner';
@@ -26,6 +27,8 @@ export interface OrchestratorDeps {
   repo: TaskRepository;
   executeAction: (action: BrowserAction) => Promise<ActionResult>;
   getProvider: () => Promise<ModelProvider>;
+  /** Base URL and model of the configured provider, to explain provider failures (local servers get specific advice). */
+  describeProvider?: () => Promise<{ baseUrl: string; model: string }>;
   getSettings: () => Promise<Settings>;
   getTab: (tabId: number) => Promise<TabInfo | undefined>;
   /** Cancels pending approvals so a stopped task does not stay blocked. */
@@ -74,7 +77,7 @@ export class ExecutionOrchestrator {
   private readonly handles = new Map<string, RunHandle>();
   private readonly listeners = new Set<(task: TaskRecord) => void>();
   private readonly verifier = new ResultVerifier();
-  private readonly recovery = new ErrorRecoveryManager();
+  private readonly recovery = new RecoverySupervisor();
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
 
@@ -283,6 +286,8 @@ export class ExecutionOrchestrator {
         if (!task.completed.includes(pending.stepKey)) task.completed.push(pending.stepKey);
       }
     }
+    // The user has decided: an action with an unknown outcome may be repeated if they said so, and the replan count restarts.
+    if (task.recovery) task.recovery = { replans: 0 };
     delete task.pending;
     delete task.error;
     task.status = 'running';
@@ -420,10 +425,13 @@ export class ExecutionOrchestrator {
         delete task.pending;
         this.addLog(task, 'info', 'Stopped by user.');
       } else if (err instanceof AgentError && (err.code === 'MODEL_ERROR' || err.code === 'PROVIDER_NOT_CONFIGURED')) {
-        // Recoverable: fix the provider (key, network) and resume.
+        // Recoverable: fix the provider (key, network, local server, model) and resume. Model requests have no page effects.
+        const cfg = await this.d.describeProvider?.().catch(() => undefined);
+        const local = cfg ? detectLocalProvider(cfg.baseUrl) : undefined;
+        const { classification, message } = providerEscalation(err, cfg && { ...cfg, ...(local && { kind: local.kind }) });
         task.status = 'paused';
-        task.error = err.message;
-        this.addLog(task, 'error', `${err.message} The task is paused; fix the issue and press Resume.`);
+        task.error = message;
+        this.addLog(task, 'error', `[${classification.class}] ${message}`);
       } else {
         task.status = 'failed';
         task.error = err instanceof Error ? err.message : String(err);
@@ -526,6 +534,10 @@ export class ExecutionOrchestrator {
     let lastExtract: string | undefined;
     let decisions = 0;
     let consecutiveFailures = 0;
+    let stepReplans = 0;
+    let lookup: ElementLookup | undefined;
+    task.recovery ??= { replans: 0 };
+    const ledger = task.recovery;
     let rejectedDone = false;
     let actionsSinceReject = 0;
     // Vision is offered only with screenshot consent and a model that accepts images.
@@ -543,6 +555,8 @@ export class ExecutionOrchestrator {
       await this.checkBudgets(task, rt.h, key, settings);
 
       const ctx = await this.buildContext(task, description, kind, notes.slice(-4), lastExtract);
+      const elements = ctx.page?.elements;
+      lookup = elements ? (ref) => elements.find((e) => e.ref === ref) : undefined;
       if (vision) ctx.vision = looks < MAX_LOOKS_PER_STEP;
       shownLook = undefined;
       if (pendingLook) {
@@ -635,10 +649,12 @@ export class ExecutionOrchestrator {
           if (verdict.satisfied) {
             if (decision.visual) this.addVisualLog(task, `Step done (visual check, judged from the screenshot of ${shownLook!.url}): ${decision.evidence}`, key);
             else this.addLog(task, 'thought', `Step done: ${decision.evidence}`, key);
+            if (ledger.uncertain?.stepKey === key) delete ledger.uncertain;
             return true;
           }
           if (rejectedDone && actionsSinceReject === 0) {
             this.addLog(task, 'thought', `Step accepted on the model's evidence only (UNVERIFIED): ${decision.evidence}`, key);
+            if (ledger.uncertain?.stepKey === key) delete ledger.uncertain;
             return true;
           }
           rejectedDone = true;
@@ -658,6 +674,12 @@ export class ExecutionOrchestrator {
             await this.save(task);
             continue;
           }
+          // Unsafe recovery: the same action again after an attempt whose outcome is unknown. The user decides.
+          const unsafe = this.recovery.vet(action, ledger, lookup);
+          if (unsafe) {
+            this.addLog(task, 'info', `Not repeating "${summarizeAction(action)}": its earlier attempt may already have taken effect.`, key);
+            await this.waitForUser(task, unsafe.kind === 'ask_user' ? unsafe.question : 'May I repeat the previous action?');
+          }
           let attempt = 1;
           for (;;) {
             const result = await this.perform(task, key, action);
@@ -666,7 +688,13 @@ export class ExecutionOrchestrator {
             consecutiveFailures = result.success ? 0 : consecutiveFailures + 1;
             if (result.success && action.type === 'extractText') lastExtract = (result.result as { text?: string } | undefined)?.text ?? '';
             if (result.success && action.type === 'listTabs') lastExtract = JSON.stringify(visibleTabs(task, result.result as TabInfo[]).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active })));
-            const rec = this.recovery.decide(result, { attempt, consecutiveFailures });
+            const outcome = this.recovery.afterResult(result, { stepKey: key, attempt, consecutiveFailures, stepReplans, summary: summarizeAction(action), now: this.now() }, ledger);
+            if (outcome.countedReplan) stepReplans++;
+            if (outcome.classification && outcome.classification.class !== 'transient' && outcome.classification.class !== 'navigation') {
+              this.addLog(task, 'info', `Recovery: ${outcome.classification.class} (${outcome.classification.code}) → ${outcome.decision?.kind ?? 'none'}.`, key);
+              await this.save(task);
+            }
+            const rec = outcome.decision;
             if (!rec) break;
             if (rec.kind === 'retry') {
               this.checkSignals(task, rt.h);

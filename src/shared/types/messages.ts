@@ -4,6 +4,7 @@ import type { Settings, SettingsPatch } from './settings';
 import type { RiskLevel } from '../../security/policy/types';
 import type { ProviderConfigView, TaskRecord } from '../../agent/types';
 import type { ProviderConfigPatch } from '../../agent/providers/ProviderStore';
+import type { ProviderTestResult } from '../../agent/providers/providerFactory';
 import type { GoogleAuthStatus } from '../../integrations/google-sheets/GoogleAuth';
 import type { DriveFile, SpreadsheetInfo } from '../../integrations/google-sheets/SheetsClient';
 import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/types';
@@ -159,7 +160,7 @@ export interface UiResponseMap {
   getLastLook: ShownLook | null;
   getProvider: ProviderConfigView;
   updateProvider: ProviderConfigView;
-  testProvider: { latencyMs: number; reply: string };
+  testProvider: ProviderTestResult;
   googleStatus: GoogleAuthStatus;
   googleSetClientId: GoogleAuthStatus;
   googleConnect: GoogleAuthStatus;

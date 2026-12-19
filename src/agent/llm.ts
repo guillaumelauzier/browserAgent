@@ -23,6 +23,7 @@ export async function requestToolCall<T>(opts: ToolCallOptions<T>): Promise<{ va
   const messages = [...opts.messages];
   const max = opts.maxCorrections ?? 2;
   let lastProblem = '';
+  let lastFinish: string | undefined;
   for (let round = 0; round <= max; round++) {
     opts.onCall?.();
     const res = await opts.provider.complete({
@@ -32,6 +33,7 @@ export async function requestToolCall<T>(opts: ToolCallOptions<T>): Promise<{ va
       maxTokens: opts.maxTokens ?? 1024,
       ...(opts.signal && { signal: opts.signal }),
     });
+    lastFinish = res.finishReason;
     const calls = res.message.toolCalls ?? [];
     const call = calls[0];
     if (!call) {
@@ -50,7 +52,7 @@ export async function requestToolCall<T>(opts: ToolCallOptions<T>): Promise<{ va
       // Other calls in the same message are ignored by design: one decision per turn.
     }
   }
-  throw new AgentError('MODEL_ERROR', `The model did not produce a valid tool call (${lastProblem}).`, true);
+  throw new AgentError('MODEL_ERROR', `The model did not produce a valid tool call (${lastProblem}).`, true, { reason: 'invalid_output', finishReason: lastFinish });
 }
 
 /** Plain text completion (used for summaries). */
