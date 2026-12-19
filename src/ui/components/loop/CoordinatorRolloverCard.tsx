@@ -30,7 +30,8 @@ export interface RolloverViewProps {
 }
 
 /**
- * Pure view of a linked loop's coordinator rollover (#31). The owner creates
+ * Pure view of a loop's coordinator rollover (#31), with or without a
+ * researcher pool. The owner creates
  * the new ChatGPT conversation, pastes its link, sends the handoff and pastes
  * the reply; nothing here opens or types into ChatGPT. Never shows a URL.
  */
@@ -45,7 +46,7 @@ export function RolloverView({ view: v, busy, url, reply, onUrl, onReply, onStar
           <>
             <dt>Rollover</dt>
             <dd data-testid="loop-rollover-state">
-              <Badge tone="warning">{STATE_LABEL[c.state]}</Badge> · {c.pending} open assignment(s) kept{c.lastWaveId ? ` · last wave ${c.lastWaveId}` : ''}
+              <Badge tone="warning">{STATE_LABEL[c.state]}</Badge> · {c.pending} open assignment(s) kept{c.lastWaveId ? ` · last ${v.unlinked ? 'research' : 'wave'} ${c.lastWaveId}` : ''}
             </dd>
           </>
         )}
@@ -115,7 +116,7 @@ export function RolloverView({ view: v, busy, url, reply, onUrl, onReply, onStar
   );
 }
 
-/** Loads the rollover state of a linked loop and wires the view to the `orchRollover*` routes. */
+/** Loads the rollover state of a loop and wires the view to the `orchRollover*` routes. */
 export function CoordinatorRolloverCard({ loopId, refreshKey, onChanged }: { loopId: string; refreshKey?: unknown; onChanged?: () => void }) {
   const [view, setView] = useState<LoopRolloverView | null>(null);
   const [error, setError] = useState<string | null>(null);

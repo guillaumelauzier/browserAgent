@@ -111,13 +111,15 @@ export function createRecord(input: NewMemoryRecord, id: string, now: number): M
 
 /** Changes content. Any change starts a new revision and returns the record to hypothesis. */
 export function reviseRecord(r: MemoryRecord, patch: MemoryRevision, now: number): MemoryRecord {
+  if (patch.kind !== undefined && !oneOf(MEMORY_KINDS, patch.kind)) throw new MemoryError('invalid', 'kind is not supported');
   const next: MemoryRecord = {
     ...r,
+    kind: patch.kind ?? r.kind,
     title: patch.title === undefined ? r.title : text('title', patch.title, MEMORY_LIMITS.title),
     content: patch.content === undefined ? r.content : text('content', patch.content, MEMORY_LIMITS.content),
     tags: patch.tags === undefined ? r.tags : tagsOf(patch.tags),
   };
-  if (next.title === r.title && next.content === r.content && next.tags.join('\u0000') === r.tags.join('\u0000')) return r;
+  if (next.kind === r.kind && next.title === r.title && next.content === r.content && next.tags.join('\u0000') === r.tags.join('\u0000')) return r;
   const { verifiedAt: _v, rejectedReason: _r, ...rest } = next;
   return { ...rest, status: 'hypothesis', revision: r.revision + 1, updatedAt: now };
 }

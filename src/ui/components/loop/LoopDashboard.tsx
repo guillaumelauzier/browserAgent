@@ -272,7 +272,7 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
       </Card>
 
       <PoolLinkCard project={p} {...(round && { round })} current={current} assignments={assignments} busy={busy} act={act} />
-      {p.orchestration && <CoordinatorRolloverCard loopId={p.id} refreshKey={p.updatedAt} onChanged={load} />}
+      {(p.orchestration || p.initializedAt) && <CoordinatorRolloverCard loopId={p.id} refreshKey={p.updatedAt} onChanged={load} />}
 
       {LOOP_AGENTS.filter((a) => p.config.agents[a].enabled).map((agent) => (
         <AgentCard key={agent} agent={agent} view={view} assignments={current.filter((a) => a.agent === agent)} busy={busy} act={act} />

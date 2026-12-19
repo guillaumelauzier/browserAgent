@@ -123,7 +123,7 @@ src/
     BrowserController.ts              (facade: executeAction)
   security/
     policy/SecurityPolicy.ts          (risk classification, domain rules)
-    permissions/HostPermissionManager.ts
+    permissions/HostPermissionManager.ts (side-panel site access: check, request, list, revoke)
     approval/ApprovalManager.ts
     audit/AuditLog.ts
   storage/
