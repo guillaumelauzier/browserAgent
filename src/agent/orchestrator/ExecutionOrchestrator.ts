@@ -1489,7 +1489,9 @@ export class ExecutionOrchestrator {
     const profile = await this.d.getSettings().then(resolveProfile, () => resolveProfile(undefined));
     if (!profile.skipPlannerForSingleStep || !task.scope || task.scope.mode !== 'act' || task.forceReadOnly || task.tabId === undefined) return 'combined';
     const d = classifyByRules(task.scope, task.instruction);
-    return d.source === 'rules' && d.complexity === 'simple' && d.taskClass === 'simple_interaction' && d.steps === 1 && !d.readOnly ? 'code' : 'combined';
+    // One sentence only: the rules read "Click X. Verify Y. Complete the task." as one click on a long name.
+    const single = d.source === 'rules' && d.complexity === 'simple' && d.taskClass === 'simple_interaction' && d.steps === 1 && !d.readOnly;
+    return single && sentences(task.instruction).length === 1 ? 'code' : 'combined';
   }
 
   /**

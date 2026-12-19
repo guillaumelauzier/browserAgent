@@ -122,7 +122,7 @@ describe('PERF-10 single-step simple task planned in code', () => {
     const r = await runTask({ instruction: 'Click the Privacy link', site: site(), decide: () => { throw new Error('the model must not be called'); } });
     expect(r.calls).toHaveLength(0);
     expect(r.task.complexity?.native?.outcome).toBe('executed');
-    expect(r.task.plan?.steps[0]?.native).toBeDefined();
+    expect((r.task.plan?.steps[0] as { native?: unknown } | undefined)?.native).toBeDefined();
   });
 
   it('Advanced (skipPlannerForSingleStep off) and a Balanced override off use the one combined call instead', async () => {
@@ -135,7 +135,8 @@ describe('PERF-10 single-step simple task planned in code', () => {
   });
 
   it('a multi-step or unclear instruction is never planned in code', async () => {
-    for (const instruction of [COMPLEX, 'Click the Save button if it is enabled', 'Make it nicer']) {
+    // The last one is classed simple by the PERF-11 rules (one click on a long name); PERF-10 also requires one sentence.
+    for (const instruction of [COMPLEX, 'Click the Save button if it is enabled', 'Make it nicer', 'Click the Save button exactly once. Verify that a message appears. Complete the task.']) {
       const r = await runTask({ instruction, site: site(TWO_SAVES), decide: model({ name: 'give_up', args: { reason: 'Synthetic.' } }), nativeRoutes: false });
       expect(r.calls[0]?.purpose, instruction).toBe('interpret_plan');
     }

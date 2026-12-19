@@ -48,6 +48,22 @@ let lastVisionImage = null;
 // Where the CANVAS scenario clicks, as fractions of the screenshot (set by the test).
 let canvasTarget = null;
 
+/** The mock planner's steps for a planning request (separate plan call or PERF-10 combined call). */
+function mockPlanSteps(last) {
+  // Live Test 05 (ADDREMOVE): the planner's wording for "click … exactly once, verify one Delete button, complete".
+  if (last.includes('ADDREMOVE')) {
+    return [
+      { id: 's1', kind: 'subgoal', description: 'Click the Add Element button exactly once' },
+      { id: 's2', kind: 'subgoal', description: 'Verify that one Delete button appears' },
+      { id: 's3', kind: 'subgoal', description: 'Complete the task' },
+    ];
+  }
+  // Live Test 04 (NAVTITLE): a two-step plan, navigate to the address the instruction gives, then read the title.
+  const nav = last.match(/NAVTITLE (https?:\/\/\S+)/);
+  if (nav) return [{ id: 's1', kind: 'subgoal', description: `Navigate to ${nav[1]}` }, { id: 's2', kind: 'subgoal', description: 'Retrieve the webpage title' }];
+  return [{ id: 's1', kind: 'subgoal', description: 'Work on the counter page' }];
+}
+
 function decide(body) {
   const tools = (body.tools ?? []).map((t) => t.function.name);
   const content = body.messages.at(-1)?.content ?? '';
@@ -60,22 +76,12 @@ function decide(body) {
     const instruction = last.match(/Instruction:\n(.*)/)?.[1]?.trim() ?? last;
     return toolReply('submit_task', { goal: instruction, inputs: {}, constraints: [], success_criteria: [] });
   }
-  if (tools.includes('submit_plan')) {
-    // Live Test 05 (ADDREMOVE): the planner's wording for "click … exactly once, verify one Delete button, complete".
-    if (last.includes('ADDREMOVE')) {
-      return toolReply('submit_plan', {
-        steps: [
-          { id: 's1', kind: 'subgoal', description: 'Click the Add Element button exactly once' },
-          { id: 's2', kind: 'subgoal', description: 'Verify that one Delete button appears' },
-          { id: 's3', kind: 'subgoal', description: 'Complete the task' },
-        ],
-      });
-    }
-    // Live Test 04 (NAVTITLE): a two-step plan, navigate to the address the instruction gives, then read the title.
-    const nav = last.match(/NAVTITLE (https?:\/\/\S+)/);
-    if (nav) return toolReply('submit_plan', { steps: [{ id: 's1', kind: 'subgoal', description: `Navigate to ${nav[1]}` }, { id: 's2', kind: 'subgoal', description: 'Retrieve the webpage title' }] });
-    return toolReply('submit_plan', { steps: [{ id: 's1', kind: 'subgoal', description: 'Work on the counter page' }] });
+  // PERF-10: one interpret-and-plan call: the mock interpreter's spec and the mock planner's steps together.
+  if (tools.includes('submit_task_and_plan')) {
+    const instruction = last.match(/Instruction:\n(.*)/)?.[1]?.trim() ?? last;
+    return toolReply('submit_task_and_plan', { goal: instruction, inputs: {}, constraints: [], success_criteria: [], steps: mockPlanSteps(last) });
   }
+  if (tools.includes('submit_plan')) return toolReply('submit_plan', { steps: mockPlanSteps(last) });
   if (!tools.length) return textReply('Mock summary: the task finished.');
   const goal = last.match(/^TASK GOAL: (.*)$/m)?.[1] ?? '';
   const history = last.split('RECENT HISTORY')[1]?.split('\n\n')[0] ?? '';
