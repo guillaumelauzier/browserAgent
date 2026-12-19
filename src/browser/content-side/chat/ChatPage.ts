@@ -101,6 +101,26 @@ export class ChatPage {
     return undefined;
   }
 
+  /**
+   * Deep-research status, read only. A visible "Start research" button counts
+   * as a plan waiting for approval even when the profile's markup changed;
+   * it is reported, never clicked.
+   */
+  private research(p: ChatProfile): ChatInspection['research'] {
+    const r = p.research;
+    const text = (el: Element) => collapse(el.textContent).slice(0, 500);
+    const plan = (r && this.first(r.plan)) ?? this.buttonNamed(/^start research$/i);
+    if (plan) {
+      const card = plan.closest('model-response, [data-testid="answer"], deep-research-confirmation-widget, section') ?? plan;
+      return { state: 'plan', text: text(card) };
+    }
+    const running = r && this.first(r.running);
+    if (running) return { state: 'running', text: text(running) };
+    const done = r && this.first(r.done);
+    if (done) return { state: 'done', text: text(done) };
+    return undefined;
+  }
+
   inspect(platform: ChatPlatform): ChatInspection {
     this.watch();
     const p = CHAT_PROFILES[platform];
@@ -127,6 +147,8 @@ export class ChatPage {
     };
     const b = this.blocker(p, !!composer);
     if (b) out.blocker = b;
+    const research = this.research(p);
+    if (research) out.research = research;
     return out;
   }
 
