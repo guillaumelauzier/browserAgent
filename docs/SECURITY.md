@@ -74,9 +74,10 @@ optional permission (M4).
     Limitations: word lists cannot cover every language or phrasing; a
     labelled control is judged by its label, not its icon; canvas-drawn
     controls have no DOM hints.
-  * LinkedIn (`linkedin.com` and subdomains): snapshots, text extraction and
-    element actions are blocked; table jobs and the CRM never navigate there
-    either (manual-only policy, see below).
+  * LinkedIn (`linkedin.com` and subdomains, and the `lnkd.in` shortener):
+    navigation, new tabs, snapshots, text extraction and element actions are
+    blocked; a page load that redirects there stops (manual-only policy, see
+    below).
 * **Approval**: sensitive actions wait for explicit Approve/Reject in the side
   panel (default timeout: 5 minutes → rejected). In every execution mode.
   Late answers count as timeouts, and an approved action is revalidated
@@ -333,10 +334,11 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
   profile/contact data, and the parts that work from data (table jobs, CRM)
   never open LinkedIn either: the owner opens the page with a plain link and
   types what they saw.
-  * Agent: all element actions, snapshots, text extraction, screenshots and
-    OCR on `linkedin.com` (and subdomains) are blocked in policy. The agent
-    can still navigate to a LinkedIn URL it is given and then pauses for the
-    user; removing that navigation is tracked as a follow-up.
+  * Agent and workflows: all element actions, snapshots, text extraction,
+    screenshots and OCR on `linkedin.com` (and subdomains) are blocked in
+    policy, and so are navigating there and opening it in a tab; the agent
+    gives the user the link instead (see
+    [below](#linkedin-navigation-is-refused-in-the-browser-layer)).
   * Table jobs (Data tab): any row whose page column or an input column is a
     LinkedIn link (`linkedin.com` or a subdomain, with or without `https://`)
     is handled manually. The job does **not** navigate, open, focus or script
@@ -355,6 +357,41 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
   plain link the owner clicks; the owner records what they saw and types the
   details. Writes to the owner's sheet are approval-gated, verified and
   audited without contact data.
+
+### LinkedIn navigation is refused in the browser layer
+
+Owner decision 2026-12-19: LinkedIn is manual-only everywhere, so the agent
+and workflows do not open it either. Manual-only domains: `linkedin.com` (and subdomains) and its
+link shortener `lnkd.in`; a look-alike such as `linkedin.com.example.test` is
+not one.
+
+* `navigate` and `openTab` to a manual-only address are refused by
+  [SecurityPolicy](../src/security/policy/SecurityPolicy.ts)
+  (`manualOnlyNavigationRefusal`) and by
+  [BrowserController](../src/browser/BrowserController.ts) before any tab is
+  looked up, opened or navigated, whoever asks: the agent's `navigate` and
+  `open_tab` tools, workflow navigate steps, table jobs and the Control page.
+  The result is `POLICY_BLOCKED`, not retryable, and ends with
+  "Open this page yourself: <link>" so the agent hands the link to the owner.
+  The agent's security rules and tool descriptions say the same
+  ([prompts.ts](../src/agent/prompts.ts)).
+* Redirects: a page load (`navigate`, `openTab`, `back`, `forward`,
+  `reload`) that ends on a manual-only site (for example through `lnkd.in` or
+  another shortener) is reported as `POLICY_BLOCKED` with the link; nothing of
+  the page is returned (not even its title or, for a new tab, its id), and
+  every later read or interaction on that tab is blocked by the policy above.
+  The tab is left where it is for the owner.
+* Research source checks never open a LinkedIn citation, and do not read a
+  cited page that redirected there
+  ([SourceVerifier](../src/research/SourceVerifier.ts)).
+* Not covered: a click on an ordinary page that leads to LinkedIn is not
+  stopped at the click, but the agent cannot read or act on the resulting
+  page.
+
+Tests (fake tabs and navigation APIs, not a live browser):
+[linkedin-manual-navigation](../tests/integration/linkedin-manual-navigation.test.ts),
+[security-policy](../tests/unit/security-policy.test.ts),
+[research-source-verifier](../tests/integration/research-source-verifier.test.ts).
 
 ## Reporting
 

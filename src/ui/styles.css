@@ -377,5 +377,12 @@ details > summary { cursor: pointer; }
 .wf-field-problems { margin: 0; padding-left: 16px; }
 .provider-status { display: grid; gap: 4px; margin-bottom: 8px; }
 
+/* Google setup wizard and diagnostics (#76) */
+.wizard-steps { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-wrap: wrap; gap: 4px; }
+.wizard-steps .btn.active { font-weight: 600; text-decoration: underline; }
+.wizard-steps li[data-state='locked'] { opacity: 0.55; }
+.diagnostics-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 10px; }
+.diagnostics-list li { display: flex; flex-direction: column; gap: 2px; }
+
 /* Private-data export confirmation (#44). */
 .export-warning { border: 1px solid var(--warning); background: var(--warning-soft); border-radius: 6px; padding: 8px; }

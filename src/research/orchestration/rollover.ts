@@ -78,9 +78,60 @@ export interface RolloverIntent {
   handoff?: { text: string; fingerprint: string };
   verifyAttempts: number;
   error?: string;
+  /** Automatic replacement after one owner approval (#31, owner decision 2026-12-19); absent for a manual rollover. */
+  auto?: AutoRolloverRecord;
   log: { at: number; state: RolloverState; note?: string }[];
   createdAt: number;
   updatedAt: number;
+}
+
+/**
+ * Steps of an automatic replacement, each persisted before the next begins
+ * (write-ahead where a browser action follows):
+ *
+ *   approved   the owner approved this rollover once; nothing done yet
+ *   opening    a background tab on the ChatGPT new-chat page is being opened
+ *   opened     the tab is open; the page is not checked yet
+ *   checked    signed in, no blocker, an empty new chat; the handoff is fixed
+ *   sending    the handoff is being typed and submitted (attempt `sendAttempts`)
+ *   sent       the page showed the message; waiting for the /c/ address
+ *   unclear    the send could not be confirmed: never retyped, held for the owner
+ *              (the page is still read for the handoff's marker)
+ *   captured   the successor URL is captured and the handoff recorded as sent;
+ *              waiting for the coordinator_ready reply
+ *   held       stopped for the owner; the manual steps continue the rollover
+ *   done       the rollover was activated or rolled back
+ */
+export type AutoRolloverStep = 'approved' | 'opening' | 'opened' | 'checked' | 'sending' | 'sent' | 'unclear' | 'captured' | 'held' | 'done';
+
+export interface AutoRolloverRecord {
+  /** The owner's single approval, bound to this loop and this rollover intent. */
+  approval: { at: number; loopId: string; rolloverId: string };
+  step: AutoRolloverStep;
+  /** The ChatGPT new-chat page opened for the successor (same origin as the old coordinator). */
+  newChatUrl: string;
+  tabId?: number;
+  /** The rendered master prompt part of the handoff, fixed at `checked`; local only. */
+  master?: string;
+  /** Fingerprint of the exact handoff text typed (master prompt + recovery handoff). */
+  fingerprint?: string;
+  /** Typing attempts; at most two, and the second only after a definitive "not sent". */
+  sendAttempts: number;
+  sentAt?: number;
+  /** Message counts before the handoff was typed, so the reply is recognised. */
+  baseline?: { userCount: number; assistantCount: number };
+  /** Reply completion tracking (adapter `CompletionPoll`). */
+  poll?: { hash: string; since: number; length: number };
+  /** Why the automatic flow stopped (held or rolled back). */
+  stopped?: string;
+}
+
+/** Steps after which the automatic flow takes no further browser action. */
+export const AUTO_INACTIVE: readonly AutoRolloverStep[] = ['held', 'done'];
+
+/** The exact text typed into the successor: the rendered master prompt plus the recovery handoff. */
+export function composeHandoff(renderedMasterPrompt: string, i: Pick<RolloverIntent, 'projectId' | 'oldGeneration' | 'pending' | 'waves' | 'nonce' | 'marker'>): string {
+  return `${renderedMasterPrompt.trim()}\n\n${recoveryHandoff(i)}`;
 }
 
 export class RolloverError extends Error {
@@ -223,11 +274,11 @@ export class RolloverManager {
     return i;
   }
 
-  private async save(i: RolloverIntent, state: RolloverState, note?: string): Promise<RolloverIntent> {
+  private async save(i: RolloverIntent, state: RolloverState, note?: string | null): Promise<RolloverIntent> {
     const now = this.d.now();
     i.state = state;
     i.updatedAt = now;
-    i.log.push({ at: now, state, ...(note && { note: note.slice(0, 300) }) });
+    if (note !== null) i.log.push({ at: now, state, ...(note && { note: note.slice(0, 300) }) });
     if (i.log.length > 100) i.log.splice(0, i.log.length - 100);
     await this.d.intents.put(i);
     return i;
@@ -301,7 +352,7 @@ export class RolloverManager {
   async prepareHandoff(id: string, renderedMasterPrompt: string): Promise<RolloverIntent> {
     const i = await this.load(id);
     this.expect(i, 'conversation_captured');
-    const text = `${renderedMasterPrompt.trim()}\n\n${recoveryHandoff(i)}`;
+    const text = composeHandoff(renderedMasterPrompt, i);
     if (text.length > MAX_HANDOFF_CHARS) throw new RolloverError(`The handoff is longer than ${MAX_HANDOFF_CHARS} characters.`);
     i.handoff = { text, fingerprint: promptFingerprint(text) };
     return this.save(i, 'handoff_prepared');
@@ -358,6 +409,18 @@ export class RolloverManager {
       throw e;
     }
     return this.save(i, 'activated');
+  }
+
+  /**
+   * Records the automatic replacement's progress on the intent, in its current
+   * state (a persisted transition of its own). Refused for another rollover.
+   * `note: null` records it without a log line (reply polling).
+   */
+  async setAuto(id: string, auto: AutoRolloverRecord, note?: string | null): Promise<RolloverIntent> {
+    const i = await this.load(id);
+    if (auto.approval.rolloverId !== id) throw new RolloverError('The automatic replacement was approved for another rollover.');
+    i.auto = structuredClone(auto);
+    return this.save(i, i.state, note === undefined ? `auto: ${auto.step}` : note);
   }
 
   /** Abandons the rollover; the old generation stays active and dispatch resumes. */

@@ -3,7 +3,7 @@ import type { ContentPort } from '../browser/content-bridge/ContentBridge';
 import type { NavigationPort } from '../browser/navigation/NavigationController';
 import type { TabsPort } from '../browser/tabs/TabManager';
 import type { ApprovalManager, ApprovalOutcome } from '../security/approval/ApprovalManager';
-import { checkDomain } from '../security/policy/SecurityPolicy';
+import { checkDomain, isManualOnlyDomain } from '../security/policy/SecurityPolicy';
 import type { DomainPolicySettings } from '../shared/types/settings';
 import { AgentError } from '../shared/types/results';
 import { newId } from '../shared/util/id';
@@ -152,6 +152,11 @@ export class SourceVerifier {
         run.results.push({ ...base, outcome: 'blocked', detail: 'Refused by the source address policy.' });
         continue;
       }
+      if (isManualOnlyDomain(checked.url)) {
+        // LinkedIn is manual-only: never opened or read, not even to check a citation.
+        run.results.push({ ...base, outcome: 'blocked', detail: 'Manual-only site (LinkedIn): not opened. Open the source yourself to check it.' });
+        continue;
+      }
       const site = checkDomain(checked.url, domainPolicy);
       if (!site.allowed) {
         run.results.push({ ...base, outcome: 'blocked', detail: site.reason });
@@ -233,6 +238,7 @@ export class SourceVerifier {
     const refuse = (finalUrl: string): string | undefined => {
       const c = checkSourceUrl(finalUrl, policy);
       if (!c.ok) return 'The page redirected to an address the source policy refuses.';
+      if (isManualOnlyDomain(c.url)) return 'The page redirected to a manual-only site (LinkedIn), which is not read.';
       const host = new URL(c.url).hostname;
       return sameSite(host, q.host) ? undefined : `The page redirected to another site (${host}), which was not approved.`;
     };

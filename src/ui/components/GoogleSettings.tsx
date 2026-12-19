@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { GoogleAuthStatus } from '../../integrations/google-sheets/GoogleAuth';
 import { request } from '../api/client';
+import { useBackground } from '../hooks/useBackground';
 import { Button, Card, Field, Input } from './primitives';
 
 /** Google sign-in setup: built-in Chrome client, or a user-supplied OAuth web client ID. */
 export function GoogleSettings() {
+  const { setPage } = useBackground();
   const [st, setSt] = useState<GoogleAuthStatus | null>(null);
   const [clientId, setClientId] = useState('');
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
@@ -29,7 +31,14 @@ export function GoogleSettings() {
   };
 
   return (
-    <Card title="Google account">
+    <Card
+      title="Google account"
+      actions={
+        <Button size="sm" variant={st.connected ? 'ghost' : 'primary'} onClick={() => setPage('googleSetup')}>
+          Connect Google (step by step)
+        </Button>
+      }
+    >
       {st.method === 'chrome' && <div className="small">This build signs in with Chrome’s Google account integration. Connect from the Data tab.</div>}
       {st.method === 'test' && <div className="small">Test build: a mock Google API is used.</div>}
       {st.method !== 'chrome' && st.method !== 'test' && (

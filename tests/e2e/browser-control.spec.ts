@@ -153,6 +153,28 @@ test.describe('browser control (real extension, real Chromium)', () => {
     await expect(page.locator('#count')).toHaveText('0');
   });
 
+  test('LinkedIn is manual-only: navigate and openTab are refused with the link, no tab opened, no request sent', async ({ context, exec, openFixture }) => {
+    // Any request to a manual-only host would be recorded here (and never reach the network).
+    const requests: string[] = [];
+    await context.route(/linkedin\.com|lnkd\.in/i, (route) => {
+      requests.push(route.request().url());
+      return route.abort();
+    });
+    const { page, tabId } = await openFixture('/index.html');
+    const before = context.pages().length;
+    for (const initiator of ['agent', 'user'] as const) {
+      for (const url of ['https://www.linkedin.com/in/synthetic-example', 'lnkd.in/example0000']) {
+        for (const r of [await exec({ type: 'navigate', tabId, url }, initiator), await exec({ type: 'openTab', url }, initiator)]) {
+          expect(r).toMatchObject({ success: false, error: { code: 'POLICY_BLOCKED', retryable: false } });
+          expect(r.error!.message).toContain('Open this page yourself: https://');
+        }
+      }
+    }
+    expect(page.url()).toContain('/index.html');
+    expect(context.pages()).toHaveLength(before);
+    expect(requests).toEqual([]);
+  });
+
   test('tabs: open, list, switch, close; audit log records actions without typed text', async ({ exec, send }) => {
     const opened = await exec({ type: 'openTab', url: `${FIXTURE}/contact.html` });
     expect(opened).toMatchObject({ success: true, verification: { status: 'verified' } });
