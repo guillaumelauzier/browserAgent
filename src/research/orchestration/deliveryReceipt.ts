@@ -88,6 +88,20 @@ export interface DeliveryReceipt {
   method: 'drive_api' | 'user_attested';
   /** `checked` when the text was read and matched; `metadata_only` otherwise. */
   content: 'checked' | 'metadata_only';
+  /**
+   * Additive (#8): fingerprint of the normalised text (whitespace and case
+   * folded, `normalizedTextFingerprint`), for duplicate-content detection
+   * across assignments. Absent for metadata-only receipts.
+   */
+  textFingerprint?: string;
+  /** Additive (#8): when the assignment was sent. A drive_api receipt whose revision predates it is stale. */
+  dispatchedAt?: number;
+  /**
+   * Additive (#8): whether the text names the assignment's marker. Receipts
+   * made here only exist when it does (content mode); receipts of legacy
+   * two-agent loops record what the legacy verifier saw.
+   */
+  markerFound?: boolean;
 }
 
 export interface FolderBaseline {
@@ -169,6 +183,21 @@ export function revisionKey(f: Pick<DriveFileMeta, 'version' | 'headRevisionId' 
 export async function fingerprint(text: string): Promise<string> {
   const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
   return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/**
+ * Non-reversible fingerprint of a document's normalised text (whitespace
+ * collapsed, case folded): FNV-1a plus length, `fnv1a:<hex>:<chars>`. Used
+ * only to detect two assignments delivering the same text (#8); the
+ * SHA-256 `fingerprint` of the raw text stays the re-check fingerprint.
+ * Same format as the legacy loop's receipts (#100), so stored history and
+ * new receipts compare equal.
+ */
+export function normalizedTextFingerprint(text: string): string {
+  const s = text.replace(/\s+/g, ' ').trim().toLowerCase();
+  let h = 0x811c9dc5;
+  for (let i = 0; i < s.length; i++) h = Math.imul(h ^ s.charCodeAt(i), 0x01000193) >>> 0;
+  return `fnv1a:${h.toString(16).padStart(8, '0')}:${s.length}`;
 }
 
 const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -352,7 +381,7 @@ async function judgeContent(port: DriveReadPort, j: Extract<Judged, { ok: true }
     verifiedAt: now,
     method: 'drive_api' as const,
   };
-  if (input.checkContent === false) return { ok: true, receipt: { ...base, sectionsFound: [], evidenceIdsFound: [], content: 'metadata_only' } };
+  if (input.checkContent === false) return { ok: true, receipt: { ...base, sectionsFound: [], evidenceIdsFound: [], content: 'metadata_only', dispatchedAt: input.dispatchedAt } };
 
   const reject = (reason: RejectReason, message: string) => ({ ok: false as const, check: { status: 'rejected' as const, reason, message, fileId: f.id } });
   let text: string;
@@ -383,7 +412,10 @@ async function judgeContent(port: DriveReadPort, j: Extract<Judged, { ok: true }
   if (revisionKey(after) !== base.revisionKey || after.trashed || after.parents?.[0] !== base.parentId) {
     return { ok: false, check: { status: 'missing', reason: 'changing', message: `${label} changed while it was being checked; check again shortly.` } };
   }
-  return { ok: true, receipt: { ...base, contentFingerprint: await fingerprint(text), contentChars: chars, sectionsFound, evidenceIdsFound, content: 'checked' } };
+  return {
+    ok: true,
+    receipt: { ...base, contentFingerprint: await fingerprint(text), textFingerprint: normalizedTextFingerprint(text), contentChars: chars, sectionsFound, evidenceIdsFound, content: 'checked', dispatchedAt: input.dispatchedAt, markerFound: true },
+  };
 }
 
 /**
@@ -517,4 +549,191 @@ export async function recheckReceipt(
   }
   if ((await fingerprint(text)) !== receipt.contentFingerprint) return { status: 'changed', message: `${label}'s content changed after it was verified.` };
   return { status: 'valid', notes: [inLibrary ? `${label} is now in a library folder with identical content.` : `${label} has a new revision with identical content.`] };
+}
+
+/* ------------------------------------------------------------------ */
+/* Wave delivery gate (#8)                                             */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Why a wave's deliveries do not let "Next" through. Ported from the legacy
+ * loop's delivery gate (#100) so researcher pools and legacy two-agent loops
+ * (run as an implicit pool of two) share one model.
+ */
+export type WaveGapReason =
+  /** A required researcher of the frozen roster has no assignment in the wave. */
+  | 'roster_unassigned'
+  /** An assignment the wave was dispatched with is no longer in the history. */
+  | 'assignment_missing'
+  /** An assignment of the wave that is not among the ones it was dispatched with. */
+  | 'unrostered_assignment'
+  | 'missing_receipt'
+  /** The receipt names another project, wave, assignment, researcher or file. */
+  | 'mismatched_receipt'
+  /** The document's revision predates the assignment. */
+  | 'stale_receipt'
+  | 'wrong_folder'
+  /** The same Drive file proves another assignment (this project or another). */
+  | 'duplicate_file'
+  /** Another assignment's document has the same normalised text. */
+  | 'duplicate_content'
+  | 'not_independent'
+  | 'content_unchecked'
+  | 'marker_missing';
+
+export interface WaveGap {
+  reason: WaveGapReason;
+  assignmentId?: string;
+  agentId?: string;
+  message: string;
+}
+
+export interface WaveAssignmentState {
+  assignmentId: string;
+  agentId: string;
+  /** Owner-facing name ("Gemini (RS-1)"); defaults to the assignment ID. */
+  label?: string;
+  /** Required work must have a receipt; optional work may be missing (it then has no receipt). */
+  required: boolean;
+  /** The folder the assignment named. */
+  driveFolderId: string;
+  /** When it was sent (stale check for receipts without `dispatchedAt`). */
+  dispatchedAt?: number;
+  /** The file the engine recorded as verified, which the receipt must name. */
+  recordedFileId?: string;
+  receipt?: DeliveryReceipt;
+}
+
+export interface WaveDeliveryPolicy {
+  /** Only Drive API receipts count (owner-attested ones block). */
+  requireIndependent?: boolean;
+  /** Receipts must come from a content check. */
+  requireContent?: boolean;
+  /** The text must name the assignment's marker. */
+  requireMarker?: boolean;
+}
+
+export interface WaveDeliveryInput {
+  projectId: string;
+  waveId: string;
+  /** Required researchers of the frozen roster (`snapshotRoster`). */
+  roster: { agents: readonly Pick<RosterEntryLike, 'agentId' | 'required'>[] };
+  /** Assignments the wave was dispatched with, frozen then; absent for waves recorded before it was kept. */
+  frozenAssignmentIds?: readonly string[];
+  /** Every assignment of the wave as stored now. */
+  assignments: readonly WaveAssignmentState[];
+  /** Files and text fingerprints proving other assignments of the same project (earlier waves included). */
+  projectDeliveries?: readonly { assignmentId: string; fileId: string; textFingerprint?: string; label?: string }[];
+  /** File IDs proving assignments in other projects. */
+  otherClaimedFiles?: readonly string[];
+  policy?: WaveDeliveryPolicy;
+}
+
+interface RosterEntryLike {
+  agentId: string;
+  required: boolean;
+}
+
+export interface WaveDeliveryResult {
+  ok: boolean;
+  /** Receipts that passed, in input order. */
+  receipts: DeliveryReceipt[];
+  gaps: WaveGap[];
+}
+
+const sameId = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+
+/**
+ * Pure check of one wave's deliveries before "Next": every required
+ * researcher got work, every assignment the wave was dispatched with is still
+ * there and nothing was added, and every required assignment has a receipt
+ * that is bound to it, current, in its authorized folder, unique by file and
+ * by text, and as independent as the policy demands. Optional assignments
+ * without a receipt are not gaps; a receipt they do have is checked.
+ */
+export function evaluateWaveDeliveries(input: WaveDeliveryInput): WaveDeliveryResult {
+  const gaps: WaveGap[] = [];
+  const receipts: DeliveryReceipt[] = [];
+  const p = input.policy ?? {};
+  const byId = new Map(input.assignments.map((a) => [a.assignmentId.toLowerCase(), a]));
+  const name = (a: WaveAssignmentState) => a.label ?? a.assignmentId;
+
+  for (const r of input.roster.agents) {
+    if (r.required && !input.assignments.some((a) => sameId(a.agentId, r.agentId))) gaps.push({ reason: 'roster_unassigned', agentId: r.agentId, message: `Researcher ${r.agentId} is required in this wave but was given no assignment.` });
+  }
+  if (input.frozenAssignmentIds) {
+    const frozen = new Set(input.frozenAssignmentIds.map((x) => x.toLowerCase()));
+    for (const a of input.assignments) {
+      if (!frozen.has(a.assignmentId.toLowerCase())) gaps.push({ reason: 'unrostered_assignment', assignmentId: a.assignmentId, agentId: a.agentId, message: `${name(a)} was added after the wave was dispatched.` });
+    }
+    for (const id of input.frozenAssignmentIds) {
+      if (!byId.has(id.toLowerCase())) gaps.push({ reason: 'assignment_missing', assignmentId: id, message: `Assignment ${id} of this wave is missing from the project history.` });
+    }
+  }
+
+  const others = new Set(input.otherClaimedFiles ?? []);
+  const project = input.projectDeliveries ?? [];
+  for (const a of input.assignments) {
+    const gap = (reason: WaveGapReason, detail: string) => gaps.push({ reason, assignmentId: a.assignmentId, agentId: a.agentId, message: `${name(a)}: ${detail}` });
+    const r = a.receipt;
+    if (!r) {
+      if (a.required) gap('missing_receipt', 'no verified delivery receipt.');
+      continue;
+    }
+    if (r.projectId !== input.projectId || r.waveId !== input.waveId || !sameId(r.assignmentId, a.assignmentId) || r.agentId !== a.agentId) {
+      gap('mismatched_receipt', 'the receipt was issued for a different project, wave, assignment or researcher.');
+      continue;
+    }
+    if (a.recordedFileId !== undefined && a.recordedFileId !== r.fileId) {
+      gap('mismatched_receipt', 'the receipt names a different document than the one recorded.');
+      continue;
+    }
+    const inFolder = r.authorizedFolderId === a.driveFolderId && (r.method !== 'drive_api' || r.ancestry.at(-1) === r.authorizedFolderId);
+    if (!inFolder) {
+      gap('wrong_folder', 'the document is not in the authorized Drive folder.');
+      continue;
+    }
+    if (r.method === 'drive_api') {
+      const t = Date.parse(r.revision.modifiedTime);
+      const sent = r.dispatchedAt ?? a.dispatchedAt;
+      if (!Number.isFinite(t) || (sent !== undefined && t < sent - RECEIPT_LIMITS.clockSkewMs)) {
+        gap('stale_receipt', 'the document was last changed before the assignment was sent.');
+        continue;
+      }
+    }
+    const dupFile = project.find((x) => !sameId(x.assignmentId, a.assignmentId) && x.fileId === r.fileId) ?? input.assignments.find((x) => x !== a && (x.receipt?.fileId === r.fileId || x.recordedFileId === r.fileId));
+    if (dupFile || others.has(r.fileId)) {
+      const who = dupFile ? (dupFile.label ?? dupFile.assignmentId) : 'an assignment in another project';
+      gap('duplicate_file', `the same document already proves ${who}.`);
+      continue;
+    }
+    if (r.textFingerprint) {
+      const dupText = project.find((x) => !sameId(x.assignmentId, a.assignmentId) && x.textFingerprint === r.textFingerprint) ?? input.assignments.find((x) => x !== a && x.receipt?.textFingerprint === r.textFingerprint);
+      if (dupText) {
+        gap('duplicate_content', `the document's text is identical to ${dupText.label ?? dupText.assignmentId}'s.`);
+        continue;
+      }
+    }
+    if (p.requireIndependent && r.method !== 'drive_api') {
+      gap('not_independent', 'the document was confirmed by you, not checked by the extension; this project requires independent verification.');
+      continue;
+    }
+    if (p.requireContent && r.content !== 'checked') {
+      gap('content_unchecked', 'the document text was not checked; this project requires content verification.');
+      continue;
+    }
+    if (p.requireMarker && !(r.content === 'checked' && (r.markerFound ?? true))) {
+      gap('marker_missing', `the document text does not name ${r.marker}.`);
+      continue;
+    }
+    receipts.push(r);
+  }
+  return { ok: gaps.length === 0, receipts, gaps };
+}
+
+/** What the owner sees while the wave's deliveries hold "Next". */
+export function waveGateMessage(gaps: readonly Pick<WaveGap, 'message'>[]): string {
+  const shown = gaps.slice(0, 5).map((g) => g.message);
+  const more = gaps.length > shown.length ? ` (+${gaps.length - shown.length} more)` : '';
+  return `"Next" was not sent: the last wave's deliveries are not proven. ${shown.join(' ')}${more}`;
 }
