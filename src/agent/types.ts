@@ -312,6 +312,8 @@ export interface TaskRecord {
   fastPath?: { intent: import('./readOnly').FastPathIntent; needsModel: boolean };
   /** Plans revised automatically after a step could not be completed (bounded, #144). */
   replans?: number;
+  /** Set by code for a helper of a read-only coordinator: the task stays read-only whatever its interpretation (#144). */
+  forceReadOnly?: boolean;
 }
 
 /**
