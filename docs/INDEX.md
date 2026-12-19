@@ -10,6 +10,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 |---|---|---|---|
 | [PRIVACY.md](../PRIVACY.md) | All | Policy; release requirements not yet certified | Repository owner |
 | [Research loop security and privacy](RESEARCH-LOOP-SECURITY.md) | Developers, reviewers | Implemented (fixtures); known gaps listed | Repository owner |
+| [CRM enrichment and ICP segmentation](CRM.md) | Owner, developers, reviewers | Implemented (fake/mock Sheets fixtures); LinkedIn manual-only; not live-certified | Repository owner |
 
 ## Governance and contribution
 

@@ -9,7 +9,7 @@
 
 import type { OpsView } from './opsView';
 import type { DeliveryReportV2 } from '../orchestration/assignmentProtocol';
-import type { DeliveryReceipt, FolderBaseline } from '../orchestration/deliveryReceipt';
+import type { DeliveryReceipt as PoolReceipt, FolderBaseline } from '../orchestration/deliveryReceipt';
 import type { RegisterRow } from '../orchestration/registerGate';
 import type { RosterSnapshot } from '../orchestration/registry';
 
@@ -60,6 +60,8 @@ export interface LoopConfig {
   researchTimeoutMs: number;
   /** How long the coordinator may take to answer. */
   coordinatorTimeoutMs: number;
+  /** Delivery receipt and register reconciliation gate for "Next" (#8, #37, #38; see ./deliveryGate.ts). Absent: default receipt checks, no register. */
+  deliveryGate?: DeliveryGateSettings;
 }
 
 export type LoopStatus = 'draft' | 'running' | 'paused' | 'awaiting_user' | 'completed' | 'stopped' | 'failed';
@@ -283,6 +285,10 @@ export interface LoopRound {
   wave?: LoopWave;
   startedAt: number;
   finishedAt?: number;
+  /** Required roster frozen when the wave was dispatched (#8). Rounds from before #8 have none. */
+  roster?: WaveRoster;
+  /** Last master register reconciliation of this wave (#38), when a register is configured. */
+  reconciliation?: RegisterReconciliationRecord;
 }
 
 export interface LoopWave {
@@ -350,6 +356,12 @@ export interface VerifiedArtifact {
   content: 'checked' | 'metadata_only' | 'not_checked';
   contentChars?: number;
   verifiedAt: number;
+  /** Parent folder ids Drive reported for the file when it was verified (#37). */
+  parents?: string[];
+  /** With content checks: non-reversible fingerprint of the normalised text (duplicate detection, #37). */
+  contentFingerprint?: string;
+  /** With content checks: whether the text names the assignment's research id. */
+  markerFound?: boolean;
 }
 
 export interface LoopAssignment {
@@ -374,6 +386,8 @@ export interface LoopAssignment {
   turnIds: string[];
   report?: PublicationReport;
   artifact?: VerifiedArtifact;
+  /** Delivery receipt issued from the verified artifact (#37, see ./deliveryGate.ts). Legacy loops only. */
+  receipt?: DeliveryReceipt;
   /** Linked projects: the v2 assignment, its conversation lease and its receipt. */
   v2?: LoopAssignmentV2;
   /** Drive checks made so far and when the next one is due. */
@@ -401,7 +415,7 @@ export interface LoopAssignmentV2 {
   /** Held while the conversation is ours; the token is checked right before every send. */
   lease?: { fencingToken: number; expiresAt: number };
   report?: DeliveryReportV2;
-  receipt?: DeliveryReceipt;
+  receipt?: PoolReceipt;
   /** Lease released and scheduler slot freed. */
   finished?: boolean;
 }
@@ -453,6 +467,8 @@ export interface LoopConfigInput {
   researchTimeoutMinutes?: number;
   coordinatorTimeoutMinutes?: number;
   autoContinue?: boolean;
+  /** Delivery gate policy (#8); validated by `buildConfig`. */
+  deliveryGate?: DeliveryGateSettings;
 }
 
 /** Owner commands from the operations panel (#40). */
@@ -474,4 +490,80 @@ export interface LoopCommandAck {
   before: LoopStatus;
   after: LoopStatus;
   project: LoopProject;
+}
+
+/* ------------------------------------------------------------------ */
+/* Delivery receipts, frozen rosters and register reconciliation (#8)  */
+/* ------------------------------------------------------------------ */
+
+/** Master register (#38): a Google Sheet range the coordinator keeps, read-only for the extension. */
+export interface RegisterSettings {
+  spreadsheetId: string;
+  /** A1 range including the header row, e.g. `Register!A1:H`. */
+  range: string;
+}
+
+export interface DeliveryGateSettings {
+  /** Agents that must receive (and deliver) at least one assignment in every wave. Absent: the agents the wave was dispatched to. */
+  requiredAgents?: LoopAgent[];
+  /** Only Drive API receipts count: user-attested documents block "Next". */
+  requireIndependent?: boolean;
+  /** Receipts must come from a content check (verification mode `content`). */
+  requireContent?: boolean;
+  /** With content checks: the document text must name the research id. */
+  requireContentMarker?: boolean;
+  /** Before "Next", a document changed since its receipt blocks (the receipt pins the revision). */
+  pinRevision?: boolean;
+  /** When set, "Next" also waits until every receipt is recorded in this register. */
+  register?: RegisterSettings;
+}
+
+/** The wave's required roster, frozen at dispatch: later config changes do not alter it. */
+export interface WaveRoster {
+  version: 1;
+  frozenAt: number;
+  /** Agents that must deliver in this wave. */
+  agents: LoopAgent[];
+  /** Every assignment the wave was dispatched with (all are required). */
+  assignmentIds: string[];
+}
+
+/**
+ * Independently verified delivery of one assignment (#37): binds project,
+ * wave, assignment and agent to the Drive file, folder and revision the
+ * extension itself observed. Agent claims never become receipts.
+ */
+export interface DeliveryReceipt {
+  version: 1;
+  projectId: string;
+  roundId: string;
+  assignmentId: string;
+  agent: LoopAgent;
+  researchId: string;
+  round: number;
+  fileId: string;
+  /** The authorised folder the assignment named. */
+  folderId: string;
+  /** Whether Drive listed the file in that folder: undefined when not observed (user attestation). */
+  inFolder?: boolean;
+  /** Drive's modifiedTime at verification: the baseline revision. */
+  revision: string;
+  /** The prompt's submission time: a revision before it is stale. */
+  notBefore: number;
+  method: VerifiedArtifact['method'];
+  content: VerifiedArtifact['content'];
+  contentChars?: number;
+  contentFingerprint?: string;
+  markerFound?: boolean;
+  issuedAt: number;
+}
+
+export interface RegisterReconciliationRecord {
+  at: number;
+  ok: boolean;
+  /** Data rows read (header excluded). */
+  rows: number;
+  /** Receipts checked against the register (this wave and every earlier wave). */
+  checked: number;
+  problems: string[];
 }

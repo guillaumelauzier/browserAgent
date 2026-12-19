@@ -75,6 +75,14 @@ export async function routeResearch(req: ResearchRequest, d: ResearchDeps): Prom
       return d.orchestrator.cancel(req.id);
     case 'researchAssignmentRelayText':
       return d.orchestrator.relayText(req.id);
+    case 'researchProjectsSearch':
+      return d.projects.search({ ...(req.query !== undefined && { query: req.query }), includeArchived: req.includeArchived === true, ...(req.limit !== undefined && { limit: req.limit }) });
+    case 'researchProjectArchive':
+      return req.archived ? d.projects.archive(req.id) : d.projects.unarchive(req.id);
+    case 'researchSourcesList':
+      return d.projects.sources(req.projectId);
+    case 'researchSourceVerify':
+      return d.projects.verifySource(req.projectId, req.evidenceId, { state: req.state, ...(req.note !== undefined && { note: req.note }) });
   }
 }
 

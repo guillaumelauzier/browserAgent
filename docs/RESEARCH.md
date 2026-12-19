@@ -644,3 +644,94 @@ budget is measured in characters, not tokens, and is not applied to manual
 relays (the platform's own chat holds the context there); no automatic
 summarising (only ever with a visible notice, if added); `chrome.alarms` is
 not used for the wake-up.
+
+## 17. Hardening (#7): source provenance, project search and archive
+
+**Module paths and contracts.**
+
+* `src/research/sources.ts`: the source URL policy (`checkSourceUrl`,
+  `isPrivateHost`), evidence derivation (`deriveEvidence`), stable IDs
+  (`sourceEvidenceId`), effective state (`sourceState`, `groupSources`).
+* `src/research/types.ts`: `SourceEvidence`, `SourceVerification`,
+  `SourceRejection`; optional `ResearchResponse.sources`,
+  `ResearchResponse.rejectedSources` and `ResearchProject.archivedAt`
+  (additive; older records stay valid and need no migration).
+* `src/research/ResearchProjects.ts`: `search`, `archive`, `unarchive`,
+  `sources`, `verifySource`.
+* Routes `researchProjectsSearch`, `researchProjectArchive`,
+  `researchSourcesList`, `researchSourceVerify`; UI `SourcesPanel`, the
+  search box and "Show archived" on the Research page, and Archive/Unarchive
+  on finished projects.
+
+**Source URL policy.** Every platform citation and every link in a
+completed research answer is checked before it is stored or shown:
+
+* only `http:` and `https:`; no user name or password in the URL;
+* no loopback, private-network, CGNAT, link-local, multicast or
+  local-only hosts (`localhost`, single-label names, `.local`, `.internal`,
+  `.lan`, `.corp`, `.home.arpa`…, IPv4 in any notation the URL parser
+  normalises, IPv6 `::1`, `fc00::/7`, `fe80::/10`, IPv4-mapped). A
+  `ResearchProjects` option (`sourcePolicy.allowPrivateHosts`) allows them;
+  the extension does not set it;
+* at most 2,048 characters.
+
+The canonical URL drops the fragment and click-tracking parameters
+(`utm_*`, `fbclid`, `gclid`…), and lower-cases the host. Refused links are
+counted by reason on the answer (`rejectedSources`) but never stored, linked
+or opened. The answer text itself is never changed. The report's source list
+applies the same policy.
+
+**Evidence record.** The first time a project's sources are read, each
+completed research answer gets `sources`: one `SourceEvidence` per canonical
+URL with
+
+* `evidenceId`: `src-` + 16 hex, stable per project and canonical URL (a
+  non-cryptographic hash; an identifier, not a security boundary);
+* `canonicalUrl`, `fromPlatform` (citation vs. mentioned in text);
+* `retrievedAt`: when the answer carrying it was received;
+* `fingerprint`: SHA-256 of canonical URL, answer ID and the SHA-256 of the
+  answer text;
+* `verification`: `unverified` until the user decides.
+
+Evidence is written once per answer; answers are otherwise never rewritten.
+Coordinator turns, cut-off and failed answers are not evidence.
+
+**Verification and staleness.** Nothing is fetched. A source is `verified`
+or `disputed` only when the user says so (Mark checked / Dispute / Clear on
+the Sources card). The verdict stores the time and the source's aggregate
+fingerprint (SHA-256 over the sorted per-answer fingerprints). The effective
+state is **stale** ("Check again") when:
+
+* the verdict is older than 30 days (`SOURCE_MAX_AGE_MS`, configurable), or
+* a newer answer cites the source after the verdict, or
+* the aggregate fingerprint no longer matches the one the verdict was made
+  against.
+
+The report's source lines carry the evidence ID and state:
+`1. <url> — returned by Gemini · src-… · unverified`.
+
+**Search and archive.** Search matches every word of the query against the
+title, question and session names (case-insensitive, newest first, at most
+200 characters). Only completed, stopped or failed projects can be archived,
+so the orchestrator never writes an archived project. Archiving sets
+`archivedAt` and hides the project from the default list and search unless
+"Show archived" is on. It deletes nothing: runs, assignments, answers,
+evidence, reports and publications stay as they were and remain readable,
+downloadable and publishable. Delete remains a separate, confirmed action.
+
+**Drive size and failed publication.** Reports over the 5 MB multipart
+limit (counted in UTF-8 bytes) are refused before sign-in, with a pointer to
+the Markdown download; nothing is split or uploaded automatically. A refused
+or failed upload (Drive error, sign-in failure, folder failure) is recorded
+as a `failed` publication and the report draft is kept byte-for-byte; it can
+be published again.
+
+**Tests.** `tests/unit/research-sources.test.ts` (URL policy, evidence,
+staleness, report lines) and `tests/integration/research-sources.test.ts`
+(search, archive keeping evidence, provenance storage, verdicts and stale
+sources, private-host option, routes, failed publication retaining the draft,
+UTF-8 size refusal).
+
+**Not done here.** Automatic fetching of sources (would need consent and a
+network policy), splitting oversize reports into several Drive files, and
+real-service checks of platform citation formats.

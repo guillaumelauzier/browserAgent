@@ -331,6 +331,10 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
   agent. In table jobs, any row whose URL or input is a LinkedIn link is
   handled manually: the extension opens the profile, and the user types the
   values. No model is involved.
+* **CRM enrichment** ([CRM.md](CRM.md)): the same rule. "Open profile" is a
+  plain link the owner clicks; the owner records what they saw and types the
+  details. Writes to the owner's sheet are approval-gated, verified and
+  audited without contact data.
 
 ## Reporting
 

@@ -1,45 +1,40 @@
 import type { AssignmentState, ResearchProjectDetail, ResearchResponse } from './types';
+import { checkSourceUrl, groupSources, sourceCandidates, sourceEvidenceId, sourceResponses, type ProjectSourceState, type SourceUrlPolicy } from './sources';
 import { summarizeUsage, tokensOf } from './usage';
 
 export interface ReportSource {
+  /** Canonical URL (see sources.ts): http(s), public host, no credentials, fragment or tracking parameters. */
   url: string;
+  /** Stable per project and canonical URL (#7). */
+  evidenceId: string;
   /** Session names that cited it. */
   citedBy: string[];
   /** Returned by the platform as a citation (rather than only mentioned in the answer text). */
   fromPlatform: boolean;
+  /** The user's verdict as recorded on the answers; `stale` when it aged out or newer evidence arrived. */
+  state: ProjectSourceState;
 }
 
-const URL_IN_TEXT = /https?:\/\/[^\s<>()[\]{}"'`]+/g;
-
-function cleanUrl(raw: string): string | undefined {
-  const trimmed = raw.replace(/[.,;:!?*_~]+$/, '');
-  if (trimmed.length > 2048) return undefined;
-  try {
-    const u = new URL(trimmed);
-    if ((u.protocol !== 'https:' && u.protocol !== 'http:') || u.username || u.password) return undefined;
-    return u.toString();
-  } catch {
-    return undefined;
-  }
-}
-
-/** Every source in the answers: platform citations first-class, then links mentioned in the text. */
-export function collectSources(detail: Pick<ResearchProjectDetail, 'project' | 'assignments' | 'responses'>): ReportSource[] {
+/**
+ * Every source in the answers: platform citations first-class, then links
+ * mentioned in the text. Links refused by the source URL policy (not http(s),
+ * credentials, private or local hosts) are left out.
+ */
+export function collectSources(detail: Pick<ResearchProjectDetail, 'project' | 'assignments' | 'responses'>, opts: { now?: number; policy?: SourceUrlPolicy } = {}): ReportSource[] {
   const byUrl = new Map<string, ReportSource>();
-  const research = new Set(detail.assignments.filter((a) => a.kind !== 'coordinate' && a.state === 'completed').map((a) => a.responseId));
+  const stored = new Map(groupSources(detail, { now: opts.now ?? Date.now() }).map((g) => [g.canonicalUrl, g.state]));
   const add = (raw: string, session: string, fromPlatform: boolean) => {
-    const url = cleanUrl(raw);
-    if (!url) return;
-    const s = byUrl.get(url) ?? { url, citedBy: [], fromPlatform: false };
+    const checked = checkSourceUrl(raw, opts.policy);
+    if (!checked.ok) return;
+    const url = checked.url;
+    const s = byUrl.get(url) ?? { url, evidenceId: sourceEvidenceId(detail.project.id, url), citedBy: [], fromPlatform: false, state: stored.get(url) ?? 'unverified' };
     if (!s.citedBy.includes(session)) s.citedBy.push(session);
     s.fromPlatform ||= fromPlatform;
     byUrl.set(url, s);
   };
-  for (const r of detail.responses) {
-    if (!research.has(r.id)) continue;
+  for (const r of sourceResponses(detail)) {
     const name = detail.project.sessionNames[r.sessionId] ?? r.sessionId;
-    for (const c of r.citations ?? []) add(c, name, true);
-    for (const m of r.text.match(URL_IN_TEXT) ?? []) add(m, name, false);
+    for (const c of sourceCandidates(r)) add(c.raw, name, c.fromPlatform);
   }
   return [...byUrl.values()];
 }
@@ -101,11 +96,11 @@ export function buildReport(detail: ResearchProjectDetail, opts: { now: number }
   if (summary) out.push(`Written by the coordinator (${name(p.coordinatorId)}).`, '', quote(summary), '');
   else out.push(`_The coordinator has not written a final summary; the project is ${p.status.replace('_', ' ')}._`, '');
 
-  const sources = collectSources(detail);
+  const sources = collectSources(detail, { now: opts.now });
   out.push('## Sources', '');
   if (!sources.length) out.push('_No sources were returned or mentioned._', '');
   else {
-    sources.forEach((s, i) => out.push(`${i + 1}. <${s.url}> — ${s.fromPlatform ? 'returned by' : 'mentioned by'} ${s.citedBy.join(', ')}`));
+    sources.forEach((s, i) => out.push(`${i + 1}. <${s.url}> — ${s.fromPlatform ? 'returned by' : 'mentioned by'} ${s.citedBy.join(', ')} · ${s.evidenceId} · ${s.state}`));
     out.push('');
   }
 
