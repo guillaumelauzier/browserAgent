@@ -15,6 +15,7 @@ import { ResultVerifier } from '../verification/ResultVerifier';
 import { TaskInterpreter } from '../interpreter/TaskInterpreter';
 import { TaskPlanner, outlinePlan } from '../planner/TaskPlanner';
 import { PAGE_ANSWER_SYSTEM, SUMMARY_SYSTEM } from '../prompts';
+import { summaryFromVerifiedLog } from './logSummary';
 import { requestText } from '../llm';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, renderContext, sanitizeUntrusted } from '../context/ContextManager';
 import { READ_ONLY_ACTION_TYPES, isIdempotent } from '../tools/browserTools';
@@ -88,6 +89,12 @@ export interface OrchestratorDeps {
    * loaded context), when known: a prompt that fills it was probably cut (#144).
    */
   runtimeContext?: () => Promise<number | undefined>;
+  /**
+   * PERF-24 (#174): write the final summary from the verified action log, with
+   * no model call, when every step is verified and nothing needs wording
+   * (`summaryFromVerifiedLog`). Absent or false: the model writes every summary.
+   */
+  summaryFromLog?: boolean;
 }
 
 /** Thrown to unwind the run loop after the task's state was updated (pause, stop, waiting for the user). */
@@ -598,6 +605,8 @@ export class ExecutionOrchestrator {
       delete task.currentStepKey;
       delete task.currentStepDescription;
       const direct = task.fastPath && !task.fastPath.needsModel ? task.variables.__page : undefined;
+      let fromLog: string | undefined;
+      delete task.summarySource;
       if (task.scope?.mode === 'page_read' && task.fastPath?.intent === 'page_read') {
         // The answer comes from the verified read only; the model, if needed, writes it in one call with no tools.
         const page = task.variables.__page as PageInspection | undefined;
@@ -612,6 +621,10 @@ export class ExecutionOrchestrator {
       } else if (task.fastPath && !task.fastPath.needsModel && direct !== undefined) {
         // The answer is the read result itself: no model call.
         task.summary = formatFastPathAnswer(task.fastPath.intent as Parameters<typeof formatFastPathAnswer>[0], direct);
+      } else if (this.d.summaryFromLog === true && (fromLog = summaryFromVerifiedLog(task)) !== undefined) {
+        // PERF-24: every step verified and nothing to word, so the summary is the verified log itself (no model call).
+        task.summary = fromLog;
+        task.summarySource = 'log';
       } else {
         this.checkSignals(task, h);
         h.purpose = { kind: 'summary', label: 'writing the summary' };

@@ -53,7 +53,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 | PERF-21 | M3 Pro live runbook (`docs/PERF-M3-RUNBOOK.md`) | **Session 01** | `bench:inference` (this PR), PERF-01 field names | S | — (owner-executed) |
 | PERF-22 | llama.cpp `timings` parsing and `cache_prompt` | unclaimed | — | S | timings available on llama.cpp (0 → 4 fields) |
 | PERF-23 | Before/after comparison script and a live mode for `bench:inference` | Session 03 | — | S | — (tooling) |
-| PERF-24 | Summary from the verified log when no wording is needed | unclaimed | — | S | summary calls (↓) |
+| PERF-24 | Summary from the verified log when no wording is needed | Session 03 summary agent | — | S | summary calls (↓) |
 | PERF-25 | `num_ctx` per profile and role; pre-send fit check | unclaimed | PERF-02 | S | truncated prompts (→ 0) |
 
 ## Items
@@ -296,6 +296,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** summary calls per act task (1 → 0 when every step is verified).
 - **Security:** the "only VERIFIED happened" rule is kept.
 - **Size:** S.
+- **Result:** `summaryFromVerifiedLog` (`src/agent/orchestrator/logSummary.ts`), on in production through the `summaryFromLog` orchestrator option (PERF-15 can turn it off for Advanced). Summary calls per all-verified act task 1 → 0 in `bench:inference` (simple interaction 7 → 6 calls, table job 5 → 4 calls per row); tasks with a remembered value or condition keep the model summary (complex workflow 11 → 11). Synthetic, Linux container, modelled latency.
 
 ### PERF-25 — `num_ctx` per profile and a pre-send fit check
 - **Goal:** set `num_ctx` per profile and role on the native API. Before sending, compare the estimated prompt plus output with it. Compress (`promptBudget`) or refuse with advice instead of letting the server cut silently.
