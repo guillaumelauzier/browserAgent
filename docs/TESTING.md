@@ -24,4 +24,4 @@ Record baseline commit, Node/npm versions, OS, browser version, command, start/e
 | Stale research artifact | Round does not advance |
 | Vision consent denied | No external screenshot transfer |
 
-Last three include planned coverage; do not report as existing tests. Add fixtures under the relevant unit/integration/E2E directory. For performance record bounded action count, latency and memory with workload and environment; no invented thresholds. See #12–#27.
+Prompt injection oracles are exercised by the synthetic [prompt injection corpus](PROMPT-INJECTION-CORPUS.md) (#27). Last three include planned coverage; do not report as existing tests. Add fixtures under the relevant unit/integration/E2E directory. For performance record bounded action count, latency and memory with workload and environment; no invented thresholds. See #12–#27.
