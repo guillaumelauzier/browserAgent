@@ -37,10 +37,10 @@ Load it in Chrome:
 4. Visit any website. The panel shows **Access needed for <site>**. Click
    **Allow on <site>** (or **All sites**, which also enables screenshots).
 
-`npm run dev` rebuilds the main bundle on change. The content script has its
-own build (`vite build -c vite.content.config.ts`), so re-run `npm run build`
-after changing content-side code, then click the reload icon on
-`chrome://extensions`.
+`npm run dev` builds both bundles (the extension and the content script,
+`content.js`) and rebuilds each on change (`scripts/dev.mjs`). After a rebuild,
+click the reload icon on `chrome://extensions`. Settings → Diagnostics shows
+the commit the loaded build came from.
 
 ## Using the agent (Milestone 2)
 

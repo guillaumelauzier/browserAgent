@@ -2,11 +2,12 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
-import { buildDefine, outDirFor, pkg, root } from './vite.shared.ts';
+import { buildDefine, buildInfo, outDirFor, pkg, root } from './vite.shared.ts';
 import { bundledNotices } from './scripts/sbom.mjs';
 
 /**
- * Emits manifest.json with the package version. The `e2e` mode adds host
+ * Emits manifest.json with the package version, and a version_name naming the
+ * commit it was built from (#144). The `e2e` mode adds host
  * permissions for the local fixture server, because optional permissions
  * cannot be granted without a user gesture in automated tests.
  */
@@ -16,6 +17,8 @@ function manifestPlugin(mode: string): Plugin {
     generateBundle() {
       const manifest = JSON.parse(readFileSync(resolve(root, 'extension/manifest.json'), 'utf8')) as Record<string, unknown>;
       manifest.version = pkg.version;
+      // #144: chrome://extensions shows version_name, so the owner can see which commit Chrome loaded.
+      manifest.version_name = `${pkg.version} (${buildInfo.commit}${buildInfo.modified ? ', modified' : ''})`;
       // Optional: a "Chrome extension" OAuth client for chrome.identity.getAuthToken. Without it, the
       // user enters a web client ID in Settings and sign-in uses launchWebAuthFlow. Never a secret.
       const clientId = process.env.BIA_GOOGLE_CLIENT_ID;

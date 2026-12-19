@@ -18,7 +18,9 @@ import { DelegationService } from '../../src/agent/multi/DelegationService';
 import { IndexedDbDelegationLogStore, openDelegationDatabase } from '../../src/agent/multi/durableLog';
 import { openDatabase } from '../../src/storage/indexeddb/db';
 import { SettingsStore, chromeLocalArea } from '../../src/storage/settings/SettingsStore';
-import { createLogger } from '../../src/shared/logging/logger';
+import { createLogger, recentLogs } from '../../src/shared/logging/logger';
+import { Diagnostics } from '../../src/background/diagnostics';
+import { BUILD_INFO, buildLabel } from '../../src/shared/buildInfo';
 import { restrictStorageToTrustedContexts } from '../../src/shared/privacy/storageAccess';
 import { ExecutionOrchestrator } from '../../src/agent/orchestrator/ExecutionOrchestrator';
 import { IndexedDbTaskRepository } from '../../src/agent/orchestrator/TaskRepository';
@@ -408,6 +410,26 @@ const jobs = new TableJobRunner({
 orchestrator.onUpdate((task) => jobs.onTaskUpdate(task));
 void jobs.recover().catch((e: unknown) => log.error('job recovery failed', { error: String(e) }));
 
+/* ---------------- Diagnostics (#144) ---------------- */
+
+// Read-only self-test of the tab the panel names, and an allow-listed, redacted export.
+const diagnostics = new Diagnostics({
+  build: BUILD_INFO,
+  getTab: async (tabId) => {
+    const t = await chrome.tabs.get(tabId).catch(() => undefined);
+    return t?.id === undefined ? undefined : { id: t.id, ...(t.url && { url: t.url }), ...(t.title !== undefined && { title: t.title }), ...(t.status && { status: t.status }) };
+  },
+  hostAccess: (pattern) => chrome.permissions.contains({ origins: [pattern] }),
+  content: { ensureInjected: (tabId) => content.ensureInjected(tabId), probe: (tabId) => content.probe(tabId) },
+  // initiator 'user': the owner pressed the button; the self-test only issues inspectPage and snapshot with an explicit tabId.
+  executeAction: (action) => controller.executeAction(action, { initiator: 'user' }),
+  providerStatus: () => providerHealth.status(),
+  getSettings: () => settings.get(),
+  listTasks: (limit) => orchestrator.list(limit),
+  recentLogs,
+  userAgent: navigator.userAgent,
+});
+
 approvals.onChange((e) => {
   if (e.type === 'requested') hub.emit({ type: 'approvalRequested', approval: e.approval });
   else hub.emit({ type: 'approvalResolved', id: e.id, approved: e.approved });
@@ -452,8 +474,8 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore }, diagnostics, build: BUILD_INFO }).then(sendResponse);
   return true;
 });
 
-log.info('service worker started');
+log.info(`service worker started (${buildLabel()})`);

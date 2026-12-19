@@ -148,3 +148,37 @@ export function findPrivateLeaks(text: string, canaries: readonly string[] = [])
   }
   return out.sort((a, b) => a.index - b.index);
 }
+
+/**
+ * Scheme and host of a URL (`https://chat.example.test`), without path, query,
+ * fragment or credentials (#144): what diagnostics may say about a page.
+ * `[invalid-url]` for anything that does not parse or has no host.
+ */
+export function originOnly(url: string | undefined | null): string {
+  if (!url) return '[invalid-url]';
+  try {
+    const u = new URL(url);
+    if (!u.host) return '[invalid-url]';
+    return `${u.protocol}//${u.host}`;
+  } catch {
+    return '[invalid-url]';
+  }
+}
+
+const URL_IN_TEXT_RE = /\b[a-z][a-z0-9+.-]*:\/\/[^\s"'<>`)\]]+/gi;
+const ELEMENT_REF_RE = /\b(?:f\d+:)?e\d+\b/g;
+
+/**
+ * Text for a diagnostics line or export (#144): URLs reduced to their origin
+ * and element references (`e12`, `f3:e40`) replaced by "an element", so a
+ * message neither reveals a page path nor invites the owner to resolve an
+ * internal reference. Private URLs are redacted first.
+ */
+export function withoutRefsAndPaths(text: string): string {
+  return redactPrivate(text)
+    .replace(URL_IN_TEXT_RE, (m) => {
+      const tail = /[.,;:!?]+$/.exec(m)?.[0] ?? '';
+      return originOnly(m.slice(0, m.length - tail.length)) + tail;
+    })
+    .replace(ELEMENT_REF_RE, 'an element');
+}

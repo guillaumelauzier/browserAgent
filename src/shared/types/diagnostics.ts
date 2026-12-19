@@ -1,0 +1,43 @@
+/** Browser self-test and diagnostics export contracts (#144), shared by the background worker and the side panel. */
+import type { BuildInfo } from '../buildInfo';
+
+export type SelfTestCheckId = 'build' | 'active_tab' | 'restricted' | 'host_permission' | 'content_script' | 'tab_info' | 'inspect' | 'snapshot' | 'provider';
+
+export const SELF_TEST_ORDER: readonly SelfTestCheckId[] = ['build', 'active_tab', 'restricted', 'host_permission', 'content_script', 'tab_info', 'inspect', 'snapshot', 'provider'];
+
+export const SELF_TEST_LABEL: Record<SelfTestCheckId, string> = {
+  build: 'Build',
+  active_tab: 'Active tab',
+  restricted: 'Page can be automated',
+  host_permission: 'Site access',
+  content_script: 'Content script',
+  tab_info: 'Tab title and address',
+  inspect: 'Page inspection',
+  snapshot: 'Page snapshot',
+  provider: 'Model provider',
+};
+
+export interface SelfTestCheck {
+  id: SelfTestCheckId;
+  ok: boolean;
+  /** Not run because an earlier check it depends on failed. */
+  skipped?: true;
+  /** Error code, or a self-test code such as NO_HOST_PERMISSION, BUILD_MISMATCH, SKIPPED. */
+  code?: string;
+  /** Short, without page content, URL paths or element references. */
+  detail: string;
+  ms: number;
+}
+
+export interface SelfTestResult {
+  /** The background worker's build. */
+  build: BuildInfo;
+  at: number;
+  checks: SelfTestCheck[];
+}
+
+export interface DiagnosticsFile {
+  /** bia-diagnostics-YYYY-MM-DD.json */
+  name: string;
+  json: string;
+}

@@ -9,7 +9,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "dev": "vite build --watch --mode development",
+    "dev": "node scripts/dev.mjs",
     "bench:loop": "vitest run -c vitest.perf.config.ts tests/perf/loop-scale",
     "bench:recovery": "vitest run -c vitest.perf.config.ts tests/perf/sw-recovery",
     "bench:idb": "vitest run -c vitest.perf.config.ts tests/perf/indexeddb-latency",

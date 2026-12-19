@@ -36,6 +36,8 @@ import type { CrmSchema } from '../../crm/schema';
 import type { CrmView, ReviewAction } from '../../crm/service';
 import type { SyncJob } from '../../crm/sync';
 import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
+import type { BuildInfo } from '../buildInfo';
+import type { DiagnosticsFile, SelfTestResult } from './diagnostics';
 
 export type LocalTableSummary = Pick<LocalTableRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'> & { rows: number; columns: number };
 
@@ -80,6 +82,12 @@ export type UiRequest =
   | { type: 'testProvider' }
   | { type: 'providerStatus'; force?: boolean }
   | { type: 'listLocalModels'; baseUrl: string }
+  /** The background worker's build (#144), compared by the panel with its own. */
+  | { type: 'getBuildInfo' }
+  /** Read-only browser self-test on the given tab (#144); never the agent's working tab by default. */
+  | { type: 'browserSelfTest'; tabId?: number }
+  /** Diagnostics export, allow-listed and redacted (#144). */
+  | { type: 'exportDiagnostics' }
   | { type: 'googleStatus' }
   | { type: 'googleSetClientId'; clientId: string }
   | { type: 'googleConnect'; browse?: boolean }
@@ -253,6 +261,9 @@ export interface UiResponseMap extends MemoryResponseMap {
   testProvider: ProviderTestResult;
   providerStatus: ProviderStatusView;
   listLocalModels: LocalModelList;
+  getBuildInfo: BuildInfo;
+  browserSelfTest: SelfTestResult;
+  exportDiagnostics: DiagnosticsFile;
   googleStatus: GoogleAuthStatus;
   googleSetClientId: GoogleAuthStatus;
   googleConnect: GoogleAuthStatus;
@@ -491,7 +502,14 @@ export interface PerformResult {
   changes?: PageChangeSummary;
 }
 
-export interface PageInfo { url: string; title: string; readyState: DocumentReadyState; documentId: string }
+export interface PageInfo {
+  url: string;
+  title: string;
+  readyState: DocumentReadyState;
+  documentId: string;
+  /** In a ping reply: the commit of the content script's build (#144), so a script from another build is replaced. */
+  build?: string;
+}
 
 export type ContentRequest =
   | { channel: 'bia'; type: 'ping' }
