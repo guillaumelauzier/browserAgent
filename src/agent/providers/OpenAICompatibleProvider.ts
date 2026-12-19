@@ -1,8 +1,9 @@
 import { AgentError } from '../../shared/types/results';
 import { createLogger } from '../../shared/logging/logger';
 import { checkEndpoint, credentialFor, isRedirect, scrubSecrets, type BoundCredential } from '../../security/credentials';
-import type { ChatMessage, CompletionRequest, CompletionResponse, InferenceProgress, ModelProvider, ModelProviderConfig, RequestLimits, TimeoutDetails, ToolCall } from '../types';
+import type { ChatMessage, CompletionRequest, CompletionResponse, InferenceProgress, ModelProvider, ModelProviderConfig, RequestLimits, ServerCallMetrics, TimeoutDetails, ToolCall } from '../types';
 import { detectLocalProvider, ollamaOriginAdvice } from './localProviders';
+import { estimateCallMetrics, mergeServerMetrics, parseServerMetrics } from './callMetrics';
 import { NO_THINK, normalizeArguments, recoverToolCalls, splitReasoning, supportsNoThinkSwitch } from './modelOutput';
 
 const log = createLogger('provider');
@@ -114,6 +115,18 @@ export class OpenAICompatibleProvider implements ModelProvider {
   }
 
   async complete(req: CompletionRequest): Promise<CompletionResponse> {
+    // Limits that fired and requests resent before the final answer or error (#174 diagnostics).
+    const attempts = { timeouts: 0, retries: 0 };
+    try {
+      return await this.completeOnce(req, attempts);
+    } catch (e) {
+      // A single fired limit is already in details.timeout; attempts are added only when something was resent.
+      if (e instanceof AgentError && (attempts.retries || attempts.timeouts > 1)) (e as { details?: Record<string, unknown> }).details = { ...e.details, attempts: { ...attempts } };
+      throw e;
+    }
+  }
+
+  private async completeOnce(req: CompletionRequest, attempts: { timeouts: number; retries: number }): Promise<CompletionResponse> {
     const url = `${this.config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
     if (req.signal?.aborted) throw cancelled();
     const limits: RequestLimits = req.limits ?? { totalMs: this.config.timeoutMs };
@@ -140,6 +153,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
     if (decision.send) headers.authorization = `Bearer ${decision.secret}`;
     else if (decision.reason) throw new AgentError('PROVIDER_NOT_CONFIGURED', `The API key was not sent. ${decision.reason}`, false);
     const scrub = (text: string) => scrubSecrets(text, [cred?.secret]);
+    const promptChars = JSON.stringify(body.messages).length + (body.tools ? JSON.stringify(body.tools).length : 0);
     const offeredTools = (req.tools ?? []).map((t) => t.name);
 
     for (let attempt = 0; ; attempt++) {
@@ -150,8 +164,10 @@ export class OpenAICompatibleProvider implements ModelProvider {
       /** A limit fired: retried like before (never for the reasoning budget), else reported with its details. */
       const limitFired = async (): Promise<'retry'> => {
         const err = watch.error();
+        attempts.timeouts++;
         if (err.details?.reason !== 'reasoning_budget' && attempt < this.maxRetries && this.retryTimeouts) {
           log.warn('model request timed out, retrying', { attempt, limit: watch.fired });
+          attempts.retries++;
           await backoff(attempt, undefined, req.signal);
           return 'retry';
         }
@@ -170,6 +186,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
           }
           if (attempt < this.maxRetries) {
             log.warn('model request failed, retrying', { attempt, timedOut: false });
+            attempts.retries++;
             await backoff(attempt, undefined, req.signal);
             continue;
           }
@@ -185,6 +202,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
           const text = await res.text().catch(() => '');
           if (RETRY_STATUSES.has(res.status) && attempt < this.maxRetries) {
             const retryAfter = Number(res.headers.get('retry-after'));
+            attempts.retries++;
             await backoff(attempt, Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : undefined, req.signal);
             continue;
           }
@@ -207,6 +225,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
           if (err instanceof AgentError) throw err;
           if (isStream && attempt < this.maxRetries) {
             log.warn('model stream broke off, retrying', { attempt });
+            attempts.retries++;
             await backoff(attempt, undefined, req.signal);
             continue;
           }
@@ -231,6 +250,13 @@ export class OpenAICompatibleProvider implements ModelProvider {
         }
         if (parsed.cutOffInReasoning) out.reasoningCutOff = true;
         if (answer.usage) out.usage = { inputTokens: answer.usage.prompt_tokens ?? 0, outputTokens: answer.usage.completion_tokens ?? 0 };
+        // Performance figures (#174): the server's own, else an estimate from lengths (flagged). Numbers only.
+        const metrics = answer.metrics ?? estimateCallMetrics(promptChars, outputChars(answer.message));
+        out.serverMetrics = metrics;
+        if (!out.usage && !metrics.estimated) out.usage = { inputTokens: metrics.promptTokens, outputTokens: metrics.outputTokens };
+        const firstTokenMs = watch.firstTokenMs;
+        out.timing = { streamed: isStream, ...(isStream && firstTokenMs !== undefined && { firstTokenMs }) };
+        if (attempts.timeouts || attempts.retries) out.attempts = { ...attempts };
         return out;
       } finally {
         watch.stop();
@@ -245,11 +271,22 @@ interface WireUsage {
   completion_tokens?: number;
 }
 
+/** Characters of an answer (content, reasoning and tool calls), for the estimate when the server reports no usage. */
+function outputChars(m: WireMessage | undefined): number {
+  if (!m) return 0;
+  const content = typeof m.content === 'string' ? m.content.length : 0;
+  const reasoning = typeof m.reasoning === 'string' ? m.reasoning.length : typeof m.reasoning_content === 'string' ? m.reasoning_content.length : 0;
+  const calls = m.tool_calls ? JSON.stringify(m.tool_calls).length : 0;
+  return content + reasoning + calls;
+}
+
 /** One answer, however it arrived (a JSON body or an assembled stream). */
 interface WireAnswer {
   message: WireMessage | undefined;
   finishReason?: string;
   usage?: WireUsage;
+  /** Performance figures the server reported (#174). */
+  metrics?: ServerCallMetrics;
 }
 
 /** Rejects when the request is aborted, so a body read never outlives its limits. */
@@ -284,6 +321,8 @@ async function readJson(res: Response, signal: AbortSignal): Promise<WireAnswer>
   const out: WireAnswer = { message: choice.message };
   if (choice.finish_reason) out.finishReason = choice.finish_reason;
   if (json.usage) out.usage = json.usage;
+  const metrics = parseServerMetrics(json);
+  if (metrics) out.metrics = metrics;
   return out;
 }
 
@@ -452,11 +491,13 @@ class StreamAssembler {
   private reasoning = '';
   private finishReason?: string;
   private usage?: WireUsage;
+  private metrics?: ServerCallMetrics;
   private readonly calls = new Map<number, { id?: string; name: string; args: string | Record<string, unknown> }>();
   private toolCallChars = 0;
 
   add(chunk: StreamChunk): void {
     if (chunk.usage) this.usage = chunk.usage;
+    this.metrics = mergeServerMetrics(this.metrics, parseServerMetrics(chunk));
     const choice = chunk.choices?.[0];
     if (!choice) return;
     this.sawChoice = true;
@@ -507,6 +548,7 @@ class StreamAssembler {
     const out: WireAnswer = { message };
     if (this.finishReason) out.finishReason = this.finishReason;
     if (this.usage) out.usage = this.usage;
+    if (this.metrics) out.metrics = this.metrics;
     return out;
   }
 }
@@ -539,6 +581,11 @@ class RequestWatch {
     this.totalTimer = setTimeout(() => this.fire('total'), limits.totalMs);
     if (limits.firstTokenMs) this.firstTimer = setTimeout(() => this.fire('first_token'), limits.firstTokenMs);
     this.emit(true);
+  }
+
+  /** Time to the first streamed token, once one arrived (#174). */
+  get firstTokenMs(): number | undefined {
+    return this.firstTokenAt === undefined ? undefined : this.firstTokenAt - this.startedAt;
   }
 
   /** Response headers arrived. A plain JSON answer is complete once its body is read: no first-token or idle limit. */

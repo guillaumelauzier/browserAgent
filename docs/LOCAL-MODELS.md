@@ -319,10 +319,69 @@ downloads `bia-diagnostics-YYYY-MM-DD.json`. Attach it to a bug report.
 The export is built from an allow-list, then redacted again. Read it before
 you share it.
 
+### Performance diagnostics (#174)
+
+Every task card has a **Performance** section (click to expand). It shows the
+figures below for the task, a table of its recent model calls (phase, model,
+milliseconds, time to first token, tokens in and out, tokens per second,
+cached tokens) and a **Copy performance report** button.
+
+| Metric | Definition | Source |
+| --- | --- | --- |
+| Total task time | Running time summed over the task's runs (waiting for you is not counted). | Client |
+| Time to first token (TTFT) | From sending a request to the first streamed chunk. First call and median of all streamed calls. "not measured" when no answer was streamed. | Client, streamed answers only |
+| Prompt evaluation | Time the server spent reading prompts. | Server (Ollama native, llama.cpp) |
+| Inference (generation) | Time spent generating answers: the server's figure when it reports one, else first token to end of stream measured here (labelled client-measured). | Server, else client |
+| Model time (requests) | Sum of the request times seen by the extension. | Client |
+| Input / output tokens | The server's counts. Calls whose server reported none are counted as characters ÷ 4 and labelled **estimated** (`~` in the table). | Server, else estimate |
+| Tokens per second | Output tokens ÷ generation seconds. Shown only when a real generation time exists; estimated counts are labelled. | Derived |
+| Model loading | Time the server spent loading the model. | Ollama native only |
+| Browser execution | Time spent in browser actions and direct reads, with the action count. | Client |
+| Model calls | Requests sent to the model by the task. | Client |
+| Context compression | Characters kept ÷ characters before compression (#144 `compress.ts`), summed over the page answers and extracted texts that were compressed. "none" when nothing was compressed. | Client |
+| Cache hit rate | Cached prompt tokens ÷ prompt tokens, over calls whose server reports a cache figure. "not reported by this server" otherwise. | Server (llama.cpp `cache_n`, OpenAI `cached_tokens`) |
+| Selected model and routing rationale | The model that served the task and why: `deterministic read: no model`, `page question: one model call without tools (configured model)` or `configured model (single model; no router)`. A future router fills its own rationale. | Client |
+| Timeouts and retries | Request limits that fired (including ones resent inside the provider), and retries: correction rounds, reasoning-budget retries and requests the provider resent. | Client |
+
+**What each server reports.** The extension parses whichever of these the
+answer carries (`src/agent/providers/callMetrics.ts`, one pure function per
+format):
+
+| Server | Token counts | Prompt eval / generation time | Load time | Cache hits |
+| --- | --- | --- | --- | --- |
+| Ollama, OpenAI-compatible `/v1` (what the extension uses today) | `usage` (streamed only with `stream_options.include_usage`, which the extension sends) | no | no | no |
+| Ollama native `/api/chat` (`prompt_eval_count`, `prompt_eval_duration`, `eval_count`, `eval_duration`, `load_duration`, `total_duration`, nanoseconds) | yes | yes | yes | no |
+| llama.cpp server (`timings`: `prompt_n`, `prompt_ms`, `predicted_n`, `predicted_ms`, `cache_n`) | yes | yes | no | yes |
+| OpenAI and most compatible servers (`usage`, `prompt_tokens_details.cached_tokens`) | yes | no | no | when sent |
+| A server that sends none of these | estimated (characters ÷ 4) | no | no | no |
+
+With Ollama through `/v1`, prompt evaluation, model loading and cache hits read
+"not reported by this server", and tokens per second is client-measured on
+streamed answers. A native Ollama transport is planned separately (#174
+backlog); its answers will feed the same parser.
+
+**The report is redacted.** It holds only numbers, fixed labels, the model
+name and the routing rationale. It never includes the instruction, the answer,
+page text, titles or addresses. A model name that does not look like one (for
+example an address) is withheld, and any rationale that is not one of the
+fixed ones is withheld. `tests/unit/perf-report-privacy.test.ts` checks this
+with privacy canaries.
+
+**Synthetic figures are not certification.** The tests in this repository run
+against a mock server with modelled latency on Linux. Live numbers for the
+MacBook come only from the owner's own runs.
+
 ## 8. Tests
 
 All of these use synthetic servers and synthetic wire fixtures.
 
+- `tests/unit/perf-call-metrics.test.ts`, `tests/unit/perf-summary.test.ts`,
+  `tests/unit/perf-report-privacy.test.ts`,
+  `tests/integration/orchestrator-perf.test.ts` and
+  `tests/e2e/perf-diagnostics.spec.ts` (#174): parsing of each server's
+  figures, the aggregation math, the redacted report and the Performance
+  section against the mock server (`/mock-perf/config`: report style, stream,
+  first-token and per-token delays, cached tokens).
 - `tests/unit/local-model-output.test.ts`: reasoning separation; Qwen3-shaped
   native and text tool calls; argument repair; a cut-off reasoning;
   `/no_think`; cancellation before the request and during the backoff; no
