@@ -1,5 +1,5 @@
 import { test as base, chromium, type BrowserContext, type Page } from '@playwright/test';
-import { mkdtempSync } from 'node:fs';
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { BrowserAction } from '../../src/shared/types/actions';
@@ -10,6 +10,8 @@ export const FIXTURE = 'http://127.0.0.1:4173';
 const EXT = resolve(import.meta.dirname, '../../dist-e2e');
 
 interface Fixtures {
+  /** Unpacked extension to load (default: the e2e build). */
+  extPath: string;
   context: BrowserContext;
   extensionId: string;
   /** Extension page (the side panel UI opened in a tab) used to talk to the background. */
@@ -21,12 +23,27 @@ interface Fixtures {
   openFixture: (path: string) => Promise<{ page: Page; tabId: number }>;
 }
 
+/**
+ * A copy of the e2e build that also holds access to all sites, which Chrome
+ * requires for captureVisibleTab (screenshots). The normal e2e build keeps a
+ * per-site grant, so the PERMISSION_REQUIRED path stays tested too.
+ */
+export function allSitesBuild(): string {
+  const dir = mkdtempSync(join(tmpdir(), 'bia-e2e-allsites-'));
+  cpSync(EXT, dir, { recursive: true });
+  const manifestPath = join(dir, 'manifest.json');
+  const manifest = JSON.parse(readFileSync(manifestPath, 'utf8')) as { host_permissions?: string[] };
+  manifest.host_permissions = [...(manifest.host_permissions ?? []), '<all_urls>'];
+  writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+  return dir;
+}
+
 export const test = base.extend<Fixtures>({
-  // eslint-disable-next-line no-empty-pattern
-  context: async ({}, use) => {
+  extPath: [EXT, { option: true }],
+  context: async ({ extPath }, use) => {
     const ctx = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 'bia-e2e-')), {
       channel: 'chromium',
-      args: [`--disable-extensions-except=${EXT}`, `--load-extension=${EXT}`],
+      args: [`--disable-extensions-except=${extPath}`, `--load-extension=${extPath}`],
     });
     await use(ctx);
     await ctx.close();

@@ -36,6 +36,23 @@ export function ApprovalBar() {
           Text: <code>{current.action.text}</code>
         </div>
       )}
+      {current.action.type === 'clickAt' && (
+        <div className="approval-point" data-testid="approval-point">
+          {current.preview?.startsWith('data:image/') ? (
+            <img className="approval-preview" src={current.preview} alt="Where the click will land (red crosshair)" data-testid="approval-preview" />
+          ) : (
+            <div className="approval-detail">No preview: look at the page before approving.</div>
+          )}
+          <div className="approval-detail">
+            The agent chose this point from a screenshot and describes it as: <q>{current.action.description}</q>
+            {current.target && (
+              <>
+                {' '}The page says the point is on {current.target.role} <q>{current.target.name || current.target.text || current.target.tag}</q>.
+              </>
+            )}
+          </div>
+        </div>
+      )}
       <div className="approval-actions">
         <Button variant="danger" onClick={() => void resolveApproval(current.id, false)}>
           Reject

@@ -4,6 +4,8 @@ import type { ApprovalManager } from '../security/approval/ApprovalManager';
 import type { AuditLog } from '../security/audit/AuditLog';
 import type { SettingsStore } from '../storage/settings/SettingsStore';
 import type { EventHub } from './EventHub';
+import type { FrameAccessTracker } from '../browser/frames/FrameReader';
+import type { LookStore } from '../vision/LookStore';
 import type { ExecutionOrchestrator } from '../agent/orchestrator/ExecutionOrchestrator';
 import type { ProviderStore } from '../agent/providers/ProviderStore';
 import { createProvider, testProvider } from '../agent/providers/providerFactory';
@@ -14,6 +16,7 @@ import type { Envelope, UiRequest } from '../shared/types/messages';
 import { isDataRequest, routeData, type DataDeps } from './dataRoutes';
 import { isResearchRequest, routeResearch, type ResearchDeps } from './researchRoutes';
 import { isLoopRequest, routeLoop, type LoopDeps } from './loopRoutes';
+import { isWorkflowRequest, routeWorkflow, type WorkflowDeps } from './workflowRoutes';
 
 export interface RouterDeps {
   controller: BrowserController;
@@ -26,7 +29,12 @@ export interface RouterDeps {
   providers: ProviderStore;
   data: DataDeps;
   research: ResearchDeps;
+  frameAccess?: FrameAccessTracker;
+  /** Screenshots last shown to the model, per task (memory only). */
+  looks?: LookStore;
   loop: LoopDeps;
+  /** Reusable workflows (M5). Absent: workflow requests are refused. */
+  workflows?: WorkflowDeps;
 }
 
 /** Handles side-panel requests. Pure dispatch: all behaviour lives in the injected services. */
@@ -43,6 +51,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isDataRequest(req)) return routeData(req, d.data);
   if (isResearchRequest(req)) return routeResearch(req, d.research);
   if (isLoopRequest(req)) return routeLoop(req, d.loop);
+  if (isWorkflowRequest(req)) {
+    if (!d.workflows) throw new AgentError('INVALID_STATE', 'Workflows are not available.', false);
+    return routeWorkflow(req, d.workflows);
+  }
   switch (req.type) {
     case 'executeAction':
       return d.controller.executeAction(req.action, { initiator: req.initiator });
@@ -52,6 +64,8 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
       return d.settings.get();
     case 'updateSettings': {
       const s = await d.settings.update(await withScreenshotConsentOrigin(req.patch, d.providers));
+      // Withdrawing screenshot consent also drops the screenshots kept for display.
+      if (!s.privacy.allowExternalModelScreenshots) d.looks?.clear();
       d.hub.emit({ type: 'settingsChanged', settings: s });
       return s;
     }
@@ -66,6 +80,8 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
       return true;
     case 'getTimeline':
       return d.hub.timeline();
+    case 'getFrameAccess':
+      return d.frameAccess?.get(req.tabId) ?? [];
     case 'startTask':
       return d.orchestrator.start({ instruction: req.instruction, ...(req.tabId !== undefined && { tabId: req.tabId }) });
     case 'approvePlan':
@@ -84,7 +100,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
       return d.orchestrator.get(req.id);
     case 'deleteTask':
       await d.orchestrator.remove(req.id);
+      d.looks?.forget(req.id);
       return true;
+    case 'getLastLook':
+      return d.looks?.get(req.taskId) ?? null;
     case 'getProvider':
       return d.providers.view();
     case 'updateProvider':

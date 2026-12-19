@@ -11,7 +11,13 @@ export interface StepVerdict {
  * browser actually observed.
  */
 export class ResultVerifier {
-  verifyStep(evidence: string, stepResults: ActionResult[]): StepVerdict {
+  /**
+   * `visual`: the evidence is what the model saw in a screenshot taken after
+   * the step's last action (phase 4.4). It may stand in for an action that
+   * showed no observable change (a slow animation, a canvas), never for one
+   * that failed.
+   */
+  verifyStep(evidence: string, stepResults: ActionResult[], opts: { visual?: boolean } = {}): StepVerdict {
     if (evidence.trim().length < 3) return { satisfied: false, reason: 'step_done needs concrete evidence.' };
     const last = stepResults.at(-1);
     if (last && !last.success) {
@@ -20,12 +26,13 @@ export class ResultVerifier {
     if (last && last.verification.status === 'failed') {
       return { satisfied: false, reason: `The last action's verification failed: ${last.verification.evidence.join('; ')}.` };
     }
-    const sideEffects = stepResults.filter((r) => r.success && ['click', 'type', 'pressKey', 'select', 'check'].includes(r.action.type));
+    const sideEffects = stepResults.filter((r) => r.success && ['click', 'clickAt', 'type', 'pressKey', 'select', 'check'].includes(r.action.type));
     const lastEffect = sideEffects.at(-1);
     if (lastEffect && lastEffect === last && lastEffect.verification.status === 'no_observable_change') {
+      if (opts.visual) return { satisfied: true, reason: 'confirmed on a screenshot taken after the action (visual check)' };
       return {
         satisfied: false,
-        reason: 'The last action showed no observable change. Look at the page (snapshot or extract_text) to confirm the step really completed.',
+        reason: 'The last action showed no observable change. Look at the page (snapshot, extract_text, or look_at_page and then step_done with from_screenshot) to confirm the step really completed.',
       };
     }
     return { satisfied: true, reason: 'evidence not contradicted by action results' };

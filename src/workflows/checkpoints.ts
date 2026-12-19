@@ -117,6 +117,45 @@ export function finishStep(run: WorkflowRun, cps: readonly WorkflowCheckpoint[],
   return { run: next, checkpoints: [cp] };
 }
 
+/**
+ * Records that a step's side effect may or may not have happened (a timeout
+ * after dispatch, an unverified change, an agent step that ended early). The
+ * run pauses with `pending` set, and only a person can settle it.
+ */
+export function finishUncertain(run: WorkflowRun, cps: readonly WorkflowCheckpoint[], step: StepRef, error: { code: string; message: string }, message: string, now: number): RunUpdate {
+  const intent = latestByStep(cps).get(stepKey(step));
+  if (!intent || intent.state !== 'intent') throw new AgentError('INVALID_STATE', `Step ${stepKey(step)} is not in progress.`, false);
+  const cp = record(run, cps, intent, 'uncertain', now, { error: { ...error } });
+  const next: WorkflowRun = { ...run, log: [...run.log], status: 'paused', updatedAt: now, error: message };
+  next.pending = { kind: 'uncertain_step', stepPath: [...intent.stepPath], iterations: [...intent.iterations], checkpointId: cp.id, message };
+  log(next, now, lastId(step), 'warn', message);
+  return { run: next, checkpoints: [cp] };
+}
+
+/** A `pauseForUser` step: its intent is recorded and the run waits for the person to continue. */
+export function awaitUser(run: WorkflowRun, cps: readonly WorkflowCheckpoint[], step: StepRef, message: string, now: number): RunUpdate {
+  const begun = beginStep(run, cps, { ...step, idempotent: true }, now);
+  const intent = begun.checkpoints[0]!;
+  const next: WorkflowRun = { ...begun.run, status: 'paused' };
+  next.pending = { kind: 'user_step', stepPath: [...intent.stepPath], iterations: [...intent.iterations], checkpointId: intent.id, message };
+  log(next, now, lastId(step), 'info', `Waiting for you: ${message}`);
+  return { run: next, checkpoints: begun.checkpoints };
+}
+
+/** The person finished a `pauseForUser` step: it is completed and the run continues. */
+export function continueAfterUser(run: WorkflowRun, cps: readonly WorkflowCheckpoint[], now: number): RunUpdate {
+  const p = run.pending;
+  if (!p || p.kind !== 'user_step') throw new AgentError('INVALID_STATE', 'This run is not waiting for you to continue.', false);
+  const latest = latestByStep(cps).get(stepKey(p));
+  if (!latest || latest.id !== p.checkpointId || latest.state !== 'intent') throw new AgentError('INVALID_STATE', 'The step changed since the run paused.', false);
+  const cp = record(run, cps, latest, 'completed', now, { resolvedBy: 'user' });
+  const next: WorkflowRun = { ...run, log: [...run.log], status: 'running', updatedAt: now };
+  delete next.pending;
+  delete next.error;
+  log(next, now, lastId(p), 'info', 'You continued the run.');
+  return { run: next, checkpoints: [cp] };
+}
+
 export interface Reconciliation extends RunUpdate {
   /** Whether anything changed (false when the run was already consistent). */
   changed: boolean;
@@ -132,6 +171,11 @@ export function reconcileRun(run: WorkflowRun, cps: readonly WorkflowCheckpoint[
   const next: WorkflowRun = { ...run, log: [...run.log] };
   const written: WorkflowCheckpoint[] = [];
   let changed = false;
+  // A pauseForUser step simply asks again on resume.
+  if (next.pending?.kind === 'user_step') {
+    delete next.pending;
+    changed = true;
+  }
   for (const intent of inFlight(cps)) {
     const all = [...cps, ...written];
     if (intent.idempotent) {
@@ -168,7 +212,7 @@ export type UncertainDecision = 'mark_done' | 'repeat' | 'stop';
 /** A person's decision about an uncertain step. Clears `pending`; the run stays paused until resumed. */
 export function resolveUncertain(run: WorkflowRun, cps: readonly WorkflowCheckpoint[], decision: UncertainDecision, now: number): RunUpdate {
   const p = run.pending;
-  if (!p) throw new AgentError('INVALID_STATE', 'Nothing is waiting for a decision.', false);
+  if (!p || p.kind !== 'uncertain_step') throw new AgentError('INVALID_STATE', 'Nothing is waiting for a decision.', false);
   const latest = latestByStep(cps).get(stepKey(p));
   if (!latest || latest.id !== p.checkpointId || latest.state !== 'uncertain') {
     throw new AgentError('INVALID_STATE', 'The uncertain step changed since the question was asked.', false);

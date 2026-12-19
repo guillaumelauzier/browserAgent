@@ -74,6 +74,15 @@ describe('ResultVerifier', () => {
     // A later read of the page settles it.
     expect(v.verifyStep('done', [ok(click, 'no_observable_change'), ok({ type: 'extractText' }, 'not_applicable')]).satisfied).toBe(true);
   });
+  it('treats point clicks as side effects, and lets a screenshot taken after them stand in for an unobserved change only', () => {
+    const at = { type: 'clickAt' as const, x: 1, y: 1, description: 'the square', expect: { documentId: 'd', scrollX: 0, scrollY: 0, viewportWidth: 10, viewportHeight: 10 } };
+    expect(v.verifyStep('done', [ok(at, 'no_observable_change')]).satisfied).toBe(false);
+    expect(v.verifyStep('I see it', [ok(at, 'no_observable_change')], { visual: true })).toMatchObject({ satisfied: true, reason: expect.stringContaining('visual check') });
+    expect(v.verifyStep('I see it', [ok(click, 'no_observable_change')], { visual: true }).satisfied).toBe(true);
+    expect(v.verifyStep('I see it', [ok(at, 'failed')], { visual: true }).satisfied).toBe(false);
+    expect(v.verifyStep('I see it', [fail(at, 'TIMEOUT')], { visual: true }).satisfied).toBe(false);
+    expect(v.verifyStep('', [ok(at)], { visual: true }).satisfied).toBe(false);
+  });
 });
 
 describe('ErrorRecoveryManager', () => {

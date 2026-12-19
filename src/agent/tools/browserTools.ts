@@ -1,5 +1,6 @@
 import type { BrowserAction, ElementTarget, ScrollDirection } from '../../shared/types/actions';
 import type { AgentDecision, ToolCall, ToolDefinition } from '../types';
+import { REF_PATTERN } from '../../browser/frames/frameRefs';
 
 /**
  * Tools the model may call while executing a step. Each call is validated
@@ -9,7 +10,7 @@ import type { AgentDecision, ToolCall, ToolDefinition } from '../types';
 
 const str = (description: string) => ({ type: 'string', description });
 const REASON = str('One short sentence: why this action moves the step forward.');
-const REF = str('Element ref from the current page snapshot, e.g. "e12".');
+const REF = str('Element ref from the current page snapshot, e.g. "e12", or "f3:e4" for an element inside an embedded frame.');
 
 function tool(name: string, description: string, properties: Record<string, unknown>, required: string[] = []): ToolDefinition {
   return { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } };
@@ -41,6 +42,35 @@ export const ACTION_TOOLS: ToolDefinition[] = [
   tool('wait_for_text', 'Wait until some text appears on the page.', { text: str('Text to wait for.'), timeout_ms: { type: 'integer' }, reason: REASON }, ['text']),
 ];
 
+/** Offered only when the user allowed screenshots and the model accepts images. */
+export const LOOK_TOOL: ToolDefinition = tool(
+  'look_at_page',
+  'See a screenshot of the visible part of the page, with each element from the snapshot boxed and labelled with its ref. Use it when the element list is not enough: icons without names, canvas or image content, visual layout. Sensitive fields are blacked out.',
+  { reason: REASON },
+);
+
+/**
+ * Offered only in a decision that has a screenshot attached, in act steps.
+ * Coordinates are pixels of that screenshot. Every point click needs the
+ * user's approval, so it is the last resort after refs.
+ */
+export const CLICK_AT_TOOL: ToolDefinition = tool(
+  'click_at',
+  'Click a point on the screenshot attached to this message, in its pixels (x from the left, y from the top). Only for things that have no ref (canvas, image maps, unlabelled drawings): use click with a ref whenever the target is marked. The user must approve every point click. Points inside blacked-out areas are refused.',
+  {
+    x: { type: 'integer', description: 'Pixels from the left edge of the screenshot.' },
+    y: { type: 'integer', description: 'Pixels from the top edge of the screenshot.' },
+    description: str('What is at that point, as you see it (shown to the user who approves the click).'),
+    reason: REASON,
+  },
+  ['x', 'y', 'description'],
+);
+
+const FROM_SCREENSHOT = {
+  type: 'boolean',
+  description: 'true only when your evidence is what you see in the screenshot attached to this message (a visual check). It is logged as your reading of the image.',
+};
+
 const READ_ONLY_TOOL_NAMES = new Set(['scroll', 'extract_text', 'wait_for_text', 'list_tabs']);
 
 export const CONTROL_TOOLS: ToolDefinition[] = [
@@ -50,7 +80,12 @@ export const CONTROL_TOOLS: ToolDefinition[] = [
     { key: str('Variable name (letters, digits, underscore).'), value: { description: 'Any JSON value.' } },
     ['key', 'value'],
   ),
-  tool('step_done', 'Declare the current step complete. Cite concrete evidence from the page or action results.', { evidence: str('What you observed that proves the step is done.') }, ['evidence']),
+  tool(
+    'step_done',
+    'Declare the current step complete. Cite concrete evidence from the page or action results.',
+    { evidence: str('What you observed that proves the step is done.'), from_screenshot: FROM_SCREENSHOT },
+    ['evidence'],
+  ),
   tool('ask_user', 'Pause and ask the user a question (missing information, a login or CAPTCHA, a judgement call).', { question: str('A clear question for the user.') }, ['question']),
   tool('give_up', 'Stop working on this step because it cannot be completed.', { reason: str('Why it cannot be completed.') }, ['reason']),
 ];
@@ -58,16 +93,18 @@ export const CONTROL_TOOLS: ToolDefinition[] = [
 export const CONDITION_TOOL: ToolDefinition = tool(
   'evaluate_condition',
   'Report whether the condition holds, with evidence.',
-  { result: { type: 'boolean' }, evidence: str('What you observed.') },
+  { result: { type: 'boolean' }, evidence: str('What you observed.'), from_screenshot: FROM_SCREENSHOT },
   ['result', 'evidence'],
 );
 
 /** Tools offered for a step. Condition steps may only look, not act. */
-export function toolsFor(kind: 'act' | 'condition'): ToolDefinition[] {
+export function toolsFor(kind: 'act' | 'condition', opts: { vision?: boolean; screenshot?: boolean } = {}): ToolDefinition[] {
+  const look = opts.vision ? [LOOK_TOOL] : [];
   if (kind === 'condition') {
-    return [...ACTION_TOOLS.filter((t) => READ_ONLY_TOOL_NAMES.has(t.name)), CONDITION_TOOL, CONTROL_TOOLS.find((t) => t.name === 'ask_user')!];
+    return [...ACTION_TOOLS.filter((t) => READ_ONLY_TOOL_NAMES.has(t.name)), ...look, CONDITION_TOOL, CONTROL_TOOLS.find((t) => t.name === 'ask_user')!];
   }
-  return [...ACTION_TOOLS, ...CONTROL_TOOLS];
+  const point = opts.screenshot ? [CLICK_AT_TOOL] : [];
+  return [...ACTION_TOOLS, ...look, ...point, ...CONTROL_TOOLS];
 }
 
 /** Error whose message is fed back to the model so it can correct itself. */
@@ -113,7 +150,7 @@ function ref(a: Args, required: false): ElementTarget | undefined;
 function ref(a: Args, required: boolean): ElementTarget | undefined {
   const r = required ? reqString(a, 'ref', 20) : optString(a, 'ref');
   if (r === undefined) return undefined;
-  if (!/^e\d+$/.test(r.trim())) throw new ToolArgumentError(`"ref" must look like "e12" (taken from the snapshot); got "${r}".`);
+  if (!REF_PATTERN.test(r.trim())) throw new ToolArgumentError(`"ref" must look like "e12" or "f3:e4" (taken from the snapshot); got "${r}".`);
   return { ref: r.trim() };
 }
 
@@ -190,6 +227,15 @@ export function parseDecision(call: ToolCall, allowed: readonly ToolDefinition[]
       const timeoutMs = optInt(a, 'timeout_ms', 500, 30_000);
       return act({ type: 'waitFor', condition: { kind: 'text', text: reqString(a, 'text', 500) }, timeoutMs: timeoutMs ?? 10_000 });
     }
+    case 'look_at_page':
+      return reason ? { kind: 'look', reason } : { kind: 'look' };
+    case 'click_at': {
+      const x = optInt(a, 'x', 0, 100_000);
+      const y = optInt(a, 'y', 0, 100_000);
+      if (x === undefined || y === undefined) throw new ToolArgumentError('"x" and "y" are required (integers, pixels of the screenshot).');
+      const description = reqString(a, 'description', 200).trim();
+      return { kind: 'point', x, y, description, ...(reason && { reason }) };
+    }
     case 'remember': {
       const key = reqString(a, 'key', 64);
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) throw new ToolArgumentError('"key" must use letters, digits and underscores.');
@@ -198,11 +244,11 @@ export function parseDecision(call: ToolCall, allowed: readonly ToolDefinition[]
       return { kind: 'remember', key, value: a.value };
     }
     case 'step_done':
-      return { kind: 'step_done', evidence: reqString(a, 'evidence', 2000) };
+      return { kind: 'step_done', evidence: reqString(a, 'evidence', 2000), ...(optBool(a, 'from_screenshot') && { visual: true as const }) };
     case 'evaluate_condition': {
       const result = optBool(a, 'result');
       if (result === undefined) throw new ToolArgumentError('"result" is required.');
-      return { kind: 'condition_result', result, evidence: reqString(a, 'evidence', 2000) };
+      return { kind: 'condition_result', result, evidence: reqString(a, 'evidence', 2000), ...(optBool(a, 'from_screenshot') && { visual: true as const }) };
     }
     case 'ask_user':
       return { kind: 'ask_user', question: reqString(a, 'question', 2000) };

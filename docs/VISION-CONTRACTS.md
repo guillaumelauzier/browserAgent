@@ -25,7 +25,7 @@ Limitations: no OCR engine is bundled or wired to the agent; thresholds are defa
 
 Source: [screenshotBoundary.ts](../src/vision/screenshotBoundary.ts), [router.ts](../src/background/router.ts) (`withScreenshotConsentOrigin`), [settings.ts](../src/shared/types/settings.ts). Tests: [screenshot-boundary](../tests/unit/screenshot-boundary.test.ts).
 
-Before #15: the `screenshot` action captured the active tab locally ([ScreenshotController](../src/browser/screenshots/ScreenshotController.ts)). `privacy.allowExternalModelScreenshots` existed as a bare boolean toggle with no origin, nothing enforced it (no code sends screenshots anywhere yet), and there was no redaction step.
+Before #15: `privacy.allowExternalModelScreenshots` was a bare boolean with no record of which provider it was given for. Since M4 ([VISION.md](VISION.md) §5), `look_at_page` sends masked set-of-marks screenshots ([PageVisualizer](../src/vision/PageVisualizer.ts)) when that boolean is on and the provider accepts images, re-checking the boolean at capture.
 
 Capture and transfer are now separate decisions:
 
@@ -34,4 +34,4 @@ Capture and transfer are now separate decisions:
 * **`prepareScreenshotTransfer`** is the only way an image may leave: it checks consent for the destination origin, that the provider accepts images, that the page is allowed and not manual-only, that the capture is a PNG/JPEG data URL of the same tab and URL as the view and at most 15 s old. It then plans redaction (password, one-time-code and payment fields, email and phone inputs, and caller-supplied regions; padded, scaled from CSS to image pixels, clamped) and calls a `Redactor`. The redactor must report covering every planned region and return a changed image. Finally consent is read again, so revocation during redaction wins.
 * Every failure is a refusal with a code (`NO_CONSENT`, `CONSENT_ORIGIN_MISMATCH`, `CONSENT_REVOKED`, `NO_VISION_PROVIDER`, `PAGE_NOT_ALLOWED`, `STALE_CAPTURE`, `MALFORMED_CAPTURE`, `REDACTION_FAILED`) and no image.
 
-Limitations: no pixel `Redactor` (OffscreenCanvas) and no provider call are wired yet, so this is the contract the M4 visual fallback must call; regions come from the DOM snapshot, so text drawn in canvas or images is not detected; redaction coverage is checked from the redactor's report, not by reading pixels back.
+Limitations: the M4 `look_at_page` path does not call `prepareScreenshotTransfer` and does not check `screenshotConsentOrigin` yet, so origin binding is recorded but not enforced there; a pre-#15 `true` still counts as consent on that path; regions come from the DOM snapshot, so text drawn in canvas or images is not detected; redaction coverage is checked from the redactor's report, not by reading pixels back.

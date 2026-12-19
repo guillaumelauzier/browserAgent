@@ -55,6 +55,22 @@ optional permission (M4).
     submit/send/post/publish/buy/purchase/pay/order/checkout/delete/remove/
     destroy/cancel subscription/transfer/confirm/sign/accept terms, any
     `type=submit` button or a key press of Enter inside a form.
+  * sensitive, multilingual and icon-only (#25): the same check runs on
+    normalised labels (NFKC, case, diacritics, whitespace) against a
+    consequential-action vocabulary in 20+ languages, including Chinese,
+    Japanese, Korean, Arabic, Hebrew and Cyrillic scripts, and against
+    wastebasket, card, cart and envelope emoji. Controls without a readable
+    label (or whose only "label" is an icon-font ligature) are judged by
+    their icon hints: class names, sprite ids, SVG titles, image file names
+    (for example `trash`, `paper-plane`, `cart`, `payment`, `share`,
+    `btn-danger`). Benign icons and symbols (menu, close, chevron, search,
+    more, ›, ×) stay low risk. A button with neither label nor recognisable
+    icon is unknown and needs approval; plain links do not.
+    Source: [sensitiveVocabulary.ts](../src/security/policy/sensitiveVocabulary.ts), [iconHint.ts](../src/browser/dom/iconHint.ts).
+    Tests: [security-policy-multilingual](../tests/unit/security-policy-multilingual.test.ts).
+    Limitations: word lists cannot cover every language or phrasing; a
+    labelled control is judged by its label, not its icon; canvas-drawn
+    controls have no DOM hints.
   * LinkedIn (`linkedin.com` and subdomains): navigation only; snapshots, text
     extraction and element actions are blocked (manual-only policy, see below).
 * **Approval**: sensitive actions wait for explicit Approve/Reject in the side
@@ -101,8 +117,42 @@ and `src/agent/tools/browserTools.ts`:
 * Nothing is sent to a model until the user turns on "Send page text to my
   model provider" (`privacy.allowExternalModelText`). The orchestrator checks
   this before every task start.
-* Screenshots are not sent to models in M2. Vision (M4) has its own consent
-  toggle.
+* Screenshots are sent only with their own consent toggle
+  (`privacy.allowExternalModelScreenshots`, off by default) and only to a
+  model marked as accepting images. They cover the visible viewport and are
+  attached to one model call, never stored (the panel can show the last one from memory). Password, one-time-code and
+  payment fields, including those inside frames that were read, are
+  blacked out before sending. So is every frame that was not read,
+  same-origin or not. If the page changes during capture, or its sensitive fields can't
+  be listed, nothing is sent ([VISION.md](VISION.md) §2).
+* Point clicks chosen from a screenshot (`click_at`) are always sensitive,
+  so the user approves each one, in every execution mode.
+  * The approval shows a local preview of where the click lands.
+  * Points in blacked-out areas, on sensitive fields or on frames are
+    refused.
+  * A point is refused if the page scrolled, resized or changed since the
+    screenshot.
+  * Before/after pixel samples stay in the service worker and are
+    discarded ([VISION.md](VISION.md) §4).
+* Visual checks (`from_screenshot`) are recorded as the model's reading of
+  an image, never as verification. They are accepted only with a
+  screenshot taken after the step's last action, and they never excuse a
+  failed action.
+  * The last screenshot sent per task is kept in service-worker memory
+    (five tasks at most) so the user can see what the model judged.
+  * It is never stored, and it is dropped when the task is deleted or
+    screenshot sharing is turned off ([VISION.md](VISION.md) §5b).
+* Embedded frames ([VISION.md](VISION.md) §5):
+  * They are read only when the user granted their site. Chrome skips
+    other frames when injecting, and the panel offers the grant as a click.
+  * Each frame's own URL is checked against the domain rules and
+    manual-only sites before anything is read from it, and again before
+    every action in it.
+  * A frame is tied to its `<iframe>` only when the token handshake is
+    unambiguous and the sizes match. Otherwise it stays unread and is
+    masked in screenshots.
+  * Refs into a frame that navigated are refused, and approvals and audit
+    entries name the frame's site.
 * The API key is stored in `chrome.storage.local` (never `sync`), read only by
   the service worker, sent only in the `Authorization` header to the configured
   base URL, and never logged or returned to the UI (the UI gets `••••1234`).
@@ -161,7 +211,7 @@ and `src/agent/tools/browserTools.ts`:
 
 ## Screenshot transfer (#15) and OCR results (#16)
 
-Screenshots may leave the browser only through the consent and redaction boundary, with consent bound to the provider origin; OCR output is untrusted and validated against its capture. See [vision contracts](VISION-CONTRACTS.md).
+Turning screenshot sharing on records the configured provider's origin in the background (`privacy.screenshotConsentOrigin`); a UI patch cannot set it, and turning sharing off clears it. `prepareScreenshotTransfer` is a fail-closed transfer contract that checks that origin. The M4 `look_at_page` path ([VISION.md](VISION.md) §5) does its own masking and consent checks and does not yet check the recorded origin. OCR output is untrusted and validated against its capture. See [vision contracts](VISION-CONTRACTS.md).
 
 ## Credential origin isolation (#26)
 
@@ -236,6 +286,38 @@ Source: [`taskGuards.ts`](../src/agent/orchestrator/taskGuards.ts), enforced in
   is by Chrome tab id; ids are not stable across browser restarts, so a paused
   task's ownership can refer to an unrelated tab after a restart.
 
+## Workflow runs (Milestone 5)
+
+Design: [WORKFLOWS.md](WORKFLOWS.md).
+
+* **Same gates as everything else.** Action steps run through the browser
+  controller with `initiator: 'workflow'`: domain rules, risk
+  classification, approvals in the configured mode, verification and the
+  audit log. A workflow can't skip an approval, and point clicks can't be
+  stored in one.
+* **Inputs are data.**
+  * They are checked against the declared parameters before a run starts.
+  * They are filled into templates once, as plain text: a value can't add
+    fields, change an action's type, or expand into another template.
+  * A rendered address must still be one the extension may open.
+* **Allowed sites.** A workflow's `allowedDomains` limit is applied before
+  every action, both to deterministic steps and to the agent tasks that
+  carry out agent steps. It only narrows the global domain rules.
+* **No blind repeats.** Intent is saved before every step and its outcome
+  after. A non-idempotent step whose outcome is unknown pauses the run, and
+  only a person can mark it done, repeat it or stop the run:
+  * a timeout after dispatch;
+  * a change that wasn't confirmed;
+  * an agent step that ended early;
+  * a restart mid-step.
+
+  Automatic retries need an idempotent step, a retry rule and a listed
+  error. After a restart nothing resumes on its own.
+* **Model use.** Action-only workflows never call the model. Workflows with
+  agent steps or conditions need the same model consent as the agent.
+* **One worker on the browser.** A run and an agent task never act at the
+  same time; the run's own agent steps are the exception.
+
 ## Website restrictions
 
 * Never bypass CAPTCHAs, paywalls, logins, rate limits or bot-detection. If one
@@ -273,3 +355,7 @@ Assets: user credentials, browser sessions, page contents, screenshots, research
 For each sensitive operation bind approval to the intended action, target, origin and expiry; revalidate before executing. Reject ambiguous targets and stale approvals. Never treat silence or model output as authorization. Verify outcomes independently of model claims. Log identifiers and outcomes, not secrets or sensitive payloads. Establish retention and deletion rules before adding durable learning or screenshot storage. These are requirements for future work, not assertions of existing coverage.
 
 Report vulnerabilities through the [repository security page](https://github.com/guillaumelauzier/browseragent/security); use private reporting if available. Do not disclose exploit details or credentials in public issues. Final security audit remains outstanding.
+
+## Research loop
+
+The research loop's trust boundaries, cross-project isolation and redaction are reviewed in [RESEARCH-LOOP-SECURITY.md](RESEARCH-LOOP-SECURITY.md) (#43).
