@@ -159,7 +159,9 @@ only reads. When it fails, `Next` is not sent and the loop waits for you
   file that is missing, trashed, moved or unreadable blocks `Next`. For an
   unlinked loop a changed file blocks only with `pinRevision`, as before; a
   pool blocks on any content change. The verifier's `readPort()` is used,
-  else the pool's Drive port.
+  else the pool's Drive port. *Owner decision (PR #123 review,
+  2026-12-19): keep this behaviour; an edited document blocks an unlinked
+  loop only with `pinRevision`.*
 * **Master register** (`runRegisterGate`, `#97` format, optional for
   unlinked loops, required for pools). The range is read-only and must have
   `evidence_id`, `assignment_id`, `wave_id`, `file_id`, `status` and
@@ -174,11 +176,27 @@ only reads. When it fails, `Next` is not sent and the loop waits for you
   50,000 rows, or a register that cannot be read. With no Sheets port
   (`LoopEngineDeps.sheets`, else `orchestration.sheets`) a configured register
   blocks. The result is stored on the wave (`LoopRound.reconciliation`).
+* **Legacy register header (unlinked loops only).** *Owner decision (PR #123
+  review, 2026-12-19): unlinked loops accept both formats.* A register whose
+  header has `research_id`, `agent` and `file_id` but not the six unified
+  columns is mapped by `adaptLegacyRegister` (`legacyPool.ts`) into the
+  unified form, then judged by the same `evaluateRegisterGate`. The optional
+  legacy columns `assignment_id`, `round`, `evidence_id` and `project_id` are
+  checked when present. Rows for files that are not this loop's deliveries
+  are ignored. A row whose research ID, agent, assignment ID or round
+  disagrees with the delivery counts as missing for that delivery and, in
+  the current wave, as a conflicting row. A file recorded twice, or a reused
+  or empty evidence ID, is a duplicate or schema problem. `project_id` may
+  name the loop ID or its derived registry ID; any other value keeps the row
+  out. The legacy format has no status or timestamp, so mapped rows count as
+  integrated at read time. Linked pools still require the six columns.
 * **Relay.** Pools send the receipts to the coordinator automatically
   (`receiptsMessage`) and enter the `reconciling` phase. Unlinked loops do
-  not: their coordinators were not briefed on that message. The first time
-  the register gate fails for a wave, the timeline shows the same
-  `receiptsMessage` text (IDs only) for you to relay.
+  not: their coordinators were not briefed on that message. *Owner decision
+  (PR #123 review, 2026-12-19): keep the relay manual for unlinked loops; no
+  new outbound message.* The first time the register gate fails for a wave,
+  the timeline shows the same `receiptsMessage` text (IDs only) for you to
+  relay.
 * **Stored history.** Waves and receipts stored before the unification
   (`LoopRound.roster`, `LoopAssignment.receipt`) are kept unchanged. They
   are read through `frozenWaveOf` and `fromStoredReceipt` with their original
@@ -206,6 +224,7 @@ only reads. When it fails, `Next` is not sent and the loop waits for you
 | `revalidate`: gone, trashed, moved, denied, changed (+ `pinRevision`) | `recheckReceipt` via `readPort()`; `pinRevision` kept for unlinked loops | unit "re-check before Next…", integration "moved out of the folder or trashed…", "pinRevision…" |
 | Register: unreadable / no reader fails closed | `runRegisterGate` `access_denied`; engine blocks without a Sheets port | unit "an unreadable register…", integration "without Sheets access…" |
 | Register: header checks, duplicate columns | `parseRegister` (six columns; `project_id` duplicates too) | unit "an empty register…" |
+| Register: minimal legacy header `research_id, agent, file_id` (unlinked loops) | `adaptLegacyRegister` → `evaluateRegisterGate` | unit "legacy register format…", integration "the legacy register header…is accepted" |
 | Register: row limit (50,000) | `REGISTER_MAX_ROWS` | unit "a register larger than the limit…" |
 | Register: `missing_row`, `history_missing` | `missing`, `history_removed` (`historyReceipts`, snapshot) | unit "missing rows…", integration "history preserved" |
 | Register: `duplicate_row` | `duplicate` (evidence-less receipt recorded twice; duplicate evidence IDs) | unit "duplicate and conflicting rows…", integration "recorded 2 times" |
@@ -214,11 +233,15 @@ only reads. When it fails, `Next` is not sent and the loop waits for you
 | Register: rows of other projects ignored (`project_id`) | optional `project_id` column | unit "rows of another project are not counted" |
 | `receiptRelayText` (IDs only) | `receiptsMessage` (automatic for pools, timeline relay for unlinked loops) | unit "relay text lists IDs only…", integration "Next waits until the register records…" |
 
-Deliberate model changes: the register needs #97's six columns (the #100
-minimal `research_id, agent, file_id` header no longer suffices), and the
-register is matched by assignment, wave and file instead of research ID and
-agent. A changed document still passes for an unlinked loop without
-`pinRevision`, as under #100.
+Owner decisions on these changes (PR #123 review, 2026-12-19):
+
+* **Register format:** unlinked loops accept both the #100 header and #97's
+  six columns (see "Legacy register header" above). Linked pools require the
+  six columns.
+* **Receipts:** relay stays manual for unlinked loops, through the timeline;
+  no automatic outbound message.
+* **Edited documents:** unchanged. An unlinked loop blocks on an edit only
+  with `pinRevision`; a pool blocks on any content change.
 
 ## Security and isolation
 
@@ -514,7 +537,7 @@ Automated tests never send prompts to real accounts.
 * Delivery gate (#8): there is no settings UI for `deliveryGate` yet. It is
   set through `LoopConfigInput.deliveryGate`. An unlinked loop's register is
   read through the pool's Sheets port, which the background worker wires.
-  Receipts of unlinked loops are not sent to the coordinator automatically;
-  the timeline shows the text to relay. No live Drive or Sheets validation.
+  Receipts of unlinked loops are not sent to the coordinator automatically
+  (owner decision); the timeline shows the text to relay. No live Drive or Sheets validation.
 * A loop runs only while Chrome is open. The minute alarm resumes it after
   the worker sleeps, but not after Chrome is closed.

@@ -6,7 +6,7 @@ import { loopSessionTabProjects } from './sessionTabs';
 import type { ChatDriver } from './ChatDriver';
 import { exhaustionProposal, rolloverHolds, type LoopIo } from './coordinatorRollover';
 import type { PublicationVerifier } from './DriveVerifier';
-import { assignmentLabel, deliveryGateProblem, freezeLegacyWave, lastFrozenWave, legacyReceipt, legacyWaveInput, receiptOf, waveBinding } from './legacyPool';
+import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, lastFrozenWave, legacyReceipt, legacyWaveInput, receiptOf, waveBinding } from './legacyPool';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
 import { deriveOps } from './opsView';
 import { MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
@@ -2070,6 +2070,17 @@ export class ResearchLoopEngine {
       const r = receiptOf(a);
       return r ? [r] : [];
     });
+    // Owner decision (PR #123): unlinked loops accept the legacy register format too, mapped into the unified check.
+    const known = detail.assignments.flatMap((a) => {
+      const r = receiptOf(a);
+      return r ? [{ fileId: r.fileId, assignmentId: r.assignmentId, waveId: r.waveId, researchId: a.researchId, agent: a.agent, round: a.round }] : [];
+    });
+    const read: SheetsReadPort = {
+      getValues: async (id, range) => {
+        const values = await sheets.getValues(id, range);
+        return adaptLegacyRegister(values, known, this.now(), { loopProjectId: p.id, projectId }) ?? values;
+      },
+    };
     return runRegisterGate({
       projectId,
       waveId,
@@ -2080,7 +2091,7 @@ export class ResearchLoopEngine {
       requireContentVerification: false,
       historyReceipts: history,
       drive: { registerSpreadsheetId: reg.spreadsheetId, registerRange: reg.range, libraryFolderIds: [] },
-      sheets,
+      sheets: read,
     });
   }
 
