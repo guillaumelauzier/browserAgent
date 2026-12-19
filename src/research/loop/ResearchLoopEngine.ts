@@ -7,6 +7,7 @@ import { ATTENTION_TEXT, blockKindOf, holdSession, pageAttention, tabAttentionKi
 import type { SessionTabAttention } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
 import { exhaustionProposal, rolloverHolds, type LoopIo } from './coordinatorRollover';
+import { noteReplyPage, readWaveReply } from './coordinatorReply';
 import type { PublicationVerifier } from './DriveVerifier';
 import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, fromEnvelope, lastFrozenWave, legacyEnvelopeContext, legacyReceipt, legacyRegistry, legacyRoster, legacyWaveInput, receiptOf, requiredLegacyAgents, waveBinding, type LegacyCoordinatorReply } from './legacyPool';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
@@ -16,7 +17,7 @@ import { detectQuota } from '../orchestration/adapters/common';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
 import type { LoopRepository } from './LoopRepository';
-import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage, parseDeliveryReport, parseWaveEnvelope } from '../orchestration/assignmentProtocol';
+import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage, parseDeliveryReport } from '../orchestration/assignmentProtocol';
 import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
 import { conversationKeyOf, legacyRegistryProjectId, snapshotRoster, type RegistryProject } from '../orchestration/registry';
@@ -1076,8 +1077,10 @@ export class ResearchLoopEngine {
     const detail = (await this.d.repo.detail(p.id))!;
     if (p.orchestration && round.wave) return this.acceptWave(p, round, turn, detail);
     // Protocol v2 for rounds asked for since #35; a round stored under v1 is read with v1 to the end.
-    const parsed: LegacyCoordinatorReply = round.protocolV2
-      ? fromEnvelope(parseWaveEnvelope(turn.reply ?? '', legacyEnvelopeContext(p, detail, round.id, round.protocolV2.nonce, this.now())))
+    const read = round.protocolV2 ? readWaveReply(turn, p.config.coordinatorUrl, legacyEnvelopeContext(p, detail, round.id, round.protocolV2.nonce, this.now())) : undefined;
+    if (read?.kind === 'page') return this.unreadReply(p, round, turn, read.error);
+    const parsed: LegacyCoordinatorReply = read
+      ? fromEnvelope(read)
       : parseCoordinatorReply(turn.reply ?? '', {
           config: p.config,
           usedResearchIds: [...new Set(detail.assignments.map((a) => a.researchId))],
@@ -1164,6 +1167,21 @@ export class ResearchLoopEngine {
     const docs = detail.assignments.filter((a) => a.artifact).length;
     await this.event(p, 'success', `ChatGPT declared the research complete. ${detail.rounds.length - 1} round(s), ${docs} verified document(s).`, { session: 'coordinator', roundId: round.id });
     this.d.notify?.(p, 'Research complete.');
+  }
+
+  /**
+   * The ChatGPT page was not showing a finished reply when it settled (#32):
+   * a usage-limit notice, a plan, an unreadable page. Nothing is read or
+   * dispatched, and no correction is typed into it; the owner looks first.
+   */
+  private async unreadReply(p: LoopProject, round: LoopRound, turn: ChatTurn, error: string): Promise<void> {
+    turn.error = error;
+    await this.d.repo.putTurn(turn);
+    round.state = 'rejected';
+    round.error = error;
+    await this.d.repo.putRound(round);
+    await this.event(p, 'warning', error, { session: 'coordinator', roundId: round.id });
+    return this.block(p, `${error} Use "Ask coordinator again" once the conversation is ready.`);
   }
 
   private async correctOrBlock(p: LoopProject, turn: ChatTurn, error: string, init: boolean): Promise<void> {
@@ -1598,6 +1616,8 @@ export class ResearchLoopEngine {
     if (hasReply && !ins.generating) {
       const hash = fnv(text);
       if (turn.poll?.hash === hash && this.now() - turn.poll.since >= this.t.replyQuietMs && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
+        // The ChatGPT adapter's view of the page, kept to read the reply as a wave (#32).
+        if (turn.session === 'coordinator') turn.replyPage = noteReplyPage(ins, turn.url, base, turn.poll.since, this.now(), this.t.replyQuietMs);
         turn.state = 'replied';
         turn.reply = text;
         turn.repliedAt = this.now();
@@ -1846,7 +1866,7 @@ export class ResearchLoopEngine {
     if (p.protocolV2BriefedAt) return next;
     const now = this.now();
     const rp = legacyRegistry(p, now, requiredLegacyAgents(p));
-    return `${briefing(await masterPromptVersion(this.d.orchestration ?? {}, rp.id, now), rp, legacyRoster(p, 'briefing', now), [])}\n\n${next}`;
+    return `${nonceLine(nonce)}\n${briefing(await masterPromptVersion(this.d.orchestration ?? {}, rp.id, now), rp, legacyRoster(p, 'briefing', now), [])}\n\n${next}`;
   }
 
   /** The v2 "Next" (with the protocol briefing when this coordinator generation has not had it). Freezes the roster. */
@@ -1865,7 +1885,7 @@ export class ResearchLoopEngine {
     round.wave = { nonce, roster };
     const next = nextMessage(nonce);
     if (p.orchestration!.briefedGeneration === rp.coordinator.active.generation) return next;
-    return `${briefing(await masterPromptVersion(o, rp.id, this.now()), rp, roster, [])}\n\n${next}`;
+    return `${nonceLine(nonce)}\n${briefing(await masterPromptVersion(o, rp.id, this.now()), rp, roster, [])}\n\n${next}`;
   }
 
   /** Why the v2 "Next" must wait, or undefined. */
@@ -1885,7 +1905,7 @@ export class ResearchLoopEngine {
     const wave = round.wave!;
     const own = detail.assignments.filter((a) => a.roundId === round.id && a.v2);
     const earlier = detail.rounds.filter((r) => r.id !== round.id && r.wave?.waveId);
-    const parsed = parseWaveEnvelope(turn.reply ?? '', {
+    const parsed = readWaveReply(turn, p.config.coordinatorUrl, {
       roster: wave.roster,
       expectedNonce: wave.nonce,
       authorizedFolderIds: rp.drive.folderId ? [rp.drive.folderId] : [],
@@ -1893,6 +1913,7 @@ export class ResearchLoopEngine {
       usedAssignmentIds: detail.assignments.filter((a) => a.roundId !== round.id && a.v2).map((a) => a.v2!.assignmentId),
       lastWave: Math.max(0, ...earlier.map((r) => r.wave!.wave ?? 0)),
     });
+    if (parsed.kind === 'page') return this.unreadReply(p, round, turn, parsed.error);
     for (const w of parsed.warnings) await this.event(p, 'warning', `Coordinator reply: ${w}`, { session: 'coordinator', roundId: round.id });
     if (parsed.kind === 'invalid') {
       turn.error = parsed.error;
@@ -2496,9 +2517,19 @@ export function defaultRole(agent: LoopAgent): string {
   return agent === 'perplexity' ? 'Web research with sources' : 'Analysis and synthesis';
 }
 
+/**
+ * The nonce tag at the start of a long coordinator message (#32): ChatPage
+ * reports only the first 500 characters of the last user message, and the
+ * adapter reads a reply only when that text carries this round's tag.
+ */
+function nonceLine(nonce: string): string {
+  return `[bia nonce ${nonce}]`;
+}
+
 function waveCorrectionPrompt(error: string, projectId: string, nonce: string, marker: string): string {
   return [
     `[Browser Agent · ref ${marker}]`,
+    nonceLine(nonce),
     `Your last reply could not be used: ${error}`,
     `Nothing was sent to the researchers. Reply again with exactly one ${ASSIGNMENT_PROTOCOL} JSON object in a \`\`\`json code block for project ${projectId}: "research_assignments" (a new wave_id, a higher wave, researcher IDs from the roster) or "research_complete". Copy the nonce ${nonce}.`,
   ].join('\n');

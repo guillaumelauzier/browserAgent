@@ -13,6 +13,7 @@ import type { DeliveryReceipt as PoolReceipt, FolderBaseline } from '../orchestr
 import type { RegisterRow } from '../orchestration/registerGate';
 import type { RosterSnapshot } from '../orchestration/registry';
 import type { AttentionSession } from './sessionAttention';
+import type { AdapterState } from '../orchestration/adapters/types';
 
 export const LOOP_AGENTS = ['perplexity', 'gemini'] as const;
 export type LoopAgent = (typeof LOOP_AGENTS)[number];
@@ -229,6 +230,15 @@ export interface ChatTurn {
   /** Completion detection: hash of the last reply text seen, and since when it is unchanged. */
   poll?: { hash: string; since: number; length: number };
   reply?: string;
+  /**
+   * Coordinator turns (#32): the page the reply was read from, as the adapter
+   * needs it (address, and the last user message as ChatPage reports it: at
+   * most 500 whitespace-collapsed characters). Absent on turns replied before
+   * #32, whose replies are read by bounded extraction alone. `state` is the
+   * ChatGPT adapter's classification of the page when the reply was judged
+   * finished.
+   */
+  replyPage?: { url: string; lastUserText: string; state: AdapterState; evidence: string; manual?: string };
   error?: string;
   /** Why a `blocked` turn waits: sign-in/CAPTCHA/permission, a different conversation, or something else. */
   blockKind?: 'auth' | 'conversation' | 'other';
