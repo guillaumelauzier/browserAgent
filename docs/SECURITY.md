@@ -31,6 +31,7 @@
 | `optional_host_permissions: <all_urls>` | requested at runtime from a user gesture in the panel: one origin (`https://example.com/*`) at a time, or all sites (`<all_urls>`, which screenshots need) | shown when requested |
 
 | `optional_permissions: identity` | Google sign-in; requested when the user clicks "Connect Google" | shown when requested |
+| `optional_permissions: notifications` | Optional "Human verification required" desktop notification (#157), site host only; requested when the user turns it on in Settings | shown when requested |
 
 Google API hosts (`sheets.googleapis.com`, `www.googleapis.com`,
 `oauth2.googleapis.com`) are requested together with `identity`.

@@ -88,6 +88,7 @@ describe('LinkedIn manual-only guard (#75)', () => {
       'src/browser/navigation/NavigationController.ts': 'browser layer executing an action BrowserController already refused for manual-only URLs (asserted below)',
       'src/browser/tabs/TabManager.ts': 'browser layer executing an action BrowserController already refused for manual-only URLs (asserted below)',
       'src/agent/tools/browserTools.ts': 'agent navigate/open_tab tool call: refused for manual-only URLs by BrowserController before any tab call (tests/integration/linkedin-manual-navigation.test.ts)',
+      'src/background/verification.ts': 'human verification (#157): tabs.update({ active: true }) brings the challenge tab to the front; it never changes its URL',
       'src/research/SourceVerifier.ts': 'research source check: never opens a manual-only citation and refuses a redirect there (asserted below)',
       'src/ui/pages/ControlPage.tsx': 'the user types the URL and clicks Go / Open; a manual-only URL is still refused by BrowserController',
       'src/ui/components/ResearchSessions.tsx': 'user click on a research conversation link',

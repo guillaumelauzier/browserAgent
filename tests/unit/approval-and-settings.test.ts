@@ -77,6 +77,14 @@ describe('SettingsStore', () => {
     const fresh = new SettingsStore(area);
     expect((await fresh.get()).domainPolicy.block).toEqual(['evil.com']);
   });
+
+  it('human verification (#157): focus and auto-resume on by default, notification and sound only on an explicit true', async () => {
+    const store = new SettingsStore(memoryArea());
+    expect((await store.get()).humanVerification).toEqual({ focusTab: true, systemNotification: false, sound: false, autoResume: true });
+    const s = await store.update({ humanVerification: { systemNotification: 'yes' as unknown as boolean, focusTab: false } });
+    expect(s.humanVerification).toEqual({ focusTab: false, systemNotification: false, sound: false, autoResume: true });
+    expect((await store.update({ humanVerification: { systemNotification: true, sound: true } })).humanVerification).toMatchObject({ systemNotification: true, sound: true });
+  });
 });
 
 describe('logger redaction', () => {

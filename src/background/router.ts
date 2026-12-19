@@ -56,6 +56,8 @@ export interface RouterDeps {
   memory?: MemoryDeps;
   /** Browser self-test and diagnostics export (#144). Absent: those requests are refused. */
   diagnostics?: Pick<Diagnostics, 'selfTest' | 'export'>;
+  /** Human verification (#157): shows a waiting task's tab. Absent: refused. */
+  verification?: Pick<import('./verification').VerificationService, 'focusTask'>;
   /** The worker's build (#144); defaults to the bundle's own. */
   build?: BuildInfo;
 }
@@ -131,6 +133,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
       return d.orchestrator.stop(req.id);
     case 'answerTask':
       return d.orchestrator.answer(req.id, req.text);
+    case 'showVerificationTab':
+      if (!d.verification) throw new AgentError('INVALID_STATE', 'Human verification is not available.');
+      await d.verification.focusTask(req.id);
+      return null;
     case 'delegationView':
       return d.orchestrator.delegationView(req.id);
     case 'delegationResolveUncertain':

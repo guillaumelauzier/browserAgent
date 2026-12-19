@@ -65,6 +65,13 @@ export function sanitize(s: Settings): Settings {
     },
     // Opt-in only: anything but an explicit true is off.
     memory: { enabled: s.memory?.enabled === true },
+    // #157: focus and auto-resume default on (only an explicit false turns them off); notification and sound are opt-in.
+    humanVerification: {
+      focusTab: s.humanVerification?.focusTab !== false,
+      systemNotification: s.humanVerification?.systemNotification === true,
+      sound: s.humanVerification?.sound === true,
+      autoResume: s.humanVerification?.autoResume !== false,
+    },
   };
 }
 

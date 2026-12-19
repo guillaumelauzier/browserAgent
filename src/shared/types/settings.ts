@@ -67,6 +67,23 @@ export interface Settings {
   defaultActionTimeoutMs: number;
   agent: AgentLimits;
   memory: MemorySettings;
+  /** What happens when a page shows a human-verification challenge (#157). */
+  humanVerification: HumanVerificationSettings;
+}
+
+/**
+ * Human-verification challenges (#157). BrowserAgent never solves or
+ * interacts with one: it pauses the affected task and tells the owner.
+ */
+export interface HumanVerificationSettings {
+  /** Bring the challenge's tab and window to the front (default on). */
+  focusTab: boolean;
+  /** A system notification (needs the optional `notifications` permission; default off). */
+  systemNotification: boolean;
+  /** The system notification plays the system sound (default off; only with systemNotification). */
+  sound: boolean;
+  /** Continue the task by itself once the challenge is gone (default on). Off: the owner presses Continue. */
+  autoResume: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -77,6 +94,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultActionTimeoutMs: 15_000,
   agent: { maxActionsPerTask: 80, maxDecisionsPerStep: 25, maxModelCallsPerTask: 150, maxTabsPerTask: 5, maxTaskMinutes: 30 },
   memory: { enabled: false },
+  humanVerification: { focusTab: true, systemNotification: false, sound: false, autoResume: true },
 };
 
 export type SettingsPatch = {
@@ -93,5 +111,6 @@ export function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
     privacy: { ...base.privacy, ...patch.privacy },
     agent: { ...base.agent, ...patch.agent },
     memory: { ...DEFAULT_SETTINGS.memory, ...base.memory, ...patch.memory },
+    humanVerification: { ...DEFAULT_SETTINGS.humanVerification, ...base.humanVerification, ...patch.humanVerification },
   };
 }

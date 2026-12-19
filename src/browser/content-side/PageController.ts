@@ -16,6 +16,7 @@ import { verifyClick, verifyScroll, verifyState, verifyTyping } from '../verific
 import { ChatPage } from './chat/ChatPage';
 import { inspectDocument } from '../dom/pageInspection';
 import { BUILD_INFO } from '../../shared/buildInfo';
+import { detectChallenge } from '../dom/challenge';
 
 export interface PageControllerOptions {
   settleQuietMs?: number;
@@ -108,6 +109,8 @@ export class PageController {
         return inspectDocument(this.doc, req);
       case 'waitFor':
         return this.waitFor(req.condition, req.timeoutMs);
+      case 'challengeCheck':
+        return detectChallenge(this.doc) ?? null;
       case 'chatInspect':
         return this.chat().inspect(req.platform);
       case 'chatInsert':

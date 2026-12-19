@@ -12,7 +12,7 @@
   "background": { "service_worker": "background.js", "type": "module" },
   "side_panel": { "default_path": "sidepanel/index.html" },
   "permissions": ["sidePanel", "storage", "scripting", "activeTab", "tabs", "alarms", "offscreen", "tabGroups"],
-  "optional_permissions": ["identity"],
+  "optional_permissions": ["identity", "notifications"],
   "optional_host_permissions": ["<all_urls>"],
   "content_security_policy": {
     "extension_pages": "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'"

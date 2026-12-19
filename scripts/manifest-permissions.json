@@ -62,6 +62,13 @@
         { "file": "src/integrations/google-sheets/GoogleAuth.ts", "pattern": "chrome.identity.launchWebAuthFlow" },
         { "file": "src/ui/api/googlePermissions.ts", "pattern": "permissions: ['identity']" }
       ]
+    },
+    "notifications": {
+      "feature": "Optional desktop notification 'Human verification required' (#157), naming the site's host only, requested at runtime when the user turns it on in Settings.",
+      "evidence": [
+        { "file": "src/ui/components/HumanVerificationSettings.tsx", "pattern": "permissions: ['notifications']" },
+        { "file": "src/background/verification.ts", "pattern": "title: 'Human verification required'" }
+      ]
     }
   },
   "host_permissions": {},

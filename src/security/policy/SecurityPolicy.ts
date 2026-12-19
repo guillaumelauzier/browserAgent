@@ -1,4 +1,5 @@
 import type { BrowserAction } from '../../shared/types/actions';
+import { isChallengeFrameUrl } from '../../shared/util/challengeHosts';
 import type { ResolvedElement } from '../../shared/types/results';
 import type { DomainPolicySettings, ExecutionMode } from '../../shared/types/settings';
 import type { Initiator } from '../../shared/types/messages';
@@ -177,6 +178,7 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
     const verdict = checkDomain(ctx.frameUrl, ctx.domainPolicy);
     if (!verdict.allowed) raise('blocked', `Embedded frame: ${verdict.reason}`);
     if (isManualOnlyDomain(ctx.frameUrl)) raise('blocked', 'The embedded frame is from a manual-only site: the agent may not read or interact with it. Please review it yourself.');
+    if (isChallengeFrameUrl(ctx.frameUrl)) raise('blocked', 'The embedded frame is a human-verification challenge: BrowserAgent never interacts with one. The owner completes it.');
   }
 
   if (action.type === 'navigate' || action.type === 'openTab') {
@@ -275,6 +277,7 @@ export function framePolicy(policy: DomainPolicySettings): (url: string) => { al
     const v = checkDomain(url, policy);
     if (!v.allowed) return v;
     if (isManualOnlyDomain(url)) return { allowed: false, reason: 'Manual-only site: the agent does not read it.' };
+    if (isChallengeFrameUrl(url)) return { allowed: false, reason: 'Human-verification challenge: the agent never reads or acts in it.' };
     return { allowed: true };
   };
 }
