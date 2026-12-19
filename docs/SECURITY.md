@@ -74,9 +74,10 @@ optional permission (M4).
     Limitations: word lists cannot cover every language or phrasing; a
     labelled control is judged by its label, not its icon; canvas-drawn
     controls have no DOM hints.
-  * LinkedIn (`linkedin.com` and subdomains): snapshots, text extraction and
-    element actions are blocked; table jobs and the CRM never navigate there
-    either (manual-only policy, see below).
+  * LinkedIn (`linkedin.com` and subdomains, and the `lnkd.in` shortener):
+    navigation, new tabs, snapshots, text extraction and element actions are
+    blocked; a page load that redirects there stops (manual-only policy, see
+    below).
 * **Approval**: sensitive actions wait for explicit Approve/Reject in the side
   panel (default timeout: 5 minutes → rejected). In every execution mode.
   Late answers count as timeouts, and an approved action is revalidated
@@ -333,10 +334,11 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
   profile/contact data, and the parts that work from data (table jobs, CRM)
   never open LinkedIn either: the owner opens the page with a plain link and
   types what they saw.
-  * Agent: all element actions, snapshots, text extraction, screenshots and
-    OCR on `linkedin.com` (and subdomains) are blocked in policy. The agent
-    can still navigate to a LinkedIn URL it is given and then pauses for the
-    user; removing that navigation is tracked as a follow-up.
+  * Agent and workflows: all element actions, snapshots, text extraction,
+    screenshots and OCR on `linkedin.com` (and subdomains) are blocked in
+    policy, and so are navigating there and opening it in a tab; the agent
+    gives the user the link instead (see
+    [below](#linkedin-navigation-is-refused-in-the-browser-layer)).
   * Table jobs (Data tab): any row whose page column or an input column is a
     LinkedIn link (`linkedin.com` or a subdomain, with or without `https://`)
     is handled manually. The job does **not** navigate, open, focus or script
@@ -358,8 +360,8 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
 
 ### LinkedIn navigation is refused in the browser layer
 
-Owner decision 2026-12-19: LinkedIn is manual-only everywhere, so it is not
-opened either. Manual-only domains: `linkedin.com` (and subdomains) and its
+Owner decision 2026-12-19: LinkedIn is manual-only everywhere, so the agent
+and workflows do not open it either. Manual-only domains: `linkedin.com` (and subdomains) and its
 link shortener `lnkd.in`; a look-alike such as `linkedin.com.example.test` is
 not one.
 
