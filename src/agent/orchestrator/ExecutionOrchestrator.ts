@@ -11,7 +11,7 @@ import { detectLocalProvider } from '../providers/localProviders';
 import { isReasoningBudget } from '../providers/requestPolicy';
 import { DEFAULT_CONTEXT_TOKENS, compressText, fitInspection, promptBudget } from '../context/compress';
 import { perfOf, recordCallPerf, recordCompression, routingFor, DETERMINISTIC_ROUTING, NATIVE_ROUTING } from '../perf/taskPerf';
-import { resolveProfile } from '../perf/profiles';
+import { resolveProfile, type ResolvedProfile } from '../perf/profiles';
 import { isEscalated, reasoningFor as profileReasoning, type ReasoningContext, type ReasoningPhase } from '../perf/reasoning';
 import { ResultVerifier } from '../verification/ResultVerifier';
 import { TaskInterpreter } from '../interpreter/TaskInterpreter';
@@ -100,6 +100,8 @@ export interface OrchestratorDeps {
    * PERF-24 (#174): write the final summary from the verified action log, with
    * no model call, when every step is verified and nothing needs wording
    * (`summaryFromVerifiedLog`). Absent or false: the model writes every summary.
+   * When true, the task's performance profile decides (PERF-15 `summaryFromLog`;
+   * on in Fast and Balanced). A native route's summary comes from the log either way.
    */
   summaryFromLog?: boolean;
   /**
@@ -677,7 +679,9 @@ export class ExecutionOrchestrator {
       const selector = new ActionSelector(provider);
       // Live Test 08: the elements the owner said to leave unchanged, recorded before anything is done.
       await this.captureProtected(task);
-      await this.execSteps(task, task.plan.steps, '', { provider, selector, h, onCall });
+      // PERF-15: the performance profile, resolved once for this run (elements per decision, tool pruning, log summary).
+      const profile = await this.d.getSettings().then(resolveProfile, () => resolveProfile(undefined));
+      await this.execSteps(task, task.plan.steps, '', { provider, selector, h, onCall, profile });
 
       delete task.currentStepKey;
       delete task.currentStepDescription;
@@ -706,7 +710,7 @@ export class ExecutionOrchestrator {
       } else if (task.fastPath && !task.fastPath.needsModel && direct !== undefined) {
         // The answer is the read result itself: no model call.
         task.summary = formatFastPathAnswer(task.fastPath.intent as Parameters<typeof formatFastPathAnswer>[0], direct);
-      } else if ((this.d.summaryFromLog === true || task.complexity?.native?.outcome === 'executed') && (fromLog = summaryFromVerifiedLog(task, { nativeRoute: task.complexity?.native?.outcome === 'executed' })) !== undefined) {
+      } else if (((this.d.summaryFromLog === true && profile.summaryFromLog) || task.complexity?.native?.outcome === 'executed') && (fromLog = summaryFromVerifiedLog(task, { nativeRoute: task.complexity?.native?.outcome === 'executed' })) !== undefined) {
         // PERF-24: every step verified and nothing to word, so the summary is the verified log itself (no model call).
         task.summary = fromLog;
         task.summarySource = 'log';
@@ -964,7 +968,7 @@ export class ExecutionOrchestrator {
       }
       idle++;
 
-      const ctx = await this.buildContext(task, description, kind, notes.slice(-4), lastExtract);
+      const ctx = await this.buildContext(task, description, kind, notes.slice(-4), lastExtract, rt.profile.maxElementsPerDecision);
       if (readOnly) ctx.readOnly = true;
       shownUrl = ctx.page?.url;
       if (ctx.page && rejectedRefs.size) {
@@ -972,7 +976,8 @@ export class ExecutionOrchestrator {
         ctx.page = { ...ctx.page, elements: ctx.page.elements.filter((e) => !rejectedRefs.has(`${url}#${e.ref}`)) };
       }
       // PERF-05: an allow-list in code from the step text; unknown needs keep every tool. Read-only and condition steps keep their own sets.
-      const needs = kind === 'act' && !readOnly ? stepNeeds(description) : undefined;
+      // PERF-15: a profile with pruneTools off offers the step's full set (the set a pruned offer widens to).
+      const needs = kind === 'act' && !readOnly && rt.profile.pruneTools ? stepNeeds(description) : undefined;
       if (needs) ctx.toolNeeds = needs;
       const elements = ctx.page?.elements;
       lookup = elements ? (ref) => elements.find((e) => e.ref === ref) : undefined;
@@ -2481,7 +2486,7 @@ export class ExecutionOrchestrator {
     return result;
   }
 
-  private async buildContext(task: TaskRecord, description: string, kind: 'act' | 'condition', notes: string[], lastExtract?: string): Promise<AgentContext> {
+  private async buildContext(task: TaskRecord, description: string, kind: 'act' | 'condition', notes: string[], lastExtract?: string, maxElements?: number): Promise<AgentContext> {
     task.stage = { kind: 'reading_page', label: 'Reading the page for the next decision', since: this.now(), ...(task.currentStepKey && { stepKey: task.currentStepKey }) };
     await this.save(task);
     const ctx: AgentContext = {
@@ -2500,6 +2505,8 @@ export class ExecutionOrchestrator {
       variables: Object.fromEntries(Object.entries(task.variables).filter(([k]) => !k.startsWith('__'))),
       history: task.log.filter((e) => e.kind !== 'plan' && e.kind !== 'summary').slice(-14).map(historyLine),
       notes,
+      // PERF-15: the profile's elements per decision (rankElements limit); undefined keeps the Balanced default.
+      ...(maxElements !== undefined && { maxElements }),
     };
     if (lastExtract !== undefined) {
       // A small local context (Ollama's default is 4,096 tokens) gets a compressed read, not a cut one (#144).
@@ -2512,7 +2519,8 @@ export class ExecutionOrchestrator {
     }
     if (task.spec?.outputs?.length) ctx.outputs = task.spec.outputs.map((key) => ({ key, done: task.variables[key] !== undefined && task.variables[key] !== null && task.variables[key] !== '' }));
     // Observing is not an "action" for budgets or stats.
-    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: 200 }));
+    // At least 200 are read (as before), more when the profile lists more, so a larger limit has elements to rank.
+    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: Math.max(200, maxElements ?? 0) }));
     if (snap.success) {
       const p = snap.result as PageSnapshot;
       ctx.page = { url: p.url, title: p.title, elements: p.elements, headings: p.headings, truncated: p.truncated, frames: p.frames };
@@ -2589,6 +2597,8 @@ interface Runtime {
   selector: ActionSelector;
   h: RunHandle;
   onCall: (round?: number) => void;
+  /** PERF-15: the run's performance profile (resolved once per run). */
+  profile: ResolvedProfile;
 }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
