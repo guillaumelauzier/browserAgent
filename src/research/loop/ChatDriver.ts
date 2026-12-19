@@ -22,6 +22,16 @@ export interface ChatDriver {
   show(url: string, knownTabId?: number): Promise<number>;
 }
 
+/**
+ * Opens a provider's new-chat page in a background tab (coordinator rollover
+ * after the owner's approval, #31). Only the automatic rollover uses it; the
+ * loop itself never opens a new chat.
+ */
+export interface NewChatOpener {
+  /** A new background tab on `url` (domain policy checked); the page it loaded is not checked here. */
+  openNewChat(url: string): Promise<number>;
+}
+
 export interface BrowserChatDriverDeps {
   tabs: TabsPort;
   navigation: NavigationPort;
@@ -35,7 +45,7 @@ export interface BrowserChatDriverDeps {
  * ContentBridge and the content-side ChatPage). Loop tabs are opened in the
  * background and never become the agent's working tab.
  */
-export class BrowserChatDriver implements ChatDriver {
+export class BrowserChatDriver implements ChatDriver, NewChatOpener {
   constructor(private readonly d: BrowserChatDriverDeps) {}
 
   private async allowed(url: string): Promise<void> {
@@ -56,6 +66,13 @@ export class BrowserChatDriver implements ChatDriver {
     if (!sameConversation(loaded.url, url)) {
       throw new AgentError('INVALID_STATE', `The conversation did not open: the page went to ${loaded.url || 'another address'} instead of ${url}.`, false, { url: loaded.url, expected: url, conversationChanged: true });
     }
+    return opened.id;
+  }
+
+  async openNewChat(url: string): Promise<number> {
+    await this.allowed(url);
+    const opened = await this.d.tabs.open(url, false, { makeWorking: false });
+    await this.d.navigation.waitForLoad(opened.id, this.d.loadTimeoutMs ?? 45_000);
     return opened.id;
   }
 

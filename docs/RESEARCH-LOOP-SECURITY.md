@@ -23,6 +23,13 @@ Review baseline: main `3fe889d`. The controls below are verified by tests; the f
 * **Drive documents.** Files already verified for any assignment of any project are excluded when verifying (`claimedFiles`). This holds even when two projects share a folder and a research id, and when an agent touches another project's file to make it look new.
 * **Markers.** Each project's turns carry their own markers and fingerprints (#39), so reconciliation never matches another project's message.
 
+## Coordinator rollover (#31)
+
+* **Approval gate.** The extension opens and types into a new ChatGPT chat only after the owner's single approval of that rollover (`orchRolloverAuto`, a confirm dialog). The approval names the rollover intent and is never reused (`autoApprovalProblem`). Without it, context exhaustion only proposes a rollover.
+* **No blind resend.** The handoff is typed again only after a definitive "not sent" (nothing clicked), at most once. An unclear send, or a restart mid-send, is held for the owner (`tests/integration/research-loop-rollover-auto.test.ts`).
+* **Successor identity.** The successor URL is read from the page after the handoff's marker shows. It must be an existing ChatGPT `/c/` conversation used by no project, and the reply must echo the project ID and the nonce. It is stored locally only, never in views, events or logs.
+* **Session checks.** A sign-in page, CAPTCHA, notice or non-empty chat stops and rolls back; the extension never signs in or solves a CAPTCHA. The ChatGPT account cannot be detected from the page.
+
 ## Privacy
 
 * No cookies or passwords. The manifest has no `cookies` permission, and the loop reads no credentials from pages. Typing into password fields is blocked by the global policy.

@@ -381,8 +381,30 @@ chrome.alarms?.create('bia-research-loop', { periodInMinutes: 1 });
 chrome.alarms?.onAlarm.addListener((a) => {
   if (a.name === 'bia-research-loop') void loopEngine.tick().then(updateLoopBadge);
 });
-/** Owner-initiated coordinator rollover of loops, linked or not (#31): the owner creates the new conversation; nothing is automated against ChatGPT. */
-const loopRollover = new LoopRollover({ engine: loopEngine, repo: loopRepo, registry: registryStore, manager: rolloverManager, intents: rolloverIntents, prompts: promptLibrary });
+/**
+ * Coordinator rollover of loops, linked or not (#31): by hand, or automatic
+ * after one owner approval per rollover (owner decision 2026-12-19), which
+ * opens ChatGPT's new chat in a background tab through the same chat driver.
+ */
+let rolloverTimer: ReturnType<typeof setTimeout> | undefined;
+const loopRollover: LoopRollover = new LoopRollover({
+  engine: loopEngine,
+  repo: loopRepo,
+  registry: registryStore,
+  manager: rolloverManager,
+  intents: rolloverIntents,
+  prompts: promptLibrary,
+  chat: loopChat,
+  // E2E builds poll the local mock chat pages faster; production keeps the defaults.
+  ...(E2E && { autoTiming: { pollMs: 500, quietMs: 1_000, replyTimeoutMs: 60_000 } }),
+  schedule: (ms) => {
+    clearTimeout(rolloverTimer);
+    rolloverTimer = setTimeout(() => void loopRollover.advanceAll(), ms);
+  },
+});
+chrome.alarms?.onAlarm.addListener((a) => {
+  if (a.name === 'bia-research-loop') void loopRollover.advanceAll();
+});
 // A rollover interrupted by a restart is reconciled (and a committed one adopted) before any loop continues.
 void loopRollover
   .recover()
