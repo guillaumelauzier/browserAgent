@@ -55,6 +55,22 @@ optional permission (M4).
     submit/send/post/publish/buy/purchase/pay/order/checkout/delete/remove/
     destroy/cancel subscription/transfer/confirm/sign/accept terms, any
     `type=submit` button or a key press of Enter inside a form.
+  * sensitive, multilingual and icon-only (#25): the same check runs on
+    normalised labels (NFKC, case, diacritics, whitespace) against a
+    consequential-action vocabulary in 20+ languages, including Chinese,
+    Japanese, Korean, Arabic, Hebrew and Cyrillic scripts, and against
+    wastebasket, card, cart and envelope emoji. Controls without a readable
+    label (or whose only "label" is an icon-font ligature) are judged by
+    their icon hints: class names, sprite ids, SVG titles, image file names
+    (for example `trash`, `paper-plane`, `cart`, `payment`, `share`,
+    `btn-danger`). Benign icons and symbols (menu, close, chevron, search,
+    more, ›, ×) stay low risk. A button with neither label nor recognisable
+    icon is unknown and needs approval; plain links do not.
+    Source: [sensitiveVocabulary.ts](../src/security/policy/sensitiveVocabulary.ts), [iconHint.ts](../src/browser/dom/iconHint.ts).
+    Tests: [security-policy-multilingual](../tests/unit/security-policy-multilingual.test.ts).
+    Limitations: word lists cannot cover every language or phrasing; a
+    labelled control is judged by its label, not its icon; canvas-drawn
+    controls have no DOM hints.
   * LinkedIn (`linkedin.com` and subdomains): navigation only; snapshots, text
     extraction and element actions are blocked (manual-only policy, see below).
 * **Approval**: sensitive actions wait for explicit Approve/Reject in the side

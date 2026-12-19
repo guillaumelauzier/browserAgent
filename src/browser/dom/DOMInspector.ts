@@ -2,6 +2,7 @@ import type { BoundingBox, FrameInfo, PageSnapshot, ResolvedElement } from '../.
 import type { SnapshotOptions } from '../../shared/types/messages';
 import { LIMITS } from '../../shared/constants';
 import { accessibleName, collapse, contentText, getRole, isContentEditable } from './accessibility';
+import { iconHint } from './iconHint';
 
 /**
  * Per-document element reference table. Refs are short strings ("e12") that
@@ -229,6 +230,10 @@ export class DOMInspector {
       if (href) d.href = href;
     }
     if (isDisabled(el)) d.disabled = true;
+    if (!d.editable && tag !== 'select') {
+      const icon = iconHint(el);
+      if (icon) d.icon = icon;
+    }
     const checked = checkedState(el);
     if (checked !== undefined) d.checked = checked;
     const expanded = el.getAttribute('aria-expanded');
