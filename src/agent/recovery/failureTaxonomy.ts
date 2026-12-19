@@ -100,6 +100,14 @@ const TIER: Record<FailureClass, RecoveryTier> = {
   internal: 'replan',
 };
 
+/** Every failure class, in declaration order. */
+export const FAILURE_CLASSES = Object.keys(TIER) as FailureClass[];
+
+/** The recovery tier of a class (fixed by code, never by the reporter). */
+export function recoveryTierOf(cls: FailureClass): RecoveryTier {
+  return TIER[cls];
+}
+
 const make = (cls: FailureClass, code: ErrorCode, message: string, effect: EffectCertainty, retrySafe: boolean): FailureClassification => ({ class: cls, tier: TIER[cls], effect, retrySafe, code, message });
 
 /**
