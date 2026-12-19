@@ -43,6 +43,64 @@ test.describe('tables and Google Sheets (real extension, mock Google API)', () =
     ]);
   });
 
+  test('LinkedIn rows are manual-only: the job shows a link and never opens LinkedIn', async ({ panel, send, openFixture, context }) => {
+    // Any request to LinkedIn (navigation, tab, fetch) is recorded and aborted: nothing may reach it.
+    const linkedInRequests: string[] = [];
+    await context.route(/linkedin\.com/i, (route) => {
+      linkedInRequests.push(route.request().url());
+      return route.abort();
+    });
+    const PROFILE = 'https://www.linkedin.com/in/synthetic-example-0000';
+    const { page } = await openFixture('/index.html');
+    await page.bringToFront();
+    const pagesBefore = context.pages().length;
+    await panel.getByRole('tab', { name: 'Data' }).click();
+    await panel.getByRole('tab', { name: 'CSV file' }).click();
+    const csv = `Company,URL,Contact\nSynthetic Co,${PROFILE},\nExample Co,${FIXTURE}/contact.html,\n`;
+    await panel.getByLabel('CSV file').setInputFiles({ name: 'li-leads.csv', mimeType: 'text/csv', buffer: Buffer.from(csv) });
+
+    await expect(panel.getByText('li-leads (local)')).toBeVisible();
+    await panel.getByLabel('Role of Contact').selectOption('output');
+    await panel.getByText('Manual review', { exact: true }).click();
+    await panel.getByRole('button', { name: 'Preview' }).click();
+    await expect(panel.getByTestId('job-preview')).toContainText('1 LinkedIn row(s) for manual entry');
+    await panel.getByRole('button', { name: 'Start job' }).click();
+
+    // Row 2 (LinkedIn): the job waits with a plain link; the working tab stays where it was.
+    const entry = panel.getByTestId('manual-entry');
+    await expect(entry).toContainText('Row 2');
+    await expect(entry).toContainText('LinkedIn is manual-only');
+    const link = entry.getByTestId('manual-profile-link');
+    await expect(link).toHaveAttribute('href', PROFILE);
+    await expect(link).toHaveAttribute('target', '_blank');
+    await expect(link).toHaveAttribute('rel', 'noopener noreferrer');
+    await panel.waitForTimeout(500);
+    await expect(page).toHaveURL(`${FIXTURE}/index.html`);
+    expect(context.pages().length).toBe(pagesBefore);
+    expect(linkedInRequests).toEqual([]);
+    await entry.getByLabel('Contact').fill('Synthetic Person');
+    await panel.getByRole('button', { name: 'Save & next' }).click();
+
+    // Row 3 (not LinkedIn): today's behaviour, the page is opened in the working tab.
+    await expect(entry).toContainText('Row 3');
+    await expect(entry.getByTestId('manual-profile-link')).toHaveCount(0);
+    await expect(page).toHaveURL(`${FIXTURE}/contact.html`);
+    await panel.getByRole('button', { name: 'Skip row' }).click();
+    await expect(panel.getByTestId('job-status')).toHaveText('Completed');
+    expect(linkedInRequests).toEqual([]);
+
+    const tables = await send<{ id: string; name: string }[]>({ type: 'tablesList' });
+    if (!tables.ok) throw new Error('tablesList failed');
+    const id = tables.data.find((t) => t.name === 'li-leads')?.id ?? tables.data[0]!.id;
+    const exported = await send<{ csv: string }>({ type: 'tableExport', id });
+    if (!exported.ok) throw new Error('export failed');
+    expect(exported.data.csv.split('\r\n')).toEqual([
+      'Company,URL,Contact,Agent status',
+      `Synthetic Co,${PROFILE},Synthetic Person,done (manual)`,
+      `Example Co,${FIXTURE}/contact.html,,skipped: by user`,
+    ]);
+  });
+
   test('Google Sheets: agent fills a column row by row after plan approval, keeping existing values', async ({ panel, send, openFixture, request }) => {
     await request.post(`${FIXTURE}/mock-google/reset`, {
       data: {

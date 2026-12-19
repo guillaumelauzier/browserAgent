@@ -26,6 +26,8 @@
 | `activeTab` | operate the current tab after the user clicks the action, without a host grant. No API names it; the grant is implicit on the action click. Under review before removal: see [Chrome Web Store readiness](CHROME-WEB-STORE.md#activetab-review) | none |
 | `tabs` | read tab URL/title for navigation verification and the tab list | "Read your browsing history" |
 | `alarms` | wake the service worker once a minute to advance a research loop the user started (`chrome.alarms` in `extension/background/index.ts`) | none |
+| `offscreen` | host the bundled local OCR engine, only when the user turned on local OCR (see [Chrome Web Store readiness](CHROME-WEB-STORE.md#permission-justification)) | none |
+| `tabGroups` | name the tab group of a research project's session tabs (#66) with the project's display name, sanitized and cut to 40 characters, never a URL or private ID (`sessionGroupTitle` in `src/research/loop/SessionTabPlan.ts`). Used only when the owner turned on *Group tabs by project*; touches only groups the extension created. Owner decision 2026-12-19 | none |
 | `optional_host_permissions: <all_urls>` | requested at runtime from a user gesture in the panel: one origin (`https://example.com/*`) at a time, or all sites (`<all_urls>`, which screenshots need) | shown when requested |
 
 | `optional_permissions: identity` | Google sign-in; requested when the user clicks "Connect Google" | shown when requested |
@@ -72,8 +74,9 @@ optional permission (M4).
     Limitations: word lists cannot cover every language or phrasing; a
     labelled control is judged by its label, not its icon; canvas-drawn
     controls have no DOM hints.
-  * LinkedIn (`linkedin.com` and subdomains): navigation only; snapshots, text
-    extraction and element actions are blocked (manual-only policy, see below).
+  * LinkedIn (`linkedin.com` and subdomains): snapshots, text extraction and
+    element actions are blocked; table jobs and the CRM never navigate there
+    either (manual-only policy, see below).
 * **Approval**: sensitive actions wait for explicit Approve/Reject in the side
   panel (default timeout: 5 minutes → rejected). In every execution mode.
   Late answers count as timeouts, and an approved action is revalidated
@@ -325,13 +328,29 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
 
 * Never bypass CAPTCHAs, paywalls, logins, rate limits or bot-detection. If one
   is detected the agent pauses and asks the user.
-* **LinkedIn**: the agent may open a profile URL the user supplied, then pauses
-  for the user to read the page and enter any values manually. It does not
-  read, extract or copy LinkedIn profile/contact data. Enforced in policy: all
-  element actions and text extraction on `linkedin.com` are blocked for the
-  agent. In table jobs, any row whose URL or input is a LinkedIn link is
-  handled manually: the extension opens the profile, and the user types the
-  values. No model is involved.
+* **LinkedIn is manual-only everywhere** (owner decision 2026-12-19). The
+  extension never reads, extracts, scrolls, clicks or copies LinkedIn
+  profile/contact data, and the parts that work from data (table jobs, CRM)
+  never open LinkedIn either: the owner opens the page with a plain link and
+  types what they saw.
+  * Agent: all element actions, snapshots, text extraction, screenshots and
+    OCR on `linkedin.com` (and subdomains) are blocked in policy. The agent
+    can still navigate to a LinkedIn URL it is given and then pauses for the
+    user; removing that navigation is tracked as a follow-up.
+  * Table jobs (Data tab): any row whose page column or an input column is a
+    LinkedIn link (`linkedin.com` or a subdomain, with or without `https://`)
+    is handled manually. The job does **not** navigate, open, focus or script
+    a tab for it: the row waits ("awaiting you") and the side panel shows an
+    *Open the LinkedIn page yourself* link (`target="_blank"`,
+    `rel="noopener noreferrer"`). The user clicks it, types the values, and
+    the job continues with the next row. No model is involved. Non-LinkedIn
+    rows in manual review still open in the working tab.
+    Source: [TableJobRunner.ts](../src/jobs/TableJobRunner.ts) (`openManual`).
+    Tests: [table-jobs](../tests/integration/table-jobs.test.ts) (fake tabs
+    API: no tab call for LinkedIn rows), [crm-privacy](../tests/unit/crm-privacy.test.ts)
+    (static scan: every code path that navigates or opens a tab is pinned and
+    reviewed), [data.spec](../tests/e2e/data.spec.ts) (real extension: link
+    shown, no request to LinkedIn).
 * **CRM enrichment** ([CRM.md](CRM.md)): the same rule. "Open profile" is a
   plain link the owner clicks; the owner records what they saw and types the
   details. Writes to the owner's sheet are approval-gated, verified and

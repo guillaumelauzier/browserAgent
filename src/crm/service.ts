@@ -82,6 +82,30 @@ function applyRetention(s: CrmState, now: number): number {
   return purged.length;
 }
 
+/**
+ * Moves everything kept under a contact's old ID to its new one (#76, P4):
+ * a row that gained a CRM ID changes the contact from `li:<slug>` to
+ * `crm:<id>`. Captures, formatting ownership and stored jobs follow it, so
+ * nothing is orphaned (still exported, never proposed, colour never cleared).
+ * A capture already saved under the new ID wins over the old one.
+ */
+export function migrateContactIds(s: CrmState, remap: ReadonlyMap<string, string>): void {
+  const to = (id: string) => remap.get(id) ?? id;
+  const taken = new Set(s.captures.filter((c) => !remap.has(c.contactId)).map((c) => c.contactId));
+  s.captures = s.captures.filter((c) => !remap.has(c.contactId) || !taken.has(to(c.contactId))).map((c) => (remap.has(c.contactId) ? { ...c, contactId: to(c.contactId) } : c));
+  s.owned = s.owned.map((o) => (remap.has(o.contactId) ? { ...o, contactId: to(o.contactId) } : o));
+  s.jobs = s.jobs.map((j) => ({
+    ...j,
+    plans: j.plans.map((p) => ({ ...p, contactId: to(p.contactId), formatPreview: p.formatPreview.map((f) => ({ ...f, contactId: to(f.contactId) })) })),
+    issues: j.issues.map((i) => ({ ...i, contactId: to(i.contactId) })),
+    approvals: j.approvals.map((a) => ({ ...a, contactId: to(a.contactId) })),
+    results: j.results.map((r) => ({ ...r, contactId: to(r.contactId) })),
+    intents: j.intents.map((i) => ({ ...i, rows: i.rows.map((r) => ({ ...r, contactId: to(r.contactId) })), ...(i.formats && { formats: i.formats.map((f) => ({ ...f, contactId: to(f.contactId) })) }) })),
+    ...(j.appends && { appends: j.appends.map((a) => ({ ...a, contactId: to(a.contactId) })) }),
+    ...(j.approvedAppends && { approvedAppends: j.approvedAppends.map(to) }),
+  }));
+}
+
 export class CrmService {
   private readonly now: () => number;
   /** Set when the configured endpoint fails the CRM network guard: every network call is refused. */
@@ -100,6 +124,15 @@ export class CrmService {
 
   private guardNetwork(): void {
     if (this.endpointBlocked) throw this.endpointBlocked;
+  }
+
+  /**
+   * The same endpoint guard for the reads the background routes make
+   * themselves (worksheet list and header row): refused when the configured
+   * endpoint failed the CRM network guard.
+   */
+  assertNetworkAllowed(): void {
+    this.guardNetwork();
   }
 
   /**
@@ -189,6 +222,8 @@ export class CrmService {
     const first = schema.headerRow + 1;
     const rows = await t.readRows(first, schema.headerRow + MAX_IMPORT_ROWS, lastColumn(ix));
     const res = importReviewQueue(rows, { profileUrl: ix.profileUrl ?? 0, ...(ix.crmId && { crmId: ix.crmId }), ...(ix.name && { name: ix.name }) }, s.queue, { firstRow: first, now: this.now() });
+    // A running engine saves its own copy of the job and the colour records, and would undo a re-key.
+    if (res.remap.size) this.assertNoActiveRun('import again');
     const inputs: Record<string, IcpSubject> = {};
     for (const item of res.items) {
       const cells = rows[item.rowHint - first] ?? [];
@@ -201,6 +236,9 @@ export class CrmService {
       if (Object.keys(subject).length) inputs[item.id] = subject;
     }
     await this.d.store.update((st) => {
+      // ICP inputs are rebuilt above under the current IDs; captures, colour
+      // records and stored jobs follow a contact whose ID changed (#76, P4).
+      if (res.remap.size) migrateContactIds(st, res.remap);
       st.queue = res.items;
       st.inputs = inputs;
     });
@@ -262,6 +300,8 @@ export class CrmService {
 
   /** Deletes all local CRM data (configuration included). */
   async wipe(): Promise<CrmView> {
+    // A running engine would save its job (with cell values) back into the wiped state and keep writing.
+    this.assertNoActiveRun('delete all CRM data');
     await this.d.store.wipe();
     return this.view();
   }
@@ -301,12 +341,15 @@ export class CrmService {
   }
 
   async preview(): Promise<SyncJob> {
+    // One sync at a time per worksheet: a second preview could be approved and run over the same rows.
+    this.assertNoActiveRun('preview again');
     const { s, t } = await this.transport();
     return this.engine(s, t).preview(s.config.schema, this.proposals(s));
   }
 
   /** `append`: contacts whose new row the owner approved (rows not yet in the sheet). */
   async approve(jobId: string, approvals: FieldApproval[], formatting: boolean, append: string[] = []): Promise<SyncJob> {
+    this.assertNoActiveRun('approve another sync');
     const { s, t } = await this.transport();
     return this.engine(s, t).approve(jobId, approvals, { formatting, append });
   }
@@ -378,16 +421,41 @@ export class CrmService {
     return this.tracked(jobId, () => this.engine(s, t).run(jobId));
   }
 
-  private async tracked<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
+  /**
+   * Runs `fn` as the active sync of this worker. A run that throws (storage
+   * full, an unexpected error) never leaves its job "running" (#76, P1): it
+   * is settled like after a restart, paused, or needs reconciliation when a
+   * write may be in flight. Then the error is passed on.
+   */
+  private async tracked(jobId: string, fn: () => Promise<SyncJob>): Promise<SyncJob> {
     activeRuns.add(jobId);
     try {
       return await fn();
+    } catch (e) {
+      await this.settleRunning(jobId).catch(() => undefined);
+      throw e;
     } finally {
       activeRuns.delete(jobId);
     }
   }
 
+  /** Stores a job left "running" by a run that is no longer active as paused or needing reconciliation. */
+  private async settleRunning(jobId: string): Promise<SyncJob | undefined> {
+    const job = await this.d.store.getJob(jobId);
+    if (!job || job.status !== 'running') return undefined;
+    const settled = CrmSyncEngine.recover(job);
+    settled.updatedAt = this.now();
+    delete settled.pauseRequested;
+    await this.d.store.putJob(settled);
+    return settled;
+  }
+
   async pause(jobId: string): Promise<SyncJob> {
+    // A job "running" with no active run in this worker is stuck: Pause frees it.
+    if (!activeRuns.has(jobId)) {
+      const settled = await this.settleRunning(jobId);
+      if (settled) return settled;
+    }
     const { s, t } = await this.transport();
     return this.engine(s, t).pause(jobId);
   }

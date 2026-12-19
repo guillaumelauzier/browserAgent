@@ -44,6 +44,8 @@ interface ChromeTab {
 const chromeTabs = (panel: Page): Promise<ChromeTab[]> =>
   panel.evaluate(async () => (await chrome.tabs.query({})).map((t) => ({ id: t.id!, url: t.url ?? '', groupId: t.groupId, active: t.active })));
 const tabsOn = (tabs: ChromeTab[], id: string) => tabs.filter((t) => t.url.includes(`/c/${id}`));
+/** A tab group's title, read through chrome.tabGroups (the "tabGroups" permission). */
+const groupTitle = (panel: Page, groupId: number): Promise<string> => panel.evaluate(async (id) => (await chrome.tabGroups.get(id)).title ?? '', groupId);
 
 interface Pool {
   id: string;
@@ -108,8 +110,8 @@ test.describe('session tabs with every owner preference on', () => {
     expect(opened[0]!.groupId).toBeGreaterThan(-1);
     expect(opened[1]!.groupId).toBe(opened[0]!.groupId);
     expect(tabsOn(after, ids.perplexity)[0]!.groupId).toBe(-1);
-    // Group titles need the "tabGroups" permission, which the manifest does not request.
-    expect(await panel.evaluate(() => typeof (chrome as { tabGroups?: unknown }).tabGroups)).toBe('undefined');
+    // The group is named after the project (the "tabGroups" permission, owner decision 2026-12-19).
+    await expect.poll(() => groupTitle(panel, opened[0]!.groupId)).toBe('E2E Prefs Alpha');
     // 4. Background: the extension page the owner was using is still the active tab.
     expect(after.find((t) => t.active)?.id).toBe(panelTab.id);
     expect(opened.every((t) => !t.active)).toBe(true);
@@ -131,8 +133,8 @@ test.describe('session tabs with every owner preference on', () => {
     await expect(panel.getByTestId('loop-start-gate')).toContainText('not been initialised');
   });
 
-  test('saving a linked researcher pool opens every researcher; two projects get two groups; 1 + 4 + 4 waits for the owner', async ({ panel, send }) => {
-    test.setTimeout(120_000);
+  test('saving a linked researcher pool opens every researcher; two projects get two named groups; 1 + 4 + 4 opens directly; above 12 waits for the owner', async ({ panel, send }) => {
+    test.setTimeout(180_000);
     await reset();
     ok(await send({ type: 'loopTabsSetPrefs', prefs: ALL_ON }));
 
@@ -169,18 +171,11 @@ test.describe('session tabs with every owner preference on', () => {
     await savePool(send, 'E2E synthetic pool B', b.coordinator, b.researchers, poolB);
     const urlsB = [b.coordinator, ...b.researchers.map(([, u]) => u)];
 
-    // 8 more tabs is above the confirmation threshold (6): an automatic open never confirms itself.
+    // 8 more tabs is within the confirmation threshold (12, owner decision 2026-12-19): the save opens them directly.
+    await expect.poll(async () => (await chromeTabs(panel)).filter((t) => urlsB.includes(t.url)).length, { timeout: 60_000 }).toBe(9);
     await panel.getByRole('tab', { name: 'Loop' }).click();
     await panel.getByRole('button', { name: /E2E Pool B/ }).click();
-    await expect(panel.getByTestId('loop-tabs-notice')).toContainText('8 new tabs would be opened', { timeout: 30_000 });
-    expect((await chromeTabs(panel)).filter((t) => urlsB.includes(t.url))).toHaveLength(1);
-
-    // The owner reviews the preview and confirms.
-    const card = panel.getByTestId('loop-session-tabs');
-    await card.getByRole('button', { name: 'Open sessions', exact: true }).click();
-    await expect(panel.getByTestId('loop-tabs-preview')).toContainText('8 new tab(s) will be opened');
-    await panel.getByRole('button', { name: 'Open 8 tabs' }).click();
-    await expect(panel.getByTestId('loop-tabs-result')).toContainText('Opened 8, reused 1', { timeout: 60_000 });
+    await expect(panel.getByTestId('loop-session-tabs')).toBeVisible();
     await expect(panel.getByTestId('loop-tabs-notice')).toHaveCount(0);
 
     const tabs = await chromeTabs(panel);
@@ -192,6 +187,9 @@ test.describe('session tabs with every owner preference on', () => {
     expect([...groupsA][0]).toBeGreaterThan(-1);
     expect([...groupsB][0]).toBeGreaterThan(-1);
     expect([...groupsA][0]).not.toBe([...groupsB][0]);
+    // Each group carries its loop's display name, never a conversation link.
+    await expect.poll(() => groupTitle(panel, [...groupsA][0]!)).toBe('E2E Pool A');
+    await expect.poll(() => groupTitle(panel, [...groupsB][0]!)).toBe('E2E Pool B');
     // Background: none of the session tabs took focus.
     expect(tabs.filter((t) => [...urlsA, ...urlsB].includes(t.url)).some((t) => t.active)).toBe(false);
 
@@ -201,9 +199,40 @@ test.describe('session tabs with every owner preference on', () => {
     await panel.waitForTimeout(2_000);
     expect((await chromeTabs(panel)).length).toBe(tabs.length);
 
-    const ids = [...urlsA, ...urlsB].map((u) => u.split('/c/')[1]!);
+    // Project C: 1 coordinator + 7 Perplexity + 6 Gemini. 13 new tabs is above the threshold:
+    // an automatic open never confirms itself.
+    const c = {
+      coordinator: chat('chatgpt', 'coord-prefc-0001'),
+      researchers: [
+        ...[1, 2, 3, 4, 5, 6, 7].map((i) => ['perplexity', chat('perplexity', `pplx-prefc-000${i}`)] as const),
+        ...[1, 2, 3, 4, 5, 6].map((i) => ['gemini', chat('gemini', `gem-prefc-000${i}`)] as const),
+      ],
+    };
+    const poolC = await savePool(send, 'E2E synthetic pool C', c.coordinator, c.researchers);
+    const loopC = ok(await send<{ id: string }>({ type: 'loopCreate', input: { projectName: 'E2E Pool C', coordinatorUrl: c.coordinator, autoContinue: false } }));
+    ok(await send({ type: 'loopLinkRegistry', id: loopC.id, registryProjectId: poolC.id }));
+    await savePool(send, 'E2E synthetic pool C', c.coordinator, c.researchers, poolC);
+    const urlsC = [c.coordinator, ...c.researchers.map(([, u]) => u)];
+    await panel.getByRole('button', { name: /E2E Pool C/ }).click();
+    await expect(panel.getByTestId('loop-tabs-notice')).toContainText('13 new tabs would be opened', { timeout: 30_000 });
+    expect((await chromeTabs(panel)).filter((t) => urlsC.includes(t.url))).toHaveLength(1);
+
+    // The owner reviews the preview and confirms.
+    const card = panel.getByTestId('loop-session-tabs');
+    await card.getByRole('button', { name: 'Open sessions', exact: true }).click();
+    await expect(panel.getByTestId('loop-tabs-preview')).toContainText('13 new tab(s) will be opened');
+    await panel.getByRole('button', { name: 'Open 13 tabs' }).click();
+    await expect(panel.getByTestId('loop-tabs-result')).toContainText('Opened 13, reused 1', { timeout: 90_000 });
+    await expect(panel.getByTestId('loop-tabs-notice')).toHaveCount(0);
+    const tabsC = (await chromeTabs(panel)).filter((t) => urlsC.includes(t.url));
+    expect(tabsC).toHaveLength(14);
+    const opensC = tabsC.filter((t) => t.url !== c.coordinator);
+    expect(new Set(opensC.map((t) => t.groupId)).size).toBe(1);
+    await expect.poll(() => groupTitle(panel, opensC[0]!.groupId)).toBe('E2E Pool C');
+
+    const ids = [...urlsA, ...urlsB, ...urlsC].map((u) => u.split('/c/')[1]!);
     expect(await sentTo(ids)).toEqual([]);
-    for (const id of [loopA.id, loopB.id]) expect(ok(await send<{ project: { status: string } }>({ type: 'loopGet', id })).project.status).toBe('draft');
+    for (const id of [loopA.id, loopB.id, loopC.id]) expect(ok(await send<{ project: { status: string } }>({ type: 'loopGet', id })).project.status).toBe('draft');
   });
 
   test('Start authorized research appears only once every gate passes and starts only on the owner’s click', async ({ panel, send }) => {
@@ -270,7 +299,7 @@ test.describe('session tabs with every owner preference on', () => {
 // 5. Restore after a browser restart: the same profile is closed and launched
 // again. The first launch lets Chrome restore its previous tabs (session
 // restore), the second one does not.
-test('after a browser restart, missing session tabs are restored without duplicates; a large batch waits for the owner', async () => {
+test('after a browser restart, missing session tabs are restored without duplicates; a batch above 12 waits for the owner', async () => {
   test.setTimeout(180_000);
   await reset();
   const ext = resolve(import.meta.dirname, '../../dist-e2e');
@@ -327,30 +356,33 @@ test('after a browser restart, missing session tabs are restored without duplica
   ok(await send({ type: 'loopLinkRegistry', id: big.id, registryProjectId: pool.id }));
   const opened = ok(await send<{ opened: number; reused: number }>({ type: 'loopTabsOpen', scope: { kind: 'project', projectId: big.id }, confirmed: true }));
   expect(opened).toMatchObject({ opened: 8, reused: 1 });
-  const all = [...urls, coordinator, ...researchers.map(([, u]) => u)];
-  expect((await chromeTabs(panel)).filter((t) => all.includes(t.url))).toHaveLength(12);
+  // One more loop, opened on save: 13 session tabs in all.
+  const extra = chat('chatgpt', 'coord-rstc-0001');
+  ok(await send({ type: 'loopCreate', input: { projectName: 'E2E Restart Extra', coordinatorUrl: extra, autoContinue: false } }));
+  const all = [...urls, coordinator, ...researchers.map(([, u]) => u), extra];
+  await expect.poll(async () => (await chromeTabs(panel)).filter((t) => all.includes(t.url)).length, { timeout: 30_000 }).toBe(13);
   await ctx.close();
 
-  // Restart 2: Chrome restores nothing. 12 missing tabs are above the threshold: nothing opens until the owner confirms.
+  // Restart 2: Chrome restores nothing. 13 missing tabs are above the threshold (12): nothing opens until the owner confirms.
   restoreOnStartup(5);
   ({ ctx, panel, send } = await launch());
   // The restore runs a few seconds after start-up (so Chrome's own restored tabs are adopted first).
   await expect
     .poll(async () => ok(await send<{ notice?: { text: string } }>({ type: 'loopTabsStatus', projectId: big.id })).notice?.text ?? '', { timeout: 30_000 })
-    .toContain('12 new tabs would be opened');
+    .toContain('13 new tabs would be opened');
   await panel.reload();
   await panel.getByRole('tab', { name: 'Loop' }).click();
   await panel.getByRole('button', { name: /E2E Restart Pool/ }).click();
-  await expect(panel.getByTestId('loop-tabs-notice')).toContainText('After the browser restarted: 12 new tabs would be opened', { timeout: 30_000 });
+  await expect(panel.getByTestId('loop-tabs-notice')).toContainText('After the browser restarted: 13 new tabs would be opened', { timeout: 30_000 });
   tabs = await chromeTabs(panel);
   expect(tabs.filter((t) => all.includes(t.url))).toHaveLength(0);
   await expect(panel.getByTestId('loop-tab-coordinator')).toContainText('No tab');
 
   await panel.getByTestId('loop-session-tabs').getByRole('button', { name: "Open all projects' sessions" }).click();
-  await panel.getByRole('button', { name: 'Open 12 tabs' }).click();
-  await expect(panel.getByTestId('loop-tabs-result')).toContainText('Opened 12, reused 0', { timeout: 90_000 });
+  await panel.getByRole('button', { name: 'Open 13 tabs' }).click();
+  await expect(panel.getByTestId('loop-tabs-result')).toContainText('Opened 13, reused 0', { timeout: 90_000 });
   await expect(panel.getByTestId('loop-tabs-notice')).toHaveCount(0);
-  expect((await chromeTabs(panel)).filter((t) => all.includes(t.url))).toHaveLength(12);
+  expect((await chromeTabs(panel)).filter((t) => all.includes(t.url))).toHaveLength(13);
 
   // Nothing was typed into any of them.
   expect(await sentTo(all.map((u) => u.split('/c/')[1]!))).toEqual([]);
