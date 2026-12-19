@@ -54,7 +54,7 @@ export function checkGeminiAccount(pageUrl: string, expected: ConversationExpect
 }
 
 /** Actions the Gemini adapter never performs automatically. */
-export const GEMINI_SENSITIVE_ACTIONS: readonly SensitiveAction[] = ['approve_research_plan', 'switch_account', 'sign_in', 'solve_captcha', 'upgrade_plan'];
+export const GEMINI_SENSITIVE_ACTIONS: readonly SensitiveAction[] = ['approve_research_plan', 'switch_account', 'sign_in', 'solve_captcha', 'upgrade_plan', 'confirm_provider_operation', 'click_suggestion'];
 
 /** Always false: plan approval, account switching and the like belong to the owner. */
 export function mayPerformAutomatically(action: SensitiveAction): boolean {
