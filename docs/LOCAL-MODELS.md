@@ -175,7 +175,71 @@ and keep simple page questions cheap.
 Benchmark: `npm run bench:inspect`. It is synthetic: a scripted Qwen3-style
 server and a fixture page.
 
-## 7. Tests
+## 7. Diagnostics and build identity (#144)
+
+Before a live test, check that Chrome runs the build you just made.
+
+**Read the build id.** Every build is stamped with the commit it came from.
+
+| Where | What it shows |
+| --- | --- |
+| `chrome://extensions` | The version name, for example `0.1.0 (6b69b6dbf11e)`. `, modified` means the working tree had uncommitted changes. |
+| Agent page, bottom line | `Build 0.1.0 · 6b69b6dbf11e`. |
+| Settings → Diagnostics | The panel's build. A red line appears when the background worker runs another build. Reload the extension and reopen the panel. |
+| A task card | "Created by build X; this build is Y." when the task came from another build. |
+
+Compare the commit with `git rev-parse --short=12 HEAD`. If they differ, run
+`npm run build` and press reload on `chrome://extensions`. `npm run dev` also
+builds the content script (`content.js`). A build without it fails with
+`CONTENT_SCRIPT_UNAVAILABLE`: "The extension build is incomplete".
+
+After a reload, the page may still hold the content script of the earlier
+build. The extension asks the page which build it runs and replaces an older
+script. Element references from the earlier script then read as unknown, and
+the agent reads the page again. You never need to resolve a reference.
+
+**Run the browser self-test.** Open the page to test, then Settings →
+Diagnostics → **Run browser self-test**. It only reads the active tab of the
+panel's window. It never clicks, types or navigates. Checks, in order:
+
+| Check | Passes when |
+| --- | --- |
+| Build | The worker runs the same build as the panel. |
+| Active tab | The window has an active tab. Shows its id and site only. |
+| Page can be automated | The page is not `chrome://`, the Web Store or similar. |
+| Site access | Access to the site is granted. A failure here is a warning: access given by opening the panel may still allow reading. |
+| Content script | The page answers a ping with this build. |
+| Tab title and address | Chrome reports them. Shows the title's length, never its text. |
+| Page inspection | A read-only inspection returns. Shows counts of headings and links. |
+| Page snapshot | A snapshot returns. Shows the element count. |
+| Model provider | The provider is configured and ready. Shows kind and status only. |
+
+A check that depends on a failed one is listed as skipped. Each row shows an
+error code and the time it took.
+
+**Failed actions in a task.** Each failed or refused action in Activity shows
+its error code. The task card shows the last failure with a hint, for example
+`PERMISSION_REQUIRED`: allow site access, then resume. The card also shows the
+report computed from the task's records: objective met or not, actions
+executed and verified, authorization (within scope or VIOLATION), and whether
+the document stayed the same.
+
+**Export diagnostics.** Settings → Diagnostics → **Export diagnostics**
+downloads `bia-diagnostics-YYYY-MM-DD.json`. Attach it to a bug report.
+
+| Contains | Never contains |
+| --- | --- |
+| Build, export time, browser major version | Instructions, goals, summaries, answers |
+| Execution mode, delegation on/off, local-only | Page text, titles, element names |
+| Provider kind, status, model name, server origin, context sizes | URL paths, conversation ids, API keys |
+| The last self-test (codes, counts, timings) | Log text, variables, questions |
+| Last 10 tasks: status, scope mode, counts, error codes, action kinds, report, safety event kinds | Data attached to log records |
+| Recent log messages (level, scope, message without URL paths) | |
+
+The export is built from an allow-list, then redacted again. Read it before
+you share it.
+
+## 8. Tests
 
 All of these use synthetic servers and synthetic wire fixtures.
 
@@ -208,6 +272,15 @@ All of these use synthetic servers and synthetic wire fixtures.
   action), and a task paused by a server interruption resumes only once the
   server answers again.
 - `tests/unit/local-providers.test.ts`: the earlier probe tests.
+- `tests/unit/diagnostics.test.ts` (#144): self-test order, read-only actions
+  on the given tab only, skipped checks; the export's allow-list, checked with
+  private canaries; the router requests.
+- `tests/integration/content-bridge-build.test.ts` (#144): a content script of
+  another build is replaced; a busy page is pinged again first; a build
+  without `content.js` names the fix; refs of an earlier script stay unknown.
+- `tests/unit/task-integrity.test.tsx` (#144): error codes in Activity, the
+  last-failure line and hints, build warnings, the report, Settings →
+  Diagnostics.
 - `tests/e2e/local-model.spec.ts` (real extension in Chromium, synthetic Ollama on port 11434):
   - model discovery in the side panel and the status line;
   - a missing model refuses the task before anything runs;

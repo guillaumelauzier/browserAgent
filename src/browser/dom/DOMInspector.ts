@@ -8,9 +8,19 @@ import { iconHint } from './iconHint';
  * Per-document element reference table. Refs are short strings ("e12") that
  * stay stable for the same element for the lifetime of the document, so a
  * snapshot taken earlier can be acted on later. Elements are held weakly.
+ *
+ * Numbering starts at a random base per instance (#144): after the content
+ * script is re-injected (extension reload, new build), a ref from the earlier
+ * instance's snapshot can never silently name a different element of the new
+ * one; it is "Unknown ref" and the agent reads the page again. Tests that need
+ * fixed numbers pass `start` (the first ref is e<start + 1>).
  */
 export class RefRegistry {
-  private seq = 0;
+  private seq: number;
+
+  constructor(start?: number) {
+    this.seq = start ?? 1000 * (1 + Math.floor(Math.random() * 9000));
+  }
   private readonly byRef = new Map<string, WeakRef<Element>>();
   private readonly byEl = new WeakMap<Element, string>();
 

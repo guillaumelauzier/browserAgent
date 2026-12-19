@@ -43,6 +43,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `scripts/audit-repo-security.mjs` | COMPLETE | 1 | 45 | 0 | - | Read-only GET audit (#46); guard and classification unit-tested via repo-security-audit.test.ts; re-run 2026-12-19, see REPOSITORY-SECURITY-SETTINGS.md. | no open issue |
 | `scripts/check-docs.mjs` | COMPLETE | 1 | 347 | 1 | 13 | CI step check:docs; links, anchors, Mermaid structure (#2), schemas, certification status; check-docs.test.ts. | no open issue |
 | `scripts/component-inventory.mjs` | COMPLETE | 1 | 318 | 1 | 12 | CI step check:inventory (#2); component-inventory.test.ts. | no open issue |
+| `scripts/dev.mjs` | COMPLETE | 1 | 22 | 0 | - | npm run dev (#144): builds the extension and the content script into dist/, then watches both; no test (thin wrapper over the Vite build API). | no open issue |
 | `scripts/generate-icons.mjs` | COMPLETE | 1 | 22 | 0 | - | One-off icon generator; output committed under extension/public. No test (deterministic asset script). | no open issue |
 | `scripts/license-texts` | COMPLETE | 18 | 22 | 0 | - | License texts shipped with the package; check:sbom verifies the inventory. | no open issue |
 | `scripts/manifest-audit.mjs` | COMPLETE | 1 | 194 | 1 | 8 | CI step check:manifest; manifest-audit.test.ts. | no open issue |
