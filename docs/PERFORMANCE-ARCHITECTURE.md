@@ -668,7 +668,7 @@ Durations are reported in ms. Values that come from an estimate carry `estimated
 
 ## 18. Live measurement protocol (Ollama, llama.cpp, MLX)
 
-The owner runs this on the M3 Pro. Session 01 writes it up as `docs/PERF-M3-RUNBOOK.md`, executed by the owner only. Synthetic results here never stand in for it.
+The owner runs this on the M3 Pro. The step-by-step procedure is the [M3 Pro live runbook](PERF-M3-RUNBOOK.md) (PERF-21, Session 03), executed by the owner only; it uses the PERF-23 names (`BENCH_LIVE`, `BENCH_BASE_URL`, `BENCH_MODELS`) rather than the `BIA_BENCH_*` names below. Synthetic results here never stand in for it.
 
 **1. Environment record.**
 - macOS version, chip and memory, power source (plugged in), Low Power Mode off, Chrome version, extension build commit.
