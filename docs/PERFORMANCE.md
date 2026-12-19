@@ -100,6 +100,8 @@ Heap growth is the peak `process.memoryUsage().heapUsed` sampled during the run,
 
 These need an instrumented browser run or authorized live tests.
 
+Inference latency, prompt size and model routing are covered separately by #174: the [inference baseline](PERFORMANCE-BASELINE.md) (`npm run bench:inference`, synthetic with modelled latency), the [performance architecture](PERFORMANCE-ARCHITECTURE.md) and the [backlog](PERFORMANCE-BACKLOG.md).
+
 ## 5. Service-worker recovery (fake-indexeddb)
 
 `npm run bench:recovery` runs [`tests/perf/sw-recovery.perf.test.ts`](../tests/perf/sw-recovery.perf.test.ts). It is not part of `npm test`.
