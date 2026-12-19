@@ -420,17 +420,24 @@ export function snapshotRoster(p: RegistryProject, waveId: string, now: number):
 
 const LEGACY_FINISHED: readonly LoopStatus[] = ['completed', 'stopped'];
 
+/** The registry project ID a legacy loop project migrates to (deterministic; the loop ID itself when it is a stable ID). */
+export function legacyRegistryProjectId(loopProjectId: string): string {
+  return STABLE_ID_RE.test(loopProjectId) ? loopProjectId : `legacy-${loopProjectId.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 40) || 'project'}`;
+}
+
 /**
  * Explicit, lossless migration of a legacy two-agent loop project. The legacy
  * researcher keys `perplexity` and `gemini` become the researchers' stable IDs,
  * so assignments and turns recorded with `agent: 'perplexity'` keep pointing at
  * the same researcher. The loop project ID becomes the registry project ID
- * when it is a stable ID. A disabled agent is kept, disabled. Running it again
+ * when it is a stable ID. A disabled agent is kept, disabled. A master
+ * register configured for the legacy delivery gate (#8) becomes the pool's
+ * register. Running it again
  * on the same input gives the same project.
  */
 export function migrateLegacyLoopProject(lp: Pick<LoopProject, 'id' | 'config' | 'status' | 'createdAt' | 'updatedAt'>, now: number): RegistryProject {
   const c = lp.config;
-  const id = STABLE_ID_RE.test(lp.id) ? lp.id : `legacy-${lp.id.toLowerCase().replace(/[^a-z0-9]/g, '').slice(0, 40) || 'project'}`;
+  const id = legacyRegistryProjectId(lp.id);
   const researchers: ResearcherAgent[] = [];
   const agentIds: Partial<Record<ResearcherProvider, string>> = {};
   for (const provider of RESEARCHER_PROVIDERS) {
@@ -461,7 +468,8 @@ export function migrateLegacyLoopProject(lp: Pick<LoopProject, 'id' | 'config' |
     coordinator: { active: { generation: 1, conversationUrl: c.coordinatorUrl, state: 'active', activatedAt: lp.createdAt }, archived: [] },
     researchers,
     retiredAgentIds: [],
-    drive: { ...(c.driveFolderId && { folderId: c.driveFolderId }), libraryFolderIds: [] },
+    // The legacy delivery gate's master register (#8) is the pool's register: nothing configured is lost.
+    drive: { ...(c.driveFolderId && { folderId: c.driveFolderId }), ...(c.deliveryGate?.register && { registerSpreadsheetId: c.deliveryGate.register.spreadsheetId, registerRange: c.deliveryGate.register.range }), libraryFolderIds: [] },
     legacy: { loopProjectId: lp.id, migratedAt: now, agentIds },
     createdAt: lp.createdAt,
     updatedAt: now,
