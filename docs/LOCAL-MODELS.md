@@ -79,7 +79,8 @@ checks the server again first.
 | **No tool calling** | The model's template has no tools capability. | Choose a model listed with `tools`, for example `qwen3:8b`. |
 | Task paused: "did not answer in time" | The answer took longer than the request timeout. This is common for the first request, while the model loads into memory. | Raise the timeout, or use a smaller model. Check `ollama ps` to see whether the model is loaded. |
 | Task paused: "did not produce a usable tool call" | The model answered in prose after the correction rounds. | Try **Reasoning: Off**, a larger model, or a shorter task. |
-| Answers ignore earlier page content | Ollama runs a model with a fixed context (`num_ctx`). It **cuts a longer prompt silently**, and the OpenAI-compatible endpoint cannot change `num_ctx` per request. | Raise the server's default with `OLLAMA_CONTEXT_LENGTH=16384` (set it like `OLLAMA_ORIGINS`). Alternatively, create a variant with `PARAMETER num_ctx 16384` in a Modelfile. The status shows the runtime context when the model declares it. Token budgets that refuse to send an over-long request are tracked in #133. |
+| A task stays Running with 0 actions | Usually the model is slow, not stuck. A local 8B model takes about 10–20 s per decision. | Read the task's **Stage** line: "Waiting for the model … (call N)" with a growing time means inference is pending. The metrics line shows the average time per request. Pause cancels the pending request. With no stage change for minutes, see the server log. |
+| Answers ignore earlier page content | Ollama runs a model with a fixed context (`num_ctx`). It **cuts a longer prompt silently**, and the OpenAI-compatible endpoint cannot change `num_ctx` per request. | Raise the server's default with `OLLAMA_CONTEXT_LENGTH=16384` (set it like `OLLAMA_ORIGINS`). Alternatively, create a variant with `PARAMETER num_ctx 16384` in a Modelfile. The status shows both figures: the model's maximum (`model context 40,960`) and what Ollama allocated for the loaded model (`loaded with 4,096`, from `/api/ps`). Below 8,192 it adds this advice. A request that fills the allocated context is logged as probably cut, and counted in the task's metrics. Token budgets that refuse to send an over-long request are tracked in #133. |
 
 ## 5. How answers are read
 
@@ -107,7 +108,63 @@ Implemented in `src/agent/providers/modelOutput.ts`, used by
   generating. A cancelled request is never retried, including during the wait
   between retries.
 
-## 6. Tests
+## 6. Reading pages, progress and efficiency (#144)
+
+A model that is merely slow can look stuck. These features tell the two apart,
+and keep simple page questions cheap.
+
+- **Stage.** While a task runs, the task view shows a stage and how long it has
+  lasted. The stages are:
+  - waiting for the model (which request, its call number);
+  - checking the model's answer;
+  - reading the page for the next decision;
+  - running a browser action.
+
+  The model-call count is saved before each request goes out, so the count you
+  see while waiting is exact.
+- **Metrics.** Requests and their average and maximum time, prompt and
+  completion tokens (the server's own figures), corrections, failed requests,
+  browser actions and their time, time to the first action, and decisions that
+  led to no action. Only purposes and figures are kept, never prompt or page
+  content.
+- **Pause and stop.** Pause cancels a pending model request at once (it has no
+  effect on pages). Resume continues from the same step. Stop ends the task
+  while it waits.
+- **Read-only tasks.** An instruction that only asks to read, inspect, list or
+  summarise, and names nothing that changes a page, makes the task read-only.
+  The interpreter can also flag a task as read-only, but never the reverse.
+  A read-only task:
+  - is offered only reading tools (`inspect_page`, `extract_text`, `scroll`,
+    `wait_for_text`, `list_tabs`);
+  - has any click, typing, submission or navigation refused before execution,
+    whatever the model asks;
+  - shows "Read-only" on plan approval.
+- **`inspect_page`.** One read-only call returns the address, title, selected
+  metadata, visible headings, link labels and destinations, and optionally the
+  visible text.
+  - Links are http(s) only, without credentials, token-like query parameters
+    or value-carrying fragments.
+  - Only a fixed set of `<meta>` names is read.
+  - Domain rules and manual-only sites apply as for any page read.
+- **No model for common requests.** These requests about the current page are
+  planned without the model, with one direct read: the address and title,
+  headings, links, metadata, visible text, or a list of tabs. The answer is
+  formatted from what was read, so they take 0 model calls. "Inspect" or
+  "summarise this page" makes one call, to write the summary. Supervised mode
+  still asks you to approve the one-step plan.
+- **Fewer steps.** The planner is told which tools exist and that reading a
+  page is one step. A read-only plan of several reading steps is combined into
+  one. What was read is carried into the next step on the same page.
+- **Steps that do not advance.** The agent does not act on elements the page
+  snapshot reports as hidden. An interaction that already failed is not
+  repeated in the same step. After 4 decisions in a row without a browser
+  action, or a `give_up`, the plan is revised once (and needs approval again in
+  supervised mode), then you are asked.
+
+Benchmark: `npm run bench:inspect`. It is synthetic: a scripted Qwen3-style
+server and a fixture page.
+
+## 7. Tests
 
 All of these use synthetic servers and synthetic wire fixtures.
 
@@ -122,6 +179,19 @@ All of these use synthetic servers and synthetic wire fixtures.
   - status caching and the pre-task check;
   - local-only in the store and the factory;
   - the status view.
+- `tests/integration/read-only-execution.test.ts` (#144), using Qwen3-style
+  responses through the real provider:
+  - approval to first action with no model call;
+  - read-only tasks never change the page;
+  - hidden and repeated-failure refusals;
+  - idle detection, then a bounded replan;
+  - stage while a request is pending;
+  - pause and stop during a slow request;
+  - a prompt that fills the context.
+- `tests/unit/page-inspection.test.ts`: inspection, link safety, read-only
+  classification and fast-path answers.
+- `tests/e2e/agent.spec.ts`: a read-only request is answered in real Chromium
+  with 0 model calls.
 - `tests/integration/local-model-preflight.test.ts`: the real orchestrator
   refuses to start without the server or the model (no model call, no page
   action), and a task paused by a server interruption resumes only once the

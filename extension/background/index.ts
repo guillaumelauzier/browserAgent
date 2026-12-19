@@ -178,6 +178,8 @@ const orchestrator = new ExecutionOrchestrator({
   executeAction: (action, opts) => controller.executeAction(action, { initiator: 'agent', ...opts }),
   getProvider: () => createProvider(providers, { extensionOrigin }),
   preflight: (opts) => providerHealth.preflight(opts),
+  // The context the local server allocated (Ollama /api/ps), to report a prompt that filled it (#144).
+  runtimeContext: async () => (await providerHealth.status()).runtimeContext,
   describeProvider: async () => {
     const c = await providers.getConfig();
     return { baseUrl: c.baseUrl, model: c.model };

@@ -9,7 +9,7 @@
  * global security policy (approvals, blocked actions and domain settings are
  * still applied to each action at run time).
  */
-import type { ActionType } from '../shared/types/actions';
+import { INSPECT_PARTS, type ActionType } from '../shared/types/actions';
 import type { ErrorCode } from '../shared/types/results';
 import { domainMatches, isRestrictedUrl, normalizeNavigableUrl } from '../shared/util/url';
 import { WORKFLOW_SCHEMA_VERSION, type WorkflowDefinition, type WorkflowParameter, type WorkflowStep } from './types';
@@ -221,6 +221,12 @@ const ACTIONS: Record<ActionType, ActionCheck> = {
   select: (c, p, a, s) => (target(c, `${p}.target`, a.target, s, true), text(c, `${p}.value`, a.value, s, { max: 500 }), ['target', 'value']),
   check: (c, p, a, s) => (target(c, `${p}.target`, a.target, s, true), bool(c, `${p}.checked`, a.checked, true), ['target', 'checked']),
   extractText: (c, p, a, s) => (target(c, `${p}.target`, a.target, s, false), intIn(c, `${p}.maxLength`, a.maxLength, 1, 100_000), ['target', 'maxLength']),
+  inspectPage: (c, p, a) => {
+    if (a.include !== undefined && (!Array.isArray(a.include) || a.include.some((x) => !(INSPECT_PARTS as readonly unknown[]).includes(x)))) c.add(`${p}.include`, `Must be a list of ${INSPECT_PARTS.join(', ')}.`);
+    intIn(c, `${p}.maxLinks`, a.maxLinks, 0, 200);
+    intIn(c, `${p}.maxTextLength`, a.maxTextLength, 1, 100_000);
+    return ['include', 'maxLinks', 'maxTextLength'];
+  },
   waitFor: (c, p, a, s) => (waitCondition(c, `${p}.condition`, a.condition, s), ['condition']),
   screenshot: (c, p, a) => {
     if (a.format !== undefined && a.format !== 'png' && a.format !== 'jpeg') c.add(`${p}.format`, 'Must be png or jpeg.');

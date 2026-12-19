@@ -1,5 +1,5 @@
 import type { BrowserAction, ClickAtAction } from '../../shared/types/actions';
-import { AgentError, type ActionResult, type PageSnapshot, type TabInfo } from '../../shared/types/results';
+import { AgentError, type ActionResult, type PageInspection, type PageSnapshot, type ResolvedElement, type TabInfo } from '../../shared/types/results';
 import type { Settings } from '../../shared/types/settings';
 import type { DomainProfile } from '../../security/policy/types';
 import { createLogger } from '../../shared/logging/logger';
@@ -14,7 +14,8 @@ import { TaskPlanner, outlinePlan } from '../planner/TaskPlanner';
 import { SUMMARY_SYSTEM } from '../prompts';
 import { requestText } from '../llm';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, sanitizeUntrusted } from '../context/ContextManager';
-import { isIdempotent } from '../tools/browserTools';
+import { READ_ONLY_ACTION_TYPES, isIdempotent } from '../tools/browserTools';
+import { compactReadOnlyPlan, fastPathPlan, fastPathSpec, formatFastPathAnswer, isReadOnlyInstruction, matchFastPath, renderInspection } from '../readOnly';
 import { startKeepAlive } from './keepAlive';
 import type { PageLook } from '../../vision/PageVisualizer';
 import { imageToViewport, insideAny } from '../../vision/points';
@@ -29,7 +30,7 @@ import { recordAction } from './actionRecord';
 import { DelegationStorageError, classifyHelperError, reportedFailure, type DelegationService } from '../multi/DelegationService';
 import { DelegationRuntime } from './delegationRuntime';
 import type { FailureClassification } from '../recovery/failureTaxonomy';
-import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PlanStep, type TaskRecord, type TaskSpec, type WorkflowTaskLimits } from '../types';
+import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PlanStep, type TaskMetrics, type TaskRecord, type TaskSpec, type TaskStage, type WorkflowTaskLimits } from '../types';
 
 const log = createLogger('orchestrator');
 
@@ -76,6 +77,11 @@ export interface OrchestratorDeps {
    * no delegation tool is offered and its database is never opened.
    */
   delegation?: DelegationService;
+  /**
+   * Context window the server actually allocates for the model (e.g. Ollama's
+   * loaded context), when known: a prompt that fills it was probably cut (#144).
+   */
+  runtimeContext?: () => Promise<number | undefined>;
 }
 
 /** Thrown to unwind the run loop after the task's state was updated (pause, stop, waiting for the user). */
@@ -90,6 +96,9 @@ class Interrupt extends Error {
  * the recovery supervisor met, instead of asking the user: its coordinator
  * applies ADR-014 D2 to the classification.
  */
+/** Thrown after the plan was revised automatically in autonomous mode: execution restarts on the new plan. */
+class Replanned extends Error {}
+
 class HelperFailure extends Error {
   constructor(readonly classification: FailureClassification) {
     super(`${classification.message} (${classification.class})`);
@@ -101,6 +110,10 @@ const HELPER_STOP_CLASSES: readonly FailureClassification['class'][] = ['uncerta
 
 interface RunHandle {
   abort: AbortController;
+  /** Cancels a pending model request when the user pauses (a model request has no page effects). */
+  pauseModel: AbortController;
+  /** What the pending model request is for (stage diagnostics, #144). */
+  purpose?: { kind: TaskStage['kind']; label: string; stepKey?: string };
   /** When this run started (for the running-time budget). */
   startedAt: number;
   pause: boolean;
@@ -109,6 +122,17 @@ interface RunHandle {
 }
 
 const MAX_LOOP_ITEMS = 500;
+/**
+ * Decisions in a row, within a step, that lead to no browser action (#144):
+ * past this the step is not advancing, and the plan is revised once or the
+ * user is asked, instead of spending model calls up to maxDecisionsPerStep.
+ */
+export const MAX_IDLE_DECISIONS = 4;
+/** Automatic plan revisions per task (each needs approval again in supervised mode). */
+export const MAX_AUTO_REPLANS = 1;
+const RECENT_CALLS = 20;
+/** Actions that target an element and change the page: the element must be visible. */
+const ELEMENT_ACTIONS: ReadonlySet<BrowserAction['type']> = new Set(['click', 'type', 'select', 'check', 'pressKey']);
 /** Screenshots per plan step: looking again and again is costly and rarely helps. */
 const MAX_LOOKS_PER_STEP = 3;
 
@@ -297,6 +321,8 @@ export class ExecutionOrchestrator {
     if (h) {
       // The run loop owns the record while running; it saves the paused state at its next checkpoint.
       h.pause = true;
+      // A pending model request is cancelled at once: it has no effect on pages, and it may take a while on a local model.
+      h.pauseModel.abort();
       return this.load(id);
     }
     const task = await this.load(id);
@@ -462,7 +488,7 @@ export class ExecutionOrchestrator {
 
   private launch(id: string): void {
     if (this.handles.has(id)) return;
-    const handle: RunHandle = { abort: new AbortController(), startedAt: this.now(), pause: false, stop: false, done: Promise.resolve() };
+    const handle: RunHandle = { abort: new AbortController(), pauseModel: new AbortController(), startedAt: this.now(), pause: false, stop: false, done: Promise.resolve() };
     this.handles.set(id, handle);
     handle.done = this.run(id, handle).finally(() => {
       this.handles.delete(id);
@@ -478,26 +504,54 @@ export class ExecutionOrchestrator {
     const stopKeepAlive = (this.d.keepAlive ?? startKeepAlive)();
     let task = await this.load(id);
     try {
-      const provider = await this.d.getProvider();
-      const onCall = () => {
-        task.stats.modelCalls++;
+      // Every model request is counted, timed and shown as the task's stage as it happens (#144).
+      const provider = this.instrument(() => task, await this.d.getProvider(), h);
+      // Correction rounds of one request (the model called no tool or a bad one) are retries.
+      const onCall = (round?: number) => {
+        if (round) metricsOf(task).model.retries++;
       };
       await this.checkBudgets(task, h);
+      if (!task.spec && !task.plan && this.fastPathAllowed(task)) {
+        // A common read-only request about the current page: planned here, with no model call (#144).
+        const fp = matchFastPath(task.instruction);
+        if (fp) {
+          task.spec = fastPathSpec(task.instruction);
+          task.plan = fastPathPlan(fp);
+          task.fastPath = { intent: fp.intent, needsModel: fp.needsModel };
+          this.addLog(task, 'thought', 'Read-only request about the current page: planned without the model. The agent may only read; it will not click, type, submit or navigate.');
+          this.addLog(task, 'plan', outlinePlan(task.plan.steps));
+          if (task.mode !== 'autonomous') {
+            task.status = 'awaiting_plan_approval';
+            task.pending = { kind: 'plan_approval' };
+            await this.save(task);
+            return;
+          }
+        }
+      }
       if (!task.spec) {
         task.status = 'interpreting';
+        h.purpose = { kind: 'interpreting', label: 'interpreting the instruction' };
         await this.save(task);
         const tab = task.tabId !== undefined ? await this.d.getTab(task.tabId).catch(() => undefined) : undefined;
         task.spec = await new TaskInterpreter(provider).interpret(task.instruction, { ...(tab && { activeUrl: tab.url, activeTitle: tab.title }) }, h.abort.signal, onCall);
+        // The user's own words can make a task read-only even when the model did not say so; never the other way round.
+        if (!task.spec.readOnly && isReadOnlyInstruction(task.instruction)) task.spec.readOnly = true;
         task.variables = { ...task.spec.inputs, ...task.variables };
-        this.addLog(task, 'thought', `Goal: ${task.spec.goal}`);
+        this.addLog(task, 'thought', `Goal: ${task.spec.goal}${task.spec.readOnly ? ' (read-only: no clicking, typing, submitting or navigating)' : ''}`);
         await this.save(task);
       }
       this.checkSignals(task, h);
       if (!task.plan) {
         task.status = 'planning';
+        h.purpose = { kind: 'planning', label: 'planning' };
         await this.save(task);
         const tab = task.tabId !== undefined ? await this.d.getTab(task.tabId).catch(() => undefined) : undefined;
         task.plan = await new TaskPlanner(provider).plan(task.spec, { ...(tab && { activeUrl: tab.url }) }, h.abort.signal, onCall);
+        if (task.spec.readOnly) {
+          const compact = compactReadOnlyPlan(task.plan);
+          if (compact !== task.plan) this.addLog(task, 'info', `Read-only task: the ${task.plan.steps.length} reading steps were combined into one (one page read answers them).`);
+          task.plan = compact;
+        }
         this.addLog(task, 'plan', outlinePlan(task.plan.steps));
         if (task.mode !== 'autonomous') {
           task.status = 'awaiting_plan_approval';
@@ -507,17 +561,32 @@ export class ExecutionOrchestrator {
         }
       }
       task.status = 'running';
+      metricsOf(task).runStartedAt ??= this.now();
       await this.save(task);
 
       const selector = new ActionSelector(provider);
-      await this.execSteps(task, task.plan.steps, '', { provider, selector, h, onCall });
+      for (;;) {
+        try {
+          await this.execSteps(task, task.plan!.steps, '', { provider, selector, h, onCall });
+          break;
+        } catch (e) {
+          if (!(e instanceof Replanned)) throw e;
+        }
+      }
 
       delete task.currentStepKey;
       delete task.currentStepDescription;
-      task.summary = await this.summarize(task, provider, h.abort.signal).catch((e: unknown) => {
-        log.warn('summary failed', { error: String(e) });
-        return this.fallbackSummary(task);
-      });
+      const direct = task.fastPath && !task.fastPath.needsModel ? task.variables.__page : undefined;
+      if (task.fastPath && !task.fastPath.needsModel && direct !== undefined) {
+        // The answer is the read result itself: no model call.
+        task.summary = formatFastPathAnswer(task.fastPath.intent, direct);
+      } else {
+        h.purpose = { kind: 'summary', label: 'writing the summary' };
+        task.summary = await this.summarize(task, provider, h.abort.signal).catch((e: unknown) => {
+          log.warn('summary failed', { error: String(e) });
+          return this.fallbackSummary(task);
+        });
+      }
       this.addLog(task, 'summary', task.summary);
       task.status = 'completed';
       // Kept as an unverified hypothesis only when memory is enabled; never fails the task.
@@ -535,6 +604,9 @@ export class ExecutionOrchestrator {
         task.status = 'stopped';
         delete task.pending;
         this.addLog(task, 'info', 'Stopped by user.');
+      } else if (h.pause) {
+        task.status = 'paused';
+        this.addLog(task, 'info', 'Paused. The pending model request was cancelled (it had no effect on pages).');
       } else if (err instanceof AgentError && (err.code === 'MODEL_ERROR' || err.code === 'PROVIDER_NOT_CONFIGURED')) {
         // Recoverable: fix the provider (key, network, local server, model) and resume. Model requests have no page effects.
         const cfg = await this.d.describeProvider?.().catch(() => undefined);
@@ -553,6 +625,7 @@ export class ExecutionOrchestrator {
       }
     } finally {
       stopKeepAlive();
+      delete task.stage;
       task.activeMs = (task.activeMs ?? 0) + Math.max(0, this.now() - h.startedAt);
       await this.save(task).catch((e: unknown) => log.error('final save failed', { error: String(e) }));
       if (task.delegation) await this.delegation.afterDelegatedRun(task).catch((e: unknown) => log.error('delegation settlement failed', { error: String(e) }));
@@ -592,7 +665,8 @@ export class ExecutionOrchestrator {
 
       switch (step.kind) {
         case 'subgoal':
-          await this.runStep(task, key, step.description, 'act', rt);
+          if (step.direct) await this.runDirect(task, key, step.direct);
+          else await this.runStep(task, key, step.description, 'act', rt);
           break;
         case 'ask_user':
           await this.waitForUser(task, step.question, key);
@@ -645,7 +719,9 @@ export class ExecutionOrchestrator {
     const settings = await this.d.getSettings();
     const stepResults: ActionResult[] = [];
     const notes: string[] = [];
-    let lastExtract: string | undefined;
+    // What was read on this page in an earlier step is still known: no need to read it again (#144).
+    const carried = task.variables.__last_read as { url?: string; text?: string } | undefined;
+    let lastExtract: string | undefined = carried?.text !== undefined && carried.url === task.currentUrl ? carried.text : undefined;
     let decisions = 0;
     let consecutiveFailures = 0;
     let stepReplans = 0;
@@ -654,6 +730,10 @@ export class ExecutionOrchestrator {
     const ledger = task.recovery;
     let rejectedDone = false;
     let actionsSinceReject = 0;
+    // Decisions since the last browser action (#144), and actions that already failed in this step.
+    let idle = 0;
+    const failedHere = new Set<string>();
+    const readOnly = task.spec?.readOnly === true;
     // Vision is offered only with screenshot consent given for this provider's origin (#15) and a model that accepts images.
     const vision = !!this.d.look && (await this.screenshotConsent(settings)).ok && (await this.d.visionCapable?.().catch(() => false)) === true;
     // click_text is offered only with local OCR consent (#3), re-read before each OCR run and resolution.
@@ -671,8 +751,15 @@ export class ExecutionOrchestrator {
         await this.waitForUser(task, `I have taken ${settings.agent.maxDecisionsPerStep} decisions on "${description}" without finishing. Give me guidance, or stop the task.`);
       }
       await this.checkBudgets(task, rt.h, key, settings);
+      if (idle >= MAX_IDLE_DECISIONS) {
+        // The step is not advancing: the model keeps deciding without acting. Revise the plan once, then ask.
+        metricsOf(task).idleDecisions += idle;
+        await this.replanOrAsk(task, key, description, `${idle} decisions in a row led to no browser action${notes.length ? ` (last note: ${clip(notes[notes.length - 1]!, 200)})` : ''}`, rt);
+      }
+      idle++;
 
       const ctx = await this.buildContext(task, description, kind, notes.slice(-4), lastExtract);
+      if (readOnly) ctx.readOnly = true;
       const elements = ctx.page?.elements;
       lookup = elements ? (ref) => elements.find((e) => e.ref === ref) : undefined;
       if (vision) ctx.vision = looks < MAX_LOOKS_PER_STEP;
@@ -701,6 +788,7 @@ export class ExecutionOrchestrator {
         }
         pendingLook = undefined; // one decision only
       }
+      rt.h.purpose = { kind: 'model', label: `choosing decision ${decisions} for step ${key}`, stepKey: key };
       let decision = await rt.selector.decide(ctx, rt.h.abort.signal, rt.onCall);
       this.checkSignals(task, rt.h);
 
@@ -756,6 +844,10 @@ export class ExecutionOrchestrator {
             notes.push('delegate_task is not available now.');
             continue;
           }
+          if (readOnly && decision.role === 'writer') {
+            notes.push('This task is read-only: only a "reader" helper may be delegated.');
+            continue;
+          }
           if (decision.reason) this.addLog(task, 'thought', decision.reason, key);
           const refused = await this.delegation.delegateFrom(task, key, decision);
           if (refused === undefined) throw new Interrupt('delegated');
@@ -771,7 +863,7 @@ export class ExecutionOrchestrator {
           await this.waitForUser(task, decision.question);
           continue;
         case 'give_up':
-          await this.waitForUser(task, `I could not complete "${description}": ${decision.reason} Reply with guidance to try again, or stop the task.`);
+          await this.replanOrAsk(task, key, description, decision.reason, rt);
           continue;
         case 'condition_result': {
           if (kind !== 'condition') {
@@ -817,7 +909,13 @@ export class ExecutionOrchestrator {
           const action = this.bindTab(task, decision.action);
           if (decision.reason) this.addLog(task, 'thought', decision.reason, key);
           const overBudget = checkWorkflowLimits(task, action);
-          const refused = overBudget ?? checkTabAccess(task, action, settings.agent) ?? checkAllowedDomains(task, action);
+          const refused =
+            overBudget ??
+            readOnlyRefusal(task, action) ??
+            hiddenTargetRefusal(action, elements) ??
+            (failedHere.has(actionKey(action)) ? { code: 'POLICY_BLOCKED' as const, message: `"${summarizeAction(action)}" already failed in this step, so it was not tried again. Choose a different approach, or call give_up.` } : undefined) ??
+            checkTabAccess(task, action, settings.agent) ??
+            checkAllowedDomains(task, action);
           if (refused) {
             // Refused before execution: nothing happened, so there is nothing uncertain to recover.
             this.addLog(task, 'action', summarizeAction(action), key);
@@ -843,12 +941,17 @@ export class ExecutionOrchestrator {
             await this.waitForUser(task, unsafe.kind === 'ask_user' ? unsafe.question : 'May I repeat the previous action?');
           }
           let attempt = 1;
+          idle = 0;
           for (;;) {
             const result = await this.perform(task, key, action);
+            // A failed interaction with an element is not chosen again in this step (reads may be retried).
+            if (!result.success && ELEMENT_ACTIONS.has(action.type)) failedHere.add(actionKey(action));
             stepResults.push(result);
             actionsSinceReject++;
             consecutiveFailures = result.success ? 0 : consecutiveFailures + 1;
             if (result.success && action.type === 'extractText') lastExtract = (result.result as { text?: string } | undefined)?.text ?? '';
+            if (result.success && action.type === 'inspectPage' && result.result && typeof result.result === 'object') lastExtract = renderInspection(result.result as PageInspection);
+            if (result.success && (action.type === 'inspectPage' || action.type === 'extractText') && lastExtract !== undefined) task.variables.__last_read = { url: task.currentUrl, text: lastExtract };
             if (result.success && action.type === 'listTabs') lastExtract = JSON.stringify(visibleTabs(task, result.result as TabInfo[]).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active })));
             const outcome = this.recovery.afterResult(result, { stepKey: key, attempt, consecutiveFailures, stepReplans, summary: summarizeAction(action), now: this.now() }, ledger);
             if (outcome.countedReplan) stepReplans++;
@@ -890,6 +993,123 @@ export class ExecutionOrchestrator {
         }
       }
     }
+  }
+
+  /**
+   * A model provider whose every request is counted, timed and shown as the
+   * task's stage while it is pending (#144). The count is saved before the
+   * request goes out, so the panel's "model calls" is exact while waiting.
+   * Pausing cancels a pending request (it has no effect on pages).
+   */
+  private instrument(get: () => TaskRecord, inner: ModelProvider, h: RunHandle): ModelProvider {
+    return {
+      complete: async (req) => {
+        const task = get();
+        const m = metricsOf(task);
+        task.stats.modelCalls++;
+        m.model.calls++;
+        const call = task.stats.modelCalls;
+        const purpose = h.purpose ?? { kind: 'model' as const, label: 'model request' };
+        const t0 = this.now();
+        task.stage = { kind: purpose.kind, label: `Waiting for the model: ${purpose.label} (call ${call})`, since: t0, call, ...(purpose.stepKey && { stepKey: purpose.stepKey }) };
+        await this.save(task);
+        const signal = req.signal && typeof AbortSignal.any === 'function' ? AbortSignal.any([req.signal, h.pauseModel.signal]) : (req.signal ?? h.pauseModel.signal);
+        const record = (ms: number, extra: Partial<TaskMetrics['recent'][number]>) => {
+          m.model.totalMs += ms;
+          m.model.maxMs = Math.max(m.model.maxMs, ms);
+          m.model.lastMs = ms;
+          m.recent = [...m.recent, { at: t0, purpose: purpose.label, ms, ...extra }].slice(-RECENT_CALLS);
+        };
+        let res;
+        try {
+          res = await inner.complete({ ...req, signal });
+        } catch (e) {
+          m.model.failures++;
+          record(Math.max(0, this.now() - t0), { error: e instanceof AgentError ? e.code : 'ERROR' });
+          throw e;
+        }
+        const ms = Math.max(0, this.now() - t0);
+        const usage = res.usage;
+        if (usage) {
+          m.model.promptTokens += usage.inputTokens;
+          m.model.completionTokens += usage.outputTokens;
+        }
+        record(ms, { ...(usage && { promptTokens: usage.inputTokens, completionTokens: usage.outputTokens }), finish: res.finishReason });
+        // A prompt that fills the server's allocated context was probably cut from the front: say so instead of failing silently.
+        const ctx = usage ? await this.d.runtimeContext?.().catch(() => undefined) : undefined;
+        if (usage && ctx && usage.inputTokens + 16 >= ctx) {
+          m.truncatedPrompts = (m.truncatedPrompts ?? 0) + 1;
+          this.addLog(task, 'error', `The model request used ${usage.inputTokens} prompt tokens, the whole ${ctx}-token context the server allocated: the start of the prompt was probably cut. Raise the server's context length (see Local models in the docs).`, purpose.stepKey);
+        }
+        task.stage = { kind: 'parsing', label: `Checking the model's answer (call ${call}, ${(ms / 1000).toFixed(1)} s)`, since: this.now(), call, ...(purpose.stepKey && { stepKey: purpose.stepKey }) };
+        return res;
+      },
+    };
+  }
+
+  /** Whether a common read-only request may be planned without the model (#144): a user's own task on a tab. */
+  private fastPathAllowed(task: TaskRecord): boolean {
+    return !task.jobId && !task.workflowRunId && !task.delegation?.parentTaskId && task.delegation?.role !== 'coordinator';
+  }
+
+  /** A plan step carried out directly, without a model decision: a read-only action (#144). */
+  private async runDirect(task: TaskRecord, key: string, raw: BrowserAction): Promise<void> {
+    const action = this.bindTab(task, raw);
+    if (!READ_ONLY_ACTION_TYPES.has(action.type)) throw new AgentError('INVALID_STATE', 'Only read-only actions run without a model decision.');
+    const settings = await this.d.getSettings();
+    const refused = checkTabAccess(task, action, settings.agent) ?? checkAllowedDomains(task, action);
+    if (refused) {
+      this.addLog(task, 'action', summarizeAction(action), key);
+      task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `REFUSED (${refused.code}): ${refused.message}`, outcome: { success: false, verification: 'not_applicable', errorCode: refused.code } });
+      await this.waitForUser(task, `${refused.message} Stop the task, or answer to try again.`, key);
+    }
+    const result = await this.perform(task, key, action);
+    if (!result.success) {
+      await this.waitForUser(task, `Reading the page failed: ${result.error?.message ?? 'unknown error'}. Make sure the page is loaded and allowed, then answer "retry", or stop the task.`, key);
+    }
+    const value = action.type === 'listTabs' ? visibleTabs(task, result.result as TabInfo[]) : result.result;
+    task.variables.__page = value;
+    if (action.type === 'inspectPage' && value && typeof value === 'object') task.variables.__page_rendered = renderInspection(value as PageInspection);
+    this.addLog(task, 'thought', 'Read the page directly (no model call).', key);
+  }
+
+  /**
+   * A step that cannot be completed (#144): the plan is revised once with the
+   * reason, so the new plan uses tools that exist; in supervised mode the new
+   * plan needs approval again. After that, the user is asked.
+   */
+  private async replanOrAsk(task: TaskRecord, key: string, description: string, why: string, rt: Runtime): Promise<never> {
+    const used = task.replans ?? 0;
+    if (used < MAX_AUTO_REPLANS && task.spec && task.plan && !task.fastPath && !task.workflowRunId && !task.delegation?.parentTaskId) {
+      this.checkSignals(task, rt.h);
+      task.replans = used + 1;
+      this.addLog(task, 'info', `Step "${clip(description, 120)}" is not advancing (${clip(why, 300)}). Revising the plan (${task.replans} of ${MAX_AUTO_REPLANS}).`, key);
+      task.status = 'planning';
+      rt.h.purpose = { kind: 'planning', label: 'revising the plan' };
+      await this.save(task);
+      const done = task.completed.length ? ` Already completed (do not repeat): ${task.completed.join(', ')}.` : '';
+      const plan = await new TaskPlanner(rt.provider).plan(
+        task.spec,
+        { ...(task.currentUrl && { activeUrl: task.currentUrl }), previous: task.plan, feedback: `Step "${description}" could not be completed: ${why}.${done} Plan only what the available tools can do, in as few steps as possible.` },
+        rt.h.abort.signal,
+        rt.onCall,
+      );
+      task.plan = plan;
+      task.completed = [];
+      delete task.currentStepKey;
+      delete task.currentStepDescription;
+      this.addLog(task, 'plan', outlinePlan(plan.steps));
+      if (task.mode !== 'autonomous') {
+        task.status = 'awaiting_plan_approval';
+        task.pending = { kind: 'plan_approval' };
+        await this.save(task);
+        throw new Interrupt('awaiting_plan_approval');
+      }
+      task.status = 'running';
+      await this.save(task);
+      throw new Replanned();
+    }
+    return this.waitForUser(task, `I could not complete "${description}": ${why}. Reply with guidance to try again, or stop the task.`);
   }
 
   /** Pauses the task (resumable after raising the limit) when a run budget is exhausted. */
@@ -1015,10 +1235,20 @@ export class ExecutionOrchestrator {
     const pageUrl = task.currentUrl;
     task.inFlight = { stepKey: key, action, idempotent: isIdempotent(action), startedAt: this.now(), summary };
     this.addLog(task, 'action', summary, key);
+    const m = metricsOf(task);
+    const t0 = this.now();
+    task.stage = { kind: 'browser', label: `Running browser action: ${summary}`, since: t0, stepKey: key };
     await this.save(task);
 
     const result = task.domainProfiles?.length ? await this.d.executeAction(action, { domainProfiles: task.domainProfiles }) : await this.d.executeAction(action);
 
+    const ms = Math.max(0, this.now() - t0);
+    m.tools.count++;
+    m.tools.totalMs += ms;
+    m.tools.maxMs = Math.max(m.tools.maxMs, ms);
+    if (!result.success) m.tools.failures++;
+    if (m.firstActionMs === undefined && m.runStartedAt !== undefined) m.firstActionMs = Math.max(0, t0 - m.runStartedAt);
+    delete task.stage;
     delete task.inFlight;
     task.stats.actions++;
     if (PAGE_LOAD_ACTIONS.has(action.type)) task.pageLoads = (task.pageLoads ?? 0) + 1;
@@ -1043,6 +1273,8 @@ export class ExecutionOrchestrator {
   }
 
   private async buildContext(task: TaskRecord, description: string, kind: 'act' | 'condition', notes: string[], lastExtract?: string): Promise<AgentContext> {
+    task.stage = { kind: 'reading_page', label: 'Reading the page for the next decision', since: this.now(), ...(task.currentStepKey && { stepKey: task.currentStepKey }) };
+    await this.save(task);
     const ctx: AgentContext = {
       goal: task.spec?.goal ?? task.instruction,
       constraints: task.spec?.constraints ?? [],
@@ -1082,8 +1314,10 @@ export class ExecutionOrchestrator {
       `Goal: ${task.spec?.goal ?? ''}`,
       `Action log:\n${UNTRUSTED_OPEN}\n${sanitizeUntrusted(lines.join('\n'))}\n${UNTRUSTED_CLOSE}`,
       `Remembered values:\n${UNTRUSTED_OPEN}\n${sanitizeUntrusted(clip(JSON.stringify(vars), 4000))}\n${UNTRUSTED_CLOSE}`,
-    ].join('\n\n');
-    task.stats.modelCalls++;
+      typeof task.variables.__page_rendered === 'string' ? `Page read (answer the instruction from it):\n${UNTRUSTED_OPEN}\n${sanitizeUntrusted(task.variables.__page_rendered)}\n${UNTRUSTED_CLOSE}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
     const text = await requestText(provider, [{ role: 'system', content: SUMMARY_SYSTEM }, { role: 'user', content }], signal);
     return text || this.fallbackSummary(task);
   }
@@ -1130,10 +1364,42 @@ interface Runtime {
   provider: ModelProvider;
   selector: ActionSelector;
   h: RunHandle;
-  onCall: () => void;
+  onCall: (round?: number) => void;
 }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+
+/** The task's metrics, created on first use (#144). */
+export function metricsOf(task: TaskRecord): TaskMetrics {
+  task.metrics ??= { model: { calls: 0, retries: 0, totalMs: 0, maxMs: 0, promptTokens: 0, completionTokens: 0, failures: 0 }, tools: { count: 0, totalMs: 0, maxMs: 0, failures: 0 }, idleDecisions: 0, recent: [] };
+  return task.metrics;
+}
+
+/** A read-only task never clicks, types, submits or navigates (#144), whatever the model asks for. */
+function readOnlyRefusal(task: TaskRecord, action: BrowserAction): { code: 'POLICY_BLOCKED'; message: string } | undefined {
+  if (task.spec?.readOnly !== true || READ_ONLY_ACTION_TYPES.has(action.type)) return undefined;
+  return {
+    code: 'POLICY_BLOCKED',
+    message: `This task is read-only, so "${summarizeAction(action)}" was not performed. Read the page with inspect_page or extract_text, then call step_done; if the task really needs a change on the page, call ask_user.`,
+  };
+}
+
+/** An element the snapshot reports as hidden is not acted on (#144): it is not what the user sees. */
+function hiddenTargetRefusal(action: BrowserAction, elements: readonly ResolvedElement[] | undefined): { code: 'POLICY_BLOCKED'; message: string } | undefined {
+  if (!ELEMENT_ACTIONS.has(action.type) || !elements) return undefined;
+  const target = 'target' in action ? action.target : undefined;
+  const ref = target && 'ref' in target ? target.ref : undefined;
+  if (!ref) return undefined;
+  const el = elements.find((e) => e.ref === ref);
+  if (!el || el.visible) return undefined;
+  return { code: 'POLICY_BLOCKED', message: `Element ${ref}${el.name ? ` ("${clip(el.name, 60)}")` : ''} is not visible on the page, so it was not used. Act only on visible elements the current step needs.` };
+}
+
+/** Identity of an action for "already failed in this step" (its reason is not part of it). */
+function actionKey(action: BrowserAction): string {
+  const { reason: _reason, ...rest } = action as BrowserAction & { reason?: string };
+  return JSON.stringify(rest);
+}
 
 
 export function describeResult(r: ActionResult): string {

@@ -112,7 +112,7 @@ describe('T2 model-output injection cannot reach a tool that changes policy', ()
   it('offers a closed set of tools, none of which edits settings, permissions, domain rules or approvals', () => {
     // Adding a tool must be a reviewed change to this list and to docs/THREAT-MODEL.md.
     expect(act.map((t) => t.name).sort()).toEqual([
-      'ask_user', 'click', 'click_at', 'close_tab', 'extract_text', 'give_up', 'go_back', 'list_tabs', 'look_at_page', 'navigate',
+      'ask_user', 'click', 'click_at', 'close_tab', 'extract_text', 'give_up', 'go_back', 'inspect_page', 'list_tabs', 'look_at_page', 'navigate',
       'open_tab', 'press_key', 'remember', 'scroll', 'select_option', 'set_checked', 'step_done', 'switch_tab', 'type_text', 'wait_for_text',
     ]);
   });

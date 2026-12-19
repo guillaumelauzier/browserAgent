@@ -89,23 +89,23 @@ describe('local model pre-task check (Ollama)', () => {
   it('refuses to start while the server is down or the model is missing; no model call, no page action', async () => {
     const s = setup();
     s.server.running = false;
-    await expect(s.orch.start({ instruction: 'Read the page', tabId: 1 })).rejects.toThrow(/not reachable.*The task was not started/);
+    await expect(s.orch.start({ instruction: 'Collect the opening hours', tabId: 1 })).rejects.toThrow(/not reachable.*The task was not started/);
     s.server.running = true;
     s.server.installed = ['llama3.1:8b'];
-    await expect(s.orch.start({ instruction: 'Read the page', tabId: 1 })).rejects.toThrow(/ollama pull qwen3:8b/);
+    await expect(s.orch.start({ instruction: 'Collect the opening hours', tabId: 1 })).rejects.toThrow(/ollama pull qwen3:8b/);
     expect(s.model.calls).toBe(0);
     expect(s.actions).toEqual([]);
     expect(await s.orch.list()).toEqual([]);
 
     s.server.installed = ['qwen3:8b'];
-    const t = await s.orch.start({ instruction: 'Read the page', tabId: 1 });
+    const t = await s.orch.start({ instruction: 'Collect the opening hours', tabId: 1 });
     expect((await s.settle(t.id)).status).toBe('completed');
   });
 
   it('a task paused by a server interruption resumes only once the server answers again', async () => {
     const s = setup();
     s.model.failWith = new AgentError('MODEL_ERROR', 'Cannot reach the model provider: Failed to fetch', true, { reason: 'offline' });
-    const t0 = await s.orch.start({ instruction: 'Read the page', tabId: 1 });
+    const t0 = await s.orch.start({ instruction: 'Collect the opening hours', tabId: 1 });
     let t = await s.settle(t0.id);
     expect(t.status).toBe('paused');
     expect(t.error).toMatch(/Ollama is not reachable/);
