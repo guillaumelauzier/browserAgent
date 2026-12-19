@@ -32,6 +32,19 @@
  * Context exhaustion reported by the ChatGPT page only proposes a rollover
  * (`exhaustionProposal`); it never starts one.
  *
+ * Automatic replacement (owner decision 2026-12-19): after ONE owner approval
+ * bound to this loop and this rollover intent (`approveAuto`), `advance` runs
+ * the same steps without the owner, one recorded transition at a time (the
+ * intent's `auto` record, ./autoRollover.ts): open ChatGPT's new-chat page of
+ * the same origin in a background tab, check it (signed in, no blocker, an
+ * empty chat), type and submit the handoff through the ChatDriver, capture
+ * the /c/ address ChatGPT assigns (`captureConversationUrl`, then the
+ * manager's capture checks), read the reply through the ChatGPT adapter, and
+ * confirm with the same verify and compare-and-set activation. Any problem
+ * rolls back (the manual path stays available); an unclear send is never
+ * retyped and is held for the owner; a handoff definitively not sent is typed
+ * again at most once. No approval, no browser action.
+ *
  * A loop without a researcher pool rolls over the same way, by hand: it is
  * its own coordinator registry (./localRollover.ts), the intent is kept on the
  * loop, and the handoff carries the loop's own "Next" protocol
@@ -40,12 +53,43 @@
  */
 import type { ChatInspection } from '../../shared/types/messages';
 import { AgentError } from '../../shared/types/results';
-import { captureConversationUrl, detectContextExhaustion } from '../orchestration/adapters/chatgpt';
+import { createLogger } from '../../shared/logging/logger';
+import { toActionError } from '../../shared/types/results';
+import { captureConversationUrl, chatgptAdapter, detectContextExhaustion } from '../orchestration/adapters/chatgpt';
 import { snapshotRoster, type RegistryProject } from '../orchestration/registry';
 import type { RegistryStore } from '../orchestration/RegistryStore';
-import { RolloverError, TERMINAL_ROLLOVER, checkReady, type PendingWork, type RolloverIntent, type RolloverManager, type RolloverState, type RolloverStore, type RolloverTrigger } from '../orchestration/rollover';
-import { sealIntent } from './dispatch';
+import {
+  MAX_HANDOFF_CHARS,
+  MAX_VERIFY_ATTEMPTS,
+  RolloverError,
+  TERMINAL_ROLLOVER,
+  checkReady,
+  composeHandoff,
+  type AutoRolloverRecord,
+  type PendingWork,
+  type RolloverIntent,
+  type RolloverManager,
+  type RolloverState,
+  type RolloverStore,
+  type RolloverTrigger,
+} from '../orchestration/rollover';
+import {
+  DEFAULT_AUTO_TIMING,
+  MAX_AUTO_SEND_ATTEMPTS,
+  autoActive,
+  autoApprovalProblem,
+  autoSummary,
+  checkNewChatPage,
+  definitelyNotSent,
+  manualStepProblem,
+  newChatUrlFor,
+  type AutoRolloverSummary,
+  type AutoRolloverTiming,
+} from './autoRollover';
+import type { ChatDriver, NewChatOpener } from './ChatDriver';
+import { promptFingerprint, sealIntent } from './dispatch';
 import { checkLoopConversationUrl, sameConversation } from './identity';
+import { redactConversationUrls } from './isolation';
 import { localRolloverManager, loopAsRegistryProject } from './localRollover';
 import type { LoopRepository } from './LoopRepository';
 import { legacyRegistry, legacyRoster, requiredLegacyAgents } from './legacyPool';
@@ -65,7 +109,8 @@ export interface LoopLockPort {
   withLoop<T>(id: string, fn: (p: LoopProject, io: LoopIo) => Promise<T>): Promise<T>;
 }
 
-export const ROLLOVER_PROPOSAL_TEXT = 'A coordinator rollover is proposed: start it from the "Coordinator rollover" card and paste a new private ChatGPT conversation you created. Nothing was started automatically.';
+export const ROLLOVER_PROPOSAL_TEXT = 'A coordinator rollover is proposed: approve "Replace automatically" on the "Coordinator rollover" card (one approval, for this rollover only), or start it by hand and paste a new private ChatGPT conversation you created. Nothing was started automatically.';
+const log = createLogger('coordinator-rollover');
 export const REPLACED_COORDINATOR_TEXT = 'This message went to the replaced coordinator conversation, which will not answer here. Use "Ask coordinator again" to send it to the new coordinator (you confirm the resend).';
 const IN_FLIGHT: TurnState[] = ['submitting', 'submitted', 'uncertain'];
 const TERMINAL_LOOP: LoopProject['status'][] = ['completed', 'stopped', 'failed'];
@@ -128,6 +173,8 @@ export interface LoopRolloverSummary {
   error?: string;
   /** The exact text to paste into the new conversation, once it is prepared and until it is confirmed. */
   handoffText?: string;
+  /** The automatic replacement, when the owner approved it for this rollover. */
+  auto?: AutoRolloverSummary;
   createdAt: number;
   updatedAt: number;
 }
@@ -143,6 +190,8 @@ export interface LoopRolloverView {
   proposal?: { at: number; evidence: string };
   /** Why a rollover cannot be started now; undefined when it can (or one is in progress). */
   startProblem?: string;
+  /** Automatic replacement can be approved here (a browser is available and the coordinator is a ChatGPT conversation). */
+  autoAvailable?: boolean;
   /** The rollover in progress. */
   current?: LoopRolloverSummary;
   /** The most recent finished rollover. */
@@ -160,6 +209,7 @@ function summary(i: RolloverIntent): LoopRolloverSummary {
     verifyAttempts: i.verifyAttempts,
     ...(i.error && { error: i.error }),
     ...(i.handoff && (i.state === 'handoff_prepared' || i.state === 'handoff_submitted' || i.state === 'submit_uncertain') && { handoffText: i.handoff.text }),
+    ...(i.auto && { auto: autoSummary(i.auto) }),
     createdAt: i.createdAt,
     updatedAt: i.updatedAt,
   };
@@ -214,6 +264,11 @@ export interface LoopRolloverDeps {
   intents: Pick<RolloverStore, 'list'>;
   prompts?: LoopOrchestrationDeps['prompts'];
   now?: () => number;
+  /** Browser access for the automatic replacement; absent: only the manual steps exist. */
+  chat?: Pick<ChatDriver, 'open' | 'inspect' | 'insert' | 'submit'> & NewChatOpener;
+  /** Asks to be called again (`advanceAll`) after `ms`. */
+  schedule?: (ms: number) => void;
+  autoTiming?: Partial<AutoRolloverTiming>;
 }
 
 /** Where a loop's rollover lives: its pool's registry and intent store, or the loop itself. */
@@ -246,12 +301,14 @@ export class LoopRollover {
     const last = mine.filter((i) => TERMINAL_ROLLOVER.includes(i.state)).at(-1);
     const problem = current ? undefined : rolloverStartProblem(detail, rp, false);
     const proposal = p.orchestration ? p.orchestration.rolloverProposal : p.coordinatorProposal;
+    const autoAvailable = !!this.d.chat && !!newChatUrlFor(current?.oldUrl ?? rp?.coordinator.active.conversationUrl ?? '');
     return {
       loopId,
       ...(s.local ? { unlinked: true } : { registryProjectId: s.projectId }),
       ...(rp && { generation: rp.coordinator.active.generation }),
       ...(proposal && { proposal }),
       ...(problem && { startProblem: problem }),
+      ...(autoAvailable && { autoAvailable }),
       ...(current && { current: summary(current) }),
       ...(last && { last: summary(last) }),
     };
@@ -260,16 +317,8 @@ export class LoopRollover {
   /** Freezes dispatch and records the intent. Owner-initiated only. */
   start(loopId: string): Promise<LoopRolloverView> {
     return this.d.engine.withLoop(loopId, async (p, io) => {
-      const detail = await this.detail(loopId);
       const s = this.scope(p, () => io.save(p));
-      const rp = await s.registry.get(s.projectId);
-      const problem = rolloverStartProblem({ ...detail, project: p }, rp, !!rp && (await s.manager.isFrozen(rp.id)));
-      if (problem) throw new AgentError('INVALID_STATE', problem);
-      // The new generation is pinned to the then-active master prompt version (#30).
-      const pin = s.local ? {} : promptPin(await masterPromptVersion({ prompts: this.d.prompts }, rp!.id, this.now()));
-      const proposed = p.orchestration ? !!p.orchestration.rolloverProposal : !!p.coordinatorProposal;
-      const carry = s.local ? legacyCarryOf(detail) : { pending: pendingWorkOf(detail), waves: waveCountersOf(detail) };
-      const i = await this.guard(() => s.manager.begin(rp!.id, proposed ? 'context_exhausted' : 'owner_request', { ...carry, ...pin }));
+      const i = await this.beginIn(loopId, p, s);
       await io.event(
         p,
         'warning',
@@ -279,11 +328,42 @@ export class LoopRollover {
     });
   }
 
+  /** Records a new intent (dispatch freezes) after the start checks. Under the loop's lock. */
+  private async beginIn(loopId: string, p: LoopProject, s: RolloverScope): Promise<RolloverIntent> {
+    const detail = await this.detail(loopId);
+    const rp = await s.registry.get(s.projectId);
+    const problem = rolloverStartProblem({ ...detail, project: p }, rp, !!rp && (await s.manager.isFrozen(rp.id)));
+    if (problem) throw new AgentError('INVALID_STATE', problem);
+    // The new generation is pinned to the then-active master prompt version (#30).
+    const pin = s.local ? {} : promptPin(await masterPromptVersion({ prompts: this.d.prompts }, rp!.id, this.now()));
+    const proposed = p.orchestration ? !!p.orchestration.rolloverProposal : !!p.coordinatorProposal;
+    const carry = s.local ? legacyCarryOf(detail) : { pending: pendingWorkOf(detail), waves: waveCountersOf(detail) };
+    return this.guard(() => s.manager.begin(rp!.id, proposed ? 'context_exhausted' : 'owner_request', { ...carry, ...pin }));
+  }
+
+  /** The rendered master prompt part of the handoff: the pool's briefing, or an unlinked loop's configuration and briefing. */
+  private async handoffMaster(p: LoopProject, s: RolloverScope, rp: RegistryProject, intent: RolloverIntent): Promise<string> {
+    const now = this.now();
+    if (s.local) {
+      // Same v2 briefing an unlinked loop prefixes to its first "Next" (#35): the new conversation has not seen it.
+      const derived = legacyRegistry(p, now, requiredLegacyAgents(p));
+      const version = await masterPromptVersion({ prompts: this.d.prompts }, derived.id, now);
+      return `${handoffPrompt(p.config)}\n\n${briefing(version, derived, legacyRoster(p, 'handoff', now), intent.pending)}`;
+    }
+    // The version pinned when the rollover started (#30), digest-checked; the manual and automatic paths brief alike.
+    const version = await pinnedPromptVersion({ prompts: this.d.prompts }, rp.id, intent.promptVersionId, now);
+    return briefing(version, rp, snapshotRoster(rp, 'handoff', now), intent.pending);
+  }
+
   /** The owner pasted the new conversation's link: checked, captured once, and the handoff is fixed. */
   capture(loopId: string, url: string): Promise<LoopRolloverView> {
     return this.d.engine.withLoop(loopId, async (p, io) => {
       const s = this.scope(p, () => io.save(p));
       const { rp, intent } = await this.inProgress(s);
+      const busy = manualStepProblem(intent);
+      if (busy) throw new AgentError('INVALID_STATE', busy);
+      // The owner takes over from an automatic replacement on hold: it does nothing more.
+      if (autoActive(intent)) await this.guard(() => s.manager.setAuto(intent.id, { ...intent.auto!, step: 'held', stopped: 'Continued by hand.' }));
       if (intent.state === 'requested') {
         // Through the ChatGPT adapter's capture rule (#32): only an existing conversation address is captured, once.
         const raw = typeof url === 'string' ? url : '';
@@ -297,18 +377,7 @@ export class LoopRollover {
       } else if (intent.state !== 'conversation_captured') {
         throw new AgentError('INVALID_STATE', 'The new conversation was already captured for this rollover.');
       }
-      let text: string;
-      if (s.local) {
-        // Same v2 briefing an unlinked loop prefixes to its first "Next" (#35): the new conversation has not seen it.
-        const now = this.now();
-        const derived = legacyRegistry(p, now, requiredLegacyAgents(p));
-        const version = await masterPromptVersion({ prompts: this.d.prompts }, derived.id, now);
-        text = `${handoffPrompt(p.config)}\n\n${briefing(version, derived, legacyRoster(p, 'handoff', now), intent.pending)}`;
-      } else {
-        const now = this.now();
-        const version = await pinnedPromptVersion({ prompts: this.d.prompts }, rp.id, intent.promptVersionId, now);
-        text = briefing(version, rp, snapshotRoster(rp, 'handoff', now), intent.pending);
-      }
+      const text = await this.handoffMaster(p, s, rp, intent);
       await this.guard(() => s.manager.prepareHandoff(intent.id, text));
       await io.event(p, 'info', 'New coordinator conversation captured. Paste the handoff into it and send it yourself, then paste the coordinator\'s confirmation here.');
       return this.status(loopId);
@@ -323,7 +392,10 @@ export class LoopRollover {
     return this.d.engine.withLoop(loopId, async (p, io) => {
       const s = this.scope(p, () => io.save(p));
       const { intent } = await this.inProgress(s);
+      const busy = manualStepProblem(intent);
+      if (busy) throw new AgentError('INVALID_STATE', busy);
       let i = intent;
+      if (autoActive(i)) i = await this.guard(() => s.manager.setAuto(i.id, { ...i.auto!, step: 'held', stopped: 'Confirmed by hand.' }));
       if (i.state === 'handoff_prepared') i = await this.guard(() => s.manager.recordSubmit(i.id, 'sent'));
       if (i.state !== 'handoff_submitted' && i.state !== 'verified') throw new AgentError('INVALID_STATE', i.state === 'requested' || i.state === 'conversation_captured' ? 'Paste the new conversation\'s link first.' : `The rollover is ${i.state}.`);
       if (i.state === 'handoff_submitted') {
@@ -348,6 +420,7 @@ export class LoopRollover {
       const s = this.scope(p, () => io.save(p));
       const { intent } = await this.inProgress(s);
       const i = await s.manager.rollback(intent.id, 'Cancelled by the owner.');
+      if (i.auto && i.auto.step !== 'done') await s.manager.setAuto(i.id, { ...i.auto, step: 'done', stopped: 'Cancelled by the owner.' });
       // A crash after the registry switched makes this an activation, not a rollback.
       if (i.state === 'activated') await this.adoptIn(p, io);
       else await io.event(p, 'info', 'Coordinator rollover cancelled. The previous coordinator stays active; resume the loop to continue.');
@@ -373,7 +446,296 @@ export class LoopRollover {
         .catch(() => false);
       if (changed) adopted.push(p.id);
     }
+    // An automatic replacement interrupted by the restart continues from its last recorded step (`advance`).
+    for (const p of await this.d.repo.listProjects()) {
+      if (await this.autoPending(p).catch(() => false)) {
+        this.d.schedule?.(0);
+        break;
+      }
+    }
     return { adopted };
+  }
+
+  /* ------------------------------------------------------------------ */
+  /* Automatic replacement (owner decision 2026-12-19)                   */
+  /* ------------------------------------------------------------------ */
+
+  /**
+   * The owner's single approval of an automatic replacement. `bind.rolloverId`
+   * names the rollover the owner saw; without one, a new rollover is started
+   * for this approval. Recorded on that intent only: never reused for another
+   * rollover, never given twice for the same one.
+   */
+  approveAuto(loopId: string, bind: { rolloverId?: string }): Promise<LoopRolloverView> {
+    return this.d.engine.withLoop(loopId, async (p, io) => {
+      if (!this.d.chat) throw new AgentError('INVALID_STATE', 'Automatic replacement is not available here; use the manual steps.');
+      const s = this.scope(p, () => io.save(p));
+      const current = (await s.intents.list()).find((i) => i.projectId === s.projectId && !TERMINAL_ROLLOVER.includes(i.state));
+      const problem = autoApprovalProblem(current, bind);
+      if (problem) throw new AgentError('INVALID_STATE', problem);
+      const rp = await s.registry.get(s.projectId);
+      const newChatUrl = newChatUrlFor(current?.oldUrl ?? rp?.coordinator.active.conversationUrl ?? '');
+      if (!newChatUrl) throw new AgentError('INVALID_STATE', 'The current coordinator is not a ChatGPT conversation, so no new chat can be opened for it. Use the manual steps.');
+      const i = current ?? (await this.beginIn(loopId, p, s));
+      await this.guard(() => s.manager.setAuto(i.id, { approval: { at: this.now(), loopId, rolloverId: i.id }, step: 'approved', newChatUrl, sendAttempts: 0 }, 'auto: approved by the owner'));
+      await io.event(
+        p,
+        'warning',
+        `You approved the automatic replacement of coordinator generation ${i.oldGeneration} (this rollover only). Nothing new is sent until it finishes; ${i.pending.length} open assignment(s) are kept. The extension opens a new ChatGPT chat in a background tab, sends the handoff, keeps the new conversation's address locally and activates it once the coordinator confirms. Any problem rolls back or holds for you.`,
+      );
+      this.d.schedule?.(0);
+      return this.status(loopId);
+    });
+  }
+
+  /**
+   * One recorded step of this loop's automatic replacement. Returns how soon
+   * to call again, or undefined when there is nothing more to do.
+   */
+  advance(loopId: string): Promise<number | undefined> {
+    return this.d.engine.withLoop(loopId, async (p, io) => {
+      const s = this.scope(p, () => io.save(p));
+      const mine = (await s.intents.list()).filter((x) => x.projectId === s.projectId && autoActive(x)).sort((a, b) => a.createdAt - b.createdAt);
+      const i = mine.at(-1);
+      return i ? this.autoStep(p, io, s, i) : undefined;
+    });
+  }
+
+  /** Advances every loop with an automatic replacement in progress, then asks to be called again. */
+  async advanceAll(): Promise<void> {
+    let next: number | undefined;
+    for (const p of await this.d.repo.listProjects()) {
+      if (!(await this.autoPending(p).catch(() => false))) continue;
+      const ms = await this.advance(p.id).catch((e: unknown) => {
+        log.warn('automatic coordinator replacement step failed', { project: p.id, error: redactConversationUrls(toActionError(e).message) });
+        return undefined;
+      });
+      if (ms !== undefined) next = Math.min(next ?? ms, ms);
+    }
+    if (next !== undefined) this.d.schedule?.(next);
+  }
+
+  private timing(): AutoRolloverTiming {
+    return { ...DEFAULT_AUTO_TIMING, ...this.d.autoTiming };
+  }
+
+  private async autoPending(p: LoopProject): Promise<boolean> {
+    if (!p.orchestration) return autoActive(p.coordinatorRollover);
+    const id = p.orchestration.registryProjectId;
+    return (await this.d.intents.list()).some((i) => i.projectId === id && autoActive(i));
+  }
+
+  private async autoStep(p: LoopProject, io: LoopIo, s: RolloverScope, intent: RolloverIntent): Promise<number | undefined> {
+    const t = this.timing();
+    let i = intent;
+    let a: AutoRolloverRecord = structuredClone(i.auto!);
+    const set = async (next: AutoRolloverRecord, note?: string | null) => {
+      i = await s.manager.setAuto(i.id, next, note);
+      a = structuredClone(next);
+    };
+    const fail = (reason: string) => this.autoFail(p, io, s, i, reason);
+    const hold = (reason: string) => this.autoHold(p, io, s, i, reason);
+    const overdue = () => this.now() - (a.sentAt ?? this.now()) > t.replyTimeoutMs;
+
+    // The rollover ended meanwhile (cancelled, confirmed by hand, or a restart inside activation).
+    if (TERMINAL_ROLLOVER.includes(i.state)) {
+      if (i.state === 'activated') await this.adoptIn(p, io);
+      await set({ ...a, step: 'done' });
+      return undefined;
+    }
+    const chat = this.d.chat;
+    if (!chat) return hold('The browser is not available to the automatic replacement.');
+
+    switch (a.step) {
+      case 'approved':
+      case 'opening': {
+        if (i.state !== 'requested') return hold('The rollover was continued by hand.');
+        // Write-ahead: a restart while opening opens another empty new chat, never types twice.
+        await set({ ...a, step: 'opening' });
+        let tabId: number;
+        try {
+          tabId = await chat.openNewChat(a.newChatUrl);
+        } catch (e) {
+          return fail(`The new ChatGPT chat could not be opened: ${toActionError(e).message}`);
+        }
+        await set({ ...a, step: 'opened', tabId });
+        return 0;
+      }
+      case 'opened': {
+        const ins = await this.look(a.tabId);
+        if (!ins) return fail('The new ChatGPT chat tab could not be read (it was closed or did not load).');
+        const ok = checkNewChatPage(ins, a.newChatUrl);
+        if (!ok.ok) return fail(ok.reason);
+        const rp = await s.registry.get(s.projectId);
+        if (!rp) return fail('The linked researcher pool no longer exists.');
+        let master: string;
+        try {
+          master = await this.handoffMaster(p, s, rp, i);
+        } catch (e) {
+          // A pinned master prompt version that is missing or altered fails closed (#30).
+          return fail(`The master prompt for the handoff could not be prepared: ${toActionError(e).message}`);
+        }
+        const text = composeHandoff(master, i);
+        if (text.length > MAX_HANDOFF_CHARS) return fail(`The handoff is longer than ${MAX_HANDOFF_CHARS} characters.`);
+        await set({ ...a, step: 'checked', master, fingerprint: promptFingerprint(text), baseline: { userCount: ins.userCount, assistantCount: ins.assistantCount } });
+        return 0;
+      }
+      case 'checked': {
+        if (i.state !== 'requested') return hold('The rollover was continued by hand.');
+        if (a.sendAttempts >= MAX_AUTO_SEND_ATTEMPTS) return fail('The handoff could not be sent.');
+        const text = composeHandoff(a.master ?? '', i);
+        if (!a.master || promptFingerprint(text) !== a.fingerprint) return fail('The prepared handoff changed after it was recorded.');
+        const ins = await this.look(a.tabId);
+        if (!ins) return fail('The new ChatGPT chat tab could not be read (it was closed or did not load).');
+        const ok = checkNewChatPage(ins, a.newChatUrl, a.sendAttempts > 0);
+        if (!ok.ok) return fail(ok.reason);
+        const tabId = a.tabId!;
+        // Write-ahead: from here a restart treats the handoff as possibly sent (never retyped).
+        await set({ ...a, step: 'sending', sendAttempts: a.sendAttempts + 1 });
+        const notSent = async (reason: string): Promise<number | undefined> => {
+          if (a.sendAttempts >= MAX_AUTO_SEND_ATTEMPTS) return fail(`The handoff could not be sent: ${reason}`);
+          await set({ ...a, step: 'checked' }, `auto: not sent; one more attempt (${reason.slice(0, 200)})`);
+          await io.event(p, 'warning', `The handoff was not sent (${redactConversationUrls(reason)}). It is typed once more, automatically.`);
+          return 0;
+        };
+        const typed = await chat.insert(tabId, 'chatgpt', text).catch(() => ({ verified: false, length: 0, expected: text.length }));
+        if (!typed.verified) return notSent(`it could not be typed completely (${typed.length} of ${typed.expected} characters)`);
+        try {
+          const sent = await chat.submit(tabId, 'chatgpt', text);
+          const seen = sent.sent === 'verified' || ((await this.look(tabId))?.markers.includes(i.marker) ?? false);
+          if (seen) {
+            await set({ ...a, step: 'sent', sentAt: this.now() }, 'auto: handoff sent');
+            await io.event(p, 'info', 'Handoff sent to the new ChatGPT chat. Waiting for its conversation address and the coordinator\'s confirmation.');
+            return 0;
+          }
+        } catch (e) {
+          const err = toActionError(e);
+          if (definitelyNotSent(err)) return notSent(err.message);
+        }
+        return this.autoUnclear(p, io, s, i, a, 'Send was clicked, but the new chat did not show the handoff.');
+      }
+      case 'sending':
+        // A restart while typing or sending: the handoff may have gone out.
+        return this.autoUnclear(p, io, s, i, a, 'The extension restarted while sending the handoff.');
+      case 'sent':
+      case 'unclear': {
+        const ins = await this.look(a.tabId);
+        if (ins?.markers.includes(i.marker)) {
+          const cap = captureConversationUrl(undefined, ins.url);
+          if (cap.kind === 'captured') {
+            try {
+              await this.autoCapture(p, io, s, i, a, cap.url);
+            } catch (e) {
+              if (e instanceof RolloverError || (e instanceof AgentError && e.code === 'INVALID_ACTION')) return fail(e.message);
+              throw e;
+            }
+            return 0;
+          }
+        }
+        if (!overdue()) return a.step === 'unclear' ? t.pollMs * 5 : t.pollMs;
+        if (a.step === 'unclear') return hold(a.stopped ?? 'The send could not be confirmed.');
+        return fail(`ChatGPT did not give the new chat a conversation address within ${Math.round(t.replyTimeoutMs / 60_000)} minute(s).`);
+      }
+      case 'captured': {
+        if (i.state === 'handoff_submitted') {
+          let tabId: number | undefined;
+          try {
+            tabId = await chat.open(i.newUrl!, a.tabId);
+          } catch {
+            tabId = undefined;
+          }
+          const ins = tabId === undefined ? undefined : await this.look(tabId);
+          if (tabId !== undefined && tabId !== a.tabId) await set({ ...a, tabId }, null);
+          if (ins) {
+            const c = chatgptAdapter.classify(ins, { url: i.newUrl! }, { baseline: a.baseline ?? { userCount: 0, assistantCount: 0 }, ...(a.poll && { poll: a.poll }), now: this.now(), quietMs: t.quietMs });
+            if (c.state === 'complete' && c.reply !== undefined) {
+              const pre = checkReady(c.reply, i.projectId, i.nonce);
+              if (!pre.ok && pre.code === 'project') return fail('The confirmation in the new conversation names a different project.');
+              i = await s.manager.verify(i.id, c.reply);
+              if (i.state === 'rolled_back') return this.autoClosed(p, io, s, i, i.error ?? 'The confirmation was not accepted.');
+              if (i.state === 'handoff_submitted') {
+                const { poll: _poll, ...rest } = a;
+                await set({ ...rest, baseline: { userCount: ins.userCount, assistantCount: ins.assistantCount } }, `auto: reply not accepted (${i.verifyAttempts})`);
+                await io.event(p, 'warning', `The new coordinator's reply is not a valid confirmation: ${i.error ?? 'unknown problem'} (attempt ${i.verifyAttempts} of ${MAX_VERIFY_ATTEMPTS}). Nothing is typed; a later reply in that conversation is still read until the deadline.`);
+              }
+            } else if (c.poll && JSON.stringify(c.poll) !== JSON.stringify(a.poll)) {
+              await set({ ...a, poll: c.poll }, null);
+            }
+          }
+          if (i.state === 'handoff_submitted') {
+            if (overdue()) return fail(`No valid confirmation from the new coordinator within ${Math.round(t.replyTimeoutMs / 60_000)} minute(s).`);
+            return t.pollMs;
+          }
+        }
+        if (i.state !== 'verified') return hold('The rollover was continued by hand.');
+        i = await s.manager.activate(i.id);
+        if (i.state === 'activated') {
+          await this.adoptIn(p, io);
+          await set({ ...a, step: 'done' }, 'auto: activated');
+          return undefined;
+        }
+        return this.autoClosed(p, io, s, i, i.error ?? 'The activation failed.');
+      }
+      default:
+        return undefined;
+    }
+  }
+
+  /** Reads the new chat tab; undefined when it cannot be read. */
+  private async look(tabId: number | undefined): Promise<ChatInspection | undefined> {
+    if (tabId === undefined || !this.d.chat) return undefined;
+    return this.d.chat.inspect(tabId, 'chatgpt').catch(() => undefined);
+  }
+
+  /**
+   * The handoff is in the new chat and ChatGPT gave it an address: the
+   * manager's capture checks (an existing /c/ conversation used by no project),
+   * then the same handoff fixed and recorded as sent. Each is a recorded
+   * transition; a restart in between continues here.
+   */
+  private async autoCapture(p: LoopProject, io: LoopIo, s: RolloverScope, intent: RolloverIntent, a: AutoRolloverRecord, url: string): Promise<void> {
+    if (s.local) await this.notOtherLoops(p, url);
+    let i = intent;
+    if (i.state === 'requested') i = await s.manager.captureConversation(i.id, url);
+    else if (!sameConversation(i.newUrl, url)) throw new RolloverError('The new chat shows another conversation than the one captured for this rollover.');
+    if (i.state === 'conversation_captured') i = await s.manager.prepareHandoff(i.id, a.master ?? '');
+    if (i.handoff?.fingerprint !== a.fingerprint) throw new RolloverError('The handoff recorded for the new conversation is not the one that was sent.');
+    if (i.state === 'handoff_prepared') i = await s.manager.recordSubmit(i.id, 'sent');
+    const { stopped: _stopped, ...rest } = a;
+    await s.manager.setAuto(i.id, { ...rest, step: 'captured' }, 'auto: successor captured');
+    await io.event(p, 'info', 'The new ChatGPT conversation has its address, which is kept in this browser only. Waiting for the coordinator\'s confirmation (project ID and nonce).');
+  }
+
+  /** An unclear send: never retyped. The page is still read for the handoff's marker until the deadline, then it waits for the owner. */
+  private async autoUnclear(p: LoopProject, io: LoopIo, s: RolloverScope, i: RolloverIntent, a: AutoRolloverRecord, why: string): Promise<number> {
+    const stopped = `${why} It is never typed again automatically. If the new chat shows it, the extension continues; otherwise continue by hand (paste the new chat's link and the reply) or cancel the rollover.`;
+    await s.manager.setAuto(i.id, { ...a, step: 'unclear', sentAt: a.sentAt ?? this.now(), stopped });
+    await io.event(p, 'warning', `Automatic replacement on hold: ${stopped}`);
+    return 0;
+  }
+
+  /** Rolls back; the previous coordinator stays active and the manual path stays available. */
+  private async autoFail(p: LoopProject, io: LoopIo, s: RolloverScope, i: RolloverIntent, reason: string): Promise<undefined> {
+    const clean = redactConversationUrls(reason).slice(0, 400);
+    const out = await s.manager.rollback(i.id, `Automatic replacement stopped: ${clean}`);
+    return this.autoClosed(p, io, s, out, clean);
+  }
+
+  private async autoClosed(p: LoopProject, io: LoopIo, s: RolloverScope, i: RolloverIntent, reason: string): Promise<undefined> {
+    // A crash after the registry switched makes this an activation (RolloverManager.rollback reconciles it).
+    if (i.state === 'activated') await this.adoptIn(p, io);
+    await s.manager.setAuto(i.id, { ...i.auto!, step: 'done', ...(i.state !== 'activated' && { stopped: reason }) });
+    if (i.state === 'rolled_back') {
+      await io.event(p, 'error', `Automatic coordinator replacement rolled back: ${reason} The previous coordinator stays active. Replace it by hand (Start coordinator rollover) or approve a new automatic replacement.`);
+    }
+    return undefined;
+  }
+
+  /** Stops the automatic flow without rolling back: the owner continues by hand or cancels. */
+  private async autoHold(p: LoopProject, io: LoopIo, s: RolloverScope, i: RolloverIntent, reason: string): Promise<undefined> {
+    await s.manager.setAuto(i.id, { ...i.auto!, step: 'held', stopped: reason });
+    await io.event(p, 'warning', `Automatic replacement on hold: ${reason} Nothing is typed again automatically. Continue by hand from the Coordinator rollover card, or cancel the rollover.`);
+    return undefined;
   }
 
   /**

@@ -263,10 +263,18 @@
           "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
           "date": "2026-12-19",
           "result": "pass"
+        },
+        {
+          "kind": "integration",
+          "path": "tests/integration/research-loop-rollover-auto.test.ts",
+          "test": "full path: opens the new chat, types the handoff once, captures the address ChatGPT gave it, confirms and activates",
+          "sha": "58bda37fe6f7946a388b4cdbe3aed3071da57beb",
+          "date": "2026-12-19",
+          "result": "pass"
         }
       ],
       "liveStatus": "not-verified",
-      "selectorDrift": "No selectors: the address of the tab the owner opened is captured once and never overwritten. The owner still creates the new conversation; creating it automatically is not fixture-tested here.",
+      "selectorDrift": "No selectors: the address the tab shows is captured once and never overwritten. In the automatic rollover it is read from the new chat once the handoff's marker is visible (fakes and the e2e mock new-chat page); live ChatGPT address assignment is not verified.",
       "issues": [
         31,
         32
@@ -302,10 +310,26 @@
           "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
           "date": "2026-12-19",
           "result": "pass"
+        },
+        {
+          "kind": "integration",
+          "path": "tests/integration/research-loop-rollover-auto.test.ts",
+          "test": "full path: opens the new chat, types the handoff once, captures the address ChatGPT gave it, confirms and activates",
+          "sha": "58bda37fe6f7946a388b4cdbe3aed3071da57beb",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "integration",
+          "path": "tests/integration/research-loop-rollover.test.ts",
+          "test": "owner flow: freeze, paste URL, handoff, confirmation, compare-and-set, adoption",
+          "sha": "58bda37fe6f7946a388b4cdbe3aed3071da57beb",
+          "date": "2026-12-19",
+          "result": "pass"
         }
       ],
       "liveStatus": "not-verified",
-      "selectorDrift": "State machine tested with in-memory fakes; the owner creates the successor conversation and approves the rollover. Not exercised against a live ChatGPT conversation.",
+      "selectorDrift": "Manual (the owner creates the successor and pastes its link and reply) or automatic after one owner approval per rollover. Tested with in-memory fakes and mock pages; not exercised against a live ChatGPT conversation.",
       "issues": [
         31
       ]
@@ -313,12 +337,37 @@
     {
       "id": "chatgpt.coordinator.successor-open",
       "provider": "ChatGPT",
-      "interface": "consumer web UI",
+      "interface": "new-chat page of the old coordinator's origin (LoopRollover.advance in src/research/loop/coordinatorRollover.ts, src/research/loop/autoRollover.ts; BrowserChatDriver.openNewChat)",
       "capability": "Open the successor ChatGPT conversation automatically once the owner approves a rollover",
-      "claimedStatus": "proposed",
-      "evidence": [],
-      "liveStatus": "unknown",
-      "selectorDrift": "Not implemented: ChatPage and ChatDriver never open a new chat; the owner creates the successor conversation and the extension captures its address.",
+      "claimedStatus": "partial",
+      "evidence": [
+        {
+          "kind": "integration",
+          "path": "tests/integration/research-loop-rollover-auto.test.ts",
+          "test": "full path: opens the new chat, types the handoff once, captures the address ChatGPT gave it, confirms and activates",
+          "sha": "58bda37fe6f7946a388b4cdbe3aed3071da57beb",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-auto-rollover.test.tsx",
+          "test": "checks the session before typing: signed in, no blocker, an empty new chat, no draft",
+          "sha": "58bda37fe6f7946a388b4cdbe3aed3071da57beb",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "e2e",
+          "path": "tests/e2e/coordinator-rollover.spec.ts",
+          "test": "automatic rollover: one approval; new chat opened, handoff sent once, successor captured and activated",
+          "sha": "58bda37fe6f7946a388b4cdbe3aed3071da57beb",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Fixture-verified only (fakes and the e2e mock new-chat page). After the owner's single approval of a rollover, a background tab opens the new chat; it is checked (no sign-in, CAPTCHA or notice; empty; no draft), and the handoff is typed once through ChatPage. The ChatGPT account is not detectable. Live new-chat markup and address assignment are not verified.",
       "issues": [
         31
       ]

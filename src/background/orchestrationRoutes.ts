@@ -28,7 +28,7 @@ export interface OrchestrationDeps {
   prompts?: PromptLibrary;
   now?: () => number;
   /** Coordinator rollover of loops, linked or not (#31). Absent: rollover requests are refused. */
-  rollover?: Pick<LoopRollover, 'status' | 'start' | 'capture' | 'confirm' | 'cancel'>;
+  rollover?: Pick<LoopRollover, 'status' | 'start' | 'capture' | 'confirm' | 'cancel' | 'approveAuto'>;
   /**
    * After a pool was saved: session tabs for the loops linked to it (#66,
    * autoOpenOnSave). Navigation only; it runs after the response and its
@@ -99,6 +99,12 @@ export async function routeOrchestration(req: OrchRequest, d: OrchestrationDeps)
     case 'orchRolloverCancel': {
       const { r, id } = rolloverOf(d, req.loopId);
       return r.cancel(id);
+    }
+    case 'orchRolloverAuto': {
+      const { r, id } = rolloverOf(d, req.loopId);
+      const rolloverId = req.rolloverId;
+      if (rolloverId !== undefined && (typeof rolloverId !== 'string' || rolloverId.length > 300)) throw new AgentError('INVALID_ACTION', 'Unknown rollover.');
+      return r.approveAuto(id, rolloverId === undefined ? {} : { rolloverId });
     }
     case 'orchPromptList':
     case 'orchPromptValidate':

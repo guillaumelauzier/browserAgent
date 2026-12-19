@@ -399,15 +399,25 @@
       "id": "ROL-003",
       "component": "rollover",
       "title": "Successor private URL captured from the browser, never invented",
-      "fixture": "Synthetic new-chat page fixture (to build)",
+      "fixture": "NewChatBrowser fake (tests/integration/autoRolloverFakes.ts): a new-chat page that gets its /c/ address with the first message",
       "oracle": "Captured URL equals the fixture page URL",
       "expectedFailureMode": "Invented or public link",
-      "coverage": "unit",
-      "status": "proposed",
+      "coverage": "integration",
+      "status": "executed",
       "issues": [
         31,
         32
-      ]
+      ],
+      "test": {
+        "path": "tests/integration/research-loop-rollover-auto.test.ts",
+        "name": "full path: opens the new chat, types the handoff once, captures the address ChatGPT gave it, confirms and activates; the held \"Next\" goes to the new coordinator once"
+      },
+      "executedAt": {
+        "sha": "58bda37fe6f7946a388b4cdbe3aed3071da57beb",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      }
     },
     {
       "id": "SEC-001",

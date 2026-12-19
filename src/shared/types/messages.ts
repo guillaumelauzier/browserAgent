@@ -219,6 +219,8 @@ export type UiRequest =
   | { type: 'orchRolloverCapture'; loopId: string; url: string }
   | { type: 'orchRolloverConfirm'; loopId: string; reply: string }
   | { type: 'orchRolloverCancel'; loopId: string }
+  /** The owner's one approval of an automatic coordinator replacement, bound to the rollover the card showed (none: a new one). */
+  | { type: 'orchRolloverAuto'; loopId: string; rolloverId?: string }
   /* Versioned master prompt library (#30). `scope` is "global" or "project:<id>". */
   | { type: 'orchPromptList'; projectId?: string }
   | { type: 'orchPromptValidate'; template: string }
@@ -362,6 +364,7 @@ export interface UiResponseMap extends MemoryResponseMap {
   orchRolloverCapture: LoopRolloverView;
   orchRolloverConfirm: LoopRolloverView;
   orchRolloverCancel: LoopRolloverView;
+  orchRolloverAuto: LoopRolloverView;
   orchPromptList: PromptLibraryView;
   orchPromptValidate: string[];
   orchPromptCreate: PromptCreateResult;
