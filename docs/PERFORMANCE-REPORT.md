@@ -24,6 +24,7 @@ Status: **Historical** (2026-12-19). Deliverable 6 of #174. Docs and measurement
 - **Harness.** Each run used its own commit's harness, unchanged. At `24232be` the harness already wrote `BENCH_OUT` JSON but had no top-level `mode` field (added by #191). Nothing was converted or copied: `perf:compare` reads the mode of a pre-#191 file from `env.label`, which is `synthetic, Linux container, modelled latency` in both files. Both files are synthetic, so the mixed-mode refusal did not apply.
 - **Attribution.** `bench:inference` was also run on each of the 15 first-parent merge commits between before and after, in merge order, each with its own harness. A metric's change is attributed to the merge where it moved. The per-item numbers in the PR bodies were taken on their branches, before later items merged, so some differ slightly from the in-order figures here; both are given where they differ.
 - **Determinism.** The before run and the after run were each repeated: the two files of each pair were identical apart from the run timestamp.
+- **Later `main`.** #199 and #200 merged while this report was written (`6a2186e`; Drive verification ports and migration tests, no agent-pipeline change). `bench:inference` there gives the same rows as `6f04c30` apart from Node heap deltas.
 - **Environment.** Node v22.23.5, linux x64, `Intel(R) Xeon(R) Processor @ 2.10GHz` (4 vCPUs), Vitest 5.1.2, `--expose-gc`. Run on 2026-12-19.
 
 ## Summary
