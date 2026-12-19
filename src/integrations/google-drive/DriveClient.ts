@@ -190,7 +190,7 @@ export class DriveClient {
    * A JSON read. `share`: an identical read already in flight (same URL and
    * token) is joined instead of sent again; each caller gets its own copy.
    */
-  private async read<T>(url: string, op: IntegrationOp, share = true): Promise<T> {
+  private async read<T>(url: string, op: IntegrationOp, share = true, fileId?: string): Promise<T> {
     const once = async (token?: string): Promise<T> => {
       const { res, error, timedOut, redirected } = await this.send(url, {}, true, op, token);
       if (!res) throw new AgentError(timedOut ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', error ?? 'Google Drive failed.', !redirected);
@@ -210,7 +210,7 @@ export class DriveClient {
     const joined = startIntegrationCall('drive', op, this.opts.metrics ?? recordIntegrationCall);
     const info = { shared: false };
     try {
-      const value = await this.inFlight.run('GET', url, token, () => once(token), info, generation);
+      const value = await this.inFlight.run('GET', url, token, () => once(token), info, generation, fileId);
       if (info.shared) joined.end('ok', { shared: true });
       return value;
     } catch (e) {
@@ -265,7 +265,7 @@ export class DriveClient {
 
   /** Full metadata of any file the granted scope can see (research loop verification). */
   async fileMeta(id: string): Promise<DriveFileMeta> {
-    return this.read<DriveFileMeta>(`${this.endpoints.drive}/files/${encodeURIComponent(id)}?fields=${encodeURIComponent(META_FIELDS)}&supportsAllDrives=true`, 'meta');
+    return this.read<DriveFileMeta>(`${this.endpoints.drive}/files/${encodeURIComponent(id)}?fields=${encodeURIComponent(META_FIELDS)}&supportsAllDrives=true`, 'meta', true, id);
   }
 
   /**
@@ -321,14 +321,20 @@ export class DriveClient {
       ? `${this.endpoints.drive}/files/${encodeURIComponent(file.id)}/export?mimeType=${encodeURIComponent(file.mimeType === 'application/vnd.google-apps.spreadsheet' ? 'text/csv' : 'text/plain')}`
       : `${this.endpoints.drive}/files/${encodeURIComponent(file.id)}?alt=media&supportsAllDrives=true`;
     // The file's content is never shared with another caller or kept: always its own request (owner rule).
-    const { res, error, timedOut, redirected } = await this.send(url, {}, true, 'export');
-    if (!res) throw new AgentError(timedOut ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', error ?? 'Google Drive failed.', !redirected);
-    if (!res.ok) throw await apiError(res);
-    return (await res.text()).slice(0, maxChars);
+    try {
+      const { res, error, timedOut, redirected } = await this.send(url, {}, true, 'export');
+      if (!res) throw new AgentError(timedOut ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', error ?? 'Google Drive failed.', !redirected);
+      if (!res.ok) throw await apiError(res);
+      return (await res.text()).slice(0, maxChars);
+    } finally {
+      // Integrity: a read of this file issued from now on never joins one begun before or during this content read
+      // (verification re-reads the metadata after the content to prove the file did not change meanwhile).
+      this.inFlight.contentReadEnded(file.id);
+    }
   }
 
   async getFile(id: string): Promise<DriveFileRef> {
-    return this.read<DriveFileRef>(`${this.endpoints.drive}/files/${encodeURIComponent(id)}?fields=${FILE_FIELDS}`, 'meta');
+    return this.read<DriveFileRef>(`${this.endpoints.drive}/files/${encodeURIComponent(id)}?fields=${FILE_FIELDS}`, 'meta', true, id);
   }
 
   createFolder(name: string, appProperties: Record<string, string>): Promise<DriveWriteOutcome> {

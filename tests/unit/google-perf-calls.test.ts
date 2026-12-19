@@ -20,6 +20,8 @@ import {
 import type { IntegrationCallRecord } from '../../src/agent/types';
 import type { GoogleAccount } from '../../src/integrations/google-sheets/googleAccount';
 import { AgentError } from '../../src/shared/types/results';
+import { verifyDelivery } from '../../src/research/orchestration/deliveryReceipt';
+import { createDriveReadPort } from '../../src/research/verification/drivePorts';
 
 /* ------------------------------------------------------------------ */
 /* Fakes                                                               */
@@ -514,5 +516,111 @@ describe('integration call records (#174 Google perf PR-1)', () => {
     expect(JSON.stringify(sanitizeIntegrationCall(dirty))).not.toMatch(/Synthetic|https/);
     expect(sanitizeIntegrationCall({ ...dirty, status: 'https://drive.example.test/leak' })?.status).toBe('error');
     expect(sanitizeIntegrationCall({ ...dirty, op: 'SyntheticDoc0001' })).toBeUndefined();
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* Integrity: metadata after a content read is never older            */
+/* ------------------------------------------------------------------ */
+
+describe('dedup never weakens the "changed during the read" check (#216 integrity fix)', () => {
+  const FILE = 'SyntheticFile0001';
+  const FOLDER = 'SyntheticFolder0001';
+  const T0 = Date.parse('2026-06-01T00:00:00Z');
+  const tick = () => new Promise((r) => setTimeout(r, 0));
+  async function until(cond: () => boolean) {
+    for (let i = 0; i < 200 && !cond(); i++) await tick();
+    expect(cond()).toBe(true);
+  }
+
+  /** A fake Drive with one file whose metadata is answered as of request time; requests can be held one by one. */
+  function fakeDrive() {
+    const state = { version: '5', metaFileRequests: 0, exportRequests: 0, folderRequests: 0, modifyAfterExport: false };
+    const holds: { match: (u: URL) => boolean; gate: Promise<void> }[] = [];
+    const fetchFn = async (input: string): Promise<Response> => {
+      const u = new URL(input);
+      const path = decodeURIComponent(u.pathname);
+      let res: () => Response;
+      if (path.endsWith(`${FILE}/export`)) {
+        state.exportRequests++;
+        res = () => new Response(`# Report ASG-1\n\n${'Synthetic findings text. '.repeat(20)}\nEV-1-a EV-1-b\n`, { status: 200 });
+      } else if (path.endsWith(`/files/${FILE}`)) {
+        state.metaFileRequests++;
+        // Snapshot at request time: what Google would answer when the request reaches it.
+        const snap = { id: FILE, name: 'ASG-1.md', mimeType: 'application/vnd.google-apps.document', parents: [FOLDER], modifiedTime: new Date(T0 + 60_000).toISOString(), version: state.version, trashed: false };
+        res = () => json(snap);
+      } else if (path.endsWith(`/files/${FOLDER}`)) {
+        state.folderRequests++;
+        res = () => json({ id: FOLDER, name: 'f', mimeType: 'application/vnd.google-apps.folder', parents: ['SyntheticTop0000'], version: '1' });
+      } else res = () => json({ files: [] });
+      const i = holds.findIndex((h) => h.match(u));
+      if (i >= 0) await holds.splice(i, 1)[0]!.gate;
+      const out = res();
+      // The owner edits the file right after its content was sent.
+      if (path.endsWith('/export') && state.modifyAfterExport) state.version = '6';
+      return out;
+    };
+    return { state, holds, drive: new DriveClient(staticToken().source, fetchFn, DRIVE, { sleep: async () => undefined }) };
+  }
+
+  it('a file modified right after verification B read it is detected, even while another read of its metadata is in flight', async () => {
+    const { state, holds, drive } = fakeDrive();
+    const port = createDriveReadPort(drive);
+    const exportGate = deferred<void>();
+    holds.push({ match: (u) => u.pathname.endsWith('/export'), gate: exportGate.promise });
+    const b = verifyDelivery(port, {
+      projectId: 'P-1',
+      waveId: 'W1',
+      assignment: { assignmentId: 'ASG-1', agentId: 'R1', expectedFile: 'ASG-1.md', driveFolderId: FOLDER, evidenceIds: ['EV-1-a', 'EV-1-b'] },
+      report: { assignmentId: 'ASG-1', status: 'published', fileId: FILE, evidenceIds: ['EV-1-a', 'EV-1-b'] },
+      dispatchedAt: T0,
+      baseline: { folderIds: [FOLDER], takenAt: T0, files: {}, truncated: false },
+      authorizedFolderIds: [FOLDER],
+      receipts: [],
+      now: () => T0 + 120_000,
+    });
+    // B is reading the file's content. A concurrent verification or recheck (A) now asks for the file's metadata,
+    // and Google answers it with the version as it is now (5); its answer is held back.
+    await until(() => state.exportRequests === 1);
+    const aGate = deferred<void>();
+    holds.push({ match: (u) => u.pathname.endsWith(`/files/${FILE}`), gate: aGate.promise });
+    const a = drive.fileMeta(FILE);
+    await until(() => state.metaFileRequests === 2);
+    // B's content read ends, and the file is modified right after it.
+    state.modifyAfterExport = true;
+    exportGate.resolve();
+    // Without the fix B's "after" metadata read would join A's older read (version 5) and wait for it.
+    setTimeout(() => aGate.resolve(), 20);
+    const result = await b;
+    expect(result.status).toBe('missing');
+    expect(result).toMatchObject({ reason: 'changing' });
+    expect((await a).version).toBe('5');
+    expect(state.metaFileRequests).toBe(3);
+  });
+
+  it('a read of a file issued after its content read ended never joins one begun before; folder reads still share', async () => {
+    const { state, holds, drive } = fakeDrive();
+    const metaGate = deferred<void>();
+    const folderGate = deferred<void>();
+    holds.push({ match: (u) => u.pathname.endsWith(`/files/${FILE}`), gate: metaGate.promise });
+    holds.push({ match: (u) => u.pathname.endsWith(`/files/${FOLDER}`), gate: folderGate.promise });
+    const before = drive.fileMeta(FILE);
+    const folder1 = drive.fileMeta(FOLDER);
+    await until(() => state.metaFileRequests === 1 && state.folderRequests === 1);
+    // Joined before any content read: shared.
+    const joinedBefore = drive.fileMeta(FILE);
+    await drive.readText({ id: FILE, mimeType: 'application/vnd.google-apps.document' });
+    state.version = '6';
+    const after = drive.fileMeta(FILE);
+    // Ancestry: the folder's metadata is not the file read, so it still shares.
+    const folder2 = drive.fileMeta(FOLDER);
+    metaGate.resolve();
+    folderGate.resolve();
+    expect((await before).version).toBe('5');
+    expect((await joinedBefore).version).toBe('5');
+    expect((await after).version).toBe('6');
+    expect(state.metaFileRequests).toBe(2);
+    await Promise.all([folder1, folder2]);
+    expect(state.folderRequests).toBe(1);
   });
 });

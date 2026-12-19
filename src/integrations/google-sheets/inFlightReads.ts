@@ -35,7 +35,24 @@ interface Flight {
 
 export class InFlightReads {
   private readonly flights = new Map<string, Flight>();
+  /** Keys of the flights in progress per resource (a Drive file id), for `contentReadEnded`. */
+  private readonly byResource = new Map<string, Set<string>>();
   private epoch = 0;
+
+  /**
+   * A content read of `resource` (a file's export or download) has ended.
+   * Every read of it already in flight, begun before or during that content
+   * read, stops being joinable: a metadata read issued after the content read
+   * (verification's "changed during the read" check) always gets an answer
+   * that Google produced after the content read ended. Those flights still
+   * answer the callers already waiting on them.
+   */
+  contentReadEnded(resource: string): void {
+    const keys = this.byResource.get(resource);
+    if (!keys) return;
+    for (const k of keys) this.flights.delete(k);
+    this.byResource.delete(resource);
+  }
 
   /** A write is starting: reads begun before it are not shared with reads begun after it. */
   writeStarted(): void {
@@ -58,9 +75,10 @@ export class InFlightReads {
    * share. `info.shared` is set before waiting when this caller joined, so it
    * is known on error too. `generation`: `this.generation` when the read
    * began, so a read begun after a write never joins one begun before it.
-   * Content reads and non-GET requests always run alone.
+   * Content reads and non-GET requests always run alone. `resource`: the
+   * file the read is about (see `contentReadEnded`).
    */
-  async run<T>(method: string, url: string, account: string, fn: () => Promise<T>, info: { shared: boolean } = { shared: false }, generation = this.epoch): Promise<T> {
+  async run<T>(method: string, url: string, account: string, fn: () => Promise<T>, info: { shared: boolean } = { shared: false }, generation = this.epoch, resource?: string): Promise<T> {
     if (method !== 'GET' || isContentRead(url)) return fn();
     const key = `${generation}\n${method}\n${url}\n${account}`;
     const f = this.flights.get(key);
@@ -72,8 +90,18 @@ export class InFlightReads {
     const promise = fn();
     const flight: Flight = { promise, joined: 0 };
     this.flights.set(key, flight);
+    if (resource !== undefined) {
+      let keys = this.byResource.get(resource);
+      if (!keys) this.byResource.set(resource, (keys = new Set()));
+      keys.add(key);
+    }
     const done = () => {
-      if (this.flights.get(key) === flight) this.flights.delete(key);
+      if (this.flights.get(key) !== flight) return;
+      this.flights.delete(key);
+      if (resource === undefined) return;
+      const keys = this.byResource.get(resource);
+      keys?.delete(key);
+      if (keys?.size === 0) this.byResource.delete(resource);
     };
     promise.then(done, done);
     const value = await promise;
