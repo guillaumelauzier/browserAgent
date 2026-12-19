@@ -64,7 +64,10 @@ export class ApprovalManager {
       this.settle(id, { approved: false, reason: 'timeout' });
       return false;
     }
-    return this.settle(id, { approved, reason: approved ? 'approved' : 'rejected' });
+    // Only a literal `true` approves: the answer crosses a message boundary, and
+    // a malformed value ("false", 1, an object) must fail closed (#13).
+    const yes = (approved as unknown) === true;
+    return this.settle(id, { approved: yes, reason: yes ? 'approved' : 'rejected' });
   }
 
   /** Settles every request whose deadline has passed (call on wake-up or before listing). */

@@ -19,14 +19,16 @@ const SECRET_KEYS = /(api[-_]?key|token|password|secret|authorization|cookie)/i;
 export function redact(data: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
   if (!data) return data;
   const out: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(data)) {
-    if (SECRET_KEYS.test(k)) out[k] = '[redacted]';
-    // Values too: an error message can carry a bearer token or key (#26).
-    else if (typeof v === 'string') out[k] = scrubSecrets(v);
-    else if (v && typeof v === 'object' && !Array.isArray(v)) out[k] = redact(v as Record<string, unknown>);
-    else out[k] = v;
-  }
+  for (const [k, v] of Object.entries(data)) out[k] = SECRET_KEYS.test(k) ? '[redacted]' : redactValue(v);
   return out;
+}
+
+/** Values too: an error message can carry a bearer token or key (#26), also inside arrays (#13). */
+function redactValue(v: unknown): unknown {
+  if (typeof v === 'string') return scrubSecrets(v);
+  if (Array.isArray(v)) return v.map(redactValue);
+  if (v && typeof v === 'object') return redact(v as Record<string, unknown>);
+  return v;
 }
 
 const consoleSink: LogSink = (r) => {
@@ -61,7 +63,8 @@ export interface Logger {
 export function createLogger(scope: string): Logger {
   const emit = (level: LogLevel, msg: string, data?: Record<string, unknown>) => {
     if (LEVEL_ORDER[level] < LEVEL_ORDER[minLevel]) return;
-    const rec: LogRecord = { ts: Date.now(), level, scope, msg };
+    // Messages are scrubbed like values: callers interpolate error text into them (#13).
+    const rec: LogRecord = { ts: Date.now(), level, scope, msg: scrubSecrets(msg) };
     const red = redact(data);
     if (red) rec.data = red;
     ring.push(rec);

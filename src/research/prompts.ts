@@ -74,8 +74,8 @@ export function coordinatorOpening(c: CoordinatorContext): string {
   return [`Project: ${c.title}`, '', 'Research question:', c.question, '', 'Plan the first research round and reply with the JSON object.'].join('\n');
 }
 
-/** Stops a response from closing its own block early. */
-const escapeBlock = (s: string) => s.replace(/<\/?untrusted_research_response/gi, (m) => m.replace('<', '&lt;'));
+/** Stops a response from closing its own block early, including spaced variants such as "< /untrusted_research_response" (#13). */
+const escapeBlock = (s: string) => s.replace(/<(\s*\/?\s*untrusted_research_response)/gi, '&lt;$1');
 const attr = (s: string) => s.replace(/[<>"&\n]/g, ' ');
 
 /**
