@@ -191,9 +191,10 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Goal:** `classifyComplexity`: rules after `decideScope`, with an optional classifier-role model ([spec §3](PERFORMANCE-ARCHITECTURE.md#3-task-complexity-classifier)).
 - **Files:** `src/agent/complexity.ts` (new), plus a fixture set in `tests/fixtures/complexity/*.json` (60 synthetic instructions).
 - **Acceptance test:** ≥ 95 % agreement with the labels. It never changes `task.scope` except to make it read-only (a property test).
-- **Metric:** agreement and the share of tasks decided by rules.
+- **Metric:** agreement and the share of tasks decided by rules. Measured: 60/60 (100 %) agreement; 55/60 decided by rules (the 5 others are labelled ambiguous); 11/11 instruction-bearing `bench:inference` scenarios decided by rules (synthetic, Linux container, modelled latency).
 - **Security:** it can only narrow authorization.
 - **Size:** M.
+- **Result:** `src/agent/complexity.ts` (`classifyByRules`, `classifyComplexity`, `narrowScope`; classes `deterministic_read`, `model_answer`, `simple_interaction`, `multi_step`, `research`, `unclear`). Recorded on the task as data only (`TaskRecord.complexity`, diagnostics export and the task's "Routing" line); routing and model calls are unchanged in every `bench:inference` row. The classifier-role model is an interface and stub, never called by default. `bench:inference` now fails if agreement drops below 95 % or any instruction-bearing scenario is no longer decided by rules. The bench "simple interaction (form)" names three actions, so spec §3 rule 3 classes it `multi_step`.
 
 ### PERF-12 — Compiled plans
 - **Goal:** compile a fully verified row or task into identity-targeted steps, then replay them deterministically with full re-validation ([spec §12](PERFORMANCE-ARCHITECTURE.md#12-compiling-repetitive-workflows-into-deterministic-plans)).

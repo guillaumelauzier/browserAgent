@@ -276,6 +276,7 @@ function taskView(t: TaskRecord) {
       ...(t.scope.origin && { originHost: originOnly(t.scope.origin.url) }),
     };
   }
+  if (t.complexity) out.complexity = { complexity: t.complexity.complexity, taskClass: t.complexity.taskClass, source: t.complexity.source, rationale: noQuotes(t.complexity.rationale), ...(t.complexity.routeKind && { routeKind: t.complexity.routeKind }), readOnly: t.complexity.readOnly };
   if (t.stage) out.stage = t.stage.kind;
   if (t.metrics) {
     const m = t.metrics;
