@@ -48,6 +48,8 @@ import { chromeOffscreenHost, OffscreenOcrEngine } from '../../src/vision/Offscr
 import { LookStore } from '../../src/vision/LookStore';
 import { ReportPublisher } from '../../src/research/ReportPublisher';
 import { IndexedDbLoopRepository } from '../../src/research/loop/LoopRepository';
+import { createBackgroundVerificationHub, createLoopReadPorts } from '../../src/background/verificationComposition';
+import { FileIndexStore, VerificationProfileStore } from '../../src/research/verification/profileStore';
 import { redactPrivate } from '../../src/shared/privacy/redaction';
 import { IndexedDbRegistryStore } from '../../src/research/orchestration/RegistryStore';
 import { IndexedDbLeaseStore } from '../../src/research/orchestration/leases';
@@ -299,6 +301,27 @@ const driveEndpoints = E2E ? { drive: 'http://127.0.0.1:4173/mock-google/drive/v
 const loopRepo = new IndexedDbLoopRepository(getDb);
 /** Expanded orchestration project registry (#28): local IndexedDB only (#44). */
 const registryStore = new IndexedDbRegistryStore(getDb);
+/**
+ * Production read ports (#199) for linked pools' delivery and register gates: Drive with drive.readonly only,
+ * Sheets reads only. Nothing here writes to Drive or Sheets, and no new scope or permission is requested.
+ */
+const loopReadPorts = createLoopReadPorts(new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] }), sheets);
+/**
+ * Project-scoped verification (#201): one hub over the registry and the local verification profiles,
+ * on the same read-only ports, its ledger seeded from the receipts the loop stored. The file index is a hint only.
+ */
+const verification = createBackgroundVerificationHub(
+  { registry: registryStore, profiles: new VerificationProfileStore(chromeLocalArea()), ports: loopReadPorts, loops: loopRepo, fileIndex: new FileIndexStore(chromeLocalArea()) },
+  (e) => log.warn('verification receipts not loaded', { error: String(e) }),
+);
+// Start-up configuration check only (counts, never project or folder IDs). Consumers take the hub from `verification.hub` after `ready`.
+void verification.ready
+  .then(() => verification.hub.isolation())
+  .then((r) => {
+    const errors = r.problems.filter((x) => x.severity === 'error').length;
+    if (errors) log.warn('verification profiles overlap between projects', { errors });
+  })
+  .catch((e: unknown) => log.warn('verification isolation check failed', { error: String(e) }));
 /** Coordinator rollover (#31): shared by the engine (dispatch freeze) and session tabs (coordinator tab held). */
 const rolloverIntents = new IndexedDbRolloverStore(getDb);
 const rolloverManager = new RolloverManager({ intents: rolloverIntents, registry: registryStore, now: () => Date.now() });
@@ -347,8 +370,8 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
     registry: registryStore,
     scheduler: { store: new IndexedDbSchedulerStateStore(getDb) },
     leases: new IndexedDbLeaseStore(getDb),
-    drive: new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] }),
-    sheets,
+    drive: loopReadPorts.drive,
+    sheets: loopReadPorts.sheets,
     rollover: rolloverManager,
     prompts: promptLibrary,
     // One holder for this extension: the fencing token, persisted with each assignment, is what survives worker restarts.

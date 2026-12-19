@@ -1,0 +1,175 @@
+/**
+ * Background composition of the production read ports (#199) and the
+ * verification hub (#201) for the research loop (#42).
+ * Synthetic IDs, fake HTTP and fake stores only: nothing talks to Google.
+ * These are mock results, not live certification.
+ */
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { createBackgroundVerificationHub, createLoopReadPorts, seedReceiptLedger, storedReceiptsByProject } from '../../src/background/verificationComposition';
+import { DOC_MIME, DriveClient } from '../../src/integrations/google-drive/DriveClient';
+import { SCOPES } from '../../src/integrations/google-sheets/GoogleAuth';
+import { SheetsClient } from '../../src/integrations/google-sheets/SheetsClient';
+import type { DeliveryReceipt } from '../../src/research/orchestration/deliveryReceipt';
+import type { RegistryProject } from '../../src/research/orchestration/registry';
+import type { LoopAssignment, LoopProject, LoopProjectDetail } from '../../src/research/loop/types';
+import { normalizeProfile } from '../../src/research/verification/projectProfile';
+import { createReceiptLedger, ProjectScopeError, type FileIndexEntry } from '../../src/research/verification/projectScope';
+import { AgentError } from '../../src/shared/types/results';
+import { fixtureProject, T0 } from '../orchestrationFixtures';
+
+const ROOT = join(__dirname, '../..');
+const DRIVE = 'https://drive.fixture.test/drive/v3';
+const SHEETS = 'https://sheets.fixture.test/v4';
+const FILE = 'SyntheticDoc0001';
+const SHEET = 'SyntheticSheet0000';
+
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+/** Records every token scope request and every HTTP method; serves synthetic metadata and register values. */
+function fakeGoogle(opts: { driveStatus?: number; driveReason?: string } = {}) {
+  const scopes: string[][] = [];
+  const requests: { method: string; url: string }[] = [];
+  const auth = { getToken: async (s: string[]) => (scopes.push([...s]), 'synthetic-token'), invalidate: async () => undefined };
+  const fetchFn = async (url: string, init: RequestInit): Promise<Response> => {
+    requests.push({ method: init.method ?? 'GET', url });
+    if (url.startsWith(DRIVE)) {
+      if (opts.driveStatus) return json(opts.driveStatus, { error: { code: opts.driveStatus, message: 'Synthetic', errors: [{ reason: opts.driveReason ?? 'forbidden' }] } });
+      return json(200, { id: FILE, name: 'Synthetic report', mimeType: DOC_MIME, parents: ['SyntheticFolder0000'], modifiedTime: new Date(T0).toISOString(), version: '3', webViewLink: 'https://drive.fixture.test/d/synthetic' });
+    }
+    if (/\/values\//.test(url)) return json(200, { values: [['Evidence ID', 'Assignment ID'], ['EV-001', 'A-001']] });
+    return json(200, { spreadsheetId: SHEET, properties: { title: 'Synthetic register' }, sheets: [{ properties: { sheetId: 0, title: 'Register', index: 0, gridProperties: { rowCount: 10, columnCount: 2 } } }] });
+  };
+  return { scopes, requests, auth, fetchFn };
+}
+
+function receipt(projectId: string, assignmentId: string, fileId: string, verifiedAt: number): DeliveryReceipt {
+  const folder = `SyntheticRoot${projectId.slice(-1).toUpperCase()}0000`;
+  return { projectId, waveId: 'W-001', assignmentId, agentId: 'agent-synthetic', fileId, parentId: folder, ancestry: [folder], authorizedFolderId: folder, revisionKey: 'v:1', verifiedAt, evidenceIds: [] } as unknown as DeliveryReceipt;
+}
+
+/** A loop repository double: linked loops store receipts on `v2.receipt`. */
+function fakeLoops(loops: { id: string; registryProjectId?: string; receipts: DeliveryReceipt[]; poolReceipts?: DeliveryReceipt[] }[]) {
+  return {
+    listProjects: async () => loops.map((l) => ({ id: l.id, ...(l.registryProjectId && { orchestration: { registryProjectId: l.registryProjectId } }) }) as unknown as LoopProject),
+    detail: async (id: string): Promise<LoopProjectDetail | undefined> => {
+      const l = loops.find((x) => x.id === id);
+      if (!l) return undefined;
+      const assignments = [...l.receipts.map((r) => ({ v2: { receipt: r } })), ...(l.poolReceipts ?? []).map((r) => ({ poolReceipt: r }))] as unknown as LoopAssignment[];
+      return { project: {} as LoopProject, rounds: [], assignments, turns: [], events: [] };
+    },
+  };
+}
+
+const project = (tag: string): RegistryProject => {
+  const p = fixtureProject({ id: `prj-${tag}`, tag, perplexity: 1, gemini: 0 });
+  return { ...p, drive: { folderId: `SyntheticRoot${tag.toUpperCase()}0000`, registerSpreadsheetId: `SyntheticSheet${tag.toUpperCase()}0000`, registerRange: 'Register!A1:H', libraryFolderIds: [] } };
+};
+
+describe('background read ports (#199)', () => {
+  it('Drive asks only for drive.readonly and only GETs; Sheets only reads', async () => {
+    const g = fakeGoogle();
+    const ports = createLoopReadPorts(new DriveClient(g.auth, g.fetchFn, { drive: DRIVE, upload: 'https://drive.fixture.test/upload' }, { scopes: [SCOPES.driveReadonly], retries: 0 }), new SheetsClient(g.auth, g.fetchFn, { sheets: SHEETS, drive: DRIVE }));
+    expect((await ports.drive.fileMeta(FILE)).id).toBe(FILE);
+    expect(await ports.sheets.getValues(SHEET, 'Register!A1:B')).toEqual([['Evidence ID', 'Assignment ID'], ['EV-001', 'A-001']]);
+    const meta = await (ports.sheets as ReturnType<typeof createLoopReadPorts>['sheets'] & { getSheetMetadata(id: string): Promise<unknown> }).getSheetMetadata(SHEET);
+    expect(meta).toEqual({ sheets: [{ title: 'Register', rowCount: 10 }] });
+    // Drive token requests carry drive.readonly only (never drive.file or a write scope).
+    const driveScopes = g.scopes.filter((s) => s.some((x) => x.includes('/auth/drive')));
+    expect(driveScopes.length).toBeGreaterThan(0);
+    for (const s of driveScopes) expect(s).toEqual([SCOPES.driveReadonly]);
+    expect(g.requests.every((r) => r.method === 'GET')).toBe(true);
+    // The ports expose reads only.
+    expect(Object.keys(ports.drive).sort()).toEqual(['fileMeta', 'listFolder', 'listFolderPaged', 'readText']);
+    expect(Object.keys(ports.sheets).sort()).toEqual(['getSheetMetadata', 'getValues']);
+  });
+
+  it('a Drive 403 rate limit that persists is "try again", never "denied"', async () => {
+    const g = fakeGoogle({ driveStatus: 403, driveReason: 'rateLimitExceeded' });
+    const ports = createLoopReadPorts(new DriveClient(g.auth, g.fetchFn, { drive: DRIVE, upload: 'https://drive.fixture.test/upload' }, { scopes: [SCOPES.driveReadonly], retries: 1, sleep: async () => undefined }), new SheetsClient(g.auth, g.fetchFn, { sheets: SHEETS, drive: DRIVE }));
+    const err = await ports.drive.fileMeta(FILE).then(() => undefined, (e: unknown) => e);
+    expect(err).toBeInstanceOf(AgentError);
+    expect((err as AgentError).details).toMatchObject({ inaccessibleReason: 'error' });
+    expect((err as AgentError).details).not.toHaveProperty('status', 403);
+    expect(g.requests.length).toBe(2);
+  });
+});
+
+describe('background verification hub (#201)', () => {
+  it('seeds the ledger with stored linked receipts per project, oldest first, and ignores others', async () => {
+    const loops = fakeLoops([
+      { id: 'loop-a', registryProjectId: 'prj-a', receipts: [receipt('prj-a', 'A-002', 'SyntheticDoc0002', T0 + 2), receipt('prj-a', 'A-001', 'SyntheticDoc0001', T0 + 1), receipt('prj-b', 'B-009', 'SyntheticDoc0009', T0)] },
+      { id: 'loop-b', registryProjectId: 'prj-b', receipts: [receipt('prj-b', 'B-001', 'SyntheticDoc0003', T0)] },
+      { id: 'loop-unlinked', receipts: [receipt('prj-c', 'C-001', 'SyntheticDoc0004', T0)], poolReceipts: [receipt('loop-unlinked', 'U-001', 'SyntheticDoc0005', T0)] },
+    ]);
+    const grouped = await storedReceiptsByProject(loops);
+    expect([...grouped.keys()].sort()).toEqual(['prj-a', 'prj-b']);
+    expect(grouped.get('prj-a')!.map((r) => r.assignmentId)).toEqual(['A-001', 'A-002']);
+    // A receipt naming another project than the loop's link is never counted there.
+    expect(grouped.get('prj-b')!.map((r) => r.assignmentId)).toEqual(['B-001']);
+    const ledger = createReceiptLedger();
+    expect(await seedReceiptLedger(ledger, loops)).toBe(3);
+    expect(ledger.lookupFile('prj-a', 'SyntheticDoc0002')).toMatchObject({ assignmentId: 'A-002', revisionKey: 'v:1' });
+    expect(ledger.receipts('prj-c')).toEqual([]);
+  });
+
+  it('builds verifiers over the registry and stored profiles, on the shared read-only ports', async () => {
+    const saved: { projectId: string; entries: readonly FileIndexEntry[] }[] = [];
+    const drive = { fileMeta: async () => Promise.reject(new Error('not used')), listFolder: async () => [], readText: async () => '' };
+    const sheets = { getValues: async () => [] };
+    const a = project('a');
+    const { hub, ready } = createBackgroundVerificationHub({
+      registry: { list: async () => [a, project('b')] },
+      profiles: { all: async () => [normalizeProfile({ projectId: 'prj-a' }, T0)] },
+      ports: { drive, sheets },
+      loops: fakeLoops([{ id: 'loop-a', registryProjectId: 'prj-a', receipts: [receipt('prj-a', 'A-001', 'SyntheticDoc0001', T0)] }]),
+      fileIndex: { save: async (projectId, entries) => void saved.push({ projectId, entries }) },
+    });
+    await ready;
+    expect(hub.ledger.receipts('prj-a').map((r) => r.assignmentId)).toEqual(['A-001']);
+    const v = await hub.verifier('prj-a');
+    expect(v.receipts().map((r) => r.fileId)).toEqual(['SyntheticDoc0001']);
+    await expect(hub.verifier('prj-b')).resolves.toBeDefined();
+    await expect(hub.verifier('prj-unknown')).rejects.toBeInstanceOf(ProjectScopeError);
+    expect((await hub.isolation()).problems.filter((x) => x.severity === 'error')).toEqual([]);
+    // Seeding never writes the file index (a hint written by verifiers only).
+    expect(saved).toEqual([]);
+  });
+
+  it('a profile bound to an account is not verified under an unknown account (no account ID is wired)', async () => {
+    const reads: string[] = [];
+    const drive = { fileMeta: async (id: string) => (reads.push(id), Promise.reject(new Error('not used'))), listFolder: async () => (reads.push('list'), []), readText: async () => '' };
+    const { hub, ready } = createBackgroundVerificationHub({
+      registry: { list: async () => [project('a')] },
+      profiles: { all: async () => [normalizeProfile({ projectId: 'prj-a', accountId: 'synthetic-account-a' }, T0)] },
+      ports: { drive, sheets: { getValues: async () => [] } },
+      loops: fakeLoops([{ id: 'loop-a', registryProjectId: 'prj-a', receipts: [receipt('prj-a', 'A-001', 'SyntheticDoc0001', T0)] }]),
+    });
+    await ready;
+    const res = await (await hub.verifier('prj-a')).recheckReceipt(hub.ledger.receipts('prj-a')[0]!);
+    expect(res.valid).toBe(false);
+    expect(res.scope.status).toBe('account_mismatch');
+    expect(reads).toEqual([]);
+  });
+
+  it('a failing receipt load is reported and leaves the hub usable', async () => {
+    const errors: unknown[] = [];
+    const { hub, ready } = createBackgroundVerificationHub(
+      { registry: { list: async () => [project('a')] }, profiles: { all: async () => [] }, ports: { drive: { fileMeta: async () => Promise.reject(new Error('x')), listFolder: async () => [], readText: async () => '' }, sheets: { getValues: async () => [] } }, loops: { listProjects: () => Promise.reject(new Error('synthetic IndexedDB failure')), detail: async () => undefined } },
+      (e) => errors.push(e),
+    );
+    await ready;
+    expect(errors).toHaveLength(1);
+    await expect(hub.verifier('prj-a')).resolves.toBeDefined();
+  });
+});
+
+describe('extension/background/index.ts composition', () => {
+  const src = readFileSync(join(ROOT, 'extension/background/index.ts'), 'utf8');
+  it('the loop and the hub share read-only ports built over a drive.readonly DriveClient', () => {
+    expect(src).toMatch(/const loopReadPorts = createLoopReadPorts\(new DriveClient\(google, undefined, driveEndpoints, \{ scopes: \[SCOPES\.driveReadonly\] \}\), sheets\);/);
+    expect(src).toMatch(/drive: loopReadPorts\.drive,\s*sheets: loopReadPorts\.sheets,/);
+    expect(src).toMatch(/createBackgroundVerificationHub\(\s*\{ registry: registryStore, profiles: new VerificationProfileStore\(chromeLocalArea\(\)\), ports: loopReadPorts, loops: loopRepo, fileIndex: new FileIndexStore\(chromeLocalArea\(\)\) \}/);
+  });
+});
