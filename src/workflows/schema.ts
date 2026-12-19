@@ -46,7 +46,8 @@ const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const TEMPLATE_RE = /\{\{\s*([A-Za-z_][A-Za-z0-9_]*)((?:\.[A-Za-z_][A-Za-z0-9_]*)*)\s*\}\}/g;
 const PARAM_TYPES = ['string', 'number', 'boolean', 'url', 'spreadsheet', 'column'] as const;
 const SCROLL_DIRECTIONS = ['up', 'down', 'left', 'right', 'top', 'bottom'];
-const RETRYABLE_CODES: readonly ErrorCode[] = ['TIMEOUT', 'NAVIGATION_FAILED', 'CONTENT_SCRIPT_UNAVAILABLE', 'TARGET_NOT_FOUND', 'TARGET_NOT_INTERACTABLE', 'TARGET_OCCLUDED', 'STALE_REF', 'MODEL_ERROR', 'DATA_SOURCE_ERROR', 'INTERNAL'];
+/** Error codes a retry rule may list (exported for the form editor). */
+export const RETRYABLE_CODES: readonly ErrorCode[] = ['TIMEOUT', 'NAVIGATION_FAILED', 'CONTENT_SCRIPT_UNAVAILABLE', 'TARGET_NOT_FOUND', 'TARGET_NOT_INTERACTABLE', 'TARGET_OCCLUDED', 'STALE_REF', 'MODEL_ERROR', 'DATA_SOURCE_ERROR', 'INTERNAL'];
 
 type Obj = Record<string, unknown>;
 
