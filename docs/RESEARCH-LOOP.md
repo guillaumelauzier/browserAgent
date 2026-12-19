@@ -100,6 +100,57 @@ id and assignment, not the full prompt again. It is limited to
 `MAX_PUBLICATION_FOLLOWUPS` (2) per assignment; after that only the owner can
 confirm the document or stop the round.
 
+### Delivery gate for "Next" (#8, `deliveryGate.ts`, `registerReconciliation.ts`)
+
+Before the coordinator is asked for the next wave, the last dispatched wave
+must be proven delivered. The gate runs in `requestNext`, before an automatic
+continuation, and again just before a pending `Next` is typed. It only reads.
+When it fails, `Next` is not sent and the loop waits for you
+(`awaiting_user`). Nothing is resent or retried.
+
+* **Frozen roster.** When a wave is dispatched, `LoopRound.roster`
+  (`WaveRoster`) records its assignment ids and required agents, before any
+  prompt is typed. Required agents are the agents the wave was dispatched to,
+  plus `deliveryGate.requiredAgents` that are enabled at that moment.
+  Disabling or adding an agent later does not change what the wave owes. An
+  assignment added to the wave after the freeze blocks the gate. Rounds from
+  before #8 have no roster and keep the status-only barrier.
+* **Receipts.** Each verified document gets a `LoopAssignment.receipt`
+  (`DeliveryReceipt` v1). A receipt binds the project, wave, assignment, agent
+  and research id to the Drive file id, the authorised folder (and whether
+  Drive listed the file there), the observed `modifiedTime` (the baseline
+  revision), the prompt's send time and the verification method. With text
+  checks it also holds a non-reversible text fingerprint and whether the text
+  names the research id. The text itself is never stored. Documents you
+  confirm yourself get an owner-attested receipt.
+* **Receipt checks** (`evaluateWaveReceipts`). Each of these blocks `Next`:
+  a required agent with no assignment, a rostered assignment with no receipt,
+  a receipt bound to another wave, assignment or file, a revision older than
+  the assignment, a file outside the folder, the same file proving another
+  assignment (in this project, an earlier wave or another project), or
+  identical text in two documents. Optional policy (`LoopConfig.deliveryGate`)
+  adds more checks. `requireIndependent` rejects owner-attested receipts.
+  `requireContent` and `requireContentMarker` need the "content" verification
+  mode.
+* **Re-check.** Each Drive receipt's file is read again (metadata only). A
+  file that is missing, trashed, moved out of the folder or unreadable blocks
+  `Next`. With `pinRevision`, a file changed since its receipt also blocks.
+* **Master register** (`deliveryGate.register`, optional). The extension reads
+  the configured Sheet range read-only through the `RegisterReader`
+  dependency. The header must have `research_id`, `agent` and `file_id`. The
+  `assignment_id`, `round`, `evidence_id` and `project_id` columns are checked
+  when present. Every receipt of this wave and of every earlier frozen wave
+  must appear exactly once, with matching values and a unique evidence id.
+  Each of these blocks `Next`: a missing row, a row from an earlier wave that
+  has vanished, a duplicate or conflicting row, a missing or reused evidence
+  id, an invalid header, or a register that cannot be read. Rows for other
+  files are ignored. The result is stored on the wave
+  (`LoopRound.reconciliation`). `receiptRelayText` formats the receipts for
+  manual relay to the coordinator.
+* `DeliveryReceipt` is the loop's stored runtime record. The exchange format
+  `receipt.v1` (#56, `src/research/protocol/schemas.ts`) is separate. Mapping
+  one to the other is follow-up work.
+
 ## Security and isolation
 
 See [RESEARCH-LOOP-SECURITY.md](RESEARCH-LOOP-SECURITY.md) (#43) for the
@@ -289,6 +340,7 @@ the variable roster (#28/#29).
 | 7.6 | Barrier, rounds, completion, automatic continuation | `research-loop.test.ts` |
 | 7.7 | Loop dashboard | e2e |
 | 7.8 | Failure handling and recovery, end-to-end demonstration | `research-loop.test.ts`, `tests/e2e/research-loop.spec.ts` |
+| #8 | Frozen wave roster, delivery receipts, Drive re-check, master register reconciliation gate for Next | `loop-delivery-gate.test.ts`, `research-loop-delivery-gate.test.ts` |
 
 Phases 7.1–7.6 were built and tested together, then committed together.
 
@@ -309,5 +361,10 @@ Automated tests never send prompts to real accounts.
   same agent in a round are sent one after another.
 * Publication is by the agents' own Drive integrations. The extension cannot
   make them publish; it can only ask, then verify.
+* Delivery gate (#8): there is no settings UI for `deliveryGate` yet. It is
+  set through `LoopConfigInput.deliveryGate`. The background worker does not
+  yet wire a Sheets `RegisterReader`, so a configured register blocks `Next`
+  until one is provided. Receipts are not yet sent to the coordinator
+  automatically; use `receiptRelayText` for manual relay.
 * A loop runs only while Chrome is open. The minute alarm resumes it after
   the worker sleeps, but not after Chrome is closed.
