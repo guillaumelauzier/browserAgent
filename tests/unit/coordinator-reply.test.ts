@@ -7,9 +7,10 @@ import { noteReplyPage, readWaveReply, type ReplyPage } from '../../src/research
 import type { EnvelopeContext } from '../../src/research/orchestration/assignmentProtocol';
 import type { RosterSnapshot } from '../../src/research/orchestration/registry';
 import type { ChatInspection } from '../../src/shared/types/messages';
+import { chatgptUrl } from '../orchestrationFixtures';
 
-const COORD = 'https://chatgpt.com/c/coord-0000-aaaa';
-const OTHER = 'https://chatgpt.com/c/other-1111-bbbb';
+const COORD = chatgptUrl('reply-coord');
+const OTHER = chatgptUrl('reply-other');
 const NONCE = 'n-abcdefgh01234567';
 const T0 = 1_800_000_000_000;
 

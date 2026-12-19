@@ -10,6 +10,7 @@ import { parseWaveEnvelope } from '../../src/research/orchestration/assignmentPr
 import { chatgptUrl, geminiUrl, perplexityUrl } from '../orchestrationFixtures';
 
 const FOLDER = '1SyntheticFolderAbCdEf';
+const OTHER_FOLDER = '1OtherFolderAbCdEfGh';
 const T0 = Date.parse('2026-01-01T00:00:00Z');
 const NONCE = 'n-abcdefgh01234567';
 
@@ -80,7 +81,7 @@ describe('legacy loops on protocol v2 (#35)', () => {
     expect(err(envelope([a('A1', 'perplexity')]), required)).toMatch(/Required researcher\(s\) without an assignment: gemini/);
     const noGemini = legacyEnvelopeContext(project({}, false), empty, 'r2', NONCE, T0);
     expect(err(envelope([a('A1', 'gemini')]), noGemini)).toMatch(/not in this wave's roster/);
-    expect(err(envelope([a('A1', 'perplexity', { drive_folder: 'https://drive.google.com/drive/folders/1OtherFolderAbCdEfGh' })]))).toMatch(/not an authorized destination/);
+    expect(err(envelope([a('A1', 'perplexity', { drive_folder: `https://drive.google.com/drive/folders/${OTHER_FOLDER}` })]))).toMatch(/not an authorized destination/);
   });
 
   it('a v2 completion envelope completes; anything else is invalid', () => {
