@@ -24,6 +24,7 @@ import { ExecutionOrchestrator } from '../../src/agent/orchestrator/ExecutionOrc
 import { IndexedDbTaskRepository } from '../../src/agent/orchestrator/TaskRepository';
 import { ProviderStore } from '../../src/agent/providers/ProviderStore';
 import { createProvider } from '../../src/agent/providers/providerFactory';
+import { ProviderHealth } from '../../src/agent/providers/ProviderHealth';
 import { OpenAICompatibleProvider } from '../../src/agent/providers/OpenAICompatibleProvider';
 import { SessionRegistry } from '../../src/research/SessionRegistry';
 import { IndexedDbResearchRepository } from '../../src/research/ResearchRepository';
@@ -139,6 +140,14 @@ const controller = new BrowserController({
 });
 
 const providers = new ProviderStore(chromeLocalArea());
+/** This extension's origin, named in the OLLAMA_ORIGINS advice for local servers. */
+const extensionOrigin = `chrome-extension://${chrome.runtime.id}`;
+/** Local model server status, pre-task checks and installed-model discovery (never a prompt). */
+const providerHealth = new ProviderHealth({
+  getConfig: () => providers.getConfig(),
+  extensionOrigin,
+  hostAccess: (origin) => chrome.permissions.contains({ origins: [`${new URL(origin).protocol}//${new URL(origin).hostname}/*`] }),
+});
 // Project memory (M9, #10): its own database; used by tasks only when the user turns memory on.
 let memoryDbPromise: Promise<IDBDatabase> | null = null;
 const memoryStore = new MemoryStore({
@@ -167,7 +176,8 @@ const ocrLocator = new OcrLocator({
 const orchestrator = new ExecutionOrchestrator({
   repo: new IndexedDbTaskRepository(getDb),
   executeAction: (action, opts) => controller.executeAction(action, { initiator: 'agent', ...opts }),
-  getProvider: () => createProvider(providers),
+  getProvider: () => createProvider(providers, { extensionOrigin }),
+  preflight: (opts) => providerHealth.preflight(opts),
   describeProvider: async () => {
     const c = await providers.getConfig();
     return { baseUrl: c.baseUrl, model: c.model };
@@ -248,10 +258,12 @@ const sessionArea = {
 const manifestClientId = (chrome.runtime.getManifest() as { oauth2?: { client_id?: string } }).oauth2?.client_id;
 const google = new GoogleAuth({ identity, session: sessionArea, local: chromeLocalArea(), ...(manifestClientId && { manifestClientId }), ...(e2eStrategy && { strategy: e2eStrategy }) });
 const sheets = new SheetsClient(google, undefined, E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS);
-// CRM enrichment (#70): same authorized client, but no transport-level retries, so an
-// uncertain write is reconciled by reading back instead of being resent.
-const crmSheets = new SheetsClient(google, undefined, E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS, { retries: 0 });
-const crm = new CrmService({ store: new CrmStore(chromeLocalArea()), transport: (ref) => sheetsClientTransport(crmSheets, ref), workbook: (id) => sheetsClientWorkbook(crmSheets, id), newId: () => newId('crm-'), audit: (e) => audit.append(e) });
+// CRM enrichment (#70): same authorized client. Idempotent reads (GET) are retried a
+// bounded number of times; writes never are, so an uncertain write is reconciled by
+// reading back instead of being resent (#76).
+const crmEndpoints = E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS;
+const crmSheets = new SheetsClient(google, undefined, crmEndpoints, { retries: 2, writeRetries: 0 });
+const crm = new CrmService({ store: new CrmStore(chromeLocalArea()), transport: (ref) => sheetsClientTransport(crmSheets, ref), workbook: (id) => sheetsClientWorkbook(crmSheets, id), newId: () => newId('crm-'), audit: (e) => audit.append(e), sheetsEndpoint: crmEndpoints.sheets, ...(E2E && { extraApiHosts: ['127.0.0.1'] }) });
 
 // Research reports to Google Drive (6.8): drive.file scope, confirmed and audited.
 const reportPublisher = new ReportPublisher({
@@ -458,7 +470,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
   return true;
 });
 

@@ -10,10 +10,11 @@ import { clampRetention, purgeExpired, validateCapture, type CaptureInput, type 
 import { segmentContact, validateTaxonomy, type IcpSubject, type IcpTaxonomy } from './icp';
 import { identityKeys } from './identity';
 import type { FieldApproval } from './plan';
+import { assertCrmApiUrl } from './guard';
 import { contactRef } from './redact';
 import { importReviewQueue, queueCounts, recordOutcome, reopenItem, skipItem, statusText, type QueueImportIssue, type ReviewItem } from './reviewQueue';
 import { describeSchemaProblem, lastColumn, resolveSchema, validateSchema, type CrmSchema } from './schema';
-import type { CrmConfig, CrmState, CrmStore } from './store';
+import { expireJobs, hasOpenIntent, scrubJobs, type CrmConfig, type CrmState, type CrmStore } from './store';
 import { CrmSyncEngine, type ContactProposal, type CrmAuditEvent, type SyncJob } from './sync';
 import type { CrmSheetRef, CrmSheetsTransport, CrmWorkbook } from './transport';
 import { createWorksheet, reconcileWorksheet, type WorksheetDeps, type WorksheetIntent } from './worksheet';
@@ -27,6 +28,14 @@ export interface CrmServiceDeps {
   now?: () => number;
   newId: () => string;
   audit?: (entry: AuditEntry) => Promise<void>;
+  /**
+   * Base URL of the Sheets API the CRM transport talks to. Checked with the
+   * LinkedIn manual-only guard (`assertCrmApiUrl`) when the service is built:
+   * any other host (LinkedIn above all) disables every CRM network call.
+   */
+  sheetsEndpoint?: string;
+  /** Extra hosts accepted as the Sheets API (the local e2e mock only). */
+  extraApiHosts?: readonly string[];
 }
 
 export interface CrmView {
@@ -49,22 +58,81 @@ export interface ConfigPatch {
 
 const MAX_IMPORT_ROWS = 5_000;
 
+/** Sync runs in progress in this worker (their engine saves the job between batches). */
+const activeRuns = new Set<string>();
+
+const sameSheet = (a: CrmSheetRef | undefined, b: CrmSheetRef) => !!a && a.spreadsheetId === b.spreadsheetId && a.sheetId === b.sheetId;
+
+/**
+ * Retention (#75, #76 bug A): drops expired captures and every value derived
+ * from them (job plans, new-row plans, write intents, ICP inputs), ICP inputs
+ * of contacts no longer queued, and jobs older than the retention period.
+ * Returns the number of captures purged, or -1 when nothing changed.
+ */
+function applyRetention(s: CrmState, now: number): number {
+  const { kept, purged } = purgeExpired(s.captures, now);
+  const ids = new Set(purged.map((c) => c.contactId));
+  const queued = new Set(s.queue.map((q) => q.id));
+  const staleInputs = Object.keys(s.inputs).filter((id) => ids.has(id) || !queued.has(id));
+  const jobs = expireJobs(scrubJobs(s.jobs, ids), now, s.config.retention.days);
+  if (!purged.length && !staleInputs.length && jobs.length === s.jobs.length) return -1;
+  s.captures = kept;
+  for (const id of staleInputs) delete s.inputs[id];
+  s.jobs = jobs;
+  return purged.length;
+}
+
 export class CrmService {
   private readonly now: () => number;
+  /** Set when the configured endpoint fails the CRM network guard: every network call is refused. */
+  private readonly endpointBlocked?: AgentError;
 
   constructor(private readonly d: CrmServiceDeps) {
     this.now = d.now ?? (() => Date.now());
+    if (d.sheetsEndpoint !== undefined) {
+      try {
+        assertCrmApiUrl(d.sheetsEndpoint, d.extraApiHosts);
+      } catch (e) {
+        this.endpointBlocked = e instanceof AgentError ? e : new AgentError('POLICY_BLOCKED', 'The CRM only talks to the Google Sheets API.', false);
+      }
+    }
   }
 
-  /** Loads state, purging captures past their retention date. */
+  private guardNetwork(): void {
+    if (this.endpointBlocked) throw this.endpointBlocked;
+  }
+
+  /**
+   * Loads state and applies retention. Skipped while a sync runs: its engine
+   * saves the job between batches and would put purged values back.
+   */
   private async state(): Promise<CrmState> {
     const s = await this.d.store.load();
-    const { kept, purged } = purgeExpired(s.captures, this.now());
-    if (purged.length) {
-      s.captures = kept;
-      await this.d.store.save(s);
-    }
+    if (!activeRuns.size && applyRetention(s, this.now()) >= 0) await this.d.store.save(s);
     return s;
+  }
+
+  /** Refuses while a sync is running in this worker. */
+  private assertNoActiveRun(what: string): void {
+    if (activeRuns.size) throw new AgentError('INVALID_STATE', `A sync is running. Pause it first, then ${what}.`, false);
+  }
+
+  /**
+   * Switching to another worksheet (#76, bug E): the queue, ICP inputs, sync
+   * jobs and formatting ownership belong to the previous worksheet and are
+   * cleared, so nothing previewed, approved or coloured there can be applied
+   * to this one. Refused while a write may still be in flight there.
+   * `keepQueue`: a new worksheet created to receive the queued contacts.
+   */
+  private switchSheet(s: CrmState, next: CrmSheetRef, keepQueue: boolean): void {
+    if (!s.config.sheet || sameSheet(s.config.sheet, next)) return;
+    if (s.jobs.some(hasOpenIntent)) throw new AgentError('INVALID_STATE', 'A write to the current worksheet is unconfirmed. Check the sheet (reconcile) before switching worksheets.', false);
+    if (!keepQueue) {
+      s.queue = [];
+      s.inputs = {};
+    }
+    s.jobs = [];
+    s.owned = [];
   }
 
   async view(): Promise<CrmView> {
@@ -90,7 +158,9 @@ export class CrmService {
       const problems = validateTaxonomy(patch.taxonomy);
       if (problems.length) throw new AgentError('INVALID_ACTION', problems.map((p) => `${p.segmentId}: ${p.message}`).join(' '), false);
     }
+    if (patch.sheet) this.assertNoActiveRun('switch worksheets');
     await this.d.store.update((s) => {
+      if (patch.sheet) this.switchSheet(s, patch.sheet, false);
       if (patch.sheet) s.config.sheet = { spreadsheetId: patch.sheet.spreadsheetId, sheetId: patch.sheet.sheetId, sheetTitle: patch.sheet.sheetTitle, ...(patch.sheet.spreadsheetTitle && { spreadsheetTitle: patch.sheet.spreadsheetTitle }) };
       if (patch.schema) s.config.schema = patch.schema;
       if (patch.taxonomy) s.config.taxonomy = patch.taxonomy;
@@ -101,6 +171,7 @@ export class CrmService {
   }
 
   private async transport(): Promise<{ s: CrmState; t: CrmSheetsTransport }> {
+    this.guardNetwork();
     const s = await this.state();
     if (!s.config.sheet) throw new AgentError('INVALID_STATE', 'Choose the CRM spreadsheet and worksheet first.', false);
     return { s, t: this.d.transport(s.config.sheet) };
@@ -153,29 +224,40 @@ export class CrmService {
     if (!s.queue.some((q) => q.id === input.contactId)) throw new AgentError('NOT_FOUND', 'Contact not in the review queue.', false);
     const r = validateCapture(input, { now: this.now(), retention: s.config.retention });
     if (!r.ok) return r;
+    // Saving again merges with the earlier capture: a field left blank keeps
+    // its saved value; a field sent as null is removed. The new save's
+    // provenance and retention apply to the merged record (the owner
+    // confirmed it as a whole).
+    const cleared = Object.entries(input.fields ?? {}).filter(([, v]) => v === null).map(([k]) => k);
     await this.d.store.update((st) => {
-      st.captures = [...st.captures.filter((c) => c.contactId !== input.contactId), r.capture];
+      const prev = st.captures.find((c) => c.contactId === input.contactId);
+      const fields = { ...prev?.fields, ...r.capture.fields };
+      for (const k of cleared) delete fields[k as keyof typeof fields];
+      st.captures = [...st.captures.filter((c) => c.contactId !== input.contactId), { ...r.capture, fields }];
     });
     return { ok: true, view: await this.view() };
   }
 
   /** Owner-requested deletion of everything kept locally about one contact. */
   async deleteContact(contactId: string): Promise<CrmView> {
+    // A running engine saves its own copy of the job and would restore the values.
+    this.assertNoActiveRun('delete the contact');
     await this.d.store.update((s) => {
       s.queue = s.queue.filter((q) => q.id !== contactId);
       s.captures = s.captures.filter((c) => c.contactId !== contactId);
       delete s.inputs[contactId];
       s.owned = s.owned.filter((o) => o.contactId !== contactId);
+      s.jobs = scrubJobs(s.jobs, new Set([contactId]));
     });
     return this.view();
   }
 
   async purgeExpired(): Promise<{ purged: number; view: CrmView }> {
+    this.assertNoActiveRun('purge');
     const s = await this.d.store.load();
-    const { kept, purged } = purgeExpired(s.captures, this.now());
-    s.captures = kept;
+    const purged = applyRetention(s, this.now());
     await this.d.store.save(s);
-    return { purged: purged.length, view: await this.view() };
+    return { purged: Math.max(0, purged), view: await this.view() };
   }
 
   /** Deletes all local CRM data (configuration included). */
@@ -215,7 +297,7 @@ export class CrmService {
   }
 
   private engine(s: CrmState, t: CrmSheetsTransport): CrmSyncEngine {
-    return new CrmSyncEngine({ repo: this.d.store, transport: t, now: this.now, newId: this.d.newId, batchRows: s.config.batchRows, audit: (e) => this.audit(e) });
+    return new CrmSyncEngine({ repo: this.d.store, transport: t, now: this.now, newId: this.d.newId, batchRows: s.config.batchRows, audit: (e) => this.audit(e), ...(s.config.sheet && { sheet: { spreadsheetId: s.config.sheet.spreadsheetId, sheetId: s.config.sheet.sheetId } }) });
   }
 
   async preview(): Promise<SyncJob> {
@@ -237,7 +319,10 @@ export class CrmService {
    */
   async createWorksheet(input: { title: string; spreadsheetId?: string; spreadsheetTitle?: string }): Promise<CrmView> {
     if (!this.d.workbook) throw new AgentError('INVALID_STATE', 'Creating worksheets is not available.', false);
+    this.guardNetwork();
+    this.assertNoActiveRun('create a worksheet');
     const s = await this.state();
+    if (s.jobs.some(hasOpenIntent)) throw new AgentError('INVALID_STATE', 'A write to the current worksheet is unconfirmed. Check the sheet (reconcile) before switching worksheets.', false);
     const spreadsheetId = input.spreadsheetId ?? s.config.sheet?.spreadsheetId;
     if (!spreadsheetId) throw new AgentError('INVALID_STATE', 'Open the CRM spreadsheet first.', false);
     const spreadsheetTitle = input.spreadsheetTitle ?? (s.config.sheet?.spreadsheetId === spreadsheetId ? s.config.sheet.spreadsheetTitle : undefined);
@@ -270,6 +355,8 @@ export class CrmService {
     }
     const ref = { spreadsheetId, sheetId: done.sheetId, sheetTitle: done.title, ...(spreadsheetTitle && { spreadsheetTitle }) };
     await this.d.store.update((st) => {
+      // The queue moves to the new worksheet (its contacts become new rows); jobs and colours do not.
+      this.switchSheet(st, ref, true);
       st.config.sheet = ref;
     });
     return this.view();
@@ -288,7 +375,16 @@ export class CrmService {
 
   async run(jobId: string): Promise<SyncJob> {
     const { s, t } = await this.transport();
-    return this.engine(s, t).run(jobId);
+    return this.tracked(jobId, () => this.engine(s, t).run(jobId));
+  }
+
+  private async tracked<T>(jobId: string, fn: () => Promise<T>): Promise<T> {
+    activeRuns.add(jobId);
+    try {
+      return await fn();
+    } finally {
+      activeRuns.delete(jobId);
+    }
   }
 
   async pause(jobId: string): Promise<SyncJob> {
@@ -298,7 +394,7 @@ export class CrmService {
 
   async resume(jobId: string): Promise<SyncJob> {
     const { s, t } = await this.transport();
-    return this.engine(s, t).resume(jobId);
+    return this.tracked(jobId, () => this.engine(s, t).resume(jobId));
   }
 
   async reconcile(jobId: string): Promise<SyncJob> {

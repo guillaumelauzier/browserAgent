@@ -21,7 +21,7 @@ import type { DeliveryCheck, DeliveryReceipt, DriveReadPort } from '../orchestra
 import type { LeaseStore } from '../orchestration/leases';
 import { DEFAULT_MASTER_TEMPLATE, renderMasterPrompt, type PromptLibrary, type PromptVersion } from '../orchestration/promptLibrary';
 import type { SheetsReadPort } from '../orchestration/registerGate';
-import type { RegistryProject, ResearcherAgent, RosterSnapshot } from '../orchestration/registry';
+import { RegistryError, type RegistryProject, type ResearcherAgent, type RosterSnapshot } from '../orchestration/registry';
 import type { RegistryStore } from '../orchestration/RegistryStore';
 import type { RolloverManager } from '../orchestration/rollover';
 import { DEFAULT_SCHEDULER_CONFIG, type SchedulerConfig, type SchedulerStateStore } from '../orchestration/scheduler';
@@ -39,8 +39,11 @@ export interface LoopOrchestrationDeps {
   sheets: SheetsReadPort;
   /** Without it, "Next" is never held for a rollover (tests, or no rollover support). */
   rollover?: Pick<RolloverManager, 'isFrozen' | 'get' | 'begin' | 'captureConversation' | 'prepareHandoff' | 'handoffText' | 'recordSubmit' | 'reconcileSubmit' | 'verify' | 'activate' | 'rollback'>;
-  /** Master prompt versions (#30); the built-in template is used when absent or unset. */
-  prompts?: Pick<PromptLibrary, 'resolve'>;
+  /**
+   * Master prompt versions (#30); the built-in template is used when absent or
+   * unset. `pinned` reads a generation's pinned version (digest-checked).
+   */
+  prompts?: Pick<PromptLibrary, 'resolve'> & Partial<Pick<PromptLibrary, 'pinned'>>;
   /** This worker's lease holder identity (opaque, local). */
   holder?: string;
   /** Random source for wave nonces (deterministic in tests). */
@@ -63,10 +66,67 @@ export function linkProblem(rp: RegistryProject | undefined, coordinatorUrl: str
   return undefined;
 }
 
-/** The master prompt version to brief the coordinator with. */
+/** Digest of the built-in template stand-in: it is not a library version and is never pinned. */
+export const BUILTIN_PROMPT_DIGEST = 'builtin';
+
+/** The master prompt version to brief the coordinator with: the active one (project override, else global), else the built-in template. */
 export async function masterPromptVersion(d: Pick<LoopOrchestrationDeps, 'prompts'>, projectId: string, now: number): Promise<PromptVersion> {
   const v = await d.prompts?.resolve(projectId);
-  return v ?? { kind: 'version', id: 'builtin#1', scope: 'global', version: 1, schema: 1, template: DEFAULT_MASTER_TEMPLATE, digest: 'builtin', createdAt: now };
+  return v ?? { kind: 'version', id: 'builtin#1', scope: 'global', version: 1, schema: 1, template: DEFAULT_MASTER_TEMPLATE, digest: BUILTIN_PROMPT_DIGEST, createdAt: now };
+}
+
+/** What a coordinator generation records about the version it is briefed with (#30); nothing for the built-in template. */
+export function promptPin(v: PromptVersion): { promptVersionId?: string; promptDigest?: string } {
+  return v.digest === BUILTIN_PROMPT_DIGEST ? {} : { promptVersionId: v.id, promptDigest: v.digest };
+}
+
+/**
+ * The version pinned as `versionId`, read back and checked against its digest
+ * (a missing or altered version throws: the briefing fails closed). Without a
+ * pin, or a library that can read pins, the active version.
+ */
+export async function pinnedPromptVersion(d: Pick<LoopOrchestrationDeps, 'prompts'>, projectId: string, versionId: string | undefined, now: number): Promise<PromptVersion> {
+  if (versionId && d.prompts?.pinned) return d.prompts.pinned(versionId);
+  return masterPromptVersion(d, projectId, now);
+}
+
+/**
+ * Records the version a coordinator generation is briefed with (#30), once.
+ * Only the project's active generation `generation` is pinned, and a pin
+ * already there is never replaced, so history stays as it was briefed. A
+ * compare-and-set save of the coordinator fields only, retried on a
+ * concurrent edit. Returns the stored project.
+ */
+export async function pinGeneration(registry: RegistryStore, projectId: string, generation: number, v: PromptVersion, now: number): Promise<RegistryProject | undefined> {
+  const pin = promptPin(v);
+  for (let i = 0; ; i++) {
+    const cur = await registry.get(projectId);
+    if (!cur || !pin.promptVersionId || cur.coordinator.active.generation !== generation || cur.coordinator.active.promptVersionId) return cur;
+    const next = structuredClone(cur);
+    Object.assign(next.coordinator.active, pin);
+    next.updatedAt = now;
+    try {
+      return await registry.save(next, cur.revision);
+    } catch (e) {
+      if (!(e instanceof RegistryError && e.code === 'conflict') || i >= 3) throw e;
+    }
+  }
+}
+
+/**
+ * The version to brief the project's active coordinator generation with, and
+ * its pin (#30). A generation that is already pinned (by an earlier briefing
+ * or by the rollover that started it) is briefed with exactly that version,
+ * whatever was activated since. An unpinned one gets the then-active version,
+ * and the pin is written to the registry before the briefing is sent. The
+ * built-in template is used, and nothing pinned, while no version is active.
+ */
+export async function briefingPromptVersion(d: Pick<LoopOrchestrationDeps, 'prompts' | 'registry'>, rp: RegistryProject, now: number): Promise<PromptVersion> {
+  const g = rp.coordinator.active;
+  if (g.promptVersionId) return pinnedPromptVersion(d, rp.id, g.promptVersionId, now);
+  const v = await masterPromptVersion(d, rp.id, now);
+  await pinGeneration(d.registry, rp.id, g.generation, v, now);
+  return v;
 }
 
 /** The one-time protocol briefing that precedes a linked loop's first "Next" (per coordinator generation). */

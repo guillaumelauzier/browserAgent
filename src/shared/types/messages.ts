@@ -5,6 +5,8 @@ import type { RiskLevel } from '../../security/policy/types';
 import type { ProviderConfigView, TaskRecord } from '../../agent/types';
 import type { ProviderConfigPatch } from '../../agent/providers/ProviderStore';
 import type { ProviderTestResult } from '../../agent/providers/providerFactory';
+import type { ProviderStatusView } from '../../agent/providers/ProviderHealth';
+import type { LocalModelList } from '../../agent/providers/localProviders';
 import type { GoogleAuthStatus } from '../../integrations/google-sheets/GoogleAuth';
 import type { DriveFile, SpreadsheetInfo } from '../../integrations/google-sheets/SheetsClient';
 import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/types';
@@ -76,6 +78,8 @@ export type UiRequest =
   | { type: 'getProvider' }
   | { type: 'updateProvider'; patch: ProviderConfigPatch }
   | { type: 'testProvider' }
+  | { type: 'providerStatus'; force?: boolean }
+  | { type: 'listLocalModels'; baseUrl: string }
   | { type: 'googleStatus' }
   | { type: 'googleSetClientId'; clientId: string }
   | { type: 'googleConnect'; browse?: boolean }
@@ -180,7 +184,7 @@ export type UiRequest =
   | { type: 'crmView' }
   | { type: 'crmConfigure'; sheet?: { url: string; sheetId: number }; schema?: CrmSchema; retentionDays?: number; taxonomy?: IcpTaxonomy; batchRows?: number }
   | { type: 'crmImport' }
-  | { type: 'crmReview'; contactId: string; action: ReviewAction }
+  | { type: 'crmReview'; contactId: string; action: ReviewAction; confirmUnavailable?: boolean }
   | { type: 'crmCapture'; input: CaptureInput }
   | { type: 'crmPreview' }
   | { type: 'crmApprove'; jobId: string; approvals: FieldApproval[]; formatting: boolean; append?: string[] }
@@ -193,6 +197,8 @@ export type UiRequest =
   | { type: 'crmPurge' }
   | { type: 'crmWipe' }
   | { type: 'crmExport' }
+  | { type: 'crmInspectWorksheet'; url: string; sheetId: number; headerRow: number }
+  | { type: 'crmJobStatus'; jobId: string }
   | { type: 'loopTabsPrefs' }
   | { type: 'loopTabsSetPrefs'; prefs: Partial<SessionTabPreferences> }
   | { type: 'loopTabsPreview'; scope: SessionTabScope; forceNewTab?: boolean; includeDisabled?: boolean }
@@ -245,6 +251,8 @@ export interface UiResponseMap extends MemoryResponseMap {
   getProvider: ProviderConfigView;
   updateProvider: ProviderConfigView;
   testProvider: ProviderTestResult;
+  providerStatus: ProviderStatusView;
+  listLocalModels: LocalModelList;
   googleStatus: GoogleAuthStatus;
   googleSetClientId: GoogleAuthStatus;
   googleConnect: GoogleAuthStatus;
@@ -370,6 +378,8 @@ export interface UiResponseMap extends MemoryResponseMap {
   crmPurge: { purged: number; view: CrmView };
   crmWipe: CrmView;
   crmExport: { name: string; csv: string };
+  crmInspectWorksheet: { headers: string[] };
+  crmJobStatus: { job: SyncJob; active: boolean; error?: string };
   loopTabsPrefs: SessionTabPreferences;
   loopTabsSetPrefs: SessionTabPreferences;
   loopTabsPreview: SessionTabPreview;

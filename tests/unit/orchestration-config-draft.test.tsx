@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { routeOrchestration } from '../../src/background/orchestrationRoutes';
 import { MemoryLoopRepository } from '../../src/research/loop/LoopRepository';
 import type { LoopProject } from '../../src/research/loop/types';
-import { DRAFT_SCHEMA, assertConfirmed, draftFromProject, emptyDraft, exportDraftJson, importDraftJson, newRow, previewDraft, type ProjectDraft } from '../../src/research/orchestration/configDraft';
+import { DEFAULT_NEW_ROSTER, DRAFT_SCHEMA, assertConfirmed, draftFromProject, emptyDraft, exportDraftJson, importDraftJson, newProjectDraft, newRow, previewDraft, type ProjectDraft } from '../../src/research/orchestration/configDraft';
 import type { RegistryProject } from '../../src/research/orchestration/registry';
 import { MemoryRegistryStore } from '../../src/research/orchestration/RegistryStore';
 import { PreviewView } from '../../src/ui/components/loop/ProjectRegistryEditor';
@@ -17,6 +17,61 @@ function newDraft(px: number, gm: number): ProjectDraft {
 }
 
 describe('configuration drafts (#29)', () => {
+  it('a new project starts as one coordinator plus four Perplexity and four Gemini rows with empty links (#28, #29)', () => {
+    expect(DEFAULT_NEW_ROSTER).toEqual({ perplexity: 4, gemini: 4 });
+    const d = newProjectDraft();
+    expect(d.baseRevision).toBeNull();
+    expect(d.projectId).toBeUndefined();
+    expect(d.coordinatorUrl).toBe('');
+    expect(d.rows.map((r) => [r.provider, r.label, r.conversationUrl, r.enabled, r.required])).toEqual([
+      ...[1, 2, 3, 4].map((n) => ['perplexity', `Perplexity ${n}`, '', true, true]),
+      ...[1, 2, 3, 4].map((n) => ['gemini', `Gemini ${n}`, '', true, true]),
+    ]);
+    expect(d.rows.every((r) => r.id === undefined)).toBe(true);
+    // Each call is a fresh draft: editing one never changes the template.
+    d.rows.pop();
+    expect(newProjectDraft().rows).toHaveLength(8);
+    // A bulk import still starts from a blank draft.
+    expect(emptyDraft().rows).toEqual([]);
+  });
+
+  it('the default rows are placeholders: unfilled enabled rows block the preview, and nothing is fixed', () => {
+    const base = { ...newProjectDraft(), name: 'Default roster', coordinatorUrl: chatgptUrl('default-coord') };
+    const unfilled = previewDraft(base, undefined, [], T0, seqRandom('u'));
+    expect(unfilled.ok).toBe(false);
+    if (!unfilled.ok) expect(unfilled.problems.filter((x) => /enabled but has no conversation link/.test(x))).toHaveLength(8);
+
+    // Filled in: eight researchers with eight stable IDs.
+    const filled: ProjectDraft = { ...base, rows: base.rows.map((r, i) => ({ ...r, conversationUrl: r.provider === 'perplexity' ? perplexityUrl(`default-px-${i}`) : geminiUrl(`default-gm-${i}`) })) };
+    const ok = previewDraft(filled, undefined, [], T0, seqRandom('f'));
+    expect(ok.ok).toBe(true);
+    if (ok.ok) {
+      expect(ok.preview.project.researchers.map((r) => r.provider)).toEqual([...Array(4).fill('perplexity'), ...Array(4).fill('gemini')]);
+      expect(new Set(ok.preview.project.researchers.map((r) => r.id)).size).toBe(8);
+    }
+
+    // Fewer: remove three rows and disable an unfilled one.
+    const fewer: ProjectDraft = { ...filled, rows: filled.rows.slice(0, 5).map((r, i) => (i === 4 ? { ...r, conversationUrl: '', enabled: false, required: false } : r)) };
+    const r1 = previewDraft(fewer, undefined, [], T0, seqRandom('g'));
+    expect(r1.ok && r1.preview.project.researchers.map((r) => [r.provider, r.enabled])).toEqual([
+      ['perplexity', true],
+      ['perplexity', true],
+      ['perplexity', true],
+      ['perplexity', true],
+      ['gemini', false],
+    ]);
+
+    // More: twelve Gemini researchers on top of the defaults.
+    const more: ProjectDraft = { ...filled, rows: [...filled.rows] };
+    for (let i = 0; i < 12; i++) more.rows.push({ ...newRow('gemini', more.rows), conversationUrl: geminiUrl(`extra-gm-${i}`) });
+    const r2 = previewDraft(more, undefined, [], T0, seqRandom('h'));
+    expect(r2.ok && r2.preview.project.researchers.filter((r) => r.provider === 'gemini')).toHaveLength(16);
+    expect(more.rows.at(-1)!.label).toBe('Gemini 16');
+
+    // A different starting roster is just as valid.
+    expect(newProjectDraft({ perplexity: 1, gemini: 0 }).rows.map((r) => r.provider)).toEqual(['perplexity']);
+  });
+
   it('previews a new project with any number of researchers and allocates stable IDs', () => {
     for (const [px, gm] of [[1, 0], [4, 4], [10, 10], [0, 12]] as const) {
       const r = previewDraft(newDraft(px, gm), undefined, [], T0, seqRandom('d'));

@@ -66,7 +66,9 @@ export interface RolloverIntent {
   oldGeneration: number;
   oldUrl: string;
   newUrl?: string;
+  /** Master prompt version (and digest) the new generation is pinned to (#30): the then-active one. */
   promptVersionId?: string;
+  promptDigest?: string;
   /** Open work carried over to the new coordinator, unchanged. */
   pending: PendingWork[];
   /** Wave counters are carried over, never reset. */
@@ -178,13 +180,15 @@ export function checkReady(reply: string, projectId: string, nonce: string): Rea
   return { ok: true };
 }
 
+const pinOf = (x: { promptVersionId?: string; promptDigest?: string }) => (x.promptVersionId ? { promptVersionId: x.promptVersionId, ...(x.promptDigest && { promptDigest: x.promptDigest }) } : {});
+
 /** The registry change of an activation: coordinator fields only. */
 export function activatedProject(p: RegistryProject, i: RolloverIntent, now: number): RegistryProject {
   if (!i.newUrl) throw new RolloverError('No new conversation was captured.');
   const next = structuredClone(p);
   const old: CoordinatorGeneration = { ...next.coordinator.active, state: 'archived', archivedAt: now, archiveReason: 'rollover' };
   next.coordinator = {
-    active: { generation: i.oldGeneration + 1, conversationUrl: i.newUrl, state: 'active', activatedAt: now, ...(i.promptVersionId && { promptVersionId: i.promptVersionId }) },
+    active: { generation: i.oldGeneration + 1, conversationUrl: i.newUrl, state: 'active', activatedAt: now, ...(i.promptVersionId && { promptVersionId: i.promptVersionId, ...(i.promptDigest && { promptDigest: i.promptDigest }) }) },
     archived: [...next.coordinator.archived, old],
   };
   next.updatedAt = now;
@@ -243,7 +247,7 @@ export class RolloverManager {
   }
 
   /** Freezes dispatch and records everything the new coordinator will need. */
-  async begin(projectId: string, trigger: RolloverTrigger, carry: { pending: PendingWork[]; waves: RolloverIntent['waves']; promptVersionId?: string }): Promise<RolloverIntent> {
+  async begin(projectId: string, trigger: RolloverTrigger, carry: { pending: PendingWork[]; waves: RolloverIntent['waves']; promptVersionId?: string; promptDigest?: string }): Promise<RolloverIntent> {
     if (await this.isFrozen(projectId)) throw new RolloverError('A coordinator rollover is already in progress for this project.');
     const p = await this.d.registry.get(projectId);
     if (!p) throw new RolloverError(`No project ${projectId}.`);
@@ -259,7 +263,8 @@ export class RolloverManager {
       baseRevision: p.revision,
       oldGeneration: p.coordinator.active.generation,
       oldUrl: p.coordinator.active.conversationUrl,
-      ...((carry.promptVersionId ?? p.coordinator.active.promptVersionId) && { promptVersionId: carry.promptVersionId ?? p.coordinator.active.promptVersionId }),
+      // The then-active master prompt version, else the one the old generation was pinned to.
+      ...pinOf(carry.promptVersionId ? carry : p.coordinator.active),
       pending: structuredClone(carry.pending),
       waves: structuredClone(carry.waves),
       nonce: `n-${this.rand()}`.toLowerCase().replace(/[^a-z0-9-]/g, '').padEnd(10, '0').slice(0, 40),
