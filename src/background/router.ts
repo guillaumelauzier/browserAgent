@@ -10,6 +10,8 @@ import type { ExecutionOrchestrator } from '../agent/orchestrator/ExecutionOrche
 import type { ProviderStore } from '../agent/providers/ProviderStore';
 import { createProvider, testProvider } from '../agent/providers/providerFactory';
 import { AgentError, toActionError } from '../shared/types/results';
+import type { SettingsPatch } from '../shared/types/settings';
+import { checkEndpoint } from '../security/credentials';
 import type { Envelope, UiRequest } from '../shared/types/messages';
 import { isDataRequest, routeData, type DataDeps } from './dataRoutes';
 import { isResearchRequest, routeResearch, type ResearchDeps } from './researchRoutes';
@@ -61,7 +63,7 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
     case 'getSettings':
       return d.settings.get();
     case 'updateSettings': {
-      const s = await d.settings.update(req.patch);
+      const s = await d.settings.update(await withScreenshotConsentOrigin(req.patch, d.providers));
       // Withdrawing screenshot consent also drops the screenshots kept for display.
       if (!s.privacy.allowExternalModelScreenshots) d.looks?.clear();
       d.hub.emit({ type: 'settingsChanged', settings: s });
@@ -111,4 +113,22 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
     default:
       throw new AgentError('INVALID_ACTION', `Unknown request ${(req as { type?: string }).type}`);
   }
+}
+
+/**
+ * Screenshot consent belongs to the provider origin it was given for (#15):
+ * the UI cannot set that origin; turning screenshots on records the current
+ * provider's, turning them off clears it.
+ */
+export async function withScreenshotConsentOrigin(patch: SettingsPatch, providers: Pick<ProviderStore, 'getConfig'>): Promise<SettingsPatch> {
+  if (!patch.privacy) return patch;
+  const { screenshotConsentOrigin: _ignored, ...privacy } = patch.privacy;
+  if (privacy.allowExternalModelScreenshots === true) {
+    const base = (await providers.getConfig()).baseUrl;
+    const c = base ? checkEndpoint(base) : undefined;
+    if (!c || 'error' in c) throw new AgentError('PROVIDER_NOT_CONFIGURED', 'Configure the model provider before allowing screenshots to be sent to it.');
+    return { ...patch, privacy: { ...privacy, screenshotConsentOrigin: c.origin } };
+  }
+  if (privacy.allowExternalModelScreenshots === false) return { ...patch, privacy: { ...privacy, screenshotConsentOrigin: undefined } };
+  return { ...patch, privacy };
 }
