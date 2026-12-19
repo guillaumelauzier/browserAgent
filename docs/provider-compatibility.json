@@ -1,0 +1,531 @@
+{
+  "schemaVersion": 1,
+  "asOf": "2026-12-19",
+  "policy": {
+    "maxEvidenceAgeDays": 90
+  },
+  "entries": [
+    {
+      "id": "chatgpt.web.inspect",
+      "provider": "ChatGPT",
+      "interface": "consumer web UI; selectors in src/browser/content-side/chat/profiles.ts",
+      "interfaceDate": "2026-12-18",
+      "capability": "Read messages, composer and streaming state of an existing conversation",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": ": inspects messages and the composer",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": "reports a running reply through the Stop button",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Message roles via data-message-author-role; composer #prompt-textarea; Stop via data-testid=stop-button. Fixture markup is synthetic; semantic fallbacks (role=textbox, buttons named Send/Stop) cover some drift. Update profiles.ts and the fixture together.",
+      "issues": [
+        32
+      ]
+    },
+    {
+      "id": "chatgpt.web.submit",
+      "provider": "ChatGPT",
+      "interface": "consumer web UI; selectors in src/browser/content-side/chat/profiles.ts",
+      "interfaceDate": "2026-12-18",
+      "capability": "Insert the complete prompt, verify it, submit; unclear submit never repeated",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": ": inserts the complete prompt, verifies it, then submits",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": "refuses to click Send when the box does not hold the exact prompt",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Send button data-testid=send-button / #composer-submit-button / aria-label 'Send prompt'. A renamed button falls back to the semantic Send lookup.",
+      "issues": [
+        32
+      ]
+    },
+    {
+      "id": "chatgpt.coordinator.assignments",
+      "provider": "ChatGPT",
+      "interface": "loop protocol JSON in conversation text (src/research/loop/protocol.ts)",
+      "capability": "Structured assignment extraction from the coordinator's reply (Next)",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-protocol.test.ts",
+          "test": "extracts different prompts for each agent with every required field",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-protocol.test.ts",
+          "test": "rejects malformed replies",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "integration",
+          "path": "tests/integration/research-loop.test.ts",
+          "test": "runs the whole loop",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Provider-independent text protocol; depends on the reply text being readable (lastAssistantText). Markdown rendering changes can alter code fences.",
+      "issues": [
+        32,
+        35
+      ]
+    },
+    {
+      "id": "chatgpt.coordinator.url-capture",
+      "provider": "ChatGPT",
+      "interface": "consumer web UI",
+      "capability": "Capture the actual private URL of a newly created successor conversation",
+      "claimedStatus": "proposed",
+      "evidence": [],
+      "liveStatus": "unknown",
+      "selectorDrift": "Not implemented; no selectors exist yet.",
+      "issues": [
+        31,
+        32
+      ]
+    },
+    {
+      "id": "chatgpt.coordinator.rollover",
+      "provider": "ChatGPT",
+      "interface": "consumer web UI",
+      "capability": "Coordinator rollover to a verified successor generation",
+      "claimedStatus": "proposed",
+      "evidence": [],
+      "liveStatus": "unknown",
+      "selectorDrift": "Not implemented; contract only (docs/schemas/coordinator-recovery.v1.json).",
+      "issues": [
+        31
+      ]
+    },
+    {
+      "id": "perplexity.web.inspect",
+      "provider": "Perplexity",
+      "interface": "consumer web UI; selectors in src/browser/content-side/chat/profiles.ts",
+      "interfaceDate": "2026-12-18",
+      "capability": "Read messages and composer of a persistent researcher conversation",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": ": inspects messages and the composer",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "User turns data-testid=user-query; answers #markdown-content-*; composer textarea#ask-input. Synthetic fixture only.",
+      "issues": [
+        33
+      ]
+    },
+    {
+      "id": "perplexity.web.submit",
+      "provider": "Perplexity",
+      "interface": "consumer web UI; selectors in src/browser/content-side/chat/profiles.ts",
+      "interfaceDate": "2026-12-18",
+      "capability": "Insert, verify and submit a prompt",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": ": inserts the complete prompt, verifies it, then submits",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Submit data-testid=submit-button / aria-label Submit.",
+      "issues": [
+        33
+      ]
+    },
+    {
+      "id": "perplexity.web.blockers",
+      "provider": "Perplexity",
+      "interface": "consumer web UI; selectors in src/browser/content-side/chat/profiles.ts",
+      "interfaceDate": "2026-12-18",
+      "capability": "Detect CAPTCHA and stop instead of bypassing",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": "detects sign-in pages, CAPTCHAs and error banners",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "CAPTCHA detected by challenge iframe host; a new challenge provider would be missed and would surface as a missing composer instead.",
+      "issues": [
+        33,
+        41
+      ]
+    },
+    {
+      "id": "perplexity.deep-research.status",
+      "provider": "Perplexity",
+      "interface": "consumer web UI",
+      "capability": "Deep research progress/completion status distinct from ordinary streaming",
+      "claimedStatus": "proposed",
+      "evidence": [],
+      "liveStatus": "unknown",
+      "selectorDrift": "Not implemented; completion is inferred from streaming state and reply quiet time only.",
+      "issues": [
+        33
+      ]
+    },
+    {
+      "id": "gemini.web.inspect",
+      "provider": "Gemini",
+      "interface": "consumer web UI; selectors in src/browser/content-side/chat/profiles.ts",
+      "interfaceDate": "2026-12-18",
+      "capability": "Read messages and composer of a persistent researcher conversation",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": ": inspects messages and the composer",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Custom elements user-query / model-response; composer rich-textarea .ql-editor. Synthetic fixture only.",
+      "issues": [
+        34
+      ]
+    },
+    {
+      "id": "gemini.web.submit",
+      "provider": "Gemini",
+      "interface": "consumer web UI; selectors in src/browser/content-side/chat/profiles.ts",
+      "interfaceDate": "2026-12-18",
+      "capability": "Insert, verify and submit a prompt; unclear submit reported",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": ": inserts the complete prompt, verifies it, then submits",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": "reports an unclear submission when the page shows no sign of the message",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Send button.send-button / aria-label 'Send message'.",
+      "issues": [
+        34
+      ]
+    },
+    {
+      "id": "gemini.web.quota",
+      "provider": "Gemini",
+      "interface": "consumer web UI; selectors in src/browser/content-side/chat/profiles.ts",
+      "interfaceDate": "2026-12-18",
+      "capability": "Detect usage-limit notices and hold prompts for a cooldown",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": "detects sign-in pages, CAPTCHAs and error banners",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-capabilities.test.ts",
+          "test": "read sign-in, usage limits and missing controls from the page",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "integration",
+          "path": "tests/integration/research-loop-remediation.test.ts",
+          "test": "a usage-limit notice is recorded with a cooldown and nothing is sent",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Limit notices read from role=alert text; wording changes may be classified as a generic error rather than a quota.",
+      "issues": [
+        34,
+        41
+      ]
+    },
+    {
+      "id": "gemini.deep-research.plan",
+      "provider": "Gemini",
+      "interface": "consumer web UI",
+      "capability": "Deep research plan approval, progress and completion",
+      "claimedStatus": "proposed",
+      "evidence": [],
+      "liveStatus": "unknown",
+      "selectorDrift": "Not implemented; plan approval is a sensitive action and needs an approval gate.",
+      "issues": [
+        34
+      ]
+    },
+    {
+      "id": "agents.publication-report",
+      "provider": "Perplexity, Gemini",
+      "interface": "publication_report JSON in agent reply (src/research/loop/protocol.ts)",
+      "capability": "Extract the agent's Drive publication claim (untrusted)",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-protocol.test.ts",
+          "test": "reads the filled-in report (the last block) and ignores the template",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-protocol.test.ts",
+          "test": "falls back to a single Docs link",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Text protocol; independent of page markup beyond reading the last reply.",
+      "issues": [
+        33,
+        34,
+        37
+      ]
+    },
+    {
+      "id": "drive.verify-publication",
+      "provider": "Google Drive",
+      "interface": "Drive API v3 read-only metadata (src/research/loop/DriveVerifier.ts)",
+      "capability": "Independently verify an agent's document: folder, freshness, name, not trashed",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "integration",
+          "path": "tests/integration/research-loop.test.ts",
+          "test": "matches documents to the research id and agent, never an older or misplaced one",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "integration",
+          "path": "tests/integration/research-loop.test.ts",
+          "test": "checks the reported file id in Drive and rejects a reported file in the wrong folder",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "integration",
+          "path": "tests/integration/research-loop.test.ts",
+          "test": "does not count a document the agent only claims to have uploaded",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "API contract, not selectors; tested against an in-memory fake (tests/integration/loopFakes.ts), not Google.",
+      "issues": [
+        37
+      ]
+    },
+    {
+      "id": "drive.publish-report",
+      "provider": "Google Drive",
+      "interface": "Drive API v3 upload with drive.file (src/integrations/google-drive/DriveClient.ts)",
+      "capability": "Upload a report once, label it and verify on read-back",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "integration",
+          "path": "tests/integration/research-publish.test.ts",
+          "test": "uploads Markdown in one multipart request with the drive.file scope",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "integration",
+          "path": "tests/integration/research-publish.test.ts",
+          "test": "labels the upload with its identity and verifies it on read-back",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Mocked fetch only; real OAuth and API responses not exercised.",
+      "issues": [
+        5,
+        22
+      ]
+    },
+    {
+      "id": "google.oauth",
+      "provider": "Google OAuth",
+      "interface": "chrome.identity / implicit flow (src/integrations/google)",
+      "capability": "Incremental scopes, token caching and revocation",
+      "claimedStatus": "partial",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/google.test.ts",
+          "test": "caches tokens in session storage, adds scopes incrementally, invalidates and revokes",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/google.test.ts",
+          "test": "fails clearly when the user did not grant a scope",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Real consent screens, client configuration and verification status are outside fixtures (#5).",
+      "issues": [
+        5
+      ]
+    },
+    {
+      "id": "api.openai-compatible",
+      "provider": "OpenAI-compatible API",
+      "interface": "chat completions over fetch (src/research/adapters/ApiAdapter.ts)",
+      "capability": "Send once, classify cut-off/uncertain answers, retry only unprocessed 429/503",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/research-adapters.test.ts",
+          "test": "sends the conversation once and returns a completed answer with citations and usage",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/research-adapters.test.ts",
+          "test": "returns uncertain, without retrying, when the request may have reached the server",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Response shape (choices, finish_reason, usage, citations) is mocked; provider-specific extensions are not verified.",
+      "issues": [
+        5
+      ]
+    },
+    {
+      "id": "manual.relay",
+      "provider": "Manual relay (any)",
+      "interface": "user copies prompts and answers (src/research/adapters/ManualAdapter.ts)",
+      "capability": "Fallback when automation is unsupported",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/research-adapters.test.ts",
+          "test": "asks the user to relay through the configured conversation",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/research-adapters.test.ts",
+          "test": "validates pasted answers without cutting them",
+          "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "No provider dependency; the user performs the provider interaction.",
+      "issues": [
+        8
+      ]
+    },
+    {
+      "id": "any.captcha-bypass",
+      "provider": "All consumer UIs",
+      "interface": "consumer web UI",
+      "capability": "Bypass CAPTCHA, login or quotas",
+      "claimedStatus": "unsupported",
+      "evidence": [],
+      "liveStatus": "unknown",
+      "selectorDrift": "Deliberately not supported (provider terms and security policy).",
+      "issues": [
+        43
+      ]
+    }
+  ]
+}

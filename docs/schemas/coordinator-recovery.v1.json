@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://browser-agent.invalid/schemas/research/coordinator-recovery.v1.json",
+  "version": "1",
+  "title": "Coordinator recovery (rollover) v1",
+  "description": "Persisted intent of a coordinator generation rollover (#31): dispatch frozen, pending work and used research ids preserved, successor verified before atomic activation, rollback on failure. Researcher ids and wave ids are unchanged by a rollover.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "schemaVersion",
+    "projectId",
+    "fromGeneration",
+    "toGeneration",
+    "state",
+    "previousConversationRef",
+    "pendingAssignmentIds",
+    "lastAcceptedRound",
+    "usedResearchIds",
+    "frozenAt"
+  ],
+  "properties": {
+    "kind": {
+      "const": "coordinator-recovery"
+    },
+    "schemaVersion": {
+      "const": 1,
+      "description": "Integer schema version. Readers reject unknown or newer versions; older versions are migrated explicitly (ADR-013)."
+    },
+    "projectId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "description": "Project id."
+    },
+    "fromGeneration": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "toGeneration": {
+      "type": "integer",
+      "minimum": 2,
+      "description": "Must equal fromGeneration + 1 (runtime rule)."
+    },
+    "state": {
+      "enum": [
+        "frozen",
+        "successor_pending",
+        "verifying",
+        "activated",
+        "rolled_back"
+      ]
+    },
+    "previousConversationRef": {
+      "type": "string",
+      "pattern": "^(chatgpt|perplexity|gemini)#[0-9a-f]{8}$"
+    },
+    "successorConversationRef": {
+      "type": "string",
+      "pattern": "^(chatgpt|perplexity|gemini)#[0-9a-f]{8}$"
+    },
+    "pendingAssignmentIds": {
+      "type": "array",
+      "maxItems": 1000,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      }
+    },
+    "lastAcceptedRound": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10000
+    },
+    "usedResearchIds": {
+      "type": "array",
+      "maxItems": 1000,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+      },
+      "description": "Unique case-insensitively (runtime rule)."
+    },
+    "frozenAt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "activatedAt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "rolledBackAt": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "reason": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "masterPromptVersion": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "enum": [
+              "verifying",
+              "activated"
+            ]
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "successorConversationRef"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "activated"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "activatedAt"
+        ]
+      },
+      "else": {
+        "not": {
+          "required": [
+            "activatedAt"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "rolled_back"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "rolledBackAt"
+        ]
+      }
+    }
+  ]
+}

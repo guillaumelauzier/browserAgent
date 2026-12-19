@@ -1,0 +1,18 @@
+{
+  "kind": "coordinator-recovery",
+  "schemaVersion": 1,
+  "projectId": "proj-synthetic-001",
+  "fromGeneration": 1,
+  "toGeneration": 2,
+  "state": "frozen",
+  "previousConversationRef": "chatgpt#0a1b2c3d",
+  "pendingAssignmentIds": [
+    "asg-0002"
+  ],
+  "lastAcceptedRound": 1,
+  "usedResearchIds": [
+    "SYN-001"
+  ],
+  "frozenAt": 1800000100000,
+  "reason": "Context window exhausted (synthetic)."
+}

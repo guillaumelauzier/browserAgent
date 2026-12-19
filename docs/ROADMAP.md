@@ -249,6 +249,15 @@ tab, other document or URL, zoom, resize, scroll) with a retryable
 `STALE_REF`, and maps points without clamping (outside points are refused).
 Any coordinate action must still pass the normal policy and approval checks.
 
+Delivered (#3, not yet wired into the orchestrator): `src/vision/visualTarget.ts`
+resolves OCR or vision candidates DOM-first. A unique element named like the
+query is used by ref; otherwise the screenshot is used only with screenshot
+consent, a matching capture and a fresh frame, and the element under the
+target is used by ref. Near ties, overlapping unrelated elements, masked
+areas, disabled targets and stale captures are refused; a point (`clickAt`,
+still approved) is built only when no element is there and the caller allows
+it. See [VISION-CONTRACTS.md](VISION-CONTRACTS.md).
+
 ## Milestone 5 — Advanced workflows (in progress)
 
 Design: [WORKFLOWS.md](WORKFLOWS.md).
@@ -266,8 +275,19 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
     marks it done, repeats it or stops the run.
   * Restart recovery, export, and `wf*` routes.
   * Tests: 9 unit, 17 integration, 2 end-to-end.
-* Planned: 5.2 Workflows page, 5.3 authoring (save a task as a workflow,
-  editor, examples), 5.4 per-workflow budgets and per-domain profiles.
+* ✅ **5.4 Budgets and permission profiles**: per-workflow `budget`
+  (`maxActions`, `maxPages`, `maxMinutes`), checked before each step's intent
+  so a limit never leaves a step half-done; per-domain `domainProfiles`
+  (`read_only`, `approve_changes`) applied by the security policy
+  (`classifyAction`) to every action of the run, its agent steps included.
+  Profiles only tighten the global policy.
+* ◐ **5.2 Workflows page** (side panel): library, JSON publish with every
+  validation problem shown, run form from the parameters, run list and view
+  with budget use, steps and log, the uncertain-step decisions, pause,
+  resume, stop, export and delete.
+* ◐ **5.3 Authoring**: a JSON editor with validation and one built-in
+  example. Open: save a finished agent task as a draft workflow, a form
+  editor, an example library.
 
 * Workflow definitions (id, inputs, steps, conditions, retry rules, checkpoints,
   completion criteria), template library, editor.
@@ -412,8 +432,8 @@ Historical completion markers above refer to milestone implementation and report
 | M5 | Versioned workflows; existing agent and storage | Validated definitions, bounded loops, tab ownership, durable checkpoints, uncertain-write reconciliation | #4, #18–#20 |
 | M6-HARDEN | Existing research and Google integrations | Real-service smoke evidence, context overflow handling, timeout configuration, source provenance and safe publication | #5–#7 |
 | M7 | Extend M6; M6 hardening first; M5 for generalized scheduling | Required researcher barrier (implemented, #21), stable IDs, current-round report identity on Drive (implemented, #22), no premature advance or blind resend; researcher deliverables and real-service checks open; API/manual context replay implemented (#23), browser coordinator rollover remains open | #8, #21–#23 |
-| M8 | Extend agent recovery; provider and security gates | Deterministic failure taxonomy, local provider evaluation, bounded recovery, user escalation and regression tests | #9 |
+| M8 | Extend agent recovery; provider and security gates | Deterministic failure taxonomy, local provider evaluation, bounded recovery, user escalation and regression tests. Implemented with synthetic tests ([RECOVERY.md](RECOVERY.md)); live Ollama/llama.cpp validation outstanding | #9 |
 | M9 | Durable memory; storage and recovery contracts | Provenance, verified vs hypothetical records, retention, deletion, isolation and migration tests; local record store, trust rule and opt-in verified-memory context implemented ([memory](MEMORY.md)), agent-loop wiring, settings UI and purge scheduling open | #10 |
-| M10 | Specialized orchestration; M5/M7/M8/M9 | Approved architecture, shared state, budgets, conflict handling, evaluation and fault-injection tests before rollout | #11 |
+| M10 | Specialized orchestration; M5/M7/M8/M9 | Approved architecture, shared state, budgets, conflict handling, evaluation and fault-injection tests before rollout. Proposed design and simulation-only contracts: [MULTI-AGENT-ORCHESTRATION.md](MULTI-AGENT-ORCHESTRATION.md) (`src/agent/multi/`, not wired into the runtime) | #11 |
 
 Cross-cutting gates: governance #2, CI #12, security #13 and #24–#27, spreadsheet safety #14. Each milestone requires a linked implementation inventory, acceptance evidence, exact test results, documentation and handoff. No milestone may be closed on roadmap text alone.

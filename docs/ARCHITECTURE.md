@@ -1,6 +1,6 @@
 # Architecture — Browser Intelligence Agent
 
-Status: M0–M4 and M6 implementations exist; historical test evidence is recorded in ROADMAP.md and MILESTONE-6-REPORT.md. M5 is in progress: the workflow engine exists, the panel UI does not yet ([WORKFLOWS.md](WORKFLOWS.md)); M4 OCR and CDP are deferred. See AUDIT.md for current verification status.
+Status: M0–M4 and M6 implementations exist; historical test evidence is recorded in ROADMAP.md and MILESTONE-6-REPORT.md. M5 is in progress: the workflow engine, per-workflow budgets and permission profiles, and a first Workflows page exist; authoring from a finished task does not yet ([WORKFLOWS.md](WORKFLOWS.md)); M4 OCR and CDP are deferred. See AUDIT.md for current verification status.
 This document is the source of truth for module boundaries. If code and this
 document disagree, fix one of them in the same change.
 
@@ -242,7 +242,8 @@ User instruction (trusted)
        ContextManager.renderContext()   goal, plan, step, notes, history; page data in an untrusted block
        ActionSelector                   one LLM tool call → AgentDecision
        BrowserController.executeAction  policy → approval → act → verify → audit (unchanged from M1)
-       ErrorRecoveryManager             retry (idempotent only) | reselect with a note | ask the user
+       RecoverySupervisor (M8)          classify → retry (idempotent only) | bounded replan | ask the user;
+                                        vets proposals: no repeat of an action with an unknown outcome
        ResultVerifier                   checks a step_done claim against the step's action results
        checkpoint (TaskRecord in IndexedDB, before and after every action)
   → Summary          LLM text from the action log; falls back to counted facts
@@ -281,7 +282,10 @@ reads, navigate, scroll, select, check, type with clear and no Enter) are
 retried automatically (max 2). Targeting errors go back to the model with a
 note and a fresh snapshot. Permission problems, rejected approvals and four
 consecutive failures go to the user. A non-idempotent action that "worked" but
-showed no change is never repeated blindly.
+showed no change is never repeated blindly. Since Milestone 8 the rules are a
+deterministic failure taxonomy with bounded replanning, and a non-idempotent
+action whose outcome is unknown is never repeated without the user; see
+[RECOVERY.md](RECOVERY.md).
 
 **Interruptions.** Before every action the task stores `inFlight`. When the
 service worker starts, `recover()` turns every active task into *paused*. It

@@ -108,8 +108,12 @@ const looks = new LookStore();
 const pageVisualizer = new PageVisualizer({ executeAction: (action) => controller.executeAction(action, { initiator: 'agent' }), annotator: new OffscreenAnnotator() });
 const orchestrator = new ExecutionOrchestrator({
   repo: new IndexedDbTaskRepository(getDb),
-  executeAction: (action) => controller.executeAction(action, { initiator: 'agent' }),
+  executeAction: (action, opts) => controller.executeAction(action, { initiator: 'agent', ...opts }),
   getProvider: () => createProvider(providers),
+  describeProvider: async () => {
+    const c = await providers.getConfig();
+    return { baseUrl: c.baseUrl, model: c.model };
+  },
   getSettings: () => settings.get(),
   getTab: (tabId) => tabs.get(tabId).catch(() => undefined),
   cancelApprovals: () => approvals.cancelAll(),
@@ -129,7 +133,7 @@ const workflowRunner = new WorkflowRunner({
   definitions: workflowDefinitions,
   runs: new IndexedDbWorkflowRunRepository(getDb),
   // Same controller, policy, approvals, verification and audit as every other action.
-  executeAction: (action) => controller.executeAction(action, { initiator: 'workflow' }),
+  executeAction: (action, opts) => controller.executeAction(action, { initiator: 'workflow', ...opts }),
   tasks: orchestrator,
   getSettings: () => settings.get(),
   getTab: (tabId) => tabs.get(tabId).catch(() => undefined),

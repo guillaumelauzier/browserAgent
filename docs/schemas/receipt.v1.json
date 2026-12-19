@@ -1,0 +1,194 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://browser-agent.invalid/schemas/research/receipt.v1.json",
+  "version": "1",
+  "title": "Research delivery receipt v1",
+  "description": "An agent's untrusted publication claim (reported) and the extension's own read-only Drive check (verification). A verified receipt proves delivery, not accuracy (docs/RESEARCH-QUALITY.md).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "kind",
+    "schemaVersion",
+    "projectId",
+    "assignmentId",
+    "agentId",
+    "researchId",
+    "round",
+    "reported",
+    "verification"
+  ],
+  "properties": {
+    "kind": {
+      "const": "receipt"
+    },
+    "schemaVersion": {
+      "const": 1,
+      "description": "Integer schema version. Readers reject unknown or newer versions; older versions are migrated explicitly (ADR-013)."
+    },
+    "projectId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "description": "Project id."
+    },
+    "assignmentId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "description": "Assignment id."
+    },
+    "agentId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$",
+      "description": "Roster agent id."
+    },
+    "researchId": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$"
+    },
+    "round": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 10000
+    },
+    "reported": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "description": "Mirrors the publication_report block (status, document_title, drive_url, file_id). Untrusted.",
+      "properties": {
+        "status": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 40
+        },
+        "documentTitle": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "driveUrl": {
+          "type": "string",
+          "maxLength": 2048,
+          "pattern": "^https://(docs|drive)\\.google\\.com/"
+        },
+        "fileId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{10,200}$"
+        }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "status",
+        "checkedAt"
+      ],
+      "properties": {
+        "status": {
+          "enum": [
+            "verified",
+            "missing",
+            "ambiguous",
+            "rejected",
+            "error"
+          ]
+        },
+        "checkedAt": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Epoch milliseconds."
+        },
+        "method": {
+          "enum": [
+            "drive_api",
+            "user_attested"
+          ]
+        },
+        "content": {
+          "enum": [
+            "checked",
+            "metadata_only",
+            "not_checked"
+          ]
+        },
+        "fileId": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{10,200}$"
+        },
+        "modifiedTime": {
+          "type": "string",
+          "format": "date-time",
+          "maxLength": 64
+        },
+        "contentChars": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "message": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "const": "verified"
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "required": [
+              "method",
+              "content",
+              "fileId",
+              "modifiedTime"
+            ]
+          }
+        },
+        {
+          "if": {
+            "required": [
+              "contentChars"
+            ]
+          },
+          "then": {
+            "properties": {
+              "content": {
+                "const": "checked"
+              }
+            },
+            "required": [
+              "content"
+            ]
+          }
+        }
+      ]
+    },
+    "evidenceIds": {
+      "type": "array",
+      "maxItems": 1000,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$"
+      }
+    },
+    "limitations": {
+      "type": "array",
+      "maxItems": 20,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 500
+      }
+    }
+  }
+}

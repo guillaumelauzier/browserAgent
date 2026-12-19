@@ -1,0 +1,29 @@
+{
+  "description": "A prompt must contain text.",
+  "expectError": "must not be blank",
+  "document": {
+    "kind": "assignment",
+    "schemaVersion": 1,
+    "projectId": "proj-synthetic-001",
+    "waveId": "round-0001",
+    "round": 1,
+    "researchId": "SYN-001",
+    "assignmentId": "asg-0001",
+    "agentId": "perplexity",
+    "provider": "perplexity",
+    "prompt": "   ",
+    "destination": {
+      "driveFolderId": "1SyntheticFolderAbCdEf"
+    },
+    "expectedFile": "SYN-001-Perplexity-Research",
+    "required": true,
+    "idempotencyKey": "bia-0123456789ab",
+    "objective": "Example widget overview",
+    "deliverables": [
+      "Google Doc"
+    ],
+    "completionRequirements": [
+      "Cite sources"
+    ]
+  }
+}

@@ -3,9 +3,10 @@ import { checkManualAnswer } from './adapters/ManualAdapter';
 import { SessionGate } from './adapters/SessionGate';
 import { coordinatorMessages, researcherMessages, type PriorExchange } from './prompts';
 import { priorExchanges, recapRelayText, unseenBy, type ContextExchange } from './context';
+import { budgetOverflow, overflowMessage } from './limits';
 import type { ResearchRepository } from './ResearchRepository';
 import type { SessionRegistry } from './SessionRegistry';
-import type { AssignmentState, DispatchOutcome, DispatchRequest, ResearchAssignment, ResearchPlatformAdapter, ResearchProject, ResearchResponse, ResearchSession, ResponseVia, SessionTransport } from './types';
+import type { AssignmentState, DispatchOutcome, DispatchRequest, ResearchAssignment, ResearchPlatformAdapter, ResearchProject, ResearchResponse, ResearchSession, ResponseVia, SessionTransport, UncertainCause } from './types';
 
 export interface DispatcherDeps {
   repo: ResearchRepository;
@@ -34,6 +35,8 @@ export const RESTART_MESSAGE = 'The extension stopped while waiting for this ans
  */
 export class AssignmentDispatcher {
   private readonly inFlight = new Map<string, AbortController>();
+  /** Why an in-flight request was cancelled, when the caller said (e.g. the round deadline). */
+  private readonly cancelReasons = new Map<string, { cause: UncertainCause; message: string }>();
   private readonly gate: SessionGate;
   private readonly now: () => number;
   private readonly newId: () => string;
@@ -60,6 +63,7 @@ export class AssignmentDispatcher {
       return await fn(ctrl);
     } finally {
       this.inFlight.delete(id);
+      this.cancelReasons.delete(id);
     }
   }
 
@@ -102,6 +106,18 @@ export class AssignmentDispatcher {
     const via = viaOf(session);
     if (session.transport === 'manual') return this.apply(a, await adapter.dispatch(session, req), via);
 
+    // Context budget (#6): an over-long request is refused here, before anything leaves. Nothing is shortened.
+    const overflow = budgetOverflow(messages, session.api?.contextBudgetChars, this.now());
+    if (overflow) {
+      a.state = 'needs_user';
+      a.overflow = overflow;
+      a.error = overflowMessage(overflow, session.name);
+      delete a.uncertainCause;
+      a.updatedAt = this.now();
+      await this.save(a);
+      return a;
+    }
+
     const outcome = await this.gate.run(session.id, async (): Promise<DispatchOutcome | null> => {
       // Paused, stopped or cancelled while queued: nothing was sent, so it stays pending.
       if (ctrl.signal.aborted || (this.d.mayStart && !(await this.d.mayStart(a)))) return null;
@@ -109,14 +125,23 @@ export class AssignmentDispatcher {
       a.state = 'sending';
       a.attempts += 1;
       delete a.error;
+      delete a.uncertainCause;
+      delete a.overflow;
+      delete a.providerReply;
       a.updatedAt = this.now();
       await this.save(a);
       try {
         return await adapter.dispatch(session, req);
       } catch (err) {
-        return { status: 'uncertain', message: `Sending failed unexpectedly (${err instanceof Error ? err.message : String(err)}); the platform may have received the prompt.` };
+        return { status: 'uncertain', message: `Sending failed unexpectedly (${err instanceof Error ? err.message : String(err)}); the platform may have received the prompt.`, cause: 'unexpected' };
       }
     });
+    // Cancelled by the round deadline (or another stated reason): say so, keep it uncertain.
+    const why = this.cancelReasons.get(a.id);
+    if (why && outcome?.status === 'uncertain' && outcome.cause === 'cancelled') {
+      outcome.cause = why.cause;
+      outcome.message = `${why.message} ${outcome.message}`;
+    }
     if (!outcome) {
       if (a.state !== 'pending') {
         // A re-send that did not start: back to pending so it can be sent (or pasted) later.
@@ -143,6 +168,8 @@ export class AssignmentDispatcher {
       a.state = 'completed';
       a.responseId = r.id;
       delete a.error;
+      delete a.uncertainCause;
+      delete a.overflow;
       a.updatedAt = this.now();
       await this.d.repo.putAssignmentWithResponse(a, r);
       this.d.onChange?.(a);
@@ -185,9 +212,13 @@ export class AssignmentDispatcher {
     return { text: recapRelayText({ system, unseen, prompt: a.prompt, includeSystem }), firstMessage: includeSystem, recapped: unseen.length, ...(openUrl && { openUrl }) };
   }
 
-  /** Stops waiting. The outcome is recorded as uncertain: the prompt may have been received. */
-  cancel(id: string): boolean {
+  /**
+   * Stops waiting. The outcome is recorded as uncertain: the prompt may have
+   * been received. `reason` labels why (e.g. the round deadline passed).
+   */
+  cancel(id: string, reason?: { cause: UncertainCause; message: string }): boolean {
     const c = this.inFlight.get(id);
+    if (c && reason) this.cancelReasons.set(id, reason);
     c?.abort();
     return !!c;
   }
@@ -198,6 +229,7 @@ export class AssignmentDispatcher {
     for (const a of stuck) {
       if (this.inFlight.has(a.id)) continue;
       a.state = 'uncertain';
+      a.uncertainCause = 'restart';
       a.error = RESTART_MESSAGE;
       a.updatedAt = this.now();
       await this.save(a);
@@ -247,8 +279,19 @@ export class AssignmentDispatcher {
       this.d.onChange?.(a);
       return a;
     }
+    if ((o.status === 'uncertain' || o.status === 'failed' || o.status === 'context_overflow') && o.reply) a.providerReply = o.reply;
+    if (o.status === 'context_overflow') {
+      // Explicit overflow state (#6): not answered, nothing shortened; the user decides.
+      const name = (await this.d.sessions.record(a.sessionId).catch(() => undefined))?.name ?? 'The platform';
+      a.state = 'needs_user';
+      a.overflow = { source: 'provider', measuredChars: o.measuredChars, messages: o.messages, at: this.now() };
+      a.error = overflowMessage(a.overflow, name);
+      await this.save(a);
+      return a;
+    }
     a.state = o.status;
     a.error = o.status === 'needs_user' ? o.reason : o.message;
+    if (o.status === 'uncertain' && o.cause) a.uncertainCause = o.cause;
     await this.save(a);
     return a;
   }

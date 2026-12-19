@@ -1,5 +1,8 @@
 /** Milestone 5 contracts — reusable workflows. Validation: ./schema.ts. Storage: ./WorkflowDefinitionRepository.ts. */
 import type { BrowserAction } from '../shared/types/actions';
+import type { DomainProfile } from '../security/policy/types';
+
+export type { DomainProfile, DomainProfileMode } from '../security/policy/types';
 
 export interface WorkflowParameter {
   name: string;
@@ -39,6 +42,31 @@ export interface WorkflowDefinition {
   completionCriteria: string[];
   /** Domains this workflow may touch; enforced in addition to global settings. */
   allowedDomains?: string[];
+  /** Per-run limits (M5 phase 5.4). A run that would go past one fails before the step starts. */
+  budget?: WorkflowBudget;
+  /** Per-domain permission profiles (M5 phase 5.4), applied by the security policy to every action of the run. */
+  domainProfiles?: DomainProfile[];
+}
+
+/**
+ * Per-run limits declared by a workflow. Each is checked before a step's
+ * intent is saved, so reaching one never leaves a step half-done.
+ *  maxActions — browser actions: action steps plus the actions of agent steps;
+ *  maxPages   — page loads started by action steps (navigate, openTab, back, forward, reload);
+ *  maxMinutes — time the run spends running (not time paused or waiting for a person).
+ */
+export interface WorkflowBudget {
+  maxActions?: number;
+  maxPages?: number;
+  maxMinutes?: number;
+}
+
+/** What a run has used of its budget (M5 phase 5.4). */
+export interface WorkflowRunUsage {
+  /** Browser actions performed by the run's agent steps (action steps are in `stats.actions`). */
+  agentActions: number;
+  pages: number;
+  activeMs: number;
 }
 
 /** A published, immutable definition version as stored in the `workflows` object store. */
@@ -75,6 +103,8 @@ export interface WorkflowRun {
   agentTaskId?: string;
   /** Counters for the run (M5 engine): steps started and browser actions performed. */
   stats?: { steps: number; actions: number; agentTasks: number };
+  /** Budget usage (M5 phase 5.4); absent on runs saved before it existed. */
+  usage?: WorkflowRunUsage;
   log: { at: number; stepId: string; message: string; level: 'info' | 'warn' | 'error' }[];
 }
 

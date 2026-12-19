@@ -30,7 +30,7 @@ import { awaitUser, beginStep, continueAfterUser, finishStep, finishUncertain, i
 import { checkInputs, clipOutput, itemsOf, renderAction, renderText, RUN_LIMITS, withinDomains } from './inputs';
 import type { WorkflowDefinitionRepository } from './WorkflowDefinitionRepository';
 import { WorkflowRunLedger, type WorkflowRunRepository } from './WorkflowRunRepository';
-import type { WorkflowCheckpoint, WorkflowDefinition, WorkflowRun, WorkflowStep } from './types';
+import type { DomainProfile, WorkflowCheckpoint, WorkflowDefinition, WorkflowRun, WorkflowRunUsage, WorkflowStep } from './types';
 
 /** The agent surface the engine needs (kept narrow for tests). */
 export interface WorkflowTaskPort {
@@ -42,6 +42,7 @@ export interface WorkflowTaskPort {
     tabId?: number;
     workflowRunId?: string;
     allowedDomains?: string[];
+    domainProfiles?: DomainProfile[];
     rowLabel: string;
   }): Promise<TaskRecord>;
   get(id: string): Promise<TaskRecord>;
@@ -55,7 +56,8 @@ export interface WorkflowTaskPort {
 export interface WorkflowRunnerDeps {
   definitions: WorkflowDefinitionRepository;
   runs: WorkflowRunRepository;
-  executeAction: (action: BrowserAction) => Promise<ActionResult>;
+  /** Runs one action through the controller; `domainProfiles` (phase 5.4) are applied by the security policy. */
+  executeAction: (action: BrowserAction, opts?: { domainProfiles?: readonly DomainProfile[] }) => Promise<ActionResult>;
   tasks: WorkflowTaskPort;
   getSettings: () => Promise<Settings>;
   getTab: (tabId: number) => Promise<TabInfo | undefined>;
@@ -98,6 +100,8 @@ interface RunState {
   cps: WorkflowCheckpoint[];
   def: WorkflowDefinition;
   h: Handle;
+  /** When running time was last added to `usage.activeMs`. */
+  mark: number;
 }
 
 export interface RunView {
@@ -155,6 +159,7 @@ export class WorkflowRunner {
       updatedAt: t,
       tabId: input.tabId,
       stats: { steps: 0, actions: 0, agentTasks: 0 },
+      usage: { agentActions: 0, pages: 0, activeMs: 0 },
       log: [{ at: t, stepId: '', level: 'info', message: `Started "${def.name}" version ${def.version}.` }],
     };
     await this.ledger.create(run);
@@ -299,7 +304,7 @@ export class WorkflowRunner {
       const run = await this.mustGet(runId);
       const def = await this.d.definitions.get(run.workflowId, run.workflowVersion);
       if (!def) throw new AgentError('NOT_FOUND', `The definition this run uses (${run.workflowId} version ${run.workflowVersion}) is gone.`, false);
-      st = { run, cps: await this.d.runs.checkpoints(runId), def, h };
+      st = { run, cps: await this.d.runs.checkpoints(runId), def, h, mark: this.now() };
       await this.walk(st, def.steps, [], [], { ...run.inputs });
       const done: WorkflowRun = { ...st.run, status: 'completed', updatedAt: this.now(), log: [...st.run.log] };
       delete done.error;
@@ -330,6 +335,11 @@ export class WorkflowRunner {
   }
 
   private async commit(st: RunState, u: RunUpdate): Promise<void> {
+    // Running time is added at every save, so it survives a worker restart and excludes time spent paused.
+    const t = this.now();
+    const usage = usageOf(u.run);
+    u = { ...u, run: { ...u.run, usage: { ...usage, activeMs: usage.activeMs + Math.max(0, t - st.mark) } } };
+    st.mark = t;
     await this.d.runs.commit(u);
     st.run = u.run;
     st.cps = [...st.cps, ...u.checkpoints];
@@ -382,6 +392,25 @@ export class WorkflowRunner {
     const stats = st.run.stats ?? { steps: 0, actions: 0, agentTasks: 0 };
     if (stats.steps >= RUN_LIMITS.maxStepRuns) throw new AgentError('BUDGET_EXCEEDED', `A run may start at most ${RUN_LIMITS.maxStepRuns} steps.`, false);
     st.run = { ...st.run, stats: { ...stats, steps: stats.steps + 1 } };
+  }
+
+  /**
+   * The workflow's budget (phase 5.4), checked before a step's intent is
+   * saved: reaching a limit fails the run with nothing half-done. The pinned
+   * version's budget cannot change, so a bigger budget needs a new version.
+   */
+  private checkBudget(st: RunState, stepId: string, pageLoad: boolean): void {
+    const b = st.def.budget;
+    if (!b) return;
+    const u = usageOf(st.run);
+    const over = (what: string): never => {
+      throw new AgentError('BUDGET_EXCEEDED', `Step "${stepId}" was not started: ${what}. Publish a new version with a higher budget to allow more.`, false);
+    };
+    const actions = (st.run.stats?.actions ?? 0) + u.agentActions;
+    if (b.maxActions !== undefined && actions >= b.maxActions) over(`this workflow's budget allows ${b.maxActions} browser action(s) per run and ${actions} were used`);
+    if (pageLoad && b.maxPages !== undefined && u.pages >= b.maxPages) over(`this workflow's budget allows ${b.maxPages} page load(s) per run and ${u.pages} were used`);
+    const activeMs = u.activeMs + Math.max(0, this.now() - st.mark);
+    if (b.maxMinutes !== undefined && activeMs >= b.maxMinutes * 60_000) over(`this workflow's budget allows ${b.maxMinutes} minute(s) of running time per run`);
   }
 
   private async walk(st: RunState, list: readonly WorkflowStep[], prefix: readonly string[], iterations: readonly number[], vars: Record<string, unknown>): Promise<void> {
@@ -438,11 +467,15 @@ export class WorkflowRunner {
     }
     if (action.type !== 'openTab' && action.type !== 'listTabs' && st.run.tabId !== undefined) action = { ...action, tabId: st.run.tabId };
 
+    const pageLoad = PAGE_LOADS.has(action.type);
+    const profiles = st.def.domainProfiles?.length ? { domainProfiles: st.def.domainProfiles } : undefined;
     for (let attempt = 1; ; attempt++) {
+      this.checkBudget(st, step.id, pageLoad);
       await this.countStep(st);
       await this.commit(st, beginStep(st.run, st.cps, { ...ref, idempotent: step.idempotent }, this.now()));
-      const result = await this.d.executeAction(action);
-      st.run = { ...st.run, stats: { ...st.run.stats!, actions: st.run.stats!.actions + 1 } };
+      const result = profiles ? await this.d.executeAction(action, profiles) : await this.d.executeAction(action);
+      const usage = usageOf(st.run);
+      st.run = { ...st.run, stats: { ...st.run.stats!, actions: st.run.stats!.actions + 1 }, usage: { ...usage, pages: usage.pages + (pageLoad ? 1 : 0) } };
       const code = result.error?.code;
       const clean = result.success && (result.verification.status === 'verified' || result.verification.status === 'not_applicable' || (step.idempotent && result.verification.status === 'no_observable_change'));
 
@@ -497,6 +530,7 @@ export class WorkflowRunner {
       if (!(await this.d.getSettings()).privacy.allowExternalModelText) {
         await this.pauseWith(st, ref.stepPath, `Step "${id}" needs the agent, which sends page content to your model provider. Allow it in Settings → Privacy, then resume.`);
       }
+      this.checkBudget(st, id, false);
       await this.countStep(st);
       await this.commit(st, beginStep(st.run, st.cps, { ...ref, idempotent: kind === 'condition' }, this.now()));
       const plan: Plan =
@@ -518,6 +552,7 @@ export class WorkflowRunner {
           ...(st.run.tabId !== undefined && { tabId: st.run.tabId }),
           workflowRunId: st.run.id,
           ...(st.def.allowedDomains?.length && { allowedDomains: st.def.allowedDomains }),
+          ...(st.def.domainProfiles?.length && { domainProfiles: st.def.domainProfiles }),
           rowLabel: `Workflow "${st.def.name}", step ${id}`,
         });
       } catch (e) {
@@ -544,6 +579,9 @@ export class WorkflowRunner {
       throw new Interrupt();
     }
     if (typeof final.tabId === 'number' && final.tabId !== st.run.tabId) await this.save(st, (r) => (r.tabId = final.tabId));
+    // The task has ended: its browser actions count towards the run's action budget.
+    const used = usageOf(st.run);
+    st.run = { ...st.run, usage: { ...used, agentActions: used.agentActions + (final.stats?.actions ?? 0) } };
 
     if (final.status === 'completed') {
       const result = kind === 'condition' ? final.variables[`__cond:c`] : undefined;
@@ -598,6 +636,14 @@ export class WorkflowRunner {
       void this.d.tasks.get(task.id).then(check, () => undefined);
     });
   }
+}
+
+/** Actions that load a page, counted against a budget's maxPages. */
+const PAGE_LOADS: ReadonlySet<BrowserAction['type']> = new Set(['navigate', 'openTab', 'back', 'forward', 'reload']);
+
+/** The run's budget usage; zero for runs saved before usage was recorded. */
+export function usageOf(run: WorkflowRun): WorkflowRunUsage {
+  return run.usage ?? { agentActions: 0, pages: 0, activeMs: 0 };
 }
 
 /** Whether any step needs the model (agent steps and conditions). */

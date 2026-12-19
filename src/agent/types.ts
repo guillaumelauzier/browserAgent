@@ -1,9 +1,11 @@
+import type { RecoveryLedger } from './recovery/RecoverySupervisor';
 /**
  * Agent intelligence contracts (Milestone 2). See docs/ARCHITECTURE.md §6.
  */
 import type { BrowserAction } from '../shared/types/actions';
 import type { ActionResult, PageSnapshot, VerificationStatus } from '../shared/types/results';
 import type { ExecutionMode } from '../shared/types/settings';
+import type { DomainProfile } from '../security/policy/types';
 
 /* ---------------- Model provider (OpenAI-compatible) ---------------- */
 
@@ -185,6 +187,8 @@ export interface TaskRecord {
   updatedAt: number;
   summary?: string;
   error?: string;
+  /** Recovery limits used and an action whose outcome is unknown (Milestone 8). */
+  recovery?: RecoveryLedger;
   /** Set when the task processes one row of a table job. */
   jobId?: string;
   rowLabel?: string;
@@ -192,6 +196,8 @@ export interface TaskRecord {
   workflowRunId?: string;
   /** Hosts the task may act on (a workflow's allowedDomains); unset means no extra limit beyond global settings. */
   allowedDomains?: string[];
+  /** A workflow's per-domain permission profiles (M5 phase 5.4), applied by the security policy to the task's actions. */
+  domainProfiles?: DomainProfile[];
 }
 
 /* ---------------- Decisions ---------------- */

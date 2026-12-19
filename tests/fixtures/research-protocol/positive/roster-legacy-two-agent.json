@@ -1,0 +1,30 @@
+{
+  "kind": "project-roster",
+  "schemaVersion": 1,
+  "projectId": "proj-synthetic-001",
+  "revision": 1,
+  "coordinator": {
+    "generation": 1,
+    "provider": "chatgpt",
+    "conversationRef": "chatgpt#0a1b2c3d"
+  },
+  "agents": [
+    {
+      "agentId": "perplexity",
+      "provider": "perplexity",
+      "enabled": true,
+      "required": true,
+      "role": "Market research",
+      "conversationRef": "perplexity#11111111"
+    },
+    {
+      "agentId": "gemini",
+      "provider": "gemini",
+      "enabled": true,
+      "required": true,
+      "role": "Technical research",
+      "conversationRef": "gemini#22222222"
+    }
+  ],
+  "driveFolderId": "1SyntheticFolderAbCdEf"
+}

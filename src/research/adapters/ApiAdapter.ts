@@ -1,7 +1,8 @@
 import { providerMessage, type FetchFn } from '../../agent/providers/OpenAICompatibleProvider';
 import { checkEndpoint, credentialFor, isRedirect, scrubSecrets, type BoundCredential } from '../../security/credentials';
+import { isProviderContextOverflow, measureContext } from '../limits';
 import { hasConsent } from '../SessionRegistry';
-import type { DispatchOutcome, DispatchRequest, ResearchPlatformAdapter, ResearchSession, SessionCheck } from '../types';
+import type { DispatchOutcome, DispatchRequest, ProviderReply, ResearchPlatformAdapter, ResearchSession, SessionCheck, UncertainCause } from '../types';
 
 export interface ApiAdapterOptions {
   fetchFn?: FetchFn;
@@ -126,8 +127,9 @@ export class ApiAdapter implements ResearchPlatformAdapter {
         text = await res.text();
       } catch (err) {
         // The request may have reached the server: never re-send automatically.
-        const why = timedOut ? `No answer within ${Math.round(session.api.timeoutMs / 1000)} s` : req.signal?.aborted ? 'Cancelled while waiting for the answer' : `Connection failed (${scrub(err instanceof Error ? err.message : String(err))})`;
-        return { status: 'uncertain', message: `${why}. ${session.name} may still have received the prompt.` };
+        const cause: UncertainCause = timedOut ? 'timeout' : req.signal?.aborted ? 'cancelled' : 'connection';
+        const why = cause === 'timeout' ? `No answer within the ${Math.round(session.api.timeoutMs / 1000)} s request timeout` : cause === 'cancelled' ? 'Cancelled while waiting for the answer' : `Connection failed (${scrub(err instanceof Error ? err.message : String(err))})`;
+        return { status: 'uncertain', message: `${why}. ${session.name} may still have received the prompt.`, cause };
       } finally {
         clearTimeout(timer);
         req.signal?.removeEventListener('abort', onAbort);
@@ -137,8 +139,14 @@ export class ApiAdapter implements ResearchPlatformAdapter {
         // A redirect answers instead of processing; it is not followed, so the key goes nowhere else.
         return { status: 'failed', message: `${session.name} redirected the request elsewhere (HTTP ${res.status || 'redirect'}); it was not followed and the API key was not sent there. Check the API base URL.`, retryable: false };
       }
+      // The provider's full reply, kept locally when it is not a usable answer (#6). Secrets scrubbed; never sent anywhere.
+      const reply: ProviderReply = { httpStatus: res.status, body: scrub(text), at: this.now() };
       if (!res.ok) {
         const detail = scrub(providerMessage(text)).slice(0, 300);
+        // Too long for the model's context: refused, not answered. Reported explicitly, never shortened and re-sent (#6).
+        if (isProviderContextOverflow(res.status, text)) {
+          return { status: 'context_overflow', message: `${session.name} refused the request as too long for its context window (HTTP ${res.status}). ${detail}`.trim(), measuredChars: measureContext(req.messages), messages: req.messages.length, reply };
+        }
         const quota = res.status === 402 || /insufficient_quota|quota|billing/i.test(detail);
         if (res.status === 401 || res.status === 403) return { status: 'needs_user', reason: `${session.name} refused the API key (HTTP ${res.status}). Check the key in Settings → Research sessions. ${detail}`.trim() };
         if (quota) return { status: 'needs_user', reason: `${session.name} reports a quota or billing limit (HTTP ${res.status}). ${detail}`.trim() };
@@ -150,19 +158,19 @@ export class ApiAdapter implements ResearchPlatformAdapter {
         }
         if (res.status === 429 || res.status === 503) return { status: 'failed', message: `${session.name} is rate limiting requests (HTTP ${res.status}). Try again later.`, retryable: true };
         // A gateway timeout may hide a processed request.
-        if (res.status === 502 || res.status === 504) return { status: 'uncertain', message: `${session.name} returned HTTP ${res.status}; it may have processed the prompt.` };
+        if (res.status === 502 || res.status === 504) return { status: 'uncertain', message: `${session.name} returned HTTP ${res.status}; it may have processed the prompt.`, cause: 'gateway', reply };
         const hint = res.status === 404 ? ' Check the API base URL and model name.' : '';
-        return { status: 'failed', message: `${session.name} returned HTTP ${res.status}.${hint} ${detail}`.trim(), retryable: res.status >= 500 };
+        return { status: 'failed', message: `${session.name} returned HTTP ${res.status}.${hint} ${detail}`.trim(), retryable: res.status >= 500, reply };
       }
 
       let json: WireBody;
       try {
         json = JSON.parse(text) as WireBody;
       } catch {
-        return { status: 'uncertain', message: `${session.name} answered with something that is not JSON; the answer could not be read.` };
+        return { status: 'uncertain', message: `${session.name} answered with something that is not JSON; the answer could not be read. The full reply is kept on this device.`, cause: 'unreadable', reply };
       }
       const choice = json.choices?.[0];
-      if (!choice) return { status: 'uncertain', message: `${session.name} answered without a result.` };
+      if (!choice) return { status: 'uncertain', message: `${session.name} answered without a result. The full reply is kept on this device.`, cause: 'unreadable', reply };
       const answer = contentText(choice.message?.content);
       const usage = json.usage ? { promptTokens: json.usage.prompt_tokens, completionTokens: json.usage.completion_tokens } : undefined;
       const citations = extractCitations(json);
