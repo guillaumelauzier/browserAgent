@@ -27,6 +27,7 @@ are mapped to their existing oracles below.
 | Background → storage / console | audit entries, log records | `redactAction` / `redactUrl` ([AuditLog.ts](../src/security/audit/AuditLog.ts)), `redact` + `scrubSecrets` ([logger.ts](../src/shared/logging/logger.ts)) |
 | Background → side panel | timeline entries, approval requests | `summarize`, `forDisplay`, `redactActionForDisplay` ([BrowserController.ts](../src/browser/BrowserController.ts), [AuditLog.ts](../src/security/audit/AuditLog.ts)) |
 | Page → screenshot provider | captured image, page URL | `prepareScreenshotTransfer` ([screenshotBoundary.ts](../src/vision/screenshotBoundary.ts)), `look_at_page` masking ([PageVisualizer.ts](../src/vision/PageVisualizer.ts)) |
+| Cited page → source verdict (#7) | cited URLs in research answers, redirects, page text of fetched sources | one approval listing the sites; `checkSourceUrl` (private-network refusal) before opening and on the final URL; read-only background tab closed after reading; page text through `sanitizeUntrusted` and used only for matching, never sent to a model; user verdicts never replaced ([SourceVerifier.ts](../src/research/SourceVerifier.ts), [sourceCheck.ts](../src/research/sourceCheck.ts)); oracle: research-source-verifier.test.ts, e2e research-source-check.spec.ts |
 | Memory store → model prompt | project memory records | `isTrusted` ([records.ts](../src/storage/memory/records.ts)), `renderVerifiedMemory` ([memory.ts](../src/agent/context/memory.ts)) |
 
 ## Threats and oracles

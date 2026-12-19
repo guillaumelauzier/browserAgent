@@ -690,8 +690,13 @@ added); provider overflow formats are not certified against real services
   (additive; older records stay valid and need no migration).
 * `src/research/ResearchProjects.ts`: `search`, `archive`, `unarchive`,
   `sources`, `verifySource`.
+* `src/research/sourceCheck.ts` (pure: quotes next to a link, matching,
+  sites, verdict rules) and `src/research/SourceVerifier.ts` (approved
+  fetching: `SourceVerifier`, `BrowserSourceReader`, `chromePageStatus`);
+  `ResearchProjects.sourceCheckCandidates` and `recordSourceCheck`.
 * Routes `researchProjectsSearch`, `researchProjectArchive`,
-  `researchSourcesList`, `researchSourceVerify`; UI `SourcesPanel`, the
+  `researchSourcesList`, `researchSourceVerify`, `researchSourcesCheck`,
+  `researchSourcesCheckStatus`, `researchSourcesCheckCancel`; UI `SourcesPanel`, the
   search box and "Show archived" on the Research page, and Archive/Unarchive
   on finished projects.
 
@@ -704,7 +709,10 @@ completed research answer is checked before it is stored or shown:
   `.lan`, `.corp`, `.home.arpa`…, IPv4 in any notation the URL parser
   normalises, IPv6 `::1`, `fc00::/7`, `fe80::/10`, IPv4-mapped). A
   `ResearchProjects` option (`sourcePolicy.allowPrivateHosts`) allows them;
-  the extension does not set it;
+  the extension does not set it. `sourcePolicy.allowOrigins` accepts exact
+  origins; only the e2e build sets it, to the local fixture server
+  (`http://127.0.0.1:4173`), so fixture pages can be cited and checked in
+  tests. Production builds pass no exception;
 * at most 2,048 characters.
 
 The canonical URL drops the fragment and click-tracking parameters
@@ -728,9 +736,11 @@ URL with
 Evidence is written once per answer; answers are otherwise never rewritten.
 Coordinator turns, cut-off and failed answers are not evidence.
 
-**Verification and staleness.** Nothing is fetched. A source is `verified`
-or `disputed` only when the user says so (Mark checked / Dispute / Clear on
-the Sources card). The verdict stores the time and the source's aggregate
+**Verification and staleness.** Nothing is fetched unless the user asks for
+a check and approves it (below). A source is `verified` or `disputed` when
+the user says so (Mark checked / Dispute / Clear on the Sources card) or when
+an approved automatic check decided it (`by: 'auto'`, shown as "Checked
+(auto)" / "Disputed (auto)"). The verdict stores the time and the source's aggregate
 fingerprint (SHA-256 over the sorted per-answer fingerprints). The effective
 state is **stale** ("Check again") when:
 
@@ -738,6 +748,46 @@ state is **stale** ("Check again") when:
 * a newer answer cites the source after the verdict, or
 * the aggregate fingerprint no longer matches the one the verdict was made
   against.
+
+**Checking sources by fetching them (owner decision 2026-12-19: with
+approval).** "Verify sources" on the Sources card:
+
+1. Takes the project's sources the user has not judged (a `verified` or
+   `disputed` verdict without `by: 'auto'`, including verdicts stored before
+   this change, is the user's and is skipped, never opened). Each URL is
+   re-checked with the source URL policy and the user's site policy
+   (blocklist / allowlist); at most 20 sources per run (`maxSources`), the
+   rest are listed as over the limit.
+2. Raises **one** approval (the normal approval bar) listing every distinct
+   site (`Site: host`). Reject, expiry (5 minutes) or Cancel check skip the
+   run: nothing is opened.
+3. After approval, opens each URL in an inactive tab that never becomes the
+   agent's working tab, waits for it to load (20 s per page), refuses to read
+   a page that redirected to another site (other than `www.`) or to an
+   address the URL policy refuses, reads the HTTP status (Navigation Timing
+   `responseStatus`) and the page text with the existing `extractText`
+   extractor, then closes the tab. Read only: nothing is clicked, typed or
+   submitted. Cancel closes the open tab and stops the run.
+4. Page text is untrusted: it goes through `sanitizeUntrusted`, is only
+   compared, and is never sent to a model. The claim compared is what the
+   citing answer quotes in the paragraph carrying the link ("…", “…”, «…» or
+   `>` lines, at least 12 characters, up to 5 per source). Matching
+   normalises case, Unicode (NFKC), punctuation and whitespace; an exact
+   normalised match, or a window of the page's words holding at least 85% of
+   the quote's words (`matchThreshold`), counts as found.
+5. Verdicts: HTTP status ≥ 400 or a browser error page → `disputed` (page
+   missing); every quote found → `verified`, storing `fetchedAt` and the
+   matching (normalised) page text as `evidence`; any quote not found →
+   `disputed` with the missing quote as the note. A reachable page with
+   nothing quoted next to the link, a timeout, no site access or a refused
+   redirect give **no** verdict. A verdict the user gives while a check runs
+   wins: the automatic one is not written (checked under the same lock).
+
+Runs live in the service worker's memory: the card polls their progress;
+if the worker stops, the run ends and verdicts already written stay. The
+extension needs site access to read a page (the optional `<all_urls>` host
+permission); without it the source is reported as "no site access" with no
+verdict.
 
 The report's source lines carry the evidence ID and state:
 `1. <url> — returned by Gemini · src-… · unverified`.
@@ -758,6 +808,21 @@ or failed upload (Drive error, sign-in failure, folder failure) is recorded
 as a `failed` publication and the report draft is kept byte-for-byte; it can
 be published again.
 
+**Tests (source checks).** `tests/unit/research-source-check.test.ts`
+(quotes next to a link, matching and threshold, verdict rules, manual
+verdicts, sites, the test-only origin exception) and
+`tests/integration/research-source-verifier.test.ts` (mock tabs: one
+approval listing distinct sites, reject opens nothing, background tabs opened
+inactive and always closed, verified/disputed/no verdict, user verdict kept
+before and during a run, per-run limit, site policy, timeout, cancel while
+pending and while reading, redirects to private addresses or other sites not
+read, error pages, untrusted page text sanitised, routes).
+`tests/e2e/research-source-check.spec.ts` drives the real extension: a
+pasted answer cites fixture pages on the local test server; Reject opens no
+tab; Approve reads them and the badges show "Checked (auto)" (quote found),
+"Disputed (auto)" (quote not found; HTTP 404) and the user's "Disputed"
+unchanged; all tabs are closed afterwards.
+
 **Tests.** `tests/unit/research-sources.test.ts` (URL policy, evidence,
 staleness, report lines) and `tests/integration/research-sources.test.ts`
 (search, archive keeping evidence, provenance storage, verdicts and stale
@@ -774,8 +839,11 @@ extension against the mock model API:
   a draft;
 * Unarchive brings the project back with its verdicts.
 
-**Not done here (open, owner decision pending).** Automatic fetching of
-sources (would need consent and a network policy) and splitting oversize
-reports into several Drive files: oversize reports are refused with a
-pointer to the Markdown download. Real-service checks of platform citation
-formats belong to #5.
+**Not done here.** Splitting oversize reports into several Drive files
+(owner decision 2026-12-19: split into linked parts; separate branch/PR).
+Until then oversize reports are refused with a pointer to the Markdown
+download. Source checks do not request site access themselves (a page the
+extension cannot read gets no verdict), compare quoted text only (no
+paraphrase or semantic matching), and are not re-run automatically when a
+verdict goes stale. Real-service checks of platform citation formats belong
+to #5.
