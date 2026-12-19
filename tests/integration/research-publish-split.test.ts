@@ -137,7 +137,9 @@ describe('ReportPublisher: oversize reports in linked parts (#7)', () => {
     expect(pubn.error).toContain(name(1, 3));
     // No index was written, and part 3 was not started.
     expect(t.drive.uploads).toEqual([name(1, 3), name(2, 3)]);
-    expect(t.audit[0]).toMatchObject({ outcome: 'failure', action: expect.objectContaining({ partsVerified: 1, partFileIds: [split.parts[0]!.fileId] }) });
+    // One part file was made. The audit records that it exists, not its Drive ID (#44 G1): IDs are private research history.
+    expect(t.audit[0]).toMatchObject({ outcome: 'failure', action: expect.objectContaining({ partsVerified: 1, partFileIds: ['[private:drive-id]'] }) });
+    expect(JSON.stringify(t.audit)).not.toContain(split.parts[0]!.fileId);
     // The failed publication is stored; nothing is deleted.
     expect((await t.repo.getArtifact('a1'))!.publications![0]!.split!.parts[0]!.state).toBe('verified');
 

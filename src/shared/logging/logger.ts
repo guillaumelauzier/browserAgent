@@ -2,10 +2,12 @@
  * Structured logger. Records are JSON-serialisable. Every message and data
  * object is redacted before it reaches the ring buffer or a sink: secret keys
  * and token-like strings (#26), private conversation/Drive URLs and private
- * configuration or prompt values (#44, see src/shared/privacy/redaction.ts).
+ * configuration or prompt values (#44, see src/shared/privacy/redaction.ts),
+ * LinkedIn profile links, Sheets/Drive API URLs, emails and phone numbers
+ * (#44 G2/G4). Records are diagnostic, so over-masking is acceptable.
  */
 import { scrubSecrets } from '../../security/credentials';
-import { redactPrivate, redactValue } from '../privacy/redaction';
+import { redactContactData, redactPrivate, redactValue } from '../privacy/redaction';
 
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 const LEVEL_ORDER: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
@@ -25,12 +27,12 @@ const SECRET_KEYS = /(api[-_]?key|token|password|secret|authorization|cookie)/i;
 export function redact(data: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
   if (!data) return data;
   // Values too: an error message can carry a bearer token or key (#26) or a private URL (#44).
-  return redactValue(data, { secretKeys: SECRET_KEYS, scrub: (s) => scrubSecrets(s) });
+  return redactValue(data, { secretKeys: SECRET_KEYS, scrub: (s) => scrubSecrets(s), contactData: true });
 }
 
-/** A log message with secrets and private URLs removed. */
+/** A log message with secrets, private URLs and contact data removed. */
 export function redactMessage(msg: string): string {
-  return scrubSecrets(redactPrivate(msg));
+  return redactContactData(scrubSecrets(redactPrivate(msg)));
 }
 
 /** The default sink: the extension's own console. */
