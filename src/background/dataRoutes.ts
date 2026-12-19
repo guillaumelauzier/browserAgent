@@ -75,6 +75,8 @@ export async function routeData(req: DataRequest, d: DataDeps): Promise<UiRespon
       return d.jobs.stop(req.id);
     case 'jobManual':
       return d.jobs.submitManual(req.id, { ...(req.values && { values: req.values }), ...(req.skip && { skip: true }) });
+    case 'jobRemap':
+      return d.jobs.remapColumns(req.id, req.remap);
     case 'jobsList':
       return d.jobs.list(req.limit);
     case 'jobDelete':

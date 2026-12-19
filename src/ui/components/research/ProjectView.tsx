@@ -115,7 +115,7 @@ export function ProjectView({ id, onDeleted }: { id: string; onDeleted: () => vo
             <div className="prompt">{p.question}</div>
           </details>
           <div className="small muted">
-            Coordinator: {names[p.coordinatorId]} · Researchers: {p.researcherIds.map((r) => names[r]).join(', ')} · Up to {p.maxRounds} round(s){p.autoDispatch ? ' · sent without asking' : ''}
+            Coordinator: {names[p.coordinatorId]} · Researchers: {p.researcherIds.map((r) => names[r]).join(', ')} ·{p.requiredResearcherIds?.length ? ` Required each round: ${p.requiredResearcherIds.map((r) => names[r]).join(', ')} ·` : ''} Up to {p.maxRounds} round(s){p.autoDispatch ? ' · sent without asking' : ''}
           </div>
           <Budget view={view} onError={setError} />
           {p.blockedReason && <div className="banner banner-warning" role="status">{p.blockedReason}</div>}

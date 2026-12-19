@@ -61,6 +61,31 @@ If the browser restarts the background worker mid-task, the task is shown as
 paused. Resume it. If an action with side effects was in progress, you are
 asked to check the page first.
 
+## Using vision (Milestone 4)
+
+1. Settings → Model provider: tick **Model accepts images** (only for a model
+   with image input).
+2. Settings → Privacy: turn on **Send screenshots to the model provider**.
+3. Allow access to all sites (Chrome only captures tabs then), or click the
+   extension icon on the tab first.
+
+The agent then calls `look_at_page` when the element list isn't enough. Each
+look is logged in the task; sensitive fields are blacked out. For targets
+with no element (a canvas), it may then call `click_at` with a point on that
+screenshot: the approval bar shows a zoomed preview with a crosshair, and
+nothing is clicked until you approve. When the proof of a step is only
+visible in the image, the model may say so (`from_screenshot`). That entry
+gets a **Visual check** badge, because it is the model's reading and not a
+page check. **Show what the model saw**, under the last screenshot entry,
+displays the image it received. It is kept in memory only. The end-to-end
+test `tests/e2e/vision.spec.ts` loads a copy of the e2e build with access to
+all sites, because the normal e2e build holds a per-site grant only.
+
+The mock server also listens on `127.0.0.2:4173`. The e2e build holds no
+permission for that origin, so `tests/e2e/frames.spec.ts` can test a frame
+from a site the user hasn't allowed. On systems where `127.0.0.2` can't be
+bound, the server logs a warning and that test fails.
+
 ## Using research (Milestone 6)
 
 1. **Settings → Research sessions.** Add one coordinator and one or more

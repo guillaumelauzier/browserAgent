@@ -52,7 +52,8 @@ Problems found and fixed through real-browser testing:
 
 Outstanding / known gaps (carried forward):
 
-* Main frame only. Iframes are listed as opaque in snapshots.
+* ~~Main frame only. Iframes are listed as opaque in snapshots.~~ Frames are
+  read and acted in since M4 phase 4.3 ([VISION.md](VISION.md) §5).
 * Synthetic events only, with no CDP trusted-input fallback yet. They carry no
   user activation, so sites that require it (popups, some file and clipboard
   flows) will not respond.
@@ -174,30 +175,126 @@ Outstanding / known gaps:
 * Web-flow tokens expire after about an hour. Silent renewal needs an active
   Google session; otherwise the job pauses with "Reconnect Google".
 * Rows run one at a time, because the orchestrator runs one task at a time.
-* Column positions are fixed when a job starts. Inserting or moving columns
-  during a job writes to the old positions. The runner re-reads each row but
-  does not re-check headers.
+* ~~Column positions are fixed when a job starts. Inserting or moving columns
+  during a job writes to the old positions.~~ Fixed in #14: before every
+  table write (and before reading a row's inputs) the runner re-reads the
+  header row and compares it with the job's column snapshot
+  (`src/jobs/columns.ts`). An inserted, moved, renamed or removed column that
+  the job uses pauses the job with nothing written (the blocked write is
+  audited as `blocked`), records `columnDrift` with a suggested column per
+  binding, and requires the user to confirm a mapping (`jobRemap`, the
+  "Confirm columns" form on the job card) before Resume. An in-flight row is
+  held and written after remapping; typed manual values are kept. Remaining
+  limits: the check and the write are separate API calls, so a change in the
+  window between them is not detected (Sheets has no conditional write);
+  inserted or deleted *rows* are not detected; renames that only change case
+  or whitespace are treated as the same column; each checked operation costs
+  one extra header read.
 * Reads are limited to 5 000 rows × 52 columns. All values are written as
   text (RAW).
 * A job cannot be paused while it is planning (Stop works). Rejecting the plan
   stops the job.
 
-## Milestone 4 — Visual intelligence
+## Milestone 4 — Visual intelligence ✅
 
-* `VisionProvider` (OpenAI-compatible multimodal), consent-gated.
-* Screenshot → annotated element set (set-of-marks overlay using DOM boxes).
-* OCR provider interface (model-based by default; optional local engine).
-* DOM → vision fallback in `ElementLocator` resolution; coordinate clicks via
-  optional CDP strategy.
-* Frame-aware targeting for same-origin and permitted cross-origin iframes.
+Design: [VISION.md](VISION.md). Vision helps the agent choose; actions still
+go through the DOM by ref.
 
-## Milestone 5 — Advanced workflows
+* ✅ **4.1 Set-of-marks screenshots**: a `look_at_page` tool, offered only
+  with screenshot consent and a vision-capable model. It captures the
+  viewport (re-taken or refused if the page changes), blacks out sensitive
+  fields and cross-origin frames, labels each element with its ref, and
+  attaches the image to the next decision only, never storing it (the
+  in-memory timeline drops the agent's raw capture). Tests: 7 unit, 8
+  integration and 1 end-to-end test that checks the masked pixels of a real
+  capture.
+* ✅ **4.2 Point clicks**: a `click_at` tool, offered only in the decision
+  that has a look attached, for targets without refs (canvas). Points in
+  blacked-out areas are refused.
+  * The page must still be the view in the screenshot (same document,
+    scroll and size).
+  * Every point click is approved by the user, in every mode, with a zoomed
+    preview and a crosshair. It is blocked on sensitive fields.
+  * It is verified by the page's changes plus a before/after pixel
+    comparison around the point.
+  * Tests: 14 unit, 7 integration and 1 end-to-end test (a canvas that only
+    repaints).
+* ✅ **4.3 Embedded frames**: snapshots read every frame whose site the
+  user granted and the policy allows, up to 3 deep and 10 frames.
+  * Elements get refs like `f5:e3`, and actions are routed to their frame.
+    A frame that navigated refuses its old refs, and both the page's and the
+    frame's sites must pass the domain rules.
+  * Frames are tied to their `<iframe>` by a token handshake that fails
+    closed.
+  * Unread frames, same-origin included, are blacked out in screenshots.
+  * The panel offers access to frames from sites the user hasn't allowed.
+  * Tests: 13 unit, 7 integration, 4 end-to-end on three origins.
+* ✅ **4.4 Visual checks**: `step_done` and `evaluate_condition` can cite
+  the screenshot attached to the same decision (`from_screenshot`).
+  * Such claims are logged as the model's judgement, with a "Visual check"
+    badge, never as a page verification.
+  * They can only stand in for an action whose change the page did not
+    show, never for one that failed.
+  * Point clicks now count as actions with side effects.
+  * The panel shows the last screenshot sent for a task. It is kept in
+    memory only and dropped when screenshot sharing is turned off.
+  * Tests: 3 unit, 5 integration, 1 end-to-end.
+* Deferred: CDP and a local OCR engine (see VISION.md §1).
+
+Delivered so far (#17, not yet wired into an action): `src/vision/screenshotFrame.ts`
+reads the image size from the PNG/JPEG header (`ScreenshotController` now
+records it with the tab id), derives one image-to-CSS scale that both axes and
+`devicePixelRatio` must agree on, refuses stale frames (age over 15 s, other
+tab, other document or URL, zoom, resize, scroll) with a retryable
+`STALE_REF`, and maps points without clamping (outside points are refused).
+Any coordinate action must still pass the normal policy and approval checks.
+
+## Milestone 5 — Advanced workflows (in progress)
+
+Design: [WORKFLOWS.md](WORKFLOWS.md).
+
+* ✅ **5.1 Engine** (`WorkflowRunner`): runs a pinned definition version in
+  one tab.
+  * Action steps fill in their inputs and go through the browser controller
+    (policy, approvals, verification, audit) without the model.
+  * Agent steps and `if` conditions are handed to the agent as one-step
+    tasks, held to the run's tab and the workflow's allowed sites.
+  * `forEach` loops over list inputs; `pauseForUser` waits for the person.
+  * Every step records its intent before it runs and its outcome after.
+    Completed steps never run again.
+  * A step that may or may not have happened pauses the run until a person
+    marks it done, repeats it or stops the run.
+  * Restart recovery, export, and `wf*` routes.
+  * Tests: 9 unit, 17 integration, 2 end-to-end.
+* Planned: 5.2 Workflows page, 5.3 authoring (save a task as a workflow,
+  editor, examples), 5.4 per-workflow budgets and per-domain profiles.
 
 * Workflow definitions (id, inputs, steps, conditions, retry rules, checkpoints,
   completion criteria), template library, editor.
 * Multi-tab orchestration, per-domain permission profiles, configurable
   autonomy budgets (max actions, max pages, time limits).
+  * ✅ Partial (#20): per-task tab ownership (start tab + opened tabs; other
+    tabs refused, tab list filtered, no sharing with unfinished tasks), a
+    `close_tab` tool, and per-task budgets for actions, model calls, running
+    minutes and open tabs (Settings → Agent limits). Per-domain permission
+    profiles, page-count budgets and workflow-level budgets remain open (#4,
+    #18, #19). See [SECURITY.md](SECURITY.md#tab-ownership-and-execution-budgets-20).
 * Workflow run history and export.
+
+Delivered before the engine:
+* #18 — `src/workflows/schema.ts` validates definitions strictly (unknown
+  fields, every action type, template scope, `allowedDomains` against literal
+  URLs, no snapshot refs or tab ids, depth/size limits; only idempotent action
+  steps may retry, never on approval, policy, consent or permission outcomes).
+  `WorkflowDefinitionRepository` stores immutable `(id, version)` records in
+  the `workflows` store, with monotonic versions and re-validation on read.
+* #19 — `src/workflows/checkpoints.ts` and `WorkflowRunRepository` persist a
+  run and its append-only step checkpoints (intent before the side effect,
+  outcome after) in the `checkpoints` store, atomically. `WorkflowRunLedger.reconcileAll`
+  pauses interrupted runs; an interrupted idempotent step is repeated on
+  resume, a non-idempotent one becomes `uncertain` and blocks resume until a
+  person marks it done, repeats it or stops the run. Completed steps never run
+  again. The engine calls `reconcileAll` at worker start (5.1).
 
 ## Milestone 6 — Multi-model research orchestration (complete)
 
@@ -314,7 +411,7 @@ Historical completion markers above refer to milestone implementation and report
 | M4 | Vision/OCR; existing screenshot and locator contracts | Consent, redaction, freshness, ambiguity refusal, coordinate verification; unit and Chromium tests | #3, #15–#17 |
 | M5 | Versioned workflows; existing agent and storage | Validated definitions, bounded loops, tab ownership, durable checkpoints, uncertain-write reconciliation | #4, #18–#20 |
 | M6-HARDEN | Existing research and Google integrations | Real-service smoke evidence, context overflow handling, timeout configuration, source provenance and safe publication | #5–#7 |
-| M7 | Extend M6; M6 hardening first; M5 for generalized scheduling | Required researcher barrier, stable IDs, current-round artifact verification, no premature advance or blind resend | #8, #21–#23 |
+| M7 | Extend M6; M6 hardening first; M5 for generalized scheduling | Required researcher barrier (implemented, #21), stable IDs, current-round report identity on Drive (implemented, #22), no premature advance or blind resend; researcher deliverables and real-service checks open; API/manual context replay implemented (#23), browser coordinator rollover remains open | #8, #21–#23 |
 | M8 | Extend agent recovery; provider and security gates | Deterministic failure taxonomy, local provider evaluation, bounded recovery, user escalation and regression tests | #9 |
 | M9 | Durable memory; storage and recovery contracts | Provenance, verified vs hypothetical records, retention, deletion, isolation and migration tests | #10 |
 | M10 | Specialized orchestration; M5/M7/M8/M9 | Approved architecture, shared state, budgets, conflict handling, evaluation and fault-injection tests before rollout | #11 |

@@ -4,7 +4,7 @@ import { ApprovalManager } from '../../src/security/approval/ApprovalManager';
 import { MemoryAuditLog } from '../../src/security/audit/AuditLog';
 import { DEFAULT_SETTINGS, type Settings } from '../../src/shared/types/settings';
 import type { TimelineEntry } from '../../src/shared/types/messages';
-import { AgentError } from '../../src/shared/types/results';
+import { AgentError, type FrameInfo, type PageSnapshot } from '../../src/shared/types/results';
 import { FakeContent, FakeNavigation, FakeTabs, element, fakeScreenshots } from './fakes';
 
 let tabs: FakeTabs;
@@ -67,7 +67,8 @@ describe('BrowserController pipeline', () => {
     });
     const r = await controller.executeAction({ type: 'click', target: { name: 'Send message' } }, { initiator: 'user' });
     expect(r).toMatchObject({ success: false, error: { code: 'APPROVAL_REJECTED' } });
-    expect(content.calls.map((c) => c.type)).toEqual(['resolve']);
+    // The document id is read before asking (for revalidation); nothing is performed.
+    expect(content.calls.map((c) => c.type)).toEqual(['resolve', 'pageInfo']);
     expect(audit.entries[0]!.outcome).toBe('rejected');
   });
 
@@ -152,6 +153,368 @@ describe('BrowserController pipeline', () => {
       throw new Error('disk full');
     };
     const r = await controller.executeAction({ type: 'listTabs' }, { initiator: 'user' });
+    expect(r.success).toBe(true);
+  });
+
+  it("keeps the agent's raw screenshots out of the timeline, but returns them to the caller", async () => {
+    const agent = await controller.executeAction({ type: 'screenshot' }, { initiator: 'agent' });
+    expect(agent.result).toMatchObject({ dataUrl: 'data:image/png;base64,AAAA' });
+    const done = timeline.find((t) => t.phase === 'completed')!;
+    expect(done.result!.result).toEqual({ format: 'png', url: expect.any(String), capturedAt: 0, tabId: 1, imageOmitted: true });
+    timeline.length = 0;
+    await controller.executeAction({ type: 'screenshot' }, { initiator: 'user' });
+    expect(timeline.find((t) => t.phase === 'completed')!.result!.result).toMatchObject({ dataUrl: 'data:image/png;base64,AAAA' });
+  });
+});
+
+describe('BrowserController point clicks (clickAt)', () => {
+  const point = {
+    type: 'clickAt' as const,
+    x: 40,
+    y: 30,
+    description: 'the red square',
+    expect: { documentId: 'd1', scrollX: 0, scrollY: 0, viewportWidth: 1000, viewportHeight: 800 },
+  };
+  const px = (v: number) => ({ width: 2, height: 2, data: new Uint8ClampedArray(16).fill(v) });
+
+  function withPoints(samples: number[], preview: () => Promise<string> = async () => 'data:image/png;base64,PREVIEW') {
+    const calls: string[] = [];
+    const c = new BrowserController({
+      tabs,
+      navigation: new FakeNavigation(tabs),
+      content,
+      screenshots: fakeScreenshots,
+      approvals,
+      audit,
+      getSettings: async () => settings,
+      emit: (e) => timeline.push(e),
+      points: {
+        preview: async () => {
+          calls.push('preview');
+          return preview();
+        },
+        sample: async () => {
+          calls.push('sample');
+          return px(samples.shift() ?? 0);
+        },
+      },
+    });
+    return { c, calls };
+  }
+
+  beforeEach(() => {
+    content.handlers.hitTest = () => element({ role: 'generic', tag: 'canvas', name: '' });
+    // Re-checked after approval (revalidation): still the same canvas.
+    content.handlers.resolve = () => element({ role: 'generic', tag: 'canvas', name: '' });
+    content.handlers.pageInfo = () => ({ url: 'https://example.com/', title: '', readyState: 'complete', documentId: 'd1' });
+    content.handlers.perform = () => ({ verification: { status: 'no_observable_change', evidence: ['click dispatched but the page did not visibly react'] }, target: element({ tag: 'canvas' }) });
+  });
+
+  it('hit-tests, asks with a preview, then verifies from the pixels', async () => {
+    settings.executionMode = 'autonomous';
+    const { c, calls } = withPoints([0, 255]);
+    const seen: { preview?: string; summary: string }[] = [];
+    approvals.onChange((e) => {
+      if (e.type === 'requested') {
+        seen.push({ ...(e.approval.preview && { preview: e.approval.preview }), summary: e.approval.summary });
+        calls.push('approved');
+        queueMicrotask(() => approvals.resolve(e.approval.id, true));
+      }
+    });
+    const r = await c.executeAction(point, { initiator: 'agent' });
+    expect(r).toMatchObject({ success: true, verification: { status: 'verified', evidence: ['pixels around the point changed (100% differ)'] } });
+    expect(content.calls.map((x) => x.type)).toEqual(['hitTest', 'pageInfo', 'pageInfo', 'resolve', 'perform']);
+    expect(calls).toEqual(['preview', 'approved', 'sample', 'sample']);
+    expect(seen).toEqual([{ preview: 'data:image/png;base64,PREVIEW', summary: 'Click at (40, 30): the red square [hits generic "canvas"] on example.com' }]);
+    expect(audit.entries[0]).toMatchObject({ actionType: 'clickAt', risk: 'sensitive', outcome: 'success', verification: 'verified' });
+  });
+
+  it('says so when no preview could be taken, and never clicks when rejected', async () => {
+    const { c, calls } = withPoints([], async () => {
+      throw new Error('capture refused');
+    });
+    let reasons: string[] = [];
+    approvals.onChange((e) => {
+      if (e.type === 'requested') {
+        reasons = e.approval.reasons;
+        expect(e.approval.preview).toBeUndefined();
+        queueMicrotask(() => approvals.resolve(e.approval.id, false));
+      }
+    });
+    const r = await c.executeAction(point, { initiator: 'agent' });
+    expect(r).toMatchObject({ success: false, error: { code: 'APPROVAL_REJECTED' } });
+    expect(reasons.join(' ')).toMatch(/No preview of the point could be taken/);
+    expect(content.calls.map((x) => x.type)).toEqual(['hitTest', 'pageInfo']);
+    expect(calls).toEqual(['preview']);
+  });
+
+  it('stops before approval when the page changed since the screenshot', async () => {
+    content.handlers.hitTest = () => {
+      throw new AgentError('STALE_REF', 'The page changed since the screenshot (the page was scrolled).', false);
+    };
+    const { c, calls } = withPoints([]);
+    const r = await c.executeAction(point, { initiator: 'agent' });
+    expect(r).toMatchObject({ success: false, error: { code: 'STALE_REF' } });
+    expect(calls).toEqual([]);
+    expect(approvals.list()).toEqual([]);
+  });
+
+  it('rejects malformed points before touching the page', async () => {
+    const { c } = withPoints([]);
+    for (const bad of [{ ...point, x: 1000 }, { ...point, y: Number.NaN }, { ...point, description: '' }, { ...point, expect: undefined }]) {
+      const r = await c.executeAction(bad as never, { initiator: 'agent' });
+      expect(r).toMatchObject({ success: false, error: { code: 'INVALID_ACTION' } });
+    }
+    expect(content.calls).toEqual([]);
+  });
+
+  it('is blocked on a sensitive field the point lands on', async () => {
+    content.handlers.hitTest = () => element({ tag: 'input', role: 'textbox', sensitiveField: 'password' });
+    const { c, calls } = withPoints([]);
+    const r = await c.executeAction(point, { initiator: 'agent' });
+    expect(r).toMatchObject({ success: false, error: { code: 'POLICY_BLOCKED' } });
+    expect(calls).toEqual([]);
+  });
+});
+
+describe('BrowserController inside embedded frames', () => {
+  const top = (frames: FrameInfo[] = []): PageSnapshot => ({
+    url: 'https://example.com/',
+    title: 'Shop',
+    documentId: 'top',
+    viewport: { width: 1000, height: 800, scrollX: 0, scrollY: 0, scrollHeight: 800, scrollWidth: 1000 },
+    elements: [],
+    truncated: 0,
+    frames,
+    headings: [],
+    sensitive: [],
+  });
+  const payFrame = { src: 'https://pay.test/form', box: { x: 100, y: 100, width: 300, height: 200 }, sameOrigin: false, token: 't5' };
+  let frameDoc: string;
+  let frameUrl: string;
+  let framesSeen: unknown[];
+
+  beforeEach(() => {
+    frameDoc = 'pay1';
+    frameUrl = 'https://pay.test/form';
+    framesSeen = [];
+    content.handlers.frameTokens = (_b, f) => (f === 5 ? ['t5'] : []);
+    content.handlers.pageInfo = (_b, f) => ({ url: f ? frameUrl : 'https://example.com/', title: '', readyState: 'complete', documentId: f ? frameDoc : 'top' });
+    content.handlers.snapshot = (_b, f) =>
+      f === 5 ? { ...top(), url: frameUrl, documentId: frameDoc, viewport: { width: 300, height: 200, scrollX: 0, scrollY: 0, scrollHeight: 200, scrollWidth: 300 }, elements: [element({ ref: 'e2', name: 'Pay now', box: { x: 10, y: 10, width: 80, height: 20 } })] } : top([payFrame]);
+    content.handlers.resolve = (_b, f) => element({ ref: f ? 'e2' : 'e1', name: f ? 'Add note' : 'Top' });
+    content.handlers.perform = (_b, f) => ({ verification: { status: 'verified', evidence: ['target state changed'] }, target: element({ ref: f ? 'e2' : 'e1', name: 'Add note' }) });
+    controller = new BrowserController({
+      tabs,
+      navigation: new FakeNavigation(tabs),
+      content,
+      screenshots: fakeScreenshots,
+      approvals,
+      audit,
+      getSettings: async () => settings,
+      emit: (e) => timeline.push(e),
+      onFrames: (_t, f) => framesSeen.push(...f),
+      framePort: { injectAllFrames: async () => [5], hasAccess: async () => true },
+    });
+  });
+
+  const snapshot = () => controller.executeAction({ type: 'snapshot' }, { initiator: 'agent' });
+
+  it('snapshots merge readable frames, with qualified refs, and report the frames', async () => {
+    const r = await snapshot();
+    const s = r.result as { elements: { ref: string; box: { x: number } }[]; frames: { access: string }[] };
+    expect(s.elements.map((e) => [e.ref, e.box.x])).toEqual([['f5:e2', 110]]);
+    expect(framesSeen).toMatchObject([{ frameId: 5, access: 'read', ref: 'f5' }]);
+  });
+
+  it('routes a qualified ref to its frame with the local ref, after checking the frame document', async () => {
+    await snapshot();
+    content.calls = [];
+    const r = await controller.executeAction({ type: 'click', target: { ref: 'f5:e2' } }, { initiator: 'agent' });
+    expect(r).toMatchObject({ success: true, target: { ref: 'f5:e2' } });
+    expect(content.calls.map((c) => [c.type, c.frameId])).toEqual([
+      ['pageInfo', 5],
+      ['resolve', 5],
+      ['perform', 5],
+    ]);
+    expect((content.calls[1]!.body as { target: unknown }).target).toEqual({ ref: 'e2' });
+    expect((content.calls[2]!.body as { action: { target: unknown } }).action.target).toEqual({ ref: 'e2' });
+    expect(audit.entries.at(-1)).toMatchObject({ origin: 'https://pay.test', outcome: 'success' });
+  });
+
+  it('refuses refs into a frame that navigated, or that was never read', async () => {
+    const unknown = await controller.executeAction({ type: 'click', target: { ref: 'f5:e2' } }, { initiator: 'agent' });
+    expect(unknown).toMatchObject({ success: false, error: { code: 'STALE_REF', message: expect.stringMatching(/not in a recent snapshot/) } });
+    await snapshot();
+    frameDoc = 'pay2';
+    content.calls = [];
+    const stale = await controller.executeAction({ type: 'click', target: { ref: 'f5:e2' } }, { initiator: 'agent' });
+    expect(stale).toMatchObject({ success: false, error: { code: 'STALE_REF', message: expect.stringMatching(/changed since the snapshot/) } });
+    expect(content.calls.map((c) => c.type)).toEqual(['pageInfo']);
+  });
+
+  it('applies the domain rules to the frame, and names both sites in approvals', async () => {
+    await snapshot();
+    settings.domainPolicy = { mode: 'open', allow: [], block: ['pay.test'] };
+    content.calls = [];
+    const blocked = await controller.executeAction({ type: 'click', target: { ref: 'f5:e2' } }, { initiator: 'agent' });
+    expect(blocked).toMatchObject({ success: false, error: { code: 'POLICY_BLOCKED', message: expect.stringMatching(/^Embedded frame: /) } });
+    expect(content.calls.map((c) => c.type)).toEqual(['pageInfo']);
+
+    settings.domainPolicy = { mode: 'open', allow: [], block: [] };
+    content.handlers.resolve = () => element({ ref: 'e2', name: 'Pay now' });
+    let summary = '';
+    approvals.onChange((e) => {
+      if (e.type === 'requested') {
+        summary = e.approval.summary;
+        queueMicrotask(() => approvals.resolve(e.approval.id, false));
+      }
+    });
+    await controller.executeAction({ type: 'click', target: { ref: 'f5:e2' } }, { initiator: 'agent' });
+    expect(summary).toBe('Click button "Pay now" on pay.test (in a frame of example.com)');
+  });
+
+  it('re-checks an approved action inside the frame, not the top page', async () => {
+    await snapshot();
+    content.handlers.resolve = () => element({ ref: 'e2', name: 'Pay now' });
+    approvals.onChange((e) => {
+      if (e.type === 'requested') queueMicrotask(() => approvals.resolve(e.approval.id, true));
+    });
+    content.calls = [];
+    const ok = await controller.executeAction({ type: 'click', target: { ref: 'f5:e2' } }, { initiator: 'agent' });
+    expect(ok).toMatchObject({ success: true, target: { ref: 'f5:e2' } });
+    expect(content.calls.map((c) => [c.type, c.frameId])).toEqual([
+      ['pageInfo', 5],
+      ['resolve', 5],
+      ['pageInfo', 5],
+      ['pageInfo', 5],
+      ['resolve', 5],
+      ['perform', 5],
+    ]);
+
+    // The frame reloads while the user decides: not performed.
+    approvals.onChange((e) => {
+      if (e.type === 'requested') frameDoc = 'pay2';
+    });
+    content.calls = [];
+    const stale = await controller.executeAction({ type: 'click', target: { ref: 'f5:e2' } }, { initiator: 'agent' });
+    expect(stale).toMatchObject({ success: false, error: { code: 'APPROVAL_STALE' } });
+    expect(content.calls.map((c) => c.type)).not.toContain('perform');
+  });
+
+  it('counts a frame that unloads during a click as navigated, and checks it', async () => {
+    await snapshot();
+    content.handlers.perform = () => {
+      frameDoc = 'pay2';
+      frameUrl = 'https://pay.test/done';
+      throw new Error('The message port closed before a response was received.');
+    };
+    const r = await controller.executeAction({ type: 'click', target: { ref: 'f5:e2' } }, { initiator: 'agent' });
+    expect(r).toMatchObject({ success: true, verification: { status: 'verified', evidence: ['the embedded frame navigated to https://pay.test/done'] } });
+  });
+
+  it('reads text of an element inside a frame', async () => {
+    await snapshot();
+    content.handlers.extractText = (b, f) => ({ text: `frame ${f} ${JSON.stringify((b as { target: unknown }).target)}`, truncated: false });
+    const r = await controller.executeAction({ type: 'extractText', target: { ref: 'f5:e2' } }, { initiator: 'agent' });
+    expect(r.result).toEqual({ text: 'frame 5 {"ref":"e2"}', truncated: false });
+  });
+});
+
+describe('BrowserController: approval expiry and stale target revalidation (#24)', () => {
+  /** Approves every request after running `during` (what happens while the user looks at the prompt). */
+  const approveAfter = (during: () => void) =>
+    approvals.onChange((e) => {
+      if (e.type === 'requested') {
+        queueMicrotask(() => {
+          during();
+          approvals.resolve(e.approval.id, true);
+        });
+      }
+    });
+  const deleteBtn = (p = {}) => element({ name: 'Delete account', ...p });
+  let doc: string;
+  beforeEach(() => {
+    doc = 'doc-1';
+    content.handlers.resolve = () => deleteBtn();
+    content.handlers.pageInfo = () => ({ url: tabs.tabs.get(1)!.url, title: '', readyState: 'complete', documentId: doc });
+  });
+  const click = () => controller.executeAction({ type: 'click', target: { name: 'Delete account' } }, { initiator: 'agent' });
+
+  it('performs an approved action when page, document and element are unchanged (in-page anchor ignored)', async () => {
+    approveAfter(() => (tabs.tabs.get(1)!.url = 'https://example.com/#section'));
+    const r = await click();
+    expect(r.success).toBe(true);
+    expect(content.calls.map((c) => c.type)).toEqual(['resolve', 'pageInfo', 'pageInfo', 'resolve', 'perform']);
+    expect((content.calls[3]!.body as { target: unknown }).target).toEqual({ ref: 'e1' });
+  });
+
+  it('does not perform when the tab navigated while waiting', async () => {
+    approveAfter(() => (tabs.tabs.get(1)!.url = 'https://example.com/other'));
+    const r = await click();
+    expect(r).toMatchObject({ success: false, error: { code: 'APPROVAL_STALE', message: expect.stringMatching(/page changed/) } });
+    expect(content.calls.map((c) => c.type)).not.toContain('perform');
+    expect(audit.entries.at(-1)).toMatchObject({ outcome: 'blocked', errorCode: 'APPROVAL_STALE' });
+    expect(timeline.map((t) => t.phase)).toEqual(['started', 'awaiting_approval', 'blocked']);
+  });
+
+  it('does not perform when the document was reloaded (same URL, refs restart)', async () => {
+    approveAfter(() => (doc = 'doc-2'));
+    const r = await click();
+    expect(r.error).toMatchObject({ code: 'APPROVAL_STALE', message: expect.stringMatching(/reloaded or replaced/) });
+    expect(content.calls.map((c) => c.type)).not.toContain('perform');
+  });
+
+  it('does not perform when the ref now names a different element', async () => {
+    approveAfter(() => (content.handlers.resolve = () => deleteBtn({ name: 'Keep account' })));
+    const r = await click();
+    expect(r.error).toMatchObject({ code: 'APPROVAL_STALE', message: expect.stringMatching(/name: "Delete account" → "Keep account"/) });
+    expect(content.calls.map((c) => c.type)).not.toContain('perform');
+  });
+
+  it('does not perform when the element is gone, hidden, disabled, or the tab was closed', async () => {
+    const cases: [() => void, RegExp][] = [
+      [() => (content.handlers.resolve = () => { throw new AgentError('STALE_REF', 'Element e1 is no longer attached to the page.'); }), /no longer on the page.*no longer attached/],
+      [() => (content.handlers.resolve = () => deleteBtn({ visible: false })), /no longer visible/],
+      [() => (content.handlers.resolve = () => deleteBtn({ disabled: true })), /now disabled/],
+      [() => tabs.tabs.delete(1), /tab was closed/],
+    ];
+    for (const [during, msg] of cases) {
+      content.handlers.resolve = () => deleteBtn();
+      tabs.tabs.set(1, { id: 1, windowId: 1, url: 'https://example.com/', title: 'Example', active: true, status: 'complete', agentControlled: false });
+      content.calls = [];
+      const off = approveAfter(during);
+      const r = await click();
+      off();
+      expect(r.error, String(msg)).toMatchObject({ code: 'APPROVAL_STALE', message: expect.stringMatching(msg) });
+      expect(content.calls.map((c) => c.type)).not.toContain('perform');
+    }
+  });
+
+  it('an approval given after the deadline is a timeout, even if the timer has not fired', async () => {
+    let clock = 1_000;
+    approvals = new ApprovalManager(() => clock);
+    controller = new BrowserController({ tabs, navigation: new FakeNavigation(tabs), content, screenshots: fakeScreenshots, approvals, audit, getSettings: async () => settings, emit: (e) => timeline.push(e) });
+    let accepted: boolean | undefined;
+    approvals.onChange((e) => {
+      if (e.type === 'requested') {
+        queueMicrotask(() => {
+          clock = e.approval.expiresAt; // the worker was suspended past the deadline
+          accepted = approvals.resolve(e.approval.id, true);
+        });
+      }
+    });
+    const r = await click();
+    expect(accepted).toBe(false);
+    expect(r.error).toMatchObject({ code: 'APPROVAL_REJECTED', message: expect.stringMatching(/timed out/) });
+    expect(content.calls.map((c) => c.type)).not.toContain('perform');
+    expect(approvals.list()).toHaveLength(0);
+  });
+
+  it('navigation approvals only need the tab to still exist', async () => {
+    settings.executionMode = 'assisted';
+    approveAfter(() => (tabs.tabs.get(1)!.url = 'https://example.com/moved'));
+    const r = await controller.executeAction({ type: 'navigate', url: 'https://example.org/' }, { initiator: 'agent' });
     expect(r.success).toBe(true);
   });
 });

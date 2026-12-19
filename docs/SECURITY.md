@@ -55,10 +55,29 @@ optional permission (M4).
     submit/send/post/publish/buy/purchase/pay/order/checkout/delete/remove/
     destroy/cancel subscription/transfer/confirm/sign/accept terms, any
     `type=submit` button or a key press of Enter inside a form.
+  * sensitive, multilingual and icon-only (#25): the same check runs on
+    normalised labels (NFKC, case, diacritics, whitespace) against a
+    consequential-action vocabulary in 20+ languages, including Chinese,
+    Japanese, Korean, Arabic, Hebrew and Cyrillic scripts, and against
+    wastebasket, card, cart and envelope emoji. Controls without a readable
+    label (or whose only "label" is an icon-font ligature) are judged by
+    their icon hints: class names, sprite ids, SVG titles, image file names
+    (for example `trash`, `paper-plane`, `cart`, `payment`, `share`,
+    `btn-danger`). Benign icons and symbols (menu, close, chevron, search,
+    more, ›, ×) stay low risk. A button with neither label nor recognisable
+    icon is unknown and needs approval; plain links do not.
+    Source: [sensitiveVocabulary.ts](../src/security/policy/sensitiveVocabulary.ts), [iconHint.ts](../src/browser/dom/iconHint.ts).
+    Tests: [security-policy-multilingual](../tests/unit/security-policy-multilingual.test.ts).
+    Limitations: word lists cannot cover every language or phrasing; a
+    labelled control is judged by its label, not its icon; canvas-drawn
+    controls have no DOM hints.
   * LinkedIn (`linkedin.com` and subdomains): navigation only; snapshots, text
     extraction and element actions are blocked (manual-only policy, see below).
 * **Approval**: sensitive actions wait for explicit Approve/Reject in the side
   panel (default timeout: 5 minutes → rejected). In every execution mode.
+  Late answers count as timeouts, and an approved action is revalidated
+  against the page and element that were shown before it runs (see
+  [Approval expiry and stale targets](#approval-expiry-and-stale-targets-24)).
 * **Audit log**: every action attempt (including blocked/rejected) is written
   to IndexedDB with timestamp, action, origin, risk, outcome. Typed text is
   stored as a length only, never the value.
@@ -98,8 +117,42 @@ and `src/agent/tools/browserTools.ts`:
 * Nothing is sent to a model until the user turns on "Send page text to my
   model provider" (`privacy.allowExternalModelText`). The orchestrator checks
   this before every task start.
-* Screenshots are not sent to models in M2. Vision (M4) has its own consent
-  toggle.
+* Screenshots are sent only with their own consent toggle
+  (`privacy.allowExternalModelScreenshots`, off by default) and only to a
+  model marked as accepting images. They cover the visible viewport and are
+  attached to one model call, never stored (the panel can show the last one from memory). Password, one-time-code and
+  payment fields, including those inside frames that were read, are
+  blacked out before sending. So is every frame that was not read,
+  same-origin or not. If the page changes during capture, or its sensitive fields can't
+  be listed, nothing is sent ([VISION.md](VISION.md) §2).
+* Point clicks chosen from a screenshot (`click_at`) are always sensitive,
+  so the user approves each one, in every execution mode.
+  * The approval shows a local preview of where the click lands.
+  * Points in blacked-out areas, on sensitive fields or on frames are
+    refused.
+  * A point is refused if the page scrolled, resized or changed since the
+    screenshot.
+  * Before/after pixel samples stay in the service worker and are
+    discarded ([VISION.md](VISION.md) §4).
+* Visual checks (`from_screenshot`) are recorded as the model's reading of
+  an image, never as verification. They are accepted only with a
+  screenshot taken after the step's last action, and they never excuse a
+  failed action.
+  * The last screenshot sent per task is kept in service-worker memory
+    (five tasks at most) so the user can see what the model judged.
+  * It is never stored, and it is dropped when the task is deleted or
+    screenshot sharing is turned off ([VISION.md](VISION.md) §5b).
+* Embedded frames ([VISION.md](VISION.md) §5):
+  * They are read only when the user granted their site. Chrome skips
+    other frames when injecting, and the panel offers the grant as a click.
+  * Each frame's own URL is checked against the domain rules and
+    manual-only sites before anything is read from it, and again before
+    every action in it.
+  * A frame is tied to its `<iframe>` only when the token handshake is
+    unambiguous and the sizes match. Otherwise it stays unread and is
+    masked in screenshots.
+  * Refs into a frame that navigated are refused, and approvals and audit
+    entries name the frame's site.
 * The API key is stored in `chrome.storage.local` (never `sync`), read only by
   the service worker, sent only in the `Authorization` header to the configured
   base URL, and never logged or returned to the UI (the UI gets `••••1234`).
@@ -156,6 +209,111 @@ and `src/agent/tools/browserTools.ts`:
   uploads until the user checks Drive. Each upload and check is audited
   (RESEARCH.md §15).
 
+## Credential origin isolation (#26)
+
+Source: [credentials.ts](../src/security/credentials.ts), [ProviderStore](../src/agent/providers/ProviderStore.ts), [OpenAICompatibleProvider](../src/agent/providers/OpenAICompatibleProvider.ts), [SessionRegistry](../src/research/SessionRegistry.ts), [ApiAdapter](../src/research/adapters/ApiAdapter.ts), [SheetsClient](../src/integrations/google-sheets/SheetsClient.ts), [DriveClient](../src/integrations/google-drive/DriveClient.ts), [logger](../src/shared/logging/logger.ts). Tests: [credential-isolation](../tests/unit/credential-isolation.test.ts).
+
+Audit (before #26): the agent provider key and research session keys were stored as bare strings with no origin. Changing a base URL (or re-consenting a research session to a new origin) sent the existing key to the new host. Credentialed `fetch` calls used the default `redirect: 'follow'`. The agent provider accepted base URLs with credentials, query or fragment and sent keys over http to any host. Provider error bodies (which may echo the key) were shown and logged as received; the logger redacted secret-named fields but not secret values inside strings. Google tokens were kept in session storage only and a 401 already invalidated the cached token and retried once (unchanged).
+
+Now:
+
+* Keys are stored as `{ secret, origin }`. A key is returned only while the configured base URL has that origin; changing the origin without entering a new key deletes it (moving back does not restore it). Pre-#26 bare keys are bound on first read: the provider key to the configured base URL, research keys to the session's consent origin (a session whose base URL no longer matches its consent gets no key).
+* A key is attached only to a request whose origin equals its bound origin, over https or http to localhost/127.0.0.1/[::1]. Otherwise nothing is sent: the agent provider fails with `PROVIDER_NOT_CONFIGURED`; a research dispatch becomes `needs_user` (certainly not sent). A LAN server over http still works without a key.
+* Base URLs with credentials, query or fragment are rejected for the agent provider (research sessions already rejected them).
+* Every credentialed request (model provider, research API, Google Sheets and Drive) uses `redirect: 'manual'`; a redirect is reported, not followed, and not retried. A research API or Drive write answered by a redirect is `failed` (nothing was processed), not `uncertain`.
+* Provider error text is scrubbed of the key and token-shaped strings (bearer values, `sk-`/`pplx-`/`xai-` keys, `ya29.` tokens, `AIza` keys, token query parameters) before it is shown; the logger applies the same scrubbing to every string value.
+
+Limitations: http keys to LAN hosts are no longer sent (use https or a localhost tunnel); scrubbing is pattern-based and cannot recognise every vendor format, so the verbatim key is also removed where known; Google tokens are obtained through `chrome.identity` and were not exercised against real Google (synthetic tests only).
+
+## Approval expiry and stale targets (#24)
+
+Source: [`ApprovalManager`](../src/security/approval/ApprovalManager.ts),
+[`revalidation.ts`](../src/security/approval/revalidation.ts),
+[`BrowserController`](../src/browser/BrowserController.ts) step 4.
+
+* An approval answered at or after its `expiresAt` is settled as a timeout and
+  returns false, even when the timer has not fired yet (suspended worker,
+  busy event loop). Listing approvals settles overdue ones first.
+* An approval covers the page and element shown. Element refs are
+  per-document sequence numbers, so after a reload or navigation the same ref
+  can name another element. Before executing an approved action the
+  controller re-reads the tab, the content script's document id and the
+  element behind the approved ref. The action is **not performed**
+  (`APPROVAL_STALE`, audited as `blocked`) if the tab closed or started
+  loading, its URL changed (fragment ignored), the document was replaced, the
+  ref is gone or names a different element, or the element's role, tag,
+  accessible name, type, href, form membership or sensitive-field category
+  changed, or it became hidden or disabled. Position and scroll changes are
+  allowed. `navigate`/`openTab` approvals only need the tab to exist.
+* The agent treats `APPROVAL_STALE` as "look again": it takes a fresh
+  snapshot and must propose (and get approval for) the action again. Nothing
+  is retried automatically.
+* Limits: revalidation and the click are separate content-script calls, so a
+  change in that window (milliseconds) is not caught; two different elements
+  with identical identity fields at the same ref cannot be told apart; if the
+  document id cannot be read before approval, only URL and element identity
+  are checked.
+
+## Tab ownership and execution budgets (#20)
+
+Source: [`taskGuards.ts`](../src/agent/orchestrator/taskGuards.ts), enforced in
+[`ExecutionOrchestrator`](../src/agent/orchestrator/ExecutionOrchestrator.ts).
+
+* A task owns the tab it was started in and the tabs it opened. Switching to,
+  closing or acting on any other tab is refused before the browser layer is
+  called (`TAB_NOT_OWNED`, logged as `REFUSED`), so a model steered by page
+  text cannot operate the user's other tabs. Nothing runs, so nothing becomes
+  an uncertain operation.
+* `list_tabs` shows the model only owned tabs (URLs and titles of other tabs
+  are not sent to the provider).
+* A tab owned by an unfinished task (including paused, awaiting approval or
+  awaiting an answer) cannot be granted to a new task.
+* `close_tab` is available to the agent for its own tabs; closing a tab is
+  still a sensitive action that requires approval.
+* Budgets per task: actions, model calls, running minutes (time spent waiting
+  for the user's answer is excluded) and concurrently open self-opened tabs.
+  Budgets are checked before each decision and action, never mid-action. An
+  exhausted run budget pauses the task; Resume pauses again until the limit is
+  raised in Settings → Agent limits. A tab budget refuses only the extra
+  `openTab`.
+* Limits: a task started without a tab keeps the legacy behaviour for actions
+  without an explicit tab id (they go to the working tab). Time spent waiting
+  for an action approval inside a run is counted as running time. Ownership
+  is by Chrome tab id; ids are not stable across browser restarts, so a paused
+  task's ownership can refer to an unrelated tab after a restart.
+
+## Workflow runs (Milestone 5)
+
+Design: [WORKFLOWS.md](WORKFLOWS.md).
+
+* **Same gates as everything else.** Action steps run through the browser
+  controller with `initiator: 'workflow'`: domain rules, risk
+  classification, approvals in the configured mode, verification and the
+  audit log. A workflow can't skip an approval, and point clicks can't be
+  stored in one.
+* **Inputs are data.**
+  * They are checked against the declared parameters before a run starts.
+  * They are filled into templates once, as plain text: a value can't add
+    fields, change an action's type, or expand into another template.
+  * A rendered address must still be one the extension may open.
+* **Allowed sites.** A workflow's `allowedDomains` limit is applied before
+  every action, both to deterministic steps and to the agent tasks that
+  carry out agent steps. It only narrows the global domain rules.
+* **No blind repeats.** Intent is saved before every step and its outcome
+  after. A non-idempotent step whose outcome is unknown pauses the run, and
+  only a person can mark it done, repeat it or stop the run:
+  * a timeout after dispatch;
+  * a change that wasn't confirmed;
+  * an agent step that ended early;
+  * a restart mid-step.
+
+  Automatic retries need an idempotent step, a retry rule and a listed
+  error. After a restart nothing resumes on its own.
+* **Model use.** Action-only workflows never call the model. Workflows with
+  agent steps or conditions need the same model consent as the agent.
+* **One worker on the browser.** A run and an agent task never act at the
+  same time; the run's own agent steps are the exception.
+
 ## Website restrictions
 
 * Never bypass CAPTCHAs, paywalls, logins, rate limits or bot-detection. If one
@@ -182,8 +340,8 @@ Assets: user credentials, browser sessions, page contents, screenshots, research
 |---|---|---|
 | Prompt injection | Untrusted content boundaries, validated tools, policy outside model | Adversarial corpus #27 |
 | Consequential action disguised as benign | English keyword and structural classification, approval gate | Multilingual/icon-only cases #25 |
-| Stale approval or target | Timeout and volatile fail-closed approvals | Revalidate origin, document and target at execution; #24 |
-| Credential exposure | Local key storage, provider-origin consent, session Google tokens | Local attacker and redaction review #26 |
+| Stale approval or target | Timeout and volatile fail-closed approvals; late answers settle as timeouts; tab URL, document id and element identity revalidated after approval (`APPROVAL_STALE`) (#24) | Check-then-act window between revalidation and the click; elements with identical identity fields are indistinguishable |
+| Credential exposure | Local key storage, origin-bound keys, no credentialed redirects, scrubbed errors and logs (#26), session Google tokens | Local attacker with profile access; pattern-based scrubbing |
 | Duplicate external writes | Uncertain state and explicit reconciliation | Crash/timeout and duplicate fixtures #6, #22 |
 | Screenshot disclosure | Separate consent contract; visual provider not implemented | Redaction and freshness #15–#17 |
 | Spreadsheet corruption | Read-back and overwrite controls | Header drift #14 |
@@ -193,3 +351,7 @@ Assets: user credentials, browser sessions, page contents, screenshots, research
 For each sensitive operation bind approval to the intended action, target, origin and expiry; revalidate before executing. Reject ambiguous targets and stale approvals. Never treat silence or model output as authorization. Verify outcomes independently of model claims. Log identifiers and outcomes, not secrets or sensitive payloads. Establish retention and deletion rules before adding durable learning or screenshot storage. These are requirements for future work, not assertions of existing coverage.
 
 Report vulnerabilities through the [repository security page](https://github.com/guillaumelauzier/browseragent/security); use private reporting if available. Do not disclose exploit details or credentials in public issues. Final security audit remains outstanding.
+
+## Research loop
+
+The research loop's trust boundaries, cross-project isolation and redaction are reviewed in [RESEARCH-LOOP-SECURITY.md](RESEARCH-LOOP-SECURITY.md) (#43).

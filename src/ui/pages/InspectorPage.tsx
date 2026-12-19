@@ -45,7 +45,7 @@ export function InspectorPage() {
           <>
             <div className="muted small">
               {snap.title} — {snap.elements.length} elements{snap.truncated ? ` (+${snap.truncated} not shown)` : ''}
-              {snap.frames.length > 0 && ` · ${snap.frames.length} frame(s) not inspected`}
+              {snap.frames.length > 0 && ` · ${snap.frames.filter((f) => f.access === 'read').length} of ${snap.frames.length} frame(s) read`}
             </div>
             <Input value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="Filter by role, name or ref" aria-label="Filter elements" />
           </>

@@ -77,6 +77,35 @@ wait, the assignment becomes "timed out". You can then:
 * check Drive again;
 * confirm the document yourself (recorded as *confirmed by you*, not as verified by the API).
 
+### Capabilities and remediation (#41, `capabilities.ts`)
+
+Each conversation keeps four capabilities. Each one is *unknown*,
+*available*, *partial* or *blocked*, with the evidence and the time it was
+observed (`LoopProject.capabilities`):
+
+| Capability | Available when | Partial or blocked when |
+|---|---|---|
+| Drive publishing | A document was verified through the Drive API (documents you confirm yourself prove nothing about the agent) | Partial: no document by the deadline, or a reported document that was not found. Blocked: the agent reported it could not publish |
+| Signed in | The page opened without a sign-in or CAPTCHA page | Blocked: a sign-in or CAPTCHA page |
+| Usage limit | No limit notice once the cooldown is over | Blocked: a rate-limit or usage-cap notice holds new messages for a cooldown (30 min by default) |
+| Page controls | The message box was found | Blocked: the message box is missing, so the site may have changed |
+
+A blocked capability holds every new message to that conversation, and
+blocked Drive publishing holds new research prompts to it. The turn is
+marked blocked with the reason, and the owner decides: *Resume* re-checks
+every blocked capability, and *Retry* re-checks the agent's own. Nothing is
+resent automatically. The extension never uploads a substitute document.
+Asking an agent to publish is a short follow-up that names the same research
+id and assignment, not the full prompt again. It is limited to
+`MAX_PUBLICATION_FOLLOWUPS` (2) per assignment; after that only the owner can
+confirm the document or stop the round.
+
+## Security and isolation
+
+See [RESEARCH-LOOP-SECURITY.md](RESEARCH-LOOP-SECURITY.md) (#43) for the
+trust-boundary map, cross-project isolation, audit and log redaction, and the
+adversarial fixtures.
+
 ## Reliability: never send twice by accident
 
 * **Write-ahead.** Every message is a `ChatTurn` stored before anything is
@@ -92,6 +121,21 @@ wait, the assignment becomes "timed out". You can then:
 * **Typing and sending.** The text is typed and read back. Send is clicked
   only if the box holds exactly the prompt. A click whose effect is unclear
   is never repeated automatically.
+* **Dispatch ledger (#39, `dispatch.ts`).** Each turn also stores, when it
+  is recorded:
+  * a fingerprint of its exact text;
+  * the `platform:key` of its conversation.
+
+  Immediately before the write-ahead, the turn is refused (blocked, nothing
+  typed) if the text no longer matches its fingerprint or the configured
+  conversation is not the one it was prepared for. Every attempt is appended
+  to `attemptLog`: not sent, sent, unclear, interrupted, found in history, not
+  found after restart, refused, and each user decision. The first confirmation
+  is kept in `ack`: `send_verified`, `page_confirmed`, `found_in_history` or
+  `user_confirmed`. A pending turn whose log shows it may already have gone
+  out (with no later user decision) becomes *uncertain* instead of being
+  typed. Crash-after-send-before-ack is reconciled from the conversation for
+  marked prompts and for `Next`, and is never replayed blindly.
 * **Retries of answered prompts.** Retrying a prompt the agent already
   received (or answered with an error) needs your confirmation, and uses a
   new marker.
@@ -138,6 +182,35 @@ wait, the assignment becomes "timed out". You can then:
 
 Links written by models are clickable only if they point to
 `docs.google.com` or `drive.google.com`.
+
+### Operations panel (#40, `opsView.ts`, `OpsPanel.tsx`)
+
+`view()` returns `ops`, which is derived only from the stored project,
+rounds, assignments, turns and events. It is the same after a restart. It
+shows:
+
+* the coordinator generation (always 1 until rollover, #31);
+* each conversation's state: idle, sending, waiting for reply, needs you,
+  blocked, usage-limit cooldown or disabled, with its capabilities (#41) and
+  current problem;
+* the wave's progress by assignment status;
+* Drive verification counts: verified by the API, verified with text, and
+  confirmed by you;
+* warnings and errors from the current wave only (older ones are history);
+* a *stale* flag when a running loop records nothing for 10 minutes.
+
+Commands go through `loopCommand`: start, pause, resume, stop, one wave and
+continuous. Each returns an acknowledgment with the status before and after.
+Each carries the status the panel showed (`expectedStatus`), and a command
+from a stale view is refused. This check runs just before the command and is
+advisory, not a lock; each command is still serialised per project.
+
+*Continuous* needs a limit (1–100) on automatically started rounds. When it
+is reached, the loop waits for the owner. *Request Next* or *Start* starts
+the budget again. Projects created before this feature keep unbounded
+continuation until the mode is set. *Emergency stop* (`loopEmergencyStop`)
+stops every unfinished loop. Nothing more is sent; work already running on
+the platforms continues there.
 
 ## Phases and tests
 

@@ -129,6 +129,10 @@ export interface AgentLogEntry {
   stepKey?: string;
   /** For results: whether the action executed and what was observed. */
   outcome?: { success: boolean; verification: VerificationStatus; errorCode?: string };
+  /** A screenshot was sent to the model (M4). The image itself is kept in memory only (LookStore). */
+  look?: true;
+  /** A judgement the model made from a screenshot (visual check, M4 phase 4.4): its reading, not a page verification. */
+  visual?: true;
 }
 
 export interface InFlightAction {
@@ -156,6 +160,15 @@ export interface TaskRecord {
   mode: ExecutionMode;
   /** Tab the task operates on (updated when the agent opens/switches tabs). */
   tabId?: number;
+  /**
+   * Tabs this task may act on: the tab it was started in and tabs it opened.
+   * Missing on records created before #20; then derived from `tabId`.
+   */
+  ownedTabs?: number[];
+  /** Tabs the task opened itself and that are still open (counted against `maxTabsPerTask`). */
+  openedTabs?: number[];
+  /** Milliseconds spent running, summed over runs (waiting for the user is not counted). */
+  activeMs?: number;
   /** Values remembered by the agent, plan inputs and loop variables. */
   variables: Record<string, unknown>;
   /** Keys of completed steps ("s2", "s3[1]/s3a", ...). */
@@ -175,6 +188,10 @@ export interface TaskRecord {
   /** Set when the task processes one row of a table job. */
   jobId?: string;
   rowLabel?: string;
+  /** Set when the task carries out one agent step or condition of a workflow run (M5). */
+  workflowRunId?: string;
+  /** Hosts the task may act on (a workflow's allowedDomains); unset means no extra limit beyond global settings. */
+  allowedDomains?: string[];
 }
 
 /* ---------------- Decisions ---------------- */
@@ -196,15 +213,23 @@ export interface AgentContext {
   /** Text returned by the last extract_text, if any (untrusted). */
   lastExtract?: string;
   notes: string[];
+  /** look_at_page is offered (screenshot consent given and the model accepts images). */
+  vision?: boolean;
+  /** A screenshot taken for this decision only (untrusted page content). */
+  screenshot?: { image: string; url: string; refs: string[]; maskedFields: number; maskedFrames: number; width?: number; height?: number };
 }
 
 export type AgentDecision =
   | { kind: 'action'; action: BrowserAction; reason?: string }
   | { kind: 'remember'; key: string; value: unknown }
-  | { kind: 'step_done'; evidence: string }
-  | { kind: 'condition_result'; result: boolean; evidence: string }
+  | { kind: 'step_done'; evidence: string; visual?: true }
+  | { kind: 'condition_result'; result: boolean; evidence: string; visual?: true }
   | { kind: 'ask_user'; question: string }
-  | { kind: 'give_up'; reason: string };
+  | { kind: 'give_up'; reason: string }
+  /** Take a set-of-marks screenshot for the next decision (Milestone 4). */
+  | { kind: 'look'; reason?: string }
+  /** Click a point of the attached screenshot, in its pixels (phase 4.2). Always approved by the user. */
+  | { kind: 'point'; x: number; y: number; description: string; reason?: string };
 
 export type RecoveryDecision =
   | { kind: 'retry'; delayMs: number }

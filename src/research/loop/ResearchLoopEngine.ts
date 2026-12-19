@@ -4,6 +4,10 @@ import type { ChatInspection } from '../../shared/types/messages';
 import { DEFAULT_SESSION_TAB_PREFERENCES, planSessionTabs, type ConfiguredSessionTab } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
 import type { PublicationVerifier } from './DriveVerifier';
+import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
+import { deriveOps } from './opsView';
+import { MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
+import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
 import type { LoopRepository } from './LoopRepository';
 import {
@@ -26,6 +30,8 @@ import {
   type ChatTurn,
   type LoopAgent,
   type LoopAssignment,
+  type LoopCommand,
+  type LoopCommandAck,
   type LoopConfig,
   type LoopConfigInput,
   type LoopEventLevel,
@@ -70,7 +76,7 @@ export interface LoopEngineDeps {
   emit?: (project: LoopProject) => void;
   /** Something needs the user (badge, notification). */
   notify?: (project: LoopProject, message: string) => void;
-  /** Audit trail of every message typed into a conversation (text not recorded). */
+  /** Audit trail of every message typed into a conversation (text not recorded; `url` is redacted to origin + reference). */
   audit?: (entry: { projectId: string; session: LoopSessionKey; kind: TurnKind; url: string; outcome: 'success' | 'failure'; chars: number }) => Promise<void>;
   now?: () => number;
   newId?: () => string;
@@ -147,6 +153,7 @@ export class ResearchLoopEngine {
       updatedAt: t,
     };
     return this.locked(p.id, async () => {
+      await this.assertIsolated(p.id, p.config);
       await this.save(p);
       await this.event(p, 'info', `Project "${p.config.projectName}" configured.`);
       if (p.autoOpenOnSave) await this.openConfiguredTabs(p);
@@ -160,6 +167,7 @@ export class ResearchLoopEngine {
       if (p.status === 'running') throw new AgentError('INVALID_STATE', 'Pause the loop before changing its configuration.');
       if (p.status === 'completed') throw new AgentError('INVALID_STATE', 'This research is complete.');
       const next = buildConfig(p.config, input);
+      await this.assertIsolated(id, next);
       const detail = (await this.d.repo.detail(id))!;
       // A message in flight belongs to its conversation: that conversation cannot be swapped underneath it.
       for (const key of ['coordinator', ...LOOP_AGENTS] as LoopSessionKey[]) {
@@ -202,6 +210,7 @@ export class ResearchLoopEngine {
     return {
       ...detail,
       nextAction: nextAction(detail),
+      ops: deriveOps(detail, this.now()),
       drive: {
         ...(folderId && { folderId, folderUrl: driveFolderUrl(folderId) }),
         expected: current.length,
@@ -222,9 +231,8 @@ export class ResearchLoopEngine {
       if (p.initializedAt && !opts.reinitialize) throw new AgentError('INVALID_STATE', 'This project is already initialised. Use "Initialize again" to send the setup message again.');
       if (p.phase === 'initializing' && p.pendingTurnId) throw new AgentError('INVALID_STATE', 'The setup message is already being handled.');
       if (p.currentRoundId && (await this.unresolved(p)).length) throw new AgentError('INVALID_STATE', 'Finish or stop the current round before initialising again.');
-      const turn = await this.newTurn(p, 'coordinator', 'init', '', {});
-      turn.text = initPrompt(p.config, turn.marker!);
-      await this.d.repo.putTurn(turn);
+      await this.assertIsolated(p.id, p.config);
+      const turn = await this.newTurn(p, 'coordinator', 'init', (m) => initPrompt(p.config, m), {});
       p.pendingTurnId = turn.id;
       p.phase = 'initializing';
       p.status = 'running';
@@ -257,6 +265,8 @@ export class ResearchLoopEngine {
         p.config.driveFolderId = prop.driveFolderId;
         p.config.driveFolderSource = 'coordinator';
       }
+      // AI-proposed conversations get the same isolation check as typed ones (#43); nothing is saved if it fails.
+      await this.assertIsolated(p.id, p.config);
       delete p.proposed;
       await this.event(p, 'success', 'Configuration from the coordinator accepted.');
       return this.beginSessionCheck(p);
@@ -269,8 +279,10 @@ export class ResearchLoopEngine {
       const p = await this.project(id);
       if (TERMINAL.includes(p.status)) throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
       if (!p.initializedAt) throw new AgentError('INVALID_STATE', 'Initialise the project first.');
+      await this.assertIsolated(p.id, p.config);
       p.status = 'running';
       delete p.blockedReason;
+      p.autoRoundsStarted = 0;
       if (p.phase === 'ready' || p.phase === 'configured') {
         const round = p.currentRoundId ? await this.d.repo.getRound(p.currentRoundId) : undefined;
         if (!round || round.state === 'completed') await this.newRound(p);
@@ -296,9 +308,11 @@ export class ResearchLoopEngine {
     return this.locked(id, async () => {
       const p = await this.project(id);
       if (p.status !== 'paused' && p.status !== 'awaiting_user') throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
+      await this.assertIsolated(p.id, p.config);
       p.status = p.phase === 'confirming_config' ? 'awaiting_user' : 'running';
       delete p.blockedReason;
       // Blocked turns (sign-in, CAPTCHA, changed conversation) are checked again from where they stopped.
+      resetBlocked(p, this.now());
       await this.unblockAll(p);
       await this.save(p);
       await this.event(p, 'info', 'Resumed.');
@@ -335,6 +349,8 @@ export class ResearchLoopEngine {
       const round = p.currentRoundId ? await this.d.repo.getRound(p.currentRoundId) : undefined;
       if (round && round.state !== 'completed') throw new AgentError('INVALID_STATE', 'The coordinator has already been asked; wait for its reply.');
       await this.newRound(p);
+      // The owner asked: the continuous-mode budget starts again from this round.
+      p.autoRoundsStarted = 0;
       p.status = 'running';
       delete p.blockedReason;
       await this.save(p);
@@ -385,6 +401,8 @@ export class ResearchLoopEngine {
       const p = await this.project(projectId);
       const a = (await this.unresolved(p)).filter((x) => x.agent === agent).sort((x, y) => x.createdAt - y.createdAt || x.order - y.order)[0];
       if (!a) throw new AgentError('INVALID_STATE', `${SESSION_LABEL[agent]} has nothing to retry.`);
+      // The owner acted on this agent: its blocked capabilities are checked again (#41).
+      resetBlocked(p, this.now(), agent);
       const turn = await this.d.repo.getTurn(a.turnIds.at(-1)!);
       if (!turn) throw new AgentError('NOT_FOUND', 'Message not found.');
       if (turn.state === 'replied') {
@@ -428,6 +446,7 @@ export class ResearchLoopEngine {
         return this.resend(p, turn);
       case 'uncertain':
         if (!confirmDuplicate) throw new AgentError('INVALID_STATE', `${who} may already have received this message. Check the conversation, then confirm to send it again or mark it as sent.`);
+        recordAttempt(turn, 'user_resend', this.now());
         turn.state = 'pending';
         turn.attempts = 0;
         break;
@@ -444,14 +463,15 @@ export class ResearchLoopEngine {
 
   /** The same message again, on purpose, as a new turn with a fresh marker so it can be told apart. */
   private async resend(p: LoopProject, prev: ChatTurn): Promise<ChatTurn> {
-    const turn = await this.newTurn(p, prev.session, prev.kind, prev.text, {
+    const turn = await this.newTurn(p, prev.session, prev.kind, (m) => (prev.marker && m ? prev.text.split(prev.marker).join(m) : prev.text), {
       ...(prev.roundId && { roundId: prev.roundId }),
       ...(prev.assignmentId && { assignmentId: prev.assignmentId }),
       key: `${prev.id}:resend`,
       ...(!prev.marker && { noMarker: true }),
     });
-    if (prev.marker && turn.marker) turn.text = prev.text.split(prev.marker).join(turn.marker);
-    await this.d.repo.putTurn(turn);
+    recordAttempt(prev, 'user_resend', this.now(), `continued as ${turn.id}`);
+    prev.updatedAt = this.now();
+    await this.d.repo.putTurn(prev);
     await this.event(p, 'warning', `Sending the message to ${SESSION_LABEL[prev.session]} again, as you confirmed.`, { session: prev.session });
     return turn;
   }
@@ -460,7 +480,9 @@ export class ResearchLoopEngine {
   resolveUncertain(turnId: string, sent: boolean): Promise<LoopProject> {
     return this.lockedTurn(turnId, async (p, turn) => {
       if (turn.state !== 'uncertain') throw new AgentError('INVALID_STATE', 'This message is not waiting for confirmation.');
+      recordAttempt(turn, sent ? 'user_sent' : 'user_not_sent', this.now());
       if (sent) {
+        acknowledge(turn, 'user_confirmed', this.now());
         turn.state = 'submitted';
         turn.submittedAt ??= this.now();
         turn.deadline = this.now() + this.timeoutFor(p, turn);
@@ -485,9 +507,12 @@ export class ResearchLoopEngine {
       if (a.artifact) throw new AgentError('INVALID_STATE', 'This document is already verified.');
       const last = await this.d.repo.getTurn(a.turnIds.at(-1)!);
       if (!last || last.state !== 'replied') throw new AgentError('INVALID_STATE', `Wait for ${SESSION_LABEL[a.agent]} to finish before asking it to publish.`);
-      const turn = await this.newTurn(p, a.agent, 'publication_followup', '', { roundId: a.roundId, assignmentId: a.id, key: `${a.idempotencyKey}:pub:${a.turnIds.length}` });
-      turn.text = publicationFollowup(a, turn.marker!, a.verification.lastMessage ?? 'the document was not found.');
-      await this.d.repo.putTurn(turn);
+      // Bounded remediation (#41): a few short follow-ups for the same assignment, then only the owner acts.
+      const asked = (await Promise.all(a.turnIds.map((id) => this.d.repo.getTurn(id)))).filter((t) => t?.kind === 'publication_followup').length;
+      if (asked >= MAX_PUBLICATION_FOLLOWUPS) {
+        throw new AgentError('INVALID_STATE', `${SESSION_LABEL[a.agent]} was already asked ${asked} times to publish ${a.researchId}. Check its Drive access yourself, then confirm the document or stop the round; it is not asked again automatically.`);
+      }
+      const turn = await this.newTurn(p, a.agent, 'publication_followup', (m) => publicationFollowup(a, m, a.verification.lastMessage ?? 'the document was not found.'), { roundId: a.roundId, assignmentId: a.id, key: `${a.idempotencyKey}:pub:${a.turnIds.length}` });
       a.turnIds.push(turn.id);
       a.status = 'prompt_prepared';
       a.updatedAt = this.now();
@@ -589,13 +614,93 @@ export class ResearchLoopEngine {
     return this.d.chat.show(url, p.tabs[session]);
   }
 
+  /** Refuses a configuration that shares a conversation with another unfinished project (#43). */
+  private async assertIsolated(id: string, config: LoopConfig): Promise<void> {
+    const conflict = conversationConflict(id, config, await this.d.repo.listProjects());
+    if (conflict) throw new AgentError('INVALID_STATE', conflict.message, false, { session: conflict.session });
+  }
+
+  /* ================================ operations (#40) ================================ */
+
+  /**
+   * One owner command with an acknowledgment. `expectedStatus` guards against
+   * acting on a stale view: the command is refused when the project is no
+   * longer in the status the owner saw.
+   */
+  async command(cmd: LoopCommand): Promise<LoopCommandAck> {
+    const before = await this.project(cmd.projectId);
+    if (cmd.expectedStatus && before.status !== cmd.expectedStatus) {
+      throw new AgentError('INVALID_STATE', `The loop is now ${before.status}, not ${cmd.expectedStatus}. Refresh before acting.`, false, { status: before.status });
+    }
+    let project: LoopProject;
+    switch (cmd.action) {
+      case 'start':
+        project = await this.start(cmd.projectId);
+        break;
+      case 'pause':
+        project = await this.pause(cmd.projectId);
+        break;
+      case 'resume':
+        project = await this.resume(cmd.projectId);
+        break;
+      case 'stop':
+        project = await this.stop(cmd.projectId);
+        break;
+      case 'one_wave':
+      case 'continuous':
+        project = await this.setMode(cmd.projectId, cmd.action, cmd.limit);
+        break;
+      default:
+        throw new AgentError('INVALID_ACTION', 'Unknown loop command.');
+    }
+    return { projectId: cmd.projectId, action: cmd.action, at: this.now(), before: before.status, after: project.status, project };
+  }
+
+  /** One wave per Start, or continuous with a bound on automatically started rounds. */
+  private setMode(id: string, mode: 'one_wave' | 'continuous', limit?: number): Promise<LoopProject> {
+    return this.locked(id, async () => {
+      const p = await this.project(id);
+      if (TERMINAL.includes(p.status)) throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
+      if (mode === 'one_wave') {
+        p.autoContinue = false;
+        delete p.autoContinueLimit;
+      } else {
+        const n = limit ?? 10;
+        if (!Number.isInteger(n) || n < 1 || n > 100) throw new AgentError('INVALID_ACTION', 'Continuous mode needs a limit of 1 to 100 rounds.');
+        p.autoContinue = true;
+        p.autoContinueLimit = n;
+      }
+      p.autoRoundsStarted = 0;
+      await this.save(p);
+      await this.event(p, 'info', mode === 'one_wave' ? 'One wave at a time: each round waits for you.' : `Continuous mode: up to ${p.autoContinueLimit} round(s) start automatically.`);
+      return p;
+    });
+  }
+
+  /** Stops every unfinished loop at once. Nothing new is sent; work already on the platforms continues there. */
+  async emergencyStopAll(): Promise<{ stopped: string[]; failed: { id: string; error: string }[] }> {
+    const stopped: string[] = [];
+    const failed: { id: string; error: string }[] = [];
+    for (const p of await this.d.repo.listProjects()) {
+      if (TERMINAL.includes(p.status)) continue;
+      try {
+        const done = await this.stop(p.id);
+        await this.event(done, 'error', 'Emergency stop: every research loop was stopped by the owner.');
+        stopped.push(p.id);
+      } catch (e) {
+        failed.push({ id: p.id, error: toActionError(e).message });
+      }
+    }
+    return { stopped, failed };
+  }
+
   /* ================================ driving ================================ */
 
   /** One step for every running project (timer, alarm, startup). */
   async tick(): Promise<void> {
     for (const p of await this.d.repo.listProjects()) {
       if (p.status !== 'running') continue;
-      await this.advance(p.id).catch((e: unknown) => log.warn('loop step failed', { project: p.id, error: toActionError(e).message }));
+      await this.advance(p.id).catch((e: unknown) => log.warn('loop step failed', { project: p.id, error: redactConversationUrls(toActionError(e).message) }));
     }
   }
 
@@ -631,7 +736,7 @@ export class ResearchLoopEngine {
       }
     } catch (e) {
       const err = toActionError(e);
-      log.warn('loop step error', { project: p.id, error: err.message });
+      log.warn('loop step error', { project: p.id, error: redactConversationUrls(err.message) });
       await this.block(p, `Unexpected problem: ${err.message}`);
     }
     if (p.status === 'running') this.d.schedule?.(this.t.pollIntervalMs);
@@ -853,9 +958,7 @@ export class ResearchLoopEngine {
         createdAt: this.now(),
         updatedAt: this.now(),
       };
-      const turn2 = await this.newTurn(p, pa.agent, 'research', '', { roundId: round.id, assignmentId: a.id, key: a.idempotencyKey });
-      turn2.text = agentPrompt({ ...pa, role: p.config.agents[pa.agent].role, ...(p.config.documentFormat && { documentFormat: p.config.documentFormat }) }, turn2.marker!);
-      await this.d.repo.putTurn(turn2);
+      const turn2 = await this.newTurn(p, pa.agent, 'research', (m) => agentPrompt({ ...pa, role: p.config.agents[pa.agent].role, ...(p.config.documentFormat && { documentFormat: p.config.documentFormat }) }, m), { roundId: round.id, assignmentId: a.id, key: a.idempotencyKey });
       a.turnIds.push(turn2.id);
       await this.d.repo.putAssignment(a);
     }
@@ -876,9 +979,7 @@ export class ResearchLoopEngine {
 
   private async askCorrection(p: LoopProject, after: ChatTurn, error: string, init = after.kind === 'init' || (after.kind === 'correction' && !after.roundId)): Promise<void> {
     p.corrections += 1;
-    const turn = await this.newTurn(p, 'coordinator', 'correction', '', { ...(after.roundId && { roundId: after.roundId }), key: `${after.id}:fix` });
-    turn.text = init ? initCorrectionPrompt(error, turn.marker!) : correctionPrompt(error, turn.marker!);
-    await this.d.repo.putTurn(turn);
+    const turn = await this.newTurn(p, 'coordinator', 'correction', (m) => (init ? initCorrectionPrompt(error, m) : correctionPrompt(error, m)), { ...(after.roundId && { roundId: after.roundId }), key: `${after.id}:fix` });
     if (after.roundId) {
       const round = (await this.d.repo.getRound(after.roundId))!;
       round.turnIds.push(turn.id);
@@ -926,14 +1027,18 @@ export class ResearchLoopEngine {
     round.finishedAt = this.now();
     await this.d.repo.putRound(round);
     await this.event(p, 'success', `Round ${round.round} (${round.researchId}) complete: all ${after.length} document(s) verified in Google Drive.`, { roundId: round.id });
-    if (p.autoContinue && p.status === 'running') {
+    const bounded = p.autoContinueLimit !== undefined && (p.autoRoundsStarted ?? 0) >= p.autoContinueLimit;
+    if (p.autoContinue && p.status === 'running' && !bounded) {
       await this.newRound(p);
+      p.autoRoundsStarted = (p.autoRoundsStarted ?? 0) + 1;
       await this.save(p);
       return;
     }
     p.phase = 'ready';
     p.status = 'awaiting_user';
-    p.blockedReason = 'Round complete. Use "Request Next" to ask the coordinator for the next assignments.';
+    p.blockedReason = bounded
+      ? `Continuous mode reached its limit of ${p.autoContinueLimit} automatic round(s). Use "Request Next" or start again to continue.`
+      : 'Round complete. Use "Request Next" to ask the coordinator for the next assignments.';
     await this.save(p);
   }
 
@@ -943,6 +1048,8 @@ export class ResearchLoopEngine {
     if (turn.state !== 'replied') {
       await this.stepTurn(p, turn);
       await this.syncAssignment(turn, a);
+      // stepTurn may have moved the turn to `replied`.
+      if ((turn.state as ChatTurn['state']) === 'replied' && a.report?.status === 'failed' && observePublication(p, a.agent, { kind: 'agent_failed' }, this.now())) await this.save(p);
       return;
     }
     if (a.status === 'prompt_submitted' || a.status === 'research_in_progress' || a.status === 'prompt_prepared') await this.syncAssignment(turn, a);
@@ -999,7 +1106,9 @@ export class ResearchLoopEngine {
   /** Checks Drive for assignments whose research is done and whose document is not verified yet. */
   private async verifyPending(p: LoopProject, force: boolean): Promise<void> {
     const detail = (await this.d.repo.detail(p.id))!;
-    const claimed = detail.assignments.flatMap((a) => (a.artifact ? [a.artifact.fileId] : []));
+    // One file proves one assignment in one project (#43): other projects' documents never count here.
+    const others = await Promise.all((await this.d.repo.listProjects()).filter((o) => o.id !== p.id).map((o) => this.d.repo.detail(o.id, 0)));
+    const claimed = claimedFiles([detail, ...others.filter((x): x is LoopProjectDetail => !!x)]);
     for (const a of detail.assignments) {
       if (a.artifact || (a.status !== 'waiting_for_publication' && a.status !== 'publication_reported')) continue;
       if (!force && a.verification.nextAt && a.verification.nextAt > this.now()) continue;
@@ -1009,6 +1118,7 @@ export class ResearchLoopEngine {
       a.verification.lastAt = this.now();
       const who = `${SESSION_LABEL[a.agent]} (${a.researchId})`;
       if (res.status === 'verified') {
+        if (res.artifact.method === 'drive_api' && observePublication(p, a.agent, { kind: 'verified', fileName: res.artifact.name }, this.now())) await this.save(p);
         a.artifact = res.artifact;
         a.status = 'publication_verified';
         await this.event(p, 'success', `${who}: document "${res.artifact.name}" verified in Google Drive (${res.artifact.webViewLink}).${res.notes.length ? ` ${res.notes.join(' ')}` : ''}`, { session: a.agent, assignmentId: a.id });
@@ -1029,6 +1139,7 @@ export class ResearchLoopEngine {
       const backoff = Math.min(this.t.verifyMaxIntervalMs, this.t.verifyIntervalMs * 2 ** Math.min(6, a.verification.attempts - 1));
       a.verification.nextAt = this.now() + backoff;
       if (this.now() - startedAt >= p.config.verification.publicationTimeoutMs || res.status === 'ambiguous') {
+        if (res.status !== 'ambiguous' && observePublication(p, a.agent, { kind: 'not_found', reported: !!a.report, message: res.message }, this.now())) await this.save(p);
         a.status = res.status === 'ambiguous' ? 'manual_intervention' : 'timed_out';
         a.error = res.status === 'ambiguous' ? res.message : `No verified document after ${Math.round(p.config.verification.publicationTimeoutMs / 60_000)} min: ${res.message}`;
         await this.d.repo.putAssignment(a);
@@ -1090,11 +1201,15 @@ export class ResearchLoopEngine {
       return;
     }
     if (!sameConversation(ins.url, turn.url)) return this.blockTurn(p, turn, `The ${SESSION_LABEL[turn.session]} tab now shows ${ins.url}, not the configured conversation ${turn.url}.`, 'conversation');
+    if (observeInspection(p, turn.session, ins, this.now())) await this.save(p);
     if (ins.blocker && (ins.blocker.kind === 'login' || ins.blocker.kind === 'captcha')) return this.blockTurn(p, turn, ins.blocker.message, 'auth');
 
     if (turn.state === 'submitting') {
       // Interrupted while sending (worker or browser restart). The page decides.
       const seen = turn.marker ? ins.markers.includes(turn.marker) : !!turn.baseline && ins.userCount > turn.baseline.userCount && sameStart(ins.lastUserText, turn.text);
+      recordAttempt(turn, 'interrupted', this.now());
+      recordAttempt(turn, seen ? 'found_in_history' : 'not_found_after_restart', this.now());
+      if (seen) acknowledge(turn, 'found_in_history', this.now());
       if (seen) {
         turn.state = 'submitted';
         turn.submittedAt ??= this.now();
@@ -1114,6 +1229,8 @@ export class ResearchLoopEngine {
       if (ins.blocker) return this.blockTurn(p, turn, `The page shows a problem, so nothing was sent: ${ins.blocker.message}`, 'other');
       if (turn.marker && ins.markers.includes(turn.marker)) {
         // Already in the conversation (e.g. state lost before it was recorded): never type it twice.
+        recordAttempt(turn, 'found_in_history', this.now());
+        acknowledge(turn, 'found_in_history', this.now());
         turn.state = 'submitted';
         turn.baseline = { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
         turn.submittedAt = this.now();
@@ -1123,6 +1240,23 @@ export class ResearchLoopEngine {
         return;
       }
       if (!ins.composer.found) return this.blockTurn(p, turn, `The ${SESSION_LABEL[turn.session]} message box was not found.`, 'other');
+      // Capabilities (#41): a blocked conversation gets nothing new until the owner resumes.
+      const hold = dispatchHold(p, turn.session, turn.kind, this.now());
+      if (hold) return this.blockTurn(p, turn, hold, 'other');
+      // Dispatch ledger (#39): only the recorded text, only to the conversation it was prepared for,
+      // and never again after any sign it may already have gone out.
+      const refusal = intentProblem(turn, urlOf(p.config, turn.session));
+      if (refusal) {
+        recordAttempt(turn, 'refused_intent', this.now(), refusal);
+        return this.blockTurn(p, turn, refusal, 'conversation');
+      }
+      if (!turn.fingerprint) sealIntent(turn);
+      if (!mayTypeWithoutConfirmation(turn)) {
+        turn.state = 'uncertain';
+        turn.error = 'This message may already have been sent. Check the conversation, then confirm before it is sent again.';
+        await save();
+        return;
+      }
       // Write-ahead: recorded before anything is typed.
       turn.baseline = { userCount: ins.userCount, assistantCount: ins.assistantCount };
       turn.state = 'submitting';
@@ -1137,6 +1271,7 @@ export class ResearchLoopEngine {
       }
       if (!typed.verified) {
         // Nothing was sent: Send is clicked only after the whole text is confirmed in the box.
+        recordAttempt(turn, 'not_sent', this.now(), 'typing not verified');
         turn.state = turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending';
         turn.error = `The prompt could not be typed completely (${typed.length} of ${typed.expected} characters${'error' in typed ? `: ${typed.error}` : ''}). Nothing was sent.`;
         await save();
@@ -1147,10 +1282,14 @@ export class ResearchLoopEngine {
         const sent = await this.d.chat.submit(tabId, platform, turn.text);
         if (sent.sent === 'verified') {
           turn.state = 'submitted';
+          recordAttempt(turn, 'sent', this.now());
+          acknowledge(turn, 'send_verified', this.now());
         } else {
           const again = await this.d.chat.inspect(tabId, platform).catch(() => undefined);
           const seen = again && (turn.marker ? again.markers.includes(turn.marker) : again.userCount > turn.baseline.userCount);
           turn.state = seen ? 'submitted' : 'uncertain';
+          recordAttempt(turn, seen ? 'sent' : 'unclear', this.now());
+          if (seen) acknowledge(turn, 'page_confirmed', this.now());
           if (!seen) turn.error = 'Send was clicked, but the conversation did not show the message. It may or may not have been sent: check the conversation before sending again.';
         }
       } catch (e) {
@@ -1158,6 +1297,7 @@ export class ResearchLoopEngine {
         // Refusals before the click (box changed, button disabled or missing) sent nothing.
         const beforeClick = err.code === 'INVALID_STATE' || err.code === 'TARGET_NOT_FOUND' || err.code === 'TARGET_NOT_INTERACTABLE';
         turn.state = beforeClick ? (turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending') : 'uncertain';
+        recordAttempt(turn, beforeClick ? 'not_sent' : 'unclear', this.now(), err.message);
         turn.error = beforeClick ? `${err.message} Nothing was sent.` : `Sending was interrupted (${err.message}). It may or may not have been sent: check the conversation before sending again.`;
       }
       if (turn.state === 'submitted') {
@@ -1211,6 +1351,7 @@ export class ResearchLoopEngine {
   private async blockTurn(p: LoopProject, turn: ChatTurn, message: string, kind: NonNullable<ChatTurn['blockKind']>): Promise<void> {
     if (turn.state === 'submitting') {
       // Interrupted between write-ahead and typing by an unreachable page: whether it went out is unknown.
+      recordAttempt(turn, 'interrupted', this.now(), message);
       turn.state = 'uncertain';
       turn.error = `${message} The message may or may not have been sent.`;
     } else {
@@ -1241,14 +1382,22 @@ export class ResearchLoopEngine {
     return turn.session === 'coordinator' ? p.config.coordinatorTimeoutMs : p.config.researchTimeoutMs;
   }
 
-  private async newTurn(p: LoopProject, session: LoopSessionKey, kind: TurnKind, text: string, o: { roundId?: string; assignmentId?: string; key?: string; noMarker?: boolean }): Promise<ChatTurn> {
+  /**
+   * Records the intent to send a message (#39): the final text, built from the
+   * turn's marker, is fingerprinted together with the conversation before
+   * anything is stored, so the stored intent is exactly what may be typed.
+   */
+  private async newTurn(p: LoopProject, session: LoopSessionKey, kind: TurnKind, text: string | ((marker: string) => string), o: { roundId?: string; assignmentId?: string; key?: string; noMarker?: boolean }): Promise<ChatTurn> {
     const url = urlOf(p.config, session);
     if (!url) throw new AgentError('INVALID_STATE', `No ${SESSION_LABEL[session]} conversation is configured.`);
     const id = this.newId();
-    const turn: ChatTurn = { id, projectId: p.id, session, kind, text, url, state: 'pending', attempts: 0, createdAt: this.now(), updatedAt: this.now() };
-    if (!o.noMarker) turn.marker = markerFor(o.key ?? id);
+    const marker = o.noMarker ? undefined : markerFor(o.key ?? id);
+    const body = typeof text === 'function' ? text(marker ?? '') : text;
+    const turn: ChatTurn = { id, projectId: p.id, session, kind, text: body, url, state: 'pending', attempts: 0, createdAt: this.now(), updatedAt: this.now() };
+    if (marker) turn.marker = marker;
     if (o.roundId) turn.roundId = o.roundId;
     if (o.assignmentId) turn.assignmentId = o.assignmentId;
+    sealIntent(turn);
     await this.d.repo.putTurn(turn);
     return turn;
   }
@@ -1272,7 +1421,8 @@ export class ResearchLoopEngine {
   }
 
   private async audit(p: LoopProject, turn: ChatTurn, outcome: 'success' | 'failure'): Promise<void> {
-    await this.d.audit?.({ projectId: p.id, session: turn.session, kind: turn.kind, url: turn.url, outcome, chars: turn.text.length }).catch(() => undefined);
+    // The private conversation URL is not written to the audit log (#43): origin and a non-reversible reference only.
+    await this.d.audit?.({ projectId: p.id, session: turn.session, kind: turn.kind, url: redactedConversationUrl(turn.url), outcome, chars: turn.text.length }).catch(() => undefined);
   }
 
   private async event(p: LoopProject, level: LoopEventLevel, message: string, extra: { session?: LoopSessionKey; roundId?: string; assignmentId?: string } = {}): Promise<void> {

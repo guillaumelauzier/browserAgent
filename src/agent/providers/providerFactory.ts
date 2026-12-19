@@ -5,7 +5,7 @@ import type { ModelProvider } from '../types';
 
 /** Builds a provider from stored settings, or fails with PROVIDER_NOT_CONFIGURED. */
 export async function createProvider(store: ProviderStore): Promise<ModelProvider> {
-  const [config, key] = await Promise.all([store.getConfig(), store.getApiKey()]);
+  const [config, key] = await Promise.all([store.getConfig(), store.getCredential()]);
   if (!config.baseUrl || !config.model) {
     throw new AgentError('PROVIDER_NOT_CONFIGURED', 'Configure a model provider (base URL and model) in Settings → Model provider.');
   }

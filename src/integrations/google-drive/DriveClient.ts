@@ -1,6 +1,7 @@
 import { AgentError } from '../../shared/types/results';
 import { createLogger } from '../../shared/logging/logger';
 import { SCOPES } from '../google-sheets/GoogleAuth';
+import { isRedirect } from '../../security/credentials';
 import type { FetchFn, TokenSource } from '../google-sheets/SheetsClient';
 
 const log = createLogger('drive');
@@ -24,6 +25,8 @@ export interface DriveFileRef {
   name: string;
   mimeType?: string;
   webViewLink?: string;
+  /** The extension's private labels on the file (drive.file scope). */
+  appProperties?: Record<string, string>;
 }
 
 /** Outcome of a write: `uncertain` means Google may have created the file. */
@@ -32,7 +35,7 @@ export type DriveWriteOutcome =
   | { status: 'failed'; message: string; code: string }
   | { status: 'uncertain'; message: string };
 
-const FILE_FIELDS = 'id,name,mimeType,webViewLink';
+const FILE_FIELDS = 'id,name,mimeType,webViewLink,appProperties';
 const META_FIELDS = 'id,name,mimeType,trashed,parents,webViewLink,modifiedTime,createdTime,size';
 
 /** Metadata the research loop checks before it counts a document as published. */
@@ -60,7 +63,7 @@ export class DriveClient {
     private readonly opts: { timeoutMs?: number; retries?: number; sleep?: (ms: number) => Promise<void>; scopes?: string[] } = {},
   ) {}
 
-  private async send(url: string, init: { method?: string; headers?: Record<string, string>; body?: string }, read: boolean): Promise<{ res?: Response; error?: string; timedOut?: boolean }> {
+  private async send(url: string, init: { method?: string; headers?: Record<string, string>; body?: string }, read: boolean): Promise<{ res?: Response; error?: string; timedOut?: boolean; redirected?: boolean }> {
     const retries = read ? (this.opts.retries ?? 2) : 0;
     const sleep = this.opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     let authRetried = false;
@@ -70,7 +73,7 @@ export class DriveClient {
       const timer = setTimeout(() => ctrl.abort(), this.opts.timeoutMs ?? 30_000);
       let res: Response;
       try {
-        res = await this.fetchFn(url, { method: init.method ?? 'GET', headers: { authorization: `Bearer ${token}`, ...init.headers }, ...(init.body !== undefined && { body: init.body }), signal: ctrl.signal });
+        res = await this.fetchFn(url, { method: init.method ?? 'GET', headers: { authorization: `Bearer ${token}`, ...init.headers }, ...(init.body !== undefined && { body: init.body }), signal: ctrl.signal, redirect: 'manual' });
       } catch (e) {
         if (attempt < retries) {
           await sleep(500 * 2 ** attempt);
@@ -80,6 +83,8 @@ export class DriveClient {
       } finally {
         clearTimeout(timer);
       }
+      // The token is for Google's API host only: a redirect is never followed with it (#26).
+      if (isRedirect(res)) return { error: 'Google Drive answered with a redirect; it was not followed and the sign-in was not sent elsewhere.', redirected: true };
       // A 401 is answered before anything is created, so asking again is safe for writes too.
       if (res.status === 401 && !authRetried) {
         authRetried = true;
@@ -96,20 +101,24 @@ export class DriveClient {
   }
 
   private async read<T>(url: string): Promise<T> {
-    const { res, error, timedOut } = await this.send(url, {}, true);
-    if (!res) throw new AgentError(timedOut ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', error ?? 'Google Drive failed.', true);
+    const { res, error, timedOut, redirected } = await this.send(url, {}, true);
+    if (!res) throw new AgentError(timedOut ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', error ?? 'Google Drive failed.', !redirected);
     if (res.ok) return (await res.json()) as T;
     throw await apiError(res);
   }
 
   /** A write: never retried; a lost or unclear reply is `uncertain`. */
   private async write(url: string, init: { headers: Record<string, string>; body: string }): Promise<DriveWriteOutcome> {
-    const { res, error } = await this.send(url, { method: 'POST', ...init }, false);
+    const { res, error, redirected } = await this.send(url, { method: 'POST', ...init }, false);
+    // A redirect answers instead of creating anything.
+    if (redirected) return { status: 'failed', message: error!, code: 'DATA_SOURCE_ERROR' };
     if (!res) return { status: 'uncertain', message: `${error ?? 'No reply.'} The file may have been created.` };
     if (res.ok) {
       try {
         const file = (await res.json()) as Partial<DriveFileRef>;
-        if (typeof file.id === 'string' && file.id) return { status: 'created', file: { id: file.id, name: file.name ?? '', ...(file.mimeType && { mimeType: file.mimeType }), ...(file.webViewLink && { webViewLink: file.webViewLink }) } };
+        if (typeof file.id === 'string' && file.id) {
+          return { status: 'created', file: { id: file.id, name: file.name ?? '', ...(file.mimeType && { mimeType: file.mimeType }), ...(file.webViewLink && { webViewLink: file.webViewLink }), ...(file.appProperties && { appProperties: file.appProperties }) } };
+        }
       } catch {
         /* fall through */
       }
@@ -165,8 +174,8 @@ export class DriveClient {
     const url = google
       ? `${this.endpoints.drive}/files/${encodeURIComponent(file.id)}/export?mimeType=${encodeURIComponent(file.mimeType === 'application/vnd.google-apps.spreadsheet' ? 'text/csv' : 'text/plain')}`
       : `${this.endpoints.drive}/files/${encodeURIComponent(file.id)}?alt=media&supportsAllDrives=true`;
-    const { res, error, timedOut } = await this.send(url, {}, true);
-    if (!res) throw new AgentError(timedOut ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', error ?? 'Google Drive failed.', true);
+    const { res, error, timedOut, redirected } = await this.send(url, {}, true);
+    if (!res) throw new AgentError(timedOut ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', error ?? 'Google Drive failed.', !redirected);
     if (!res.ok) throw await apiError(res);
     return (await res.text()).slice(0, maxChars);
   }

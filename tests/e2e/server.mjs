@@ -43,9 +43,17 @@ function research(body) {
   return null;
 }
 
+// The last image the "vision model" received (Milestone 4 e2e checks the masking).
+let lastVisionImage = null;
+// Where the CANVAS scenario clicks, as fractions of the screenshot (set by the test).
+let canvasTarget = null;
+
 function decide(body) {
   const tools = (body.tools ?? []).map((t) => t.function.name);
-  const last = body.messages.at(-1)?.content ?? '';
+  const content = body.messages.at(-1)?.content ?? '';
+  // Multimodal messages carry text and image parts.
+  const last = Array.isArray(content) ? content.filter((p) => p.type === 'text').map((p) => p.text).join('\n') : content;
+  const image = Array.isArray(content) ? content.find((p) => p.type === 'image_url')?.image_url?.url : undefined;
   const r = !tools.length && research(body);
   if (r) return r;
   if (tools.includes('submit_task')) {
@@ -74,6 +82,46 @@ function decide(body) {
     if (pageUrl !== url) return toolReply('navigate', { url });
     if (!/- title: remembered/.test(last)) return toolReply('remember', { key: 'title', value: title });
     return toolReply('step_done', { evidence: `Remembered the title of ${url}` });
+  }
+  if (goal.includes('VISION')) {
+    // Looks first (the icon buttons have no names), then clicks the first unnamed button it was shown.
+    if (actions === 0 && !image) return tools.includes('look_at_page') ? toolReply('look_at_page', { reason: 'The buttons have no names.' }) : toolReply('give_up', { reason: 'look_at_page not offered' });
+    if (image) {
+      lastVisionImage = { image, text: last };
+      const ref = last.match(/\[(e\d+)\] button "<button>"/)?.[1];
+      return ref ? toolReply('click', { ref, reason: 'The gear icon is the first button.' }) : toolReply('give_up', { reason: 'no unnamed button' });
+    }
+    return toolReply('step_done', { evidence: 'Clicked the gear icon; the page says Settings opened.' });
+  }
+  if (goal.includes('SEECANVAS')) {
+    // Phase 4.4: what proves the step is only visible in the image, so it answers from the screenshot.
+    if (!image) return tools.includes('look_at_page') ? toolReply('look_at_page', { reason: 'The squares are drawn on a canvas.' }) : toolReply('give_up', { reason: 'look_at_page not offered' });
+    lastVisionImage = { image, text: last };
+    return /from_screenshot/.test(last) ? toolReply('step_done', { evidence: 'A red square is drawn at the top left of the canvas.', from_screenshot: true }) : toolReply('give_up', { reason: 'from_screenshot not explained' });
+  }
+  if (goal.includes('FRAMELOOK')) {
+    // Looks at a page with frames, keeps what it received, and finishes.
+    if (!image) return tools.includes('look_at_page') ? toolReply('look_at_page', { reason: 'See the embedded frames.' }) : toolReply('give_up', { reason: 'look_at_page not offered' });
+    lastVisionImage = { image, text: last };
+    return toolReply('step_done', { evidence: 'Looked at the page and its frames.' });
+  }
+  if (goal.includes('FRAMES')) {
+    // The Like button is inside a cross-origin frame: it must be listed with a frame ref.
+    const ref = last.match(/\[(f\d+:e\d+)\] button "Like"/)?.[1];
+    if (actions === 0) return ref ? toolReply('click', { ref, reason: 'Like the post.' }) : toolReply('give_up', { reason: 'no frame ref for Like' });
+    return toolReply('step_done', { evidence: 'Clicked Like inside the widget frame; verified.' });
+  }
+  if (goal.includes('CANVAS')) {
+    // Looks, then clicks a point of the screenshot (the squares have no refs), then finishes.
+    if (actions === 0 && !image) return tools.includes('look_at_page') ? toolReply('look_at_page', { reason: 'The squares are drawn on a canvas.' }) : toolReply('give_up', { reason: 'look_at_page not offered' });
+    if (image) {
+      const size = last.match(/It is (\d+)×(\d+) pixels/);
+      if (!size || !tools.includes('click_at') || !canvasTarget) return toolReply('give_up', { reason: 'click_at not offered' });
+      const x = Math.round(canvasTarget.fx * Number(size[1]));
+      const y = Math.round(canvasTarget.fy * Number(size[2]));
+      return toolReply('click_at', { x, y, description: 'the red square on the canvas', reason: 'The red square has no ref.' });
+    }
+    return toolReply('step_done', { evidence: 'Clicked the red square; the canvas repainted around the point.' });
   }
   if (goal.includes('COUNTER')) {
     const ref = refOf(last, 'Increment');
@@ -225,9 +273,14 @@ async function readBody(req) {
   return text ? JSON.parse(text) : {};
 }
 
-createServer(async (req, res) => {
+async function handle(req, res) {
   const url = new URL(req.url ?? '/', 'http://x');
   if (handleMockChat(req, res, url, readBody)) return;
+  if (url.pathname === '/mock-vision/target') {
+    canvasTarget = { fx: Number(url.searchParams.get('fx')), fy: Number(url.searchParams.get('fy')) };
+    return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
+  }
+  if (url.pathname === '/mock-vision/last') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(lastVisionImage));
   if (url.pathname.startsWith('/mock-google/')) {
     const isDriveWrite = req.method === 'POST' && (url.pathname.includes('/upload/') || url.pathname.endsWith('/drive/v3/files'));
     return mockGoogle(req, res, url, isDriveWrite ? await readText(req) : req.method === 'POST' ? await readBody(req) : {});
@@ -251,4 +304,10 @@ createServer(async (req, res) => {
   } catch {
     res.writeHead(404).end('not found');
   }
-}).listen(port, '127.0.0.1', () => console.log(`fixtures on http://127.0.0.1:${port}`));
+}
+
+createServer(handle).listen(port, '127.0.0.1', () => console.log(`fixtures on http://127.0.0.1:${port}`));
+// A second origin the e2e build holds no permission for (embedded-frame tests, Milestone 4.3).
+createServer(handle)
+  .listen(port, '127.0.0.2', () => console.log(`fixtures on http://127.0.0.2:${port}`))
+  .on('error', (e) => console.warn(`127.0.0.2 unavailable: ${e.message}`));

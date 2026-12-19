@@ -107,8 +107,8 @@ export function SettingsPage() {
         <Toggle
           checked={settings.privacy.allowExternalModelScreenshots}
           onChange={(v) => void updateSettings({ privacy: { allowExternalModelScreenshots: v } })}
-          label="Send screenshots to the vision provider"
-          description="Required for visual fallback (Milestone 4)."
+          label="Send screenshots to the model provider"
+          description="Lets the agent look at the visible part of a page when the element list is not enough. It decides when, and each screenshot is logged. Password, one-time-code and payment fields, and embedded frames the agent could not read, are blacked out first. Screenshots are not stored. Needs a model that accepts images, and access to all sites (Chrome only captures tabs then)."
         />
         <div className="muted small">Passwords, cookies and session tokens are never read or stored. Typed text is not written to the audit log.</div>
       </Card>
@@ -138,6 +138,36 @@ export function SettingsPage() {
               defaultValue={settings.agent.maxDecisionsPerStep}
               onBlur={(e) => void updateSettings({ agent: { maxDecisionsPerStep: Number(e.target.value) } })}
               aria-label="Max decisions per step"
+            />
+          </Field>
+          <Field label="Max model calls per task" hint="The task pauses for you when reached.">
+            <Input
+              type="number"
+              min={10}
+              max={2000}
+              defaultValue={settings.agent.maxModelCallsPerTask}
+              onBlur={(e) => void updateSettings({ agent: { maxModelCallsPerTask: Number(e.target.value) } })}
+              aria-label="Max model calls per task"
+            />
+          </Field>
+          <Field label="Max open tabs per task" hint="Tabs the agent opened and has not closed.">
+            <Input
+              type="number"
+              min={1}
+              max={20}
+              defaultValue={settings.agent.maxTabsPerTask}
+              onBlur={(e) => void updateSettings({ agent: { maxTabsPerTask: Number(e.target.value) } })}
+              aria-label="Max open tabs per task"
+            />
+          </Field>
+          <Field label="Max running minutes per task" hint="Time waiting for you is not counted.">
+            <Input
+              type="number"
+              min={1}
+              max={240}
+              defaultValue={settings.agent.maxTaskMinutes}
+              onBlur={(e) => void updateSettings({ agent: { maxTaskMinutes: Number(e.target.value) } })}
+              aria-label="Max running minutes per task"
             />
           </Field>
         </div>

@@ -32,6 +32,33 @@ describe('ApprovalManager', () => {
     await expect(a.outcome).resolves.toEqual({ approved: false, reason: 'timeout' });
     expect(m.list()).toHaveLength(0);
   });
+
+  it('refuses answers at or after the deadline even when the timer is late (#24)', async () => {
+    let now = 0;
+    const m = new ApprovalManager(() => now);
+    const a = m.request(req, 1000);
+    now = 999;
+    const b = m.request(req, 1000); // expires at 1999
+    now = 1000;
+    expect(m.resolve(a.id, true)).toBe(false);
+    await expect(a.outcome).resolves.toEqual({ approved: false, reason: 'timeout' });
+    expect(m.resolve(b.id, true)).toBe(true);
+    await expect(b.outcome).resolves.toEqual({ approved: true, reason: 'approved' });
+  });
+
+  it('lists only live requests and settles overdue ones as timeouts', async () => {
+    let now = 0;
+    const m = new ApprovalManager(() => now);
+    const events: string[] = [];
+    m.onChange((e) => events.push(e.type === 'resolved' ? `resolved:${e.approved}` : e.type));
+    const a = m.request(req, 500);
+    m.request(req, 5000);
+    now = 600;
+    expect(m.list()).toHaveLength(1);
+    await expect(a.outcome).resolves.toMatchObject({ reason: 'timeout' });
+    expect(events).toEqual(['requested', 'requested', 'resolved:false']);
+    expect(m.expireDue()).toBe(0);
+  });
 });
 
 function memoryArea(): KeyValueArea & { data: Record<string, unknown> } {
