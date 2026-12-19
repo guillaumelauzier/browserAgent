@@ -4,7 +4,7 @@ import type { AssignmentDispatcher } from './AssignmentDispatcher';
 import { barrierMessage, barrierRecord, evaluateBarrier, requiredResearchers, strandedBySkip, uncoveredByDelegation } from './barrier';
 import { DEFAULT_DELEGATION_LIMITS, parseDelegation, type DelegationResult, type DelegationTarget } from './delegation';
 import { coordinatorCorrection, coordinatorHandoff, coordinatorOpening, type CoordinatorContext, type HandoffAnswer } from './prompts';
-import { roundDeadlineMessage, roundDeadlineRemaining } from './limits';
+import { checkRoundDeadline, roundDeadlineMessage, roundDeadlineRemaining } from './limits';
 import { buildReport as assembleReport } from './report';
 import type { ResearchRepository } from './ResearchRepository';
 import type { SessionRegistry } from './SessionRegistry';
@@ -23,11 +23,13 @@ export interface ResearchOrchestratorDeps {
   /** Automatic requests to fix an unusable coordinator reply, per run. */
   maxCorrections?: number;
   /**
-   * Schedules a wake-up for the round deadline (#6). Default setTimeout. MV3
-   * may stop the worker first; the deadline is then enforced from the clock
-   * when `recover()` advances the project after the restart.
+   * Schedules a wake-up for the round deadline (#6). Default setTimeout. The
+   * extension passes `deadlineScheduler` (chrome.alarms plus setTimeout,
+   * keyed by project id), whose alarm survives the worker being stopped and
+   * calls `wake()`. Without it the deadline is still enforced from the clock
+   * when `recover()` advances the project after a restart.
    */
-  setTimer?: (fn: () => void, ms: number) => unknown;
+  setTimer?: (fn: () => void, ms: number, key: string) => unknown;
   clearTimer?: (handle: unknown) => void;
 }
 
@@ -168,6 +170,13 @@ export class ResearchOrchestrator {
     return this.locked(projectId, async () => {
       const p = await this.project(projectId);
       if (!DRIVEN.includes(p.status)) throw new AgentError('INVALID_STATE', `A ${p.status} project cannot be paused.`);
+      // Paused time does not count toward the round deadline (#6): the clock stops here.
+      const run = p.currentRunId ? await this.d.repo.getRun(p.currentRunId) : undefined;
+      if (run?.status === 'collecting' && run.pausedAt === undefined && !run.deadlinePassedAt) {
+        run.pausedAt = this.now();
+        await this.d.repo.putRun(run);
+      }
+      this.clearDeadline(projectId);
       p.status = 'paused';
       await this.save(p);
       return p;
@@ -178,6 +187,12 @@ export class ResearchOrchestrator {
     return this.locked(projectId, async () => {
       const p = await this.project(projectId);
       if (p.status !== 'paused') throw new AgentError('INVALID_STATE', 'The project is not paused.');
+      const run = p.currentRunId ? await this.d.repo.getRun(p.currentRunId) : undefined;
+      if (run?.pausedAt !== undefined) {
+        run.pausedMs = (run.pausedMs ?? 0) + Math.max(0, this.now() - run.pausedAt);
+        delete run.pausedAt;
+        await this.d.repo.putRun(run);
+      }
       p.status = 'running';
       await this.save(p);
       return this.advance(projectId);
@@ -192,6 +207,36 @@ export class ResearchOrchestrator {
       const checked = checkBudget(budget);
       if ('error' in checked) throw new AgentError('INVALID_ACTION', checked.error);
       p.budget = checked.budget;
+      await this.save(p);
+      return DRIVEN.includes(p.status) ? this.advance(projectId) : p;
+    });
+  }
+
+  /**
+   * Sets (or, with undefined, clears) the round deadline of an existing
+   * project (#6). It applies to the current round too, counted from when that
+   * round was approved, paused time excluded. If the current round had
+   * already passed its old deadline and the new one leaves time (or there is
+   * none), the round continues: requests already cancelled stay uncertain for
+   * the user to reconcile, and approved requests not yet sent go out.
+   */
+  setRoundDeadline(projectId: string, roundDeadlineMs: number | undefined): Promise<ResearchProject> {
+    return this.locked(projectId, async () => {
+      const p = await this.project(projectId);
+      if (p.status === 'completed' || p.status === 'stopped' || p.status === 'failed') throw new AgentError('INVALID_STATE', `The project is ${p.status}.`);
+      const checked = checkRoundDeadline(roundDeadlineMs);
+      if ('error' in checked) throw new AgentError('INVALID_ACTION', checked.error);
+      if (checked.value === undefined) delete p.roundDeadlineMs;
+      else p.roundDeadlineMs = checked.value;
+      const run = p.currentRunId ? await this.d.repo.getRun(p.currentRunId) : undefined;
+      if (run?.deadlinePassedAt) {
+        const left = roundDeadlineRemaining(run, p.roundDeadlineMs, this.now());
+        if (left === undefined || left > 0) {
+          delete run.deadlinePassedAt;
+          await this.d.repo.putRun(run);
+        }
+      }
+      this.clearDeadline(projectId);
       await this.save(p);
       return DRIVEN.includes(p.status) ? this.advance(projectId) : p;
     });
@@ -258,6 +303,12 @@ export class ResearchOrchestrator {
   /** Called by the dispatcher on every assignment change. */
   onAssignmentChange(a: ResearchAssignment): void {
     this.kick(a.projectId);
+  }
+
+  /** A round-deadline wake-up fired (e.g. a chrome.alarms alarm after the worker restarted). Safe to call any time. */
+  wake(projectId: string): void {
+    this.timers.delete(projectId);
+    this.kick(projectId);
   }
 
   /** After a worker restart: continue every project that was being driven. */
@@ -418,10 +469,14 @@ export class ResearchOrchestrator {
     const set = this.d.setTimer ?? ((fn: () => void, t: number) => setTimeout(fn, t));
     this.timers.set(
       projectId,
-      set(() => {
-        this.timers.delete(projectId);
-        this.kick(projectId);
-      }, ms),
+      set(
+        () => {
+          this.timers.delete(projectId);
+          this.kick(projectId);
+        },
+        ms,
+        projectId,
+      ),
     );
   }
 
