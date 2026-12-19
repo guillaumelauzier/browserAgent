@@ -56,8 +56,11 @@ Dependency-free Node scripts under `scripts/` run in the CI `checks` job after t
 |---|---|---|
 | `npm run check:privacy -- --dist dist` | `scripts/privacy-scan.mjs` | Secrets or private conversation/Drive URLs in tracked files or build output (#47) |
 | `npm run check:docs` | `scripts/check-docs.mjs` | Broken relative links or anchors (case-sensitive, GitHub slug rules), malformed Mermaid blocks, invalid `docs/schemas/*.json`, certification documents without an explicit `Status:` (#63) |
+| `npm run check:inventory` | `scripts/component-inventory.mjs --check` | A path in [docs/COMPONENT-INVENTORY.md](COMPONENT-INVENTORY.md) that no longer exists, a new component missing from it, an invalid status, empty evidence, or a gap without an issue (#2) |
 | `npm run check:sbom` | `scripts/sbom.mjs` | Installed tree differs from `package-lock.json`, unknown or strong-copyleft licenses, packages without registry source or `sha512` integrity (#52) |
 | `npm run check:manifest -- --dist dist` | `scripts/manifest-audit.mjs` | A manifest permission, host permission or content script without a justification and live source evidence in `scripts/manifest-permissions.json` or a mention in `docs/CHROME-WEB-STORE.md`; disallowed package files (source maps, `.env`, tests, sources, keys); E2E or drifted packaged manifest (#60) |
 | `npm run release:dry-run` | `scripts/release-dry-run.mjs` | Version drift between `package.json`, `extension/manifest.json` and the built manifest; missing `[Unreleased]` or version entry in `CHANGELOG.md`; missing LICENSE; package audit problems. Prints the checksum manifest digest and deterministic zip hash; reports publication blockers without failing (#51) |
 
-`check:docs` never fetches external links; it lists their hosts as information. Its Mermaid check is structural (diagram type, balanced quotes and brackets), not a full parser.
+`check:docs` never fetches external links; it lists their hosts as information. Its Mermaid check is structural, not a full parser: it checks the diagram type, balanced quotes and brackets, flowchart and state edges with a node on both sides, sequence messages with a sender, a receiver and text, and balanced `subgraph`/`loop`/`alt`/... `end` blocks (#2).
+
+`npm run scan:history [-- <ref>]` (manual, not a CI gate) scans every line added in the history of a ref with the same rules as `check:privacy` and `scan:private`, and prints counts by class only. The latest sanitized result is in [SECURITY.md](SECURITY.md#secret-hygiene-evidence-2).

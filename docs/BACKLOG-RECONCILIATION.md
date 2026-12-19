@@ -1,0 +1,180 @@
+# Backlog reconciliation
+
+Issue #2. A point-in-time reconciliation of GitHub issues, pull requests, labels and milestones against `main` @ `f41a3fa55991b8324e168b8d3436f6b62ca0b5d7`, read on 2026-12-19 through the GitHub REST API (`issues?state=all&per_page=100&page=N`, `pulls?state=all`, `milestones?state=all`, `labels`, and each issue's timeline for cross-references).
+
+**Applied on 2026-12-19 at the owner's request** (see [Applied changes](#applied-changes)): the proposed labels, the milestones and the five new issues (P1–P5 became #133–#137), plus record comments on #23 and #24. Issue states and repository settings were not changed. Agents must not change labels, milestones or issue states without the owner's request.
+
+## Snapshot
+
+- **Issues:** 69 (19 open, 50 closed). **Pull requests:** 61 (59 merged, 2 open drafts: #128 and #130).
+- **Milestones:** none exist. Milestone membership is carried only in title prefixes (`M4:` … `M7:`, `M6-HARDEN:`, `META:`, `CI:`, `CRM:`).
+- **Labels:** the 12 GitHub defaults only. On issues: `enhancement` 53, `bug` 2 (#6, #14), `documentation` 1 (#2). **13 issues have no label:** #15–#27.
+- **Dependencies:** recorded in issue bodies and comments only (for example "Dependencies: #1"); GitHub sub-issues and dependency links are not used.
+
+## Issues
+
+"Delivering PRs" lists merged PRs that reference the issue: **bold** = closing keyword in the PR body; `part of` / `refs` = partial-delivery keyword; `mention` = the issue timeline shows a cross-reference but the PR body has no keyword. "Open PRs" lists open PRs that reference it.
+
+| Issue | Title | State | Labels | Milestone | Delivering PRs (merged) | Open PRs |
+|---|---|---|---|---|---|---|
+| #2 | META: Repository governance, verified documentation and engineering backlog | open | documentation | (none) | #64 (mention), #68 (refs) | - |
+| #3 | M4: Implement consent-gated visual intelligence and OCR | closed 2026-12-19 | enhancement | (none) | #69 (mention), #83 (part of), #108 (part of), **#118** (closes), #119 (refs) | - |
+| #4 | M5: Implement persistent reusable workflow engine | closed 2026-12-19 | enhancement | (none) | #69 (mention), #92 (part of), #109 (part of), **#121** (closes) | - |
+| #5 | M6-HARDEN: Validate real providers and Google OAuth | open | enhancement | (none) | #85 (part of), #93 (mention), #103 (mention), #107 (mention), #116 (mention) | - |
+| #6 | M6-HARDEN: Context limits, timeouts and worker recovery | closed 2026-12-19 | bug | (none) | #91 (mention), #93 (part of), **#103** (closes), #107 (mention) | - |
+| #7 | M6-HARDEN: Source verification and project management | closed 2026-12-19 | enhancement | (none) | #91 (part of), #93 (mention), #107 (part of), #114 (part of), **#116** (closes) | - |
+| #8 | M7: Coordinator-driven research rounds and deliverable verification | closed 2026-12-19 | enhancement | (none) | #64 (mention), #78 (mention), #97 (mention), #100 (part of), #120 (mention), #123 (refs), #124 (refs) | - |
+| #9 | M8: Local model recovery supervisor | closed 2026-12-19 | enhancement | (none) | **#86** (closes), #87 (mention) | - |
+| #10 | M9: Persistent verified engineering and task memory | closed 2026-12-19 | enhancement | (none) | #84 (part of), #87 (mention), **#105** (closes), #106 (mention) | - |
+| #11 | M10: Specialized agent orchestration architecture | closed 2026-12-19 | enhancement | (none) | #87 (part of), #101 (part of), #110 (part of), #115 (part of), #122 (part of), #125 (part of), **#129** (closes) | - |
+| #12 | CI: Add reproducible typecheck, tests and build checks | closed 2026-12-19 | enhancement | (none) | #86 (mention), **#88** (closes), #94 (mention) | - |
+| #13 | Security: Expand adversarial tests and credential threat model | closed 2026-12-19 | enhancement | (none) | #97 (mention), #98 (refs), **#106** (closes) | - |
+| #14 | Bug: Detect spreadsheet column changes before writes | closed 2026-12-18 | bug | (none) | **#65** (closes), #99 (mention) | - |
+| #15 | Implement screenshot consent and redaction boundary | closed 2026-12-19 | (none) | (none) | #79 (mention), **#82** (closes), #83 (mention), #106 (mention), #108 (mention), #118 (mention) | - |
+| #16 | Implement OCR and visual target confidence contracts | closed 2026-12-19 | (none) | (none) | #79 (mention), **#81** (closes), #82 (mention), #83 (mention), #118 (mention) | - |
+| #17 | Validate screenshot freshness and coordinate scaling | closed 2026-12-18 | (none) | (none) | **#69** (closes), #81 (mention), #82 (mention), #83 (mention) | - |
+| #18 | Validate workflow schemas and versioned definitions | closed 2026-12-18 | (none) | (none) | **#69** (closes) | - |
+| #19 | Persist workflow checkpoints and restart reconciliation | closed 2026-12-18 | (none) | (none) | **#69** (closes) | - |
+| #20 | Implement multi-tab ownership and execution budgets | closed 2026-12-18 | (none) | (none) | **#65** (closes) | - |
+| #21 | Enforce required researcher completion barrier | closed 2026-12-18 | (none) | (none) | **#64** (closes) | - |
+| #22 | Verify Drive artifacts by project round and assignment identity | closed 2026-12-18 | (none) | (none) | **#64** (closes), #116 (mention) | - |
+| #23 | Preserve coordinator context across research rounds | closed 2026-12-18 | (none) | (none) | (none) | - |
+| #24 | Test approval expiry and stale target revalidation | closed 2026-12-18 | (none) | (none) | #98 (mention) | - |
+| #25 | Expand multilingual and icon-only sensitive action detection | closed 2026-12-19 | (none) | (none) | #79 (mention), **#80** (closes), #82 (mention), #83 (mention), #84 (mention), #85 (mention), #86 (mention), #87 (mention), #88 (mention), #90 (mention), #91 (mention), #92 (mention) | - |
+| #26 | Audit credential storage and provider origin isolation | closed 2026-12-19 | (none) | (none) | #78 (mention), **#79** (closes), #82 (mention), #86 (mention), #98 (mention) | - |
+| #27 | Build adversarial prompt injection regression corpus | closed 2026-12-19 | (none) | (none) | #97 (refs), #98 (mention), #106 (mention), **#126** (closes) | - |
+| #28 | M7: Project registry: dynamic researcher pools and coordinator generations | open | enhancement | (none) | #78 (mention), #95 (mention), #96 (mention), #97 (mention), #100 (mention) | #128 (refs) |
+| #29 | M7: Project configuration generator and management UI | open | enhancement | (none) | #96 (mention), #97 (mention), #127 (refs) | - |
+| #30 | M7: Versioned coordinator master prompt library | open | enhancement | (none) | #97 (mention), #127 (refs) | - |
+| #31 | M7: ChatGPT coordinator rollover and atomic conversation replacement | open | enhancement | (none) | #78 (mention), #95 (mention), #96 (mention), #97 (mention), #100 (mention) | #128 (refs) |
+| #32 | M7: ChatGPT browser adapter: Next and structured assignment extraction | open | enhancement | (none) | #85 (mention), #97 (mention) | - |
+| #33 | M7: Perplexity browser adapter for persistent researcher sessions | open | enhancement | (none) | #97 (mention), #120 (refs) | - |
+| #34 | M7: Gemini browser adapter for persistent researcher sessions | open | enhancement | (none) | #85 (mention), #97 (mention), #120 (refs) | - |
+| #35 | M7: Research assignment protocol for variable agent rosters | open | enhancement | (none) | #78 (mention), #95 (mention), #97 (mention), #100 (mention) | - |
+| #36 | M7: Research pool scheduler and per-conversation leases | open | enhancement | (none) | #78 (mention), #87 (mention), #97 (mention), #100 (mention), #110 (mention), #120 (refs), #122 (mention), #129 (mention) | - |
+| #37 | M7: Research delivery receipt and independent Drive content checks | open | enhancement | (none) | #64 (mention), #95 (mention), #97 (mention), #100 (part of), #123 (mention) | #130 (refs) |
+| #38 | M7: Master register reconciliation verification gate | open | enhancement | (none) | #97 (mention), #100 (part of), #123 (mention) | - |
+| #39 | M7: Durable research dispatch ledger and ambiguous submission recovery | closed 2026-12-19 | enhancement | (none) | **#78** (closes), #87 (mention) | - |
+| #40 | M7: Continuous research operations dashboard and intervention controls | closed 2026-12-19 | enhancement | (none) | **#78** (closes) | - |
+| #41 | M7: Research remediation and provider capability checks | closed 2026-12-19 | enhancement | (none) | **#78** (closes) | - |
+| #42 | M7: Research orchestration end-to-end certification | open | enhancement | (none) | #78 (mention), #85 (mention), #97 (mention), #113 (refs), #120 (refs), #123 (mention) | - |
+| #43 | M7: Research orchestration security and privacy review | closed 2026-12-19 | enhancement | (none) | **#78** (closes) | - |
+| #44 | P0 Privacy: Keep all real project configurations and conversation URLs local-only | open | enhancement | (none) | #94 (refs), #96 (mention), #97 (mention), #102 (mention), #127 (mention) | - |
+| #46 | Repository security settings audit and hardening | open | enhancement | (none) | #94 (mention), #97 (mention) | - |
+| #47 | Privacy release gate and local configuration leakage tests | closed 2026-12-19 | enhancement | (none) | **#94** (closes), #102 (mention) | - |
+| #48 | Repository documentation index and root discoverability | closed 2026-12-19 | enhancement | (none) | **#89** (closes) | - |
+| #49 | Public product vision, use cases and limitations | closed 2026-12-19 | enhancement | (none) | **#89** (closes) | - |
+| #50 | Contributor governance and community health files | closed 2026-12-19 | enhancement | (none) | **#89** (closes) | - |
+| #51 | Release engineering, changelog and version policy | closed 2026-12-19 | enhancement | (none) | **#94** (closes), #102 (mention) | - |
+| #52 | Dependency licensing and supply-chain inventory | closed 2026-12-19 | enhancement | (none) | **#94** (closes), #102 (refs) | - |
+| #53 | Issue and PR templates for parallel engineering sessions | closed 2026-12-19 | enhancement | (none) | **#89** (closes) | - |
+| #54 | Engineering ownership and conflict coordination | closed 2026-12-19 | enhancement | (none) | **#89** (closes) | - |
+| #55 | Provider compatibility certification matrix and maintenance | closed 2026-12-19 | enhancement | (none) | #78 (mention), **#95** (closes), #123 (mention) | - |
+| #56 | Research protocol schemas and architecture decision records | closed 2026-12-19 | enhancement | (none) | #78 (mention), **#95** (closes), #100 (mention) | - |
+| #57 | Operational installation, configuration and recovery guides | closed 2026-12-19 | enhancement | (none) | **#89** (closes) | - |
+| #58 | Research benchmark inventory and independent evaluation plan | closed 2026-12-19 | enhancement | (none) | **#95** (closes) | - |
+| #59 | Performance and scalability engineering plan | closed 2026-12-19 | enhancement | (none) | #95 (refs), **#111** (closes) | - |
+| #60 | Chrome Web Store readiness and privacy disclosure checklist | closed 2026-12-19 | enhancement | (none) | **#94** (closes), #102 (mention) | - |
+| #61 | Incident response and security threat model documentation | closed 2026-12-19 | enhancement | (none) | **#89** (closes) | - |
+| #62 | Research quality and provenance verification standard | closed 2026-12-19 | enhancement | (none) | **#95** (closes) | - |
+| #63 | Documentation CI and architecture consistency checks | closed 2026-12-19 | enhancement | (none) | **#94** (closes) | - |
+| #66 | M7: Open and manage Chrome tabs automatically from configured research conversation links | open | enhancement | (none) | #67 (mention), #96 (refs), #111 (mention), #117 (refs) | - |
+| #70 | CRM enrichment and ICP segmentation module | open | enhancement | (none) | #99 (refs) | - |
+| #71 | CRM contact review queue and profile navigation | closed 2026-12-19 | enhancement | (none) | **#99** (closes) | - |
+| #72 | User-assisted contact information capture and provenance | closed 2026-12-19 | enhancement | (none) | **#99** (closes) | - |
+| #73 | CRM field mapping, deduplication and verified updates | closed 2026-12-19 | enhancement | (none) | **#99** (closes) | - |
+| #74 | Configurable ICP taxonomy and explainable contact segmentation | closed 2026-12-19 | enhancement | (none) | **#99** (closes) | - |
+| #75 | Contact enrichment privacy, compliance and regression testing | closed 2026-12-19 | enhancement | (none) | **#99** (closes) | - |
+| #76 | CRM: Google Sheets contact enrichment and ICP synchronization | open | enhancement | (none) | #99 (refs), #104 (refs) | - |
+
+Merged PRs that reference **no** issue: #1 (initial implementation, M0–M6), #45 (M7 initial loop), #77 (M4 visual intelligence), #90 (vision E2E fix for #25, named only in the title) and #112 (Dependabot). #23 and #24 were delivered by PR #65 (commits `a8b64d7` and `d04e4e7`), but #65's body names only #14 and #20.
+
+## Discrepancies
+
+| # | Finding | Evidence | Proposed action (owner) |
+|---|---|---|---|
+| D1 | No milestones exist, so M4–M10 and M6-HARDEN live only in titles | `milestones?state=all` returns `[]` | Create the milestones in [Proposed milestones](#proposed-milestones) and assign them as listed |
+| D2 | 13 closed issues have no label (#15–#27) and no issue has an area or status label | Table above | Create and apply the labels in [Proposed labels](#proposed-labels) |
+| D3 | #23 and #24 closed with no PR link | Timeline shows no closing PR; the commits arrived in merge `e347454` (PR #65) | Comment on #23 and #24 linking PR #65 (record only; keep closed) |
+| D4 | PR #97 delivered #28–#38, #42, #44 and #46 (per its handoff comments on each issue), but its body references only #27 | PR body; issue handoff comments of 2026-12-19 00:45 | None needed beyond this record; future PRs should list every issue they touch |
+| D5 | #6 closed; the context budget is still measured in characters, not tokens | [RESEARCH.md §16](RESEARCH.md#16-m6-harden-6-timeouts-context-budget-and-restart-reconciliation) "Not done yet"; the M6-HARDEN roadmap row listed it as open | New issue P1 below |
+| D6 | #9 closed; live Ollama and llama.cpp validation is outstanding | [RECOVERY.md](RECOVERY.md) | New issue P2 below |
+| D7 | #10 closed; an explicit per-task project choice, other record kinds and an edit screen, and import of an exported file are not done | [MEMORY.md](MEMORY.md) "Not yet done" | New issue P3 below |
+| D8 | #3 closed; OCR thresholds are not calibrated on real sites and only English is bundled | [ROADMAP.md](ROADMAP.md) M4 "Open:" | New issue P4 below |
+| D9 | `src/security/permissions/HostPermissionManager.ts` is not imported anywhere; the side panel calls `chrome.permissions` directly | `grep` over `src`, `extension` and `tests` | New issue P5 below (remove the wrapper or adopt it) |
+| D10 | #8 closed while its expanded contract (#28–#38, #42, #44, #66) is open | #8 comments record owner decisions (PR #123, #124) | Keep #8 closed. Assign the open M7 issues to the M7 milestone so the parent's gap is visible |
+| D11 | #46 is open: the in-repository work is merged (PR #97, `docs/REPOSITORY-SECURITY-SETTINGS.md`, the audit script, `.github/dependabot.yml`), and what remains needs the owner's settings access | [REPOSITORY-SECURITY-SETTINGS.md](REPOSITORY-SECURITY-SETTINGS.md#re-audit-2026-12-19-main-f41a3fa) | Apply the proposed `main` ruleset and remediations, then close #46; or close it and track the settings work in a new owner-only issue |
+| D12 | #44 (P0 privacy) is open. Scanning, redaction, canaries and the local-only storage rules are merged (PR #94, #97, #102), but rollover (#31, open PR #128) is part of its acceptance | #44 acceptance criteria | Keep open until #31 merges; then review the acceptance list |
+| D13 | #5, #70 and #76 are open only for owner-run live tests | Owner decisions on 2026-12-19 in #5, #70 and #76 | Apply the label `status: owner-live-test` |
+| D14 | #66 is open after PR #67, #96 and #117 (all `refs`); #117's handoff lists the remaining items | #66 comments | Keep open |
+| D15 | Roadmap rows disagreed with issue state | M5 shown "in progress" and 5.2 "◐" after #4 closed; the #20 note said profiles and budgets were open (#4, #18, #19) after they shipped in PR #92; the M6-HARDEN row listed a token budget as open under closed #6; the successor table said "all … proposed or partial foundations"; [INDEX.md](INDEX.md) said vision had "contracts only for OCR" and workflows "panel UI not yet" | **Fixed in this PR** (factual corrections only) |
+| D16 | Issues #48–#63 (documentation and governance, from PR #68's backlog) are all closed with closing PRs #89, #94 and #95 | Table above | None |
+
+## Proposed labels
+
+Create these labels. Keep the GitHub defaults.
+
+| Label | Colour | Apply to |
+|---|---|---|
+| `area: agent` | `1d76db` | #9, #11 |
+| `area: browser` | `1d76db` | #17, #20 |
+| `area: data` | `1d76db` | #14 (Sheets column drift) |
+| `area: vision` | `1d76db` | #3, #15, #16, #17 |
+| `area: workflows` | `1d76db` | #4, #18, #19, #20 |
+| `area: research` | `1d76db` | #5–#8, #21–#23, #28–#43, #55, #56, #58, #62, #66 |
+| `area: crm` | `1d76db` | #70–#76 |
+| `area: security` | `d93f0b` | #13, #24–#27, #44, #46, #47 |
+| `area: governance` | `0e8a16` | #2, #12, #48–#54, #57, #59–#61, #63 |
+| `status: owner-live-test` | `fbca04` | #5, #42, #70, #76 (open; waiting for an owner-run live test) |
+| `status: needs-owner-settings` | `fbca04` | #46 |
+| `priority: P0` | `b60205` | #44 |
+
+## Proposed milestones
+
+| Milestone | Issues |
+|---|---|
+| M4 Visual intelligence (closed) | #3, #15, #16, #17 |
+| M5 Workflows (closed) | #4, #18, #19, #20 |
+| M6-HARDEN | #5, #6, #7, #14 |
+| M7 Research orchestration | #8, #21, #22, #23, #28–#44, #66 |
+| M8 Recovery (closed) | #9 |
+| M9 Memory (closed) | #10 |
+| M10 Specialized agents (closed) | #11 |
+| Governance and security | #2, #12, #13, #24–#27, #46–#63 |
+| CRM | #70–#76 |
+
+## Proposed new issues
+
+Each closes a "closed, but a documented gap remains" finding. Create them only if the owner wants the gap tracked; otherwise record the decision in the parent issue.
+
+| # | Title | Scope | Acceptance |
+|---|---|---|---|
+| P1 | M6-HARDEN: token-based context budget | Estimate tokens per provider for `contextBudgetChars` (keep characters as the fallback) | Tests at the budget boundary for each configured provider; no request sent over budget |
+| P2 | M8: live local-model recovery validation | Owner-run Ollama and llama.cpp checks of the M8 failure taxonomy | Dated, sanitized evidence in REAL-SERVICE-CERTIFICATION.md |
+| P3 | M9: memory project choice, record kinds and import | The three items in MEMORY.md "Not yet done" | Unit and E2E tests; import validated and approval-gated |
+| P4 | M4: OCR threshold calibration and languages | Calibrate `localOcr` thresholds on a synthetic real-site corpus; decide on extra language data | Recorded precision on a fixed corpus; an ADR for languages |
+| P5 | Security: remove or adopt `HostPermissionManager` | Dead wrapper in `src/security/permissions` | No unused module; the inventory row becomes COMPLETE |
+
+## Applied changes
+
+Applied 2026-12-19 by session `session_01ViUghijP34vPorJ1F632FF` at the owner's request, through the GitHub REST API:
+
+- **Labels:** the 12 labels in [Proposed labels](#proposed-labels) were created and applied to 68 issues. Numbers in a range that are pull requests were skipped.
+- **Milestones:** all nine were created and assigned as listed in [Proposed milestones](#proposed-milestones). M4, M5, M8, M9 and M10 were then closed, because all their issues are closed.
+- **New issues:**
+  - P1 → #133
+  - P2 → #134
+  - P3 → #135
+  - P4 → #136
+  - P5 → #137
+- **D3:** comments on #23 and #24 link PR #65. Both issues stay closed.
+- **Not applied:** repository settings and branch protection (#46, owner only). No issue was opened or closed.
+
+## Open work at this snapshot
+
+- **Draft PRs:** #128 (#28 regression tests and #31 owner-initiated rollover); #130 (#37 Drive folder paging).
+- **Owner-run live tests:** #5 (providers and Google OAuth), #42 (M7 live certification), #70 and #76 (Google Sheets).
+- **Owner settings:** #46 (branch protection and the security settings in REPOSITORY-SECURITY-SETTINGS.md).
+- **Governance:** #2 (this document, the [component inventory](COMPONENT-INVENTORY.md) and the [secret-hygiene evidence](SECURITY.md#secret-hygiene-evidence-2)).
+
+To refresh this report, re-read the same endpoints, then update the snapshot, the table and the discrepancies. Do not edit GitHub state without the owner.

@@ -49,6 +49,9 @@ jobs:
       - name: Documentation links, anchors, Mermaid and schemas
         run: npm run check:docs
         timeout-minutes: 2
+      - name: Component inventory matches the source tree (#2)
+        run: npm run check:inventory
+        timeout-minutes: 2
       - name: Dependency inventory and license gate
         run: npm run check:sbom
         timeout-minutes: 2

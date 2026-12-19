@@ -96,10 +96,22 @@ export const MERMAID_TYPES = [
 
 const PAIRS = { ')': '(', ']': '[', '}': '{' };
 
+/** Flowchart/state edge operators: `-->`, `---`, `-.->`, `==>`, `--x`, `--o`, `<-->` and longer forms. */
+const FLOW_EDGE = /<?(?:-{2,}|={2,}|-\.+-)[->xo]?/;
+/** Sequence message operators: `->`, `->>`, `-->`, `-->>`, `-x`, `--x`, `-)`, `--)`, `<<->>`. */
+const SEQ_MESSAGE = /^(.*?)\s*(<<)?(-{1,2})(>>|>|x|\))[+-]?\s*(.*)$/;
+/** Sequence blocks closed by `end`. */
+const SEQ_BLOCKS = /^(?:loop|alt|opt|par|critical|break|rect|box)\b/;
+const SEQ_BRANCHES = /^(?:else|and|option)\b/;
+
 /**
  * Basic Mermaid checks: a known diagram type, balanced quotes per line and
  * balanced brackets per line outside quotes (erDiagram cardinality markers
- * such as `||--o{` are exempt from the bracket check). Not a full parser.
+ * such as `||--o{` are exempt from the bracket check); flowchart and state
+ * edges with a node on both sides; sequence messages with a sender, a
+ * receiver and a `:` text; `subgraph`/`end` and sequence `loop`/`alt`/...
+ * `end` blocks balanced, with `else`/`and`/`option` only inside a block.
+ * Not a full parser.
  * @param {string[]} body @returns {{ offset: number, message: string }[]}
  */
 export function checkMermaid(body) {
@@ -107,6 +119,42 @@ export function checkMermaid(body) {
   const problems = [];
   let frontMatter = false;
   let type;
+  /** @type {{ keyword: string, offset: number }[]} */
+  const blocks = [];
+  /** Edges, messages and block nesting for the diagram types that have them. @param {string} t @param {string} unquoted @param {number} i */
+  const structure = (t, unquoted, i) => {
+    const word = t.split(/\s/)[0] ?? '';
+    if (type === 'graph' || type === 'flowchart') {
+      if (word === 'subgraph') blocks.push({ keyword: 'subgraph', offset: i });
+      else if (t === 'end') {
+        if (!blocks.pop()) problems.push({ offset: i, message: '"end" without an open "subgraph"' });
+      } else if (!/^(?:classDef|class|style|linkStyle|click|direction)\b/.test(word)) {
+        // Edge labels (`-->|text|`, `-- text -->`) and node text are not edges.
+        const bare = unquoted.replace(/\|[^|]*\|/g, ' ').replace(/\[[^\]]*\]|\([^)]*\)|\{[^}]*\}/g, 'N').replace(/;\s*$/, '').trim();
+        if (FLOW_EDGE.test(bare)) {
+          const parts = bare.split(new RegExp(FLOW_EDGE.source, 'g'));
+          if (parts.some((p) => !p.trim())) problems.push({ offset: i, message: 'edge without a node on both sides' });
+        }
+      }
+    } else if (type === 'stateDiagram' || type === 'stateDiagram-v2') {
+      const bare = unquoted.split(':')[0] ?? '';
+      if (/-->/.test(bare) && bare.split('-->').some((p) => !p.trim())) problems.push({ offset: i, message: 'transition without a state on both sides' });
+    } else if (type === 'sequenceDiagram') {
+      if (SEQ_BLOCKS.test(word)) blocks.push({ keyword: word, offset: i });
+      else if (t === 'end') {
+        if (!blocks.pop()) problems.push({ offset: i, message: '"end" without an open block' });
+      } else if (SEQ_BRANCHES.test(word)) {
+        if (!blocks.length) problems.push({ offset: i, message: `"${word}" outside a block` });
+      } else if (!/^(?:participant|actor|note|Note|activate|deactivate|autonumber|title|create|destroy|links?|accTitle|accDescr)\b/.test(word)) {
+        const head = t.split(':')[0] ?? '';
+        const m = SEQ_MESSAGE.exec(head);
+        if (m) {
+          if (!m[1]?.trim() || !m[5]?.trim()) problems.push({ offset: i, message: 'message without a sender and a receiver' });
+          else if (!t.includes(':')) problems.push({ offset: i, message: 'message without ":" text' });
+        }
+      }
+    }
+  };
   body.forEach((raw, i) => {
     const t = raw.trim();
     if (!type) {
@@ -119,7 +167,19 @@ export function checkMermaid(body) {
     if (!t || t.startsWith('%%')) return;
     if ((t.match(/"/g) ?? []).length % 2) problems.push({ offset: i, message: 'unbalanced double quote' });
     if (type === 'erDiagram') return;
-    const unquoted = t.replace(/"[^"]*"/g, '""');
+    if (type === 'stateDiagram' || type === 'stateDiagram-v2') {
+      // Composite states open with `state X {` and close with a lone `}`.
+      if (/^state\b.*\{$/.test(t)) {
+        blocks.push({ keyword: 'state {', offset: i });
+        return;
+      }
+      if (t === '}') {
+        if (!blocks.pop()) problems.push({ offset: i, message: 'unbalanced "}"' });
+        return;
+      }
+    }
+    let unquoted = t.replace(/"[^"]*"/g, '""');
+    if (type === 'sequenceDiagram') unquoted = unquoted.replace(/(-{1,2})\)/g, '$1>'); // async arrow `-)` is not a bracket
     /** @type {string[]} */
     const stack = [];
     for (const c of unquoted) {
@@ -132,7 +192,9 @@ export function checkMermaid(body) {
       }
     }
     if (stack.length) problems.push({ offset: i, message: `unclosed "${stack[stack.length - 1]}"` });
+    structure(t, unquoted, i);
   });
+  for (const open of blocks) problems.push({ offset: open.offset, message: `"${open.keyword}" block has no matching "end"` });
   if (!type) problems.push({ offset: 0, message: 'empty Mermaid block' });
   return problems;
 }

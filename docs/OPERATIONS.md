@@ -71,7 +71,7 @@ There is **no full backup/restore** of extension state. Proposed requirements fo
 4. On success the new generation is active and the old one archived. **Resume** the loop: a held "Next" or receipts message goes to the new coordinator once. A message already sent to the old conversation is marked failed; use **Ask coordinator again** if it should go to the new one.
 5. **Cancel rollover** at any point keeps the old coordinator. A reply naming another project, three bad replies or a concurrent registry change also roll back.
 
-When the ChatGPT page reports a full conversation, a linked loop waits for you and the card shows the proposal; it never starts a rollover by itself. The operations panel still shows generation 1; the rollover card shows the active generation.
+When the ChatGPT page reports a full conversation, a linked loop waits for you and the card shows the proposal; it never starts a rollover by itself. The operations panel and the rollover card both show the active generation. Unlinking is refused while a rollover is in progress.
 
 **Unlinked loops** use the manual procedure with existing controls:
 
