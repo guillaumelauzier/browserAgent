@@ -221,6 +221,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** model calls for these forms (→ 0).
 - **Security:** dispatch path unchanged. Sensitive fields are refused by the controller.
 - **Size:** M.
+- **Result:** `src/agent/nativeRoute.ts` (pure `decideNativeRoute` / `nativeRouteFor`: instruction + snapshot → route and action, or null) and one orchestrator hook (`nativeRoutes` option, on in production). Model calls per single-action task 4 → 0 for `click_named`, `type_named`, `navigate` and `scroll`, and 1 → 0 for `find_text` (`bench:inference`, "native route: …" rows against the same task with native routes off). A target that is not exactly one visible, enabled, non-sensitive element by name, a stated prohibition, a blocked or manual-only navigation, or a page larger than one read falls back to the model with a fixed rationale (`TaskRecord.complexity.native`). Supervised plan approval and assisted per-action approvals are asserted equal to the model path's in the `bench:inference` security block. Synthetic, Linux container, modelled latency; not live-certified.
 
 ### PERF-14 — Provider-aware M6 concurrency
 - **Goal:** a per-origin cap in `SessionGate`. A local origin gets `OLLAMA_NUM_PARALLEL` (default 1).

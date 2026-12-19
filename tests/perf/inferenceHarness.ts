@@ -349,6 +349,8 @@ export interface RunOptions {
   runtimeContext?: number;
   /** PERF-24: summary from the verified log (on in production, extension/background/index.ts). Default true. */
   summaryFromLog?: boolean;
+  /** PERF-13: native routes for single-action forms (on in production, extension/background/index.ts). Default true. */
+  nativeRoutes?: boolean;
   settings?: (s: Settings) => void;
   /** Approve (true) or reject (false) every approval the controller asks for. */
   approve?: boolean;
@@ -360,10 +362,11 @@ export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
   const settings = mergeSettings(DEFAULT_SETTINGS, { privacy: { allowExternalModelText: true }, executionMode: 'supervised' });
   o.settings?.(settings);
   const approvals = new ApprovalManager();
-  const env = { approvalsAsked: 0 };
+  const env = { approvalsAsked: 0, approvalRequests: [] as { summary: string; reasons: string[]; action: unknown; target?: unknown }[] };
   approvals.onChange((e) => {
     if (e.type === 'requested') {
       env.approvalsAsked++;
+      env.approvalRequests.push({ summary: e.approval.summary, reasons: e.approval.reasons, action: e.approval.action, ...(e.approval.target && { target: e.approval.target }) });
       queueMicrotask(() => approvals.resolve(e.approval.id, o.approve ?? true));
     }
   });
@@ -389,6 +392,7 @@ export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
     sleep: async () => undefined,
     ...(o.runtimeContext && { runtimeContext: async () => o.runtimeContext }),
     summaryFromLog: o.summaryFromLog ?? true,
+    nativeRoutes: o.nativeRoutes ?? true,
   });
   return { orch, model, audit, actions, env, settings };
 }
@@ -411,7 +415,7 @@ export async function runTask(o: RunOptions) {
   const started = o.prepared ? await e.orch.startPrepared(o.prepared) : await e.orch.start({ instruction: o.instruction, tabId: 1 });
   const task = await drive(e.orch, started);
   const heapDeltaMB = (process.memoryUsage().heapUsed - heap0) / 1_048_576;
-  return { task, calls: e.model.calls, actions: e.actions, ops: o.site.ops, audit: e.audit.entries, approvalsAsked: e.env.approvalsAsked, content: o.site.content, heapDeltaMB, orch: e.orch };
+  return { task, calls: e.model.calls, actions: e.actions, ops: o.site.ops, audit: e.audit.entries, approvalsAsked: e.env.approvalsAsked, approvalRequests: e.env.approvalRequests, content: o.site.content, heapDeltaMB, orch: e.orch, settings: e.settings };
 }
 
 /* ------------------------------------------------------------------ */

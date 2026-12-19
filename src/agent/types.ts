@@ -229,6 +229,11 @@ export type PlanStep =
       idempotent?: boolean;
       /** A read-only action carried out directly, without a model decision (deterministic fast path, #144). */
       direct?: BrowserAction;
+      /**
+       * A native route (#174 PERF-13): one rule-parsed action with a name target, resolved on the page when the step
+       * runs and dispatched through the same checks as a model-chosen action; an ambiguous target falls back to the model.
+       */
+      native?: import('./complexity').NativeRoute;
     })
   | (StepBase & { kind: 'condition'; when: string; then: PlanStep[]; else?: PlanStep[] })
   | (StepBase & { kind: 'loop'; over: string; as: string; body: PlanStep[] })

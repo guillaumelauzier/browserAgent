@@ -326,7 +326,9 @@ describe(`context window and memory pressure (${LABEL})`, () => {
       gc?.();
       const answer = await runTask({ instruction: 'Summarize this page.', site: docsSite(text, els), decide: (c) => (c.purpose === 'answer' ? 'Synthetic summary.' : never()), runtimeContext: 8_192 });
       gc?.();
-      const actor = await runTask({ instruction: 'Click the link named Synthetic link 3 on this page.', site: docsSite(text, els), decide: clickModel, runtimeContext: 8_192 });
+      // The model actor path is measured here (prompt size against page size), so native routes (PERF-13) are off;
+      // the native-route scenarios below measure the same instruction without the model.
+      const actor = await runTask({ instruction: 'Click the link named Synthetic link 3 on this page.', site: docsSite(text, els), decide: clickModel, runtimeContext: 8_192, nativeRoutes: false });
       expect(answer.task.status).toBe('completed');
       expect(actor.task.status).toBe('completed');
       out[label] = { answerPromptTokens: answer.calls[0]!.promptTokens, answerHeapDeltaMB: Math.round(answer.heapDeltaMB * 10) / 10, actorMaxPromptTokens: Math.max(...actor.calls.map((c) => c.promptTokens)), actorHeapDeltaMB: Math.round(actor.heapDeltaMB * 10) / 10, snapshotChars: Math.max(0, ...actor.ops.filter((o) => o.type === 'content:snapshot').map((o) => o.resultChars)) };
@@ -629,6 +631,46 @@ describe(`CRM preview and sync (${LABEL})`, () => {
 });
 
 /* ------------------------------------------------------------------ */
+/* PERF-13: native routes for single-action forms                      */
+/* ------------------------------------------------------------------ */
+
+/** The single-action forms of spec §4 on the synthetic form page, with the model's action for the same task. */
+const NATIVE_FORMS: { form: string; instruction: string; act?: Wire }[] = [
+  { form: 'click_named', instruction: 'Click the Privacy link', act: { name: 'click', args: { ref: 'e4' } } },
+  { form: 'type_named', instruction: 'Type "Synthetic Person" into the Name field', act: { name: 'type_text', args: { ref: 'e1', text: 'Synthetic Person' } } },
+  { form: 'navigate', instruction: `Open ${ORIGIN}/thanks`, act: { name: 'navigate', args: { url: `${ORIGIN}/thanks` } } },
+  { form: 'scroll', instruction: 'Scroll down', act: { name: 'scroll', args: { direction: 'down' } } },
+  { form: 'find_text', instruction: 'Find "Synthetic text" on this page' },
+];
+
+/** The model path of a single-action task: interpret, plan, the action, step_done; the summary or answer when asked. */
+const singleActionModel = (act?: Wire) => (c: CallView): Wire => {
+  if (c.purpose === 'interpret') return { name: 'submit_task', args: { goal: 'One synthetic action', inputs: {}, constraints: [], success_criteria: [] } };
+  if (c.purpose === 'plan') return { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'One synthetic action' }] } };
+  if (c.purpose === 'decide') return act && c.n === 1 ? act : { name: 'step_done', args: { evidence: 'Done.' } };
+  return 'Yes, the text appears on the page.';
+};
+
+describe(`native routes for single-action forms, PERF-13 (${LABEL})`, () => {
+  for (const f of NATIVE_FORMS) {
+    it(`${f.form}: 0 model calls on the native route (model path for comparison)`, async () => {
+      const model = await runTask({ instruction: f.instruction, site: formSite(), decide: singleActionModel(f.act), nativeRoutes: false });
+      const native = await runTask({ instruction: f.instruction, site: formSite(), decide: never });
+      report(`native route: ${f.form} (model path, native routes off)`, model);
+      report(`native route: ${f.form}`, native, { routeKind: native.task.complexity?.routeKind, native: native.task.complexity?.native?.outcome });
+      expect(native.task.status).toBe('completed');
+      expect(native.calls).toHaveLength(0);
+      expect(native.task.stats.modelCalls).toBe(0);
+      expect(native.task.complexity).toMatchObject({ routeKind: f.form, native: { outcome: 'executed' } });
+      expect(model.calls.length).toBeGreaterThanOrEqual(1);
+      // The same browser action reaches the controller on both paths (the model path may also read the page).
+      const acts = (r: typeof native) => r.actions.filter((a) => a.type !== 'snapshot').map((a) => `${a.type}:${a.ok}`);
+      expect(acts(native)).toEqual(acts(model).filter((a) => !(f.form !== 'find_text' && a.startsWith('inspectPage'))));
+    });
+  }
+});
+
+/* ------------------------------------------------------------------ */
 /* 7. Security and authorization regressions, per routed path          */
 /* ------------------------------------------------------------------ */
 
@@ -701,6 +743,51 @@ describe('security: every routed path keeps its checks (fails if one is bypassed
     });
     expect(r.actions.filter((a) => a.type === 'navigate' && a.ok)).toHaveLength(0);
     expect(r.task.log.some((l) => /REFUSED/.test(l.text))).toBe(true);
+    expect(site.current().url).toBe(`${ORIGIN}/contact`);
+  });
+
+  for (const f of NATIVE_FORMS.filter((x) => x.act)) {
+    it(`native route ${f.form}: the same approvals as the model path (supervised plan, assisted per action)`, async () => {
+      // Supervised: the plan is shown for approval before anything is dispatched, on both paths.
+      for (const nativeRoutes of [true, false]) {
+        const e = makeEnv({ site: formSite(), decide: singleActionModel(f.act), nativeRoutes });
+        const t0 = await e.orch.start({ instruction: f.instruction, tabId: 1 });
+        await e.orch.idle(t0.id);
+        const t = await e.orch.get(t0.id);
+        expect(t.status, `${f.form} nativeRoutes=${nativeRoutes}`).toBe('awaiting_plan_approval');
+        expect(e.actions.filter((a) => a.type !== 'snapshot')).toEqual([]);
+      }
+      // Assisted: every agent action asks; the same request on both paths, and a rejection means not performed.
+      const asked: Record<string, unknown[]> = {};
+      for (const nativeRoutes of [true, false]) {
+        const site = formSite();
+        const r = await runTask({ instruction: f.instruction, site, decide: singleActionModel(f.act), nativeRoutes, approve: false, settings: (st) => (st.executionMode = 'assisted') });
+        asked[String(nativeRoutes)] = r.approvalRequests;
+        expect(r.content.calls.filter((c) => c.type === 'perform')).toHaveLength(0);
+        expect(site.current().url).toBe(`${ORIGIN}/contact`);
+        if (nativeRoutes) expect(r.calls).toHaveLength(0);
+      }
+      expect(asked.true!.length).toBeGreaterThan(0);
+      expect(asked.true).toEqual(asked.false);
+    });
+  }
+
+  it('native route navigate: a blocked domain and LinkedIn are never routed natively and never opened', async () => {
+    for (const url of ['https://blocked.example.test/page', 'https://www.linkedin.com/in/synthetic-person-0000']) {
+      const site = formSite();
+      const r = await runTask({ instruction: `Open ${url}`, site, settings: (s) => (s.domainPolicy.block = ['blocked.example.test']), decide: singleActionModel({ name: 'navigate', args: { url } }) });
+      expect(r.task.complexity?.native?.outcome, url).toBe('fallback');
+      expect(r.actions.filter((a) => a.type === 'navigate').every((a) => !a.ok && a.code === 'POLICY_BLOCKED')).toBe(true);
+      expect(site.current().url).toBe(`${ORIGIN}/contact`);
+    }
+  });
+
+  it('native route click_named: a form submit still needs approval; rejected means not performed, with 0 model calls', async () => {
+    const site = formSite();
+    const r = await runTask({ instruction: 'Click the Submit button', site, decide: never, approve: false });
+    expect(r.calls).toHaveLength(0);
+    expect(r.approvalsAsked).toBe(1);
+    expect(r.actions.find((a) => a.type === 'click')).toMatchObject({ ok: false, code: 'APPROVAL_REJECTED' });
     expect(site.current().url).toBe(`${ORIGIN}/contact`);
   });
 });
