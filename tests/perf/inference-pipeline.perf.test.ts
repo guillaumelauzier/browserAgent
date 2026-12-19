@@ -15,6 +15,7 @@
  * outcomes), never timings.
  */
 import { writeFileSync } from 'node:fs';
+import { estimateTokens } from '../../src/agent/context/compress';
 import { readFileSync as readFixture, readdirSync as listFixtures } from 'node:fs';
 import { classifyByRules, decidedByRules, type TaskClass } from '../../src/agent/complexity';
 import { decideScope } from '../../src/agent/scope';
@@ -189,6 +190,34 @@ function report(scenario: string, r: { calls: CallRecord[]; ops: { type: string;
   return row;
 }
 
+/**
+ * PERF-06: decisions after the first in a step. Their system prompt, tool
+ * block and task header (everything before CURRENT PAGE) must be
+ * byte-identical to the decision before, so a warm prefix cache keeps it.
+ */
+function withinStep(calls: readonly CallRecord[]) {
+  let pairs = 0;
+  let identicalHeaders = 0;
+  let reuse = 0;
+  let prompt = 0;
+  calls.forEach((c, i) => {
+    const prev = calls[i - 1];
+    if (!prev || c.purpose !== 'decide' || prev.purpose !== 'decide' || step(c.canonical) !== step(prev.canonical)) return;
+    pairs++;
+    const cut = c.canonical.indexOf('CURRENT PAGE:');
+    if (cut > 0 && prev.canonical.slice(0, cut) === c.canonical.slice(0, cut) && c.prefixReuseTokens >= estimateTokens(c.canonical.slice(0, cut))) identicalHeaders++;
+    reuse += c.prefixReuseTokens;
+    prompt += c.promptTokens;
+  });
+  return { pairs, identicalHeaders, reuseShare: prompt ? Math.round((reuse / prompt) * 1000) / 1000 : 0 };
+}
+
+/** Mean decision prompt (tokens): what PERF-05 bounds. */
+const meanDecisionPrompt = (calls: readonly CallRecord[]) => {
+  const d = calls.filter((c) => c.purpose === 'decide');
+  return Math.round(d.reduce((s, c) => s + c.promptTokens, 0) / d.length);
+};
+
 /* ------------------------------------------------------------------ */
 /* 1. Deterministic page reads                                         */
 /* ------------------------------------------------------------------ */
@@ -225,8 +254,9 @@ describe(`deterministic page reads (${LABEL})`, () => {
 describe(`interactions and workflows (${LABEL})`, () => {
   it('simple interaction: type two fields and submit a synthetic form', async () => {
     const r = await runTask({ instruction: 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.', site: formSite(), decide: formModel });
+    const ws = withinStep(r.calls);
     const summaryCalls = r.calls.filter((c) => c.purpose === 'summary').length;
-    report('simple interaction (form)', r, { approvalsAsked: r.approvalsAsked, summaryCalls, summarySource: r.task.summarySource ?? 'model' });
+    const row = report('simple interaction (form)', r, { approvalsAsked: r.approvalsAsked, meanDecisionPromptTokens: meanDecisionPrompt(r.calls), withinStepDecisions: ws, summaryCalls, summarySource: r.task.summarySource ?? 'model' });
     expect(r.task.status).toBe('completed');
     expect(r.actions.filter((a) => a.ok && a.type !== 'snapshot').map((a) => a.type)).toEqual(['type', 'type', 'click']);
     // interpret + plan + 3 acting decisions + step_done; every step is verified, so the summary comes from the log (PERF-24).
@@ -234,12 +264,26 @@ describe(`interactions and workflows (${LABEL})`, () => {
     expect(summaryCalls).toBe(0);
     expect(r.task.summarySource).toBe('log');
     expect(r.task.summary).toMatch(/Click button "Submit" \(verified\)/);
+    // PERF-05: the step offers its tools only (baseline 19 tools, 3 570 tokens per decision).
+    expect(meanDecisionPrompt(r.calls)).toBeLessThanOrEqual(2_100);
+    expect(Math.max(...r.calls.filter((c) => c.purpose === 'decide').map((c) => c.tools.length))).toBeLessThanOrEqual(8);
+    // PERF-06: consecutive decisions of the step share a byte-identical system prompt, tool block and header.
+    expect(ws.pairs).toBe(3);
+    expect(ws.identicalHeaders).toBe(ws.pairs);
+    expect(ws.reuseShare).toBeGreaterThanOrEqual(0.85);
+    // Prompt tokens a warm prefix cache must still evaluate per task (baseline 6 182).
+    expect(Math.round(row.promptTokens * (1 - row.prefixReuseShare))).toBeLessThanOrEqual(5_000);
   });
 
   it('complex workflow: search, open a result, read and remember a price, condition', async () => {
     const r = await runTask({ instruction: 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.', site: shopSite(), decide: shopModel });
-    const row = report('complex workflow (shop)', r);
+    const ws = withinStep(r.calls);
+    const row = report('complex workflow (shop)', r, { meanDecisionPromptTokens: meanDecisionPrompt(r.calls), withinStepDecisions: ws });
     expect(r.task.status).toBe('completed');
+    // PERF-05 (baseline 3 646 tokens per decision) and PERF-06 (header kept between decisions of a step).
+    expect(meanDecisionPrompt(r.calls)).toBeLessThanOrEqual(2_200);
+    expect(ws.identicalHeaders).toBe(ws.pairs);
+    expect(ws.pairs).toBeGreaterThan(0);
     expect(row.modelCalls).toBe(r.calls.length);
     expect(r.calls.filter((c) => c.purpose === 'interpret')).toHaveLength(1);
     expect(r.calls.filter((c) => c.purpose === 'plan')).toHaveLength(1);
@@ -287,7 +331,9 @@ describe(`interactions and workflows (${LABEL})`, () => {
       sequences.push(e.model.calls.slice(before).map((c) => c.answer).join('>'));
     }
     const identical = new Set(sequences).size === 1;
-    report('table job (3 rows, template)', { calls: e.model.calls, ops: site.ops }, { templateCalls: tpl.modelCalls, callsPerRow: perRow, rowsWithIdenticalToolSequence: identical ? 3 : 0, compilableToDeterministicPlan: identical });
+    report('table job (3 rows, template)', { calls: e.model.calls, ops: site.ops }, { templateCalls: tpl.modelCalls, callsPerRow: perRow, rowsWithIdenticalToolSequence: identical ? 3 : 0, compilableToDeterministicPlan: identical, meanDecisionPromptTokens: meanDecisionPrompt(e.model.calls) });
+    // PERF-05 (baseline 3 498 tokens per decision).
+    expect(meanDecisionPrompt(e.model.calls)).toBeLessThanOrEqual(2_100);
     expect(tpl.modelCalls).toBe(2);
     expect(identical).toBe(true);
   });

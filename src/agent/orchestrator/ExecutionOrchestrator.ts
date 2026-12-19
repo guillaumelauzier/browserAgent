@@ -18,7 +18,7 @@ import { PAGE_ANSWER_SYSTEM, SUMMARY_SYSTEM } from '../prompts';
 import { summaryFromVerifiedLog } from './logSummary';
 import { requestText } from '../llm';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, renderContext, sanitizeUntrusted } from '../context/ContextManager';
-import { READ_ONLY_ACTION_TYPES, isIdempotent } from '../tools/browserTools';
+import { READ_ONLY_ACTION_TYPES, isIdempotent, stepNeeds } from '../tools/browserTools';
 import { compactReadOnlyPlan, formatFastPathAnswer, isReadOnlyPageInstruction, renderInspection } from '../readOnly';
 import { decideScope, hostOf, isReadScope, sameDocument } from '../scope';
 import { classifyByRules, taskComplexity } from '../complexity';
@@ -855,6 +855,9 @@ export class ExecutionOrchestrator {
 
       const ctx = await this.buildContext(task, description, kind, notes.slice(-4), lastExtract);
       if (readOnly) ctx.readOnly = true;
+      // PERF-05: an allow-list in code from the step text; unknown needs keep every tool. Read-only and condition steps keep their own sets.
+      const needs = kind === 'act' && !readOnly ? stepNeeds(description) : undefined;
+      if (needs) ctx.toolNeeds = needs;
       const elements = ctx.page?.elements;
       lookup = elements ? (ref) => elements.find((e) => e.ref === ref) : undefined;
       if (vision) ctx.vision = looks < MAX_LOOKS_PER_STEP;
@@ -884,7 +887,7 @@ export class ExecutionOrchestrator {
         pendingLook = undefined; // one decision only
       }
       rt.h.purpose = { kind: 'model', label: `choosing decision ${decisions} for step ${key}`, stepKey: key };
-      let decision = await rt.selector.decide(ctx, rt.h.abort.signal, rt.onCall);
+      let decision = await rt.selector.decide(ctx, rt.h.abort.signal, rt.onCall, (tool) => this.addLog(task, 'thought', `Tool ${tool} refused: it was not offered for this step (not run). Asked again with every tool.`, key));
       this.checkSignals(task, rt.h);
       // Refs resolved by code (a point or text click) come from a fresh lookup; refs the model wrote must be on the current page.
       const modelRefs = decision.kind === 'action';
