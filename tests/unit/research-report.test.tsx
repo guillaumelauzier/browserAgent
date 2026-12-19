@@ -58,7 +58,7 @@ describe('research report', () => {
   it('collects platform citations and links from research answers only', () => {
     const s = collectSources(detail());
     expect(s.map((x) => x.url)).toEqual(['https://cite.example/1', 'https://a.example/x']);
-    expect(s[0]).toEqual({ url: 'https://cite.example/1', citedBy: ['Gemini'], fromPlatform: true });
+    expect(s[0]).toEqual({ url: 'https://cite.example/1', evidenceId: expect.stringMatching(/^src-[0-9a-f]{16}$/), citedBy: ['Gemini'], fromPlatform: true, state: 'unverified' });
     expect(s[1]?.fromPlatform).toBe(false);
   });
 

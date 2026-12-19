@@ -7,6 +7,7 @@ import { ApprovalPanel } from './ApprovalPanel';
 import { AssignmentCard } from './AssignmentCard';
 import { Markdown } from '../Markdown';
 import { PublishPanel } from './PublishPanel';
+import { SourcesPanel } from './SourcesPanel';
 import { PROJECT_LABEL, PROJECT_TONE, download, errText, fileName } from './labels';
 
 function Budget({ view, onError }: { view: ResearchProjectView; onError: (m: string) => void }) {
@@ -58,7 +59,7 @@ function Budget({ view, onError }: { view: ResearchProjectView; onError: (m: str
 
 /** A research project: status, controls, budget, every round, and the report. */
 export function ProjectView({ id, onDeleted }: { id: string; onDeleted: () => void }) {
-  const { researchRev } = useBackground();
+  const { researchRev, refreshResearch } = useBackground();
   const [view, setView] = useState<ResearchProjectView | null>(null);
   const [sessions, setSessions] = useState<ResearchSessionView[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -79,6 +80,7 @@ export function ProjectView({ id, onDeleted }: { id: string; onDeleted: () => vo
   const byId = new Map(sessions.map((s) => [s.id, s]));
   const answers = new Map(responses.map((r) => [r.id, r]));
   const driven = p.status === 'running' || p.status === 'awaiting_user';
+  const finished = p.status === 'completed' || p.status === 'stopped' || p.status === 'failed';
   const currentRun = runs.find((r) => r.id === p.currentRunId);
 
   const act = async (fn: () => Promise<unknown>) => {
@@ -107,7 +109,12 @@ export function ProjectView({ id, onDeleted }: { id: string; onDeleted: () => vo
     <>
       <Card
         title={p.title}
-        actions={<Badge tone={PROJECT_TONE[p.status]}>{PROJECT_LABEL[p.status]}</Badge>}
+        actions={
+          <>
+            {p.archivedAt && <Badge>Archived</Badge>}
+            <Badge tone={PROJECT_TONE[p.status]}>{PROJECT_LABEL[p.status]}</Badge>
+          </>
+        }
       >
         <div data-testid="research-project">
           <details>
@@ -159,6 +166,21 @@ export function ProjectView({ id, onDeleted }: { id: string; onDeleted: () => vo
                 Download research log
               </Button>
             )}
+            {finished && (
+              <Button
+                size="sm"
+                variant="ghost"
+                disabled={busy}
+                onClick={() =>
+                  void act(async () => {
+                    await request({ type: 'researchProjectArchive', id: p.id, archived: !p.archivedAt });
+                    refreshResearch();
+                  })
+                }
+              >
+                {p.archivedAt ? 'Unarchive' : 'Archive'}
+              </Button>
+            )}
             {!driven && (
               <Button
                 size="sm"
@@ -201,6 +223,8 @@ export function ProjectView({ id, onDeleted }: { id: string; onDeleted: () => vo
           <PublishPanel artifact={a} />
         </Card>
       ))}
+
+      {hasAnswers && <SourcesPanel projectId={p.id} rev={researchRev + responses.length} />}
 
       {[...runs].reverse().map((r) => {
         const mine = assignments.filter((a) => a.runId === r.id);
