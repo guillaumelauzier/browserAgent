@@ -3,6 +3,8 @@ import type { ModelProviderConfig, ProviderConfigView } from '../types';
 import { normalizeNavigableUrl } from '../../shared/util/url';
 import { AgentError } from '../../shared/types/results';
 import { checkEndpoint, readStoredCredential, type BoundCredential } from '../../security/credentials';
+import { detectLocalProvider } from './localProviders';
+import { localOnlyRefusal } from './ProviderHealth';
 
 const CONFIG_KEY = 'provider.config';
 const KEY_KEY = 'provider.apiKey';
@@ -72,6 +74,9 @@ export class ProviderStore {
       next.baseUrl = checked.url;
     }
     next.model = next.model.trim();
+    if (next.localOnly && next.baseUrl && !detectLocalProvider(next.baseUrl)) throw new AgentError('INVALID_ACTION', localOnlyRefusal(next.baseUrl));
+    if (next.reasoning !== undefined && next.reasoning !== 'default' && next.reasoning !== 'off') next.reasoning = 'default';
+    if (next.localOnly !== undefined) next.localOnly = next.localOnly === true;
     next.timeoutMs = Math.min(300_000, Math.max(5_000, next.timeoutMs || DEFAULT_PROVIDER_CONFIG.timeoutMs));
     const origin = originOf(next.baseUrl);
     const items: Record<string, unknown> = { [CONFIG_KEY]: next };

@@ -5,6 +5,8 @@ import type { RiskLevel } from '../../security/policy/types';
 import type { ProviderConfigView, TaskRecord } from '../../agent/types';
 import type { ProviderConfigPatch } from '../../agent/providers/ProviderStore';
 import type { ProviderTestResult } from '../../agent/providers/providerFactory';
+import type { ProviderStatusView } from '../../agent/providers/ProviderHealth';
+import type { LocalModelList } from '../../agent/providers/localProviders';
 import type { GoogleAuthStatus } from '../../integrations/google-sheets/GoogleAuth';
 import type { DriveFile, SpreadsheetInfo } from '../../integrations/google-sheets/SheetsClient';
 import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/types';
@@ -76,6 +78,8 @@ export type UiRequest =
   | { type: 'getProvider' }
   | { type: 'updateProvider'; patch: ProviderConfigPatch }
   | { type: 'testProvider' }
+  | { type: 'providerStatus'; force?: boolean }
+  | { type: 'listLocalModels'; baseUrl: string }
   | { type: 'googleStatus' }
   | { type: 'googleSetClientId'; clientId: string }
   | { type: 'googleConnect'; browse?: boolean }
@@ -245,6 +249,8 @@ export interface UiResponseMap extends MemoryResponseMap {
   getProvider: ProviderConfigView;
   updateProvider: ProviderConfigView;
   testProvider: ProviderTestResult;
+  providerStatus: ProviderStatusView;
+  listLocalModels: LocalModelList;
   googleStatus: GoogleAuthStatus;
   googleSetClientId: GoogleAuthStatus;
   googleConnect: GoogleAuthStatus;

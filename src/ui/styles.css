@@ -375,3 +375,4 @@ details > summary { cursor: pointer; }
 .wf-readonly { margin: 0; padding: 6px; background: var(--surface-2); border: 1px dashed var(--border-strong); border-radius: var(--radius-sm); white-space: pre-wrap; }
 .wf-item-controls { gap: 2px; }
 .wf-field-problems { margin: 0; padding-left: 16px; }
+.provider-status { display: grid; gap: 4px; margin-bottom: 8px; }

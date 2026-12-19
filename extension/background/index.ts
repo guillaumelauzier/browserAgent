@@ -24,6 +24,7 @@ import { ExecutionOrchestrator } from '../../src/agent/orchestrator/ExecutionOrc
 import { IndexedDbTaskRepository } from '../../src/agent/orchestrator/TaskRepository';
 import { ProviderStore } from '../../src/agent/providers/ProviderStore';
 import { createProvider } from '../../src/agent/providers/providerFactory';
+import { ProviderHealth } from '../../src/agent/providers/ProviderHealth';
 import { OpenAICompatibleProvider } from '../../src/agent/providers/OpenAICompatibleProvider';
 import { SessionRegistry } from '../../src/research/SessionRegistry';
 import { IndexedDbResearchRepository } from '../../src/research/ResearchRepository';
@@ -139,6 +140,14 @@ const controller = new BrowserController({
 });
 
 const providers = new ProviderStore(chromeLocalArea());
+/** This extension's origin, named in the OLLAMA_ORIGINS advice for local servers. */
+const extensionOrigin = `chrome-extension://${chrome.runtime.id}`;
+/** Local model server status, pre-task checks and installed-model discovery (never a prompt). */
+const providerHealth = new ProviderHealth({
+  getConfig: () => providers.getConfig(),
+  extensionOrigin,
+  hostAccess: (origin) => chrome.permissions.contains({ origins: [`${new URL(origin).protocol}//${new URL(origin).hostname}/*`] }),
+});
 // Project memory (M9, #10): its own database; used by tasks only when the user turns memory on.
 let memoryDbPromise: Promise<IDBDatabase> | null = null;
 const memoryStore = new MemoryStore({
@@ -167,7 +176,8 @@ const ocrLocator = new OcrLocator({
 const orchestrator = new ExecutionOrchestrator({
   repo: new IndexedDbTaskRepository(getDb),
   executeAction: (action, opts) => controller.executeAction(action, { initiator: 'agent', ...opts }),
-  getProvider: () => createProvider(providers),
+  getProvider: () => createProvider(providers, { extensionOrigin }),
+  preflight: (opts) => providerHealth.preflight(opts),
   describeProvider: async () => {
     const c = await providers.getConfig();
     return { baseUrl: c.baseUrl, model: c.model };
@@ -439,7 +449,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
   return true;
 });
 
