@@ -296,6 +296,8 @@ describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
     expect(ws.identicalHeaders).toBe(ws.pairs);
     expect(ws.pairs).toBeGreaterThan(0);
     expect(row.modelCalls).toBe(r.calls.length);
+    // PERF-03: Balanced (the default profile) reasons only on escalation; none here (baseline 2 400 reasoning tokens).
+    expect(row.reasoningTokens).toBeLessThanOrEqual(600);
     expect(r.calls.filter((c) => c.purpose === 'interpret')).toHaveLength(1);
     expect(r.calls.filter((c) => c.purpose === 'plan')).toHaveLength(1);
     expect(r.calls.filter((c) => c.purpose === 'condition')).toHaveLength(1);
@@ -306,22 +308,70 @@ describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
     extra.complexDecisionCalls = r.calls.filter((c) => c.purpose === 'decide').length;
   });
 
-  it('reasoning on vs off: the same workflow with reasoning auto, default (always on) and off', async () => {
+  it('reasoning on vs off: the same workflow with reasoning auto per profile (PERF-03), default (always on) and off', async () => {
+    const SHOP = 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.';
     const out: Record<string, unknown> = {};
-    for (const reasoning of ['auto', 'default', 'off'] as const) {
-      const r = await runTask({ instruction: 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.', site: shopSite(), decide: shopModel, reasoning });
+    const variants = [
+      { name: 'auto, fast', reasoning: 'auto', profile: 'fast' },
+      { name: 'auto, balanced', reasoning: 'auto', profile: 'balanced' },
+      { name: 'auto, advanced', reasoning: 'auto', profile: 'advanced' },
+      { name: 'default', reasoning: 'default', profile: 'balanced' },
+      { name: 'off', reasoning: 'off', profile: 'balanced' },
+    ] as const;
+    for (const v of variants) {
+      const r = await runTask({ instruction: SHOP, site: shopSite(), decide: shopModel, reasoning: v.reasoning, settings: (s) => (s.performance = { profile: v.profile }) });
+      expect(r.task.status).toBe('completed');
       const s = summarizeCalls(r.calls);
-      out[reasoning] = { modelCalls: s.modelCalls, reasoningCalls: s.reasoningCalls, reasoningTokens: s.reasoningTokens, 'qwen3:8b warm': modelTime(r.calls, 'qwen3:8b'), 'qwen3:1.7b warm': modelTime(r.calls, 'qwen3:1.7b') };
-      if (reasoning === 'off') expect(s.reasoningCalls).toBe(0);
-      if (reasoning === 'default') expect(s.reasoningCalls).toBe(s.modelCalls);
-      if (reasoning === 'auto') {
-        // auto: planning and answers without reasoning, decisions with it (requestPolicy.reasoningFor).
-        expect(r.calls.filter((c) => c.purpose === 'interpret' || c.purpose === 'plan').every((c) => !c.reasoning)).toBe(true);
-        expect(r.calls.filter((c) => c.purpose === 'decide').every((c) => c.reasoning)).toBe(true);
+      out[v.name] = { modelCalls: s.modelCalls, reasoningCalls: s.reasoningCalls, reasoningTokens: s.reasoningTokens, 'qwen3:8b warm': modelTime(r.calls, 'qwen3:8b'), 'qwen3:1.7b warm': modelTime(r.calls, 'qwen3:1.7b') };
+      const on = (p: string[]) => r.calls.filter((c) => p.includes(c.purpose));
+      // The prompt carries no /no_think for a call that reasons, and the diagnostics record what was sent (PERF-01 gap, PERF-03).
+      const recorded = (r.task.metrics?.recent ?? []).map((c) => c.reasoning === 'on');
+      expect(recorded).toEqual(r.calls.slice(-recorded.length).map((c) => c.reasoning));
+      if (v.name === 'off') expect(s.reasoningCalls).toBe(0);
+      if (v.name === 'default') expect(s.reasoningCalls).toBe(s.modelCalls);
+      if (v.name === 'auto, fast') expect(s.reasoningCalls).toBe(0);
+      if (v.name === 'auto, balanced') {
+        // Metric (baseline 2 400 reasoning tokens with today's auto): no step failed or idled, so no decision escalated.
+        expect(s.reasoningTokens).toBeLessThanOrEqual(600);
+        expect(s.reasoningCalls).toBe(0);
+      }
+      if (v.name === 'auto, advanced') {
+        // Advanced: interpret, plan and decisions reason (budgeted); answers and summaries do not.
+        expect(on(['interpret', 'plan', 'decide', 'condition']).every((c) => c.reasoning)).toBe(true);
+        expect(on(['summary', 'answer']).every((c) => !c.reasoning)).toBe(true);
+        expect(s.reasoningCalls).toBe(s.modelCalls - on(['summary', 'answer']).length);
+        expect((r.task.metrics?.recent ?? []).filter((c) => c.reasoning === 'on').every((c) => c.reasoningBudgetChars === 6_000)).toBe(true);
       }
     }
     extra.reasoning = out;
     console.log(`BENCH ${JSON.stringify({ scenario: 'reasoning on vs off', label: LABEL, ...out })}`);
+  });
+
+  it('reasoning escalation (PERF-03): Balanced decisions reason only after 2 idle decisions in a step, stay on for that step, and reset per step', async () => {
+    // s2: two clicks on refs that are not on the page (refused before dispatch: no browser action), then the right click.
+    // The refs differ, so Live Test 04's stop on a repeated identical refusal does not end the step before the third decision.
+    // Decisions 1–2 of s2 run without reasoning; 3 and later reason (budgeted); s3 starts again without.
+    const stalling = (c: CallView): Wire => {
+      if (c.purpose === 'decide' && step(c.user) === 's2' && !onPage(c.user, '/item/a') && stalls < 2) {
+        stalls++;
+        return { name: 'click', args: { ref: stalls === 1 ? 'e99' : 'e98' } };
+      }
+      return shopModel(c);
+    };
+    let stalls = 0;
+    const r = await runTask({ instruction: 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.', site: shopSite(), decide: stalling });
+    expect(r.task.status).toBe('completed');
+    const recent = r.task.metrics?.recent ?? [];
+    const escalated = recent.filter((c) => c.reasoningEscalated);
+    const row = { scenario: 'reasoning escalation (balanced)', label: LABEL, modelCalls: r.calls.length, reasoningCalls: r.calls.filter((c) => c.reasoning).length, escalated: escalated.length };
+    console.log(`BENCH ${JSON.stringify(row)}`);
+    extra.reasoningEscalation = row;
+    expect(recent.filter((c) => /step s2/.test(c.purpose)).map((c) => c.reasoning)).toEqual(['off', 'off', 'on', 'on']);
+    expect(escalated).toHaveLength(2);
+    expect(escalated.every((c) => c.reasoning === 'on' && c.reasoningBudgetChars === 4_000 && /step s2/.test(c.purpose))).toBe(true);
+    // Every reasoning call is an escalated s2 decision: s3 starts again with reasoning off.
+    expect(r.calls.filter((c) => c.reasoning).length).toBe(escalated.length);
+    expect(recent.filter((c) => /step s3/.test(c.purpose)).every((c) => c.reasoning === 'off')).toBe(true);
   });
 
   it('table job: one template (interpret + plan once), three rows through startPrepared', async () => {
@@ -347,6 +397,8 @@ describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
     expect(meanDecisionPrompt(e.model.calls)).toBeLessThanOrEqual(2_100);
     expect(tpl.modelCalls).toBe(2);
     expect(identical).toBe(true);
+    // PERF-03: Balanced (default) sends every call of the job, template included, without reasoning (baseline 14 of 14).
+    expect(summarizeCalls(e.model.calls).reasoningCalls).toBe(0);
   });
 });
 
@@ -399,7 +451,9 @@ describe.skipIf(!!LIVE)(`context window and memory pressure (${LABEL})`, () => {
         // are pruned per step (PERF-05, #186: measured 3,915 with it merged locally). Without pruning: 5,405.
         const decides = actor.calls.filter((c) => c.purpose === 'decide');
         const big = decides.reduce((a, c) => (c.promptTokens > a.promptTokens ? c : a));
-        expect(big.promptTokens - big.toolsTokens).toBeLessThanOrEqual(3_000); // page + task text, whatever the tools (baseline 3 963)
+        // Live Test 04 adds the owner's instruction, authorization, plan markers and verified results to every decision.
+        // Main measured 2 936 here; this tree measured 3 047. The full prompt stayed under the 4 096 context.
+        expect(big.promptTokens - big.toolsTokens).toBeLessThanOrEqual(3_120); // page + task text, whatever the tools (baseline 3 963)
         expect(big.promptTokens).toBeLessThanOrEqual(big.toolsTokens <= 1_100 ? 4_096 : 5_500); // baseline 6 434
         for (const c of decides) {
           expect(c.canonical).toContain('[e3] link "Synthetic link 3"'); // the target stays listed
