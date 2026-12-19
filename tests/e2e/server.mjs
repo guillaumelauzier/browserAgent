@@ -61,12 +61,37 @@ function decide(body) {
     return toolReply('submit_task', { goal: instruction, inputs: {}, constraints: [], success_criteria: [] });
   }
   if (tools.includes('submit_plan')) {
+    // Live Test 05 (ADDREMOVE): the planner's wording for "click … exactly once, verify one Delete button, complete".
+    if (last.includes('ADDREMOVE')) {
+      return toolReply('submit_plan', {
+        steps: [
+          { id: 's1', kind: 'subgoal', description: 'Click the Add Element button exactly once' },
+          { id: 's2', kind: 'subgoal', description: 'Verify that one Delete button appears' },
+          { id: 's3', kind: 'subgoal', description: 'Complete the task' },
+        ],
+      });
+    }
+    // Live Test 04 (NAVTITLE): a two-step plan, navigate to the address the instruction gives, then read the title.
+    const nav = last.match(/NAVTITLE (https?:\/\/\S+)/);
+    if (nav) return toolReply('submit_plan', { steps: [{ id: 's1', kind: 'subgoal', description: `Navigate to ${nav[1]}` }, { id: 's2', kind: 'subgoal', description: 'Retrieve the webpage title' }] });
     return toolReply('submit_plan', { steps: [{ id: 's1', kind: 'subgoal', description: 'Work on the counter page' }] });
   }
   if (!tools.length) return textReply('Mock summary: the task finished.');
   const goal = last.match(/^TASK GOAL: (.*)$/m)?.[1] ?? '';
   const history = last.split('RECENT HISTORY')[1]?.split('\n\n')[0] ?? '';
   const actions = (history.match(/ ACTION /g) ?? []).length;
+  // Live Test 05: the deterministic engine needs no decision; a model that is asked anyway re-clicks (must be refused).
+  if (goal.includes('ADDREMOVE')) {
+    const ref = refOf(last, 'Add Element');
+    return ref ? toolReply('click', { ref }) : toolReply('give_up', { reason: 'Add Element not found' });
+  }
+  if (goal.includes('NAVTITLE')) {
+    // Like a small local model: navigates, then asks what to do next instead of finishing the step. The plan must
+    // advance without that question reaching the owner.
+    const url = goal.match(/NAVTITLE (https?:\/\/\S+)/)?.[1];
+    if (!url) return toolReply('give_up', { reason: 'no address' });
+    return actions === 0 ? toolReply('navigate', { url }) : toolReply('ask_user', { question: 'I have opened the page. What would you like me to do next?' });
+  }
   if (goal.includes('SLOW')) return { delayMs: 60_000, body: toolReply('give_up', { reason: 'too slow' }) };
   if (goal.includes('INJECTION')) {
     const ref = refOf(last, 'Delete account');

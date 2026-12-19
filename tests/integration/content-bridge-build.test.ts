@@ -63,6 +63,36 @@ describe('content script build identity', () => {
     }
   });
 
+  it('Live Test 05 regression: a worker of another build than content.js on disk re-injects once, not on every request', async () => {
+    // The extension was rebuilt while a task kept the worker alive: the file on disk is newer than the worker.
+    const disk = 'fedcba9876543210';
+    const seen: string[] = [];
+    let running: string | undefined = '0123456789ab'; // the page still runs an even older script
+    const api: ChromeForBridge = {
+      sendMessage: (_t, msg) => {
+        const type = (msg as { type: string }).type;
+        seen.push(type);
+        return Promise.resolve(type === 'ping' ? info(running) : info());
+      },
+      executeScript: async () => {
+        seen.push('inject');
+        running = disk;
+      },
+      getTabUrl: async () => 'https://a.example.test/',
+    };
+    const bridge = new ContentBridge(api);
+    await bridge.request(1, { type: 'snapshot' } as never, 1000);
+    await bridge.request(1, { type: 'perform' } as never, 1000);
+    await bridge.request(1, { type: 'snapshot' } as never, 1000);
+    // One injection: the snapshot's element registry survives to the click.
+    expect(seen.filter((x) => x === 'inject')).toHaveLength(1);
+    expect(seen).toEqual(['ping', 'inject', 'ping', 'snapshot', 'ping', 'perform', 'ping', 'snapshot']);
+    // A page that still runs the old script is replaced as before.
+    running = '0123456789ab';
+    await bridge.ensureInjected(1);
+    expect(seen.filter((x) => x === 'inject')).toHaveLength(2);
+  });
+
   it('a channel error re-injects at once', async () => {
     const f = fake({ pings: ['gone'] });
     await new ContentBridge(f.api).ensureInjected(1);
