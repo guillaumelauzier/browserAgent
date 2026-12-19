@@ -43,6 +43,21 @@ jobs:
       - name: Production build
         run: npm run build
         timeout-minutes: 5
+      - name: Privacy gate (tracked files and build output)
+        run: npm run check:privacy -- --dist dist
+        timeout-minutes: 2
+      - name: Documentation links, anchors, Mermaid and schemas
+        run: npm run check:docs
+        timeout-minutes: 2
+      - name: Dependency inventory and license gate
+        run: npm run check:sbom
+        timeout-minutes: 2
+      - name: Manifest permission justification and package contents
+        run: npm run check:manifest -- --dist dist
+        timeout-minutes: 2
+      - name: Release dry run (version, changelog, checksums; never publishes)
+        run: npm run release:dry-run
+        timeout-minutes: 2
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 25

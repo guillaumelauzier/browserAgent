@@ -11,3 +11,6 @@ Status: NOT CERTIFIED. Baseline PR #45 head 03afde7a2909412079df481fbf386e578c65
 
 ## Evidence record
 Candidate SHA; gate; test ID; environment; expected/observed result; status (PASS/FAIL/BLOCKED/NOT RUN); redacted evidence reference; reviewer; date; unresolved risks. Never mark unexecuted checks as passed.
+
+## Release engineering
+Versioning, changelog, reproducible package, checksum manifest, provenance, rollback and the release checklist are defined in [RELEASE.md](RELEASE.md). `npm run release:dry-run` verifies version synchronisation and changelog evidence, inspects the package and records digests; it reports publication as blocked while this document's status is not CERTIFIED and never publishes. Supply-chain review: [SUPPLY-CHAIN.md](SUPPLY-CHAIN.md). Store readiness: [CHROME-WEB-STORE.md](CHROME-WEB-STORE.md).

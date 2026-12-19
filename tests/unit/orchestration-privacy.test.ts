@@ -24,15 +24,15 @@ import { compileAllowlist, scanText } from '../../scripts/privateScan.mjs';
 const ROOT = resolve(import.meta.dirname, '../..');
 
 const CANARY = {
-  coord: 'https://chatgpt.com/c/canary-coord-SECRET1',
-  coordArchived: 'https://chatgpt.com/c/canary-coord-OLDGEN0',
-  coordNext: 'https://chatgpt.com/c/canary-coord-ROLLOVER2',
-  perplexity: 'https://www.perplexity.ai/search/canary-px-SECRET3',
-  gemini: 'https://gemini.google.com/u/1/app/canary-gm-SECRET4',
-  folder: 'canaryFolderSECRET05',
-  sheet: 'canarySheetSECRET0006',
-  folderUrl: 'https://drive.google.com/drive/folders/canaryFolderSECRET05',
-  sheetUrl: 'https://docs.google.com/spreadsheets/d/canarySheetSECRET0006/edit#gid=0',
+  coord: 'https://chatgpt.com/c/fixture-canary-coord-SECRET1',
+  coordArchived: 'https://chatgpt.com/c/fixture-canary-coord-OLDGEN0',
+  coordNext: 'https://chatgpt.com/c/fixture-canary-coord-ROLLOVER2',
+  perplexity: 'https://www.perplexity.ai/search/fixture-canary-px-SECRET3',
+  gemini: 'https://gemini.google.com/u/1/app/fixture-canary-gm-SECRET4',
+  folder: 'fixtureCanaryFolderSECRET05',
+  sheet: 'fixtureCanarySheetSECRET0006',
+  folderUrl: 'https://drive.google.com/drive/folders/fixtureCanaryFolderSECRET05',
+  sheetUrl: 'https://docs.google.com/spreadsheets/d/fixtureCanarySheetSECRET0006/edit#gid=0',
   prompt: 'CANARY-MASTER-PROMPT: research the canary topic in depth',
 };
 const CANARIES = [
@@ -53,10 +53,10 @@ function canaryProject(id = 'prj-canary', tag = ''): RegistryProject {
     {
       id,
       name: `Canary project ${tag}`,
-      coordinatorUrl: tag ? `https://chatgpt.com/c/canary-coord-${tag}` : CANARY.coord,
+      coordinatorUrl: tag ? `https://chatgpt.com/c/fixture-canary-coord-${tag}` : CANARY.coord,
       researchers: [
-        { provider: 'perplexity', conversationUrl: tag ? `https://www.perplexity.ai/search/canary-px-${tag}` : CANARY.perplexity, role: 'Market scan' },
-        { provider: 'gemini', conversationUrl: tag ? `https://gemini.google.com/u/1/app/canary-gm-${tag}` : CANARY.gemini, role: 'Primary sources', account: { index: 1 } },
+        { provider: 'perplexity', conversationUrl: tag ? `https://www.perplexity.ai/search/fixture-canary-px-${tag}` : CANARY.perplexity, role: 'Market scan' },
+        { provider: 'gemini', conversationUrl: tag ? `https://gemini.google.com/u/1/app/fixture-canary-gm-${tag}` : CANARY.gemini, role: 'Primary sources', account: { index: 1 } },
       ],
       drive: { folderId: CANARY.folder, registerSpreadsheetId: CANARY.sheet, registerRange: 'Register!A1:H' },
     },

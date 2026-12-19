@@ -29,3 +29,6 @@ Send only necessary task data to explicitly authorized providers and Google inte
 
 ## Verification
 Test import/export, logs, crash recovery, rollover, cross-project access and CI artifacts using synthetic data. Block release on private-data leakage. See [security policy](SECURITY.md), [architecture](docs/SECURITY.md) and #43–#44. Report vulnerabilities privately.
+
+## Automated release gate
+`npm run check:privacy` (CI: `npm run check:privacy -- --dist dist` after the build) scans every git-tracked file and the production build output for private keys, provider/cloud tokens, bearer credentials and private conversation, Docs/Sheets and Drive URLs ([scripts/privacy-scan.mjs](scripts/privacy-scan.mjs)). Findings show only the file, line, rule and a redacted fingerprint (first four characters and a SHA-256 prefix), never the value. Use synthetic placeholders containing `EXAMPLE`, `SYNTHETIC` or `0000`; any other exception must be pinned by path, rule and fingerprint with a rationale in [scripts/privacy-allowlist.json](scripts/privacy-allowlist.json). Unit tests prove a runtime-built canary fails the gate without being printed and that existing log/audit redaction paths do not emit canaries. The scanner is pattern-based: it cannot recognise private data with no known shape (project names, prompt text), so review still applies.

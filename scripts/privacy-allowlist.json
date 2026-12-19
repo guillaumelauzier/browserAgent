@@ -1,0 +1,168 @@
+{
+  "description": "Reviewed exceptions for scripts/privacy-scan.mjs (#47). Each entry pins one path, rule and value fingerprint; it never contains the value. Add an entry only after confirming the value is synthetic; prefer new fixtures that contain EXAMPLE, SYNTHETIC or 0000 so no entry is needed.",
+  "reviewed": "2026-12-19",
+  "entries": [
+    {
+      "path": "tests/e2e/research.spec.ts",
+      "rule": "chatgpt-conversation",
+      "fingerprint": "chat…#55fb2b724204",
+      "rationale": "Synthetic e2e fixture: conversation id is the literal word pair \"e2e-coordinator\", not a real conversation."
+    },
+    {
+      "path": "tests/integration/loopFakes.ts",
+      "rule": "perplexity-thread",
+      "fingerprint": "perp…#caf5c8af3685",
+      "rationale": "Synthetic fake: descriptive slug ending in abc123, used by the mock research loop."
+    },
+    {
+      "path": "tests/integration/loopHarness.ts",
+      "rule": "google-doc",
+      "fingerprint": "docs…#cf1d0880c501",
+      "rationale": "Synthetic Drive document id with a sequential AbCdEf alphabet run; used by the loop harness fakes."
+    },
+    {
+      "path": "tests/integration/research-loop-dispatch.test.ts",
+      "rule": "gemini-conversation",
+      "fingerprint": "gemi…#da55784467be",
+      "rationale": "Synthetic Gemini id spelled from English words (\"other gem thread\")."
+    },
+    {
+      "path": "tests/integration/research-loop-security.test.ts",
+      "rule": "perplexity-thread",
+      "fingerprint": "perp…#78f2e165f1a3",
+      "rationale": "Synthetic cross-project isolation fixtures: ids spelled from English words (\"second project thread\")."
+    },
+    {
+      "path": "tests/integration/research-loop-security.test.ts",
+      "rule": "gemini-conversation",
+      "fingerprint": "gemi…#6aa49daa7c54",
+      "rationale": "Synthetic cross-project isolation fixtures: ids spelled from English words (\"second project thread\")."
+    },
+    {
+      "path": "tests/integration/research-loop.test.ts",
+      "rule": "google-doc",
+      "fingerprint": "docs…#cf1d0880c501",
+      "rationale": "Synthetic loop fixtures: ids spelled from English words or sequential AbCdEf runs."
+    },
+    {
+      "path": "tests/integration/research-loop.test.ts",
+      "rule": "perplexity-thread",
+      "fingerprint": "perp…#37588b40c9b8",
+      "rationale": "Synthetic loop fixtures: ids spelled from English words or sequential AbCdEf runs."
+    },
+    {
+      "path": "tests/integration/research-loop.test.ts",
+      "rule": "google-doc",
+      "fingerprint": "docs…#95f705799796",
+      "rationale": "Synthetic loop fixtures: ids spelled from English words or sequential AbCdEf runs."
+    },
+    {
+      "path": "tests/integration/research-loop.test.ts",
+      "rule": "gemini-conversation",
+      "fingerprint": "gemi…#450773089dbf",
+      "rationale": "Synthetic loop fixtures: ids spelled from English words or sequential AbCdEf runs."
+    },
+    {
+      "path": "tests/unit/credential-isolation.test.ts",
+      "rule": "openai-key",
+      "fingerprint": "sk-t…#817cdd32cff3",
+      "rationale": "Synthetic API-key-shaped strings containing sk-test/sk-other, a 0123456789 run and the words SECRET/OTHER; required to test credential scrubbing."
+    },
+    {
+      "path": "tests/unit/credential-isolation.test.ts",
+      "rule": "openai-key",
+      "fingerprint": "sk-o…#e99105de636f",
+      "rationale": "Synthetic API-key-shaped strings containing sk-test/sk-other, a 0123456789 run and the words SECRET/OTHER; required to test credential scrubbing."
+    },
+    {
+      "path": "tests/unit/loop-dispatch.test.ts",
+      "rule": "perplexity-thread",
+      "fingerprint": "perp…#caf5c8af3685",
+      "rationale": "Synthetic Perplexity slugs spelled from English words with abc123/xyz789 suffixes."
+    },
+    {
+      "path": "tests/unit/loop-dispatch.test.ts",
+      "rule": "perplexity-thread",
+      "fingerprint": "perp…#774a70a56f8b",
+      "rationale": "Synthetic Perplexity slugs spelled from English words with abc123/xyz789 suffixes."
+    },
+    {
+      "path": "tests/unit/loop-isolation.test.ts",
+      "rule": "perplexity-thread",
+      "fingerprint": "perp…#caf5c8af3685",
+      "rationale": "Synthetic Perplexity slugs spelled from English words with abc123/xyz789 suffixes."
+    },
+    {
+      "path": "tests/unit/loop-isolation.test.ts",
+      "rule": "perplexity-thread",
+      "fingerprint": "perp…#774a70a56f8b",
+      "rationale": "Synthetic Perplexity slugs spelled from English words with abc123/xyz789 suffixes."
+    },
+    {
+      "path": "tests/unit/loop-protocol.test.ts",
+      "rule": "chatgpt-conversation",
+      "fingerprint": "chat…#63af5bd51b12",
+      "rationale": "Synthetic URL-parser fixtures: ids are repeated-digit UUIDs (1111-2222-3333), 1a2b3c sequences, AbCdEf runs or English words; needed to exercise real URL shapes."
+    },
+    {
+      "path": "tests/unit/loop-protocol.test.ts",
+      "rule": "perplexity-thread",
+      "fingerprint": "perp…#773697a83af2",
+      "rationale": "Synthetic URL-parser fixtures: ids are repeated-digit UUIDs (1111-2222-3333), 1a2b3c sequences, AbCdEf runs or English words; needed to exercise real URL shapes."
+    },
+    {
+      "path": "tests/unit/loop-protocol.test.ts",
+      "rule": "gemini-conversation",
+      "fingerprint": "gemi…#aae6bba15264",
+      "rationale": "Synthetic URL-parser fixtures: ids are repeated-digit UUIDs (1111-2222-3333), 1a2b3c sequences, AbCdEf runs or English words; needed to exercise real URL shapes."
+    },
+    {
+      "path": "tests/unit/loop-protocol.test.ts",
+      "rule": "chatgpt-conversation",
+      "fingerprint": "chat…#232052345d13",
+      "rationale": "Synthetic URL-parser fixtures: ids are repeated-digit UUIDs (1111-2222-3333), 1a2b3c sequences, AbCdEf runs or English words; needed to exercise real URL shapes."
+    },
+    {
+      "path": "tests/unit/loop-protocol.test.ts",
+      "rule": "gemini-conversation",
+      "fingerprint": "gemi…#4550da102e93",
+      "rationale": "Synthetic URL-parser fixtures: ids are repeated-digit UUIDs (1111-2222-3333), 1a2b3c sequences, AbCdEf runs or English words; needed to exercise real URL shapes."
+    },
+    {
+      "path": "tests/unit/loop-protocol.test.ts",
+      "rule": "chatgpt-conversation",
+      "fingerprint": "chat…#d335a697256a",
+      "rationale": "Synthetic URL-parser fixtures: ids are repeated-digit UUIDs (1111-2222-3333), 1a2b3c sequences, AbCdEf runs or English words; needed to exercise real URL shapes."
+    },
+    {
+      "path": "tests/unit/loop-protocol.test.ts",
+      "rule": "google-doc",
+      "fingerprint": "docs…#8fd4c8884d33",
+      "rationale": "Synthetic URL-parser fixtures: ids are repeated-digit UUIDs (1111-2222-3333), 1a2b3c sequences, AbCdEf runs or English words; needed to exercise real URL shapes."
+    },
+    {
+      "path": "tests/unit/loop-protocol.test.ts",
+      "rule": "google-drive",
+      "fingerprint": "driv…#90cfb0c35470",
+      "rationale": "Synthetic URL-parser fixtures: ids are repeated-digit UUIDs (1111-2222-3333), 1a2b3c sequences, AbCdEf runs or English words; needed to exercise real URL shapes."
+    },
+    {
+      "path": "tests/unit/loop-protocol.test.ts",
+      "rule": "perplexity-thread",
+      "fingerprint": "perp…#ef8b98535c75",
+      "rationale": "Synthetic URL-parser fixtures: ids are repeated-digit UUIDs (1111-2222-3333), 1a2b3c sequences, AbCdEf runs or English words; needed to exercise real URL shapes."
+    },
+    {
+      "path": "tests/unit/loop-protocol.test.ts",
+      "rule": "google-drive",
+      "fingerprint": "driv…#c066bca9e7a2",
+      "rationale": "Synthetic URL-parser fixtures: ids are repeated-digit UUIDs (1111-2222-3333), 1a2b3c sequences, AbCdEf runs or English words; needed to exercise real URL shapes."
+    },
+    {
+      "path": "tests/unit/research-sessions.test.ts",
+      "rule": "chatgpt-conversation",
+      "fingerprint": "chat…#c61705af11b2",
+      "rationale": "Synthetic ChatGPT id \"abc-123\"."
+    }
+  ]
+}

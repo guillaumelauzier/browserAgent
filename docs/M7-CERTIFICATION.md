@@ -1,5 +1,7 @@
 # Expanded research orchestration certification (#42)
 
+Status: NOT CERTIFIED. Deterministic fixture certification passes in CI; authorized real-service certification has not been executed.
+
 This document separates two levels of evidence:
 
 1. **Deterministic fixture certification:** executed in CI. `tests/integration/orchestration-certification.test.ts` uses the harness in `tests/integration/orchestrationHarness.ts`.

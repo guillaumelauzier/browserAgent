@@ -14,3 +14,4 @@ local-config/
 *-registry-backup*.json
 bia-backup-*.json
 *.private.json
+release-out/
