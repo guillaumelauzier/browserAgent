@@ -11,10 +11,12 @@ import { LIMITS } from '../../shared/constants';
 import { request, subscribe } from '../api/client';
 import { useActiveTab, type ActiveTabState } from './useActiveTab';
 
-export type PageId = 'agent' | 'data' | 'crm' | 'research' | 'loop' | 'workflows' | 'control' | 'inspector' | 'timeline' | 'history' | 'settings';
+export type PageId = 'agent' | 'data' | 'crm' | 'research' | 'loop' | 'workflows' | 'control' | 'inspector' | 'timeline' | 'history' | 'settings' | 'diagnostics' | 'googleSetup';
 
 /** Pages grouped under the "Browser" tab. */
 export const BROWSER_PAGES: PageId[] = ['control', 'inspector', 'timeline'];
+/** Pages opened from Settings (the Settings tab stays highlighted). */
+export const SETTINGS_PAGES: PageId[] = ['diagnostics', 'googleSetup'];
 
 interface BackgroundState {
   settings: Settings | null;

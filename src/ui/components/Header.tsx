@@ -1,4 +1,4 @@
-import { BROWSER_PAGES, useBackground, type PageId } from '../hooks/useBackground';
+import { BROWSER_PAGES, SETTINGS_PAGES, useBackground, type PageId } from '../hooks/useBackground';
 import { Badge } from './primitives';
 import { useWorkflowsWaiting } from './workflows/useWorkflowsWaiting';
 
@@ -14,7 +14,7 @@ const NAV: { id: PageId; label: string }[] = [
   { id: 'settings', label: 'Settings' },
 ];
 
-const isActive = (page: PageId, id: PageId) => page === id || (id === 'control' && BROWSER_PAGES.includes(page));
+const isActive = (page: PageId, id: PageId) => page === id || (id === 'control' && BROWSER_PAGES.includes(page)) || (id === 'settings' && SETTINGS_PAGES.includes(page));
 
 const MODE_LABEL = { assisted: 'Assisted', supervised: 'Supervised', autonomous: 'Autonomous' } as const;
 

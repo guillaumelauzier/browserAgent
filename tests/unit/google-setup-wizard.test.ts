@@ -1,0 +1,233 @@
+import { describe, expect, it } from 'vitest';
+import { GoogleAuth, SCOPES, type IdentityApi, type TokenGrant, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
+import { TOKENINFO_ENDPOINT, verifyGrant, type TokeninfoFetch } from '../../src/integrations/google-sheets/googleVerify';
+import { routeData, type DataDeps } from '../../src/background/dataRoutes';
+import { AgentError } from '../../src/shared/types/results';
+import {
+  INITIAL_FACTS,
+  WIZARD_ERROR_KINDS,
+  canOpen,
+  classifyWizardError,
+  firstIncomplete,
+  initialWizardState,
+  stepState,
+  wizardErrorOf,
+  wizardReducer,
+  type WizardEvent,
+  type WizardState,
+} from '../../src/ui/components/google/wizardModel';
+import { googleReadiness } from '../../src/ui/components/google/GoogleStatusNotice';
+
+// Synthetic values only.
+const TOKEN = 'synthetic-access-token-0000';
+const GOOGLE_RAW = 'Request had insufficient authentication scopes. Spreadsheet SYNTHETIC0000 owned by someone@example.test';
+
+const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+const run = (events: WizardEvent[], from: WizardState = initialWizardState()) => events.reduce(wizardReducer, from);
+const connectedStatus = { method: 'webAuthFlow' as const, configured: true, connected: true };
+
+describe('setup wizard state machine', () => {
+  it('starts at the explanation and walks every step in order', () => {
+    let s = initialWizardState();
+    expect(s.step).toBe('explain');
+    s = run([{ type: 'acknowledge' }], s);
+    expect(s.step).toBe('configure');
+    s = run([{ type: 'status', status: { method: 'webAuthFlow', configured: true, connected: false }, permission: false }], s);
+    expect(s.step).toBe('permission');
+    s = run([{ type: 'permission', granted: true }], s);
+    expect(s.step).toBe('connect');
+    s = run([{ type: 'status', status: connectedStatus }], s);
+    expect(s.step).toBe('verify');
+    s = run([{ type: 'verified', result: { ok: true, granted: [SCOPES.sheets], required: [SCOPES.sheets], missing: [], excessCount: 0 } }], s);
+    expect(s.step).toBe('test');
+    s = run([{ type: 'tested', title: 'Synthetic test sheet', worksheets: ['Contacts', 'Archive'] }], s);
+    expect(s.step).toBe('done');
+    expect(s.testSheets).toEqual({ title: 'Synthetic test sheet', worksheets: ['Contacts', 'Archive'] });
+    expect(s.error).toBeNull();
+  });
+
+  it('resumes at the first incomplete step from real state and saved progress', () => {
+    const s = run([{ type: 'restore', acknowledged: true, testDone: true }, { type: 'status', status: connectedStatus, permission: true }]);
+    // Connected but not verified in this session: resume at verification.
+    expect(s.step).toBe('verify');
+    expect(firstIncomplete({ ...INITIAL_FACTS, acknowledged: true })).toBe('configure');
+  });
+
+  it('cannot skip ahead to a locked step; can revisit completed ones', () => {
+    const s = run([{ type: 'acknowledge' }]);
+    expect(canOpen('connect', s.facts)).toBe(false);
+    expect(run([{ type: 'goto', step: 'connect' }], s).step).toBe('configure');
+    expect(run([{ type: 'goto', step: 'explain' }], s).step).toBe('explain');
+    expect(stepState('explain', 'configure', s.facts)).toBe('complete');
+    expect(stepState('connect', 'configure', s.facts)).toBe('locked');
+  });
+
+  it('keeps the owner on verify with a stable missing-scope error when spreadsheet access is not granted', () => {
+    const s = run([{ type: 'restore', acknowledged: true, testDone: false }, { type: 'status', status: connectedStatus, permission: true }, { type: 'verified', result: { ok: false, granted: [SCOPES.driveFile], required: [SCOPES.sheets], missing: [SCOPES.sheets], excessCount: 0 } }]);
+    expect(s.step).toBe('verify');
+    expect(s.error?.kind).toBe('scope_insufficient');
+    expect(s.error?.title).toBe('Missing scope');
+  });
+
+  it('a refused Chrome permission stays on the permission step with a fixed message', () => {
+    const s = run([{ type: 'acknowledge' }, { type: 'status', status: { method: 'chrome', configured: true, connected: false }, permission: false }, { type: 'permission', granted: false }]);
+    expect(s.step).toBe('permission');
+    expect(s.error?.kind).toBe('permission_refused');
+  });
+
+  it('disconnect records the revoke outcome and drops verification', () => {
+    const done = run([{ type: 'restore', acknowledged: true, testDone: true }, { type: 'status', status: connectedStatus, permission: true }, { type: 'verified', result: { ok: true, granted: [SCOPES.sheets], required: [SCOPES.sheets], missing: [], excessCount: 0 } }]);
+    expect(done.step).toBe('done');
+    for (const outcome of ['revoked', 'not_confirmed', 'no_token'] as const) {
+      const s = wizardReducer(done, { type: 'disconnected', outcome, status: { ...connectedStatus, connected: false } });
+      expect(s.revoke).toBe(outcome);
+      expect(s.facts.verification).toBeNull();
+      expect(s.step).toBe('connect');
+    }
+  });
+
+  it('a lost sign-in invalidates an earlier verification', () => {
+    const v = run([{ type: 'restore', acknowledged: true, testDone: true }, { type: 'status', status: connectedStatus, permission: true }, { type: 'verified', result: { ok: true, granted: [SCOPES.sheets], required: [SCOPES.sheets], missing: [], excessCount: 0 } }]);
+    const s = wizardReducer(v, { type: 'status', status: { ...connectedStatus, connected: false } });
+    expect(s.facts.verification).toBeNull();
+    expect(s.step).toBe('connect');
+  });
+});
+
+describe('wizard error mapping', () => {
+  it('maps every diagnostics kind and wizard failure to a fixed message, never Google text', () => {
+    const cases: [unknown, Parameters<typeof classifyWizardError>[1], string][] = [
+      [new AgentError('AUTH_REQUIRED', GOOGLE_RAW, true, { kind: 'not_signed_in' }), 'verify', 'not_signed_in'],
+      [new AgentError('AUTH_REQUIRED', GOOGLE_RAW, true), 'connect', 'auth_revoked'],
+      [new AgentError('AUTH_REQUIRED', GOOGLE_RAW, true, { kind: 'not_signed_in' }), 'connect', 'auth_revoked'],
+      [new AgentError('AUTH_REQUIRED', GOOGLE_RAW, true, { kind: 'scope_insufficient' }), 'connect', 'scope_insufficient'],
+      [new AgentError('DATA_SOURCE_ERROR', GOOGLE_RAW, false, { kind: 'api_disabled' }), 'test', 'api_disabled'],
+      [new AgentError('DATA_SOURCE_ERROR', GOOGLE_RAW, true, { kind: 'quota' }), 'test', 'quota'],
+      [new AgentError('DATA_SOURCE_ERROR', GOOGLE_RAW, true, { kind: 'rate_limit' }), 'test', 'rate_limit'],
+      [new AgentError('DATA_SOURCE_ERROR', GOOGLE_RAW, false, { kind: 'protected_range' }), 'test', 'protected_range'],
+      [new AgentError('DATA_SOURCE_ERROR', GOOGLE_RAW, false, { kind: 'permission_denied' }), 'test', 'permission_denied'],
+      [new AgentError('DATA_SOURCE_ERROR', GOOGLE_RAW, false, { kind: 'not_found' }), 'test', 'not_found'],
+      [new AgentError('DATA_SOURCE_ERROR', GOOGLE_RAW, false, { kind: 'bad_request' }), 'test', 'bad_request'],
+      [new AgentError('DATA_SOURCE_ERROR', GOOGLE_RAW, true, { kind: 'unavailable' }), 'verify', 'unavailable'],
+      [new AgentError('TIMEOUT', GOOGLE_RAW, true), 'verify', 'unavailable'],
+      [new AgentError('PERMISSION_REQUIRED', GOOGLE_RAW), 'connect', 'permission_refused'],
+      [new AgentError('INVALID_ACTION', GOOGLE_RAW), 'configure', 'invalid_client_id'],
+      [new AgentError('INVALID_ACTION', GOOGLE_RAW), 'test', 'invalid_link'],
+      [new AgentError('AUTH_REQUIRED', GOOGLE_RAW, false, { kind: 'not_configured' }), 'connect', 'not_configured'],
+      [new Error(GOOGLE_RAW), 'verify', 'other'],
+      ['not even an error', 'verify', 'other'],
+    ];
+    for (const [err, step, kind] of cases) {
+      const e = classifyWizardError(err, step);
+      expect(e.kind, `${step} ${kind}`).toBe(kind);
+      expect(`${e.title} ${e.fix}`).not.toMatch(/insufficient authentication|SYNTHETIC0000|example\.test/);
+    }
+  });
+
+  it('every kind has a title and an actionable fix', () => {
+    for (const k of WIZARD_ERROR_KINDS) {
+      const e = wizardErrorOf(k);
+      expect(e.title.length).toBeGreaterThan(3);
+      expect(e.fix.length).toBeGreaterThan(20);
+    }
+  });
+});
+
+describe('verifyGrant (tokeninfo, read-only)', () => {
+  it('sends the token in the body, keeps only known scopes and counts the rest', async () => {
+    const calls: { url: string; init: RequestInit }[] = [];
+    const f: TokeninfoFetch = async (url, init) => {
+      calls.push({ url, init });
+      return json(200, { scope: `${SCOPES.sheets} openid https://www.googleapis.com/auth/drive`, expires_in: '3599', email: 'synthetic@example.test', aud: 'Synthetic0000.apps.googleusercontent.com' });
+    };
+    const v = await verifyGrant(TOKEN, ['sheets'], f);
+    expect(calls[0]!.url).toBe(TOKENINFO_ENDPOINT);
+    expect(calls[0]!.url).not.toContain(TOKEN);
+    expect(calls[0]!.init.method).toBe('POST');
+    expect(calls[0]!.init.redirect).toBe('manual');
+    expect(String(calls[0]!.init.body)).toContain('access_token=');
+    expect(v).toEqual({ ok: false, granted: [SCOPES.sheets, 'openid'], required: [SCOPES.sheets], missing: [], excessCount: 1, expiresInSec: 3599 });
+    expect(JSON.stringify(v)).not.toMatch(/example\.test|Synthetic0000|synthetic-access-token/);
+  });
+
+  it('reports a missing scope', async () => {
+    const v = await verifyGrant(TOKEN, ['sheets'], async () => json(200, { scope: SCOPES.driveFile }));
+    expect(v.missing).toEqual([SCOPES.sheets]);
+    expect(v.ok).toBe(false);
+  });
+
+  it('maps failures to stable kinds with fixed messages', async () => {
+    const kindOf = async (f: TokeninfoFetch) => {
+      try {
+        await verifyGrant(TOKEN, ['sheets'], f);
+        return 'none';
+      } catch (e) {
+        expect((e as Error).message).not.toMatch(/SYNTHETIC0000|example\.test/);
+        return (e as AgentError).details?.kind;
+      }
+    };
+    expect(await kindOf(async () => json(400, { error: 'invalid_token', error_description: GOOGLE_RAW }))).toBe('auth_revoked');
+    expect(await kindOf(async () => json(403, { error: { message: GOOGLE_RAW, errors: [{ reason: 'accessNotConfigured' }] } }))).toBe('api_disabled');
+    expect(await kindOf(async () => json(429, { error: { message: GOOGLE_RAW } }))).toBe('rate_limit');
+    expect(await kindOf(async () => json(503, { error: { message: GOOGLE_RAW } }))).toBe('unavailable');
+    expect(await kindOf(async () => Promise.reject(new Error('offline')))).toBe('unavailable');
+    expect(await kindOf(async () => new Response(null, { status: 302, headers: { location: 'https://example.invalid/' } }))).toBe('unavailable');
+  });
+});
+
+class Area {
+  data: Record<string, unknown> = {};
+  async get(k: string) {
+    return k in this.data ? { [k]: structuredClone(this.data[k]) } : {};
+  }
+  async set(items: Record<string, unknown>) {
+    Object.assign(this.data, structuredClone(items));
+  }
+  async remove(k: string) {
+    delete this.data[k];
+  }
+}
+const identity: IdentityApi = { getAuthToken: async () => undefined, removeCachedAuthToken: async () => undefined, launchWebAuthFlow: async () => undefined, getRedirectURL: () => 'https://synthetic0000.chromiumapp.org/' };
+const strategy: TokenStrategy = { method: 'test', acquire: async (scopes): Promise<TokenGrant> => ({ token: TOKEN, expiresAt: Date.now() + 3_600_000, scopes }), invalidate: async () => undefined };
+
+describe('googleVerify and googleDisconnect routes', () => {
+  const deps = (google: GoogleAuth): DataDeps => ({ google, sheets: {} as DataDeps['sheets'], tables: {} as DataDeps['tables'], jobs: {} as DataDeps['jobs'], tokeninfoEndpoint: 'http://127.0.0.1:4173/mock-google/oauth2/tokeninfo' });
+
+  it('googleVerify refuses with not_signed_in when no token is held, without any network call', async () => {
+    const google = new GoogleAuth({ identity, session: new Area(), local: new Area(), strategy });
+    await expect(routeData({ type: 'googleVerify' }, deps(google))).rejects.toMatchObject({ code: 'AUTH_REQUIRED', details: { kind: 'not_signed_in' } });
+  });
+
+  it('googleDisconnect returns the revoke outcome with the status', async () => {
+    const google = new GoogleAuth({ identity, session: new Area(), local: new Area(), strategy, revoke: async () => undefined });
+    expect(await routeData({ type: 'googleDisconnect' }, deps(google))).toMatchObject({ connected: false, revoke: 'no_token' });
+    await google.getToken([SCOPES.sheets], true);
+    expect(await routeData({ type: 'googleDisconnect' }, deps(google))).toMatchObject({ connected: false, revoke: 'revoked' });
+    const failing = new GoogleAuth({ identity, session: new Area(), local: new Area(), strategy, revoke: async () => Promise.reject(new Error('offline')) });
+    await failing.getToken([SCOPES.sheets], true);
+    expect(await routeData({ type: 'googleDisconnect' }, deps(failing))).toMatchObject({ revoke: 'not_confirmed' });
+  });
+
+  it('getToken tags a partial grant as scope_insufficient', async () => {
+    const partial: TokenStrategy = { ...strategy, acquire: async () => ({ token: TOKEN, expiresAt: Date.now() + 3_600_000, scopes: [SCOPES.driveFile] }) };
+    const google = new GoogleAuth({ identity, session: new Area(), local: new Area(), strategy: partial });
+    await expect(google.getToken([SCOPES.sheets], true)).rejects.toMatchObject({ details: { kind: 'scope_insufficient' } });
+  });
+
+  it('withCurrentToken never returns the token itself to the route', async () => {
+    const google = new GoogleAuth({ identity, session: new Area(), local: new Area(), strategy });
+    await google.getToken([SCOPES.sheets], true);
+    expect(await google.withCurrentToken(async (t) => t.length)).toBe(TOKEN.length);
+  });
+});
+
+describe('CRM tab Google readiness', () => {
+  it('flags missing configuration, connection and spreadsheet scope locally', () => {
+    expect(googleReadiness(null)).toBe('unknown');
+    expect(googleReadiness({ configured: false, connected: false, scopes: [] })).toBe('not_configured');
+    expect(googleReadiness({ configured: true, connected: false, scopes: [] })).toBe('not_connected');
+    expect(googleReadiness({ configured: true, connected: true, scopes: [SCOPES.driveFile] })).toBe('missing_scope');
+    expect(googleReadiness({ configured: true, connected: true, scopes: [SCOPES.sheets] })).toBe('connected');
+  });
+});
