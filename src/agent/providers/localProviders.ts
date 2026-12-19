@@ -25,7 +25,7 @@ export interface LocalProviderInfo {
 const INFO: Record<LocalProviderKind, Omit<LocalProviderInfo, 'kind'>> = {
   ollama: {
     name: 'Ollama',
-    startHint: 'Start it (for example with `ollama serve`) and allow the extension\'s origin (OLLAMA_ORIGINS), then press Resume.',
+    startHint: 'Open the Ollama app (or run `ollama serve`), check `curl http://localhost:11434/api/version` answers, then press Resume.',
     pullHint: (m) => `Download it with \`ollama pull ${m}\`, or choose an installed model in Settings.`,
     contextHint: 'Use a model with a larger context, or raise num_ctx for it in Ollama.',
   },
@@ -63,27 +63,56 @@ export function detectLocalProvider(baseUrl: string): { kind: LocalProviderKind;
   return { kind, origin: u.origin };
 }
 
+/** What the probe concluded, in one word (the side panel's connection status). */
+export type ProbeStatus = 'ready' | 'not_running' | 'origin_blocked' | 'model_missing' | 'no_tools' | 'loading' | 'error' | 'remote';
+
+/** One model a local server offers (installed-model discovery). */
+export interface LocalModelInfo {
+  name: string;
+  /** e.g. "8.2B" (Ollama). */
+  parameterSize?: string;
+  family?: string;
+  sizeBytes?: number;
+  /** Undefined when the server does not say. */
+  supportsTools?: boolean;
+  supportsThinking?: boolean;
+  supportsVision?: boolean;
+  contextLength?: number;
+}
+
 export interface ProviderProbe {
   kind: LocalProviderKind | 'remote';
   /** Probing was skipped (remote providers are checked with a chat request only). */
   skipped?: boolean;
   reachable: boolean;
+  status?: ProbeStatus;
+  /** Why the server could not be reached: no answer in time, or the connection failed (not running, wrong port, no host access). */
+  failure?: 'timeout' | 'network';
+  serverVersion?: string;
   /** The configured model is installed or loaded. Undefined when the server cannot tell. */
   modelAvailable?: boolean;
   availableModels?: string[];
   /** The server reports tool-calling support for the model. Undefined when unknown. */
   supportsTools?: boolean;
+  /** The model can emit separate reasoning ("thinking"), e.g. Qwen3. */
+  supportsThinking?: boolean;
+  /** The model's trained context length. */
   contextLength?: number;
+  /** The context the server actually runs it with (Ollama num_ctx from the model's parameters), when it says. */
+  runtimeContext?: number;
   problems: string[];
 }
 
 export type ProbeFetch = (url: string, init: RequestInit) => Promise<Response>;
 
-async function getJson(fetchFn: ProbeFetch, url: string, timeoutMs: number, init: RequestInit = {}): Promise<{ status: number; body: unknown } | undefined> {
+type JsonReply = { status: number; body: unknown } | { failure: 'timeout' | 'network' };
+const failed = (r: JsonReply): r is { failure: 'timeout' | 'network' } => 'failure' in r;
+
+async function getJson(fetchFn: ProbeFetch, url: string, timeoutMs: number, init: RequestInit = {}): Promise<JsonReply> {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
-    const res = await fetchFn(url, { ...init, signal: ctrl.signal });
+    const res = await fetchFn(url, { ...init, signal: ctrl.signal, redirect: 'manual' });
     let body: unknown;
     try {
       body = await res.json();
@@ -92,7 +121,7 @@ async function getJson(fetchFn: ProbeFetch, url: string, timeoutMs: number, init
     }
     return { status: res.status, body };
   } catch {
-    return undefined;
+    return { failure: ctrl.signal.aborted ? 'timeout' : 'network' };
   } finally {
     clearTimeout(t);
   }
@@ -100,75 +129,223 @@ async function getJson(fetchFn: ProbeFetch, url: string, timeoutMs: number, init
 
 const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
 
-/** Ollama model names: "llama3.1" means "llama3.1:latest". */
-const sameOllamaModel = (a: string, b: string) => {
-  const n = (s: string) => (s.includes(':') ? s : `${s}:latest`);
+/** Ollama model names: "llama3.1" means "llama3.1:latest"; case does not matter. */
+export const sameOllamaModel = (a: string, b: string) => {
+  const n = (s: string) => {
+    const t = s.trim().toLowerCase();
+    return t.includes(':') ? t : `${t}:latest`;
+  };
   return n(a) === n(b);
 };
+
+export interface ProbeOptions {
+  timeoutMs?: number;
+  /** This extension's origin (chrome-extension://<id>), named in the OLLAMA_ORIGINS advice. */
+  extensionOrigin?: string;
+  /**
+   * Whether the extension may reach the server's host at all. False: the
+   * browser blocks the request before it leaves (it looks like a CORS error).
+   */
+  hostAccess?: boolean;
+}
+
+/** The OLLAMA_ORIGINS advice for a 403 from Ollama: it refuses requests from origins it does not allow. */
+export function ollamaOriginAdvice(extensionOrigin?: string): string {
+  const origin = extensionOrigin ?? 'chrome-extension://<extension id>';
+  return `Ollama refused this extension's origin (HTTP 403). Allow it and restart Ollama: on macOS run \`launchctl setenv OLLAMA_ORIGINS "${origin}"\` and quit and reopen the Ollama app, or start the server with \`OLLAMA_ORIGINS="${origin}" ollama serve\`.`;
+}
+
+function unreachable(kind: LocalProviderKind, origin: string, r: { failure: 'timeout' | 'network' }, o: ProbeOptions): ProviderProbe {
+  const info = INFO[kind];
+  const why =
+    o.hostAccess === false
+      ? `The extension has no access to ${origin}, so the browser blocks the request (it looks like a CORS error). Press Save in Settings → Model provider and allow access to the local server.`
+      : r.failure === 'timeout'
+        ? `${info.name} at ${origin} did not answer within ${Math.round((o.timeoutMs ?? 5_000) / 1000)} s. It may be busy loading a model; try again in a moment.`
+        : `${info.name} is not reachable at ${origin}. ${info.startHint}`;
+  return { kind, reachable: false, status: 'not_running', failure: r.failure, problems: [why] };
+}
+
+/** Facts Ollama's /api/show gives about one model. */
+function ollamaShowFacts(body: unknown): Omit<LocalModelInfo, 'name'> & { runtimeContext?: number } {
+  const out: Omit<LocalModelInfo, 'name'> & { runtimeContext?: number } = {};
+  if (!isObj(body)) return out;
+  const caps = body.capabilities;
+  if (Array.isArray(caps)) {
+    out.supportsTools = caps.includes('tools');
+    out.supportsThinking = caps.includes('thinking');
+    out.supportsVision = caps.includes('vision');
+  }
+  const mi = body.model_info;
+  if (isObj(mi)) {
+    const ctx = Object.entries(mi).find(([k, v]) => k.endsWith('.context_length') && typeof v === 'number');
+    if (ctx) out.contextLength = ctx[1] as number;
+  }
+  const params = typeof body.parameters === 'string' ? body.parameters : '';
+  const numCtx = /^\s*num_ctx\s+(\d+)\s*$/m.exec(params);
+  if (numCtx) out.runtimeContext = Number(numCtx[1]);
+  const det = body.details;
+  if (isObj(det)) {
+    if (typeof det.parameter_size === 'string') out.parameterSize = det.parameter_size;
+    if (typeof det.family === 'string') out.family = det.family;
+  }
+  return out;
+}
+
+const showModel = (fetchFn: ProbeFetch, origin: string, model: string, timeoutMs: number) =>
+  getJson(fetchFn, `${origin}/api/show`, timeoutMs, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model }) });
 
 /**
  * Asks a local server what it can do. Never sends a prompt. Remote providers
  * are not probed (their capability endpoints differ and may cost money).
  */
-export async function probeProvider(config: Pick<ModelProviderConfig, 'baseUrl' | 'model'>, fetchFn: ProbeFetch = (u, i) => fetch(u, i), timeoutMs = 5_000): Promise<ProviderProbe> {
+export async function probeProvider(config: Pick<ModelProviderConfig, 'baseUrl' | 'model'>, fetchFn: ProbeFetch = (u, i) => fetch(u, i), options: number | ProbeOptions = {}): Promise<ProviderProbe> {
+  const o: ProbeOptions = typeof options === 'number' ? { timeoutMs: options } : options;
+  const timeoutMs = o.timeoutMs ?? 5_000;
   const local = detectLocalProvider(config.baseUrl);
-  if (!local) return { kind: 'remote', skipped: true, reachable: true, problems: [] };
+  if (!local) return { kind: 'remote', skipped: true, reachable: true, status: 'remote', problems: [] };
   const problems: string[] = [];
   const info = INFO[local.kind];
 
   if (local.kind === 'ollama') {
     const tags = await getJson(fetchFn, `${local.origin}/api/tags`, timeoutMs);
-    if (!tags || tags.status >= 400) return { kind: 'ollama', reachable: false, problems: [`${info.name} is not reachable at ${local.origin}. ${info.startHint}`] };
+    if (failed(tags)) return unreachable('ollama', local.origin, tags, o);
+    if (tags.status === 403) return { kind: 'ollama', reachable: true, status: 'origin_blocked', problems: [ollamaOriginAdvice(o.extensionOrigin)] };
+    if (tags.status >= 400) return { kind: 'ollama', reachable: true, status: 'error', problems: [`Ollama answered HTTP ${tags.status} at ${local.origin}/api/tags. Check that this address is Ollama.`] };
     const models = isObj(tags.body) && Array.isArray(tags.body.models) ? tags.body.models.flatMap((m) => (isObj(m) && typeof m.name === 'string' ? [m.name] : [])) : [];
     const probe: ProviderProbe = { kind: 'ollama', reachable: true, availableModels: models, problems };
-    probe.modelAvailable = models.some((m) => sameOllamaModel(m, config.model));
-    if (!probe.modelAvailable) {
-      problems.push(`Model "${config.model}" is not installed. ${info.pullHint(config.model)}`);
+    const version = await getJson(fetchFn, `${local.origin}/api/version`, timeoutMs);
+    if (!failed(version) && version.status < 400 && isObj(version.body) && typeof version.body.version === 'string') probe.serverVersion = version.body.version;
+    if (!config.model.trim()) {
+      probe.status = 'model_missing';
+      problems.push(models.length ? 'Choose one of the installed models.' : `No model is installed. ${info.pullHint('qwen3:8b')}`);
       return probe;
     }
-    const show = await getJson(fetchFn, `${local.origin}/api/show`, timeoutMs, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ model: config.model }) });
-    if (show && show.status < 400 && isObj(show.body)) {
-      const caps = show.body.capabilities;
-      if (Array.isArray(caps)) probe.supportsTools = caps.includes('tools');
-      const mi = show.body.model_info;
-      if (isObj(mi)) {
-        const ctx = Object.entries(mi).find(([k, v]) => k.endsWith('.context_length') && typeof v === 'number');
-        if (ctx) probe.contextLength = ctx[1] as number;
-      }
+    probe.modelAvailable = models.some((m) => sameOllamaModel(m, config.model));
+    if (!probe.modelAvailable) {
+      probe.status = 'model_missing';
+      problems.push(`Model "${config.model}" is not installed. ${info.pullHint(config.model)}${models.length ? ` Installed: ${models.slice(0, 8).join(', ')}.` : ''}`);
+      return probe;
     }
-    if (probe.supportsTools === false) problems.push(`Model "${config.model}" does not support tool calling, which the agent requires. Choose a model with the "tools" capability.`);
+    const show = await showModel(fetchFn, local.origin, config.model, timeoutMs);
+    // Chrome sends an Origin header with POST but not with the extension's GET: Ollama's origin check shows here first.
+    if (!failed(show) && show.status === 403) return { ...probe, status: 'origin_blocked', problems: [ollamaOriginAdvice(o.extensionOrigin)] };
+    if (!failed(show) && show.status < 400) {
+      const f = ollamaShowFacts(show.body);
+      if (f.supportsTools !== undefined) probe.supportsTools = f.supportsTools;
+      if (f.supportsThinking !== undefined) probe.supportsThinking = f.supportsThinking;
+      if (f.contextLength !== undefined) probe.contextLength = f.contextLength;
+      if (f.runtimeContext !== undefined) probe.runtimeContext = f.runtimeContext;
+    }
+    if (probe.supportsTools === false) problems.push(`Model "${config.model}" does not support tool calling, which the agent requires. Choose a model with the "tools" capability (for example qwen3:8b).`);
+    probe.status = probe.supportsTools === false ? 'no_tools' : 'ready';
     return probe;
   }
 
   if (local.kind === 'llamacpp') {
     const health = await getJson(fetchFn, `${local.origin}/health`, timeoutMs);
-    if (!health) return { kind: 'llamacpp', reachable: false, problems: [`${info.name} is not reachable at ${local.origin}. ${info.startHint}`] };
-    const probe: ProviderProbe = { kind: 'llamacpp', reachable: true, problems };
-    if (health.status === 503) problems.push('The llama.cpp server is still loading its model; try again in a moment.');
-    else if (health.status >= 400) problems.push(`The llama.cpp server reported HTTP ${health.status} on /health.`);
+    if (failed(health)) return unreachable('llamacpp', local.origin, health, o);
+    const probe: ProviderProbe = { kind: 'llamacpp', reachable: true, status: 'ready', problems };
+    if (health.status === 503) {
+      probe.status = 'loading';
+      problems.push('The llama.cpp server is still loading its model; try again in a moment.');
+    } else if (health.status >= 400) {
+      probe.status = 'error';
+      problems.push(`The llama.cpp server reported HTTP ${health.status} on /health.`);
+    }
     const props = await getJson(fetchFn, `${local.origin}/props`, timeoutMs);
-    if (props && props.status < 400 && isObj(props.body)) {
+    if (!failed(props) && props.status < 400 && isObj(props.body)) {
       const gen = props.body.default_generation_settings;
       const nCtx = isObj(gen) ? gen.n_ctx : undefined;
-      if (typeof nCtx === 'number') probe.contextLength = nCtx;
+      if (typeof nCtx === 'number') {
+        probe.contextLength = nCtx;
+        probe.runtimeContext = nCtx;
+      }
       const caps = props.body.chat_template_caps;
       if (isObj(caps) && typeof caps.supports_tools === 'boolean') probe.supportsTools = caps.supports_tools;
     }
     const models = await getJson(fetchFn, `${local.origin}/v1/models`, timeoutMs);
-    if (models && models.status < 400 && isObj(models.body) && Array.isArray(models.body.data)) {
+    if (!failed(models) && models.status < 400 && isObj(models.body) && Array.isArray(models.body.data)) {
       probe.availableModels = models.body.data.flatMap((m) => (isObj(m) && typeof m.id === 'string' ? [m.id] : []));
     }
-    if (probe.supportsTools === false) problems.push('The loaded chat template does not support tool calling. Start llama-server with --jinja and a model whose template supports tools.');
+    if (probe.supportsTools === false) {
+      problems.push('The loaded chat template does not support tool calling. Start llama-server with --jinja and a model whose template supports tools.');
+      if (probe.status === 'ready') probe.status = 'no_tools';
+    }
     return probe;
   }
 
   const models = await getJson(fetchFn, `${config.baseUrl.replace(/\/+$/, '')}/models`, timeoutMs);
-  if (!models) return { kind: 'local', reachable: false, problems: [`${info.name} is not reachable at ${local.origin}. ${info.startHint}`] };
-  const probe: ProviderProbe = { kind: 'local', reachable: true, problems };
+  if (failed(models)) return unreachable('local', local.origin, models, o);
+  const probe: ProviderProbe = { kind: 'local', reachable: true, status: 'ready', problems };
   if (models.status < 400 && isObj(models.body) && Array.isArray(models.body.data)) {
     probe.availableModels = models.body.data.flatMap((m) => (isObj(m) && typeof m.id === 'string' ? [m.id] : []));
     probe.modelAvailable = probe.availableModels.includes(config.model);
-    if (!probe.modelAvailable) problems.push(`Model "${config.model}" is not listed by the server.`);
+    if (!probe.modelAvailable) {
+      probe.status = 'model_missing';
+      problems.push(`Model "${config.model}" is not listed by the server.${probe.availableModels.length ? ` It lists: ${probe.availableModels.slice(0, 8).join(', ')}.` : ''}`);
+    }
   }
   return probe;
 }
+
+export interface LocalModelList {
+  kind: LocalProviderKind;
+  reachable: boolean;
+  status: ProbeStatus;
+  models: LocalModelInfo[];
+  problems: string[];
+}
+
+/** Most models whose details are read (one /api/show each). */
+const MAX_DETAILED_MODELS = 40;
+
+/**
+ * Installed-model discovery for the model dropdown. Never sends a prompt.
+ * Ollama models carry their capabilities (one /api/show each); other servers
+ * only list names.
+ */
+export async function listLocalModels(baseUrl: string, fetchFn: ProbeFetch = (u, i) => fetch(u, i), options: ProbeOptions = {}): Promise<LocalModelList> {
+  const local = detectLocalProvider(baseUrl);
+  if (!local) return { kind: 'local', reachable: false, status: 'remote', models: [], problems: ['Model discovery is for local servers (localhost) only.'] };
+  const timeoutMs = options.timeoutMs ?? 5_000;
+  if (local.kind === 'ollama') {
+    const tags = await getJson(fetchFn, `${local.origin}/api/tags`, timeoutMs);
+    if (failed(tags)) {
+      const u = unreachable('ollama', local.origin, tags, options);
+      return { kind: 'ollama', reachable: false, status: 'not_running', models: [], problems: u.problems };
+    }
+    if (tags.status === 403) return { kind: 'ollama', reachable: true, status: 'origin_blocked', models: [], problems: [ollamaOriginAdvice(options.extensionOrigin)] };
+    if (tags.status >= 400) return { kind: 'ollama', reachable: true, status: 'error', models: [], problems: [`Ollama answered HTTP ${tags.status}.`] };
+    const raw = isObj(tags.body) && Array.isArray(tags.body.models) ? tags.body.models.filter(isObj) : [];
+    const models: LocalModelInfo[] = raw.flatMap((m) => {
+      if (typeof m.name !== 'string') return [];
+      const info: LocalModelInfo = { name: m.name };
+      if (typeof m.size === 'number') info.sizeBytes = m.size;
+      const det = m.details;
+      if (isObj(det)) {
+        if (typeof det.parameter_size === 'string') info.parameterSize = det.parameter_size;
+        if (typeof det.family === 'string') info.family = det.family;
+      }
+      return [info];
+    });
+    for (const m of models.slice(0, MAX_DETAILED_MODELS)) {
+      const show = await showModel(fetchFn, local.origin, m.name, timeoutMs);
+      if (!failed(show) && show.status === 403) return { kind: 'ollama', reachable: true, status: 'origin_blocked', models, problems: [ollamaOriginAdvice(options.extensionOrigin)] };
+      if (failed(show) || show.status >= 400) continue;
+      const { runtimeContext: _r, ...facts } = ollamaShowFacts(show.body);
+      Object.assign(m, facts);
+    }
+    models.sort((a, b) => Number(b.supportsTools === true) - Number(a.supportsTools === true) || a.name.localeCompare(b.name));
+    return { kind: 'ollama', reachable: true, status: 'ready', models, problems: models.length ? [] : [`No model is installed. ${INFO.ollama.pullHint('qwen3:8b')}`] };
+  }
+  const probe = await probeProvider({ baseUrl, model: '' }, fetchFn, options);
+  return {
+    kind: local.kind,
+    reachable: probe.reachable,
+    status: probe.reachable ? (probe.status === 'model_missing' ? 'ready' : (probe.status ?? 'ready')) : 'not_running',
+    models: (probe.availableModels ?? []).map((name) => ({ name, ...(probe.supportsTools !== undefined && { supportsTools: probe.supportsTools }) })),
+    problems: probe.reachable ? probe.problems.filter((p) => !p.startsWith('Model ""')) : probe.problems,
+  };
+}
+
