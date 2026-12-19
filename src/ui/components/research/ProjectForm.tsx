@@ -21,6 +21,7 @@ export function ProjectForm({ onCreated, onCancel }: { onCreated: (p: ResearchPr
   const [question, setQuestion] = useState('');
   const [coordinatorId, setCoordinatorId] = useState('');
   const [researcherIds, setResearcherIds] = useState<string[]>([]);
+  const [requiredIds, setRequiredIds] = useState<string[]>([]);
   const [rounds, setRounds] = useState(3);
   const [auto, setAuto] = useState(false);
   const [maxRequests, setMaxRequests] = useState('60');
@@ -66,7 +67,8 @@ export function ProjectForm({ onCreated, onCancel }: { onCreated: (p: ResearchPr
     setBusy(true);
     try {
       const budget = { ...(maxRequests.trim() && { maxRequests: Number(maxRequests) }), ...(maxTokens.trim() && { maxTokens: Number(maxTokens) }) };
-      let p = await request({ type: 'researchProjectCreate', input: { title, question, coordinatorId, researcherIds, maxRounds: rounds, autoDispatch: auto, budget } });
+      const requiredResearcherIds = requiredIds.filter((id) => researcherIds.includes(id));
+      let p = await request({ type: 'researchProjectCreate', input: { title, question, coordinatorId, researcherIds, requiredResearcherIds, maxRounds: rounds, autoDispatch: auto, budget } });
       if (start) p = await request({ type: 'researchProjectStart', id: p.id });
       onCreated(p);
     } catch (e) {
@@ -105,6 +107,23 @@ export function ProjectForm({ onCreated, onCancel }: { onCreated: (p: ResearchPr
               {s.name} <span className="muted small">({s.transport === 'api' ? 'API' : 'manual'})</span>
             </label>
           ))}
+        </div>
+      </Field>
+      <Field label="Required every round" hint="Optional. A round waits for an answer from each of these before going back to the coordinator.">
+        <div className="checks">
+          {researchers
+            .filter((s) => researcherIds.includes(s.id))
+            .map((s) => (
+              <label key={s.id} className="check-inline">
+                <input
+                  type="checkbox"
+                  aria-label={`Require ${s.name}`}
+                  checked={requiredIds.includes(s.id)}
+                  onChange={(e) => setRequiredIds((ids) => (e.target.checked ? [...ids, s.id] : ids.filter((x) => x !== s.id)))}
+                />
+                {s.name}
+              </label>
+            ))}
         </div>
       </Field>
       <div className="row">

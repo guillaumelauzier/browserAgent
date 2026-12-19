@@ -1,5 +1,6 @@
 import { AgentError } from '../../shared/types/results';
 import { createLogger } from '../../shared/logging/logger';
+import { checkEndpoint, credentialFor, isRedirect, scrubSecrets, type BoundCredential } from '../../security/credentials';
 import type { ChatMessage, CompletionRequest, CompletionResponse, ModelProvider, ModelProviderConfig, ToolCall } from '../types';
 
 const log = createLogger('provider');
@@ -46,15 +47,25 @@ const RETRY_STATUSES = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
 /**
  * Client for any OpenAI-compatible `/chat/completions` endpoint (OpenAI,
  * Anthropic's compatibility endpoint, OpenRouter, Ollama, LM Studio, vLLM...).
- * The API key is passed in by the background worker and never logged.
+ * The API key is passed in by the background worker and never logged. It is
+ * attached only to its own origin over https (or http to this machine), and a
+ * redirect is never followed with it (#26).
  */
 export class OpenAICompatibleProvider implements ModelProvider {
   constructor(
     private readonly config: ModelProviderConfig,
-    private readonly apiKey: string | undefined,
+    /** A bare string is bound to the configured base URL's origin. */
+    private readonly apiKey: string | BoundCredential | undefined,
     private readonly fetchFn: FetchFn = (i, init) => fetch(i, init),
     private readonly maxRetries = 2,
   ) {}
+
+  private credential(): BoundCredential | undefined {
+    if (!this.apiKey) return undefined;
+    if (typeof this.apiKey !== 'string') return this.apiKey;
+    const c = checkEndpoint(this.config.baseUrl);
+    return 'origin' in c ? { secret: this.apiKey, origin: c.origin } : undefined;
+  }
 
   async complete(req: CompletionRequest): Promise<CompletionResponse> {
     const url = `${this.config.baseUrl.replace(/\/+$/, '')}/chat/completions`;
@@ -69,7 +80,11 @@ export class OpenAICompatibleProvider implements ModelProvider {
       body.tool_choice = req.toolChoice ?? 'auto';
     }
     const headers: Record<string, string> = { 'content-type': 'application/json' };
-    if (this.apiKey) headers.authorization = `Bearer ${this.apiKey}`;
+    const cred = this.credential();
+    const decision = credentialFor(cred, url);
+    if (decision.send) headers.authorization = `Bearer ${decision.secret}`;
+    else if (decision.reason) throw new AgentError('PROVIDER_NOT_CONFIGURED', `The API key was not sent. ${decision.reason}`, false);
+    const scrub = (text: string) => scrubSecrets(text, [cred?.secret]);
 
     for (let attempt = 0; ; attempt++) {
       const ctrl = new AbortController();
@@ -78,7 +93,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
       const timer = setTimeout(() => ctrl.abort(), this.config.timeoutMs);
       let res: Response;
       try {
-        res = await this.fetchFn(url, { method: 'POST', headers, body: JSON.stringify(body), signal: ctrl.signal });
+        res = await this.fetchFn(url, { method: 'POST', headers, body: JSON.stringify(body), signal: ctrl.signal, redirect: 'manual' });
       } catch (err) {
         if (req.signal?.aborted) throw new AgentError('MODEL_ERROR', 'Model request cancelled.', false, { cancelled: true });
         const timedOut = ctrl.signal.aborted;
@@ -87,12 +102,15 @@ export class OpenAICompatibleProvider implements ModelProvider {
           await backoff(attempt);
           continue;
         }
-        throw new AgentError('MODEL_ERROR', timedOut ? `Model request timed out after ${this.config.timeoutMs} ms.` : `Cannot reach the model provider: ${errMsg(err)}`, true);
+        throw new AgentError('MODEL_ERROR', timedOut ? `Model request timed out after ${this.config.timeoutMs} ms.` : `Cannot reach the model provider: ${scrub(errMsg(err))}`, true);
       } finally {
         clearTimeout(timer);
         req.signal?.removeEventListener('abort', onAbort);
       }
 
+      if (isRedirect(res)) {
+        throw new AgentError('MODEL_ERROR', 'The model provider redirected the request elsewhere; it was not followed and the API key was not sent there. Check the base URL.', false, { redirect: true });
+      }
       if (!res.ok) {
         const text = await res.text().catch(() => '');
         if (RETRY_STATUSES.has(res.status) && attempt < this.maxRetries) {
@@ -101,7 +119,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
           continue;
         }
         const hint = res.status === 401 || res.status === 403 ? ' Check the API key.' : res.status === 404 ? ' Check the base URL and model name.' : '';
-        throw new AgentError('MODEL_ERROR', `Model provider returned HTTP ${res.status}.${hint} ${truncate(providerMessage(text), 300)}`.trim(), RETRY_STATUSES.has(res.status), { status: res.status });
+        throw new AgentError('MODEL_ERROR', `Model provider returned HTTP ${res.status}.${hint} ${truncate(scrub(providerMessage(text)), 300)}`.trim(), RETRY_STATUSES.has(res.status), { status: res.status });
       }
 
       let json: { choices?: { message?: WireMessage; finish_reason?: string }[]; usage?: { prompt_tokens?: number; completion_tokens?: number } };
@@ -123,7 +141,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
   }
 }
 
-/** The error message inside a provider error body, if any. */
+/** The error message inside a provider error body, if any. Callers scrub it before showing it. */
 export function providerMessage(text: string): string {
   try {
     const j = JSON.parse(text) as { error?: { message?: string } | string };

@@ -7,6 +7,7 @@ import { request } from '../../api/client';
 import { useBackground } from '../../hooks/useBackground';
 import { Badge, Button, Card, Input, type Tone } from '../primitives';
 import { PROJECT_LABEL, PROJECT_TONE, errText } from '../research/labels';
+import { OpsPanel } from './OpsPanel';
 
 const E2E = import.meta.env.MODE === 'e2e';
 
@@ -242,6 +243,8 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
           </div>
         </div>
       )}
+
+      <OpsPanel id={id} ops={view.ops} status={p.status} busy={busy} act={act} />
 
       <Card title="ChatGPT coordinator">
         <div className="stack small">

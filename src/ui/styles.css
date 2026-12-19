@@ -187,6 +187,8 @@ button { font: inherit; }
 .approval-summary { font-weight: 600; word-break: break-word; }
 .approval-reasons { margin: 0; padding-left: 16px; color: var(--text-2); font-size: 12px; }
 .approval-detail { font-size: 12px; color: var(--text-2); word-break: break-all; }
+.approval-point { display: flex; flex-direction: column; gap: 4px; }
+.approval-preview { max-width: 100%; border: 1px solid var(--border); border-radius: 6px; image-rendering: auto; align-self: flex-start; }
 .approval-actions { display: flex; gap: 8px; justify-content: flex-end; }
 .approval-actions .btn { min-width: 90px; }
 
@@ -332,3 +334,8 @@ details > summary { cursor: pointer; }
 .section-title { margin: 6px 0 0; font-size: 12.5px; font-weight: 600; color: var(--text-2); text-transform: uppercase; letter-spacing: 0.03em; }
 .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; word-break: break-all; }
 .strong { font-weight: 600; }
+.log-visual { border-left-style: dashed; }
+.log-look { margin: 4px 0 2px; font-size: 12px; }
+.log-look img { display: block; max-width: 100%; height: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.log-look figcaption { margin-top: 4px; word-break: break-word; }
+.link-button { border: 0; background: none; padding: 0; color: var(--accent-text); cursor: pointer; font: inherit; text-decoration: underline; }

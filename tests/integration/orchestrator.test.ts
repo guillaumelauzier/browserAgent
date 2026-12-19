@@ -47,7 +47,7 @@ function snapshot(elements = [el({ ref: 'e1', name: 'Increment' })], title = 'Co
   return { url: 'https://site.test/', title, documentId: 'd1', viewport: { width: 1, height: 1, scrollX: 0, scrollY: 0, scrollHeight: 1, scrollWidth: 1 }, elements, truncated: 0, frames: [], headings: [] };
 }
 
-function setup(opts: { plan?: unknown[]; settings?: SettingsPatch; execute?: (a: BrowserAction) => ActionResult | Promise<ActionResult>; block?: Promise<void>; title?: string } = {}) {
+function setup(opts: { plan?: unknown[]; settings?: SettingsPatch; execute?: (a: BrowserAction) => ActionResult | Promise<ActionResult>; block?: Promise<void>; title?: string; busy?: () => string | undefined } = {}) {
   const repo = new MemoryTaskRepository();
   const model = new ScriptedModel(opts.plan ?? [{ id: 's1', kind: 'subgoal', description: 'Click increment' }], opts.block);
   let settings: Settings = mergeSettings(DEFAULT_SETTINGS, { privacy: { allowExternalModelText: true }, executionMode: 'autonomous', ...opts.settings });
@@ -68,6 +68,7 @@ function setup(opts: { plan?: unknown[]; settings?: SettingsPatch; execute?: (a:
     emit: (t) => events.push(t),
     keepAlive: () => () => undefined,
     sleep: async () => undefined,
+    ...(opts.busy && { browserBusy: opts.busy }),
   });
   return {
     orch,
@@ -86,6 +87,21 @@ function setup(opts: { plan?: unknown[]; settings?: SettingsPatch; execute?: (a:
 }
 
 describe('ExecutionOrchestrator', () => {
+  it('waits while a workflow run holds the browser, except for that run\'s own steps (M5)', async () => {
+    const s = setup({ busy: () => 'A workflow run is in progress. Pause or stop it first.' });
+    await expect(s.orch.start({ instruction: 'x', tabId: 1 })).rejects.toThrow('A workflow run is in progress');
+    const prepared = { instruction: 'Click', spec: { goal: 'Click', inputs: {}, constraints: [], successCriteria: [] }, plan: { steps: [{ id: 's1', kind: 'subgoal' as const, description: 'Click' }], revision: 1 }, variables: {}, tabId: 1, rowLabel: 'Row 1' };
+    await expect(s.orch.startPrepared({ ...prepared, jobId: 'job1' })).rejects.toThrow('A workflow run is in progress');
+    // The run's own step: allowed, and kept to the workflow's sites (the page here is not on them).
+    s.model.actor = [{ name: 'click', args: { ref: 'e1' } }, { name: 'give_up', args: { reason: 'refused' } }];
+    const t = await s.orch.startPrepared({ ...prepared, workflowRunId: 'wfr_1', allowedDomains: ['shop.test'] });
+    await s.orch.idle(t.id);
+    const done = (await s.orch.get(t.id))!;
+    expect(done).toMatchObject({ workflowRunId: 'wfr_1', allowedDomains: ['shop.test'] });
+    expect(s.actions).toEqual([]);
+    expect(done.log.some((e) => e.kind === 'result' && e.outcome?.errorCode === 'POLICY_BLOCKED' && e.text.includes("outside this workflow's allowed sites"))).toBe(true);
+  });
+
   it('requires consent and a provider before starting', async () => {
     const s = setup({ settings: { privacy: { allowExternalModelText: false } } });
     await expect(s.orch.start({ instruction: 'x' })).rejects.toMatchObject({ code: 'CONSENT_REQUIRED' });
@@ -336,5 +352,171 @@ describe('ExecutionOrchestrator', () => {
     expect(r.status).toBe('running');
     await s.orch.idle(t0.id);
     expect((await s.orch.get(t0.id))!.status).toBe('completed');
+  });
+});
+
+describe('ExecutionOrchestrator: tab ownership and budgets (#20)', () => {
+  const tab = (id: number, url = `https://t${id}.test/`) => ({ id, windowId: 1, url, title: `Tab ${id}`, active: false, status: 'complete' as const, agentControlled: false });
+  const tabExec = (next = { id: 7 }) => (a: BrowserAction) => {
+    if (a.type === 'openTab') return ok(a, 'verified', tab(next.id++, a.url));
+    if (a.type === 'switchTab') return ok(a, 'verified', { ...tab(a.tabId!), active: true });
+    if (a.type === 'listTabs') return ok(a, 'not_applicable', [tab(1), tab(2, 'https://bank.test/'), tab(7)]);
+    return ok(a);
+  };
+
+  it('refuses actions on tabs the task does not own, without executing them', async () => {
+    const s = setup({ execute: tabExec() });
+    s.model.actor = [
+      { name: 'switch_tab', args: { tab_id: 2 } },
+      { name: 'close_tab', args: { tab_id: 2 } },
+      { name: 'click', args: { ref: 'e1' } },
+      { name: 'step_done', args: { evidence: 'Counter shows 1' } },
+    ];
+    const t = await s.run();
+    expect(t.status).toBe('completed');
+    // Only the click on the task's own tab reached the browser.
+    expect(s.actions).toEqual([{ type: 'click', target: { ref: 'e1' }, tabId: 1 }]);
+    const refused = t.log.filter((e) => e.outcome?.errorCode === 'TAB_NOT_OWNED');
+    expect(refused).toHaveLength(2);
+    expect(t.tabId).toBe(1);
+    expect(t.stats.actions).toBe(1);
+    expect(t.inFlight).toBeUndefined();
+    expect(t.ownedTabs).toEqual([1]);
+    // The model was told why.
+    const lastActor = s.model.requests.filter((r) => (r.tools ?? []).some((x) => x.name === 'click')).at(-1)!;
+    expect(JSON.stringify(lastActor.messages)).toContain('does not belong to this task');
+  });
+
+  it('owns tabs it opens, shows only owned tabs when listing, and releases closed tabs', async () => {
+    const s = setup({ execute: tabExec() });
+    s.model.actor = [
+      { name: 'open_tab', args: { url: 'https://new.test/' } },
+      { name: 'click', args: { ref: 'e1' } },
+      { name: 'list_tabs' },
+      (req) => {
+        // The listing given to the model hides the user's other tab.
+        const text = JSON.stringify(req.messages);
+        expect(text).not.toContain('bank.test');
+        expect(text).toContain('t7.test');
+        return { name: 'switch_tab', args: { tab_id: 1 } };
+      },
+      { name: 'close_tab', args: { tab_id: 7 } },
+      { name: 'step_done', args: { evidence: 'done' } },
+    ];
+    const t = await s.run();
+    expect(t.status).toBe('completed');
+    expect(s.actions.map((a) => [a.type, a.tabId])).toEqual([
+      ['openTab', undefined],
+      ['click', 7],
+      ['listTabs', undefined],
+      ['switchTab', 1],
+      ['closeTab', 7],
+    ]);
+    expect(t.ownedTabs).toEqual([1]);
+    expect(t.openedTabs).toEqual([]);
+    expect(t.tabId).toBe(1);
+  });
+
+  it('caps the tabs a task keeps open', async () => {
+    const s = setup({ execute: tabExec(), settings: { agent: { maxTabsPerTask: 1 } } });
+    s.model.actor = [
+      { name: 'open_tab', args: { url: 'https://a.test/' } },
+      { name: 'open_tab', args: { url: 'https://b.test/' } },
+      { name: 'close_tab', args: {} },
+      { name: 'open_tab', args: { url: 'https://c.test/' } },
+      { name: 'step_done', args: { evidence: 'done' } },
+    ];
+    const t = await s.run();
+    expect(t.status).toBe('completed');
+    expect(s.actions.filter((a) => a.type === 'openTab').map((a) => (a as { url: string }).url)).toEqual(['https://a.test/', 'https://c.test/']);
+    expect(t.log.some((e) => e.outcome?.errorCode === 'BUDGET_EXCEEDED' && /limit 1/.test(e.text))).toBe(true);
+    expect(t.openedTabs).toEqual([8]);
+  });
+
+  it('does not grant a tab owned by an unfinished task to a new task', async () => {
+    const s = setup({ settings: { executionMode: 'supervised' } });
+    const first = await s.orch.start({ instruction: 'first', tabId: 1 });
+    await s.orch.idle(first.id);
+    expect((await s.orch.get(first.id)).status).toBe('awaiting_plan_approval');
+    await expect(s.orch.start({ instruction: 'second', tabId: 1 })).rejects.toMatchObject({ code: 'INVALID_STATE', message: expect.stringMatching(/belongs to the unfinished task "first"/) });
+    // Another tab is fine, and the tab is free again once the first task ends.
+    const other = await s.orch.start({ instruction: 'other', tabId: 2 });
+    await s.orch.idle(other.id);
+    await s.orch.stop(first.id);
+    const second = await s.orch.start({ instruction: 'second', tabId: 1 });
+    expect(second.ownedTabs).toEqual([1]);
+  });
+
+  it('pauses when the model-call budget is reached and continues after it is raised', async () => {
+    const s = setup({ settings: { agent: { maxModelCallsPerTask: 4 } } });
+    s.model.actor = [{ name: 'scroll' }, { name: 'scroll' }, { name: 'scroll' }, { name: 'step_done', args: { evidence: 'done' } }];
+    let t = await s.run();
+    expect(t.status).toBe('paused');
+    expect(t.error).toMatch(/4 model calls/);
+    expect(t.stats.modelCalls).toBe(4);
+    expect(t.inFlight).toBeUndefined();
+    // Resuming without raising the limit pauses again before any model call.
+    await s.orch.resume(t.id);
+    await s.orch.idle(t.id);
+    expect((await s.orch.get(t.id)).stats.modelCalls).toBe(4);
+    s.setSettings({ agent: { maxModelCallsPerTask: 50 } });
+    await s.orch.resume(t.id);
+    await s.orch.idle(t.id);
+    t = await s.orch.get(t.id);
+    expect(t.status).toBe('completed');
+  });
+
+  it('pauses when the running-time budget is reached; time waiting for the user is not counted', async () => {
+    let clock = 0;
+    const repo = new MemoryTaskRepository();
+    const model = new ScriptedModel([{ id: 's1', kind: 'subgoal', description: 'Work' }]);
+    const settings: Settings = mergeSettings(DEFAULT_SETTINGS, { privacy: { allowExternalModelText: true }, executionMode: 'autonomous', agent: { maxTaskMinutes: 1 } });
+    const orch = new ExecutionOrchestrator({
+      repo,
+      executeAction: async (a) => {
+        if (a.type === 'snapshot') return ok(a, 'not_applicable', snapshot());
+        clock += 25_000; // each action takes 25 s
+        return ok(a);
+      },
+      getProvider: async () => model,
+      getSettings: async () => settings,
+      getTab: async () => undefined,
+      cancelApprovals: () => undefined,
+      emit: () => undefined,
+      keepAlive: () => () => undefined,
+      sleep: async () => undefined,
+      now: () => clock,
+    });
+    model.actor = [{ name: 'scroll' }, { name: 'ask_user', args: { question: 'Which?' } }, { name: 'scroll' }, { name: 'scroll' }, { name: 'scroll' }];
+    const t0 = await orch.start({ instruction: 'x', tabId: 1 });
+    await orch.idle(t0.id);
+    expect((await orch.get(t0.id)).status).toBe('awaiting_user');
+    expect((await orch.get(t0.id)).activeMs).toBe(25_000);
+    clock += 10 * 60_000; // the user takes ten minutes to answer
+    await orch.answer(t0.id, 'This one');
+    await orch.idle(t0.id);
+    const t = await orch.get(t0.id);
+    expect(t.status).toBe('paused');
+    expect(t.error).toMatch(/time limit/);
+    expect(t.activeMs).toBe(75_000);
+    expect(t.stats.actions).toBe(3);
+  });
+
+  it('treats tasks saved before ownership existed as owning their current tab', async () => {
+    const s = setup({ execute: tabExec() });
+    s.model.actor = [{ name: 'click', args: { ref: 'e1' } }, { name: 'step_done', args: { evidence: 'Counter shows 1' } }];
+    const t0 = await s.run();
+    const legacy = (await s.repo.get(t0.id))!;
+    Object.assign(legacy, { status: 'paused', completed: [], summary: undefined });
+    delete legacy.ownedTabs;
+    delete legacy.openedTabs;
+    await s.repo.put(legacy);
+    await expect(s.orch.start({ instruction: 'y', tabId: 1 })).rejects.toMatchObject({ code: 'INVALID_STATE' });
+    s.model.actor = [{ name: 'switch_tab', args: { tab_id: 3 } }, { name: 'click', args: { ref: 'e1' } }, { name: 'step_done', args: { evidence: 'Counter shows 1' } }];
+    await s.orch.resume(t0.id);
+    await s.orch.idle(t0.id);
+    const t = await s.orch.get(t0.id);
+    expect(t.status).toBe('completed');
+    expect(t.log.filter((e) => e.outcome?.errorCode === 'TAB_NOT_OWNED')).toHaveLength(1);
   });
 });

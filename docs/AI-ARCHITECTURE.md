@@ -22,7 +22,7 @@ Source: [agent types](../src/agent/types.ts), [LLM helper](../src/agent/llm.ts),
 
 ModelProvider.complete accepts messages, optional tools, tool choice, temperature, token cap and abort signal; returns a message, finish reason and optional usage. Configuration includes base URL, model, vision capability flag and timeout. A vision flag is not evidence of a working visual engine. UI receives only key presence and hint.
 
-TaskSpec contains goal, inputs, constraints, success criteria and required outputs. Plan has revision and nested subgoal, condition, loop and ask-user steps. TaskRecord stores status, variables, completed step keys, tab, in-flight action, pending input, log and statistics. Terminal states are completed, failed and stopped; paused and awaiting_user are not terminal.
+TaskSpec contains goal, inputs, constraints, success criteria and required outputs. Plan has revision and nested subgoal, condition, loop and ask-user steps. TaskRecord stores status, variables, completed step keys, tab, owned and opened tabs, active running time, in-flight action, pending input, log and statistics. Tab ownership and budgets (#20) are deterministic checks in `taskGuards.ts`, applied before execution. Terminal states are completed, failed and stopped; paused and awaiting_user are not terminal.
 
 The tool helper requests one decision per turn, validates the first tool call, ignores additional calls by design and defaults to two correction rounds. Invalid arguments receive bounded correction; failure raises MODEL_ERROR. Do not confuse a model's step_done evidence with independent verification.
 

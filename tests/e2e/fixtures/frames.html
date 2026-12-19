@@ -1,0 +1,15 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fixture: Frames</title>
+<style>
+  body { font-family: sans-serif; margin: 20px; background: #fff; }
+  iframe { display: block; margin: 8px 0; border: 2px solid #888; padding: 4px; background: #fff; }
+</style></head>
+<body>
+  <h1>Checkout</h1>
+  <!-- Same origin: a form with a password field. -->
+  <iframe id="form" title="Form" src="/frame-form.html" style="width:420px;height:150px"></iframe>
+  <!-- Another origin the extension may read (granted in the e2e build). -->
+  <iframe id="widget" title="Widget" src="http://localhost:4173/frame-widget.html" style="width:420px;height:80px"></iframe>
+  <!-- Another origin the extension has no permission for. -->
+  <iframe id="ad" title="Ad" src="http://127.0.0.2:4173/frame-ad.html" style="width:420px;height:80px"></iframe>
+</body></html>

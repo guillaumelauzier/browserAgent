@@ -2,9 +2,10 @@ import { AgentError } from '../shared/types/results';
 import { checkManualAnswer } from './adapters/ManualAdapter';
 import { SessionGate } from './adapters/SessionGate';
 import { coordinatorMessages, researcherMessages, type PriorExchange } from './prompts';
+import { priorExchanges, recapRelayText, unseenBy, type ContextExchange } from './context';
 import type { ResearchRepository } from './ResearchRepository';
 import type { SessionRegistry } from './SessionRegistry';
-import type { AssignmentState, DispatchOutcome, DispatchRequest, ResearchAssignment, ResearchPlatformAdapter, ResearchProject, ResearchResponse, SessionTransport } from './types';
+import type { AssignmentState, DispatchOutcome, DispatchRequest, ResearchAssignment, ResearchPlatformAdapter, ResearchProject, ResearchResponse, ResearchSession, ResponseVia, SessionTransport } from './types';
 
 export interface DispatcherDeps {
   repo: ResearchRepository;
@@ -98,7 +99,8 @@ export class AssignmentDispatcher {
     const adapter = this.d.adapters[session.transport];
     const messages = this.messages(project, a, await this.prior(a));
     const req = { assignmentId: a.id, idempotencyKey: a.idempotencyKey, messages, signal: ctrl.signal };
-    if (session.transport === 'manual') return this.apply(a, await adapter.dispatch(session, req));
+    const via = viaOf(session);
+    if (session.transport === 'manual') return this.apply(a, await adapter.dispatch(session, req), via);
 
     const outcome = await this.gate.run(session.id, async (): Promise<DispatchOutcome | null> => {
       // Paused, stopped or cancelled while queued: nothing was sent, so it stays pending.
@@ -124,7 +126,7 @@ export class AssignmentDispatcher {
       }
       return a;
     }
-    return this.apply(a, outcome);
+    return this.apply(a, outcome, via);
   }
 
   /** Stores an answer the user copied from the platform (manual relay, or instead of a re-send). */
@@ -135,6 +137,9 @@ export class AssignmentDispatcher {
       const checked = checkManualAnswer(text);
       if ('error' in checked) throw new AgentError('INVALID_ACTION', checked.error);
       const r: ResearchResponse = { id: this.newId(), projectId: a.projectId, assignmentId: a.id, sessionId: a.sessionId, text: checked.text, finishReason: 'manual', receivedAt: this.now() };
+      // A pasted answer came from the session's chat (manual relay) or, for an API session, from outside any chat we track.
+      const session = await this.d.sessions.record(a.sessionId).catch(() => undefined);
+      if (session) r.via = viaOf(session);
       a.state = 'completed';
       a.responseId = r.id;
       delete a.error;
@@ -162,22 +167,22 @@ export class AssignmentDispatcher {
    * The first message to a session carries its instructions (web chats have
    * no system prompt); later ones only the request, since the chat keeps history.
    */
-  async relayText(id: string): Promise<{ text: string; openUrl?: string; firstMessage: boolean }> {
+  async relayText(id: string): Promise<{ text: string; openUrl?: string; firstMessage: boolean; recapped?: number }> {
     const a = await this.load(id);
     const project = await this.d.repo.getProject(a.projectId);
     if (!project) throw new AgentError('NOT_FOUND', 'Research project not found.');
     const prior = await this.prior(a);
     const messages = this.messages(project, a, prior);
-    const system = messages[0]?.role === 'system' ? messages[0].content : '';
+    const system = messages[0]?.role === 'system' ? (messages[0].content as string) : '';
+    const session = await this.d.sessions.record(a.sessionId).catch(() => undefined);
+    const openUrl = session?.conversationUrl;
     const firstMessage = prior.length === 0;
-    const text = firstMessage && system ? `${system}\n\n---\n\n${a.prompt}` : a.prompt;
-    let openUrl: string | undefined;
-    try {
-      openUrl = (await this.d.sessions.record(a.sessionId)).conversationUrl;
-    } catch {
-      /* deleted session */
-    }
-    return { text, firstMessage, ...(openUrl && { openUrl }) };
+    if (firstMessage) return { text: system ? `${system}\n\n---\n\n${a.prompt}` : a.prompt, firstMessage, ...(openUrl && { openUrl }) };
+    // Earlier rounds the chat receiving this message has not seen are carried in full (#23).
+    const chat = { transport: 'manual' as const, ...(openUrl && { conversationUrl: openUrl }) };
+    const { unseen, fresh: includeSystem } = unseenBy(prior, chat);
+    if (!unseen.length) return { text: a.prompt, firstMessage, ...(openUrl && { openUrl }) };
+    return { text: recapRelayText({ system, unseen, prompt: a.prompt, includeSystem }), firstMessage: includeSystem, recapped: unseen.length, ...(openUrl && { openUrl }) };
   }
 
   /** Stops waiting. The outcome is recorded as uncertain: the prompt may have been received. */
@@ -218,20 +223,16 @@ export class AssignmentDispatcher {
     return coordinatorMessages({ title: project.title, question: project.question, maxRounds: project.maxRounds, researchers }, prior, a.prompt);
   }
 
-  /** Completed exchanges of the same kind with the same session in this project, oldest first. */
-  private async prior(a: ResearchAssignment): Promise<PriorExchange[]> {
+  /** Completed exchanges of the same kind with the same session in this project, in round order (see context.ts). */
+  private async prior(a: ResearchAssignment): Promise<ContextExchange[]> {
     const detail = await this.d.repo.detail(a.projectId);
-    if (!detail) return [];
-    const answers = new Map(detail.responses.map((r) => [r.id, r.text]));
-    return detail.assignments
-      .filter((x) => x.id !== a.id && x.sessionId === a.sessionId && (x.kind ?? 'research') === (a.kind ?? 'research') && x.state === 'completed' && x.responseId && answers.has(x.responseId))
-      .map((x) => ({ prompt: x.prompt, answer: answers.get(x.responseId!)! }));
+    return detail ? priorExchanges(detail, a) : [];
   }
 
-  private async apply(a: ResearchAssignment, o: DispatchOutcome): Promise<ResearchAssignment> {
+  private async apply(a: ResearchAssignment, o: DispatchOutcome, via?: ResponseVia): Promise<ResearchAssignment> {
     a.updatedAt = this.now();
     if (o.status === 'completed' || o.status === 'incomplete') {
-      const r: ResearchResponse = { id: this.newId(), projectId: a.projectId, assignmentId: a.id, sessionId: a.sessionId, text: o.text, finishReason: o.finishReason, receivedAt: this.now() };
+      const r: ResearchResponse = { id: this.newId(), projectId: a.projectId, assignmentId: a.id, sessionId: a.sessionId, text: o.text, finishReason: o.finishReason, receivedAt: this.now(), ...(via && { via }) };
       if (o.status === 'completed') {
         if (o.citations?.length) r.citations = o.citations;
         if (o.usage) r.usage = o.usage;
@@ -251,4 +252,8 @@ export class AssignmentDispatcher {
     await this.save(a);
     return a;
   }
+}
+
+function viaOf(session: Pick<ResearchSession, 'transport' | 'conversationUrl'>): ResponseVia {
+  return session.transport === 'manual' && session.conversationUrl ? { transport: 'manual', conversationUrl: session.conversationUrl } : { transport: session.transport };
 }

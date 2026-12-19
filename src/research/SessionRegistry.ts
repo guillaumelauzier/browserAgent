@@ -1,5 +1,6 @@
 import type { KeyValueArea } from '../storage/settings/SettingsStore';
 import { AgentError } from '../shared/types/results';
+import { readStoredCredential, type BoundCredential } from '../security/credentials';
 import { PLATFORMS, checkApiBaseUrl, checkConversationUrl } from './platforms';
 import {
   RESEARCH_PLATFORMS,
@@ -33,6 +34,12 @@ const invalid = (message: string) => new AgentError('INVALID_ACTION', message);
  * Research sessions (platform, role, transport, conversation URL, API config)
  * in chrome.storage.local. API keys live in a separate entry and never leave
  * the background worker: views carry only a hint. Writes are serialised.
+ *
+ * Each key is bound to the API origin it was entered for (#26): it is returned
+ * only while the session's API base URL has that origin, and a change of
+ * origin without a new key removes it, so one provider's key never reaches
+ * another. Keys saved before #26 (bare strings) are bound to the origin the
+ * session's consent was given for.
  */
 export class SessionRegistry {
   private chain: Promise<unknown> = Promise.resolve();
@@ -49,12 +56,12 @@ export class SessionRegistry {
 
   async list(): Promise<ResearchSessionView[]> {
     const [sessions, keys] = await Promise.all([this.load(), this.loadKeys()]);
-    return sessions.map((s) => view(s, keys[s.id]));
+    return sessions.map((s) => view(s, credentialOf(s, keys[s.id])));
   }
 
   async get(id: string): Promise<ResearchSessionView> {
     const [s, keys] = await Promise.all([this.record(id), this.loadKeys()]);
-    return view(s, keys[id]);
+    return view(s, credentialOf(s, keys[id]));
   }
 
   /** Background use only (adapters). */
@@ -64,9 +71,16 @@ export class SessionRegistry {
     return s;
   }
 
-  /** Background use only (adapters). Never send to UI code. */
+  /** Background use only (adapters). Never send to UI code. The key with the origin it may be sent to. */
+  async apiCredential(id: string): Promise<BoundCredential | undefined> {
+    const [sessions, keys] = await Promise.all([this.load(), this.loadKeys()]);
+    const s = sessions.find((x) => x.id === id);
+    return s ? credentialOf(s, keys[id]) : undefined;
+  }
+
+  /** Background use only. Never send to UI code. */
   async apiKey(id: string): Promise<string | undefined> {
-    return (await this.loadKeys())[id] || undefined;
+    return (await this.apiCredential(id))?.secret;
   }
 
   /** The enabled coordinator, if any. */
@@ -86,9 +100,9 @@ export class SessionRegistry {
       const draft = build({ id: this.newId(), createdAt: t, updatedAt: t, enabled: true } as ResearchSession, input, t);
       validateAgainst(draft, sessions);
       const keys = await this.loadKeys();
-      applyKey(keys, draft.id, input.apiKey);
+      applyKey(keys, undefined, draft, input.apiKey);
       await this.area.set({ [SESSIONS_KEY]: [...sessions, draft], [KEYS_KEY]: keys });
-      return view(draft, keys[draft.id]);
+      return view(draft, credentialOf(draft, keys[draft.id]));
     });
   }
 
@@ -102,11 +116,11 @@ export class SessionRegistry {
       next.updatedAt = t;
       validateAgainst(next, sessions);
       const keys = await this.loadKeys();
-      applyKey(keys, id, patch.apiKey);
+      applyKey(keys, sessions[i]!, next, patch.apiKey);
       const all = sessions.slice();
       all[i] = next;
       await this.area.set({ [SESSIONS_KEY]: all, [KEYS_KEY]: keys });
-      return view(next, keys[id]);
+      return view(next, credentialOf(next, keys[id]));
     });
   }
 
@@ -143,16 +157,22 @@ export class SessionRegistry {
     return Array.isArray(raw) ? (structuredClone(raw) as ResearchSession[]) : [];
   }
 
-  private async loadKeys(): Promise<Record<string, string>> {
+  private async loadKeys(): Promise<Record<string, unknown>> {
     const raw = (await this.area.get(KEYS_KEY))[KEYS_KEY];
-    return raw && typeof raw === 'object' ? { ...(raw as Record<string, string>) } : {};
+    return raw && typeof raw === 'object' ? { ...(raw as Record<string, unknown>) } : {};
   }
 }
 
-function view(s: ResearchSession, key: string | undefined): ResearchSessionView {
-  const v: ResearchSessionView = { ...s, hasApiKey: !!key, consented: hasConsent(s) };
-  if (key) v.apiKeyHint = `••••${key.slice(-4)}`;
+function view(s: ResearchSession, cred: BoundCredential | undefined): ResearchSessionView {
+  const v: ResearchSessionView = { ...s, hasApiKey: !!cred, consented: hasConsent(s) };
+  if (cred) v.apiKeyHint = `••••${cred.secret.slice(-4)}`;
   return v;
+}
+
+/** The stored key of `s`, only while it is bound to the session's current API origin. */
+function credentialOf(s: ResearchSession, raw: unknown): BoundCredential | undefined {
+  const cred = readStoredCredential(raw, s.consentOrigin);
+  return cred && cred.origin === apiOrigin(s) ? cred : undefined;
 }
 
 function apiOrigin(s: ResearchSession): string | undefined {
@@ -167,13 +187,26 @@ export function hasConsent(s: ResearchSession): boolean {
   return !!(s.consentAt && origin && s.consentOrigin === origin);
 }
 
-function applyKey(keys: Record<string, string>, id: string, apiKey: string | undefined): void {
-  if (apiKey === undefined) return;
+/** Saves, keeps, re-binds or drops the key of `next` (`prev`: the session before the change). */
+function applyKey(keys: Record<string, unknown>, prev: ResearchSession | undefined, next: ResearchSession, apiKey: string | undefined): void {
+  const origin = apiOrigin(next);
+  if (apiKey === undefined) {
+    if (!(next.id in keys)) return;
+    // A key keeps its origin; a different origin drops it (#26).
+    const cred = readStoredCredential(keys[next.id], prev?.consentOrigin);
+    if (cred && cred.origin === origin) keys[next.id] = cred;
+    else delete keys[next.id];
+    return;
+  }
   const k = apiKey.trim();
   if (k.length > MAX_KEY) throw invalid('That API key is too long.');
   if (/\s/.test(k)) throw invalid('An API key cannot contain spaces.');
-  if (k) keys[id] = k;
-  else delete keys[id];
+  if (!k) {
+    delete keys[next.id];
+    return;
+  }
+  if (!origin) throw invalid('Enter the API base URL before its key.');
+  keys[next.id] = { secret: k, origin } satisfies BoundCredential;
 }
 
 /** Applies input to a copy of `base` and normalises every field. Throws on invalid values. */

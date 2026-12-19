@@ -1,11 +1,16 @@
 import { AgentError, type TabInfo } from '../../shared/types/results';
 import { LIMITS } from '../../shared/constants';
+import { readImageSize, type ImageSize } from '../../vision/screenshotFrame';
 
 export interface ScreenshotResult {
   dataUrl: string;
   format: 'png' | 'jpeg';
   url: string;
+  /** Tab the capture was taken from (captureVisibleTab captures its window's active tab). */
+  tabId: number;
   capturedAt: number;
+  /** Pixel size read from the image header; absent if the image could not be read. */
+  image?: ImageSize;
 }
 
 export interface ScreenshotPort {
@@ -38,7 +43,8 @@ export class ScreenshotController implements ScreenshotPort {
       const format = opts.format ?? 'png';
       try {
         const dataUrl = await this.captureFn(tab.windowId, format === 'jpeg' ? { format, quality: opts.quality ?? 80 } : { format });
-        return { dataUrl, format, url: tab.url, capturedAt: Date.now() };
+        const image = readImageSize(dataUrl);
+        return { dataUrl, format, url: tab.url, tabId: tab.id, capturedAt: Date.now(), ...(image && { image }) };
       } catch (err) {
         const m = err instanceof Error ? err.message : String(err);
         if (/permission|activeTab|all_urls/i.test(m)) {

@@ -42,7 +42,13 @@ export function AssignmentCard({ assignment: a, response, label, session, projec
     act(async () => {
       const r = await request({ type: 'researchAssignmentRelayText', id: a.id });
       await navigator.clipboard.writeText(r.text);
-      setNote(r.firstMessage ? 'Copied, with the instructions for this first message. Paste it into the conversation.' : 'Copied. Paste it into the conversation.');
+      setNote(
+        r.recapped
+          ? `Copied, with ${r.recapped} earlier exchange(s) this conversation has not seen${r.firstMessage ? ' and the instructions' : ''}. Paste it into the conversation.`
+          : r.firstMessage
+            ? 'Copied, with the instructions for this first message. Paste it into the conversation.'
+            : 'Copied. Paste it into the conversation.',
+      );
     });
 
   const resend = () => {
