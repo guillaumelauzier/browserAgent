@@ -430,10 +430,22 @@ load as Balanced. The values come from
 - Profiles change models, prompts and timing only. They never change approvals,
   execution mode, site rules, read-only enforcement or privacy settings, and a
   test checks that those fields stay identical under every profile.
-- **Today the choice is stored, not yet used.** The agent starts reading these
-  values in later #174 items: reasoning control (PERF-03), model routing
-  (PERF-04), the element cap (PERF-07), `keep_alive` and warm-up (PERF-16) and
-  `num_ctx` (PERF-25).
+- **Which values the agent uses today.** The profile is read once when a task
+  run starts (the reasoning budget per model request).
+  - **Live:** reasoning budget (PERF-03); page elements per decision, the
+    relevance-ranked list of PERF-07 (a value above 200 also reads that many
+    elements from the page); "Send only the tools a step can use" (PERF-05; off
+    offers the step every tool it could be offered, the same set a pruned offer
+    falls back to); "Summarize from the verified log" (PERF-24; off asks the
+    model for every summary, except a native route's, which is always written
+    from its verified log).
+  - **Stored, not used yet** (their features do not exist): keep model loaded
+    and warm-up (PERF-16), context window (PERF-25), skip the planner for
+    single-step tasks (PERF-10), complete verified steps without a model call
+    (PERF-09). Model routing (PERF-04) is not a profile value yet.
+  - Balanced behaves exactly as before these values were wired; tested with a
+    mock model on a Linux container (`tests/integration/orchestrator-profile-wiring.test.ts`),
+    not on a live Ollama.
 
 ## 8. Tests
 
