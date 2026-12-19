@@ -122,6 +122,7 @@ describe('pointToAction', () => {
     maskedFrames: 0,
     masks: [{ x: 100, y: 100, width: 200, height: 40 }],
     view: { documentId: 'd9', width: 1000, height: 800, scrollX: 0, scrollY: 40 },
+    capturedAt: 1_000,
   };
   const d = (x: number, y: number) => ({ kind: 'point' as const, x, y, description: 'dot' });
 

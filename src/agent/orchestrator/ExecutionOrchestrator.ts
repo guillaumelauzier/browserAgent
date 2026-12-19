@@ -18,6 +18,9 @@ import { isIdempotent } from '../tools/browserTools';
 import { startKeepAlive } from './keepAlive';
 import type { PageLook } from '../../vision/PageVisualizer';
 import { imageToViewport, insideAny } from '../../vision/points';
+import { transferConsent } from '../../vision/screenshotBoundary';
+import { resolveVisualTarget, type VisualResolution } from '../../vision/visualTarget';
+import { checkEndpoint } from '../../security/credentials';
 import type { TaskRepository } from './TaskRepository';
 import { checkAllowedDomains, checkRunBudget, checkTabAccess, recordTabResult, tabHolder, visibleTabs } from './taskGuards';
 import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PlanStep, type TaskRecord, type TaskSpec } from '../types';
@@ -544,8 +547,8 @@ export class ExecutionOrchestrator {
     const ledger = task.recovery;
     let rejectedDone = false;
     let actionsSinceReject = 0;
-    // Vision is offered only with screenshot consent and a model that accepts images.
-    const vision = !!this.d.look && settings.privacy.allowExternalModelScreenshots && (await this.d.visionCapable?.().catch(() => false)) === true;
+    // Vision is offered only with screenshot consent given for this provider's origin (#15) and a model that accepts images.
+    const vision = !!this.d.look && (await this.screenshotConsent(settings)).ok && (await this.d.visionCapable?.().catch(() => false)) === true;
     let looks = 0;
     let pendingLook: PageLook | undefined;
     // The look attached to the current decision: click_at points refer to it.
@@ -564,7 +567,13 @@ export class ExecutionOrchestrator {
       if (vision) ctx.vision = looks < MAX_LOOKS_PER_STEP;
       shownLook = undefined;
       if (pendingLook) {
-        if (ctx.page && ctx.page.url === pendingLook.url) {
+        // The image leaves the browser with this decision: consent revoked (or moved to another provider) since the capture wins.
+        const consent = await this.screenshotConsent();
+        if (!consent.ok) {
+          const note = `The screenshot from look_at_page was not shown: ${consent.reason}`;
+          notes.push(note);
+          ctx.notes = [...ctx.notes, note];
+        } else if (ctx.page && ctx.page.url === pendingLook.url) {
           ctx.screenshot = { image: pendingLook.image, url: pendingLook.url, refs: pendingLook.refs, maskedFields: pendingLook.maskedFields, maskedFrames: pendingLook.maskedFrames, width: pendingLook.width, height: pendingLook.height };
           shownLook = pendingLook;
           try {
@@ -583,12 +592,13 @@ export class ExecutionOrchestrator {
       this.checkSignals(task, rt.h);
 
       if (decision.kind === 'point') {
-        const conv = kind === 'act' ? pointToAction(decision, shownLook) : { refused: 'click_at is only for act steps.' };
+        const conv = kind === 'act' ? await this.resolvePoint(task, decision, shownLook) : { refused: 'click_at is only for act steps.' };
         if ('refused' in conv) {
           notes.push(conv.refused);
           this.addLog(task, 'thought', `Point click refused: ${conv.refused}`, key);
           continue;
         }
+        if (conv.action.type === 'click') this.addLog(task, 'thought', `Point click on "${decision.description}" resolved to page element ${conv.via}; clicking it by ref.`, key);
         decision = { kind: 'action', action: conv.action, ...(decision.reason && { reason: decision.reason }) };
       }
 
@@ -601,8 +611,9 @@ export class ExecutionOrchestrator {
           looks++;
           if (decision.reason) this.addLog(task, 'thought', decision.reason, key);
           try {
-            // Re-check consent at the moment of capture: it may have been withdrawn since the step began.
-            if (!(await this.d.getSettings()).privacy.allowExternalModelScreenshots) throw new AgentError('CONSENT_REQUIRED', 'Screenshot sharing was turned off.');
+            // Re-check consent (and its provider origin) at the moment of capture: it may have been withdrawn since the step began.
+            const consent = await this.screenshotConsent();
+            if (!consent.ok) throw new AgentError('CONSENT_REQUIRED', consent.reason);
             pendingLook = await this.d.look(task.tabId);
             const hidden = [pendingLook.maskedFields && `${pendingLook.maskedFields} sensitive field(s)`, pendingLook.maskedFrames && `${pendingLook.maskedFrames} embedded frame(s)`].filter(Boolean).join(' and ');
             this.addLog(task, 'info', `Screenshot of the visible page sent to the model with the next decision: ${pendingLook.refs.length} element(s) marked${hidden ? `; ${hidden} blacked out` : ''}.`, key);
@@ -728,6 +739,58 @@ export class ExecutionOrchestrator {
     task.error = over.message;
     this.addLog(task, 'error', task.error, key);
     throw new Interrupt('paused');
+  }
+
+  /**
+   * Whether screenshots may go to the configured provider now: the toggle and
+   * the provider origin it was given for (#15). A bare `true` from before #15,
+   * or consent recorded for another origin, does not count.
+   */
+  private async screenshotConsent(settings?: Settings): Promise<{ ok: true } | { ok: false; reason: string }> {
+    const privacy = (settings ?? (await this.d.getSettings())).privacy;
+    const base = (await this.d.describeProvider?.().catch(() => undefined))?.baseUrl;
+    const endpoint = base ? checkEndpoint(base) : undefined;
+    const c = transferConsent(privacy, endpoint && 'origin' in endpoint ? endpoint.origin : undefined);
+    return c.ok ? c : { ok: false, reason: c.reason };
+  }
+
+  /**
+   * A click_at decision through the DOM-first visual resolver (#3): the point
+   * must be in the screenshot attached to this decision and outside its
+   * blacked-out areas; then, against a viewport snapshot taken now, consent,
+   * capture freshness, masks and ambiguity are checked. An element under the
+   * point is clicked by ref; only a point on no element (or on a canvas,
+   * image or video) stays a clickAt, which is still approved by the user.
+   */
+  private async resolvePoint(
+    task: TaskRecord,
+    d: Extract<AgentDecision, { kind: 'point' }>,
+    look: PageLook | undefined,
+  ): Promise<{ action: BrowserAction; via?: string } | { refused: string }> {
+    const pre = pointToAction(d, look);
+    if ('refused' in pre) return pre;
+    const shot = look!;
+    const snap = await this.d.executeAction({ type: 'snapshot', viewportOnly: true, maxElements: 300, ...(task.tabId !== undefined && { tabId: task.tabId }) });
+    if (!snap.success) return { refused: `The page could not be read to check the point: ${snap.error?.message ?? 'failed'}` };
+    const consent = await this.screenshotConsent();
+    const tabId = task.tabId ?? -1;
+    const capture = { captureId: `${shot.view.documentId}@${shot.capturedAt}`, tabId, url: shot.url, documentId: shot.view.documentId, capturedAt: shot.capturedAt, imageWidth: shot.width, imageHeight: shot.height };
+    // The model's own point: one candidate, a 2×2 image-pixel box centred on that pixel.
+    const box = { x: (d.x - 0.5) / shot.width, y: (d.y - 0.5) / shot.height, width: 2 / shot.width, height: 2 / shot.height };
+    const r: VisualResolution = resolveVisualTarget({
+      query: d.description,
+      candidates: [{ label: d.description, box, confidence: 1, source: 'vision' }],
+      capture,
+      frame: { view: { tabId, url: shot.url, ...shot.view }, image: { width: shot.width, height: shot.height }, scale: shot.width / shot.view.width, capturedAt: shot.capturedAt },
+      snapshot: snap.result as PageSnapshot,
+      tabId,
+      consent: { screenshots: consent.ok, pointFallback: true },
+      now: this.now(),
+      pointIsEvidence: true,
+    });
+    if (r.status === 'refused') return { refused: r.message };
+    if (r.status === 'ref') return { action: { type: 'click', target: { ref: r.ref } }, via: `${r.ref}${r.element.name ? ` ("${r.element.name}")` : ''}` };
+    return { action: r.action };
   }
 
   private bindTab(task: TaskRecord, action: BrowserAction): BrowserAction {
