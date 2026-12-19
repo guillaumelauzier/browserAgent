@@ -26,6 +26,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterAll, describe, expect, it } from 'vitest';
 import { DriveClient, DOC_MIME, FOLDER_MIME } from '../../src/integrations/google-drive/DriveClient';
 import { SheetsClient } from '../../src/integrations/google-sheets/SheetsClient';
+import { GoogleAuth, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { verifyDelivery, type DeliveryReceipt, type VerifyDeliveryInput } from '../../src/research/orchestration/deliveryReceipt';
 import { runRegisterGate } from '../../src/research/orchestration/registerGate';
 import { CrmSyncEngine, type ContactProposal, type CrmJobRepo } from '../../src/crm/sync';
@@ -57,12 +58,14 @@ interface Counter {
   byKind: Partial<Record<Kind, number>>;
   modelledMs: number;
   tokenFetches: number;
+  /** chrome.storage reads made by the real GoogleAuth to serve those tokens (#174 Google perf PR-1). */
+  tokenReads: number;
   gridRowsRead: number;
   gridSpans: number[];
   valueRowsRead: number;
   cellsWritten: number;
 }
-const newCounter = (): Counter => ({ byKind: {}, modelledMs: 0, tokenFetches: 0, gridRowsRead: 0, gridSpans: [], valueRowsRead: 0, cellsWritten: 0 });
+const newCounter = (): Counter => ({ byKind: {}, modelledMs: 0, tokenFetches: 0, tokenReads: 0, gridRowsRead: 0, gridSpans: [], valueRowsRead: 0, cellsWritten: 0 });
 const total = (c: Pick<Counter, 'byKind'>) => Object.values(c.byKind).reduce((a, b) => a + (b ?? 0), 0);
 const snapshot = (c: Counter): Counter => ({ ...c, byKind: { ...c.byKind }, gridSpans: [...c.gridSpans] });
 /** after − before, for counters shared by consecutive phases (CRM preview, then run). */
@@ -76,6 +79,7 @@ function since(before: Counter, after: Counter): Counter {
     byKind,
     modelledMs: after.modelledMs - before.modelledMs,
     tokenFetches: after.tokenFetches - before.tokenFetches,
+    tokenReads: after.tokenReads - before.tokenReads,
     gridRowsRead: after.gridRowsRead - before.gridRowsRead,
     gridSpans: after.gridSpans.slice(before.gridSpans.length),
     valueRowsRead: after.valueRowsRead - before.valueRowsRead,
@@ -89,13 +93,41 @@ function count(c: Counter, kind: Kind, extraMs = 0) {
 
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } });
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-const tokenSource = (c: Counter) => ({
-  getToken: async () => {
-    c.tokenFetches++;
-    return 'synthetic-token';
-  },
+/**
+ * The real GoogleAuth (one per counter, as the background worker has one), with a
+ * synthetic token strategy and in-memory storage areas that count their reads:
+ * `tokenReads` is how often serving a token touched chrome.storage.
+ */
+const auths = new WeakMap<Counter, GoogleAuth>();
+function countedArea(c: Counter) {
+  const data: Record<string, unknown> = {};
+  return {
+    get: async (key: string) => {
+      c.tokenReads++;
+      return key in data ? { [key]: data[key] } : {};
+    },
+    set: async (items: Record<string, unknown>) => void Object.assign(data, items),
+    remove: async (key: string) => void delete data[key],
+  };
+}
+const syntheticStrategy: TokenStrategy = {
+  method: 'test',
+  acquire: async (scopes) => ({ token: 'synthetic-token', expiresAt: Date.now() + 3_600_000, scopes }),
   invalidate: async () => undefined,
-});
+};
+const noIdentity = { getRedirectURL: () => 'https://example.test/' } as unknown as IdentityApi;
+function tokenSource(c: Counter) {
+  let auth = auths.get(c);
+  if (!auth) auths.set(c, (auth = new GoogleAuth({ identity: noIdentity, session: countedArea(c), local: countedArea(c), strategy: syntheticStrategy })));
+  const a = auth;
+  return {
+    getToken: (scopes: string[], interactive?: boolean) => {
+      c.tokenFetches++;
+      return a.getToken(scopes, interactive);
+    },
+    invalidate: (token: string) => a.invalidate(token),
+  };
+}
 
 /* ------------------------------------------------------------------ */
 /* Fake Drive v3 (files.get, files.list, files.export)                */
@@ -267,7 +299,7 @@ function verifyInput(p: string, a: Delivery, folderId: string, reported: boolean
 
 const rows: BenchRow[] = [];
 function googleRow(scenario: string, c: Counter, extra: Record<string, unknown> = {}): BenchRow {
-  const row: BenchRow = { scenario, requests: total(c), byKind: { ...c.byKind }, tokenFetches: c.tokenFetches, modelledSerialMs: Math.round(c.modelledMs), ...extra };
+  const row: BenchRow = { scenario, requests: total(c), byKind: { ...c.byKind }, tokenFetches: c.tokenFetches, tokenReads: c.tokenReads, modelledSerialMs: Math.round(c.modelledMs), ...extra };
   rows.push(row);
   return row;
 }
@@ -496,7 +528,7 @@ afterAll(() => {
   // perf:compare directions for metrics its defaults do not classify.
   const directions = {
     '(^|\\.)(statuses\\..+|verified|cellsWritten|deliveries|researchers|receipts|registerRows|sheetRows|changedRows|libraryRowsInRegister|samples|blobBytes|maxInFlight|readbackSpans)$': 'none',
-    '(^|\\.)(byKind\\..+|tokenFetches|gridRowsRead|valueRowsRead|storeSaves.*|requestsPerDelivery|requestsPerMinuteAt5sPoll)$': 'lower',
+    '(^|\\.)(byKind\\..+|tokenFetches|tokenReads|gridRowsRead|valueRowsRead|storeSaves.*|requestsPerDelivery|requestsPerMinuteAt5sPoll)$': 'lower',
   };
   const out = { mode: MODE, env, assumptions: { latencyMs: LATENCY, perRowMs: PER_ROW_MS, sleepScale: SLEEP_SCALE }, directions, rows };
   if (process.env.BENCH_OUT) writeFileSync(process.env.BENCH_OUT, `${JSON.stringify(out, null, 2)}\n`);
