@@ -574,8 +574,9 @@ ids. The report text is not recorded.
 
 **Limits.**
 
-* Multipart uploads are limited to 5 MB; larger reports are refused before
-  sign-in, with a pointer to the Markdown download.
+* Multipart uploads are limited to 5 MB. Since #7, a report too large for
+  one file is split into linked parts (§17); a report that cannot be split
+  is refused before sign-in, with a pointer to the Markdown download.
 * The OAuth client's consent screen must include the `drive.file` scope, and
   the Drive API must be enabled.
 * Chromium may resend a request by itself when a reused connection closes
@@ -801,12 +802,92 @@ so the orchestrator never writes an archived project. Archiving sets
 evidence, reports and publications stay as they were and remain readable,
 downloadable and publishable. Delete remains a separate, confirmed action.
 
-**Drive size and failed publication.** Reports over the 5 MB multipart
-limit (counted in UTF-8 bytes) are refused before sign-in, with a pointer to
-the Markdown download; nothing is split or uploaded automatically. A refused
-or failed upload (Drive error, sign-in failure, folder failure) is recorded
-as a `failed` publication and the report draft is kept byte-for-byte; it can
-be published again.
+**Failed publication.** A refused or failed upload (Drive error, sign-in
+failure, folder failure) is recorded as a `failed` publication and the
+report draft is kept byte-for-byte; it can be published again.
+
+**Oversize reports: linked parts (owner decision 2026-12-19).** Files:
+`src/research/reportParts.ts` (pure splitter, navigation, part gate and
+reconciliation), `src/research/ReportPublisher.ts` (`publishSplit`, `retry`,
+`runSplit`, `putPart`), `DriveClient.generateIds`, route
+`researchPublishRetry`, and the parts list and Retry button in
+`PublishPanel`.
+
+* *When.* A report is split when it does not fit one file:
+  `DEFAULT_PART_LIMIT` is 5 MB (UTF-8 bytes) and 1,000,000 characters (code
+  points; Google Docs hold about 1.02 million), each with a 10 % margin.
+  The limit is a `ReportPublisher` option (`partLimit`, validated: at most
+  5 MB, margin 0–0.5). Smaller reports publish as one file, as before.
+* *Splitter.* `splitReport(markdown, title, limit)` is deterministic. It
+  packs whole sections (a heading and what follows it) greedily; a section
+  larger than a part is cut between blocks (blank lines), then between
+  lines, and an over-long line between words. A Markdown link, autolink or
+  bare URL is one word, so a citation is never cut; cuts fall only after
+  whitespace, so no code point or grapheme cluster is broken. Table rows and
+  code lines are never cut: a table that continues repeats its header and
+  separator rows, a code block that continues is closed and reopened with
+  its fence. Quoted answers (`> …`) are handled the same way. The room the
+  navigation needs is reserved first (worst case: part 19 of 20, 64-character
+  ids). Without continued tables or code blocks, the parts joined are the
+  report byte-for-byte. A report needing more than 20 parts, or containing
+  one word larger than a part, is refused before sign-in ("cannot be split
+  into parts (…). Download it as Markdown instead.").
+* *Preview.* The confirmation shows the number of parts, the first and last
+  part names and the index name. Nothing is uploaded before Publish.
+* *Files.* `<title> — Part i of N` (plus `.md` for Markdown) and
+  `<title> — Index`, in the chosen folder and format. Each part starts and
+  ends with links to the index and the previous and next part; the index
+  lists every part with the heading it starts at.
+* *Reserved ids and write-ahead.* On Publish, N + 1 file ids are reserved
+  from Drive (`files/generateIds`, a read that creates nothing), so every
+  link is known before upload. The whole ledger (`ReportPublication.split`:
+  series key, reserved ids, per-file keys, file names, URLs, sizes and
+  SHA-256 of each exact text) is stored before the first upload. Each file
+  is created with its reserved id in one request, never repeated in the
+  same attempt; a second create of the same id is refused by Drive, so a
+  part can never exist twice.
+* *Per-part delivery gate.* After each upload (whatever Drive answered) the
+  reserved id is read back. The part passes only if it is that file and
+  carries its own key, the report's identity (project, report, round,
+  coordinator assignment, as in #22) and this series, part number and part
+  count (`checkPartFile`). Parts go in order and stop at the first that
+  does not pass; the index is written only after every part passed.
+* *Reconciliation.* With every file verified, each file's key is searched
+  in Drive (`reconcileParts`): each must be found exactly once and be the
+  recorded file, and the ledger must number the parts 1..N with distinct
+  keys and ids. A duplicate, a missing file or another file holding a key
+  blocks delivery; nothing is deleted.
+* *Nothing is delivered unless all pass.* Only then is the publication
+  `published`, linking to the index. Otherwise it is `incomplete` (some
+  files are or may be in Drive) or `failed` (none are), with no link; the
+  message names the part that failed and lists the files already in Drive,
+  which stay recorded for Retry or for removal by the user. Nothing is
+  deleted automatically.
+* *Idempotent Retry.* `retry` (button "Retry", route `researchPublishRetry`)
+  needs the same account, the report unchanged (SHA-256) and still current,
+  and a re-split that gives the same texts (each SHA-256 must match the
+  ledger). Each unfinished file is first read back by its reserved id: a
+  file already in Drive is checked by the gate and adopted, never uploaded
+  again; only a file that is not there is uploaded, with the same id, key
+  and text. A part whose read-back failed stays "result unknown" and is
+  checked first next time. After a restart, a split upload in progress
+  becomes `uncertain`, which blocks a new publication until Retry resolves
+  it. "Check Google Drive" is refused for split uploads (Retry does it).
+* *Audit.* Each upload and retry is one `publish` audit entry with the part
+  count, parts verified, the file ids made so far and the attempt number;
+  no report text.
+* *Not the research-loop gate.* `src/research/loop/deliveryGate.ts` and
+  `registerReconciliation.ts` are typed to research-loop assignments
+  (Perplexity/Gemini rosters, delivery receipts, a Sheets register keyed by
+  research id and agent); a published report has none of these, so they are
+  not called. The part gate and the ledger reconciliation apply the same
+  rules (bound to the exact file and identity, unique file, no duplicates,
+  ledger matches Drive, unreadable is a block, never a pass).
+* *Limits.* Creating a converted Google Doc with a reserved id is not yet
+  certified against the real service (#5); the mock and the client follow
+  the Drive v3 documentation. A reserved id that Drive ignores is detected
+  (the created file is reported for removal and the part fails). The parent
+  folder of a part is not read back (`getFile` does not return parents).
 
 **Tests (source checks).** `tests/unit/research-source-check.test.ts`
 (quotes next to a link, matching and threshold, verdict rules, manual
@@ -827,7 +908,19 @@ unchanged; all tabs are closed afterwards.
 staleness, report lines) and `tests/integration/research-sources.test.ts`
 (search, archive keeping evidence, provenance storage, verdicts and stale
 sources, private-host option, routes, failed publication retaining the draft,
-UTF-8 size refusal). `tests/e2e/research-sources.spec.ts` drives the real
+UTF-8 size refusal of an unsplittable report).
+`tests/unit/research-report-parts.test.ts` (section, block, line and word
+boundaries; citations, table rows and code fences never cut; quoted answers;
+UTF-8 bytes, code points and grapheme clusters; character limit; refusals;
+navigation and index; part gate; ledger reconciliation),
+`tests/integration/research-publish-split.test.ts` (preview, parts and
+index with links, a refused part then Retry reusing the parts already made,
+a lost reply adopted by reserved id, a lost upload re-sent under the same
+id, an unreadable result kept unknown, a part failing the gate, a duplicate
+blocking reconciliation, folder failure, changed report and switched
+account refused, restart recovery, unsplittable refusal, `generateIds` in the
+client) and `tests/unit/research-publish-panel.test.tsx` (parts list and
+Retry). `tests/e2e/research-sources.spec.ts` drives the real
 extension against the mock model API:
 * a pasted answer with two public and two private-network links gives two
   sources and "Links left out: 2 pointed to a private or local network";
@@ -839,11 +932,8 @@ extension against the mock model API:
   a draft;
 * Unarchive brings the project back with its verdicts.
 
-**Not done here.** Splitting oversize reports into several Drive files
-(owner decision 2026-12-19: split into linked parts; separate branch/PR).
-Until then oversize reports are refused with a pointer to the Markdown
-download. Source checks do not request site access themselves (a page the
-extension cannot read gets no verdict), compare quoted text only (no
+**Not done here.** Source checks do not request site access themselves (a
+page the extension cannot read gets no verdict), compare quoted text only (no
 paraphrase or semantic matching), and are not re-run automatically when a
-verdict goes stale. Real-service checks of platform citation formats belong
-to #5.
+verdict goes stale. Real-service checks of platform citation formats and of
+reserved-id Google Doc creation belong to #5.
