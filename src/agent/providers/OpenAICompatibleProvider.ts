@@ -64,9 +64,16 @@ function fromWire(m: WireMessage | undefined, offeredTools: readonly string[]): 
   return { message: msg, recovered, cutOffInReasoning: !!split.unterminated && !toolCalls.length && !content };
 }
 
-/** Appends Qwen3's /no_think switch to the last user message (text only). */
-function withNoThink(messages: ChatMessage[]): ChatMessage[] {
-  const i = messages.map((m) => m.role).lastIndexOf('user');
+/**
+ * Appends Qwen3's /no_think switch to the last user message (text only), or
+ * to the last system message when there is no user message (Qwen3 reads the
+ * latest switch in either). Nothing else in the prompt changes. Exported for
+ * tests.
+ */
+export function withNoThink(messages: ChatMessage[]): ChatMessage[] {
+  const roles = messages.map((m) => m.role);
+  const user = roles.lastIndexOf('user');
+  const i = user >= 0 ? user : roles.lastIndexOf('system');
   if (i < 0) return messages;
   const m = messages[i]!;
   const content = typeof m.content === 'string' ? `${m.content}\n\n${NO_THINK}` : [...(m.content ?? []), { type: 'text' as const, text: NO_THINK }];
