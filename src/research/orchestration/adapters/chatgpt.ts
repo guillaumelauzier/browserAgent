@@ -14,7 +14,8 @@
 import type { ChatInspection } from '../../../shared/types/messages';
 import { checkLoopConversationUrl, conversationIdentity, sameConversation } from '../../loop/identity';
 import { NONCE_RE, parseWaveEnvelope, type EnvelopeContext, type EnvelopeResult } from '../assignmentProtocol';
-import { classifyPage, MAX_NOTICE_REPLY_CHARS } from './common';
+import { classifyPage, MAX_NOTICE_REPLY_CHARS, replyMayBeNotice } from './common';
+import { findContextExhaustion } from './notices';
 import type { AdapterState, Classification, ConversationExpectation, ProviderAdapter, ReplyWatch } from './types';
 
 /** Coordinator replies longer than this are rejected before parsing. */
@@ -55,21 +56,59 @@ export function captureConversationUrl(current: string | undefined, observed: st
 /* Context exhaustion (#31)                                            */
 /* ------------------------------------------------------------------ */
 
-const CONTEXT_RE =
-  /\b(?:conversation (?:is|has gotten|got) too long|maximum (?:context|conversation) length|context (?:window|length) (?:is |was )?(?:full|exceeded)|reached the (?:maximum|max) length (?:for|of) this (?:conversation|chat)|start a new (?:chat|conversation) to continue)\b/i;
+/** What the page showed when context exhaustion was detected (strongest first). */
+export type ExhaustionSource =
+  /** The content side's error banner (role="alert" or the profile's error selectors). */
+  | 'banner'
+  /** A short, finished reply that is itself the notice. */
+  | 'reply';
+
+export interface ContextExhaustion {
+  exhausted: boolean;
+  /**
+   * Owner-facing evidence: a fixed sentence plus the matched notice phrase
+   * (at most MAX_EVIDENCE_PHRASE_CHARS). Never the surrounding reply text.
+   * Always contains "the conversation is full" when exhausted (rolloverFlow
+   * reads the trigger from it).
+   */
+  evidence: string;
+  source?: ExhaustionSource;
+  /** Structured page signals that agree, e.g. the message box is gone. */
+  signals?: string[];
+}
+
+/** The fields detection reads; the engine passes a full ChatInspection. */
+export type ExhaustionPage = Pick<ChatInspection, 'blocker' | 'lastAssistantText'> & Partial<Pick<ChatInspection, 'generating' | 'composer' | 'research'>>;
 
 /**
- * Whether the coordinator conversation ran out of context: an error banner,
- * or a short reply that is itself the notice. Long replies never count.
+ * Whether the coordinator conversation ran out of context (#31).
+ *
+ * Structured signals first: an error banner the content side reported
+ * (never a sign-in or CAPTCHA page, and never a usage limit: those wordings
+ * do not match). Then a short, finished reply that is itself the notice:
+ * never while the reply is still streaming, never a long reply, and never a
+ * phrase that is quoted, asked about, hypothetical or negated
+ * (notices.findContextExhaustion). A missing message box is reported as an
+ * agreeing signal; it never proves exhaustion on its own.
  */
-export function detectContextExhaustion(ins: Pick<ChatInspection, 'blocker' | 'lastAssistantText'>): { exhausted: boolean; evidence: string } {
-  const banner = ins.blocker && ins.blocker.kind !== 'login' && ins.blocker.kind !== 'captcha' ? ins.blocker.message : '';
+export function detectContextExhaustion(ins: ExhaustionPage): ContextExhaustion {
+  const signals: string[] = [];
+  if (ins.composer && !ins.composer.found) signals.push('the message box is not available');
+  const b = ins.blocker;
+  const banner = b && b.kind !== 'login' && b.kind !== 'captcha' ? b.message : '';
+  const fromBanner = banner ? findContextExhaustion(banner) : undefined;
+  if (fromBanner) return hit('banner', fromBanner, ['an error banner is shown', ...signals]);
   const reply = ins.lastAssistantText.trim();
-  for (const text of [banner, reply.length <= MAX_NOTICE_REPLY_CHARS ? reply : '']) {
-    const m = text && text.match(CONTEXT_RE);
-    if (m) return { exhausted: true, evidence: `ChatGPT reports the conversation is full: "${m[0]}"` };
+  if (reply && reply.length <= MAX_NOTICE_REPLY_CHARS && replyMayBeNotice({ generating: !!ins.generating, ...(ins.research && { research: ins.research }) })) {
+    const fromReply = findContextExhaustion(reply);
+    if (fromReply) return hit('reply', fromReply, signals);
   }
   return { exhausted: false, evidence: '' };
+}
+
+function hit(source: ExhaustionSource, phrase: string, signals: string[]): ContextExhaustion {
+  const where = source === 'banner' ? 'error banner' : 'reply';
+  return { exhausted: true, evidence: `ChatGPT reports the conversation is full (${where}): "${phrase}"`, source, ...(signals.length && { signals }) };
 }
 
 /* ------------------------------------------------------------------ */

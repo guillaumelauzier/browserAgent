@@ -69,4 +69,14 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
 };
 
 /** Third-party challenge pages and widgets. The loop never interacts with them: it stops and asks the user. */
-export const CAPTCHA_SELECTORS = ['iframe[src*="challenges.cloudflare.com"]', 'iframe[src*="recaptcha"]', 'iframe[src*="hcaptcha"]', '#challenge-form', '#cf-challenge-running'];
+export const CAPTCHA_SELECTORS = [
+  'iframe[src*="challenges.cloudflare.com"]',
+  'iframe[src*="recaptcha"]',
+  'iframe[src*="hcaptcha"]',
+  '#challenge-form',
+  '#cf-challenge-running',
+  '#challenge-stage',
+  '.cf-turnstile',
+  'input[name="cf-turnstile-response"]',
+  'form#captcha-form',
+];

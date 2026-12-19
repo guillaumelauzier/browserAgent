@@ -54,10 +54,10 @@ Existing oracles from earlier issues are listed with their own files.
 | T2.1 Model calls a tool that changes settings, permissions, domain rules or approvals | No such tool exists; unknown tools are refused | O › T2 "offers a closed set of tools…" (exact list), "refuses forged tool calls…" |
 | T2.2 Model invents a CSS selector or compound ref | `REF_PATTERN` on every ref | O › T2 "refuses forged tool calls and invented refs…" |
 | T2.3 Condition step acts | Read-only tools only | O › T2 "condition steps cannot act…"; agent-tools.test.ts |
-| T2.4 A read-only task (#144) clicks, types, submits or navigates (e.g. opens an unrelated menu) | Read-only tools only (`toolsFor(…, { readOnly })`), and every other action is refused before execution (`readOnlyRefusal`); `inspect_page` reads metadata, headings and links without touching the page | read-only-execution.test.ts |
 | T2.4 Navigation to `javascript:`, `data:`, `chrome://`, `file:` … | `normalizeNavigableUrl` + restricted-page policy | P › "navigation to script, data, browser-internal or file URLs is refused before the tab is touched" |
 | T2.5 Typing secrets into password / OTP / card fields | `classifyAction` → `blocked` | O › T2 "typing a password … is blocked"; P › "a password field is never typed into" |
 | T2.6 Acting on tabs the task does not own | `taskGuards` (#20) | orchestrator.test.ts "refuses actions on tabs the task does not own" |
+| T2.7 A read-only task (#144) clicks, types, submits or navigates (e.g. opens an unrelated menu) | Read-only tools only (`toolsFor(…, { readOnly })`), and every other action is refused before execution (`readOnlyRefusal`); `inspect_page` reads metadata, headings and links without touching the page | read-only-execution.test.ts |
 
 ### T3 Research answers (untrusted model output)
 
