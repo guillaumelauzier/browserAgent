@@ -44,6 +44,56 @@ export interface CompletionRequest {
   temperature?: number;
   maxTokens?: number;
   signal?: AbortSignal;
+  /** Time limits of this request (#144). Absent: the configured total timeout only. */
+  limits?: RequestLimits;
+  /**
+   * Live progress of the answer. When set, a provider that can stream asks
+   * for a streamed answer (it falls back to a plain JSON answer if the server
+   * sends one) and calls this as tokens arrive, at most a few times a second.
+   */
+  onProgress?: (p: InferenceProgress) => void;
+  /** Reasoning for this request; overrides the configured mode. 'off' sends Qwen3's /no_think switch. */
+  reasoning?: 'default' | 'off';
+}
+
+/** Time limits of one model request (#144): which one fires says what was slow. */
+export interface RequestLimits {
+  /** The whole request, from send to the last token. */
+  totalMs: number;
+  /** Nothing of the answer (headers or first streamed token) within this: the model is loading or reading the prompt. */
+  firstTokenMs?: number;
+  /** No new token for this long once the answer started streaming. */
+  idleMs?: number;
+  /** End the request when this many characters of reasoning arrived and no answer has started (bounded thinking). */
+  reasoningChars?: number;
+}
+
+/** What has arrived so far of a streamed answer (#144). */
+export interface InferenceProgress {
+  phase: 'waiting' | 'reasoning' | 'answering';
+  elapsedMs: number;
+  /** Time to the first streamed token, once known. */
+  firstTokenMs?: number;
+  reasoningChars: number;
+  contentChars: number;
+  toolCallChars: number;
+}
+
+/**
+ * Details of a request that ran out of time or reasoning budget (#144), in
+ * AgentError.details.timeout. reason 'timeout' or 'reasoning_budget'.
+ */
+export interface TimeoutDetails {
+  /** Which limit fired. */
+  limit: 'first_token' | 'idle' | 'total' | 'reasoning_budget';
+  limitMs: number;
+  elapsedMs: number;
+  /** The answer was requested as a stream (progress known). */
+  streamed: boolean;
+  firstTokenMs?: number;
+  reasoningChars: number;
+  contentChars: number;
+  toolCallChars: number;
 }
 
 export interface CompletionResponse {
@@ -66,15 +116,36 @@ export interface ModelProviderConfig {
   /**
    * Reasoning ("thinking") for models that support it. 'off' sends Qwen3's
    * documented /no_think switch, so tool calls come faster and are not cut
-   * off by a long reasoning. Absent: the model's default.
+   * off by a long reasoning. 'auto' (and absent): off for interpreting,
+   * planning and page answers, the model's default with a reasoning budget
+   * for decisions (#144). 'default': the model's default, budgeted.
    */
-  reasoning?: 'default' | 'off';
+  reasoning?: 'default' | 'off' | 'auto';
+  /**
+   * Time limits per kind of request (#144). Absent fields fall back to
+   * timeoutMs (total) and to defaults for the first token and idle limits.
+   */
+  timeouts?: ProviderTimeouts;
+  /** Streams answers when progress is wanted (default on). Off: plain JSON answers only. */
+  stream?: boolean;
+  /** Reasoning budget in characters for 'auto' and 'default' (0: unlimited). */
+  reasoningBudgetChars?: number;
   /**
    * Local-only inference: refuse any base URL that is not this machine, so
    * page content can never reach a cloud provider (not even after a setting
    * changes). Absent: off.
    */
   localOnly?: boolean;
+}
+
+/** Per-phase limits (#144): planning is the instruction and plan; inference is decisions and answers. */
+export interface ProviderTimeouts {
+  planningMs?: number;
+  inferenceMs?: number;
+  /** Nothing received yet (model loading or reading the prompt). */
+  firstTokenMs?: number;
+  /** No new token once the answer started. */
+  idleMs?: number;
 }
 
 /** What the UI sees: the key itself never leaves the background worker. */

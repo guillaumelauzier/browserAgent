@@ -47,7 +47,7 @@ export function ProviderSettings() {
   const [apiKey, setApiKey] = useState('');
   const [vision, setVision] = useState(false);
   const [timeoutS, setTimeoutS] = useState('60');
-  const [reasoning, setReasoning] = useState<'default' | 'off'>('default');
+  const [reasoning, setReasoning] = useState<'default' | 'off' | 'auto'>('auto');
   const [localOnly, setLocalOnly] = useState(false);
   const [models, setModels] = useState<LocalModelList | null>(null);
   const [saved, setSaved] = useState(0);
@@ -60,7 +60,7 @@ export function ProviderSettings() {
     setModel(v.model);
     setVision(v.supportsVision);
     setTimeoutS(String(Math.round(v.timeoutMs / 1000)));
-    setReasoning(v.reasoning ?? 'default');
+    setReasoning(v.reasoning ?? 'auto');
     setLocalOnly(v.localOnly === true);
     setApiKey('');
   };
