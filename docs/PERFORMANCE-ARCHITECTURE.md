@@ -221,7 +221,7 @@ export interface ComplexityModel {
 
 ## 4. Deterministic routing to native browser APIs
 
-**Current state.** #168 routes page reads only (`pageRead.ts`, `readOnly.ts`).
+**Current state.** #168 routes page reads (`pageRead.ts`, `readOnly.ts`). PERF-13 adds the act forms below and `find_text` (`nativeRoute.ts`, behind the orchestrator's `nativeRoutes` option, on in production). As implemented, the resolved element is dispatched by ref from a fresh snapshot (exact name match, exactly one visible, enabled element; resolved again when the step runs), the plan step carries the route, not the ref, and a verified action completes the step and the summary with no model call.
 
 **Design.** Extend `NativeRoute` with a small, closed set of act forms parsed by rules:
 

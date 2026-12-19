@@ -151,6 +151,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** max decision prompt on a large page (6 434 → ≤ 4 096 tokens).
 - **Security:** hidden and stale refusals happen at dispatch, unchanged.
 - **Size:** M.
+- **Result:** `rankElements` in `src/agent/context/relevance.ts` (name, placeholder, text and role overlap with the step and the input names; the label quoted in the step; role fit; form controls of a form step; the element acted on in this step and its neighbours; hidden elements never promoted; ties by document order; refs unchanged). `renderContext` lists at most `AgentContext.maxElements` (default 100, Balanced; PERF-15 sets it per profile) instead of the first 150; a page that fits is listed as before. Max decision prompt on the 5 000-element page 6 434 → 5 405 tokens on main alone, and 3 915 (≤ 4 096) with PERF-05's tool pruning (#186) merged locally; `bench:inference` asserts ≤ 4 096 once the decision tool schemas are ≤ 1 100 tokens, ≤ 5 500 before, and that the page and task text stay ≤ 3 000 tokens whatever the tools. Every other scenario unchanged. Synthetic, Linux container, modelled latency.
 
 ### PERF-08 — Snapshot delta
 - **Goal:** send `unchanged`, a delta or the full view per document generation.
@@ -224,6 +225,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** model calls for these forms (→ 0).
 - **Security:** dispatch path unchanged. Sensitive fields are refused by the controller.
 - **Size:** M.
+- **Result:** `src/agent/nativeRoute.ts` (pure `decideNativeRoute` / `nativeRouteFor`: instruction + snapshot → route and action, or null) and one orchestrator hook (`nativeRoutes` option, on in production). Model calls per single-action task 4 → 0 for `click_named`, `type_named`, `navigate` and `scroll`, and 1 → 0 for `find_text` (`bench:inference`, "native route: …" rows against the same task with native routes off). A target that is not exactly one visible, enabled, non-sensitive element by name, a stated prohibition, a blocked or manual-only navigation, or a page larger than one read falls back to the model with a fixed rationale (`TaskRecord.complexity.native`). Supervised plan approval and assisted per-action approvals are asserted equal to the model path's in the `bench:inference` security block. Synthetic, Linux container, modelled latency; not live-certified.
 
 ### PERF-14 — Provider-aware M6 concurrency
 - **Goal:** a per-origin cap in `SessionGate`. A local origin gets `OLLAMA_NUM_PARALLEL` (default 1).

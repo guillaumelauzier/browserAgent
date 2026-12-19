@@ -61,13 +61,16 @@ function verifiedLines(log: AgentLogEntry[]): string[] {
  * The summary from the verified log, or `undefined` when the model must write
  * it (any unverified, failed, refused or skipped step, any model judgement,
  * remembered value, user answer, read, or a question in the instruction).
+ * `nativeRoute`: the task ran one verified native route (PERF-13), so its instruction is not read as a question.
  */
-export function summaryFromVerifiedLog(task: TaskRecord): string | undefined {
+export function summaryFromVerifiedLog(task: TaskRecord, opts: { nativeRoute?: boolean } = {}): string | undefined {
   // Read and answer tasks, fast paths, helpers and workflow agent steps keep their own summary paths.
   if (task.spec?.readOnly === true || task.forceReadOnly === true || task.fastPath || task.delegation) return undefined;
   if (task.scope && task.scope.mode !== 'act') return undefined;
   if (task.spec?.outputs?.length) return undefined;
-  if (NEEDS_ANSWER.test(task.instruction)) return undefined;
+  // A verified native route (PERF-13) was parsed by rules as one imperative with no question; its words ("click the
+  // Copy button") are a control's name, not a request for an answer.
+  if (!opts.nativeRoute && NEEDS_ANSWER.test(task.instruction)) return undefined;
   if (task.inFlight || task.recovery?.uncertain || (task.replans ?? 0) > 0 || (task.safety ?? []).length) return undefined;
   const s = task.stats;
   if (s.actions === 0 || s.verified !== s.actions || s.unverified !== 0 || s.failed !== 0) return undefined;
