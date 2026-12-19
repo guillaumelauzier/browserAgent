@@ -61,6 +61,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Research architecture](RESEARCH-ARCHITECTURE.md) | Developers | Implemented | Repository owner |
 | [Research owner guide](RESEARCH-OWNER-GUIDE.md) | Owner | Configuration, tab preferences, rollover, troubleshooting and the step-by-step authorized live pilot; live NOT EXECUTED | Repository owner |
 | [Research loop (M7)](RESEARCH-LOOP.md) | Researchers, developers | Implemented: two-agent loops and linked researcher pools of any size (fixtures and mock pages); not live-validated | Repository owner |
+| [Research loop performance](RESEARCH-LOOP-PERFORMANCE.md) | Developers | Implemented synthetic benchmark (`npm run bench:research`) with baseline; optimizations Proposed (#174); not live-measured | Repository owner |
 | [Research orchestration spec](RESEARCH-ORCHESTRATION.md) | Developers | Specification; marked parts implemented and fixture-certified | Repository owner |
 | [M7 integration contract](M7-INTEGRATION-CONTRACT.md) | Developers | Integration sequence and implementation status (engine wired for linked pools) | Repository owner |
 | [Provider compatibility](PROVIDER-COMPATIBILITY.md) | All | Not certified; machine-checked fixture matrix | Repository owner |
