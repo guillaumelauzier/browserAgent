@@ -21,6 +21,7 @@ import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, renderContext, sanitizeUntrusted } fro
 import { READ_ONLY_ACTION_TYPES, isIdempotent } from '../tools/browserTools';
 import { compactReadOnlyPlan, formatFastPathAnswer, isReadOnlyPageInstruction, renderInspection } from '../readOnly';
 import { decideScope, hostOf, isReadScope, sameDocument } from '../scope';
+import { classifyByRules, taskComplexity } from '../complexity';
 import { computeReport, formatPageRead, mentionsRef, pageReadPlan, pageReadSpec, tabInfoOnly, userFacingText } from '../pageRead';
 import { BUILD_INFO } from '../../shared/buildInfo';
 import { startKeepAlive } from './keepAlive';
@@ -228,6 +229,8 @@ export class ExecutionOrchestrator {
     }
     task.build = BUILD_INFO.commit;
     task.scope = scope;
+    // #174 PERF-11: the cost class, recorded as data only (routing and authorization are unchanged).
+    task.complexity = taskComplexity(classifyByRules(scope, instruction));
     task.log.push({ at: t, kind: 'info', text: `${SCOPE_TEXT[task.scope.mode]} (build ${BUILD_INFO.commit.slice(0, 12)})` });
     // #135: an explicit memory project replaces the site of the first page (used only while memory is enabled).
     if (memoryProjectId) task.memoryProjectId = memoryProjectId;

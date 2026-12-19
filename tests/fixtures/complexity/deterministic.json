@@ -1,0 +1,16 @@
+{
+  "description": "Synthetic instructions (#174, PERF-11): page reads decided by decideScope, deterministic per spec §3 rule 1. Negated prohibitions are limits, not requests.",
+  "cases": [
+    {"id": "det-01", "instruction": "Read the current webpage title only. Do not click or navigate.", "expected": {"complexity": "deterministic", "taskClass": "deterministic_read", "routeKind": "page_read"}},
+    {"id": "det-02", "instruction": "Extract the visible text from the current webpage. Do not interact with any elements.", "expected": {"complexity": "deterministic", "taskClass": "deterministic_read", "routeKind": "page_read"}},
+    {"id": "det-04", "instruction": "What is the URL of the current tab?", "expected": {"complexity": "deterministic", "taskClass": "deterministic_read", "routeKind": "page_read"}},
+    {"id": "det-05", "instruction": "List the headings on this page. Do not click anything.", "expected": {"complexity": "deterministic", "taskClass": "deterministic_read", "routeKind": "page_read"}},
+    {"id": "det-06", "instruction": "List my open tabs", "expected": {"complexity": "deterministic", "taskClass": "deterministic_read", "routeKind": "page_read"}},
+    {"id": "det-08", "instruction": "Read the text of this page; do not navigate away from the page or click anything.", "expected": {"complexity": "deterministic", "taskClass": "deterministic_read", "routeKind": "page_read"}},
+    {"id": "det-09", "instruction": "Summarize this page.", "expected": {"complexity": "deterministic", "taskClass": "model_answer", "routeKind": "page_read"}},
+    {"id": "det-10", "instruction": "Read this page and tell me what the form asks for. Do not click anything.", "expected": {"complexity": "deterministic", "taskClass": "model_answer", "routeKind": "page_read"}},
+    {"id": "det-11", "instruction": "Describe this article in two sentences without clicking anything.", "expected": {"complexity": "deterministic", "taskClass": "model_answer", "routeKind": "page_read"}},
+    {"id": "det-12", "instruction": "Who wrote this post?", "expected": {"complexity": "complex", "taskClass": "unclear"}, "note": "\"post\" is a write word to decideScope, so the scope is act; the rules do not guess a page read from it (they never widen or reinterpret scope)."},
+    {"id": "det-14", "instruction": "Which payment methods does this page mention? Do not click anything.", "expected": {"complexity": "deterministic", "taskClass": "model_answer", "routeKind": "page_read"}}
+  ]
+}
