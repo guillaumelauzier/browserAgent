@@ -9,6 +9,7 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 ### Added
 - Release gates run in CI after the build: privacy scan of tracked files and build output (#47), offline documentation link/anchor/Mermaid/schema checks (#63), lockfile-derived dependency inventory and license gate (#52), manifest permission justification and package-content audit (#60), and a release dry-run with version, changelog and checksum verification (#51).
 - Release, supply-chain and Chrome Web Store readiness documentation.
+- Governance evidence (#2): a commit-pinned component inventory with a CI check (`npm run check:inventory`), a backlog reconciliation report, structural Mermaid edge and block checks in `check:docs`, and a history secret-hygiene scan (`npm run scan:history`) with a sanitized summary in docs/SECURITY.md.
 
 ## [0.1.0] - not released
 

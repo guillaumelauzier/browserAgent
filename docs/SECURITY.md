@@ -369,3 +369,28 @@ Report vulnerabilities through the [repository security page](https://github.com
 ## Research loop
 
 The research loop's trust boundaries, cross-project isolation and redaction are reviewed in [RESEARCH-LOOP-SECURITY.md](RESEARCH-LOOP-SECURITY.md) (#43).
+
+## Secret hygiene evidence (#2)
+
+Sanitized summary of a scan run on 2026-12-19 against `main` @ `f41a3fa55991b8324e168b8d3436f6b62ca0b5d7`. It lists counts and finding classes only. No value, fingerprint or private identifier is recorded here or in GitHub. History was **not** rewritten.
+
+| Scan | Command | Scope | Result |
+|---|---|---|---|
+| Working tree, #44 patterns | `npm run scan:private` | 640 tracked text files | 0 findings |
+| Working tree, release gate rules | `node scripts/privacy-scan.mjs` (CI adds `--dist dist`) | 641 text files, 5 binary or oversized skipped, 27 reviewed allowlist entries | 0 findings |
+| History | `npm run scan:history -- origin/main` ([`scripts/scan-history.mjs`](../scripts/scan-history.mjs)) | All 303 commits reachable from `main` (merge resolutions included), 107,739 added lines; lockfile and binary diffs skipped (5) | 20 findings in 5 commits and 6 paths, all in test files |
+
+History findings by class:
+
+| Class | Findings | Commits | Paths |
+|---|---|---|---|
+| ChatGPT conversation URL | 5 (+2 from the #44 pattern set) | 2 (+1) | 2 (+2) |
+| Gemini conversation URL | 4 | 3 | 3 |
+| Google Docs document URL | 3 | 2 | 2 |
+| Google Drive folder URL | 3 | 2 | 2 |
+| Perplexity thread URL | 3 | 2 | 2 |
+| API keys, OAuth tokens or secrets, GitHub tokens, cloud access keys, bearer credentials, private keys | **0** | 0 | 0 |
+
+**Assessment.** Each history finding was reviewed locally. All of them are synthetic test fixtures that the scanners' placeholder markers do not recognise: privacy canaries that the tests assemble on purpose, benchmark and fixture conversation IDs, and made-up Drive or document IDs. Later commits replaced most of them with marked placeholders. None is a real conversation, document, folder or credential, so no history rewrite, key rotation or owner action is needed. The history scan is not a CI gate, because these historical fixtures cannot change. Run it again when the scanner rules change, or before a release. Its output never prints matched values, and its `--details` lines (commit, path, class) are for private follow-up only. If a run ever finds a credential class, rotate the credential first and report only the path, commit and class to the owner privately.
+
+Limits: the scan is pattern-based, so it cannot see secrets in formats the rules do not know, or inside binary files and lockfiles. GitHub secret scanning and push protection are enabled on the repository ([repository settings](REPOSITORY-SECURITY-SETTINGS.md)), but their alert list could not be read with this session's token.
