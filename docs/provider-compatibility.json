@@ -111,10 +111,27 @@
       "provider": "ChatGPT",
       "interface": "consumer web UI",
       "capability": "Capture the actual private URL of a newly created successor conversation",
-      "claimedStatus": "proposed",
-      "evidence": [],
-      "liveStatus": "unknown",
-      "selectorDrift": "Not implemented; no selectors exist yet.",
+      "claimedStatus": "partial",
+      "evidence": [
+        {
+          "kind": "integration",
+          "path": "tests/integration/research-loop-rollover-auto.test.ts",
+          "test": "full path: opens the new chat, types the handoff once, captures the address ChatGPT gave it, confirms and activates",
+          "sha": "58bda37fe6f7946a388b4cdbe3aed3071da57beb",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-auto-rollover.test.tsx",
+          "test": "recognises only the opened new-chat page",
+          "sha": "58bda37fe6f7946a388b4cdbe3aed3071da57beb",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Fixtures and mock pages only: after the approved automatic rollover types the handoff into ChatGPT's new chat, the /c/ address the tab shows is captured (captureConversationUrl) once the handoff's marker is visible. Live ChatGPT address assignment not verified.",
       "issues": [
         31,
         32
@@ -125,10 +142,27 @@
       "provider": "ChatGPT",
       "interface": "consumer web UI",
       "capability": "Coordinator rollover to a verified successor generation",
-      "claimedStatus": "proposed",
-      "evidence": [],
-      "liveStatus": "unknown",
-      "selectorDrift": "Not implemented; contract only (docs/schemas/coordinator-recovery.v1.json).",
+      "claimedStatus": "partial",
+      "evidence": [
+        {
+          "kind": "integration",
+          "path": "tests/integration/research-loop-rollover-auto.test.ts",
+          "test": "full path: opens the new chat, types the handoff once, captures the address ChatGPT gave it, confirms and activates",
+          "sha": "58bda37fe6f7946a388b4cdbe3aed3071da57beb",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "integration",
+          "path": "tests/integration/research-loop-rollover.test.ts",
+          "test": "owner flow: freeze, paste URL, handoff, confirmation, compare-and-set, adoption",
+          "sha": "58bda37fe6f7946a388b4cdbe3aed3071da57beb",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Manual (owner pastes link and reply) or automatic after one owner approval per rollover (new chat opened in a background tab, handoff typed once, reply read through the ChatGPT adapter). The ChatGPT account is not detectable. Mock pages only; live not verified.",
       "issues": [
         31
       ]
