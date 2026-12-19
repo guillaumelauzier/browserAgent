@@ -5,7 +5,10 @@
  */
 import { afterEach, describe, expect, it } from 'vitest';
 import { inspectDocument, safeLinkHref } from '../../src/browser/dom/pageInspection';
-import { formatFastPathAnswer, isReadOnlyInstruction, matchFastPath, renderInspection } from '../../src/agent/readOnly';
+import { formatFastPathAnswer, isReadOnlyInstruction, isReadOnlyPageInstruction, matchFastPath, renderInspection } from '../../src/agent/readOnly';
+import { readOnlyRefusal } from '../../src/agent/orchestrator/ExecutionOrchestrator';
+import type { TaskRecord } from '../../src/agent/types';
+import type { BrowserAction } from '../../src/shared/types/actions';
 import { READ_ONLY_ACTION_TYPES, parseDecision, toolsFor } from '../../src/agent/tools/browserTools';
 
 const HTML = `
@@ -134,5 +137,41 @@ describe('fast path: several parts in one read', () => {
     expect(answer).toContain('Guide → ');
     expect(answer.indexOf('Page: ')).toBe(0);
     expect(answer.match(/Page: /g)).toHaveLength(1);
+  });
+});
+
+describe('#144 review fixes', () => {
+  it('strips credential-like parameters by whole name part only', () => {
+    const base = 'https://example.test/';
+    expect(safeLinkHref('/s?keyword=shoes&author=ann&postcode=12345&state_name=ny&sidebar=1', base)).toBe('https://example.test/s?keyword=shoes&author=ann&postcode=12345&sidebar=1');
+    expect(safeLinkHref('/cb?access_token=a&X-Amz-Signature=b&sessionId=c&code=d&api_key=e&page=2', base)).toBe('https://example.test/cb?page=2');
+  });
+
+  it('reads the user\'s words as read-only only for the current page or tabs; change verbs are never read-only', () => {
+    for (const t of ['Find the cheapest hotel in Paris for next weekend', 'What is the current price of bitcoin?', 'Tell me the top story on the news site'])
+      expect(isReadOnlyPageInstruction(t), t).toBe(false);
+    for (const t of ['Read the article on this page and mark it as read', 'Read this page and forward it to Ann', 'Print this page', 'Translate this page'])
+      expect(isReadOnlyInstruction(t), t).toBe(false);
+    expect(isReadOnlyPageInstruction('List the headings on this page')).toBe(true);
+    expect(isReadOnlyPageInstruction('List my open tabs')).toBe(true);
+  });
+
+  it('the orchestrator refuses every page-changing action of a read-only task, whatever the tool set', () => {
+    const task = { spec: { goal: 'g', inputs: {}, constraints: [], successCriteria: [], readOnly: true } } as unknown as TaskRecord;
+    const changing: BrowserAction[] = [
+      { type: 'click', target: { ref: 'e1' } },
+      { type: 'type', target: { ref: 'e1' }, text: 'x' },
+      { type: 'pressKey', key: 'Enter' },
+      { type: 'navigate', url: 'https://example.test/' },
+      { type: 'openTab', url: 'https://example.test/' },
+      { type: 'back' },
+      { type: 'switchTab', tabId: 2 },
+      { type: 'closeTab' },
+      { type: 'select', target: { ref: 'e1' }, value: 'a' },
+      { type: 'check', target: { ref: 'e1' }, checked: true },
+    ];
+    for (const a of changing) expect(readOnlyRefusal(task, a), a.type).toMatchObject({ code: 'POLICY_BLOCKED' });
+    for (const a of [{ type: 'inspectPage' }, { type: 'extractText' }, { type: 'scroll', direction: 'down' }, { type: 'listTabs' }] as BrowserAction[]) expect(readOnlyRefusal(task, a), a.type).toBeUndefined();
+    expect(readOnlyRefusal({ spec: { ...task.spec!, readOnly: undefined } } as unknown as TaskRecord, changing[0]!)).toBeUndefined();
   });
 });

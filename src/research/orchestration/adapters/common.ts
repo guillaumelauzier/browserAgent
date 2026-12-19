@@ -6,6 +6,8 @@
 import type { ChatInspection, ChatPlatformId } from '../../../shared/types/messages';
 import { mayTypeWithoutConfirmation, intentProblem, promptFingerprint } from '../../loop/dispatch';
 import { conversationIdentity, sameConversation } from '../../loop/identity';
+import { blockerFromUrl } from '../../loop/sessionTabs';
+import { findErrorNotice, MAX_INSPECTED_REPLY_CHARS, QUOTA_RE } from './notices';
 import type { AdapterState, Classification, ConversationExpectation, ReplyWatch, SubmitDecision, SubmitTurn } from './types';
 
 export const DEFAULT_REPLY_QUIET_MS = 4_000;
@@ -23,23 +25,24 @@ const short = (s: string, n = 200) => (s.length > n ? `${s.slice(0, n)}…` : s)
 /* Quota                                                               */
 /* ------------------------------------------------------------------ */
 
-const QUOTA_RE =
-  /\b(?:usage limit|rate limit|limit reached|reached (?:your|the|our) (?:\w+ ){0,3}limit|hit (?:your|the) (?:\w+ ){0,3}limit|quota|too many (?:requests|messages|queries)|out of (?:\w+ )?(?:queries|messages|searches|research(?:es)?)|upgrade (?:to|your plan|for more)|try again (?:in|after) (?:about |approximately |around |~ ?)?\d|try again tomorrow)/i;
-
 const UNIT_MS: [RegExp, number][] = [
-  [/^(?:d|days?)$/i, 86_400_000],
-  [/^(?:h|hrs?|hours?)$/i, 3_600_000],
-  [/^(?:m|mins?|minutes?)$/i, 60_000],
-  [/^(?:s|secs?|seconds?)$/i, 1_000],
+  [/^(?:d|days?|jours?|tagen?|días?|dias?)$/iu, 86_400_000],
+  [/^(?:h|hrs?|hours?|heures?|std|stunden?|horas?)$/iu, 3_600_000],
+  [/^(?:m|mins?|minutes?|minuten?|minutos?)$/iu, 60_000],
+  [/^(?:s|secs?|seconds?|secondes?|sek|sekunden?|segundos?)$/iu, 1_000],
 ];
-const DURATION_RE = /\b(?:in|after)\s+(?:about\s+|approximately\s+|around\s+|~\s*)?((?:\d{1,4}\s*(?:days?|d|hours?|hrs?|h|minutes?|mins?|m|seconds?|secs?|s)\b(?:\s*(?:,|and)\s*|\s+)?)+)/i;
+const UNIT = '(?:days?|d|jours?|tagen?|días?|dias?|hours?|hrs?|h|heures?|std|stunden?|horas?|minutes?|mins?|m|minuten?|minutos?|seconds?|secs?|s|secondes?|sek|sekunden?|segundos?)';
+const DURATION_RE = new RegExp(
+  `(?<![\\p{L}])(?:in|after|dans|nach|en|dentro de|después de)\\s+(?:about\\s+|approximately\\s+|around\\s+|~\\s*|environ\\s+|etwa\\s+|ungefähr\\s+|unos\\s+|unas\\s+|aproximadamente\\s+)?((?:\\d{1,4}\\s*${UNIT}(?![\\p{L}])\\.?(?:\\s*(?:,|and|et|und|y)\\s*|\\s+)?)+)`,
+  'iu',
+);
 
 /** The wait a quota notice names ("try again in 2 hours 30 minutes"), capped, or undefined. */
 export function parseCooldownMs(text: string): number | undefined {
   const m = text.match(DURATION_RE);
   if (!m?.[1]) return undefined;
   let total = 0;
-  for (const part of m[1].matchAll(/(\d{1,4})\s*([a-z]+)/gi)) {
+  for (const part of m[1].matchAll(/(\d{1,4})\s*([\p{L}]+)/giu)) {
     const unit = UNIT_MS.find(([re]) => re.test(part[2]!));
     if (unit) total += Number(part[1]) * unit[1];
   }
@@ -48,20 +51,31 @@ export function parseCooldownMs(text: string): number | undefined {
 
 /**
  * A usage-limit notice on the page: the blocker banner, or a short new reply
- * that is itself the notice. Long replies are research and never count.
+ * that is itself the notice. Long replies are research and never count, nor
+ * does a reply that is still streaming (its first words may be the start of
+ * research about limits) or deep-research content.
  */
 export function detectQuota(ins: ChatInspection, newReply = false): { evidence: string; retryAfterMs?: number } | undefined {
   const b = ins.blocker;
   const sources: string[] = [];
   if (b && (b.kind === 'rate_limit' || b.kind === 'error')) sources.push(b.message);
   const reply = ins.lastAssistantText.trim();
-  if (newReply && reply && reply.length <= MAX_NOTICE_REPLY_CHARS) sources.push(reply);
+  if (newReply && replyMayBeNotice(ins) && reply && reply.length <= MAX_NOTICE_REPLY_CHARS) sources.push(reply);
   for (const text of sources) {
     if (!(b?.kind === 'rate_limit' && text === b.message) && !QUOTA_RE.test(text)) continue;
     const retryAfterMs = parseCooldownMs(text);
     return { evidence: `Usage limit notice: ${short(text)}`, ...(retryAfterMs !== undefined && { retryAfterMs }) };
   }
   return undefined;
+}
+
+/**
+ * Whether the last reply may be read as a site notice at all: not while it is
+ * still streaming and not while a deep-research plan or run is shown (the
+ * reply is then the plan or the research itself).
+ */
+export function replyMayBeNotice(ins: Pick<ChatInspection, 'generating' | 'research'>): boolean {
+  return !ins.generating && (!ins.research || ins.research.state === 'done');
 }
 
 /* ------------------------------------------------------------------ */
@@ -101,15 +115,22 @@ export function classifyPage(
   const idHook = hooks.identity?.(ins, expected);
   if (idHook) return idHook;
   if (!sameConversation(ins.url, expected.url)) {
+    // A sign-in or challenge page the content side did not recognise is still recognised by its address.
+    const byUrl = blockerFromUrl(ins.url);
+    if (byUrl === 'login') return stop('login_required', `${name} shows a sign-in page instead of the conversation.`);
+    if (byUrl === 'captcha') return stop('captcha', `${name} shows a human-verification page instead of the conversation.`);
     return stop('wrong_conversation', ins.url ? `The page shows a different ${name} page or conversation than the one this session is bound to.` : 'The page address could not be read.');
   }
 
-  const newReply = newReplyOf(ins, watch);
+  const newReply = newReplyOf(ins, watch) && replyMayBeNotice(ins);
   const notice = hooks.notice?.(ins, newReply);
   if (notice) return notice;
   const quota = detectQuota(ins, newReply);
   if (quota) return stop('quota_limited', quota.evidence, quota.retryAfterMs !== undefined ? { retryAfterMs: quota.retryAfterMs } : {});
   if (ins.blocker?.kind === 'error' || ins.blocker?.kind === 'rate_limit') return stop('error', `${name} shows an error: ${short(ins.blocker.message)}`);
+  // A failed generation rendered as the reply itself ("Something went wrong. Regenerate").
+  const failed = newReply && ins.lastAssistantText.trim().length <= MAX_NOTICE_REPLY_CHARS ? findErrorNotice(ins.lastAssistantText) : undefined;
+  if (failed) return stop('error', `${name} replied with an error notice: "${failed}"`);
 
   if (ins.research?.state === 'plan') return stop('plan_awaiting_approval', `${name} shows a research plan waiting for approval: ${short(ins.research.text)}`);
   if (ins.research?.state === 'running') return { state: 'research_in_progress', evidence: `${name} is researching${ins.research.text ? `: ${short(ins.research.text)}` : '.'}` };
@@ -132,6 +153,10 @@ export function completion(ins: ChatInspection, watch: ReplyWatch, name = 'The a
   if (!hasReply || ins.generating) {
     const poll = watch.poll?.hash === 'waiting' ? watch.poll : { hash: 'waiting', since: watch.now, length: 0 };
     return { state: ins.generating ? 'generating' : 'awaiting_reply', evidence: ins.generating ? `${name} is writing a reply.` : `No new reply from ${name} yet.`, poll };
+  }
+  // The content side returns at most MAX_INSPECTED_REPLY_CHARS: a reply that long was cut and is never read as finished.
+  if (text.length >= MAX_INSPECTED_REPLY_CHARS) {
+    return { state: 'unknown', evidence: `${name}'s reply is too long to read in full (${text.length} characters or more); it was not read.`, manualFallback: 'The reply is too long for the extension to read in full. Copy what you need from the conversation by hand.' };
   }
   const hash = promptFingerprint(text);
   if (watch.poll?.hash === hash && watch.now - watch.poll.since >= quietMs && ins.quietMs >= Math.min(quietMs, 2_000)) {
