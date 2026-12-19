@@ -8,7 +8,8 @@ import type { ProviderTestResult } from '../../agent/providers/providerFactory';
 import type { ToolDiagnosticReport } from '../../agent/providers/toolCallDiagnostic';
 import type { ProviderStatusView } from '../../agent/providers/ProviderHealth';
 import type { LocalModelList } from '../../agent/providers/localProviders';
-import type { GoogleAuthStatus } from '../../integrations/google-sheets/GoogleAuth';
+import type { GoogleAuthStatus, RevokeOutcome } from '../../integrations/google-sheets/GoogleAuth';
+import type { GoogleVerification } from '../../integrations/google-sheets/googleVerify';
 import type { DriveFile, SpreadsheetInfo } from '../../integrations/google-sheets/SheetsClient';
 import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/types';
 import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../jobs/types';
@@ -95,6 +96,8 @@ export type UiRequest =
   | { type: 'googleSetClientId'; clientId: string }
   | { type: 'googleConnect'; browse?: boolean }
   | { type: 'googleDisconnect' }
+  /** Read-only check of the granted scopes (tokeninfo) with the token already held; never signs in (#76 setup wizard). */
+  | { type: 'googleVerify' }
   | { type: 'sheetsOpen'; url: string }
   | { type: 'sheetsList'; query?: string }
   | { type: 'tablesList' }
@@ -227,6 +230,8 @@ export type UiRequest =
   | { type: 'orchRolloverCapture'; loopId: string; url: string }
   | { type: 'orchRolloverConfirm'; loopId: string; reply: string }
   | { type: 'orchRolloverCancel'; loopId: string }
+  /** The owner's one approval of an automatic coordinator replacement, bound to the rollover the card showed (none: a new one). */
+  | { type: 'orchRolloverAuto'; loopId: string; rolloverId?: string }
   /* Versioned master prompt library (#30). `scope` is "global" or "project:<id>". */
   | { type: 'orchPromptList'; projectId?: string }
   | { type: 'orchPromptValidate'; template: string }
@@ -271,7 +276,9 @@ export interface UiResponseMap extends MemoryResponseMap {
   googleStatus: GoogleAuthStatus;
   googleSetClientId: GoogleAuthStatus;
   googleConnect: GoogleAuthStatus;
-  googleDisconnect: GoogleAuthStatus;
+  /** `revoke`: whether Google confirmed the revocation (absent from older workers). */
+  googleDisconnect: GoogleAuthStatus & { revoke?: RevokeOutcome };
+  googleVerify: GoogleVerification;
   sheetsOpen: SpreadsheetInfo;
   sheetsList: DriveFile[];
   tablesList: LocalTableSummary[];
@@ -372,6 +379,7 @@ export interface UiResponseMap extends MemoryResponseMap {
   orchRolloverCapture: LoopRolloverView;
   orchRolloverConfirm: LoopRolloverView;
   orchRolloverCancel: LoopRolloverView;
+  orchRolloverAuto: LoopRolloverView;
   orchPromptList: PromptLibraryView;
   orchPromptValidate: string[];
   orchPromptCreate: PromptCreateResult;

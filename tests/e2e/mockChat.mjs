@@ -36,6 +36,9 @@ function settle(c) {
 const json = (o) => '```json\n' + JSON.stringify(o, null, 1) + '\n```';
 
 function coordinatorReply(text) {
+  // Automatic coordinator rollover (#31): the successor echoes the confirmation the handoff asks for.
+  const ready = text.match(/\{"type":"coordinator_ready"[^\n]*\}/)?.[0];
+  if (ready) return () => 'Taking over as coordinator.\n' + json(JSON.parse(ready));
   if (text.includes('research loop setup')) {
     return () =>
       'Here is the project setup.\n' +
@@ -152,15 +155,16 @@ const LAYOUT = {
   },
 };
 
+/** `id` null: the new-chat page, which gets its /c/ address with the first message (as ChatGPT assigns one). */
 function page(platform, id) {
   const L = LAYOUT[platform];
-  return `<!doctype html><html><head><meta charset="utf-8"><title>Mock ${platform} · ${id}</title>
+  return `<!doctype html><html><head><meta charset="utf-8"><title>Mock ${platform} · ${id ?? 'new chat'}</title>
 <style>body{font:14px system-ui;margin:16px}.msg{white-space:pre-wrap;border:1px solid #ccc;margin:6px 0;padding:6px}
 [data-message-author-role=user] .msg,[data-testid=user-query],user-query{display:block;background:#eef}model-response{display:block}
 #prompt-textarea,.ql-editor,#ask-input{display:block;min-height:40px;width:90%;border:1px solid #888;padding:4px;white-space:pre-wrap}</style></head>
-<body><h3>Mock ${platform} conversation ${id} (test fixture)</h3><div id="thread"></div><div id="composer">${L.composer}</div>
+<body><h3>Mock ${platform} ${id ? `conversation ${id}` : 'new chat'} (test fixture)</h3><div id="thread"></div><div id="composer">${L.composer}</div>
 <script>
-const PLATFORM=${JSON.stringify(platform)}, ID=${JSON.stringify(id)};
+const PLATFORM=${JSON.stringify(platform)};let ID=${JSON.stringify(id)};
 const esc=(s)=>s.replace(/[&<>]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;'})[c]);
 const T={user:${L.user.toString()},assistant:${L.assistant.toString()}};
 const box=document.querySelector('#prompt-textarea,#ask-input,.ql-editor');
@@ -170,13 +174,14 @@ let last='',sending=false;
 function render(s){const k=JSON.stringify(s);if(k===last)return;last=k;
  let ai=0;document.getElementById('thread').innerHTML=s.messages.map((m)=>m.role==='user'?T.user(esc(m.text)):T.assistant(esc(m.text),ai++)).join('');
  stopBtn.hidden=!s.generating;sendBtn.hidden=s.generating;}
-async function poll(){if(sending)return;try{const r=await fetch('/mock-chat-api/'+PLATFORM+'/'+ID);if(!sending)render(await r.json());}catch{}}
+async function poll(){if(sending||!ID)return;try{const r=await fetch('/mock-chat-api/'+PLATFORM+'/'+ID);if(!sending)render(await r.json());}catch{}}
 sendBtn.addEventListener('click',async()=>{
  const text=box instanceof HTMLTextAreaElement?box.value:box.innerText;
  if(!text.trim())return;
  sending=true;
  if(box instanceof HTMLTextAreaElement)box.value='';else box.textContent='';
- try{const r=await fetch('/mock-chat-api/'+PLATFORM+'/'+ID,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text})});render(await r.json());}
+ try{if(!ID){const n=await (await fetch('/mock-chat-new/'+PLATFORM,{method:'POST'})).json();ID=n.id;history.replaceState(null,'','/mock-chat/'+PLATFORM+'/c/'+ID);}
+ const r=await fetch('/mock-chat-api/'+PLATFORM+'/'+ID,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({text})});render(await r.json());}
  finally{sending=false;}
 });
 poll();setInterval(poll,400);
@@ -195,6 +200,15 @@ export function handleMockChat(req, res, url, readJson) {
   const pageM = p.match(/^\/mock-chat\/(chatgpt|perplexity|gemini)\/c\/([A-Za-z0-9_-]+)$/);
   if (pageM) {
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page(pageM[1], pageM[2]));
+    return true;
+  }
+  if (p === '/mock-chat/chatgpt/new') {
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }).end(page('chatgpt', null));
+    return true;
+  }
+  if (p === '/mock-chat-new/chatgpt' && req.method === 'POST') {
+    state.newChats = (state.newChats ?? 0) + 1;
+    send(200, { id: `coord-auto-${String(state.newChats).padStart(4, '0')}` });
     return true;
   }
   const apiM = p.match(/^\/mock-chat-api\/(chatgpt|perplexity|gemini)\/([A-Za-z0-9_-]+)$/);
@@ -225,7 +239,7 @@ export function handleMockChat(req, res, url, readJson) {
   }
   if (p === '/mock-chat-ctl/state') {
     for (const c of Object.values(state.convs)) settle(c);
-    send(200, { log: state.log, files: state.files.map(({ text, ...f }) => f), convs: Object.keys(state.convs) });
+    send(200, { newChats: state.newChats ?? 0, log: state.log, files: state.files.map(({ text, ...f }) => f), convs: Object.keys(state.convs) });
     return true;
   }
   return false;

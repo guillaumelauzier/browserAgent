@@ -20,6 +20,10 @@ import type { ActionResult, PageInspection, PageSnapshot } from '../shared/types
 import type { Settings } from '../shared/types/settings';
 import type { BuildInfo } from '../shared/buildInfo';
 import { buildLabel } from '../shared/buildInfo';
+import { decideScope } from '../agent/scope';
+import { pageReadPlan } from '../agent/pageRead';
+import { LIVE_TEST_READS } from '../agent/liveTests';
+import { READ_ONLY_ACTION_TYPES } from '../agent/tools/browserTools';
 import type { LogRecord } from '../shared/logging/logger';
 import { originOnly, redactValue, withoutRefsAndPaths } from '../shared/privacy/redaction';
 import { isRestrictedUrl, originPermissionPattern } from '../shared/util/url';
@@ -104,9 +108,13 @@ export async function runSelfTest(d: SelfTestDeps, opts: { tabId?: number } = {}
     checks.push(c);
     return c;
   };
-  const tabChecks: SelfTestCheckId[] = ['restricted', 'host_permission', 'content_script', 'tab_info', 'inspect', 'visible_text', 'snapshot'];
+  const tabChecks: SelfTestCheckId[] = ['restricted', 'host_permission', 'content_script', 'tab_info', 'title', 'inspect', 'visible_text', 'snapshot'];
 
   await run('build', async () => ({ ok: true, detail: `Background worker runs ${buildLabel(d.build)}` }));
+
+  // The decision a task makes first (#144): each live-test read must be planned as a direct read, answered without the
+  // model. A build that would send "Read the current webpage title only. Do not click or navigate." to the model fails here.
+  await run('routing', async () => routingCheck());
 
   let tab: TabRecordView | undefined;
   const active = await run('active_tab', async () => {
@@ -123,7 +131,7 @@ export async function runSelfTest(d: SelfTestDeps, opts: { tabId?: number } = {}
       ? { ok: false, code: 'RESTRICTED_PAGE', detail: `${originOnly(tab?.url)} pages cannot be automated by extensions.` }
       : { ok: true, detail: 'An ordinary web page.' },
   );
-  if (!restricted.ok && !restricted.skipped) block(['host_permission', 'content_script', 'inspect', 'visible_text', 'snapshot'], 'restricted');
+  if (!restricted.ok && !restricted.skipped) block(['host_permission', 'content_script', 'title', 'inspect', 'visible_text', 'snapshot'], 'restricted');
 
   await run('host_permission', async () => {
     const pattern = tab?.url ? originPermissionPattern(tab.url) : null;
@@ -143,7 +151,7 @@ export async function runSelfTest(d: SelfTestDeps, opts: { tabId?: number } = {}
     }
     return { ok: true, detail: `Answers; build ${p.build} matches.` };
   });
-  if (!content.ok && !content.skipped && content.code !== 'BUILD_MISMATCH') block(['inspect', 'visible_text', 'snapshot'], 'content_script');
+  if (!content.ok && !content.skipped && content.code !== 'BUILD_MISMATCH') block(['title', 'inspect', 'visible_text', 'snapshot'], 'content_script');
 
   await run('tab_info', async () => {
     const t = await d.getTab(tabId);
@@ -151,6 +159,21 @@ export async function runSelfTest(d: SelfTestDeps, opts: { tabId?: number } = {}
     const titleLen = (t.title ?? '').length;
     const hasUrl = !!t.url;
     return { ok: hasUrl, ...(!hasUrl && { code: 'PERMISSION_REQUIRED' }), detail: `Title ${titleLen ? `${titleLen} characters` : 'empty'}; address ${hasUrl ? 'readable' : 'not readable'}${t.status ? `; ${t.status}` : ''}.` };
+  });
+
+  // A title task answers from the browser's tab record; the page's own title must say the same (lengths only, no text).
+  await run('title', async () => {
+    const t = await d.getTab(tabId);
+    if (!t) return { ok: false, code: 'TAB_NOT_FOUND', detail: 'The tab closed.' };
+    const r = await d.executeAction({ type: 'inspectPage', include: [], tabId });
+    if (!r.success) return failed(r);
+    const page = ((r.result ?? {}) as Partial<PageInspection>).title ?? '';
+    const browser = t.title ?? '';
+    const same = page.replace(/\s+/g, ' ').trim() === browser.replace(/\s+/g, ' ').trim();
+    // An untitled page shows its address as the tab title.
+    const untitled = !page.trim() && !!browser && (browser === t.url || (t.url ?? '').includes(browser));
+    if (same || untitled) return { ok: true, detail: page ? `Both report the same ${page.length}-character title.` : 'The page has no title; the browser shows its address.' };
+    return { ok: false, code: 'TITLE_MISMATCH', detail: `The browser reports a ${browser.length}-character title, the page a ${page.length}-character one (the page may still be changing its title).` };
   });
 
   await run('inspect', async () => {
@@ -191,6 +214,21 @@ export async function runSelfTest(d: SelfTestDeps, opts: { tabId?: number } = {}
   });
 
   return { build: d.build, at, checks };
+}
+
+/** Every live-test read (01–07) planned as direct reads only, with no model call; failures name the tests, not their words. */
+export function routingCheck(): Omit<SelfTestCheck, 'id' | 'ms'> {
+  const tab = { id: 1, url: 'https://example.test/', title: 'Self-test' };
+  const wrong: string[] = [];
+  for (const t of LIVE_TEST_READS) {
+    const scope = decideScope({ instruction: t.instruction, tab });
+    const direct = scope.mode === 'page_read' && pageReadPlan(scope).steps.every((s) => s.kind === 'subgoal' && !!s.direct && READ_ONLY_ACTION_TYPES.has(s.direct.type));
+    const parts = new Set(scope.parts ?? []);
+    if (!direct || scope.answer !== 'format' || !t.parts.every((p) => parts.has(p))) wrong.push(`${t.id} (${scope.mode}${scope.answer ? `, ${scope.answer}` : ''})`);
+  }
+  return wrong.length
+    ? { ok: false, code: 'ROUTED_TO_MODEL', detail: `Live test(s) ${wrong.join(', ')} would not run as a direct read: this build would call the model.` }
+    : { ok: true, detail: `${LIVE_TEST_READS.length}/${LIVE_TEST_READS.length} live-test reads (01–07) run directly: 0 model calls, read-only actions only.` };
 }
 
 function failed(r: ActionResult): Omit<SelfTestCheck, 'id' | 'ms'> {

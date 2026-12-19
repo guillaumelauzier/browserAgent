@@ -32,8 +32,13 @@ git rev-parse --short=12 HEAD
 ## 2. Check the browser and the model separately
 
 1. Open the page you will test. In Settings → Diagnostics, press **Run
-   browser self-test**. Every check should pass, including **Visible text**
-   and **Open tabs**. These checks read the page and the tabs with no model.
+   browser self-test**. Every check should pass, including **Simple reads
+   without the model** (tests 01–07 planned with 0 model calls),
+   **Title: browser and page agree**, **Visible text** and **Open tabs**.
+   These checks read the page and the tabs with no model; they pass with
+   Ollama stopped. If **Simple reads without the model** is missing from the
+   list, the extension is not this build: rebuild and reload it before
+   testing (section 1).
 2. In Settings → Model provider, press **Test connection**, then **Test
    tool calling**. Note the verdict. Simple reads do not depend on it.
 3. Optional, in a terminal on the same machine:

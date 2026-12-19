@@ -62,6 +62,7 @@ export const PRIVATE_FIELD_INVENTORY: readonly PrivateFieldEntry[] = [
   { path: 'LoopProject.orchestration.researcherChecks.<researcherId>.url', store: 'IndexedDB loopProjects', what: 'Checked pool researcher conversation URL' },
   { path: 'LoopProject.coordinatorArchive[].conversationUrl', store: 'IndexedDB loopProjects', what: 'Earlier coordinator conversations of an unlinked loop (rollover history, #31)' },
   { path: 'LoopProject.coordinatorRollover.{oldUrl,newUrl,handoff}', store: 'IndexedDB loopProjects', what: 'Unlinked loop rollover intent: coordinator URLs and the handoff text' },
+  { path: 'RolloverIntent.auto.{master,newChatUrl,tabId} (and LoopProject.coordinatorRollover.auto)', store: 'IndexedDB orchestrationState / loopProjects', what: 'Automatic rollover (#31): the master prompt part of the handoff, the ChatGPT new-chat origin and the local tab ID' },
   { path: 'ChatTurn.{url,text,reply}', store: 'IndexedDB loopTurns', what: 'Prompts sent and replies received (research history)' },
   { path: 'LoopAssignment (prompt, publication report, Drive file IDs)', store: 'IndexedDB loopAssignments', what: 'Research history' },
   // Outside orchestration (#44 G12): the same rules apply to every private value the extension keeps.

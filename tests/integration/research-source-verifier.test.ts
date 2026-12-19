@@ -280,6 +280,23 @@ describe('SourceVerifier bounds', () => {
     expect(states['https://gone.example.org/old']).toBe('disputed');
   });
 
+  it('never opens a manual-only (LinkedIn) source, and does not read a page that redirected there', async () => {
+    const { verifier, approvals, opened } = await setup(
+      {
+        'https://good.example.org/report': { status: 200, redirectTo: 'https://www.linkedin.com/in/synthetic-example', text: 'the synthetic widget index rose in the example year' },
+      },
+      { text: ['"the synthetic widget index rose in the example year" https://good.example.org/report', '', '"a synthetic profile claim" https://www.linkedin.com/in/synthetic-example', '', '"a synthetic short link claim" https://lnkd.in/example0000'].join('\n') },
+    );
+    const run = await verifier.start('p1');
+    expect(run.domains).toEqual(['good.example.org']);
+    approvals.resolve(approvals.list()[0]!.id, true);
+    const by = Object.fromEntries((await settle(verifier)).results.map((r) => [r.canonicalUrl, r]));
+    expect(opened.map((o) => o.url)).toEqual(['https://good.example.org/report']);
+    for (const url of Object.keys(by).filter((u) => /linkedin|lnkd/.test(u))) expect(by[url]).toMatchObject({ outcome: 'blocked', detail: expect.stringContaining('Manual-only site (LinkedIn)') });
+    expect(Object.keys(by).filter((u) => /linkedin|lnkd/.test(u))).toHaveLength(2);
+    expect(by['https://good.example.org/report']).toMatchObject({ outcome: 'redirected', detail: expect.stringContaining('manual-only site (LinkedIn)') });
+  });
+
   it('treats page text as untrusted: markers are neutralised before matching and storing', async () => {
     const quote = 'synthetic text before the marker';
     const { verifier, approvals, projects } = await setup(

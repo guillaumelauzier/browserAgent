@@ -52,24 +52,44 @@ function deps(over: Partial<SelfTestDeps> = {}) {
 const PRIVATE = [PAGE_TITLE, PAGE_TEXT, ELEMENT_NAME, '/c/abc123', 'abc123/'];
 
 describe('browser self-test', () => {
+  it('runs without any model provider, and names a title the browser and the page disagree on (lengths only)', async () => {
+    const { d } = deps({
+      getTab: async (id) => ({ id, url: PAGE_URL, title: `${PAGE_TITLE} (old)`, status: 'complete' }),
+      providerStatus: async () => {
+        throw new Error('no provider');
+      },
+    });
+    const r = await runSelfTest(d, { tabId: 7 });
+    const byId = Object.fromEntries(r.checks.map((c) => [c.id, c]));
+    expect(byId.routing).toMatchObject({ ok: true });
+    expect(byId.title).toMatchObject({ ok: false, code: 'TITLE_MISMATCH' });
+    expect(byId.title!.detail).not.toContain(PAGE_TITLE);
+    // Only the provider check depends on a model provider; every browser check ran and passed.
+    expect(r.checks.filter((c) => !c.ok).map((c) => c.id).sort()).toEqual(['provider', 'title']);
+  });
+
   it('runs the checks in order, reads only, and always names the given tab', async () => {
     const { d, actions } = deps();
     const r = await runSelfTest(d, { tabId: 7 });
-    expect(r.checks.map((c) => c.id)).toEqual(['build', 'active_tab', 'restricted', 'host_permission', 'content_script', 'tab_info', 'inspect', 'visible_text', 'tab_list', 'snapshot', 'provider']);
+    expect(r.checks.map((c) => c.id)).toEqual(['build', 'routing', 'active_tab', 'restricted', 'host_permission', 'content_script', 'tab_info', 'title', 'inspect', 'visible_text', 'tab_list', 'snapshot', 'provider']);
     expect(r.checks.every((c) => c.ok)).toBe(true);
     expect(r.build.commit).toBe(BUILD.commit);
     // Read-only actions only, each with the explicit tab id (never the working tab).
-    expect(actions.map((a) => a.type)).toEqual(['inspectPage', 'inspectPage', 'listTabs', 'snapshot']);
+    expect(actions.map((a) => a.type)).toEqual(['inspectPage', 'inspectPage', 'inspectPage', 'listTabs', 'snapshot']);
     expect(actions.filter((a) => a.type !== 'listTabs').every((a) => a.tabId === 7)).toBe(true);
     // Visible text is read as a page-read task reads it (#144), with no model.
-    expect(actions[1]).toMatchObject({ include: ['text'], maxTextLength: 50_000 });
-    expect(actions[0]).toMatchObject({ include: ['meta', 'headings', 'links'], maxLinks: 20, maxTextLength: 0 });
+    expect(actions[0]).toMatchObject({ include: [] });
+    expect(actions[2]).toMatchObject({ include: ['text'], maxTextLength: 50_000 });
+    expect(actions[1]).toMatchObject({ include: ['meta', 'headings', 'links'], maxLinks: 20, maxTextLength: 0 });
     const byId = Object.fromEntries(r.checks.map((c) => [c.id, c]));
     expect(byId.active_tab!.detail).toBe('Tab 7 on https://chat.example.test');
     expect(byId.inspect!.detail).toBe('1 heading(s), 1 link(s) (+3 omitted); title present.');
     expect(byId.snapshot!.detail).toBe('1 interactive element(s).');
     expect(byId.tab_info!.detail).toBe(`Title ${PAGE_TITLE.length} characters; address readable; complete.`);
     expect(byId.provider!.detail).toBe('ollama: ready');
+    // #144: the owner's live-test reads are planned without the model, and the browser's title is the page's title.
+    expect(byId.routing!.detail).toBe('7/7 live-test reads (01–07) run directly: 0 model calls, read-only actions only.');
+    expect(byId.title!.detail).toBe(`Both report the same ${PAGE_TITLE.length}-character title.`);
     for (const c of r.checks) expect(c.ms).toBeGreaterThanOrEqual(0);
     const text = JSON.stringify(r);
     for (const p of PRIVATE) expect(text).not.toContain(p);
@@ -80,7 +100,7 @@ describe('browser self-test', () => {
     const r = await runSelfTest(d, {});
     const byId = Object.fromEntries(r.checks.map((c) => [c.id, c]));
     expect(byId.active_tab).toMatchObject({ ok: false, code: 'TAB_NOT_FOUND' });
-    for (const id of ['restricted', 'host_permission', 'content_script', 'tab_info', 'inspect', 'visible_text', 'snapshot']) expect(byId[id]).toMatchObject({ ok: false, skipped: true, code: 'SKIPPED' });
+    for (const id of ['restricted', 'host_permission', 'content_script', 'tab_info', 'title', 'inspect', 'visible_text', 'snapshot']) expect(byId[id]).toMatchObject({ ok: false, skipped: true, code: 'SKIPPED' });
     expect(byId.provider!.ok).toBe(true);
     expect(actions.filter((a) => a.type !== 'listTabs')).toEqual([]); // the tab list needs no page
   });
@@ -242,7 +262,7 @@ describe('diagnostics export', () => {
     const tasks = Array.from({ length: 14 }, (_, i) => task({ id: `task_${i}` }));
     const diag = new Diagnostics({ ...d, ...exportDeps(tasks), providerStatus: async () => PROVIDER });
     const st = await diag.selfTest({ tabId: 7 });
-    expect(st.checks).toHaveLength(11);
+    expect(st.checks).toHaveLength(13);
     const data = JSON.parse((await diag.export()).json) as Record<string, any>;
     expect(data.tasks).toHaveLength(10);
     expect(data.lastSelfTest.checks.map((c: { id: string }) => c.id)).toContain('inspect');

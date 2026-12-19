@@ -93,3 +93,13 @@ describe('task scope (#144)', () => {
     expect(sameDocument('https://a.test/p?q=1', 'https://a.test/p')).toBe(false);
   });
 });
+
+describe('root cause of the 15-call title task (#144, build without this scope decision)', () => {
+  it("the older word-list gate rejects the owner's wording; the scope decision reads it directly", async () => {
+    const { isReadOnlyInstruction } = await import('../../src/agent/readOnly');
+    const owner = 'Read the current webpage title only. Do not click or navigate.';
+    // "click" and "navigate" are write words to the word list, even when forbidden: that build sent the task to the model.
+    expect(isReadOnlyInstruction(owner)).toBe(false);
+    expect(scope(owner)).toMatchObject({ mode: 'page_read', parts: ['title'], answer: 'format' });
+  });
+});

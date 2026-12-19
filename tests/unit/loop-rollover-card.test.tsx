@@ -89,6 +89,7 @@ describe('orchRollover* routes (#31)', () => {
     capture: async (id: string, url: string) => (calls.push(`capture:${id}:${url}`), { loopId: id }),
     confirm: async (id: string, reply: string) => (calls.push(`confirm:${id}:${reply.length}`), { loopId: id }),
     cancel: async (id: string) => (calls.push(`cancel:${id}`), { loopId: id }),
+    approveAuto: async (id: string, bind: { rolloverId?: string }) => (calls.push(`auto:${id}:${bind.rolloverId ?? '-'}`), { loopId: id }),
   };
   const deps = (rollover?: typeof fake): OrchestrationDeps => ({ registry: new MemoryRegistryStore(), loops: new MemoryLoopRepository(), ...(rollover && { rollover }) });
 
@@ -105,6 +106,18 @@ describe('orchRollover* routes (#31)', () => {
     await expect(routeOrchestration({ type: 'orchRolloverConfirm', loopId: 'loop-1', reply: 42 as unknown as string }, d)).rejects.toThrow(/Paste/);
     await expect(routeOrchestration({ type: 'orchRolloverStart', loopId: 'loop-1' }, deps())).rejects.toThrow(/not available/);
     expect(calls).toHaveLength(4);
+  });
+
+  it('passes the approval of an automatic replacement with the rollover it is bound to, and checks it', async () => {
+    const d = deps(fake);
+    calls.length = 0;
+    await routeOrchestration({ type: 'orchRolloverAuto', loopId: 'loop-1' }, d);
+    await routeOrchestration({ type: 'orchRolloverAuto', loopId: 'loop-1', rolloverId: 'rollover:prj:1:abc' }, d);
+    expect(calls).toEqual(['auto:loop-1:-', 'auto:loop-1:rollover:prj:1:abc']);
+    await expect(routeOrchestration({ type: 'orchRolloverAuto', loopId: 'loop-1', rolloverId: 7 as unknown as string }, d)).rejects.toThrow(/Unknown rollover/);
+    await expect(routeOrchestration({ type: 'orchRolloverAuto', loopId: '../x' }, d)).rejects.toThrow(/Unknown research loop/);
+    await expect(routeOrchestration({ type: 'orchRolloverAuto', loopId: 'loop-1' }, deps())).rejects.toThrow(/not available/);
+    expect(calls).toHaveLength(2);
   });
 });
 

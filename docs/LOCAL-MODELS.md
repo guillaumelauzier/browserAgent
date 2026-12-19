@@ -280,11 +280,13 @@ panel's window. It never clicks, types or navigates. Checks, in order:
 | Check | Passes when |
 | --- | --- |
 | Build | The worker runs the same build as the panel. |
+| Simple reads without the model | Each of the #144 live-test reads 01–07 (title, visible text, links, address, headings, metadata, tabs), in the owner's exact words, is planned as a direct read with 0 model calls. `ROUTED_TO_MODEL` names the tests that this build would send to the model. Needs no page and no model provider. |
 | Active tab | The window has an active tab. Shows its id and site only. |
 | Page can be automated | The page is not `chrome://`, the Web Store or similar. |
 | Site access | Access to the site is granted. A failure here is a warning: access given by opening the panel may still allow reading. |
 | Content script | The page answers a ping with this build. |
 | Tab title and address | Chrome reports them. Shows the title's length, never its text. |
+| Title: browser and page agree | The title Chrome reports for the tab (what a title task answers with) equals the page's own title. `TITLE_MISMATCH` shows both lengths, never the text. |
 | Headings, links and metadata | A read-only inspection returns. Shows counts of headings and links. |
 | Visible text | The visible text is read as a page-read task reads it. Shows its length. |
 | Open tabs | Chrome lists the tabs. Shows the count. |
@@ -292,7 +294,8 @@ panel's window. It never clicks, types or navigates. Checks, in order:
 | Model provider | The provider is configured and ready. Shows kind and status only. |
 
 A check that depends on a failed one is listed as skipped. Each row shows an
-error code and the time it took.
+error code and the time it took. Only **Model provider** needs a model: every
+other check runs with Ollama stopped.
 
 **Failed actions in a task.** Each failed or refused action in Activity shows
 its error code. The task card shows the last failure with a hint, for example

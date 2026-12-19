@@ -48,8 +48,8 @@ describe('provider compatibility matrix (#55)', () => {
   });
 
   it('shows proposed capabilities without evidence as unknown', () => {
-    const proposed = matrix.entries.filter((e) => e.claimedStatus === 'proposed');
-    expect(proposed.length).toBeGreaterThan(0);
+    // The matrix may have no proposed rows left (#31 moved the last one); the rule is still checked on a synthetic row.
+    const proposed = [...matrix.entries.filter((e) => e.claimedStatus === 'proposed'), { id: 'synthetic.proposed', claimedStatus: 'proposed' as const, evidence: [], liveStatus: 'unknown' as const }];
     for (const e of proposed) expect(effectiveStatus(e, opts).status, e.id).toBe('unknown');
   });
 });

@@ -85,16 +85,16 @@ describe('LinkedIn manual-only guard (#75)', () => {
     const NAVIGATES = /type:\s*'(?:navigate|openTab)',\s*url[,: }]|\btabs\s*\.\s*(?:create|update|duplicate)\s*\(|\bwindow\.open\s*\(|\blocation\s*\.\s*(?:assign|replace)\s*\(|\blocation(?:\.href)?\s*=(?!=)/;
     const REVIEWED: Record<string, string> = {
       'src/jobs/TableJobRunner.ts': 'Data-tab table jobs: LinkedIn rows are never navigated (guard asserted below and in tests/integration/table-jobs.test.ts)',
-      'src/browser/navigation/NavigationController.ts': 'browser layer executing an action already checked by SecurityPolicy',
-      'src/browser/tabs/TabManager.ts': 'browser layer executing an action already checked by SecurityPolicy',
-      'src/agent/tools/browserTools.ts': 'agent tool call, checked by SecurityPolicy and the approval gates',
-      'src/research/SourceVerifier.ts': 'research source check: opens the cited source in a background tab; reading LinkedIn is blocked by SecurityPolicy',
-      'src/ui/pages/ControlPage.tsx': 'the user types the URL and clicks Go / Open (user action)',
+      'src/browser/navigation/NavigationController.ts': 'browser layer executing an action BrowserController already refused for manual-only URLs (asserted below)',
+      'src/browser/tabs/TabManager.ts': 'browser layer executing an action BrowserController already refused for manual-only URLs (asserted below)',
+      'src/agent/tools/browserTools.ts': 'agent navigate/open_tab tool call: refused for manual-only URLs by BrowserController before any tab call (tests/integration/linkedin-manual-navigation.test.ts)',
+      'src/research/SourceVerifier.ts': 'research source check: never opens a manual-only citation and refuses a redirect there (asserted below)',
+      'src/ui/pages/ControlPage.tsx': 'the user types the URL and clicks Go / Open; a manual-only URL is still refused by BrowserController',
       'src/ui/components/ResearchSessions.tsx': 'user click on a research conversation link',
       'src/ui/components/research/AssignmentCard.tsx': 'user click on a research conversation link',
       'src/ui/components/workflows/WorkflowForm.tsx': 'workflow editor: adds an empty navigate step for the user to fill in',
       'src/workflows/form.ts': 'workflow editor default step with an empty URL',
-      'src/workflows/examples.ts': 'example workflows; the URL is a user-supplied input',
+      'src/workflows/examples.ts': 'example workflows; the URL is a user-supplied input, refused by BrowserController if manual-only',
     };
     const found = [...walk(join(ROOT, 'src')), ...walk(join(ROOT, 'extension'))]
       .filter((f) => NAVIGATES.test(readFileSync(f, 'utf8')))
@@ -118,6 +118,20 @@ describe('LinkedIn manual-only guard (#75)', () => {
     // The row's LinkedIn link is a plain anchor the user clicks, never opened by code.
     const card = readFileSync(join(ROOT, 'src/ui/components/data/JobCard.tsx'), 'utf8');
     expect(card).toMatch(/<a href=\{m\.url\} target="_blank" rel="noopener noreferrer"/);
+
+    // Every navigate/openTab, from the agent, a workflow or the user, is refused for a
+    // manual-only URL in BrowserController before the tab is resolved (#76, #70).
+    const controller = readFileSync(join(ROOT, 'src/browser/BrowserController.ts'), 'utf8');
+    const refusal = controller.indexOf('manualOnlyNavigationRefusal(normalizeNavigableUrl(action.url)');
+    expect(refusal).toBeGreaterThan(0);
+    expect(refusal).toBeLessThan(controller.indexOf('tab = await this.resolveTab(action)'));
+    // A page load that lands on a manual-only site (redirect) stops before its result is returned.
+    expect(controller).toMatch(/manualOnlyLandingRefusal\(landedUrl\(out\.result\)\)/);
+    const policy = readFileSync(join(ROOT, 'src/security/policy/SecurityPolicy.ts'), 'utf8');
+    expect(policy).toMatch(/MANUAL_ONLY_DOMAINS = \['linkedin\.com', 'lnkd\.in'\]/);
+    // Research source checks skip manual-only citations and redirects.
+    const verifier = readFileSync(join(ROOT, 'src/research/SourceVerifier.ts'), 'utf8');
+    expect(verifier.match(/isManualOnlyDomain\(/g)?.length).toBeGreaterThanOrEqual(2);
   });
 });
 

@@ -71,9 +71,11 @@ describe('classifyAction', () => {
     expect(d.requiresApproval).toBe(true);
   });
 
-  it('LinkedIn allows navigation but blocks reading and interaction', () => {
+  it('LinkedIn is manual-only: navigation, new tabs, reading and interaction are all blocked (owner decision 2026-12-19)', () => {
     const li = { ...base, url: 'https://www.linkedin.com/in/someone' };
-    expect(classifyAction({ type: 'navigate', url: li.url }, li).level).toBe('low');
+    // Navigation used to be allowed; the owner made LinkedIn manual-only everywhere (#76, #70).
+    expect(classifyAction({ type: 'navigate', url: li.url }, li).level).toBe('blocked');
+    expect(classifyAction({ type: 'openTab', url: li.url }, li).level).toBe('blocked');
     expect(classifyAction({ type: 'extractText' }, li).level).toBe('blocked');
     expect(classifyAction({ type: 'snapshot' }, li).level).toBe('blocked');
     expect(classifyAction({ type: 'click', target: { name: 'Contact info' } }, li).level).toBe('blocked');
