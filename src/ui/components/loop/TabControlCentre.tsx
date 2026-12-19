@@ -6,6 +6,7 @@ import type { UiRequest, UiResponseMap } from '../../../shared/types/messages';
 import { request } from '../../api/client';
 import { Badge, Button, Card, Field, Input, Select, TextArea, type Tone } from '../primitives';
 import { PROJECT_LABEL, PROJECT_TONE, errText } from '../research/labels';
+import { ProjectTabGroups } from './ProjectTabGroups';
 
 /** Local provider badges: text only, bundled with the extension. No remote favicon is ever fetched. */
 export const PROVIDER_BADGE: Record<TabProvider, { short: string; name: string; tone: Tone }> = {
@@ -42,6 +43,7 @@ type View = UiResponseMap['loopTabsInventory'];
  */
 export function TabControlCentre({ onClose }: { onClose?: () => void }) {
   const [view, setView] = useState<View | null>(null);
+  const [loads, setLoads] = useState(0);
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -56,6 +58,7 @@ export function TabControlCentre({ onClose }: { onClose?: () => void }) {
     request({ type: 'loopTabsInventory' })
       .then((v) => {
         setView(v);
+        setLoads((n) => n + 1);
         // A tab that closed drops out of the selection.
         setSelected((s) => new Set([...s].filter((id) => v.inventory.tabs.some((t) => t.tabId === id))));
       })
@@ -299,6 +302,8 @@ export function TabControlCentre({ onClose }: { onClose?: () => void }) {
             Start on selected tabs
           </Button>
         </div>
+
+        {view && <ProjectTabGroups projects={projects} busy={busy} run={run} refreshKey={loads} />}
 
         {notice && (
           <div className="pending" role="status" data-testid="tab-centre-notice">

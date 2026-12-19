@@ -59,7 +59,8 @@ import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import { OwnerAlertPrefsStore, OwnerAlerts, isOwnerAlertId } from '../../src/research/loop/ownerAlerts';
 import type { LoopProject } from '../../src/research/loop/types';
 import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
-import { SessionTabService, type TabGroupsPort } from '../../src/research/loop/sessionTabs';
+import { SessionTabService, type TabGroupProps, type TabGroupsPort } from '../../src/research/loop/sessionTabs';
+import { isTabGroupColor, type LiveTabGroup } from '../../src/research/loop/projectTabGroups';
 import { sessionGroupTitle } from '../../src/research/loop/SessionTabPlan';
 import { sessionTabProjectsFor } from '../../src/research/loop/sessionTabPool';
 import { checkDomain } from '../../src/security/policy/SecurityPolicy';
@@ -310,17 +311,43 @@ let loopTimer: ReturnType<typeof setTimeout> | undefined;
 let stopKeepAlive: (() => void) | undefined;
 const loopChat = new BrowserChatDriver({ tabs, navigation, content, getDomainPolicy: async () => (await settings.get()).domainPolicy });
 /**
- * Tab grouping (#66): chrome.tabs.group needs no extra permission. The group
- * title (the project's sanitized display name, see sessionGroupTitle) uses
- * chrome.tabGroups ("tabGroups" permission); without that API groups stay untitled.
+ * Tab grouping (#66): chrome.tabs.group needs no extra permission. Titles,
+ * colours, collapsing, group look-ups and the group events use
+ * chrome.tabGroups ("tabGroups" permission); without that API groups stay
+ * untitled and uncoloured, and stored group ids are not reconciled.
  */
 const tabGroupsApi = (chrome as { tabGroups?: typeof chrome.tabGroups }).tabGroups;
+const liveGroup = async (g: chrome.tabGroups.TabGroup): Promise<LiveTabGroup> => ({
+  id: g.id,
+  title: g.title ?? '',
+  ...(isTabGroupColor(g.color) && { color: g.color }),
+  collapsed: g.collapsed,
+  tabIds: (await chrome.tabs.query({ groupId: g.id })).flatMap((t) => (t.id !== undefined ? [t.id] : [])),
+});
 const tabGroups: TabGroupsPort | undefined =
   typeof chrome.tabs.group === 'function'
     ? {
         group: (tabIds, groupId) => chrome.tabs.group({ tabIds: tabIds as [number, ...number[]], ...(groupId !== undefined && { groupId }) }),
-        ...(tabGroupsApi && { title: async (groupId: number, title: string) => void (await tabGroupsApi.update(groupId, { title: sessionGroupTitle(title) })) }),
-        ...(tabGroupsApi && { exists: (groupId: number) => tabGroupsApi.get(groupId).then(() => true, () => false) }),
+        ungroup: (tabIds) => chrome.tabs.ungroup(tabIds as [number, ...number[]]),
+        groupOf: async (tabId) => {
+          const g = (await chrome.tabs.get(tabId)).groupId;
+          return g !== undefined && g >= 0 ? g : undefined;
+        },
+        ...(tabGroupsApi && {
+          title: async (groupId: number, title: string) => void (await tabGroupsApi.update(groupId, { title: sessionGroupTitle(title) })),
+          exists: (groupId: number) => tabGroupsApi.get(groupId).then(() => true, () => false),
+          get: (groupId: number) => tabGroupsApi.get(groupId).then(liveGroup, () => undefined),
+          // Every group, filtered by exact title here: chrome.tabGroups.query treats `title` as a pattern.
+          query: async ({ title }: { title: string }) => Promise.all((await tabGroupsApi.query({})).filter((g) => (g.title ?? '') === title).map(liveGroup)),
+          update: async (groupId: number, props: TabGroupProps) =>
+            void (await tabGroupsApi.update(groupId, {
+              ...(props.title !== undefined && { title: sessionGroupTitle(props.title) }),
+              ...(props.color !== undefined && { color: props.color as chrome.tabGroups.Color }),
+              ...(props.collapsed !== undefined && { collapsed: props.collapsed }),
+            })),
+          onRemoved: (listener: (groupId: number) => void) => tabGroupsApi.onRemoved.addListener((g) => listener(g.id)),
+          onUpdated: (listener: (groupId: number) => void) => tabGroupsApi.onUpdated.addListener((g) => listener(g.id)),
+        }),
       }
     : undefined;
 /** Session tabs (#66): navigation only, local-only associations and preferences. */
@@ -532,6 +559,11 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   controller.frames.forgetTab(tabId);
   frameAccess.forget(tabId);
 });
+
+// Project tab groups (#66): a removed group's id is forgotten, an owner's recolour or collapse in Chrome is kept,
+// and a session tab moved to another window has its project's group found again.
+sessionTabs.watchGroups();
+chrome.tabs.onAttached.addListener((tabId) => void sessionTabs.onTabAttached(tabId).catch(() => undefined));
 
 // A session tab that leaves its conversation (sign-in, another chat) is marked as needing attention.
 chrome.tabs.onUpdated.addListener((tabId, info) => {

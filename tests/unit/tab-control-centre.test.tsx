@@ -78,6 +78,25 @@ beforeEach(() => {
     if (r.type === 'loopEmergencyStop') return { stopped: ['pa'], failed: [] };
     if (r.type === 'loopTabsPauseSession') return {};
     if (r.type === 'startTask') return { id: 'task-synthetic' };
+    if (r.type === 'loopTabsGroups')
+      return [
+        { projectId: 'pa', projectName: 'Project A', title: 'Project A', color: 'grey', colorSource: 'auto', collapsed: false, groupId: 101, tabs: 2, mappedTabs: 2 },
+        { projectId: 'pb', projectName: 'Project B', title: 'Project B', color: 'blue', colorSource: 'auto', collapsed: false, tabs: 0, mappedTabs: 1 },
+      ];
+    if (r.type === 'loopTabsGroupStyle') return { color: 'red', colorSource: 'owner', collapsed: false };
+    if (r.type === 'loopTabsGroupMove') return { moved: 1, kept: 0, groupId: 101 };
+    if (r.type === 'loopTabsGroupClosePreview')
+      return {
+        projectId: 'pa',
+        loopStatus: 'running',
+        tabs: [
+          { tabId: 1, title: 'Project A coordinator', sessionId: 'coordinator', label: 'ChatGPT', action: 'close', reason: 'opened_by_extension' },
+          { tabId: 2, title: 'Synthetic search', sessionId: 'perplexity', label: 'Perplexity', action: 'ungroup', reason: 'owner_tab' },
+        ],
+      };
+    if (r.type === 'loopTabsGroupClose') return { closed: 1, ungrouped: 1, failed: 0, tabs: [], paused: true, status: 'paused' };
+    if (r.type === 'loopTabsPreview') return { ok: true, preview: [], newTabs: 18, requiresConfirmation: true, groups: {} };
+    if (r.type === 'loopTabsOpen') return { plan: { ok: true, preview: [], newTabs: 18, requiresConfirmation: true, groups: {} }, executed: true, opened: 18, reused: 0, needsAttention: 0, failed: 0 };
     return undefined;
   });
 });
@@ -172,5 +191,53 @@ describe('TabControlCentre', () => {
     await flush();
     expect(request).toHaveBeenCalledWith({ type: 'loopEmergencyStop' });
     expect(byTestId('tab-centre-notice')!.textContent).toMatch(/Emergency stop: 1 loop/);
+  });
+  it('project tab groups: colour, collapse, move, open selected projects with one confirmation, close with a dialog listing the tabs', async () => {
+    await render();
+    await flush();
+    const groups = byTestId('tab-groups')!;
+    expect(groups.textContent).toContain('Project A');
+    expect((byTestId('tab-group-color-pa') as HTMLSelectElement).value).toBe('grey');
+    expect(byTestId('tab-group-pa')!.textContent).toContain('2 tab(s)');
+    expect(byTestId('tab-group-pb')!.textContent).toContain('No group');
+
+    await setValue('tab-group-color-pa', 'red');
+    await flush();
+    expect(request).toHaveBeenCalledWith({ type: 'loopTabsGroupStyle', projectId: 'pa', color: 'red' });
+    await click(byTestId('tab-group-collapse-pa'));
+    await flush();
+    expect(request).toHaveBeenCalledWith({ type: 'loopTabsGroupStyle', projectId: 'pa', collapsed: true });
+    await click(byTestId('tab-group-move-pa'));
+    await flush();
+    expect(request).toHaveBeenCalledWith({ type: 'loopTabsGroupMove', projectId: 'pa' });
+    expect(byTestId('tab-centre-notice')!.textContent).toContain('moved 1 tab(s)');
+
+    // Open or restore selected projects: one preview, one confirmation.
+    await click(byTestId('tab-group-select-pa'));
+    await click(byTestId('tab-group-select-pb'));
+    await click(byTestId('tab-groups-open-selected'));
+    await flush();
+    expect(request).toHaveBeenCalledWith({ type: 'loopTabsPreview', scope: { kind: 'projects', projectIds: ['pa', 'pb'] } });
+    expect(byTestId('tab-groups-open-preview')!.textContent).toContain('18 new tab(s) will be opened for 2 project(s), in staggered batches');
+    expect(request.mock.calls.some(([r]) => (r as { type: string }).type === 'loopTabsOpen')).toBe(false);
+    await click(byTestId('tab-groups-open-confirm'));
+    await flush();
+    expect(request).toHaveBeenCalledWith({ type: 'loopTabsOpen', scope: { kind: 'projects', projectIds: ['pa', 'pb'] }, confirmed: true });
+
+    // Close: the dialog lists every tab and what happens to it; nothing is sent before the owner confirms.
+    await click(byTestId('tab-group-close-pa'));
+    await flush();
+    const dialog = byTestId('tab-group-close-dialog')!;
+    expect(dialog.getAttribute('role')).toBe('dialog');
+    expect(dialog.textContent).toContain('research is paused first');
+    expect(byTestId('tab-group-close-tab-1')!.textContent).toContain('opened by BrowserAgent: closed');
+    expect(byTestId('tab-group-close-tab-2')!.textContent).toContain('your tab: ungrouped, stays open');
+    expect(request.mock.calls.some(([r]) => (r as { type: string }).type === 'loopTabsGroupClose')).toBe(false);
+    expect(byTestId('tab-group-close-confirm')!.textContent).toBe('Pause research and close group');
+    await click(byTestId('tab-group-close-confirm'));
+    await flush();
+    expect(request).toHaveBeenCalledWith({ type: 'loopTabsGroupClose', projectId: 'pa', expectedStatus: 'running', confirmed: true });
+    expect(byTestId('tab-centre-notice')!.textContent).toContain('research paused, closed 1 tab(s), ungrouped 1');
+    expect(byTestId('tab-group-close-dialog')).toBeNull();
   });
 });

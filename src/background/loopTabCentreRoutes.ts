@@ -12,6 +12,7 @@ import type { RegistryStore } from '../research/orchestration/RegistryStore';
 import type { ResearchLoopEngine } from '../research/loop/ResearchLoopEngine';
 import { authorizedStartGate, loopSessionTabProjects, type SessionTabService } from '../research/loop/sessionTabs';
 import { SESSION_TAB_CONFIRM_ABOVE, type SessionTabProject } from '../research/loop/SessionTabPlan';
+import { isTabGroupColor } from '../research/loop/projectTabGroups';
 import { importPlanView, projectResearchView, tabRunTargets, type TabCentreProject, type TabCentreView, type TabRunResult } from '../research/loop/tabInventory';
 import { LOOP_AGENTS, SESSION_PLATFORM, type LoopAgent, type LoopProject, type LoopSessionKey, type LoopStatus } from '../research/loop/types';
 import { AgentError, toActionError } from '../shared/types/results';
@@ -27,10 +28,41 @@ export interface TabCentreDeps {
 
 type CentreRequest = Extract<
   UiRequest,
-  { type: 'loopTabsInventory' | 'loopTabsOpenUrl' | 'loopTabsImportPreview' | 'loopTabsImport' | 'loopTabsFocus' | 'loopTabsCloseDuplicates' | 'loopTabsAssign' | 'loopTabsPauseSession' | 'loopTabsRun' }
+  {
+    type:
+      | 'loopTabsInventory'
+      | 'loopTabsOpenUrl'
+      | 'loopTabsImportPreview'
+      | 'loopTabsImport'
+      | 'loopTabsFocus'
+      | 'loopTabsCloseDuplicates'
+      | 'loopTabsAssign'
+      | 'loopTabsPauseSession'
+      | 'loopTabsRun'
+      | 'loopTabsGroups'
+      | 'loopTabsGroupStyle'
+      | 'loopTabsGroupMove'
+      | 'loopTabsGroupClosePreview'
+      | 'loopTabsGroupClose';
+  }
 >;
 
-const CENTRE_TYPES: readonly string[] = ['loopTabsInventory', 'loopTabsOpenUrl', 'loopTabsImportPreview', 'loopTabsImport', 'loopTabsFocus', 'loopTabsCloseDuplicates', 'loopTabsAssign', 'loopTabsPauseSession', 'loopTabsRun'];
+const CENTRE_TYPES: readonly string[] = [
+  'loopTabsInventory',
+  'loopTabsOpenUrl',
+  'loopTabsImportPreview',
+  'loopTabsImport',
+  'loopTabsFocus',
+  'loopTabsCloseDuplicates',
+  'loopTabsAssign',
+  'loopTabsPauseSession',
+  'loopTabsRun',
+  'loopTabsGroups',
+  'loopTabsGroupStyle',
+  'loopTabsGroupMove',
+  'loopTabsGroupClosePreview',
+  'loopTabsGroupClose',
+];
 
 export function isTabCentreRequest(req: UiRequest): req is CentreRequest {
   return CENTRE_TYPES.includes(req.type);
@@ -90,7 +122,51 @@ export async function routeTabCentre(req: CentreRequest, d: TabCentreDeps): Prom
     }
     case 'loopTabsRun':
       return run(d, t, req);
+    case 'loopTabsGroups':
+      return t.groupsView();
+    case 'loopTabsGroupStyle': {
+      const projectId = id(req.projectId, 'project');
+      if (req.color !== undefined && !isTabGroupColor(req.color)) throw new AgentError('INVALID_ACTION', 'Unknown tab group colour.');
+      if (req.collapsed !== undefined && typeof req.collapsed !== 'boolean') throw new AgentError('INVALID_ACTION', 'Invalid collapsed state.');
+      if (req.color === undefined && req.collapsed === undefined) throw new AgentError('INVALID_ACTION', 'Nothing to change.');
+      return t.setGroupStyle(projectId, { ...(req.color !== undefined && { color: req.color }), ...(req.collapsed !== undefined && { collapsed: req.collapsed }) });
+    }
+    case 'loopTabsGroupMove':
+      return t.moveIntoGroup(id(req.projectId, 'project'));
+    case 'loopTabsGroupClosePreview': {
+      const projectId = id(req.projectId, 'project');
+      const lp = (await d.engine.view(projectId)).project;
+      return { projectId, loopStatus: lp.status, tabs: await t.closeGroupPreview(projectId) };
+    }
+    case 'loopTabsGroupClose':
+      return closeGroup(d, t, req);
   }
+}
+
+/**
+ * Closes a project's tab group (owner decision 2026-12-19): only after the
+ * owner confirmed the list of tabs; the project's research is paused first
+ * through the guarded loop command (refused when the project is no longer in
+ * the status the owner saw), and nothing is closed if pausing fails. Then the
+ * tabs BrowserAgent opened are closed and the owner's tabs ungrouped, never
+ * closed. Unrelated tabs are untouched.
+ */
+async function closeGroup(d: TabCentreDeps, t: SessionTabService, req: Extract<CentreRequest, { type: 'loopTabsGroupClose' }>): Promise<UiResponseMap['loopTabsGroupClose']> {
+  const projectId = id(req.projectId, 'project');
+  if (req.confirmed !== true) throw new AgentError('INVALID_ACTION', "Confirm before the project's tab group is closed.");
+  if (!STATUS.includes(req.expectedStatus)) throw new AgentError('INVALID_ACTION', 'Refresh before closing (the status you saw is missing).');
+  const lp = (await d.engine.view(projectId)).project;
+  let status = lp.status;
+  let paused = false;
+  if (lp.status === 'running' || lp.status === 'awaiting_user') {
+    const ack = await d.engine.command({ projectId, action: 'pause', expectedStatus: req.expectedStatus });
+    status = ack.after;
+    paused = true;
+  } else if (lp.status !== req.expectedStatus) {
+    throw new AgentError('INVALID_STATE', `The loop is now ${lp.status}, not ${req.expectedStatus}. Refresh before acting.`, false, { status: lp.status });
+  }
+  const r = await t.closeGroup(projectId);
+  return { ...r, paused, status };
 }
 
 async function centreView(d: TabCentreDeps, t: SessionTabService): Promise<TabCentreView> {

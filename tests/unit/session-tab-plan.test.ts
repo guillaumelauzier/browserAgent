@@ -75,14 +75,14 @@ describe('session tab preflight (PR #67 contract)', () => {
 });
 
 describe('preferences', () => {
-  it('defaults are conservative: nothing acts on its own', () => {
-    expect(prefs).toEqual({ autoOpenOnSave: false, reuseExistingTabs: true, groupByProject: false, restoreMissingTabs: false, openInBackground: true, startAuthorizedResearch: false });
+  it('defaults: nothing acts on its own; tabs are grouped by project (owner decision 2026-12-19)', () => {
+    expect(prefs).toEqual({ autoOpenOnSave: false, reuseExistingTabs: true, groupByProject: true, restoreMissingTabs: false, openInBackground: true, startAuthorizedResearch: false });
     expect(Object.isFrozen(prefs)).toBe(true);
   });
   it('keeps only known boolean keys', () => {
     const owner = { autoOpenOnSave: true, reuseExistingTabs: true, groupByProject: true, restoreMissingTabs: true, openInBackground: true, startAuthorizedResearch: true };
     expect(normalizeSessionTabPreferences(owner)).toEqual(owner);
-    expect(normalizeSessionTabPreferences({ autoOpenOnSave: 'yes', extra: true, groupByProject: true })).toEqual({ ...prefs, groupByProject: true });
+    expect(normalizeSessionTabPreferences({ autoOpenOnSave: 'yes', extra: true, groupByProject: false })).toEqual({ ...prefs, groupByProject: false });
     expect(normalizeSessionTabPreferences(null)).toEqual(prefs);
   });
   it('a project choice overrides the local auto-open preference', () => {
@@ -121,25 +121,28 @@ describe('planOpenSessions', () => {
 
   it('groups new tabs by project only when the preference is on', () => {
     const projects = [project('alpha', 1), project('beta', 1)];
-    expect(plan({ projects }).groups).toEqual({});
+    expect(plan({ projects, preferences: { ...prefs, groupByProject: false } }).groups).toEqual({});
     const g = plan({ projects, preferences: { ...prefs, groupByProject: true } });
     expect(g.groups).toEqual({ alpha: 'Synthetic alpha', beta: 'Synthetic beta' });
     expect(g.actions.every((a) => a.kind === 'open' && a.group === a.projectId)).toBe(true);
   });
 
-  it('requires confirmation above the threshold and refuses above the hard cap', () => {
+  it('requires confirmation above the threshold and refuses only above the hard safety bound', () => {
     const projects = [project('alpha'), project('beta')];
-    const big = plan({ projects, limits: { confirmAbove: 6, maxPerBatch: 30 } });
+    const big = plan({ projects, limits: { confirmAbove: 6 } });
     expect(big.ok && big.requiresConfirmation).toBe(true);
-    expect(plan({ projects, scope: { kind: 'session', projectId: 'alpha', sessionId: 'coordinator' }, limits: { confirmAbove: 6, maxPerBatch: 30 } }).requiresConfirmation).toBe(false);
-    const over = plan({ projects, limits: { confirmAbove: 6, maxPerBatch: 10 } });
+    expect(plan({ projects, scope: { kind: 'session', projectId: 'alpha', sessionId: 'coordinator' }, limits: { confirmAbove: 6 } }).requiresConfirmation).toBe(false);
+    // maxPerBatch no longer refuses an open (it bounds pasted imports): a large open is staggered instead.
+    expect(plan({ projects, limits: { confirmAbove: 6, maxPerBatch: 10 } }).ok).toBe(true);
+    const over = plan({ projects, limits: { confirmAbove: 6, maxTotal: 10 } });
     expect(over.ok).toBe(false);
+    expect(over.reason).toMatch(/safety limit of 10/);
     expect(over.actions).toEqual([]);
   });
 
   it('owner threshold (2026-12-19): a 1 + 4 + 4 project opens without confirmation; more than 12 new tabs wait', () => {
     expect(SESSION_TAB_CONFIRM_ABOVE).toBe(12);
-    expect(DEFAULT_SESSION_TAB_LIMITS).toEqual({ maxPerBatch: 30, confirmAbove: 12 });
+    expect(DEFAULT_SESSION_TAB_LIMITS).toEqual({ maxPerBatch: 30, confirmAbove: 12, maxTotal: 120, batchSize: 9, batchDelayMs: 1_000 });
     const auto = (projects: SessionTabProject[]) => planOpenSessions({ projects, scope: { kind: 'all' }, existingTabs: [], preferences: prefs, trigger: 'save' });
     const standard = auto([project('alpha')]);
     expect(standard.ok && standard.newTabs).toBe(9);

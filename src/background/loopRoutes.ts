@@ -33,12 +33,20 @@ export interface LoopDeps {
 }
 
 const ID = /^[\w:.-]{1,200}$/;
+const MAX_SCOPE_PROJECTS = 100;
 
 /** Requests come from extension pages only, but the scope is still checked before it is used. */
 function scopeOf(raw: unknown): SessionTabScope {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const id = (v: unknown) => (typeof v === 'string' && ID.test(v) ? v : undefined);
   if (r.kind === 'all') return { kind: 'all' };
+  if (r.kind === 'projects') {
+    // Restore or open selected projects (one confirmation for the whole set).
+    if (!Array.isArray(r.projectIds) || r.projectIds.length === 0 || r.projectIds.length > MAX_SCOPE_PROJECTS) throw new AgentError('INVALID_ACTION', 'Select between 1 and 100 projects.');
+    const ids = r.projectIds.map(id);
+    if (ids.some((x) => x === undefined)) throw new AgentError('INVALID_ACTION', 'Unknown session tab scope.');
+    return { kind: 'projects', projectIds: [...new Set(ids as string[])] };
+  }
   const projectId = id(r.projectId);
   if (r.kind === 'project' && projectId) return { kind: 'project', projectId };
   const sessionId = id(r.sessionId);
@@ -153,7 +161,7 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
     }
     case 'loopTabsClose': {
       const scope = scopeOf(req.sessionId === undefined ? { kind: 'project', projectId: req.projectId } : { kind: 'session', projectId: req.projectId, sessionId: req.sessionId });
-      if (scope.kind === 'all') throw new AgentError('INVALID_ACTION', 'Close one project at a time.');
+      if (scope.kind === 'all' || scope.kind === 'projects') throw new AgentError('INVALID_ACTION', 'Close one project at a time.');
       return tabsOf(d).close(scope.projectId, scope.kind === 'session' ? scope.sessionId : undefined);
     }
     case 'loopTabsStatus': {
