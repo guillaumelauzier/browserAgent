@@ -339,7 +339,7 @@ Links written by models are clickable only if they point to
 rounds, assignments, turns and events. It is the same after a restart. It
 shows:
 
-* the coordinator generation (always 1: the panel does not read the registry yet; the "Coordinator rollover" card shows a linked loop's active generation, #31);
+* the coordinator generation (a linked loop's active generation from the registry; otherwise 1);
 * each conversation's state: idle, sending, waiting for reply, needs you,
   blocked, usage-limit cooldown or disabled, with its capabilities (#41) and
   current problem;

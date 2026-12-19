@@ -212,7 +212,7 @@ export function PoolLinkCard(props: { project: LoopProject; round?: LoopRound; c
         setLoops(ll);
       })
       .catch((e: unknown) => setError(errText(e)));
-  }, [p.orchestration?.registryProjectId]);
+  }, [p.orchestration?.registryProjectId, p.orchestration?.briefedGeneration]);
   const choices = poolChoices(pools, p, loops);
   return (
     <Card title="Researcher pool">
