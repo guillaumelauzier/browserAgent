@@ -1,6 +1,6 @@
 # Architecture — Browser Intelligence Agent
 
-Status: M0–M4 and M6 implementations exist; historical test evidence is recorded in ROADMAP.md and MILESTONE-6-REPORT.md. M5 is in progress: the workflow engine exists, the panel UI does not yet ([WORKFLOWS.md](WORKFLOWS.md)); M4 OCR and CDP are deferred. See AUDIT.md for current verification status.
+Status: M0–M4 and M6 implementations exist; historical test evidence is recorded in ROADMAP.md and MILESTONE-6-REPORT.md. M5 is in progress: the workflow engine, per-workflow budgets and permission profiles, and a first Workflows page exist; authoring from a finished task does not yet ([WORKFLOWS.md](WORKFLOWS.md)); M4 OCR and CDP are deferred. See AUDIT.md for current verification status.
 This document is the source of truth for module boundaries. If code and this
 document disagree, fix one of them in the same change.
 

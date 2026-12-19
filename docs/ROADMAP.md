@@ -266,8 +266,19 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
     marks it done, repeats it or stops the run.
   * Restart recovery, export, and `wf*` routes.
   * Tests: 9 unit, 17 integration, 2 end-to-end.
-* Planned: 5.2 Workflows page, 5.3 authoring (save a task as a workflow,
-  editor, examples), 5.4 per-workflow budgets and per-domain profiles.
+* ✅ **5.4 Budgets and permission profiles**: per-workflow `budget`
+  (`maxActions`, `maxPages`, `maxMinutes`), checked before each step's intent
+  so a limit never leaves a step half-done; per-domain `domainProfiles`
+  (`read_only`, `approve_changes`) applied by the security policy
+  (`classifyAction`) to every action of the run, its agent steps included.
+  Profiles only tighten the global policy.
+* ◐ **5.2 Workflows page** (side panel): library, JSON publish with every
+  validation problem shown, run form from the parameters, run list and view
+  with budget use, steps and log, the uncertain-step decisions, pause,
+  resume, stop, export and delete.
+* ◐ **5.3 Authoring**: a JSON editor with validation and one built-in
+  example. Open: save a finished agent task as a draft workflow, a form
+  editor, an example library.
 
 * Workflow definitions (id, inputs, steps, conditions, retry rules, checkpoints,
   completion criteria), template library, editor.

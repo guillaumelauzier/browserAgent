@@ -152,19 +152,98 @@ When the workflow sets `allowedDomains`:
 
 Each saved run state is emitted as the `workflowRun` event.
 
+## 2b. Phase 5.4: budgets and permission profiles
+
+Both are optional fields of the definition, validated by `schema.ts` and part
+of the published (immutable) version, so a run always uses the limits it
+started with.
+
+### Budgets (`budget`)
+
+```json
+"budget": { "maxActions": 40, "maxPages": 10, "maxMinutes": 15 }
+```
+
+| Field | Counts | Range |
+|---|---|---|
+| `maxActions` | browser actions of action steps, plus the actions of agent steps once each agent task ends | 1–10 000 |
+| `maxPages` | page loads started by action steps (`navigate`, `openTab`, `back`, `forward`, `reload`), including attempts that failed after dispatch | 1–1 000 |
+| `maxMinutes` | running time (`usage.activeMs`): added at every save, so time paused or waiting for a person does not count, and it survives a worker restart | 1–1 440 |
+
+* The check runs **before a step's intent is saved** (`WorkflowRunner.checkBudget`).
+  A step past the limit is never started, no intent is written, so nothing
+  is left uncertain. The run fails with `BUDGET_EXCEEDED` and says which
+  limit and step. A bigger budget needs a new version.
+* Usage is kept on the run (`run.usage`: `agentActions`, `pages`,
+  `activeMs`); the panel shows it against the budget.
+* Limits that still apply on top: the engine's 2000 step starts per run, and
+  the agent's own per-task limits (Settings → Agent) inside agent steps.
+
+### Permission profiles (`domainProfiles`)
+
+```json
+"domainProfiles": [
+  { "domain": "shop.example", "mode": "approve_changes" },
+  { "domain": "*.reports.example", "mode": "read_only" }
+]
+```
+
+| Mode | On matching pages |
+|---|---|
+| `read_only` | `click`, `clickAt`, `type`, `pressKey`, `select` and `check` are **blocked** (`POLICY_BLOCKED`) before the page is touched. Reading, scrolling, waiting and navigating stay allowed |
+| `approve_changes` | the same page-changing actions always **need a person's approval**, whatever the execution mode |
+
+* Enforced in the security policy, not the engine: `classifyAction` takes
+  `PolicyContext.domainProfiles` and matches the tab URL and the embedded
+  frame URL; the strictest match wins (`profileFor`). The controller passes
+  them through `ExecuteOptions.domainProfiles`, so approvals, revalidation,
+  audit and the timeline are unchanged.
+* Action steps pass the profiles with every action. Agent steps get them via
+  `startPrepared({ domainProfiles })` → `TaskRecord.domainProfiles`, and the
+  orchestrator passes them with each of the task's actions.
+* Profiles only add restrictions. Global blocklists, allowlists, manual-only
+  sites, sensitive-field rules and `allowedDomains` all still apply.
+* A blocked action is "not performed", so the run pauses with the reason and
+  the step is never uncertain.
+
+## 2c. Phase 5.2: the Workflows page
+
+`src/ui/pages/WorkflowsPage.tsx` with `src/ui/components/workflows/*`, a
+**Workflows** tab in the side panel. It only uses the `wf*` routes and the
+`workflowRun` event (its own event subscription), so it adds no new
+background behaviour.
+
+* **Runs**: newest first; a run that needs the person is marked "Needs you"
+  and opened first. The run view shows status, budget use, the pending
+  message with **Mark done / Repeat it / Stop run** (uncertain step) or
+  **Continue** (`pauseForUser`), Pause / Resume / Stop, Export (JSON file),
+  Delete (finished runs), the checkpoints and the log.
+* **Workflows**: the library; selecting one shows its sites, budget and
+  permission profiles and a run form built from its parameters (empty fields
+  use the defaults; the background checks every value). **Run in this tab**
+  starts it in the active tab.
+* **Publish a workflow**: paste JSON (or **Load example**); every validation
+  problem is listed with its path.
+
 ## 3. Phases
 
 | Phase | Scope | Status |
 |---|---|---|
 | 5.1 | Engine: pinned versions, input checks, deterministic action steps through the controller, agent steps and conditions through the agent, loops, pause for the user, checkpoints and decisions on uncertain steps, allowed sites, restart recovery, export, routes | ✅ |
-| 5.2 | Workflows page in the side panel: library, import and publish with errors shown, a run form built from the parameters, run view with steps and log, the decision buttons, history and export | planned |
-| 5.3 | Authoring: save a finished agent task as a draft workflow (its actions with described targets instead of refs), a JSON editor with validation, built-in examples | planned |
-| 5.4 | Budgets and profiles: per-workflow budgets (actions, pages, minutes) and per-domain permission profiles | planned |
+| 5.2 | Workflows page in the side panel: library, import and publish with errors shown, a run form built from the parameters, run view with steps and log, the decision buttons, history and export | ✅ first version (§2c) |
+| 5.3 | Authoring: save a finished agent task as a draft workflow (its actions with described targets instead of refs), a JSON editor with validation, built-in examples | partial: JSON editor with validation and one example; saving a task as a workflow is open |
+| 5.4 | Budgets and profiles: per-workflow budgets (actions, pages, minutes) and per-domain permission profiles | ✅ (§2b) |
 
-## 4. Limits of 5.1
+## 4. Limits
 
-* There is no UI yet (5.2): workflows are published and run through
-  messages.
+* Authoring is JSON only: there is no "save this task as a workflow" and no
+  form editor yet (5.3). The page has no nav-dot for runs that need the
+  person; the run list marks them.
+* Budgets: an agent step's actions are counted when its task ends, so one
+  agent step can go past `maxActions` (it is held by the agent's own
+  per-task limits); its page loads are not counted in `maxPages`.
+* A budget cannot be raised for a run in progress: publish a new version and
+  start a new run.
 * A table job's row that starts while a run is going is refused, and the
   job pauses with that message.
 * Values an agent step remembers are kept in its checkpoint but can't be
@@ -174,6 +253,30 @@ Each saved run state is emitted as the `workflowRun` event.
   stored in definitions. `openTab` moves the run to the new tab.
 
 ## 5. Tests
+
+Phase 5.2 and 5.4:
+
+* `tests/unit/workflow-budgets-profiles.test.ts` (8): profiles in
+  `classifyAction` (read-only blocks every page-changing action, reads and
+  navigation allowed, approve-changes in autonomous mode, other hosts,
+  never relaxes the global rules, frame URL, strictest wins); budget and
+  profile validation with paths.
+* `tests/integration/workflow-budgets.test.ts` (10): each budget stops the
+  run before the step past it with no intent written; page loads that failed
+  after dispatch count; running time excludes time paused; agent-step
+  actions count; usage without a budget; profiles passed to action and agent
+  steps; a profile-blocked action pauses as "not performed".
+* `tests/integration/browser-controller.test.ts` (+2): read-only blocks
+  before the page is touched; approve-changes asks in autonomous mode.
+* `tests/integration/orchestrator.test.ts` (+1): an agent step's task passes
+  the profiles with each action; ordinary tasks pass nothing.
+* `tests/e2e/workflows.spec.ts` (+2): on the real extension, a read-only
+  profile blocks the click (audited as blocked, counter unchanged) and a
+  budget fails the run before the third press; the Workflows page shows
+  JSON and validation errors, the budget and profiles, the approve-changes
+  approvals, and settles an uncertain step with **Mark done**.
+
+Phase 5.1:
 
 * `tests/integration/workflow-engine.test.ts` (16):
   * order, templates, loops and the run tab;

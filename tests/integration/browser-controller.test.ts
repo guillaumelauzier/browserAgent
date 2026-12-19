@@ -87,6 +87,30 @@ describe('BrowserController pipeline', () => {
     expect(audit.entries[0]!.outcome).toBe('blocked');
   });
 
+  it("a workflow's read-only profile blocks changes on its domain before the page is touched (M5 phase 5.4)", async () => {
+    const r = await controller.executeAction({ type: 'click', target: { name: 'Next' } }, { initiator: 'workflow', domainProfiles: [{ domain: 'example.com', mode: 'read_only' }] });
+    expect(r).toMatchObject({ success: false, error: { code: 'POLICY_BLOCKED' } });
+    expect(content.calls.map((c) => c.type)).not.toContain('perform');
+    expect(audit.entries[0]).toMatchObject({ initiator: 'workflow', outcome: 'blocked' });
+    // Reading on the same domain is still allowed.
+    expect((await controller.executeAction({ type: 'extractText' }, { initiator: 'workflow', domainProfiles: [{ domain: 'example.com', mode: 'read_only' }] })).success).toBe(true);
+  });
+
+  it("a workflow's approve-changes profile asks before a routine click even in autonomous mode (M5 phase 5.4)", async () => {
+    settings.executionMode = 'autonomous';
+    let asked = 0;
+    approvals.onChange((e) => {
+      if (e.type === 'requested') {
+        asked++;
+        queueMicrotask(() => approvals.resolve(e.approval.id, false));
+      }
+    });
+    const r = await controller.executeAction({ type: 'click', target: { name: 'Next' } }, { initiator: 'workflow', domainProfiles: [{ domain: 'example.com', mode: 'approve_changes' }] });
+    expect(asked).toBe(1);
+    expect(r).toMatchObject({ success: false, error: { code: 'APPROVAL_REJECTED' } });
+    expect(content.calls.map((c) => c.type)).not.toContain('perform');
+  });
+
   it('LinkedIn pages cannot be read by the agent', async () => {
     tabs.tabs.get(1)!.url = 'https://www.linkedin.com/in/someone/';
     const r = await controller.executeAction({ type: 'snapshot' }, { initiator: 'agent' });
