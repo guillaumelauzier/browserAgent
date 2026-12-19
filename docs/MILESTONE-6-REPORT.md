@@ -133,10 +133,13 @@ Other known limits:
    automatic summarising. (Since #23, context is also preserved when a
    session moves between API and manual relay or to a new conversation URL:
    the missing exchanges are carried in full, never shortened.)
+   (Since #6, an optional per-session context budget refuses an over-long
+   request before sending, and a provider's "context too long" refusal is
+   recorded as an explicit overflow; see RESEARCH.md §16.)
 2. **No streaming.** Requests wait for the full answer, with a 120 s
-   timeout. The session store accepts 5–600 s, but the Settings form has
-   no field for it yet. A slow model can hit the timeout, and the result is
-   then `uncertain`.
+   timeout. The session store accepts 5–600 s; since #6 the Settings form
+   has a field for it, and a project can also set a round deadline. A slow
+   model can hit the timeout, and the result is then `uncertain`.
 3. **Service-worker lifetime.** MV3 may stop the worker during long waits.
    Recovery marks those requests `uncertain` (no silent loss and no
    resend), but you will have to resolve them.

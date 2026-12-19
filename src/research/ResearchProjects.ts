@@ -3,6 +3,7 @@ import type { ResearchRepository } from './ResearchRepository';
 import type { SessionRegistry } from './SessionRegistry';
 import { aggregateFingerprint, deriveEvidence, groupSources, MAX_VERIFICATION_NOTE, sourceResponses, sourceState, type ProjectSource, type SourceUrlPolicy } from './sources';
 import type { ResearchProject, ResearchProjectDetail, ResearchProjectInput, ResearchProjectStatus, SourceRejection, SourceVerificationState } from './types';
+import { checkRoundDeadline } from './limits';
 import { checkBudget } from './usage';
 
 export const MAX_RESEARCHERS = 8;
@@ -62,6 +63,8 @@ export class ResearchProjects {
 
     const budget = checkBudget(input.budget);
     if ('error' in budget) throw invalid(budget.error);
+    const deadline = checkRoundDeadline(input.roundDeadlineMs);
+    if ('error' in deadline) throw invalid(deadline.error);
     const ids = [...new Set(input.researcherIds ?? [])];
     if (!ids.length) throw invalid('Choose at least one researcher.');
     if (ids.length > MAX_RESEARCHERS) throw invalid(`At most ${MAX_RESEARCHERS} researchers per project.`);
@@ -90,6 +93,7 @@ export class ResearchProjects {
       maxRounds,
       autoDispatch: input.autoDispatch === true,
       budget: budget.budget,
+      ...(deadline.value !== undefined && { roundDeadlineMs: deadline.value }),
       status: 'draft',
       createdAt: t,
       updatedAt: t,

@@ -8,7 +8,7 @@ BrowserAgent is under active development. Security fixes are intended for the cu
 
 Please use [GitHub private vulnerability reporting](https://github.com/guillaumelauzier/browseragent/security/advisories/new) if enabled. If unavailable, contact the repository maintainer privately through an available verified contact channel. Do not publish exploitable details in public issues or pull requests. No response-time SLA or bounty is promised.
 
-Include affected version or commit, environment, impact, minimal reproduction steps and sanitized evidence. Never include real credentials, cookies, private conversation URLs, project configurations, prompts or Google Drive identifiers. Use dedicated test accounts and fictional data. Coordinate disclosure with the maintainer before publishing details.
+Include affected version or commit, environment, impact, minimal reproduction steps and sanitized evidence. Never include real credentials, cookies, private conversation URLs, project configurations, prompts or Google Drive identifiers. Use dedicated test accounts and fictional data. Coordinate disclosure with the maintainer before publishing details. Triage, containment, credential revocation and recovery steps are in [incident response](docs/INCIDENT-RESPONSE.md).
 
 ## Scope and privacy requirements
 

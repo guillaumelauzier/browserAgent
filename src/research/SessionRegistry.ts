@@ -2,6 +2,7 @@ import type { KeyValueArea } from '../storage/settings/SettingsStore';
 import { AgentError } from '../shared/types/results';
 import { readStoredCredential, type BoundCredential } from '../security/credentials';
 import { PLATFORMS, checkApiBaseUrl, checkConversationUrl } from './platforms';
+import { checkContextBudget, DEFAULT_RESEARCH_TIMEOUT_MS, normalizeRequestTimeout } from './limits';
 import {
   RESEARCH_PLATFORMS,
   type ResearchSession,
@@ -15,7 +16,7 @@ const SESSIONS_KEY = 'research.sessions';
 const KEYS_KEY = 'research.apiKeys';
 
 export const MAX_SESSIONS = 20;
-export const DEFAULT_RESEARCH_TIMEOUT_MS = 120_000;
+export { DEFAULT_RESEARCH_TIMEOUT_MS };
 const MAX_NAME = 60;
 const MAX_NOTES = 2000;
 const MAX_MODEL = 200;
@@ -244,10 +245,14 @@ function build(base: ResearchSession, input: ResearchSessionPatch, now: number):
   if (input.api !== undefined) {
     const cur = s.api ?? { baseUrl: '', model: '', timeoutMs: DEFAULT_RESEARCH_TIMEOUT_MS };
     const merged = { ...cur, ...input.api };
+    // Request timeout and context budget are separate limits (#6); see limits.ts.
+    const budget = checkContextBudget(merged.contextBudgetChars);
+    if ('error' in budget) throw invalid(budget.error);
     s.api = {
       baseUrl: (merged.baseUrl ?? '').trim() || PLATFORMS[s.platform].defaultApiBaseUrl || '',
       model: (merged.model ?? '').trim(),
-      timeoutMs: Math.min(600_000, Math.max(5_000, Number(merged.timeoutMs) || DEFAULT_RESEARCH_TIMEOUT_MS)),
+      timeoutMs: normalizeRequestTimeout(merged.timeoutMs),
+      ...(budget.value !== undefined && { contextBudgetChars: budget.value }),
     };
   } else if (s.transport === 'api' && !s.api && PLATFORMS[s.platform].defaultApiBaseUrl) {
     s.api = { baseUrl: PLATFORMS[s.platform].defaultApiBaseUrl!, model: '', timeoutMs: DEFAULT_RESEARCH_TIMEOUT_MS };

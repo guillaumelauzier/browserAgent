@@ -56,12 +56,15 @@ mode). Then click the toolbar icon to open the side panel. See
 
 ## Documentation
 
-* [Architecture](docs/ARCHITECTURE.md): module boundaries, contracts, Chrome limitations
-* [Research (M6)](docs/RESEARCH.md): multi-model research design and phases
-* [Research loop (M7)](docs/RESEARCH-LOOP.md): initial two-researcher implementation; live validation outstanding
-* [Roadmap](docs/ROADMAP.md): milestones, outstanding issues, risks
-* [Security](docs/SECURITY.md): permissions, policy, prompt-injection defences
-* [Development](docs/DEVELOPMENT.md): build, load, test
+Start with the [documentation index](docs/INDEX.md): every document by category, audience and status.
+
+* Privacy: [PRIVACY.md](PRIVACY.md)
+* Security: [SECURITY.md](SECURITY.md) (private reporting), [security architecture](docs/SECURITY.md), [incident response](docs/INCIDENT-RESPONSE.md)
+* Governance: [GOVERNANCE.md](GOVERNANCE.md), [CONTRIBUTING.md](CONTRIBUTING.md), [AGENTS.md](AGENTS.md), [CLAUDE.md](CLAUDE.md), [ownership](docs/OWNERSHIP.md)
+* Product and architecture: [about](docs/ABOUT.md), [architecture](docs/ARCHITECTURE.md), [roadmap](docs/ROADMAP.md)
+* Operations: [operations](docs/OPERATIONS.md), [development](docs/DEVELOPMENT.md)
+* Research: [research loop](docs/RESEARCH-LOOP.md), [orchestration spec](docs/RESEARCH-ORCHESTRATION.md), [provider compatibility](docs/PROVIDER-COMPATIBILITY.md)
+* Certification (not yet certified): [real-service](docs/REAL-SERVICE-CERTIFICATION.md), [release](docs/RELEASE-CERTIFICATION.md)
 
 ## License
 
@@ -69,15 +72,7 @@ Apache-2.0
 
 ## Engineering governance
 
-- [About](docs/ABOUT.md)
-- [Agent handoff](docs/AGENT-HANDOFF.md)
-- [Contributing](docs/CONTRIBUTING.md)
-- [Testing](docs/TESTING.md)
-- [AI architecture](docs/AI-ARCHITECTURE.md)
-- [Research architecture](docs/RESEARCH-ARCHITECTURE.md)
-- [Architecture decisions](docs/ARCHITECTURE-DECISIONS.md)
-- [Audit](docs/AUDIT.md)
-- [CI](https://github.com/guillaumelauzier/browseragent/actions)
+See the [documentation index](docs/INDEX.md#governance-and-contribution) and [CI](https://github.com/guillaumelauzier/browseragent/actions).
 
 
 ## Architecture and implementation boundaries
@@ -97,4 +92,3 @@ Stack: TypeScript, React, Vite, Chrome MV3, IndexedDB, Vitest and Playwright. Ch
 
 For reproducible development run `npm ci`, `npm run typecheck`, `npm test`, `npm run build` and `npm run test:e2e` after installing Playwright Chromium. Historical test results are not current certification. Known limits include synthetic input, main-frame targeting, real OAuth/provider validation, context growth and service-worker interruptions. Read [security](docs/SECURITY.md) before enabling external providers. New contributors start with [agent handoff](docs/AGENT-HANDOFF.md) and the [issue backlog](https://github.com/guillaumelauzier/browseragent/issues).
 
-- [Data architecture](docs/DATA-ARCHITECTURE.md)

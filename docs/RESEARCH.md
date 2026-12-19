@@ -275,6 +275,7 @@ How API results are classified:
 | 429 or 503 (the server did not process it) | wait (`retry-after`, capped at 30 s), then `failed` (retryable) | up to 2 times |
 | 401 or 403; 402 or a quota/billing error | `needs_user` | no |
 | Timeout, dropped connection, cancel while waiting, 502/504, unreadable reply | `uncertain` | **never** |
+| 400/413/422 saying the request is too long for the model's context (#6) | `context_overflow` → assignment `needs_user` with an explicit `overflow` | no |
 | Cancelled before the request left | `failed` (not sent) | no |
 | 404, other 4xx, 500 | `failed` | no |
 
@@ -594,7 +595,57 @@ ids. The report text is not recorded.
   a lost reply leading to Result unknown and a check, no duplicate file, and
   the audit entries.
 
-## 16. Hardening (#7): source provenance, project search and archive
+## 16. M6-HARDEN (#6): timeouts, context budget and restart reconciliation
+
+Three limits, kept separate and typed in
+[`src/research/limits.ts`](../src/research/limits.ts):
+
+| Limit | Where | Range | When it is reached |
+|---|---|---|---|
+| Request timeout | `SessionApiConfig.timeoutMs`, per session (Settings → Research sessions → *Request timeout (s)*) | 5–600 s, default 120 s | That attempt becomes `uncertain` with `uncertainCause: 'timeout'`. Never re-sent automatically. |
+| Round deadline | `ResearchProject.roundDeadlineMs`, per project (New project → *Round deadline (min)*), optional | 1 min – 7 days | Counted from `ResearchRun.collectingAt` (when the round was approved, or auto-dispatched). Requests still in flight are cancelled once and become `uncertain` with `uncertainCause: 'round_deadline'`; pending requests are not sent automatically; `ResearchRun.deadlinePassedAt` is set and the project waits for the user (`blockedReason`). Requests the user sends again afterwards are not cancelled. |
+| Context budget | `SessionApiConfig.contextBudgetChars`, per session (*Context budget (characters)*), optional | 1,000 – 50,000,000 | Measured over the whole request, replayed conversation included. Over budget: nothing is sent (no attempt counted) and the assignment becomes `needs_user` with `overflow: { source: 'budget', measuredChars, budgetChars, messages, at }`. |
+
+**Context overflow is explicit, never a silent cut.** Besides the local
+budget, an API refusal that says the request is too long for the model's
+context (`context_length_exceeded`, "maximum context length", "prompt is too
+long", …; only on 400/413/422) is the outcome `context_overflow`, stored as
+`overflow.source: 'provider'`. In both cases the prompt and earlier answers
+stay exactly as they were. The user raises the budget, pastes an answer,
+skips, or uses a model with a larger context.
+
+**The full original reply is kept locally.** When a provider reply is not a
+usable answer (an error, an overflow refusal, a non-JSON or empty body), the
+whole body (secrets scrubbed) is kept on the assignment as `providerReply`
+and shown in the assignment card. The user-facing error stays a short
+summary. Answers themselves were already stored in full.
+
+**Uncertain work is labelled and reconciled, never blindly re-sent.** Every
+`uncertain` assignment carries an `uncertainCause`: `timeout`, `cancelled`,
+`round_deadline`, `connection`, `gateway`, `unreadable`, `restart` or
+`unexpected`. After a worker restart, `AssignmentDispatcher.recover()` marks
+interrupted sends `uncertain` (`restart`), and `ResearchOrchestrator.recover()`
+advances each driven project from its stored state and the clock: a round
+whose deadline passed while the worker was stopped is blocked; one still
+within its deadline re-arms its wake-up for the time left. The wake-up uses
+`setTimeout` (injectable as `setTimer`/`clearTimer`); MV3 may stop the worker
+before it fires, in which case the deadline is enforced at the next start.
+
+Tests (synthetic fixtures, fake clock and fake timers):
+`tests/unit/research-limits.test.ts` (policy, settings, request timeout to
+the millisecond, cancel, provider overflow, full reply kept and scrubbed) and
+`tests/integration/research-limits.test.ts` (budget overflow not sent and
+not shortened, provider overflow, round deadline to the millisecond, no
+cancel of a user re-send, restart past and before the deadline).
+
+Not done yet: time spent paused still counts toward the round deadline;
+the deadline cannot be changed after a project is created; the context
+budget is measured in characters, not tokens, and is not applied to manual
+relays (the platform's own chat holds the context there); no automatic
+summarising (only ever with a visible notice, if added); `chrome.alarms` is
+not used for the wake-up.
+
+## 17. Hardening (#7): source provenance, project search and archive
 
 **Module paths and contracts.**
 

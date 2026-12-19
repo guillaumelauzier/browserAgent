@@ -26,6 +26,8 @@ export function ProjectForm({ onCreated, onCancel }: { onCreated: (p: ResearchPr
   const [auto, setAuto] = useState(false);
   const [maxRequests, setMaxRequests] = useState('60');
   const [maxTokens, setMaxTokens] = useState('');
+  /** Round deadline in minutes; empty for none (#6). */
+  const [deadlineMin, setDeadlineMin] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -68,7 +70,7 @@ export function ProjectForm({ onCreated, onCancel }: { onCreated: (p: ResearchPr
     try {
       const budget = { ...(maxRequests.trim() && { maxRequests: Number(maxRequests) }), ...(maxTokens.trim() && { maxTokens: Number(maxTokens) }) };
       const requiredResearcherIds = requiredIds.filter((id) => researcherIds.includes(id));
-      let p = await request({ type: 'researchProjectCreate', input: { title, question, coordinatorId, researcherIds, requiredResearcherIds, maxRounds: rounds, autoDispatch: auto, budget } });
+      let p = await request({ type: 'researchProjectCreate', input: { title, question, coordinatorId, researcherIds, requiredResearcherIds, maxRounds: rounds, autoDispatch: auto, budget, ...(deadlineMin.trim() && { roundDeadlineMs: Number(deadlineMin) * 60_000 }) } });
       if (start) p = await request({ type: 'researchProjectStart', id: p.id });
       onCreated(p);
     } catch (e) {
@@ -141,6 +143,9 @@ export function ProjectForm({ onCreated, onCancel }: { onCreated: (p: ResearchPr
         </Field>
         <Field label="Max tokens" hint="Optional">
           <Input inputMode="numeric" value={maxTokens} onChange={(e) => setMaxTokens(e.target.value)} aria-label="Max tokens" />
+        </Field>
+        <Field label="Round deadline (min)" hint="Optional. After it, a round stops waiting and asks you; each request also has its session's own timeout.">
+          <Input inputMode="numeric" value={deadlineMin} onChange={(e) => setDeadlineMin(e.target.value)} aria-label="Round deadline in minutes" />
         </Field>
       </div>
       <Toggle checked={auto} onChange={setAuto} label="Send each round without asking" description="Off: you review the coordinator's requests before each round is sent." />

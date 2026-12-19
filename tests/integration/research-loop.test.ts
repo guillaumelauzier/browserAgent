@@ -518,3 +518,27 @@ describe('research loop: failures and recovery (7.8)', () => {
     await expect(s.engine.updateConfig(p0.id, { projectName: 'DeFi Scoring', coordinatorUrl: COORD, gemini: { url: 'https://gemini.google.com/app/another000thread' } })).rejects.toThrow(/still outstanding/);
   });
 });
+
+
+describe('save-time session opening (#66)', () => {
+  it('opens configured tabs without submitting any messages or starting the loop', async () => {
+    const s = setup();
+    const p = await s.engine.create({ projectName: 'Synthetic project', coordinatorUrl: COORD, perplexity: { url: PPLX }, gemini: { url: GEM }, autoOpenOnSave: true });
+    expect(Object.keys(p.tabs).sort()).toEqual(['coordinator', 'gemini', 'perplexity']);
+    expect(p.status).toBe('draft');
+    expect(p.tabOpenWarning).toBeUndefined();
+    for (const url of [COORD, PPLX, GEM]) expect(s.world.userTexts(url)).toHaveLength(0);
+    expect((await s.repo.getProject(p.id))?.tabs).toEqual(p.tabs);
+  });
+  it('does not open tabs by default', async () => {
+    const s = setup({ userUrls: true });
+    const p = await s.create();
+    expect(p.tabs).toEqual({});
+  });
+  it('refuses overlapping project conversations before opening tabs', async () => {
+    const s = setup();
+    await s.create();
+    await expect(s.engine.create({ projectName: 'Other synthetic project', coordinatorUrl: COORD, autoOpenOnSave: true })).rejects.toThrow(/already used/);
+    expect(s.world.userTexts(COORD)).toHaveLength(0);
+  });
+});
