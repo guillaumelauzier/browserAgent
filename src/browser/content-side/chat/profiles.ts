@@ -26,6 +26,34 @@ export interface ChatProfile {
    * Read only: the plan's approval button is never clicked by the extension.
    */
   research?: { plan: string[]; running: string[]; done: string[] };
+  /*
+   * Latest-response signals (Milestone 03, optional). Read only, and only for
+   * the latest assistant response (ChatPage scopes them); never clicked.
+   * Semantic (role/aria) selectors come first, class selectors last.
+   * Synthetic, approximating the public UI; not live-verified.
+   */
+  /**
+   * The wrapper of one exchange (question, sources, answer), used to find
+   * what is attached to the latest response outside its own element
+   * (Perplexity shows sources above the answer text). Optional.
+   */
+  turn?: string[];
+  /** The reply text inside a response, without icon ligatures or action-button labels. */
+  responseBody?: string[];
+  /** Optional follow-up suggestion chips or "Related" questions under the latest reply. */
+  suggestions?: string[];
+  /** A confirmation prompt (container) and its answer buttons, inside the latest reply or in an open dialog. */
+  confirmation?: { container: string[]; buttons: string[] };
+  /** A "response stopped" notice inside or under the latest reply. */
+  interrupted?: string[];
+  /** The selected conversation's title in the sidebar, or the page heading. */
+  conversationTitle?: string[];
+  /** The model picker's current label. */
+  model?: string[];
+  /** The search or research mode control's current label. */
+  mode?: string[];
+  /** Source or citation links attached to the latest reply. */
+  sources?: string[];
 }
 
 export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
@@ -37,6 +65,13 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     assistantMessages: ['[data-message-author-role="assistant"]'],
     login: ['[data-testid="login-button"]', 'a[href*="/auth/login"]'],
     errors: ['[data-testid="conversation-error"]', '.text-token-text-error'],
+    turn: ['article[data-testid^="conversation-turn-"]'],
+    responseBody: ['.markdown'],
+    suggestions: ['[data-testid="follow-up-suggestions"] button', '[data-testid="suggestion-chip"]'],
+    confirmation: { container: ['[role="alertdialog"]', '[role="dialog"][data-testid="confirmation-dialog"]', '[data-testid="tool-confirmation"]'], buttons: ['button', '[role="button"]'] },
+    interrupted: ['[data-testid="response-stopped"]'],
+    conversationTitle: ['nav [aria-current="page"]', 'nav a[data-active]'],
+    model: ['button[data-testid="model-switcher-dropdown-button"]', '[aria-label^="Model selector"]'],
   },
   perplexity: {
     composer: ['textarea#ask-input', '#ask-input[contenteditable="true"]', 'textarea[placeholder*="follow" i]', 'textarea[placeholder*="Ask" i]'],
@@ -46,6 +81,15 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     assistantMessages: ['[id^="markdown-content-"]', '[data-testid="answer"]'],
     login: ['button[data-testid="login-button"]', 'a[href*="/auth/signin"]'],
     errors: ['[data-testid="answer-error"]'],
+    turn: ['[data-testid="thread-entry"]', '[data-testid="query-block"]'],
+    responseBody: ['.prose'],
+    suggestions: ['[data-testid="related-questions"] [role="button"]', '[data-testid="related-questions"] button', '[data-testid="related-question"]'],
+    confirmation: { container: ['[role="alertdialog"]', '[data-testid="confirmation-request"]'], buttons: ['button', '[role="button"]'] },
+    interrupted: ['[data-testid="answer-stopped"]'],
+    conversationTitle: ['[data-testid="thread-title"]', 'h1[data-testid="user-query"]'],
+    model: ['button[aria-label="Choose a model"]', 'button[data-testid="model-selector"]'],
+    mode: ['[role="radiogroup"][aria-label="Search mode"] [aria-checked="true"]', '[data-testid="search-mode"] [aria-pressed="true"]'],
+    sources: ['[data-testid="sources"] a[href]', '[data-testid="source-item"] a[href]', '.citation a[href]'],
     research: {
       plan: [],
       running: ['[data-testid="research-progress"]', '[data-testid="deep-research-status"][data-state="running"]'],
@@ -60,6 +104,13 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     assistantMessages: ['model-response', '.model-response-text'],
     login: ['a[href*="accounts.google.com/ServiceLogin"]', 'a[aria-label="Sign in"]'],
     errors: ['.error-message', 'model-response .response-error'],
+    responseBody: ['message-content', '.markdown'],
+    suggestions: ['[aria-label="Suggested follow-ups"] button', '.follow-up-suggestions button'],
+    confirmation: { container: ['[role="alertdialog"]', 'mat-dialog-container[role="dialog"]'], buttons: ['button', '[role="button"]'] },
+    interrupted: ['.stopped-draft-message', '[data-test-id="response-stopped"]'],
+    conversationTitle: ['[role="navigation"] [aria-current="page"]', '.conversation.selected .conversation-title'],
+    model: ['[data-test-id="bard-mode-menu-button"]', 'button[aria-label^="Open mode picker"]'],
+    sources: ['sources-list a[href]', '.source-footnote a[href]'],
     research: {
       plan: ['deep-research-confirmation-widget', '[data-test-id="research-plan"]'],
       running: ['deep-research-immersive-panel .research-in-progress', '[data-test-id="research-in-progress"]'],

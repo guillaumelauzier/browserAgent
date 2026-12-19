@@ -173,6 +173,10 @@ export const chatgptAdapter: ProviderAdapter = {
         return 'ChatGPT shows an error. Read it in the conversation, retry there yourself if appropriate, then resume.';
       case 'unknown':
         return 'The ChatGPT page could not be read (the site may have changed or a dialog covers it). Relay by hand: copy the message, send it in the coordinator conversation, then paste the reply into the dashboard.';
+      case 'confirmation_requested':
+        return 'The provider asks for confirmation; review it in the coordinator conversation and answer it yourself, or decline it, then resume. The extension never answers it for you.';
+      case 'interrupted':
+        return "ChatGPT's latest reply was stopped before it finished. Regenerate it yourself in the coordinator conversation, or retry the coordinator, then resume. A stopped reply is never read as finished.";
       case 'generating':
       case 'awaiting_reply':
         return 'ChatGPT is still writing. Nothing to do; the extension keeps waiting.';
