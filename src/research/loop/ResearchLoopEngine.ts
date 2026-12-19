@@ -16,7 +16,7 @@ import { deriveOps } from './opsView';
 import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
 import { detectQuota, quietSince } from '../orchestration/adapters/common';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
-import { ExactLoop, resolved as exactResolved, type ExactOwnerAction } from './exactLoop';
+import { ExactLoop, resolved as exactResolved, submittedMatches, type ExactOwnerAction } from './exactLoop';
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
 import type { LoopRepository } from './LoopRepository';
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage, parseDeliveryReport } from '../orchestration/assignmentProtocol';
@@ -79,6 +79,7 @@ import {
   isExactMode,
   LOOP_PROTOCOL_MODES,
   EXACT_DISPATCH_MODES,
+  MAX_EXACT_MASTER_PROMPT,
 } from './types';
 
 const log = createLogger('research-loop');
@@ -158,9 +159,9 @@ const RESTART_MESSAGE = 'The extension stopped while sending this message, and t
 const TERMINAL: LoopProject['status'][] = ['completed', 'stopped', 'failed'];
 const TAB_WARNING = 'Configuration saved, but some session tabs could not be opened. Check permissions, sign-in and conversation mappings.';
 const IN_FLIGHT: TurnState[] = ['submitting', 'submitted', 'uncertain'];
-/** Exact mode: the rollover handoff is BrowserAgent-authored text, so the loop pauses for the owner (owner decision pending). */
+/** Exact mode: a rollover pastes only the owner's saved master prompt, verbatim; without one the loop pauses (owner decision 2026-12-19). */
 export const EXACT_ROLLOVER_TEXT =
-  'Exact mode sends the coordinator nothing but "Next", so the automatic rollover handoff is not available. Start a new ChatGPT conversation yourself (with your own master prompt), then set it as the coordinator.';
+  'Exact mode: a coordinator rollover pastes your saved master prompt, exactly as you wrote it, into the new ChatGPT conversation, and nothing else. No master prompt is saved for this loop, so the rollover did not start and the loop waits. Save your master prompt in the loop\'s settings (it is stored only on this computer), then start the rollover again.';
 
 /** Rollover refusals (#31) reach the owner as ordinary refusals. */
 async function rolloverCall<T>(f: () => Promise<T>): Promise<T> {
@@ -2001,8 +2002,12 @@ export class ResearchLoopEngine {
       const p = await this.project(id);
       if (!p.orchestration) throw new AgentError('INVALID_STATE', 'Coordinator rollover is for loops linked to a researcher pool.');
       if (TERMINAL.includes(p.status)) throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
-      // EXACT MODE HOOK: the rollover handoff is BrowserAgent-authored text; exact mode pauses for the owner instead.
-      if (isExactMode(p.config)) throw new AgentError('INVALID_STATE', EXACT_ROLLOVER_TEXT);
+      // EXACT MODE HOOK: the handoff is the owner's saved master prompt, verbatim; without one the loop pauses and says why.
+      const exact = isExactMode(p.config);
+      if (exact && !p.config.exactMasterPrompt?.trim()) {
+        if (p.status === 'running') await this.block(p, EXACT_ROLLOVER_TEXT);
+        throw new AgentError('INVALID_STATE', EXACT_ROLLOVER_TEXT);
+      }
       const r = this.rollover();
       const rp = await this.pool(p);
       const detail = (await this.d.repo.detail(p.id))!;
@@ -2011,9 +2016,10 @@ export class ResearchLoopEngine {
         throw new AgentError('INVALID_STATE', 'A message to the coordinator is still outstanding. Wait for its reply, or resolve it, before starting a rollover.');
       }
       const carry = rolloverCarry(detail.rounds, detail.assignments);
-      const version = await masterPromptVersion(this.orch(), rp.id, this.now());
+      // EXACT MODE HOOK: no prompt-library version is pinned; the owner's own master prompt is pasted as it is.
+      const version = exact ? undefined : await masterPromptVersion(this.orch(), rp.id, this.now());
       const trigger = rolloverTrigger(coord.at(-1));
-      const i = await rolloverCall(() => r.begin(rp.id, trigger, { ...carry, ...promptPin(version) }));
+      const i = await rolloverCall(() => r.begin(rp.id, trigger, { ...carry, ...(version && promptPin(version)) }));
       p.orchestration.rollover = { intentId: i.id };
       await this.save(p);
       await this.event(
@@ -2049,6 +2055,14 @@ export class ResearchLoopEngine {
       if (cap.kind !== 'captured') throw new AgentError('INVALID_STATE', 'The tab does not show an existing ChatGPT conversation. Open it, then capture it again.');
       await rolloverCall(() => r.captureConversation(i.id, cap.url));
       const rp = await this.pool(p);
+      // EXACT MODE HOOK: the owner's saved master prompt, verbatim (no recovery summary, marker or nonce).
+      if (isExactMode(p.config)) {
+        const master = p.config.exactMasterPrompt;
+        if (!master?.trim()) throw new AgentError('INVALID_STATE', EXACT_ROLLOVER_TEXT);
+        const ready = await rolloverCall(() => r.prepareHandoff(i.id, master, { verbatim: true }));
+        await this.event(p, 'info', `New coordinator conversation captured. Your saved master prompt (${master.length} characters, exactly as written) is ready; send it when you are ready.`, { session: 'coordinator' });
+        return rolloverView(ready);
+      }
       const version = await pinnedPromptVersion(this.orch(), rp.id, i.promptVersionId, this.now());
       const prompt = briefing(version, rp, snapshotRoster(rp, 'rollover', this.now()), []);
       const ready = await rolloverCall(() => r.prepareHandoff(i.id, prompt));
@@ -2071,7 +2085,10 @@ export class ResearchLoopEngine {
       const ins = await this.d.chat.inspect(tabId, 'chatgpt');
       if (!sameConversation(ins.url, url)) throw new AgentError('INVALID_STATE', 'The tab does not show the captured conversation, so nothing was sent.');
       let out: RolloverIntent;
-      if (ins.markers.includes(i.marker)) {
+      // EXACT MODE HOOK: a verbatim master prompt carries no marker; the page's newest user message (after the write-ahead counts) shows it.
+      const verbatim = !!i.handoff?.verbatim;
+      const shown = (x: ChatInspection) => (verbatim ? !!run.baseline && x.userCount > run.baseline.userCount && submittedMatches(x.lastUserText, i.handoff!.text) : x.markers.includes(i.marker));
+      if (shown(ins)) {
         out = await rolloverCall(() => r.recordSubmit(i.id, 'sent'));
         run.baseline = { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
         delete run.poll;
@@ -2095,7 +2112,8 @@ export class ResearchLoopEngine {
       }
       try {
         const sent = await this.d.chat.submit(tabId, 'chatgpt', text);
-        const seen = sent.sent === 'verified' || ((await this.d.chat.inspect(tabId, 'chatgpt').catch(() => undefined))?.markers.includes(i.marker) ?? false);
+        const again = sent.sent === 'verified' ? undefined : await this.d.chat.inspect(tabId, 'chatgpt').catch(() => undefined);
+        const seen = sent.sent === 'verified' || (!!again && shown(again));
         out = await rolloverCall(() => r.recordSubmit(i.id, seen ? 'sent' : 'unclear'));
       } catch (e) {
         const err = toActionError(e);
@@ -2171,7 +2189,14 @@ export class ResearchLoopEngine {
         return;
       }
       if (i.state === 'submit_uncertain') {
-        i = await rolloverCall(() => r.reconcileSubmit(i!.id, ins.markers));
+        // EXACT MODE HOOK: a verbatim master prompt is reconciled by the page's newest user message, never re-sent blindly.
+        const base = run.baseline;
+        const verbatimSeen = !i.handoff?.verbatim ? undefined : base && ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text) ? 'shown' : base && ins.userCount <= base.userCount ? 'absent' : 'unclear';
+        i = await rolloverCall(() => (verbatimSeen ? r.reconcileVerbatim(i!.id, verbatimSeen) : r.reconcileSubmit(i!.id, ins.markers)));
+        if (i.state === 'submit_uncertain') {
+          if (owner) throw new AgentError('INVALID_STATE', 'The new conversation shows another message, not your master prompt: check it there, or roll back. Nothing is sent again automatically.');
+          return;
+        }
         if (i.state === 'handoff_submitted') {
           run.baseline = { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
           await this.event(p, 'info', 'The handoff is in the new conversation. Waiting for its confirmation.', { session: 'coordinator' });
@@ -2183,7 +2208,8 @@ export class ResearchLoopEngine {
         if (ins.assistantCount > base.assistantCount && text.trim() && !ins.generating) {
           const hash = fnv(text);
           if (run.poll?.hash === hash && this.now() - run.poll.since >= this.t.replyQuietMs) {
-            i = await rolloverCall(() => r.verify(i!.id, text));
+            // EXACT MODE HOOK: the new coordinator's finished reply to the verbatim master prompt confirms it (no coordinator_ready object is asked for).
+            i = await rolloverCall(() => (i!.handoff?.verbatim ? r.acceptVerbatim(i!.id) : r.verify(i!.id, text)));
             delete run.poll;
             if (i.state === 'handoff_submitted') {
               // A reply that is not the confirmation: the next reply is checked, up to the limit.
@@ -2224,7 +2250,9 @@ export class ResearchLoopEngine {
     if (p.capabilities?.coordinator) delete p.capabilities.coordinator;
     p.orchestration!.briefedGeneration = i.oldGeneration + 1;
     let moved = 0;
-    for (const t of (await this.d.repo.detail(p.id))!.turns) {
+    // EXACT MODE HOOK: nothing queued for the old coordinator is typed to the new one; the open wave reads the new coordinator's reply.
+    if (isExactMode(p.config)) await this.exactLoop().afterRollover(p);
+    else for (const t of (await this.d.repo.detail(p.id))!.turns) {
       if (t.session !== 'coordinator' || !neverTyped(t) || sameConversation(t.url, i.newUrl!)) continue;
       t.url = i.newUrl!;
       sealIntent(t);
@@ -3053,9 +3081,15 @@ export function buildConfig(base: LoopConfig | undefined, input: LoopConfigInput
   }
   const mode = input.dispatchMode ?? base?.dispatchMode;
   if (mode !== undefined) {
-    if (!(EXACT_DISPATCH_MODES as readonly string[]).includes(mode)) throw invalid('Unknown dispatch mode: only "sequential" is available.');
+    if (!(EXACT_DISPATCH_MODES as readonly string[]).includes(mode)) throw invalid(`Unknown dispatch mode: use ${EXACT_DISPATCH_MODES.map((m) => `"${m}"`).join(', ')}.`);
     config.dispatchMode = mode;
   }
+  // The owner's exact-mode master prompt (rollover): kept verbatim, local only; null or empty removes it.
+  const master = input.exactMasterPrompt === undefined ? base?.exactMasterPrompt : input.exactMasterPrompt;
+  if (typeof master === 'string' && master.trim()) {
+    if (master.length > MAX_EXACT_MASTER_PROMPT) throw invalid(`The master prompt is longer than ${MAX_EXACT_MASTER_PROMPT} characters.`);
+    config.exactMasterPrompt = master;
+  } else if (master !== undefined && master !== null && typeof master !== 'string') throw invalid('The master prompt must be text.');
   return config;
 }
 
