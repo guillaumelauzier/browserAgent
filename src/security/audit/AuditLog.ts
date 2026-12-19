@@ -1,6 +1,7 @@
 import type { AuditEntry } from '../../shared/types/messages';
 import type { BrowserAction } from '../../shared/types/actions';
 import { LIMITS } from '../../shared/constants';
+import { scrubSecrets } from '../credentials';
 import { STORES, requestToPromise, transactionDone } from '../../storage/indexeddb/db';
 
 export interface AuditLog {
@@ -9,13 +10,36 @@ export interface AuditLog {
   clear(): Promise<void>;
 }
 
-/** Removes user-typed content from an action before it is persisted. */
+/**
+ * Removes user-typed content from an action before it is persisted, and
+ * credentials from navigation addresses: user:password@ and token-shaped
+ * query parameters (#13).
+ */
 export function redactAction(action: BrowserAction): Record<string, unknown> {
   const copy: Record<string, unknown> = { ...action };
   if (action.type === 'type') {
     copy.text = `[${action.text.length} chars]`;
   }
+  if ((action.type === 'navigate' || action.type === 'openTab') && typeof action.url === 'string') {
+    copy.url = redactUrl(action.url);
+  }
   return copy;
+}
+
+/** A URL without embedded credentials or token query parameters, for logs and audit. */
+export function redactUrl(raw: string): string {
+  let out = raw;
+  try {
+    const u = new URL(raw);
+    if (u.username || u.password) {
+      u.username = 'redacted';
+      u.password = '';
+      out = u.toString();
+    }
+  } catch {
+    /* not a URL: scrub the text as it is */
+  }
+  return scrubSecrets(out);
 }
 
 export class IndexedDbAuditLog implements AuditLog {

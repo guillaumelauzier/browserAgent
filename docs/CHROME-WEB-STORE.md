@@ -1,0 +1,63 @@
+# Chrome Web Store readiness
+
+Status: NOT SUBMITTED. This is a readiness checklist and draft disclosure, not a compliance certification. Submission, store listing, developer account changes and publication require explicit owner approval and the gates in [RELEASE-CERTIFICATION.md](RELEASE-CERTIFICATION.md) and [RELEASE.md](RELEASE.md).
+
+## Single purpose (draft)
+Browser Intelligence Agent is a side-panel assistant that carries out web tasks the user describes, on pages the user grants it, under the user's supervision and approval: reading and operating pages, filling tables from web data, and coordinating research conversations the user configured.
+
+Reviewer note: the research-loop and Google Sheets features are part of "carrying out web tasks the user describes"; the store reviewer may still judge them a second purpose. Confirm the wording with the owner before submission.
+
+## Permission justification
+Machine-readable source: [scripts/manifest-permissions.json](../scripts/manifest-permissions.json). `npm run check:manifest` fails when the manifest declares anything not justified there, when an entry is stale, when a listed source pattern no longer exists, or when this page does not name an entry. Evidence was verified with `grep` on base `e4aa2bf`.
+
+| Manifest entry | Kind | Feature | Source evidence | Install warning |
+|---|---|---|---|---|
+| `sidePanel` | permission | All UI lives in the side panel; the toolbar action opens it | `extension/background/index.ts` (`chrome.sidePanel.setPanelBehavior`) | none |
+| `storage` | permission | Local-only settings, provider and research configuration (`chrome.storage.local`); agent tab ownership and Google access token in memory (`chrome.storage.session`). No `storage.sync` | `src/storage/settings/SettingsStore.ts`, `extension/background/index.ts`, `src/integrations/google-sheets/GoogleAuth.ts` | none |
+| `scripting` | permission | Injects the content script that reads and operates a page, only on hosts the user granted | `src/browser/content-bridge/ContentBridge.ts`, `src/browser/navigation/NavigationController.ts` (`chrome.scripting.executeScript`) | none on its own |
+| `activeTab` | permission | Temporary access to the current tab after the user clicks the action. No API names it; **review whether it is still needed** (the panel otherwise requests host access explicitly) | implicit grant on action click (`openPanelOnActionClick: true` in `extension/background/index.ts`) | none |
+| `tabs` | permission | Current tab URL/title in the panel, agent-owned tab tracking, research tabs, screenshot capture after approval | `src/browser/tabs/TabManager.ts`, `src/ui/hooks/useActiveTab.ts`, `src/browser/screenshots/ScreenshotController.ts` | "Read your browsing history" |
+| `alarms` | permission | Wakes the service worker once a minute to advance a research loop the user started | `extension/background/index.ts` (`chrome.alarms?.create('bia-research-loop'`) | none |
+| `identity` | optional permission | Google sign-in for Sheets/Drive, requested when the user clicks "Connect Google" | `src/integrations/google-sheets/GoogleAuth.ts`, `src/ui/api/googlePermissions.ts` | shown when requested |
+| `<all_urls>` | optional host permission | Requested at runtime from a user gesture: one site at a time, or all sites (required by `captureVisibleTab`); Google API origins with `identity`; provider API origins the user configures | `src/ui/hooks/useActiveTab.ts`, `src/ui/api/googlePermissions.ts`, `src/ui/components/ProviderSettings.tsx` | shown when requested |
+
+No `host_permissions` or static `content_scripts` are declared; the content script (`content.js`) is injected on demand. The E2E build adds localhost host permissions; `check:manifest --dist` rejects a package whose manifest differs from `extension/manifest.json`.
+
+Note: the permission table in [docs/SECURITY.md](SECURITY.md#chrome-permissions) does not list `alarms` yet; this page and the JSON table are current.
+
+Not requested: `cookies`, `webRequest`, `debugger`, `history`, `downloads`, `clipboardRead`, install-time host access. The optional `oauth2` manifest block is added only when the build sets `BIA_GOOGLE_CLIENT_ID` (a public client id, never a secret).
+
+## Data disclosure (maps to [PRIVACY.md](../PRIVACY.md))
+Draft answers for the store's privacy practices form. They describe the current design; owner and reviewer must confirm against the candidate build.
+
+| Store data category | Collected? | Where it goes | Consent / control | Policy reference |
+|---|---|---|---|---|
+| Website content (page text, structure) | Processed when the user runs a task | Sent to the model provider the user configured | Settings → Privacy "allow page text" consent (`allowExternalModelText`), off until enabled | PRIVACY.md "Authorized transfers" |
+| Screenshots | Only when the user approves vision use | Vision provider the user configured | Separate screenshot consent (`allowExternalModelScreenshots`) | PRIVACY.md "Authorized transfers" |
+| Authentication information (provider API key, Google token) | Stored locally | API key bound to its origin; Google token in memory only | User enters/connects; Disconnect revokes | PRIVACY.md "Data handling", SECURITY.md |
+| Web history (tab URLs/titles) | Read locally for the current task | Not sent anywhere except as part of task content above | `tabs` permission, per-site grants | PRIVACY.md "Data handling" |
+| User-provided content (instructions, research prompts, table data) | Stored locally | Model provider, Google Sheets/Drive, or chat conversations the user configured | Per-integration consent and approvals | PRIVACY.md "Private configuration" |
+| Personal communications, financial, health, location | Not collected | — | — | — |
+
+Store certifications to confirm before submission: data is not sold; not used for unrelated purposes; not used for creditworthiness. No telemetry, analytics or remote configuration exist in the source. Local storage is not protection against a compromised device. The privacy policy URL must point at a published copy of PRIVACY.md approved by the owner.
+
+## Remote code
+All scripts are bundled; `content_security_policy.extension_pages` is `script-src 'self'; object-src 'self'` (checked by `check:manifest`). Model output is never evaluated as code.
+
+## Accessibility notes
+- The side panel uses semantic React components; 26 files under `src/ui` set `aria-*` or `role` attributes. There is no automated UI accessibility test (axe or similar) and no screen-reader pass on record.
+- Before submission: keyboard-only walkthrough of task, approval and settings flows; visible focus; contrast check of the theme; screen-reader labels on icon-only buttons; store screenshots with alt text. Record results; do not claim WCAG conformance without them.
+
+## Package contents policy
+`npm run check:manifest -- --dist dist` inspects the built package and fails on: source maps or `sourceMappingURL` comments, `.env` files, test files or directories, `node_modules`, `.git`, TypeScript sources, keys or `.crx`, OS metadata, logs and archives, a manifest whose permissions differ from the source manifest, an E2E manifest, or a manifest that references a missing file. The production build has no source maps (`vite.config.ts` enables them only outside production mode).
+
+## Submission checklist (all require owner approval)
+- [ ] Release gates in [RELEASE.md](RELEASE.md) pass on the candidate SHA; certification status updated.
+- [ ] `activeTab` need reviewed; remove it if unused.
+- [ ] `THIRD_PARTY_NOTICES.txt` included in the package ([SUPPLY-CHAIN.md](SUPPLY-CHAIN.md)).
+- [ ] Single-purpose statement, permission justifications and data disclosure above confirmed by the owner.
+- [ ] Privacy policy published at an owner-approved URL.
+- [ ] Store listing: description, 128px icon, screenshots and promotional images using synthetic data only (no private conversations, Drive ids or account names).
+- [ ] Accessibility walkthrough recorded.
+- [ ] Package built from the tagged commit with `npm ci && npm run build`, checksums from `npm run release:dry-run` attached to the release record.
+- [ ] Owner uploads the package; this repository's automation never submits.
