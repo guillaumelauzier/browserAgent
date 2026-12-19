@@ -158,6 +158,8 @@ export interface ResearchProject {
   blockedReason?: string;
   status: ResearchProjectStatus;
   currentRunId?: string;
+  /** Hidden from the default list (#7). Archiving never deletes anything recorded for the project. */
+  archivedAt?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -282,6 +284,37 @@ export interface ResearchResponse {
   receivedAt: number;
   /** Missing on answers stored before #23. */
   via?: ResponseVia;
+  /** Checked, canonical sources from this answer (#7). Absent until the project's sources are first read. */
+  sources?: SourceEvidence[];
+  /** Links in this answer refused by the source URL policy, by reason. The links themselves are not kept. */
+  rejectedSources?: Partial<Record<SourceRejection, number>>;
+}
+
+/** Why a link was not accepted as a source (#7). */
+export type SourceRejection = 'invalid' | 'scheme' | 'credentials' | 'private_host' | 'too_long';
+/** The user's verdict on a source. Nothing is fetched automatically. */
+export type SourceVerificationState = 'unverified' | 'verified' | 'disputed';
+
+export interface SourceVerification {
+  state: SourceVerificationState;
+  at?: number;
+  /** The source's aggregate fingerprint the verdict was made against. */
+  fingerprint?: string;
+  note?: string;
+}
+
+/** A source as recorded on the answer that cited it (#7). */
+export interface SourceEvidence {
+  /** Stable per project and canonical URL. */
+  evidenceId: string;
+  canonicalUrl: string;
+  /** When the answer carrying it was received. */
+  retrievedAt: number;
+  /** Returned by the platform as a citation, not only mentioned in the text. */
+  fromPlatform: boolean;
+  /** SHA-256 of canonical URL, answer ID and the answer text's SHA-256. */
+  fingerprint: string;
+  verification: SourceVerification;
 }
 
 export interface ResearchArtifact {
