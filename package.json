@@ -25,10 +25,12 @@
     "test:smoke:live": "vitest run -c vitest.live.config.ts",
     "check:privacy": "node scripts/privacy-scan.mjs",
     "check:docs": "node scripts/check-docs.mjs",
+    "check:inventory": "node scripts/component-inventory.mjs --check",
+    "scan:history": "node scripts/scan-history.mjs",
     "check:sbom": "node scripts/sbom.mjs --check",
     "check:manifest": "node scripts/manifest-audit.mjs",
     "release:dry-run": "node scripts/release-dry-run.mjs",
-    "check:gates": "npm run check:privacy -- --dist dist && npm run check:docs && npm run check:sbom && npm run check:manifest -- --dist dist && npm run release:dry-run"
+    "check:gates": "npm run check:privacy -- --dist dist && npm run check:docs && npm run check:inventory && npm run check:sbom && npm run check:manifest -- --dist dist && npm run release:dry-run"
   },
   "dependencies": {
     "@tesseract.js-data/eng": "1.0.0",

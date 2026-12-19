@@ -242,7 +242,7 @@ go through the DOM by ref.
 * Deferred: CDP (see VISION.md §1). The local OCR engine was delivered
   in #3 (Tesseract.js, below).
 
-Delivered so far (#17, not yet wired into an action): `src/vision/screenshotFrame.ts`
+Delivered (#17; wired into `click_at` by #3, below): `src/vision/screenshotFrame.ts`
 reads the image size from the PNG/JPEG header (`ScreenshotController` now
 records it with the tab id), derives one image-to-CSS scale that both axes and
 `devicePixelRatio` must agree on, refuses stale frames (age over 15 s, other
@@ -273,7 +273,9 @@ adds only `'wasm-unsafe-eval'`; the `offscreen` permission is justified in
 CHROME-WEB-STORE.md. See [VISION.md §9](VISION.md#9-local-ocr-with-tesseractjs-3).
 Open: calibration of OCR thresholds on real sites; languages other than English.
 
-## Milestone 5 — Advanced workflows (in progress)
+## Milestone 5 — Advanced workflows ✅
+
+#4 closed on 2026-12-19 (PR #121); 5.1–5.4 are implemented with unit, integration and Chromium E2E tests.
 
 Design: [WORKFLOWS.md](WORKFLOWS.md).
 
@@ -296,7 +298,7 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
   (`read_only`, `approve_changes`) applied by the security policy
   (`classifyAction`) to every action of the run, its agent steps included.
   Profiles only tighten the global policy.
-* ◐ **5.2 Workflows page** (side panel): library, JSON publish with every
+* ✅ **5.2 Workflows page** (side panel, first version, PR #92): library, JSON publish with every
   validation problem shown, run form from the parameters, run list and view
   with budget use, steps and log, the uncertain-step decisions, pause,
   resume, stop, export and delete.
@@ -318,8 +320,8 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
     tabs refused, tab list filtered, no sharing with unfinished tasks), a
     `close_tab` tool, and per-task budgets for actions, model calls, running
     minutes and open tabs (Settings → Agent limits). Per-domain permission
-    profiles, page-count budgets and workflow-level budgets remain open (#4,
-    #18, #19). See [SECURITY.md](SECURITY.md#tab-ownership-and-execution-budgets-20).
+    profiles, page-count budgets and workflow-level budgets were delivered
+    later in 5.4 (#4, PR #92; #18 and #19 closed). See [SECURITY.md](SECURITY.md#tab-ownership-and-execution-budgets-20).
 * Workflow run history and export.
 
 Delivered before the engine:
@@ -445,16 +447,16 @@ The initial two-researcher loop does not complete the expanded M7 acceptance con
 
 ## Current release gates and successor milestones
 
-Historical completion markers above refer to milestone implementation and reported tests, not current independent certification. M6 real-service verification is outstanding. All successor milestones below are proposed or partial foundations, not delivered features.
+Historical completion markers above refer to milestone implementation and reported tests, not current independent certification. M6 real-service verification is outstanding. Issue state on 2026-12-19 (main `f41a3fa`): #3, #4, #6, #7, #8, #9, #10 and #11 are closed with mock/fixture evidence; #5 and the expanded M7 issues (#28–#38, #42, #44, #46, #66) are open. Closed does not mean live-certified: see [component inventory](COMPONENT-INVENTORY.md) and [backlog reconciliation](BACKLOG-RECONCILIATION.md).
 
 | Milestone | Scope and dependencies | Acceptance and security gate | Issues |
 |---|---|---|---|
 | M4 | Vision/OCR; existing screenshot and locator contracts | Consent, redaction, freshness, ambiguity refusal, coordinate verification; unit and Chromium tests | #3, #15–#17 |
 | M5 | Versioned workflows; existing agent and storage | Validated definitions, bounded loops, tab ownership, durable checkpoints, uncertain-write reconciliation | #4, #18–#20 |
-| M6-HARDEN | Existing research and Google integrations | Real-service smoke evidence, context overflow handling, timeout configuration, source provenance and safe publication. Merged slices: opt-in smoke matrix harness, provider/OAuth error classification and sanitized evidence (#5, PR #85; real-service runs still outstanding); separate request timeout, round deadline and context budget with explicit overflow and restart reconciliation (#6, PR #93; follow-up for paused time, editable deadline and `chrome.alarms` wake-up in PR #103); source provenance, safe URL policy, project search and archive (#7, PR #91, with Sources/search/archive E2E); source checks with approval (#7, PR #114); oversize reports split into linked Drive parts (#7, PR #116). Open: real-service certification (#5), token-based context budget (#6) | #5–#7 |
-| M7 | Extend M6; M6 hardening first; M5 for generalized scheduling | Required researcher barrier (implemented, #21), stable IDs, current-round report identity on Drive (implemented, #22), no premature advance or blind resend; researcher deliverables and real-service checks open; API/manual context replay implemented (#23), browser coordinator rollover remains open | #8, #21–#23 |
-| M8 | Extend agent recovery; provider and security gates | Deterministic failure taxonomy, local provider evaluation, bounded recovery, user escalation and regression tests. Implemented with synthetic tests ([RECOVERY.md](RECOVERY.md)); live Ollama/llama.cpp validation outstanding | #9 |
-| M9 | Durable memory; storage and recovery contracts | Provenance, verified vs hypothetical records, retention, deletion, isolation and migration tests; local record store, trust rule, opt-in `memory.enabled` setting (default off), per-site project scope, hypothesis writes from completed tasks, user verification, verified-only agent context, purge at worker start and Settings → Memory review/export/delete implemented ([memory](MEMORY.md)); explicit project choice and import open | #10 |
+| M6-HARDEN | Existing research and Google integrations | Real-service smoke evidence, context overflow handling, timeout configuration, source provenance and safe publication. Merged slices: opt-in smoke matrix harness, provider/OAuth error classification and sanitized evidence (#5, PR #85; real-service runs still outstanding); separate request timeout, round deadline and context budget with explicit overflow and restart reconciliation (#6, PR #93; follow-up for paused time, editable deadline and `chrome.alarms` wake-up in PR #103); source provenance, safe URL policy, project search and archive (#7, PR #91, with Sources/search/archive E2E); source checks with approval (#7, PR #114); oversize reports split into linked Drive parts (#7, PR #116). Open: real-service certification (#5). The context budget is still measured in characters, not tokens; #6 is closed and no open issue tracks tokens (proposed in [backlog reconciliation](BACKLOG-RECONCILIATION.md)) | #5–#7 |
+| M7 | Extend M6; M6 hardening first; M5 for generalized scheduling | Required researcher barrier (implemented, #21), stable IDs, current-round report identity on Drive (implemented, #22), no premature advance or blind resend; researcher deliverables and real-service checks open; API/manual context replay implemented (#23), browser coordinator rollover remains open (#31). #8 closed (PR #100, #123, #124); the expanded contract is tracked in #28–#38, #42, #44, #66 | #8, #21–#23, #28–#44, #66 |
+| M8 | Extend agent recovery; provider and security gates | Deterministic failure taxonomy, local provider evaluation, bounded recovery, user escalation and regression tests. Implemented with synthetic tests ([RECOVERY.md](RECOVERY.md)); live Ollama/llama.cpp validation outstanding (#9 closed; no open issue, proposed in [backlog reconciliation](BACKLOG-RECONCILIATION.md)) | #9 |
+| M9 | Durable memory; storage and recovery contracts | Provenance, verified vs hypothetical records, retention, deletion, isolation and migration tests; local record store, trust rule, opt-in `memory.enabled` setting (default off), per-site project scope, hypothesis writes from completed tasks, user verification, verified-only agent context, purge at worker start and Settings → Memory review/export/delete implemented ([memory](MEMORY.md)); explicit project choice and import open (#10 closed; no open issue, proposed in [backlog reconciliation](BACKLOG-RECONCILIATION.md)) | #10 |
 | M10 | Specialized orchestration; M5/M7/M8/M9 | Approved architecture, shared state, budgets, conflict handling, evaluation and fault-injection tests before rollout. Accepted design (ADR-014) and contracts in `src/agent/multi/`, wired into the runtime behind the experimental `agent.delegation.enabled` setting (off by default), with a side panel tree and fault-injection and E2E suites (all rollout gates done, mock providers only): [MULTI-AGENT-ORCHESTRATION.md](MULTI-AGENT-ORCHESTRATION.md) | #11 |
 
 Cross-cutting gates: governance #2, CI #12, security #13 and #24–#27, spreadsheet safety #14. Each milestone requires a linked implementation inventory, acceptance evidence, exact test results, documentation and handoff. No milestone may be closed on roadmap text alone.

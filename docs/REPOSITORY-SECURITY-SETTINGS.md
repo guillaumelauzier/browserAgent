@@ -47,7 +47,7 @@ All requests were `GET`; status is the HTTP status returned to the audit.
 | Deployment environments | unavailable | not permitted through the audit's network proxy | `repos/{repo}/environments` | 403 |
 | Published releases | disabled | no releases | `repos/{repo}/releases?per_page=5` | 200 |
 | Release immutability | disabled | `enabled = false`, `enforced_by_owner = false` | `repos/{repo}/immutable-releases` | 200 |
-| Dependabot version updates config | disabled on `main` | `.github` holds `ISSUE_TEMPLATE`, `pull_request_template.md`, `workflows` | `repos/{repo}/contents/.github` | 200 |
+| Dependabot version updates config | disabled on `main` at the time; **enabled since** (see [re-audit](#re-audit-2026-12-19-main-f41a3fa)) | `.github` holds `ISSUE_TEMPLATE`, `pull_request_template.md`, `workflows` | `repos/{repo}/contents/.github` | 200 |
 | Dependency review workflow | disabled on `main` | workflows: `ci.yml` | `repos/{repo}/contents/.github/workflows` | 200 |
 | OpenSSF Scorecard | disabled | no Scorecard workflow; Scorecard has no repository setting API | `repos/{repo}/contents/.github/workflows` | 200 |
 | CodeQL advanced setup | disabled | no CodeQL workflow | `repos/{repo}/contents/.github/workflows` | 200 |
@@ -57,7 +57,7 @@ All requests were `GET`; status is the HTTP status returned to the audit.
 ## Already in the repository
 
 - `SECURITY.md` (reporting policy) and `docs/SECURITY.md`, `docs/RESEARCH-LOOP-SECURITY.md`.
-- `.github/workflows/ci.yml`: `permissions: contents: read`, `persist-credentials: false`, typecheck, unit tests, build and E2E on push to `main` and on pull requests. Actions are referenced by major tag (`actions/checkout@v4`, `actions/setup-node@v4`), not by commit SHA.
+- `.github/workflows/ci.yml`: `permissions: contents: read`, `persist-credentials: false`, typecheck, unit tests, build and E2E on push to `main` and on pull requests. At the time of this inventory, actions were referenced by major tag; since #12 (PR #88) every action is pinned to a full commit SHA, enforced by `tests/unit/ci-workflow.test.ts`.
 - `.github/pull_request_template.md`, issue templates.
 
 ### Added with this change (in-repo, non-administrative, reviewable)
@@ -97,10 +97,38 @@ The pinned commit is tag `v5.0.1`, a lightweight tag. The commit was fetched and
 | 4 | Enable code scanning default setup (CodeQL for JavaScript/TypeScript and Actions) | Not configured; languages already detected |
 | 5 | Enable secret scanning validity checks and non-provider patterns (where available for the account) | Secret scanning and push protection are on; these refine it |
 | 6 | Set the default `GITHUB_TOKEN` permission to read-only and disallow Actions from approving PRs; consider requiring SHA-pinned actions | Could not be read by this audit; workflows already declare `contents: read` |
-| 7 | Pin `actions/checkout` and `actions/setup-node` in `ci.yml` to full commit SHAs (with a version comment); Dependabot then keeps them current | Tags are mutable; a separate reviewed PR, not part of this inventory |
+| 7 | ~~Pin `actions/checkout` and `actions/setup-node` in `ci.yml` to full commit SHAs~~ **Done** in #12 (PR #88); Dependabot keeps them current | Tags are mutable |
 | 8 | Add an OpenSSF Scorecard workflow (pinned, read-only, `security-events: write` only for SARIF upload) | Not present |
 | 9 | Enable release immutability before the first release | No releases yet; prevents tag/asset replacement later |
 | 10 | Enable "Automatically delete head branches" | Many short-lived agent branches |
+
+## Re-audit 2026-12-19 (main f41a3fa)
+
+Issue #2. `npm run audit:repo-security` was run again, read-only (GET only), against `main` at `f41a3fa55991b8324e168b8d3436f6b62ca0b5d7`. No setting was changed. Compared with the table above:
+
+- **Changed:** Dependabot version updates config is now **enabled** (`.github/dependabot.yml` is on `main`; Dependabot opened and the owner merged PR #112).
+- **Unchanged:** every other row, including: no ruleset, no classic protection and `protected = false` on `main`; required status checks off; Dependabot alerts and security updates off; code scanning not configured; private vulnerability reporting off; release immutability off; no Dependency review, Scorecard or CodeQL workflow. The rows marked `unavailable` are still unreadable through this session's token and proxy.
+
+The CI run for that commit (Actions run 50494616631, workflow `CI`) reports two check runs, **`checks`** and **`e2e`**. These names are what a ruleset's required status checks must list.
+
+### Recommended `main` ruleset (proposal only; owner applies it)
+
+Proposal 1 above in concrete form. It is not applied: only the owner can change repository settings, and agents must not.
+
+| Rule | Value | Why |
+|---|---|---|
+| Target | default branch (`main`) | The only long-lived branch |
+| Require a pull request before merging | on; 1 approval when a second reviewer is available (0 for a single-owner repository); dismiss stale approvals on new commits; require conversation resolution | Agents open draft PRs; the owner merges (AGENTS.md: no merge authority is implied) |
+| Require status checks to pass | `checks` and `e2e` from GitHub Actions; require branches to be up to date | Both jobs of `.github/workflows/ci.yml`; `checks` runs typecheck, tests, build, privacy, docs, component inventory, SBOM, manifest and release dry run |
+| Block force pushes | on | Preserves history; secret-hygiene evidence below assumes no rewrite |
+| Restrict deletions | on | |
+| Require linear history | optional | Squash merges are already allowed |
+| Bypass list | repository admin only, for emergencies, recorded in the issue | Keeps an owner escape hatch auditable |
+| Add `Dependency review` to required checks | only after the dependency graph is enabled and the workflow above is merged | It fails today with `Forbidden` |
+
+### CI versus independent execution
+
+CI evidence is not live certification. The `checks` and `e2e` jobs run against mocks, fakes and local fixture servers only (no job reads a secret, `tests/unit/ci-workflow.test.ts`). Real-provider, Google OAuth, Drive and Sheets behaviour is verified only by an owner-run, opt-in session (`npm run test:smoke:live`, #5; live Sheets for #76), recorded separately in [REAL-SERVICE-CERTIFICATION.md](REAL-SERVICE-CERTIFICATION.md). The [component inventory](COMPONENT-INVENTORY.md) marks those components NEEDS VERIFICATION until such a run is recorded.
 
 ## Limitations
 

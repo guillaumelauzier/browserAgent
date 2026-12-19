@@ -85,6 +85,27 @@ describe('checkMermaid', () => {
     expect(checkMermaid(['graph LR', 'A(x] --> B'])[0]!.message).toMatch(/unbalanced/);
     expect(checkMermaid([''])[0]!.message).toMatch(/empty/);
   });
+
+  it('accepts well-formed edges, messages and blocks (#2)', () => {
+    expect(checkMermaid(['flowchart LR', '  subgraph Store', '  S[(IndexedDB)] -.-> T', '  A -- label --> B ==> C', '  end', '  classDef x fill:#fff', '  X --o Y'])).toEqual([]);
+    expect(checkMermaid(['stateDiagram-v2', '  [*] --> pending', '  pending --> done: ok', '  state Busy {', '    a --> b', '  }'])).toEqual([]);
+    const seq = ['sequenceDiagram', '  participant A as Agent', '  A->>B: ask', '  alt ok', '  B-->>A: yes', '  else no', '  B--xA: no', '  end', '  loop retry', '  A-)B: ping', '  end', '  Note over A,B: text'];
+    expect(checkMermaid(seq)).toEqual([]);
+  });
+
+  it('reports dangling edges, incomplete messages and unbalanced blocks (#2)', () => {
+    const msgs = (body: string[]) => checkMermaid(body).map((p) => `${p.offset} ${p.message}`);
+    expect(msgs(['flowchart TD', '  A --> ', '  --> B'])).toEqual(['1 edge without a node on both sides', '2 edge without a node on both sides']);
+    expect(msgs(['flowchart TD', '  subgraph One', '  A --> B'])).toEqual(['1 "subgraph" block has no matching "end"']);
+    expect(msgs(['graph LR', '  A --> B', '  end'])).toEqual(['2 "end" without an open "subgraph"']);
+    expect(msgs(['stateDiagram-v2', '  pending -->'])).toEqual(['1 transition without a state on both sides']);
+    expect(msgs(['sequenceDiagram', '  A->>: hi', '  A->>B', '  else x', '  alt y', '  A->>B: ok'])).toEqual([
+      '1 message without a sender and a receiver',
+      '2 message without ":" text',
+      '3 "else" outside a block',
+      '4 "alt" block has no matching "end"',
+    ]);
+  });
 });
 
 describe('checkSchemaDocument', () => {
