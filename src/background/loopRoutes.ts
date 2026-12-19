@@ -56,6 +56,10 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
     case 'loopOpenSession':
       await e.openSession(req.id, req.session);
       return true as const;
+    case 'loopCommand':
+      return e.command(req.command);
+    case 'loopEmergencyStop':
+      return e.emergencyStopAll();
     case 'loopDriveStatus':
       return driveStatus(d);
     case 'loopDriveConnect':

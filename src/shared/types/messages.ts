@@ -8,7 +8,7 @@ import type { GoogleAuthStatus } from '../../integrations/google-sheets/GoogleAu
 import type { DriveFile, SpreadsheetInfo } from '../../integrations/google-sheets/SheetsClient';
 import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/types';
 import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../jobs/types';
-import type { LoopAgent, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
+import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
 import type { PublicationFolder, PublicationFormat, PublishPreview, ResearchArtifact, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView } from '../../research/types';
 import type { ShownLook } from '../../vision/LookStore';
 import type { WorkflowDefinition, WorkflowRun } from '../../workflows/types';
@@ -132,7 +132,9 @@ export type UiRequest =
   | { type: 'loopAttest'; assignmentId: string; url: string }
   | { type: 'loopOpenSession'; id: string; session: LoopSessionKey }
   | { type: 'loopDriveStatus' }
-  | { type: 'loopDriveConnect'; content?: boolean };
+  | { type: 'loopDriveConnect'; content?: boolean }
+  | { type: 'loopCommand'; command: LoopCommand }
+  | { type: 'loopEmergencyStop' };
 
 export interface UiResponseMap {
   executeAction: ActionResult;
@@ -238,6 +240,8 @@ export interface UiResponseMap {
   loopOpenSession: true;
   loopDriveStatus: LoopDriveStatus;
   loopDriveConnect: LoopDriveStatus;
+  loopCommand: LoopCommandAck;
+  loopEmergencyStop: { stopped: string[]; failed: { id: string; error: string }[] };
 }
 
 /** Google Drive access for research-loop verification. */
