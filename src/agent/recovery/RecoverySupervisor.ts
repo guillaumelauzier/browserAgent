@@ -1,3 +1,4 @@
+import type { TimeoutDetails } from '../types';
 import type { BrowserAction, ElementTarget } from '../../shared/types/actions';
 import type { ActionResult, ResolvedElement } from '../../shared/types/results';
 import type { RecoveryDecision } from '../types';
@@ -24,9 +25,15 @@ export interface RecoveryLimits {
   maxReplansPerStep: number;
   /** Failure-driven replans in the whole task (reset when the user answers). */
   maxReplansPerTask: number;
+  /**
+   * Automatic page re-reads in one step after an element went stale (#144):
+   * re-rendered, removed, or from before a navigation. Each one re-reads the
+   * page and lets the model choose again; none counts as a replan.
+   */
+  maxStaleRefreshesPerStep: number;
 }
 
-export const DEFAULT_RECOVERY_LIMITS: RecoveryLimits = { maxRetries: 2, maxConsecutiveFailures: 4, maxReplansPerStep: 6, maxReplansPerTask: 24 };
+export const DEFAULT_RECOVERY_LIMITS: RecoveryLimits = { maxRetries: 2, maxConsecutiveFailures: 4, maxReplansPerStep: 6, maxReplansPerTask: 24, maxStaleRefreshesPerStep: 3 };
 
 /** An action that failed after it may have touched the page. */
 export interface UncertainAction {
@@ -53,6 +60,8 @@ export interface StepRecoveryState {
   consecutiveFailures: number;
   /** Failure-driven replans so far in this step. */
   stepReplans: number;
+  /** Automatic re-reads after a stale element so far in this step (#144). */
+  staleRefreshes?: number;
   summary?: string;
   now?: number;
 }
@@ -132,12 +141,22 @@ export class RecoverySupervisor {
       if (result.target) u.target = { role: result.target.role, name: result.target.name };
       ledger.uncertain = u;
     }
+    // A stale element (#144): nothing happened. The page is read again and the model chooses from what is there now, a
+    // bounded number of times; the user is never asked to resolve an element reference.
+    if (c.code === 'STALE_REF') {
+      if ((s.staleRefreshes ?? 0) < this.limits.maxStaleRefreshesPerStep) return out({ kind: 'reselect', note: staleNote(result) });
+      return out({
+        kind: 'ask_user',
+        question: `The page kept changing while I tried to use it: the control I chose was re-rendered or removed ${s.staleRefreshes ?? 0} times in a row, so nothing was done. Wait until the page has finished updating, then answer "continue", or stop the task.`,
+      });
+    }
     if (s.consecutiveFailures >= this.limits.maxConsecutiveFailures) {
       return out({ kind: 'ask_user', question: `I keep failing on this step (last error: ${c.message}). How should I proceed?` });
     }
     switch (c.class) {
       case 'permission': {
-        const url = (result.error?.details?.url as string | undefined) ?? 'this site';
+        // The host only: a full address can identify a private page or conversation (#144).
+        const url = siteOf(result.error?.details?.url as string | undefined);
         return out({ kind: 'ask_user', question: c.code === 'PERMISSION_REQUIRED' ? `I need access to ${url}. Grant it with "Allow" at the top of the panel, then answer "done" to continue.` : `${c.message} Answer "done" once it is resolved.` });
       }
       case 'user_decision':
@@ -179,6 +198,18 @@ export class RecoverySupervisor {
   }
 }
 
+/** What the model is told after a stale element: the page was read again, choose from it (#144). */
+function staleNote(result: ActionResult): string {
+  const reason = result.error?.details?.reason;
+  const why =
+    reason === 'navigated' || reason === 'unknown'
+      ? 'the page moved to another address or was reloaded since it was listed'
+      : reason === 'changed'
+        ? 'the page re-rendered it as a different control'
+        : 'the page re-rendered or removed it';
+  return `Nothing was done: the element you chose is gone (${why}). The page has been read again: choose only from CURRENT PAGE below. Do not ask the user about elements.`;
+}
+
 function replanNote(c: FailureClassification, summary?: string): string {
   switch (c.class) {
     case 'uncertain_effect':
@@ -198,6 +229,31 @@ function replanNote(c: FailureClassification, summary?: string): string {
   }
 }
 
+/**
+ * What to do about a request that ran out of time (#144), from which limit
+ * fired and what had arrived: a model that never started is a different
+ * problem from one that reasons for minutes.
+ */
+export function timeoutAdvice(t: TimeoutDetails | undefined, localName?: string): string {
+  const who = localName ?? 'The model provider';
+  const where = 'Settings → Model provider → Timeouts';
+  if (!t) return localName ? `${who} did not answer in time. See ${where}; a smaller model or Reasoning: Auto shortens answers.` : 'The model provider did not answer in time.';
+  const s = (ms: number) => `${Math.round(ms / 1000)} s`;
+  // The provider's message already says what arrived and when; this adds the likely cause and where to change it.
+  switch (t.limit) {
+    case 'first_token':
+      return `The model was still loading or reading the prompt.${localName === 'Ollama' ? ' Check `ollama ps`: if the model is not listed it is loaded again for each request (set OLLAMA_KEEP_ALIVE); a large context size also slows the first token.' : ''} The first-token limit is in ${where}.`;
+    case 'idle':
+      return `The answer started${t.firstTokenMs !== undefined ? ` after ${s(t.firstTokenMs)}` : ''} and then stopped arriving (the server may be overloaded or swapping). The idle limit is in ${where}.`;
+    case 'reasoning_budget':
+      return `It was asked again with reasoning off and did not answer either. Set Reasoning to Off, or use a model that answers directly.`;
+    default:
+      return t.streamed
+        ? `The answer was still arriving. Reasoning: Auto or Off shortens answers; the phase limits are in ${where}.`
+        : `Turn on "Stream answers" in ${where} to see progress and to detect a stalled answer early.`;
+  }
+}
+
 /** What the user is told when a model request fails; the task pauses and nothing is retried behind their back. */
 export function providerEscalation(err: unknown, provider?: { kind?: LocalProviderKind; model?: string; baseUrl?: string }): { classification: FailureClassification; message: string } {
   const c = classifyProviderError(err);
@@ -205,13 +261,27 @@ export function providerEscalation(err: unknown, provider?: { kind?: LocalProvid
   const model = provider?.model ? `"${provider.model}"` : 'the model';
   const hint: Partial<Record<FailureClassification['class'], string>> = {
     provider_offline: local ? `${local.name} is not reachable at ${provider?.baseUrl ?? 'its address'}. ${local.startHint}` : 'The model provider cannot be reached. Check the network and the base URL.',
-    provider_timeout: local ? `${local.name} did not answer in time. Local models can be slow: raise the timeout in Settings → Model provider, or use a smaller model.` : 'The model provider did not answer in time.',
+    provider_timeout: timeoutAdvice((err as { details?: { timeout?: TimeoutDetails } } | undefined)?.details?.timeout, local?.name),
     provider_missing_model: local ? `${local.name} does not have ${model}. ${local.pullHint(provider?.model ?? '<model>')}` : 'Check the base URL and the model name.',
     provider_auth: local ? `${local.name} refused the request (see above).` : 'The provider refused the API key.',
     provider_rate_limited: 'The provider is rate limiting requests. Wait, then resume.',
     provider_context_overflow: local ? `The conversation is longer than ${model}'s context window. ${local.contextHint}` : 'The request is longer than the model\'s context window.',
-    provider_invalid_output: local ? `${model} did not produce a usable tool call. Use a model with tool-calling support.` : 'The model did not produce a usable answer.',
+    // This is about these answers, not the model's capability (#144): Test connection checks the capability, and
+    // "Test tool calling" shows what one synthetic tool request returns.
+    provider_invalid_output: local
+      ? `${model} answered without a usable tool call. That is a problem with these answers, not proof that the model lacks tool calling: Settings → Model provider → "Test tool calling" sends one synthetic request and shows what came back.${(err as { details?: { answer?: { callInReasoning?: boolean; finishReason?: string } } } | undefined)?.details?.answer?.callInReasoning ? ' The model wrote its tool call inside its reasoning: set Reasoning to Off.' : (err as { details?: { finishReason?: string } } | undefined)?.details?.finishReason === 'length' ? ' The answer was cut off: set Reasoning to Off, or raise the context size.' : ' Try Reasoning: Off.'}`
+      : 'The model did not produce a usable answer.',
   };
   const extra = hint[c.class];
   return { classification: c, message: `${c.message}${extra ? ` ${extra}` : ''} The task is paused; fix the issue and press Resume.` };
+}
+
+/** The host of a URL for a message to the user, or "this site". */
+function siteOf(url: string | undefined): string {
+  if (!url) return 'this site';
+  try {
+    return new URL(url).host || 'this site';
+  } catch {
+    return 'this site';
+  }
 }

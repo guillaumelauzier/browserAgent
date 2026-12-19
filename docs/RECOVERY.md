@@ -34,6 +34,12 @@ Each classification carries:
 | `tab_gone` / `restricted_page` | TAB_NOT_FOUND / RESTRICTED_PAGE | none | replan |
 | `budget` | BUDGET_EXCEEDED | none | escalate |
 
+`STALE_REF` is handled before the other `targeting` codes (#144): the page is
+read again and the model chooses again, up to `maxStaleRefreshesPerStep` (3)
+times per step, without counting towards the replan limits or the
+consecutive-failure limit; after that the user is asked to wait until the
+page settles. See [the ref lifecycle](ARCHITECTURE.md#ref-lifecycle-144).
+
 Idempotency comes from the existing `isIdempotent`: reads, navigate, reload,
 scroll, select, check, switch tab, and typing that clears the field and
 presses no Enter.

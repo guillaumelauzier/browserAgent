@@ -23,6 +23,12 @@ export interface ElementTarget {
   exact?: boolean;
   /** Zero-based index used to disambiguate among equally good candidates. */
   nth?: number;
+  /**
+   * Internal (#144): the ref must name exactly the element it names now, never
+   * a re-rendered copy. Set by the controller once policy and approval have
+   * judged a resolved element; not offered to the model.
+   */
+  noRebind?: boolean;
 }
 
 export type ScrollDirection = 'up' | 'down' | 'left' | 'right' | 'top' | 'bottom';
@@ -105,6 +111,8 @@ export interface InspectPageAction extends ActionBase {
   include?: InspectPart[];
   maxLinks?: number;
   maxTextLength?: number;
+  /** Read headings, links and text from the page's main content only, when it marks one (#144). */
+  mainOnly?: boolean;
 }
 /**
  * Click at a point in the viewport (CSS pixels), for content without DOM

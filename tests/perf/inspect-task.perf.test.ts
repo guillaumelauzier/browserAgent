@@ -62,7 +62,9 @@ describe('#144 inspect-page benchmark (synthetic Qwen3)', () => {
     it(instruction, async () => {
       const r = await runInspectScenario(instruction);
       process.stdout.write(`BENCH ${JSON.stringify(r)}\n`);
-      expect(r.modelCalls).toBeGreaterThan(0);
+      // Named parts are formatted from the read with no model (#144); a summary or a search needs one call to write it.
+      if (instruction.includes('list its headings')) expect(r.modelCalls).toBe(0);
+      else expect(r.modelCalls).toBe(1);
       // The #144 claims this benchmark documents (they fail on the earlier commit, by design).
       expect(r.status).toBe('completed');
       expect(r.browserActions).not.toContain('click');

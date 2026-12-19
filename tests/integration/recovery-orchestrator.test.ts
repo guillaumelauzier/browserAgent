@@ -107,7 +107,8 @@ describe('recovery supervisor in the agent loop (M8)', () => {
 
   it('escalates repeated failed recoveries on a step to the user', async () => {
     const s = setup((a) => fail(a, 'TARGET_NOT_FOUND'));
-    s.model.actor = Array.from({ length: 12 }, (_, i) => ({ name: 'click', args: { ref: `e${100 + i}` } }));
+    // Each decision clicks the button's current ref (refs not on the current page are refused before execution, #144).
+    s.model.actor = Array.from({ length: 12 }, (_, i) => ({ name: 'click', args: { ref: `e${1 + i}` } }));
     const t0 = await s.orch.start({ instruction: 'Pay the invoice', tabId: 1 });
     const t = await s.settle(t0.id);
     expect(t.status).toBe('awaiting_user');

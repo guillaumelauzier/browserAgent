@@ -16,7 +16,7 @@ import { WorkflowEditor } from './WorkflowEditor';
 export function WorkflowImport({ onPublished }: { onPublished: (workflowId: string) => void }) {
   const { tasks } = useBackground();
   // Finished tasks that recorded at least one repeatable action.
-  const savable = tasks.filter((t) => (t.status === 'completed' || t.status === 'failed' || t.status === 'stopped') && t.log.some((e) => e.recorded));
+  const savable = tasks.filter((t) => (t.status === 'completed' || t.status === 'failed' || t.status === 'stopped' || t.status === 'safety_violation') && t.log.some((e) => e.recorded));
   const [editor, setEditor] = useState<EditorState>(() => editorFor(undefined));
   const [draftNotes, setDraftNotes] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);

@@ -95,7 +95,7 @@ function AgentItem({ agent, byParent, props }: { agent: DelegationAgentView; byP
   const g = agent.grant;
   const quarantined = view.quarantined.filter((r) => leases.some((l) => l.resource === r) || g.tabs.some((t) => `tab:${t}` === r));
   // A helper's subtree can be stopped while it is live; the root is stopped with the task's own Stop.
-  const stoppable = agent.parentId !== undefined && !TERMINAL_AGENT.has(agent.status) && (!task || !['completed', 'failed', 'stopped'].includes(task.status));
+  const stoppable = agent.parentId !== undefined && !TERMINAL_AGENT.has(agent.status) && (!task || !['completed', 'failed', 'stopped', 'safety_violation'].includes(task.status));
   const headingId = `delegation-agent-${agent.id}`;
   return (
     <li className="delegation-agent" data-testid="delegation-agent" data-role={agent.roleId} data-status={agent.status} aria-labelledby={headingId}>

@@ -223,7 +223,7 @@ export class BrowserController {
     const info = await this.deps.content.request(t.id, { type: 'pageInfo' }, TIMEOUTS.action, frame).catch(() => undefined);
     if (info?.documentId) now.documentId = info.documentId;
     try {
-      const found = await this.deps.content.request(t.id, { type: 'resolve', target: { ref: splitRef(before.target.ref).local } }, TIMEOUTS.action, frame);
+      const found = await this.deps.content.request(t.id, { type: 'resolve', target: { ref: splitRef(before.target.ref).local, noRebind: true } }, TIMEOUTS.action, frame);
       now.target = frame ? { ...found, ref: qualifyRef(frame.frameId, found.ref) } : found;
     } catch (err) {
       now.targetError = toActionError(err).message;
@@ -275,10 +275,10 @@ export class BrowserController {
    */
   private async frameFor(tabId: number, frameId: number): Promise<FrameTarget & { url: string }> {
     const known = this.frames.known(tabId, frameId);
-    if (!known) throw new AgentError('STALE_REF', `Frame f${frameId} is not in a recent snapshot of this tab. Take a new snapshot.`, false);
+    if (!known) throw new AgentError('STALE_REF', `Frame f${frameId} is not in a recent reading of this tab. Choose from the current page.`, false);
     const info = await this.deps.content.request(tabId, { type: 'pageInfo' }, TIMEOUTS.action, { frameId, urlHint: known.url });
     if (info.documentId !== known.documentId) {
-      throw new AgentError('STALE_REF', `The embedded frame f${frameId} changed since the snapshot (it navigated or reloaded). Take a new snapshot.`, false);
+      throw new AgentError('STALE_REF', `The embedded frame f${frameId} changed since it was read (it navigated or reloaded). Choose from the current page.`, false);
     }
     return { frameId, urlHint: info.url, url: info.url };
   }
@@ -334,7 +334,7 @@ export class BrowserController {
       }
       case 'inspectPage': {
         const include = action.include?.length ? [...new Set(action.include)] : DEFAULT_INSPECT_PARTS;
-        const res = await content.request(tab!.id, { type: 'inspect', include, maxLinks: action.maxLinks ?? 100, maxTextLength: action.maxTextLength ?? 6_000 }, timeoutMs);
+        const res = await content.request(tab!.id, { type: 'inspect', include, maxLinks: action.maxLinks ?? 100, maxTextLength: action.maxTextLength ?? 6_000, ...(action.mainOnly && { mainOnly: true }) }, timeoutMs);
         return { verification: NOT_APPLICABLE, result: res };
       }
       case 'waitFor': {
@@ -360,11 +360,13 @@ export class BrowserController {
       case 'select':
       case 'check': {
         // Act on exactly the element that was resolved (and possibly approved).
-        const pinned = target && 'target' in action && action.target ? { ...action, target: { ref: splitRef(target.ref).local } } : action;
+        // noRebind: policy and approval judged this element; a re-rendered copy of it is not acted on without them (#144).
+        const pinned = target && 'target' in action && action.target ? { ...action, target: { ref: splitRef(target.ref).local, noRebind: true } } : action;
         await tabs.setWorkingTab(tab!.id);
         try {
           const res = await content.request(tab!.id, { type: 'perform', action: pinned, timeoutMs }, timeoutMs, frame);
-          const done = res.target && frame ? { ...res.target, ref: qualifyRef(frame.frameId, res.target.ref) } : res.target;
+          const local = res.target && target?.reboundFrom && !res.target.reboundFrom ? { ...res.target, reboundFrom: target.reboundFrom } : res.target;
+          const done = local && frame ? { ...local, ref: qualifyRef(frame.frameId, local.ref) } : local;
           return { verification: res.verification, ...(res.result !== undefined && { result: res.result }), ...(done && { target: done }) };
         } catch (err) {
           if (frame && (isChannelClosedError(err) || (err instanceof AgentError && err.code === 'CONTENT_SCRIPT_UNAVAILABLE'))) {

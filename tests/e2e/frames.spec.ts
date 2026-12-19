@@ -69,7 +69,7 @@ test.describe('embedded frames (real extension, real Chromium)', () => {
     await page.frameLocator('#widget').locator('#like').waitFor();
     await expect.poll(() => page.frames().some((f) => f.url().endsWith('?v=2'))).toBe(true);
     const stale = await exec({ type: 'click', tabId, target: { ref: ref('Like') } }, 'agent');
-    expect(stale).toMatchObject({ success: false, error: { code: 'STALE_REF', message: expect.stringMatching(/changed since the snapshot/) } });
+    expect(stale).toMatchObject({ success: false, error: { code: 'STALE_REF', message: expect.stringMatching(/changed since it was read/) } });
     await expect(page.frameLocator('#widget').locator('#likes')).toHaveText('');
   });
 

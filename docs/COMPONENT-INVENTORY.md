@@ -45,6 +45,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `scripts/build-info.mjs` | COMPLETE | 1 | 49 | 1 | - | Build identity (version, commit, -dirty, reproducible date from SOURCE_DATE_EPOCH or commit time) injected by vite.shared.ts; build-info.test.tsx, build-info-update.spec.ts E2E. | #46, #76 |
 | `scripts/check-docs.mjs` | COMPLETE | 1 | 347 | 1 | 13 | CI step check:docs; links, anchors, Mermaid structure (#2), schemas, certification status; check-docs.test.ts. | no open issue |
 | `scripts/component-inventory.mjs` | COMPLETE | 1 | 318 | 1 | 12 | CI step check:inventory (#2); component-inventory.test.ts. | no open issue |
+| `scripts/dev.mjs` | COMPLETE | 1 | 22 | 0 | - | npm run dev (#144): builds the extension and the content script into dist/, then watches both; no test (thin wrapper over the Vite build API). | no open issue |
 | `scripts/generate-icons.mjs` | COMPLETE | 1 | 22 | 0 | - | One-off icon generator; output committed under extension/public. No test (deterministic asset script). | no open issue |
 | `scripts/license-texts` | COMPLETE | 18 | 22 | 0 | - | License texts shipped with the package; check:sbom verifies the inventory. | no open issue |
 | `scripts/live` | COMPLETE | 2 | 262 | 2 | - | Offline smoke preflight for the owner-run live matrix (#5): env presence only, Node/.nvmrc, clean tree at candidate SHA, evidence folder outside the repo or git-ignored, case and spend plan; smoke-preflight.test.ts. No live call. | #5 |

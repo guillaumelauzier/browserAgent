@@ -65,6 +65,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Provider compatibility](PROVIDER-COMPATIBILITY.md) | All | Not certified; machine-checked fixture matrix | Repository owner |
 | [Local models (Ollama, Qwen3)](LOCAL-MODELS.md) | Owner, users, developers | Implemented (synthetic servers); install and troubleshooting; not live-certified | Repository owner |
 | [Local recovery validation](LOCAL-RECOVERY-VALIDATION.md) | Owner | Owner checklist and results template (#134); NOT EXECUTED | Repository owner |
+| [Live retest of #144](LIVE-TESTING-144.md) | Owner | Instructions; live results pending the owner's retest | Repository owner |
 | [Research protocol schemas](schemas/README.md) | Developers | Implemented contract and validator (v1); not yet used by the engine | Repository owner |
 | [Research quality and provenance](RESEARCH-QUALITY.md) | Developers, researchers | Implemented pure functions; not yet wired into reports | Repository owner |
 | [M6 report](MILESTONE-6-REPORT.md), [M7 report](MILESTONE-7-REPORT.md) | Reviewers | Historical | Repository owner |

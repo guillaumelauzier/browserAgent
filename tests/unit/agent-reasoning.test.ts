@@ -98,12 +98,12 @@ describe('ErrorRecoveryManager', () => {
   it('sends targeting problems back to the model and permission/approval problems to the user', () => {
     expect(r.decide(fail(click, 'STALE_REF'), s())).toMatchObject({ kind: 'reselect' });
     expect(r.decide(fail(click, 'AMBIGUOUS_TARGET'), s())).toMatchObject({ kind: 'reselect' });
-    expect(r.decide(fail(click, 'PERMISSION_REQUIRED', false, { url: 'https://a.test' }), s())).toMatchObject({ kind: 'ask_user', question: expect.stringContaining('https://a.test') });
+    expect(r.decide(fail(click, 'PERMISSION_REQUIRED', false, { url: 'https://a.test' }), s())).toMatchObject({ kind: 'ask_user', question: expect.stringMatching(/access to a\.test\./) });
     expect(r.decide(fail(click, 'APPROVAL_REJECTED'), s())).toMatchObject({ kind: 'ask_user' });
   });
 
   it('escalates repeated failures and warns about unobserved side effects', () => {
-    expect(r.decide(fail(click, 'STALE_REF'), s(1, 4))).toMatchObject({ kind: 'ask_user' });
+    expect(r.decide(fail(click, 'TARGET_NOT_FOUND'), s(1, 4))).toMatchObject({ kind: 'ask_user' });
     expect(r.decide(ok(click, 'no_observable_change'), s())).toMatchObject({ kind: 'reselect', note: expect.stringContaining('Do NOT blindly repeat') });
     expect(r.decide(ok(nav, 'no_observable_change'), s())).toBeNull();
     expect(r.decide(ok(click), s())).toBeNull();

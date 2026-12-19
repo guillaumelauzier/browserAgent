@@ -176,6 +176,37 @@ interface ElementTarget {
 }
 ```
 
+#### Ref lifecycle (#144)
+
+A ref is issued by the content script of one document and records what it
+named: role, accessible name, tag, link address, input type, placeholder,
+sensitivity, where it sits (ancestor tags and roles, its form, the dialog or
+landmark around it), the snapshot generation (`PageSnapshot.generation`) and
+the page address. The page address ignores an in-page anchor (`#section`)
+but keeps a hash route (`#/inbox/2`). `ElementLocator` resolves a ref only
+through that record:
+
+| The ref's element now | Result |
+| --- | --- |
+| the same node, attached, still the same control (a name that differs only in numbers, or a field's rotating placeholder, is the same) | that element |
+| detached, or the node now shows another control, on the same page | the one visible control with the same record that appeared since the page was last read (`ResolvedElement.reboundFrom` names the old ref); otherwise `STALE_REF` (`details.reason`: `detached` or `changed`) |
+| issued before the page address changed (single-page navigation, hash route) | `STALE_REF` (`navigated`), even if the element is still attached |
+| issued by another document or content-script instance | `STALE_REF` (`unknown`) |
+
+Re-binding never picks a control the model was already shown under its own
+ref (another row's "Delete"), never guesses between several matches, and
+never re-binds a control without a name or address. It happens only when the
+controller resolves the target, before policy and approval judge it: the
+controller then pins the resolved ref with `noRebind`, so the element that is
+acted on, and the one approval revalidation checks, is exactly the one that
+was judged.
+
+After `STALE_REF` nothing happened: the agent reads the page again and the
+model chooses again, at most `maxStaleRefreshesPerStep` (3) times per step,
+without counting a replan; then the user is asked to let the page settle, in
+words without element references. Read-only tasks read the whole page with
+`extract_text`; a ref is used only to reach text inside an embedded frame.
+
 ### 5.3 Results
 
 Every action returns an `ActionResult` — never throws across a context boundary:

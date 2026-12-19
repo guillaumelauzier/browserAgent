@@ -65,3 +65,11 @@ export function buildSummary(b: BuildInfo = buildInfo, manifestVersion: string |
   const v = manifestVersion && manifestVersion !== b.version ? `${manifestVersion} (bundle ${b.version})` : (manifestVersion ?? b.version);
   return `${v} (${shortCommit(b)}, ${b.buildDate})`;
 }
+
+/** The running build, as recorded on tasks (`TaskRecord.build`) and in content-script pings (#144). */
+export const BUILD_INFO: BuildInfo = buildInfo;
+
+/** "Build 0.1.0 · abc1234" (with "-dirty" when built from uncommitted changes). */
+export function buildLabel(b: BuildInfo = buildInfo): string {
+  return `Build ${b.version} · ${shortCommit(b)}`;
+}

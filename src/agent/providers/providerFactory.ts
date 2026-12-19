@@ -4,13 +4,14 @@ import type { ProviderStore } from './ProviderStore';
 import type { ModelProvider, ModelProviderConfig } from '../types';
 import { detectLocalProvider, probeProvider, type ProbeFetch, type ProviderProbe } from './localProviders';
 import { localOnlyRefusal } from './ProviderHealth';
+import { withRequestPolicy } from './requestPolicy';
 
 /**
  * Builds a provider from stored settings, or fails with PROVIDER_NOT_CONFIGURED.
  * There is exactly one provider: a failure is reported, never answered by
  * another (cloud) provider. With local-only on, a non-local base URL is refused.
  */
-export async function createProvider(store: Pick<ProviderStore, 'getConfig' | 'getCredential'>, opts: { extensionOrigin?: string } = {}): Promise<ModelProvider> {
+export async function createProvider(store: Pick<ProviderStore, 'getConfig' | 'getCredential'>, opts: { extensionOrigin?: string; maxRetries?: number } = {}): Promise<ModelProvider> {
   const [config, key] = await Promise.all([store.getConfig(), store.getCredential()]);
   if (!config.baseUrl || !config.model) {
     throw new AgentError('PROVIDER_NOT_CONFIGURED', 'Configure a model provider (base URL and model) in Settings → Model provider.');
@@ -18,7 +19,8 @@ export async function createProvider(store: Pick<ProviderStore, 'getConfig' | 'g
   const local = detectLocalProvider(config.baseUrl);
   if (config.localOnly && !local) throw new AgentError('PROVIDER_NOT_CONFIGURED', localOnlyRefusal(config.baseUrl));
   // Local servers (Ollama, llama.cpp) keep generating after a timeout: never resend a timed-out request to them.
-  return new OpenAICompatibleProvider(config, key, undefined, 2, !local, opts.extensionOrigin);
+  // Each request gets the limits and reasoning of its phase (#144).
+  return withRequestPolicy(new OpenAICompatibleProvider(config, key, undefined, opts.maxRetries ?? 2, !local, opts.extensionOrigin), config);
 }
 
 export interface ProviderTestResult {

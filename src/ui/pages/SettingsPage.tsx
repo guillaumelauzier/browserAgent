@@ -9,6 +9,7 @@ import { ResearchSessions } from '../components/ResearchSessions';
 import { MemorySettings } from '../components/MemorySettings';
 import { DiagnosticsLink } from '../components/diagnostics/DiagnosticsLink';
 import { BuildInfoCard } from '../components/BuildInfoCard';
+import { DiagnosticsSettings } from '../components/DiagnosticsSettings';
 
 const MODES: { id: ExecutionMode; title: string; desc: string }[] = [
   { id: 'assisted', title: 'Assisted', desc: 'The agent proposes every action and waits for your approval.' },
@@ -124,6 +125,7 @@ export function SettingsPage() {
       </Card>
 
       <ProviderSettings />
+      <DiagnosticsSettings />
 
       <MemorySettings />
 
@@ -161,6 +163,16 @@ export function SettingsPage() {
               defaultValue={settings.agent.maxModelCallsPerTask}
               onBlur={(e) => void updateSettings({ agent: { maxModelCallsPerTask: Number(e.target.value) } })}
               aria-label="Max model calls per task"
+            />
+          </Field>
+          <Field label="Browser action timeout (seconds)" hint="How long one page action (read, click, type) may take before it fails. Separate from the model timeouts.">
+            <Input
+              type="number"
+              min={1}
+              max={120}
+              defaultValue={Math.round(settings.defaultActionTimeoutMs / 1000)}
+              onBlur={(e) => void updateSettings({ defaultActionTimeoutMs: Math.round(Number(e.target.value) * 1000) })}
+              aria-label="Browser action timeout"
             />
           </Field>
           <Field label="Max open tabs per task" hint="Tabs the agent opened and has not closed.">

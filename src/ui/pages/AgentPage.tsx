@@ -12,6 +12,8 @@ import { TaskLog } from '../components/agent/TaskLog';
 import { DelegationPanel } from '../components/agent/DelegationTree';
 import { MemoryProjectPicker } from '../components/MemoryRecordForms';
 import { STATUS_LABEL, STATUS_TONE, isTerminal } from '../components/agent/status';
+import { TaskBuildNotice, TaskLastFailure, TaskReportView } from '../components/agent/TaskIntegrity';
+import { buildLabel } from '../../shared/buildInfo';
 
 const EXAMPLES = ['Search this site for "pricing" and summarise what you find', 'Fill in the contact form with my name, then stop before sending', 'Open the first three results and note their titles'];
 
@@ -95,6 +97,9 @@ function TaskCard({ task, onError }: { task: TaskRecord; onError: (m: string) =>
           {task.stats.failed > 0 && <span>{task.stats.failed} failed</span>}
           <span>{task.stats.modelCalls} model calls</span>
         </div>
+        <TaskLastFailure task={task} />
+        <TaskBuildNotice task={task} />
+        <TaskReportView task={task} />
         {task.stage && !done && <TaskStageLine stage={task.stage} />}
         {task.metrics && <TaskMetricsLine metrics={task.metrics} />}
         {task.error && <div className="result-error small">{task.error}</div>}
@@ -159,6 +164,7 @@ export function AgentPage() {
       <div className="page">
         {error && <div className="banner banner-danger" role="alert">{error}</div>}
         <TaskCard task={task} onError={setError} />
+        <BuildLine />
       </div>
     );
   }
@@ -244,6 +250,16 @@ export function AgentPage() {
         </Card>
       )}
       {tasks.length === 0 && !needsProvider && !needsConsent && <Empty title="No tasks yet">Tasks you run appear here and in History.</Empty>}
+      <BuildLine />
+    </div>
+  );
+}
+
+/** Which build the panel runs (#144): compare with the commit you built. */
+export function BuildLine() {
+  return (
+    <div className="muted small" data-testid="build-id" title="Settings → Diagnostics runs a browser self-test">
+      {buildLabel()}
     </div>
   );
 }
