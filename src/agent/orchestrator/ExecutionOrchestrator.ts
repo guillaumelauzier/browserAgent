@@ -24,7 +24,7 @@ import { resolveVisualTarget, type VisualResolution } from '../../vision/visualT
 import type { OcrLocation } from '../../vision/OcrLocator';
 import { checkEndpoint } from '../../security/credentials';
 import type { TaskRepository } from './TaskRepository';
-import type { TaskMemoryPort } from '../context/taskMemory';
+import { memoryProjectChoice, type TaskMemoryPort } from '../context/taskMemory';
 import { checkAllowedDomains, checkRunBudget, checkTabAccess, checkWorkflowLimits, PAGE_LOAD_ACTIONS, recordTabResult, tabHolder, visibleTabs } from './taskGuards';
 import { recordAction } from './actionRecord';
 import { DelegationStorageError, classifyHelperError, reportedFailure, type DelegationService } from '../multi/DelegationService';
@@ -173,7 +173,7 @@ export class ExecutionOrchestrator {
   /* Public API                                                     */
   /* ------------------------------------------------------------ */
 
-  async start(input: { instruction: string; tabId?: number }): Promise<TaskRecord> {
+  async start(input: { instruction: string; tabId?: number; memoryProjectId?: string }): Promise<TaskRecord> {
     const instruction = input.instruction.trim();
     if (!instruction) throw new AgentError('INVALID_ACTION', 'Instruction is empty.');
     if (instruction.length > 8_000) throw new AgentError('INVALID_ACTION', 'Instruction is too long (max 8000 characters).');
@@ -187,6 +187,7 @@ export class ExecutionOrchestrator {
     const busy = this.d.browserBusy?.();
     if (busy) throw new AgentError('INVALID_STATE', busy);
     if (input.tabId !== undefined) await this.assertTabFree(input.tabId);
+    const memoryProjectId = memoryProjectChoice(input.memoryProjectId);
     const t = this.now();
     const task: TaskRecord = {
       id: newId('task_'),
@@ -204,6 +205,8 @@ export class ExecutionOrchestrator {
       task.tabId = input.tabId;
       task.ownedTabs = [input.tabId];
     }
+    // #135: an explicit memory project replaces the site of the first page (used only while memory is enabled).
+    if (memoryProjectId) task.memoryProjectId = memoryProjectId;
     // M10 gate 4: with delegation on, a new task is a coordinator (ADR-014 D1).
     if (settings.agent.delegation?.enabled === true && this.d.delegation) task.delegation = { treeId: task.id, role: 'coordinator' };
     await this.save(task);

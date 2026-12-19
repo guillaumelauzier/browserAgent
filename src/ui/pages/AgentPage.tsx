@@ -10,6 +10,7 @@ import { PendingPanel } from '../components/agent/PendingPanel';
 import { PlanView, topLevelProgress } from '../components/agent/PlanView';
 import { TaskLog } from '../components/agent/TaskLog';
 import { DelegationPanel } from '../components/agent/DelegationTree';
+import { MemoryProjectPicker } from '../components/MemoryRecordForms';
 import { STATUS_LABEL, STATUS_TONE, isTerminal } from '../components/agent/status';
 
 const EXAMPLES = ['Search this site for "pricing" and summarise what you find', 'Fill in the contact form with my name, then stop before sending', 'Open the first three results and note their titles'];
@@ -132,6 +133,8 @@ export function AgentPage() {
   const [instruction, setInstruction] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
+  // #135: '' keeps the default memory project (site of the first page).
+  const [memoryProject, setMemoryProject] = useState('');
 
   // The task being shown stays on screen after it finishes, until "New task".
   const task = selectedTaskId ? tasks.find((t) => t.id === selectedTaskId) : undefined;
@@ -140,7 +143,8 @@ export function AgentPage() {
     setError(null);
     setStarting(true);
     try {
-      const t = await request({ type: 'startTask', instruction, tabId: activeTab.tab?.id });
+      const memoryProjectId = settings?.memory.enabled && memoryProject.trim() ? memoryProject.trim() : undefined;
+      const t = await request({ type: 'startTask', instruction, tabId: activeTab.tab?.id, ...(memoryProjectId && { memoryProjectId }) });
       selectTask(t.id);
       setInstruction('');
     } catch (e) {
@@ -208,6 +212,7 @@ export function AgentPage() {
               }
             }}
           />
+          {settings?.memory.enabled && <MemoryProjectPicker value={memoryProject} onChange={setMemoryProject} />}
           <div className="row">
             <span className="muted small truncate">On: {activeTab.tab?.title || activeTab.tab?.url || 'current tab'}</span>
             <span style={{ flex: 1 }} />

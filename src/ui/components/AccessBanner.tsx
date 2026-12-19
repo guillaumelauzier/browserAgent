@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { hostPermissions } from '../../security/permissions/HostPermissionManager';
 import { useBackground } from '../hooks/useBackground';
 import { Button } from './primitives';
 
@@ -49,7 +50,7 @@ function FrameAccessBanner() {
   const [denied, setDenied] = useState<string | null>(null);
   if (!frameAccess.length) return null;
   const ask = async (pattern: string) => {
-    const ok = await chrome.permissions.request({ origins: [pattern] }).catch(() => false);
+    const ok = await hostPermissions().request(pattern).catch(() => false);
     if (ok) frameAccessGranted(pattern);
     setDenied(ok ? null : pattern);
   };

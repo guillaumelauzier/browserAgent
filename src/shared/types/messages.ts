@@ -59,7 +59,8 @@ export type UiRequest =
   | { type: 'getTimeline' }
   /** Permission patterns of embedded frames on the tab that could not be read for lack of access (phase 4.3). */
   | { type: 'getFrameAccess'; tabId: number }
-  | { type: 'startTask'; instruction: string; tabId?: number }
+  /** `memoryProjectId`: explicit memory project for the task (#135); omitted, the site of the first page is used. */
+  | { type: 'startTask'; instruction: string; tabId?: number; memoryProjectId?: string }
   | { type: 'approvePlan'; id: string; approved: boolean }
   | { type: 'pauseTask'; id: string }
   | { type: 'resumeTask'; id: string }
