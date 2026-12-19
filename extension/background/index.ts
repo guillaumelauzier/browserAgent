@@ -10,6 +10,7 @@ import { PointProbe } from '../../src/vision/PointProbe';
 import { FrameAccessTracker } from '../../src/browser/frames/FrameReader';
 import { TabManager } from '../../src/browser/tabs/TabManager';
 import { EventHub } from '../../src/background/EventHub';
+import { isExtensionPageSender } from '../../src/background/portSender';
 import { routeRequest } from '../../src/background/router';
 import { ApprovalManager } from '../../src/security/approval/ApprovalManager';
 import { BrowserSourceReader, chromePageStatus, SourceVerifier } from '../../src/research/SourceVerifier';
@@ -82,6 +83,8 @@ const log = createLogger('background');
 // #44: private configuration lives in local extension storage; content scripts (inside web pages) must not read it.
 void restrictStorageToTrustedContexts({ local: chrome.storage.local, session: chrome.storage.session }).then((results) => {
   for (const r of results) if (!r.restricted && r.area === 'session') log.warn('could not restrict session storage to trusted contexts', { reason: r.reason });
+  // Some Chrome versions refuse this for storage.local; say so (no data, no reason text) instead of failing silently.
+  if (results.some((r) => r.area === 'local' && !r.restricted)) log.warn('could not restrict local storage to trusted contexts');
 });
 
 let dbPromise: Promise<IDBDatabase> | null = null;
@@ -508,6 +511,11 @@ async function sessionTabsAfterPoolSave(registryProjectId: string): Promise<void
 
 chrome.runtime.onConnect.addListener((port) => {
   if (port.name !== EVENT_PORT_NAME) return;
+  // #44: only our own extension pages receive events; a content script (web-page URL) or another extension is disconnected.
+  if (!isExtensionPageSender(port.sender, chrome.runtime.id, chrome.runtime.getURL(''))) {
+    port.disconnect();
+    return;
+  }
   hub.attach(port);
   // Heartbeat messages from the panel keep the worker alive during long actions.
   port.onMessage.addListener(() => undefined);

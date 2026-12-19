@@ -38,17 +38,19 @@ export function ConfirmedExportButton({
   children,
   onExport,
   variant = 'secondary',
+  disabled = false,
   'aria-label': ariaLabel,
 }: {
   children: ReactNode;
   onExport: () => void;
   variant?: 'primary' | 'secondary' | 'ghost' | 'danger';
+  disabled?: boolean;
   'aria-label'?: string;
 }) {
   const [asking, setAsking] = useState(false);
   return (
     <>
-      <Button size="sm" variant={variant} onClick={() => setAsking(true)} disabled={asking} {...(ariaLabel && { 'aria-label': ariaLabel })}>
+      <Button size="sm" variant={variant} onClick={() => setAsking(true)} disabled={disabled || asking} {...(ariaLabel && { 'aria-label': ariaLabel })}>
         {children}
       </Button>
       {asking && (

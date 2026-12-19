@@ -43,7 +43,11 @@ optional permission (M4).
 
 * **Message origin**: the service worker only accepts UI requests from the
   extension's own pages, checked by sender URL. Content scripts run inside
-  web pages, so it never accepts commands from them.
+  web pages, so it never accepts commands from them. The event port
+  (`chrome.runtime.onConnect`) applies the same check
+  (`src/background/portSender.ts`, #44): a sender that is not one of the
+  extension's own pages (a content script, another extension, no URL) is
+  disconnected before it receives any task, loop or CRM event.
 * **Domain rules** (`settings.domainPolicy`): blocklist always wins; optional
   allowlist mode restricts the agent to listed domains. Wildcards
   (`*.example.com`) supported. Checked before navigation and before every
