@@ -1,0 +1,68 @@
+{
+  "kind": "project-roster",
+  "schemaVersion": 1,
+  "projectId": "proj-synthetic-002",
+  "revision": 3,
+  "coordinator": {
+    "generation": 2,
+    "provider": "chatgpt"
+  },
+  "agents": [
+    {
+      "agentId": "agent-pplx-01",
+      "provider": "perplexity",
+      "enabled": true,
+      "required": true,
+      "conversationRef": "perplexity#00000001"
+    },
+    {
+      "agentId": "agent-pplx-02",
+      "provider": "perplexity",
+      "enabled": true,
+      "required": true,
+      "conversationRef": "perplexity#00000002"
+    },
+    {
+      "agentId": "agent-pplx-03",
+      "provider": "perplexity",
+      "enabled": true,
+      "required": false,
+      "conversationRef": "perplexity#00000003"
+    },
+    {
+      "agentId": "agent-pplx-04",
+      "provider": "perplexity",
+      "enabled": true,
+      "required": false,
+      "conversationRef": "perplexity#00000004"
+    },
+    {
+      "agentId": "agent-gem-01",
+      "provider": "gemini",
+      "enabled": true,
+      "required": true,
+      "conversationRef": "gemini#000000a1"
+    },
+    {
+      "agentId": "agent-gem-02",
+      "provider": "gemini",
+      "enabled": true,
+      "required": true,
+      "conversationRef": "gemini#000000a2"
+    },
+    {
+      "agentId": "agent-gem-03",
+      "provider": "gemini",
+      "enabled": true,
+      "required": false,
+      "conversationRef": "gemini#000000a3"
+    },
+    {
+      "agentId": "agent-gem-04",
+      "provider": "gemini",
+      "enabled": false,
+      "required": false,
+      "conversationRef": "gemini#000000a4"
+    }
+  ]
+}

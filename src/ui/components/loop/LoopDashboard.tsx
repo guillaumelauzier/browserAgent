@@ -8,6 +8,7 @@ import { useBackground } from '../../hooks/useBackground';
 import { Badge, Button, Card, Input, type Tone } from '../primitives';
 import { PROJECT_LABEL, PROJECT_TONE, errText } from '../research/labels';
 import { OpsPanel } from './OpsPanel';
+import { SessionTabsPanel } from './SessionTabsPanel';
 
 const E2E = import.meta.env.MODE === 'e2e';
 
@@ -245,6 +246,8 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
       )}
 
       <OpsPanel id={id} ops={view.ops} status={p.status} busy={busy} act={act} />
+
+      <SessionTabsPanel projectId={id} status={p.status} refreshKey={loopRev} act={act} />
 
       <Card title="ChatGPT coordinator">
         <div className="stack small">

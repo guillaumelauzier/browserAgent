@@ -1,0 +1,54 @@
+{
+  "description": "Two independent sources are required; one is cited, and another reference does not resolve. The claim is explicitly unresolved, not supported.",
+  "policy": {
+    "now": 1800000000000,
+    "maxSourceAgeDays": 365,
+    "minIndependentSources": 2
+  },
+  "delivery": "verified",
+  "evidence": [
+    {
+      "sourceUrl": "https://a.example.com/widgets",
+      "quote": "Prices rose 5%.",
+      "publishedAt": 1799568000000
+    },
+    {
+      "sourceUrl": "https://a.example.com/widgets?utm_campaign=x",
+      "quote": "Prices rose 5%.",
+      "publishedAt": 1799568000000
+    }
+  ],
+  "claims": [
+    {
+      "id": "c1",
+      "text": "Widget prices rose 5%.",
+      "evidenceRefs": [
+        {
+          "ref": 0,
+          "stance": "supports"
+        },
+        {
+          "ref": 1,
+          "stance": "supports"
+        },
+        {
+          "missing": "ev1-ffffffffffffffff",
+          "stance": "supports"
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "evidenceCount": 1,
+    "duplicates": [
+      "canonical_url"
+    ],
+    "claims": {
+      "c1": "unresolved"
+    },
+    "accuracy": "has_unresolved",
+    "unresolved": [
+      "c1"
+    ]
+  }
+}

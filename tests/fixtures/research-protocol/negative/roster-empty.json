@@ -1,0 +1,17 @@
+{
+  "description": "A roster has at least one agent.",
+  "expectError": "must have 1 to 256 agents",
+  "document": {
+    "kind": "project-roster",
+    "schemaVersion": 1,
+    "projectId": "proj-synthetic-001",
+    "revision": 1,
+    "coordinator": {
+      "generation": 1,
+      "provider": "chatgpt",
+      "conversationRef": "chatgpt#0a1b2c3d"
+    },
+    "agents": [],
+    "driveFolderId": "1SyntheticFolderAbCdEf"
+  }
+}

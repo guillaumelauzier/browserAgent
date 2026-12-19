@@ -7,6 +7,7 @@ const PRESETS = [
   { label: 'OpenAI', baseUrl: 'https://api.openai.com/v1' },
   { label: 'OpenRouter', baseUrl: 'https://openrouter.ai/api/v1' },
   { label: 'Ollama (local)', baseUrl: 'http://localhost:11434/v1' },
+  { label: 'llama.cpp server (local)', baseUrl: 'http://localhost:8080/v1' },
   { label: 'LM Studio (local)', baseUrl: 'http://localhost:1234/v1' },
 ];
 
@@ -67,7 +68,13 @@ export function ProviderSettings() {
     setBusy(true);
     try {
       const r = await request({ type: 'testProvider' });
-      setStatus({ tone: 'ok', text: `Connected in ${r.latencyMs} ms.` });
+      const p = r.probe;
+      if (p && (!p.reachable || p.modelAvailable === false)) {
+        setStatus({ tone: 'error', text: p.problems.join(' ') });
+        return;
+      }
+      const facts = p ? [p.supportsTools === true ? 'tool calling supported' : p.supportsTools === false ? 'NO tool calling' : 'tool support unknown', ...(p.contextLength ? [`context ${p.contextLength} tokens`] : [])] : [];
+      setStatus({ tone: p?.problems.length ? 'error' : 'ok', text: `Connected in ${r.latencyMs} ms.${facts.length ? ` ${facts.join(', ')}.` : ''}${p?.problems.length ? ` ${p.problems.join(' ')}` : ''}` });
     } catch (e) {
       setStatus({ tone: 'error', text: e instanceof Error ? e.message : String(e) });
     } finally {

@@ -1,0 +1,34 @@
+{
+  "description": "Character counts only come from a content check.",
+  "expectError": "is only allowed when content is \"checked\"",
+  "document": {
+    "kind": "receipt",
+    "schemaVersion": 1,
+    "projectId": "proj-synthetic-001",
+    "assignmentId": "asg-0001",
+    "agentId": "perplexity",
+    "researchId": "SYN-001",
+    "round": 1,
+    "reported": {
+      "status": "published",
+      "documentTitle": "SYN-001-Perplexity-Research",
+      "driveUrl": "https://docs.google.com/document/d/1SyntheticDocAbCdEf00/edit",
+      "fileId": "1SyntheticDocAbCdEf00"
+    },
+    "verification": {
+      "status": "verified",
+      "checkedAt": 1800000000000,
+      "method": "drive_api",
+      "content": "metadata_only",
+      "fileId": "1SyntheticDocAbCdEf00",
+      "modifiedTime": "2027-01-15T08:00:00.000Z",
+      "contentChars": 1200
+    },
+    "evidenceIds": [
+      "ev1-0123456789abcdef"
+    ],
+    "limitations": [
+      "Delivery verified; accuracy not assessed."
+    ]
+  }
+}

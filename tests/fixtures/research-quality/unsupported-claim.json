@@ -1,0 +1,41 @@
+{
+  "description": "One claim cites nothing; another is only contradicted.",
+  "policy": {
+    "now": 1800000000000,
+    "maxSourceAgeDays": 365
+  },
+  "delivery": "verified",
+  "evidence": [
+    {
+      "sourceUrl": "https://data.example.org/widgets/2026",
+      "quote": "Output fell 3% in 2026.",
+      "publishedAt": 1799136000000
+    }
+  ],
+  "claims": [
+    {
+      "id": "c1",
+      "text": "Widgets are the most popular product category.",
+      "evidenceRefs": []
+    },
+    {
+      "id": "c2",
+      "text": "Widget output rose in 2026.",
+      "evidenceRefs": [
+        {
+          "ref": 0,
+          "stance": "contradicts"
+        }
+      ]
+    }
+  ],
+  "expect": {
+    "evidenceCount": 1,
+    "duplicates": [],
+    "claims": {
+      "c1": "unsupported",
+      "c2": "unsupported"
+    },
+    "accuracy": "has_issues"
+  }
+}

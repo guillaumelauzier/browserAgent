@@ -212,6 +212,71 @@ continuation until the mode is set. *Emergency stop* (`loopEmergencyStop`)
 stops every unfinished loop. Nothing more is sent; work already running on
 the platforms continues there.
 
+### Session tabs (#66, `SessionTabPlan.ts`, `sessionTabs.ts`, `SessionTabsPanel.tsx`)
+
+*Session tabs* opens each configured conversation in its own browser tab.
+Opening a tab only navigates. It never types, sends a prompt, records a chat
+turn, takes a dispatch slot or starts the loop. The only page read is a
+check for a sign-in page or CAPTCHA.
+
+* **Planner** (`planOpenSessions`, pure): opens one session, all enabled
+  sessions of a project, or all enabled projects. It takes any number of
+  sessions per provider, with roles (coordinator or researcher). It reuses
+  the identity checks in `identity.ts`: HTTPS, a known provider host, an
+  existing conversation and the right provider. Where the URL carries the
+  account (Gemini `/u/N/`), it checks that too. If any session in scope is
+  invalid, uses the wrong account, is a duplicate, shares a conversation
+  with another active project, or matches several open tabs, the planner
+  refuses the whole batch. Disabled sessions and archived or finished
+  projects are skipped, except when the owner explicitly asks for one
+  session. An existing tab on the exact conversation is reused (and focused
+  for a single open when background opening is off). *Force new tab* works
+  only for an owner request. Automatic opening never adds a second tab on a
+  conversation. Batches of more than 6 new tabs need the owner to confirm the
+  preview, and the hard cap is 30. Automatic triggers (save, restore) cannot
+  confirm a batch.
+* **Executor** (`SessionTabService`): it opens tabs through `TabManager` in
+  the background, without making them the agent's working tab, and checks
+  the domain policy again before each tab. A tab that lands elsewhere,
+  shows a sign-in page or CAPTCHA, or later leaves its conversation is
+  marked *needs attention*. Such a session is paused for opening and is not
+  reopened automatically. Closing affects only tabs the extension opened
+  that still show their conversation. Tabs the user opened, and unrelated
+  tabs, are never closed.
+* **Associations** (`chrome.storage.local`, key `loop.sessionTabs`, local
+  only) map project and session to a tab. They store a non-reversible
+  conversation reference, not the URL. A closed tab marks the session
+  *missing*. After a restart, tabs Chrome restored are adopted by URL.
+  Missing tabs are reopened only with *Restore missing tabs*. When a
+  session's conversation changes (an edited link, or accepting the
+  coordinator's proposed configuration), the association moves to the new
+  conversation and the old tab is left open.
+* **Grouping** uses `chrome.tabs.group`, which needs no extra permission.
+  Groups have no title, because a title needs the `tabGroups` permission,
+  which the manifest does not request. No manifest permission was added.
+* **Preferences** are stored locally, set by the owner under *Session tabs →
+  Tab preferences*, and default to the conservative values:
+  `autoOpenOnSave: false`, `reuseExistingTabs: true`, `groupByProject:
+  false`, `restoreMissingTabs: false`, `openInBackground: true` and
+  `startAuthorizedResearch: false`. A project's own *Open configured
+  conversations on save* choice overrides `autoOpenOnSave`.
+  `startAuthorizedResearch` only shows a *Start authorized research* button.
+  The button appears once every gate in `authorizedStartGate` passes: the
+  project is initialised, the proposed configuration is accepted, the loop
+  is draft or paused with nothing blocked, a round budget is set (one wave
+  or a continuous limit), and every enabled session's tab is open on its
+  conversation. The owner still clicks the button, and the engine checks
+  everything again.
+* **Requests**: the UI calls `loopTabs*` messages. Only the extension's own
+  pages are accepted, never web pages, and previews returned to the UI
+  contain no URLs.
+
+The loop engine still drives a fixed roster (one coordinator, one
+Perplexity, one Gemini). `loopSessionTabProjects` maps that roster into the
+generic session list, so the tab layer is ready for larger rosters. Opening
+tabs for more than one researcher per provider in the real dashboard needs
+the variable roster (#28/#29).
+
 ## Phases and tests
 
 | Phase | Content | Tests |

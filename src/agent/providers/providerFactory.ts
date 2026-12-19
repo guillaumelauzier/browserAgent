@@ -1,7 +1,8 @@
 import { AgentError } from '../../shared/types/results';
 import { OpenAICompatibleProvider } from './OpenAICompatibleProvider';
 import type { ProviderStore } from './ProviderStore';
-import type { ModelProvider } from '../types';
+import type { ModelProvider, ModelProviderConfig } from '../types';
+import { detectLocalProvider, probeProvider, type ProbeFetch, type ProviderProbe } from './localProviders';
 
 /** Builds a provider from stored settings, or fails with PROVIDER_NOT_CONFIGURED. */
 export async function createProvider(store: ProviderStore): Promise<ModelProvider> {
@@ -9,13 +10,30 @@ export async function createProvider(store: ProviderStore): Promise<ModelProvide
   if (!config.baseUrl || !config.model) {
     throw new AgentError('PROVIDER_NOT_CONFIGURED', 'Configure a model provider (base URL and model) in Settings → Model provider.');
   }
-  return new OpenAICompatibleProvider(config, key);
+  // Local servers (Ollama, llama.cpp) keep generating after a timeout: never resend a timed-out request to them.
+  return new OpenAICompatibleProvider(config, key, undefined, 2, !detectLocalProvider(config.baseUrl));
 }
 
-/** Round-trip check used by the Settings "Test connection" button. */
-export async function testProvider(provider: ModelProvider): Promise<{ latencyMs: number; reply: string }> {
+export interface ProviderTestResult {
+  latencyMs: number;
+  reply: string;
+  /** Local servers only: what the server reports about itself. */
+  probe?: ProviderProbe;
+}
+
+/**
+ * Round-trip check used by the Settings "Test connection" button. With a config,
+ * a local server is probed first; if it is unreachable or lacks the model, no
+ * chat request is sent.
+ */
+export async function testProvider(provider: ModelProvider, config?: Pick<ModelProviderConfig, 'baseUrl' | 'model'>, fetchFn?: ProbeFetch): Promise<ProviderTestResult> {
+  let probe: ProviderProbe | undefined;
+  if (config && detectLocalProvider(config.baseUrl)) {
+    probe = await probeProvider(config, fetchFn);
+    if (!probe.reachable || probe.modelAvailable === false) return { latencyMs: 0, reply: '(not sent)', probe };
+  }
   const t = Date.now();
   const res = await provider.complete({ messages: [{ role: 'user', content: 'Reply with the single word OK.' }], maxTokens: 10 });
   const c = res.message.content;
-  return { latencyMs: Date.now() - t, reply: (typeof c === 'string' ? c : '').trim().slice(0, 100) || '(empty reply)' };
+  return { latencyMs: Date.now() - t, reply: (typeof c === 'string' ? c : '').trim().slice(0, 100) || '(empty reply)', ...(probe && { probe }) };
 }

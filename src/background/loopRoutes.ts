@@ -1,10 +1,37 @@
 import { SCOPES, type GoogleAuth } from '../integrations/google-sheets/GoogleAuth';
 import type { ResearchLoopEngine } from '../research/loop/ResearchLoopEngine';
-import type { LoopDriveStatus, UiRequest, UiResponseMap } from '../shared/types/messages';
+import { authorizedStartGate, loopSessionTabProjects, sessionTabRows, type SessionTabService } from '../research/loop/sessionTabs';
+import type { OpenSessionsPlan, SessionTabScope } from '../research/loop/SessionTabPlan';
+import { AgentError } from '../shared/types/results';
+import type { LoopDriveStatus, SessionTabPreview, UiRequest, UiResponseMap } from '../shared/types/messages';
 
 export interface LoopDeps {
   engine: ResearchLoopEngine;
   google: Pick<GoogleAuth, 'status' | 'getToken'>;
+  /** Session tabs (#66). Requests reach it only from the extension's own pages (see the background message listener). */
+  sessionTabs?: SessionTabService;
+}
+
+const ID = /^[\w:.-]{1,200}$/;
+
+/** Requests come from extension pages only, but the scope is still checked before it is used. */
+function scopeOf(raw: unknown): SessionTabScope {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const id = (v: unknown) => (typeof v === 'string' && ID.test(v) ? v : undefined);
+  if (r.kind === 'all') return { kind: 'all' };
+  const projectId = id(r.projectId);
+  if (r.kind === 'project' && projectId) return { kind: 'project', projectId };
+  const sessionId = id(r.sessionId);
+  if (r.kind === 'session' && projectId && sessionId) return { kind: 'session', projectId, sessionId };
+  throw new AgentError('INVALID_ACTION', 'Unknown session tab scope.');
+}
+
+/** The UI never receives the plan's URLs. */
+const viewOf = ({ actions: _actions, ...rest }: OpenSessionsPlan): SessionTabPreview => rest;
+
+function tabsOf(d: LoopDeps): SessionTabService {
+  if (!d.sessionTabs) throw new AgentError('INVALID_STATE', 'Session tabs are not available.');
+  return d.sessionTabs;
 }
 
 type LoopRequest = Extract<UiRequest, { type: `loop${string}` }>;
@@ -60,6 +87,28 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
       return e.command(req.command);
     case 'loopEmergencyStop':
       return e.emergencyStopAll();
+    case 'loopTabsPrefs':
+      return tabsOf(d).preferences();
+    case 'loopTabsSetPrefs':
+      return tabsOf(d).setPreferences(req.prefs);
+    case 'loopTabsPreview':
+      return viewOf(await tabsOf(d).preview(scopeOf(req.scope), { forceNewTab: req.forceNewTab === true, includeDisabled: req.includeDisabled === true }));
+    case 'loopTabsOpen': {
+      const r = await tabsOf(d).open(scopeOf(req.scope), { trigger: 'user', forceNewTab: req.forceNewTab === true, includeDisabled: req.includeDisabled === true, confirmed: req.confirmed === true });
+      return { ...r, plan: viewOf(r.plan) };
+    }
+    case 'loopTabsClose': {
+      const scope = scopeOf(req.sessionId === undefined ? { kind: 'project', projectId: req.projectId } : { kind: 'session', projectId: req.projectId, sessionId: req.sessionId });
+      if (scope.kind === 'all') throw new AgentError('INVALID_ACTION', 'Close one project at a time.');
+      return tabsOf(d).close(scope.projectId, scope.kind === 'session' ? scope.sessionId : undefined);
+    }
+    case 'loopTabsStatus': {
+      const t = tabsOf(d);
+      const project = (await e.view(req.projectId)).project;
+      const [tabs, prefs] = await Promise.all([t.status(project.id), t.preferences()]);
+      const [mapped] = loopSessionTabProjects([project]);
+      return { rows: mapped ? sessionTabRows(mapped, tabs) : [], prefs, gate: authorizedStartGate(project, prefs, tabs) };
+    }
     case 'loopDriveStatus':
       return driveStatus(d);
     case 'loopDriveConnect':
