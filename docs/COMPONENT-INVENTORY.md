@@ -42,6 +42,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `extension/sidepanel` | COMPLETE | 2 | 22 | 0 | - | Side panel HTML/React entry; loaded by every E2E spec. | no open issue |
 | `scripts/admin` | COMPLETE | 3 | 350 | 1 | - | Owner-run repository hardening (#46): repo-security.sh (dry run by default, --apply with per-change confirmation, --verify) and the request plan; repo-security-plan.test.ts with a stub gh. Not applied: settings change only when the owner runs --apply. | #46 |
 | `scripts/audit-repo-security.mjs` | COMPLETE | 1 | 45 | 0 | - | Read-only GET audit (#46); guard and classification unit-tested via repo-security-audit.test.ts; re-run 2026-12-19, see REPOSITORY-SECURITY-SETTINGS.md. | no open issue |
+| `scripts/build-info.mjs` | COMPLETE | 1 | 49 | 1 | - | Build identity (version, commit, -dirty, reproducible date from SOURCE_DATE_EPOCH or commit time) injected by vite.shared.ts; build-info.test.tsx, build-info-update.spec.ts E2E. | #46, #76 |
 | `scripts/check-docs.mjs` | COMPLETE | 1 | 347 | 1 | 13 | CI step check:docs; links, anchors, Mermaid structure (#2), schemas, certification status; check-docs.test.ts. | no open issue |
 | `scripts/component-inventory.mjs` | COMPLETE | 1 | 318 | 1 | 12 | CI step check:inventory (#2); component-inventory.test.ts. | no open issue |
 | `scripts/generate-icons.mjs` | COMPLETE | 1 | 22 | 0 | - | One-off icon generator; output committed under extension/public. No test (deterministic asset script). | no open issue |
@@ -61,6 +62,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `scripts/sbom.mjs` | COMPLETE | 1 | 373 | 1 | 13 | CI step check:sbom; sbom.test.ts. | no open issue |
 | `scripts/scan-history.mjs` | COMPLETE | 1 | 130 | 1 | 5 | History secret-hygiene scan (#2), run manually (npm run scan:history); scan-history.test.ts. Results in docs/SECURITY.md. | no open issue |
 | `scripts/scan-private-data.mjs` | COMPLETE | 1 | 35 | 0 | - | CI step scan:private (#44); patterns tested through privateScan.mjs. | no open issue |
+| `scripts/update-local.sh` | NEEDS VERIFICATION | 1 | 0 | 0 | - | Owner helper for docs/UPDATING.md (refuses local edits, wrong Node, missing BIA_GOOGLE_CLIENT_ID; fast-forwards main and rebuilds). Exercised by hand in a Linux clone only (bash -n; no shellcheck available); not run on macOS. | #46 |
 | `src/agent` | NEEDS VERIFICATION | 3 | 428 | 33 | 419 | Shared agent types, prompts and llm.ts tool-call client. Deterministic parts unit-tested with mock providers; behaviour with real model APIs has no recorded live run. | #5 |
 | `src/agent/context` | COMPLETE | 3 | 277 | 9 | 207 | Context rendering, memory and task memory (M2, M9 #10); unit and integration tests, no external service. | no open issue |
 | `src/agent/interpreter` | NEEDS VERIFICATION | 1 | 58 | 1 | 8 | Instruction to TaskSpec via one model call; tested with mock providers only. | #5 |
