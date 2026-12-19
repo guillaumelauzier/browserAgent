@@ -187,7 +187,8 @@ const orchestrator = new ExecutionOrchestrator({
   preflight: (opts) => providerHealth.preflight(opts),
   // The context the local server allocated (Ollama /api/ps), to report a prompt that filled it (#144).
   runtimeContext: async () => (await providerHealth.status()).runtimeContext,
-  // PERF-24 (#174): an all-verified act task's summary is written from the verified log (no model call).
+  // PERF-24 (#174): an all-verified act task's summary is written from the verified log (no model call),
+  // when the task's performance profile allows it (PERF-15 `summaryFromLog`).
   summaryFromLog: true,
   // PERF-08 (#174): consecutive decisions on one document continue one conversation (unchanged page or delta).
   snapshotDelta: true,
