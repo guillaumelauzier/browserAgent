@@ -157,7 +157,8 @@ export type UiRequest =
   | { type: 'crmReview'; contactId: string; action: ReviewAction }
   | { type: 'crmCapture'; input: CaptureInput }
   | { type: 'crmPreview' }
-  | { type: 'crmApprove'; jobId: string; approvals: FieldApproval[]; formatting: boolean }
+  | { type: 'crmApprove'; jobId: string; approvals: FieldApproval[]; formatting: boolean; append?: string[] }
+  | { type: 'crmCreateWorksheet'; title: string; url?: string }
   | { type: 'crmPause'; jobId: string }
   | { type: 'crmResume'; jobId: string }
   | { type: 'crmReconcile'; jobId: string }
@@ -290,6 +291,7 @@ export interface UiResponseMap {
   crmCapture: { ok: true; view: CrmView } | { ok: false; errors: FieldError[] };
   crmPreview: SyncJob;
   crmApprove: SyncJob;
+  crmCreateWorksheet: CrmView;
   crmPause: SyncJob;
   crmResume: SyncJob;
   crmReconcile: SyncJob;

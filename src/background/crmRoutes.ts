@@ -40,6 +40,13 @@ export async function routeCrm(req: CrmRequest, d: CrmDeps): Promise<UiResponseM
         ...(req.batchRows !== undefined && { batchRows: req.batchRows }),
       });
     }
+    case 'crmCreateWorksheet': {
+      if (!req.url) return s.createWorksheet({ title: req.title });
+      const parsed = parseSpreadsheetUrl(req.url);
+      if (!parsed) throw new AgentError('INVALID_ACTION', 'Paste a Google Sheets link (docs.google.com/spreadsheets/d/…).');
+      const info = await d.sheets.getSpreadsheet(parsed.spreadsheetId);
+      return s.createWorksheet({ title: req.title, spreadsheetId: info.spreadsheetId, spreadsheetTitle: info.title });
+    }
     case 'crmImport':
       return s.importQueue();
     case 'crmReview':
@@ -49,7 +56,7 @@ export async function routeCrm(req: CrmRequest, d: CrmDeps): Promise<UiResponseM
     case 'crmPreview':
       return s.preview();
     case 'crmApprove':
-      await s.approve(req.jobId, req.approvals, req.formatting);
+      await s.approve(req.jobId, req.approvals, req.formatting, req.append ?? []);
       return s.run(req.jobId);
     case 'crmPause':
       return s.pause(req.jobId);

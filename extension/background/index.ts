@@ -53,7 +53,7 @@ import { IndexedDbWorkflowRunRepository } from '../../src/workflows/WorkflowRunR
 import { WorkflowRunner } from '../../src/workflows/WorkflowRunner';
 import { CrmService } from '../../src/crm/service';
 import { CrmStore } from '../../src/crm/store';
-import { sheetsClientTransport } from '../../src/crm/transport';
+import { sheetsClientTransport, sheetsClientWorkbook } from '../../src/crm/transport';
 import { newId } from '../../src/shared/util/id';
 
 const log = createLogger('background');
@@ -183,7 +183,7 @@ const sheets = new SheetsClient(google, undefined, E2E ? { sheets: 'http://127.0
 // CRM enrichment (#70): same authorized client, but no transport-level retries, so an
 // uncertain write is reconciled by reading back instead of being resent.
 const crmSheets = new SheetsClient(google, undefined, E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS, { retries: 0 });
-const crm = new CrmService({ store: new CrmStore(chromeLocalArea()), transport: (ref) => sheetsClientTransport(crmSheets, ref), newId: () => newId('crm-'), audit: (e) => audit.append(e) });
+const crm = new CrmService({ store: new CrmStore(chromeLocalArea()), transport: (ref) => sheetsClientTransport(crmSheets, ref), workbook: (id) => sheetsClientWorkbook(crmSheets, id), newId: () => newId('crm-'), audit: (e) => audit.append(e) });
 
 // Research reports to Google Drive (6.8): drive.file scope, confirmed and audited.
 const reportPublisher = new ReportPublisher({
