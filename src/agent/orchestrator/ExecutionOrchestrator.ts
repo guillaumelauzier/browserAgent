@@ -38,6 +38,12 @@ export interface OrchestratorDeps {
   /** `domainProfiles` (a workflow's permission profiles, M5 phase 5.4) are applied by the security policy. */
   executeAction: (action: BrowserAction, opts?: { domainProfiles?: readonly DomainProfile[] }) => Promise<ActionResult>;
   getProvider: () => Promise<ModelProvider>;
+  /**
+   * Checks the provider can serve a task before one starts or resumes (a local
+   * server: running, origin allowed, model installed, tool calling). Throws
+   * with advice. Absent: no check beyond `getProvider`.
+   */
+  preflight?: (opts?: { fresh?: boolean }) => Promise<void>;
   /** Base URL and model of the configured provider, to explain provider failures (local servers get specific advice). */
   describeProvider?: () => Promise<{ baseUrl: string; model: string }>;
   getSettings: () => Promise<Settings>;
@@ -152,6 +158,7 @@ export class ExecutionOrchestrator {
       throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy) to use the agent.');
     }
     await this.d.getProvider(); // throws PROVIDER_NOT_CONFIGURED early
+    await this.d.preflight?.(); // a local server that cannot serve the task: advice now, not halfway through
     if (this.handles.size) throw new AgentError('INVALID_STATE', 'Another task is running. Pause or stop it first.');
     const busy = this.d.browserBusy?.();
     if (busy) throw new AgentError('INVALID_STATE', busy);
@@ -202,6 +209,7 @@ export class ExecutionOrchestrator {
       throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy) to use the agent.');
     }
     const provider = await this.d.getProvider();
+    await this.d.preflight?.();
     let calls = 0;
     const onCall = () => void calls++;
     const tab = input.tabId !== undefined ? await this.d.getTab(input.tabId).catch(() => undefined) : undefined;
@@ -230,6 +238,7 @@ export class ExecutionOrchestrator {
     const settings = await this.d.getSettings();
     if (!settings.privacy.allowExternalModelText) throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy).');
     await this.d.getProvider();
+    await this.d.preflight?.();
     if (this.handles.size) throw new AgentError('INVALID_STATE', 'Another task is running. Pause or stop it first.');
     // A workflow run starts its own steps' tasks; anything else waits for it.
     const busy = input.workflowRunId ? undefined : this.d.browserBusy?.();
@@ -301,6 +310,8 @@ export class ExecutionOrchestrator {
     const task = await this.load(id);
     if (task.status !== 'paused') throw new AgentError('INVALID_STATE', `Cannot resume a task that is ${task.status}.`);
     if (this.handles.size && !this.handles.has(id)) throw new AgentError('INVALID_STATE', 'Another task is running.');
+    // The usual reason to resume is a fixed provider: check it first, so a still-broken one keeps the task paused with advice.
+    if (!this.handles.has(id)) await this.d.preflight?.({ fresh: true });
     await this.delegation.delegationResume(task);
     if (task.inFlight) {
       if (!task.inFlight.idempotent) {

@@ -1,3 +1,4 @@
+import { ProviderStatus } from '../components/ProviderStatus';
 import { useEffect, useState } from 'react';
 import type { ProviderConfigView, TaskRecord } from '../../agent/types';
 import { AgentError } from '../../shared/types/results';
@@ -160,6 +161,7 @@ export function AgentPage() {
 
   return (
     <div className="page">
+      {provider?.configured && <ProviderStatus />}
       {needsProvider && (
         <Card title="Connect a model">
           <div className="small">

@@ -14,6 +14,11 @@ export interface ChatMessage {
   content: string | ContentPart[] | null;
   toolCallId?: string;
   toolCalls?: ToolCall[];
+  /**
+   * The model's reasoning ("thinking", e.g. Qwen3), split off the content by
+   * the provider client. Never an action, never sent back to the model.
+   */
+  reasoning?: string;
 }
 
 export type ContentPart = { type: 'text'; text: string } | { type: 'image_url'; image_url: { url: string } };
@@ -45,6 +50,10 @@ export interface CompletionResponse {
   message: ChatMessage;
   finishReason: 'stop' | 'tool_calls' | 'length' | 'content_filter' | 'error' | 'unknown';
   usage?: { inputTokens: number; outputTokens: number };
+  /** The tool calls were recovered from the text of the answer (the server's tool-call parser missed them). */
+  recoveredToolCalls?: boolean;
+  /** The answer was cut off inside its reasoning, before anything actionable. */
+  reasoningCutOff?: boolean;
 }
 
 export interface ModelProviderConfig {
@@ -54,6 +63,18 @@ export interface ModelProviderConfig {
   supportsVision: boolean;
   /** Request timeout in ms. */
   timeoutMs: number;
+  /**
+   * Reasoning ("thinking") for models that support it. 'off' sends Qwen3's
+   * documented /no_think switch, so tool calls come faster and are not cut
+   * off by a long reasoning. Absent: the model's default.
+   */
+  reasoning?: 'default' | 'off';
+  /**
+   * Local-only inference: refuse any base URL that is not this machine, so
+   * page content can never reach a cloud provider (not even after a setting
+   * changes). Absent: off.
+   */
+  localOnly?: boolean;
 }
 
 /** What the UI sees: the key itself never leaves the background worker. */
