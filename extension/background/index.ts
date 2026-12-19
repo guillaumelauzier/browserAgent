@@ -368,7 +368,7 @@ chrome.alarms?.create('bia-research-loop', { periodInMinutes: 1 });
 chrome.alarms?.onAlarm.addListener((a) => {
   if (a.name === 'bia-research-loop') void loopEngine.tick().then(updateLoopBadge);
 });
-/** Owner-initiated coordinator rollover of linked loops (#31): the owner creates the new conversation; nothing is automated against ChatGPT. */
+/** Owner-initiated coordinator rollover of loops, linked or not (#31): the owner creates the new conversation; nothing is automated against ChatGPT. */
 const loopRollover = new LoopRollover({ engine: loopEngine, repo: loopRepo, registry: registryStore, manager: rolloverManager, intents: rolloverIntents, prompts: promptLibrary });
 // A rollover interrupted by a restart is reconciled (and a committed one adopted) before any loop continues.
 void loopRollover

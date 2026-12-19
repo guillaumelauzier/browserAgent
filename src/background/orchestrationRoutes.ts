@@ -27,7 +27,7 @@ export interface OrchestrationDeps {
   /** Master prompt library (#30). Absent: prompt requests are refused. */
   prompts?: PromptLibrary;
   now?: () => number;
-  /** Coordinator rollover of linked loops (#31). Absent: rollover requests are refused. */
+  /** Coordinator rollover of loops, linked or not (#31). Absent: rollover requests are refused. */
   rollover?: Pick<LoopRollover, 'status' | 'start' | 'capture' | 'confirm' | 'cancel'>;
 }
 
