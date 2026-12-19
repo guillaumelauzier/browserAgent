@@ -4,6 +4,7 @@ import { hostPermissions } from '../../security/permissions/HostPermissionManage
 import { useBackground } from '../hooks/useBackground';
 import { Button, Card, Field, Input, TextArea, Toggle } from '../components/primitives';
 import { ProviderSettings } from '../components/ProviderSettings';
+import { PerformanceSettings } from '../components/PerformanceSettings';
 import { GoogleSettings } from '../components/GoogleSettings';
 import { ResearchSessions } from '../components/ResearchSessions';
 import { MemorySettings } from '../components/MemorySettings';
@@ -125,6 +126,7 @@ export function SettingsPage() {
       </Card>
 
       <ProviderSettings />
+      <PerformanceSettings />
       <DiagnosticsSettings />
 
       <MemorySettings />

@@ -57,6 +57,44 @@ export interface MemorySettings {
   enabled: boolean;
 }
 
+/**
+ * Performance profiles (#174, PERF-15, spec §16 of docs/PERFORMANCE-ARCHITECTURE.md).
+ * They change models, prompts and timing only: never approvals, execution
+ * mode, domain policy, read-only enforcement or privacy. Defaults per profile
+ * and validation live in src/agent/perf/profiles.ts.
+ */
+export type PerformanceProfile = 'fast' | 'balanced' | 'advanced';
+
+export interface ProfileParameters {
+  /** Minutes the local server keeps a model loaded; 0–120. Fast 30, Balanced 10, Advanced 5. */
+  keepAliveMinutes: number;
+  /** Context window requested from the local server. */
+  numCtx: number;
+  /** Characters of model reasoning allowed per call. */
+  reasoningBudgetChars: number;
+  /** Page elements sent to the model per decision. */
+  maxElementsPerDecision: number;
+  /** Send only the tools a step can use. */
+  pruneTools: boolean;
+  /** Single-step tasks skip the planner call. */
+  skipPlannerForSingleStep: boolean;
+  /** Code marks a verified step done without a model call. */
+  completeVerifiedSteps: boolean;
+  /** Summary written from the verified log when no wording is needed. */
+  summaryFromLog: boolean;
+  /** Warm the decision model when the side panel opens (local servers only). */
+  warmUpOnPanelOpen: boolean;
+}
+
+export interface PerformanceSettings {
+  /** Default 'balanced' (owner decision on #174). */
+  profile: PerformanceProfile;
+  /** Per-profile overrides; absent fields use the profile's defaults. */
+  overrides?: Partial<Record<PerformanceProfile, Partial<ProfileParameters>>>;
+}
+
+export const DEFAULT_PERFORMANCE: PerformanceSettings = { profile: 'balanced' };
+
 export interface Settings {
   executionMode: ExecutionMode;
   domainPolicy: DomainPolicySettings;
@@ -67,6 +105,8 @@ export interface Settings {
   defaultActionTimeoutMs: number;
   agent: AgentLimits;
   memory: MemorySettings;
+  /** Performance profile (PERF-15). Optional: settings stored before it load as Balanced. */
+  performance?: PerformanceSettings;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -77,6 +117,7 @@ export const DEFAULT_SETTINGS: Settings = {
   defaultActionTimeoutMs: 15_000,
   agent: { maxActionsPerTask: 80, maxDecisionsPerStep: 25, maxModelCallsPerTask: 150, maxTabsPerTask: 5, maxTaskMinutes: 30 },
   memory: { enabled: false },
+  performance: DEFAULT_PERFORMANCE,
 };
 
 export type SettingsPatch = {
@@ -93,5 +134,7 @@ export function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
     privacy: { ...base.privacy, ...patch.privacy },
     agent: { ...base.agent, ...patch.agent },
     memory: { ...DEFAULT_SETTINGS.memory, ...base.memory, ...patch.memory },
+    // Shallow: a patch's `overrides` replaces the stored one, so a profile's overrides can be reset.
+    performance: { ...DEFAULT_PERFORMANCE, ...base.performance, ...patch.performance },
   };
 }

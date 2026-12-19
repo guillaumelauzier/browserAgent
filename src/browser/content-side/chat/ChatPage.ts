@@ -28,7 +28,16 @@ const norm = (s: string) => collapse(s).replace(/\s+/g, ' ').trim();
 export interface ChatPageOptions {
   /** How long `submit` watches the page for proof that the message was sent. */
   submitConfirmMs?: number;
+  /**
+   * Called once when an armed reply has settled (#174): nothing is being
+   * written and the page has been quiet for the armed time. It only lets the
+   * research loop read the page sooner; it never decides that a reply finished.
+   */
+  onSettled?: () => void;
 }
+
+/** An armed settle report lapses after this long (re-armed by the loop's next read). */
+const SETTLE_ARM_MAX_MS = 30 * 60_000;
 
 /**
  * Reads and operates one AI chat conversation page (Milestone 7). Runs in the
@@ -42,6 +51,7 @@ export class ChatPage {
   private readonly clicker = new ClickController();
   private lastMutation = Date.now();
   private observer: MutationObserver | null = null;
+  private settle: { platform: ChatPlatform; quietMs: number; until: number; timer?: ReturnType<typeof setTimeout> } | null = null;
 
   constructor(
     private readonly doc: Document = document,
@@ -51,10 +61,49 @@ export class ChatPage {
   /** Starts watching the page so `quietMs` can tell whether a reply is still being written. */
   private watch(): void {
     if (this.observer || !this.doc.body) return;
+    // Quiet time counts from when the page is first watched, never from before (#174).
+    this.lastMutation = Date.now();
     this.observer = new MutationObserver(() => {
       this.lastMutation = Date.now();
+      if (this.settle) this.scheduleSettle(this.settle.quietMs);
     });
     this.observer.observe(this.doc.body, { subtree: true, childList: true, characterData: true });
+  }
+
+  /** Arms (or re-arms) a single settle report for the reply being waited for. */
+  private armSettle(platform: ChatPlatform, quietMs: number): void {
+    if (!this.opts.onSettled || !(quietMs > 0)) return;
+    const quiet = Math.min(Math.max(quietMs, 250), 60_000);
+    const fresh = !this.settle;
+    this.settle = { ...(this.settle ?? {}), platform, quietMs: quiet, until: Date.now() + SETTLE_ARM_MAX_MS };
+    if (fresh) this.scheduleSettle(Math.max(0, quiet - (Date.now() - this.lastMutation)));
+  }
+
+  private scheduleSettle(ms: number): void {
+    const s = this.settle;
+    if (!s) return;
+    if (s.timer !== undefined) clearTimeout(s.timer);
+    s.timer = setTimeout(() => this.checkSettle(), ms);
+  }
+
+  private checkSettle(): void {
+    const s = this.settle;
+    if (!s) return;
+    s.timer = undefined;
+    if (Date.now() > s.until) {
+      this.settle = null;
+      return;
+    }
+    const quietFor = Date.now() - this.lastMutation;
+    if (quietFor < s.quietMs) return this.scheduleSettle(s.quietMs - quietFor);
+    // Still writing (a spinner without DOM changes): look again later.
+    if (this.stopButton(CHAT_PROFILES[s.platform])) return this.scheduleSettle(s.quietMs);
+    this.settle = null;
+    try {
+      this.opts.onSettled?.();
+    } catch {
+      /* the extension context may be gone */
+    }
   }
 
   private first(selectors: string[], visibleOnly = true): Element | undefined {
@@ -166,8 +215,9 @@ export class ChatPage {
     return undefined;
   }
 
-  inspect(platform: ChatPlatform): ChatInspection {
+  inspect(platform: ChatPlatform, settleMs?: number): ChatInspection {
     this.watch();
+    if (settleMs) this.armSettle(platform, settleMs);
     const p = CHAT_PROFILES[platform];
     const composer = this.composer(p);
     const send = this.sendButton(p);

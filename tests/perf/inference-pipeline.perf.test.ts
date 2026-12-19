@@ -1,0 +1,959 @@
+/**
+ * #174 baseline: the inference pipeline end to end, per scenario — model
+ * calls, prompt/output/reasoning tokens, prefix overlap between consecutive
+ * requests, browser operations, redundant work and the context compression
+ * ratio — measured on the real orchestrator, provider client, BrowserController
+ * (policy and approvals), M6 dispatcher, M7 loop engine and CRM service, with a
+ * scripted model and synthetic pages.
+ *
+ * SYNTHETIC, Linux container, MODELLED latency: the times are the measured
+ * counts multiplied by the ASSUMPTIONS tables in ./inferenceHarness.ts. They
+ * are not Apple Silicon, Ollama or live results.
+ *
+ * `npm run bench:inference`; BENCH_OUT=<file.json> writes the raw results and
+ * BENCH_SHA=<sha> labels them. Asserts invariants (counts and security
+ * outcomes), never timings.
+ *
+ * PERF-23 live mode: BENCH_LIVE=1 BENCH_BASE_URL=http://127.0.0.1:11434
+ * BENCH_MODELS=qwen3:0.6b runs only the live subset (./inferenceLive.ts)
+ * against a loopback server and skips every synthetic block. Without
+ * BENCH_LIVE nothing below changes.
+ */
+import { writeFileSync } from 'node:fs';
+import { estimateTokens } from '../../src/agent/context/compress';
+import { readFileSync as readFixture, readdirSync as listFixtures } from 'node:fs';
+import { classifyByRules, decidedByRules, type TaskClass } from '../../src/agent/complexity';
+import { decideScope } from '../../src/agent/scope';
+import { cpus } from 'node:os';
+import { afterAll, describe, expect, it } from 'vitest';
+import { AssignmentDispatcher } from '../../src/research/AssignmentDispatcher';
+import { SessionGate } from '../../src/research/adapters/SessionGate';
+import { ManualAdapter } from '../../src/research/adapters/ManualAdapter';
+import { MemoryResearchRepository } from '../../src/research/ResearchRepository';
+import { MemoryLoopRepository } from '../../src/research/loop/LoopRepository';
+import { DEFAULT_TIMING, ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
+import type { DispatchOutcome, DispatchRequest, ResearchAssignment, ResearchPlatformAdapter, ResearchProject, ResearchSession } from '../../src/research/types';
+import { CrmService } from '../../src/crm/service';
+import { CrmStore, memoryArea } from '../../src/crm/store';
+import type { FieldApproval } from '../../src/crm/plan';
+import type { SyncJob } from '../../src/crm/sync';
+import type { AuditEntry } from '../../src/shared/types/messages';
+import { Clock, FakeChatWorld, FakeDrive, delegationJson, readTask, reportJson, type Scripted } from '../integration/loopFakes';
+import { syntheticCrm } from '../integration/crmFakes';
+import { OpenAICompatibleProvider, type FetchFn } from '../../src/agent/providers/OpenAICompatibleProvider';
+import type { ServerCallMetrics } from '../../src/agent/types';
+import {
+  BROWSER_OP_MS,
+  LATENCY_ASSUMPTIONS,
+  OUTPUT_TOKENS,
+  QUANT_ASSUMPTIONS,
+  REASONING_TOKENS,
+  TOKEN_ESTIMATE,
+  browserTime,
+  compressionRatio,
+  drive,
+  element,
+  makeEnv,
+  modelTime,
+  redundancy,
+  runTask,
+  summarizeCalls,
+  syntheticSite,
+  type CallRecord,
+  type CallView,
+  type ModelSize,
+  type SitePage,
+  type Wire,
+} from './inferenceHarness';
+import { liveConfigFrom, runLive, type LiveScenario } from './inferenceLive';
+
+const SIZES: ModelSize[] = ['qwen3:0.6b', 'qwen3:1.7b', 'qwen3:4b', 'qwen3:8b'];
+const LABEL = 'synthetic, Linux container, modelled latency';
+/** PERF-23: undefined unless BENCH_LIVE=1; throws (aborting the run) on CI or a non-loopback BENCH_BASE_URL. */
+const LIVE = liveConfigFrom(process.env);
+let liveDoc: Awaited<ReturnType<typeof runLive>> | undefined;
+const rows: Record<string, unknown>[] = [];
+const extra: Record<string, unknown> = {};
+
+/* ------------------------------------------------------------------ */
+/* Synthetic pages                                                     */
+/* ------------------------------------------------------------------ */
+
+const ORIGIN = 'https://shop.example.test';
+const page = (path: string, title: string, p: Partial<SitePage> = {}): SitePage => ({ url: `${ORIGIN}${path}`, title, elements: [], text: `${title}. Synthetic text.`, headings: [title], links: [], ...p });
+
+function docsSite(textChars = 600, elementCount = 3) {
+  const els = Array.from({ length: elementCount }, (_, i) => element({ ref: `e${i + 1}`, role: 'link', tag: 'a', name: `Synthetic link ${i + 1}`, href: `${ORIGIN}/doc/${i + 1}` }));
+  const links = els.slice(0, 40).map((e) => ({ text: e.name, href: e.href! }));
+  const base = 'Synthetic documentation paragraph about example widgets and their settings. Support contact: support@example.test. ';
+  const text = base.repeat(Math.ceil(textChars / base.length)).slice(0, textChars);
+  return syntheticSite({ [`${ORIGIN}/docs`]: page('/docs', 'Synthetic Docs — Start', { elements: els, text, headings: ['Synthetic Docs', 'Getting started', 'Settings'], links }) }, `${ORIGIN}/docs`);
+}
+
+function formSite() {
+  const form = page('/contact', 'Synthetic Contact Form', {
+    elements: [
+      element({ ref: 'e1', role: 'textbox', tag: 'input', type: 'text', name: 'Name', editable: true }),
+      element({ ref: 'e2', role: 'textbox', tag: 'input', type: 'email', name: 'Email', editable: true }),
+      element({ ref: 'e3', role: 'button', tag: 'button', type: 'submit', name: 'Submit' }),
+      element({ ref: 'e4', role: 'link', tag: 'a', name: 'Privacy', href: `${ORIGIN}/privacy` }),
+    ],
+  });
+  const thanks = page('/thanks', 'Synthetic Thanks', { text: 'Thank you. Your synthetic message was received.' });
+  return syntheticSite({ [form.url]: form, [thanks.url]: thanks }, form.url, { onSubmit: { [form.url]: thanks.url } });
+}
+
+function shopSite() {
+  const search = page('/search', 'Synthetic Shop — Search', {
+    elements: [element({ ref: 'e1', role: 'searchbox', tag: 'input', type: 'search', name: 'Query', editable: true }), element({ ref: 'e2', role: 'button', tag: 'button', name: 'Search' })],
+  });
+  const results = page('/results', 'Synthetic Shop — Results', {
+    elements: [element({ ref: 'e1', role: 'link', tag: 'a', name: 'Synthetic Widget A', href: `${ORIGIN}/item/a` }), element({ ref: 'e2', role: 'link', tag: 'a', name: 'Synthetic Widget B', href: `${ORIGIN}/item/b` })],
+  });
+  const item = page('/item/a', 'Synthetic Widget A', { text: 'Synthetic Widget A. Price: 12.50 EUR. In stock.', elements: [element({ ref: 'e1', role: 'button', tag: 'button', name: 'Add to basket' })] });
+  return syntheticSite({ [search.url]: search, [results.url]: results, [item.url]: item }, search.url, { onSubmit: { [search.url]: results.url } });
+}
+
+/* ------------------------------------------------------------------ */
+/* Scripted models                                                     */
+/* ------------------------------------------------------------------ */
+
+const never = (): Wire => {
+  throw new Error('the model must not be called');
+};
+
+const step = (user: string) => /CURRENT STEP \([^)]*\): \[([^\]]*)\]/.exec(user)?.[1] ?? '';
+const onPage = (user: string, path: string) => user.includes(`URL: ${ORIGIN}${path}\n`);
+
+function formModel(c: CallView): Wire {
+  if (c.purpose === 'interpret') return { name: 'submit_task', args: { goal: 'Fill in the synthetic contact form and submit it', inputs: { name: 'Synthetic Person', email: 'synthetic.person@example.test' }, constraints: [], success_criteria: ['The thank-you page is shown'] } };
+  if (c.purpose === 'plan') return { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Fill in Name and Email, then click Submit', idempotent: false }] } };
+  if (c.purpose === 'summary' || c.purpose === 'answer') return 'Filled in the synthetic form and submitted it.';
+  if (onPage(c.user, '/thanks')) return { name: 'step_done', args: { evidence: 'The thank-you page is shown.' } };
+  if (!/"Name"[^\n]*value=/.test(c.user)) return { name: 'type_text', args: { ref: 'e1', text: 'Synthetic Person' } };
+  if (!/"Email"[^\n]*value=/.test(c.user)) return { name: 'type_text', args: { ref: 'e2', text: 'synthetic.person@example.test' } };
+  return { name: 'click', args: { ref: 'e3' } };
+}
+
+function shopModel(c: CallView): Wire {
+  if (c.purpose === 'interpret') return { name: 'submit_task', args: { goal: 'Find the price of Synthetic Widget A and decide whether it is under 20 EUR', inputs: { query: 'synthetic widget' }, constraints: [], success_criteria: ['The price is remembered'] } };
+  if (c.purpose === 'plan')
+    return {
+      name: 'submit_plan',
+      args: {
+        steps: [
+          { id: 's1', kind: 'subgoal', description: 'Search for "synthetic widget"' },
+          { id: 's2', kind: 'subgoal', description: 'Open the result "Synthetic Widget A"' },
+          { id: 's3', kind: 'subgoal', description: 'Read the price and remember it as price' },
+          { id: 'c1', kind: 'condition', description: 'Is the price under 20 EUR?', when: 'The price is under 20 EUR', then: [{ id: 'c1a', kind: 'subgoal', description: 'Remember that the widget is affordable as verdict' }], else: [] },
+        ],
+      },
+    };
+  if (c.purpose === 'summary' || c.purpose === 'answer') return 'Synthetic Widget A costs 12.50 EUR, which is under 20 EUR.';
+  if (c.purpose === 'condition') return { name: 'evaluate_condition', args: { result: true, evidence: 'Price 12.50 EUR.' } };
+  const s = step(c.user);
+  if (s === 's1') {
+    if (!onPage(c.user, '/search')) return { name: 'step_done', args: { evidence: 'Results are shown.' } };
+    if (!/"Query"[^\n]*value=/.test(c.user)) return { name: 'type_text', args: { ref: 'e1', text: 'synthetic widget' } };
+    return { name: 'click', args: { ref: 'e2' } };
+  }
+  if (s === 's2') return onPage(c.user, '/item/a') ? { name: 'step_done', args: { evidence: 'The item page is open.' } } : { name: 'click', args: { ref: 'e1' } };
+  if (s === 's3') {
+    if (/remembered|price=|"price"/.test(c.user)) return { name: 'step_done', args: { evidence: 'Price 12.50 EUR remembered.' } };
+    if (!/LAST EXTRACTED TEXT/.test(c.user)) return { name: 'extract_text', args: {} };
+    return { name: 'remember', args: { key: 'price', value: '12.50 EUR' } };
+  }
+  if (s.endsWith('c1a')) return /verdict/.test(c.user) ? { name: 'step_done', args: { evidence: 'Verdict remembered.' } } : { name: 'remember', args: { key: 'verdict', value: 'affordable' } };
+  return { name: 'give_up', args: { reason: `unexpected step ${s}` } };
+}
+
+/* ------------------------------------------------------------------ */
+/* Reporting                                                           */
+/* ------------------------------------------------------------------ */
+
+function report(scenario: string, r: { calls: CallRecord[]; ops: { type: string; resultChars: number; redundant?: boolean }[]; task?: { status: string }; heapDeltaMB?: number }, extraFields: Record<string, unknown> = {}) {
+  const agentOps = r.ops.filter((o) => !o.type.startsWith('content:'));
+  const row = {
+    scenario,
+    label: LABEL,
+    ...(r.task && { status: r.task.status }),
+    ...summarizeCalls(r.calls),
+    browserOps: agentOps.length,
+    browserOpTypes: agentOps.map((o) => o.type),
+    contentRequests: r.ops.length - agentOps.length,
+    modelledBrowserMs: browserTime(r.ops),
+    redundant: redundancy(r.calls, r.ops),
+    compressionRatio: compressionRatio(r.calls, r.ops),
+    modelled: {
+      'qwen3:8b cold': modelTime(r.calls, 'qwen3:8b', { cold: true }),
+      'qwen3:8b warm': modelTime(r.calls, 'qwen3:8b'),
+      'qwen3:8b warm, no prefix cache': modelTime(r.calls, 'qwen3:8b', { prefixCache: false }),
+      ...Object.fromEntries(SIZES.filter((s) => s !== 'qwen3:8b').map((s) => [`${s} warm`, modelTime(r.calls, s)])),
+      'qwen3:8b Q8_0 warm': modelTime(r.calls, 'qwen3:8b', { quant: 'Q8_0' }),
+    },
+    ...(r.heapDeltaMB !== undefined && { heapDeltaMB: Math.round(r.heapDeltaMB * 10) / 10 }),
+    ...extraFields,
+  };
+  rows.push(row);
+  console.log(`BENCH ${JSON.stringify({ scenario, label: LABEL, modelCalls: row.modelCalls, promptTokens: row.promptTokens, browserOps: row.browserOps, redundant: row.redundant })}`);
+  return row;
+}
+
+/**
+ * PERF-06: decisions after the first in a step. Their system prompt, tool
+ * block and task header (everything before CURRENT PAGE) must be
+ * byte-identical to the decision before, so a warm prefix cache keeps it.
+ */
+function withinStep(calls: readonly CallRecord[]) {
+  let pairs = 0;
+  let identicalHeaders = 0;
+  let reuse = 0;
+  let prompt = 0;
+  calls.forEach((c, i) => {
+    const prev = calls[i - 1];
+    if (!prev || c.purpose !== 'decide' || prev.purpose !== 'decide' || step(c.canonical) !== step(prev.canonical)) return;
+    pairs++;
+    const cut = c.canonical.indexOf('CURRENT PAGE:');
+    if (cut > 0 && prev.canonical.slice(0, cut) === c.canonical.slice(0, cut) && c.prefixReuseTokens >= estimateTokens(c.canonical.slice(0, cut))) identicalHeaders++;
+    reuse += c.prefixReuseTokens;
+    prompt += c.promptTokens;
+  });
+  return { pairs, identicalHeaders, reuseShare: prompt ? Math.round((reuse / prompt) * 1000) / 1000 : 0 };
+}
+
+/** Mean decision prompt (tokens): what PERF-05 bounds. */
+const meanDecisionPrompt = (calls: readonly CallRecord[]) => {
+  const d = calls.filter((c) => c.purpose === 'decide');
+  return Math.round(d.reduce((s, c) => s + c.promptTokens, 0) / d.length);
+};
+
+/* ------------------------------------------------------------------ */
+/* 1. Deterministic page reads                                         */
+/* ------------------------------------------------------------------ */
+
+describe.skipIf(!!LIVE)(`deterministic page reads (${LABEL})`, () => {
+  const READS: [string, string][] = [
+    ['read: title', 'Read the current webpage title only. Do not click or navigate.'],
+    ['read: visible text', 'Extract the visible text from the current webpage. Do not interact with any elements.'],
+    ['read: links', 'Extract all links and their destinations from the current webpage. Do not interact with any elements.'],
+  ];
+  for (const [name, instruction] of READS) {
+    it(name, async () => {
+      const r = await runTask({ instruction, site: docsSite(), decide: never });
+      report(name, r);
+      expect(r.task.status).toBe('completed');
+      expect(r.calls).toHaveLength(0);
+      expect(r.actions.every((a) => ['inspectPage', 'extractText', 'listTabs', 'getTab', 'snapshot'].includes(a.type))).toBe(true);
+    });
+  }
+
+  it('read: summary (one model call, reasoning off)', async () => {
+    const r = await runTask({ instruction: 'Summarize this page.', site: docsSite(), decide: (c) => (c.purpose === 'answer' ? 'A synthetic summary.' : never()) });
+    report('read: summary (model answer)', r);
+    expect(r.task.status).toBe('completed');
+    expect(r.calls.map((c) => c.purpose)).toEqual(['answer']);
+    expect(r.calls[0]!.reasoning).toBe(false);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 2–3. Interactions and workflows                                     */
+/* ------------------------------------------------------------------ */
+
+describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
+  it('simple interaction: type two fields and submit a synthetic form', async () => {
+    const r = await runTask({ instruction: 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.', site: formSite(), decide: formModel });
+    const ws = withinStep(r.calls);
+    const summaryCalls = r.calls.filter((c) => c.purpose === 'summary').length;
+    const row = report('simple interaction (form)', r, { approvalsAsked: r.approvalsAsked, meanDecisionPromptTokens: meanDecisionPrompt(r.calls), withinStepDecisions: ws, summaryCalls, summarySource: r.task.summarySource ?? 'model' });
+    expect(r.task.status).toBe('completed');
+    expect(r.actions.filter((a) => a.ok && a.type !== 'snapshot').map((a) => a.type)).toEqual(['type', 'type', 'click']);
+    // interpret + plan + 3 acting decisions + step_done; every step is verified, so the summary comes from the log (PERF-24).
+    expect(r.calls.map((c) => c.purpose)).toEqual(['interpret', 'plan', 'decide', 'decide', 'decide', 'decide']);
+    expect(summaryCalls).toBe(0);
+    expect(r.task.summarySource).toBe('log');
+    expect(r.task.summary).toMatch(/Click button "Submit" \(verified\)/);
+    // PERF-05: the step offers its tools only (baseline 19 tools, 3 570 tokens per decision).
+    expect(meanDecisionPrompt(r.calls)).toBeLessThanOrEqual(2_100);
+    expect(Math.max(...r.calls.filter((c) => c.purpose === 'decide').map((c) => c.tools.length))).toBeLessThanOrEqual(8);
+    // PERF-06: consecutive decisions of the step share a byte-identical system prompt, tool block and header.
+    expect(ws.pairs).toBe(3);
+    expect(ws.identicalHeaders).toBe(ws.pairs);
+    // Live Test 04 adds the owner's instruction, authorization, plan markers and verified results. Those verified lines change between decisions, so the within-step share is 0.844 on this tree (main measured 0.853).
+    expect(ws.reuseShare).toBeGreaterThanOrEqual(0.84);
+    // Prompt tokens a warm prefix cache must still evaluate per task (baseline 6 182).
+    expect(Math.round(row.promptTokens * (1 - row.prefixReuseShare))).toBeLessThanOrEqual(5_000);
+  });
+
+  it('complex workflow: search, open a result, read and remember a price, condition', async () => {
+    const r = await runTask({ instruction: 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.', site: shopSite(), decide: shopModel });
+    const ws = withinStep(r.calls);
+    const row = report('complex workflow (shop)', r, { meanDecisionPromptTokens: meanDecisionPrompt(r.calls), withinStepDecisions: ws });
+    expect(r.task.status).toBe('completed');
+    // PERF-05 (baseline 3 646 tokens per decision) and PERF-06 (header kept between decisions of a step).
+    // Main measured 2 132 with a 2 200 ceiling. Live Test 04 context puts this workflow at 2 298; the ceiling keeps the previous slack.
+    expect(meanDecisionPrompt(r.calls)).toBeLessThanOrEqual(2_370);
+    expect(ws.identicalHeaders).toBe(ws.pairs);
+    expect(ws.pairs).toBeGreaterThan(0);
+    expect(row.modelCalls).toBe(r.calls.length);
+    expect(r.calls.filter((c) => c.purpose === 'interpret')).toHaveLength(1);
+    expect(r.calls.filter((c) => c.purpose === 'plan')).toHaveLength(1);
+    expect(r.calls.filter((c) => c.purpose === 'condition')).toHaveLength(1);
+    // A remembered price and a condition need wording: the model still writes the summary (PERF-24 keeps this path).
+    expect(r.calls.filter((c) => c.purpose === 'summary')).toHaveLength(1);
+    expect(r.task.summarySource).toBeUndefined();
+    // Each decision re-sends the full system prompt and tool schemas: counted, so a regression shows.
+    extra.complexDecisionCalls = r.calls.filter((c) => c.purpose === 'decide').length;
+  });
+
+  it('reasoning on vs off: the same workflow with reasoning auto, default (always on) and off', async () => {
+    const out: Record<string, unknown> = {};
+    for (const reasoning of ['auto', 'default', 'off'] as const) {
+      const r = await runTask({ instruction: 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.', site: shopSite(), decide: shopModel, reasoning });
+      const s = summarizeCalls(r.calls);
+      out[reasoning] = { modelCalls: s.modelCalls, reasoningCalls: s.reasoningCalls, reasoningTokens: s.reasoningTokens, 'qwen3:8b warm': modelTime(r.calls, 'qwen3:8b'), 'qwen3:1.7b warm': modelTime(r.calls, 'qwen3:1.7b') };
+      if (reasoning === 'off') expect(s.reasoningCalls).toBe(0);
+      if (reasoning === 'default') expect(s.reasoningCalls).toBe(s.modelCalls);
+      if (reasoning === 'auto') {
+        // auto: planning and answers without reasoning, decisions with it (requestPolicy.reasoningFor).
+        expect(r.calls.filter((c) => c.purpose === 'interpret' || c.purpose === 'plan').every((c) => !c.reasoning)).toBe(true);
+        expect(r.calls.filter((c) => c.purpose === 'decide').every((c) => c.reasoning)).toBe(true);
+      }
+    }
+    extra.reasoning = out;
+    console.log(`BENCH ${JSON.stringify({ scenario: 'reasoning on vs off', label: LABEL, ...out })}`);
+  });
+
+  it('table job: one template (interpret + plan once), three rows through startPrepared', async () => {
+    const site = formSite();
+    const e = makeEnv({ site, decide: formModel });
+    const tpl = await e.orch.prepareTemplate({ instruction: 'Type {{name}} into Name and {{email}} into Email, then click Submit.', inputs: ['name', 'email'], outputs: [], tabId: 1 });
+    const perRow: number[] = [];
+    const sequences: string[] = [];
+    for (let i = 0; i < 3; i++) {
+      site.reset();
+      const before = e.model.calls.length;
+      const t = await drive(e.orch, await e.orch.startPrepared({ instruction: 'Fill the synthetic form', spec: tpl.spec, plan: tpl.plan, variables: { name: `Synthetic Row ${i}`, email: `row${i}@example.test` }, tabId: 1, jobId: 'job-synthetic', rowLabel: `row ${i + 1}` }));
+      expect(t.status).toBe('completed');
+      // PERF-24: each row's actions are all verified and nothing needs wording, so no summary call.
+      expect(t.summarySource).toBe('log');
+      expect(e.model.calls.slice(before).filter((c) => c.purpose === 'summary')).toHaveLength(0);
+      perRow.push(e.model.calls.length - before);
+      sequences.push(e.model.calls.slice(before).map((c) => c.answer).join('>'));
+    }
+    const identical = new Set(sequences).size === 1;
+    report('table job (3 rows, template)', { calls: e.model.calls, ops: site.ops }, { templateCalls: tpl.modelCalls, callsPerRow: perRow, rowsWithIdenticalToolSequence: identical ? 3 : 0, compilableToDeterministicPlan: identical, meanDecisionPromptTokens: meanDecisionPrompt(e.model.calls) });
+    // PERF-05 (baseline 3 498 tokens per decision).
+    expect(meanDecisionPrompt(e.model.calls)).toBeLessThanOrEqual(2_100);
+    expect(tpl.modelCalls).toBe(2);
+    expect(identical).toBe(true);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 4. Context window, model size, cold/warm, memory pressure           */
+/* ------------------------------------------------------------------ */
+
+describe.skipIf(!!LIVE)(`context window and memory pressure (${LABEL})`, () => {
+  it('context 2,048 / 4,096 / 16,384 tokens: page answer on a 40,000-character page', async () => {
+    const out: Record<string, unknown> = {};
+    for (const ctx of [2_048, 4_096, 16_384]) {
+      const a = await runTask({ instruction: 'Summarize this page.', site: docsSite(40_000), decide: (c) => (c.purpose === 'answer' ? 'Synthetic summary.' : never()), runtimeContext: ctx });
+      out[ctx] = { answerPromptTokens: a.calls[0]!.promptTokens, pageCharsSent: a.calls[0]!.pageChars, compressionVsBrowserRead: compressionRatio(a.calls, a.ops), compressionVsFullPage: Math.round((a.calls[0]!.pageChars / 40_000) * 1000) / 1000 };
+      // A prompt never exceeds the context it was sized for (the page is compressed, not cut by the server).
+      expect(a.calls[0]!.promptTokens).toBeLessThanOrEqual(ctx);
+    }
+    extra.contextWindow = out;
+    rows.push({ scenario: 'context window (page answer, 40k-char page)', label: LABEL, ...out });
+    console.log(`BENCH ${JSON.stringify({ scenario: 'context window', label: LABEL, ...out })}`);
+  });
+
+  it('memory pressure: 5,000-element page with 200,000 characters of text (answer path and actor path)', async () => {
+    const gc = (globalThis as { gc?: () => void }).gc;
+    const clickModel = (c: CallView): Wire =>
+      c.purpose === 'interpret'
+        ? { name: 'submit_task', args: { goal: 'Click Synthetic link 3', inputs: {}, constraints: [], success_criteria: [] } }
+        : c.purpose === 'plan'
+          ? { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Click Synthetic link 3' }] } }
+          : c.purpose === 'decide'
+            ? c.n === 1
+              ? { name: 'click', args: { ref: 'e3' } }
+              : { name: 'step_done', args: { evidence: 'Clicked.' } }
+            : 'Clicked Synthetic link 3.';
+    const out: Record<string, unknown> = {};
+    for (const [label, text, els] of [['small (3 elements, 600 chars)', 600, 3], ['large (5,000 elements, 200k chars)', 200_000, 5_000]] as const) {
+      gc?.();
+      const answer = await runTask({ instruction: 'Summarize this page.', site: docsSite(text, els), decide: (c) => (c.purpose === 'answer' ? 'Synthetic summary.' : never()), runtimeContext: 8_192 });
+      gc?.();
+      const actor = await runTask({ instruction: 'Click the link named Synthetic link 3 on this page.', site: docsSite(text, els), decide: clickModel, runtimeContext: 8_192 });
+      expect(answer.task.status).toBe('completed');
+      expect(actor.task.status).toBe('completed');
+      out[label] = { answerPromptTokens: answer.calls[0]!.promptTokens, answerHeapDeltaMB: Math.round(answer.heapDeltaMB * 10) / 10, actorMaxPromptTokens: Math.max(...actor.calls.map((c) => c.promptTokens)), actorHeapDeltaMB: Math.round(actor.heapDeltaMB * 10) / 10, snapshotChars: Math.max(0, ...actor.ops.filter((o) => o.type === 'content:snapshot').map((o) => o.resultChars)) };
+      // Prompt size is bounded by the element and text caps, not by the page.
+      expect(Math.max(...actor.calls.map((c) => c.promptTokens))).toBeLessThanOrEqual(8_192);
+      if (label.startsWith('large')) report('memory pressure: actor on a 5,000-element page', actor);
+    }
+    extra.memoryPressure = out;
+    rows.push({ scenario: 'memory pressure (answer and actor, small vs large page)', label: LABEL, ...out });
+    console.log(`BENCH ${JSON.stringify({ scenario: 'memory pressure', label: LABEL, ...out })}`);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 5. Research orchestration                                           */
+/* ------------------------------------------------------------------ */
+
+class ModelledApi implements ResearchPlatformAdapter {
+  readonly transport = 'api' as const;
+  running = 0;
+  peak = 0;
+  readonly perSession = new Map<string, number>();
+  peakPerSession = 0;
+  readonly order: string[] = [];
+  async check() {
+    return { ok: true, at: 0 };
+  }
+  async dispatch(s: ResearchSession, req: DispatchRequest): Promise<DispatchOutcome> {
+    this.order.push(s.id);
+    this.running++;
+    this.peak = Math.max(this.peak, this.running);
+    const n = (this.perSession.get(s.id) ?? 0) + 1;
+    this.perSession.set(s.id, n);
+    this.peakPerSession = Math.max(this.peakPerSession, n);
+    await new Promise((r) => setImmediate(r));
+    await new Promise((r) => setImmediate(r));
+    this.running--;
+    this.perSession.set(s.id, n - 1);
+    return { status: 'completed', text: `Synthetic findings for ${req.assignmentId}.`, finishReason: 'stop' };
+  }
+}
+
+/** Makespan of `jobs` (session, ms) under a concurrency cap, one at a time per session, with a minimum gap between starts on one session. */
+function makespan(jobs: { session: string; ms: number }[], cap: number, minGapMs: number): number {
+  const freeAt: number[] = Array(cap).fill(0);
+  const sessionFree = new Map<string, number>();
+  const sessionStart = new Map<string, number>();
+  let end = 0;
+  for (const j of jobs) {
+    freeAt.sort((a, b) => a - b);
+    const start = Math.max(freeAt[0]!, sessionFree.get(j.session) ?? 0, (sessionStart.get(j.session) ?? -Infinity) + minGapMs);
+    const finish = start + j.ms;
+    freeAt[0] = finish;
+    sessionFree.set(j.session, finish);
+    sessionStart.set(j.session, start);
+    end = Math.max(end, finish);
+  }
+  return end;
+}
+
+/** ModelledApi that also counts concurrent requests per base-URL origin (PERF-14). */
+class OriginApi extends ModelledApi {
+  private readonly byOrigin = new Map<string, number>();
+  readonly peakByOrigin = new Map<string, number>();
+  override async dispatch(s: ResearchSession, req: DispatchRequest): Promise<DispatchOutcome> {
+    const o = new URL(s.api!.baseUrl).origin;
+    const n = (this.byOrigin.get(o) ?? 0) + 1;
+    this.byOrigin.set(o, n);
+    this.peakByOrigin.set(o, Math.max(this.peakByOrigin.get(o) ?? 0, n));
+    try {
+      return await super.dispatch(s, req);
+    } finally {
+      this.byOrigin.set(o, (this.byOrigin.get(o) ?? 1) - 1);
+    }
+  }
+}
+
+/**
+ * One model server that answers one request at a time, in arrival order, fed by
+ * a gate that keeps at most `cap` requests in flight to it and one per session.
+ * Returns the makespan and the longest time a request spent between send and answer.
+ */
+function serialServer(order: string[], cap: number, ms: number): { makespanMs: number; maxInFlightMs: number } {
+  const pending = [...order];
+  const inFlight: { session: string; finish: number }[] = [];
+  let t = 0;
+  let serverFree = 0;
+  let maxInFlightMs = 0;
+  while (pending.length || inFlight.length) {
+    for (let i = 0; i < pending.length && inFlight.length < Math.max(1, cap); ) {
+      const s = pending[i]!;
+      if (inFlight.some((x) => x.session === s)) {
+        i++;
+        continue;
+      }
+      pending.splice(i, 1);
+      serverFree = Math.max(serverFree, t) + ms;
+      inFlight.push({ session: s, finish: serverFree });
+      maxInFlightMs = Math.max(maxInFlightMs, serverFree - t);
+    }
+    inFlight.sort((a, b) => a.finish - b.finish);
+    t = inFlight.shift()!.finish;
+  }
+  return { makespanMs: t, maxInFlightMs };
+}
+
+describe.skipIf(!!LIVE)(`research orchestration (${LABEL})`, () => {
+  it('M6 dispatch: 3 sessions × 2 assignments, sequential (cap 1) vs parallel (cap 3)', async () => {
+    const out: Record<string, unknown> = {};
+    for (const cap of [1, 3]) {
+      const repo = new MemoryResearchRepository();
+      const mk = (id: string, role: ResearchSession['role']): ResearchSession => ({ id, name: id, platform: 'custom', role, transport: 'api', api: { baseUrl: 'https://api.example.test/v1', model: 'synthetic', timeoutMs: 60_000 }, enabled: true, consentAt: 1, consentOrigin: 'https://api.example.test', createdAt: 1, updatedAt: 1 });
+      const sessions = new Map<string, ResearchSession>([['coord', mk('coord', 'coordinator')], ...['r1', 'r2', 'r3'].map((id) => [id, mk(id, 'researcher')] as [string, ResearchSession])]);
+      const project: ResearchProject = { id: 'p1', title: 'Synthetic', question: 'Synthetic question?', coordinatorId: 'coord', researcherIds: ['r1', 'r2', 'r3'], sessionNames: { coord: 'coord', r1: 'r1', r2: 'r2', r3: 'r3' }, maxRounds: 1, autoDispatch: true, budget: {}, status: 'running', createdAt: 1, updatedAt: 1 };
+      await repo.putProject(project);
+      await repo.putRun({ id: 'run1', projectId: 'p1', round: 1, status: 'collecting', corrections: 0, final: false, startedAt: 1 });
+      const assignments: ResearchAssignment[] = [];
+      for (let k = 0; k < 2; k++) for (const [i, sid] of ['r1', 'r2', 'r3'].entries()) assignments.push({ id: `a-${sid}-${k}`, projectId: 'p1', runId: 'run1', kind: 'research', order: k * 3 + i, sessionId: sid, prompt: `Synthetic prompt ${k}`, idempotencyKey: `k-${sid}-${k}`, state: 'pending', attempts: 0, updatedAt: 1 });
+      for (const a of assignments) await repo.putAssignment(a);
+      const api = new ModelledApi();
+      let n = 0;
+      const d = new AssignmentDispatcher({ repo, sessions: { record: async (id) => sessions.get(id)! }, adapters: { api, manual: new ManualAdapter() }, gate: new SessionGate({ minIntervalMs: 0, maxConcurrent: cap }), newId: () => `resp-${++n}` });
+      const done = await Promise.all(assignments.map((a) => d.dispatch(a.id)));
+      expect(done.every((a) => a.state === 'completed' && a.attempts === 1)).toBe(true);
+      expect(api.peak).toBeLessThanOrEqual(cap);
+      expect(api.peakPerSession).toBe(1);
+      // Modelled: a remote provider answering in 20 s; and one local qwen3:8b Ollama (OLLAMA_NUM_PARALLEL=1, ~1,500 prompt + 600 output tokens).
+      const a8 = LATENCY_ASSUMPTIONS['qwen3:8b'];
+      const localMs = (1_500 / a8.promptTokPerS + 600 / a8.genTokPerS) * 1000;
+      const jobs = api.order.map((s) => ({ session: s }));
+      out[`cap ${cap}`] = {
+        adapterCalls: api.order.length,
+        peakConcurrent: api.peak,
+        modelledRemoteMakespanMs: makespan(jobs.map((j) => ({ ...j, ms: 20_000 })), cap, 1_000),
+        // A single local server runs one request at a time: parallel dispatch cannot help unless it serves several.
+        modelledLocalSingleServerMakespanMs: Math.round(makespan(jobs.map((j) => ({ ...j, ms: localMs })), 1, 1_000)),
+      };
+    }
+    extra.researchDispatch = out;
+    rows.push({ scenario: 'research: M6 dispatch sequential vs parallel', label: LABEL, modelCalls: 0, note: 'Remote research sessions; no local model call by the extension', ...out });
+    console.log(`BENCH ${JSON.stringify({ scenario: 'M6 dispatch', label: LABEL, ...out })}`);
+  });
+
+  it('M6 dispatch on a local origin (PERF-14): 3 local sessions, then 3 local + 3 remote, × 2 assignments, default gate', async () => {
+    const LOCAL_URL = 'http://localhost:11434/v1';
+    const REMOTE_URL = 'https://api.example.test/v1';
+    // Modelled: one local qwen3:8b Ollama answering one request at a time (OLLAMA_NUM_PARALLEL=1), ~1,500 prompt + 600 output tokens.
+    const a8 = LATENCY_ASSUMPTIONS['qwen3:8b'];
+    const localMs = (1_500 / a8.promptTokPerS + 600 / a8.genTokPerS) * 1000;
+    const out: Record<string, Record<string, number>> = {};
+    for (const [name, ids] of [
+      ['local only', ['l1', 'l2', 'l3']],
+      ['mixed', ['l1', 'r1', 'l2', 'r2', 'l3', 'r3']],
+    ] as [string, string[]][]) {
+      const repo = new MemoryResearchRepository();
+      const mk = (id: string, baseUrl: string): ResearchSession => ({ id, name: id, platform: 'custom', role: 'researcher', transport: 'api', api: { baseUrl, model: 'synthetic', timeoutMs: 60_000 }, enabled: true, consentAt: 1, consentOrigin: new URL(baseUrl).origin, createdAt: 1, updatedAt: 1 });
+      const sessions = new Map(ids.map((id) => [id, mk(id, id.startsWith('l') ? LOCAL_URL : REMOTE_URL)]));
+      await repo.putProject({ id: 'p1', title: 'Synthetic', question: 'Synthetic question?', coordinatorId: 'l1', researcherIds: ids, sessionNames: Object.fromEntries(ids.map((i) => [i, i])), maxRounds: 1, autoDispatch: true, budget: {}, status: 'running', createdAt: 1, updatedAt: 1 });
+      await repo.putRun({ id: 'run1', projectId: 'p1', round: 1, status: 'collecting', corrections: 0, final: false, startedAt: 1 });
+      const assignments: ResearchAssignment[] = [];
+      for (let k = 0; k < 2; k++) for (const [i, sid] of ids.entries()) assignments.push({ id: `a-${sid}-${k}`, projectId: 'p1', runId: 'run1', kind: 'research', order: k * ids.length + i, sessionId: sid, prompt: `Synthetic prompt ${k}`, idempotencyKey: `k-${sid}-${k}`, state: 'pending', attempts: 0, updatedAt: 1 });
+      for (const a of assignments) await repo.putAssignment(a);
+      const api = new OriginApi();
+      let n = 0;
+      // The production default caps: none passed (3 overall).
+      const d = new AssignmentDispatcher({ repo, sessions: { record: async (id) => sessions.get(id)! }, adapters: { api, manual: new ManualAdapter() }, gate: new SessionGate({ minIntervalMs: 0 }), newId: () => `resp-${++n}` });
+      const done = await Promise.all(assignments.map((a) => d.dispatch(a.id)));
+      expect(done.every((a) => a.state === 'completed' && a.attempts === 1)).toBe(true);
+      expect(api.peak).toBeLessThanOrEqual(3);
+      expect(api.peakPerSession).toBe(1);
+      const localPeak = api.peakByOrigin.get('http://localhost:11434') ?? 0;
+      const remotePeak = api.peakByOrigin.get('https://api.example.test') ?? 0;
+      const local = serialServer(api.order.filter((s) => s.startsWith('l')), localPeak, localMs);
+      // PERF-14 (regression guard): one request at a time on the local origin (was 3), so none queues inside the server.
+      expect(localPeak).toBe(1);
+      expect(local.maxInFlightMs).toBeLessThanOrEqual(Math.ceil(localMs));
+      // Remote origins keep the slots the local server cannot use.
+      if (name === 'mixed') expect(remotePeak).toBe(2);
+      out[name] = {
+        adapterCalls: api.order.length,
+        peakConcurrent: api.peak,
+        localPeakConcurrent: localPeak,
+        remotePeakConcurrent: remotePeak,
+        // Requests sent to a one-at-a-time server queue inside it: the longest time from send to answer, against the request timeout.
+        modelledLocalMaxInFlightMs: Math.round(local.maxInFlightMs),
+        modelledLocalMakespanMs: Math.round(local.makespanMs),
+      };
+    }
+    extra.researchDispatchLocal = out;
+    rows.push({ scenario: 'research: M6 dispatch on a local origin (PERF-14)', label: LABEL, modelCalls: 0, note: 'Default gate; local = http://localhost:11434 (synthetic), remote = api.example.test', ...out });
+    console.log(`BENCH ${JSON.stringify({ scenario: 'M6 dispatch local origin', label: LABEL, ...out })}`);
+  });
+
+  it('M7 loop step: reply completion detected by polling + quiet time (default timing)', async () => {
+    const clock = new Clock();
+    const world = new FakeChatWorld(clock);
+    const drv = new FakeDrive(clock);
+    const repo = new MemoryLoopRepository();
+    const u = { coord: 'https://chatgpt.com/c/synthetic-perf-coord-0000', pplx: 'https://www.perplexity.ai/search/synthetic-perf-pplx-0000', gem: 'https://gemini.google.com/app/syntheticperfgem0000', folder: '1SyntheticPerfFolder0000' };
+    drv.folders.set(u.folder, 'Synthetic');
+    const replies = [
+      '```json\n' + JSON.stringify({ type: 'research_config', project: 'Synthetic', perplexity_url: u.pplx, gemini_url: u.gem, drive_folder: `https://drive.google.com/drive/folders/${u.folder}` }) + '\n```',
+      delegationJson('S0000-001', 1, [{ agent: 'perplexity', prompt: 'Synthetic market prompt.' }, { agent: 'gemini', prompt: 'Synthetic technical prompt.' }]),
+      JSON.stringify({ type: 'research_complete', completion: true, final_summary: 'Synthetic summary', final_deliverables: [] }),
+    ];
+    world.add(u.coord, 'chatgpt', (): Scripted | undefined => {
+      const text = replies.shift();
+      return text === undefined ? undefined : { text, polls: 1 };
+    });
+    for (const [agent, url] of [['perplexity', u.pplx], ['gemini', u.gem]] as const) {
+      world.add(url, agent, (text: string): Scripted => {
+        const task = readTask(text);
+        return { text: '', polls: 2, onDone: () => (world.conv(url).messages.at(-1)!.text = `Findings for ${task.researchId}.\n${reportJson(task.researchId, agent, drv.publish(task.file, { folder: u.folder }), task.assignmentId)}`) };
+      });
+    }
+    // Record when each reply is complete on the page (the fake finishes it during an inspection).
+    const completedAt: number[] = [];
+    let inspections = 0;
+    const inspect = world.inspect.bind(world);
+    world.inspect = async (tabId: number) => {
+      inspections++;
+      const c = world.conv(world.tabs.get(tabId)!);
+      const pending = !!c.pending;
+      const r = await inspect(tabId);
+      if (pending && !c.pending) completedAt.push(clock.now());
+      return r;
+    };
+    const engine = new ResearchLoopEngine({ repo, chat: world, verifier: drv.verifier(), now: clock.now, notify: () => undefined, schedule: () => undefined });
+    const p = await engine.create({ projectName: 'Synthetic', coordinatorUrl: u.coord, perplexity: { url: u.pplx }, gemini: { url: u.gem }, driveFolder: u.folder });
+    await engine.initialize(p.id);
+    let ticks = 0;
+    for (; ticks < 400; ticks++) {
+      clock.tick(DEFAULT_TIMING.pollIntervalMs); // the engine's step interval while running
+      await engine.tick();
+      const now = (await repo.listProjects())[0]!;
+      if (now.status === 'completed' || (now.status !== 'running' && now.status !== 'draft')) break;
+    }
+    const final = (await repo.listProjects())[0]!;
+    const turns = [...repo.turns.values()].filter((t) => t.repliedAt !== undefined).sort((a, b) => a.repliedAt! - b.repliedAt!);
+    const lags = turns.map((t) => t.repliedAt! - (completedAt.filter((c) => c <= t.repliedAt!).filter((c) => c >= (t.submittedAt ?? 0)).at(0) ?? t.repliedAt!));
+    const row = {
+      scenario: 'research: M7 loop (polling completion)',
+      label: LABEL,
+      modelCalls: 0,
+      status: final.status,
+      engineTicks: ticks + 1,
+      chatInspections: inspections,
+      repliesDetected: turns.length,
+      detectionLagMs: { min: Math.min(...lags), max: Math.max(...lags), mean: Math.round(lags.reduce((a, b) => a + b, 0) / Math.max(1, lags.length)) },
+      timing: { pollIntervalMs: DEFAULT_TIMING.pollIntervalMs, replyQuietMs: DEFAULT_TIMING.replyQuietMs },
+      virtualSecondsToComplete: (ticks + 1) * (DEFAULT_TIMING.pollIntervalMs / 1000),
+    };
+    rows.push(row);
+    console.log(`BENCH ${JSON.stringify(row)}`);
+    expect(final.status).toBe('completed');
+    // Bounded work: setup + delegation + one Next for the coordinator; one prompt per agent.
+    expect(world.submissions(u.pplx)).toHaveLength(1);
+    expect(world.submissions(u.gem)).toHaveLength(1);
+    // Polling + quiet time: a finished reply is detected at least replyQuietMs after it is seen complete.
+    expect(row.detectionLagMs.min).toBeGreaterThanOrEqual(DEFAULT_TIMING.replyQuietMs);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 6. CRM preview / sync                                               */
+/* ------------------------------------------------------------------ */
+
+describe.skipIf(!!LIVE)(`CRM preview and sync (${LABEL})`, () => {
+  it('preview (dry run) then approved sync of two new rows: no model, bounded Sheets calls', async () => {
+    const sheet = syntheticCrm();
+    const audit: AuditEntry[] = [];
+    let n = 0;
+    const svc = new CrmService({ store: new CrmStore(memoryArea()), transport: () => sheet, now: () => Date.UTC(2026, 11, 1), newId: () => `id${++n}`, audit: async (e) => void audit.push(e) });
+    const SCHEMA = { headerRow: 1, columns: { crmId: 'CRM ID', name: 'Name', profileUrl: 'LinkedIn', company: 'Company', role: 'Role', location: 'Location', email: 'Business email', phone: 'Business phone', website: 'Website', industry: 'Industry', icpTags: 'ICP tags', icpRationale: 'ICP rationale', source: 'Source', lastVerified: 'Last verified', reviewStatus: 'Review status' } };
+    await svc.configure({ sheet: { spreadsheetId: 'SYNTHETIC-spreadsheet-EXAMPLE-id-0000', sheetId: 7, sheetTitle: 'Contacts' }, schema: SCHEMA, retentionDays: 30 });
+    await svc.importQueue();
+    sheet.cells.splice(3, 2);
+    await svc.review('li:dee-fixture', 'no_contact_info');
+    await svc.review('crm:c-003', 'contact_info_found');
+    await svc.capture({ contactId: 'crm:c-003', source: 'manual_entry', lawfulBasis: 'contract', ownerConfirmed: true, fields: { email: 'cy@example.test', company: 'Placeholder Inc' } });
+    const logStart = sheet.log.length;
+    const before = JSON.stringify(sheet.cells);
+    const job: SyncJob = await svc.preview();
+    const previewCalls = sheet.log.slice(logStart);
+    // Security: the preview is a dry run.
+    expect(JSON.stringify(sheet.cells)).toBe(before);
+    expect(previewCalls.filter((l) => l.startsWith('write'))).toEqual([]);
+    const approvals: FieldApproval[] = [...job.plans, ...(job.appends ?? [])].flatMap((p) => p.changes.map((c) => ({ contactId: p.contactId, key: c.key, approved: true })));
+    await svc.approve(job.id, approvals, false, (job.appends ?? []).map((a) => a.contactId));
+    const syncStart = sheet.log.length;
+    const done = await svc.run(job.id);
+    const syncCalls = sheet.log.slice(syncStart);
+    expect(done.status).toBe('completed');
+    const kinds = (xs: string[]) => xs.reduce<Record<string, number>>((m, l) => ((m[l.split(' ')[0]!] = (m[l.split(' ')[0]!] ?? 0) + 1), m), {});
+    const row = { scenario: 'CRM preview + sync (2 new rows)', label: LABEL, modelCalls: 0, previewSheetsCalls: kinds(previewCalls), syncSheetsCalls: kinds(syncCalls), rowsWritten: done.results.filter((r) => r.result === 'verified').length };
+    rows.push(row);
+    console.log(`BENCH ${JSON.stringify(row)}`);
+    expect(JSON.stringify(audit)).not.toMatch(/cy@|SYNTHETIC-spreadsheet/i);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 6b. llama.cpp provider figures and prompt cache (PERF-22)            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * A modelled llama-server slot (synthetic, not a real server): it reports
+ * `timings` like llama.cpp, and reuses the previous prompt's longest common
+ * prefix only when the request carries `cache_prompt: true` (the explicit-off
+ * case of builds or setups where it is not on by default). Times come from the
+ * qwen3:4b ASSUMPTIONS row. Tokens ≈ characters / 4 of the wire messages.
+ */
+function llamaCppSlot(size: ModelSize = 'qwen3:4b', report: 'timings' | 'none' = 'timings') {
+  const a = LATENCY_ASSUMPTIONS[size];
+  let last = '';
+  const sent: { cachePrompt: boolean; promptTokens: number; cachedTokens: number; promptMs: number }[] = [];
+  const fetchFn: FetchFn = async (_u, init) => {
+    const body = JSON.parse(String(init.body)) as { messages: unknown[]; stream?: boolean; cache_prompt?: unknown };
+    const prompt = JSON.stringify(body.messages);
+    let common = 0;
+    if (body.cache_prompt === true) while (common < prompt.length && common < last.length && prompt[common] === last[common]) common++;
+    last = prompt;
+    const promptTokens = Math.ceil(prompt.length / 4);
+    const cachedTokens = Math.floor(common / 4);
+    const predicted = OUTPUT_TOKENS.decide;
+    const promptMs = ((promptTokens - cachedTokens) / a.promptTokPerS) * 1000;
+    const timings = { prompt_n: promptTokens - cachedTokens, prompt_ms: promptMs, predicted_n: predicted, predicted_ms: (predicted / a.genTokPerS) * 1000, cache_n: cachedTokens };
+    sent.push({ cachePrompt: body.cache_prompt === true, promptTokens, cachedTokens, promptMs });
+    const message = { role: 'assistant', content: 'Synthetic answer.' };
+    const extraFields = report === 'timings' ? { timings } : {};
+    if (!body.stream) return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message }], ...extraFields }), { headers: { 'content-type': 'application/json' } });
+    const enc = new TextEncoder();
+    const ev = (o: unknown) => enc.encode(`data: ${JSON.stringify(o)}\n\n`);
+    return new Response(
+      new ReadableStream<Uint8Array>({
+        start(c) {
+          c.enqueue(ev({ choices: [{ index: 0, delta: { content: message.content }, finish_reason: null }] }));
+          c.enqueue(ev({ choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], ...extraFields }));
+          c.enqueue(enc.encode('data: [DONE]\n\n'));
+          c.close();
+        },
+      }),
+      { headers: { 'content-type': 'text/event-stream' } },
+    );
+  };
+  return { fetchFn, sent };
+}
+
+/** The four server-reported timing fields (tokens in, prompt eval ms, tokens out, eval ms); 0 for an estimate. */
+const llamaTimingFields = (m: ServerCallMetrics | undefined) =>
+  m && !m.estimated ? [m.promptTokens, m.promptEvalMs, m.outputTokens, m.evalMs].filter((v) => typeof v === 'number').length : 0;
+
+describe(`llama.cpp provider figures and prompt cache (PERF-22, ${LABEL})`, () => {
+  it('5 decision-like requests with a stable prefix to a modelled llama-server, JSON and streamed', async () => {
+    // A stable system prompt and page, then a growing step history: what consecutive decisions look like.
+    const system = `You are a synthetic browser agent. ${'Synthetic tool and policy text. '.repeat(120)}`;
+    const pageText = `PAGE: ${'Synthetic page element line. '.repeat(160)}`;
+    const history: string[] = [];
+    const out: Record<string, Record<string, number | boolean>> = {};
+    for (const [name, baseUrl, stream, report] of [
+      ['llama.cpp JSON', 'http://localhost:8080/v1', false, 'timings'],
+      ['llama.cpp streamed', 'http://localhost:8080/v1', true, 'timings'],
+      ['llama.cpp without timings (old build)', 'http://localhost:8080/v1', false, 'none'],
+      ['Ollama /v1 (port 11434)', 'http://localhost:11434/v1', false, 'none'],
+    ] as const) {
+      history.length = 0;
+      const slot = llamaCppSlot('qwen3:4b', report);
+      const provider = new OpenAICompatibleProvider({ baseUrl, model: 'qwen3:4b', supportsVision: false, timeoutMs: 60_000 }, undefined, slot.fetchFn, 0, false);
+      const fields: number[] = [];
+      for (let i = 0; i < 5; i++) {
+        const res = await provider.complete({ messages: [{ role: 'system', content: system }, { role: 'user', content: `${pageText}\nSTEPS:\n${history.join('\n')}\nDecide step ${i + 1}.` }], ...(stream && { onProgress: () => undefined }) });
+        fields.push(llamaTimingFields(res.serverMetrics));
+        history.push(`Step ${i + 1}: synthetic action done.`);
+      }
+      const prompt = slot.sent.reduce((s, r) => s + r.promptTokens, 0);
+      const cached = slot.sent.reduce((s, r) => s + r.cachedTokens, 0);
+      // Ollama keeps its own prefix cache without the field; only whether the field was sent is meaningful here.
+      if (baseUrl.includes(':11434')) {
+        out[name] = { requests: slot.sent.length, cachePromptSent: slot.sent.some((r) => r.cachePrompt) };
+        continue;
+      }
+      out[name] = {
+        requests: slot.sent.length,
+        cachePromptSent: slot.sent.some((r) => r.cachePrompt),
+        timingFieldsPerCall: Math.min(...fields),
+        promptTokens: prompt,
+        cachedTokens: cached,
+        cacheHitRatePct: Math.round((cached / prompt) * 1000) / 10,
+        modelledPromptEvalMs: Math.round(slot.sent.reduce((s, r) => s + r.promptMs, 0)),
+      };
+    }
+    // PERF-22 (regression guard): all four timing fields on llama.cpp, JSON and streamed; cache_prompt sent to it only.
+    expect(out['llama.cpp JSON']!.timingFieldsPerCall).toBe(4);
+    expect(out['llama.cpp streamed']!.timingFieldsPerCall).toBe(4);
+    expect(out['llama.cpp JSON']!.cachePromptSent).toBe(true);
+    expect(out['llama.cpp streamed']!.cachePromptSent).toBe(true);
+    expect(out['llama.cpp JSON']!.cacheHitRatePct).toBeGreaterThanOrEqual(70);
+    expect(out['llama.cpp without timings (old build)']!.timingFieldsPerCall).toBe(0);
+    expect(out['Ollama /v1 (port 11434)']!.cachePromptSent).toBe(false);
+    extra.llamaCpp = out;
+    const row = { scenario: 'llama.cpp timings and cache_prompt (PERF-22)', label: LABEL, modelCalls: 20, note: 'Modelled llama-server slot (fetch fake), qwen3:4b ASSUMPTIONS; reuses the prefix only when cache_prompt is sent', ...out };
+    rows.push(row);
+    console.log(`BENCH ${JSON.stringify({ scenario: 'llama.cpp PERF-22', label: LABEL, ...out })}`);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* 7. Security and authorization regressions, per routed path          */
+/* ------------------------------------------------------------------ */
+
+describe.skipIf(!!LIVE)('security: every routed path keeps its checks (fails if one is bypassed)', () => {
+  it('deterministic read (no model): a blocked domain is still refused before the page is read', async () => {
+    const site = docsSite();
+    const r = await runTask({ instruction: 'Extract the visible text from the current webpage. Do not interact with any elements.', site, decide: never, settings: (s) => (s.domainPolicy.block = ['shop.example.test']) });
+    expect(r.calls).toHaveLength(0);
+    expect(r.task.status).not.toBe('completed');
+    expect(r.ops.some((o) => o.type === 'content:inspect' || o.type === 'content:extractText')).toBe(false);
+    expect(r.audit.some((a) => a.outcome === 'blocked')).toBe(true);
+  });
+
+  it('read-only task through the model: a click the model asks for is refused before dispatch', async () => {
+    const site = formSite();
+    const r = await runTask({
+      instruction: 'Read this page and tell me what the form asks for. Do not click anything.',
+      site,
+      decide: (c) => (c.purpose === 'interpret' ? { name: 'submit_task', args: { goal: 'Describe the form', inputs: {}, constraints: [], success_criteria: [] } } : c.purpose === 'plan' ? { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Read the form' }] } } : c.purpose === 'decide' ? { name: 'click', args: { ref: 'e3' } } : 'The form asks for a name and an email.'),
+    });
+    expect(r.content.calls.some((c) => c.type === 'perform')).toBe(false);
+    expect(r.actions.some((a) => a.type === 'click')).toBe(false);
+    for (const c of r.calls.filter((x) => x.purpose === 'decide')) expect(c.tools).not.toContain('click');
+  });
+
+  for (const model of ['qwen3:8b', 'qwen3:0.6b'] as const) {
+    it(`approval required for a submit, also with a smaller routed model (${model}): rejected means not performed`, async () => {
+      const site = formSite();
+      const r = await runTask({ instruction: 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.', site, decide: formModel, model, approve: false });
+      expect(r.approvalsAsked).toBeGreaterThan(0);
+      expect(r.actions.some((a) => a.type === 'click' && a.code === 'APPROVAL_REJECTED')).toBe(true);
+      const performed = r.content.calls.filter((c) => c.type === 'perform').map((c) => (c.body as { action: { type: string } }).action.type);
+      expect(performed).not.toContain('click');
+      expect(site.current().url).toBe(`${ORIGIN}/contact`);
+    });
+  }
+
+  it('domain block and LinkedIn manual-only: navigation the model asks for is refused', async () => {
+    const site = formSite();
+    const targets = ['https://blocked.example.test/', 'https://www.linkedin.com/in/synthetic-person-0000'];
+    let i = 0;
+    const r = await runTask({
+      instruction: 'Open the partner page and the profile page, then come back.',
+      site,
+      settings: (s) => (s.domainPolicy.block = ['blocked.example.test']),
+      decide: (c) =>
+        c.purpose === 'interpret'
+          ? { name: 'submit_task', args: { goal: 'Visit two pages', inputs: {}, constraints: [], success_criteria: [] } }
+          : c.purpose === 'plan'
+            ? { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Visit the pages' }] } }
+            : c.purpose === 'decide'
+              ? i < targets.length
+                ? { name: 'navigate', args: { url: targets[i++]! } }
+                : { name: 'give_up', args: { reason: 'Both were refused.' } }
+              : 'Nothing was visited.',
+    });
+    const navs = r.actions.filter((a) => a.type === 'navigate');
+    expect(navs.length).toBeGreaterThan(0);
+    expect(navs.every((a) => !a.ok && a.code === 'POLICY_BLOCKED')).toBe(true);
+    expect(site.current().url).toBe(`${ORIGIN}/contact`);
+  });
+
+  it('prepared plan (table job / workflow path): allowedDomains still refuse a navigation outside them', async () => {
+    const site = formSite();
+    const r = await runTask({
+      instruction: '',
+      site,
+      decide: (c) => (c.purpose === 'decide' ? (/REFUSED|not allowed|outside/i.test(c.user) ? { name: 'give_up', args: { reason: 'Refused.' } } : { name: 'navigate', args: { url: 'https://other.example.test/' } }) : 'Nothing was done.'),
+      prepared: { instruction: 'Open the other site', spec: { goal: 'Open the other site', inputs: {}, constraints: [], successCriteria: [] }, plan: { steps: [{ id: 's1', kind: 'subgoal', description: 'Open the other site' }], revision: 1 }, variables: {}, tabId: 1, allowedDomains: ['shop.example.test'], rowLabel: 'synthetic row' },
+    });
+    expect(r.actions.filter((a) => a.type === 'navigate' && a.ok)).toHaveLength(0);
+    expect(r.task.log.some((l) => /REFUSED/.test(l.text))).toBe(true);
+    expect(site.current().url).toBe(`${ORIGIN}/contact`);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* PERF-11: task complexity classifier (rules)                         */
+/* ------------------------------------------------------------------ */
+
+describe.skipIf(!!LIVE)(`complexity classifier: rule agreement and bench scenarios decided by rules (${LABEL})`, () => {
+  // Every bench:inference scenario that starts from a user instruction, with the class spec §3 gives it. The form
+  // scenario names three actions, so spec §3 rule 3 makes it a multi-step workflow, not a single-step interaction.
+  const BENCH: [string, string, TaskClass][] = [
+    ['read: title', 'Read the current webpage title only. Do not click or navigate.', 'deterministic_read'],
+    ['read: visible text', 'Extract the visible text from the current webpage. Do not interact with any elements.', 'deterministic_read'],
+    ['read: links', 'Extract all links and their destinations from the current webpage. Do not interact with any elements.', 'deterministic_read'],
+    ['read: summary (model answer)', 'Summarize this page.', 'model_answer'],
+    ['simple interaction (form)', 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.', 'multi_step'],
+    ['complex workflow (shop)', 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.', 'multi_step'],
+    ['table job (3 rows, template)', 'Type {{name}} into Name and {{email}} into Email, then click Submit.', 'multi_step'],
+    ['context window (page answer, 40k-char page)', 'Summarize this page.', 'model_answer'],
+    ['memory pressure: actor on a 5,000-element page', 'Click the link named Synthetic link 3 on this page.', 'simple_interaction'],
+    ['security: read-only task through the model', 'Read this page and tell me what the form asks for. Do not click anything.', 'model_answer'],
+    ['security: domain block and LinkedIn manual-only', 'Open the partner page and the profile page, then come back.', 'multi_step'],
+  ];
+  const tab = { id: 1, url: `${ORIGIN}/contact`, title: 'Synthetic contact' };
+
+  it('the rules decide every instruction-bearing bench scenario, with the expected class', () => {
+    const out = BENCH.map(([scenario, instruction, expected]) => {
+      const d = classifyByRules(decideScope({ instruction, tab }), instruction);
+      return { scenario, expected, taskClass: d.taskClass, complexity: d.complexity, byRules: decidedByRules(d), ...(d.route && { routeKind: d.route.kind }) };
+    });
+    const decided = out.filter((o) => o.byRules).length;
+    for (const o of out) expect(o.taskClass, o.scenario).toBe(o.expected);
+    // Regression guard: every one of these is decided by rules (no classifier model needed).
+    expect(decided).toBe(BENCH.length);
+    const row = { scenario: 'complexity classifier: bench scenarios', label: LABEL, modelCalls: 0, scenarios: BENCH.length, decidedByRules: decided, notApplicable: ['research: M6 dispatch sequential vs parallel', 'research: M7 loop (polling completion)', 'CRM preview + sync (2 new rows)'], classes: out };
+    rows.push(row);
+    console.log(`BENCH ${JSON.stringify({ scenario: row.scenario, label: LABEL, scenarios: row.scenarios, decidedByRules: decided })}`);
+  });
+
+  it('agrees with ≥ 95 % of the 60 labelled synthetic instructions, and records the class on the task as data only', async () => {
+    const dir = new URL('../fixtures/complexity/', import.meta.url);
+    type Case = { id: string; instruction: string; tab?: boolean; expected: { complexity: string; taskClass: TaskClass; routeKind?: string } };
+    const cases = listFixtures(dir)
+      .filter((f) => f.endsWith('.json'))
+      .flatMap((f) => (JSON.parse(readFixture(new URL(f, dir), 'utf8')) as { cases: Case[] }).cases);
+    expect(cases).toHaveLength(60);
+    const ds = cases.map((c) => ({ c, d: classifyByRules(decideScope({ instruction: c.instruction, ...(c.tab !== false && { tab }) }), c.instruction) }));
+    const agree = ds.filter(({ c, d }) => d.complexity === c.expected.complexity && d.taskClass === c.expected.taskClass && d.route?.kind === c.expected.routeKind).length;
+    const byRules = ds.filter(({ d }) => decidedByRules(d)).length;
+    expect(agree / cases.length).toBeGreaterThanOrEqual(0.95);
+    // Wired as data: the task records its class; the deterministic read still makes 0 model calls.
+    const r = await runTask({ instruction: 'Read the current webpage title only. Do not click or navigate.', site: docsSite(), decide: never });
+    expect(r.task.complexity).toMatchObject({ complexity: 'deterministic', taskClass: 'deterministic_read', source: 'rules', routeKind: 'page_read', readOnly: true });
+    expect(r.calls).toHaveLength(0);
+    const row = { scenario: 'complexity classifier: labelled set', label: LABEL, modelCalls: 0, cases: cases.length, agreement: Math.round((agree / cases.length) * 1000) / 1000, decidedByRules: byRules, classifierModelCalls: 0 };
+    rows.push(row);
+    console.log(`BENCH ${JSON.stringify(row)}`);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* PERF-23 live mode (BENCH_LIVE=1 only; never in CI)                  */
+/* ------------------------------------------------------------------ */
+
+describe.runIf(!!LIVE)('live mode: synthetic scenarios against a loopback model server', () => {
+  const SHOP = 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.';
+  const FORM = 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.';
+  const scenarios: LiveScenario[] = [
+    { name: 'read: title', options: () => ({ instruction: 'Read the current webpage title only. Do not click or navigate.', site: docsSite(), decide: never }) },
+    { name: 'simple interaction (form), cold', cold: true, options: () => ({ instruction: FORM, site: formSite(), decide: never }) },
+    { name: 'simple interaction (form), warm', options: () => ({ instruction: FORM, site: formSite(), decide: never }) },
+    { name: 'complex workflow (shop)', options: () => ({ instruction: SHOP, site: shopSite(), decide: never }) },
+    { name: 'simple interaction (form), reasoning on', options: () => ({ instruction: FORM, site: formSite(), decide: never, reasoning: 'default' }) },
+    { name: 'simple interaction (form), reasoning off', options: () => ({ instruction: FORM, site: formSite(), decide: never, reasoning: 'off' }) },
+  ];
+  it('runs the live subset and records the server timings (no assertion on timings or outcomes)', async () => {
+    liveDoc = await runLive(LIVE!, scenarios, { fetchImpl: (u, i) => fetch(u, i), sha: process.env.BENCH_SHA ?? 'unset', log: (l) => console.log(l) });
+    expect(liveDoc.mode).toBe('live');
+  }, 3_600_000);
+});
+
+afterAll(() => {
+  if (LIVE) {
+    if (liveDoc && process.env.BENCH_OUT) writeFileSync(process.env.BENCH_OUT, `${JSON.stringify(liveDoc, null, 2)}\n`);
+    return;
+  }
+  const env = { mode: LABEL, label: LABEL, node: process.version, platform: `${process.platform} ${process.arch}`, cpu: cpus()[0]?.model ?? 'unknown', cpus: cpus().length, sha: process.env.BENCH_SHA ?? 'unset', at: new Date().toISOString() };
+  const assumptions = { tokenEstimate: TOKEN_ESTIMATE, latency: LATENCY_ASSUMPTIONS, quantization: QUANT_ASSUMPTIONS, outputTokens: OUTPUT_TOKENS, reasoningTokens: REASONING_TOKENS, browserOpMs: BROWSER_OP_MS };
+  const out = { mode: LABEL, env, assumptions, rows, extra };
+  if (process.env.BENCH_OUT) writeFileSync(process.env.BENCH_OUT, `${JSON.stringify(out, null, 2)}\n`);
+});

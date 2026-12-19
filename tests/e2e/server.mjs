@@ -198,6 +198,83 @@ function decide(body) {
   return toolReply('give_up', { reason: 'unknown scenario' });
 }
 
+/* ---------------- Performance figures of the mock model (#174) ---------------- */
+
+/**
+ * What the mock model reports and how fast it "generates" (synthetic, modelled
+ * latency; not a real model). Set by POST /mock-perf/config, cleared by
+ * /mock-perf/reset. report: 'usage' (OpenAI usage, the default), 'ollama'
+ * (Ollama-native-style nanosecond fields), 'llamacpp' (llama.cpp `timings`)
+ * or 'none' (nothing: the client must estimate).
+ */
+const PERF_DEFAULTS = { report: 'usage', stream: false, firstTokenDelayMs: 0, perTokenDelayMs: 0, cachedTokens: 0, loadMs: 0 };
+let perfConfig = { ...PERF_DEFAULTS };
+
+const approxTokens = (text) => Math.max(1, Math.ceil(text.length / 4));
+
+/** The figures the configured server style reports for one answer. */
+function perfFields(reqBody, reply) {
+  const prompt = approxTokens(JSON.stringify(reqBody.messages ?? []) + JSON.stringify(reqBody.tools ?? []));
+  const output = approxTokens(JSON.stringify(reply.choices?.[0]?.message ?? {}));
+  const cached = Math.min(prompt, perfConfig.cachedTokens);
+  const genMs = output * perfConfig.perTokenDelayMs;
+  const promptMs = perfConfig.firstTokenDelayMs;
+  switch (perfConfig.report) {
+    case 'none':
+      return {};
+    case 'ollama':
+      return {
+        usage: { prompt_tokens: prompt, completion_tokens: output },
+        prompt_eval_count: prompt,
+        prompt_eval_duration: promptMs * 1e6,
+        eval_count: output,
+        eval_duration: genMs * 1e6,
+        load_duration: perfConfig.loadMs * 1e6,
+        total_duration: (promptMs + genMs + perfConfig.loadMs) * 1e6,
+      };
+    case 'llamacpp':
+      return {
+        usage: { prompt_tokens: prompt, completion_tokens: output },
+        timings: { prompt_n: prompt - cached, prompt_ms: promptMs, predicted_n: output, predicted_ms: genMs, cache_n: cached },
+      };
+    default:
+      return { usage: { prompt_tokens: prompt, completion_tokens: output, ...(perfConfig.cachedTokens && { prompt_tokens_details: { cached_tokens: cached } }) } };
+  }
+}
+
+const withPerfFields = (reqBody, reply) => ({ ...reply, ...perfFields(reqBody, reply) });
+
+/** Streams a scripted reply as server-sent events: first token after a delay, then one chunk per "token". */
+function streamReply(req, res, reqBody, reply) {
+  const choice = reply.choices[0];
+  const msg = choice.message;
+  const deltas = [{ role: 'assistant' }];
+  const pieces = (text) => text.match(/[\s\S]{1,4}/g) ?? [];
+  if (msg.tool_calls?.length) {
+    msg.tool_calls.forEach((tc, index) => {
+      deltas.push({ tool_calls: [{ index, id: tc.id, type: 'function', function: { name: tc.function.name, arguments: '' } }] });
+      for (const p of pieces(tc.function.arguments)) deltas.push({ tool_calls: [{ index, function: { arguments: p } }] });
+    });
+  } else for (const p of pieces(msg.content ?? '')) deltas.push({ content: p });
+  const events = deltas.map((delta) => ({ choices: [{ index: 0, delta, finish_reason: null }] }));
+  events.push({ choices: [{ index: 0, delta: {}, finish_reason: choice.finish_reason }] });
+  const fields = perfFields(reqBody, reply);
+  const { usage, ...rest } = fields;
+  if (Object.keys(rest).length) Object.assign(events.at(-1), rest);
+  if (usage && reqBody.stream_options?.include_usage) events.push({ choices: [], usage });
+  res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+  let i = 0;
+  let timer;
+  const next = () => {
+    if (res.writableEnded || res.destroyed) return;
+    if (i >= events.length) return void res.end('data: [DONE]\n\n');
+    res.write(`data: ${JSON.stringify(events[i++])}\n\n`);
+    timer = setTimeout(next, perfConfig.perTokenDelayMs);
+  };
+  timer = setTimeout(next, perfConfig.firstTokenDelayMs);
+  req.on('close', () => clearTimeout(timer));
+}
+
 /* ---------------- Mock Google Sheets / Drive API ---------------- */
 
 let spreadsheets = {};
@@ -443,15 +520,28 @@ async function handle(req, res) {
     const isDriveWrite = req.method === 'POST' && (url.pathname.includes('/upload/') || url.pathname.endsWith('/drive/v3/files'));
     return mockGoogle(req, res, url, isDriveWrite ? await readText(req) : req.method === 'POST' ? await readBody(req) : {});
   }
+  if (url.pathname === '/mock-perf/config' && req.method === 'POST') {
+    perfConfig = { ...PERF_DEFAULTS, ...(await readBody(req)) };
+    return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(perfConfig));
+  }
+  if (url.pathname === '/mock-perf/reset') {
+    perfConfig = { ...PERF_DEFAULTS };
+    return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
+  }
   if (url.pathname === '/v1/chat/completions' && req.method === 'POST') {
-    const out = decide(await readBody(req));
+    const reqBody = await readBody(req);
+    const out = decide(reqBody);
     const send = (b) => {
       if (!res.writableEnded && !res.destroyed) res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(b));
     };
     if (out.delayMs) {
       const t = setTimeout(() => send(out.body), out.delayMs);
       req.on('close', () => clearTimeout(t));
-    } else send(out);
+    } else if (perfConfig.stream && reqBody.stream) streamReply(req, res, reqBody, out);
+    else if (perfConfig.firstTokenDelayMs) {
+      const t = setTimeout(() => send(withPerfFields(reqBody, out)), perfConfig.firstTokenDelayMs);
+      req.on('close', () => clearTimeout(t));
+    } else send(withPerfFields(reqBody, out));
     return;
   }
   const path = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '');

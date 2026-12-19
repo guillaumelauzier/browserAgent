@@ -24,8 +24,9 @@ const WRITE_WORDS =
 /** "check" is a write only for a checkbox ("check the box", "check the terms option"). */
 const CHECK_A_BOX = /\bcheck\s+(?:the\s+|this\s+|that\s+|all\s+)?(?:[\w-]+\s+){0,2}(box|boxes|checkbox(es)?|option|options|item|items)\b/i;
 /** "log" is a write in "log in/out" (above), not in "the chat log". */
+// A question mark ends a question even when a removed prohibition leaves text after it ("Is there X? Do not click anything.").
 const READ_WORDS =
-  /\b(inspect|read|list|show|extract|get|what|what's|which|who|when|where|how|tell|summari[sz]e|describe|analy[sz]e|review|find|identify|report|give|display|count|check|look|see|headings?|links?|title|url|address|meta(data)?|text|tabs?|outline|structure|overview|name)\b|\?\s*$/i;
+  /\b(inspect|read|list|show|extract|get|what|what's|which|who|when|where|how|tell|summari[sz]e|describe|analy[sz]e|review|find|identify|report|give|display|count|check|look|see|headings?|links?|title|url|address|meta(data)?|text|tabs?|outline|structure|overview|name)\b|\?(?=[\s.!]*$|\s)/i;
 const URL_OR_DOMAIN = /https?:\/\/|\bwww\.|\b[a-z0-9-]+\.(com|org|net|io|ai|dev|app|co|edu|gov|fr|de|uk|ca|info|biz|me|tv|us)\b/i;
 /**
  * The page the user is on: "this page", "this ChatGPT conversation", "the current tab", "the page", "here". "The"
@@ -59,9 +60,14 @@ function normalise(text: string): string {
   return text
     .trim()
     .replace(NEGATED, ' ')
+    // "currently open browser tabs", "open Chrome tabs" (Live Test 13): an adjective, not a request to open anything.
+    .replace(/\b(?:currently\s+|now\s+)?open\s+(?:browser|chrome|web)\s+(tabs?)\b/gi, 'browser $1')
     .replace(/\bopen\s+(tabs?|page|site|website|webpage|conversation|chat)\b/gi, '$1')
-    .replace(/\btabs\s+(?:are|i have|that are)\s+(?:currently\s+|now\s+)?open\b/gi, 'tabs are listed');
+    .replace(/\b(tabs?)\s+(?:(?:that\s+)?(?:are|is)\s+|(?:that\s+)?(?:i|you|we)\s+(?:currently\s+)?(?:have|has)\s+|do\s+(?:i|you|we)\s+have\s+)?(?:currently\s+|now\s+|still\s+)?open\b/gi, '$1 are listed');
 }
+
+/** The words with explicit prohibitions removed ("do not click or navigate"), as `decideScope` reads them (#174, PERF-11). */
+export const withoutProhibitions = (instruction: string): string => normalise(instruction);
 
 /** Whether the words ask for a change or a navigation. */
 export function asksForChange(instruction: string): boolean {
@@ -91,7 +97,11 @@ export function namedParts(instruction: string): PagePart[] {
 }
 
 /** The open tabs as a list ("list my open tabs", "which tabs are open?"), read from the browser's tab records. */
-const TABS = /\b(?:all|my|open|the|which|what|other|browser)\s+(?:open\s+)?tabs\b|\btabs\s+(?:are\s+)?open\b|\b(?:list|show|enumerate|count)\s+(?:the\s+|all\s+)?tabs\b/i;
+const TABS =
+  /\b(?:all|my|open|the|which|what|other|browser|chrome|current|these)\s+(?:open\s+)?tabs\b|\b(?:every|each)\s+(?:open\s+|browser\s+)?tab\b|\btabs\s+(?:are\s+)?(?:open|listed)\b|\b(?:list|show|enumerate|count)\s+(?:me\s+)?(?:the\s+|all\s+|of\s+)?tabs\b|\b(?:list|number)\s+of\s+(?:open\s+)?tabs\b|\btab\s+list\b|\bhow\s+many\s+tabs\b/i;
+
+/** The current page named on its own ("this page", "the current tab"), as opposed to every tab. */
+const THIS_PAGE_ONLY = /\b(?:this|current|active)\s+(?:web\s*)?(?:page|tab|site|webpage)\b/i;
 
 /** Requests that need an answer written from the page, not a listing of parts. */
 const NEEDS_ANSWER =
@@ -125,11 +135,15 @@ export function decideScope(input: ScopeInput): TaskScope {
     if (input.forceReadOnly) return { mode: 'read', reason: 'Read-only by the caller (a read-only coordinator’s helper).', ...origin };
     return { mode: 'act', reason: input.embedded ? 'Part of a larger flow: its own approvals and limits apply.' : !input.tab ? 'No tab to read: planned by the model.' : 'Reads, but not only the current page: planned by the model.', ...origin };
   }
-  const parts = namedParts(text);
+  let parts = namedParts(text);
+  // "Their titles and URLs", "the title of each tab": the tab list already gives every tab's title and address
+  // (Live Test 13); they are not the current page's title and address.
+  if (tabsOnly && parts.includes('tabs') && !THIS_PAGE_ONLY.test(text)) parts = parts.filter((p) => p !== 'title' && p !== 'url');
   // Named parts only ("the title", "headings and links") are listed as read; anything else is answered from the page.
-  const plain = text.replace(/\bwhat('s| is| are)\b/gi, '').replace(/\b(which|what)\s+(open\s+)?tabs\b/gi, 'tabs');
+  const plain = text.replace(/\bwhat('s| is| are)\b/gi, '').replace(/\b(which|what)\s+(open\s+)?tabs\b/gi, 'tabs').replace(/\bhow\s+many\s+tabs\b/gi, 'tabs');
   const answer: TaskScope['answer'] = parts.length && !NEEDS_ANSWER.test(plain) ? 'format' : 'model';
-  return { mode: 'page_read', reason: 'Read-only request about the current page.', parts, answer, ...origin };
+  const tabsList = parts.length === 1 && parts[0] === 'tabs';
+  return { mode: 'page_read', reason: tabsList ? 'Read-only list of the open tabs, from the browser’s tab records (no page access, nothing switched, moved or closed).' : 'Read-only request about the current page.', parts, answer, ...origin };
 }
 
 /** Whether a scope forbids any change to pages. */

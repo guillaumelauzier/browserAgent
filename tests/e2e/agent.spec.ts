@@ -29,7 +29,10 @@ test.describe('AI agent (real extension, mock OpenAI-compatible model)', () => {
 
     await expect(panel.getByTestId('task-status')).toHaveText('Completed', { timeout: 20_000 });
     await expect(page.locator('#count')).toHaveText('3');
-    await expect(panel.getByTestId('task-summary')).toContainText('Mock summary');
+    // PERF-24 (#174): every click was verified and nothing needs wording, so the summary is written from the verified log (no model call).
+    await expect(panel.getByTestId('task-summary')).toContainText('3 action(s), all verified');
+    await expect(panel.getByTestId('task-summary')).toContainText('Click button "Increment" (verified)');
+    await expect(panel.getByTestId('task-summary')).not.toContainText('Mock summary');
     await expect(panel.getByText('3 verified', { exact: true })).toBeVisible();
 
     // The API key never comes back to the UI.

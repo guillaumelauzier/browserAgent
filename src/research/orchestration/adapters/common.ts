@@ -142,9 +142,20 @@ export function classifyPage(
 }
 
 /**
+ * Start of the quiet window a page reports: the time of its last DOM change,
+ * `now − quietMs`. The content side measures `quietMs` with a MutationObserver
+ * installed before it is first read, so it never claims a quiet period it did
+ * not observe. A missing or negative value counts as "changed just now".
+ */
+export function quietSince(now: number, quietMs: number | undefined): number {
+  return now - (typeof quietMs === 'number' && Number.isFinite(quietMs) && quietMs > 0 ? quietMs : 0);
+}
+
+/**
  * Completion: nothing generating, more replies than before the turn, and the
  * same reply text on two polls at least `quietMs` apart while the page itself
- * was quiet. Mirrors the M7 engine's rule (ResearchLoopEngine.pollTurn).
+ * was quiet. The window may start at the page's last change (`quietSince`).
+ * Mirrors the M7 engine's rule (ResearchLoopEngine.pollTurn).
  */
 export function completion(ins: ChatInspection, watch: ReplyWatch, name = 'The assistant'): Classification {
   const quietMs = watch.quietMs ?? DEFAULT_REPLY_QUIET_MS;
@@ -159,10 +170,14 @@ export function completion(ins: ChatInspection, watch: ReplyWatch, name = 'The a
     return { state: 'unknown', evidence: `${name}'s reply is too long to read in full (${text.length} characters or more); it was not read.`, manualFallback: 'The reply is too long for the extension to read in full. Copy what you need from the conversation by hand.' };
   }
   const hash = promptFingerprint(text);
-  if (watch.poll?.hash === hash && watch.now - watch.poll.since >= quietMs && ins.quietMs >= Math.min(quietMs, 2_000)) {
-    return { state: 'complete', evidence: `${name} finished its reply (${text.length} characters).`, reply: text, poll: watch.poll };
+  // The page has not changed for `ins.quietMs`, so this text has been there at least that long (#174).
+  // Only for the first text seen or the same text: a text that changed since the last poll starts now.
+  const pageSince = quietSince(watch.now, ins.quietMs);
+  const firstText = !watch.poll || watch.poll.hash === 'waiting';
+  const poll = watch.poll?.hash === hash ? { ...watch.poll, since: Math.min(watch.poll.since, pageSince) } : { hash, since: firstText ? pageSince : watch.now, length: text.length };
+  if (watch.now - poll.since >= quietMs && ins.quietMs >= Math.min(quietMs, 2_000)) {
+    return { state: 'complete', evidence: `${name} finished its reply (${text.length} characters).`, reply: text, poll };
   }
-  const poll = watch.poll?.hash === hash ? watch.poll : { hash, since: watch.now, length: text.length };
   return { state: 'generating', evidence: `${name}'s reply is settling (${text.length} characters).`, poll };
 }
 

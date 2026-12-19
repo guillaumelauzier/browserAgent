@@ -112,6 +112,40 @@ export interface CompletionResponse {
   recoveredToolCalls?: boolean;
   /** The answer was cut off inside its reasoning, before anything actionable. */
   reasoningCutOff?: boolean;
+  /**
+   * Performance figures of the request (#174): what the server reported
+   * (Ollama native fields, llama.cpp `timings`, OpenAI `usage`) or an
+   * estimate. Numbers only, never prompt or answer text.
+   */
+  serverMetrics?: ServerCallMetrics;
+  /** Client-side timing of the request (#174). */
+  timing?: { streamed: boolean; firstTokenMs?: number };
+  /** Limits that fired and attempts resent inside the provider before this answer (#174). */
+  attempts?: { timeouts: number; retries: number };
+}
+
+/**
+ * What a server reported about one model request (#174), parsed defensively.
+ * Durations are milliseconds; absent means "not reported by this server".
+ * Holds numbers and an enum only: never prompt or response text.
+ */
+export interface ServerCallMetrics {
+  /** Where the figures came from: Ollama native fields, llama.cpp `timings`, OpenAI `usage`, or a character-count estimate. */
+  source: 'ollama' | 'llamacpp' | 'openai_usage' | 'estimate';
+  promptTokens: number;
+  outputTokens: number;
+  /** Prompt tokens served from the server's prompt cache (llama.cpp `cache_n`, OpenAI `cached_tokens`). */
+  cachedTokens?: number;
+  /** Time the server spent reading the prompt (prompt evaluation). */
+  promptEvalMs?: number;
+  /** Time the server spent generating the answer. */
+  evalMs?: number;
+  /** Time the server spent loading the model (Ollama `load_duration`). */
+  loadMs?: number;
+  /** The server's own total for the request. */
+  serverTotalMs?: number;
+  /** Token counts are estimated from characters (the server reported none). */
+  estimated?: true;
 }
 
 export interface ModelProviderConfig {
@@ -323,6 +357,58 @@ export interface TaskMetrics {
   recent: ModelCallRecord[];
   /** Time spent per execution stage (#144): model planning, model inference (decisions and answers), browser actions. */
   stages?: { planningMs: number; inferenceMs: number; browserMs: number };
+  /** Cumulative performance figures over every model call of the task (#174); `recent` keeps only the last calls. */
+  perf?: TaskPerfTotals;
+  /** Which model served the task and why (#174). */
+  routing?: RoutingDecision;
+}
+
+/**
+ * Which model a task used and why (#174). Today a task uses either no model
+ * (a deterministic read) or the single configured model; a future router
+ * fills `kind: 'router'` with its own rationale. Model names are not private.
+ */
+export interface RoutingDecision {
+  kind: 'deterministic' | 'configured' | 'router';
+  /** Model name; absent when no model is used. */
+  model?: string;
+  /** Short fixed rationale, e.g. "deterministic read: no model". Never page or prompt text. */
+  rationale: string;
+}
+
+/** Cumulative performance figures of a task's model calls (#174). Numbers only. */
+export interface TaskPerfTotals {
+  /** Calls whose token counts came from the server, and calls whose counts were estimated. */
+  reportedCalls: number;
+  estimatedCalls: number;
+  /** Token counts of the estimated calls (not in model.promptTokens / completionTokens, which are server figures only). */
+  estimatedPromptTokens: number;
+  estimatedOutputTokens: number;
+  /** Prompt tokens of calls whose server reports a prompt-cache figure, and the cached tokens among them. */
+  cacheReportedPromptTokens: number;
+  cachedTokens: number;
+  /** Prompt evaluation time and the calls that reported it. */
+  promptEvalMs: number;
+  promptEvalCalls: number;
+  /** Generation time reported by the server, and the output tokens of those calls. */
+  evalMs: number;
+  evalTokens: number;
+  /** Generation time measured by the client on streamed calls (first token to end), and their output tokens. */
+  clientGenMs: number;
+  clientGenTokens: number;
+  /** True when some of clientGenTokens were estimated. */
+  clientGenEstimated?: boolean;
+  /** Model loading time and the calls that reported it. */
+  loadMs: number;
+  loadCalls: number;
+  /** Time to first token of each streamed call, in order (at most 200 kept). */
+  ttftMs: number[];
+  /** Request limits that fired (first token, idle, total, reasoning budget), including ones retried inside the provider. */
+  timeouts: number;
+  /** Requests resent inside the provider (network errors, HTTP 429/5xx, timeouts on cloud servers). */
+  providerRetries: number;
+  /** Context compression (#144 compress.ts): characters before and after, over every compression. */
+  compression?: { originalChars: number; keptChars: number; events: number };
 }
 
 export interface ModelCallRecord {
@@ -338,6 +424,20 @@ export interface ModelCallRecord {
   limit?: TimeoutDetails['limit'];
   firstTokenMs?: number;
   reasoningChars?: number;
+  /** Performance fields (#174), numbers and enums only. */
+  phase?: RequestPhase;
+  model?: string;
+  /** ok; retry: a retry that answered; timeout: a limit fired; error: any other failure. */
+  outcome?: 'ok' | 'retry' | 'timeout' | 'error';
+  /** Reasoning was requested off (Qwen3 /no_think) or left on. */
+  reasoning?: 'on' | 'off';
+  source?: ServerCallMetrics['source'];
+  estimated?: true;
+  cachedTokens?: number;
+  promptEvalMs?: number;
+  evalMs?: number;
+  loadMs?: number;
+  streamed?: boolean;
 }
 
 export interface TaskRecord {
@@ -415,6 +515,8 @@ export interface TaskRecord {
    * model, the plan or page content.
    */
   scope?: TaskScope;
+  /** Cost class decided by rules after the scope (#174, PERF-11): data only, it does not change routing or authorization. */
+  complexity?: import('./complexity').TaskComplexity;
   /** Build that created the task (#144); a task from another build is re-planned before it continues. */
   build?: string;
   /** Verified facts the answer is based on (#144). */
@@ -423,6 +525,8 @@ export interface TaskRecord {
   safety?: SafetyEvent[];
   /** Final report computed from the records, not from the model (#144). */
   report?: TaskReport;
+  /** PERF-24 (#174): `log` when the summary was written by code from the verified action log (no model call). */
+  summarySource?: 'log';
 }
 
 /** What a page-read task was asked for, in the user's words (#144). */
@@ -546,7 +650,12 @@ export interface AgentContext {
   delegation?: boolean;
   /** The task only reads pages: only read-only tools are offered (#144). */
   readOnly?: boolean;
+  /** What this act step needs, from its text (PERF-05, #174): only those tools plus the core and control tools are offered. Absent: every tool. */
+  toolNeeds?: ReadonlySet<ToolNeed>;
 }
+
+/** What an act step needs beyond the core tools (PERF-05, #174); see `stepNeeds` in tools/browserTools.ts. */
+export type ToolNeed = 'form' | 'choice' | 'navigate' | 'read' | 'tabs';
 
 export type AgentDecision =
   | { kind: 'action'; action: BrowserAction; reason?: string }

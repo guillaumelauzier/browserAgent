@@ -118,6 +118,7 @@ export class AssignmentDispatcher {
       return a;
     }
 
+    // PERF-14: the base URL's origin lets the gate cap a local model server (localhost, *.local) on its own.
     const outcome = await this.gate.run(session.id, async (): Promise<DispatchOutcome | null> => {
       // Paused, stopped or cancelled while queued: nothing was sent, so it stays pending.
       if (ctrl.signal.aborted || (this.d.mayStart && !(await this.d.mayStart(a)))) return null;
@@ -135,7 +136,7 @@ export class AssignmentDispatcher {
       } catch (err) {
         return { status: 'uncertain', message: `Sending failed unexpectedly (${err instanceof Error ? err.message : String(err)}); the platform may have received the prompt.`, cause: 'unexpected' };
       }
-    });
+    }, session.api?.baseUrl);
     // Cancelled by the round deadline (or another stated reason): say so, keep it uncertain.
     const why = this.cancelReasons.get(a.id);
     if (why && outcome?.status === 'uncertain' && outcome.cause === 'cancelled') {

@@ -52,6 +52,9 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Testing](TESTING.md) | Developers, reviewers | Policy; synthetic performance suite implemented | Repository owner |
 | [Benchmark scenario catalog](BENCHMARKS.md) | Developers, reviewers | Implemented catalog (executed vs proposed scenarios); no live scenarios executed | Repository owner |
 | [Performance and scalability](PERFORMANCE.md) | Developers | Implemented synthetic benchmark with measured results; budgets partly Proposed | Repository owner |
+| [Performance architecture (#174)](PERFORMANCE-ARCHITECTURE.md) | Developers, owner | Specification (proposed): classifier, routing, reasoning, prompts, DOM delta, caching, warm-up, compilation, profiles, diagnostics metrics, live protocol | Repository owner |
+| [Inference baseline (#174)](PERFORMANCE-BASELINE.md) | Developers, reviewers | Implemented `bench:inference`; synthetic, Linux container, modelled latency; not live | Repository owner |
+| [Performance backlog (#174)](PERFORMANCE-BACKLOG.md) | Developers | Plan (PERF-01…PERF-25, owners and waves) | Repository owner |
 
 ## Research
 
@@ -61,6 +64,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Research architecture](RESEARCH-ARCHITECTURE.md) | Developers | Implemented | Repository owner |
 | [Research owner guide](RESEARCH-OWNER-GUIDE.md) | Owner | Configuration, tab preferences, rollover, troubleshooting and the step-by-step authorized live pilot; live NOT EXECUTED | Repository owner |
 | [Research loop (M7)](RESEARCH-LOOP.md) | Researchers, developers | Implemented: two-agent loops and linked researcher pools of any size (fixtures and mock pages); not live-validated | Repository owner |
+| [Research loop performance](RESEARCH-LOOP-PERFORMANCE.md) | Developers | Implemented: synthetic benchmark (`npm run bench:research`), page-quiet completion, settle notification and concurrent projects with before-and-after numbers (#174); not live-measured | Repository owner |
 | [Research orchestration spec](RESEARCH-ORCHESTRATION.md) | Developers | Specification; marked parts implemented and fixture-certified | Repository owner |
 | [M7 integration contract](M7-INTEGRATION-CONTRACT.md) | Developers | Integration sequence and implementation status (engine wired for linked pools) | Repository owner |
 | [Provider compatibility](PROVIDER-COMPATIBILITY.md) | All | Not certified; machine-checked fixture matrix | Repository owner |

@@ -364,3 +364,50 @@ describe('#144 deterministic reads do not depend on the model at all', () => {
     expect((await s.orch.get(t0.id)).status).toBe('completed');
   });
 });
+
+describe('Live Test 13: tab enumeration is a deterministic read of the browser tab records', () => {
+  const EXACT = 'List all currently open browser tabs with their titles and URLs. Do not switch, navigate or close any tabs.';
+  const VARIATIONS = [
+    EXACT,
+    'List my open tabs.',
+    'Show me every tab I have open',
+    'What tabs are open right now?',
+    'Which tabs do I have open?',
+    'Enumerate the open tabs in this window without switching to them.',
+    "Give me the titles and URLs of my open tabs; don't close or switch any.",
+    'List the tabs open in Chrome.',
+    'How many tabs are open?',
+    'What are all the tabs I currently have open? Do not touch them.',
+  ];
+  for (const prompt of VARIATIONS) {
+    it(`"${prompt}" → the tab list from the browser: 0 model calls, only listTabs, nothing switched, navigated or closed`, async () => {
+      for (const mode of ['supervised', 'autonomous'] as const) {
+        const s = setup({ mode });
+        const t = await s.run(prompt);
+        expect(t.status, mode).toBe('completed');
+        expect(t.scope).toMatchObject({ mode: 'page_read', parts: ['tabs'], answer: 'format' });
+        expect(t.spec?.readOnly).toBe(true);
+        // Zero model calls: tab titles and addresses never leave the browser.
+        expect(s.model.requests).toHaveLength(0);
+        expect(t.stats).toMatchObject({ modelCalls: 0, failed: 0 });
+        expect(s.browser.actions.map((a) => a.type)).toEqual(['listTabs']);
+        expect(s.browser.url).toBe(CHAT_URL);
+        expect(questions(t)).toEqual([]);
+        expect(t.safety ?? []).toEqual([]);
+        expect(t.report).toMatchObject({ objective: { status: 'met' }, authorization: { status: 'within_scope' }, modelCalls: 0 });
+        expect(t.summary).toContain('Open tabs (3):');
+        expect(t.summary).toContain('Synthetic Guide — https://docs.example.test/guide');
+        // The current page's own title and address are not added as a separate read: they are in the list.
+        expect(t.summary).not.toMatch(/^Title: /m);
+      }
+    });
+  }
+
+  it('requests that change tabs still go to the planner, with their approvals', async () => {
+    const { decideScope } = await import('../../src/agent/scope');
+    const tab = { id: 1, url: CHAT_URL, title: CHAT_TITLE };
+    for (const instruction of ['Open a new tab', 'Switch to the guide tab', 'Close all other tabs', 'Open the tabs from my bookmarks', 'List my open tabs and close the duplicates']) {
+      expect(decideScope({ instruction, tab }).mode, instruction).toBe('act');
+    }
+  });
+});

@@ -134,7 +134,10 @@ export function computeReport(task: TaskRecord, now: number): TaskReport {
     else if (scope.answer === 'format') objective = { status: 'met', detail: `Read from the ${tabInfoOnly(scope) ? "browser's tab record" : 'page'} the task started on.` };
     else objective = { status: 'unverified', detail: 'The page was read (verified); the answer was written by the model from that read.' };
   } else {
-    objective = { status: 'unverified', detail: 'Reported by the model; the action results above are what was verified.' };
+    objective = {
+      status: 'unverified',
+      detail: task.summarySource === 'log' ? 'Summary written from the verified action log (no model); every action was verified, but code does not judge the whole goal.' : 'Reported by the model; the action results above are what was verified.',
+    };
   }
   const identity: TaskReport['identity'] = changed ? 'changed' : (task.evidence ?? []).length ? 'same_document' : 'not_checked';
   return {

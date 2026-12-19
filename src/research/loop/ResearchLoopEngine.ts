@@ -14,7 +14,7 @@ import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacy
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
 import { deriveOps } from './opsView';
 import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
-import { detectQuota } from '../orchestration/adapters/common';
+import { detectQuota, quietSince } from '../orchestration/adapters/common';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
 import type { LoopRepository } from './LoopRepository';
@@ -819,16 +819,25 @@ export class ResearchLoopEngine {
 
   /* ================================ driving ================================ */
 
-  /** One step for every running project (timer, alarm, startup). */
+  /**
+   * One step for every running project (timer, alarm, startup, settle notification).
+   * Projects are stepped concurrently (#174): each has its own lock, and what
+   * may be sent is still decided by leases, the shared scheduler (compare-and-set),
+   * budgets, usage-limit holds and the owner's approvals. One project's slow page
+   * or Drive check no longer delays the others.
+   */
   async tick(): Promise<void> {
-    for (const p of await this.d.repo.listProjects()) {
-      // A coordinator rollover (#31) is followed whatever the loop's status: the owner may have paused it.
-      if (p.orchestration?.rollover && !p.orchestration.rollover.settled) {
-        await this.locked(p.id, async () => this.stepRollover(await this.project(p.id), false)).catch((e: unknown) => log.warn('rollover step failed', { project: p.id, error: redactConversationUrls(toActionError(e).message) }));
-      }
-      if (p.status !== 'running') continue;
-      await this.advance(p.id).catch((e: unknown) => log.warn('loop step failed', { project: p.id, error: redactConversationUrls(toActionError(e).message) }));
-    }
+    const projects = await this.d.repo.listProjects();
+    await Promise.all(
+      projects.map(async (p) => {
+        // A coordinator rollover (#31) is followed whatever the loop's status: the owner may have paused it.
+        if (p.orchestration?.rollover && !p.orchestration.rollover.settled) {
+          await this.locked(p.id, async () => this.stepRollover(await this.project(p.id), false)).catch((e: unknown) => log.warn('rollover step failed', { project: p.id, error: redactConversationUrls(toActionError(e).message) }));
+        }
+        if (p.status !== 'running') return;
+        await this.advance(p.id).catch((e: unknown) => log.warn('loop step failed', { project: p.id, error: redactConversationUrls(toActionError(e).message) }));
+      }),
+    );
   }
 
   /** After a restart: running loops continue from their stored state. Interrupted sends are checked on the page. */
@@ -1473,7 +1482,8 @@ export class ResearchLoopEngine {
         else p.tabs[turn.session] = tabId;
         await this.save(p);
       }
-      ins = await this.d.chat.inspect(tabId, platform);
+      // Waiting for a reply: ask the page to report when it settles, so the loop is stepped at once (#174).
+      ins = await this.d.chat.inspect(tabId, platform, turn.state === 'submitted' ? { settleMs: this.t.replyQuietMs } : undefined);
     } catch (e) {
       // The page could not be reached: nothing was typed, so the turn keeps its state unless the user must act.
       const err = toActionError(e);
@@ -1653,7 +1663,17 @@ export class ResearchLoopEngine {
     }
     if (hasReply && !ins.generating) {
       const hash = fnv(text);
-      if (turn.poll?.hash === hash && this.now() - turn.poll.since >= this.t.replyQuietMs && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
+      // The page has not changed for `quietMs`, so this text has been there at least that long (#174):
+      // the quiet window may start then instead of at this step. The rule itself is unchanged.
+      // Only for the first text seen or the same text: a text that changed since the last step starts now.
+      const pageSince = quietSince(this.now(), ins.quietMs);
+      if (turn.poll?.hash === hash && pageSince < turn.poll.since) {
+        turn.poll.since = pageSince;
+      } else if (turn.poll?.hash !== hash) {
+        turn.poll = { hash, since: !turn.poll || turn.poll.hash === 'waiting' ? pageSince : this.now(), length: text.length };
+        await save();
+      }
+      if (turn.poll.hash === hash && this.now() - turn.poll.since >= this.t.replyQuietMs && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
         // The ChatGPT adapter's view of the page, kept to read the reply as a wave (#32).
         if (turn.session === 'coordinator') turn.replyPage = noteReplyPage(ins, turn.url, base, turn.poll.since, this.now(), this.t.replyQuietMs);
         turn.state = 'replied';
@@ -1663,10 +1683,6 @@ export class ResearchLoopEngine {
         await save();
         await this.event(p, 'info', `${SESSION_LABEL[turn.session]} finished its reply (${text.length} characters).`, { session: turn.session, ...(turn.roundId && { roundId: turn.roundId }) });
         return;
-      }
-      if (turn.poll?.hash !== hash) {
-        turn.poll = { hash, since: this.now(), length: text.length };
-        await save();
       }
     } else if (!turn.poll || turn.poll.hash !== 'waiting') {
       turn.poll = { hash: 'waiting', since: this.now(), length: 0 };

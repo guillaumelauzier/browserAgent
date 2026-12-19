@@ -14,6 +14,7 @@ Status: the budgets below are the ones **already in the code** (with their sourc
 | | Tabs a task may have open | 5 | yes | `checkTabAccess` |
 | | Running minutes per task | 30 | yes | `checkRunBudget` |
 | M6 research dispatch | Simultaneous API requests (all sessions) | 3 | constructor option (`SessionGate.maxConcurrent`) | `src/research/adapters/SessionGate.ts` |
+| | Simultaneous API requests to one local origin (localhost, 127.0.0.1, ::1, `*.localhost`, `*.local`; PERF-14) | 1, as Ollama's `OLLAMA_NUM_PARALLEL` default; never above the overall cap. Remote origins: the overall cap only | constructor option (`SessionGate.localMaxConcurrent`) | same (`AssignmentDispatcher` passes the session's API base URL) |
 | | Requests per session at once | 1 (serialised) | no | same |
 | | Minimum gap between requests to one session | 1 000 ms | constructor option (`minIntervalMs`) | same |
 | | Sessions | 20 | no | `SessionRegistry.MAX_SESSIONS` |
@@ -99,6 +100,8 @@ Heap growth is the peak `process.memoryUsage().heapUsed` sampled during the run,
 - Provider latency or quotas, side-panel UI memory, and browser memory with many tabs open.
 
 These need an instrumented browser run or authorized live tests.
+
+Inference latency, prompt size and model routing are covered separately by #174: the [inference baseline](PERFORMANCE-BASELINE.md) (`npm run bench:inference`, synthetic with modelled latency), the [performance architecture](PERFORMANCE-ARCHITECTURE.md) and the [backlog](PERFORMANCE-BACKLOG.md).
 
 ## 5. Service-worker recovery (fake-indexeddb)
 
