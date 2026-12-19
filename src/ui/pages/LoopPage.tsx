@@ -3,13 +3,14 @@ import { useBackground } from '../hooks/useBackground';
 import { Badge, Button, Card, Empty } from '../components/primitives';
 import { LoopConfigForm } from '../components/loop/LoopConfigForm';
 import { LoopDashboard } from '../components/loop/LoopDashboard';
+import { ProjectRegistryEditor } from '../components/loop/ProjectRegistryEditor';
 import { PROJECT_LABEL, PROJECT_TONE } from '../components/research/labels';
 
 /** The continuous research loop (Milestone 7): ChatGPT coordinates, Perplexity and Gemini research and publish to Drive. */
 export function LoopPage() {
   const { loops, refreshLoops } = useBackground();
   const [selected, setSelected] = useState<string | null>(null);
-  const [mode, setMode] = useState<'view' | 'create' | 'edit'>('view');
+  const [mode, setMode] = useState<'view' | 'create' | 'edit' | 'registry'>('view');
 
   useEffect(refreshLoops, [refreshLoops]);
   useEffect(() => {
@@ -21,7 +22,9 @@ export function LoopPage() {
   const current = loops.find((p) => p.id === selected);
   return (
     <div className="page">
-      {mode === 'create' || (mode === 'edit' && current) ? (
+      {mode === 'registry' ? (
+        <ProjectRegistryEditor loops={loops} onClose={() => setMode('view')} />
+      ) : mode === 'create' || (mode === 'edit' && current) ? (
         <LoopConfigForm
           {...(mode === 'edit' && current && { project: current })}
           onCancel={() => setMode('view')}
@@ -50,9 +53,14 @@ export function LoopPage() {
         title="Research loops"
         actions={
           mode === 'view' && (
-            <Button size="sm" variant="primary" onClick={() => setMode('create')}>
-              New loop
-            </Button>
+            <>
+              <Button size="sm" onClick={() => setMode('registry')}>
+                Researcher pools
+              </Button>
+              <Button size="sm" variant="primary" onClick={() => setMode('create')}>
+                New loop
+              </Button>
+            </>
           )
         }
       >

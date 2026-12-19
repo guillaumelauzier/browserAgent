@@ -339,3 +339,10 @@ details > summary { cursor: pointer; }
 .log-look img { display: block; max-width: 100%; height: auto; border: 1px solid var(--border); border-radius: var(--radius-sm); }
 .log-look figcaption { margin-top: 4px; word-break: break-word; }
 .link-button { border: 0; background: none; padding: 0; color: var(--accent-text); cursor: pointer; font: inherit; text-decoration: underline; }
+
+/* Researcher pool editor (#29) */
+.error-text { color: var(--danger); }
+.table { width: 100%; border-collapse: collapse; }
+.table th, .table td { padding: 2px 4px; text-align: left; vertical-align: middle; }
+.table .input { min-width: 0; width: 100%; }
+.row.gap { gap: 8px; flex-wrap: wrap; }

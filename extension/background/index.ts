@@ -36,6 +36,7 @@ import { PageVisualizer } from '../../src/vision/PageVisualizer';
 import { LookStore } from '../../src/vision/LookStore';
 import { ReportPublisher } from '../../src/research/ReportPublisher';
 import { IndexedDbLoopRepository } from '../../src/research/loop/LoopRepository';
+import { IndexedDbRegistryStore } from '../../src/research/orchestration/RegistryStore';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
 import { DrivePublicationVerifier } from '../../src/research/loop/DriveVerifier';
@@ -187,6 +188,8 @@ void reportPublisher.recover().catch((e: unknown) => log.error('publication reco
 
 const driveEndpoints = E2E ? { drive: 'http://127.0.0.1:4173/mock-google/drive/v3', upload: 'http://127.0.0.1:4173/mock-google/upload/drive/v3' } : DRIVE_ENDPOINTS;
 const loopRepo = new IndexedDbLoopRepository(getDb);
+/** Expanded orchestration project registry (#28): local IndexedDB only (#44). */
+const registryStore = new IndexedDbRegistryStore(getDb);
 let loopTimer: ReturnType<typeof setTimeout> | undefined;
 let stopKeepAlive: (() => void) | undefined;
 const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
@@ -290,7 +293,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google }, orchestration: { registry: registryStore, loops: loopRepo }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id } }).then(sendResponse);
   return true;
 });
 

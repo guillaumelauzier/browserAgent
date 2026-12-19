@@ -8,6 +8,8 @@ import type { GoogleAuthStatus } from '../../integrations/google-sheets/GoogleAu
 import type { DriveFile, SpreadsheetInfo } from '../../integrations/google-sheets/SheetsClient';
 import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/types';
 import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../jobs/types';
+import type { PreviewResult, ProjectDraft } from '../../research/orchestration/configDraft';
+import type { RegistryProject } from '../../research/orchestration/registry';
 import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
 import type { PublicationFolder, PublicationFormat, PublishPreview, ResearchArtifact, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView } from '../../research/types';
 import type { ShownLook } from '../../vision/LookStore';
@@ -134,7 +136,12 @@ export type UiRequest =
   | { type: 'loopDriveStatus' }
   | { type: 'loopDriveConnect'; content?: boolean }
   | { type: 'loopCommand'; command: LoopCommand }
-  | { type: 'loopEmergencyStop' };
+  | { type: 'loopEmergencyStop' }
+  /* Expanded orchestration: project registry and editor (#28, #29). */
+  | { type: 'orchList' }
+  | { type: 'orchPreview'; draft: ProjectDraft }
+  | { type: 'orchSave'; draft: ProjectDraft; confirmDestructive?: boolean }
+  | { type: 'orchMigrateLegacy'; loopId: string };
 
 export interface UiResponseMap {
   executeAction: ActionResult;
@@ -242,6 +249,10 @@ export interface UiResponseMap {
   loopDriveConnect: LoopDriveStatus;
   loopCommand: LoopCommandAck;
   loopEmergencyStop: { stopped: string[]; failed: { id: string; error: string }[] };
+  orchList: RegistryProject[];
+  orchPreview: PreviewResult;
+  orchSave: RegistryProject;
+  orchMigrateLegacy: RegistryProject;
 }
 
 /** Google Drive access for research-loop verification. */
