@@ -197,7 +197,7 @@ describe('research status per session', () => {
   const turn = (over: Partial<ChatTurn>): ChatTurn => ({ id: `t${nextId++}`, projectId: 'pa', session: 'perplexity', kind: 'research', text: 'synthetic', url: P('pa-p1'), state: 'pending', attempts: 0, createdAt: 1, updatedAt: nextId, ...over }) as ChatTurn;
   it('reports idle, assigned, writing, replied, needs owner, blocked and owner-paused sessions, pending confirmations and active assignments', () => {
     const detail = {
-      project: { id: 'pa', status: 'awaiting_user', proposed: { at: 1 }, currentRoundId: 'r1', sessionPauses: { 'gem-2': { at: 1 } }, attentionHold: { at: 1, reason: 'synthetic', sessions: [{ session: 'gemini', researcherId: 'gem-3', kind: 'captcha' }] } },
+      project: { id: 'pa', status: 'awaiting_user', orchestration: { registryProjectId: 'prj-synthetic', linkedAt: 1 }, proposed: { at: 1 }, currentRoundId: 'r1', sessionPauses: { 'gem-2': { at: 1 } }, attentionHold: { at: 1, reason: 'synthetic', sessions: [{ session: 'gemini', researcherId: 'gem-3', kind: 'captcha' }] } },
       rounds: [],
       assignments: [],
       events: [],
@@ -212,7 +212,8 @@ describe('research status per session', () => {
     const v = projectResearchView(detail, ['coordinator', 'pplx-1', 'pplx-2', 'pplx-3', 'pplx-4', 'gem-1', 'gem-2', 'gem-3']);
     expect(v.sessions.map((s) => s.status)).toEqual(['idle', 'assigned', 'writing', 'replied', 'needs_owner', 'blocked', 'paused', 'blocked']);
     expect(v.activeAssignments).toBe(2);
-    expect(v.pendingConfirmations).toHaveLength(3);
+    // The control centre's pending approvals: waiting, attention, uncertain message, proposed configuration.
+    expect(v.pendingConfirmations).toHaveLength(4);
     expect(v.blocked.map((b) => b.sessionId)).toEqual(['gem-1', 'gem-2', 'gem-3']);
     expect(JSON.stringify(v)).not.toContain('https://');
   });

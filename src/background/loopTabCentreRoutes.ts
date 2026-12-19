@@ -101,7 +101,8 @@ async function centreView(d: TabCentreDeps, t: SessionTabService): Promise<TabCe
     const mapped = planned.find((p) => p.id === lp.id) ?? loopSessionTabProjects([lp])[0]!;
     const detail = await d.engine.view(lp.id).catch(() => undefined);
     const sessionIds = mapped.sessions.map((s) => s.sessionId);
-    const revision = lp.orchestration && d.registry ? (await d.registry.get(lp.orchestration.registryProjectId).catch(() => undefined))?.revision : undefined;
+    const pool = lp.orchestration && d.registry ? await d.registry.get(lp.orchestration.registryProjectId).catch(() => undefined) : undefined;
+    const revision = pool?.revision;
     projects.push({
       id: lp.id,
       name: lp.config.projectName,
@@ -110,7 +111,7 @@ async function centreView(d: TabCentreDeps, t: SessionTabService): Promise<TabCe
       ...(revision !== undefined && { revision }),
       archived: mapped.archived === true,
       sessions: assignTargets(lp, mapped),
-      research: detail ? projectResearchView(detail, sessionIds) : { projectId: lp.id, loopStatus: lp.status, sessions: [], pendingConfirmations: [], blocked: [], activeAssignments: 0 },
+      research: detail ? projectResearchView(detail, sessionIds, { now: (d.now ?? Date.now)(), ...(pool && { pool }) }) : { projectId: lp.id, loopStatus: lp.status, sessions: [], pendingConfirmations: [], blocked: [], activeAssignments: 0 },
       gate: authorizedStartGate(lp, prefs, status, mapped),
     });
   }

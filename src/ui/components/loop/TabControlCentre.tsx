@@ -20,11 +20,12 @@ const STATUS_TEXT: Record<TabResearchStatus, string> = {
   assigned: 'Assigned',
   writing: 'Researching',
   replied: 'Replied',
+  verified: 'Delivered',
   needs_owner: 'Needs you',
   blocked: 'Blocked',
   paused: 'Paused',
 };
-const STATUS_TONE: Record<TabResearchStatus, Tone> = { idle: 'neutral', assigned: 'accent', writing: 'accent', replied: 'success', needs_owner: 'warning', blocked: 'danger', paused: 'warning' };
+const STATUS_TONE: Record<TabResearchStatus, Tone> = { idle: 'neutral', assigned: 'accent', writing: 'accent', replied: 'success', verified: 'success', needs_owner: 'warning', blocked: 'danger', paused: 'warning' };
 const REFUSAL: Record<string, string> = { not_open: 'tab no longer open', unassigned: 'not assigned to a project session', disabled: 'session disabled' };
 
 type View = UiResponseMap['loopTabsInventory'];
@@ -47,6 +48,7 @@ export function TabControlCentre({ onClose }: { onClose?: () => void }) {
   const [busy, setBusy] = useState(false);
   const [url, setUrl] = useState('');
   const [importText, setImportText] = useState('');
+  const [agentTask, setAgentTask] = useState('');
   const [importPlan, setImportPlan] = useState<UiResponseMap['loopTabsImportPreview'] | null>(null);
   const [filter, setFilter] = useState<{ project: string; provider: TabProvider | ''; role: SessionRole | '' }>({ project: '', provider: '', role: '' });
 
@@ -129,6 +131,24 @@ export function TabControlCentre({ onClose }: { onClose?: () => void }) {
       }
       return r.executed ? `Opened ${r.opened} tab(s) in the background. Nothing was sent.${r.warning ? ` ${r.warning}` : ''}` : (r.warning ?? 'Nothing was opened.');
     });
+  /**
+   * A generic agent task on the selected tabs: one ordinary startTask per tab,
+   * with that tab id (Session 01's entry point and tab authorization). The
+   * agent's own approvals and domain policy apply to each task.
+   */
+  const startAgentTasks = () =>
+    run(async () => {
+      const ids = selectedTabs.map((t) => t.tabId);
+      if (!ids.length || !agentTask.trim()) return;
+      if (!window.confirm(`Start ${ids.length} agent task(s), one per selected tab? Each task runs with the agent's normal approvals.`)) return;
+      let started = 0;
+      for (const tabId of ids) {
+        await request({ type: 'startTask', instruction: agentTask.trim(), tabId });
+        started++;
+      }
+      setAgentTask('');
+      return `Started ${started} agent task(s). Follow them on the Tasks page.`;
+    });
   const closeDuplicates = () =>
     run(async () => {
       const dups = selectedTabs.filter((t) => t.duplicateOf !== undefined).map((t) => t.tabId);
@@ -158,7 +178,7 @@ export function TabControlCentre({ onClose }: { onClose?: () => void }) {
           <Button size="sm" variant="danger" disabled={busy} data-testid="tab-centre-emergency-stop" onClick={() => void emergencyStop()}>
             Emergency stop
           </Button>
-          <Button size="sm" variant="ghost" disabled={busy} onClick={load}>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={load} data-testid="tab-centre-refresh">
             Refresh
           </Button>
           {onClose && (
@@ -268,6 +288,15 @@ export function TabControlCentre({ onClose }: { onClose?: () => void }) {
           </Button>
           <Button size="sm" variant="ghost" disabled={busy || !selectedTabs.some((t) => t.duplicateOf !== undefined)} onClick={() => void closeDuplicates()} data-testid="tab-centre-close-duplicates">
             Close selected duplicates
+          </Button>
+        </div>
+
+        <div className="row wrap" role="group" aria-label="Agent task on selected tabs">
+          <Field label="Agent task for each selected tab" hint="One ordinary agent task per tab, with the agent's usual approvals. Research loops use Start above instead.">
+            <Input value={agentTask} onChange={(e) => setAgentTask(e.target.value)} aria-label="Agent task for each selected tab" data-testid="tab-centre-agent-task" />
+          </Field>
+          <Button size="sm" disabled={busy || !selected.size || !agentTask.trim()} onClick={() => void startAgentTasks()} data-testid="tab-centre-agent-task-start">
+            Start on selected tabs
           </Button>
         </div>
 

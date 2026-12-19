@@ -204,6 +204,10 @@ The researcher table of **Researcher pool** on a linked loop's dashboard, and th
 
 Alerts are generic. They never contain a link, an ID or prompt text. To include a project's local name, tick **name in alerts** on its row. This setting is stored only in this browser and is off by default. Each loop gets at most one alert per kind every five minutes, and only when it enters that state; states that were already there when Chrome started do not alert again. Clicking an alert opens the side panel, or the Loop page in a tab if the side panel cannot open. The "!" on the toolbar icon is unchanged. To silence alerts, turn off notifications for the extension in Chrome's or your system's settings.
 
+### 9b. Tab control centre
+
+**Loop** page → **Tab control centre** lists every open browser tab next to your projects: provider, active tab, duplicates, missing sessions, researcher status and pending confirmations. From there you can open or import conversation links (never a second tab for an open conversation), assign a tab to a project as coordinator or researcher, restore missing tabs, pause one session or a whole project, start the loops behind selected tabs through the start gate, and use the emergency stop. Details: [Research tab control centre](RESEARCH-TAB-CONTROL-CENTRE.md). Status: fixture-certified, live NOT executed.
+
 ### 10. Coordinator rollover
 
 When the coordinator's conversation is full (context exhaustion is detected on the ChatGPT page), the loop holds and the **Coordinator rollover** card proposes a replacement. You can also start one whenever you want. Researcher conversations, researcher IDs, open assignments and wave numbers are never changed by a rollover.

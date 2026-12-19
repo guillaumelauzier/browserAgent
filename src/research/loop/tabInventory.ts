@@ -20,6 +20,8 @@
 import { checkLoopConversationUrl, conversationIdentity, providerOfUrl } from './identity';
 import { conversationRef } from './isolation';
 import { associationKey, type SessionRole, type SessionTabAssociation, type SessionTabAttention, type SessionTabHold, type SessionTabProject } from './SessionTabPlan';
+import type { RegistryProject } from '../orchestration/registry';
+import { deriveResearchers, pendingApprovals, type OverviewContext, type ResearcherStatus } from './overview';
 import type { ChatTurn, LoopPlatform, LoopProjectDetail } from './types';
 
 export type TabProvider = LoopPlatform | 'other';
@@ -424,7 +426,7 @@ export function tabRunTargets(inv: TabInventory, tabIds: readonly number[]): Tab
 /* Research status per session (from the loop's durable records)        */
 /* ------------------------------------------------------------------ */
 
-export type TabResearchStatus = 'idle' | 'assigned' | 'writing' | 'replied' | 'needs_owner' | 'blocked' | 'paused';
+export type TabResearchStatus = ResearcherStatus | 'needs_owner' | 'paused';
 
 export interface SessionResearchView {
   sessionId: string;
@@ -439,9 +441,9 @@ export interface ProjectResearchView {
   projectId: string;
   loopStatus: LoopProjectDetail['project']['status'];
   sessions: SessionResearchView[];
-  /** Things waiting for the owner's decision (owner-facing text, never a URL). */
+  /** Things waiting for the owner's decision (owner-facing text, never a URL): the control centre's pending approvals. */
   pendingConfirmations: string[];
-  /** Sessions the loop holds, and why. */
+  /** Sessions the loop holds or the owner paused, and why. */
   blocked: { sessionId: string; reason: string }[];
   activeAssignments: number;
 }
@@ -450,45 +452,53 @@ const ACTIVE_TURN: readonly ChatTurn['state'][] = ['pending', 'submitting', 'sub
 
 const sessionOfTurn = (t: ChatTurn) => t.researcherId ?? t.session;
 
+/** The coordinator (and any session the overview does not list) from its latest turn. */
+function turnStatus(last: ChatTurn | undefined): Pick<SessionResearchView, 'status' | 'problem'> {
+  if (!last) return { status: 'idle' };
+  switch (last.state) {
+    case 'pending':
+      return { status: 'assigned' };
+    case 'submitting':
+    case 'submitted':
+      return { status: 'writing' };
+    case 'replied':
+      return { status: 'replied' };
+    case 'blocked':
+      return { status: 'blocked', problem: 'The conversation needs the owner (sign-in, CAPTCHA or another page).' };
+    default:
+      return { status: 'needs_owner', problem: last.state === 'uncertain' ? 'A message may already have been sent: confirm before it is sent again.' : `The last message ${last.state.replace(/_/g, ' ')}.` };
+  }
+}
+
 /**
  * Per-session research status for the tab control centre, derived only from
- * the loop's stored records (the same after a restart). `sessionIds` are the
- * planner's session ids: `coordinator`, `perplexity`, `gemini` for an
- * unlinked loop, stable researcher ids for a researcher pool.
+ * the loop's stored records (the same after a restart). Researchers use the
+ * control centre's own derivation (./overview.ts deriveResearchers) and
+ * pending confirmations its pendingApprovals; this adds the owner's
+ * per-session pause, the loop's attention holds and the coordinator.
+ * `sessionIds` are the planner's session ids: `coordinator`, `perplexity`,
+ * `gemini` for an unlinked loop, stable researcher ids for a pool.
  */
-export function projectResearchView(d: LoopProjectDetail, sessionIds: readonly string[]): ProjectResearchView {
+export function projectResearchView(d: LoopProjectDetail, sessionIds: readonly string[], opts: { now?: number; pool?: RegistryProject; ctx?: OverviewContext } = {}): ProjectResearchView {
   const p = d.project;
   const round = p.currentRoundId;
   const paused = new Set(Object.keys(p.sessionPauses ?? {}));
   const held = new Map<string, string>();
   for (const h of p.attentionHold?.sessions ?? []) held.set(h.researcherId ?? h.session, h.kind.replace(/_/g, ' '));
+  const researchers = new Map(deriveResearchers(d, opts.now ?? 0, opts.pool, opts.ctx).map((r) => [r.id, r]));
   const sessions = sessionIds.map((sessionId): SessionResearchView => {
     const turns = d.turns.filter((t) => sessionOfTurn(t) === sessionId).sort((a, b) => a.updatedAt - b.updatedAt);
-    const last = turns.at(-1);
     const activeAssignments = turns.filter((t) => t.kind === 'research' && ACTIVE_TURN.includes(t.state) && (!round || t.roundId === round)).length;
     const view = { sessionId, activeAssignments };
     if (paused.has(sessionId)) return { ...view, status: 'paused', problem: 'Paused by the owner: nothing new is typed into it.' };
     if (held.has(sessionId)) return { ...view, status: 'blocked', problem: `Held by the loop: ${held.get(sessionId)}.` };
-    if (!last) return { ...view, status: 'idle' };
-    switch (last.state) {
-      case 'pending':
-        return { ...view, status: 'assigned' };
-      case 'submitting':
-      case 'submitted':
-        return { ...view, status: 'writing' };
-      case 'replied':
-        return { ...view, status: 'replied' };
-      case 'blocked':
-        return { ...view, status: 'blocked', problem: 'The conversation needs the owner (sign-in, CAPTCHA or another page).' };
-      default:
-        return { ...view, status: 'needs_owner', problem: last.state === 'uncertain' ? 'A message may already have been sent: confirm before it is sent again.' : `The last message ${last.state.replace(/_/g, ' ')}.` };
-    }
+    const last = turns.at(-1);
+    if (last?.state === 'uncertain') return { ...view, ...turnStatus(last) };
+    const r = researchers.get(sessionId);
+    if (r && r.status !== 'idle') return { ...view, status: r.status, ...(r.problem && { problem: r.problem }) };
+    return { ...view, ...turnStatus(last) };
   });
-  const pendingConfirmations: string[] = [];
-  if (p.proposed) pendingConfirmations.push('The coordinator proposed a configuration: accept or reject it.');
-  if (p.status === 'awaiting_user') pendingConfirmations.push(p.blockedReason ? 'The loop is waiting for the owner.' : 'The loop is waiting for the owner to start the next step.');
-  const uncertain = d.turns.filter((t) => t.state === 'uncertain').length;
-  if (uncertain) pendingConfirmations.push(`${uncertain} message(s) may already have been sent: confirm each before it is sent again.`);
+  const pendingConfirmations = pendingApprovals(d).map((a) => a.label);
   const blocked = sessions.filter((s) => s.status === 'blocked' || s.status === 'paused').map((s) => ({ sessionId: s.sessionId, reason: s.problem ?? s.status }));
   return { projectId: p.id, loopStatus: p.status, sessions, pendingConfirmations, blocked, activeAssignments: sessions.reduce((n, s) => n + s.activeAssignments, 0) };
 }
