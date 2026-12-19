@@ -59,6 +59,8 @@ export function renderContext(ctx: AgentContext): string {
   out.push(`PLAN:\n${ctx.planOutline}`);
   out.push(`CURRENT STEP (${ctx.stepKind === 'condition' ? 'evaluate a condition' : 'act'}): ${ctx.currentStep}`);
   if (ctx.notes.length) out.push(`NOTES:\n- ${ctx.notes.join('\n- ')}`);
+  // Already rendered and sanitised by renderVerifiedMemory (inside its own untrusted block).
+  if (ctx.memory) out.push(ctx.memory);
 
   const history = ctx.history.slice(-LIMITS.history).map((h, i) => `${i + 1}. ${sanitizeUntrusted(clip(h, LIMITS.historyEntry))}`);
   out.push(`RECENT HISTORY (oldest first):\n${history.length ? history.join('\n') : '(none yet)'}`);

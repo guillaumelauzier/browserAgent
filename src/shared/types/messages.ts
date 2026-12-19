@@ -26,6 +26,7 @@ import type { QueueImportIssue } from '../../crm/reviewQueue';
 import type { CrmSchema } from '../../crm/schema';
 import type { CrmView, ReviewAction } from '../../crm/service';
 import type { SyncJob } from '../../crm/sync';
+import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
 
 export type LocalTableSummary = Pick<LocalTableRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'> & { rows: number; columns: number };
 
@@ -171,9 +172,11 @@ export type UiRequest =
   | { type: 'loopTabsPreview'; scope: SessionTabScope; forceNewTab?: boolean; includeDisabled?: boolean }
   | { type: 'loopTabsOpen'; scope: SessionTabScope; forceNewTab?: boolean; includeDisabled?: boolean; confirmed?: boolean }
   | { type: 'loopTabsClose'; projectId: string; sessionId?: string }
-  | { type: 'loopTabsStatus'; projectId: string };
+  | { type: 'loopTabsStatus'; projectId: string }
+  // Project memory (M9, #10).
+  | MemoryRequest;
 
-export interface UiResponseMap {
+export interface UiResponseMap extends MemoryResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;

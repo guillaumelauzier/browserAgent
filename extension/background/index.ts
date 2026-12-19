@@ -55,6 +55,8 @@ import { CrmService } from '../../src/crm/service';
 import { CrmStore } from '../../src/crm/store';
 import { sheetsClientTransport } from '../../src/crm/transport';
 import { newId } from '../../src/shared/util/id';
+import { MemoryStore, openMemoryDatabase } from '../../src/storage/memory/MemoryStore';
+import { TaskMemory } from '../../src/agent/context/taskMemory';
 
 const log = createLogger('background');
 
@@ -109,6 +111,16 @@ const controller = new BrowserController({
 });
 
 const providers = new ProviderStore(chromeLocalArea());
+// Project memory (M9, #10): its own database; used by tasks only when the user turns memory on.
+let memoryDbPromise: Promise<IDBDatabase> | null = null;
+const memoryStore = new MemoryStore({
+  getDb: () => (memoryDbPromise ??= openMemoryDatabase().catch((e: unknown) => {
+    memoryDbPromise = null;
+    throw e;
+  })),
+});
+// Retention applies whether or not memory is on: expired records are removed at every worker start.
+void memoryStore.purgeExpired().catch((e: unknown) => log.warn('memory purge failed', { error: String(e) }));
 // The last screenshot shown to the model per task, for the panel's "what the model saw" (memory only).
 const looks = new LookStore();
 const pageVisualizer = new PageVisualizer({ executeAction: (action) => controller.executeAction(action, { initiator: 'agent' }), annotator: new OffscreenAnnotator() });
@@ -130,6 +142,7 @@ const orchestrator = new ExecutionOrchestrator({
   onLook: (taskId, look) => looks.record(taskId, look),
   // The agent waits while a workflow run holds the browser (its own steps excepted).
   browserBusy: () => workflowRunner.activeLabel(),
+  memory: new TaskMemory({ store: memoryStore, getSettings: () => settings.get() }),
 });
 
 /* ---------------- Reusable workflows (Milestone 5) ---------------- */
@@ -342,7 +355,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id }, crm: { service: crm, sheets } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
   return true;
 });
 

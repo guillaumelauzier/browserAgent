@@ -35,6 +35,15 @@ export interface AgentLimits {
   maxTaskMinutes: number;
 }
 
+/** Project memory (M9, #10). Off by default: nothing is read from or written to memory. */
+export interface MemorySettings {
+  /**
+   * When on, completed tasks are saved as unverified hypotheses, and records
+   * the user verified for the task's site are shown to the model.
+   */
+  enabled: boolean;
+}
+
 export interface Settings {
   executionMode: ExecutionMode;
   domainPolicy: DomainPolicySettings;
@@ -44,6 +53,7 @@ export interface Settings {
   /** Default timeout for page actions. */
   defaultActionTimeoutMs: number;
   agent: AgentLimits;
+  memory: MemorySettings;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -53,6 +63,7 @@ export const DEFAULT_SETTINGS: Settings = {
   approvalTimeoutMs: 5 * 60_000,
   defaultActionTimeoutMs: 15_000,
   agent: { maxActionsPerTask: 80, maxDecisionsPerStep: 25, maxModelCallsPerTask: 150, maxTabsPerTask: 5, maxTaskMinutes: 30 },
+  memory: { enabled: false },
 };
 
 export type SettingsPatch = {
@@ -68,5 +79,6 @@ export function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
     domainPolicy: { ...base.domainPolicy, ...patch.domainPolicy },
     privacy: { ...base.privacy, ...patch.privacy },
     agent: { ...base.agent, ...patch.agent },
+    memory: { ...DEFAULT_SETTINGS.memory, ...base.memory, ...patch.memory },
   };
 }

@@ -5,6 +5,7 @@ import { Button, Card, Field, Input, TextArea, Toggle } from '../components/prim
 import { ProviderSettings } from '../components/ProviderSettings';
 import { GoogleSettings } from '../components/GoogleSettings';
 import { ResearchSessions } from '../components/ResearchSessions';
+import { MemorySettings } from '../components/MemorySettings';
 
 const MODES: { id: ExecutionMode; title: string; desc: string }[] = [
   { id: 'assisted', title: 'Assisted', desc: 'The agent proposes every action and waits for your approval.' },
@@ -114,6 +115,8 @@ export function SettingsPage() {
       </Card>
 
       <ProviderSettings />
+
+      <MemorySettings />
 
       <GoogleSettings />
       <ResearchSessions />
