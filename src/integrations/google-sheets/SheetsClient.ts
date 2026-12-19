@@ -28,6 +28,13 @@ export interface SpreadsheetInfo {
   sheets: SheetInfo[];
 }
 
+/** One cell with its text, hyperlink target and background (0..1 RGB). */
+export interface GridCell {
+  value: string;
+  link?: string;
+  background?: { red: number; green: number; blue: number };
+}
+
 export interface DriveFile {
   id: string;
   name: string;
@@ -130,6 +137,37 @@ export class SheetsClient {
       body: { valueInputOption: 'RAW', data },
     });
     return { updatedCells: r.totalUpdatedCells ?? 0 };
+  }
+
+  /**
+   * Cells of one range with their displayed text, hyperlink target (link
+   * cells, HYPERLINK formulas and rich-text links) and background colour
+   * (CRM review queue and formatting, #71/#76). Read-only.
+   */
+  async getGridData(spreadsheetId: string, range: string): Promise<GridCell[][]> {
+    const fields = 'sheets.data(startRow,rowData.values(formattedValue,hyperlink,textFormatRuns.format.link.uri,userEnteredFormat.backgroundColor))';
+    type RawCell = { formattedValue?: string; hyperlink?: string; textFormatRuns?: { format?: { link?: { uri?: string } } }[]; userEnteredFormat?: { backgroundColor?: { red?: number; green?: number; blue?: number } } };
+    type Raw = { sheets?: { data?: { rowData?: { values?: RawCell[] }[] }[] }[] };
+    const p = new URLSearchParams({ ranges: range, includeGridData: 'true', fields });
+    const r = await this.request<Raw>(`${this.endpoints.sheets}/spreadsheets/${encodeURIComponent(spreadsheetId)}?${p.toString()}`);
+    const rows = r.sheets?.[0]?.data?.[0]?.rowData ?? [];
+    return rows.map((row) =>
+      (row.values ?? []).map((c): GridCell => {
+        const link = c.hyperlink ?? c.textFormatRuns?.find((t) => t.format?.link?.uri)?.format?.link?.uri;
+        const bg = c.userEnteredFormat?.backgroundColor;
+        return {
+          value: c.formattedValue ?? '',
+          ...(link && { link }),
+          ...(bg && { background: { red: bg.red ?? 0, green: bg.green ?? 0, blue: bg.blue ?? 0 } }),
+        };
+      }),
+    );
+  }
+
+  /** spreadsheets:batchUpdate with structural/format requests (CRM background formatting, #76). */
+  async batchUpdateSpreadsheet(spreadsheetId: string, requests: object[]): Promise<void> {
+    if (!requests.length) return;
+    await this.request<unknown>(`${this.endpoints.sheets}/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`, { method: 'POST', body: { requests } });
   }
 
   /** Lists spreadsheets by name (needs the Drive metadata scope). */
