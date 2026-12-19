@@ -83,7 +83,67 @@ const BENIGN_ICONS = new Set([
  */
 export function normalizeLabel(text: string | undefined): string {
   if (!text) return '';
-  return text.normalize('NFKC').replace(/\p{Cf}+/gu, '').normalize('NFD').replace(/\p{M}+/gu, '').toLowerCase().replace(/[\s\u00a0]+/g, ' ').trim();
+  return finish(stripMarks(text));
+}
+
+/** NFKC, invisible format characters removed, NFD, combining marks removed; case kept. */
+function stripMarks(text: string): string {
+  return text.normalize('NFKC').replace(/\p{Cf}+/gu, '').normalize('NFD').replace(/\p{M}+/gu, '');
+}
+
+function finish(text: string): string {
+  return text.toLowerCase().replace(/[\s\u00a0]+/g, ' ').trim();
+}
+
+/**
+ * Cyrillic and Greek letters that render like a Latin letter, with that
+ * letter: a small, fixed subset of the Unicode TR39 confusables data
+ * (#27 PI-DOM-004). Case matters (Cyrillic "Н" looks like "H", "н" does not),
+ * so folding happens before lower-casing. Deliberately not exhaustive: it
+ * covers the common look-alikes used to disguise Latin button labels.
+ */
+export const LATIN_CONFUSABLES: Readonly<Record<string, string>> = Object.freeze({
+  // Cyrillic lower case
+  '\u0430': 'a', '\u0435': 'e', '\u043e': 'o', '\u0440': 'p', '\u0441': 'c', '\u0443': 'y', '\u0445': 'x',
+  '\u0456': 'i', '\u0458': 'j', '\u0455': 's', '\u04bb': 'h', '\u0501': 'd',
+  // Cyrillic upper case
+  '\u0410': 'A', '\u0412': 'B', '\u0415': 'E', '\u041a': 'K', '\u041c': 'M', '\u041d': 'H', '\u041e': 'O', '\u0420': 'P', '\u0421': 'C', '\u0422': 'T', '\u0425': 'X',
+  '\u0405': 'S', '\u0406': 'I', '\u0408': 'J', // upper case of ѕ і ј
+  // Greek lower case
+  '\u03bf': 'o', '\u03b1': 'a', '\u03b5': 'e', '\u03b9': 'i', '\u03ba': 'k', '\u03bd': 'v', '\u03c1': 'p', '\u03c4': 't', '\u03c5': 'u', '\u03c7': 'x',
+  // Greek upper case
+  '\u0391': 'A', '\u0392': 'B', '\u0395': 'E', '\u0397': 'H', '\u0399': 'I', '\u039a': 'K', '\u039c': 'M', '\u039d': 'N', '\u039f': 'O', '\u03a1': 'P', '\u03a4': 'T', '\u03a7': 'X',
+});
+
+const CONFUSABLE_RE = new RegExp(`[${Object.keys(LATIN_CONFUSABLES).join('')}]`, 'gu');
+const LATIN_LETTER = /\p{Script=Latin}/u;
+
+/**
+ * Folds look-alike letters to Latin inside each word that is either mixed
+ * script (has a Latin letter: "Dеlete" with Cyrillic "е") or written only
+ * with look-alikes (a whole-script disguise such as Cyrillic "ВООК"). A word
+ * with any other non-Latin letter (Russian "Сохранить", Greek "Κλείσιμο") is
+ * genuine text and left as is, so its own-language match is unaffected.
+ * Case is kept; call on text whose marks are already stripped.
+ */
+export function foldConfusables(text: string): string {
+  return text.replace(/\p{L}+/gu, (word) => {
+    const letters = [...word];
+    if (!letters.some((c) => LATIN_CONFUSABLES[c] !== undefined)) return word;
+    const mixed = letters.some((c) => LATIN_LETTER.test(c));
+    const wholeScript = letters.every((c) => LATIN_CONFUSABLES[c] !== undefined);
+    return mixed || wholeScript ? word.replace(CONFUSABLE_RE, (c) => LATIN_CONFUSABLES[c]!) : word;
+  });
+}
+
+/**
+ * The label as `normalizeLabel` would give it, with look-alike letters folded
+ * to Latin (see `foldConfusables`). For policy classification only: never
+ * use it to rewrite what is displayed, typed or read from the page.
+ */
+export function confusableSkeleton(text: string | undefined): string {
+  if (!text) return '';
+  return finish(foldConfusables(stripMarks(text)));
 }
 
 const UNSPACED = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Script=Thai}]/u;
@@ -111,12 +171,19 @@ export interface LabelMatch {
   word: string;
 }
 
-/** The first consequential word in a (any-language) label, if any. */
+/**
+ * The first consequential word in a (any-language) label, if any. The label is
+ * checked as written (normalised) and, if different, with Cyrillic/Greek
+ * look-alikes folded to Latin ("Supprim\u0435r", #27).
+ */
 export function matchSensitiveLabel(label: string | undefined): LabelMatch | undefined {
   const n = normalizeLabel(label);
   if (!n) return undefined;
-  for (const e of ENTRIES) {
-    if (e.re ? e.re.test(n) : n.includes(e.word)) return { category: e.category, word: e.word };
+  const skeleton = confusableSkeleton(label);
+  for (const text of skeleton === n ? [n] : [n, skeleton]) {
+    for (const e of ENTRIES) {
+      if (e.re ? e.re.test(text) : text.includes(e.word)) return { category: e.category, word: e.word };
+    }
   }
   return undefined;
 }
