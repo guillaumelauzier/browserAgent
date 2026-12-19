@@ -337,7 +337,8 @@ export interface ResearchArtifact {
   createdAt: number;
 }
 
-export type PublicationState = 'sending' | 'published' | 'uncertain' | 'failed';
+/** `incomplete`: a split publication (#7) with some parts in Drive and others not; nothing is delivered until Retry finishes it. */
+export type PublicationState = 'sending' | 'published' | 'uncertain' | 'failed' | 'incomplete';
 export type PublicationFormat = 'markdown' | 'doc';
 /** `app`: a folder the extension creates in My Drive. */
 export type PublicationFolder = 'root' | 'app';
@@ -364,6 +365,45 @@ export interface ReportPublication {
   error?: string;
   startedAt: number;
   finishedAt?: number;
+  /** Set when the report was too large for one file and went out as linked parts plus an index (#7). */
+  split?: ReportSplit;
+}
+
+/** One file of a split publication (#7). Part 0 is the index. */
+export interface ReportPartFile {
+  part: number;
+  /** This file's upload key (app property `biaPublishKey`). */
+  key: string;
+  /** Reserved from Google Drive before any upload, so a retry reuses it and never makes a second copy. */
+  fileId: string;
+  fileName: string;
+  /** Where the file will be (from the reserved id); the parts link to each other with it. */
+  url: string;
+  /** UTF-8 bytes of the exact text uploaded (navigation included). */
+  bytes: number;
+  /** SHA-256 of the exact text uploaded: a retry must upload the same text. */
+  sha256: string;
+  /** `verified`: read back and passed the part gate. `created`: Drive said created; not yet checked. */
+  state: 'pending' | 'sending' | 'created' | 'verified' | 'uncertain' | 'failed';
+  verification?: DriveVerification;
+  error?: string;
+}
+
+/** The ledger of a split publication: every part and the index, recorded before the first upload. */
+export interface ReportSplit {
+  /** Shared by every file of this publication (app property `biaSeries`). */
+  seriesKey: string;
+  /** Number of content parts (the index not counted). */
+  of: number;
+  limit: { maxBytes: number; maxChars: number; margin: number };
+  /** SHA-256 of the report Markdown the parts were cut from. */
+  reportSha256: string;
+  parts: ReportPartFile[];
+  index: ReportPartFile;
+  /** Upload attempts: the first publish, then each Retry. */
+  attempts: number;
+  /** Problems the last reconciliation with Google Drive found (empty when it passed). */
+  problems?: string[];
 }
 
 /** Who a Drive artifact belongs to: project, report, round and the coordinator assignment that wrote it. */
@@ -397,6 +437,8 @@ export interface PublishPreview {
   /** Earlier successful uploads of this report: publishing again makes another copy. */
   publishedBefore: number;
   expiresAt: number;
+  /** Present when the report is too large for one file: it will be published as these parts plus an index (#7). */
+  split?: { parts: number; partBytes: number[]; fileNames: Record<PublicationFormat, string[]>; indexNames: Record<PublicationFormat, string> };
 }
 
 export type DispatchOutcome =
