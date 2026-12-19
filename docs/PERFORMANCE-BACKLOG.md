@@ -150,6 +150,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** max decision prompt on a large page (6 434 → ≤ 4 096 tokens).
 - **Security:** hidden and stale refusals happen at dispatch, unchanged.
 - **Size:** M.
+- **Result:** `rankElements` in `src/agent/context/relevance.ts` (name, placeholder, text and role overlap with the step and the input names; the label quoted in the step; role fit; form controls of a form step; the element acted on in this step and its neighbours; hidden elements never promoted; ties by document order; refs unchanged). `renderContext` lists at most `AgentContext.maxElements` (default 100, Balanced; PERF-15 sets it per profile) instead of the first 150; a page that fits is listed as before. Max decision prompt on the 5 000-element page 6 434 → 5 405 tokens on main alone, and 3 915 (≤ 4 096) with PERF-05's tool pruning (#186) merged locally; `bench:inference` asserts ≤ 4 096 once the decision tool schemas are ≤ 1 100 tokens, ≤ 5 500 before, and that the page and task text stay ≤ 3 000 tokens whatever the tools. Every other scenario unchanged. Synthetic, Linux container, modelled latency.
 
 ### PERF-08 — Snapshot delta
 - **Goal:** send `unchanged`, a delta or the full view per document generation.

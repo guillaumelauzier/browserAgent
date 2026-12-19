@@ -389,7 +389,20 @@ describe.skipIf(!!LIVE)(`context window and memory pressure (${LABEL})`, () => {
       out[label] = { answerPromptTokens: answer.calls[0]!.promptTokens, answerHeapDeltaMB: Math.round(answer.heapDeltaMB * 10) / 10, actorMaxPromptTokens: Math.max(...actor.calls.map((c) => c.promptTokens)), actorHeapDeltaMB: Math.round(actor.heapDeltaMB * 10) / 10, snapshotChars: Math.max(0, ...actor.ops.filter((o) => o.type === 'content:snapshot').map((o) => o.resultChars)) };
       // Prompt size is bounded by the element and text caps, not by the page.
       expect(Math.max(...actor.calls.map((c) => c.promptTokens))).toBeLessThanOrEqual(8_192);
-      if (label.startsWith('large')) report('memory pressure: actor on a 5,000-element page', actor);
+      if (label.startsWith('large')) {
+        // PERF-07: the element list is ranked by relevance to the step and capped at 100 (Balanced), so the
+        // decision prompt on a 5,000-element page fits Ollama's default 4,096-token context once the tool schemas
+        // are pruned per step (PERF-05, #186: measured 3,915 with it merged locally). Without pruning: 5,405.
+        const decides = actor.calls.filter((c) => c.purpose === 'decide');
+        const big = decides.reduce((a, c) => (c.promptTokens > a.promptTokens ? c : a));
+        expect(big.promptTokens - big.toolsTokens).toBeLessThanOrEqual(3_000); // page + task text, whatever the tools (baseline 3 963)
+        expect(big.promptTokens).toBeLessThanOrEqual(big.toolsTokens <= 1_100 ? 4_096 : 5_500); // baseline 6 434
+        for (const c of decides) {
+          expect(c.canonical).toContain('[e3] link "Synthetic link 3"'); // the target stays listed
+          expect(c.canonical.match(/^\[e\d+\] /gm)?.length ?? 0).toBe(100); // the cap, not the 150 of before
+        }
+        report('memory pressure: actor on a 5,000-element page', actor);
+      }
     }
     extra.memoryPressure = out;
     rows.push({ scenario: 'memory pressure (answer and actor, small vs large page)', label: LABEL, ...out });
