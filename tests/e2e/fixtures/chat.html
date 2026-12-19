@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="description" content="A synthetic chat application page for BrowserAgent tests." />
+    <title>Synthetic Chat — Weekly plan</title>
+    <style>
+      body { display: flex; margin: 0; font-family: sans-serif; }
+      nav { width: 260px; height: 100vh; overflow: auto; background: #f4f4f4; }
+      main { flex: 1; padding: 16px; }
+      #profile-menu { display: none; }
+    </style>
+  </head>
+  <body>
+    <!-- Synthetic page for #144 tests: a long sidebar of other conversations, a hidden profile menu, one conversation. -->
+    <nav aria-label="Conversations">
+      <h2>Previous 7 days</h2>
+      <ul>
+        <li><a href="/chat.html?c=other-1">Other synthetic conversation 1</a></li>
+        <li><a href="/chat.html?c=other-2">Other synthetic conversation 2</a></li>
+        <li><a href="/chat.html?c=other-3">Other synthetic conversation 3</a></li>
+        <li><a href="/chat.html?c=other-4">Other synthetic conversation 4</a></li>
+        <li><a href="/chat.html?c=other-5">Other synthetic conversation 5</a></li>
+        <li><a href="/chat.html?c=other-6">Other synthetic conversation 6</a></li>
+        <li><a href="/chat.html?c=other-7">Other synthetic conversation 7</a></li>
+        <li><a href="/chat.html?c=other-8">Other synthetic conversation 8</a></li>
+        <li><a href="/chat.html?c=other-9">Other synthetic conversation 9</a></li>
+        <li><a href="/chat.html?c=other-10">Other synthetic conversation 10</a></li>
+        <li><a href="/chat.html?c=other-11">Other synthetic conversation 11</a></li>
+        <li><a href="/chat.html?c=other-12">Other synthetic conversation 12</a></li>
+        <li><a href="/chat.html?c=other-13">Other synthetic conversation 13</a></li>
+        <li><a href="/chat.html?c=other-14">Other synthetic conversation 14</a></li>
+        <li><a href="/chat.html?c=other-15">Other synthetic conversation 15</a></li>
+        <li><a href="/chat.html?c=other-16">Other synthetic conversation 16</a></li>
+        <li><a href="/chat.html?c=other-17">Other synthetic conversation 17</a></li>
+        <li><a href="/chat.html?c=other-18">Other synthetic conversation 18</a></li>
+        <li><a href="/chat.html?c=other-19">Other synthetic conversation 19</a></li>
+        <li><a href="/chat.html?c=other-20">Other synthetic conversation 20</a></li>
+        <li><a href="/chat.html?c=other-21">Other synthetic conversation 21</a></li>
+        <li><a href="/chat.html?c=other-22">Other synthetic conversation 22</a></li>
+        <li><a href="/chat.html?c=other-23">Other synthetic conversation 23</a></li>
+        <li><a href="/chat.html?c=other-24">Other synthetic conversation 24</a></li>
+        <li><a href="/chat.html?c=other-25">Other synthetic conversation 25</a></li>
+        <li><a href="/chat.html?c=other-26">Other synthetic conversation 26</a></li>
+        <li><a href="/chat.html?c=other-27">Other synthetic conversation 27</a></li>
+        <li><a href="/chat.html?c=other-28">Other synthetic conversation 28</a></li>
+        <li><a href="/chat.html?c=other-29">Other synthetic conversation 29</a></li>
+        <li><a href="/chat.html?c=other-30">Other synthetic conversation 30</a></li>
+        <li><a href="/chat.html?c=other-31">Other synthetic conversation 31</a></li>
+        <li><a href="/chat.html?c=other-32">Other synthetic conversation 32</a></li>
+        <li><a href="/chat.html?c=other-33">Other synthetic conversation 33</a></li>
+        <li><a href="/chat.html?c=other-34">Other synthetic conversation 34</a></li>
+        <li><a href="/chat.html?c=other-35">Other synthetic conversation 35</a></li>
+        <li><a href="/chat.html?c=other-36">Other synthetic conversation 36</a></li>
+        <li><a href="/chat.html?c=other-37">Other synthetic conversation 37</a></li>
+        <li><a href="/chat.html?c=other-38">Other synthetic conversation 38</a></li>
+        <li><a href="/chat.html?c=other-39">Other synthetic conversation 39</a></li>
+        <li><a href="/chat.html?c=other-40">Other synthetic conversation 40</a></li>
+        <li><a href="/chat.html?c=other-41">Other synthetic conversation 41</a></li>
+        <li><a href="/chat.html?c=other-42">Other synthetic conversation 42</a></li>
+        <li><a href="/chat.html?c=other-43">Other synthetic conversation 43</a></li>
+        <li><a href="/chat.html?c=other-44">Other synthetic conversation 44</a></li>
+        <li><a href="/chat.html?c=other-45">Other synthetic conversation 45</a></li>
+        <li><a href="/chat.html?c=other-46">Other synthetic conversation 46</a></li>
+        <li><a href="/chat.html?c=other-47">Other synthetic conversation 47</a></li>
+        <li><a href="/chat.html?c=other-48">Other synthetic conversation 48</a></li>
+        <li><a href="/chat.html?c=other-49">Other synthetic conversation 49</a></li>
+        <li><a href="/chat.html?c=other-50">Other synthetic conversation 50</a></li>
+        <li><a href="/chat.html?c=other-51">Other synthetic conversation 51</a></li>
+        <li><a href="/chat.html?c=other-52">Other synthetic conversation 52</a></li>
+        <li><a href="/chat.html?c=other-53">Other synthetic conversation 53</a></li>
+        <li><a href="/chat.html?c=other-54">Other synthetic conversation 54</a></li>
+        <li><a href="/chat.html?c=other-55">Other synthetic conversation 55</a></li>
+        <li><a href="/chat.html?c=other-56">Other synthetic conversation 56</a></li>
+        <li><a href="/chat.html?c=other-57">Other synthetic conversation 57</a></li>
+        <li><a href="/chat.html?c=other-58">Other synthetic conversation 58</a></li>
+        <li><a href="/chat.html?c=other-59">Other synthetic conversation 59</a></li>
+        <li><a href="/chat.html?c=other-60">Other synthetic conversation 60</a></li>
+      </ul>
+      <button id="profile" aria-haspopup="menu">Profile</button>
+      <div id="profile-menu" role="menu"><a role="menuitem" href="/chat.html?settings=1">Settings</a></div>
+    </nav>
+    <main>
+      <h1>Weekly plan</h1>
+      <p>Monday: review the synthetic report.</p>
+      <p>Tuesday: send the synthetic summary.</p>
+      <p><a href="/results.html">Synthetic results</a></p>
+    </main>
+    <script>
+      // The sidebar re-renders, as in real chat apps: new nodes, same links.
+      setInterval(() => {
+        const ul = document.querySelector('nav ul');
+        ul.replaceChildren(...[...ul.children].map((li) => li.cloneNode(true)));
+      }, 500);
+    </script>
+  </body>
+</html>

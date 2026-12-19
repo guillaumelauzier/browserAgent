@@ -27,9 +27,17 @@ const CHECK_A_BOX = /\bcheck\s+(?:the\s+|this\s+|that\s+|all\s+)?(?:[\w-]+\s+){0
 const READ_WORDS =
   /\b(inspect|read|list|show|extract|get|what|what's|which|who|when|where|how|tell|summari[sz]e|describe|analy[sz]e|review|find|identify|report|give|display|count|check|look|see|headings?|links?|title|url|address|meta(data)?|text|tabs?|outline|structure|overview|name)\b|\?\s*$/i;
 const URL_OR_DOMAIN = /https?:\/\/|\bwww\.|\b[a-z0-9-]+\.(com|org|net|io|ai|dev|app|co|edu|gov|fr|de|uk|ca|info|biz|me|tv|us)\b/i;
-/** The page the user is on: "this page", "the current tab", "this ChatGPT conversation", "here". */
-const THIS_PAGE =
-  /\b(this|the|current|active|open|my)\s+(?:[\w.'-]+\s+){0,2}?(web\s*)?(page|site|tab|website|web site|webpage|article|document|conversation|chat|thread|screen|window|post)\b|\b(here|on screen|this one)\b/i;
+/**
+ * The page the user is on: "this page", "this ChatGPT conversation", "the current tab", "the page", "here". "The"
+ * counts only right before the noun or with current/active/open: "the pricing page" names another page.
+ */
+const PAGE_NOUN = '(?:web\\s*)?(?:page|site|tab|website|web site|webpage|article|document|conversation|chat|thread|screen|window|post)';
+const THIS_PAGE = new RegExp(
+  `\\b(?:this|current|active)\\s+(?:[\\w.'-]+\\s+){0,2}?${PAGE_NOUN}\\b|\\b(?:the|my)\\s+(?:current\\s+|active\\s+|open\\s+|same\\s+)?${PAGE_NOUN}\\b|\\b(?:here|on screen|this one)\\b`,
+  'i',
+);
+/** Another page named by its kind or name: "the pricing page", "a different site", "another tab". */
+const OTHER_PAGE = new RegExp(`\\b(?:the|a|an|another|other)\\s+(?!current\\b|active\\b|open\\b|same\\b|this\\b)[\\w'-]+\\s+${PAGE_NOUN}\\b|\\b(?:on|from|at|in)\\s+(?:another|other|a different)\\b`, 'i');
 /** Attributes of a page: asking for them alone means the current page. */
 const PAGE_ATTRIBUTE = /\b(title|url|address|headings?|links?|meta(data)?|outline|structure)\b/i;
 
@@ -108,7 +116,7 @@ export function decideScope(input: ScopeInput): TaskScope {
   const readOnly = asksOnlyToRead(text) || !!input.forceReadOnly;
   if (!readOnly) return { mode: 'act', reason: 'The instruction does not only ask to read.', ...origin };
   const tabsOnly = TABS.test(text) && !input.embedded && !!input.tab;
-  const aboutThisPage = tabsOnly || THIS_PAGE.test(text) || (PAGE_ATTRIBUTE.test(text) && !/\b(on|from|at)\s+(another|other|a different)\b/i.test(text));
+  const aboutThisPage = tabsOnly || THIS_PAGE.test(text) || (PAGE_ATTRIBUTE.test(text) && !OTHER_PAGE.test(text));
   // A coordinator (delegation on) that reads the current page stays model-driven, but read-only.
   if (input.embedded && aboutThisPage) return { mode: 'read', reason: 'Read-only request about the current page, run by a coordinator.', ...origin };
   if (input.embedded || !input.tab || !aboutThisPage) {

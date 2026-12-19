@@ -57,6 +57,9 @@ describe('task scope (#144)', () => {
     'Switch to the tab with the guide',
     'Copy the text of this page',
     'Go to example.com and read the title',
+    'Read the title of the pricing page',
+    'Read the headings from another tab',
+    'DELEGATE: read the counter page with a helper',
   ];
   for (const prompt of ACT) {
     it(`"${prompt}" is not a page read (it asks for a change, another page or more than reading)`, () => {
