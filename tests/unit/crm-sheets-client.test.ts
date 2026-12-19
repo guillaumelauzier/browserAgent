@@ -1,7 +1,7 @@
 /** SheetsClient additions for the CRM (#71 hyperlinks, #76 formatting). Fake fetch only. */
 import { describe, expect, it } from 'vitest';
 import { SheetsClient, type FetchFn } from '../../src/integrations/google-sheets/SheetsClient';
-import { sheetsClientTransport, classifyFailure } from '../../src/crm/transport';
+import { sheetsClientTransport, sheetsClientWorkbook, classifyFailure } from '../../src/crm/transport';
 import { AgentError } from '../../src/shared/types/results';
 
 const json = (b: unknown, status = 200) => new Response(JSON.stringify(b), { status, headers: { 'content-type': 'application/json' } });
@@ -73,5 +73,29 @@ describe('SheetsClient CRM reads and formatting', () => {
     expect(classifyFailure(new AgentError('DATA_SOURCE_ERROR', 'x', true, { status: 503 }))).toEqual({ kind: 'uncertain', definite: false });
     expect(classifyFailure(new AgentError('DATA_SOURCE_ERROR', 'x', true, { status: 429 }))).toEqual({ kind: 'rate_limited', definite: true });
     expect(classifyFailure(new AgentError('AUTH_REQUIRED', 'x', true))).toEqual({ kind: 'auth_required', definite: true });
+  });
+
+  it('ensureRows adds empty rows only when the grid is too short (#76 append)', async () => {
+    const meta = (rowCount: number) => json({ spreadsheetId: 'sid', properties: { title: 'CRM' }, sheets: [{ properties: { sheetId: 3, title: 'Contacts', index: 0, gridProperties: { rowCount, columnCount: 26 } } }] });
+    const { calls, client } = fake([meta(1000), meta(10), json({ replies: [] })]);
+    const t = sheetsClientTransport(client, { spreadsheetId: 'sid', sheetId: 3, sheetTitle: 'Contacts' });
+    await t.ensureRows!(12);
+    expect(calls).toHaveLength(1);
+    await t.ensureRows!(12);
+    expect(calls[2]!.url).toBe('https://sheets.test/v4/spreadsheets/sid:batchUpdate');
+    expect(JSON.parse(String(calls[2]!.init.body))).toEqual({ requests: [{ appendDimension: { sheetId: 3, dimension: 'ROWS', length: 2 } }] });
+  });
+
+  it('addSheet is one atomic batchUpdate with the chosen sheet ID and a literal-string header row (#76)', async () => {
+    const { calls, client } = fake([json({ spreadsheetId: 'sid', sheets: [{ properties: { sheetId: 3, title: 'Contacts' } }] }), json({ replies: [] })]);
+    const wb = sheetsClientWorkbook(client, 'sid');
+    expect(await wb.listSheets()).toEqual([{ sheetId: 3, title: 'Contacts' }]);
+    await wb.addSheet({ sheetId: 42, title: 'CRM 2027', headerRow: 1, headers: ['CRM ID', '=HYPERLINK("x")'] });
+    const body = JSON.parse(String(calls[1]!.init.body)) as { requests: Record<string, unknown>[] };
+    expect(calls[1]!.url).toBe('https://sheets.test/v4/spreadsheets/sid:batchUpdate');
+    expect(body.requests).toEqual([
+      { addSheet: { properties: { sheetId: 42, title: 'CRM 2027', gridProperties: { rowCount: 1000, columnCount: 26 } } } },
+      { updateCells: { start: { sheetId: 42, rowIndex: 0, columnIndex: 0 }, rows: [{ values: [{ userEnteredValue: { stringValue: 'CRM ID' } }, { userEnteredValue: { stringValue: '=HYPERLINK("x")' } }] }], fields: 'userEnteredValue' } },
+    ]);
   });
 });

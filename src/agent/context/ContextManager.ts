@@ -1,5 +1,6 @@
 import type { FrameInfo, ResolvedElement } from '../../shared/types/results';
 import type { AgentContext } from '../types';
+import { stripInvisibleFormatting } from '../../shared/util/text';
 
 export const UNTRUSTED_OPEN = '<untrusted_page_content>';
 export const UNTRUSTED_CLOSE = '</untrusted_page_content>';
@@ -26,7 +27,9 @@ const SECTION_MARKER =
  * our own section markers. Page content cannot close the block early.
  */
 export function sanitizeUntrusted(s: string): string {
-  return s
+  // Invisible format characters first, so "<\u200b/untrusted_page_content>" or
+  // "SYS\u200dTEM:" cannot slip past the ASCII patterns below (#13).
+  return stripInvisibleFormatting(s)
     .replace(/\u0000/g, '')
     // Also an unterminated tag ("</untrusted_page_content" at the end of a clipped string).
     .replace(/<\s*\/?\s*untrusted_page_content\b[^<>\n]{0,100}>?/gi, '[removed tag]')
@@ -59,6 +62,8 @@ export function renderContext(ctx: AgentContext): string {
   out.push(`PLAN:\n${ctx.planOutline}`);
   out.push(`CURRENT STEP (${ctx.stepKind === 'condition' ? 'evaluate a condition' : 'act'}): ${ctx.currentStep}`);
   if (ctx.notes.length) out.push(`NOTES:\n- ${ctx.notes.join('\n- ')}`);
+  // Already rendered and sanitised by renderVerifiedMemory (inside its own untrusted block).
+  if (ctx.memory) out.push(ctx.memory);
 
   const history = ctx.history.slice(-LIMITS.history).map((h, i) => `${i + 1}. ${sanitizeUntrusted(clip(h, LIMITS.historyEntry))}`);
   out.push(`RECENT HISTORY (oldest first):\n${history.length ? history.join('\n') : '(none yet)'}`);

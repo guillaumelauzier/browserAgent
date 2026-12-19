@@ -193,6 +193,10 @@ export interface ResearchRun {
   collectingAt?: number;
   /** Set when the round deadline passed before every answer was in (#6). */
   deadlinePassedAt?: number;
+  /** Time the project spent paused while this round was collecting: not counted toward the round deadline (#6). */
+  pausedMs?: number;
+  /** Set while the project is paused during this round's collection (#6). */
+  pausedAt?: number;
   finishedAt?: number;
 }
 

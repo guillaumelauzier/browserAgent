@@ -96,10 +96,19 @@ export function roundCollectStart(run: Pick<ResearchRun, 'startedAt' | 'collecti
   return run.collectingAt ?? run.startedAt;
 }
 
-/** Milliseconds until the round deadline (≤ 0: passed). undefined when the project has none. */
-export function roundDeadlineRemaining(run: Pick<ResearchRun, 'startedAt' | 'collectingAt'>, deadlineMs: number | undefined, now: number): number | undefined {
+/** Time the round has spent paused, the pause still going on included: it does not count toward the deadline. */
+export function roundPausedMs(run: Pick<ResearchRun, 'pausedMs' | 'pausedAt'>, now: number): number {
+  return (run.pausedMs ?? 0) + (run.pausedAt !== undefined ? Math.max(0, now - run.pausedAt) : 0);
+}
+
+/**
+ * Milliseconds until the round deadline (≤ 0: passed). undefined when the
+ * project has none. Paused time is excluded, so the time left stays frozen
+ * while the project is paused.
+ */
+export function roundDeadlineRemaining(run: Pick<ResearchRun, 'startedAt' | 'collectingAt' | 'pausedMs' | 'pausedAt'>, deadlineMs: number | undefined, now: number): number | undefined {
   if (!deadlineMs) return undefined;
-  return roundCollectStart(run) + deadlineMs - now;
+  return roundCollectStart(run) + deadlineMs + roundPausedMs(run, now) - now;
 }
 
 export function roundDeadlineMessage(round: number, deadlineMs: number): string {

@@ -23,7 +23,7 @@ Limitations: no OCR engine is bundled or wired to the agent; thresholds are defa
 
 ## DOM-first visual target resolution (#3)
 
-Source: [visualTarget.ts](../src/vision/visualTarget.ts). Tests: [vision-visual-target](../tests/unit/vision-visual-target.test.ts) (23).
+Source: [visualTarget.ts](../src/vision/visualTarget.ts). Tests: [vision-visual-target](../tests/unit/vision-visual-target.test.ts) (27), [vision integration](../tests/integration/vision.test.ts) (`click_at through the DOM-first visual resolver`).
 
 `resolveVisualTarget(request)` is the single entry point that turns candidates read from a screenshot (OCR, vision model, set-of-marks) into something the agent may act on. It returns a DOM `ref`, a `clickAt` action (last resort), or a refusal with a typed reason. Checks run in this order and each one fails closed:
 
@@ -34,12 +34,21 @@ Source: [visualTarget.ts](../src/vision/visualTarget.ts). Tests: [vision-visual-
 | 3. Capture and freshness | The candidates' `CaptureIdentity` must be the frame's capture (tab, URL, document, image size, capture time). The frame must pass `checkFreshness` against a viewport snapshot taken now (document, URL, size, scroll, zoom, age ≤ 15 s). | `capture_mismatch` / `stale_capture` → `STALE_REF` (retryable after a new screenshot) |
 | 4. Selection | `selectVisualTarget`: nothing, low confidence (< 0.8) and near ties elsewhere on screen refuse. | `no_match`, `low_confidence` → `TARGET_NOT_FOUND`; `ambiguous` → `AMBIGUOUS_TARGET` |
 | 5. Masks | The target centre is mapped through the frame's single scale factor to viewport CSS px. A centre within 4 px of a sensitive field or an unread frame (the areas screenshots black out) refuses; a snapshot without its `sensitive` list refuses. | `masked` → `POLICY_BLOCKED` |
-| 6. DOM by position | The innermost visible element under the centre is used by ref (`basis: 'dom_at_target'`). Elements that overlap without nesting, a ref-tagged candidate whose element moved, or a hit that is none of several same-named elements refuse. A disabled or sensitive element refuses instead of being clicked around. | `ambiguous`, `stale_capture`, `not_interactable`, `masked` |
-| 7. Point | Only when no element is under the target and the caller set `consent.pointFallback`: a `clickAt` in CSS px with the frame's view as `expect`. It still goes through the content-side hit test, the policy (always sensitive), the approval preview and pixel verification (VISION.md §4). | `no_dom_element` → `TARGET_NOT_FOUND` |
+| 6. DOM by position | The innermost visible element under the centre is used by ref (`basis: 'dom_at_target'`). Elements that overlap without nesting, a ref-tagged candidate whose element moved, or a hit that is none of several same-named elements refuse. A disabled or sensitive element refuses instead of being clicked around. A drawing surface (`canvas`, `img`, `svg`, `video`, `object`, `embed`) is not used by ref, because a ref click lands on its centre rather than the place shown; it goes on to step 7. | `ambiguous`, `stale_capture`, `not_interactable`, `masked` |
+| 7. Point | Only when no element (or only a drawing surface) is under the target and the caller set `consent.pointFallback`: a `clickAt` in CSS px with the frame's view as `expect`. It still goes through the content-side hit test, the policy (always sensitive), the approval preview and pixel verification (VISION.md §4). | `no_dom_element` → `TARGET_NOT_FOUND` |
 
 `visualRefusalError` converts a refusal into an `AgentError`. Nothing in this module captures, clicks or calls a model.
 
-Limitations: not yet called by the orchestrator (the agent's `click_at` still uses `pointToAction` on the attached look); the name match is exact after normalisation, with no fuzzy matching; the consent input is the existing external-screenshot setting, and a separate local-only OCR consent belongs to the screenshot consent boundary (#15).
+`pointIsEvidence` (set by the agent's `click_at`): the candidate is the model's own point, not a search for the description. Step 1 is skipped, so a same-named element elsewhere never replaces the point, and one such element that the point does not hit is a contradiction (`ambiguous`).
+
+**Agent wiring.** `ExecutionOrchestrator.resolvePoint` sends every `click_at` through the resolver:
+
+1. `pointToAction` still refuses a point without a screenshot attached to the same decision, outside the image, or within 2 px of a blacked-out area of that image.
+2. A viewport snapshot is taken now. The look (which now records `capturedAt`) becomes the capture and frame (scale = image width / viewport width). The point becomes one `vision` candidate: a 2×2 image-px box centred on the pixel, confidence 1, `pointIsEvidence`, `pointFallback: true`.
+3. `consent.screenshots` is the #15 origin-bound consent (`transferConsent`), read when the point is resolved.
+4. A `ref` result becomes an ordinary `click` by ref (policy, approval and verification as for any click; logged as "resolved to page element …"). A `point` result is the `clickAt`, still approved by the user with a preview. A refusal is logged as "Point click refused" and its message goes to the model.
+
+Limitations: the name match is exact after normalisation, with no fuzzy matching. The 15 s freshness limit includes the model's decision time, so a slow model's `click_at` is refused as too old (retryable after a new `look_at_page`). The devicePixelRatio is not re-read for the zoom check: a resize or scroll is caught, but a zoom change with the same CSS viewport size is not caught here. It is caught downstream by the `clickAt` `expect` and the content-side hit test. A separate local-only OCR consent does not exist yet.
 
 ## Screenshot consent and redaction boundary (#15)
 
@@ -54,4 +63,12 @@ Capture and transfer are now separate decisions:
 * **`prepareScreenshotTransfer`** is the only way an image may leave: it checks consent for the destination origin, that the provider accepts images, that the page is allowed and not manual-only, that the capture is a PNG/JPEG data URL of the same tab and URL as the view and at most 15 s old. It then plans redaction (password, one-time-code and payment fields, email and phone inputs, and caller-supplied regions; padded, scaled from CSS to image pixels, clamped) and calls a `Redactor`. The redactor must report covering every planned region and return a changed image. Finally consent is read again, so revocation during redaction wins.
 * Every failure is a refusal with a code (`NO_CONSENT`, `CONSENT_ORIGIN_MISMATCH`, `CONSENT_REVOKED`, `NO_VISION_PROVIDER`, `PAGE_NOT_ALLOWED`, `STALE_CAPTURE`, `MALFORMED_CAPTURE`, `REDACTION_FAILED`) and no image.
 
-Limitations: the M4 `look_at_page` path does not call `prepareScreenshotTransfer` and does not check `screenshotConsentOrigin` yet, so origin binding is recorded but not enforced there; a pre-#15 `true` still counts as consent on that path; regions come from the DOM snapshot, so text drawn in canvas or images is not detected; redaction coverage is checked from the redactor's report, not by reading pixels back.
+**Enforced on the M4 `look_at_page` path** (follow-up to #3):
+
+* The orchestrator offers `look_at_page` only when `transferConsent` passes for the configured provider's origin (from `describeProvider`; no provider means no vision). It checks again at capture, before the image is attached to the next decision (if consent was revoked or moved to another provider in between, the image is dropped and the model is told), and before a `click_at` point is used.
+* `PageVisualizer` sends the raw capture through a `TransferGate` before annotating it. In the extension this gate is `providerTransferGate` → `prepareScreenshotTransfer` with `OffscreenRedactor`. Any refusal throws and nothing is sent. Contact (email/phone) inputs are now blacked out too.
+* A bare pre-#15 `true`, or consent recorded for another origin, no longer sends screenshots. The user turns the toggle on again for the current provider.
+
+Tests: [vision integration](../tests/integration/vision.test.ts) (origin enforcement, the provider switching mid-look, redaction before annotation, redaction failure) and [e2e vision](../tests/e2e/vision.spec.ts) (`screenshot consent is bound to the provider origin…`: consent is recorded through the background, then the provider moves to another origin, and no screenshot is taken).
+
+Limitations: regions come from the DOM snapshot, so text drawn in canvas or images is not detected; redaction coverage is checked from the redactor's report, not by reading pixels back.

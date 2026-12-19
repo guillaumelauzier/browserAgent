@@ -45,14 +45,34 @@ Every write, formatting change, reconciliation and block is recorded in the audi
 
 ## Workflow
 
-1. **Sheet** — the owner pastes their spreadsheet link and picks the worksheet; the header mapping (default: `CRM ID`, `LinkedIn`, `Name`, `Company`, `Role`, `Location`, `Business email`, `Business phone`, `Website`, `ICP tags`, `ICP rationale`, `Source`, `Last verified`, `Review status`) is validated against the header row.
+1. **Sheet** — the owner pastes their spreadsheet link and picks an existing worksheet, or creates a new one (see [New worksheet](#new-worksheet)); the header mapping (default: `CRM ID`, `LinkedIn`, `Name`, `Company`, `Role`, `Location`, `Business email`, `Business phone`, `Website`, `ICP tags`, `ICP rationale`, `Source`, `Last verified`, `Review status`) is validated against the header row.
 2. **Review queue (#71)** — rows are imported read-only. Profile links are read from the cell's hyperlink (link cells, `HYPERLINK`, rich-text links) or its text, normalized to `https://www.linkedin.com/in/<slug>` (https, lowercase, no tracking parameters or trailing paths) and rejected otherwise. Identity: CRM ID, else the normalized profile. Statuses: pending, reviewed, unavailable, skipped. Outcomes: contact info found, no contact info, profile unavailable (confirmed) — and the inconclusive login wall, rate limited, permission error, temporary error, which keep the contact pending and never count as unavailable.
 3. **Capture (#72)** — manual entry or paste, with source, capture date, basis and expiry.
-4. **Preview (#73, #76)** — a dry run computes per-field diffs (fill / overwrite / unchanged) and formatting. Duplicates (two rows sharing a CRM ID or profile) and contacts no longer in the sheet are reported and never written.
-5. **Approve** — field by field. Replacing a non-empty owner value needs an extra explicit "replace" approval (status and verification-date columns excepted). Formatting needs its own approval.
+4. **Preview (#73, #76)** — a dry run computes per-field diffs (fill / overwrite / unchanged) and formatting. Duplicates (two rows sharing a CRM ID or profile) are reported and never written. Contacts not in the sheet are reported and, when a mapped CRM ID or profile column can carry their identity, offered as **new rows** with every proposed cell shown (see [New rows](#new-rows-append)).
+5. **Approve** — field by field; each new row needs its own "add it" approval. Replacing a non-empty owner value needs an extra explicit "replace" approval (status and verification-date columns excepted). Formatting needs its own approval.
 6. **Write** — bounded batches (default 25 rows, max 100). Before each batch the header row is re-read: any moved, renamed or missing mapped column blocks the run with nothing written (drift detection shared with #14). Each row is re-read: a row changed since the preview is a conflict and skipped. The write intent is persisted before the RAW write; values are read back and each row is marked verified, not applied or conflict.
 7. **Formatting** — `repeatCell` background only. Grey `#E0E0E0` on empty contact-information cells (email, phone, website) when the owner confirmed no contact info; red `#F4CCCC` on the profile and status cells when the owner confirmed the profile unavailable/deleted. Never for login walls, rate limits, permission errors or transient failures. Ownership of every colour the extension applied is recorded with the previous colour; a successful re-verification clears only extension-owned colours, restores the previous one, and leaves alone any cell the owner recoloured. Formatting is read back and verified.
 8. **Pause / resume** — takes effect between batches.
+
+### New rows (append)
+
+Implemented in [`sync.ts`](../src/crm/sync.ts) (`runAppendBatch`, `appendPlan`); tested with a fake worksheet only.
+
+- **Approval** — nothing is appended without the owner ticking "add it" for that row. Within an approved row the identity columns (CRM ID, profile URL) are always written; every other field needs its own field approval.
+- **Order and placement** — new rows run after every update, in bounded batches (same batch size). Before each batch the header row is re-checked for drift (any change blocks the run, nothing written) and all data rows are re-read: a contact that is now in the sheet is skipped ("Already in the sheet; not added again") and new rows go directly below the last data row read at that moment. If the sheet has more rows than the CRM reads (2,000), appending is blocked rather than risking an overwrite. Missing grid rows are added first with `appendDimension` (empty rows only).
+- **Writes** — the intent, with each row's number and identity keys, is persisted before the write; values are written RAW (literal text, never evaluated as a formula — the same guard as every CRM write).
+- **Idempotency marker** — the identity value written in the row (CRM ID, else normalized profile URL). Verification and reconciliation find each new row by that marker, not by row number: found with the expected values → verified; not found and the target row still empty → not applied (shown again in the next preview); anything else → conflict. Nothing is ever resent, and because the next preview finds a verified row through its marker, an uncertain or crashed append can never produce a second row. A contact whose identity cannot be written to a mapped column is not offered as a new row.
+- **Formatting** for a new row is applied on a later sync, once the row exists.
+
+### New worksheet
+
+Implemented in [`worksheet.ts`](../src/crm/worksheet.ts); tested with a fake spreadsheet only.
+
+- The owner either picks an existing worksheet or types a name for a new one in the same spreadsheet. A name already in use (case-insensitive) is refused; nothing is overwritten.
+- One atomic `spreadsheets:batchUpdate` adds the sheet (`addSheet`, with a sheet ID chosen locally) and writes the mapped header row as literal strings (`updateCells` `stringValue`). Google applies both or neither.
+- The intent (spreadsheet, chosen sheet ID, title, headers) is saved before the request. The result is verified by reading the sheet list and the header row back; only then does the new worksheet become the CRM worksheet.
+- After an uncertain answer or a restart, the next "Create worksheet" first checks the saved intent by sheet ID: if the sheet exists it is adopted, otherwise the intent is marked not created. The request is never sent twice.
+- Contacts already in the review queue then appear as new rows in the next preview.
 
 ## Failures and reconciliation
 
@@ -64,11 +84,14 @@ Every write, formatting change, reconciliation and block is recorded in the audi
 
 - Unit: [`crm-review-queue`](../tests/unit/crm-review-queue.test.ts), [`crm-capture`](../tests/unit/crm-capture.test.ts), [`crm-plan`](../tests/unit/crm-plan.test.ts), [`crm-icp`](../tests/unit/crm-icp.test.ts), [`crm-formatting`](../tests/unit/crm-formatting.test.ts), [`crm-privacy`](../tests/unit/crm-privacy.test.ts), [`crm-sheets-client`](../tests/unit/crm-sheets-client.test.ts).
 - Integration with a fake worksheet: [`crm-sheets.test.ts`](../tests/integration/crm-sheets.test.ts) — duplicates, missing data, moved columns, denied permission (write and read), partial write + restart reconciliation, read-back mismatch, pause/resume, formatting rules and clearing.
+- New rows and new worksheets: [`crm-append.test.ts`](../tests/integration/crm-append.test.ts) — append preview and verification, approvals required, crash between write and acknowledgement (no duplicate), uncertain appends, a contact added concurrently, header drift, denied permission, bounded and partial batches, worksheet creation, name collision, uncertain creation and retry.
 - End-to-end with the real extension and the mock Google API: [`crm.spec.ts`](../tests/e2e/crm.spec.ts).
 
 ## Known limitations
 
-- Upsert updates existing rows only; contacts are imported from the sheet, so appending new rows and creating a new worksheet are not implemented.
+- Contacts come from the review queue (imported from a worksheet); new rows are offered only for queued contacts that the target sheet does not contain.
+- Appending reads at most 2,000 data rows; larger sheets block appends (updates are unaffected).
+- A concurrent edit landing in the target rows between the pre-write read and the write is detected afterwards (conflict), not prevented.
 - The mapping is edited as defaults plus the stored schema; the page has no column-by-column mapping editor yet (the `crmConfigure` request accepts any schema). ICP segments are edited as JSON.
 - The sensitive-trait denylist is word-based (English) and cannot catch every phrasing.
 - A row that moves between preview and write is reported as a conflict rather than followed to its new position.

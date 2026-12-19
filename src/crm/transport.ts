@@ -28,6 +28,45 @@ export interface CrmSheetsTransport {
   writeValues(cells: readonly CellValueWrite[]): Promise<void>;
   /** spreadsheets:batchUpdate requests (background colour only). */
   format(requests: readonly object[]): Promise<void>;
+  /**
+   * Makes sure the grid has at least `lastRow` rows before new rows are
+   * written below the data (adds empty rows only; never touches values).
+   */
+  ensureRows?(lastRow: number): Promise<void>;
+}
+
+/** Spreadsheet-level operations for creating a CRM worksheet (#76). */
+export interface CrmWorkbook {
+  listSheets(): Promise<{ sheetId: number; title: string }[]>;
+  /**
+   * One atomic spreadsheets:batchUpdate: `addSheet` with the given ID and
+   * title, plus the header row as literal strings. Google applies both or
+   * neither; it fails (and changes nothing) when the title or ID is taken.
+   */
+  addSheet(sheet: { sheetId: number; title: string; headerRow: number; headers: readonly string[] }): Promise<void>;
+}
+
+/** The batchUpdate requests behind `CrmWorkbook.addSheet` (string values: never evaluated as formulas). */
+export function addSheetRequests(sheet: { sheetId: number; title: string; headerRow: number; headers: readonly string[] }): object[] {
+  return [
+    { addSheet: { properties: { sheetId: sheet.sheetId, title: sheet.title, gridProperties: { rowCount: Math.max(1000, sheet.headerRow + 1), columnCount: Math.max(26, sheet.headers.length) } } } },
+    {
+      updateCells: {
+        start: { sheetId: sheet.sheetId, rowIndex: sheet.headerRow - 1, columnIndex: 0 },
+        rows: [{ values: sheet.headers.map((h) => ({ userEnteredValue: { stringValue: h } })) }],
+        fields: 'userEnteredValue',
+      },
+    },
+  ];
+}
+
+export function sheetsClientWorkbook(client: SheetsClient, spreadsheetId: string): CrmWorkbook {
+  return {
+    async listSheets() {
+      return (await client.getSpreadsheet(spreadsheetId)).sheets.map((s) => ({ sheetId: s.sheetId, title: s.title }));
+    },
+    addSheet: (sheet) => client.batchUpdateSpreadsheet(spreadsheetId, addSheetRequests(sheet)),
+  };
 }
 
 export const padCells = (row: readonly SheetCell[] | undefined, n: number): SheetCell[] => Array.from({ length: n }, (_, i) => row?.[i] ?? { value: '' });
@@ -48,6 +87,12 @@ export function sheetsClientTransport(client: SheetsClient, ref: CrmSheetRef): C
       );
     },
     format: (requests) => client.batchUpdateSpreadsheet(ref.spreadsheetId, [...requests]),
+    async ensureRows(lastRow) {
+      const sheet = (await client.getSpreadsheet(ref.spreadsheetId)).sheets.find((s) => s.sheetId === ref.sheetId);
+      if (!sheet) throw new AgentError('NOT_FOUND', 'The worksheet no longer exists.', false, { status: 404 });
+      if (sheet.rowCount >= lastRow) return;
+      await client.batchUpdateSpreadsheet(ref.spreadsheetId, [{ appendDimension: { sheetId: ref.sheetId, dimension: 'ROWS', length: lastRow - sheet.rowCount } }]);
+    },
   };
 }
 

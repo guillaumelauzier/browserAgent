@@ -13,6 +13,7 @@
  */
 import type { PriorExchange } from './prompts';
 import type { ResearchAssignment, ResearchProjectDetail, ResponseVia, SessionTransport } from './types';
+import { GAP, invisibleTolerant } from '../shared/util/text';
 
 export interface ContextExchange extends PriorExchange {
   assignmentId: string;
@@ -70,7 +71,9 @@ export function unseenBy(prior: ContextExchange[], chat: RelayChat): { unseen: C
 }
 
 /** Stops replayed text from closing the recap block early. */
-const escapeBlock = (s: string) => s.replace(/<(\s*\/?\s*earlier_exchange)/gi, '&lt;$1'); // spaced variants too (#13)
+/** Escapes `<` of any open/close variant, spaced or split by invisible format characters (#13). */
+const BLOCK_TAG = new RegExp(`<(?=${GAP}\\/?${GAP}${invisibleTolerant('earlier_exchange')})`, 'giu');
+const escapeBlock = (s: string) => s.replace(BLOCK_TAG, '&lt;');
 
 /**
  * Relay text for a chat that has not seen `unseen` earlier exchanges. The

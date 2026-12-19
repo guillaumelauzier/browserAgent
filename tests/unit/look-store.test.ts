@@ -12,6 +12,7 @@ const look = (url: string): PageLook => ({
   maskedFrames: 1,
   masks: [],
   view: { documentId: 'd', width: 10, height: 10, scrollX: 0, scrollY: 0 },
+  capturedAt: 1,
 });
 
 describe('LookStore', () => {

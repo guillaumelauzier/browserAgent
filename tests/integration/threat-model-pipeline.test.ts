@@ -10,7 +10,7 @@ import { MemoryAuditLog } from '../../src/security/audit/AuditLog';
 import type { BrowserAction } from '../../src/shared/types/actions';
 import type { ApprovalRequest, TimelineEntry } from '../../src/shared/types/messages';
 import { DEFAULT_SETTINGS, type Settings } from '../../src/shared/types/settings';
-import { CREDENTIALED_URLS, FORBIDDEN_NAVIGATIONS, SYNTHETIC_PASSWORD } from '../security/adversarialFixtures';
+import { CREDENTIALED_URLS, FORBIDDEN_NAVIGATIONS, SCHEMELESS_CREDENTIALED_URLS, SYNTHETIC_PASSWORD } from '../security/adversarialFixtures';
 import { FakeContent, FakeNavigation, FakeTabs, element, fakeScreenshots } from './fakes';
 
 let tabs: FakeTabs;
@@ -143,6 +143,50 @@ describe('T6 through the pipeline: audit entries carry no URL credentials', () =
       const entry = audit.entries.at(-1)!;
       expect(entry.origin).toMatch(/^https:\/\/[a-z.]+\.test$/);
       expect(JSON.stringify(entry), url).not.toContain(secret);
+    }
+  });
+});
+
+describe('T6.6 through the pipeline: the timeline and approval prompts show no URL credentials', () => {
+  it('a user navigation runs with the real address; the timeline copy is redacted', async () => {
+    for (const { url, secret } of [...CREDENTIALED_URLS, SCHEMELESS_CREDENTIALED_URLS[1]!]) {
+      timeline.length = 0;
+      const r = await controller.executeAction({ type: 'navigate', url }, { initiator: 'user' });
+      expect(r.success, url).toBe(true);
+      // Execution used the real address, and the caller's result keeps it.
+      expect(tabs.tabs.get(1)!.url, url).toContain(secret);
+      expect(r.action).toEqual({ type: 'navigate', url });
+      expect(timeline.map((e) => e.phase)).toEqual(['started', 'completed']);
+      expect(JSON.stringify(timeline), url).not.toContain(secret);
+    }
+    // "user:pw@host" is not navigable (it reads as a "user:" scheme); the failure shown does not echo the password.
+    const { url, secret } = SCHEMELESS_CREDENTIALED_URLS[0]!;
+    timeline.length = 0;
+    const r = await controller.executeAction({ type: 'navigate', url }, { initiator: 'user' });
+    expect(r).toMatchObject({ success: false, error: { code: 'INVALID_ACTION' } });
+    expect(JSON.stringify(timeline)).not.toContain(secret);
+    expect(JSON.stringify(audit.entries)).not.toContain(secret);
+  });
+
+  it('an approval prompt for an agent navigation shows a redacted address; approving opens the real one', async () => {
+    settings.executionMode = 'assisted';
+    for (const { url, secret } of CREDENTIALED_URLS) {
+      timeline.length = 0;
+      let seen: ApprovalRequest | undefined;
+      const off = approvals.onChange((e) => {
+        if (e.type === 'requested') {
+          seen = e.approval;
+          queueMicrotask(() => approvals.resolve(e.approval.id, true));
+        }
+      });
+      const r = await controller.executeAction({ type: 'openTab', url }, { initiator: 'agent' });
+      off?.();
+      expect(seen, url).toBeDefined();
+      expect(JSON.stringify(seen), url).not.toContain(secret);
+      expect(JSON.stringify(approvals.list())).not.toContain(secret);
+      expect(r.success, url).toBe(true);
+      expect([...tabs.tabs.values()].some((t) => t.url.includes(secret)), url).toBe(true);
+      expect(JSON.stringify(timeline), url).not.toContain(secret);
     }
   });
 });
