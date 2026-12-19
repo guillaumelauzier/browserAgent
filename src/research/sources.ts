@@ -7,9 +7,10 @@ import type { ResearchProjectDetail, ResearchResponse, SourceEvidence, SourceRej
  * its answer is checked by a deterministic URL policy, canonicalised and
  * recorded as evidence on the answer it came from: a stable evidence ID, the
  * canonical URL, when the answer was retrieved, a SHA-256 fingerprint binding
- * the URL to the exact answer text, and the user's verification. Nothing is
- * fetched: a source is "verified" only when the user says so, and that
- * verdict becomes stale when it ages out or newer evidence cites the source.
+ * the URL to the exact answer text, and its verification. Nothing is fetched
+ * here: a source is "verified" when the user says so, or when a check the user
+ * approved found the quoted text on the page (`SourceVerifier`). A verdict
+ * becomes stale when it ages out or newer evidence cites the source.
  */
 
 export const MAX_SOURCE_URL = 2048;
@@ -20,6 +21,11 @@ export const MAX_VERIFICATION_NOTE = 500;
 export interface SourceUrlPolicy {
   /** Allow loopback, private-network, link-local and local-only names. Default false. */
   allowPrivateHosts?: boolean;
+  /**
+   * Exact origins accepted although private (e.g. the e2e fixture server).
+   * Only test builds pass this; production builds leave it empty.
+   */
+  allowOrigins?: readonly string[];
 }
 
 export type SourceUrlCheck = { ok: true; url: string } | { ok: false; reason: SourceRejection };
@@ -91,7 +97,7 @@ export function checkSourceUrl(raw: string, policy: SourceUrlPolicy = {}): Sourc
   }
   if (u.protocol !== 'https:' && u.protocol !== 'http:') return { ok: false, reason: 'scheme' };
   if (u.username || u.password) return { ok: false, reason: 'credentials' };
-  if (!policy.allowPrivateHosts && isPrivateHost(u.hostname)) return { ok: false, reason: 'private_host' };
+  if (!policy.allowPrivateHosts && isPrivateHost(u.hostname) && !policy.allowOrigins?.includes(u.origin)) return { ok: false, reason: 'private_host' };
   u.hash = '';
   for (const k of [...u.searchParams.keys()]) if (TRACKING.test(k)) u.searchParams.delete(k);
   if (![...u.searchParams.keys()].length) u.search = '';
