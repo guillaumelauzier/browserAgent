@@ -12,5 +12,7 @@ Status: NOT CERTIFIED. Baseline PR #45 head 03afde7a2909412079df481fbf386e578c65
 ## Evidence record
 Candidate SHA; gate; test ID; environment; expected/observed result; status (PASS/FAIL/BLOCKED/NOT RUN); redacted evidence reference; reviewer; date; unresolved risks. Never mark unexecuted checks as passed.
 
+Latest record: [PRODUCTION-CERTIFICATION.md](PRODUCTION-CERTIFICATION.md) (2026-12-19, main `f58c35d`): automated gates, Chromium E2E and reproducible package results, a capability matrix, open live gates and owner-only settings. Verdict there: NOT CERTIFIED FOR PRODUCTION RELEASE.
+
 ## Release engineering
 Versioning, changelog, reproducible package, checksum manifest, provenance, rollback and the release checklist are defined in [RELEASE.md](RELEASE.md). `npm run release:dry-run` verifies version synchronisation and changelog evidence, inspects the package and records digests; it reports publication as blocked while this document's status is not CERTIFIED and never publishes. Supply-chain review: [SUPPLY-CHAIN.md](SUPPLY-CHAIN.md). Store readiness: [CHROME-WEB-STORE.md](CHROME-WEB-STORE.md).
