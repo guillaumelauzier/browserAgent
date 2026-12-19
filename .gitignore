@@ -16,3 +16,11 @@ bia-backup-*.json
 *.private.json
 release-out/
 release-artifacts/
+# Files the extension itself downloads (#44 G13): they hold private local data.
+crm-captures*.csv
+memory-*.json
+workflow-run-*.json
+bia-*.csv
+# Packaging keys and packed builds: never commit a signing key.
+*.pem
+*.crx

@@ -4,6 +4,7 @@ import { request } from '../api/client';
 import { useBackground } from '../hooks/useBackground';
 import { ImportPanel, KIND_LABELS, NewRecordForm, RecordEditor } from './MemoryRecordForms';
 import { Badge, Button, Card, Empty, Input, Select, Toggle } from './primitives';
+import { ExportWarning, LOCAL_STORAGE_NOTE } from './ExportWarning';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const when = (t: number) => new Date(t).toLocaleString();
@@ -106,6 +107,8 @@ export function MemorySettings() {
   const [status, setStatus] = useState('');
   const [notice, setNotice] = useState('');
   const [adding, setAdding] = useState(false);
+  /** The export waiting for the private-data confirmation (#44): one site, or all. */
+  const [pendingExport, setPendingExport] = useState<{ projectId?: string } | null>(null);
 
   const loadProjects = () =>
     request({ type: 'memoryProjects' })
@@ -136,6 +139,7 @@ export function MemorySettings() {
         label="Remember tasks per site"
         description="Off by default. When on, each completed task is saved on this device as an unverified note for the site it worked on, and only notes you verified for that site are given to the model in later tasks. Notes never leave this device otherwise, and turning this off keeps them until you delete them."
       />
+      <div className="muted small" data-testid="local-storage-note">{LOCAL_STORAGE_NOTE}</div>
       <div className="row">
         <Button size="sm" onClick={() => setAdding(true)} disabled={adding}>
           New record…
@@ -163,10 +167,10 @@ export function MemorySettings() {
                 </option>
               ))}
             </Select>
-            <Button size="sm" onClick={() => exportJson(project)}>
+            <Button size="sm" onClick={() => setPendingExport({ projectId: project })} disabled={pendingExport !== null}>
               Export site
             </Button>
-            <Button size="sm" onClick={() => exportJson()}>
+            <Button size="sm" onClick={() => setPendingExport({})} disabled={pendingExport !== null}>
               Export all
             </Button>
             <Button
@@ -182,6 +186,16 @@ export function MemorySettings() {
               Delete site
             </Button>
           </div>
+          {pendingExport && (
+            <ExportWarning
+              onConfirm={() => {
+                const p = pendingExport.projectId;
+                setPendingExport(null);
+                exportJson(p);
+              }}
+              onCancel={() => setPendingExport(null)}
+            />
+          )}
           {records.length ? (
             <ul className="memory-list">
               {records.map((r) => (

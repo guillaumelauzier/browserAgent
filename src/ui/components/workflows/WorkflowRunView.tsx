@@ -4,6 +4,7 @@ import type { WorkflowDefinition } from '../../../workflows/types';
 import type { RunView } from '../../../workflows/WorkflowRunner';
 import { request } from '../../api/client';
 import { Badge, Button, Card } from '../primitives';
+import { ExportWarning } from '../ExportWarning';
 import { download, errText } from '../research/labels';
 import { CHECKPOINT_TONE, minutes, RUN_LABEL, RUN_TONE } from './labels';
 
@@ -15,6 +16,8 @@ export function WorkflowRunView({ runId, rev, onDeleted }: { runId: string; rev:
   const [def, setDef] = useState<WorkflowDefinition | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  /** The run export waits for the private-data confirmation (#44). */
+  const [confirmingExport, setConfirmingExport] = useState(false);
 
   const load = useCallback(() => {
     request({ type: 'wfRunGet', runId }).then(setView).catch((e: unknown) => setError(errText(e)));
@@ -127,7 +130,7 @@ export function WorkflowRunView({ runId, rev, onDeleted }: { runId: string; rev:
               Stop
             </Button>
           )}
-          <Button size="sm" variant="ghost" onClick={() => void exportRun()}>
+          <Button size="sm" variant="ghost" disabled={confirmingExport} onClick={() => setConfirmingExport(true)}>
             Export
           </Button>
           {finished && (
@@ -136,6 +139,15 @@ export function WorkflowRunView({ runId, rev, onDeleted }: { runId: string; rev:
             </Button>
           )}
         </div>
+        {confirmingExport && (
+          <ExportWarning
+            onConfirm={() => {
+              setConfirmingExport(false);
+              void exportRun();
+            }}
+            onCancel={() => setConfirmingExport(false)}
+          />
+        )}
 
         <details open={!finished}>
           <summary className="small">Steps ({checkpoints.length} record(s))</summary>

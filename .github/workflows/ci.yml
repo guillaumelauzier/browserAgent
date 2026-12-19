@@ -81,8 +81,14 @@ jobs:
       - name: Chromium E2E (real extension, local mock services)
         run: xvfb-run -a npm run test:e2e
         timeout-minutes: 15
-      - name: Upload Playwright results on failure
+      # The repository is public, so its artifacts are public (#44 G11): upload only results that pass the privacy scan.
+      - name: Privacy-scan Playwright results before upload
+        id: scanresults
         if: failure()
+        run: if [ -d test-results ]; then node scripts/privacy-scan.mjs --dist test-results; fi
+        timeout-minutes: 2
+      - name: Upload Playwright results on failure
+        if: failure() && steps.scanresults.outcome == 'success'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-results

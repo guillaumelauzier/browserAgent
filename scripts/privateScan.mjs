@@ -20,6 +20,11 @@ export const PRIVATE_PATTERNS = [
   { kind: 'github-token', re: /\b((?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36})/g },
   { kind: 'github-pat', re: /\b(github_pat_[A-Za-z0-9_]{40,})/g },
   { kind: 'private-key', re: /(-----BEGIN (?:RSA |EC |DSA |OPENSSH |PGP )?PRIVATE KEY(?: BLOCK)?-----)/g },
+  // CRM and Google shapes (#44 G5). Generic fixture slugs (`/in/someone`) do not match: only LinkedIn's random suffix does.
+  { kind: 'linkedin-profile', re: /linkedin\.com\/(?:in|pub)\/([A-Za-z0-9%_-]*-(?:[0-9a-f]{6,}|\d{5,}))(?![A-Za-z0-9])/g },
+  { kind: 'google-oauth-client-id', re: /\b(\d{6,}-[a-z0-9]{20,})\.apps\.googleusercontent\.com/g },
+  { kind: 'sheets-api-url', re: new RegExp(`sheets\\.googleapis\\.com/v\\d+/spreadsheets/(${DRIVE_ID})`, 'g') },
+  { kind: 'chrome-extension-id', re: /chrome-extension:\/\/([a-p]{32})(?![a-z])/g },
 ];
 
 /**

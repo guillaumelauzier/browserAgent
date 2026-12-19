@@ -7,6 +7,7 @@
  */
 import { scrubSecrets } from '../security/credentials';
 import { AgentError, type ErrorCode } from '../shared/types/results';
+import { EMAIL_RE, PHONE_RE } from '../shared/privacy/redaction';
 import { rowHash } from './plan';
 
 const PATTERNS: [RegExp, string][] = [
@@ -14,11 +15,14 @@ const PATTERNS: [RegExp, string][] = [
   [/\/spreadsheets\/[A-Za-z0-9_-]{20,}/g, '/spreadsheets/[spreadsheet]'],
   [/(?:https?:\/\/)?(?:[a-z]{2,3}\.)?linkedin\.com\/[^\s"')]*/gi, '[profile]'],
   [/\bli:[^\s"',;]+/g, '[profile]'],
-  [/(?:mailto:)?[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[email]'],
+  [EMAIL_RE, '[email]'],
   // Bare spreadsheet-ID-shaped tokens (long base64url runs), before phones eat their digits.
   [/\b[A-Za-z0-9_-]{30,}\b/g, '[id]'],
-  [/(?:tel:)?\+?\d[\d\s().-]{5,}\d/g, '[phone]'],
+  [PHONE_RE, '[phone]'],
 ];
+
+/** The shared contact-data masker (#44), re-exported so CRM callers have one import. */
+export { redactContactData } from '../shared/privacy/redaction';
 
 export function redactCrmText(text: string): string {
   let out = scrubSecrets(text);
