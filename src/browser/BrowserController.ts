@@ -205,7 +205,7 @@ export class BrowserController {
     const info = await this.deps.content.request(t.id, { type: 'pageInfo' }, TIMEOUTS.action, frame).catch(() => undefined);
     if (info?.documentId) now.documentId = info.documentId;
     try {
-      const found = await this.deps.content.request(t.id, { type: 'resolve', target: { ref: splitRef(before.target.ref).local } }, TIMEOUTS.action, frame);
+      const found = await this.deps.content.request(t.id, { type: 'resolve', target: { ref: splitRef(before.target.ref).local, noRebind: true } }, TIMEOUTS.action, frame);
       now.target = frame ? { ...found, ref: qualifyRef(frame.frameId, found.ref) } : found;
     } catch (err) {
       now.targetError = toActionError(err).message;
@@ -342,7 +342,8 @@ export class BrowserController {
       case 'select':
       case 'check': {
         // Act on exactly the element that was resolved (and possibly approved).
-        const pinned = target && 'target' in action && action.target ? { ...action, target: { ref: splitRef(target.ref).local } } : action;
+        // noRebind: policy and approval judged this element; a re-rendered copy of it is not acted on without them (#144).
+        const pinned = target && 'target' in action && action.target ? { ...action, target: { ref: splitRef(target.ref).local, noRebind: true } } : action;
         await tabs.setWorkingTab(tab!.id);
         try {
           const res = await content.request(tab!.id, { type: 'perform', action: pinned, timeoutMs }, timeoutMs, frame);

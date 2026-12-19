@@ -164,6 +164,7 @@ describe('stale element recovery (#144)', () => {
       [
         { name: 'click', args: { ref: 'e1001' } },
         { name: 'extract_text', args: { ref: 'e1002' } },
+        { name: 'extract_text', args: { ref: 'f3:e12' } },
         { name: 'step_done', args: { evidence: 'Read the inbox' } },
       ],
       [{ id: 's1', kind: 'subgoal', description: 'Read the inbox list' }],
@@ -173,7 +174,8 @@ describe('stale element recovery (#144)', () => {
     const t = await s.run('Read what conversations are in the list on this page and summarize them for me. Do not click anything.');
     expect(s.actions.some((a) => a.type === 'click')).toBe(false);
     const extracts = s.actions.filter((a) => a.type === 'extractText');
-    for (const a of extracts) expect((a as { target?: unknown }).target).toBeUndefined();
+    // A page ref is dropped (the whole page is read); a frame ref still reaches the embedded frame.
+    expect(extracts.map((a) => (a as { target?: { ref?: string } }).target?.ref)).toEqual([undefined, 'f3:e12']);
     expect(t.spec?.readOnly).toBe(true);
     expect(extracts.length).toBeGreaterThan(0);
     expect(t.status).not.toBe('awaiting_user');

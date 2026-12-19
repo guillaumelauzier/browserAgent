@@ -50,8 +50,12 @@ export const ACTION_TOOLS: ToolDefinition[] = [
   tool('wait_for_text', 'Wait until some text appears on the page.', { text: str('Text to wait for.'), timeout_ms: { type: 'integer' }, reason: REASON }, ['text']),
 ];
 
-/** extract_text for a read-only task: the whole page's visible text, with no element ref to go stale (#144). */
-const READ_ONLY_EXTRACT_TOOL: ToolDefinition = tool('extract_text', 'Read the visible text of the whole page.', { max_length: { type: 'integer' }, reason: REASON });
+/** extract_text for a read-only task: the whole page's visible text, with no element ref to go stale; a frame ref only reaches an embedded frame (#144). */
+const READ_ONLY_EXTRACT_TOOL: ToolDefinition = tool('extract_text', 'Read the visible text of the whole page. Leave ref out, except for text inside an embedded frame: then give a ref of that frame (like f3:e12).', {
+  ref: str('Only for an embedded frame: a ref inside it (f3:e12).'),
+  max_length: { type: 'integer' },
+  reason: REASON,
+});
 
 /** Offered only when the user allowed screenshots and the model accepts images. */
 export const LOOK_TOOL: ToolDefinition = tool(

@@ -15,6 +15,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { PageController } from '../../src/browser/content-side/PageController';
 import { RefRegistry } from '../../src/browser/dom/DOMInspector';
+import { pageKey } from '../../src/shared/util/pageKey';
+import { staleReason } from '../../src/security/approval/revalidation';
 import type { ContentRequest, ContentRequestBody, Envelope, PerformResult } from '../../src/shared/types/messages';
 import type { PageSnapshot, ResolvedElement } from '../../src/shared/types/results';
 import { DEFAULT_RECOVERY_LIMITS, RecoverySupervisor } from '../../src/agent/recovery/RecoverySupervisor';
@@ -100,20 +102,60 @@ describe('React re-rendering', () => {
     expect(clicks).toEqual([]);
   });
 
-  it('a recycled node is skipped and the control it showed is found again when it moved', async () => {
+  it('a control the model was shown under its own ref is never taken over by another ref', async () => {
     const clicks: string[] = [];
     renderList(['A', 'B'], clicks);
     const old = refOf(await snapshot(), 'Archive A');
-    // The list was re-ordered by recycling nodes: node 1 shows B, node 2 shows A.
+    // Re-ordered by recycling nodes: node 1 now shows B, node 2 (listed as "Archive B") now shows A.
     const [b1, b2] = Array.from(document.querySelectorAll('#list button')) as HTMLButtonElement[];
     b1!.textContent = 'Archive B';
     b1!.dataset.item = 'B';
     b2!.textContent = 'Archive A';
     b2!.dataset.item = 'A';
     const r = await perform({ type: 'click', target: { ref: old.ref } });
-    expect(r.ok).toBe(true);
-    if (r.ok) expect(r.data.target).toMatchObject({ name: 'Archive A', reboundFrom: old.ref });
-    expect(clicks).toEqual(['A']);
+    expect(errorOf(r)).toMatchObject({ code: 'STALE_REF', details: { reason: 'changed' } });
+    expect(clicks).toEqual([]);
+  });
+
+  it("another row's identical control is never a re-bind (review finding: row A removed, row B's Delete left)", async () => {
+    const clicks: string[] = [];
+    renderList(['A', 'B'], clicks);
+    document.querySelectorAll('#list button').forEach((b) => (b.textContent = 'Delete'));
+    const s = await snapshot();
+    const [rowA] = s.elements.filter((e) => e.name === 'Delete');
+    document.querySelector('#list li')!.remove(); // row A gone; row B's Delete is now the only one
+    const r = await perform({ type: 'click', target: { ref: rowA!.ref } });
+    expect(errorOf(r)).toMatchObject({ code: 'STALE_REF', details: { reason: 'detached' } });
+    expect(clicks).toEqual([]);
+  });
+
+  it('a same-named control in another form or region is not the same control', async () => {
+    document.getElementById('list')!.innerHTML = '<li><form name="profile"><button type="button">Save</button></form></li>';
+    const old = refOf(await snapshot(), 'Save');
+    document.getElementById('list')!.innerHTML = '<li><form name="billing"><button type="button">Save</button></form></li>';
+    const r = await perform({ type: 'click', target: { ref: old.ref } });
+    expect(errorOf(r)).toMatchObject({ code: 'STALE_REF', details: { reason: 'detached' } });
+  });
+
+  it('the same node with a live counter or a rotating placeholder is still the same control', async () => {
+    document.getElementById('list')!.innerHTML = '<li><button id="inbox">Inbox (12)</button><input id="q" placeholder="Search shoes"></li>';
+    const s = await snapshot();
+    const inbox = refOf(s, 'Inbox (12)');
+    const q = refOf(s, 'Search shoes');
+    document.getElementById('inbox')!.textContent = 'Inbox (13)';
+    document.getElementById('q')!.setAttribute('placeholder', 'Search bags');
+    expect((await req({ type: 'resolve', target: { ref: inbox.ref } } as never)).ok).toBe(true);
+    const r = (await req({ type: 'resolve', target: { ref: q.ref } } as never)) as Envelope<ResolvedElement>;
+    expect(r.ok && r.data.ref).toBe(q.ref);
+  });
+
+  it('a pinned ref (after policy and approval) is never re-bound', async () => {
+    renderList(['A'], []);
+    const old = refOf(await snapshot(), 'Archive A');
+    renderList(['A'], []);
+    const r = await perform({ type: 'click', target: { ref: old.ref, noRebind: true } });
+    expect(errorOf(r)).toMatchObject({ code: 'STALE_REF', details: { reason: 'detached' } });
+    expect((await req({ type: 'resolve', target: { ref: old.ref } } as never)).ok).toBe(true);
   });
 
   it('never guesses between equally matching controls after a re-render', async () => {
@@ -198,6 +240,16 @@ describe('single-page application navigation', () => {
     expect(clicks).toEqual(['A']);
   });
 
+  it('a hash route change (#/thread/2) is a navigation; refs from the earlier route are refused', async () => {
+    history.replaceState(null, '', '/app#/thread/1');
+    renderList(['A'], []);
+    const old = refOf(await snapshot(), 'Archive A');
+    history.pushState(null, '', '/app#/thread/2');
+    renderList(['A'], []);
+    const r = await perform({ type: 'click', target: { ref: old.ref } });
+    expect(errorOf(r)).toMatchObject({ code: 'STALE_REF', details: { reason: 'navigated' } });
+  });
+
   it('an in-page anchor (#fragment) is not a navigation', async () => {
     const s = await snapshot();
     history.pushState(null, '', '/inbox#section-2');
@@ -254,7 +306,24 @@ describe('read-only tasks do not depend on element references', () => {
     const names = tools.map((t) => t.name);
     for (const n of ['click', 'type', 'select', 'navigate', 'press_key', 'open_tab', 'click_at', 'click_text', 'hover']) expect(names).not.toContain(n);
     const extract = tools.find((t) => t.name === 'extract_text')!;
-    expect(Object.keys((extract.parameters as { properties: object }).properties)).not.toContain('ref');
-    expect(toolsFor('act').find((t) => t.name === 'extract_text')!.parameters).toMatchObject({ properties: { ref: expect.anything() } });
+    expect(extract.description).toMatch(/whole page/);
+    expect(extract.description).toMatch(/embedded frame/);
+    expect((extract.parameters as { required?: string[] }).required ?? []).not.toContain('ref');
+  });
+});
+
+describe('page identity', () => {
+  it('ignores in-page anchors and keeps hash routes', () => {
+    expect(pageKey('https://a.test/p#section-2')).toBe('https://a.test/p');
+    expect(pageKey('https://a.test/p')).toBe('https://a.test/p');
+    expect(pageKey('https://a.test/app#/inbox/2')).toBe('https://a.test/app#/inbox/2');
+    expect(pageKey('https://a.test/app#!/inbox/2')).toBe('https://a.test/app#!/inbox/2');
+    expect(pageKey(undefined)).toBe('');
+  });
+
+  it('approval revalidation treats a hash route change as another page', () => {
+    const action: BrowserAction = { type: 'click', target: { ref: 'e1' } };
+    expect(staleReason(action, { tab: { id: 1, url: 'https://a.test/app#/m/1' } }, { tab: { id: 1, url: 'https://a.test/app#/m/2', status: 'complete' } })).toMatch(/page changed/);
+    expect(staleReason(action, { tab: { id: 1, url: 'https://a.test/p#top' } }, { tab: { id: 1, url: 'https://a.test/p#end', status: 'complete' } })).toBeUndefined();
   });
 });

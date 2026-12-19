@@ -6,7 +6,7 @@ import { type DOMInspector, type RefFingerprint, fingerprintOf, isInteractive, i
 /** Why a ref could not be used (STALE_REF details.reason). */
 export type StaleReason = 'unknown' | 'navigated' | 'detached' | 'changed';
 
-/** Same control: role, tag, accessible name, address, type and placeholder all equal. */
+/** Same control everywhere it can be told apart: role, tag, name, address, type, placeholder, place on the page and sensitivity. Used to re-bind. */
 export function sameControl(a: RefFingerprint, b: RefFingerprint): boolean {
   return (
     a.role === b.role &&
@@ -14,9 +14,31 @@ export function sameControl(a: RefFingerprint, b: RefFingerprint): boolean {
     a.name.toLowerCase() === b.name.toLowerCase() &&
     (a.href ?? '') === (b.href ?? '') &&
     (a.type ?? '') === (b.type ?? '') &&
-    (a.placeholder ?? '') === (b.placeholder ?? '')
+    (a.placeholder ?? '') === (b.placeholder ?? '') &&
+    (a.context ?? '') === (b.context ?? '') &&
+    (a.sensitive ?? '') === (b.sensitive ?? '')
   );
 }
+
+/** Numbers changed, nothing else ("Inbox (12)" → "Inbox (13)", "Resend in 29s" → "28s"). */
+const withoutNumbers = (s: string) => s.toLowerCase().replace(/\d+([.,]\d+)*/g, '#');
+
+/**
+ * Still the control a ref was issued for (the same node, attached): role,
+ * tag, address, type, sensitivity and form unchanged, and a name that is the
+ * same apart from numbers (live counters, timers) or, for a field named only
+ * by its placeholder, any placeholder (rotating hints). A recycled node that
+ * now shows another item ("Archive A" → "Archive B") is not.
+ */
+export function stillSameControl(now: RefFingerprint, was: RefFingerprint): boolean {
+  if (now.role !== was.role || now.tag !== was.tag || (now.href ?? '') !== (was.href ?? '') || (now.type ?? '') !== (was.type ?? '') || (now.sensitive ?? '') !== (was.sensitive ?? '')) return false;
+  if (formOf(now) !== formOf(was)) return false;
+  if (now.name.toLowerCase() === was.name.toLowerCase() || withoutNumbers(now.name) === withoutNumbers(was.name)) return true;
+  const namedByPlaceholder = (f: RefFingerprint) => !f.name || f.name === (f.placeholder ?? '');
+  return /^(input|textarea)$/.test(now.tag) && namedByPlaceholder(now) && namedByPlaceholder(was);
+}
+
+const formOf = (f: RefFingerprint) => (f.context ?? '').split('|')[1] ?? '';
 
 export interface LocateResult {
   element: Element;
@@ -94,7 +116,7 @@ export class ElementLocator {
       throw new AgentError('INVALID_ACTION', 'Target must specify at least one of ref, role, name, text, label, placeholder or selector.');
     }
 
-    if (target.ref) return this.locateRef(target.ref);
+    if (target.ref) return this.locateRef(target.ref, target.noRebind === true);
 
     const pool = this.candidatePool(target);
     const scored: Scored[] = [];
@@ -144,7 +166,7 @@ export class ElementLocator {
    * A refusal is STALE_REF with `details.reason`; the agent reads the page
    * again on its own and never asks the user about refs.
    */
-  private locateRef(ref: string): LocateResult {
+  private locateRef(ref: string, noRebind = false): LocateResult {
     const refs = this.inspector.refs;
     const rec = refs.record(ref);
     const fail = (reason: StaleReason, message: string): never => {
@@ -158,26 +180,33 @@ export class ElementLocator {
     }
     const el = rec.el.deref();
     if (el && el.isConnected) {
-      if (!rec.fp || sameControl(fingerprintOf(el), rec.fp)) return { element: el, description: this.inspector.describe(el), matchCount: 1 };
       const now = fingerprintOf(el);
-      const again = this.rebind(rec.fp, el);
+      if (!rec.fp || stillSameControl(now, rec.fp)) return { element: el, description: this.inspector.describe(el), matchCount: 1 };
+      const again = noRebind ? undefined : this.rebind(rec.fp, el);
       if (again) return this.rebound(again, ref);
       return fail('changed', `Element ${ref} was re-rendered: it was ${was} and now shows ${now.role}${now.name ? ` "${now.name}"` : ''}; no single element on the page matches what it was.`);
     }
-    if (rec.fp) {
+    if (rec.fp && !noRebind) {
       const again = this.rebind(rec.fp);
       if (again) return this.rebound(again, ref);
     }
     return fail('detached', `Element ${ref} (${was}) was removed from the page and no single visible element matches it now.`);
   }
 
-  /** The one visible control with the same fingerprint, or undefined when there is none or more than one. */
+  /**
+   * The one visible control with the same fingerprint that appeared since the
+   * page was last read, or undefined when there is none or more than one. A
+   * control the model was already shown under its own ref is a different
+   * element to it (another row's "Delete"), so it is never a re-bind.
+   */
   private rebind(fp: RefFingerprint, exclude?: Element): Element | undefined {
     // A control without a name or address cannot be told apart from its siblings: it is never re-bound.
     if (!fp.name && !fp.href) return undefined;
     let found: Element | undefined;
     for (const el of this.inspector.interactiveElements()) {
       if (el === exclude || !isVisible(el) || !sameControl(fingerprintOf(el), fp)) continue;
+      // Matches with their own ref count as candidates (so there is no guessing), but are never chosen.
+      if (this.inspector.refs.peek(el) !== undefined) return undefined;
       if (found) return undefined;
       found = el;
     }

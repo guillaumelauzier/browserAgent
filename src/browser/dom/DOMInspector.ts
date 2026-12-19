@@ -3,6 +3,7 @@ import type { SnapshotOptions } from '../../shared/types/messages';
 import { LIMITS } from '../../shared/constants';
 import { accessibleName, collapse, contentText, getRole, isContentEditable } from './accessibility';
 import { iconHint } from './iconHint';
+import { pageKey } from '../../shared/util/pageKey';
 
 /**
  * What a ref named when it was handed out (#144): enough to recognise the
@@ -15,6 +16,9 @@ export interface RefFingerprint {
   href?: string;
   type?: string;
   placeholder?: string;
+  /** Where it sits: ancestor tags and roles, its form and the dialog or landmark around it (#144). */
+  context?: string;
+  sensitive?: string;
 }
 
 /** A ref's record: the element (held weakly), what it was, and when and where it was issued. */
@@ -27,8 +31,7 @@ export interface RefRecord {
   page: string;
 }
 
-/** Page address without the fragment: in-page anchors do not change the page. */
-export const pageKey = (url: string | undefined): string => (url ?? '').replace(/#.*$/, '');
+export { pageKey };
 
 /**
  * Per-document element reference table. Refs are short strings ("e12") that
@@ -83,6 +86,11 @@ export class RefRegistry {
 
   has(ref: string): boolean {
     return this.byRef.has(ref);
+  }
+
+  /** The ref already issued for an element, without issuing one. */
+  peek(el: Element): string | undefined {
+    return this.byEl.get(el);
   }
 
   /** Starts a new snapshot generation. */
@@ -231,7 +239,30 @@ export function fingerprintOf(el: Element, role = getRole(el), name = accessible
   if (type) fp.type = type.toLowerCase();
   const ph = el.getAttribute('placeholder');
   if (ph) fp.placeholder = collapse(ph);
+  fp.context = contextOf(el);
+  const sens = sensitiveFieldKind(el);
+  if (sens) fp.sensitive = sens;
   return fp;
+}
+
+/**
+ * Where a control sits, stable across a re-render of the same markup: up to
+ * six ancestor tags with their roles, the form it belongs to, and the label
+ * of the dialog or landmark around it. Two "Edit" buttons in different cards
+ * or forms differ here.
+ */
+export function contextOf(el: Element): string {
+  const path: string[] = [];
+  let n = el.parentElement;
+  for (let i = 0; n && i < 6 && n.tagName !== 'BODY'; i++, n = n.parentElement) {
+    const role = n.getAttribute('role');
+    path.push(role ? `${n.tagName.toLowerCase()}[${role}]` : n.tagName.toLowerCase());
+  }
+  const form = el.closest('form');
+  const formId = form ? `form:${form.getAttribute('name') ?? form.getAttribute('id') ?? form.getAttribute('action') ?? ''}` : '';
+  const region = el.parentElement?.closest('dialog, [role="dialog"], [role="alertdialog"], [aria-label], [aria-labelledby], section, article, aside, nav, header, footer');
+  const regionLabel = region ? `${region.tagName.toLowerCase()}:${collapse(accessibleName(region)).slice(0, 60)}` : '';
+  return [path.join('<'), formId, regionLabel].join('|');
 }
 
 export class DOMInspector {

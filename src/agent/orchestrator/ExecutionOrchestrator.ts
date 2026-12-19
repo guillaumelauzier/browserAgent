@@ -1000,8 +1000,9 @@ export class ExecutionOrchestrator {
         }
         case 'action': {
           let action = this.bindTab(task, decision.action);
-          // A read-only task reads the whole page, never through an element ref that a re-render can invalidate (#144).
-          if (readOnly && action.type === 'extractText' && action.target) {
+          // A read-only task reads the whole page, never through an element ref that a re-render can invalidate (#144);
+          // only text inside an embedded frame is reached by its frame ref (f3:e12).
+          if (readOnly && action.type === 'extractText' && action.target && !/^f\d+:/.test(action.target.ref ?? '')) {
             const { target: _target, ...whole } = action;
             action = whole;
           }

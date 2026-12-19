@@ -44,7 +44,7 @@ describe('BrowserController pipeline', () => {
     const r = await controller.executeAction({ type: 'click', target: { role: 'button', name: 'Next' } }, { initiator: 'agent' });
     expect(r).toMatchObject({ success: true, verification: { status: 'verified' }, target: { ref: 'e1' } });
     expect(content.calls.map((c) => c.type)).toEqual(['resolve', 'perform']);
-    expect((content.calls[1]!.body as { action: { target: unknown } }).action.target).toEqual({ ref: 'e1' });
+    expect((content.calls[1]!.body as { action: { target: unknown } }).action.target).toEqual({ ref: 'e1', noRebind: true });
     expect(timeline.map((t) => t.phase)).toEqual(['started', 'completed']);
     expect(audit.entries[0]).toMatchObject({ outcome: 'success', risk: 'low', origin: 'https://example.com' });
   });
@@ -362,7 +362,7 @@ describe('BrowserController inside embedded frames', () => {
       ['perform', 5],
     ]);
     expect((content.calls[1]!.body as { target: unknown }).target).toEqual({ ref: 'e2' });
-    expect((content.calls[2]!.body as { action: { target: unknown } }).action.target).toEqual({ ref: 'e2' });
+    expect((content.calls[2]!.body as { action: { target: unknown } }).action.target).toEqual({ ref: 'e2', noRebind: true });
     expect(audit.entries.at(-1)).toMatchObject({ origin: 'https://pay.test', outcome: 'success' });
   });
 
@@ -470,7 +470,7 @@ describe('BrowserController: approval expiry and stale target revalidation (#24)
     const r = await click();
     expect(r.success).toBe(true);
     expect(content.calls.map((c) => c.type)).toEqual(['resolve', 'pageInfo', 'pageInfo', 'resolve', 'perform']);
-    expect((content.calls[3]!.body as { target: unknown }).target).toEqual({ ref: 'e1' });
+    expect((content.calls[3]!.body as { target: unknown }).target).toEqual({ ref: 'e1', noRebind: true });
   });
 
   it('does not perform when the tab navigated while waiting', async () => {
