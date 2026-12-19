@@ -26,6 +26,27 @@ Status: process and dry-run tooling implemented (#51); no version has been publi
 
 Observed on 2026-12-19 (base `e4aa2bf`, Linux x64, Node 22.23.5, npm 10.9.9): two clean `npm run build` runs produced the same package digest. Builds on other platforms or toolchain versions have not been compared; record the digest from an independent machine before certifying reproducibility.
 
+### One-command installation package
+`npm run package` ([scripts/package-extension.mjs](../scripts/package-extension.mjs)) deletes `dist/`, runs `npm run build` with `SOURCE_DATE_EPOCH` set to the commit time (the build embeds no timestamp today; the variable is set for any tool that honours it), applies the same package audit as `check:manifest`, and writes into the git-ignored `release-artifacts/`:
+- `<name>-<version>.zip`: the same deterministic store-only zip as the dry run (sorted entries, 1980-01-01 timestamps);
+- `<name>-<version>.zip.sha256`: `sha256sum -c` line for the zip;
+- `SHA256SUMS`: `sha256sum -c` manifest of the unpacked files;
+- `package-evidence.json`: commit SHA, clean-tree flag, file count, package digest and zip SHA-256. It contains no private data and never claims publication.
+
+`--skip-build` packages an existing `dist/`; `--out <dir>` changes the output directory. The script uploads, tags and signs nothing. Its pure packaging step is unit-tested in `tests/unit/package-extension.test.ts` (input order does not change the bytes; entries sorted; fixed timestamps; path checks). Session 03 ran it twice on main `f58c35d` and got identical checksums; see [PRODUCTION-CERTIFICATION.md](PRODUCTION-CERTIFICATION.md).
+
+To verify a package: `sha256sum -c browser-intelligence-agent-<version>.zip.sha256`, then unzip it into an empty directory and run `sha256sum -c <path to>/SHA256SUMS` inside that directory.
+
+### Installing a development or candidate package
+This installs an unpublished build for testing; it is not a release.
+1. Build with `npm run package`, or use a package whose checksums you have verified as above.
+2. Unzip it into a new empty directory (Chrome cannot load a zip directly). Keep the directory: Chrome loads the extension from it on every start.
+3. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked** and select that directory (the one that contains `manifest.json`). To load straight from a source checkout, select `dist/` after `npm run build` instead.
+4. Pin the extension and open the side panel. Grant site access only when asked, then follow [FIRST-RUN.md](FIRST-RUN.md).
+5. To update, replace the directory's contents with the new package and select **Reload** on the extension card. Stored data stays in the browser profile. To remove the extension and its data, select **Remove**.
+
+Do not install `dist-e2e/` (`npm run build:e2e`): it is a test build with extra host permissions and a different name, and the package audit rejects it.
+
 ## Provenance and signing
 - The candidate SHA, CI run, `SHA256SUMS`, package digest and zip SHA-256 are recorded in the release evidence ([RELEASE-CERTIFICATION.md](RELEASE-CERTIFICATION.md) "Evidence record").
 - Chrome Web Store signs the published package itself; no `.crx` or private key is created or stored in this repository (the package audit rejects `.pem`/`.crx`/key files).

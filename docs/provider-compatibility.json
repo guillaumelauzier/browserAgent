@@ -9,7 +9,7 @@
       "id": "chatgpt.web.inspect",
       "provider": "ChatGPT",
       "interface": "consumer web UI; selectors in src/browser/content-side/chat/profiles.ts",
-      "interfaceDate": "2026-12-18",
+      "interfaceDate": "2026-12-19",
       "capability": "Read messages, composer and streaming state of an existing conversation",
       "claimedStatus": "supported",
       "evidence": [
@@ -28,10 +28,34 @@
           "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
           "date": "2026-12-19",
           "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": "reads the alternative layouts each profile lists",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": "finds localized Send and Stop buttons through the semantic fallback",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": "never takes an inline edit box inside a message for the composer",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
         }
       ],
       "liveStatus": "not-verified",
-      "selectorDrift": "Message roles via data-message-author-role; composer #prompt-textarea; Stop via data-testid=stop-button. Fixture markup is synthetic; semantic fallbacks (role=textbox, buttons named Send/Stop) cover some drift. Update profiles.ts and the fixture together.",
+      "selectorDrift": "Message roles via data-message-author-role; composer #prompt-textarea; Stop via data-testid=stop-button. Fixture markup is synthetic; semantic fallbacks (role=textbox, buttons named Send/Stop) cover some drift. Update profiles.ts and the fixture together. Alternative selectors in each profile list and localized (FR/DE/ES) Send/Stop names are fixture-tested; inline edit boxes inside messages are never taken for the composer.",
       "issues": [
         32
       ]
@@ -40,7 +64,7 @@
       "id": "chatgpt.web.submit",
       "provider": "ChatGPT",
       "interface": "consumer web UI; selectors in src/browser/content-side/chat/profiles.ts",
-      "interfaceDate": "2026-12-18",
+      "interfaceDate": "2026-12-19",
       "capability": "Insert the complete prompt, verify it, submit; unclear submit never repeated",
       "claimedStatus": "supported",
       "evidence": [
@@ -107,12 +131,139 @@
       ]
     },
     {
+      "id": "chatgpt.coordinator.context-exhaustion",
+      "provider": "ChatGPT",
+      "interface": "page text and error banner (detectContextExhaustion in src/research/orchestration/adapters/chatgpt.ts; wording in adapters/notices.ts)",
+      "interfaceDate": "2026-12-19",
+      "capability": "Detect a full coordinator conversation (proposes a rollover; usage limits stay a quota signal)",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-context-exhaustion.test.ts",
+          "test": "detects as a banner",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-context-exhaustion.test.ts",
+          "test": "detects as a short finished reply",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-context-exhaustion.test.ts",
+          "test": "never reads as exhaustion",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-context-exhaustion.test.ts",
+          "test": "keeps usage limits a quota signal, not exhaustion",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-context-exhaustion.test.ts",
+          "test": "ignores a reply that is still streaming",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Wording-based on synthetic paraphrases (English, French, German, Spanish); the live notice text was not observed. A new phrasing is missed and the turn shows as an error or an unreadable reply; the owner can still start a rollover by hand.",
+      "issues": [
+        31,
+        32
+      ]
+    },
+    {
+      "id": "chatgpt.adapter.states",
+      "provider": "ChatGPT",
+      "interface": "adapter over ChatInspection (src/research/orchestration/adapters/chatgpt.ts, common.ts)",
+      "interfaceDate": "2026-12-19",
+      "capability": "Classify the coordinator page (ready, streaming, complete, sign-in, CAPTCHA, quota, error, wrong conversation, full, unknown) and never type into a page that needs the owner",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-chatgpt.test.ts",
+          "test": "stops for sign-in, CAPTCHA, quota and selector drift with manual fallbacks",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-hardening.test.ts",
+          "test": "never types into a page that needs the owner or is busy",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-hardening.test.ts",
+          "test": "waits on a reply that is still streaming and never reads the partial answer as final",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-hardening.test.ts",
+          "test": "reads nothing when the owner edited the",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Depends on the ChatPage inspection above; adapter logic is provider-independent and pure.",
+      "issues": [
+        32
+      ]
+    },
+    {
       "id": "chatgpt.coordinator.url-capture",
       "provider": "ChatGPT",
-      "interface": "consumer web UI",
+      "interface": "tab address only (captureConversationUrl in src/research/orchestration/adapters/chatgpt.ts; rollover manager src/research/orchestration/rollover.ts)",
       "capability": "Capture the actual private URL of a newly created successor conversation",
       "claimedStatus": "partial",
       "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-chatgpt.test.ts",
+          "test": "captures the first conversation address once",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-chatgpt.test.ts",
+          "test": "never overwrites the captured address with another conversation",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-rollover.test.ts",
+          "test": "captures the URL once and refuses conversations already in use",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
         {
           "kind": "integration",
           "path": "tests/integration/research-loop-rollover-auto.test.ts",
@@ -120,18 +271,10 @@
           "sha": "58bda37fe6f7946a388b4cdbe3aed3071da57beb",
           "date": "2026-12-19",
           "result": "pass"
-        },
-        {
-          "kind": "unit",
-          "path": "tests/unit/loop-auto-rollover.test.tsx",
-          "test": "recognises only the opened new-chat page",
-          "sha": "58bda37fe6f7946a388b4cdbe3aed3071da57beb",
-          "date": "2026-12-19",
-          "result": "pass"
         }
       ],
       "liveStatus": "not-verified",
-      "selectorDrift": "Fixtures and mock pages only: after the approved automatic rollover types the handoff into ChatGPT's new chat, the /c/ address the tab shows is captured (captureConversationUrl) once the handoff's marker is visible. Live ChatGPT address assignment not verified.",
+      "selectorDrift": "No selectors: the address the tab shows is captured once and never overwritten. In the automatic rollover it is read from the new chat once the handoff's marker is visible (fakes and the e2e mock new-chat page); live ChatGPT address assignment is not verified.",
       "issues": [
         31,
         32
@@ -140,10 +283,34 @@
     {
       "id": "chatgpt.coordinator.rollover",
       "provider": "ChatGPT",
-      "interface": "consumer web UI",
+      "interface": "rollover state machine (src/research/orchestration/rollover.ts, src/research/loop/coordinatorRollover.ts)",
       "capability": "Coordinator rollover to a verified successor generation",
       "claimedStatus": "partial",
       "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-rollover.test.ts",
+          "test": "happy path: freeze, capture, handoff, verify, atomic activation, archive old URL",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-rollover.test.ts",
+          "test": "failed verification rolls back",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-rollover.test.tsx",
+          "test": "carries open assignments and every used wave ID",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
         {
           "kind": "integration",
           "path": "tests/integration/research-loop-rollover-auto.test.ts",
@@ -162,7 +329,45 @@
         }
       ],
       "liveStatus": "not-verified",
-      "selectorDrift": "Manual (owner pastes link and reply) or automatic after one owner approval per rollover (new chat opened in a background tab, handoff typed once, reply read through the ChatGPT adapter). The ChatGPT account is not detectable. Mock pages only; live not verified.",
+      "selectorDrift": "Manual (the owner creates the successor and pastes its link and reply) or automatic after one owner approval per rollover. Tested with in-memory fakes and mock pages; not exercised against a live ChatGPT conversation.",
+      "issues": [
+        31
+      ]
+    },
+    {
+      "id": "chatgpt.coordinator.successor-open",
+      "provider": "ChatGPT",
+      "interface": "new-chat page of the old coordinator's origin (LoopRollover.advance in src/research/loop/coordinatorRollover.ts, src/research/loop/autoRollover.ts; BrowserChatDriver.openNewChat)",
+      "capability": "Open the successor ChatGPT conversation automatically once the owner approves a rollover",
+      "claimedStatus": "partial",
+      "evidence": [
+        {
+          "kind": "integration",
+          "path": "tests/integration/research-loop-rollover-auto.test.ts",
+          "test": "full path: opens the new chat, types the handoff once, captures the address ChatGPT gave it, confirms and activates",
+          "sha": "58bda37fe6f7946a388b4cdbe3aed3071da57beb",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-auto-rollover.test.tsx",
+          "test": "checks the session before typing: signed in, no blocker, an empty new chat, no draft",
+          "sha": "58bda37fe6f7946a388b4cdbe3aed3071da57beb",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "e2e",
+          "path": "tests/e2e/coordinator-rollover.spec.ts",
+          "test": "automatic rollover: one approval; new chat opened, handoff sent once, successor captured and activated",
+          "sha": "58bda37fe6f7946a388b4cdbe3aed3071da57beb",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Fixture-verified only (fakes and the e2e mock new-chat page). After the owner's single approval of a rollover, a background tab opens the new chat; it is checked (no sign-in, CAPTCHA or notice; empty; no draft), and the handoff is typed once through ChatPage. The ChatGPT account is not detectable. Live new-chat markup and address assignment are not verified.",
       "issues": [
         31
       ]
@@ -171,7 +376,7 @@
       "id": "perplexity.web.inspect",
       "provider": "Perplexity",
       "interface": "consumer web UI; selectors in src/browser/content-side/chat/profiles.ts",
-      "interfaceDate": "2026-12-18",
+      "interfaceDate": "2026-12-19",
       "capability": "Read messages and composer of a persistent researcher conversation",
       "claimedStatus": "supported",
       "evidence": [
@@ -194,7 +399,7 @@
       "id": "perplexity.web.submit",
       "provider": "Perplexity",
       "interface": "consumer web UI; selectors in src/browser/content-side/chat/profiles.ts",
-      "interfaceDate": "2026-12-18",
+      "interfaceDate": "2026-12-19",
       "capability": "Insert, verify and submit a prompt",
       "claimedStatus": "supported",
       "evidence": [
@@ -217,7 +422,7 @@
       "id": "perplexity.web.blockers",
       "provider": "Perplexity",
       "interface": "consumer web UI; selectors in src/browser/content-side/chat/profiles.ts",
-      "interfaceDate": "2026-12-18",
+      "interfaceDate": "2026-12-19",
       "capability": "Detect CAPTCHA and stop instead of bypassing",
       "claimedStatus": "supported",
       "evidence": [
@@ -228,10 +433,34 @@
           "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
           "date": "2026-12-19",
           "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": "recognises challenge pages by widget, title and wording",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": "reports a signed-out page that still offers a message box",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-hardening.test.ts",
+          "test": "stops on sign-in pages and challenge pages, by banner or by address",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
         }
       ],
       "liveStatus": "not-verified",
-      "selectorDrift": "CAPTCHA detected by challenge iframe host; a new challenge provider would be missed and would surface as a missing composer instead.",
+      "selectorDrift": "CAPTCHA detected by challenge iframes and widgets (Cloudflare, Turnstile, reCAPTCHA, hCaptcha), localized interstitial titles, challenge wording on pages without a message box, or a challenge/sign-in address. Profile sign-in markers count even beside a message box. A new challenge provider would be missed and would surface as a missing composer instead.",
       "issues": [
         33,
         41
@@ -240,12 +469,85 @@
     {
       "id": "perplexity.deep-research.status",
       "provider": "Perplexity",
-      "interface": "consumer web UI",
+      "interface": "consumer web UI; research selectors in src/browser/content-side/chat/profiles.ts; adapter src/research/orchestration/adapters/perplexity.ts",
       "capability": "Deep research progress/completion status distinct from ordinary streaming",
-      "claimedStatus": "proposed",
-      "evidence": [],
-      "liveStatus": "unknown",
-      "selectorDrift": "Not implemented; completion is inferred from streaming state and reply quiet time only.",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": "reports Perplexity deep research running and done",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-hardening.test.ts",
+          "test": "waits while research runs, even when partial text is stable",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-hardening.test.ts",
+          "test": "completes a finished research report once stable, and extracts its receipt",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Research status read from synthetic markers (data-testid=research-progress, deep-research-status[data-state]); the live markup is not known. If the markers are missing, research falls back to ordinary streaming and quiet-time completion.",
+      "issues": [
+        33
+      ],
+      "interfaceDate": "2026-12-19"
+    },
+    {
+      "id": "perplexity.adapter.states",
+      "provider": "Perplexity",
+      "interface": "adapter over ChatInspection (src/research/orchestration/adapters/perplexity.ts, common.ts)",
+      "interfaceDate": "2026-12-19",
+      "capability": "Classify a researcher thread (ready, streaming, research running, complete, sign-in, CAPTCHA, quota, error, wrong thread, unknown) and pause on limits without switching accounts",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-perplexity.test.ts",
+          "test": "pauses on quota with and without a stated cooldown, never switching accounts",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-hardening.test.ts",
+          "test": "never types into a page that needs the owner or is busy",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-hardening.test.ts",
+          "test": "reads an error rendered as the reply itself as an error",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-hardening.test.ts",
+          "test": "treats a signed-out thread as sign-in, not as ready",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Depends on the ChatPage inspection above; adapter logic is pure.",
       "issues": [
         33
       ]
@@ -254,7 +556,7 @@
       "id": "gemini.web.inspect",
       "provider": "Gemini",
       "interface": "consumer web UI; selectors in src/browser/content-side/chat/profiles.ts",
-      "interfaceDate": "2026-12-18",
+      "interfaceDate": "2026-12-19",
       "capability": "Read messages and composer of a persistent researcher conversation",
       "claimedStatus": "supported",
       "evidence": [
@@ -277,7 +579,7 @@
       "id": "gemini.web.submit",
       "provider": "Gemini",
       "interface": "consumer web UI; selectors in src/browser/content-side/chat/profiles.ts",
-      "interfaceDate": "2026-12-18",
+      "interfaceDate": "2026-12-19",
       "capability": "Insert, verify and submit a prompt; unclear submit reported",
       "claimedStatus": "supported",
       "evidence": [
@@ -308,7 +610,7 @@
       "id": "gemini.web.quota",
       "provider": "Gemini",
       "interface": "consumer web UI; selectors in src/browser/content-side/chat/profiles.ts",
-      "interfaceDate": "2026-12-18",
+      "interfaceDate": "2026-12-19",
       "capability": "Detect usage-limit notices and hold prompts for a cooldown",
       "claimedStatus": "supported",
       "evidence": [
@@ -335,10 +637,26 @@
           "sha": "e4aa2bf084181b89da76928f81368d7c0c7d4ee2",
           "date": "2026-12-19",
           "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": "labels banners: errors, usage limits and a full conversation",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-hardening.test.ts",
+          "test": "pauses on usage limits with and without a retry time, in four languages",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
         }
       ],
       "liveStatus": "not-verified",
-      "selectorDrift": "Limit notices read from role=alert text; wording changes may be classified as a generic error rather than a quota.",
+      "selectorDrift": "Limit notices read from role=alert text in English, French, German and Spanish (synthetic paraphrases); retry times parsed in the same languages, clock times ignored. Wording changes may be classified as a generic error rather than a quota.",
       "issues": [
         34,
         41
@@ -347,12 +665,77 @@
     {
       "id": "gemini.deep-research.plan",
       "provider": "Gemini",
-      "interface": "consumer web UI",
-      "capability": "Deep research plan approval, progress and completion",
-      "claimedStatus": "proposed",
-      "evidence": [],
-      "liveStatus": "unknown",
-      "selectorDrift": "Not implemented; plan approval is a sensitive action and needs an approval gate.",
+      "interface": "consumer web UI; research selectors in src/browser/content-side/chat/profiles.ts; adapter src/research/orchestration/adapters/gemini.ts",
+      "capability": "Deep research plan held for the owner's approval (never approved automatically); progress and completion",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-gemini.test.ts",
+          "test": "holds a deep-research plan for the owner and never auto-approves it",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-gemini.test.ts",
+          "test": "follows deep research from running to a stable finished report",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/loop-chat-page.test.ts",
+          "test": "reports a Gemini plan behind a localized approval button, never clicking it",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-hardening.test.ts",
+          "test": "holds a plan for approval even when its text is stable, short and mentions limits",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Plan read from deep-research-confirmation-widget / data-test-id=research-plan or a visible approval button named Start research (FR/DE/ES names synthetic). The button is reported, never clicked. Live markup not verified.",
+      "issues": [
+        34
+      ],
+      "interfaceDate": "2026-12-19"
+    },
+    {
+      "id": "gemini.adapter.account",
+      "provider": "Gemini",
+      "interface": "conversation address /u/N (src/research/orchestration/adapters/gemini.ts)",
+      "interfaceDate": "2026-12-19",
+      "capability": "Detect a page on another Google account than the bound one and never switch accounts",
+      "claimedStatus": "supported",
+      "evidence": [
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-gemini.test.ts",
+          "test": "detects an account mismatch on the page and in the configuration, and never switches",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        },
+        {
+          "kind": "unit",
+          "path": "tests/unit/orchestration-adapter-hardening.test.ts",
+          "test": "detects the wrong Google account in every direction",
+          "sha": "e09e20b378471383531c6b2aa40f544695b7e44d",
+          "date": "2026-12-19",
+          "result": "pass"
+        }
+      ],
+      "liveStatus": "not-verified",
+      "selectorDrift": "Address-based (/u/N); Google may change how the account index appears in the address.",
       "issues": [
         34
       ]

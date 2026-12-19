@@ -47,6 +47,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `scripts/license-texts` | COMPLETE | 18 | 22 | 0 | - | License texts shipped with the package; check:sbom verifies the inventory. | no open issue |
 | `scripts/manifest-audit.mjs` | COMPLETE | 1 | 194 | 1 | 8 | CI step check:manifest; manifest-audit.test.ts. | no open issue |
 | `scripts/manifest-permissions.json` | COMPLETE | 1 | 73 | 0 | - | Permission justifications read by check:manifest. | no open issue |
+| `scripts/package-extension.mjs` | COMPLETE | 1 | 114 | 1 | 5 | Reproducible installation package (npm run package): clean build, sorted fixed-timestamp zip, SHA256SUMS, never publishes; package-extension.test.ts. Results in docs/PRODUCTION-CERTIFICATION.md. | no open issue |
 | `scripts/privacy-allowlist.json` | COMPLETE | 1 | 168 | 0 | - | Reviewed synthetic exceptions (fingerprints only) for check:privacy and scan:history. | no open issue |
 | `scripts/privacy-scan.mjs` | COMPLETE | 1 | 212 | 3 | 18 | CI step check:privacy (tracked files and dist); privacy-scan.test.ts. | no open issue |
 | `scripts/private-data-allowlist.json` | COMPLETE | 1 | 117 | 0 | - | Reviewed fictional literals for scan:private (#44). | no open issue |

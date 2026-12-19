@@ -29,6 +29,12 @@ export interface OrchestrationDeps {
   now?: () => number;
   /** Coordinator rollover of loops, linked or not (#31). Absent: rollover requests are refused. */
   rollover?: Pick<LoopRollover, 'status' | 'start' | 'capture' | 'confirm' | 'cancel' | 'approveAuto'>;
+  /**
+   * After a pool was saved: session tabs for the loops linked to it (#66,
+   * autoOpenOnSave). Navigation only; it runs after the response and its
+   * failure never fails the save.
+   */
+  afterSave?(registryProjectId: string): Promise<void>;
 }
 
 const LOOP_ID = /^[\w:.-]{1,200}$/;
@@ -63,7 +69,9 @@ export async function routeOrchestration(req: OrchRequest, d: OrchestrationDeps)
       const r = await preview(req.draft, d, now);
       if (!r.ok) throw new RegistryError(r.problems[0]!, 'invalid', r.problems);
       assertConfirmed(r.preview, req.confirmDestructive === true);
-      return d.registry.save(r.preview.project, req.draft.baseRevision);
+      const saved = await d.registry.save(r.preview.project, req.draft.baseRevision);
+      if (d.afterSave) void d.afterSave(saved.id).catch(() => undefined);
+      return saved;
     }
     case 'orchMigrateLegacy': {
       const lp = await d.loops.getProject(req.loopId);
