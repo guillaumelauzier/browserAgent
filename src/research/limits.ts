@@ -17,11 +17,15 @@
  *   conversation included. A request over budget is not sent, and a
  *   provider's own "context too long" refusal is recognised. Both set an
  *   explicit `ContextOverflow` on the assignment; nothing is ever shortened.
+ *   A budget in estimated tokens (`contextBudgetTokens`, #133) can be set
+ *   too, for platforms with a token estimator (tokens.ts); characters remain
+ *   the fallback where there is none.
  *
  * Everything here is deterministic and free of I/O so it can be tested with
  * a fake clock.
  */
-import type { ContextOverflow, DispatchRequest, ResearchRun } from './types';
+import { estimateRequestTokens, tokenEstimatorFor } from './tokens';
+import type { ContextOverflow, DispatchRequest, ResearchPlatform, ResearchRun, SessionApiConfig } from './types';
 
 export const DEFAULT_RESEARCH_TIMEOUT_MS = 120_000;
 export const MIN_REQUEST_TIMEOUT_MS = 5_000;
@@ -32,6 +36,9 @@ export const MAX_ROUND_DEADLINE_MS = 7 * 24 * 60 * 60_000;
 
 export const MIN_CONTEXT_BUDGET_CHARS = 1_000;
 export const MAX_CONTEXT_BUDGET_CHARS = 50_000_000;
+
+export const MIN_CONTEXT_BUDGET_TOKENS = 500;
+export const MAX_CONTEXT_BUDGET_TOKENS = 20_000_000;
 
 /** The request timeout to store: clamped into range, the default when missing, zero or not a number. */
 export function normalizeRequestTimeout(value: unknown): number {
@@ -45,6 +52,22 @@ export function checkContextBudget(value: unknown): { value: number | undefined 
   const n = Number(value);
   if (!Number.isInteger(n) || n < MIN_CONTEXT_BUDGET_CHARS || n > MAX_CONTEXT_BUDGET_CHARS) {
     return { error: `The context budget must be a whole number of characters between ${MIN_CONTEXT_BUDGET_CHARS.toLocaleString('en')} and ${MAX_CONTEXT_BUDGET_CHARS.toLocaleString('en')}, or empty for none.` };
+  }
+  return { value: n };
+}
+
+/**
+ * A token budget (#133): undefined (no token limit) or a whole number in
+ * range, only for a platform with a token estimator.
+ */
+export function checkTokenBudget(value: unknown, platform: ResearchPlatform): { value: number | undefined } | { error: string } {
+  if (value === undefined || value === null || value === '' || value === 0) return { value: undefined };
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < MIN_CONTEXT_BUDGET_TOKENS || n > MAX_CONTEXT_BUDGET_TOKENS) {
+    return { error: `The token budget must be a whole number of tokens between ${MIN_CONTEXT_BUDGET_TOKENS.toLocaleString('en')} and ${MAX_CONTEXT_BUDGET_TOKENS.toLocaleString('en')}, or empty for none.` };
+  }
+  if (!tokenEstimatorFor(platform)) {
+    return { error: 'Tokens cannot be estimated for a custom platform. Clear the token budget and use the context budget in characters instead.' };
   }
   return { value: n };
 }
@@ -75,6 +98,36 @@ export function budgetOverflow(messages: DispatchRequest['messages'], budgetChar
 }
 
 /**
+ * The overflow, when the request is over any budget the session sets (#6,
+ * #133): characters, estimated tokens, or both (each is enforced). With a
+ * token budget but no estimator for the platform (only possible for records
+ * stored outside the registry's checks), the request is refused rather than
+ * sent unmeasured. Nothing is cut to make it fit.
+ */
+export function contextOverflow(messages: DispatchRequest['messages'], api: Pick<SessionApiConfig, 'contextBudgetChars' | 'contextBudgetTokens'> | undefined, platform: ResearchPlatform, at: number): ContextOverflow | undefined {
+  const budgetChars = api?.contextBudgetChars || undefined;
+  const budgetTokens = api?.contextBudgetTokens || undefined;
+  if (!budgetChars && !budgetTokens) return undefined;
+  const measuredChars = measureContext(messages);
+  const charsOver = budgetChars !== undefined && measuredChars > budgetChars;
+  let tokens: Pick<ContextOverflow, 'measuredTokens' | 'budgetTokens' | 'tokenEstimator'> = {};
+  let tokensOver = false;
+  if (budgetTokens) {
+    const est = tokenEstimatorFor(platform);
+    if (!est) {
+      tokens = { budgetTokens, tokenEstimator: 'none' };
+      tokensOver = true;
+    } else {
+      const measuredTokens = estimateRequestTokens(messages, est);
+      tokens = { measuredTokens, budgetTokens, tokenEstimator: est.family };
+      tokensOver = measuredTokens > budgetTokens;
+    }
+  }
+  if (!charsOver && !tokensOver) return undefined;
+  return { source: 'budget', measuredChars, ...(budgetChars !== undefined && { budgetChars }), ...tokens, messages: messages.length, at };
+}
+
+/**
  * Whether an API error reply says the request was too long for the model's
  * context. Only client errors count (the provider refused before answering),
  * so treating it as "not answered" is safe.
@@ -85,6 +138,12 @@ export function isProviderContextOverflow(status: number, body: string): boolean
 }
 
 export function overflowMessage(o: ContextOverflow, sessionName: string): string {
+  if (o.source === 'budget' && o.tokenEstimator === 'none') {
+    return `Not sent: ${sessionName} has a token budget, but tokens cannot be estimated for its platform. Nothing was shortened. Clear the token budget and set the context budget in characters in Settings → Research sessions, paste an answer, or skip.`;
+  }
+  if (o.source === 'budget' && o.budgetTokens !== undefined && o.measuredTokens !== undefined && o.measuredTokens > o.budgetTokens) {
+    return `Not sent: this request to ${sessionName} is an estimated ${o.measuredTokens.toLocaleString('en')} tokens (${o.measuredChars.toLocaleString('en')} characters; the full conversation is replayed), over its token budget of ${o.budgetTokens.toLocaleString('en')}. Nothing was shortened. Raise the budget in Settings → Research sessions, paste an answer, or skip.`;
+  }
   if (o.source === 'budget') {
     return `Not sent: this request to ${sessionName} is ${o.measuredChars.toLocaleString('en')} characters (the full conversation is replayed), over its context budget of ${o.budgetChars!.toLocaleString('en')}. Nothing was shortened. Raise the budget in Settings → Research sessions, paste an answer, or skip.`;
   }

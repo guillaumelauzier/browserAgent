@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { MemoryRecordView } from '../../shared/types/memoryMessages';
 import { request } from '../api/client';
 import { useBackground } from '../hooks/useBackground';
+import { ImportPanel, KIND_LABELS, NewRecordForm, RecordEditor } from './MemoryRecordForms';
 import { Badge, Button, Card, Empty, Input, Select, Toggle } from './primitives';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -25,6 +26,7 @@ function StatusBadge({ r }: { r: MemoryRecordView }) {
 function RecordRow({ r, onChange }: { r: MemoryRecordView; onChange: (msg?: string) => void }) {
   const [note, setNote] = useState('');
   const [verifying, setVerifying] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [error, setError] = useState('');
   const act = (fn: () => Promise<unknown>) => () =>
     void fn()
@@ -38,15 +40,25 @@ function RecordRow({ r, onChange }: { r: MemoryRecordView; onChange: (msg?: stri
     <li className="memory-record" data-testid="memory-record">
       <div className="row">
         <StatusBadge r={r} />
-        <Badge>{r.kind}</Badge>
+        <Badge title={KIND_LABELS[r.kind]}>{r.kind}</Badge>
         <strong>{r.title}</strong>
       </div>
       <div className="small memory-content">{r.content}</div>
+      {r.tags.length > 0 && <div className="muted small">Tags: {r.tags.join(', ')}</div>}
       <div className="muted small">
         From {r.provenance.source}
         {r.provenance.ref ? ` (${r.provenance.ref})` : ''}, {when(r.provenance.capturedAt)}. {r.retention.kind === 'ttl' ? `Deleted automatically after ${when(r.retention.expiresAt)}.` : 'Kept until you delete it.'}
       </div>
-      {verifying ? (
+      {editing ? (
+        <RecordEditor
+          r={r}
+          onCancel={() => setEditing(false)}
+          onDone={() => {
+            setEditing(false);
+            onChange();
+          }}
+        />
+      ) : verifying ? (
         <div className="row">
           <Input value={note} onChange={(e) => setNote(e.target.value)} placeholder="How did you check it?" aria-label="Verification note" />
           <Button size="sm" variant="primary" disabled={!note.trim()} onClick={act(() => request({ type: 'memoryVerify', projectId: r.projectId, id: r.id, revision: r.revision, note }))}>
@@ -63,6 +75,9 @@ function RecordRow({ r, onChange }: { r: MemoryRecordView; onChange: (msg?: stri
               Verify…
             </Button>
           )}
+          <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
+            Edit
+          </Button>
           {r.status !== 'rejected' && (
             <Button size="sm" variant="ghost" onClick={act(() => request({ type: 'memoryReject', projectId: r.projectId, id: r.id, reason: 'Rejected by the user' }))}>
               Reject
@@ -89,6 +104,8 @@ export function MemorySettings() {
   const [project, setProject] = useState('');
   const [records, setRecords] = useState<MemoryRecordView[]>([]);
   const [status, setStatus] = useState('');
+  const [notice, setNotice] = useState('');
+  const [adding, setAdding] = useState(false);
 
   const loadProjects = () =>
     request({ type: 'memoryProjects' })
@@ -119,6 +136,23 @@ export function MemorySettings() {
         label="Remember tasks per site"
         description="Off by default. When on, each completed task is saved on this device as an unverified note for the site it worked on, and only notes you verified for that site are given to the model in later tasks. Notes never leave this device otherwise, and turning this off keeps them until you delete them."
       />
+      <div className="row">
+        <Button size="sm" onClick={() => setAdding(true)} disabled={adding}>
+          New record…
+        </Button>
+      </div>
+      {adding && (
+        <NewRecordForm
+          project={project}
+          onCancel={() => setAdding(false)}
+          onDone={(p) => {
+            setAdding(false);
+            setProject(p);
+            void loadProjects();
+            void loadRecords(p);
+          }}
+        />
+      )}
       {projects.length ? (
         <>
           <div className="row">
@@ -159,8 +193,15 @@ export function MemorySettings() {
           )}
         </>
       ) : (
-        <Empty title="No memory yet">Completed tasks appear here when memory is on.</Empty>
+        <Empty title="No memory yet">Completed tasks appear here when memory is on. You can also write a record or import an exported file.</Empty>
       )}
+      <ImportPanel
+        onDone={(msg) => {
+          setNotice(msg);
+          refresh();
+        }}
+      />
+      {notice && <div className="muted small" role="status">{notice}</div>}
       {status && <div className="result-error small" role="alert">{status}</div>}
     </Card>
   );

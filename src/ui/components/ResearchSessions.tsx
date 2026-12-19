@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { RESEARCH_PLATFORMS, type ResearchPlatform, type ResearchSessionInput, type ResearchSessionView, type SessionRole, type SessionTransport } from '../../research/types';
 import { PLATFORMS } from '../../research/platforms';
+import { TOKEN_ESTIMATORS } from '../../research/tokens';
 import { DEFAULT_RESEARCH_TIMEOUT_MS, MAX_REQUEST_TIMEOUT_MS, MIN_REQUEST_TIMEOUT_MS } from '../../research/limits';
 import { request } from '../api/client';
 import { Badge, Button, Card, Field, Input, Select, TextArea, Toggle } from './primitives';
@@ -18,6 +19,8 @@ interface Draft {
   timeoutSec: string;
   /** Context budget in characters; empty for none (#6). */
   contextBudget: string;
+  /** Context budget in estimated tokens; empty for none (#133). */
+  contextBudgetTokens: string;
   apiKey: string;
   consent: boolean;
   enabled: boolean;
@@ -34,6 +37,7 @@ const blank = (): Draft => ({
   model: '',
   timeoutSec: String(DEFAULT_RESEARCH_TIMEOUT_MS / 1000),
   contextBudget: '',
+  contextBudgetTokens: '',
   apiKey: '',
   consent: false,
   enabled: true,
@@ -50,6 +54,7 @@ const fromView = (v: ResearchSessionView): Draft => ({
   model: v.api?.model ?? '',
   timeoutSec: String(Math.round((v.api?.timeoutMs ?? DEFAULT_RESEARCH_TIMEOUT_MS) / 1000)),
   contextBudget: v.api?.contextBudgetChars ? String(v.api.contextBudgetChars) : '',
+  contextBudgetTokens: v.api?.contextBudgetTokens ? String(v.api.contextBudgetTokens) : '',
   apiKey: '',
   consent: v.consented,
   enabled: v.enabled,
@@ -103,7 +108,7 @@ export function ResearchSessions() {
       conversationUrl: draft.conversationUrl,
       enabled: draft.enabled,
       notes: draft.notes,
-      ...(draft.transport === 'api' || current?.api ? { api: { baseUrl: draft.baseUrl, model: draft.model, timeoutMs: Number(draft.timeoutSec) * 1000, contextBudgetChars: draft.contextBudget.trim() ? Number(draft.contextBudget) : 0 } } : {}),
+      ...(draft.transport === 'api' || current?.api ? { api: { baseUrl: draft.baseUrl, model: draft.model, timeoutMs: Number(draft.timeoutSec) * 1000, contextBudgetChars: draft.contextBudget.trim() ? Number(draft.contextBudget) : 0, contextBudgetTokens: draft.contextBudgetTokens.trim() ? Number(draft.contextBudgetTokens) : 0 } } : {}),
       ...(draft.apiKey ? { apiKey: draft.apiKey } : {}),
       consent: draft.consent,
     };
@@ -243,6 +248,16 @@ export function ResearchSessions() {
                 </Field>
                 <Field label="Context budget (characters)" hint="Optional. A request longer than this (with the replayed conversation) is not sent; nothing is shortened.">
                   <Input inputMode="numeric" value={draft.contextBudget} onChange={(e) => set('contextBudget', e.target.value)} aria-label="Context budget in characters" />
+                </Field>
+                <Field
+                  label="Context budget (tokens, estimated)"
+                  hint={
+                    TOKEN_ESTIMATORS[draft.platform]
+                      ? `Optional. Estimated locally with a conservative ${TOKEN_ESTIMATORS[draft.platform]!.label} heuristic; a request estimated over this is not sent.`
+                      : 'Not available for a custom platform: use the budget in characters.'
+                  }
+                >
+                  <Input inputMode="numeric" value={draft.contextBudgetTokens} onChange={(e) => set('contextBudgetTokens', e.target.value)} aria-label="Context budget in tokens" />
                 </Field>
               </div>
               <Field label="API key" hint={current?.hasApiKey ? `Stored on this device (${current.apiKeyHint}). Leave blank to keep it.` : 'Stored only on this device, never shown again.'}>
