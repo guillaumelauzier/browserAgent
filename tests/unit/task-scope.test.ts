@@ -46,6 +46,14 @@ describe('task scope (#144)', () => {
     expect(scope('Which tabs are about cooking?')).toMatchObject({ mode: 'page_read', parts: ['tabs'], answer: 'model' });
   });
 
+  it('a question followed by a prohibition is still a page read', () => {
+    // Removing the prohibition used to leave a "." after the question mark, so the question was not recognised (#174 PERF-11 finding).
+    expect(scope('Is there any pricing on this page? Do not click anything.')).toMatchObject({ mode: 'page_read', answer: 'model' });
+    expect(scope('What is the title of this page? Never touch any things.')).toMatchObject({ mode: 'page_read' });
+    expect(asksForChange('Do not click anything')).toBe(false);
+    expect(asksForChange("Don't click anything, but submit the form on this page")).toBe(true);
+  });
+
   const ACT = [
     "Don't click anything, but submit the form on this page",
     'Do not click. Then delete the first item on this page',
