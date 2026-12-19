@@ -142,7 +142,10 @@ Other known limits:
    model can hit the timeout, and the result is then `uncertain`.
 3. **Service-worker lifetime.** MV3 may stop the worker during long waits.
    Recovery marks those requests `uncertain` (no silent loss and no
-   resend), but you will have to resolve them.
+   resend), but you will have to resolve them. (Since #6, a project's round
+   deadline is armed as a `chrome.alarms` alarm too, so it fires after the
+   worker stopped; paused time is not counted, and the deadline can be
+   changed or cleared on an existing project; see RESEARCH.md §16.)
 4. **Sources are listed, not checked.** The report says so; links are never
    fetched.
 5. **Citations** come only from platforms that return them (for example

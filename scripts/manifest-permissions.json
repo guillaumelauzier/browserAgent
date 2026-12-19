@@ -33,8 +33,11 @@
       ]
     },
     "alarms": {
-      "feature": "Wakes the service worker once a minute to advance a running research loop the user started.",
-      "evidence": [{ "file": "extension/background/index.ts", "pattern": "chrome.alarms?.create('bia-research-loop'" }]
+      "feature": "Wakes the service worker once a minute to advance a running research loop the user started, and at a research project's round deadline the user set.",
+      "evidence": [
+        { "file": "extension/background/index.ts", "pattern": "chrome.alarms?.create('bia-research-loop'" },
+        { "file": "src/research/deadlineAlarms.ts", "pattern": "d.alarms!.create(name" }
+      ]
     }
   },
   "optional_permissions": {

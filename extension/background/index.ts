@@ -28,6 +28,7 @@ import { AssignmentDispatcher } from '../../src/research/AssignmentDispatcher';
 import { ApiAdapter } from '../../src/research/adapters/ApiAdapter';
 import { ManualAdapter } from '../../src/research/adapters/ManualAdapter';
 import { ResearchOrchestrator } from '../../src/research/ResearchOrchestrator';
+import { deadlineAlarmProject, deadlineScheduler } from '../../src/research/deadlineAlarms';
 import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages';
 import { GoogleAuth, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { DRIVE_ENDPOINTS, DriveClient } from '../../src/integrations/google-drive/DriveClient';
@@ -79,13 +80,18 @@ const researchDispatcher = new AssignmentDispatcher({
   onChange: (a) => researchOrchestrator.onAssignmentChange(a),
   mayStart: (a) => researchOrchestrator.mayStart(a),
 });
-const researchOrchestrator = new ResearchOrchestrator({ repo: researchRepo, sessions: researchSessions, dispatcher: researchDispatcher, emit: (project) => hub.emit({ type: 'research', project }) });
+// Round-deadline wake-ups (#6) use chrome.alarms too, so they survive the worker being stopped.
+const researchOrchestrator = new ResearchOrchestrator({ repo: researchRepo, sessions: researchSessions, dispatcher: researchDispatcher, emit: (project) => hub.emit({ type: 'research', project }), ...deadlineScheduler({ ...(chrome.alarms && { alarms: chrome.alarms }) }) });
 // A research answer that was being awaited when the worker stopped is uncertain (never re-sent
 // automatically); then every project that was being driven continues from its stored state.
-void researchDispatcher
+const researchRecovered = researchDispatcher
   .recover()
   .then(() => researchOrchestrator.recover())
   .catch((e: unknown) => log.error('research recovery failed', { error: String(e) }));
+chrome.alarms?.onAlarm.addListener((a) => {
+  const projectId = deadlineAlarmProject(a.name);
+  if (projectId) void researchRecovered.then(() => researchOrchestrator.wake(projectId));
+});
 const tabs = new TabManager(chrome.tabs, chrome.storage.session);
 const navigation = new NavigationController(chrome.tabs, tabs, chromeHistoryNavigator);
 const content = new ContentBridge();

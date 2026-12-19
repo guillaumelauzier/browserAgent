@@ -301,3 +301,137 @@ describe('Restart reconciliation with a fake clock (#6)', () => {
     expect(w.clock.pending()).toHaveLength(0);
   });
 });
+
+describe('Round deadline follow-up (#6): pause, change and alarm wake-up, fake clock', () => {
+  const settle = async () => {
+    for (let i = 0; i < 5; i++) await new Promise((r) => setTimeout(r, 0));
+  };
+
+  it('does not count paused time toward the deadline', async () => {
+    const w = await world();
+    const { p, gem } = await project(w, { roundDeadlineMs: 10 * 60_000 });
+    const { api, orch } = engine(w, { Coordinator: [round1], Gemini: [waitForCancel], Perplexity: [reply('Sources.')] });
+    await orch.start(p.id);
+    await orch.idle();
+    await orch.approve(p.id, (await w.repo.detail(p.id))!.runs[0]!.id);
+    for (let i = 0; i < 50 && !api.sent('Gemini').length; i++) await new Promise((r) => setTimeout(r, 0));
+
+    w.clock.advance(4 * 60_000);
+    await orch.pause(p.id);
+    expect((await w.repo.getRun((await w.repo.detail(p.id))!.runs[0]!.id))!.pausedAt).toBe(w.clock.t);
+    // The wake-up is disarmed while paused, and an hour of pause passes nothing.
+    expect(w.clock.pending()).toHaveLength(0);
+    w.clock.advance(60 * 60_000);
+    await settle();
+    const gemId = (await w.repo.detail(p.id))!.assignments.find((a) => a.sessionId === gem.id && a.kind === 'research')!.id;
+    expect((await w.repo.getAssignment(gemId))!.state).toBe('sending');
+
+    await orch.resume(p.id);
+    await settle();
+    let d = (await w.repo.detail(p.id))!;
+    expect(d.runs[0]).toMatchObject({ pausedMs: 60 * 60_000 });
+    expect(d.runs[0]!.pausedAt).toBeUndefined();
+    // Six minutes of the ten are left, to the millisecond.
+    expect(w.clock.pending().map((h) => h.at - w.clock.t)).toEqual([6 * 60_000]);
+    w.clock.advance(6 * 60_000 - 1);
+    await settle();
+    expect((await w.repo.getAssignment(gemId))!.state).toBe('sending');
+    w.clock.advance(1);
+    await orch.idle();
+    d = (await w.repo.detail(p.id))!;
+    expect(d.assignments.find((a) => a.id === gemId)).toMatchObject({ state: 'uncertain', uncertainCause: 'round_deadline' });
+    expect(d.runs[0]!.deadlinePassedAt).toBe(w.clock.t);
+  });
+
+  it('a pause before the round is approved does not move the deadline', async () => {
+    const w = await world();
+    const { p } = await project(w, { roundDeadlineMs: 10 * 60_000 });
+    const { orch } = engine(w, { Coordinator: [round1], Gemini: [waitForCancel], Perplexity: [waitForCancel] });
+    await orch.start(p.id);
+    await orch.idle();
+    await orch.pause(p.id);
+    w.clock.advance(5 * 60_000);
+    await orch.resume(p.id);
+    const run = (await w.repo.detail(p.id))!.runs[0]!;
+    expect(run.status).toBe('awaiting_approval');
+    expect(run.pausedMs).toBeUndefined();
+    expect(run.pausedAt).toBeUndefined();
+  });
+
+  it('changes, extends past an expiry, and clears the deadline of an existing project', async () => {
+    const w = await world();
+    const { p, gem } = await project(w, { roundDeadlineMs: 60_000 });
+    const { api, orch } = engine(w, { Coordinator: [round1], Gemini: [waitForCancel], Perplexity: [reply('Sources.')] });
+    await orch.start(p.id);
+    await orch.idle();
+    await orch.approve(p.id, (await w.repo.detail(p.id))!.runs[0]!.id);
+    for (let i = 0; i < 50 && !api.sent('Gemini').length; i++) await new Promise((r) => setTimeout(r, 0));
+    w.clock.advance(60_000);
+    await orch.idle();
+    let d = (await w.repo.detail(p.id))!;
+    expect(d.runs[0]!.deadlinePassedAt).toBe(w.clock.t);
+    expect(d.project.blockedReason).toContain('passed its 60 s deadline');
+
+    // Invalid values are refused and change nothing.
+    await expect(orch.setRoundDeadline(p.id, 1_000)).rejects.toThrow(/between 1 minute and 7 days/);
+    expect((await w.repo.getProject(p.id))!.roundDeadlineMs).toBe(60_000);
+
+    // Extending it leaves time: the round is no longer past its deadline. The cancelled request stays uncertain.
+    const extended = await orch.setRoundDeadline(p.id, 30 * 60_000);
+    expect(extended).toMatchObject({ roundDeadlineMs: 30 * 60_000, status: 'awaiting_user' });
+    expect(extended.blockedReason).toBeUndefined();
+    d = (await w.repo.detail(p.id))!;
+    expect(d.runs[0]!.deadlinePassedAt).toBeUndefined();
+    expect(d.assignments.find((a) => a.sessionId === gem.id && a.kind === 'research')).toMatchObject({ state: 'uncertain', uncertainCause: 'round_deadline' });
+    expect(w.clock.pending().map((h) => h.at - w.clock.t)).toEqual([29 * 60_000]);
+    expect(api.sent('Gemini')).toHaveLength(1); // nothing re-sent
+
+    // Clearing it removes the wake-up.
+    const cleared = await orch.setRoundDeadline(p.id, undefined);
+    expect(cleared.roundDeadlineMs).toBeUndefined();
+    expect('roundDeadlineMs' in (await w.repo.getProject(p.id))!).toBe(false);
+    expect(w.clock.pending()).toHaveLength(0);
+
+    // A finished project cannot be changed.
+    await orch.stop(p.id);
+    await expect(orch.setRoundDeadline(p.id, 5 * 60_000)).rejects.toThrow(/stopped/);
+  });
+
+  it('shortening the deadline below the time already spent stops the round now', async () => {
+    const w = await world();
+    const { p, gem } = await project(w);
+    const { api, orch } = engine(w, { Coordinator: [round1], Gemini: [waitForCancel], Perplexity: [reply('Sources.')] });
+    await orch.start(p.id);
+    await orch.idle();
+    await orch.approve(p.id, (await w.repo.detail(p.id))!.runs[0]!.id);
+    for (let i = 0; i < 50 && !api.sent('Gemini').length; i++) await new Promise((r) => setTimeout(r, 0));
+    w.clock.advance(3 * 60_000);
+    const changed = await orch.setRoundDeadline(p.id, 2 * 60_000);
+    await orch.idle();
+    expect(changed.blockedReason).toContain('Round 1 passed its 2 min deadline');
+    const d = (await w.repo.detail(p.id))!;
+    expect(d.assignments.find((a) => a.sessionId === gem.id && a.kind === 'research')).toMatchObject({ state: 'uncertain', uncertainCause: 'round_deadline' });
+  });
+
+  it('an alarm after a worker restart wakes the project and enforces the deadline', async () => {
+    const w = await world();
+    const { p, gem } = await project(w, { roundDeadlineMs: 5 * 60_000 });
+    const first = engine(w, { Coordinator: [round1], Gemini: [() => new Promise<DispatchOutcome>(() => undefined)], Perplexity: [reply('Sources.')] });
+    await first.orch.start(p.id);
+    await first.orch.idle();
+    await first.orch.approve(p.id, (await w.repo.detail(p.id))!.runs[0]!.id);
+    for (let i = 0; i < 50 && !first.api.sent('Gemini').length; i++) await new Promise((r) => setTimeout(r, 0));
+
+    // The worker stops (its setTimeout is lost); Chrome's alarm starts it again at the deadline.
+    w.clock.t += 5 * 60_000;
+    const second = engine(w, { Gemini: [reply('must not be sent')] });
+    await second.dispatcher.recover();
+    second.orch.wake(p.id);
+    await second.orch.idle();
+    const d = (await w.repo.detail(p.id))!;
+    expect(d.assignments.find((a) => a.sessionId === gem.id && a.kind === 'research')).toMatchObject({ state: 'uncertain', uncertainCause: 'restart' });
+    expect(d.runs[0]!.deadlinePassedAt).toBe(w.clock.t);
+    expect(d.project).toMatchObject({ status: 'awaiting_user', blockedReason: expect.stringContaining('Round 1 passed its 5 min deadline') });
+    expect(second.api.sent('Gemini')).toHaveLength(0);
+  });
+});

@@ -102,6 +102,8 @@ export type UiRequest =
   | { type: 'researchProjectPause'; id: string }
   | { type: 'researchProjectResume'; id: string }
   | { type: 'researchProjectSetBudget'; id: string; budget: ResearchBudget }
+  /** Changes the round deadline of an existing project (#6); null clears it. */
+  | { type: 'researchProjectSetRoundDeadline'; id: string; roundDeadlineMs: number | null }
   | { type: 'researchRunApprove'; projectId: string; runId: string; skip?: string[]; edits?: Record<string, string> }
   | { type: 'researchCoordinatorRetry'; projectId: string }
   | { type: 'researchAssignmentResend'; id: string; confirmDuplicate?: boolean }
@@ -236,6 +238,7 @@ export interface UiResponseMap {
   researchProjectPause: ResearchProject;
   researchProjectResume: ResearchProject;
   researchProjectSetBudget: ResearchProject;
+  researchProjectSetRoundDeadline: ResearchProject;
   researchRunApprove: ResearchProject;
   researchCoordinatorRetry: ResearchProject;
   researchAssignmentResend: ResearchAssignment;
