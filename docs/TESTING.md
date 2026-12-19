@@ -4,7 +4,7 @@ Commands verified against package.json: `npm run typecheck`, `npm test`, `npm ru
 
 | Layer | Existing evidence | Gaps |
 |---|---|---|
-| Unit | tests/unit: DOM, policy, providers, research, tables | adversarial multilingual controls, vision/workflows |
+| Unit | tests/unit: DOM, policy, providers, research, tables, CI workflow invariants | adversarial multilingual controls, vision/workflows |
 | Integration | tests/integration: controller, orchestration, persistence, publishing | crash boundaries, concurrent writes |
 | E2E | tests/e2e: real Chromium extension, mock APIs | real OAuth/providers, long-running recovery |
 | Performance | tests/perf (`npm run bench:loop`, synthetic; see [performance](PERFORMANCE.md)) | real tabs, IndexedDB, service-worker recovery, live providers |
@@ -27,3 +27,24 @@ Record baseline commit, Node/npm versions, OS, browser version, command, start/e
 | Vision consent denied | No external screenshot transfer |
 
 Last three include planned coverage; do not report as existing tests. Add fixtures under the relevant unit/integration/E2E directory. For performance record bounded action count, latency and memory with workload and environment; no invented thresholds. See #12–#27.
+
+## Continuous integration (#12)
+
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`. Two jobs:
+
+| Job | Steps (each with its own `timeout-minutes`) | Job limit |
+|---|---|---|
+| `checks` | `npm ci` → `npm audit --audit-level=high` → `npm audit signatures` → `npm run typecheck` → `npm test` → `npm run build` | 20 min |
+| `e2e` | `npm ci` → `npx playwright install --with-deps chromium` (version from the lockfile) → `xvfb-run -a npm run test:e2e`; on failure, `test-results/` is uploaded for 7 days | 25 min |
+
+Invariants, enforced by `tests/unit/ci-workflow.test.ts` (part of `npm test`, so a change that breaks them fails CI):
+
+- **Least privilege:** `permissions: contents: read`; no `write` scope, no `pull_request_target`, no `secrets.*`. `actions/checkout` runs with `persist-credentials: false`.
+- **Supply chain:** every action is pinned to a full commit SHA, with the tag as a comment. Dependencies install only with `npm ci` from `package-lock.json`. High and critical advisories fail the build, and registry signatures are verified.
+- **Reproducibility:** the Node major comes from `.nvmrc` (22), and `package.json` `engines.node` matches. Playwright is pinned exactly, so CI installs the browser that version expects.
+- **Failure propagation:** no `continue-on-error`, no `|| true`, no retries. `forbidOnly` is on in CI, so a committed `test.only` fails; Vitest also refuses `.only` when `CI` is set.
+- **No live services:** CI uses only local mock servers (`tests/e2e/server.mjs`). Real-provider and OAuth smoke tests (#5) are opt-in, run outside CI, and need credentials that are never stored in the repository.
+
+Tighten the audit threshold to `moderate` once the dependency tree allows it. Changing a pinned action means updating both the SHA and the tag comment. The test checks only the SHA format, so check upstream that the SHA belongs to the tag.
+
+Last known `main` result before this change: run 50415889147 (`e4aa2bf`). `checks` passed. `e2e` failed in `vision.spec.ts:10`, because #25 now asks for approval before clicking an unlabelled icon button and the test did not expect it. The test now waits for that approval and asserts that nothing on the page changes before approval.

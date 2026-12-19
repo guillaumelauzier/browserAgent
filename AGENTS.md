@@ -2,6 +2,8 @@
 
 Read README.md, PRIVACY.md, SECURITY.md, docs/AGENT-HANDOFF.md, docs/CONTRIBUTING.md, docs/ARCHITECTURE.md and relevant research specifications before edits.
 
+Claim lifecycle, module boundaries and conflict escalation: [docs/OWNERSHIP.md](docs/OWNERSHIP.md).
+
 ## Claim and scope
 Inspect current main SHA, issues, comments, branches and PRs. Claim a leaf issue with session ID, scope, intended files, branch and dependencies; check overlapping claims and coordinate. Claims are advisory, not atomic locks. Use an issue-specific branch and focused PR; do not overwrite another session's changes. Preserve existing architecture and security gates.
 

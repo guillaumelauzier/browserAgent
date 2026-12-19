@@ -16,6 +16,22 @@ test.describe('Visual intelligence (real extension, real capture, mock vision mo
     const started = await send<TaskRecord>({ type: 'startTask', instruction: 'VISION: open the settings (the gear icon)', tabId });
     expect(started.ok).toBe(true);
     const id = started.ok ? started.data.id : '';
+
+    // The gear button has neither a label nor an icon hint the policy can read, so even in
+    // autonomous mode the click asks first (#25). Nothing happens on the page before approval.
+    let approval: ApprovalRequest | undefined;
+    await expect
+      .poll(async () => {
+        const r = await send<ApprovalRequest[]>({ type: 'getPendingApprovals' });
+        approval = r.ok ? r.data[0] : undefined;
+        return approval?.action.type;
+      }, { timeout: 30_000 })
+      .toBe('click');
+    expect(approval!.reasons.join(' ')).toContain('no label or icon the agent can check');
+    await expect(page.locator('#status')).toHaveText('');
+    // Approve through the background (clicking in the panel tab would make it the active tab and stop the capture).
+    await send({ type: 'resolveApproval', id: approval!.id, approved: true });
+
     await expect
       .poll(async () => {
         const r = await send<TaskRecord>({ type: 'getTask', id });

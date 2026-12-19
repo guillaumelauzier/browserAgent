@@ -5,6 +5,9 @@
   "description": "AI-powered Chrome browser automation agent (Manifest V3).",
   "type": "module",
   "license": "Apache-2.0",
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
     "dev": "vite build --watch --mode development",
     "bench:loop": "vitest run -c vitest.perf.config.ts",
