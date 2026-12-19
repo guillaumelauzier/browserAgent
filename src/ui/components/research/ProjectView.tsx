@@ -6,6 +6,7 @@ import { Badge, Button, Card, Field, Input } from '../primitives';
 import { ApprovalPanel } from './ApprovalPanel';
 import { AssignmentCard } from './AssignmentCard';
 import { Markdown } from '../Markdown';
+import { ConfirmedExportButton } from '../ExportWarning';
 import { PublishPanel } from './PublishPanel';
 import { SourcesPanel } from './SourcesPanel';
 import { PROJECT_LABEL, PROJECT_TONE, download, errText, fileName } from './labels';
@@ -205,9 +206,9 @@ export function ProjectView({ id, onDeleted }: { id: string; onDeleted: () => vo
               </Button>
             )}
             {hasAnswers && (
-              <Button size="sm" variant="ghost" disabled={busy} onClick={downloadLog}>
+              <ConfirmedExportButton variant="ghost" disabled={busy} onExport={downloadLog}>
                 Download research log
-              </Button>
+              </ConfirmedExportButton>
             )}
             {finished && (
               <Button
@@ -256,9 +257,9 @@ export function ProjectView({ id, onDeleted }: { id: string; onDeleted: () => vo
               <Button size="sm" variant="ghost" onClick={() => void navigator.clipboard.writeText(a.markdown)}>
                 Copy
               </Button>
-              <Button size="sm" variant="ghost" onClick={() => download(fileName(a.title), a.markdown)}>
+              <ConfirmedExportButton variant="ghost" onExport={() => download(fileName(a.title), a.markdown)}>
                 Download .md
-              </Button>
+              </ConfirmedExportButton>
             </>
           }
         >

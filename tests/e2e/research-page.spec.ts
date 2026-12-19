@@ -44,7 +44,11 @@ test.describe('Research page (real extension, mock model API)', () => {
     await panel.getByRole('button', { name: 'Plain text' }).click();
     await expect(panel.getByTestId('research-report')).toContainText('> # Mock report\n>\n> The researcher said: MOCKTOPIC is a placeholder topic.');
     await panel.getByRole('button', { name: 'Formatted' }).click();
-    const [log] = await Promise.all([panel.waitForEvent('download'), panel.getByRole('button', { name: 'Download research log' }).click()]);
+    // #44 G7: the private-data warning comes first; the download starts only on Download.
+    await panel.getByRole('button', { name: 'Download research log' }).click();
+    const exportWarning = panel.getByTestId('export-warning');
+    await expect(exportWarning).toContainText('Anyone with the file can read it.');
+    const [log] = await Promise.all([panel.waitForEvent('download'), exportWarning.getByRole('button', { name: 'Download', exact: true }).click()]);
     expect(log.suggestedFilename()).toMatch(/research-log\.md$/);
     await expect(panel.locator('.card').filter({ has: panel.getByTestId('research-project') })).toContainText('Completed');
     await expect(panel.getByTestId('research-usage')).toContainText('API requests: 2');
