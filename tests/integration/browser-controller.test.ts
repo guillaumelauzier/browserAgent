@@ -368,12 +368,12 @@ describe('BrowserController inside embedded frames', () => {
 
   it('refuses refs into a frame that navigated, or that was never read', async () => {
     const unknown = await controller.executeAction({ type: 'click', target: { ref: 'f5:e2' } }, { initiator: 'agent' });
-    expect(unknown).toMatchObject({ success: false, error: { code: 'STALE_REF', message: expect.stringMatching(/not in a recent snapshot/) } });
+    expect(unknown).toMatchObject({ success: false, error: { code: 'STALE_REF', message: expect.stringMatching(/not in a recent reading/) } });
     await snapshot();
     frameDoc = 'pay2';
     content.calls = [];
     const stale = await controller.executeAction({ type: 'click', target: { ref: 'f5:e2' } }, { initiator: 'agent' });
-    expect(stale).toMatchObject({ success: false, error: { code: 'STALE_REF', message: expect.stringMatching(/changed since the snapshot/) } });
+    expect(stale).toMatchObject({ success: false, error: { code: 'STALE_REF', message: expect.stringMatching(/changed since it was read/) } });
     expect(content.calls.map((c) => c.type)).toEqual(['pageInfo']);
   });
 

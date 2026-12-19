@@ -62,6 +62,8 @@ export interface ResolvedElement {
   inForm?: boolean;
   /** Sensitive input category (password, one-time-code, payment card). */
   sensitiveField?: 'password' | 'otp' | 'payment';
+  /** The ref the model used, when that element had been re-rendered and this one was found in its place by role and name (#144). */
+  reboundFrom?: string;
   /** Icon hints of a control (class names, SVG titles, sprite ids, image names), for risk checks of icon-only controls (#25). */
   icon?: string;
 }
@@ -156,6 +158,8 @@ export interface PageSnapshot {
   title: string;
   /** Monotonic id of the document; refs are only valid for this document. */
   documentId: string;
+  /** Snapshot generation within the document (#144): refs listed here were last described in this generation. */
+  generation?: number;
   viewport: { width: number; height: number; scrollX: number; scrollY: number; scrollHeight: number; scrollWidth: number };
   elements: ResolvedElement[];
   /** Number of interactive elements omitted because of maxElements. */

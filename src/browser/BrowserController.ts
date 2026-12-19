@@ -257,10 +257,10 @@ export class BrowserController {
    */
   private async frameFor(tabId: number, frameId: number): Promise<FrameTarget & { url: string }> {
     const known = this.frames.known(tabId, frameId);
-    if (!known) throw new AgentError('STALE_REF', `Frame f${frameId} is not in a recent snapshot of this tab. Take a new snapshot.`, false);
+    if (!known) throw new AgentError('STALE_REF', `Frame f${frameId} is not in a recent reading of this tab. Choose from the current page.`, false);
     const info = await this.deps.content.request(tabId, { type: 'pageInfo' }, TIMEOUTS.action, { frameId, urlHint: known.url });
     if (info.documentId !== known.documentId) {
-      throw new AgentError('STALE_REF', `The embedded frame f${frameId} changed since the snapshot (it navigated or reloaded). Take a new snapshot.`, false);
+      throw new AgentError('STALE_REF', `The embedded frame f${frameId} changed since it was read (it navigated or reloaded). Choose from the current page.`, false);
     }
     return { frameId, urlHint: info.url, url: info.url };
   }
@@ -346,7 +346,8 @@ export class BrowserController {
         await tabs.setWorkingTab(tab!.id);
         try {
           const res = await content.request(tab!.id, { type: 'perform', action: pinned, timeoutMs }, timeoutMs, frame);
-          const done = res.target && frame ? { ...res.target, ref: qualifyRef(frame.frameId, res.target.ref) } : res.target;
+          const local = res.target && target?.reboundFrom && !res.target.reboundFrom ? { ...res.target, reboundFrom: target.reboundFrom } : res.target;
+          const done = local && frame ? { ...local, ref: qualifyRef(frame.frameId, local.ref) } : local;
           return { verification: res.verification, ...(res.result !== undefined && { result: res.result }), ...(done && { target: done }) };
         } catch (err) {
           if (frame && (isChannelClosedError(err) || (err instanceof AgentError && err.code === 'CONTENT_SCRIPT_UNAVAILABLE'))) {

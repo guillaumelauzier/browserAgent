@@ -103,7 +103,7 @@ describe('ErrorRecoveryManager', () => {
   });
 
   it('escalates repeated failures and warns about unobserved side effects', () => {
-    expect(r.decide(fail(click, 'STALE_REF'), s(1, 4))).toMatchObject({ kind: 'ask_user' });
+    expect(r.decide(fail(click, 'TARGET_NOT_FOUND'), s(1, 4))).toMatchObject({ kind: 'ask_user' });
     expect(r.decide(ok(click, 'no_observable_change'), s())).toMatchObject({ kind: 'reselect', note: expect.stringContaining('Do NOT blindly repeat') });
     expect(r.decide(ok(nav, 'no_observable_change'), s())).toBeNull();
     expect(r.decide(ok(click), s())).toBeNull();

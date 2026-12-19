@@ -1,7 +1,22 @@
 import type { ElementTarget } from '../../shared/types/actions';
 import { AgentError, type ResolvedElement } from '../../shared/types/results';
 import { accessibleName, collapse, contentText, getRole, labelText } from './accessibility';
-import { type DOMInspector, isInteractive, isVisible, walkElements } from './DOMInspector';
+import { type DOMInspector, type RefFingerprint, fingerprintOf, isInteractive, isVisible, pageKey, walkElements } from './DOMInspector';
+
+/** Why a ref could not be used (STALE_REF details.reason). */
+export type StaleReason = 'unknown' | 'navigated' | 'detached' | 'changed';
+
+/** Same control: role, tag, accessible name, address, type and placeholder all equal. */
+export function sameControl(a: RefFingerprint, b: RefFingerprint): boolean {
+  return (
+    a.role === b.role &&
+    a.tag === b.tag &&
+    a.name.toLowerCase() === b.name.toLowerCase() &&
+    (a.href ?? '') === (b.href ?? '') &&
+    (a.type ?? '') === (b.type ?? '') &&
+    (a.placeholder ?? '') === (b.placeholder ?? '')
+  );
+}
 
 export interface LocateResult {
   element: Element;
@@ -79,18 +94,7 @@ export class ElementLocator {
       throw new AgentError('INVALID_ACTION', 'Target must specify at least one of ref, role, name, text, label, placeholder or selector.');
     }
 
-    if (target.ref) {
-      const el = this.inspector.refs.get(target.ref);
-      if (!el) {
-        const known = this.inspector.refs.has(target.ref);
-        throw new AgentError(
-          'STALE_REF',
-          known ? `Element ${target.ref} is no longer attached to the page. Take a new snapshot.` : `Unknown ref ${target.ref} for this document. Take a new snapshot.`,
-          false,
-        );
-      }
-      return { element: el, description: this.inspector.describe(el), matchCount: 1 };
-    }
+    if (target.ref) return this.locateRef(target.ref);
 
     const pool = this.candidatePool(target);
     const scored: Scored[] = [];
@@ -126,6 +130,63 @@ export class ElementLocator {
     }
     const winner = top[0]!;
     return { element: winner.el, description: this.inspector.describe(winner.el), matchCount: matches.length };
+  }
+
+  /**
+   * Resolves a ref through its lifecycle (#144). A ref names the element it
+   * was issued for, on the page address it was issued at:
+   *  - attached and still the same control (role, name, tag, address): that element;
+   *  - re-rendered on the same page (detached, or the node now shows another
+   *    control): the one visible element with the same role, name and tag, if
+   *    exactly one exists; never a guess between several;
+   *  - issued before a navigation (a new document, or a single-page app that
+   *    moved to another address): refused, whatever is there now.
+   * A refusal is STALE_REF with `details.reason`; the agent reads the page
+   * again on its own and never asks the user about refs.
+   */
+  private locateRef(ref: string): LocateResult {
+    const refs = this.inspector.refs;
+    const rec = refs.record(ref);
+    const fail = (reason: StaleReason, message: string): never => {
+      throw new AgentError('STALE_REF', message, false, { reason, ref, ...(rec && { generation: rec.generation }), currentGeneration: refs.generation });
+    };
+    if (!rec) return fail('unknown', `Element ${ref} is from an earlier version of this page (it was reloaded or replaced). Choose from the current page.`);
+    const was = rec.fp ? `${rec.fp.role}${rec.fp.name ? ` "${rec.fp.name}"` : ''}` : 'the element';
+    const page = pageKey(this.doc.location?.href);
+    if (rec.page && page && rec.page !== page) {
+      return fail('navigated', `Element ${ref} (${was}) was listed before the page moved to another address; elements from an earlier page are never reused. Choose from the current page.`);
+    }
+    const el = rec.el.deref();
+    if (el && el.isConnected) {
+      if (!rec.fp || sameControl(fingerprintOf(el), rec.fp)) return { element: el, description: this.inspector.describe(el), matchCount: 1 };
+      const now = fingerprintOf(el);
+      const again = this.rebind(rec.fp, el);
+      if (again) return this.rebound(again, ref);
+      return fail('changed', `Element ${ref} was re-rendered: it was ${was} and now shows ${now.role}${now.name ? ` "${now.name}"` : ''}; no single element on the page matches what it was.`);
+    }
+    if (rec.fp) {
+      const again = this.rebind(rec.fp);
+      if (again) return this.rebound(again, ref);
+    }
+    return fail('detached', `Element ${ref} (${was}) was removed from the page and no single visible element matches it now.`);
+  }
+
+  /** The one visible control with the same fingerprint, or undefined when there is none or more than one. */
+  private rebind(fp: RefFingerprint, exclude?: Element): Element | undefined {
+    // A control without a name or address cannot be told apart from its siblings: it is never re-bound.
+    if (!fp.name && !fp.href) return undefined;
+    let found: Element | undefined;
+    for (const el of this.inspector.interactiveElements()) {
+      if (el === exclude || !isVisible(el) || !sameControl(fingerprintOf(el), fp)) continue;
+      if (found) return undefined;
+      found = el;
+    }
+    return found;
+  }
+
+  private rebound(el: Element, from: string): LocateResult {
+    const description = { ...this.inspector.describe(el), reboundFrom: from };
+    return { element: el, description, matchCount: 1 };
   }
 
   private candidatePool(target: ElementTarget): Element[] {

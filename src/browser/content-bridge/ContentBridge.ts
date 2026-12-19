@@ -152,7 +152,7 @@ export class ContentBridge implements ContentPort, FramePort {
       return new AgentError('CONTENT_SCRIPT_UNAVAILABLE', 'The extension build is incomplete (content script missing): run npm run build and reload the extension.', false, { missingFile: CONTENT_SCRIPT_FILE });
     }
     if (frameId !== 0 && /no frame with id|frame.*(removed|not found)/i.test(m)) {
-      return new AgentError('STALE_REF', 'The embedded frame is gone. Take a new snapshot.', false, { frameId });
+      return new AgentError('STALE_REF', 'The embedded frame is gone. Choose from the current page.', false, { frameId });
     }
     if (/cannot access|missing host permission|permission/i.test(m)) {
       const pattern = url ? originPermissionPattern(url) : null;

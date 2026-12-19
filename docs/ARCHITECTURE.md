@@ -176,6 +176,30 @@ interface ElementTarget {
 }
 ```
 
+#### Ref lifecycle (#144)
+
+A ref is issued by the content script of one document and records what it
+named: role, accessible name, tag, link address, input type and placeholder,
+the snapshot generation (`PageSnapshot.generation`) and the page address
+without its fragment. `ElementLocator` resolves a ref only through that
+record:
+
+| The ref's element now | Result |
+| --- | --- |
+| attached and still the same control | that element |
+| detached, or the node shows another control, on the same address | the one visible control with the same record, if exactly one exists (`ResolvedElement.reboundFrom` names the old ref); otherwise `STALE_REF` (`details.reason`: `detached` or `changed`) |
+| issued before the address changed (single-page navigation) | `STALE_REF` (`navigated`), even if the element is still attached |
+| issued by another document or content-script instance | `STALE_REF` (`unknown`) |
+
+A control without a name or address is never re-bound. After `STALE_REF`
+nothing happened: the agent reads the page again and the model chooses again,
+at most `maxStaleRefreshesPerStep` (3) times per step, without counting a
+replan; then the user is asked to let the page settle, in words without
+element references. A re-bound target goes through policy and approval like
+any other, and an approval given for one element is stale for another
+(revalidation compares refs). Read-only tasks offer `extract_text` without a
+ref: reading never depends on an element that can go stale.
+
 ### 5.3 Results
 
 Every action returns an `ActionResult` — never throws across a context boundary:

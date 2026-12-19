@@ -125,9 +125,9 @@ describe('RecoverySupervisor (M8)', () => {
 
     const tight = new RecoverySupervisor({ ...DEFAULT_RECOVERY_LIMITS, maxReplansPerTask: 2 });
     const t: RecoveryLedger = { replans: 2 };
-    expect(tight.afterResult(fail(click, 'STALE_REF'), step(), t).decision).toMatchObject({ kind: 'ask_user', question: expect.stringContaining('limit for one task') });
+    expect(tight.afterResult(fail(click, 'TARGET_NOT_FOUND'), step(), t).decision).toMatchObject({ kind: 'ask_user', question: expect.stringContaining('limit for one task') });
     // Without a ledger (stateless callers) nothing is counted.
-    expect(sup.afterResult(fail(click, 'STALE_REF'), step({ stepReplans: 99 })).decision).toMatchObject({ kind: 'reselect' });
+    expect(sup.afterResult(fail(click, 'TARGET_NOT_FOUND'), step({ stepReplans: 99 })).decision).toMatchObject({ kind: 'reselect' });
   });
 
   it('tier 3: permission, user rejection, budget and repeated failure go to the user', () => {

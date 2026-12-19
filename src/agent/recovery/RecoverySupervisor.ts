@@ -25,9 +25,15 @@ export interface RecoveryLimits {
   maxReplansPerStep: number;
   /** Failure-driven replans in the whole task (reset when the user answers). */
   maxReplansPerTask: number;
+  /**
+   * Automatic page re-reads in one step after an element went stale (#144):
+   * re-rendered, removed, or from before a navigation. Each one re-reads the
+   * page and lets the model choose again; none counts as a replan.
+   */
+  maxStaleRefreshesPerStep: number;
 }
 
-export const DEFAULT_RECOVERY_LIMITS: RecoveryLimits = { maxRetries: 2, maxConsecutiveFailures: 4, maxReplansPerStep: 6, maxReplansPerTask: 24 };
+export const DEFAULT_RECOVERY_LIMITS: RecoveryLimits = { maxRetries: 2, maxConsecutiveFailures: 4, maxReplansPerStep: 6, maxReplansPerTask: 24, maxStaleRefreshesPerStep: 3 };
 
 /** An action that failed after it may have touched the page. */
 export interface UncertainAction {
@@ -54,6 +60,8 @@ export interface StepRecoveryState {
   consecutiveFailures: number;
   /** Failure-driven replans so far in this step. */
   stepReplans: number;
+  /** Automatic re-reads after a stale element so far in this step (#144). */
+  staleRefreshes?: number;
   summary?: string;
   now?: number;
 }
@@ -133,6 +141,15 @@ export class RecoverySupervisor {
       if (result.target) u.target = { role: result.target.role, name: result.target.name };
       ledger.uncertain = u;
     }
+    // A stale element (#144): nothing happened. The page is read again and the model chooses from what is there now, a
+    // bounded number of times; the user is never asked to resolve an element reference.
+    if (c.code === 'STALE_REF') {
+      if ((s.staleRefreshes ?? 0) < this.limits.maxStaleRefreshesPerStep) return out({ kind: 'reselect', note: staleNote(result) });
+      return out({
+        kind: 'ask_user',
+        question: `The page kept changing while I tried to use it: the control I chose was re-rendered or removed ${s.staleRefreshes ?? 0} times in a row, so nothing was done. Wait until the page has finished updating, then answer "continue", or stop the task.`,
+      });
+    }
     if (s.consecutiveFailures >= this.limits.maxConsecutiveFailures) {
       return out({ kind: 'ask_user', question: `I keep failing on this step (last error: ${c.message}). How should I proceed?` });
     }
@@ -179,6 +196,18 @@ export class RecoverySupervisor {
       question: `I tried "${u.summary}" and the result is unknown (${u.code}); it may already have happened. Check the page: answer "it happened" to continue without repeating it, or "repeat it" to let me do it again.`,
     };
   }
+}
+
+/** What the model is told after a stale element: the page was read again, choose from it (#144). */
+function staleNote(result: ActionResult): string {
+  const reason = result.error?.details?.reason;
+  const why =
+    reason === 'navigated' || reason === 'unknown'
+      ? 'the page moved to another address or was reloaded since it was listed'
+      : reason === 'changed'
+        ? 'the page re-rendered it as a different control'
+        : 'the page re-rendered or removed it';
+  return `Nothing was done: the element you chose is gone (${why}). The page has been read again: choose only from CURRENT PAGE below. Do not ask the user about elements.`;
 }
 
 function replanNote(c: FailureClassification, summary?: string): string {

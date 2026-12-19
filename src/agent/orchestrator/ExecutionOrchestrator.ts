@@ -781,6 +781,8 @@ export class ExecutionOrchestrator {
     let decisions = 0;
     let consecutiveFailures = 0;
     let stepReplans = 0;
+    // Automatic re-reads after a stale element in this step (#144), and the last action's target identity.
+    let staleRefreshes = 0;
     let lookup: ElementLookup | undefined;
     task.recovery ??= { replans: 0 };
     const ledger = task.recovery;
@@ -997,7 +999,12 @@ export class ExecutionOrchestrator {
           continue;
         }
         case 'action': {
-          const action = this.bindTab(task, decision.action);
+          let action = this.bindTab(task, decision.action);
+          // A read-only task reads the whole page, never through an element ref that a re-render can invalidate (#144).
+          if (readOnly && action.type === 'extractText' && action.target) {
+            const { target: _target, ...whole } = action;
+            action = whole;
+          }
           if (decision.reason) this.addLog(task, 'thought', decision.reason, key);
           const overBudget = checkWorkflowLimits(task, action);
           const refused =
@@ -1036,18 +1043,23 @@ export class ExecutionOrchestrator {
           for (;;) {
             const result = await this.perform(task, key, action);
             // A failed interaction with an element is not chosen again in this step (reads may be retried).
-            if (!result.success && ELEMENT_ACTIONS.has(action.type)) failedHere.add(actionKey(action));
+            // A stale element is not "failed" (#144): nothing ran, and the same ref may be listed again for the control it now is.
+            const stale = !result.success && result.error?.code === 'STALE_REF';
+            if (!result.success && !stale && ELEMENT_ACTIONS.has(action.type)) failedHere.add(actionKey(action));
+            if (result.target?.reboundFrom) this.addLog(task, 'info', `The page re-rendered ${result.target.role} "${clip(result.target.name, 60)}"; it was found again by its role and name and used.`, key);
             stepResults.push(result);
             actionsSinceReject++;
-            consecutiveFailures = result.success ? 0 : consecutiveFailures + 1;
+            consecutiveFailures = result.success ? 0 : stale ? consecutiveFailures : consecutiveFailures + 1;
             if (result.success && action.type === 'extractText') lastExtract = (result.result as { text?: string } | undefined)?.text ?? '';
             if (result.success && action.type === 'inspectPage' && result.result && typeof result.result === 'object') lastExtract = renderInspection(result.result as PageInspection);
             if (result.success && (action.type === 'inspectPage' || action.type === 'extractText') && lastExtract !== undefined) task.variables.__last_read = { url: task.currentUrl, text: lastExtract };
             // Anything that may have changed the page makes an earlier read stale, even on the same address.
             else if (!READ_ONLY_ACTION_TYPES.has(action.type)) delete task.variables.__last_read;
             if (result.success && action.type === 'listTabs') lastExtract = JSON.stringify(visibleTabs(task, result.result as TabInfo[]).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active })));
-            const outcome = this.recovery.afterResult(result, { stepKey: key, attempt, consecutiveFailures, stepReplans, summary: summarizeAction(action), now: this.now() }, ledger);
+            const outcome = this.recovery.afterResult(result, { stepKey: key, attempt, consecutiveFailures, stepReplans, staleRefreshes, summary: summarizeAction(action), now: this.now() }, ledger);
             if (outcome.countedReplan) stepReplans++;
+            if (stale && outcome.decision?.kind === 'reselect') staleRefreshes++;
+            else if (result.success) staleRefreshes = 0;
             if (outcome.classification && outcome.classification.class !== 'transient' && outcome.classification.class !== 'navigation') {
               this.addLog(task, 'info', `Recovery: ${outcome.classification.class} (${outcome.classification.code}) → ${outcome.decision?.kind ?? 'none'}.`, key);
               await this.save(task);

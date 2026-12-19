@@ -50,6 +50,9 @@ export const ACTION_TOOLS: ToolDefinition[] = [
   tool('wait_for_text', 'Wait until some text appears on the page.', { text: str('Text to wait for.'), timeout_ms: { type: 'integer' }, reason: REASON }, ['text']),
 ];
 
+/** extract_text for a read-only task: the whole page's visible text, with no element ref to go stale (#144). */
+const READ_ONLY_EXTRACT_TOOL: ToolDefinition = tool('extract_text', 'Read the visible text of the whole page.', { max_length: { type: 'integer' }, reason: REASON });
+
 /** Offered only when the user allowed screenshots and the model accepts images. */
 export const LOOK_TOOL: ToolDefinition = tool(
   'look_at_page',
@@ -143,7 +146,8 @@ export function toolsFor(kind: 'act' | 'condition', opts: { vision?: boolean; sc
   const look = opts.vision ? [LOOK_TOOL] : [];
   if (opts.readOnly) {
     // A read-only task (#144) is never offered a tool that clicks, types, submits or navigates.
-    const read = ACTION_TOOLS.filter((t) => READ_ONLY_TOOL_NAMES.has(t.name));
+    // Reading does not depend on element refs (#144): extract_text reads the whole page, so a re-rendered element cannot fail it.
+    const read = ACTION_TOOLS.filter((t) => READ_ONLY_TOOL_NAMES.has(t.name)).map((t) => (t.name === 'extract_text' ? READ_ONLY_EXTRACT_TOOL : t));
     if (kind === 'condition') return [...read, ...look, CONDITION_TOOL, CONTROL_TOOLS.find((t) => t.name === 'ask_user')!];
     // A read-only coordinator may still delegate reading (a writer is refused by the orchestrator).
     return [...read, ...look, ...(opts.delegate ? [DELEGATE_TOOL] : []), ...CONTROL_TOOLS];

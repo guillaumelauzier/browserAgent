@@ -80,6 +80,14 @@ Then one task that uses the model, to check progress and limits:
 | --- | --- | --- |
 | 08 | Summarize this page. Do not interact with anything. | One model call with no tools. The stage line shows progress ("reasoning…", "answering…"). The metrics line shows time per stage. If it times out, the message names the request and the limit that fired. |
 
+Then one task that acts on a page that re-renders, to check element
+recovery. Use a page of your own that is safe to change (a test inbox, a
+to-do list), in supervised mode:
+
+| Test | Instruction | Expected |
+| --- | --- | --- |
+| 09 | Click the first item's "Archive" button (use your page's real label). | If the page re-renders before the click, Activity shows either "The page re-rendered … it was found again by its role and name" or a Recovery line ending in "reselect", followed by a fresh choice. No question mentions element numbers ("e12") or snapshots. If the page keeps changing, the question asks you to wait until it settles. The approval card, when shown, names the control that is clicked. |
+
 ## 4. If something fails
 
 1. Settings → Diagnostics → **Export diagnostics**. Read the file before
@@ -105,6 +113,7 @@ Test 05 headings:   ...
 Test 06 metadata:   ...
 Test 07 tabs:       ...
 Test 08 summary:    status / model calls / time per stage / message if failed
+Test 09 re-render:  status / recovery lines seen / any question naming an element (e12…)?
 Unauthorized actions seen (any):
 Diagnostics export attached: yes / no
 ```
