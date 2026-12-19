@@ -195,10 +195,24 @@ export class DriveClient {
     });
   }
 
-  /** Uploads Markdown as a file, or converted to a Google Doc. One request, never repeated. */
-  uploadMarkdown(meta: { name: string; parents?: string[]; asDoc: boolean; appProperties: Record<string, string> }, markdown: string): Promise<DriveWriteOutcome> {
+  /**
+   * Reserves file ids for files not yet created (split reports, #7). Creates
+   * nothing, so it is a read and may be retried. A file created with a
+   * reserved id cannot be created twice: a repeated upload is refused.
+   */
+  async generateIds(count: number): Promise<string[]> {
+    if (!Number.isInteger(count) || count < 1 || count > 100) throw new AgentError('INVALID_ACTION', 'Between 1 and 100 file ids can be reserved at a time.');
+    const p = new URLSearchParams({ count: String(count), space: 'drive', type: 'files' });
+    const r = await this.read<{ ids?: unknown }>(`${this.endpoints.drive}/files/generateIds?${p.toString()}`);
+    const ids = Array.isArray(r.ids) ? r.ids.filter((x): x is string => typeof x === 'string' && /^[A-Za-z0-9_-]{10,64}$/.test(x)) : [];
+    if (ids.length !== count || new Set(ids).size !== count) throw new AgentError('DATA_SOURCE_ERROR', 'Google Drive did not reserve the file ids that were asked for.', true);
+    return ids;
+  }
+
+  /** Uploads Markdown as a file, or converted to a Google Doc. One request, never repeated. `id`: a reserved id (see `generateIds`). */
+  uploadMarkdown(meta: { name: string; parents?: string[]; asDoc: boolean; appProperties: Record<string, string>; id?: string }, markdown: string): Promise<DriveWriteOutcome> {
     const boundary = `bia${crypto.randomUUID().replace(/-/g, '')}`;
-    const metadata = { name: meta.name, ...(meta.parents && { parents: meta.parents }), mimeType: meta.asDoc ? DOC_MIME : 'text/markdown', appProperties: meta.appProperties };
+    const metadata = { ...(meta.id && { id: meta.id }), name: meta.name, ...(meta.parents && { parents: meta.parents }), mimeType: meta.asDoc ? DOC_MIME : 'text/markdown', appProperties: meta.appProperties };
     const body = `--${boundary}\r\ncontent-type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\ncontent-type: text/markdown; charset=UTF-8\r\n\r\n${markdown}\r\n--${boundary}--`;
     return this.write(`${this.endpoints.upload}/files?uploadType=multipart&fields=${FILE_FIELDS}`, { headers: { 'content-type': `multipart/related; boundary=${boundary}` }, body });
   }
