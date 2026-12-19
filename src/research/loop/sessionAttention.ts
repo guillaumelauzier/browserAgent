@@ -25,7 +25,15 @@ import type { SessionTabAttention } from './SessionTabPlan';
 import { blockerFromUrl } from './sessionTabs';
 import type { ChatTurn, LoopSessionKey } from './types';
 
-export type AttentionKind = 'signed_out' | 'captcha' | 'wrong_account' | 'wrong_conversation';
+export type AttentionKind =
+  | 'signed_out'
+  | 'captcha'
+  | 'wrong_account'
+  | 'wrong_conversation'
+  /** Milestone 03: the provider asks the owner to confirm an operation (yes/no) before it goes on. */
+  | 'provider_confirmation'
+  /** Milestone 03: the provider's latest reply was stopped or cut off. */
+  | 'interrupted';
 
 export interface SessionAttention {
   kind: AttentionKind;
@@ -80,10 +88,71 @@ export const ATTENTION_TEXT: Record<AttentionKind, string> = {
   captcha: 'shows a CAPTCHA',
   wrong_account: 'is on another account',
   wrong_conversation: 'shows another page or conversation',
+  provider_confirmation: 'asks for confirmation',
+  interrupted: 'stopped its reply',
 };
 
-/** How a turn that hit the problem is blocked: identity problems are conversation blocks, the rest need a sign-in. */
-export const blockKindOf = (k: AttentionKind): NonNullable<ChatTurn['blockKind']> => (k === 'wrong_account' || k === 'wrong_conversation' ? 'conversation' : 'auth');
+/**
+ * How a turn that hit the problem is blocked: identity problems are
+ * conversation blocks, a sign-in or CAPTCHA needs the owner's sign-in, and a
+ * provider confirmation or stopped reply needs the owner's decision.
+ */
+export const blockKindOf = (k: AttentionKind): NonNullable<ChatTurn['blockKind']> =>
+  k === 'wrong_account' || k === 'wrong_conversation' ? 'conversation' : k === 'signed_out' || k === 'captcha' ? 'auth' : 'other';
+
+/* ------------------------------------------------------------------ */
+/* Provider confirmations and stopped replies (Milestone 03)            */
+/* ------------------------------------------------------------------ */
+
+/** Who the reply belongs to; the policy seam reads it (assignment, project policy) in later milestones. */
+export interface ReplyHoldContext {
+  /** Owner-facing name of the session ("Perplexity", "ChatGPT"). */
+  label: string;
+  session: LoopSessionKey;
+  researcherId?: string;
+  assignmentId?: string;
+}
+
+/**
+ * What the engine does with a new, quiet reply that shows a provider
+ * confirmation request or a stopped reply.
+ *  - `proceed`: nothing to hold for; the reply is read as usual.
+ *  - `hold`: the turn is held for the owner (#66 attention path): nothing is
+ *    typed, the project waits in `awaiting_user`, and resume checks again.
+ * A later owner policy (Perplexity, opt-in `auto_exact`) adds its own
+ * variant here; until then every confirmation is held.
+ */
+export type ReplyHoldDecision = { action: 'proceed' } | { action: 'hold'; attention: SessionAttention };
+
+/**
+ * The single "hold for owner" decision for provider confirmations and
+ * stopped replies (Milestone 03). Never answers a confirmation, never clicks
+ * a suggestion; optional follow-up suggestions never hold.
+ */
+export function replyHold(ins: Pick<ChatInspection, 'confirmation' | 'interrupted' | 'generating'>, ctx: ReplyHoldContext): ReplyHoldDecision {
+  if (ins.generating) return { action: 'proceed' };
+  if (ins.confirmation) {
+    const options = ins.confirmation.options.length ? ` (answers offered: ${ins.confirmation.options.join(' / ')})` : '';
+    const text = ins.confirmation.text.length > 300 ? `${ins.confirmation.text.slice(0, 300)}…` : ins.confirmation.text;
+    return {
+      action: 'hold',
+      attention: {
+        kind: 'provider_confirmation',
+        message: `${ctx.label} asks for confirmation before it goes on${options}: "${text}". The reply is not read as finished and nothing is answered automatically; review the request in the conversation and answer it yourself, or decline it, then resume.`,
+      },
+    };
+  }
+  if (ins.interrupted) {
+    return {
+      action: 'hold',
+      attention: {
+        kind: 'interrupted',
+        message: `${ctx.label}'s latest reply was stopped before it finished ("${ins.interrupted.slice(0, 120)}"). It is not read as finished; regenerate or continue it yourself in the conversation, or retry, then resume.`,
+      },
+    };
+  }
+  return { action: 'proceed' };
+}
 
 /** Adds `s` to the held sessions (one entry per session; the latest kind wins). */
 export function holdSession(list: readonly AttentionSession[] | undefined, s: AttentionSession): AttentionSession[] {

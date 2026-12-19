@@ -609,7 +609,58 @@ export interface ChatInspection {
    * approves a plan itself.
    */
   research?: { state: 'plan' | 'running' | 'done'; text: string };
+  /*
+   * Latest-response signals (Milestone 03, #33, #34). All optional, untrusted
+   * and bounded; all read only from the LATEST assistant response (or what is
+   * attached to it), never from earlier replies in the conversation. Absent
+   * when the page shows none. The bounds are CHAT_SIGNAL_BOUNDS in
+   * research/orchestration/adapters/notices.ts. Selectors and wording are
+   * synthetic, matched against fixtures only; not live-verified.
+   */
+  /**
+   * Optional follow-up suggestions offered under the latest reply ("Related",
+   * suggestion chips). At most CHAT_SIGNAL_BOUNDS.suggestions items of at
+   * most CHAT_SIGNAL_BOUNDS.suggestionChars characters. Never clicked by the
+   * extension; they never make a reply unfinished.
+   */
+  suggestions?: string[];
+  /**
+   * A yes/no or approve/cancel prompt the provider shows and expects the user
+   * to answer before it proceeds: buttons inside the latest reply, an open
+   * dialog, or a final reply paragraph that explicitly asks for a yes/no
+   * ("Shall I create the document? (yes/no)"). `text` is at most
+   * CHAT_SIGNAL_BOUNDS.confirmationChars characters; `options` (at most
+   * CHAT_SIGNAL_BOUNDS.confirmationOptions, each at most
+   * CHAT_SIGNAL_BOUNDS.optionChars) are the button labels or offered answers.
+   * Never answered automatically unless an explicit owner policy allows it.
+   */
+  confirmation?: { text: string; options: string[] };
+  /**
+   * The latest reply was stopped or cut off ("You stopped this response",
+   * "Response stopped"): the notice text, at most
+   * CHAT_SIGNAL_BOUNDS.noticeChars characters. Such a reply is never final.
+   */
+  interrupted?: string;
+  /** The selected conversation's title (sidebar item or page heading), at most CHAT_SIGNAL_BOUNDS.titleChars characters. */
+  conversationTitle?: string;
+  /** The model picker's label as shown, at most CHAT_SIGNAL_BOUNDS.labelChars characters. */
+  modelLabel?: string;
+  /** The search or research mode label as shown, at most CHAT_SIGNAL_BOUNDS.labelChars characters. */
+  modeLabel?: string;
+  /**
+   * Links inside the latest reply only: `https:` addresses only (never
+   * `javascript:`, `data:` or `http:`), at most CHAT_SIGNAL_BOUNDS.links,
+   * href at most CHAT_SIGNAL_BOUNDS.hrefChars and text at most
+   * CHAT_SIGNAL_BOUNDS.linkTextChars characters.
+   */
+  links?: { href: string; text: string }[];
+  /**
+   * Citations or sources attached to the latest reply (Perplexity's source
+   * cards), same rules and bounds as `links`.
+   */
+  sources?: { href: string; title: string }[];
 }
+
 
 export interface ChatInsertResult {
   verified: boolean;
