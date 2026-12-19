@@ -207,11 +207,12 @@ export function toCycloneDX(components, meta) {
  * license comments, so this file must ship in the release package.
  * @param {Component[]} components @param {(path: string) => string | undefined} readLicenseText
  */
-export function thirdPartyNotices(components, readLicenseText) {
+export function thirdPartyNotices(components, readLicenseText, readEmbedded = (/** @type {Component} */ _c) => /** @type {string | undefined} */ (undefined)) {
   const prod = components.filter((c) => c.scope === 'prod');
   const parts = prod.map((c) => {
     const text = readLicenseText(c.path);
-    return `${c.name}@${c.version} (${c.license || 'license unknown'})\n${'-'.repeat(60)}\n${text ? text.trim() : `License text not found in ${c.path}; obtain it before release.`}\n`;
+    const embedded = readEmbedded(c);
+    return `${c.name}@${c.version} (${c.license || 'license unknown'})\n${'-'.repeat(60)}\n${text ? text.trim() : `License text not found in ${c.path}; obtain it before release.`}\n${embedded ? `\n${embedded}` : ''}`;
   });
   return `Third-party software notices\n\nThis package bundles the following open-source components.\n\n${parts.join('\n')}`;
 }
@@ -243,6 +244,54 @@ export function licenseTextReader(root) {
 }
 
 /**
+ * Packages that ship compiled code of other projects (statically linked into
+ * WebAssembly), whose notices the package's own license file does not carry.
+ * Each needs a reviewed `scripts/license-texts/embedded/<name>@<version>/components.json`
+ * listing every embedded component and its license text file (#3).
+ */
+export const EMBEDDED_NOTICES_REQUIRED = ['tesseract.js-core'];
+
+/** Directory of the reviewed embedded-component notices for `name@version`. @param {string} name @param {string} version */
+export const embeddedNoticeDir = (name, version) => `${LICENSE_TEXT_DIR}/embedded/${name.replace(/\//g, '__')}@${version}`;
+
+/**
+ * Notices of the components compiled into `name@version`, or the reasons they
+ * are incomplete. `text` is undefined when the package has no embedded list.
+ * @param {string} root @param {string} name @param {string} version
+ * @returns {{ text?: string, problems: string[], components: string[] }}
+ */
+export function embeddedNotices(root, name, version) {
+  const dir = join(root, embeddedNoticeDir(name, version));
+  const index = join(dir, 'components.json');
+  const required = EMBEDDED_NOTICES_REQUIRED.includes(name);
+  if (!existsSync(index)) return { problems: required ? [`no reviewed list of embedded components (${embeddedNoticeDir(name, version)}/components.json)`] : [], components: [] };
+  /** @type {{ components?: { name?: string, version?: string, license?: string, source?: string, file?: string }[] }} */
+  let list;
+  try {
+    list = JSON.parse(readFileSync(index, 'utf8'));
+  } catch {
+    return { problems: ['components.json is not valid JSON'], components: [] };
+  }
+  /** @type {string[]} */
+  const problems = [];
+  /** @type {string[]} */
+  const parts = [];
+  const comps = Array.isArray(list.components) ? list.components : [];
+  if (!comps.length) problems.push('components.json lists no components');
+  for (const c of comps) {
+    const file = c.file ? join(dir, c.file) : '';
+    const text = file && existsSync(file) ? readFileSync(file, 'utf8').trim() : '';
+    if (!c.name || !c.license || !c.source) problems.push(`embedded component ${c.name ?? '(unnamed)'} needs name, license and source`);
+    if (!text) {
+      problems.push(`embedded component ${c.name ?? '(unnamed)'}: license text ${c.file ?? '(none)'} missing or empty`);
+      continue;
+    }
+    parts.push(`  ${c.name} ${c.version ?? ''} (${c.license}), from ${c.source}\n  ${'-'.repeat(56)}\n${text}\n`);
+  }
+  return { text: `Components compiled into ${name}@${version}:\n\n${parts.join('\n')}`, problems, components: comps.map((c) => String(c.name)) };
+}
+
+/**
  * Notices for the bundled (production) dependencies of the project at `root`,
  * read from package-lock.json and the installed tree. `missing` lists the
  * production packages without a license id or license text: a package must not
@@ -257,7 +306,11 @@ export function bundledNotices(root) {
   const components = inventory(lock, installedReader(root));
   const prod = components.filter((c) => c.scope === 'prod');
   const missing = prod.filter((c) => !c.license || !readText(c.path)).map((c) => `${c.name}@${c.version}`);
-  return { text: thirdPartyNotices(components, readText), packages: prod.map((c) => `${c.name}@${c.version}`), missing };
+  for (const c of prod) {
+    const e = embeddedNotices(root, c.name, c.version);
+    if (e.problems.length) missing.push(`${c.name}@${c.version} embedded components (${e.problems.join('; ')})`);
+  }
+  return { text: thirdPartyNotices(components, readText, (c) => embeddedNotices(root, c.name, c.version).text), packages: prod.map((c) => `${c.name}@${c.version}`), missing };
 }
 
 /** Reads `<root>/<path>/package.json`, or undefined. @param {string} root @returns {ReadInstalled} */
@@ -300,7 +353,7 @@ function main(argv) {
     return 0;
   }
   if (mode === 'notices') {
-    const text = thirdPartyNotices(components, licenseTextReader(root));
+    const text = thirdPartyNotices(components, licenseTextReader(root), (c) => embeddedNotices(root, c.name, c.version).text);
     if (out) writeFileSync(out, text);
     else process.stdout.write(text);
     return 0;
