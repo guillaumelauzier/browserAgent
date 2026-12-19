@@ -19,6 +19,7 @@ import type { WorkflowDefinition, WorkflowRun } from '../../workflows/types';
 import type { WorkflowSummary } from '../../workflows/WorkflowDefinitionRepository';
 import type { RunView, WorkflowRunner } from '../../workflows/WorkflowRunner';
 import type { UncertainDecision } from '../../workflows/checkpoints';
+import type { WorkflowDraft } from '../../workflows/authoring';
 import type { CaptureInput, FieldError } from '../../crm/capture';
 import type { IcpTaxonomy } from '../../crm/icp';
 import type { FieldApproval } from '../../crm/plan';
@@ -127,6 +128,8 @@ export type UiRequest =
   | { type: 'wfRunResolve'; runId: string; decision: UncertainDecision }
   | { type: 'wfRunDelete'; runId: string }
   | { type: 'wfRunExport'; runId: string }
+  /** A draft definition from a finished agent task (M5 phase 5.3); never published by this request. */
+  | { type: 'wfDraftFromTask'; taskId: string }
   | { type: 'loopList' }
   | { type: 'loopCreate'; input: LoopConfigInput }
   | { type: 'loopUpdate'; id: string; input: LoopConfigInput }
@@ -260,6 +263,7 @@ export interface UiResponseMap {
   wfRunResolve: WorkflowRun;
   wfRunDelete: true;
   wfRunExport: Awaited<ReturnType<WorkflowRunner['export']>>;
+  wfDraftFromTask: WorkflowDraft;
   loopList: LoopProject[];
   loopCreate: LoopProject;
   loopUpdate: LoopProject;

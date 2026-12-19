@@ -135,6 +135,29 @@ export interface AgentLogEntry {
   look?: true;
   /** A judgement the model made from a screenshot (visual check, M4 phase 4.4): its reading, not a page verification. */
   visual?: true;
+  /** On a successful result: the action in replayable form (described target, no typed text), for "Save as workflow" (M5 phase 5.3). */
+  recorded?: RecordedAction;
+}
+
+/**
+ * A successful action as a saved workflow may repeat it (M5 phase 5.3): the
+ * target is described by role and accessible name instead of a snapshot ref,
+ * typed text is left empty, and tab ids are dropped.
+ */
+export interface RecordedAction {
+  action: BrowserAction;
+  /** Host of the page the action ran on. */
+  host?: string;
+  /** Typed into a password, one-time-code or payment field. */
+  sensitive?: true;
+}
+
+/** Limits a workflow run hands to an agent step (M5): what is left of the workflow's budget. */
+export interface WorkflowTaskLimits {
+  /** Browser actions the task may perform. */
+  maxActions?: number;
+  /** Page loads (navigate, openTab, back, forward, reload) the task may start. */
+  maxPages?: number;
 }
 
 export interface InFlightAction {
@@ -198,6 +221,10 @@ export interface TaskRecord {
   allowedDomains?: string[];
   /** A workflow's per-domain permission profiles (M5 phase 5.4), applied by the security policy to the task's actions. */
   domainProfiles?: DomainProfile[];
+  /** What is left of the workflow run's budget (M5); the task fails before going past it. */
+  workflowLimits?: WorkflowTaskLimits;
+  /** Page loads (navigate, openTab, back, forward, reload) the task dispatched. */
+  pageLoads?: number;
 }
 
 /* ---------------- Decisions ---------------- */
