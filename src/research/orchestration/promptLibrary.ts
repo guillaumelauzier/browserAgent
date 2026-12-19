@@ -244,7 +244,73 @@ export class PromptLibrary {
   history(scope: PromptScope) {
     return this.store.listVersions(scope);
   }
+
+  /** The scope's activation record (active version and read-only activation history), if any. */
+  activation(scope: PromptScope): Promise<PromptActivation | undefined> {
+    return this.store.getActivation(scope);
+  }
 }
+
+/* ------------------------------------------------------------------ */
+/* Editor view (side panel, #30)                                       */
+/* ------------------------------------------------------------------ */
+
+/** A coordinator generation that was started with a version: the version must stay as it is. */
+export interface PromptPin {
+  versionId: string;
+  projectId: string;
+  projectName: string;
+  generation: number;
+  state: 'active' | 'archived';
+}
+
+export interface PromptScopeView {
+  scope: PromptScope;
+  /** Oldest first. Read-only: versions are never edited or deleted. */
+  versions: PromptVersion[];
+  activeVersionId?: string;
+  activationHistory: PromptActivation['history'];
+}
+
+export interface PromptLibraryView {
+  global: PromptScopeView;
+  /** Present when the request named a project. */
+  project?: PromptScopeView;
+  /** Generations that reference a version of the listed scopes. */
+  pins: PromptPin[];
+  placeholders: { name: Placeholder; description: string; required: boolean }[];
+  /** What coordinators are briefed with while no version is active. */
+  defaultTemplate: string;
+}
+
+export type PromptCreateResult = { ok: true; version: PromptVersion } | { ok: false; problems: string[] };
+
+/** `global`, or `project:<id>` for a project in `projectIds`; anything else is refused. */
+export function parsePromptScope(raw: unknown, projectIds: readonly string[]): PromptScope | undefined {
+  if (raw === 'global') return 'global';
+  if (typeof raw !== 'string' || !raw.startsWith('project:')) return undefined;
+  const id = raw.slice('project:'.length);
+  return projectIds.includes(id) ? projectScope(id) : undefined;
+}
+
+/** Every coordinator generation that pinned one of `versionIds`. */
+export function promptPins(projects: readonly Pick<RegistryProject, 'id' | 'name' | 'coordinator'>[], versionIds: ReadonlySet<string>): PromptPin[] {
+  const out: PromptPin[] = [];
+  for (const p of projects) {
+    for (const g of [p.coordinator.active, ...p.coordinator.archived]) {
+      if (g.promptVersionId && versionIds.has(g.promptVersionId)) out.push({ versionId: g.promptVersionId, projectId: p.id, projectName: p.name, generation: g.generation, state: g.state });
+    }
+  }
+  return out;
+}
+
+export async function scopeView(lib: PromptLibrary, scope: PromptScope): Promise<PromptScopeView> {
+  const [versions, a] = await Promise.all([lib.history(scope), lib.activation(scope)]);
+  return { scope, versions, ...(a && { activeVersionId: a.activeVersionId }), activationHistory: a?.history ?? [] };
+}
+
+export const placeholderList = (): PromptLibraryView['placeholders'] =>
+  (Object.keys(PLACEHOLDERS) as Placeholder[]).map((name) => ({ name, description: PLACEHOLDERS[name], required: REQUIRED_PLACEHOLDERS.includes(name) }));
 
 /* ------------------------------------------------------------------ */
 /* Rendering                                                           */
