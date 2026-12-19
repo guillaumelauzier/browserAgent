@@ -318,6 +318,7 @@ const tabGroups: TabGroupsPort | undefined =
     ? {
         group: (tabIds, groupId) => chrome.tabs.group({ tabIds: tabIds as [number, ...number[]], ...(groupId !== undefined && { groupId }) }),
         ...(tabGroupsApi && { title: async (groupId: number, title: string) => void (await tabGroupsApi.update(groupId, { title: sessionGroupTitle(title) })) }),
+        ...(tabGroupsApi && { exists: (groupId: number) => tabGroupsApi.get(groupId).then(() => true, () => false) }),
       }
     : undefined;
 /** Session tabs (#66): navigation only, local-only associations and preferences. */

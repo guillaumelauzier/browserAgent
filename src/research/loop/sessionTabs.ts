@@ -37,7 +37,13 @@ import { LOOP_AGENTS, SESSION_LABEL, SESSION_PLATFORM, type LoopPlatform, type L
 export interface TabGroupsPort {
   group(tabIds: number[], groupId?: number): Promise<number>;
   title?(groupId: number, title: string): Promise<void>;
+  /** Whether a tab group still exists (chrome.tabGroups.get). Without it, a group that keeps refusing tabs is treated as gone. */
+  exists?(groupId: number): Promise<boolean>;
 }
+
+/** Attempts to add tabs to a project's remembered group before deciding it is gone (#196: Chrome can refuse a tab edit for a moment). */
+export const GROUP_JOIN_ATTEMPTS = 3;
+const GROUP_RETRY_MS = 250;
 
 export interface SessionTabServiceDeps {
   tabs: Pick<TabsPort, 'get' | 'list' | 'open' | 'close' | 'activate'>;
@@ -55,6 +61,8 @@ export interface SessionTabServiceDeps {
   now?: () => number;
   loadTimeoutMs?: number;
   limits?: Partial<SessionTabLimits>;
+  /** Pause between grouping retries (tests pass an immediate one). */
+  sleep?: (ms: number) => Promise<void>;
   /**
    * Called when a session tab that was open on its conversation starts to need
    * attention (sign-in, CAPTCHA or another page), so a running loop can stop
@@ -126,6 +134,8 @@ const ATTENTION_TEXT: Record<SessionTabAttention, string> = {
 
 export class SessionTabService {
   private chain: Promise<unknown> = Promise.resolve();
+  /** Per-project grouping chains (#196): one project's group is looked up and created by one caller at a time. */
+  private readonly groupChains = new Map<string, Promise<unknown>>();
   private readonly now: () => number;
 
   constructor(private readonly d: SessionTabServiceDeps) {
@@ -286,7 +296,8 @@ export class SessionTabService {
     if (this.d.groups) {
       for (const [projectId, tabIds] of newByProject) {
         try {
-          const gid = await this.d.groups.group(tabIds, s.groups[projectId]).catch(() => this.d.groups!.group(tabIds));
+          const gid = await this.groupForProject(projectId, tabIds);
+          if (gid === undefined) continue;
           s.groups[projectId] = gid;
           await this.d.groups.title?.(gid, sessionGroupTitle(plan.groups[projectId])).catch(() => undefined);
         } catch {
@@ -300,6 +311,45 @@ export class SessionTabService {
     if (problems) result.warning = `${problems} session tab(s) need attention (sign-in, CAPTCHA, policy or an unexpected page). Nothing was sent.`;
     if (plan.notice) result.warning = [result.warning, plan.notice].filter(Boolean).join(' ');
     return result;
+  }
+
+  /**
+   * Puts a project's new tabs into its one tab group (#196). Look-up and
+   * creation run on a per-project chain, and the remembered group id is read
+   * from storage inside it, so two opens for one project can never both find
+   * no group and each create one. A remembered group that refuses the tabs is
+   * retried (Chrome refuses tab edits for a moment, e.g. during a drag); a new
+   * group is created only once the old one is known to be gone. Returns the
+   * group id, or undefined when the tabs stay ungrouped (never a second group).
+   */
+  private groupForProject(projectId: string, tabIds: number[]): Promise<number | undefined> {
+    const g = this.d.groups!;
+    const sleep = this.d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+    const run = async (): Promise<number | undefined> => {
+      const existing = (await this.load()).groups[projectId];
+      if (existing !== undefined) {
+        for (let i = 0; i < GROUP_JOIN_ATTEMPTS; i++) {
+          try {
+            return await g.group(tabIds, existing);
+          } catch {
+            const alive = g.exists ? await g.exists(existing).catch(() => true) : true;
+            if (!alive) break;
+            if (i < GROUP_JOIN_ATTEMPTS - 1) await sleep(GROUP_RETRY_MS * (i + 1));
+            else if (g.exists) return undefined;
+          }
+        }
+      }
+      const created = await g.group(tabIds);
+      // Recorded right away, inside the chain, so the next caller for this project joins it.
+      const stored = await this.load();
+      stored.groups[projectId] = created;
+      await this.write(stored);
+      return created;
+    };
+    const prev = this.groupChains.get(projectId) ?? Promise.resolve();
+    const next = prev.then(run, run);
+    this.groupChains.set(projectId, next.catch(() => undefined));
+    return next;
   }
 
   private async openOne(session: ConfiguredSessionTab, url: string, active: boolean, ref: string): Promise<SessionTabAssociation> {
