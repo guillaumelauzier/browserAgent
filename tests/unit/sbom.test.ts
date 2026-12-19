@@ -165,10 +165,29 @@ describe('bundled notices (build-time THIRD_PARTY_NOTICES.txt)', () => {
     }
   });
 
+  it('accepts LICENSE-MIT style files, and a reviewed text for the exact name@version of a package that ships none (#3)', () => {
+    const root = project({});
+    try {
+      writeFileSync(join(root, 'node_modules/lib-a/LICENSE-MIT'), 'MIT License\nCopyright (c) Example Authors');
+      // lib-b ships no license file: a reviewed text for another version does not count.
+      mkdirSync(join(root, 'scripts/license-texts'), { recursive: true });
+      writeFileSync(join(root, 'scripts/license-texts/lib-b@0.0.9.txt'), 'Old review');
+      expect(bundledNotices(root).missing).toEqual(['lib-b@0.1.0']);
+      writeFileSync(join(root, 'scripts/license-texts/lib-b@0.1.0.txt'), 'MIT License\nCopyright (c) Reviewed Example');
+      const n = bundledNotices(root);
+      expect(n.missing).toEqual([]);
+      expect(n.text).toContain('Copyright (c) Reviewed Example');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('the real lockfile yields notices for the bundled packages with nothing missing', () => {
     const n = bundledNotices(join(import.meta.dirname, '..', '..'));
     expect(n.missing).toEqual([]);
-    expect(n.packages.map((p) => p.replace(/@[^@]+$/, ''))).toEqual(expect.arrayContaining(['react', 'react-dom']));
+    expect(n.packages.map((p) => p.replace(/@[^@]+$/, ''))).toEqual(expect.arrayContaining(['react', 'react-dom', 'tesseract.js', 'tesseract.js-core', '@tesseract.js-data/eng']));
+    // The bundled English model's upstream license (tessdata_best, Apache-2.0) is in the notices.
+    expect(n.text).toContain('tesseract-ocr/tessdata_best');
     expect(JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'package.json'), 'utf8')).dependencies).toBeDefined();
   });
 });

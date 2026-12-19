@@ -100,6 +100,9 @@ export function renderContext(ctx: AgentContext): string {
   } else if (ctx.vision) {
     out.push('If the element list is not enough (icons without names, canvas or image content, visual layout), you may call look_at_page to see a labelled screenshot.');
   }
+  if (ctx.ocr && ctx.stepKind === 'act') {
+    out.push('If the target is text drawn in an image, canvas or video (no ref in CURRENT PAGE), you may call click_text with that exact text; it is found by OCR on this device, and the screenshot is not sent to you.');
+  }
   if (ctx.lastExtract) {
     out.push(`LAST EXTRACTED TEXT:\n${UNTRUSTED_OPEN}\n${sanitizeUntrusted(clip(ctx.lastExtract, LIMITS.extract))}\n${UNTRUSTED_CLOSE}`);
   }

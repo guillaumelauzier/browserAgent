@@ -35,6 +35,8 @@ import { GoogleAuth, type IdentityApi, type TokenStrategy } from '../../src/inte
 import { DRIVE_ENDPOINTS, DriveClient } from '../../src/integrations/google-drive/DriveClient';
 import { OffscreenAnnotator, OffscreenRedactor } from '../../src/vision/annotate';
 import { PageVisualizer, providerTransferGate } from '../../src/vision/PageVisualizer';
+import { OcrLocator } from '../../src/vision/OcrLocator';
+import { chromeOffscreenHost, OffscreenOcrEngine } from '../../src/vision/OffscreenOcrEngine';
 import { LookStore } from '../../src/vision/LookStore';
 import { ReportPublisher } from '../../src/research/ReportPublisher';
 import { IndexedDbLoopRepository } from '../../src/research/loop/LoopRepository';
@@ -147,6 +149,13 @@ const pageVisualizer = new PageVisualizer({
   // #15: a screenshot leaves only with consent for the provider's origin, after redaction.
   transfer: providerTransferGate({ provider: () => providers.getConfig(), settings: () => settings.get(), redactor: new OffscreenRedactor() }),
 });
+// #3: local OCR in an offscreen document, created on the first click_text only (needs allowLocalOcr).
+const ocrLocator = new OcrLocator({
+  executeAction: (action) => controller.executeAction(action, { initiator: 'agent' }),
+  engine: new OffscreenOcrEngine(chromeOffscreenHost()),
+  redactor: new OffscreenRedactor(),
+  domainPolicy: async () => (await settings.get()).domainPolicy,
+});
 const orchestrator = new ExecutionOrchestrator({
   repo: new IndexedDbTaskRepository(getDb),
   executeAction: (action, opts) => controller.executeAction(action, { initiator: 'agent', ...opts }),
@@ -163,6 +172,7 @@ const orchestrator = new ExecutionOrchestrator({
   look: (tabId) => pageVisualizer.look(tabId),
   visionCapable: async () => (await providers.getConfig()).supportsVision,
   onLook: (taskId, look) => looks.record(taskId, look),
+  locateText: (tabId, text, signal) => ocrLocator.locate(tabId, text, signal),
   // The agent waits while a workflow run holds the browser (its own steps excepted).
   browserBusy: () => workflowRunner.activeLabel(),
   memory: new TaskMemory({ store: memoryStore, getSettings: () => settings.get() }),

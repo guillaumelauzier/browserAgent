@@ -83,6 +83,17 @@ function decide(body) {
     if (!/- title: remembered/.test(last)) return toolReply('remember', { key: 'title', value: title });
     return toolReply('step_done', { evidence: `Remembered the title of ${url}` });
   }
+  if (goal.includes('OCRTEXT')) {
+    // Local OCR (#3): click text drawn on a canvas with click_text; no image ever reaches the model.
+    if (image) return toolReply('give_up', { reason: 'an image was sent to the model' });
+    if (actions === 0) {
+      if (!tools.includes('click_text')) return toolReply('give_up', { reason: 'click_text not offered' });
+      const refused = last.match(/(Text click refused|Local OCR could not)[^\n]*/)?.[0];
+      if (refused) return toolReply('give_up', { reason: refused.slice(0, 300) });
+      return toolReply('click_text', { text: 'Pay', reason: 'The Pay button is drawn on a canvas.' });
+    }
+    return toolReply('step_done', { evidence: 'Clicked Pay on the canvas; the page says the synthetic payment was sent.' });
+  }
   if (goal.includes('VISION')) {
     // Looks first (the icon buttons have no names), then clicks the first unnamed button it was shown.
     if (actions === 0 && !image) return tools.includes('look_at_page') ? toolReply('look_at_page', { reason: 'The buttons have no names.' }) : toolReply('give_up', { reason: 'look_at_page not offered' });

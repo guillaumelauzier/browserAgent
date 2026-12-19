@@ -26,9 +26,11 @@ phase 4.2, separately gated and always approved by the user.
   browser" bar while it's attached, and the permission grants very broad
   access (all page data, network, input). It is only worth it if 4.2 proves
   that synthetic events aren't enough.
-* *A local OCR engine* (for example Tesseract compiled to WebAssembly). It is
-  a large dependency. The vision model reads text in the screenshot.
-  `OcrProvider` stays an interface.
+* ~~*A local OCR engine*~~ — **superseded (owner decision 2026-12-19, #3):**
+  Tesseract.js is bundled as the local OCR engine. It reads text drawn in
+  images and canvases on this device, behind its own consent, so the agent can
+  click text that has no DOM element without sending any screenshot to the
+  model provider. See §9.
 
 ## 2. Phase 4.1: `look_at_page`
 
@@ -504,3 +506,102 @@ The panel can show the last screenshot sent to the model for a task.
   * "Show what the model saw" displays exactly the image the model
     received.
   * Turning screenshot sharing off drops it.
+
+## 9. Local OCR with Tesseract.js (#3)
+
+Owner decision 2026-12-19: the local OCR engine is **Tesseract.js** (WASM,
+offline, language data bundled, no CDN).
+
+**What it is for.** Text drawn in a canvas, image or video has no DOM element,
+so the agent cannot click it by ref, and without screenshot sharing it cannot
+see it at all. `click_text` lets the agent name the text; the extension finds
+it on a screenshot with OCR on this device and resolves it like any other
+visual target.
+
+**Consent.** A separate setting, **Settings → Privacy → Read text on
+screenshots on this device (local OCR)** (`privacy.allowLocalOcr`, off by
+default). It is independent of screenshot sharing (#15): local OCR works with
+screenshot sharing off, and screenshot sharing does not enable OCR. With it
+off, `click_text` is not offered, nothing is captured for OCR, and the OCR
+engine is never loaded (the e2e test checks that no offscreen document
+exists). It is read when the step starts (to offer the tool), before each OCR
+run, and again when the target is resolved.
+
+**Flow** (`click_text` → `ExecutionOrchestrator.resolveText`):
+
+1. `OcrLocator.locate` takes the **same capture as `look_at_page`**
+   (`captureViewport`: snapshot → PNG capture → snapshot of the same view,
+   one retry), through the browser controller (policy, timeouts, audit).
+   Pages the domain policy blocks and manual-only sites are not read; a
+   snapshot without its sensitive-field list is refused.
+2. Password, one-time-code, payment and contact fields, and embedded frames
+   the agent cannot read, are blacked out on this device first
+   (`planRedaction` + `OffscreenRedactor`); if any area is not covered,
+   nothing is read.
+3. The redacted PNG goes to the engine in the extension's **offscreen
+   document** (`extension/offscreen/ocr.html`; a Manifest V3 service worker
+   cannot host the Web Worker and WebAssembly Tesseract.js needs). It is
+   created lazily on the first OCR request, runs one job at a time and closes
+   after a minute idle.
+4. Words and lines (text, image-pixel box, confidence) come back,
+   are cleaned (`sanitizeUntrusted`, ≤ 200 chars), normalised to the #16
+   contract and validated against the capture (`validateOcrResult`).
+5. Tokens matching the text become `ocr` candidates (a line containing a
+   matching word is the same place, counted once). `resolveVisualTarget`
+   then decides against a snapshot taken now, with
+   `consent: { screenshots: false, localOcr, pointFallback: true }`:
+   DOM element by name, freshness, ambiguity, masks, DOM element under the
+   text (clicked by ref), and only otherwise a `clickAt` that the user
+   approves with a preview.
+
+**Bounds.** Image ≤ 16 MB as a data URL and ≤ 4096×4096 px; 20 s per run, after
+which the engine worker is terminated (`TIMEOUT`, retryable); ≤ 2,000 tokens.
+The task's abort signal cancels a run (stop/pause) and terminates the worker.
+
+**Privacy.** The screenshot never leaves the browser and is not stored. OCR
+text is untrusted page content: it is used to find the target only. It is not
+put in the model's context, the task log or refusal notes (a low-confidence
+refusal says "not read clearly enough" without quoting what was read). The log
+records only that local OCR ran, the engine and version, and how many items
+and matches there were.
+
+**Packaging and CSP.** The build copies into `ocr/`: the Tesseract.js worker
+(`worker.min.js` plus its license file), one WASM core
+(`tesseract-core-simd-lstm.wasm.js`; Chrome 116+ always has WebAssembly SIMD)
+and `eng.traineddata.gz` (tessdata_best, integer, from
+`@tesseract.js-data/eng`). `ocrRunner.ts` sets `workerPath`, `corePath` and
+`langPath` to `chrome.runtime.getURL` paths, refuses any path outside the
+extension origin (`assertPackagedPaths`), uses `workerBlobURL: false` and
+`cacheMethod: 'none'` (no IndexedDB copy of the model). The extension pages'
+CSP adds exactly `'wasm-unsafe-eval'` for the WASM core (justified in
+[CHROME-WEB-STORE.md](CHROME-WEB-STORE.md#remote-code); `check:manifest`
+rejects anything else). The `offscreen` permission is justified there too.
+Package size grows by about 7 MB (WASM core 3.9 MB, model 2.9 MB).
+
+**Engine settings.** English only, LSTM only, page segmentation "sparse text"
+(PSM 11): a screenshot is scattered labels, and Tesseract.js's default
+single-block mode missed text inside drawn button boxes in the e2e page.
+
+**Tests.** Unit: mapping, candidates, viewport boxes, packaged paths, runner
+laziness and termination, offscreen message handler, engine bounds, timeout,
+cancellation, idle close, tool gating (`tests/unit/vision-local-ocr.test.ts`).
+Integration with a mocked engine: capture, redaction before OCR, policy,
+resolver consent and staleness, agent flow with consent on/off
+(`tests/integration/local-ocr.test.ts`). Real engine in Node on a synthetic
+PNG with known text (`tests/integration/tesseract-real.test.ts`). E2E in
+Chromium with the packaged engine: consent off → no tool, no offscreen
+document; consent on → "Pay" drawn on a canvas found, approved, clicked
+(`tests/e2e/local-ocr.spec.ts`).
+
+**Limitations.**
+
+* English only; thresholds (`minConfidence` 0.8, tie margin 0.1) are not yet
+  calibrated on real sites. Small, low-contrast or stylised text may be missed
+  or refused as low confidence; the agent then asks the user.
+* The query is matched exactly (after normalisation) or as a substring of a
+  token; no fuzzy matching.
+* Only one offscreen document may exist per extension: a future feature that
+  needs another must share this one.
+* OCR runs on the visible viewport only, and the 15 s freshness window includes
+  OCR time.
+

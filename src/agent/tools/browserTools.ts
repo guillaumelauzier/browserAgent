@@ -66,6 +66,19 @@ export const CLICK_AT_TOOL: ToolDefinition = tool(
   ['x', 'y', 'description'],
 );
 
+/**
+ * Offered in act steps only when the user turned on local OCR (#3). The text
+ * is found on a screenshot read by the OCR engine bundled in the extension;
+ * the image is not sent to the model or anywhere else. The target still goes
+ * through the DOM-first resolver, and a click on a position asks the user.
+ */
+export const CLICK_TEXT_TOOL: ToolDefinition = tool(
+  'click_text',
+  'Click visible text that has no ref (text drawn in an image, canvas or video), found by OCR on this device. The screenshot is not sent anywhere. Use click with a ref whenever the text is in CURRENT PAGE. If the text appears more than once or is hard to read, it is refused: ask the user. The user approves every click on a position.',
+  { text: str('The exact text to click, as it appears on screen (1–200 characters).'), reason: REASON },
+  ['text'],
+);
+
 const FROM_SCREENSHOT = {
   type: 'boolean',
   description: 'true only when your evidence is what you see in the screenshot attached to this message (a visual check). It is logged as your reading of the image.',
@@ -98,13 +111,14 @@ export const CONDITION_TOOL: ToolDefinition = tool(
 );
 
 /** Tools offered for a step. Condition steps may only look, not act. */
-export function toolsFor(kind: 'act' | 'condition', opts: { vision?: boolean; screenshot?: boolean } = {}): ToolDefinition[] {
+export function toolsFor(kind: 'act' | 'condition', opts: { vision?: boolean; screenshot?: boolean; ocr?: boolean } = {}): ToolDefinition[] {
   const look = opts.vision ? [LOOK_TOOL] : [];
   if (kind === 'condition') {
     return [...ACTION_TOOLS.filter((t) => READ_ONLY_TOOL_NAMES.has(t.name)), ...look, CONDITION_TOOL, CONTROL_TOOLS.find((t) => t.name === 'ask_user')!];
   }
   const point = opts.screenshot ? [CLICK_AT_TOOL] : [];
-  return [...ACTION_TOOLS, ...look, ...point, ...CONTROL_TOOLS];
+  const text = opts.ocr ? [CLICK_TEXT_TOOL] : [];
+  return [...ACTION_TOOLS, ...look, ...point, ...text, ...CONTROL_TOOLS];
 }
 
 /** Error whose message is fed back to the model so it can correct itself. */
@@ -235,6 +249,11 @@ export function parseDecision(call: ToolCall, allowed: readonly ToolDefinition[]
       if (x === undefined || y === undefined) throw new ToolArgumentError('"x" and "y" are required (integers, pixels of the screenshot).');
       const description = reqString(a, 'description', 200).trim();
       return { kind: 'point', x, y, description, ...(reason && { reason }) };
+    }
+    case 'click_text': {
+      const text = reqString(a, 'text', 200).trim();
+      if (!text) throw new ToolArgumentError('"text" must not be empty.');
+      return { kind: 'text_click', text, ...(reason && { reason }) };
     }
     case 'remember': {
       const key = reqString(a, 'key', 64);

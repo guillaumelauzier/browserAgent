@@ -8,6 +8,8 @@ Real project names/mappings, private conversation URLs (including archived coord
 ## Data handling
 Use restricted extension storage and IndexedDB, least-privilege access, project isolation and redacted logs. Never read browser cookies or collect passwords/OTPs. Local storage is not protection against a compromised device. Retain only necessary data; provide owner-controlled deletion and explicit local backup/export with warnings. No automatic remote backups.
 
+Local OCR (#3) is a separate, opt-in consent (`allowLocalOcr`, off by default), independent of screenshot sharing. With it on, the agent may read a screenshot of the working tab with the OCR engine bundled in the extension (Tesseract.js, in an offscreen document) to find text it was asked to click. The screenshot is processed on the device only, never sent to a model provider or any other server, and not stored; sensitive fields are blacked out before it is read. The engine and its language data are packaged with the extension and nothing is downloaded at runtime.
+
 ## Authorized transfers
 Send only necessary task data to explicitly authorized providers and Google integrations, subject to their policies. Private configuration is not a blanket authorization to send it to models or unrelated webpages. Verify destination and account; do not create public sharing links. Explain data flows and request consent before enabling integrations.
 

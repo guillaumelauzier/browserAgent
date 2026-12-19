@@ -20,6 +20,13 @@ export interface PrivacySettings {
    * over to another provider.
    */
   screenshotConsentOrigin?: string;
+  /**
+   * User consent to read screenshots with the bundled OCR engine on this
+   * device (#3), to find text the agent should click. Separate from
+   * `allowExternalModelScreenshots`: nothing read by local OCR is sent to a
+   * provider or anywhere else. Off unless `true`.
+   */
+  allowLocalOcr?: boolean;
 }
 
 export interface AgentLimits {
@@ -59,7 +66,7 @@ export interface Settings {
 export const DEFAULT_SETTINGS: Settings = {
   executionMode: 'supervised',
   domainPolicy: { mode: 'open', allow: [], block: [] },
-  privacy: { allowExternalModelText: false, allowExternalModelScreenshots: false },
+  privacy: { allowExternalModelText: false, allowExternalModelScreenshots: false, allowLocalOcr: false },
   approvalTimeoutMs: 5 * 60_000,
   defaultActionTimeoutMs: 15_000,
   agent: { maxActionsPerTask: 80, maxDecisionsPerStep: 25, maxModelCallsPerTask: 150, maxTabsPerTask: 5, maxTaskMinutes: 30 },
