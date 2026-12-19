@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
-import { outDirFor, pkg, root } from './vite.shared.ts';
+import { buildDefine, outDirFor, pkg, root } from './vite.shared.ts';
 import { bundledNotices } from './scripts/sbom.mjs';
 
 /**
@@ -79,6 +79,7 @@ export default defineConfig(({ mode }) => ({
   publicDir: resolve(root, 'extension/public'),
   base: '/',
   plugins: [react(), manifestPlugin(mode), noticesPlugin(), ocrAssetsPlugin()],
+  define: buildDefine,
   resolve: { alias: { '@': resolve(root, 'src') } },
   build: {
     outDir: outDirFor(mode),

@@ -1,11 +1,12 @@
 import { resolve } from 'node:path';
 import { defineConfig } from 'vite';
-import { outDirFor, root } from './vite.shared.ts';
+import { buildDefine, outDirFor, root } from './vite.shared.ts';
 
 /** Content scripts cannot use ES module imports: build a single self-contained IIFE. */
 export default defineConfig(({ mode }) => ({
   root,
   publicDir: false,
+  define: buildDefine,
   resolve: { alias: { '@': resolve(root, 'src') } },
   build: {
     outDir: outDirFor(mode),

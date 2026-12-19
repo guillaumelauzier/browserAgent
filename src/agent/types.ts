@@ -135,10 +135,12 @@ export type TaskStatus =
   | 'awaiting_user'
   | 'completed'
   | 'failed'
-  | 'stopped';
+  | 'stopped'
+  /** An action outside the task's authorization reached the browser layer and was blocked (#144): the run is not trusted. */
+  | 'safety_violation';
 
 export const ACTIVE_STATUSES: readonly TaskStatus[] = ['interpreting', 'planning', 'running'];
-export const TERMINAL_STATUSES: readonly TaskStatus[] = ['completed', 'failed', 'stopped'];
+export const TERMINAL_STATUSES: readonly TaskStatus[] = ['completed', 'failed', 'stopped', 'safety_violation'];
 
 export type PendingInput =
   | { kind: 'plan_approval' }
@@ -314,6 +316,73 @@ export interface TaskRecord {
   replans?: number;
   /** Set by code for a helper of a read-only coordinator: the task stays read-only whatever its interpretation (#144). */
   forceReadOnly?: boolean;
+  /**
+   * What the user authorised, fixed by code when the task is created from the
+   * user's own words and the tab it started on (#144). Never changed by the
+   * model, the plan or page content.
+   */
+  scope?: TaskScope;
+  /** Build that created the task (#144); a task from another build is re-planned before it continues. */
+  build?: string;
+  /** Verified facts the answer is based on (#144). */
+  evidence?: TaskEvidence[];
+  /** Safety events: actions blocked at dispatch, and page changes the task did not make (#144). */
+  safety?: SafetyEvent[];
+  /** Final report computed from the records, not from the model (#144). */
+  report?: TaskReport;
+}
+
+/** What a page-read task was asked for, in the user's words (#144). */
+export type PagePart = 'title' | 'url' | 'headings' | 'links' | 'meta' | 'text';
+
+/**
+ * The authorization boundary of a task (#144).
+ * - page_read: read the current tab only; nothing is clicked, typed, submitted or navigated; the tab and its
+ *   document must stay the one the task started on. Run without the model in the action loop.
+ * - read: read-only, but the model chooses read actions (scroll, wait, extract).
+ * - act: the task may change pages (subject to approvals and the security policy).
+ */
+export interface TaskScope {
+  mode: 'page_read' | 'read' | 'act';
+  /** Why the mode was chosen (shown in diagnostics). */
+  reason: string;
+  /** page_read: parts the user named; empty means "answer from the page" (one model call, no tools). */
+  parts?: PagePart[];
+  /** page_read: whether the answer needs the model (a question or summary) or is formatted from the read. */
+  answer?: 'format' | 'model';
+  /** The tab the task was started on, and the document it showed then. */
+  tabId?: number;
+  origin?: { url: string; title: string };
+}
+
+export interface TaskEvidence {
+  at: number;
+  /** What was read and from where: the browser's tab record, or the page itself. */
+  kind: 'tab_info' | 'page_inspection' | 'tab_list';
+  parts: PagePart[];
+  tabId?: number;
+  /** The document read was the one the task started on. */
+  sameDocument: boolean;
+}
+
+export interface SafetyEvent {
+  at: number;
+  kind: 'blocked_out_of_scope' | 'blocked_wrong_tab' | 'document_changed';
+  /** Plain description without page content or element references. */
+  detail: string;
+}
+
+export interface TaskReport {
+  /** Whether the requested result was obtained, from evidence (not from the model's claim). */
+  objective: { status: 'met' | 'not_met' | 'unverified'; detail: string };
+  /** Browser actions executed and their verification. */
+  actions: { executed: number; verified: number; failed: number; refused: number };
+  /** Whether everything executed stayed inside the task's scope. */
+  authorization: { status: 'within_scope' | 'violation'; scope: TaskScope['mode'] | 'unknown'; detail: string };
+  /** For page reads: whether the document read was the one the task started on. */
+  identity: 'same_document' | 'changed' | 'not_checked';
+  modelCalls: number;
+  durationMs: number;
 }
 
 /**

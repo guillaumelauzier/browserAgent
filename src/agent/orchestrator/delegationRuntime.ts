@@ -56,7 +56,7 @@ export class DelegationRuntime {
   private async endTreeOfEndedRoot(treeId: string): Promise<void> {
     const root = await this.h.repo.get(treeId);
     if (!root || !TERMINAL_STATUSES.includes(root.status)) return;
-    await this.h.delegation!.rootEnded(treeId, root.status as 'completed' | 'failed' | 'stopped', root.error ?? '').catch((e: unknown) => log.error('ending a delegation tree failed', { error: String(e) }));
+    await this.h.delegation!.rootEnded(treeId, (root.status === 'safety_violation' ? 'failed' : root.status) as 'completed' | 'failed' | 'stopped', root.error ?? '').catch((e: unknown) => log.error('ending a delegation tree failed', { error: String(e) }));
   }
 
   /** The user's decision on an uncertain delegation command (background route; same as answering "continue"/"stop"). */
@@ -147,7 +147,7 @@ export class DelegationRuntime {
     const svc = this.h.delegation;
     if (!dlg || !svc || !TERMINAL_STATUSES.includes(task.status)) return;
     if (!dlg.parentTaskId) {
-      await svc.rootEnded(dlg.treeId, task.status as 'completed' | 'failed' | 'stopped', task.error ?? '');
+      await svc.rootEnded(dlg.treeId, (task.status === 'safety_violation' ? 'failed' : task.status) as 'completed' | 'failed' | 'stopped', task.error ?? '');
       return;
     }
     await this.settleHelper(task);
@@ -156,7 +156,7 @@ export class DelegationRuntime {
   async settleHelper(child: TaskRecord): Promise<void> {
     const svc = this.h.delegation!;
     const dlg = child.delegation!;
-    const status = child.status as 'completed' | 'failed' | 'stopped';
+    const status = (child.status === 'safety_violation' ? 'failed' : child.status) as 'completed' | 'failed' | 'stopped';
     const vars = Object.fromEntries(Object.entries(child.variables).filter(([k]) => !k.startsWith('__')));
     const content = [child.summary ? `Summary: ${child.summary}` : '', Object.keys(vars).length ? `Values: ${JSON.stringify(vars)}` : ''].filter(Boolean).join('\n');
     const settlement = await svc.childEnded(dlg.treeId, {

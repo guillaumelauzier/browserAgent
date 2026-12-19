@@ -11,6 +11,7 @@ export const STATUS_LABEL: Record<TaskStatus, string> = {
   completed: 'Completed',
   failed: 'Failed',
   stopped: 'Stopped',
+  safety_violation: 'Safety violation',
 };
 
 export const STATUS_TONE: Record<TaskStatus, Tone> = {
@@ -23,6 +24,7 @@ export const STATUS_TONE: Record<TaskStatus, Tone> = {
   completed: 'success',
   failed: 'danger',
   stopped: 'neutral',
+  safety_violation: 'danger',
 };
 
-export const isTerminal = (t: TaskRecord) => t.status === 'completed' || t.status === 'failed' || t.status === 'stopped';
+export const isTerminal = (t: TaskRecord) => t.status === 'completed' || t.status === 'failed' || t.status === 'stopped' || t.status === 'safety_violation';
