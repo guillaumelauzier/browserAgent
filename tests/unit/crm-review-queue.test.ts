@@ -90,6 +90,17 @@ describe('importReviewQueue (#71)', () => {
     expect(again.kept).toBe(3);
     expect(again.added).toBe(0);
     expect(again.items.find((i) => i.id === 'li:bo-sample')!.status).toBe('reviewed');
+    expect(again.remap.size).toBe(0);
+  });
+
+  it('reports a contact whose ID changed (a row that gained a CRM ID) as old ID → new ID, keeping its history (#76, P4)', () => {
+    const first = importReviewQueue(rows, cols, [], { firstRow: 2, now: NOW });
+    const reviewed = first.items.map((i) => (i.id === 'li:bo-sample' ? recordOutcome(i, 'no_contact_info', NOW) : i));
+    const withId = rows.map((r, i) => (i === 1 ? [c('C-9'), ...r.slice(1)] : r));
+    const again = importReviewQueue(withId, cols, reviewed, { firstRow: 2, now: NOW + 1 });
+    expect([...again.remap]).toEqual([['li:bo-sample', 'crm:c-9']]);
+    expect(again.items.find((i) => i.id === 'crm:c-9')).toMatchObject({ status: 'reviewed', crmId: 'C-9' });
+    expect(again.kept).toBe(3);
   });
 });
 
