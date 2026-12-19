@@ -229,6 +229,11 @@ export type PlanStep =
       idempotent?: boolean;
       /** A read-only action carried out directly, without a model decision (deterministic fast path, #144). */
       direct?: BrowserAction;
+      /**
+       * A native route (#174 PERF-13): one rule-parsed action with a name target, resolved on the page when the step
+       * runs and dispatched through the same checks as a model-chosen action; an ambiguous target falls back to the model.
+       */
+      native?: import('./complexity').NativeRoute;
     })
   | (StepBase & { kind: 'condition'; when: string; then: PlanStep[]; else?: PlanStep[] })
   | (StepBase & { kind: 'loop'; over: string; as: string; body: PlanStep[] })
@@ -613,6 +618,8 @@ export interface AgentContext {
   /** Most recent history entries for this task, oldest first. */
   history: string[];
   page?: Pick<PageSnapshot, 'url' | 'title' | 'elements' | 'headings' | 'truncated' | 'frames'>;
+  /** Elements listed per decision, ranked by relevance to the step (PERF-07, #174); default 100 (Balanced). PERF-15's `maxElementsPerDecision` sets it. */
+  maxElements?: number;
   pageError?: string;
   /** Required outputs and whether each has been remembered. */
   outputs?: { key: string; done: boolean }[];

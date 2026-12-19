@@ -13,10 +13,18 @@ export const MAX_TTFT_SAMPLES = 200;
  * never built from the instruction or the page; the copyable report shows
  * only these and withholds anything else. A future router adds its own here.
  */
-export const ROUTING_RATIONALES = ['deterministic read: no model', 'page question: one model call without tools (configured model)', 'configured model (single model; no router)'] as const;
+export const ROUTING_RATIONALES = [
+  'deterministic read: no model',
+  'page question: one model call without tools (configured model)',
+  'configured model (single model; no router)',
+  'native route: one rule-parsed action, no model (PERF-13)',
+] as const;
 
 /** The routing of a page read answered from the browser's own data: no model (#144, #174). */
 export const DETERMINISTIC_ROUTING: RoutingDecision = { kind: 'deterministic', rationale: ROUTING_RATIONALES[0] };
+
+/** The routing of a native route (#174 PERF-13): the action was parsed by rules and dispatched without a model call. */
+export const NATIVE_ROUTING: RoutingDecision = { kind: 'deterministic', rationale: ROUTING_RATIONALES[3] };
 
 /** The task's cumulative performance totals, created on first use. */
 export function perfOf(m: TaskMetrics): TaskPerfTotals {

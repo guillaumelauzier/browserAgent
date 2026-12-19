@@ -10,7 +10,7 @@ import { RecoverySupervisor, providerEscalation, type ElementLookup } from '../r
 import { detectLocalProvider } from '../providers/localProviders';
 import { isReasoningBudget } from '../providers/requestPolicy';
 import { DEFAULT_CONTEXT_TOKENS, compressText, fitInspection, promptBudget } from '../context/compress';
-import { perfOf, recordCallPerf, recordCompression, routingFor, DETERMINISTIC_ROUTING } from '../perf/taskPerf';
+import { perfOf, recordCallPerf, recordCompression, routingFor, DETERMINISTIC_ROUTING, NATIVE_ROUTING } from '../perf/taskPerf';
 import { ResultVerifier } from '../verification/ResultVerifier';
 import { TaskInterpreter } from '../interpreter/TaskInterpreter';
 import { TaskPlanner, outlinePlan } from '../planner/TaskPlanner';
@@ -21,7 +21,8 @@ import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, renderContext, sanitizeUntrusted } fro
 import { READ_ONLY_ACTION_TYPES, isIdempotent, stepNeeds } from '../tools/browserTools';
 import { compactReadOnlyPlan, formatFastPathAnswer, isReadOnlyPageInstruction, renderInspection } from '../readOnly';
 import { decideScope, hostOf, isReadScope, sameDocument } from '../scope';
-import { classifyByRules, taskComplexity } from '../complexity';
+import { classifyByRules, taskComplexity, type NativeRouteOutcome } from '../complexity';
+import { FIND_TEXT_READ, NATIVE_RATIONALES, NATIVE_SNAPSHOT_MAX, decideNativeRoute, formatFindText, isActRoute, nativePlan, nativeSpec, resolveNamed, routeAction, type ActRoute, type NativeRationale } from '../nativeRoute';
 import { computeReport, formatPageRead, mentionsRef, pageReadPlan, pageReadSpec, tabInfoOnly, userFacingText } from '../pageRead';
 import { BUILD_INFO } from '../../shared/buildInfo';
 import { startKeepAlive } from './keepAlive';
@@ -96,6 +97,13 @@ export interface OrchestratorDeps {
    * (`summaryFromVerifiedLog`). Absent or false: the model writes every summary.
    */
   summaryFromLog?: boolean;
+  /**
+   * PERF-13 (#174): run the rule-parsed single-action forms (open a URL, click or type into a control named in the
+   * instruction, scroll) and quoted-text searches of the current page without a model call, when the target is
+   * unambiguous. The action goes through the same dispatch checks and approvals as a model-chosen one; anything
+   * ambiguous falls back to the model. Absent or false: every task uses the model pipeline, as before.
+   */
+  nativeRoutes?: boolean;
 }
 
 /** Thrown to unwind the run loop after the task's state was updated (pause, stop, waiting for the user). */
@@ -550,12 +558,26 @@ export class ExecutionOrchestrator {
       await this.adoptCurrentBuild(task);
       if (!task.spec && !task.plan && task.scope?.mode === 'page_read' && this.fastPathAllowed(task)) {
         // A read of the current page: planned here, with no model call, and run without the model choosing actions (#144).
+        // PERF-13: "find "X" on this page" is one read of the visible text, searched in code (no model).
+        const find = this.findTextOf(task);
         task.spec = pageReadSpec(task.instruction);
-        task.plan = pageReadPlan(task.scope);
-        task.fastPath = { intent: 'page_read', needsModel: task.scope.answer === 'model' };
-        if (task.scope.answer !== 'model') metricsOf(task).routing = { ...DETERMINISTIC_ROUTING };
+        task.plan = find !== undefined ? { steps: [{ id: 's1', kind: 'subgoal', description: 'Read the visible text of the current page and search it for the quoted text (read-only)', idempotent: true, direct: FIND_TEXT_READ }], revision: 1 } : pageReadPlan(task.scope);
+        task.fastPath = { intent: 'page_read', needsModel: find === undefined && task.scope.answer === 'model' };
+        if (find !== undefined) this.noteNative(task, 'planned', NATIVE_RATIONALES.findText);
+        if (find !== undefined || task.scope.answer !== 'model') metricsOf(task).routing = { ...(find !== undefined ? NATIVE_ROUTING : DETERMINISTIC_ROUTING) };
         this.addLog(task, 'thought', 'Read-only request about the current page: planned without the model. Only this tab is read; nothing is clicked, typed, submitted or navigated.');
         this.addLog(task, 'plan', outlinePlan(task.plan.steps));
+        if (task.mode !== 'autonomous') {
+          task.status = 'awaiting_plan_approval';
+          task.pending = { kind: 'plan_approval' };
+          await this.save(task);
+          return;
+        }
+      }
+      // PERF-13: one rule-parsed action with an unambiguous target is planned without the model (still approved in
+      // supervised mode, and dispatched through the same checks as any action); anything else is planned below.
+      if (!task.spec && !task.plan && this.d.nativeRoutes === true && task.scope?.mode === 'act' && (await this.planNative(task))) {
+        this.addLog(task, 'plan', outlinePlan(task.plan!.steps));
         if (task.mode !== 'autonomous') {
           task.status = 'awaiting_plan_approval';
           task.pending = { kind: 'plan_approval' };
@@ -615,8 +637,13 @@ export class ExecutionOrchestrator {
         const page = task.variables.__page as PageInspection | undefined;
         const tabs = task.variables.__tabs as TabInfo[] | undefined;
         if (!page && !tabs) throw new AgentError('INVALID_STATE', 'The page was not read.');
+        const find = task.complexity?.native ? this.findTextOf(task) : undefined;
         if (task.scope.answer === 'format') task.summary = formatPageRead(task.scope, page, tabs);
-        else {
+        else if (find !== undefined) {
+          // PERF-13: the answer is the search of the read, done in code.
+          task.summary = formatFindText(find, page);
+          this.noteNative(task, 'executed', NATIVE_RATIONALES.findText);
+        } else {
           this.checkSignals(task, h);
           h.purpose = { kind: 'summary', label: 'answering from the page read' };
           task.summary = await this.answerFromPage(task, provider, h.abort.signal);
@@ -624,7 +651,7 @@ export class ExecutionOrchestrator {
       } else if (task.fastPath && !task.fastPath.needsModel && direct !== undefined) {
         // The answer is the read result itself: no model call.
         task.summary = formatFastPathAnswer(task.fastPath.intent as Parameters<typeof formatFastPathAnswer>[0], direct);
-      } else if (this.d.summaryFromLog === true && (fromLog = summaryFromVerifiedLog(task)) !== undefined) {
+      } else if ((this.d.summaryFromLog === true || task.complexity?.native?.outcome === 'executed') && (fromLog = summaryFromVerifiedLog(task, { nativeRoute: task.complexity?.native?.outcome === 'executed' })) !== undefined) {
         // PERF-24: every step verified and nothing to word, so the summary is the verified log itself (no model call).
         task.summary = fromLog;
         task.summarySource = 'log';
@@ -740,6 +767,7 @@ export class ExecutionOrchestrator {
       switch (step.kind) {
         case 'subgoal':
           if (step.direct) await this.runDirect(task, key, step.direct);
+          else if (this.d.nativeRoutes === true && isActRoute(step.native)) await this.runNative(task, key, step.description, step.native, rt);
           else await this.runStep(task, key, step.description, 'act', rt);
           break;
         case 'ask_user':
@@ -789,10 +817,10 @@ export class ExecutionOrchestrator {
    * model declares the step done (and the verifier agrees), asks the user,
    * or a budget is exhausted.
    */
-  private async runStep(task: TaskRecord, key: string, description: string, kind: 'act' | 'condition', rt: Runtime): Promise<boolean> {
+  private async runStep(task: TaskRecord, key: string, description: string, kind: 'act' | 'condition', rt: Runtime, initialNotes: readonly string[] = []): Promise<boolean> {
     const settings = await this.d.getSettings();
     const stepResults: ActionResult[] = [];
-    const notes: string[] = [];
+    const notes: string[] = [...initialNotes];
     // What was read on this page in an earlier step is still known: no need to read it again (#144).
     const carried = task.variables.__last_read as { url?: string; text?: string } | undefined;
     let lastExtract: string | undefined = carried?.text !== undefined && carried.url === task.currentUrl ? carried.text : undefined;
@@ -1232,6 +1260,123 @@ export class ExecutionOrchestrator {
         }
       },
     };
+  }
+
+  /* ---------------- PERF-13 native routes (#174) ---------------- */
+
+  /** Records what became of the task's native route (a fixed rationale, never content). */
+  private noteNative(task: TaskRecord, outcome: NativeRouteOutcome['outcome'], rationale: NativeRationale): void {
+    if (task.complexity) task.complexity.native = { outcome, rationale };
+  }
+
+  /** The quoted text of a find_text route on this page-read task, or undefined (also when native routes are off). */
+  private findTextOf(task: TaskRecord): string | undefined {
+    if (this.d.nativeRoutes !== true || task.scope?.mode !== 'page_read') return undefined;
+    const route = classifyByRules(task.scope, task.instruction).route;
+    return route?.kind === 'find_text' ? route.text : undefined;
+  }
+
+  /** A snapshot of the task's tab to resolve a named target: an observation, like the one before every decision. */
+  private async nativeSnapshot(task: TaskRecord): Promise<PageSnapshot | undefined> {
+    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: NATIVE_SNAPSHOT_MAX }));
+    if (!snap.success || !snap.result) return undefined;
+    const page = snap.result as PageSnapshot;
+    task.currentUrl = page.url;
+    return page;
+  }
+
+  /**
+   * Plans a new act task as its native route (spec, one-step plan, routing) when one applies and is unambiguous now
+   * (`decideNativeRoute`). Otherwise records why and returns false: the model interprets and plans it as before.
+   */
+  private async planNative(task: TaskRecord): Promise<boolean> {
+    const settings = await this.d.getSettings();
+    const base = { instruction: task.instruction, ...(task.scope && { scope: task.scope }), settings };
+    let d = decideNativeRoute(base);
+    if (!d.route) return false;
+    const fallback = (rationale: NativeRationale): false => {
+      this.noteNative(task, 'fallback', rationale);
+      this.addLog(task, 'info', rationale);
+      return false;
+    };
+    if (!this.fastPathAllowed(task) || task.forceReadOnly || task.delegation) return fallback(NATIVE_RATIONALES.notAllowed);
+    if (task.tabId === undefined) return fallback(NATIVE_RATIONALES.noTab);
+    if (!d.ok && d.rationale !== NATIVE_RATIONALES.snapshotFailed) return fallback(d.rationale ?? NATIVE_RATIONALES.notAllowed);
+    if (d.route.kind === 'click_named' || d.route.kind === 'type_named') {
+      const snapshot = await this.nativeSnapshot(task);
+      if (!snapshot) return fallback(NATIVE_RATIONALES.snapshotFailed);
+      d = decideNativeRoute({ ...base, snapshot });
+    }
+    if (!d.ok) return fallback(d.rationale ?? NATIVE_RATIONALES.notAllowed);
+    task.spec = nativeSpec(task.instruction);
+    task.plan = nativePlan(d.route);
+    metricsOf(task).routing = { ...NATIVE_ROUTING };
+    this.noteNative(task, 'planned', NATIVE_RATIONALES.planned);
+    this.addLog(task, 'thought', 'One action with an explicit target: planned without the model (native route). It goes through the same checks and approvals as any action.');
+    return true;
+  }
+
+  /**
+   * Runs a native step: the route is resolved again on the page as it is now, and its action goes through the same
+   * pre-dispatch refusals as a model-chosen action (workflow limits, read-only, hidden or absent element, tabs,
+   * allowed domains, the delegation gate, unsafe repeats), then `perform` (scope check at dispatch) and the
+   * BrowserController (domain policy, manual-only sites, sensitive fields, approval). A verified action completes the
+   * step with no model call; an ambiguous target, a refusal, a failure or an unverified result hands the step to the
+   * model, with the reason as a note. A recovery decision to ask the user or abort is honoured as on the model path.
+   */
+  private async runNative(task: TaskRecord, key: string, description: string, route: ActRoute, rt: Runtime): Promise<void> {
+    const toModel = async (rationale: NativeRationale, detail?: string): Promise<void> => {
+      this.noteNative(task, 'fallback', rationale);
+      this.addLog(task, 'info', rationale, key);
+      await this.runStep(task, key, description, 'act', rt, [`${rationale}${detail ? ` (${detail})` : ''} Decide this step yourself from the current page.`]);
+    };
+    const settings = await this.d.getSettings();
+    await this.checkBudgets(task, rt.h, key, settings);
+    let action: BrowserAction | undefined;
+    let elements: readonly ResolvedElement[] | undefined;
+    if (route.kind === 'click_named' || route.kind === 'type_named') {
+      const snap = await this.nativeSnapshot(task);
+      if (!snap) return toModel(NATIVE_RATIONALES.snapshotFailed);
+      const r = resolveNamed(route, snap);
+      if (!r.ok) return toModel(r.rationale);
+      action = routeAction(route, r.element);
+      elements = snap.elements;
+    } else action = routeAction(route);
+    if (!action) return toModel(NATIVE_RATIONALES.invalidUrl);
+    action = this.bindTab(task, action);
+    const refused =
+      checkWorkflowLimits(task, action) ??
+      readOnlyRefusal(task, action) ??
+      hiddenTargetRefusal(action, elements, true) ??
+      checkTabAccess(task, action, settings.agent) ??
+      checkAllowedDomains(task, action) ??
+      (await this.delegation.delegationGate(task, action));
+    if (refused) {
+      this.addLog(task, 'action', summarizeAction(action), key);
+      task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `REFUSED (${refused.code}): ${refused.message}`, outcome: { success: false, verification: 'not_applicable', errorCode: refused.code } });
+      await this.save(task);
+      return toModel(NATIVE_RATIONALES.refused, refused.message);
+    }
+    const ledger = (task.recovery ??= { replans: 0 });
+    const lookup: ElementLookup | undefined = elements ? (ref) => elements.find((e) => e.ref === ref) : undefined;
+    const unsafe = this.recovery.vet(action, ledger, lookup);
+    if (unsafe) {
+      this.addLog(task, 'info', `Not repeating "${summarizeAction(action)}": its earlier attempt may already have taken effect.`, key);
+      await this.waitForUser(task, unsafe.kind === 'ask_user' ? unsafe.question : 'May I repeat the previous action?');
+    }
+    const result = await this.perform(task, key, action);
+    const outcome = this.recovery.afterResult(result, { stepKey: key, attempt: 1, consecutiveFailures: result.success ? 0 : 1, stepReplans: 0, staleRefreshes: 0, summary: summarizeAction(action), now: this.now() }, ledger);
+    if (result.success && result.verification.status === 'verified') {
+      this.noteNative(task, 'executed', NATIVE_RATIONALES.executed);
+      this.addLog(task, 'thought', "Step done: the native route's action was verified on the page (no model call).", key);
+      if (ledger.uncertain?.stepKey === key) delete ledger.uncertain;
+      await this.save(task);
+      return;
+    }
+    const rec = outcome.decision;
+    if (rec?.kind === 'ask_user') await this.waitForUser(task, rec.question);
+    if (rec?.kind === 'abort') throw new AgentError('INVALID_STATE', rec.reason);
+    return toModel(result.success ? NATIVE_RATIONALES.unverified : NATIVE_RATIONALES.refused, describeResult(result));
   }
 
   /** Whether a common read-only request may be planned without the model (#144): a user's own task on a tab. */

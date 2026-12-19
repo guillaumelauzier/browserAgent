@@ -132,6 +132,7 @@ export function computeReport(task: TaskRecord, now: number): TaskReport {
     const read = (task.evidence ?? []).some((e) => e.sameDocument);
     if (!read || missing.length) objective = { status: 'not_met', detail: !read ? 'The page was not read.' : `Not read: ${missing.map((p) => PART_LABEL[p]).join(', ')}.` };
     else if (scope.answer === 'format') objective = { status: 'met', detail: `Read from the ${tabInfoOnly(scope) ? "browser's tab record" : 'page'} the task started on.` };
+    else if (task.complexity?.routeKind === 'find_text' && task.complexity.native?.outcome === 'executed') objective = { status: 'met', detail: 'The visible text read from the page the task started on was searched for the quoted text in code (no model).' };
     else objective = { status: 'unverified', detail: 'The page was read (verified); the answer was written by the model from that read.' };
   } else {
     objective = {
