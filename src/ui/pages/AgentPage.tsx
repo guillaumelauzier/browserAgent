@@ -1,5 +1,5 @@
 import { ProviderStatus } from '../components/ProviderStatus';
-import { TaskComplexityLine, TaskMetricsLine, TaskStageLine } from '../components/agent/TaskDiagnostics';
+import { TaskComplexityLine, TaskMetricsLine, TaskPerformance, TaskStageLine } from '../components/agent/TaskDiagnostics';
 import { useEffect, useState } from 'react';
 import type { ProviderConfigView, TaskRecord } from '../../agent/types';
 import { AgentError } from '../../shared/types/results';
@@ -103,6 +103,7 @@ function TaskCard({ task, onError }: { task: TaskRecord; onError: (m: string) =>
         {task.stage && !done && <TaskStageLine stage={task.stage} />}
         {task.metrics && <TaskMetricsLine metrics={task.metrics} />}
         {task.complexity && <TaskComplexityLine complexity={task.complexity} />}
+        {(task.metrics || task.fastPath) && <TaskPerformance task={task} />}
         {task.error && <div className="result-error small">{task.error}</div>}
         <PendingPanel task={task} onError={onError} />
       </Card>

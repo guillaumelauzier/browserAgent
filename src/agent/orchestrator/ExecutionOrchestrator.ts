@@ -9,7 +9,8 @@ import { ActionSelector } from '../selector/ActionSelector';
 import { RecoverySupervisor, providerEscalation, type ElementLookup } from '../recovery/RecoverySupervisor';
 import { detectLocalProvider } from '../providers/localProviders';
 import { isReasoningBudget } from '../providers/requestPolicy';
-import { DEFAULT_CONTEXT_TOKENS, fitInspection, promptBudget } from '../context/compress';
+import { DEFAULT_CONTEXT_TOKENS, compressText, fitInspection, promptBudget } from '../context/compress';
+import { perfOf, recordCallPerf, recordCompression, routingFor, DETERMINISTIC_ROUTING } from '../perf/taskPerf';
 import { ResultVerifier } from '../verification/ResultVerifier';
 import { TaskInterpreter } from '../interpreter/TaskInterpreter';
 import { TaskPlanner, outlinePlan } from '../planner/TaskPlanner';
@@ -545,6 +546,7 @@ export class ExecutionOrchestrator {
         task.spec = pageReadSpec(task.instruction);
         task.plan = pageReadPlan(task.scope);
         task.fastPath = { intent: 'page_read', needsModel: task.scope.answer === 'model' };
+        if (task.scope.answer !== 'model') metricsOf(task).routing = { ...DETERMINISTIC_ROUTING };
         this.addLog(task, 'thought', 'Read-only request about the current page: planned without the model. Only this tab is read; nothing is clicked, typed, submitted or navigated.');
         this.addLog(task, 'plan', outlinePlan(task.plan.steps));
         if (task.mode !== 'autonomous') {
@@ -1111,9 +1113,15 @@ export class ExecutionOrchestrator {
    * Pausing cancels a pending request (it has no effect on pages).
    */
   private instrument(get: () => TaskRecord, inner: ModelProvider, h: RunHandle): ModelProvider {
+    // The configured model's name, read once per run (#174 routing diagnostics; model names are not private).
+    let modelName: Promise<string | undefined> | undefined;
+    const model = () => (modelName ??= (this.d.describeProvider?.() ?? Promise.resolve(undefined)).then((p) => p?.model).catch(() => undefined));
     const once = async (req: CompletionRequest, budgetRetry: boolean): Promise<CompletionResponse> => {
       const task = get();
       const m = metricsOf(task);
+      // Resolved before the call is recorded, never awaited before the request goes out.
+      const namePromise = model();
+      let name: string | undefined;
       task.stats.modelCalls++;
       m.model.calls++;
       if (budgetRetry) m.model.retries++;
@@ -1139,6 +1147,7 @@ export class ExecutionOrchestrator {
         }
       };
       const record = (ms: number, extra: Partial<TaskMetrics['recent'][number]>) => {
+        if (!m.routing || m.routing.kind === 'deterministic') m.routing = routingFor(task, name);
         m.model.totalMs += ms;
         m.model.maxMs = Math.max(m.model.maxMs, ms);
         m.model.lastMs = ms;
@@ -1147,25 +1156,43 @@ export class ExecutionOrchestrator {
         else st.inferenceMs += ms;
         m.recent = [
           ...m.recent,
-          { at: t0, purpose: purpose.label, ms, ...(last?.firstTokenMs !== undefined && { firstTokenMs: last.firstTokenMs }), ...(last?.reasoningChars && { reasoningChars: last.reasoningChars }), ...extra },
+          {
+            at: t0,
+            purpose: purpose.label,
+            ms,
+            phase,
+            ...(name && { model: name }),
+            reasoning: (budgetRetry || req.reasoning === 'off' ? 'off' : 'on') as 'off' | 'on',
+            ...(last?.firstTokenMs !== undefined && { firstTokenMs: last.firstTokenMs }),
+            ...(last?.reasoningChars && { reasoningChars: last.reasoningChars }),
+            ...extra,
+          },
         ].slice(-RECENT_CALLS);
       };
       let res;
       try {
         res = await inner.complete({ ...req, phase, signal, onProgress, ...(budgetRetry && { reasoning: 'off' as const }) });
       } catch (e) {
+        name = await namePromise;
         m.model.failures++;
         const timeout = e instanceof AgentError ? (e.details?.timeout as TimeoutDetails | undefined) : undefined;
-        record(Math.max(0, this.now() - t0), { error: e instanceof AgentError ? e.code : 'ERROR', ...(timeout && { limit: timeout.limit }) });
+        const attempts = e instanceof AgentError ? (e.details?.attempts as CompletionResponse['attempts']) : undefined;
+        const perf = perfOf(m);
+        // The final timeout is counted here unless the provider already counted it among its attempts.
+        perf.timeouts += attempts?.timeouts ?? (timeout ? 1 : 0);
+        perf.providerRetries += attempts?.retries ?? 0;
+        record(Math.max(0, this.now() - t0), { error: e instanceof AgentError ? e.code : 'ERROR', outcome: timeout ? 'timeout' : 'error', ...(timeout && { limit: timeout.limit }) });
         throw e;
       }
       const ms = Math.max(0, this.now() - t0);
+      name = await namePromise;
       const usage = res.usage;
       if (usage) {
         m.model.promptTokens += usage.inputTokens;
         m.model.completionTokens += usage.outputTokens;
       }
-      record(ms, { ...(usage && { promptTokens: usage.inputTokens, completionTokens: usage.outputTokens }), finish: res.finishReason });
+      const callPerf = recordCallPerf(m, res, ms, last?.firstTokenMs);
+      record(ms, { ...(usage && { promptTokens: usage.inputTokens, completionTokens: usage.outputTokens }), finish: res.finishReason, outcome: budgetRetry || res.attempts?.retries ? 'retry' : 'ok', ...callPerf });
       // A prompt that fills the server's allocated context was probably cut from the front: say so instead of failing silently.
       const ctx = usage ? await this.d.runtimeContext?.().catch(() => undefined) : undefined;
       if (usage && ctx && usage.inputTokens + 16 >= ctx) {
@@ -1289,6 +1316,7 @@ export class ExecutionOrchestrator {
     const budget = promptBudget({ ...(contextTokens && { contextTokens }), maxOutputTokens: 800, fixedText: `${PAGE_ANSWER_SYSTEM}\n${task.instruction}` });
     const read = task.variables.__page as PageInspection | undefined;
     const fitted = read ? fitInspection(read, budget) : undefined;
+    if (read && fitted) recordCompression(metricsOf(task), renderInspection(read).length, renderInspection(fitted.inspection).length);
     if (fitted?.omittedChars) this.addLog(task, 'info', `The page read was compressed to fit the model's ${contextTokens ?? DEFAULT_CONTEXT_TOKENS}-token context (${fitted.omittedChars.toLocaleString('en')} characters left out: ${fitted.steps.join(', ')}).`);
     const rendered = fitted ? renderInspection(fitted.inspection) : '';
     const tabs = Array.isArray(task.variables.__tabs) ? formatFastPathAnswer('tabs', task.variables.__tabs as TabInfo[]) : '';
@@ -1556,7 +1584,10 @@ export class ExecutionOrchestrator {
       // A small local context (Ollama's default is 4,096 tokens) gets a compressed read, not a cut one (#144).
       const contextTokens = await this.d.runtimeContext?.().catch(() => undefined);
       ctx.extractBudgetTokens = promptBudget({ ...(contextTokens && { contextTokens }), maxOutputTokens: 1_024, fixedText: `${READ_DECISION_OVERHEAD}${renderContext(ctx)}`, ceilingTokens: 1_700 });
-      ctx.lastExtract = lastExtract;
+      // Compressed here once so its size is measured (#174); renderContext leaves text that already fits unchanged.
+      const fit = compressText(lastExtract, ctx.extractBudgetTokens);
+      recordCompression(metricsOf(task), fit.originalChars, fit.keptChars);
+      ctx.lastExtract = fit.text;
     }
     if (task.spec?.outputs?.length) ctx.outputs = task.spec.outputs.map((key) => ({ key, done: task.variables[key] !== undefined && task.variables[key] !== null && task.variables[key] !== '' }));
     // Observing is not an "action" for budgets or stats.

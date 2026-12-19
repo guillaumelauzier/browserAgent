@@ -3,7 +3,7 @@
  * chrome.scripting.executeScript (see ContentBridge). Built as a single IIFE.
  */
 import { PageController } from '../../src/browser/content-side/PageController';
-import type { ContentRequest } from '../../src/shared/types/messages';
+import { CHAT_SETTLED_MESSAGE, type ContentRequest } from '../../src/shared/types/messages';
 
 declare global {
   interface Window {
@@ -21,7 +21,10 @@ const VERSION = chrome.runtime.getManifest().version;
     /* previous extension context is gone */
   }
 
-  const controller = new PageController(document);
+  const controller = new PageController(document, {
+    // Research chat pages (#174): a dataless nudge so the loop reads a settled reply sooner.
+    onChatSettled: () => void chrome.runtime.sendMessage(CHAT_SETTLED_MESSAGE).catch(() => undefined),
+  });
   const listener = (msg: unknown, _sender: chrome.runtime.MessageSender, sendResponse: (r: unknown) => void): boolean | undefined => {
     const req = msg as ContentRequest;
     if (!req || req.channel !== 'bia') return undefined;

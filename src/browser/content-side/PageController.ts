@@ -20,6 +20,8 @@ import { BUILD_INFO } from '../../shared/buildInfo';
 export interface PageControllerOptions {
   settleQuietMs?: number;
   settleMaxMs?: number;
+  /** Research chat pages (#174): called once when an armed reply has settled. */
+  onChatSettled?: () => void;
 }
 
 /**
@@ -38,6 +40,7 @@ export class PageController {
   private readonly unloadWaiters = new Set<() => void>();
   private readonly settleQuietMs: number;
   private readonly settleMaxMs: number;
+  private readonly onChatSettled: (() => void) | undefined;
   private chatPage: ChatPage | null = null;
 
   constructor(
@@ -51,6 +54,7 @@ export class PageController {
     this.observer = new PageStateObserver(doc);
     this.settleQuietMs = opts.settleQuietMs ?? TIMEOUTS.settle;
     this.settleMaxMs = opts.settleMaxMs ?? TIMEOUTS.settleMax;
+    this.onChatSettled = opts.onChatSettled;
     const onUnload = () => {
       this.unloading = true;
       for (const w of this.unloadWaiters) w();
@@ -109,7 +113,7 @@ export class PageController {
       case 'waitFor':
         return this.waitFor(req.condition, req.timeoutMs);
       case 'chatInspect':
-        return this.chat().inspect(req.platform);
+        return this.chat().inspect(req.platform, req.settleMs);
       case 'chatInsert':
         return this.chat().insert(req.platform, req.text);
       case 'chatSubmit':
@@ -119,7 +123,7 @@ export class PageController {
 
   /** The research-loop chat driver (Milestone 7), created on first use so it observes the page from then on. */
   private chat(): ChatPage {
-    return (this.chatPage ??= new ChatPage(this.doc));
+    return (this.chatPage ??= new ChatPage(this.doc, this.onChatSettled ? { onSettled: this.onChatSettled } : {}));
   }
 
   /** Waits for the DOM to settle, returning early if the page starts unloading. */

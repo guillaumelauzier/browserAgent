@@ -15,7 +15,8 @@ export interface ChatDriver {
    * throws INVALID_STATE when the page lands on a different conversation.
    */
   open(url: string, knownTabId?: number): Promise<number>;
-  inspect(tabId: number, platform: ChatPlatformId): Promise<ChatInspection>;
+  /** `settleMs`: the page also reports once when a reply has settled (see `CHAT_SETTLED_MESSAGE`). */
+  inspect(tabId: number, platform: ChatPlatformId, opts?: { settleMs?: number }): Promise<ChatInspection>;
   insert(tabId: number, platform: ChatPlatformId, text: string): Promise<ChatInsertResult>;
   submit(tabId: number, platform: ChatPlatformId, expected: string): Promise<ChatSubmitResult>;
   /** Brings the tab to the front for the user (Open conversation). */
@@ -82,8 +83,8 @@ export class BrowserChatDriver implements ChatDriver, NewChatOpener {
     return id;
   }
 
-  inspect(tabId: number, platform: ChatPlatformId) {
-    return this.d.content.request(tabId, { type: 'chatInspect', platform }, 10_000);
+  inspect(tabId: number, platform: ChatPlatformId, opts?: { settleMs?: number }) {
+    return this.d.content.request(tabId, { type: 'chatInspect', platform, ...(opts?.settleMs && { settleMs: opts.settleMs }) }, 10_000);
   }
 
   insert(tabId: number, platform: ChatPlatformId, text: string) {
