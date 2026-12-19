@@ -250,6 +250,8 @@ export interface AgentContext {
   notes: string[];
   /** look_at_page is offered (screenshot consent given and the model accepts images). */
   vision?: boolean;
+  /** click_text is offered: local OCR consent given (#3); no image goes to the model. */
+  ocr?: boolean;
   /** A screenshot taken for this decision only (untrusted page content). */
   screenshot?: { image: string; url: string; refs: string[]; maskedFields: number; maskedFrames: number; width?: number; height?: number };
   /** Rendered VERIFIED PROJECT MEMORY section (M9, #10); absent unless memory is enabled and has trusted records. */
@@ -266,7 +268,9 @@ export type AgentDecision =
   /** Take a set-of-marks screenshot for the next decision (Milestone 4). */
   | { kind: 'look'; reason?: string }
   /** Click a point of the attached screenshot, in its pixels (phase 4.2). Always approved by the user. */
-  | { kind: 'point'; x: number; y: number; description: string; reason?: string };
+  | { kind: 'point'; x: number; y: number; description: string; reason?: string }
+  /** Click text found on screen by local OCR (#3). A position click is always approved by the user. */
+  | { kind: 'text_click'; text: string; reason?: string };
 
 export type RecoveryDecision =
   | { kind: 'retry'; delayMs: number }

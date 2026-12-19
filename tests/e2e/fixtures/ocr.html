@@ -1,0 +1,40 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fixture: OCR canvas</title>
+<style>
+  body { font-family: sans-serif; margin: 20px; background: #fff; }
+  canvas { display: block; }
+</style></head>
+<body>
+  <h1>Synthetic checkout</h1>
+  <p id="status"></p>
+  <!-- The buttons are drawn: no DOM element is named "Pay", so only reading the pixels finds it (#3). -->
+  <canvas id="board" width="520" height="140"></canvas>
+  <script>
+    const c = document.getElementById('board');
+    const g = c.getContext('2d');
+    window.payHits = 0;
+    let pay = null;
+    function draw(fill) {
+      g.fillStyle = '#fff'; g.fillRect(0, 0, 520, 140);
+      g.font = 'bold 28px Arial, Helvetica, sans-serif';
+      g.textBaseline = 'middle';
+      g.lineWidth = 2;
+      g.fillStyle = fill; g.fillRect(30, 40, 160, 56);
+      g.strokeStyle = '#333'; g.strokeRect(30, 40, 160, 56);
+      g.fillStyle = '#111'; g.fillText('Pay', 80, 68);
+      pay = { x: 30, y: 40, w: 160, h: 56 };
+      g.strokeRect(290, 40, 200, 56);
+      g.fillText('Cancel', 330, 68);
+    }
+    draw('#fff');
+    c.addEventListener('click', (e) => {
+      const r = c.getBoundingClientRect();
+      const x = e.clientX - r.left, y = e.clientY - r.top;
+      if (x >= pay.x && x < pay.x + pay.w && y >= pay.y && y < pay.y + pay.h) {
+        window.payHits++;
+        draw('#b2f2bb');
+        document.getElementById('status').textContent = 'Synthetic payment sent';
+      }
+    });
+  </script>
+</body></html>

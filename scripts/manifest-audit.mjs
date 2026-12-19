@@ -63,7 +63,33 @@ export function auditManifest(manifest, table, readSource, docText) {
   }
   if (manifest.manifest_version !== 3) problems.push('manifest_version must be 3');
   const csp = /** @type {{ extension_pages?: string } | undefined} */ (manifest.content_security_policy)?.extension_pages ?? '';
-  if (/unsafe-eval|unsafe-inline|https?:/.test(csp)) problems.push('content_security_policy.extension_pages must not allow unsafe-eval, unsafe-inline or remote script hosts');
+  problems.push(...cspProblems(csp));
+  return problems;
+}
+
+/**
+ * The only CSP allowed for extension pages: scripts from the package only,
+ * plus `'wasm-unsafe-eval'`, which lets the bundled OCR engine (#3) compile
+ * its packaged WebAssembly. It does not allow eval() or new Function();
+ * `'unsafe-eval'`, `'unsafe-inline'`, remote hosts and any other source stay
+ * refused.
+ */
+export const ALLOWED_SCRIPT_SOURCES = ["'self'", "'wasm-unsafe-eval'"];
+
+/** @param {string} csp @returns {string[]} */
+export function cspProblems(csp) {
+  /** @type {string[]} */
+  const problems = [];
+  if (/(^|[\s'])unsafe-eval|unsafe-inline|unsafe-hashes|https?:|data:|blob:|\*/.test(csp.replace(/'wasm-unsafe-eval'/g, ''))) {
+    problems.push('content_security_policy.extension_pages must not allow unsafe-eval, unsafe-inline or remote script hosts');
+  }
+  const directives = Object.fromEntries(csp.split(';').map((d) => d.trim().split(/\s+/)).filter((d) => d[0]).map((d) => [d[0], d.slice(1)]));
+  const script = directives['script-src'];
+  if (!script) problems.push("content_security_policy.extension_pages must set script-src 'self'");
+  else {
+    if (!script.includes("'self'")) problems.push("content_security_policy.extension_pages script-src must include 'self'");
+    for (const src of script) if (!ALLOWED_SCRIPT_SOURCES.includes(src)) problems.push(`content_security_policy.extension_pages script-src ${src} is not allowed (only ${ALLOWED_SCRIPT_SOURCES.join(' ')})`);
+  }
   return problems;
 }
 

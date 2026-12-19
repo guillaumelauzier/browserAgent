@@ -216,13 +216,29 @@ export function thirdPartyNotices(components, readLicenseText) {
   return `Third-party software notices\n\nThis package bundles the following open-source components.\n\n${parts.join('\n')}`;
 }
 
-/** Reads the first LICENSE/LICENCE/COPYING file of an installed package. @param {string} root */
+/** Directory of reviewed license texts for packages that ship none (`<name with / as __>@<version>.txt`). */
+export const LICENSE_TEXT_DIR = 'scripts/license-texts';
+
+/** File name of a reviewed license text for `name@version`. @param {string} name @param {string} version */
+export const licenseTextFile = (name, version) => `${name.replace(/\//g, '__')}@${version}.txt`;
+
+/**
+ * Reads the first LICENSE/LICENCE/COPYING file (also LICENSE-MIT and the like)
+ * of an installed package. A package that ships none falls back to a reviewed
+ * text in scripts/license-texts/ for that exact name and version, so an
+ * upgrade needs a new review. @param {string} root
+ */
 export function licenseTextReader(root) {
   return (/** @type {string} */ path) => {
     const dir = join(root, path);
     if (!existsSync(dir)) return undefined;
-    const f = readdirSync(dir).sort().find((n) => /^(?:licen[cs]e|copying)(?:\.|$)/i.test(n));
-    return f ? readFileSync(join(dir, f), 'utf8') : undefined;
+    const f = readdirSync(dir).sort().find((n) => /^(?:licen[cs]e|copying)(?:[.-]|$)/i.test(n));
+    if (f) return readFileSync(join(dir, f), 'utf8');
+    const pkg = installedReader(root)(path);
+    const name = /** @type {{ name?: string } | undefined} */ (pkg)?.name ?? nameFromPath(path);
+    if (!pkg?.version) return undefined;
+    const reviewed = join(root, LICENSE_TEXT_DIR, licenseTextFile(name, pkg.version));
+    return existsSync(reviewed) ? readFileSync(reviewed, 'utf8') : undefined;
   };
 }
 

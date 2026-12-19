@@ -13,7 +13,9 @@
  *    needed for it.
  * 2. Everything else reads the screenshot, so it needs the screenshot consent
  *    already on main (`privacy.allowExternalModelScreenshots`), re-read by the
- *    caller at resolution time. Denied consent refuses.
+ *    caller at resolution time, or, when every candidate came from local OCR
+ *    (the image never left the browser), the separate local OCR consent
+ *    (`privacy.allowLocalOcr`, #3). Denied consent refuses.
  * 3. The candidates must describe the capture the frame was built from, and
  *    the frame must still be fresh against a snapshot taken now (same tab,
  *    document, URL, size, scroll, zoom, age). A stale capture refuses.
@@ -46,6 +48,12 @@ export interface VisualConsent {
   screenshots: boolean;
   /** The caller offers point targeting for this request (e.g. click_at is enabled). Each point click is still approved by the user. */
   pointFallback: boolean;
+  /**
+   * `settings.privacy.allowLocalOcr` (#3), read when resolving. It covers
+   * candidates that only a local OCR engine produced (the screenshot never
+   * left the browser); it never covers vision-model or set-of-marks candidates.
+   */
+  localOcr?: boolean;
 }
 
 export interface VisualTargetRequest {
@@ -182,8 +190,9 @@ export function resolveVisualTarget(req: VisualTargetRequest, opts: VisualTarget
   const contradictAt = req.pointIsEvidence ? 1 : 2;
   if (!req.pointIsEvidence && byName.length === 1 && enabledByName.length === 1) return { status: 'ref', ref: enabledByName[0]!.ref, element: enabledByName[0]!, basis: 'dom_text' };
 
-  // 2. Consent, read now.
-  if (!req.consent.screenshots) {
+  // 2. Consent, read now. Local OCR consent covers only candidates read on this device by OCR.
+  const ocrOnly = req.candidates.every((c) => c.source === 'ocr');
+  if (!req.consent.screenshots && !(req.consent.localOcr === true && ocrOnly)) {
     return refuse('consent_denied', byName.length > 1
       ? `${byName.length} elements on the page match, and screenshot sharing is off, so the screenshot cannot tell them apart. Ask the user which one, or ask them to turn on screenshot sharing.`
       : 'Screenshot sharing is off, so nothing read from a screenshot is used. Ask the user, or ask them to turn on screenshot sharing.');

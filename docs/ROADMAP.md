@@ -239,7 +239,8 @@ go through the DOM by ref.
   * The panel shows the last screenshot sent for a task. It is kept in
     memory only and dropped when screenshot sharing is turned off.
   * Tests: 3 unit, 5 integration, 1 end-to-end.
-* Deferred: CDP and a local OCR engine (see VISION.md §1).
+* Deferred: CDP (see VISION.md §1). The local OCR engine was delivered
+  in #3 (Tesseract.js, below).
 
 Delivered so far (#17, not yet wired into an action): `src/vision/screenshotFrame.ts`
 reads the image size from the PNG/JPEG header (`ScreenshotController` now
@@ -261,6 +262,16 @@ clicked by ref, and only a point on no element (or on a canvas, image or video)
 stays a `clickAt`. `look_at_page` now enforces #15's origin-bound screenshot
 consent and redacts the raw capture through `prepareScreenshotTransfer` before
 annotating it. See [VISION-CONTRACTS.md](VISION-CONTRACTS.md).
+
+Delivered (#3, owner decision 2026-12-19): local OCR with **Tesseract.js**,
+bundled in the package (worker, WASM core, English data; no CDN), run in an
+offscreen document, behind a separate local-only consent
+(`privacy.allowLocalOcr`, off by default). The agent's `click_text` finds text
+drawn in canvases or images on the look_at_page capture, with sensitive fields
+blacked out first; OCR candidates go through `resolveVisualTarget`. The CSP
+adds only `'wasm-unsafe-eval'`; the `offscreen` permission is justified in
+CHROME-WEB-STORE.md. See [VISION.md §9](VISION.md#9-local-ocr-with-tesseractjs-3).
+Open: calibration of OCR thresholds on real sites; languages other than English.
 
 ## Milestone 5 — Advanced workflows (in progress)
 

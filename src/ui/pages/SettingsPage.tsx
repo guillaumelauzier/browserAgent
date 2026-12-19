@@ -111,6 +111,12 @@ export function SettingsPage() {
           label="Send screenshots to the model provider"
           description="Lets the agent look at the visible part of a page when the element list is not enough. It decides when, and each screenshot is logged. Password, one-time-code and payment fields, and embedded frames the agent could not read, are blacked out first. Screenshots are not stored. Needs a model that accepts images, and access to all sites (Chrome only captures tabs then)."
         />
+        <Toggle
+          checked={settings.privacy.allowLocalOcr === true}
+          onChange={(v) => void updateSettings({ privacy: { allowLocalOcr: v } })}
+          label="Read text on screenshots on this device (local OCR)"
+          description="Lets the agent find text drawn in images or canvases (no element to click) with the OCR engine bundled in the extension. The screenshot is read on this device only: it is never sent to the model provider or anywhere else, and is not stored. Separate from sending screenshots. Sensitive fields are blacked out first; every click on a position still asks you. Needs access to all sites."
+        />
         <div className="muted small">Passwords, cookies and session tokens are never read or stored. Typed text is not written to the audit log.</div>
       </Card>
 

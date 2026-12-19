@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { auditManifest, declared, inspectPackage } from '../../scripts/manifest-audit.mjs';
+import { auditManifest, cspProblems, declared, inspectPackage } from '../../scripts/manifest-audit.mjs';
 
 const root = resolve(import.meta.dirname, '../..');
 const read = (f: string) => {
@@ -49,6 +49,17 @@ describe('manifest permission justification', () => {
     expect(problems).toContain('content_security_policy.extension_pages must not allow unsafe-eval, unsafe-inline or remote script hosts');
     const removed = auditManifest({ ...manifest, permissions: (manifest.permissions as string[]).filter((p) => p !== 'tabs') }, table, read, doc);
     expect(removed).toEqual(['permissions: "tabs" is justified but no longer declared; remove the stale entry']);
+  });
+
+  it("allows exactly 'self' and 'wasm-unsafe-eval' in script-src (local OCR WebAssembly, #3)", () => {
+    expect(cspProblems("script-src 'self' 'wasm-unsafe-eval'; object-src 'self'")).toEqual([]);
+    expect(cspProblems("script-src 'self'; object-src 'self'")).toEqual([]);
+    for (const bad of ["'unsafe-eval'", "'unsafe-inline'", "'unsafe-hashes'", 'https://cdn.example.test', 'data:', 'blob:', '*', "'sha256-AAAA'"]) {
+      expect(cspProblems(`script-src 'self' 'wasm-unsafe-eval' ${bad}; object-src 'self'`).length, bad).toBeGreaterThan(0);
+    }
+    expect(cspProblems("object-src 'self'")).toContain("content_security_policy.extension_pages must set script-src 'self'");
+    expect(cspProblems("script-src 'wasm-unsafe-eval'")).toContain("content_security_policy.extension_pages script-src must include 'self'");
+    expect(manifest.content_security_policy).toEqual({ extension_pages: "script-src 'self' 'wasm-unsafe-eval'; object-src 'self'" });
   });
 
   it('keys content scripts by their sorted match patterns', () => {

@@ -60,6 +60,37 @@ function fail(r: ActionResult, what: string): never {
   throw new AgentError((r.error?.code as AgentError['code']) ?? 'INTERNAL', `${what}: ${r.error?.message ?? 'failed'}`, r.error?.retryable ?? false);
 }
 
+/** One viewport capture between two snapshots of the same view (#3 OCR reuses the look_at_page capture). */
+export interface ViewportCapture {
+  /** The snapshot taken right after the capture. */
+  snapshot: PageSnapshot;
+  /** Raw (unmasked) PNG data URL: never leaves the browser as is. */
+  dataUrl: string;
+  capturedAt: number;
+}
+
+async function viewportSnapshot(executeAction: PageVisualizerDeps['executeAction'], tabId: number | undefined): Promise<PageSnapshot> {
+  const r = await executeAction({ type: 'snapshot', viewportOnly: true, maxElements: 300, ...(tabId !== undefined && { tabId }) });
+  if (!r.success) fail(r, 'Could not read the page');
+  return r.result as PageSnapshot;
+}
+
+/**
+ * snapshot → capture → snapshot. Undefined when the page changed between the
+ * two snapshots (navigation, scrolling, a field moving): masks and
+ * coordinates planned from the snapshot could then be in the wrong place.
+ */
+export async function captureViewport(executeAction: PageVisualizerDeps['executeAction'], tabId: number | undefined, now: () => number = Date.now): Promise<ViewportCapture | undefined> {
+  const before = await viewportSnapshot(executeAction, tabId);
+  const capturedAt = now();
+  const shot = await executeAction({ type: 'screenshot', format: 'png', ...(tabId !== undefined && { tabId }) });
+  if (!shot.success) fail(shot, 'Could not take a screenshot');
+  const after = await viewportSnapshot(executeAction, tabId);
+  const dataUrl = (shot.result as { dataUrl?: string } | undefined)?.dataUrl;
+  if (!dataUrl) throw new AgentError('INTERNAL', 'The screenshot was empty.');
+  return sameView(before, after) ? { snapshot: after, dataUrl, capturedAt } : undefined;
+}
+
 /**
  * Takes a set-of-marks screenshot of the working tab's viewport:
  * snapshot → capture → snapshot again. If the page changed between the two
@@ -69,23 +100,12 @@ function fail(r: ActionResult, what: string): never {
 export class PageVisualizer {
   constructor(private readonly d: PageVisualizerDeps) {}
 
-  private async snapshot(tabId: number | undefined): Promise<PageSnapshot> {
-    const r = await this.d.executeAction({ type: 'snapshot', viewportOnly: true, maxElements: 300, ...(tabId !== undefined && { tabId }) });
-    if (!r.success) fail(r, 'Could not read the page');
-    return r.result as PageSnapshot;
-  }
-
   async look(tabId?: number): Promise<PageLook> {
     let reason = 'The page kept changing while the screenshot was taken.';
     for (let i = 0; i < MAX_TRIES; i++) {
-      const before = await this.snapshot(tabId);
-      const capturedAt = (this.d.now ?? Date.now)();
-      const shot = await this.d.executeAction({ type: 'screenshot', format: 'png', ...(tabId !== undefined && { tabId }) });
-      if (!shot.success) fail(shot, 'Could not take a screenshot');
-      const after = await this.snapshot(tabId);
-      const dataUrl = (shot.result as { dataUrl?: string } | undefined)?.dataUrl;
-      if (!dataUrl) throw new AgentError('INTERNAL', 'The screenshot was empty.');
-      if (!sameView(before, after)) continue;
+      const cap = await captureViewport(this.d.executeAction, tabId, this.d.now);
+      if (!cap) continue;
+      const { snapshot: after, dataUrl, capturedAt } = cap;
       let image = dataUrl;
       if (this.d.transfer) {
         const size = readImageSize(dataUrl);

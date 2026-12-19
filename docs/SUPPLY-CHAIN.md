@@ -26,6 +26,18 @@ Licenses are classified as permissive (MIT, ISC, BSD, Apache-2.0, BlueOak-1.0.0,
 
 Production dependencies (bundled into the extension): `react`, `react-dom`, `scheduler`, all MIT.
 
+### Local OCR dependencies (#3, 2026-12-19)
+Owner decision: local OCR engine = Tesseract.js. Added with exact pins: `tesseract.js@7.0.0` (Apache-2.0) and `@tesseract.js-data/eng@1.0.0` (package MIT; model data Apache-2.0). After the change `check:sbom` reports 141 packages (17 production, 124 development; 15 direct), license classes permissive 129, weak copyleft 12, strong copyleft 0, unknown 0; licenses MIT 89, Apache-2.0 32, MPL-2.0 12, BSD-2-Clause 3, BSD-3-Clause 2, ISC 2, BlueOak-1.0.0 1; gate passed. `npm audit`: 0 vulnerabilities.
+
+| Package | License | Purpose / what ships |
+|---|---|---|
+| `tesseract.js` 7.0.0 | Apache-2.0 | Main-thread API, bundled into the offscreen document; `dist/worker.min.js` (+ its `.LICENSE.txt`, which credits the buffer, ieee754, regenerator-runtime and zlib.js code inside it) copied to `ocr/` |
+| `tesseract.js-core` 7.0.0 | Apache-2.0 | Tesseract compiled to WebAssembly; only `tesseract-core-simd-lstm.wasm.js` is copied to `ocr/` |
+| `@tesseract.js-data/eng` 1.0.0 | MIT (package); data Apache-2.0 | `4.0.0_best_int/eng.traineddata.gz` (tesseract-ocr/tessdata_best, integer) copied to `ocr/`. The package ships no license file: a reviewed text for this exact version is in `scripts/license-texts/` |
+| `bmp-js`, `idb-keyval`, `is-url`, `node-fetch` (+ `whatwg-url`, `tr46` 0.0.3, `webidl-conversions`), `regenerator-runtime`, `wasm-feature-detect`, `zlibjs`, `opencollective-postinstall` | MIT / ISC / BSD | Transitive production dependencies of tesseract.js. `node-fetch` and `idb-keyval` are Node/cache paths not used by the extension (`cacheMethod: 'none'`). `tr46@0.0.3` ships no license file: reviewed text in `scripts/license-texts/` |
+
+Notices: `scripts/sbom.mjs` now also reads `LICENSE-MIT`-style files and, for a package that ships no license file, a reviewed text named `<name>@<version>.txt` in `scripts/license-texts/` (an upgrade needs a new review). Install scripts: `tesseract.js` has a `postinstall` (`opencollective-postinstall || true`, prints a funding message); it does not fetch or build anything. Open for release review: the WASM core statically links Tesseract's own dependencies (Leptonica, libpng, zlib, etc.); their individual notices are not yet listed in `THIRD_PARTY_NOTICES.txt` beyond the tesseract.js-core Apache-2.0 license.
+
 Needs review, accepted: `lightningcss` and its platform binaries (MPL-2.0, 12 packages) are development-only CSS tooling pulled in by Vite. MPL-2.0 is file-level copyleft; it applies to modified MPL files, and none are modified or shipped in `dist/`. Re-review if lightningcss output or code is ever redistributed.
 
 ## Attribution and NOTICE

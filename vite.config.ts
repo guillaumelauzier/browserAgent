@@ -46,11 +46,39 @@ function noticesPlugin(): Plugin {
   };
 }
 
+/**
+ * Copies the local OCR engine (#3) into the package under ocr/: the
+ * Tesseract.js worker script, one WASM core (SIMD + LSTM; Chrome 116+ always
+ * has WebAssembly SIMD) and the English language data (tessdata_best int,
+ * from @tesseract.js-data/eng). Nothing is fetched at runtime: the offscreen
+ * document points Tesseract.js at these files (src/vision/ocrRunner.ts). The
+ * worker's sourceMappingURL comment is dropped (the store package has no maps).
+ */
+function ocrAssetsPlugin(): Plugin {
+  const files: { from: string; to: string; strip?: boolean }[] = [
+    { from: 'node_modules/tesseract.js/dist/worker.min.js', to: 'ocr/worker.min.js', strip: true },
+    // License comments of the code bundled into worker.min.js (buffer, ieee754, regenerator-runtime, zlib.js).
+    { from: 'node_modules/tesseract.js/dist/worker.min.js.LICENSE.txt', to: 'ocr/worker.min.js.LICENSE.txt' },
+    { from: 'node_modules/tesseract.js-core/tesseract-core-simd-lstm.wasm.js', to: 'ocr/tesseract-core-simd-lstm.wasm.js', strip: true },
+    { from: 'node_modules/@tesseract.js-data/eng/4.0.0_best_int/eng.traineddata.gz', to: 'ocr/eng.traineddata.gz' },
+  ];
+  return {
+    name: 'bia-ocr-assets',
+    generateBundle() {
+      for (const f of files) {
+        const buf = readFileSync(resolve(root, f.from));
+        const source = f.strip ? buf.toString('utf8').replace(/\n?\/\/[#@]\s*sourceMappingURL=\S*\s*$/, '\n') : buf;
+        this.emitFile({ type: 'asset', fileName: f.to, source });
+      }
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => ({
   root: resolve(root, 'extension'),
   publicDir: resolve(root, 'extension/public'),
   base: '/',
-  plugins: [react(), manifestPlugin(mode), noticesPlugin()],
+  plugins: [react(), manifestPlugin(mode), noticesPlugin(), ocrAssetsPlugin()],
   resolve: { alias: { '@': resolve(root, 'src') } },
   build: {
     outDir: outDirFor(mode),
@@ -62,6 +90,7 @@ export default defineConfig(({ mode }) => ({
     rollupOptions: {
       input: {
         sidepanel: resolve(root, 'extension/sidepanel/index.html'),
+        offscreen: resolve(root, 'extension/offscreen/ocr.html'),
         background: resolve(root, 'extension/background/index.ts'),
       },
       output: {

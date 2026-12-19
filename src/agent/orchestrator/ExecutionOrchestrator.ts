@@ -20,6 +20,7 @@ import type { PageLook } from '../../vision/PageVisualizer';
 import { imageToViewport, insideAny } from '../../vision/points';
 import { transferConsent } from '../../vision/screenshotBoundary';
 import { resolveVisualTarget, type VisualResolution } from '../../vision/visualTarget';
+import type { OcrLocation } from '../../vision/OcrLocator';
 import { checkEndpoint } from '../../security/credentials';
 import type { TaskRepository } from './TaskRepository';
 import type { TaskMemoryPort } from '../context/taskMemory';
@@ -46,6 +47,12 @@ export interface OrchestratorDeps {
   look?: (tabId?: number) => Promise<PageLook>;
   /** Whether the configured model accepts images. */
   visionCapable?: () => Promise<boolean>;
+  /**
+   * Local OCR (#3): finds text on the working tab's screen with the bundled
+   * engine; the image never leaves the browser. Absent: click_text is never
+   * offered. Used only while `privacy.allowLocalOcr` is on (checked here).
+   */
+  locateText?: (tabId: number | undefined, text: string, signal: AbortSignal) => Promise<OcrLocation>;
   /** Called with each screenshot actually shown to the model, so the panel can show it (kept in memory only). */
   onLook?: (taskId: string, look: PageLook) => void;
   /** Other work holding the browser (a workflow run, M5), as a message; undefined when free. */
@@ -557,6 +564,8 @@ export class ExecutionOrchestrator {
     let actionsSinceReject = 0;
     // Vision is offered only with screenshot consent given for this provider's origin (#15) and a model that accepts images.
     const vision = !!this.d.look && (await this.screenshotConsent(settings)).ok && (await this.d.visionCapable?.().catch(() => false)) === true;
+    // click_text is offered only with local OCR consent (#3), re-read before each OCR run and resolution.
+    const ocr = kind === 'act' && !!this.d.locateText && settings.privacy.allowLocalOcr === true;
     let looks = 0;
     let pendingLook: PageLook | undefined;
     // The look attached to the current decision: click_at points refer to it.
@@ -573,6 +582,7 @@ export class ExecutionOrchestrator {
       const elements = ctx.page?.elements;
       lookup = elements ? (ref) => elements.find((e) => e.ref === ref) : undefined;
       if (vision) ctx.vision = looks < MAX_LOOKS_PER_STEP;
+      if (ocr) ctx.ocr = true;
       shownLook = undefined;
       if (pendingLook) {
         // The image leaves the browser with this decision: consent revoked (or moved to another provider) since the capture wins.
@@ -607,6 +617,18 @@ export class ExecutionOrchestrator {
           continue;
         }
         if (conv.action.type === 'click') this.addLog(task, 'thought', `Point click on "${decision.description}" resolved to page element ${conv.via}; clicking it by ref.`, key);
+        decision = { kind: 'action', action: conv.action, ...(decision.reason && { reason: decision.reason }) };
+      }
+
+      if (decision.kind === 'text_click') {
+        const conv = kind === 'act' ? await this.resolveText(task, key, decision, rt.h.abort.signal) : { refused: 'click_text is only for act steps.' };
+        this.checkSignals(task, rt.h);
+        if ('refused' in conv) {
+          notes.push(conv.refused);
+          this.addLog(task, 'thought', `Text click refused: ${conv.refused}`, key);
+          continue;
+        }
+        if (conv.action.type === 'click') this.addLog(task, 'thought', `Text "${clip(decision.text, 80)}" resolved to page element ${conv.via}; clicking it by ref.`, key);
         decision = { kind: 'action', action: conv.action, ...(decision.reason && { reason: decision.reason }) };
       }
 
@@ -802,6 +824,45 @@ export class ExecutionOrchestrator {
       pointIsEvidence: true,
     });
     if (r.status === 'refused') return { refused: r.message };
+    if (r.status === 'ref') return { action: { type: 'click', target: { ref: r.ref } }, via: `${r.ref}${r.element.name ? ` ("${r.element.name}")` : ''}` };
+    return { action: r.action };
+  }
+
+  /**
+   * A click_text decision (#3): local OCR reads the working tab's screen on
+   * this device, and its candidates go through the DOM-first visual resolver
+   * against a snapshot taken now. Local OCR consent is read before the OCR
+   * run and again at resolution. OCR text is untrusted: it is used to find
+   * the target only and is not echoed to the model or the log.
+   */
+  private async resolveText(task: TaskRecord, key: string, d: Extract<AgentDecision, { kind: 'text_click' }>, signal: AbortSignal): Promise<{ action: BrowserAction; via?: string } | { refused: string }> {
+    const consent = async () => (await this.d.getSettings()).privacy.allowLocalOcr === true;
+    if (!this.d.locateText || !(await consent())) return { refused: 'Local OCR is off (Settings → Privacy), so click_text cannot read the screen. Use refs, or ask the user.' };
+    let loc: OcrLocation;
+    try {
+      loc = await this.d.locateText(task.tabId, d.text, signal);
+    } catch (e) {
+      return { refused: `Local OCR could not read the page: ${e instanceof Error ? e.message : String(e)}` };
+    }
+    this.addLog(task, 'info', `Local OCR (${loc.engine.name} ${loc.engine.version}, on this device; the screenshot was not sent anywhere): ${loc.tokens} text item(s) read, ${loc.candidates.length} match(es) for the requested text${loc.redacted ? `; ${loc.redacted} sensitive area(s) blacked out first` : ''}.`, key);
+    const snap = await this.d.executeAction({ type: 'snapshot', viewportOnly: true, maxElements: 300, ...(task.tabId !== undefined && { tabId: task.tabId }) });
+    if (!snap.success) return { refused: `The page could not be read to check the text position: ${snap.error?.message ?? 'failed'}` };
+    const r: VisualResolution = resolveVisualTarget({
+      query: d.text,
+      candidates: loc.candidates,
+      capture: loc.capture,
+      frame: loc.frame,
+      snapshot: snap.result as PageSnapshot,
+      tabId: task.tabId ?? -1,
+      // Screenshot sharing is not involved: nothing left the browser. Only local OCR consent counts.
+      consent: { screenshots: false, localOcr: await consent(), pointFallback: true },
+      now: this.now(),
+    });
+    if (r.status === 'refused') {
+      // The resolver may quote what OCR read; the model gets the reason without page text.
+      const message = r.reason === 'low_confidence' ? 'The text was not read clearly enough to click it safely. Ask the user.' : r.reason === 'no_match' ? `"${clip(d.text, 80)}" was not found on the visible part of the page.` : r.message;
+      return { refused: message };
+    }
     if (r.status === 'ref') return { action: { type: 'click', target: { ref: r.ref } }, via: `${r.ref}${r.element.name ? ` ("${r.element.name}")` : ''}` };
     return { action: r.action };
   }

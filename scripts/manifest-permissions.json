@@ -38,6 +38,14 @@
         { "file": "extension/background/index.ts", "pattern": "chrome.alarms?.create('bia-research-loop'" },
         { "file": "src/research/deadlineAlarms.ts", "pattern": "d.alarms!.create(name" }
       ]
+    },
+    "offscreen": {
+      "feature": "Hosts the bundled local OCR engine (Tesseract.js worker and WebAssembly, which a service worker cannot run) in an offscreen document, created only when the user turned on local OCR and the agent asks to find text on screen; closed when idle. Screenshots read there never leave the device.",
+      "evidence": [
+        { "file": "src/vision/OffscreenOcrEngine.ts", "pattern": "chrome.offscreen.createDocument" },
+        { "file": "src/vision/OffscreenOcrEngine.ts", "pattern": "chrome.offscreen.Reason.WORKERS" },
+        { "file": "extension/offscreen/ocr.ts", "pattern": "createTesseractRunner" }
+      ]
     }
   },
   "optional_permissions": {

@@ -24,7 +24,8 @@ export interface OcrWord { text: string; box: BoundingBox; confidence: number }
  */
 export interface OcrProvider {
   readonly engine: OcrEngineInfo;
-  recognize(shot: Screenshot, capture: CaptureIdentity): Promise<unknown>;
+  /** `signal` cancels a running recognition (local engines stop their worker). */
+  recognize(shot: Screenshot, capture: CaptureIdentity, signal?: AbortSignal): Promise<unknown>;
 }
 
 export interface VisualElement {

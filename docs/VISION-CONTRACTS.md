@@ -19,7 +19,7 @@ Before #16, `src/vision/types.ts` declared `OcrWord { text, box, confidence }` w
 
 `OcrProvider` now declares its `engine` and returns `unknown`, so every result passes `validateOcrResult` before use. `OcrWord` is deprecated.
 
-Limitations: no OCR engine is bundled or wired to the agent; thresholds are defaults, not calibrated against a real engine; coordinates still need the #17 freshness and scaling checks before any click (enforced by `resolveVisualTarget` below).
+Limitations: thresholds are defaults, not calibrated against a real engine on real sites; coordinates still need the #17 freshness and scaling checks before any click (enforced by `resolveVisualTarget` below). The bundled engine (Tesseract.js, #3) is described under "Local OCR engine" below.
 
 ## DOM-first visual target resolution (#3)
 
@@ -30,7 +30,7 @@ Source: [visualTarget.ts](../src/vision/visualTarget.ts). Tests: [vision-visual-
 | Step | Rule | Refusal (`reason` → error code) |
 |---|---|---|
 | 1. DOM by name | A single visible, enabled, non-sensitive element whose accessible name (or text, when unnamed) equals the query is used by ref (`basis: 'dom_text'`). No screenshot is read, so no screenshot consent is needed. | — |
-| 2. Consent | Anything else reads the screenshot and needs `consent.screenshots` (the caller passes `settings.privacy.allowExternalModelScreenshots`, read at resolution time). A tie between DOM elements is not broken by a screenshot without consent. | `consent_denied` → `CONSENT_REQUIRED` |
+| 2. Consent | Anything else reads the screenshot and needs `consent.screenshots` (the caller passes `settings.privacy.allowExternalModelScreenshots`, read at resolution time), or `consent.localOcr` (`privacy.allowLocalOcr`, #3) when **every** candidate has `source: 'ocr'` from a local engine. Local OCR consent never covers `vision` or `dom` candidates. A tie between DOM elements is not broken by a screenshot without consent. | `consent_denied` → `CONSENT_REQUIRED` |
 | 3. Capture and freshness | The candidates' `CaptureIdentity` must be the frame's capture (tab, URL, document, image size, capture time). The frame must pass `checkFreshness` against a viewport snapshot taken now (document, URL, size, scroll, zoom, age ≤ 15 s). | `capture_mismatch` / `stale_capture` → `STALE_REF` (retryable after a new screenshot) |
 | 4. Selection | `selectVisualTarget`: nothing, low confidence (< 0.8) and near ties elsewhere on screen refuse. | `no_match`, `low_confidence` → `TARGET_NOT_FOUND`; `ambiguous` → `AMBIGUOUS_TARGET` |
 | 5. Masks | The target centre is mapped through the frame's single scale factor to viewport CSS px. A centre within 4 px of a sensitive field or an unread frame (the areas screenshots black out) refuses; a snapshot without its `sensitive` list refuses. | `masked` → `POLICY_BLOCKED` |
@@ -48,7 +48,22 @@ Source: [visualTarget.ts](../src/vision/visualTarget.ts). Tests: [vision-visual-
 3. `consent.screenshots` is the #15 origin-bound consent (`transferConsent`), read when the point is resolved.
 4. A `ref` result becomes an ordinary `click` by ref (policy, approval and verification as for any click; logged as "resolved to page element …"). A `point` result is the `clickAt`, still approved by the user with a preview. A refusal is logged as "Point click refused" and its message goes to the model.
 
-Limitations: the name match is exact after normalisation, with no fuzzy matching. The 15 s freshness limit includes the model's decision time, so a slow model's `click_at` is refused as too old (retryable after a new `look_at_page`). The devicePixelRatio is not re-read for the zoom check: a resize or scroll is caught, but a zoom change with the same CSS viewport size is not caught here. It is caught downstream by the `clickAt` `expect` and the content-side hit test. A separate local-only OCR consent does not exist yet.
+Limitations: the name match is exact after normalisation, with no fuzzy matching. The 15 s freshness limit includes the model's decision time, so a slow model's `click_at` is refused as too old (retryable after a new `look_at_page`). The devicePixelRatio is not re-read for the zoom check: a resize or scroll is caught, but a zoom change with the same CSS viewport size is not caught here. It is caught downstream by the `clickAt` `expect` and the content-side hit test.
+
+## Local OCR engine (#3)
+
+Owner decision 2026-12-19: Tesseract.js, bundled, offline. Design and flow: [VISION.md §9](VISION.md#9-local-ocr-with-tesseractjs-3).
+
+| Module | Contract |
+|---|---|
+| [ocrProtocol.ts](../src/vision/ocrProtocol.ts) | `RawOcrPage` (words and lines: text, image-pixel `bbox` x0/y0/x1/y1, confidence 0..100) and the `bia-ocr` messages between the service worker and the offscreen document. `pageToRaw` flattens a Tesseract `Page` (blocks → paragraphs → lines → words), skipping malformed items. |
+| [localOcr.ts](../src/vision/localOcr.ts) | `rawToOcrResult(raw, capture, completedAt)` → an unvalidated `bia.ocr/1` result: boxes ÷ image size, confidence ÷ 100, text through `sanitizeUntrusted` and clipped to 200 chars, at most 2,000 tokens (all lines, then the most confident words). Callers validate with `validateOcrResult(…, LOCAL_VALIDATION_LIMITS)`. `localOcrCandidates(result, query)` = `ocrCandidates` with a line that contains a matching word dropped (same place twice); a non-local engine gives none. `tokenViewportRect` / `viewportTokens` give boxes in viewport CSS px (`image px ÷ frame.scale`). `TESSERACT_ENGINE` = `{ name: 'tesseract.js', version: '7.0.0', local: true }` (a test pins it to package.json). |
+| [ocrRunner.ts](../src/vision/ocrRunner.ts) | `createTesseractRunner(paths)`: English, `OEM.LSTM_ONLY`, PSM 11 (sparse text), `cacheMethod: 'none'`, created on first use, one job at a time; `terminate()` stops it and unblocks the queue. `extensionOcrPaths` / `assertPackagedPaths`: every engine path must be a `chrome-extension://` file of the package. |
+| [OffscreenOcrEngine.ts](../src/vision/OffscreenOcrEngine.ts) | `OcrProvider` for the service worker: creates the offscreen document lazily (`chrome.offscreen`, reason `WORKERS`), bounds input (PNG/JPEG data URL, ≤ 16 MB, ≤ 4096² px), times out at 20 s (`TIMEOUT`, retryable) and honours an `AbortSignal`; both send `cancel`, which terminates the engine. Closes the document after 60 s idle. |
+| [offscreenOcrHandler.ts](../src/vision/offscreenOcrHandler.ts) | Offscreen side: answers only `bia-ocr` messages from this extension, data-URL images only; ignores the side panel ↔ background traffic also broadcast to it. |
+| [OcrLocator.ts](../src/vision/OcrLocator.ts) | `locate(tabId, query, signal)`: `captureViewport` (the look_at_page capture), domain policy and manual-only check, local redaction of sensitive fields and unread frames, OCR, validation, candidates. Returns `{ capture, frame, candidates, engine, tokens, redacted }`; no image or OCR text is kept. |
+
+`OcrProvider.recognize` gained an optional `signal`. `VisualConsent.localOcr` is new (step 2 above). The agent's `click_text` tool (`text_click` decision) is offered in act steps only when `allowLocalOcr` is on and an engine is wired; see VISION.md §9 for the orchestrator flow.
 
 ## Screenshot consent and redaction boundary (#15)
 
