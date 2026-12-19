@@ -1,0 +1,19 @@
+{
+  "description": "Synthetic instructions (#174, PERF-11): several clauses, conditions, loops, outcomes that take several steps, reads of other pages, and research (spec §3 rule 3).",
+  "cases": [
+    {"id": "cpx-01", "instruction": "On this page, type \"Synthetic Person\" into Name and \"synthetic.person@example.test\" into Email, then click Submit.", "expected": {"complexity": "complex", "taskClass": "multi_step"}},
+    {"id": "cpx-02", "instruction": "Search this shop for \"synthetic widget\", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.", "expected": {"complexity": "complex", "taskClass": "multi_step"}},
+    {"id": "cpx-03", "instruction": "Open the partner page and the profile page, then come back.", "expected": {"complexity": "complex", "taskClass": "multi_step"}},
+    {"id": "cpx-04", "instruction": "If the cookie banner is shown, dismiss it.", "expected": {"complexity": "complex", "taskClass": "multi_step"}},
+    {"id": "cpx-06", "instruction": "Buy the cheapest synthetic widget in stock.", "expected": {"complexity": "complex", "taskClass": "multi_step"}},
+    {"id": "cpx-07", "instruction": "Book a table for two at the synthetic bistro for Friday.", "expected": {"complexity": "complex", "taskClass": "multi_step"}},
+    {"id": "cpx-08", "instruction": "Sign up for the newsletter with synthetic.person@example.test", "expected": {"complexity": "complex", "taskClass": "multi_step"}},
+    {"id": "cpx-09", "instruction": "Compare the prices of Synthetic Widget A and Synthetic Widget B across three shops.", "expected": {"complexity": "complex", "taskClass": "research"}},
+    {"id": "cpx-10", "instruction": "Research the main alternatives to the synthetic product and list their sources.", "expected": {"complexity": "complex", "taskClass": "research"}},
+    {"id": "cpx-12", "instruction": "What is the price on the pricing page?", "expected": {"complexity": "complex", "taskClass": "multi_step"}},
+    {"id": "cpx-13", "instruction": "Click Save and close the dialog", "expected": {"complexity": "complex", "taskClass": "multi_step"}},
+    {"id": "cpx-14", "instruction": "Open https://docs.example.test/ and click Getting started", "expected": {"complexity": "complex", "taskClass": "multi_step"}},
+    {"id": "cpx-15", "instruction": "Fill in the contact form with my synthetic details and submit it.", "expected": {"complexity": "complex", "taskClass": "multi_step"}},
+    {"id": "cpx-16", "instruction": "Keep clicking Next until the last page is reached.", "expected": {"complexity": "complex", "taskClass": "multi_step"}}
+  ]
+}

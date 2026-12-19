@@ -409,6 +409,8 @@ export interface TaskRecord {
    * model, the plan or page content.
    */
   scope?: TaskScope;
+  /** Cost class decided by rules after the scope (#174, PERF-11): data only, it does not change routing or authorization. */
+  complexity?: import('./complexity').TaskComplexity;
   /** Build that created the task (#144); a task from another build is re-planned before it continues. */
   build?: string;
   /** Verified facts the answer is based on (#144). */

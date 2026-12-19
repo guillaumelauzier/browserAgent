@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { TaskMetrics, TaskStage } from '../../../agent/types';
+import { routingRationaleText, type TaskComplexity } from '../../../agent/complexity';
 
 const secs = (ms: number) => (ms < 10_000 ? `${(ms / 1000).toFixed(1)} s` : `${Math.round(ms / 1000)} s`);
 
@@ -40,6 +41,15 @@ export function TaskMetricsLine({ metrics: m }: { metrics: TaskMetrics }) {
   return (
     <div className="muted small" data-testid="task-metrics">
       {parts.join(' · ')}
+    </div>
+  );
+}
+
+/** The task's cost class and why (#174, PERF-11): names and a fixed sentence, no content. */
+export function TaskComplexityLine({ complexity }: { complexity: TaskComplexity }) {
+  return (
+    <div className="muted small" data-testid="task-complexity" data-complexity={complexity.complexity} data-task-class={complexity.taskClass}>
+      Routing: {routingRationaleText(complexity)}
     </div>
   );
 }

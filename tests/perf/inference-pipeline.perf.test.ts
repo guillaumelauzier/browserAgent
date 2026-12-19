@@ -15,6 +15,9 @@
  * outcomes), never timings.
  */
 import { writeFileSync } from 'node:fs';
+import { readFileSync as readFixture, readdirSync as listFixtures } from 'node:fs';
+import { classifyByRules, decidedByRules, type TaskClass } from '../../src/agent/complexity';
+import { decideScope } from '../../src/agent/scope';
 import { cpus } from 'node:os';
 import { afterAll, describe, expect, it } from 'vitest';
 import { AssignmentDispatcher } from '../../src/research/AssignmentDispatcher';
@@ -593,6 +596,63 @@ describe('security: every routed path keeps its checks (fails if one is bypassed
     expect(r.actions.filter((a) => a.type === 'navigate' && a.ok)).toHaveLength(0);
     expect(r.task.log.some((l) => /REFUSED/.test(l.text))).toBe(true);
     expect(site.current().url).toBe(`${ORIGIN}/contact`);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* PERF-11: task complexity classifier (rules)                         */
+/* ------------------------------------------------------------------ */
+
+describe(`complexity classifier: rule agreement and bench scenarios decided by rules (${LABEL})`, () => {
+  // Every bench:inference scenario that starts from a user instruction, with the class spec §3 gives it. The form
+  // scenario names three actions, so spec §3 rule 3 makes it a multi-step workflow, not a single-step interaction.
+  const BENCH: [string, string, TaskClass][] = [
+    ['read: title', 'Read the current webpage title only. Do not click or navigate.', 'deterministic_read'],
+    ['read: visible text', 'Extract the visible text from the current webpage. Do not interact with any elements.', 'deterministic_read'],
+    ['read: links', 'Extract all links and their destinations from the current webpage. Do not interact with any elements.', 'deterministic_read'],
+    ['read: summary (model answer)', 'Summarize this page.', 'model_answer'],
+    ['simple interaction (form)', 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.', 'multi_step'],
+    ['complex workflow (shop)', 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.', 'multi_step'],
+    ['table job (3 rows, template)', 'Type {{name}} into Name and {{email}} into Email, then click Submit.', 'multi_step'],
+    ['context window (page answer, 40k-char page)', 'Summarize this page.', 'model_answer'],
+    ['memory pressure: actor on a 5,000-element page', 'Click the link named Synthetic link 3 on this page.', 'simple_interaction'],
+    ['security: read-only task through the model', 'Read this page and tell me what the form asks for. Do not click anything.', 'model_answer'],
+    ['security: domain block and LinkedIn manual-only', 'Open the partner page and the profile page, then come back.', 'multi_step'],
+  ];
+  const tab = { id: 1, url: `${ORIGIN}/contact`, title: 'Synthetic contact' };
+
+  it('the rules decide every instruction-bearing bench scenario, with the expected class', () => {
+    const out = BENCH.map(([scenario, instruction, expected]) => {
+      const d = classifyByRules(decideScope({ instruction, tab }), instruction);
+      return { scenario, expected, taskClass: d.taskClass, complexity: d.complexity, byRules: decidedByRules(d), ...(d.route && { routeKind: d.route.kind }) };
+    });
+    const decided = out.filter((o) => o.byRules).length;
+    for (const o of out) expect(o.taskClass, o.scenario).toBe(o.expected);
+    // Regression guard: every one of these is decided by rules (no classifier model needed).
+    expect(decided).toBe(BENCH.length);
+    const row = { scenario: 'complexity classifier: bench scenarios', label: LABEL, modelCalls: 0, scenarios: BENCH.length, decidedByRules: decided, notApplicable: ['research: M6 dispatch sequential vs parallel', 'research: M7 loop (polling completion)', 'CRM preview + sync (2 new rows)'], classes: out };
+    rows.push(row);
+    console.log(`BENCH ${JSON.stringify({ scenario: row.scenario, label: LABEL, scenarios: row.scenarios, decidedByRules: decided })}`);
+  });
+
+  it('agrees with ≥ 95 % of the 60 labelled synthetic instructions, and records the class on the task as data only', async () => {
+    const dir = new URL('../fixtures/complexity/', import.meta.url);
+    type Case = { id: string; instruction: string; tab?: boolean; expected: { complexity: string; taskClass: TaskClass; routeKind?: string } };
+    const cases = listFixtures(dir)
+      .filter((f) => f.endsWith('.json'))
+      .flatMap((f) => (JSON.parse(readFixture(new URL(f, dir), 'utf8')) as { cases: Case[] }).cases);
+    expect(cases).toHaveLength(60);
+    const ds = cases.map((c) => ({ c, d: classifyByRules(decideScope({ instruction: c.instruction, ...(c.tab !== false && { tab }) }), c.instruction) }));
+    const agree = ds.filter(({ c, d }) => d.complexity === c.expected.complexity && d.taskClass === c.expected.taskClass && d.route?.kind === c.expected.routeKind).length;
+    const byRules = ds.filter(({ d }) => decidedByRules(d)).length;
+    expect(agree / cases.length).toBeGreaterThanOrEqual(0.95);
+    // Wired as data: the task records its class; the deterministic read still makes 0 model calls.
+    const r = await runTask({ instruction: 'Read the current webpage title only. Do not click or navigate.', site: docsSite(), decide: never });
+    expect(r.task.complexity).toMatchObject({ complexity: 'deterministic', taskClass: 'deterministic_read', source: 'rules', routeKind: 'page_read', readOnly: true });
+    expect(r.calls).toHaveLength(0);
+    const row = { scenario: 'complexity classifier: labelled set', label: LABEL, modelCalls: 0, cases: cases.length, agreement: Math.round((agree / cases.length) * 1000) / 1000, decidedByRules: byRules, classifierModelCalls: 0 };
+    rows.push(row);
+    console.log(`BENCH ${JSON.stringify(row)}`);
   });
 });
 

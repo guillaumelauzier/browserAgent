@@ -63,6 +63,9 @@ function normalise(text: string): string {
     .replace(/\btabs\s+(?:are|i have|that are)\s+(?:currently\s+|now\s+)?open\b/gi, 'tabs are listed');
 }
 
+/** The words with explicit prohibitions removed ("do not click or navigate"), as `decideScope` reads them (#174, PERF-11). */
+export const withoutProhibitions = (instruction: string): string => normalise(instruction);
+
 /** Whether the words ask for a change or a navigation. */
 export function asksForChange(instruction: string): boolean {
   const t = normalise(instruction);
