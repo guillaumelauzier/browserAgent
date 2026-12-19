@@ -36,3 +36,4 @@ Dependency-free Node scripts under `scripts/` run in the CI `checks` job after t
 
 `check:docs` never fetches external links; it lists their hosts as information. Its Mermaid check is structural (diagram type, balanced quotes and brackets), not a full parser.
 | `npm run check:sbom` | `scripts/sbom.mjs` | Installed tree differs from `package-lock.json`, unknown or strong-copyleft licenses, packages without registry source or `sha512` integrity (#52) |
+| `npm run check:manifest -- --dist dist` | `scripts/manifest-audit.mjs` | A manifest permission, host permission or content script without a justification and live source evidence in `scripts/manifest-permissions.json` or a mention in `docs/CHROME-WEB-STORE.md`; disallowed package files (source maps, `.env`, tests, sources, keys); E2E or drifted packaged manifest (#60) |

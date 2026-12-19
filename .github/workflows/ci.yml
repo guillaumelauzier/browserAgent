@@ -30,6 +30,8 @@ jobs:
         run: npm run check:docs
       - name: Dependency inventory and license gate
         run: npm run check:sbom
+      - name: Manifest permission justification and package contents
+        run: npm run check:manifest -- --dist dist
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 25
