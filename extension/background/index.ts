@@ -255,6 +255,8 @@ const loopRepo = new IndexedDbLoopRepository(getDb);
 /** Expanded orchestration project registry (#28): local IndexedDB only (#44). */
 const registryStore = new IndexedDbRegistryStore(getDb);
 /** Coordinator rollover (#31): shared by the engine (dispatch freeze) and session tabs (coordinator tab held). */
+/** Versioned master prompts (#30): one library for the engine's briefings and the side-panel editor. */
+const promptLibrary = new PromptLibrary(new IndexedDbPromptStore(getDb));
 const rolloverManager = new RolloverManager({ intents: new IndexedDbRolloverStore(getDb), registry: registryStore, now: () => Date.now() });
 let loopTimer: ReturnType<typeof setTimeout> | undefined;
 let stopKeepAlive: (() => void) | undefined;
@@ -300,7 +302,7 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
     drive: new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] }),
     sheets,
     rollover: rolloverManager,
-    prompts: new PromptLibrary(new IndexedDbPromptStore(getDb)),
+    prompts: promptLibrary,
     // One holder for this extension: the fencing token, persisted with each assignment, is what survives worker restarts.
     holder: 'research-loop-engine',
   },
@@ -411,7 +413,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets }, memory: { store: memoryStore } }).then(sendResponse);
   return true;
 });
 

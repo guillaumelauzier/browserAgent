@@ -2,12 +2,28 @@ import { assertConfirmed, previewDraft, type PreviewResult } from '../research/o
 import { RegistryError, migrateLegacyLoopProject, type RegistryProject } from '../research/orchestration/registry';
 import type { RegistryStore } from '../research/orchestration/RegistryStore';
 import type { LoopRepository } from '../research/loop/LoopRepository';
+import {
+  DEFAULT_MASTER_TEMPLATE,
+  MAX_TEMPLATE_CHARS,
+  PromptLibraryError,
+  parsePromptScope,
+  placeholderList,
+  projectScope,
+  promptPins,
+  scopeView,
+  validateTemplate,
+  type PromptLibrary,
+  type PromptLibraryView,
+  type PromptScope,
+} from '../research/orchestration/promptLibrary';
 import type { UiRequest, UiResponseMap } from '../shared/types/messages';
 
 /** Project registry (#28) and its editor (#29). Local-only data; nothing here leaves the extension. */
 export interface OrchestrationDeps {
   registry: RegistryStore;
   loops: Pick<LoopRepository, 'getProject'>;
+  /** Master prompt library (#30). Absent: prompt requests are refused. */
+  prompts?: PromptLibrary;
   now?: () => number;
 }
 
@@ -37,6 +53,59 @@ export async function routeOrchestration(req: OrchRequest, d: OrchestrationDeps)
       const existing = await d.registry.get(p.id);
       return existing ?? d.registry.save(p, null);
     }
+    case 'orchPromptList':
+    case 'orchPromptValidate':
+    case 'orchPromptCreate':
+    case 'orchPromptActivate':
+    case 'orchPromptRollback':
+      return routePrompts(req, d, now);
+  }
+}
+
+type PromptRequest = Extract<OrchRequest, { type: `orchPrompt${string}` }>;
+
+/** Master prompt library (#30): every edit is a new immutable version; activation and rollback only move the active pointer. */
+async function routePrompts(req: PromptRequest, d: OrchestrationDeps, now: number): Promise<UiResponseMap[PromptRequest['type']]> {
+  const lib = d.prompts;
+  if (!lib) throw new PromptLibraryError('The master prompt library is not available.');
+  const scopeOf = async (raw: unknown): Promise<PromptScope> => {
+    const scope = parsePromptScope(raw, (await d.registry.list()).map((p) => p.id));
+    if (!scope) throw new PromptLibraryError('Unknown master prompt scope: use "global" or a stored project.');
+    return scope;
+  };
+  switch (req.type) {
+    case 'orchPromptList': {
+      const projects = await d.registry.list();
+      if (req.projectId !== undefined && !projects.some((p) => p.id === req.projectId)) throw new RegistryError('No such project.', 'not_found');
+      const global = await scopeView(lib, 'global');
+      const project = req.projectId === undefined ? undefined : await scopeView(lib, projectScope(req.projectId));
+      const ids = new Set([...global.versions, ...(project?.versions ?? [])].map((v) => v.id));
+      const view: PromptLibraryView = { global, ...(project && { project }), pins: promptPins(projects, ids), placeholders: placeholderList(), defaultTemplate: DEFAULT_MASTER_TEMPLATE };
+      return view;
+    }
+    case 'orchPromptValidate':
+      return typeof req.template === 'string' ? validateTemplate(req.template) : ['The master prompt must be text.'];
+    case 'orchPromptCreate': {
+      const scope = await scopeOf(req.scope);
+      if (typeof req.template !== 'string') return { ok: false, problems: ['The master prompt must be text.'] };
+      // validateTemplate also checks the length; this bound keeps the work small for oversized input.
+      if (req.template.length > MAX_TEMPLATE_CHARS * 2) return { ok: false, problems: [`The master prompt is longer than ${MAX_TEMPLATE_CHARS} characters.`] };
+      const problems = validateTemplate(req.template);
+      if (problems.length) return { ok: false, problems };
+      const note = typeof req.note === 'string' ? req.note : undefined;
+      return { ok: true, version: await lib.createVersion(scope, req.template, now, note) };
+    }
+    case 'orchPromptActivate': {
+      const scope = await scopeOf(req.scope);
+      if (typeof req.versionId !== 'string') throw new PromptLibraryError('Choose a version to activate.');
+      const [versions, current] = await Promise.all([lib.history(scope), lib.activation(scope)]);
+      const target = versions.find((v) => v.id === req.versionId);
+      const active = versions.find((v) => v.id === current?.activeVersionId);
+      // Re-activating an older version is a rollback; the history records it as such.
+      return lib.activate(scope, req.versionId, now, target && active && target.version < active.version ? 'rollback' : 'activate');
+    }
+    case 'orchPromptRollback':
+      return lib.rollback(await scopeOf(req.scope), now);
   }
 }
 
