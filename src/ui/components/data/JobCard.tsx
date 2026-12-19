@@ -58,9 +58,17 @@ function ManualForm({ job, onError }: { job: JobRecord; onError: (m: string) => 
       <div className="pending-title">Row {m.row}: enter the values</div>
       <div className="small">
         {m.reason === 'linkedin'
-          ? 'LinkedIn profiles are never read automatically. The profile is open in the tab: look at it and type what you need.'
+          ? 'LinkedIn is manual-only: the extension does not open, read or script LinkedIn pages. Open the profile yourself with the link below, look at it and type what you need.'
           : 'The page is open in the tab. Look at it and type the values.'}
       </div>
+      {m.reason === 'linkedin' && m.url && (
+        // A plain link the user clicks: the extension never opens, focuses or scripts this tab.
+        <div className="small">
+          <a href={m.url} target="_blank" rel="noopener noreferrer" data-testid="manual-profile-link">
+            Open the LinkedIn page yourself
+          </a>
+        </div>
+      )}
       {m.openError && <div className="result-error small">Could not open the page: {m.openError}</div>}
       <div className="small muted">
         {m.inputs.map((i) => (
