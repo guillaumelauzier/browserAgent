@@ -204,7 +204,7 @@ function evaluate(c: IcpCriterion, subject: IcpSubject): IcpEvidence {
   const { min, max } = c.match.range;
   const ok = (min === undefined || n >= min) && (max === undefined || n <= max);
   const rule = `${min ?? 0}–${max ?? '∞'}`;
-  return ok ? { ...base, result: 'matched', rule: `size in ${rule}` } : { ...base, result: 'not_matched' };
+  return ok ? { ...base, result: 'matched', rule: `in ${rule}` } : { ...base, result: 'not_matched' };
 }
 
 /** Segments one contact against a validated taxonomy. Deterministic; no model involved. */

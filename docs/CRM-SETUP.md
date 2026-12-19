@@ -319,4 +319,3 @@ See [CRM.md](CRM.md#known-limitations). The ones you will notice most:
 - ICP segments are edited as JSON.
 - A panel reopened during a sync follows it again, but if a run ends while the panel is closed, open the CRM tab to see the result.
 - Rows sorted or moved between preview and write are reported as conflicts, not followed.
-- The "Connect Google in the Data tab first" hint under **Spreadsheet link** predates the wizard. **Set up Google** on the CRM tab, or the Data tab's **Connect Google**, both work.

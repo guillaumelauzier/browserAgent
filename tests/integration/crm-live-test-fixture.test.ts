@@ -154,7 +154,7 @@ describe('live Sheets test runbook rehearsal (fake worksheet; not live certifica
     expect(done.results.map((r) => r.result)).toEqual(Array(8).fill('verified'));
 
     const src = `manual entry ${DAY}`;
-    expect(rowValues(sheet, 2)).toMatchObject({ 'Business email': 'ada@example.com', 'Business phone': '+1 212 555 0101', 'ICP tags': 'Data leaders', 'ICP rationale': 'Data leaders (100%) — matched role contains "head of data", company size size in 50–1000', Source: src, 'Last verified': DAY, 'Review status': 'Reviewed: contact info recorded' });
+    expect(rowValues(sheet, 2)).toMatchObject({ 'Business email': 'ada@example.com', 'Business phone': '+1 212 555 0101', 'ICP tags': 'Data leaders', 'ICP rationale': 'Data leaders (100%) — matched role contains "head of data", company size in 50–1000', Source: src, 'Last verified': DAY, 'Review status': 'Reviewed: contact info recorded' });
     expect(rowValues(sheet, 3)).toMatchObject({ 'Business email': 'ben@example.org', Source: src, 'Last verified': DAY, 'Review status': 'Reviewed: contact info recorded' });
     expect(rowValues(sheet, 4)).toEqual({ 'CRM ID': 'C-0003', LinkedIn: 'https://www.linkedin.com/in/bia-synthetic-cleo-0003', Name: 'Cleo Example', Company: 'Example Foods', Role: 'Buyer', Industry: 'Food', 'Company size': '11-50 employees', 'Last verified': DAY, 'Review status': 'Reviewed: no contact info available' });
     expect(rowValues(sheet, 5)).toMatchObject({ 'ICP rationale': 'Climate investors: unknown — matched industry contains "private equity" — missing investment focus', 'Last verified': DAY, 'Review status': 'Profile unavailable (confirmed)' });

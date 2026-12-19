@@ -207,7 +207,7 @@ Validation checks, on Ada before the real save:
 
 | Row | Formatting line | Changes listed (`key: "before" → "after"`) |
 |---|---|---|
-| 2 | none | `email: "—" → "ada@example.com"`, `phone: "—" → "+1 212 555 0101"`, `source: "—" → "manual entry <D>"`, `reviewStatus: "—" → "Reviewed: contact info recorded"`, `lastVerified: "—" → "<D>"`, `icpTags: "—" → "Data leaders"`, `icpRationale: "—" → "Data leaders (100%) — matched role contains "head of data", company size size in 50–1000"` |
+| 2 | none | `email: "—" → "ada@example.com"`, `phone: "—" → "+1 212 555 0101"`, `source: "—" → "manual entry <D>"`, `reviewStatus: "—" → "Reviewed: contact info recorded"`, `lastVerified: "—" → "<D>"`, `icpTags: "—" → "Data leaders"`, `icpRationale: "—" → "Data leaders (100%) — matched role contains "head of data", company size in 50–1000"` |
 | 3 | none | `email: "ben@example.org" → "ben.new@example.org"` **with "replace existing value"**, `source`, `reviewStatus: … "Reviewed: contact info recorded"`, `lastVerified` |
 | 4 | `email grey, phone grey, website grey` | `reviewStatus: "—" → "Reviewed: no contact info available"`, `lastVerified` |
 | 5 | `profileUrl red, reviewStatus red` | `reviewStatus: "—" → "Profile unavailable (confirmed)"`, `lastVerified`, `icpRationale: "—" → "Climate investors: unknown — matched industry contains "private equity" — missing investment focus"` |
@@ -216,7 +216,7 @@ Validation checks, on Ada before the real save:
 | 8 | none | `website: "Gus Example site" → "https://example.org/gus-studio"` marked **(formula)** **with "replace existing value"**, `source`, `reviewStatus`, `lastVerified` |
 | 9 | none | `location: "—" → "=1+2 RAW check"`, `email: "—" → "hal@example.com"`, `source`, `reviewStatus`, `lastVerified`, `icpTags: "—" → "Climate investors"`, `icpRationale: "—" → "Climate investors (100%) — matched industry contains "venture capital", investment focus contains "energy""` |
 
-No "New row" block and no "contact(s) not written" line. The spreadsheet's version history still shows no edit by the extension: a preview only reads. (The doubled word in "company size size in 50–1000" is how the code words it today; it is cosmetic.)
+No "New row" block and no "contact(s) not written" line. The spreadsheet's version history still shows no edit by the extension: a preview only reads.
 
 - **Record:** "preview matched the table: yes/no" and any difference, quoting only synthetic values.
 
@@ -236,7 +236,7 @@ Check in Google Sheets. To read a colour, select the cell, open **Fill color →
 
 | Row | Expected values (only the cells that change) | Expected fill |
 |---|---|---|
-| 2 | G2 `ada@example.com`; H2 `+1 212 555 0101` (text, not a formula and not a number); M2 `Data leaders`; N2 `Data leaders (100%) — matched role contains "head of data", company size size in 50–1000`; O2 `manual entry <D>`; P2 `<D>`; Q2 `Reviewed: contact info recorded` | none |
+| 2 | G2 `ada@example.com`; H2 `+1 212 555 0101` (text, not a formula and not a number); M2 `Data leaders`; N2 `Data leaders (100%) — matched role contains "head of data", company size in 50–1000`; O2 `manual entry <D>`; P2 `<D>`; Q2 `Reviewed: contact info recorded` | none |
 | 3 | G3 **still** `ben@example.org` (replacement not approved); O3 `manual entry <D>`; P3 `<D>`; Q3 `Reviewed: contact info recorded` | none |
 | 4 | G4, H4 and I4 stay empty; P4 `<D>`; Q4 `Reviewed: no contact info available`; O4 stays empty (nothing was captured) | **G4, H4, I4 grey `#E0E0E0`** |
 | 5 | N5 `Climate investors: unknown — matched industry contains "private equity" — missing investment focus`; M5 stays empty; P5 `<D>`; Q5 `Profile unavailable (confirmed)` | **B5 and Q5 red `#F4CCCC`** |
