@@ -75,8 +75,12 @@ export class MemoryStore {
     return parsed.ok && !isExpired(parsed.record, this.now()) ? parsed.record : undefined;
   }
 
-  revise(projectId: string, id: string, patch: MemoryRevision): Promise<MemoryRecord> {
-    return this.update(projectId, id, (r, now) => reviseRecord(r, patch, now));
+  /** Changes content; with `expectedRevision`, refuses (`conflict`) when the record changed since the caller read it. */
+  revise(projectId: string, id: string, patch: MemoryRevision, expectedRevision?: number): Promise<MemoryRecord> {
+    return this.update(projectId, id, (r, now) => {
+      if (expectedRevision !== undefined && r.revision !== expectedRevision) throw new MemoryError('conflict', `record is at revision ${r.revision}, the edit was made on revision ${expectedRevision}`);
+      return reviseRecord(r, patch, now);
+    });
   }
 
   /** Marks the record verified with evidence gathered for `expectedRevision`. */
