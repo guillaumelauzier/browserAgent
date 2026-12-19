@@ -136,6 +136,47 @@ describe('ContentBridge', () => {
     expect(err.details?.pattern).toBe('https://a.test/*');
   });
 
+  it('addresses frames: injects into and messages the frame, and names it in errors', async () => {
+    const seen: [string, number][] = [];
+    let injected = false;
+    const api: ChromeForBridge = {
+      sendMessage: async (_t, msg, o) => {
+        seen.push([(msg as { type: string }).type, o.frameId]);
+        if (!injected) throw new Error('Receiving end does not exist.');
+        return { ok: true, data: { url: 'https://pay.test/', title: '', readyState: 'complete', documentId: 'p' } };
+      },
+      executeScript: async (_t, _f, frameId) => {
+        seen.push(['inject', frameId]);
+        injected = true;
+      },
+      getTabUrl: async () => 'https://a.test/',
+    };
+    await new ContentBridge(api).request(1, { type: 'pageInfo' }, 500, { frameId: 5, urlHint: 'https://pay.test/' });
+    expect(seen).toEqual([
+      ['ping', 5],
+      ['inject', 5],
+      ['ping', 5],
+      ['pageInfo', 5],
+    ]);
+
+    const denied = bridge({
+      executeScript: async () => {
+        throw new Error('Cannot access contents of url "https://pay.test/". Extension manifest must request permission to access this host.');
+      },
+    });
+    await expect(denied.ensureInjected(1, { frameId: 5, urlHint: 'https://pay.test/x' })).rejects.toMatchObject({
+      code: 'PERMISSION_REQUIRED',
+      message: 'Access to pay.test (an embedded frame) has not been granted.',
+      details: { pattern: 'https://pay.test/*', frameId: 5 },
+    });
+    const gone = bridge({
+      executeScript: async () => {
+        throw new Error('No frame with id 5 in tab 1.');
+      },
+    });
+    await expect(gone.ensureInjected(1, { frameId: 5 })).rejects.toMatchObject({ code: 'STALE_REF' });
+  });
+
   it('refuses restricted pages without attempting injection', async () => {
     let attempted = false;
     const b = bridge({ getTabUrl: async () => 'chrome://settings/', executeScript: async () => void (attempted = true) });

@@ -14,12 +14,13 @@
  * task; the user can raise the limit and resume, or stop.
  */
 import type { BrowserAction } from '../../shared/types/actions';
+import { domainMatches } from '../../shared/util/url';
 import type { TabInfo } from '../../shared/types/results';
 import type { AgentLimits } from '../../shared/types/settings';
 import { TERMINAL_STATUSES, type TaskRecord } from '../types';
 
 export interface GuardRefusal {
-  code: 'TAB_NOT_OWNED' | 'BUDGET_EXCEEDED';
+  code: 'TAB_NOT_OWNED' | 'BUDGET_EXCEEDED' | 'POLICY_BLOCKED';
   message: string;
 }
 
@@ -50,6 +51,34 @@ export function checkTabAccess(task: Pick<TaskRecord, 'ownedTabs' | 'tabId' | 'o
   return {
     code: 'TAB_NOT_OWNED',
     message: `Tab ${target} does not belong to this task, so the action was not performed. This task may only use tab(s) ${owned.join(', ') || '(none)'} and tabs it opens.`,
+  };
+}
+
+function hostOf(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A workflow's allowedDomains (M5), on top of the global domain rules: the
+ * task may only open addresses on those hosts, and may only act while its
+ * page is on one of them (a page can redirect elsewhere). Listing, closing
+ * and switching its own tabs stay allowed.
+ */
+export function checkAllowedDomains(task: Pick<TaskRecord, 'allowedDomains' | 'currentUrl'>, action: BrowserAction): GuardRefusal | undefined {
+  const domains = task.allowedDomains;
+  if (!domains?.length) return undefined;
+  if (action.type === 'listTabs' || action.type === 'closeTab' || action.type === 'switchTab') return undefined;
+  const url = action.type === 'navigate' || action.type === 'openTab' ? action.url : task.currentUrl;
+  const host = hostOf(url);
+  if (host && domains.some((d) => domainMatches(host, d))) return undefined;
+  return {
+    code: 'POLICY_BLOCKED',
+    message: `${action.type === 'navigate' || action.type === 'openTab' ? `"${url}" is` : `The current page (${url ?? 'unknown'}) is`} outside this workflow's allowed sites (${domains.join(', ')}), so the action was not performed.`,
   };
 }
 

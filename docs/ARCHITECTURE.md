@@ -1,6 +1,6 @@
 # Architecture — Browser Intelligence Agent
 
-Status: M0–M3 and M6 implementations exist; historical test evidence is recorded in ROADMAP.md and MILESTONE-6-REPORT.md. M4/M5 remain interface-only. See AUDIT.md for current verification status.
+Status: M0–M4 and M6 implementations exist; historical test evidence is recorded in ROADMAP.md and MILESTONE-6-REPORT.md. M5 is in progress: the workflow engine exists, the panel UI does not yet ([WORKFLOWS.md](WORKFLOWS.md)); M4 OCR and CDP are deferred. See AUDIT.md for current verification status.
 This document is the source of truth for module boundaries. If code and this
 document disagree, fix one of them in the same change.
 
@@ -119,6 +119,7 @@ src/
     screenshots/ScreenshotController.ts
     verification/BrowserActionVerifier.ts
     content-bridge/ContentBridge.ts   (background → content RPC + injection)
+    frames/FrameReader.ts, frameRefs.ts  (M4.3: read embedded frames, f<id>:e<n> refs)
     BrowserController.ts              (facade: executeAction)
   security/
     policy/SecurityPolicy.ts          (risk classification, domain rules)
@@ -129,8 +130,8 @@ src/
     indexeddb/db.ts                   (tiny promise wrapper, no deps)
     settings/SettingsStore.ts         (chrome.storage.local)
   agent/             interpreter, planner, selector, context, tools, verifier, recovery, orchestrator, providers
-  vision/      (M4)  interfaces: VisionProvider, OcrProvider
-  workflows/   (M5)  interfaces: WorkflowDefinition, WorkflowEngine
+  vision/      (M4)  marks (set-of-marks planning), annotate (OffscreenCanvas), PageVisualizer (masked capture), points + PointProbe (click_at preview and pixel verification), LookStore (M4.4: last screenshot shown to the model, memory only); OcrProvider interface
+  workflows/   (M5)  schema (validation), WorkflowDefinitionRepository (versions), checkpoints + WorkflowRunRepository (intent/outcome ledger), inputs (input checks, templates), WorkflowRunner (engine)
   integrations/google-sheets   GoogleAuth (token strategies), SheetsClient, GoogleSheetTable
   integrations/google-drive    DriveClient (drive.file: account, app-property search, folder, multipart upload)
   integrations/table           TableSource abstraction, CSV, A1 notation, header detection, local tables
@@ -222,7 +223,10 @@ named "Delete account"), so the pipeline first calls `content.resolve(target)`
   `{ ok: true, data } | { ok: false, error }`.
 * Background → side panel: events over the `"bia-events"` port
   (`timeline`, `approval-requested`, `approval-resolved`, `status`).
-* Background → content: `chrome.tabs.sendMessage(tabId, ContentRequest, { frameId: 0 })`.
+* Background → content: `chrome.tabs.sendMessage(tabId, ContentRequest, { frameId })`.
+  Frame 0 is the top document. Embedded frames (M4 phase 4.3) are reached
+  by their frame id, which `FrameReader` ties to the `<iframe>` element with
+  a token handshake ([VISION.md](VISION.md) §5).
 
 All messages are discriminated unions in `src/shared/types/messages.ts`.
 
@@ -380,7 +384,7 @@ permissions, requested when the user clicks "Connect Google".
 | Google web client ID | `chrome.storage.local` | Public identifier, not a secret |
 | Research sessions (M6) | `chrome.storage.local` `research.sessions` | API keys in a separate `research.apiKeys` entry, never returned to the UI |
 | Research projects, runs, assignments, responses, artifacts (M6) | IndexedDB `research*` stores (DB v3) | Child stores indexed by `projectId`; deleting a project deletes everything under it |
-| Workflows (M5) | IndexedDB `workflows` | |
+| Workflows (M5) | IndexedDB `workflows` (definitions, `id@version`); runs and step checkpoints in `checkpoints` (`run:<id>`, `<id>:<seq>`) | Published versions are immutable; checkpoints are append-only |
 
 Resume rule: a step whose last checkpoint is `started` but not `completed` is
 **uncertain**. Idempotent steps (read, navigate, snapshot) may be re-run;
@@ -399,7 +403,7 @@ target state or user confirmation before re-running.
 | Host permission needed per origin for scripting | Agent cannot touch unvisited sites silently | `optional_host_permissions`; user grants per-origin (or all sites) from the panel; requires a user gesture |
 | `activeTab` grant is revoked on cross-origin navigation | Can't rely on it for multi-site tasks | Use granted host permissions |
 | `captureVisibleTab` only captures the visible viewport of a window's active tab, is rate-limited (~2/s) and needs `<all_urls>` or `activeTab`: a per-site host grant is **not** enough (verified) | Screenshots fail with only per-site access | "All sites" requests `<all_urls>`; otherwise the user clicks the toolbar icon (activeTab). Clear `PERMISSION_REQUIRED` error; captures are serialised and throttled |
-| Cross-origin iframes need separate injection (`allFrames`, per-origin permission) | Embedded widgets invisible to DOM layer | M1: main frame only, reported in snapshot; M4: frame-aware targeting / vision fallback |
+| Cross-origin iframes need separate injection (`allFrames`, per-origin permission) | Embedded widgets invisible to DOM layer | M4.3: frames whose site is granted are read, with `f<id>:e<n>` refs; others are listed with the reason, offered for access in the panel, and masked in screenshots |
 | Closed shadow roots are inaccessible | Some components opaque | Open shadow roots traversed; vision fallback for closed |
 | Google Sheets UI is a canvas | DOM automation of the Sheets UI is unreliable | Use the Sheets REST API via `chrome.identity` OAuth (M3), not the UI |
 | `chrome.identity.getAuthToken` works only in Chrome with a registered OAuth client tied to the extension ID | Dev setup friction | Document a stable `key` for the dev build; fall back to `launchWebAuthFlow` |
@@ -458,4 +462,4 @@ flowchart LR
  F --> D
 ```
 
-This is the governing recovery model, not a claim that every path has been verified. Research recovery marks interrupted sends uncertain; agent recovery pauses tasks. Pending approvals are volatile and must not become implicit consent. Future workflows must reuse these boundaries. See [AI architecture](AI-ARCHITECTURE.md), [research architecture](RESEARCH-ARCHITECTURE.md), [security](SECURITY.md) and [ADRs](ARCHITECTURE-DECISIONS.md).
+This is the governing recovery model, not a claim that every path has been verified. Research recovery marks interrupted sends uncertain; agent recovery pauses tasks. Pending approvals are volatile and must not become implicit consent. Workflow runs (M5) reuse these boundaries: an interrupted non-idempotent step becomes uncertain and waits for a person. See [AI architecture](AI-ARCHITECTURE.md), [research architecture](RESEARCH-ARCHITECTURE.md), [security](SECURITY.md) and [ADRs](ARCHITECTURE-DECISIONS.md).

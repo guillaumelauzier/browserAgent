@@ -1,4 +1,4 @@
-import type { BrowserAction } from '../../shared/types/actions';
+import type { BrowserAction, ClickAtAction } from '../../shared/types/actions';
 import { AgentError, type ActionResult, type PageSnapshot, type TabInfo } from '../../shared/types/results';
 import type { Settings } from '../../shared/types/settings';
 import { createLogger } from '../../shared/logging/logger';
@@ -14,9 +14,11 @@ import { requestText } from '../llm';
 import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, sanitizeUntrusted } from '../context/ContextManager';
 import { isIdempotent } from '../tools/browserTools';
 import { startKeepAlive } from './keepAlive';
+import type { PageLook } from '../../vision/PageVisualizer';
+import { imageToViewport, insideAny } from '../../vision/points';
 import type { TaskRepository } from './TaskRepository';
-import { checkRunBudget, checkTabAccess, recordTabResult, tabHolder, visibleTabs } from './taskGuards';
-import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentLogEntry, type ModelProvider, type Plan, type PlanStep, type TaskRecord, type TaskSpec } from '../types';
+import { checkAllowedDomains, checkRunBudget, checkTabAccess, recordTabResult, tabHolder, visibleTabs } from './taskGuards';
+import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PlanStep, type TaskRecord, type TaskSpec } from '../types';
 
 const log = createLogger('orchestrator');
 
@@ -30,6 +32,14 @@ export interface OrchestratorDeps {
   cancelApprovals: () => void;
   emit: (task: TaskRecord) => void;
   keepAlive?: () => () => void;
+  /** Set-of-marks screenshot of the working tab (Milestone 4). Absent: vision is never offered. */
+  look?: (tabId?: number) => Promise<PageLook>;
+  /** Whether the configured model accepts images. */
+  visionCapable?: () => Promise<boolean>;
+  /** Called with each screenshot actually shown to the model, so the panel can show it (kept in memory only). */
+  onLook?: (taskId: string, look: PageLook) => void;
+  /** Other work holding the browser (a workflow run, M5), as a message; undefined when free. */
+  browserBusy?: () => string | undefined;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
 }
@@ -51,6 +61,8 @@ interface RunHandle {
 }
 
 const MAX_LOOP_ITEMS = 500;
+/** Screenshots per plan step: looking again and again is costly and rarely helps. */
+const MAX_LOOKS_PER_STEP = 3;
 
 /**
  * Runs tasks: interpret → plan → (approval) → walk the plan, deciding one
@@ -85,6 +97,8 @@ export class ExecutionOrchestrator {
     }
     await this.d.getProvider(); // throws PROVIDER_NOT_CONFIGURED early
     if (this.handles.size) throw new AgentError('INVALID_STATE', 'Another task is running. Pause or stop it first.');
+    const busy = this.d.browserBusy?.();
+    if (busy) throw new AgentError('INVALID_STATE', busy);
     if (input.tabId !== undefined) await this.assertTabFree(input.tabId);
     const t = this.now();
     const task: TaskRecord = {
@@ -142,11 +156,24 @@ export class ExecutionOrchestrator {
   }
 
   /** Starts a task whose spec and plan were prepared (and approved) beforehand, with row values as variables. */
-  async startPrepared(input: { instruction: string; spec: TaskSpec; plan: Plan; variables: Record<string, unknown>; tabId?: number; jobId: string; rowLabel: string }): Promise<TaskRecord> {
+  async startPrepared(input: {
+    instruction: string;
+    spec: TaskSpec;
+    plan: Plan;
+    variables: Record<string, unknown>;
+    tabId?: number;
+    jobId?: string;
+    workflowRunId?: string;
+    allowedDomains?: string[];
+    rowLabel: string;
+  }): Promise<TaskRecord> {
     const settings = await this.d.getSettings();
     if (!settings.privacy.allowExternalModelText) throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy).');
     await this.d.getProvider();
     if (this.handles.size) throw new AgentError('INVALID_STATE', 'Another task is running. Pause or stop it first.');
+    // A workflow run starts its own steps' tasks; anything else waits for it.
+    const busy = input.workflowRunId ? undefined : this.d.browserBusy?.();
+    if (busy) throw new AgentError('INVALID_STATE', busy);
     if (input.tabId !== undefined) await this.assertTabFree(input.tabId);
     const t = this.now();
     const task: TaskRecord = {
@@ -159,13 +186,15 @@ export class ExecutionOrchestrator {
       variables: { ...input.variables },
       completed: [],
       // The row values are not logged here: history lines are shown to the model outside the untrusted block.
-      log: [{ at: t, kind: 'info', text: `${input.rowLabel}: started with the job's approved plan.` }],
+      log: [{ at: t, kind: 'info', text: input.workflowRunId ? `${input.rowLabel}: started by a workflow run.` : `${input.rowLabel}: started with the job's approved plan.` }],
       stats: { actions: 0, verified: 0, unverified: 0, failed: 0, modelCalls: 0 },
       createdAt: t,
       updatedAt: t,
-      jobId: input.jobId,
       rowLabel: input.rowLabel,
     };
+    if (input.jobId) task.jobId = input.jobId;
+    if (input.workflowRunId) task.workflowRunId = input.workflowRunId;
+    if (input.allowedDomains?.length) task.allowedDomains = [...input.allowedDomains];
     if (input.tabId !== undefined) {
       task.tabId = input.tabId;
       task.ownedTabs = [input.tabId];
@@ -499,6 +528,12 @@ export class ExecutionOrchestrator {
     let consecutiveFailures = 0;
     let rejectedDone = false;
     let actionsSinceReject = 0;
+    // Vision is offered only with screenshot consent and a model that accepts images.
+    const vision = !!this.d.look && settings.privacy.allowExternalModelScreenshots && (await this.d.visionCapable?.().catch(() => false)) === true;
+    let looks = 0;
+    let pendingLook: PageLook | undefined;
+    // The look attached to the current decision: click_at points refer to it.
+    let shownLook: PageLook | undefined;
 
     for (;;) {
       this.checkSignals(task, rt.h);
@@ -508,10 +543,60 @@ export class ExecutionOrchestrator {
       await this.checkBudgets(task, rt.h, key, settings);
 
       const ctx = await this.buildContext(task, description, kind, notes.slice(-4), lastExtract);
-      const decision = await rt.selector.decide(ctx, rt.h.abort.signal, rt.onCall);
+      if (vision) ctx.vision = looks < MAX_LOOKS_PER_STEP;
+      shownLook = undefined;
+      if (pendingLook) {
+        if (ctx.page && ctx.page.url === pendingLook.url) {
+          ctx.screenshot = { image: pendingLook.image, url: pendingLook.url, refs: pendingLook.refs, maskedFields: pendingLook.maskedFields, maskedFrames: pendingLook.maskedFrames, width: pendingLook.width, height: pendingLook.height };
+          shownLook = pendingLook;
+          try {
+            this.d.onLook?.(task.id, pendingLook);
+          } catch {
+            // display only
+          }
+        } else {
+          const note = 'The page changed after look_at_page, so its screenshot was not shown.';
+          notes.push(note);
+          ctx.notes = [...ctx.notes, note]; // this decision needs to know why there is no image
+        }
+        pendingLook = undefined; // one decision only
+      }
+      let decision = await rt.selector.decide(ctx, rt.h.abort.signal, rt.onCall);
       this.checkSignals(task, rt.h);
 
+      if (decision.kind === 'point') {
+        const conv = kind === 'act' ? pointToAction(decision, shownLook) : { refused: 'click_at is only for act steps.' };
+        if ('refused' in conv) {
+          notes.push(conv.refused);
+          this.addLog(task, 'thought', `Point click refused: ${conv.refused}`, key);
+          continue;
+        }
+        decision = { kind: 'action', action: conv.action, ...(decision.reason && { reason: decision.reason }) };
+      }
+
       switch (decision.kind) {
+        case 'look': {
+          if (!vision || !this.d.look || looks >= MAX_LOOKS_PER_STEP) {
+            notes.push(`look_at_page is not available now${looks >= MAX_LOOKS_PER_STEP ? ` (already used ${MAX_LOOKS_PER_STEP} times in this step)` : ''}.`);
+            continue;
+          }
+          looks++;
+          if (decision.reason) this.addLog(task, 'thought', decision.reason, key);
+          try {
+            // Re-check consent at the moment of capture: it may have been withdrawn since the step began.
+            if (!(await this.d.getSettings()).privacy.allowExternalModelScreenshots) throw new AgentError('CONSENT_REQUIRED', 'Screenshot sharing was turned off.');
+            pendingLook = await this.d.look(task.tabId);
+            const hidden = [pendingLook.maskedFields && `${pendingLook.maskedFields} sensitive field(s)`, pendingLook.maskedFrames && `${pendingLook.maskedFrames} embedded frame(s)`].filter(Boolean).join(' and ');
+            this.addLog(task, 'info', `Screenshot of the visible page sent to the model with the next decision: ${pendingLook.refs.length} element(s) marked${hidden ? `; ${hidden} blacked out` : ''}.`, key);
+            task.log[task.log.length - 1]!.look = true;
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            notes.push(`look_at_page failed: ${msg}`);
+            this.addLog(task, 'error', `No screenshot sent: ${msg}`, key);
+          }
+          await this.save(task);
+          continue;
+        }
         case 'remember':
           task.variables[decision.key] = decision.value;
           this.addLog(task, 'thought', `Remembered ${decision.key} = ${clip(JSON.stringify(decision.value), 200)}`, key);
@@ -523,17 +608,33 @@ export class ExecutionOrchestrator {
         case 'give_up':
           await this.waitForUser(task, `I could not complete "${description}": ${decision.reason} Reply with guidance to try again, or stop the task.`);
           continue;
-        case 'condition_result':
-          if (kind === 'condition') {
-            this.addLog(task, 'thought', `${decision.result ? 'Yes' : 'No'}: ${decision.evidence}`, key);
-            return decision.result;
+        case 'condition_result': {
+          if (kind !== 'condition') {
+            notes.push('evaluate_condition is only for condition steps.');
+            continue;
           }
-          notes.push('evaluate_condition is only for condition steps.');
-          continue;
+          const refusedVisual = decision.visual && visualRefusal(shownLook);
+          if (refusedVisual) {
+            notes.push(refusedVisual);
+            this.addLog(task, 'thought', `Visual check refused: ${refusedVisual}`, key);
+            continue;
+          }
+          if (decision.visual) this.addVisualLog(task, `${decision.result ? 'Yes' : 'No'} (visual check, judged from the screenshot of ${shownLook!.url}): ${decision.evidence}`, key);
+          else this.addLog(task, 'thought', `${decision.result ? 'Yes' : 'No'}: ${decision.evidence}`, key);
+          return decision.result;
+        }
         case 'step_done': {
-          const verdict = this.verifier.verifyStep(decision.evidence, stepResults);
+          const refusedVisual = decision.visual && visualRefusal(shownLook);
+          if (refusedVisual) {
+            notes.push(refusedVisual);
+            this.addLog(task, 'thought', `Visual check refused: ${refusedVisual}`, key);
+            continue;
+          }
+          // A look is always its own decision, so a screenshot shown now was taken after the step's last action.
+          const verdict = this.verifier.verifyStep(decision.evidence, stepResults, { visual: !!decision.visual });
           if (verdict.satisfied) {
-            this.addLog(task, 'thought', `Step done: ${decision.evidence}`, key);
+            if (decision.visual) this.addVisualLog(task, `Step done (visual check, judged from the screenshot of ${shownLook!.url}): ${decision.evidence}`, key);
+            else this.addLog(task, 'thought', `Step done: ${decision.evidence}`, key);
             return true;
           }
           if (rejectedDone && actionsSinceReject === 0) {
@@ -548,7 +649,7 @@ export class ExecutionOrchestrator {
         case 'action': {
           const action = this.bindTab(task, decision.action);
           if (decision.reason) this.addLog(task, 'thought', decision.reason, key);
-          const refused = checkTabAccess(task, action, settings.agent);
+          const refused = checkTabAccess(task, action, settings.agent) ?? checkAllowedDomains(task, action);
           if (refused) {
             // Refused before execution: nothing happened, so there is nothing uncertain to recover.
             this.addLog(task, 'action', summarizeAction(action), key);
@@ -677,6 +778,11 @@ export class ExecutionOrchestrator {
 
   /* ------------------------------------------------------------ */
 
+  /** The model's reading of a screenshot: logged as its judgement, never as a page verification. */
+  private addVisualLog(task: TaskRecord, text: string, stepKey: string): void {
+    task.log.push({ at: this.now(), kind: 'thought', text, stepKey, visual: true });
+  }
+
   private addLog(task: TaskRecord, kind: AgentLogEntry['kind'], text: string, stepKey?: string): void {
     const e: AgentLogEntry = { at: this.now(), kind, text };
     if (stepKey) e.stepKey = stepKey;
@@ -736,4 +842,37 @@ function historyLine(e: AgentLogEntry): string {
     default:
       return `${step}${e.text}`;
   }
+}
+
+/** Why a from_screenshot claim cannot be accepted now, or undefined when it can. */
+function visualRefusal(look: PageLook | undefined): string | undefined {
+  if (!look) return 'from_screenshot needs a screenshot attached to this same decision. Call look_at_page first, then decide.';
+  return undefined;
+}
+
+/**
+ * Turns a click_at decision into a clickAt action in CSS pixels of the view
+ * the screenshot showed. Refuses points without a screenshot in this
+ * decision, outside the image, or in a blacked-out area (sensitive fields and
+ * cross-origin frames are the user's to operate).
+ */
+export function pointToAction(
+  d: Extract<AgentDecision, { kind: 'point' }>,
+  look: PageLook | undefined,
+): { action: ClickAtAction } | { refused: string } {
+  if (!look) return { refused: 'click_at needs a screenshot attached to this same decision. Call look_at_page first.' };
+  if (d.x >= look.width || d.y >= look.height) return { refused: `The point (${d.x}, ${d.y}) is outside the ${look.width}×${look.height} screenshot.` };
+  if (insideAny(d, look.masks, 2)) {
+    return { refused: 'That point is in a blacked-out area (a sensitive field or an embedded frame). The agent does not act there; ask the user to do it.' };
+  }
+  const p = imageToViewport(d, { width: look.width, height: look.height }, { width: look.view.width, height: look.view.height });
+  return {
+    action: {
+      type: 'clickAt',
+      x: Math.min(p.x, look.view.width - 1),
+      y: Math.min(p.y, look.view.height - 1),
+      description: d.description,
+      expect: { documentId: look.view.documentId, scrollX: look.view.scrollX, scrollY: look.view.scrollY, viewportWidth: look.view.width, viewportHeight: look.view.height },
+    },
+  };
 }

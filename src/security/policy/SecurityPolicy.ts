@@ -26,6 +26,11 @@ export const MANUAL_ONLY_DOMAINS = ['linkedin.com'];
 export interface PolicyContext {
   /** URL of the page the action applies to (current URL, or destination for navigation). */
   url?: string;
+  /**
+   * Document URL of the embedded frame the action applies to (phase 4.3).
+   * Both the tab's URL and the frame's must pass the domain rules.
+   */
+  frameUrl?: string;
   /** Element the action will act on, resolved read-only beforehand. */
   target?: ResolvedElement;
   initiator: Initiator;
@@ -91,7 +96,13 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
     if (!verdict.allowed) raise('blocked', verdict.reason);
   }
 
-  if (isManualOnlyDomain(ctx.url) && (PAGE_READ.has(action.type) || 'target' in action || action.type === 'pressKey')) {
+  if (ctx.frameUrl !== undefined) {
+    const verdict = checkDomain(ctx.frameUrl, ctx.domainPolicy);
+    if (!verdict.allowed) raise('blocked', `Embedded frame: ${verdict.reason}`);
+    if (isManualOnlyDomain(ctx.frameUrl)) raise('blocked', 'The embedded frame is from a manual-only site: the agent may not read or interact with it. Please review it yourself.');
+  }
+
+  if (isManualOnlyDomain(ctx.url) && (PAGE_READ.has(action.type) || 'target' in action || action.type === 'pressKey' || action.type === 'clickAt')) {
     raise('blocked', 'This site is manual-only: the agent may open pages but not read or interact with them. Please review it yourself.');
   }
 
@@ -106,6 +117,17 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
         if (submitsForm(t)) raise('sensitive', 'Control submits a form.');
         const desc = describeTarget(t);
         const m = desc.match(SENSITIVE_RE);
+        if (m) raise('sensitive', `Control label suggests a consequential action ("${m[0]}").`);
+      }
+      break;
+    }
+    case 'clickAt': {
+      // A point chosen from a screenshot is the agent's guess: the user always sees where it lands first.
+      raise('sensitive', 'Clicks a point the agent chose from a screenshot, not a known control.');
+      if (t?.sensitiveField) raise('blocked', `The point is on a ${t.sensitiveField} field, which is hidden from the model. Use it yourself.`);
+      if (t) {
+        if (submitsForm(t)) raise('sensitive', 'Control submits a form.');
+        const m = describeTarget(t).match(SENSITIVE_RE);
         if (m) raise('sensitive', `Control label suggests a consequential action ("${m[0]}").`);
       }
       break;
@@ -133,4 +155,15 @@ function modeRequiresApproval(action: BrowserAction, ctx: PolicyContext): boolea
   if (ctx.initiator === 'user') return false; // the user issued it directly
   if (READ_ONLY.has(action.type)) return false;
   return ctx.mode === 'assisted';
+}
+
+/** Whether the agent may read an embedded frame whose document is at `url` (FrameReader). */
+export function framePolicy(policy: DomainPolicySettings): (url: string) => { allowed: true } | { allowed: false; reason: string; restricted?: boolean } {
+  return (url) => {
+    if (isRestrictedUrl(url)) return { allowed: false, reason: 'Browser-internal or protected frame.', restricted: true };
+    const v = checkDomain(url, policy);
+    if (!v.allowed) return v;
+    if (isManualOnlyDomain(url)) return { allowed: false, reason: 'Manual-only site: the agent does not read it.' };
+    return { allowed: true };
+  };
 }

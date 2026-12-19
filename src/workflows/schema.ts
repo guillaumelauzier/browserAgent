@@ -198,6 +198,8 @@ const ACTIONS: Record<ActionType, ActionCheck> = {
   listTabs: () => [],
   snapshot: (c, p, a) => (bool(c, `${p}.viewportOnly`, a.viewportOnly), intIn(c, `${p}.maxElements`, a.maxElements, 1, 1_000), ['viewportOnly', 'maxElements']),
   click: (c, p, a, s) => (target(c, `${p}.target`, a.target, s, true), ['target']),
+  // A point is only meaningful against the screenshot it was chosen in (M4 phase 4.2): never stored in a workflow.
+  clickAt: (c, p) => (c.add(`${p}.type`, 'clickAt cannot be stored in a workflow: point clicks are chosen from a live screenshot by the agent and approved one by one.'), []),
   type: (c, p, a, s) => {
     target(c, `${p}.target`, a.target, s, true);
     if (str(c, `${p}.text`, a.text, { max: WORKFLOW_LIMITS.textLength, required: true, allowEmpty: true })) templates(c, `${p}.text`, a.text as string, s);

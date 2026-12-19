@@ -109,6 +109,46 @@ export interface PageChangeSummary {
   targetDetached: boolean;
 }
 
+export type FrameAccess =
+  /** Its elements are in the snapshot with refs "<ref>:e…". */
+  | 'read'
+  /** The user has not granted the frame's origin. */
+  | 'no_permission'
+  /** The domain policy or a manual-only rule forbids it. */
+  | 'blocked'
+  /** Browser-internal or otherwise not scriptable. */
+  | 'restricted'
+  /** Outside the viewport (viewport snapshots), too small, too deep or over the frame cap. */
+  | 'skipped'
+  /** It did not answer or failed. */
+  | 'unavailable';
+
+export interface FrameInfo {
+  /** The src attribute as the parent sees it (may be stale after the frame navigates). */
+  src: string;
+  box: BoundingBox;
+  /** Same origin as its parent document. */
+  sameOrigin: boolean;
+  /**
+   * Random token the parent's content script posted to this frame's window
+   * (content side only): the frame's own content script reports the tokens
+   * it received from its parent, which ties the element to Chrome's frame id.
+   */
+  token?: string;
+  /** Chrome's frame id, set by the background once exactly one frame claimed the token. */
+  frameId?: number;
+  /** Set by the background. Absent: the frame was not examined (treated as unread). */
+  access?: FrameAccess;
+  /** Ref prefix of the frame's elements, e.g. "f5". */
+  ref?: string;
+  /** The frame document's own URL, once read. */
+  url?: string;
+  title?: string;
+  reason?: string;
+  /** 1 for a frame of the top document, 2 for a frame inside it, … */
+  depth?: number;
+}
+
 export interface PageSnapshot {
   url: string;
   title: string;
@@ -118,10 +158,16 @@ export interface PageSnapshot {
   elements: ResolvedElement[];
   /** Number of interactive elements omitted because of maxElements. */
   truncated: number;
-  /** Iframes the DOM layer cannot see into. */
-  frames: { src: string; box: BoundingBox; sameOrigin: boolean }[];
+  /**
+   * Embedded frames. The content script lists its own document's frames; the
+   * background then tries to read each one (phase 4.3) and fills in access,
+   * url and ref. Boxes are the frame's content area, in top-level viewport px.
+   */
+  frames: FrameInfo[];
   /** Short headings outline (page-derived, untrusted). */
   headings: string[];
+  /** Visible sensitive fields in the viewport (password, one-time code, payment), all of them. Screenshots mask these. */
+  sensitive?: { kind: NonNullable<ResolvedElement['sensitiveField']>; box: BoundingBox }[];
 }
 
 export interface TabInfo {

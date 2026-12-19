@@ -47,7 +47,7 @@ function snapshot(elements = [el({ ref: 'e1', name: 'Increment' })], title = 'Co
   return { url: 'https://site.test/', title, documentId: 'd1', viewport: { width: 1, height: 1, scrollX: 0, scrollY: 0, scrollHeight: 1, scrollWidth: 1 }, elements, truncated: 0, frames: [], headings: [] };
 }
 
-function setup(opts: { plan?: unknown[]; settings?: SettingsPatch; execute?: (a: BrowserAction) => ActionResult | Promise<ActionResult>; block?: Promise<void>; title?: string } = {}) {
+function setup(opts: { plan?: unknown[]; settings?: SettingsPatch; execute?: (a: BrowserAction) => ActionResult | Promise<ActionResult>; block?: Promise<void>; title?: string; busy?: () => string | undefined } = {}) {
   const repo = new MemoryTaskRepository();
   const model = new ScriptedModel(opts.plan ?? [{ id: 's1', kind: 'subgoal', description: 'Click increment' }], opts.block);
   let settings: Settings = mergeSettings(DEFAULT_SETTINGS, { privacy: { allowExternalModelText: true }, executionMode: 'autonomous', ...opts.settings });
@@ -68,6 +68,7 @@ function setup(opts: { plan?: unknown[]; settings?: SettingsPatch; execute?: (a:
     emit: (t) => events.push(t),
     keepAlive: () => () => undefined,
     sleep: async () => undefined,
+    ...(opts.busy && { browserBusy: opts.busy }),
   });
   return {
     orch,
@@ -86,6 +87,21 @@ function setup(opts: { plan?: unknown[]; settings?: SettingsPatch; execute?: (a:
 }
 
 describe('ExecutionOrchestrator', () => {
+  it('waits while a workflow run holds the browser, except for that run\'s own steps (M5)', async () => {
+    const s = setup({ busy: () => 'A workflow run is in progress. Pause or stop it first.' });
+    await expect(s.orch.start({ instruction: 'x', tabId: 1 })).rejects.toThrow('A workflow run is in progress');
+    const prepared = { instruction: 'Click', spec: { goal: 'Click', inputs: {}, constraints: [], successCriteria: [] }, plan: { steps: [{ id: 's1', kind: 'subgoal' as const, description: 'Click' }], revision: 1 }, variables: {}, tabId: 1, rowLabel: 'Row 1' };
+    await expect(s.orch.startPrepared({ ...prepared, jobId: 'job1' })).rejects.toThrow('A workflow run is in progress');
+    // The run's own step: allowed, and kept to the workflow's sites (the page here is not on them).
+    s.model.actor = [{ name: 'click', args: { ref: 'e1' } }, { name: 'give_up', args: { reason: 'refused' } }];
+    const t = await s.orch.startPrepared({ ...prepared, workflowRunId: 'wfr_1', allowedDomains: ['shop.test'] });
+    await s.orch.idle(t.id);
+    const done = (await s.orch.get(t.id))!;
+    expect(done).toMatchObject({ workflowRunId: 'wfr_1', allowedDomains: ['shop.test'] });
+    expect(s.actions).toEqual([]);
+    expect(done.log.some((e) => e.kind === 'result' && e.outcome?.errorCode === 'POLICY_BLOCKED' && e.text.includes("outside this workflow's allowed sites"))).toBe(true);
+  });
+
   it('requires consent and a provider before starting', async () => {
     const s = setup({ settings: { privacy: { allowExternalModelText: false } } });
     await expect(s.orch.start({ instruction: 'x' })).rejects.toMatchObject({ code: 'CONSENT_REQUIRED' });

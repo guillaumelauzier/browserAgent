@@ -6,6 +6,8 @@ import { BrowserController } from '../../src/browser/BrowserController';
 import { ContentBridge } from '../../src/browser/content-bridge/ContentBridge';
 import { NavigationController, chromeHistoryNavigator } from '../../src/browser/navigation/NavigationController';
 import { ScreenshotController } from '../../src/browser/screenshots/ScreenshotController';
+import { PointProbe } from '../../src/vision/PointProbe';
+import { FrameAccessTracker } from '../../src/browser/frames/FrameReader';
 import { TabManager } from '../../src/browser/tabs/TabManager';
 import { EventHub } from '../../src/background/EventHub';
 import { routeRequest } from '../../src/background/router';
@@ -29,6 +31,9 @@ import { ResearchOrchestrator } from '../../src/research/ResearchOrchestrator';
 import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages';
 import { GoogleAuth, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { DRIVE_ENDPOINTS, DriveClient } from '../../src/integrations/google-drive/DriveClient';
+import { OffscreenAnnotator } from '../../src/vision/annotate';
+import { PageVisualizer } from '../../src/vision/PageVisualizer';
+import { LookStore } from '../../src/vision/LookStore';
 import { ReportPublisher } from '../../src/research/ReportPublisher';
 import { IndexedDbLoopRepository } from '../../src/research/loop/LoopRepository';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
@@ -41,6 +46,9 @@ import { IndexedDbLocalTables, LocalTable } from '../../src/integrations/table/L
 import { AgentError } from '../../src/shared/types/results';
 import { IndexedDbJobRepository } from '../../src/jobs/JobRepository';
 import { TableJobRunner } from '../../src/jobs/TableJobRunner';
+import { IndexedDbWorkflowDefinitionRepository } from '../../src/workflows/WorkflowDefinitionRepository';
+import { IndexedDbWorkflowRunRepository } from '../../src/workflows/WorkflowRunRepository';
+import { WorkflowRunner } from '../../src/workflows/WorkflowRunner';
 
 const log = createLogger('background');
 
@@ -77,6 +85,7 @@ const navigation = new NavigationController(chrome.tabs, tabs, chromeHistoryNavi
 const content = new ContentBridge();
 const screenshots = new ScreenshotController();
 
+const frameAccess = new FrameAccessTracker();
 const controller = new BrowserController({
   tabs,
   navigation,
@@ -86,9 +95,17 @@ const controller = new BrowserController({
   audit,
   getSettings: () => settings.get(),
   emit: (entry) => hub.emit({ type: 'timeline', entry }),
+  points: new PointProbe(screenshots),
+  framePort: content,
+  onFrames: (tabId, frames) => {
+    if (frameAccess.update(tabId, frames)) hub.emit({ type: 'frameAccess', tabId, patterns: frameAccess.get(tabId) });
+  },
 });
 
 const providers = new ProviderStore(chromeLocalArea());
+// The last screenshot shown to the model per task, for the panel's "what the model saw" (memory only).
+const looks = new LookStore();
+const pageVisualizer = new PageVisualizer({ executeAction: (action) => controller.executeAction(action, { initiator: 'agent' }), annotator: new OffscreenAnnotator() });
 const orchestrator = new ExecutionOrchestrator({
   repo: new IndexedDbTaskRepository(getDb),
   executeAction: (action) => controller.executeAction(action, { initiator: 'agent' }),
@@ -97,9 +114,35 @@ const orchestrator = new ExecutionOrchestrator({
   getTab: (tabId) => tabs.get(tabId).catch(() => undefined),
   cancelApprovals: () => approvals.cancelAll(),
   emit: (task) => hub.emit({ type: 'task', task }),
+  // Milestone 4: set-of-marks screenshots, offered only with consent and a vision-capable model.
+  look: (tabId) => pageVisualizer.look(tabId),
+  visionCapable: async () => (await providers.getConfig()).supportsVision,
+  onLook: (taskId, look) => looks.record(taskId, look),
+  // The agent waits while a workflow run holds the browser (its own steps excepted).
+  browserBusy: () => workflowRunner.activeLabel(),
 });
-// Tasks that were running when the worker was last terminated become paused (never auto-restarted).
-void orchestrator.recover().catch((e: unknown) => log.error('task recovery failed', { error: String(e) }));
+
+/* ---------------- Reusable workflows (Milestone 5) ---------------- */
+
+const workflowDefinitions = new IndexedDbWorkflowDefinitionRepository(getDb);
+const workflowRunner = new WorkflowRunner({
+  definitions: workflowDefinitions,
+  runs: new IndexedDbWorkflowRunRepository(getDb),
+  // Same controller, policy, approvals, verification and audit as every other action.
+  executeAction: (action) => controller.executeAction(action, { initiator: 'workflow' }),
+  tasks: orchestrator,
+  getSettings: () => settings.get(),
+  getTab: (tabId) => tabs.get(tabId).catch(() => undefined),
+  emit: (run) => hub.emit({ type: 'workflowRun', run }),
+});
+
+// Tasks that were running when the worker was last terminated become paused (never auto-restarted);
+// then workflow runs are reconciled: an interrupted step is repeated only if idempotent, otherwise a person decides.
+void orchestrator
+  .recover()
+  .catch((e: unknown) => log.error('task recovery failed', { error: String(e) }))
+  .then(() => workflowRunner.recover())
+  .catch((e: unknown) => log.error('workflow recovery failed', { error: String(e) }));
 
 /* ---------------- Google Sheets, local tables, table jobs (Milestone 3) ---------------- */
 
@@ -230,6 +273,8 @@ chrome.storage.onChanged.addListener((_changes, area) => {
 
 chrome.tabs.onRemoved.addListener((tabId) => {
   void tabs.forget(tabId);
+  controller.frames.forgetTab(tabId);
+  frameAccess.forget(tabId);
 });
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -245,7 +290,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google } }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, data: { google, sheets, tables: localTables, jobs }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id } }).then(sendResponse);
   return true;
 });
 

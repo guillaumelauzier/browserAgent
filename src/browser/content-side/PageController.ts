@@ -1,10 +1,10 @@
-import type { ElementTarget, PageAction, WaitCondition } from '../../shared/types/actions';
+import type { ClickAtAction, ElementTarget, PageAction, WaitCondition } from '../../shared/types/actions';
 import { AgentError, toActionError, type PageChangeSummary } from '../../shared/types/results';
 import type { ContentRequest, ContentResponseMap, Envelope, PageInfo, PerformResult } from '../../shared/types/messages';
 import { LIMITS, TIMEOUTS } from '../../shared/constants';
 import { pollUntil, sleep, withTimeout } from '../../shared/util/timeout';
 import { collapse } from '../dom/accessibility';
-import { DOMInspector, RefRegistry, isVisible } from '../dom/DOMInspector';
+import { DOMInspector, FRAME_TOKEN_KEY, RefRegistry, isVisible } from '../dom/DOMInspector';
 import { ElementLocator } from '../dom/ElementLocator';
 import { ClickController } from '../interaction/ClickController';
 import { FormController } from '../interaction/FormController';
@@ -55,7 +55,21 @@ export class PageController {
     };
     doc.defaultView?.addEventListener('beforeunload', onUnload);
     doc.defaultView?.addEventListener('pagehide', onUnload);
+    // Embedded frames: remember the tokens the parent's content script posts
+    // here (only from the parent window), so the background can tell which
+    // <iframe> element this document is drawn in.
+    const win = doc.defaultView;
+    if (win && win.parent && win.parent !== win) {
+      win.addEventListener('message', (e: MessageEvent) => {
+        if (e.source !== win.parent) return;
+        const t = (e.data as Record<string, unknown> | null)?.[FRAME_TOKEN_KEY];
+        if (typeof t === 'string' && /^[0-9a-f]{32}$/.test(t) && this.parentTokens.size < 8) this.parentTokens.add(t);
+      });
+    }
   }
+
+  /** Tokens received from the parent window's content script (see DOMInspector.frameToken). */
+  private readonly parentTokens = new Set<string>();
 
   pageInfo(): PageInfo {
     return { url: this.doc.location?.href ?? '', title: this.doc.title, readyState: this.doc.readyState, documentId: this.inspector.documentId };
@@ -78,6 +92,10 @@ export class PageController {
         return this.inspector.snapshot(req.options);
       case 'resolve':
         return this.locator.locate(req.target).description;
+      case 'frameTokens':
+        return [...this.parentTokens];
+      case 'hitTest':
+        return this.inspector.describe(this.hitAt(req.x, req.y, req.expect));
       case 'perform':
         return withTimeout(this.perform(req.action), req.timeoutMs, `${req.action.type} action`);
       case 'extractText':
@@ -169,6 +187,14 @@ export class PageController {
         const matched = out.value === action.value || out.label.toLowerCase() === collapse(action.value).toLowerCase();
         return { target: description, result: out, verification: matched ? { status: 'verified', evidence: [`selected "${out.label}"`] } : { status: 'failed', evidence: [`selection is "${out.label}"`] } };
       }
+      case 'clickAt': {
+        const hit = this.hitAt(action.x, action.y, action.expect);
+        const obs = this.observer.start(hit);
+        this.clicker.clickAt(hit, { x: action.x, y: action.y });
+        await this.settle(obs);
+        const changes = obs.stop();
+        return { target: this.inspector.describe(hit), verification: verifyClick(changes, { navigating: this.unloading }), changes };
+      }
       case 'check': {
         const { element, description } = this.locator.locate(action.target);
         const out = this.forms.setChecked(element, action.checked);
@@ -176,6 +202,32 @@ export class PageController {
         return { target: description, result: out, verification: verifyState('checked', action.checked, out.checked) };
       }
     }
+  }
+
+  /**
+   * The element at a viewport point, provided the page is still the view the
+   * point was chosen in (same document, scroll position and viewport size).
+   * Descends into open shadow roots. Refuses frames: their content belongs to
+   * another document, reached by frame-qualified refs instead (phase 4.3).
+   */
+  hitAt(x: number, y: number, expect: ClickAtAction['expect']): Element {
+    const win = this.doc.defaultView ?? window;
+    const changed: string[] = [];
+    if (expect.documentId !== this.inspector.documentId) changed.push('the page was reloaded or replaced');
+    if (Math.abs(Math.round(win.scrollX) - expect.scrollX) > 1 || Math.abs(Math.round(win.scrollY) - expect.scrollY) > 1) changed.push('the page was scrolled');
+    if (win.innerWidth !== expect.viewportWidth || win.innerHeight !== expect.viewportHeight) changed.push('the window was resized');
+    if (changed.length) throw new AgentError('STALE_REF', `The page changed since the screenshot (${changed.join(', ')}). Look at the page again before clicking a point.`, false);
+    if (!(x >= 0 && y >= 0 && x < win.innerWidth && y < win.innerHeight)) throw new AgentError('INVALID_ACTION', `The point (${x}, ${y}) is outside the visible page.`);
+    let el = this.doc.elementFromPoint(x, y);
+    while (el?.shadowRoot) {
+      const inner = el.shadowRoot.elementFromPoint(x, y);
+      if (!inner || inner === el) break;
+      el = inner;
+    }
+    if (!el) throw new AgentError('TARGET_NOT_FOUND', `Nothing is at (${x}, ${y}).`);
+    const tag = el.tagName.toLowerCase();
+    if (tag === 'iframe' || tag === 'frame') throw new AgentError('TARGET_NOT_INTERACTABLE', 'The point is inside an embedded frame. Act on its elements by their refs (f…:e…) from the snapshot; point clicks inside frames are not supported.', false);
+    return el;
   }
 
   private pressKey(el: Element, key: string): void {

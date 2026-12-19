@@ -69,15 +69,25 @@ export interface WorkflowRun {
   /** Set while the run cannot continue without a person (see ./checkpoints.ts). */
   pending?: WorkflowPending;
   error?: string;
+  /** The tab the run works in (M5 engine). Updated when an action step opens a tab. */
+  tabId?: number;
+  /** The agent task carrying out the current agent step or condition, while it runs. */
+  agentTaskId?: string;
+  /** Counters for the run (M5 engine): steps started and browser actions performed. */
+  stats?: { steps: number; actions: number; agentTasks: number };
   log: { at: number; stepId: string; message: string; level: 'info' | 'warn' | 'error' }[];
 }
 
-/** A step whose side effect may or may not have happened; only a person may decide. */
+/**
+ * Why a run waits for a person:
+ *  uncertain_step — a step's side effect may or may not have happened; only a person may decide;
+ *  user_step      — a `pauseForUser` step: the person does something, then continues the run.
+ */
 export interface WorkflowPending {
-  kind: 'uncertain_step';
+  kind: 'uncertain_step' | 'user_step';
   stepPath: string[];
   iterations: number[];
-  /** Checkpoint that recorded the unresolved intent. */
+  /** Checkpoint that recorded the unresolved intent (uncertain_step) or the step's intent (user_step). */
   checkpointId: string;
   message: string;
 }

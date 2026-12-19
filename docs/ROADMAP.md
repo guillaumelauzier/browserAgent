@@ -52,7 +52,8 @@ Problems found and fixed through real-browser testing:
 
 Outstanding / known gaps (carried forward):
 
-* Main frame only. Iframes are listed as opaque in snapshots.
+* ~~Main frame only. Iframes are listed as opaque in snapshots.~~ Frames are
+  read and acted in since M4 phase 4.3 ([VISION.md](VISION.md) §5).
 * Synthetic events only, with no CDP trusted-input fallback yet. They carry no
   user activation, so sites that require it (popups, some file and clipboard
   flows) will not respond.
@@ -194,14 +195,51 @@ Outstanding / known gaps:
 * A job cannot be paused while it is planning (Stop works). Rejecting the plan
   stops the job.
 
-## Milestone 4 — Visual intelligence
+## Milestone 4 — Visual intelligence ✅
 
-* `VisionProvider` (OpenAI-compatible multimodal), consent-gated.
-* Screenshot → annotated element set (set-of-marks overlay using DOM boxes).
-* OCR provider interface (model-based by default; optional local engine).
-* DOM → vision fallback in `ElementLocator` resolution; coordinate clicks via
-  optional CDP strategy.
-* Frame-aware targeting for same-origin and permitted cross-origin iframes.
+Design: [VISION.md](VISION.md). Vision helps the agent choose; actions still
+go through the DOM by ref.
+
+* ✅ **4.1 Set-of-marks screenshots**: a `look_at_page` tool, offered only
+  with screenshot consent and a vision-capable model. It captures the
+  viewport (re-taken or refused if the page changes), blacks out sensitive
+  fields and cross-origin frames, labels each element with its ref, and
+  attaches the image to the next decision only, never storing it (the
+  in-memory timeline drops the agent's raw capture). Tests: 7 unit, 8
+  integration and 1 end-to-end test that checks the masked pixels of a real
+  capture.
+* ✅ **4.2 Point clicks**: a `click_at` tool, offered only in the decision
+  that has a look attached, for targets without refs (canvas). Points in
+  blacked-out areas are refused.
+  * The page must still be the view in the screenshot (same document,
+    scroll and size).
+  * Every point click is approved by the user, in every mode, with a zoomed
+    preview and a crosshair. It is blocked on sensitive fields.
+  * It is verified by the page's changes plus a before/after pixel
+    comparison around the point.
+  * Tests: 14 unit, 7 integration and 1 end-to-end test (a canvas that only
+    repaints).
+* ✅ **4.3 Embedded frames**: snapshots read every frame whose site the
+  user granted and the policy allows, up to 3 deep and 10 frames.
+  * Elements get refs like `f5:e3`, and actions are routed to their frame.
+    A frame that navigated refuses its old refs, and both the page's and the
+    frame's sites must pass the domain rules.
+  * Frames are tied to their `<iframe>` by a token handshake that fails
+    closed.
+  * Unread frames, same-origin included, are blacked out in screenshots.
+  * The panel offers access to frames from sites the user hasn't allowed.
+  * Tests: 13 unit, 7 integration, 4 end-to-end on three origins.
+* ✅ **4.4 Visual checks**: `step_done` and `evaluate_condition` can cite
+  the screenshot attached to the same decision (`from_screenshot`).
+  * Such claims are logged as the model's judgement, with a "Visual check"
+    badge, never as a page verification.
+  * They can only stand in for an action whose change the page did not
+    show, never for one that failed.
+  * Point clicks now count as actions with side effects.
+  * The panel shows the last screenshot sent for a task. It is kept in
+    memory only and dropped when screenshot sharing is turned off.
+  * Tests: 3 unit, 5 integration, 1 end-to-end.
+* Deferred: CDP and a local OCR engine (see VISION.md §1).
 
 Delivered so far (#17, not yet wired into an action): `src/vision/screenshotFrame.ts`
 reads the image size from the PNG/JPEG header (`ScreenshotController` now
@@ -211,7 +249,25 @@ tab, other document or URL, zoom, resize, scroll) with a retryable
 `STALE_REF`, and maps points without clamping (outside points are refused).
 Any coordinate action must still pass the normal policy and approval checks.
 
-## Milestone 5 — Advanced workflows
+## Milestone 5 — Advanced workflows (in progress)
+
+Design: [WORKFLOWS.md](WORKFLOWS.md).
+
+* ✅ **5.1 Engine** (`WorkflowRunner`): runs a pinned definition version in
+  one tab.
+  * Action steps fill in their inputs and go through the browser controller
+    (policy, approvals, verification, audit) without the model.
+  * Agent steps and `if` conditions are handed to the agent as one-step
+    tasks, held to the run's tab and the workflow's allowed sites.
+  * `forEach` loops over list inputs; `pauseForUser` waits for the person.
+  * Every step records its intent before it runs and its outcome after.
+    Completed steps never run again.
+  * A step that may or may not have happened pauses the run until a person
+    marks it done, repeats it or stops the run.
+  * Restart recovery, export, and `wf*` routes.
+  * Tests: 9 unit, 17 integration, 2 end-to-end.
+* Planned: 5.2 Workflows page, 5.3 authoring (save a task as a workflow,
+  editor, examples), 5.4 per-workflow budgets and per-domain profiles.
 
 * Workflow definitions (id, inputs, steps, conditions, retry rules, checkpoints,
   completion criteria), template library, editor.
@@ -225,7 +281,7 @@ Any coordinate action must still pass the normal policy and approval checks.
     #18, #19). See [SECURITY.md](SECURITY.md#tab-ownership-and-execution-budgets-20).
 * Workflow run history and export.
 
-Delivered so far (no engine yet; nothing runs workflows):
+Delivered before the engine:
 * #18 — `src/workflows/schema.ts` validates definitions strictly (unknown
   fields, every action type, template scope, `allowedDomains` against literal
   URLs, no snapshot refs or tab ids, depth/size limits; only idempotent action
@@ -238,7 +294,7 @@ Delivered so far (no engine yet; nothing runs workflows):
   pauses interrupted runs; an interrupted idempotent step is repeated on
   resume, a non-idempotent one becomes `uncertain` and blocks resume until a
   person marks it done, repeats it or stops the run. Completed steps never run
-  again. The future engine must call `reconcileAll` at worker start.
+  again. The engine calls `reconcileAll` at worker start (5.1).
 
 ## Milestone 6 — Multi-model research orchestration (complete)
 

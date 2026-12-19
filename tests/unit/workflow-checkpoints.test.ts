@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { beginStep, finishStep, inFlight, reconcileRun, resolveUncertain, resumeRun, settledSteps, stepKey, type RunUpdate } from '../../src/workflows/checkpoints';
+import { awaitUser, beginStep, continueAfterUser, finishStep, finishUncertain, inFlight, reconcileRun, resolveUncertain, resumeRun, settledSteps, stepKey, type RunUpdate } from '../../src/workflows/checkpoints';
 import type { WorkflowCheckpoint, WorkflowRun } from '../../src/workflows/types';
 
 const newRun = (over: Partial<WorkflowRun> = {}): WorkflowRun => ({
@@ -147,5 +147,36 @@ describe('reconcileRun after a restart', () => {
     expect(r.run.status).toBe('stopped');
     expect(r.run.pending).toBeUndefined();
     expect(r.checkpoints[0]!.state).toBe('uncertain');
+  });
+});
+
+describe('finishUncertain / awaitUser (M5 engine)', () => {
+  it('an unknown outcome pauses the run for a person, who settles it with the usual decisions', () => {
+    const s = new State();
+    s.apply(beginStep(s.run, s.cps, pay, 10));
+    s.apply(finishUncertain(s.run, s.cps, pay, { code: 'TIMEOUT', message: 'slow' }, 'It may have happened.', 11));
+    expect(s.run).toMatchObject({ status: 'paused', error: 'It may have happened.', pending: { kind: 'uncertain_step', stepPath: ['each', 'pay'], iterations: [1], checkpointId: s.cps.at(-1)!.id } });
+    expect(s.cps.at(-1)).toMatchObject({ state: 'uncertain', error: { code: 'TIMEOUT' } });
+    expect(() => resumeRun(s.run, 12)).toThrow(/It may have happened/);
+    expect(() => continueAfterUser(s.run, s.cps, 12)).toThrow(/not waiting for you/);
+    s.apply(resolveUncertain(s.run, s.cps, 'mark_done', 12));
+    expect(settledSteps(s.cps).has(stepKey(pay))).toBe(true);
+  });
+
+  it('pauseForUser: waits, continues once, and asks again after a restart', () => {
+    const s = new State();
+    s.apply(awaitUser(s.run, s.cps, { stepPath: ['login'] }, 'Sign in', 10));
+    expect(s.run).toMatchObject({ status: 'paused', pending: { kind: 'user_step', message: 'Sign in' } });
+    expect(() => resolveUncertain(s.run, s.cps, 'mark_done', 11)).toThrow(/Nothing is waiting/);
+    const restarted = new State(s.run);
+    restarted.cps = [...s.cps];
+    restarted.apply(reconcileRun(restarted.run, restarted.cps, 11));
+    expect(restarted.run.pending).toBeUndefined();
+    expect(restarted.cps.at(-1)?.state).toBe('abandoned');
+    s.apply(continueAfterUser(s.run, s.cps, 12));
+    expect(s.run.status).toBe('running');
+    expect(s.run.pending).toBeUndefined();
+    expect(settledSteps(s.cps).has('login#')).toBe(true);
+    expect(() => continueAfterUser(s.run, s.cps, 13)).toThrow();
   });
 });

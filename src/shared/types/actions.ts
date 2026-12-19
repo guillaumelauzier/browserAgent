@@ -91,6 +91,20 @@ export interface ExtractTextAction extends ActionBase {
   maxLength?: number;
 }
 export interface WaitForAction extends ActionBase { type: 'waitFor'; condition: WaitCondition }
+/**
+ * Click at a point in the viewport (CSS pixels), for content without DOM
+ * elements such as a canvas (Milestone 4.2). The point comes from a screenshot;
+ * `expect` describes the view it was taken in, and the click is refused if the
+ * page no longer matches it. Always needs the user's approval.
+ */
+export interface ClickAtAction extends ActionBase {
+  type: 'clickAt';
+  x: number;
+  y: number;
+  /** What the agent says is at the point (model text, shown to the user). */
+  description: string;
+  expect: { documentId: string; scrollX: number; scrollY: number; viewportWidth: number; viewportHeight: number };
+}
 export interface ScreenshotAction extends ActionBase { type: 'screenshot'; format?: 'png' | 'jpeg'; quality?: number }
 
 export type BrowserAction =
@@ -111,13 +125,14 @@ export type BrowserAction =
   | CheckAction
   | ExtractTextAction
   | WaitForAction
-  | ScreenshotAction;
+  | ScreenshotAction
+  | ClickAtAction;
 
 export type ActionType = BrowserAction['type'];
 
 /** Actions performed inside the page by the content script. */
-export type PageAction = ClickAction | TypeAction | PressKeyAction | ScrollAction | SelectAction | CheckAction;
-export const PAGE_ACTION_TYPES = ['click', 'type', 'pressKey', 'scroll', 'select', 'check'] as const satisfies readonly PageAction['type'][];
+export type PageAction = ClickAction | TypeAction | PressKeyAction | ScrollAction | SelectAction | CheckAction | ClickAtAction;
+export const PAGE_ACTION_TYPES = ['click', 'type', 'pressKey', 'scroll', 'select', 'check', 'clickAt'] as const satisfies readonly PageAction['type'][];
 
 export function isPageAction(a: BrowserAction): a is PageAction {
   return (PAGE_ACTION_TYPES as readonly string[]).includes(a.type);

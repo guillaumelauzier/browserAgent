@@ -1,4 +1,4 @@
-import type { BrowserAction, ElementTarget, PageAction, WaitCondition } from './actions';
+import type { BrowserAction, ClickAtAction, ElementTarget, PageAction, WaitCondition } from './actions';
 import type { ActionError, ActionResult, PageChangeSummary, PageSnapshot, ResolvedElement, TabInfo, Verification } from './results';
 import type { Settings, SettingsPatch } from './settings';
 import type { RiskLevel } from '../../security/policy/types';
@@ -10,6 +10,11 @@ import type { LocalTableRecord, TableSourceRef } from '../../integrations/table/
 import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../jobs/types';
 import type { LoopAgent, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
 import type { PublicationFolder, PublicationFormat, PublishPreview, ResearchArtifact, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView } from '../../research/types';
+import type { ShownLook } from '../../vision/LookStore';
+import type { WorkflowDefinition, WorkflowRun } from '../../workflows/types';
+import type { WorkflowSummary } from '../../workflows/WorkflowDefinitionRepository';
+import type { RunView, WorkflowRunner } from '../../workflows/WorkflowRunner';
+import type { UncertainDecision } from '../../workflows/checkpoints';
 
 export type LocalTableSummary = Pick<LocalTableRecord, 'id' | 'name' | 'createdAt' | 'updatedAt'> & { rows: number; columns: number };
 
@@ -31,6 +36,8 @@ export type UiRequest =
   | { type: 'getAuditLog'; limit?: number }
   | { type: 'clearAuditLog' }
   | { type: 'getTimeline' }
+  /** Permission patterns of embedded frames on the tab that could not be read for lack of access (phase 4.3). */
+  | { type: 'getFrameAccess'; tabId: number }
   | { type: 'startTask'; instruction: string; tabId?: number }
   | { type: 'approvePlan'; id: string; approved: boolean }
   | { type: 'pauseTask'; id: string }
@@ -40,6 +47,8 @@ export type UiRequest =
   | { type: 'listTasks'; limit?: number }
   | { type: 'getTask'; id: string }
   | { type: 'deleteTask'; id: string }
+  /** The screenshot last shown to the model for a task (memory only; null when none is kept). */
+  | { type: 'getLastLook'; taskId: string }
   | { type: 'getProvider' }
   | { type: 'updateProvider'; patch: ProviderConfigPatch }
   | { type: 'testProvider' }
@@ -89,6 +98,20 @@ export type UiRequest =
   | { type: 'researchAssignmentSkip'; id: string }
   | { type: 'researchAssignmentCancel'; id: string }
   | { type: 'researchAssignmentRelayText'; id: string }
+  /* Workflows (Milestone 5) */
+  | { type: 'wfList' }
+  | { type: 'wfGet'; workflowId: string; version?: number }
+  | { type: 'wfPublish'; definition: unknown }
+  | { type: 'wfRuns' }
+  | { type: 'wfRunStart'; workflowId: string; version?: number; inputs: Record<string, unknown>; tabId?: number }
+  | { type: 'wfRunGet'; runId: string }
+  | { type: 'wfRunPause'; runId: string }
+  | { type: 'wfRunResume'; runId: string }
+  | { type: 'wfRunStop'; runId: string }
+  | { type: 'wfRunContinue'; runId: string }
+  | { type: 'wfRunResolve'; runId: string; decision: UncertainDecision }
+  | { type: 'wfRunDelete'; runId: string }
+  | { type: 'wfRunExport'; runId: string }
   | { type: 'loopList' }
   | { type: 'loopCreate'; input: LoopConfigInput }
   | { type: 'loopUpdate'; id: string; input: LoopConfigInput }
@@ -121,6 +144,7 @@ export interface UiResponseMap {
   getAuditLog: AuditEntry[];
   clearAuditLog: true;
   getTimeline: TimelineEntry[];
+  getFrameAccess: string[];
   startTask: TaskRecord;
   approvePlan: TaskRecord;
   pauseTask: TaskRecord;
@@ -130,6 +154,7 @@ export interface UiResponseMap {
   listTasks: TaskRecord[];
   getTask: TaskRecord;
   deleteTask: true;
+  getLastLook: ShownLook | null;
   getProvider: ProviderConfigView;
   updateProvider: ProviderConfigView;
   testProvider: { latencyMs: number; reply: string };
@@ -179,6 +204,19 @@ export interface UiResponseMap {
   researchAssignmentSkip: ResearchAssignment;
   researchAssignmentCancel: boolean;
   researchAssignmentRelayText: { text: string; openUrl?: string; firstMessage: boolean; recapped?: number };
+  wfList: WorkflowSummary[];
+  wfGet: WorkflowDefinition;
+  wfPublish: { workflowId: string; version: number; unchanged: boolean };
+  wfRuns: WorkflowRun[];
+  wfRunStart: WorkflowRun;
+  wfRunGet: RunView;
+  wfRunPause: WorkflowRun;
+  wfRunResume: WorkflowRun;
+  wfRunStop: WorkflowRun;
+  wfRunContinue: WorkflowRun;
+  wfRunResolve: WorkflowRun;
+  wfRunDelete: true;
+  wfRunExport: Awaited<ReturnType<WorkflowRunner['export']>>;
   loopList: LoopProject[];
   loopCreate: LoopProject;
   loopUpdate: LoopProject;
@@ -229,6 +267,8 @@ export interface ApprovalRequest {
   reasons: string[];
   origin?: string;
   target?: ResolvedElement;
+  /** Point clicks: a zoomed crop of the page with a crosshair where the click lands. Shown locally only. */
+  preview?: string;
 }
 
 export type TimelinePhase = 'started' | 'awaiting_approval' | 'completed' | 'failed' | 'blocked';
@@ -253,6 +293,9 @@ export type BackgroundEvent =
   | { type: 'task'; task: TaskRecord }
   | { type: 'job'; job: JobRecord }
   | { type: 'research'; project: ResearchProject }
+  | { type: 'frameAccess'; tabId: number; patterns: string[] }
+  | { type: 'workflowRun'; run: WorkflowRun }
+
   | { type: 'loop'; project: LoopProject };
 
 /* ------------------------------------------------------------------ */
@@ -293,8 +336,12 @@ export interface PageInfo { url: string; title: string; readyState: DocumentRead
 export type ContentRequest =
   | { channel: 'bia'; type: 'ping' }
   | { channel: 'bia'; type: 'pageInfo' }
+  /** Embedded frames: tokens this document received from its parent's content script. */
+  | { channel: 'bia'; type: 'frameTokens' }
   | { channel: 'bia'; type: 'snapshot'; options: SnapshotOptions }
   | { channel: 'bia'; type: 'resolve'; target: ElementTarget }
+  /** What is at a viewport point (read-only); refuses if the view changed since `expect`. */
+  | { channel: 'bia'; type: 'hitTest'; x: number; y: number; expect: ClickAtAction['expect'] }
   | { channel: 'bia'; type: 'perform'; action: PageAction; timeoutMs: number }
   | { channel: 'bia'; type: 'extractText'; target?: ElementTarget; maxLength?: number }
   | { channel: 'bia'; type: 'waitFor'; condition: WaitCondition; timeoutMs: number }
@@ -342,8 +389,10 @@ export interface ChatSubmitResult {
 export interface ContentResponseMap {
   ping: PageInfo;
   pageInfo: PageInfo;
+  frameTokens: string[];
   snapshot: PageSnapshot;
   resolve: ResolvedElement;
+  hitTest: ResolvedElement;
   perform: PerformResult;
   extractText: { text: string; truncated: boolean };
   waitFor: { satisfied: true; elapsedMs: number };
