@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { outDirFor, pkg, root } from './vite.shared.ts';
+import { bundledNotices } from './scripts/sbom.mjs';
 
 /**
  * Emits manifest.json with the package version. The `e2e` mode adds host
@@ -28,11 +29,28 @@ function manifestPlugin(mode: string): Plugin {
   };
 }
 
+/**
+ * Emits THIRD_PARTY_NOTICES.txt with the license texts of the bundled
+ * production dependencies (#52, #51): the minified bundle drops their license
+ * comments, and MIT requires the notice in every copy. The build fails rather
+ * than ship a package whose notices are incomplete.
+ */
+function noticesPlugin(): Plugin {
+  return {
+    name: 'bia-third-party-notices',
+    generateBundle() {
+      const { text, missing } = bundledNotices(root);
+      if (missing.length) this.error(`third-party notices incomplete: no license id or text for ${missing.join(', ')}`);
+      this.emitFile({ type: 'asset', fileName: 'THIRD_PARTY_NOTICES.txt', source: text });
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => ({
   root: resolve(root, 'extension'),
   publicDir: resolve(root, 'extension/public'),
   base: '/',
-  plugins: [react(), manifestPlugin(mode)],
+  plugins: [react(), manifestPlugin(mode), noticesPlugin()],
   resolve: { alias: { '@': resolve(root, 'src') } },
   build: {
     outDir: outDirFor(mode),

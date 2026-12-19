@@ -31,7 +31,7 @@ Needs review, accepted: `lightningcss` and its platform binaries (MPL-2.0, 12 pa
 ## Attribution and NOTICE
 - The project is Apache-2.0 ([LICENSE](../LICENSE)). It has no `NOTICE` file; Apache-2.0 §4(d) requires redistributing a NOTICE only when the work includes one, so none is required for the project itself today. Add one if a bundled dependency with a NOTICE file is introduced.
 - Apache-2.0 dependencies (TypeScript, Playwright, fake-indexeddb, `detect-libc`, `expect-type`, `xml-name-validator`) are development-only and not redistributed in the extension package.
-- **Gap:** the production bundle is minified and does not keep the MIT license comments of React, React DOM and Scheduler. MIT requires the copyright and permission notice in copies. Before any distribution, ship `THIRD_PARTY_NOTICES.txt` (from `--notices`) inside the package; this is a release checklist item in [RELEASE.md](RELEASE.md). The build is not changed by this issue.
+- **Bundled MIT notices:** the production bundle is minified and drops the license comments of React, React DOM and Scheduler. The build now emits `THIRD_PARTY_NOTICES.txt` into the package with their license texts (`vite.config.ts`, using `bundledNotices` in `scripts/sbom.mjs`), and fails if any production dependency lacks a license id or license text. `release:dry-run` checks the file is in the package.
 
 ## Lockfile reproducibility
 - `package-lock.json` (lockfileVersion 3) is committed and authoritative; CI and releases install with `npm ci`, which fails if `package.json` and the lockfile disagree and never rewrites the lockfile.
