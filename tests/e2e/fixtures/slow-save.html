@@ -1,0 +1,18 @@
+<!doctype html>
+<html>
+<head><meta charset="utf-8"><title>Fixture: slow save</title></head>
+<body>
+  <h1>Synthetic slow save</h1>
+  <p>Pressing the button keeps the page busy for a few seconds (M10 gate 6: a background restart lands in the middle of this write).</p>
+  <button id="save">Save slowly</button> Saved: <span id="saved">0</span>
+  <script>
+    let saved = 0;
+    document.getElementById('save').addEventListener('click', () => {
+      const until = Date.now() + 4000;
+      while (Date.now() < until) { /* busy: the click's result cannot come back yet */ }
+      saved++;
+      document.getElementById('saved').textContent = String(saved);
+    });
+  </script>
+</body>
+</html>
