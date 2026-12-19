@@ -5,8 +5,7 @@ import { DEFAULT_SESSION_TAB_PREFERENCES, planOpenSessions } from './SessionTabP
 import { loopSessionTabProjects } from './sessionTabs';
 import type { ChatDriver } from './ChatDriver';
 import type { PublicationVerifier } from './DriveVerifier';
-import { deliveryGateProblem, evaluateWaveReceipts, freezeRoster, issueReceipt, lastFrozenWave, receiptGateMessage } from './deliveryGate';
-import { checkRegister, reconciliationRecord, registerGateMessage, type RegisterReader } from './registerReconciliation';
+import { assignmentLabel, deliveryGateProblem, freezeLegacyWave, lastFrozenWave, legacyReceipt, legacyWaveInput, receiptOf, waveBinding } from './legacyPool';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
 import { deriveOps } from './opsView';
 import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
@@ -15,8 +14,8 @@ import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, 
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
 import type { LoopRepository } from './LoopRepository';
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage, parseDeliveryReport, parseWaveEnvelope } from '../orchestration/assignmentProtocol';
-import { baselineFolder, verifyDelivery, type DeliveryReceipt as PoolReceipt } from '../orchestration/deliveryReceipt';
-import { receiptsMessage, runRegisterGate } from '../orchestration/registerGate';
+import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
+import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
 import { conversationKeyOf, snapshotRoster, type RegistryProject } from '../orchestration/registry';
 import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, applyCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, workItemId, type SchedulerState } from '../orchestration/scheduler';
 import {
@@ -118,8 +117,12 @@ export interface LoopEngineDeps {
     /** Re-points session tab associations after a conversation changed. */
     reconcile(): Promise<void>;
   };
-  /** Read-only access to the master register (#38), when a project configures one. */
-  register?: RegisterReader;
+  /**
+   * Read-only Sheets access for an unlinked loop's master register (#8, #38),
+   * when its delivery gate configures one. Falls back to the pool's
+   * `orchestration.sheets`; with neither, a configured register blocks "Next".
+   */
+  sheets?: SheetsReadPort;
   /**
    * Researcher pools (opt-in, see ./orchestrationLink.ts). Only loops linked
    * to a registry project use it; without it no loop can be linked.
@@ -628,7 +631,8 @@ export class ResearchLoopEngine {
       if (detail.assignments.some((x) => x.id !== a.id && x.artifact?.fileId === fileId)) throw new AgentError('INVALID_ACTION', 'That document already counts for another assignment.');
       a.artifact = { fileId, name: a.expectedFile, mimeType: '', webViewLink: `https://drive.google.com/file/d/${fileId}/view`, modifiedTime: '', method: 'user_attested', content: 'not_checked', verifiedAt: this.now() };
       // Recorded as an owner-attested receipt: projects that require independent verification still block on it (#8).
-      a.receipt = issueReceipt(a, a.artifact, a.submittedAt ?? a.createdAt, this.now());
+      const round = await this.d.repo.getRound(a.roundId);
+      a.poolReceipt = legacyReceipt(a, a.artifact, waveBinding(round ?? { id: a.roundId, projectId: p.id }), a.submittedAt ?? a.createdAt, this.now());
       this.complete(a);
       await this.d.repo.putAssignment(a);
       await this.event(p, 'warning', `You confirmed ${SESSION_LABEL[a.agent]}'s document for ${a.researchId} yourself (not checked by the extension).`, { session: a.agent, assignmentId: a.id });
@@ -1101,8 +1105,9 @@ export class ResearchLoopEngine {
       await this.d.repo.putAssignment(a);
       dispatched.push(a);
     }
-    // Frozen required roster (#8): recorded before any prompt is typed; later config changes do not alter what this wave owes.
-    round.roster = freezeRoster(p.config, dispatched, this.now());
+    // Frozen wave (#8), in the pool model: the derived registry's roster snapshot and the dispatched assignments,
+    // recorded before any prompt is typed; later config changes do not alter what this wave owes.
+    round.poolWave = freezeLegacyWave(p, round, dispatched, this.now());
     await this.d.repo.putRound(round);
     p.phase = 'researching';
     p.corrections = 0;
@@ -1312,7 +1317,7 @@ export class ResearchLoopEngine {
         a.artifact = res.artifact;
         if (a.v2) {
           if (res.receipt) a.v2.receipt = res.receipt;
-        } else a.receipt = issueReceipt(a, res.artifact, notBefore, this.now());
+        } else a.poolReceipt = legacyReceipt(a, res.artifact, waveBinding(detail.rounds.find((r) => r.id === a.roundId) ?? { id: a.roundId, projectId: p.id }), notBefore, this.now());
         a.status = 'publication_verified';
         await this.event(p, 'success', `${who}: document "${res.artifact.name}" verified in Google Drive (${res.artifact.webViewLink}).${res.notes.length ? ` ${res.notes.join(' ')}` : ''}`, { session: a.agent, assignmentId: a.id });
         this.complete(a);
@@ -1801,6 +1806,11 @@ export class ResearchLoopEngine {
       a.turnIds.push(t.id);
       await this.d.repo.putAssignment(a);
     }
+    // The wave's assignments, frozen once recorded (#8): later additions or losses block its gate.
+    if (!wave.assignmentIds) {
+      wave.assignmentIds = env.assignments.map((a) => a.assignmentId);
+      await this.d.repo.putRound(round);
+    }
     p.phase = 'researching';
     p.corrections = 0;
     await this.save(p);
@@ -2057,8 +2067,21 @@ export class ResearchLoopEngine {
     const o = this.orch();
     const rp = await this.pool(p);
     const wave = round.wave!;
-    const mine = (await this.d.repo.detail(p.id))!.assignments.filter((a) => a.roundId === round.id && a.v2);
-    const g = await runRegisterGate({
+    const detail = (await this.d.repo.detail(p.id))!;
+    const mine = detail.assignments.filter((a) => a.roundId === round.id && a.v2);
+    // The unified wave gate (#8): roster, frozen assignments, binding, staleness, folder and duplicates (file and text) across waves and projects.
+    const others = await Promise.all((await this.d.repo.listProjects()).filter((x) => x.id !== p.id).map((x) => this.d.repo.detail(x.id, 0)));
+    const waveCheck = evaluateWaveDeliveries({
+      projectId: rp.id,
+      waveId: wave.waveId!,
+      roster: wave.roster,
+      ...(wave.assignmentIds && { frozenAssignmentIds: wave.assignmentIds }),
+      assignments: mine.map((a) => ({ assignmentId: a.v2!.assignmentId, agentId: a.v2!.agentId, label: `${a.v2!.agentId} (${a.v2!.assignmentId})`, required: a.v2!.required, driveFolderId: a.driveFolderId, dispatchedAt: a.submittedAt ?? a.createdAt, ...(a.v2!.receipt && { receipt: a.v2!.receipt, recordedFileId: a.artifact?.fileId ?? '' }) })),
+      projectDeliveries: detail.assignments.filter((a) => a.roundId !== round.id && a.v2?.receipt).map((a) => ({ assignmentId: a.v2!.assignmentId, fileId: a.v2!.receipt!.fileId, label: `${a.v2!.agentId} (${a.v2!.assignmentId})`, ...(a.v2!.receipt!.textFingerprint && { textFingerprint: a.v2!.receipt!.textFingerprint }) })),
+      otherClaimedFiles: claimedFiles(others.filter((x): x is LoopProjectDetail => !!x)),
+      policy: { requireIndependent: true, requireContent: true, requireMarker: true },
+    });
+    const register = await runRegisterGate({
       projectId: rp.id,
       waveId: wave.waveId!,
       receipts: mine.filter((a) => a.v2!.receipt).map((a) => a.v2!.receipt!),
@@ -2069,6 +2092,7 @@ export class ResearchLoopEngine {
       sheets: o.sheets,
       drivePort: o.drive,
     });
+    const g: GateResult = waveCheck.ok ? register : { open: false, problems: [...waveCheck.gaps.map((x) => ({ kind: 'unverified_receipt' as const, message: x.message, ...(x.assignmentId && { assignmentId: x.assignmentId }) })), ...register.problems], snapshot: register.snapshot };
     wave.gate = { open: g.open, at: this.now(), problems: g.problems.map((x) => x.message) };
     if (!g.open) {
       await this.d.repo.putRound(round);
@@ -2115,11 +2139,14 @@ export class ResearchLoopEngine {
   }
 
   /**
-   * Delivery gate for "Next" (#8): the last frozen wave (other than
-   * `exceptRoundId`, the round now asking) must have a valid receipt for every
-   * rostered assignment, each receipt's document must still be in place in
-   * Drive, and, when a master register is configured, the register must
-   * record every receipt so far. Returns why "Next" must wait, or undefined.
+   * Delivery gate for "Next" of an unlinked loop (#8), on the unified pool
+   * model (see ./legacyPool.ts): the last frozen wave (other than
+   * `exceptRoundId`, the round now asking) must pass `evaluateWaveDeliveries`,
+   * each Drive-verified receipt's document must still pass `recheckReceipt`,
+   * and, when a master register is configured, `runRegisterGate` must open
+   * for the wave with every earlier receipt still recorded. Waves frozen
+   * before the unification (#100 `roster`/`receipt`) are converted with
+   * their original binding. Returns why "Next" must wait, or undefined.
    * Reads only; the register result is stored on the wave.
    */
   private async deliveryGate(p: LoopProject, exceptRoundId?: string): Promise<string | undefined> {
@@ -2127,33 +2154,91 @@ export class ResearchLoopEngine {
     if (p.orchestration) return undefined;
     const detail = (await this.d.repo.detail(p.id, 0))!;
     const wave = lastFrozenWave(detail.rounds, exceptRoundId);
-    if (!wave) return undefined; // waves from before #8 keep the status-only barrier
+    if (!wave) return undefined; // rounds from before #8 keep the status-only barrier
     const policy = p.config.deliveryGate;
     const others = await Promise.all((await this.d.repo.listProjects()).filter((o) => o.id !== p.id).map((o) => this.d.repo.detail(o.id, 0)));
-    const otherFiles = claimedFiles(others.filter((x): x is LoopProjectDetail => !!x));
-    const res = evaluateWaveReceipts(wave, detail.assignments, policy, otherFiles);
-    if (!res.ok) return receiptGateMessage(res.gaps);
-    if (this.d.verifier.revalidate) {
+    const input = legacyWaveInput(wave, detail.assignments, policy, claimedFiles(others.filter((x): x is LoopProjectDetail => !!x)))!;
+    const res = evaluateWaveDeliveries(input);
+    if (!res.ok) return waveGateMessage(res.gaps);
+    const label = (assignmentId: string) => {
+      const a = detail.assignments.find((x) => x.id === assignmentId);
+      return a ? assignmentLabel(a) : assignmentId;
+    };
+    const port = this.recheckPort();
+    if (port) {
       for (const r of res.receipts.filter((x) => x.method === 'drive_api')) {
-        const v = await this.d.verifier.revalidate(r);
-        const who = `${SESSION_LABEL[r.agent]} (${r.researchId})`;
-        if (v.status === 'current') continue;
+        const v = await this.recheckLegacy(r, port);
+        if (v.status === 'valid') continue;
         if (v.status === 'changed') {
-          if (policy?.pinRevision) return `"${NEXT_MESSAGE}" was not sent: ${who}'s document changed after it was verified. Check it again before the next wave.`;
+          if (policy?.pinRevision) return `"${NEXT_MESSAGE}" was not sent: ${label(r.assignmentId)}'s document changed after it was verified. Check it again before the next wave.`;
           continue;
         }
-        return `"${NEXT_MESSAGE}" was not sent: ${who}: ${v.message}`;
+        return `"${NEXT_MESSAGE}" was not sent: ${label(r.assignmentId)}: ${v.message}`;
       }
     }
     if (policy?.register) {
-      const frozen = new Set(detail.rounds.filter((r) => r.roster).map((r) => r.id));
-      const history = detail.assignments.filter((a) => a.receipt && frozen.has(a.roundId)).map((a) => a.receipt!);
-      const reg = await checkRegister(this.d.register, policy.register, history, wave.id, p.id);
-      wave.reconciliation = reconciliationRecord(reg, this.now());
+      const first = !wave.reconciliation;
+      const g = await this.legacyRegisterGate(p, detail, wave.id, input.projectId, input.waveId, res.receipts);
+      wave.reconciliation = { at: this.now(), ok: g.open, rows: g.snapshot.length, checked: res.receipts.length, problems: g.problems.slice(0, 20).map((x) => x.message) };
       await this.d.repo.putRound(wave);
-      if (!reg.ok) return registerGateMessage(reg);
+      if (!g.open) {
+        // Manual relay (unlinked coordinators were not briefed on the receipts protocol): the text to give the coordinator, IDs only.
+        if (first) await this.event(p, 'info', `Give the coordinator the verified receipts to record in the master register:\n${receiptsMessage(input.projectId, input.waveId, res.receipts)}`, { roundId: wave.id });
+        const shown = g.problems.slice(0, 5).map((x) => x.message);
+        const more = g.problems.length > shown.length ? ` (+${g.problems.length - shown.length} more)` : '';
+        return `"${NEXT_MESSAGE}" was not sent: the master register does not reconcile with the verified receipts. ${shown.join(' ')}${more} Ask the coordinator to record the receipts, then request Next again.`;
+      }
+      p.registerSnapshot = g.snapshot;
+      await this.save(p);
     }
     return undefined;
+  }
+
+  /** Read-only Drive access for re-checking receipts: the verifier's own, else the pool's. */
+  private recheckPort(): DriveReadPort | undefined {
+    return this.d.verifier.readPort?.() ?? this.d.orchestration?.drive;
+  }
+
+  /**
+   * `recheckReceipt` for a legacy receipt. Receipts stored before the
+   * unification only know Drive's modifiedTime (`m:` revision keys): a
+   * "changed" verdict on one of those is confirmed against modifiedTime, as
+   * the #100 gate did, so a Drive version field alone never reads as a change.
+   */
+  private async recheckLegacy(r: PoolReceipt, port: DriveReadPort): ReturnType<typeof recheckReceipt> {
+    const v = await recheckReceipt(r, port, { checkContent: !!r.contentFingerprint });
+    if (v.status !== 'changed' || !r.revisionKey.startsWith('m:')) return v;
+    try {
+      const f = await port.fileMeta(r.fileId);
+      if (Date.parse(f.modifiedTime ?? '') === Date.parse(r.revision.modifiedTime)) return { status: 'valid', notes: [] };
+    } catch {
+      /* the verdict stands */
+    }
+    return v;
+  }
+
+  /** The unified register gate for an unlinked loop's wave (#8): read-only, fails closed. */
+  private async legacyRegisterGate(p: LoopProject, detail: LoopProjectDetail, roundId: string, projectId: string, waveId: string, receipts: PoolReceipt[]): Promise<GateResult> {
+    const reg = p.config.deliveryGate!.register!;
+    const sheets = this.d.sheets ?? this.d.orchestration?.sheets;
+    if (!sheets) return { open: false, problems: [{ kind: 'access_denied', message: 'The master register is configured but Google Sheets read access is not set up.' }], snapshot: [] };
+    const frozen = new Set(detail.rounds.filter((r) => r.poolWave || r.roster).map((r) => r.id));
+    const history = detail.assignments.filter((a) => a.roundId !== roundId && frozen.has(a.roundId)).flatMap((a) => {
+      const r = receiptOf(a);
+      return r ? [r] : [];
+    });
+    return runRegisterGate({
+      projectId,
+      waveId,
+      receipts,
+      requiredAssignmentIds: receipts.map((r) => r.assignmentId),
+      ...(p.registerSnapshot && { previousSnapshot: p.registerSnapshot }),
+      // The wave gate already applied the project's independence and content policy.
+      requireContentVerification: false,
+      historyReceipts: history,
+      drive: { registerSpreadsheetId: reg.spreadsheetId, registerRange: reg.range, libraryFolderIds: [] },
+      sheets,
+    });
   }
 
   private async block(p: LoopProject, reason: string): Promise<void> {

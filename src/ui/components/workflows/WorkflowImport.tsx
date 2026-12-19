@@ -1,21 +1,23 @@
 import { useState } from 'react';
 import { request } from '../../api/client';
-import { Button, Card, Select, TextArea } from '../primitives';
+import { Button, Card, Select } from '../primitives';
 import { errText } from '../research/labels';
 import { validationErrors } from './labels';
 import { WORKFLOW_EXAMPLES } from '../../../workflows/examples';
 import { useBackground } from '../../hooks/useBackground';
+import { editorFor, type EditorState } from '../../../workflows/form';
+import { WorkflowEditor } from './WorkflowEditor';
 
 /**
- * Publish a definition pasted as JSON (M5 phase 5.2/5.3): every validation problem is shown with its path.
- * The editor can also be filled from a built-in example or from a finished agent task ("Save as workflow"):
- * both only fill the editor; nothing is published until the person presses Publish.
+ * Write and publish a definition (M5 phase 5.2/5.3) in a form or as JSON: every validation problem is
+ * shown with its path. The editor can also be filled from a built-in example or from a finished agent
+ * task ("Save as workflow"): both open in the form; nothing is published until the person presses Publish.
  */
 export function WorkflowImport({ onPublished }: { onPublished: (workflowId: string) => void }) {
   const { tasks } = useBackground();
   // Finished tasks that recorded at least one repeatable action.
   const savable = tasks.filter((t) => (t.status === 'completed' || t.status === 'failed' || t.status === 'stopped') && t.log.some((e) => e.recorded));
-  const [text, setText] = useState('');
+  const [editor, setEditor] = useState<EditorState>(() => editorFor(undefined));
   const [draftNotes, setDraftNotes] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [problems, setProblems] = useState<{ path: string; message: string }[]>([]);
@@ -25,8 +27,9 @@ export function WorkflowImport({ onPublished }: { onPublished: (workflowId: stri
   const loadExample = (i: string) => {
     const ex = WORKFLOW_EXAMPLES[Number(i)];
     if (!ex) return;
-    setText(JSON.stringify(ex.definition, null, 2));
+    setEditor(editorFor(ex.definition));
     setDraftNotes([]);
+    setNote(null);
     setProblems([]);
     setError(null);
   };
@@ -39,7 +42,7 @@ export function WorkflowImport({ onPublished }: { onPublished: (workflowId: stri
     setBusy(true);
     try {
       const d = await request({ type: 'wfDraftFromTask', taskId });
-      setText(JSON.stringify(d.definition, null, 2));
+      setEditor(editorFor(d.definition));
       setDraftNotes(d.notes);
       setProblems(d.problems);
     } catch (e) {
@@ -54,13 +57,12 @@ export function WorkflowImport({ onPublished }: { onPublished: (workflowId: stri
     setError(null);
     setProblems([]);
     setNote(null);
-    let definition: unknown;
-    try {
-      definition = JSON.parse(text);
-    } catch (e) {
-      setError(`Not valid JSON: ${errText(e)}`);
+    // The JSON tab's text must parse; the form always holds a definition object.
+    if (editor.mode === 'json' && editor.textError) {
+      setError(editor.textError);
       return;
     }
+    const definition: unknown = editor.draft;
     setBusy(true);
     try {
       const r = await request({ type: 'wfPublish', definition });
@@ -105,14 +107,14 @@ export function WorkflowImport({ onPublished }: { onPublished: (workflowId: stri
         {draftNotes.length > 0 && (
           <ul className="small muted" data-testid="wf-draft-notes">
             <li>
-              <strong>Draft, not published.</strong> Edit it below, then press Publish.
+              <strong>Draft, not published.</strong> Review and edit it below, then press Publish.
             </li>
             {draftNotes.map((n, i) => (
               <li key={i}>{n}</li>
             ))}
           </ul>
         )}
-        <TextArea aria-label="Workflow definition (JSON)" rows={8} className="mono small" value={text} onChange={(e) => setText(e.target.value)} placeholder='{ "id": "my-flow", "version": 1, … }' />
+        <WorkflowEditor state={editor} onState={setEditor} />
         <div className="muted small">A published version never changes. To change a workflow, raise its version and publish again.</div>
         {error && <div className="small result-error" data-testid="wf-publish-error">{error}</div>}
         {problems.length > 0 && (
@@ -126,7 +128,7 @@ export function WorkflowImport({ onPublished }: { onPublished: (workflowId: stri
         )}
         {note && <div className="small">{note}</div>}
         <div className="row end">
-          <Button variant="primary" size="sm" disabled={busy || !text.trim()} onClick={() => void publish()}>
+          <Button variant="primary" size="sm" disabled={busy} onClick={() => void publish()}>
             Publish
           </Button>
         </div>

@@ -60,7 +60,7 @@ export interface LoopConfig {
   researchTimeoutMs: number;
   /** How long the coordinator may take to answer. */
   coordinatorTimeoutMs: number;
-  /** Delivery receipt and register reconciliation gate for "Next" (#8, #37, #38; see ./deliveryGate.ts). Absent: default receipt checks, no register. */
+  /** Delivery receipt and register policy for "Next" (#8, #37, #38; see ./legacyPool.ts). Absent: default receipt checks, no register. */
   deliveryGate?: DeliveryGateSettings;
 }
 
@@ -133,6 +133,8 @@ export interface LoopProject {
   orchestration?: LoopOrchestrationLink;
   /** Browser tabs of pool researchers, by stable researcher ID (linked projects only). */
   researcherTabs?: Record<string, number>;
+  /** Unlinked loops with a master register (#8): register rows of the last snapshot that opened the gate. */
+  registerSnapshot?: RegisterRow[];
   createdAt: number;
   updatedAt: number;
 }
@@ -289,10 +291,26 @@ export interface LoopRound {
   wave?: LoopWave;
   startedAt: number;
   finishedAt?: number;
-  /** Required roster frozen when the wave was dispatched (#8). Rounds from before #8 have none. */
+  /**
+   * Stored history (#100): the roster an unlinked wave was frozen with before
+   * the gates were unified. Still read (converted on the fly) so such a wave
+   * is gated exactly once more under the unified gate; never written now.
+   */
   roster?: WaveRoster;
-  /** Last master register reconciliation of this wave (#38), when a register is configured. */
+  /**
+   * Unlinked loops (#8): the wave frozen at dispatch in the researcher-pool
+   * model, the loop running as an implicit pool of two (see ./legacyPool.ts).
+   */
+  poolWave?: LegacyPoolWave;
+  /** Last master register reconciliation of this wave (#38), when a register is configured (unlinked loops). */
   reconciliation?: RegisterReconciliationRecord;
+}
+
+/** An unlinked loop's wave in the pool model: roster snapshot of the derived registry, and the assignments it was dispatched with. */
+export interface LegacyPoolWave {
+  roster: RosterSnapshot;
+  /** Every assignment the wave was dispatched with (all are required in a legacy loop). */
+  assignmentIds: string[];
 }
 
 export interface LoopWave {
@@ -306,6 +324,8 @@ export interface LoopWave {
   baseline?: FolderBaseline;
   /** The coordinator turn carrying the verified receipts. */
   receiptsTurnId?: string;
+  /** Assignments recorded when the wave was accepted (#8); later additions or losses block the gate. Absent on older waves. */
+  assignmentIds?: string[];
   gate?: { open: boolean; at: number; problems: string[] };
 }
 
@@ -366,6 +386,13 @@ export interface VerifiedArtifact {
   contentFingerprint?: string;
   /** With content checks: whether the text names the assignment's research id. */
   markerFound?: boolean;
+  /** With content checks: SHA-256 of the raw text, the re-check fingerprint of the unified receipt (#8). */
+  contentSha256?: string;
+  /** Drive's revision key at verification (`v:`/`h:`/`m:`, see orchestration/deliveryReceipt.ts revisionKey). */
+  revisionKey?: string;
+  /** Drive's version and head revision at verification, when Drive gave them. */
+  version?: string;
+  headRevisionId?: string;
 }
 
 export interface LoopAssignment {
@@ -390,8 +417,13 @@ export interface LoopAssignment {
   turnIds: string[];
   report?: PublicationReport;
   artifact?: VerifiedArtifact;
-  /** Delivery receipt issued from the verified artifact (#37, see ./deliveryGate.ts). Legacy loops only. */
+  /**
+   * Stored history (#100): the receipt issued before the gates were unified.
+   * Still read (converted on the fly, see ./legacyPool.ts); never written now.
+   */
   receipt?: DeliveryReceipt;
+  /** Unlinked loops (#8): the unified delivery receipt (pool model) of the verified artifact. */
+  poolReceipt?: PoolReceipt;
   /** Linked projects: the v2 assignment, its conversation lease and its receipt. */
   v2?: LoopAssignmentV2;
   /** Drive checks made so far and when the next one is due. */
@@ -522,7 +554,7 @@ export interface DeliveryGateSettings {
   register?: RegisterSettings;
 }
 
-/** The wave's required roster, frozen at dispatch: later config changes do not alter it. */
+/** Stored history (#100): the wave's required roster as frozen before the gates were unified. */
 export interface WaveRoster {
   version: 1;
   frozenAt: number;
@@ -533,6 +565,9 @@ export interface WaveRoster {
 }
 
 /**
+ * Stored history (#100): the legacy receipt format, read and converted to the
+ * unified `orchestration/deliveryReceipt.ts` receipt; no longer issued.
+ *
  * Independently verified delivery of one assignment (#37): binds project,
  * wave, assignment and agent to the Drive file, folder and revision the
  * extension itself observed. Agent claims never become receipts.

@@ -152,6 +152,9 @@ test.describe('Workflows (real extension, no model)', () => {
   test('the Workflows page publishes with errors shown, lists runs and settles an uncertain step (M5 phase 5.2)', async ({ panel, send, openFixture }) => {
     const { page, tabId } = await openFixture('/index.html');
     await panel.getByRole('tab', { name: 'Workflows' }).click();
+    // The editor opens on its form; this test pastes JSON instead.
+    await expect(panel.getByTestId('wf-form')).toBeVisible();
+    await panel.getByRole('tab', { name: 'JSON', exact: true }).click();
     const editor = panel.getByLabel('Workflow definition (JSON)');
 
     // Invalid JSON, then an invalid definition: each problem is listed with its path.
@@ -230,6 +233,10 @@ test.describe('Workflows (real extension, no model)', () => {
     await panel.getByRole('tab', { name: 'Workflows' }).click();
     await panel.getByLabel('Save a finished task as a workflow').selectOption(taskId);
     await expect(panel.getByTestId('wf-draft-notes')).toContainText('Draft, not published');
+    // The draft opens in the form, with no problems; its JSON is one tab away.
+    await expect(panel.getByTestId('wf-form').getByTestId('wf-step')).toHaveCount(3);
+    await expect(panel.getByTestId('wf-form-status')).toContainText('No problems found');
+    await panel.getByRole('tab', { name: 'JSON', exact: true }).click();
     const editor = panel.getByLabel('Workflow definition (JSON)');
     await expect(editor).toHaveValue(/"name": "Increment"/);
     const draft = JSON.parse(await editor.inputValue()) as { id: string; steps: { action: { type: string; target?: Record<string, unknown> } }[]; allowedDomains: string[] };
@@ -250,5 +257,83 @@ test.describe('Workflows (real extension, no model)', () => {
       return r.ok ? r.data.run.status : 'error';
     }, { timeout: 20_000 }).toBe('completed');
     await expect(page.locator('#count')).toHaveText('6');
+  });
+
+  test('builds a workflow in the form, publishes it and runs it without the model (M5 phase 5.3 form editor)', async ({ panel, send, openFixture }) => {
+    const { page, tabId } = await openFixture('/index.html');
+    await panel.getByRole('tab', { name: 'Workflows' }).click();
+    const form = panel.getByTestId('wf-form');
+    await expect(form).toBeVisible();
+    // A blank form lists what is missing, from the same validator Publish uses.
+    await expect(panel.getByTestId('wf-form-status')).toContainText('to fix before publishing');
+
+    await form.getByLabel('Workflow id').fill('ui-form-counter');
+    await form.getByLabel('Name', { exact: true }).first().fill('Form counter');
+    await form.getByRole('button', { name: 'Add site' }).click();
+    await form.getByRole('textbox', { name: 'Site 1', exact: true }).fill('127.0.0.1');
+    await form.getByLabel('Max actions').fill('10');
+
+    // Step 1: open the fixture page.
+    await form.getByRole('button', { name: 'Add step to Steps' }).click();
+    const step = (i: number) => form.getByTestId('wf-step').nth(i);
+    await step(0).getByLabel('Address').fill(`${FIXTURE}/index.html`);
+    // Step 2: click Increment (it changes the page, so not safe to repeat).
+    await form.getByRole('button', { name: 'Add step to Steps' }).click();
+    await step(1).getByLabel('Action', { exact: true }).selectOption('click');
+    await step(1).getByLabel('Role', { exact: true }).fill('button');
+    await step(1).getByLabel('Accessible name').fill('Increment');
+    await step(1).getByLabel('Safe to repeat (idempotent)').uncheck();
+    // Step 3: read the count; added first, then moved below the click with the keyboard.
+    await form.getByRole('button', { name: 'Add step to Steps' }).click();
+    await step(2).getByLabel('Action', { exact: true }).selectOption('extractText');
+    await step(2).getByRole('button', { name: 'Describe an element' }).click();
+    await step(2).getByLabel('CSS selector').fill('#count');
+    const up = form.getByRole('button', { name: 'Move step action3 up' });
+    await up.focus();
+    await up.press('Enter');
+    await expect(step(1).getByLabel('Step id')).toHaveValue('action3');
+    await form.getByRole('button', { name: 'Move step action3 down' }).press('Enter');
+    await expect(step(2).getByLabel('Step id')).toHaveValue('action3');
+    await form.getByRole('button', { name: 'Add criterion' }).click();
+    await form.getByRole('textbox', { name: 'Criterion 1', exact: true }).fill('The count was read.');
+    await expect(panel.getByTestId('wf-form-status')).toContainText('No problems found');
+
+    // The JSON tab shows the same definition.
+    await panel.getByRole('tab', { name: 'JSON', exact: true }).click();
+    const json = JSON.parse(await panel.getByLabel('Workflow definition (JSON)').inputValue()) as Record<string, unknown>;
+    expect(json).toEqual({
+      id: 'ui-form-counter',
+      name: 'Form counter',
+      description: '',
+      version: 1,
+      parameters: [],
+      steps: [
+        { id: 'action1', type: 'action', action: { type: 'navigate', url: `${FIXTURE}/index.html` }, idempotent: true },
+        { id: 'action2', type: 'action', action: { type: 'click', target: { role: 'button', name: 'Increment' } }, idempotent: false },
+        { id: 'action3', type: 'action', action: { type: 'extractText', target: { selector: '#count' } }, idempotent: true },
+      ],
+      completionCriteria: ['The count was read.'],
+      allowedDomains: ['127.0.0.1'],
+      budget: { maxActions: 10 },
+    });
+    await panel.getByRole('tab', { name: 'Form', exact: true }).click();
+
+    // Nothing is published until Publish.
+    const before = await send<{ workflowId: string }[]>({ type: 'wfList' });
+    expect(before.ok && before.data.some((w) => w.workflowId === 'ui-form-counter')).toBe(false);
+    await panel.getByRole('button', { name: 'Publish' }).click();
+    await expect(panel.getByTestId('wf-library')).toContainText('Form counter');
+
+    const run = await send<WorkflowRun>({ type: 'wfRunStart', workflowId: 'ui-form-counter', inputs: {}, tabId });
+    const runId = run.ok ? run.data.id : '';
+    let view: RunView | undefined;
+    await expect.poll(async () => {
+      const r = await send<RunView>({ type: 'wfRunGet', runId });
+      view = r.ok ? r.data : undefined;
+      return view?.run.status;
+    }, { timeout: 20_000 }).toBe('completed');
+    await expect(page.locator('#count')).toHaveText('1');
+    expect(view!.run.stats).toMatchObject({ actions: 3, agentTasks: 0 });
+    expect(view!.checkpoints.find((c) => c.stepPath[0] === 'action3' && c.state === 'completed')?.output).toBe('1');
   });
 });

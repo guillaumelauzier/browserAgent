@@ -4,6 +4,7 @@ import {
   containsId,
   findSections,
   fingerprint,
+  normalizedTextFingerprint,
   recheckReceipt,
   verifyDelivery,
   type DeliveryCheck,
@@ -92,6 +93,10 @@ describe('delivery receipts (#37)', () => {
     });
     expect(r.contentFingerprint).toBe(await fingerprint(body()));
     expect(r.contentFingerprint).toMatch(/^[0-9a-f]{64}$/);
+    // Additive (#8): normalised-text fingerprint for duplicate detection, dispatch time and marker for the unified wave gate.
+    expect(r.textFingerprint).toBe(normalizedTextFingerprint(body()));
+    expect(r.dispatchedAt).toBe(DISPATCH);
+    expect(r.markerFound).toBe(true);
     // Read-only: only metadata, listings and text reads.
     expect(drive.calls.every((c) => /^(fileMeta|listFolder|readText):/.test(c))).toBe(true);
   });

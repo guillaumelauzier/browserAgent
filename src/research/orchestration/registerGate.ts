@@ -36,6 +36,14 @@ export interface SheetsReadPort {
 
 export const REGISTER_COLUMNS = ['evidence_id', 'assignment_id', 'wave_id', 'file_id', 'status', 'updated_at'] as const;
 export type RegisterColumn = (typeof REGISTER_COLUMNS)[number];
+/**
+ * Optional columns (#8, ported from the legacy loop's register check): when a
+ * register holds several projects, rows whose `project_id` names another
+ * project are ignored by this project's gate.
+ */
+export const REGISTER_OPTIONAL_COLUMNS = ['project_id'] as const;
+/** Data rows read at most; a larger range must be narrowed (fails closed). */
+export const REGISTER_MAX_ROWS = 50_000;
 
 /** Statuses meaning "integrated into the register". */
 export const INTEGRATED_STATUSES = ['integrated', 'verified', 'active', 'archived', 'library'] as const;
@@ -51,6 +59,8 @@ export interface RegisterRow {
   fileId: string;
   status: string;
   updatedAt: string;
+  /** Additive (#8): the `project_id` cell, when the register has that column and the cell is not empty. */
+  projectId?: string;
 }
 
 export type ParsedRegister = { ok: true; rows: RegisterRow[]; headerRow: number; extraColumns: string[]; rowErrors: string[] } | { ok: false; errors: string[] };
@@ -98,15 +108,19 @@ export function parseRegister(values: readonly (readonly string[])[]): ParsedReg
     else if (header.indexOf(c, i + 1) >= 0) errors.push(`The register has two "${c}" columns.`);
     else col[c] = i;
   }
+  const projectCol = header.indexOf('project_id');
+  if (projectCol >= 0 && header.indexOf('project_id', projectCol + 1) >= 0) errors.push('The register has two "project_id" columns.');
+  if (values.length - headerIdx - 1 > REGISTER_MAX_ROWS) errors.push(`The register has more than ${REGISTER_MAX_ROWS} rows; narrow the configured range.`);
   if (errors.length) return { ok: false, errors };
-  const extraColumns = header.filter((h) => h && !(REGISTER_COLUMNS as readonly string[]).includes(h));
+  const extraColumns = header.filter((h) => h && !(REGISTER_COLUMNS as readonly string[]).includes(h) && !(REGISTER_OPTIONAL_COLUMNS as readonly string[]).includes(h));
   const rows: RegisterRow[] = [];
   const rowErrors: string[] = [];
   for (let i = headerIdx + 1; i < values.length; i++) {
     const r = values[i]!;
     if (!r.some((c) => c.trim())) continue;
     const get = (c: RegisterColumn) => (r[col[c]] ?? '').trim();
-    const row: RegisterRow = { row: i + 1, evidenceId: get('evidence_id'), assignmentId: get('assignment_id'), waveId: get('wave_id'), fileId: get('file_id'), status: get('status'), updatedAt: get('updated_at') };
+    const projectId = projectCol >= 0 ? (r[projectCol] ?? '').trim() : '';
+    const row: RegisterRow = { row: i + 1, evidenceId: get('evidence_id'), assignmentId: get('assignment_id'), waveId: get('wave_id'), fileId: get('file_id'), status: get('status'), updatedAt: get('updated_at'), ...(projectId && { projectId }) };
     if (!EVIDENCE_ID_RE.test(row.evidenceId)) {
       rowErrors.push(`Row ${row.row} has no valid evidence_id.`);
       continue;
@@ -154,6 +168,13 @@ export interface RegisterGateInput {
   recheckProblems?: Readonly<Record<string, string>>;
   /** Library check: folders counted as permanent libraries, and each library row's current file ancestry. */
   library?: { folderIds: readonly string[]; ancestry: Readonly<Record<string, readonly string[] | undefined>> };
+  /**
+   * Additive (#8): receipts of earlier waves. Each must still be recorded
+   * (same assignment, wave and file; every evidence ID), whether or not a
+   * previous snapshot exists, so history is checked even for a project whose
+   * snapshot was never stored (a legacy loop's first unified gate).
+   */
+  historyReceipts?: readonly DeliveryReceipt[];
 }
 
 /** Pure evaluation of the gate. */
@@ -193,7 +214,8 @@ export function evaluateRegisterGate(input: RegisterGateInput): GateResult {
     return { open: false, problems, snapshot: [] };
   }
   for (const e of parsed.rowErrors) close({ kind: 'schema', message: e });
-  const rows = parsed.rows;
+  // Rows naming another project belong to that project's gate.
+  const rows = parsed.rows.filter((r) => !r.projectId || r.projectId === input.projectId);
 
   const byEvidence = new Map<string, RegisterRow[]>();
   for (const row of rows) byEvidence.set(key(row.evidenceId), [...(byEvidence.get(key(row.evidenceId)) ?? []), row]);
@@ -206,8 +228,17 @@ export function evaluateRegisterGate(input: RegisterGateInput): GateResult {
   const integrated = new Set<string>(INTEGRATED_STATUSES);
   for (const r of input.receipts) {
     const ids = r.evidenceIds;
-    if (!ids.length && !rows.some((row) => key(row.assignmentId) === key(r.assignmentId) && row.fileId === r.fileId)) {
-      close({ kind: 'missing', message: `The register has no row for assignment ${r.assignmentId}'s file.`, assignmentId: r.assignmentId, fileId: r.fileId });
+    if (!ids.length) {
+      const own = rows.filter((row) => key(row.assignmentId) === key(r.assignmentId) && row.fileId === r.fileId);
+      if (!own.length) close({ kind: 'missing', message: `The register has no row for assignment ${r.assignmentId}'s file.`, assignmentId: r.assignmentId, fileId: r.fileId });
+      // A receipt without evidence IDs is one register row (#8).
+      else if (own.length > 1) close({ kind: 'duplicate', message: `Assignment ${r.assignmentId}'s file is recorded ${own.length} times in the register (rows ${own.map((x) => x.row).join(', ')}).`, assignmentId: r.assignmentId, fileId: r.fileId });
+      else {
+        const row = own[0]!;
+        if (key(row.waveId) !== key(r.waveId)) close({ kind: 'stale', message: `Register row ${row.row} records assignment ${r.assignmentId} for wave ${row.waveId || '(none)'}, not ${r.waveId}.`, assignmentId: r.assignmentId, fileId: r.fileId, row: row.row });
+        else if (!integrated.has(key(row.status))) close({ kind: 'stale', message: `Register row ${row.row} has status "${row.status || '(empty)'}", not integrated.`, assignmentId: r.assignmentId, fileId: r.fileId, row: row.row });
+        else if (!Number.isFinite(Date.parse(row.updatedAt))) close({ kind: 'stale', message: `Register row ${row.row} has no valid updated_at.`, assignmentId: r.assignmentId, fileId: r.fileId, row: row.row });
+      }
     }
     for (const id of ids) {
       expected.add(key(id));
@@ -256,6 +287,19 @@ export function evaluateRegisterGate(input: RegisterGateInput): GateResult {
     }
     if (!now.some((r) => r.fileId === prev.fileId && key(r.assignmentId) === key(prev.assignmentId) && key(r.waveId) === key(prev.waveId))) {
       close({ kind: 'history_removed', message: `Evidence ID ${prev.evidenceId} was rewritten since the last verified register.`, evidenceId: prev.evidenceId });
+    }
+  }
+
+  // Earlier waves' receipts stay recorded (#8).
+  for (const h of input.historyReceipts ?? []) {
+    const where = { assignmentId: h.assignmentId, fileId: h.fileId };
+    const bound = (row: RegisterRow) => row.fileId === h.fileId && key(row.assignmentId) === key(h.assignmentId) && key(row.waveId) === key(h.waveId);
+    if (!h.evidenceIds.length) {
+      if (!rows.some(bound)) close({ kind: 'history_removed', message: `Assignment ${h.assignmentId} of wave ${h.waveId} was recorded earlier but is no longer in the register.`, ...where });
+      continue;
+    }
+    for (const id of h.evidenceIds) {
+      if (!(byEvidence.get(key(id)) ?? []).some(bound)) close({ kind: 'history_removed', message: `Evidence ID ${id} (${h.assignmentId}, wave ${h.waveId}) was recorded earlier but is no longer in the register.`, evidenceId: id, ...where });
     }
   }
 

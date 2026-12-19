@@ -3,6 +3,7 @@ import {
   RegistryError,
   addResearcher,
   createProject,
+  legacyRegistryProjectId,
   migrateLegacyLoopProject,
   removeResearcher,
   resolveResearcher,
@@ -15,7 +16,7 @@ import {
 import { IndexedDbRegistryStore, MemoryRegistryStore, type RegistryStore } from '../../src/research/orchestration/RegistryStore';
 import { openDatabase } from '../../src/storage/indexeddb/db';
 import type { LoopProject } from '../../src/research/loop/types';
-import { FOLDER_ID, T0, chatgptUrl, fixtureProject, geminiUrl, perplexityUrl, roster, seqRandom } from '../orchestrationFixtures';
+import { FOLDER_ID, SHEET_ID, T0, chatgptUrl, fixtureProject, geminiUrl, perplexityUrl, roster, seqRandom } from '../orchestrationFixtures';
 
 const ids = (p: RegistryProject) => p.researchers.map((r) => r.id);
 
@@ -156,6 +157,15 @@ describe('legacy two-agent migration (#28)', () => {
     expect(p.coordinator.active.conversationUrl).toBe(chatgptUrl('legacy-coord'));
     // Idempotent apart from the migration time.
     expect({ ...migrateLegacyLoopProject(legacy(), T0 + 9), updatedAt: 0, legacy: undefined }).toEqual({ ...p, updatedAt: 0, legacy: undefined });
+  });
+
+  it('carries the legacy delivery gate\'s master register into the pool mapping (#8); without one the mapping has none', () => {
+    const p = migrateLegacyLoopProject(legacy({ deliveryGate: { register: { spreadsheetId: SHEET_ID, range: 'Register!A1:F' } } }), T0);
+    expect(p.drive).toEqual({ folderId: FOLDER_ID, registerSpreadsheetId: SHEET_ID, registerRange: 'Register!A1:F', libraryFolderIds: [] });
+    expect(validateProject(p)).toEqual([]);
+    expect(migrateLegacyLoopProject(legacy(), T0).drive).toEqual({ folderId: FOLDER_ID, libraryFolderIds: [] });
+    expect(legacyRegistryProjectId('loop-legacy-1')).toBe('loop-legacy-1');
+    expect(legacyRegistryProjectId('0F3A-UUID')).toBe('legacy-0f3auuid');
   });
 
   it('keeps a disabled agent (disabled, optional) and archives finished projects', () => {
