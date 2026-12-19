@@ -286,6 +286,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** — (tooling).
 - **Security:** the live mode sends only the synthetic scenario prompts, and only to a local server.
 - **Size:** S.
+- **Result:** `scripts/perf-compare.mjs` (`npm run perf:compare -- <before.json> <after.json> [--md out.md]`; the file is named `perf-compare.mjs`, not `bench-compare.mjs`) and the live mode in `tests/perf/inferenceLive.ts`, switched on with `BENCH_LIVE=1`, `BENCH_BASE_URL` and `BENCH_MODELS` (not `BIA_BENCH_*`). The compare script refuses synthetic against live (exit 2) unless `--allow-mixed`. Live mode accepts loopback hosts only and never runs in CI. Unit tests: `tests/unit/perf-compare.test.ts`, `tests/unit/perf-live-guard.test.ts` (fake fetch). The synthetic `bench:inference` rows are unchanged (synthetic, Linux container, modelled latency). **Live mode is untested against a real server**; see [Live mode](PERFORMANCE-BASELINE.md#live-mode-perf-23).
 
 ### PERF-24 — Summary from the verified log
 - **Goal:** when every step is verified and no remembered value needs wording, the summary is written from the log (`fallbackSummary`). Otherwise the model writes it.
