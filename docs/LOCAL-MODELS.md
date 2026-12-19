@@ -225,13 +225,23 @@ A slow model is not handled by one long timeout. Settings → Model provider:
   streamed. The stage line shows what has arrived, for example
   `reasoning, 1,200 characters so far`. A stalled answer is stopped by the
   idle limit instead of waiting for the whole timeout.
-- **Reasoning: Auto** (the default). Qwen3 gets its `/no_think` switch for
-  understanding the instruction, planning and writing answers, where
-  reasoning only adds time. Decisions keep reasoning, with a budget of 6,000
-  characters (about 1,500 tokens). A decision that passes the budget without
-  starting its answer is stopped and asked once more with reasoning off; the
-  second answer is used, or its failure reported. "Model default" keeps
-  reasoning everywhere, with the same budget; "Off" turns it off everywhere.
+- **Reasoning: Auto** (the default). Reasoning follows the performance
+  profile (Settings → Performance; PERF-03). Qwen3 gets its `/no_think`
+  switch wherever the profile turns reasoning off:
+  - **Fast:** off everywhere.
+  - **Balanced** (default): off everywhere, except decisions in a step that
+    already had 2 failed decisions or 2 decisions in a row with no browser
+    action; those reason for the rest of the step. The next step starts off.
+  - **Advanced:** understanding the instruction, planning and decisions
+    reason; writing answers and summaries does not.
+
+  Reasoning is bounded by the profile's reasoning budget (2,000 / 4,000 /
+  6,000 characters). A request that passes the budget without starting its
+  answer is stopped and asked once more with reasoning off; the second
+  answer is used, or its failure reported. "Model default" keeps reasoning
+  everywhere, with the provider's budget (6,000 characters by default); "Off"
+  turns it off everywhere. Both ignore the profile. The task diagnostics
+  record, per call, the reasoning that was actually sent.
 - **Context.** Page text sent to the model is compressed to the context the
   server allocated (Ollama's default is 4,096 tokens): repeated lines and
   menu-like runs go first, then the middle of the text, with a marker that

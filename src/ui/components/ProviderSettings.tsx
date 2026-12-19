@@ -235,7 +235,7 @@ export function ProviderSettings() {
         </Field>
         <Toggle checked={stream} onChange={setStream} label="Stream answers" description="Shows live progress (reasoning, answering) while the model works, and lets a stalled answer be detected early. Browser action time limits are under Agent limits." />
       </details>
-      <Field label="Reasoning" hint="Auto: Qwen3 reasoning is off (its /no_think switch) for understanding the instruction, planning and writing answers, and on with a budget for decisions; a decision that reasons past the budget without answering is asked once more with reasoning off. Reasoning is never treated as an action.">
+      <Field label="Reasoning" hint="Auto: reasoning follows the performance profile (Fast: off; Balanced: off, on for a decision after 2 failed or idle decisions in its step; Advanced: on for understanding, planning and decisions), with the profile's budget. Qwen3 gets its /no_think switch where it is off. A request that reasons past the budget without answering is asked once more with reasoning off. Reasoning is never treated as an action.">
         <Select value={reasoning} onChange={(e) => setReasoning(e.target.value === 'off' ? 'off' : e.target.value === 'default' ? 'default' : 'auto')} aria-label="Reasoning">
           <option value="auto">Auto (recommended)</option>
           <option value="default">Model default (budgeted)</option>

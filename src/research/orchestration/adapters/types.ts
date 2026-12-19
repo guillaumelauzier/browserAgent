@@ -34,6 +34,15 @@ export type AdapterState =
   | 'plan_awaiting_approval'
   /** Deep research is running. */
   | 'research_in_progress'
+  /**
+   * The provider asks the user to confirm an operation (yes/no, approve or
+   * cancel) before it goes on (Milestone 03). Owner approval is needed; it
+   * is never answered automatically unless an explicit owner policy allows
+   * that exact operation.
+   */
+  | 'confirmation_requested'
+  /** The latest reply was stopped or cut off; it is never read as final (Milestone 03). */
+  | 'interrupted'
   /** ChatGPT: the conversation reached its context limit (consumed by rollover, #31). */
   | 'context_exhausted'
   /** The page could not be read with confidence (for example the composer was not found: selector drift). */
@@ -51,6 +60,10 @@ export interface Classification {
   reply?: string;
   /** Completion tracking to keep for the next poll (see ReplyWatch). */
   poll?: CompletionPoll;
+  /** For confirmation_requested: what the provider asks (untrusted, bounded) and the answers it offers. */
+  confirmation?: { text: string; options: string[] };
+  /** Optional follow-up suggestions shown under the latest reply (never acted on). */
+  suggestions?: number;
 }
 
 /** The session a page must show before anything is typed or read. */
@@ -92,8 +105,13 @@ export type SubmitDecision =
   /** The turn must not be typed into this page at all. */
   | { action: 'refuse'; reason: string };
 
-/** Actions the extension never performs automatically. */
-export type SensitiveAction = 'approve_research_plan' | 'switch_account' | 'sign_in' | 'solve_captcha' | 'upgrade_plan';
+/**
+ * Actions the extension never performs automatically. Exception:
+ * `confirm_provider_operation` only under an explicit per-project owner
+ * policy that matches the approved assignment exactly; `click_suggestion`
+ * is never automatic.
+ */
+export type SensitiveAction = 'approve_research_plan' | 'switch_account' | 'sign_in' | 'solve_captcha' | 'upgrade_plan' | 'confirm_provider_operation' | 'click_suggestion';
 
 export interface ProviderAdapter {
   readonly provider: ChatPlatformId;
