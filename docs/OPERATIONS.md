@@ -73,15 +73,16 @@ There is **no full backup/restore** of extension state. Proposed requirements fo
 
 When the ChatGPT page reports a full conversation, a linked loop waits for you and the card shows the proposal; it never starts a rollover by itself. The operations panel and the rollover card both show the active generation. Unlinking is refused while a rollover is in progress.
 
-**Unlinked loops** use the manual procedure with existing controls:
+**Loops without a researcher pool** use the same card once the loop is initialized, with the same steps. The loop is its own coordinator registry (`src/research/loop/localRollover.ts`):
 
-1. **Pause** the loop. Configuration cannot change while it is running.
-2. Resolve every outstanding coordinator message (submitting, submitted or uncertain). `updateConfig` refuses to swap a conversation that still has a message in flight.
-3. In your own browser, open a new private conversation with the provider and paste your master prompt plus a short recovery summary (current round, pending assignments). Keep the old URL in your local note.
-4. Update the coordinator URL in the loop configuration. The dashboard logs a warning that the new conversation is not initialised.
-5. Use **Initialize again** (requires confirmation) only if the new conversation needs the setup message, then run the session check and **Resume**.
+- The handoff restates the configuration in force (agents, Drive folder, format, workflow, completion criteria) and the "Next" protocol. It tells the new coordinator not to send a `research_config` object. Open research assignments are carried by research ID.
+- The new conversation must not be used by another research loop or by one of this loop's agents.
+- On success the loop records generation 2 and archives the old conversation in the loop itself. `updateConfig` and linking a researcher pool are refused while the rollover is in progress.
+- A full conversation also only proposes a rollover here. A generation activated just before a restart is adopted by `recover()` at the next worker start.
 
-Researcher conversations and round history are unchanged. Turns prepared for the old conversation are refused by the dispatch ledger rather than typed into the new one (`intentProblem` in `src/research/loop/dispatch.ts`).
+Linking a pool later starts from the pool's own generation 1. The loop's earlier coordinator history stays on the loop.
+
+You can still change the coordinator URL by hand (pause, resolve outstanding messages, edit the configuration, **Initialize again** if needed). Turns prepared for the old conversation are refused by the dispatch ledger rather than typed into the new one (`intentProblem` in `src/research/loop/dispatch.ts`).
 
 ## 6. Recovery decision tree for uncertain submissions
 

@@ -4,7 +4,7 @@ import type { ChatInspection } from '../../shared/types/messages';
 import { DEFAULT_SESSION_TAB_PREFERENCES, planOpenSessions } from './SessionTabPlan';
 import { loopSessionTabProjects } from './sessionTabs';
 import type { ChatDriver } from './ChatDriver';
-import { exhaustionProposal, rolloverHolds, type LoopIo } from './coordinatorRollover';
+import { exhaustionProposal, localRolloverHolds, rolloverHolds, type LoopIo } from './coordinatorRollover';
 import type { PublicationVerifier } from './DriveVerifier';
 import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, lastFrozenWave, legacyReceipt, legacyWaveInput, receiptOf, waveBinding } from './legacyPool';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
@@ -226,6 +226,10 @@ export class ResearchLoopEngine {
       if (p.status === 'running') throw new AgentError('INVALID_STATE', 'Pause the loop before changing its configuration.');
       if (p.status === 'completed') throw new AgentError('INVALID_STATE', 'This research is complete.');
       const next = buildConfig(p.config, input);
+      // An unlinked loop's rollover (#31) owns the coordinator conversation until it ends.
+      if (!p.orchestration && localRolloverHolds(p) && !sameConversation(p.config.coordinatorUrl, next.coordinatorUrl)) {
+        throw new AgentError('INVALID_STATE', 'A coordinator rollover is in progress: finish or cancel it before changing the coordinator conversation.');
+      }
       await this.assertIsolated(id, next);
       const detail = (await this.d.repo.detail(id))!;
       // A message in flight belongs to its conversation: that conversation cannot be swapped underneath it.
@@ -271,6 +275,7 @@ export class ResearchLoopEngine {
     const link = detail.project.orchestration;
     const rp = link && (await this.d.orchestration?.registry.get(link.registryProjectId).catch(() => undefined));
     if (rp) ops.coordinatorGeneration = rp.coordinator.active.generation;
+    else if (!link) ops.coordinatorGeneration = detail.project.coordinatorGeneration ?? 1;
     return {
       ...detail,
       nextAction: nextAction(detail),
@@ -1066,7 +1071,11 @@ export class ResearchLoopEngine {
       const open = (await this.blocking(p)).filter((a) => a.roundId !== round.id);
       if (open.length) return this.block(p, `"${NEXT_MESSAGE}" was not sent: ${open.length} earlier assignment(s) have no verified document.`);
       // Delivery gate: the pool's own register gate for linked loops (#38), the #8 gate otherwise. Checked before anything is typed.
-      const gate = p.orchestration ? await this.waveHold(p, round) : await this.deliveryGate(p, round.id);
+      const gate = p.orchestration
+        ? await this.waveHold(p, round)
+        : localRolloverHolds(p)
+          ? `"${NEXT_MESSAGE}" was not sent: a coordinator rollover is in progress. It is sent once the new coordinator is active or the rollover is cancelled.`
+          : await this.deliveryGate(p, round.id);
       if (gate) return this.block(p, gate);
     }
     await this.stepTurn(p, turn);
@@ -1942,6 +1951,7 @@ export class ResearchLoopEngine {
       const busy = (round && !['completed', 'final', 'stopped'].includes(round.state)) || detail.assignments.some((a) => a.status !== 'completed') || detail.turns.some((t) => t.state === 'pending' || t.state === 'blocked' || IN_FLIGHT.includes(t.state));
       if (busy) throw new AgentError('INVALID_STATE', 'Finish or stop the open round first: a wave never changes protocol halfway.');
       if (p.orchestration && (await this.d.orchestration?.rollover?.isFrozen(p.orchestration.registryProjectId))) throw new AgentError('INVALID_STATE', 'A coordinator rollover is in progress: activate or roll it back first.');
+      if (!p.orchestration && localRolloverHolds(p)) throw new AgentError('INVALID_STATE', 'A coordinator rollover is in progress: finish or cancel it before linking a researcher pool.');
       if (registryProjectId === null) {
         if (!p.orchestration) return p;
         delete p.orchestration;
