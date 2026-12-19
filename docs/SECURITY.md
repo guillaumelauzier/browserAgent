@@ -337,6 +337,41 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
   details. Writes to the owner's sheet are approval-gated, verified and
   audited without contact data.
 
+### LinkedIn navigation is refused in the browser layer
+
+Owner decision 2026-12-19: LinkedIn is manual-only everywhere, so it is not
+opened either. Manual-only domains: `linkedin.com` (and subdomains) and its
+link shortener `lnkd.in`; a look-alike such as `linkedin.com.example.test` is
+not one.
+
+* `navigate` and `openTab` to a manual-only address are refused by
+  [SecurityPolicy](../src/security/policy/SecurityPolicy.ts)
+  (`manualOnlyNavigationRefusal`) and by
+  [BrowserController](../src/browser/BrowserController.ts) before any tab is
+  looked up, opened or navigated, whoever asks: the agent's `navigate` and
+  `open_tab` tools, workflow navigate steps, table jobs and the Control page.
+  The result is `POLICY_BLOCKED`, not retryable, and ends with
+  "Open this page yourself: <link>" so the agent hands the link to the owner.
+  The agent's security rules and tool descriptions say the same
+  ([prompts.ts](../src/agent/prompts.ts)).
+* Redirects: a page load (`navigate`, `openTab`, `back`, `forward`,
+  `reload`) that ends on a manual-only site (for example through `lnkd.in` or
+  another shortener) is reported as `POLICY_BLOCKED` with the link; nothing of
+  the page is returned (not even its title or, for a new tab, its id), and
+  every later read or interaction on that tab is blocked by the policy above.
+  The tab is left where it is for the owner.
+* Research source checks never open a LinkedIn citation, and do not read a
+  cited page that redirected there
+  ([SourceVerifier](../src/research/SourceVerifier.ts)).
+* Not covered: a click on an ordinary page that leads to LinkedIn is not
+  stopped at the click, but the agent cannot read or act on the resulting
+  page.
+
+Tests (fake tabs and navigation APIs, not a live browser):
+[linkedin-manual-navigation](../tests/integration/linkedin-manual-navigation.test.ts),
+[security-policy](../tests/unit/security-policy.test.ts),
+[research-source-verifier](../tests/integration/research-source-verifier.test.ts).
+
 ## Reporting
 
 Report vulnerabilities privately to the repository owner; do not open public
