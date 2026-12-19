@@ -5,13 +5,14 @@ import { LoopConfigForm } from '../components/loop/LoopConfigForm';
 import { LoopDashboard } from '../components/loop/LoopDashboard';
 import { ProjectRegistryEditor } from '../components/loop/ProjectRegistryEditor';
 import { PromptLibraryEditor } from '../components/loop/PromptLibraryEditor';
+import { SetupWizard } from '../components/loop/SetupWizard';
 import { PROJECT_LABEL, PROJECT_TONE } from '../components/research/labels';
 
 /** The continuous research loop (Milestone 7): ChatGPT coordinates, Perplexity and Gemini research and publish to Drive. */
 export function LoopPage() {
   const { loops, refreshLoops } = useBackground();
   const [selected, setSelected] = useState<string | null>(null);
-  const [mode, setMode] = useState<'view' | 'create' | 'edit' | 'registry' | 'prompts'>('view');
+  const [mode, setMode] = useState<'view' | 'create' | 'edit' | 'registry' | 'prompts' | 'wizard'>('view');
 
   useEffect(refreshLoops, [refreshLoops]);
   useEffect(() => {
@@ -24,7 +25,19 @@ export function LoopPage() {
   return (
     <div className="page">
       {current?.tabOpenWarning && <div className="banner-danger small" role="alert">{current.tabOpenWarning}</div>}
-      {mode === 'registry' ? (
+      {mode === 'wizard' ? (
+        <SetupWizard
+          onClose={() => {
+            setMode('view');
+            refreshLoops();
+          }}
+          onDone={(loopId) => {
+            setMode('view');
+            if (loopId) setSelected(loopId);
+            refreshLoops();
+          }}
+        />
+      ) : mode === 'registry' ? (
         <ProjectRegistryEditor loops={loops} onClose={() => setMode('view')} />
       ) : mode === 'prompts' ? (
         <PromptLibraryEditor onClose={() => setMode('view')} />
@@ -58,13 +71,16 @@ export function LoopPage() {
         actions={
           mode === 'view' && (
             <>
+              <Button size="sm" variant="primary" onClick={() => setMode('wizard')}>
+                Set up a project
+              </Button>
               <Button size="sm" onClick={() => setMode('registry')}>
                 Researcher pools
               </Button>
               <Button size="sm" onClick={() => setMode('prompts')}>
                 Master prompts
               </Button>
-              <Button size="sm" variant="primary" onClick={() => setMode('create')}>
+              <Button size="sm" onClick={() => setMode('create')}>
                 New loop
               </Button>
             </>
