@@ -332,6 +332,19 @@ describe(`Google integrations benchmark (${MODE})`, () => {
     }
   });
 
+  it('(a2) 20 reported deliveries in one tree verified concurrently (identical folder reads in flight are shared)', async () => {
+    const d = new FakeDrive();
+    const deliveries = buildTree(d, 'a2', 20);
+    const c = newCounter();
+    // No sleeps: the fake answers in microtasks, so the overlap (and the count) is deterministic.
+    const dc = driveClient(d, c);
+    const all = await Promise.all(deliveries.map((x) => verifyDelivery(dc, verifyInput('a2', x, ids('a2').root, true))));
+    expect(all.every((r) => r.status === 'verified')).toBe(true);
+    // The content of every file is still read by its own request (owner rule: never shared).
+    expect(c.byKind.driveExport).toBe(20);
+    googleRow('a.verify.20.reportedId.concurrent', c, { deliveries: 20, verified: all.length, requestsPerDelivery: total(c) / 20 });
+  });
+
   it('(b) Master Register gate on a 500-row register (20 receipts, 100 library rows)', async () => {
     const d = new FakeDrive();
     const deliveries = buildTree(d, 'b', 20);

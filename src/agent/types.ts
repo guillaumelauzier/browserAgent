@@ -466,6 +466,46 @@ export interface ModelCallRecord {
   streamed?: boolean;
 }
 
+/** Which Google API an integration call went to (#174 Google perf PR-1, #5). */
+export type IntegrationApi = 'drive' | 'sheets' | 'oauth';
+/**
+ * What kind of call it was: file or spreadsheet metadata, a folder or file
+ * listing, a file's content (export or download), cell values, a grid read
+ * (values with links and formats), a write, a formatting batch, or (oauth
+ * only) a token acquisition.
+ */
+export type IntegrationOp = 'meta' | 'list' | 'export' | 'values' | 'grid' | 'write' | 'format' | 'token';
+/**
+ * How the call ended, as a class. `rate_limited` covers 429 and Drive's 403
+ * `rateLimitExceeded`: a quota wait is never counted as `denied` or `not_found`.
+ */
+export type IntegrationStatusClass = 'ok' | 'auth' | 'denied' | 'not_found' | 'rate_limited' | 'client_error' | 'server_error' | 'network' | 'timeout' | 'redirect' | 'error';
+
+/**
+ * Performance record of one Google integration call (#174 Google perf PR-1,
+ * #5 items 14, 15, 22, 25): one per logical request, retries included.
+ * Numbers and enums only: never a URL, file, folder or spreadsheet id, range,
+ * e-mail address or token. Not a ModelCallRecord: model-call fields are not reused.
+ */
+export interface IntegrationCallRecord {
+  at: number;
+  api: IntegrationApi;
+  op: IntegrationOp;
+  /** Scheduling lane; always 'default' until request lanes exist. */
+  lane: 'default';
+  status: IntegrationStatusClass;
+  /** Wall time of the whole call, retries and waits included. */
+  ms: number;
+  /** Attempts after the first (network errors, 5xx, rate limits, the one 401 re-sign-in). */
+  retries: number;
+  /** Time spent sleeping between attempts (backoff and Retry-After). */
+  waitedMs: number;
+  /** Google answered at least one attempt with a rate limit. */
+  rateLimited: boolean;
+  /** Served by joining an identical read already in flight: no request of its own was sent. */
+  shared?: true;
+}
+
 export interface TaskRecord {
   id: string;
   instruction: string;

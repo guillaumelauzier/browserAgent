@@ -2,6 +2,7 @@ import { AgentError } from '../../shared/types/results';
 import { createLogger } from '../../shared/logging/logger';
 import type { KeyValueArea } from '../../storage/settings/SettingsStore';
 import { IDENTITY_SCOPES_REQUESTED, type GoogleAccount, type IdentityLookup } from './googleAccount';
+import { recordIntegrationCall, startIntegrationCall, statusFromError, type IntegrationCallSink } from '../../agent/providers/integrationCallMetrics';
 
 const log = createLogger('google-auth');
 
@@ -177,7 +178,12 @@ export interface GoogleAuthDeps {
   revoke?: (token: string) => Promise<void>;
   /** Reads who a new token belongs to (tokeninfo). Without it the account is always unknown. */
   identityLookup?: IdentityLookup;
+  /** Receives one numbers-only record per token acquisition (default: the in-memory integration call ring). */
+  metrics?: IntegrationCallSink;
 }
+
+/** Tokens are renewed this long before they expire, and never served inside this margin. */
+const RENEW_MARGIN_MS = 60_000;
 
 /** The grant as stored in session storage: the token and, once known, its account. */
 type StoredGrant = TokenGrant & { account?: GoogleAccount };
@@ -188,9 +194,32 @@ export type RevokeOutcome = 'revoked' | 'not_confirmed' | 'no_token';
 /**
  * Google sign-in facade. Tokens are kept only in session storage (memory),
  * never written to disk, never logged and never sent to the UI.
+ *
+ * #174 Google perf PR-1 (#5 items 14, 15): the session-stored grant is
+ * memoised in this worker, so serving a live token reads chrome.storage once
+ * per service-worker lifetime and renewal instead of once per request. Session
+ * storage stays the source of truth: a restarted worker reads it again. The
+ * memo is cleared on disconnect, on a client ID change and when the API
+ * rejects its token (401); a new grant (a renewal, or a sign-in as another
+ * account) replaces it whole. Renewal is single-flight: concurrent calls that
+ * need a new token share one `acquire`.
  */
 export class GoogleAuth {
+  /** The session-stored grant as last read or written here: undefined = not read yet; null = none. */
+  private memo: StoredGrant | null | undefined;
+  private memoLoad: Promise<StoredGrant | null> | undefined;
+  /** The one token acquisition in flight. */
+  private flight: { scopes: string[]; interactive: boolean; chooseAccount: boolean; promise: Promise<StoredGrant> } | undefined;
+  /** Bumped by disconnect and a client ID change: an acquisition or read started before is not kept. */
+  private epoch = 0;
+
   constructor(private readonly d: GoogleAuthDeps) {}
+
+  /** Forgets the memo, and makes any acquisition or storage read already in flight unusable. */
+  private forget(): void {
+    this.memo = null;
+    this.epoch++;
+  }
 
   private async clientId(): Promise<string | undefined> {
     const v = (await this.d.local.get(CLIENT_KEY))[CLIENT_KEY];
@@ -203,6 +232,7 @@ export class GoogleAuth {
       throw new AgentError('INVALID_ACTION', 'That does not look like a Google OAuth client ID (…apps.googleusercontent.com).');
     }
     await this.d.local.set({ [CLIENT_KEY]: v });
+    this.forget();
     await this.d.session.remove(GRANT_KEY);
     return this.status();
   }
@@ -214,9 +244,32 @@ export class GoogleAuth {
     return id ? new WebAuthFlowStrategy(this.d.identity, id) : null;
   }
 
+  /** The grant: from the memo, else read once from session storage (concurrent first reads share it). */
   private async cached(): Promise<StoredGrant | undefined> {
-    const g = (await this.d.session.get(GRANT_KEY))[GRANT_KEY] as StoredGrant | undefined;
-    return g && typeof g.token === 'string' ? g : undefined;
+    if (this.memo !== undefined) return this.memo ?? undefined;
+    const epoch = this.epoch;
+    if (!this.memoLoad) {
+      const load = this.d.session.get(GRANT_KEY).then((r) => {
+        const g = r[GRANT_KEY] as StoredGrant | undefined;
+        const v = g && typeof g.token === 'string' ? g : null;
+        if (this.epoch === epoch && this.memo === undefined) this.memo = v;
+        return v;
+      });
+      this.memoLoad = load;
+      const done = () => {
+        if (this.memoLoad === load) this.memoLoad = undefined;
+      };
+      load.then(done, done);
+    }
+    const v = await this.memoLoad;
+    // Disconnected (or the client changed) while reading: what was read is no longer valid.
+    if (this.epoch !== epoch) return this.memo ?? undefined;
+    return v ?? undefined;
+  }
+
+  /** A held token covering `scopes` that is not within the renewal margin of its expiry. */
+  private live(g: StoredGrant | undefined, scopes: string[]): g is StoredGrant {
+    return !!g && g.expiresAt - now() > RENEW_MARGIN_MS && scopes.every((x) => g.scopes.includes(x));
   }
 
   async status(): Promise<GoogleAuthStatus> {
@@ -238,23 +291,66 @@ export class GoogleAuth {
    * token is held, so the owner sees Google's account chooser and can switch accounts.
    */
   async getToken(scopes: string[], interactive = false, chooseAccount = false): Promise<string> {
+    const choose = interactive && chooseAccount;
+    // A live memoised token: no storage read and no strategy lookup (a client ID change clears the memo).
+    if (!choose && this.live(this.memo ?? undefined, scopes)) return this.memo!.token;
+    for (;;) {
+      const f = this.flight;
+      if (!f) break;
+      // Same kind of request, for scopes the acquisition in flight already asks for: share its outcome.
+      if (!choose && !f.chooseAccount && f.interactive === interactive && scopes.every((x) => f.scopes.includes(x))) return (await f.promise).token;
+      // Otherwise wait for it to settle (one sign-in at a time), then look again.
+      await f.promise.catch(() => undefined);
+      if (!choose && this.live(this.memo ?? undefined, scopes)) return this.memo!.token;
+    }
     const s = await this.strategy();
     if (!s) throw new AgentError('AUTH_REQUIRED', 'Google sign-in is not set up. Add an OAuth client ID in Settings → Google account.', false, { kind: 'not_configured' });
     const g = await this.cached();
-    if (!(interactive && chooseAccount) && g && g.expiresAt - now() > 60_000 && scopes.every((x) => g.scopes.includes(x))) return g.token;
-    // Ask for everything already granted plus the new scopes (incremental authorisation),
-    // and the owner-approved identity scopes (openid, email) so the connected account can be shown.
-    const want = [...new Set([...(g?.scopes ?? []), ...scopes, ...IDENTITY_SCOPES_REQUESTED])];
-    const grant = await s.acquire(want, interactive);
-    const missing = scopes.filter((x) => !grant.scopes.includes(x));
-    if (missing.length) throw new AgentError('AUTH_REQUIRED', `Google access was granted without: ${missing.join(', ')}.`, true, { kind: 'scope_insufficient' });
-    // Every new token is checked once: a silent renewal could belong to another account.
-    const account = await this.lookup(grant);
-    await this.d.session.set({ [GRANT_KEY]: account ? { ...grant, account } : grant });
-    // Least privilege: scopes this extension never requests (identity scopes aside) are counted, never named.
-    const excess = grant.scopes.filter((x) => !KNOWN_SCOPES.has(x) && !IDENTITY_SCOPES.has(x)).length;
-    log.info('google token acquired', { method: s.method, scopes: grant.scopes.length, ...(excess && { excessScopes: excess }) });
-    return grant.token;
+    if (!choose && this.live(g, scopes)) return g.token;
+    // Another caller may have started an acquisition while storage was read.
+    if (this.flight) return this.getToken(scopes, interactive, chooseAccount);
+    const promise = this.acquire(s, g, scopes, interactive);
+    const flight = { scopes, interactive, chooseAccount: choose, promise };
+    this.flight = flight;
+    const done = () => {
+      if (this.flight === flight) this.flight = undefined;
+    };
+    promise.then(done, done);
+    return (await promise).token;
+  }
+
+  /** The single-flight body of `getToken`: one sign-in or renewal, stored in session storage and the memo. */
+  private async acquire(s: TokenStrategy, g: StoredGrant | undefined, scopes: string[], interactive: boolean): Promise<StoredGrant> {
+    const epoch = this.epoch;
+    const call = startIntegrationCall('oauth', 'token', this.d.metrics ?? recordIntegrationCall);
+    try {
+      // Ask for everything already granted plus the new scopes (incremental authorisation),
+      // and the owner-approved identity scopes (openid, email) so the connected account can be shown.
+      const want = [...new Set([...(g?.scopes ?? []), ...scopes, ...IDENTITY_SCOPES_REQUESTED])];
+      const grant = await s.acquire(want, interactive);
+      const missing = scopes.filter((x) => !grant.scopes.includes(x));
+      if (missing.length) throw new AgentError('AUTH_REQUIRED', `Google access was granted without: ${missing.join(', ')}.`, true, { kind: 'scope_insufficient' });
+      // Every new token is checked once: a silent renewal could belong to another account.
+      const account = await this.lookup(grant);
+      const stored: StoredGrant = account ? { ...grant, account } : grant;
+      if (this.epoch === epoch) await this.d.session.set({ [GRANT_KEY]: stored });
+      if (this.epoch !== epoch) {
+        // Disconnected (or the client changed) during the sign-in: the new token is not kept anywhere.
+        await this.d.session.remove(GRANT_KEY);
+        await s.invalidate(grant.token);
+        throw new AgentError('AUTH_REQUIRED', 'Google was disconnected while signing in. Connect again.', true, { kind: 'not_signed_in' });
+      }
+      // The new grant replaces the old one whole, account included (a sign-in as another account).
+      this.memo = stored;
+      // Least privilege: scopes this extension never requests (identity scopes aside) are counted, never named.
+      const excess = grant.scopes.filter((x) => !KNOWN_SCOPES.has(x) && !IDENTITY_SCOPES.has(x)).length;
+      log.info('google token acquired', { method: s.method, scopes: grant.scopes.length, ...(excess && { excessScopes: excess }) });
+      call.end('ok');
+      return stored;
+    } catch (e) {
+      call.end(statusFromError(e));
+      throw e;
+    }
   }
 
   /** Who the token belongs to; undefined when the identity scopes were not granted or the lookup failed. */
@@ -280,7 +376,7 @@ export class GoogleAuth {
    */
   async currentAccountId(scopes: string[] = [SCOPES.sheets]): Promise<string | undefined> {
     let g = await this.cached();
-    if (!g || g.expiresAt - now() <= 60_000) {
+    if (!g || g.expiresAt - now() <= RENEW_MARGIN_MS) {
       await this.getToken(scopes, false).catch(() => undefined);
       g = await this.cached();
     }
@@ -301,7 +397,10 @@ export class GoogleAuth {
   /** Drops a token the API rejected (401) so the next call obtains a fresh one. */
   async invalidate(token: string): Promise<void> {
     const g = await this.cached();
-    if (g?.token === token) await this.d.session.remove(GRANT_KEY);
+    if (g?.token === token) {
+      if (this.memo?.token === token) this.memo = null;
+      await this.d.session.remove(GRANT_KEY);
+    }
     await (await this.strategy())?.invalidate(token);
   }
 
@@ -311,6 +410,7 @@ export class GoogleAuth {
    */
   async disconnect(): Promise<RevokeOutcome> {
     const g = await this.cached();
+    this.forget();
     await this.d.session.remove(GRANT_KEY);
     if (!g) return 'no_token';
     await (await this.strategy())?.invalidate(g.token);
