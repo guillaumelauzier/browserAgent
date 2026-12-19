@@ -32,10 +32,10 @@ The items within one wave are independent and can be separate PRs in parallel. A
 |---|---|---|---|---|---|
 | PERF-01 | Performance diagnostics: the 13 metrics per call and per task, plus the UI | Session 03 diagnostics agent | — | M | metric coverage 13/13 |
 | PERF-02 | Ollama native `/api/chat` transport with fallback to `/v1` | unclaimed | PERF-01 (names) | M | timings available (0 → 4 fields) |
-| PERF-03 | Reasoning control per role and phase (`think`, budgets) | unclaimed | PERF-02 (native `think`); works with `/no_think` without it | S | reasoning tokens per task (↓) |
+| PERF-03 | Reasoning control per role and phase (`think`, budgets) | Session 03 | PERF-02 (native `think`); works with `/no_think` without it | S | reasoning tokens per task (↓) |
 | PERF-04 | Multi-model routing by role, with fallback when a model is missing | unclaimed | PERF-02, PERF-15 | M | modelled model time per task (↓); outcomes unchanged |
-| PERF-05 | Tool-schema pruning per step | unclaimed | — | S | decision prompt tokens (↓ ≥ 40 %) |
-| PERF-06 | Stable prompt prefix order | unclaimed | — | S | prefix reuse share (↑) |
+| PERF-05 | Tool-schema pruning per step | Session 03 prompt agent | — | S | decision prompt tokens (↓ ≥ 40 %) |
+| PERF-06 | Stable prompt prefix order | Session 03 prompt agent | — | S | prefix reuse share (↑) |
 | PERF-07 | Element relevance ranking and a per-profile element cap | unclaimed | — | M | max decision prompt on the 5 000-element page (6 434 → ≤ 4 096) |
 | PERF-08 | Snapshot delta (incremental DOM context) | unclaimed | PERF-06 | M | unchanged-page resends (4 → 0); page tokens (↓) |
 | PERF-09 | Code completes verified steps (no `step_done` call) | unclaimed | — | M | non-acting decisions (5 → ≤ 1, complex workflow) |
@@ -98,6 +98,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** reasoning tokens in the complex workflow (2 400 → ≤ 600 in Balanced).
 - **Security:** no change to tool parsing or limits.
 - **Size:** S.
+- **Result (synthetic, Linux container, modelled latency):** `src/agent/perf/reasoning.ts` (`reasoningFor(phase, resolveProfile(settings), { stepFailures, idleDecisions })` → `{ think, budgetChars }`), carried on the transport-neutral `CompletionRequest.reasoningControl` and applied by `withRequestPolicy` only when the provider's Reasoning is Auto. The OpenAI-compatible transport sends `/no_think` (Qwen3 only) for think off and keeps the #144 budget, now from the profile, for think on; no new wire field. The native transport (PERF-02) is to map it to `think: false/true`. Diagnostics record the effective value (`ModelCallRecord.reasoning`, plus `reasoningBudgetChars`, `reasoningEscalated`). Complex workflow, Balanced: reasoning tokens 2 400 → 0 (8 → 0 reasoning calls; modelled qwen3:8b warm 153.8 s → 65.0 s); Advanced 3 050; escalation scenario: 2 reasoning calls, both escalated decisions of the stalled step. Simple interaction 1 200 → 0, table job 4 250 → 0 (14 → 0 reasoning calls; the template's interpret and plan follow the profile too), memory pressure 600 → 0, the four PERF-13 "model path" rows 600 → 0 each. Prompt tokens rise by 3–4 per call that now carries `/no_think` (e.g. complex workflow 18 903 → 18 929); the switch is at the end of the last user message, so the shared prefix is unchanged. Today's Auto behaviour (planning off, decisions on) is no longer reachable as a profile; Advanced is the closest (plan on as well). Not measured on Apple Silicon or a live Ollama.
 
 ### PERF-04 — Multi-model routing
 - **Goal:** `routeRequest` maps phase and complexity to a role and a model, with fallback when a model is missing and a rationale in diagnostics ([spec §5](PERFORMANCE-ARCHITECTURE.md#5-multi-model-routing)).
@@ -127,6 +128,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** mean decision prompt (3 570 → ≤ 2 100 tokens).
 - **Security:** pruning by allow-list in code. A refused tool is reported, never executed. Dispatch checks are unchanged.
 - **Size:** S.
+- **Result (synthetic, Linux container, modelled latency):** mean decision prompt in the simple interaction 3 570 → 1 948 tokens (19 → 7 tools); complex workflow 3 646 → 2 132; table job 3 498 → 1 876. Needs come from `stepNeeds` (form, choice, navigate, read, tabs); a step no rule matches keeps every tool. A call to a pruned tool is refused, never run, logged, and the decision is asked again with the step's unpruned set. `bench:inference` asserts ≤ 2 100 (simple, table) and ≤ 2 200 (complex).
 
 ### PERF-06 — Stable prompt prefix order
 - **Goal:** order the user turn as task header → page → volatile tail. Keep the tool order fixed.
@@ -137,6 +139,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** prefix reuse share (simple interaction 0.622 → ≥ 0.75).
 - **Security:** markers and sanitisation are unchanged. Only the section order moves.
 - **Size:** S.
+- **Result (synthetic, Linux container, modelled latency):** consecutive decisions of a step now send a byte-identical system prompt, tool block and task header (asserted), and reuse 0.884 of their prompt (simple interaction). The whole-task share is 0.510 (baseline 0.622), so the ≥ 0.75 target is **not met**: interpret, plan, the first decision of each step and the summary have no common prefix with the call before them (4 of the 7 calls), which caps the share below 0.75 under this metric, and PERF-05 shrinks the shared part of every decision. Tokens a warm cache must still evaluate per task fell 6 182 → 4 834 (simple), 12 542 → 11 758 (complex), 14 841 → 10 171 (table). Steps with different tool sets break the prefix at the tool block (complex workflow share 0.576 → 0.378); a cross-step order (control tools first) is left for PERF-08 and live checks.
 
 ### PERF-07 — Element relevance ranking
 - **Goal:** `rankElements` picks the elements most relevant to the step, up to the profile limit ([spec §8](PERFORMANCE-ARCHITECTURE.md#8-incremental-dom-context-and-relevance-filtering)).
@@ -148,6 +151,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** max decision prompt on a large page (6 434 → ≤ 4 096 tokens).
 - **Security:** hidden and stale refusals happen at dispatch, unchanged.
 - **Size:** M.
+- **Result:** `rankElements` in `src/agent/context/relevance.ts` (name, placeholder, text and role overlap with the step and the input names; the label quoted in the step; role fit; form controls of a form step; the element acted on in this step and its neighbours; hidden elements never promoted; ties by document order; refs unchanged). `renderContext` lists at most `AgentContext.maxElements` (default 100, Balanced; PERF-15 sets it per profile) instead of the first 150; a page that fits is listed as before. Max decision prompt on the 5 000-element page 6 434 → 5 405 tokens on main alone, and 3 915 (≤ 4 096) with PERF-05's tool pruning (#186) merged locally; `bench:inference` asserts ≤ 4 096 once the decision tool schemas are ≤ 1 100 tokens, ≤ 5 500 before, and that the page and task text stay ≤ 3 000 tokens whatever the tools. Every other scenario unchanged. Synthetic, Linux container, modelled latency.
 
 ### PERF-08 — Snapshot delta
 - **Goal:** send `unchanged`, a delta or the full view per document generation.
@@ -221,6 +225,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** model calls for these forms (→ 0).
 - **Security:** dispatch path unchanged. Sensitive fields are refused by the controller.
 - **Size:** M.
+- **Result:** `src/agent/nativeRoute.ts` (pure `decideNativeRoute` / `nativeRouteFor`: instruction + snapshot → route and action, or null) and one orchestrator hook (`nativeRoutes` option, on in production). Model calls per single-action task 4 → 0 for `click_named`, `type_named`, `navigate` and `scroll`, and 1 → 0 for `find_text` (`bench:inference`, "native route: …" rows against the same task with native routes off). A target that is not exactly one visible, enabled, non-sensitive element by name, a stated prohibition, a blocked or manual-only navigation, or a page larger than one read falls back to the model with a fixed rationale (`TaskRecord.complexity.native`). Supervised plan approval and assisted per-action approvals are asserted equal to the model path's in the `bench:inference` security block. Synthetic, Linux container, modelled latency; not live-certified.
 
 ### PERF-14 — Provider-aware M6 concurrency
 - **Goal:** a per-origin cap in `SessionGate`. A local origin gets `OLLAMA_NUM_PARALLEL` (default 1).
@@ -243,6 +248,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** — (enabler).
 - **Security:** kept apart from security settings in the UI and the types.
 - **Size:** M.
+- **Result:** `Settings.performance` (optional; absent loads as Balanced), `src/agent/perf/profiles.ts` (`PROFILE_DEFAULTS`, `resolveProfile`, `validatePerformance`), validation in `SettingsStore`, and Settings → Performance with per-profile overrides and "Reset to profile defaults". A test diffs the security fields (execution mode, approval timeout, domain policy, privacy, agent limits, memory) under every profile and a hostile override: identical. Settings and UI only: no runtime consumer yet, so `bench:inference` rows are unchanged (synthetic, Linux container, modelled latency). Consumers: PERF-03, PERF-04, PERF-07, PERF-16, PERF-25, and the existing `summaryFromLog` orchestrator option (PERF-24).
 
 ### PERF-16 — Warm-up and keep-alive (Session 01)
 - **Goal:** send the profile's `keep_alive`, and warm the routed models when the panel opens or a task starts if `/api/ps` shows them cold ([spec §10](PERFORMANCE-ARCHITECTURE.md#10-model-warm-up-and-keep-alive)).
@@ -288,6 +294,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** — (tooling).
 - **Security:** the live mode sends only the synthetic scenario prompts, and only to a local server.
 - **Size:** S.
+- **Result:** `scripts/perf-compare.mjs` (`npm run perf:compare -- <before.json> <after.json> [--md out.md]`; the file is named `perf-compare.mjs`, not `bench-compare.mjs`) and the live mode in `tests/perf/inferenceLive.ts`, switched on with `BENCH_LIVE=1`, `BENCH_BASE_URL` and `BENCH_MODELS` (not `BIA_BENCH_*`). The compare script refuses synthetic against live (exit 2) unless `--allow-mixed`. Live mode accepts loopback hosts only and never runs in CI. Unit tests: `tests/unit/perf-compare.test.ts`, `tests/unit/perf-live-guard.test.ts` (fake fetch). The synthetic `bench:inference` rows are unchanged (synthetic, Linux container, modelled latency). **Live mode is untested against a real server**; see [Live mode](PERFORMANCE-BASELINE.md#live-mode-perf-23).
 
 ### PERF-24 — Summary from the verified log
 - **Goal:** when every step is verified and no remembered value needs wording, the summary is written from the log (`fallbackSummary`). Otherwise the model writes it.

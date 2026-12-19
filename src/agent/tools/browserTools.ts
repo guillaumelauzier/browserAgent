@@ -1,5 +1,5 @@
 import { INSPECT_PARTS, type BrowserAction, type ElementTarget, type InspectPart, type ScrollDirection } from '../../shared/types/actions';
-import type { AgentDecision, ToolCall, ToolDefinition } from '../types';
+import type { AgentDecision, ToolCall, ToolDefinition, ToolNeed } from '../types';
 import { REF_PATTERN } from '../../browser/frames/frameRefs';
 
 /**
@@ -9,8 +9,9 @@ import { REF_PATTERN } from '../../browser/frames/frameRefs';
  */
 
 const str = (description: string) => ({ type: 'string', description });
-const REASON = str('One short sentence: why this action moves the step forward.');
-const REF = str('Element ref from the current page snapshot, e.g. "e12", or "f3:e4" for an element inside an embedded frame.');
+// Short on purpose (PERF-05): they are repeated in most tool schemas, which are resent with every decision.
+const REASON = str('Why, in one short sentence.');
+const REF = str('Ref from CURRENT PAGE ("e12"; "f3:e4" in a frame).');
 
 function tool(name: string, description: string, properties: Record<string, unknown>, required: string[] = []): ToolDefinition {
   return { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } };
@@ -145,8 +146,47 @@ export const CONDITION_TOOL: ToolDefinition = tool(
   ['result', 'evidence'],
 );
 
+/**
+ * What an act step needs beyond the core tools (PERF-05, #174). Decided in
+ * code from the step text by `stepNeeds`, never by the model. Look, point,
+ * OCR and delegation tools stay governed by their own consent options.
+ */
+export type { ToolNeed };
+
+/** Offered in every act step with known needs (besides the control tools). */
+const CORE_ACT_TOOLS: readonly string[] = ['click'];
+
+/** Allow-list per need. A tool name outside every list is never offered by pruning. */
+export const TOOLS_BY_NEED: Readonly<Record<ToolNeed, readonly string[]>> = {
+  form: ['type_text', 'press_key'],
+  choice: ['select_option', 'set_checked', 'scroll'],
+  navigate: ['scroll', 'navigate', 'go_back', 'wait_for_text'],
+  read: ['scroll', 'inspect_page', 'extract_text', 'wait_for_text'],
+  tabs: ['open_tab', 'switch_tab', 'close_tab', 'list_tabs'],
+};
+
+/** Words in the step text that mean a need. Generous on purpose: a missed need costs a refused call and a retry with every tool. */
+const NEED_RULES: readonly [ToolNeed, RegExp][] = [
+  ['form', /\b(type|typing|fill|enter|input|write|search|submit|log ?in|sign ?in|field|form|press|key|upload|date|comment|message|reply|post|send|set|edit|change|update|rename|login|password|query)/i],
+  ['choice', /\b(select|choose|pick|option|dropdown|menu|check|uncheck|tick|toggle|agree|consent|accept|radio|checkbox|form\b|preference|setting)/i],
+  ['navigate', /\b(open|go|visit|navigat|back|url|address|website|site|link|return|reload|refresh|https?:|www\.)/i],
+  ['read', /\b(read|scroll|extract|find|look|get|copy|note|remember|record|collect|list|count\b|verify|confirm|price|heading|summar|wait|see|show|capture|compare|whether|which|how many)/i],
+  ['tabs', /\b(tabs?|windows?)\b/i],
+];
+
+/**
+ * The needs of an act step from its text (PERF-05). `undefined` means unknown
+ * (no rule matched, e.g. a bare "Click Increment"): the step is offered every
+ * tool, as before.
+ */
+export function stepNeeds(stepText: string): ReadonlySet<ToolNeed> | undefined {
+  const needs = new Set<ToolNeed>();
+  for (const [need, rule] of NEED_RULES) if (rule.test(stepText)) needs.add(need);
+  return needs.size ? needs : undefined;
+}
+
 /** Tools offered for a step. Condition steps may only look, not act. */
-export function toolsFor(kind: 'act' | 'condition', opts: { vision?: boolean; screenshot?: boolean; ocr?: boolean; delegate?: boolean; readOnly?: boolean } = {}): ToolDefinition[] {
+export function toolsFor(kind: 'act' | 'condition', opts: { vision?: boolean; screenshot?: boolean; ocr?: boolean; delegate?: boolean; readOnly?: boolean; needs?: ReadonlySet<ToolNeed> } = {}): ToolDefinition[] {
   const look = opts.vision ? [LOOK_TOOL] : [];
   if (opts.readOnly) {
     // A read-only task (#144) is never offered a tool that clicks, types, submits or navigates.
@@ -162,7 +202,10 @@ export function toolsFor(kind: 'act' | 'condition', opts: { vision?: boolean; sc
   const point = opts.screenshot ? [CLICK_AT_TOOL] : [];
   const text = opts.ocr ? [CLICK_TEXT_TOOL] : [];
   const delegate = opts.delegate ? [DELEGATE_TOOL] : [];
-  return [...ACTION_TOOLS, ...look, ...point, ...text, ...delegate, ...CONTROL_TOOLS];
+  // Pruning (PERF-05) only removes tools; the fixed ACTION_TOOLS order is kept, so equal sets give byte-identical tool blocks (PERF-06).
+  const allowed = opts.needs && new Set([...CORE_ACT_TOOLS, ...[...opts.needs].flatMap((n) => TOOLS_BY_NEED[n])]);
+  const actions = allowed ? ACTION_TOOLS.filter((t) => allowed.has(t.name)) : ACTION_TOOLS;
+  return [...actions, ...look, ...point, ...text, ...delegate, ...CONTROL_TOOLS];
 }
 
 /** Error whose message is fed back to the model so it can correct itself. */
@@ -227,7 +270,7 @@ function parseArgs(raw: string): Args {
 
 /** Converts one tool call into a validated decision. Throws ToolArgumentError. */
 export function parseDecision(call: ToolCall, allowed: readonly ToolDefinition[]): AgentDecision {
-  if (!allowed.some((t) => t.name === call.name)) throw new ToolArgumentError(`Tool "${call.name}" is not available in this step.`);
+  if (!allowed.some((t) => t.name === call.name)) throw new ToolArgumentError(`Tool "${call.name}" is not available in this step. Available: ${allowed.map((t) => t.name).join(', ')}.`);
   const a = parseArgs(call.arguments);
   const reason = optString(a, 'reason');
   const act = (action: BrowserAction): AgentDecision => (reason ? { kind: 'action', action, reason } : { kind: 'action', action });

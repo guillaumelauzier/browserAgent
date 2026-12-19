@@ -84,6 +84,17 @@ test.describe('local model (synthetic Ollama, Qwen3-shaped answers)', () => {
     await expect(card.getByTestId('provider-status')).toHaveAttribute('data-status', 'ready', { timeout: 10_000 });
     await expect(card.getByTestId('provider-status')).toContainText('qwen3:8b · tool calling · reasoning');
 
+    // Performance profiles (PERF-15): the section sits under Model provider; Balanced by default, Fast shows keep_alive 30 min.
+    const perf = panel.getByTestId('performance-settings');
+    await expect(perf.getByLabel('Performance profile')).toHaveValue('balanced');
+    await expect(perf.getByLabel('Keep model loaded (minutes)')).toHaveValue('10');
+    await perf.getByLabel('Performance profile').selectOption('fast');
+    await expect(perf.getByLabel('Keep model loaded (minutes)')).toHaveValue('30');
+    await expect.poll(async () => {
+      const s = await send<{ performance?: { profile: string } }>({ type: 'getSettings' });
+      return s.ok && s.data.performance?.profile;
+    }).toBe('fast');
+
     await card.getByRole('button', { name: 'Detect installed models' }).click();
     await expect(card.getByLabel('Installed model')).toContainText('qwen3:8b (8.2B, tools, reasoning)');
 

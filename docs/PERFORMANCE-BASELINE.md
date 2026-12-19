@@ -15,6 +15,36 @@ BENCH_SHA=$(git rev-parse HEAD) BENCH_OUT=/tmp/inference-baseline.json npm run b
 - **Assertions:** invariants only. These are model-call counts per path, reasoning on or off per phase, bounded prompts, the dispatch concurrency caps, and the security outcomes. Timings are never asserted.
 - **Determinism:** three runs back to back gave identical rows apart from heap deltas, which vary by at most ±3 MB.
 
+## Compare two runs (PERF-23)
+
+```sh
+BENCH_SHA=$(git rev-parse HEAD) BENCH_OUT=/tmp/before.json npm run bench:inference   # on the base
+BENCH_SHA=$(git rev-parse HEAD) BENCH_OUT=/tmp/after.json npm run bench:inference    # on the branch
+npm run perf:compare -- /tmp/before.json /tmp/after.json --md /tmp/compare.md
+```
+
+- [`scripts/perf-compare.mjs`](../scripts/perf-compare.mjs) prints one Markdown table per scenario: metric, before, after, delta, % change and a verdict ("better" or "worse" by the metric's declared direction, "changed" when no direction is declared, e.g. approvals asked). Unchanged metrics are hidden; `--all` shows them.
+- The header copies each file's `mode`: `synthetic, Linux container, modelled latency` or `live`. A synthetic file is never compared with a live one: the script exits with code 2 and says why. `--allow-mixed` compares them anyway and puts a warning row in the header. A file without a mode is refused the same way.
+- `heapDeltaMB` varies by a few MB between identical runs; read it as noise.
+
+## Live mode (PERF-23)
+
+Live mode runs a small subset of the scenarios against a real model server **on the same machine**. It is for the owner's runbook (Session 01's M3 Pro runbook, `docs/PERF-M3-RUNBOOK.md`, can link here). It has not been run against a real server in this repository's CI or containers: only its guards and output shape are tested, with a fake fetch ([`tests/unit/perf-live-guard.test.ts`](../tests/unit/perf-live-guard.test.ts)).
+
+```sh
+ollama serve   # in another terminal, if it is not already running
+ollama pull qwen3:0.6b && ollama pull qwen3:1.7b
+BENCH_LIVE=1 BENCH_BASE_URL=http://127.0.0.1:11434 BENCH_MODELS=qwen3:0.6b,qwen3:1.7b \
+  BENCH_SHA=$(git rev-parse HEAD) BENCH_OUT=/tmp/live-before.json npm run bench:inference
+# after a change, the same command with BENCH_OUT=/tmp/live-after.json, then:
+npm run perf:compare -- /tmp/live-before.json /tmp/live-after.json --md /tmp/live-compare.md
+```
+
+- **Scenarios, per model** ([`tests/perf/inferenceLive.ts`](../tests/perf/inferenceLive.ts)): deterministic read (`read: title`), simple interaction cold (the model is unloaded first with Ollama `keep_alive: 0`) and warm, the complex workflow, the simple interaction with reasoning on and off, and a native Ollama `/api/chat` probe (cold, warm, `think` on and off). The pages stay synthetic; only the model is real. The prompts are the synthetic fixture prompts.
+- **Recorded:** per task, the wall time, model calls by kind, reasoning calls, HTTP errors, and the server's own figures read by the `callMetrics` parsers (`src/agent/providers/callMetrics.ts`): prompt and output tokens, cached tokens, prompt eval, generation and load time where the server reports them. Ollama's `/v1` endpoint reports token counts only; its durations come from the native probe. llama.cpp reports `timings` on `/v1`. Timings and outcomes are never asserted: a small model may not finish a task, and its row says so (`status`).
+- **Output:** `mode: "live"`, host OS and architecture, CPU, memory, the loopback server origin and the model list. No prompt, page text, answer text or other hostname.
+- **Guards:** live mode is off unless `BENCH_LIVE=1`, and refused when `CI` is set. `BENCH_BASE_URL` must be `http://` or `https://` on `127.0.0.1`, `localhost` or `::1`, with no credentials and no path other than `/v1`; any other host aborts before a request is made. Every request is checked again against that origin and never follows a redirect. The run stops if the server does not answer `GET /v1/models`. Without `BENCH_LIVE` the synthetic benchmark runs exactly as before.
+
 ## Method
 
 - **The real pipeline.** Each task runs through:
@@ -140,6 +170,8 @@ Modelled browser time (ms): reads 0–80; simple interaction 330; complex workfl
 | `auto` (default) | 8 of 11 (all decisions and the condition) | 2 400 | 156.1 | 43.8 |
 | `default` | 11 of 11 | 3 400 | 193.1 | 54.9 |
 | `off` | 0 of 11 | 0 | 67.3 | 17.1 |
+
+This is the baseline (before PERF-03). Since PERF-03, `auto` follows the performance profile: Fast and Balanced 0 of 11 (0 tokens), Advanced 10 of 11 (3 050 tokens); see [PERF-03](PERFORMANCE-BACKLOG.md#perf-03--reasoning-control).
 
 ### Context window (page answer on a 40 000-character page, measured)
 

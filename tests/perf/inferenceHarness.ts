@@ -112,7 +112,7 @@ export interface CallRecord {
 
 const BROWSER_TOOLS = new Set(['click', 'type_text', 'press_key', 'select_option', 'set_checked', 'navigate', 'go_back', 'open_tab', 'switch_tab', 'close_tab', 'scroll', 'wait_for_text', 'inspect_page', 'extract_text', 'list_tabs', 'look_at_page', 'click_at', 'click_text']);
 
-function purposeOf(tools: string[], system: string): Purpose {
+export function purposeOf(tools: string[], system: string): Purpose {
   if (tools.includes('submit_task')) return 'interpret';
   if (tools.includes('submit_plan')) return 'plan';
   if (tools.includes('evaluate_condition')) return 'condition';
@@ -349,10 +349,16 @@ export interface RunOptions {
   runtimeContext?: number;
   /** PERF-24: summary from the verified log (on in production, extension/background/index.ts). Default true. */
   summaryFromLog?: boolean;
+  /** PERF-13: native routes for single-action forms (on in production, extension/background/index.ts). Default true. */
+  nativeRoutes?: boolean;
   settings?: (s: Settings) => void;
   /** Approve (true) or reject (false) every approval the controller asks for. */
   approve?: boolean;
   prepared?: Parameters<ExecutionOrchestrator['startPrepared']>[0];
+  /** PERF-23 live mode only (tests/perf/inferenceLive.ts): a real loopback server instead of the scripted model. */
+  baseUrl?: string;
+  fetchFn?: (url: string, init: RequestInit) => Promise<Response>;
+  timeoutMs?: number;
 }
 
 export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
@@ -360,17 +366,19 @@ export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
   const settings = mergeSettings(DEFAULT_SETTINGS, { privacy: { allowExternalModelText: true }, executionMode: 'supervised' });
   o.settings?.(settings);
   const approvals = new ApprovalManager();
-  const env = { approvalsAsked: 0 };
+  const env = { approvalsAsked: 0, approvalRequests: [] as { summary: string; reasons: string[]; action: unknown; target?: unknown }[] };
   approvals.onChange((e) => {
     if (e.type === 'requested') {
       env.approvalsAsked++;
+      env.approvalRequests.push({ summary: e.approval.summary, reasons: e.approval.reasons, action: e.approval.action, ...(e.approval.target && { target: e.approval.target }) });
       queueMicrotask(() => approvals.resolve(e.approval.id, o.approve ?? true));
     }
   });
   const audit = new MemoryAuditLog();
   const controller = new BrowserController({ tabs: o.site.tabs, navigation: o.site.nav, content: o.site.content, screenshots: fakeScreenshots, approvals, audit, getSettings: async () => settings, emit: () => undefined });
   const actions: { type: string; ok: boolean; code?: string }[] = [];
-  const cfg: ModelProviderConfig = { baseUrl: 'http://localhost:11434/v1', model: o.model ?? 'qwen3:8b', supportsVision: false, timeoutMs: 60_000, ...(o.reasoning && { reasoning: o.reasoning }) };
+  const cfg: ModelProviderConfig = { baseUrl: o.baseUrl ?? 'http://localhost:11434/v1', model: o.model ?? 'qwen3:8b', supportsVision: false, timeoutMs: o.timeoutMs ?? 60_000, ...(o.reasoning && { reasoning: o.reasoning }) };
+  const fetchFn = o.fetchFn ?? model.fetchFn;
   const orch = new ExecutionOrchestrator({
     repo: new MemoryTaskRepository(),
     executeAction: async (a, opts) => {
@@ -380,7 +388,7 @@ export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
       return r;
     },
     // As in production (providerFactory.createProvider): the per-phase request policy, no resend of timed-out local requests.
-    getProvider: async () => withRequestPolicy(new OpenAICompatibleProvider(cfg, undefined, model.fetchFn, 2, false), cfg),
+    getProvider: async () => withRequestPolicy(new OpenAICompatibleProvider(cfg, undefined, fetchFn, 2, false), cfg),
     getSettings: async () => settings,
     getTab: async (id) => o.site.tabs.get(id).catch(() => undefined),
     cancelApprovals: () => undefined,
@@ -389,6 +397,7 @@ export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
     sleep: async () => undefined,
     ...(o.runtimeContext && { runtimeContext: async () => o.runtimeContext }),
     summaryFromLog: o.summaryFromLog ?? true,
+    nativeRoutes: o.nativeRoutes ?? true,
   });
   return { orch, model, audit, actions, env, settings };
 }
@@ -411,7 +420,7 @@ export async function runTask(o: RunOptions) {
   const started = o.prepared ? await e.orch.startPrepared(o.prepared) : await e.orch.start({ instruction: o.instruction, tabId: 1 });
   const task = await drive(e.orch, started);
   const heapDeltaMB = (process.memoryUsage().heapUsed - heap0) / 1_048_576;
-  return { task, calls: e.model.calls, actions: e.actions, ops: o.site.ops, audit: e.audit.entries, approvalsAsked: e.env.approvalsAsked, content: o.site.content, heapDeltaMB, orch: e.orch };
+  return { task, calls: e.model.calls, actions: e.actions, ops: o.site.ops, audit: e.audit.entries, approvalsAsked: e.env.approvalsAsked, approvalRequests: e.env.approvalRequests, content: o.site.content, heapDeltaMB, orch: e.orch, settings: e.settings };
 }
 
 /* ------------------------------------------------------------------ */
