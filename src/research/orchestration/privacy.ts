@@ -75,6 +75,8 @@ export const PRIVATE_FIELD_INVENTORY: readonly PrivateFieldEntry[] = [
   { path: 'Local tables (rows)', store: 'IndexedDB tables', what: 'Imported CSV data' },
   { path: 'Workflow runs and checkpoints (inputs, step results)', store: 'IndexedDB checkpoints', what: 'Workflow run history' },
   { path: 'AuditEntry.{action,targetSummary,origin}', store: 'IndexedDB audit', what: 'Action history (private addresses masked on write)' },
+  // The owner-made local backup file (item 10): a copy of the private values above, never uploaded.
+  { path: 'RegistryBackup.{projects,promptLibrary,loops}', store: 'Owner-made local backup file (bia-registry-backup-*.json)', what: 'Registry projects, master prompt versions and unlinked loop configurations' },
 ];
 
 /** Where private fields must never go. Tests and the CI scan cover each one. */
@@ -93,11 +95,32 @@ export const PROHIBITED_SINKS = [
 /* ------------------------------------------------------------------ */
 
 export const BACKUP_FORMAT = 'bia-registry-backup' as const;
-export const BACKUP_VERSION = 1 as const;
+/**
+ * Current backup version. Version 2 (the full local backup, item 10) adds the
+ * master prompt library, unlinked loop configurations, session-tab
+ * preferences and the research scheduling settings to the registry projects
+ * of version 1. Version 1 files are still read (projects only).
+ */
+export const BACKUP_VERSION = 2 as const;
+/** Every version this build can restore. */
+export const READABLE_BACKUP_VERSIONS: readonly number[] = [1, 2];
+
+/**
+ * What a version 2 backup holds besides the registry projects. Never runtime
+ * history (turns, replies, rounds, assignments, events, leases, receipts,
+ * scheduler state), never tab IDs or tab associations, never credentials.
+ */
+export const BACKUP_SECTIONS = [
+  'Researcher-pool projects (registry), with archived coordinator generations',
+  'Master prompt library: every version (full template text) and the active-version records',
+  'Unlinked research loop configurations (names, conversation links, Drive folder, roles, instructions, timeouts), without runtime history',
+  'Session-tab preferences (on/off choices only)',
+  'Research scheduling settings (numbers only)',
+] as const;
 
 export const BACKUP_WARNING =
   'PRIVATE BACKUP. This file contains your real coordinator (including archived generations), Perplexity and Gemini conversation URLs, ' +
-  'Google Drive folder and register IDs and project mappings. Keep it on this device or your own private storage. ' +
+  'Google Drive folder and register IDs, project mappings, your master prompts and your research loop configurations. Keep it on this device or your own private storage. ' +
   'Do not share it, upload it, attach it to an issue or chat, or commit it to a repository. ' +
   'Anyone with this file can find your private conversations and documents. A local file is not protected if the device is compromised.';
 
@@ -118,7 +141,15 @@ export interface RegistryBackup {
   warning: string;
   exportedAt: number;
   projects: RegistryProject[];
+  /** Version 2 sections (./fullBackup.ts); absent sections were not available to the export. */
+  promptLibrary?: { versions: unknown[]; activations: unknown[] };
+  loops?: unknown[];
+  sessionTabPreferences?: unknown;
+  schedulerConfig?: unknown;
 }
+
+/** Version 2 sections handed to the export (already reduced to what may be backed up). */
+export type BackupSections = Pick<RegistryBackup, 'promptLibrary' | 'loops' | 'sessionTabPreferences' | 'schedulerConfig'>;
 
 export interface BackupExport {
   /** Show this to the owner before saving the file. */
@@ -133,12 +164,12 @@ export interface BackupExport {
  * owner explicitly confirmed (an action, never automatic). The file is handed
  * back to the caller for a local download only: nothing is uploaded or shared.
  */
-export function exportRegistryBackup(projects: readonly RegistryProject[], opts: { ownerConfirmed: boolean; now?: number }): BackupExport {
+export function exportRegistryBackup(projects: readonly RegistryProject[], opts: { ownerConfirmed: boolean; now?: number; sections?: BackupSections }): BackupExport {
   if (opts.ownerConfirmed !== true) {
     throw new PrivacyError('Exporting the registry needs your explicit confirmation: the backup contains private conversation URLs and Drive IDs.', 'confirmation_required');
   }
   const now = opts.now ?? Date.now();
-  const backup: RegistryBackup = { format: BACKUP_FORMAT, version: BACKUP_VERSION, warning: BACKUP_WARNING, exportedAt: now, projects: projects.map((p) => structuredClone(p)) };
+  const backup: RegistryBackup = { format: BACKUP_FORMAT, version: BACKUP_VERSION, warning: BACKUP_WARNING, exportedAt: now, projects: projects.map((p) => structuredClone(p)), ...structuredClone(opts.sections ?? {}) };
   const day = new Date(now).toISOString().slice(0, 10);
   return { warning: BACKUP_WARNING, fileName: `bia-registry-backup-${day}.json`, json: JSON.stringify(backup, null, 2) };
 }
@@ -178,7 +209,7 @@ export function importRegistryBackup(json: string, existing: readonly RegistryPr
     return { ok: false, errors: ['The backup is not valid JSON.'] };
   }
   if (!isObj(parsed) || parsed.format !== BACKUP_FORMAT) return { ok: false, errors: ['This is not a BrowserAgent registry backup.'] };
-  if (parsed.version !== BACKUP_VERSION) return { ok: false, errors: [`Unsupported backup version ${String(parsed.version)}.`] };
+  if (!READABLE_BACKUP_VERSIONS.includes(parsed.version as number)) return { ok: false, errors: [`Unsupported backup version ${String(parsed.version)}.`] };
   if (!Array.isArray(parsed.projects)) return { ok: false, errors: ['The backup has no project list.'] };
 
   const errors: string[] = [];

@@ -7,7 +7,7 @@ import { ATTENTION_TEXT, blockKindOf, holdSession, pageAttention, tabAttentionKi
 import type { SessionTabAttention } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
 import { exhaustionProposal, localRolloverHolds, rolloverHolds, type LoopIo } from './coordinatorRollover';
-import { noteReplyPage, readWaveReply } from './coordinatorReply';
+import { coordinatorReplyCutOff, noteReplyPage, readWaveReply } from './coordinatorReply';
 import { captureConversationUrl } from '../orchestration/adapters/chatgpt';
 import type { PublicationVerifier } from './DriveVerifier';
 import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, fromEnvelope, lastFrozenWave, legacyEnvelopeContext, legacyReceipt, legacyRegistry, legacyRoster, legacyWaveInput, receiptOf, requiredLegacyAgents, waveBinding, type LegacyCoordinatorReply } from './legacyPool';
@@ -91,6 +91,8 @@ export interface LoopTiming {
   maxTypingAttempts: number;
   /** Automatic correction requests to the coordinator before asking the user. */
   maxCorrections: number;
+  /** How long a coordinator reply that looks cut off may stay unchanged before the turn is held for the owner (item 25). */
+  cutOffWaitMs: number;
 }
 
 export const DEFAULT_TIMING: LoopTiming = {
@@ -100,6 +102,7 @@ export const DEFAULT_TIMING: LoopTiming = {
   verifyMaxIntervalMs: 5 * 60_000,
   maxTypingAttempts: 3,
   maxCorrections: 1,
+  cutOffWaitMs: 2 * 60_000,
 };
 
 export interface LoopEngineDeps {
@@ -1674,6 +1677,10 @@ export class ResearchLoopEngine {
         await save();
       }
       if (turn.poll.hash === hash && this.now() - turn.poll.since >= this.t.replyQuietMs && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
+        // A cut-off coordinator reply (item 25): wait a bounded time for it to go on, then hold for the owner.
+        // No correction is typed, nothing partial is read; resume reads the page again.
+        const cut = turn.session === 'coordinator' ? coordinatorReplyCutOff(ins) : undefined;
+        if (cut) return this.now() - turn.poll.since < this.t.cutOffWaitMs ? undefined : this.blockTurn(p, turn, cut, 'other');
         // The ChatGPT adapter's view of the page, kept to read the reply as a wave (#32).
         if (turn.session === 'coordinator') turn.replyPage = noteReplyPage(ins, turn.url, base, turn.poll.since, this.now(), this.t.replyQuietMs);
         turn.state = 'replied';

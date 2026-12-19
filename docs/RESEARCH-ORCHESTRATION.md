@@ -18,6 +18,8 @@ Initialize coordinator once, capture actual private conversation URL from browse
 ## Rollover
 On context exhaustion or owner request, freeze coordinator dispatch, preserve pending assignments and old URL, render master prompt plus recovery handoff, create authorized private successor, verify project identity and atomically activate new generation. Roll back on failure. Keep researcher sessions and wave IDs unchanged.
 
+Archived generations are capped at `REGISTRY_LIMITS.maxArchivedGenerations` (200). At the cap, a rollover prunes the oldest archived generations (`archiveGeneration` in `registry.ts`) and counts them in `coordinator.prunedArchived`, a tombstone count, so validation never refuses the activation and rollover never blocks on history. A pruned generation's conversation link is gone from the registry (and so no longer reserved against other projects); unlinked loops prune the same way without keeping the count.
+
 Implementation status (#31): owner-initiated rollover for linked and unlinked loops (`src/research/loop/coordinatorRollover.ts`, dashboard card "Coordinator rollover"), by hand or **automatic after one owner approval per rollover** (owner decision 2026-12-19, `src/research/loop/autoRollover.ts`). After the approval, the extension opens ChatGPT's new chat in a background tab. It checks the session, sends the handoff, captures the successor URL locally, verifies the confirmation and activates by compare-and-set. Failures roll back, and an unclear send is held for the owner. Context exhaustion only proposes a rollover. Researcher sessions, open assignments and wave IDs are kept; the manual path is fixture-certified mid-wave with 1 + 4 + 4 (`tests/integration/research-certification.test.ts`). Verified on synthetic fixtures and mock pages only; live ChatGPT behaviour is not certified.
 
 ## Durability
@@ -31,7 +33,40 @@ Implementation status (#36): `scheduler.ts` and `leases.ts` are used by every li
 - **Leases and crash recovery:** a lease has a fencing token that only increases. The engine renews leases while research runs and checks the token right before every send. After a crash, a restarted engine resumes its own dispatched assignment and takes its lease again before sending. `reclaimStale` puts running items without a live lease back in their queue for another worker; it is a scheduler primitive the single in-browser engine does not call. A stale holder's token is refused for submit, renew and release.
 - **Usage-limit cooldowns (#120):** cooldowns are pool-wide. A second limit notice on an account where another conversation is already cooling, in any project, adds an account cooldown that holds every conversation on that account in every project. Other accounts and providers keep going.
 
-Not implemented: configuration of scheduler limits from the UI (`DEFAULT_SCHEDULER_CONFIG` applies; it sets no per-account cap), and freeing a conversation from an archived project's lease binding. Live behaviour is not certified.
+- **Owner-editable limits (item 63, owner decisions 2026-12-19):** **Settings → Research scheduling** edits the scheduler limits. They are stored in `chrome.storage.local` under `research.schedulerConfig` (`schedulerSettings.ts`), validated against `SCHEDULER_CONFIG_BOUNDS` by `validateSchedulerSettings`, read at worker start-up and applied to the next plan after every change, without a restart. Routes: `orchSchedulerGet`, `orchSchedulerSet`, `orchSchedulerReset`. Defaults (`DEFAULT_SCHEDULER_CONFIG`): 8 researchers per project at once (a full 4+4 wave), 8 Perplexity and 8 Gemini conversations at once shared by every project (extra work queues), 20 starts per provider per hour, no per-account cap, 8 starts per step, and `maxActiveProjects` 3 (stored and validated here; the engine limiter that applies it is a separate change).
+
+  | Setting | Field | Default | Minimum | Maximum |
+  |---|---|---|---|---|
+  | Researchers per project at once | `maxParallelPerProject` | 8 | 1 | 32 |
+  | Projects active at once | `maxActiveProjects` | 3 | 1 | 20 |
+  | Running at once, per provider (all projects) | `budgets.<provider>.maxConcurrent` | 8 | 1 | 16 |
+  | Starts per hour, per provider (all projects) | `budgets.<provider>.maxPerWindow` (window fixed at one hour) | 20 | 1 | 200 |
+  | Running at once on one account (optional) | `budgets.<provider>.maxConcurrentPerAccount` | none | 1 | 16, and not above the provider cap |
+  | Starts per scheduler step | `maxStartsPerTick` | 8 | 1 | 64 |
+
+  A stored value that is no longer valid falls back to the defaults. Settings never lift a usage-limit hold: cooldowns live in the scheduler state and are checked before any of these limits, whatever the settings say. There are no cooldown settings: a cooldown lasts as long as the provider's notice says, else `DEFAULT_QUOTA_COOLDOWN_MS` (30 min).
+
+Not implemented: freeing a conversation from an archived project's lease binding, and the engine limiter for `maxActiveProjects`. Live behaviour is not certified.
+
+### The exact "Next" (owner decision 2026-12-19)
+
+The owner decided to keep the nonce line. What the extension types into the coordinator to ask for the next wave is exactly:
+
+```
+Next
+[bia nonce n-<16 characters>]
+```
+
+The first "Next" a coordinator generation receives (before it has answered once in `bia.assignments/v2`) is preceded by the briefing (master prompt and roster), with the same nonce tag also at its start so ChatGPT's 500-character view of the message keeps it. Every later "Next" is the two lines above and nothing else.
+
+Why the nonce line stays:
+
+- **It matches a reply to its round.** The coordinator echoes the nonce in its envelope, and the reply is read only when the last user message carries that round's tag (`readCoordinatorReply`). A reply to anything else (a message the owner typed, an earlier "Next", another wave) is refused as stale instead of being dispatched.
+- **It prevents duplicates.** The nonce is written ahead with the round, so after a restart or an uncertain send the engine recognises its own message in the conversation and never sends a second "Next" or dispatches the same wave twice.
+
+### Cut-off coordinator replies (item 25)
+
+A coordinator reply that stops part-way is **incomplete**, not invalid. `detectCutOffReply` (`adapters/chatgpt.ts`) flags a code block that never closes, an assignment envelope whose JSON is still open (or inside a string) when the text ends, ChatGPT's "Continue generating" label reaching the reply text or a notice, and the content side's optional `interrupted` signal. A structure closed by a code fence is malformed instead and gets the usual single correction. For an incomplete reply the engine waits up to `LoopTiming.cutOffWaitMs` (2 minutes) of an unchanged page, then holds the coordinator turn for the owner: "The coordinator's reply was cut off. Ask it to continue in the conversation, then resume." No correction is typed, no partial envelope is parsed, and the extension never presses "Continue generating" itself. Resume reads the page again: a reply that was continued to the end is read normally; one still cut off is held again.
 
 ## Security and acceptance
 Treat AI/page/document content as untrusted. Validate destinations against owner configuration. Preserve approval gates, provider restrictions and local-only privacy. Delivery is not accuracy certification. Test three consecutive waves, four agents per provider and expansion, rollover mid-cycle, restart, cross-project isolation and false receipts. Authorized real-service validation is separate from fixtures. No live spending without approval.

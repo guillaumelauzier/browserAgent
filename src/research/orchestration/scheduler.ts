@@ -74,15 +74,24 @@ export interface SchedulerConfig {
   maxParallelPerProject: number;
   /** Upper bound on starts per plan (all projects). */
   maxStartsPerTick: number;
+  /**
+   * Owner decision 2026-12-19: research loops that may be active at once
+   * (default 3). Stored and validated with the other settings; the engine
+   * limiter that applies it arrives in a follow-up, planDispatch ignores it.
+   */
+  maxActiveProjects?: number;
 }
 
 export const DEFAULT_SCHEDULER_CONFIG: SchedulerConfig = {
   budgets: {
-    perplexity: { maxConcurrent: 4, maxPerWindow: 20, windowMs: 60 * 60 * 1_000 },
-    gemini: { maxConcurrent: 4, maxPerWindow: 20, windowMs: 60 * 60 * 1_000 },
+    // Owner decision 2026-12-19: a shared cap across every project, 8 Perplexity + 8 Gemini at once (editable 1–16); extra work queues.
+    perplexity: { maxConcurrent: 8, maxPerWindow: 20, windowMs: 60 * 60 * 1_000 },
+    gemini: { maxConcurrent: 8, maxPerWindow: 20, windowMs: 60 * 60 * 1_000 },
   },
-  maxParallelPerProject: 4,
+  // Owner decision 2026-12-19: a full 4+4 wave runs at once. Provider-wide limits still apply.
+  maxParallelPerProject: 8,
   maxStartsPerTick: 8,
+  maxActiveProjects: 3,
 };
 
 export type CooldownScope = 'provider' | 'account' | 'conversation';
@@ -161,6 +170,7 @@ export function validateConfig(c: SchedulerConfig): string[] {
   }
   if (!Number.isInteger(c.maxParallelPerProject) || c.maxParallelPerProject < 1) out.push('Per-project parallelism must be at least 1.');
   if (!Number.isInteger(c.maxStartsPerTick) || c.maxStartsPerTick < 1) out.push('Starts per tick must be at least 1.');
+  if (c.maxActiveProjects !== undefined && (!Number.isInteger(c.maxActiveProjects) || c.maxActiveProjects < 1)) out.push('Active projects must be at least 1.');
   return out;
 }
 

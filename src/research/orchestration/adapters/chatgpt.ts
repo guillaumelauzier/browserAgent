@@ -13,7 +13,7 @@
  */
 import type { ChatInspection } from '../../../shared/types/messages';
 import { checkLoopConversationUrl, conversationIdentity, sameConversation } from '../../loop/identity';
-import { NONCE_RE, parseWaveEnvelope, type EnvelopeContext, type EnvelopeResult } from '../assignmentProtocol';
+import { ASSIGNMENT_PROTOCOL, NONCE_RE, parseWaveEnvelope, type EnvelopeContext, type EnvelopeResult } from '../assignmentProtocol';
 import { classifyPage, MAX_NOTICE_REPLY_CHARS, replyMayBeNotice } from './common';
 import { findContextExhaustion } from './notices';
 import type { AdapterState, Classification, ConversationExpectation, ProviderAdapter, ReplyWatch } from './types';
@@ -112,6 +112,82 @@ function hit(source: ExhaustionSource, phrase: string, signals: string[]): Conte
 }
 
 /* ------------------------------------------------------------------ */
+/* Cut-off replies (item 25)                                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * What the owner does when the coordinator's reply was cut off. The extension
+ * never presses ChatGPT's "Continue generating" itself, never asks for a
+ * correction and never reads a partial envelope.
+ */
+export const CUT_OFF_INSTRUCTIONS =
+  "The coordinator's reply was cut off. Ask it to continue in the conversation (ChatGPT's \"Continue generating\" button, if shown), then resume: the finished reply is read then. The extension never presses Continue itself. If the coordinator answered in a new message instead, use \"Ask coordinator again\".";
+
+/** ChatGPT's continue control, as its label reaches the page text or a notice ("Continue generating", "Continue"). */
+const CONTINUE_CONTROL_RE = /\bcontinue generating\b/i;
+/** A Markdown code fence line: ``` with an optional language, nothing else. */
+const FENCE_LINE_RE = /^\s*```[\w-]*\s*$/;
+/** Where an envelope starts: its protocol name or its type. */
+const ENVELOPE_RE = new RegExp(`${ASSIGNMENT_PROTOCOL.replace(/[./]/g, '\\$&')}|"(?:research_assignments|research_complete|research_delegation)"`);
+
+/** The page fields cut-off detection reads (`interrupted` is a newer, optional content-side signal). */
+export type CutOffPage = Pick<ChatInspection, 'lastAssistantText'> & Partial<Pick<ChatInspection, 'blocker'>> & { interrupted?: unknown };
+
+/**
+ * Why a coordinator reply looks cut off, or undefined. Structure first:
+ *  - an odd number of code-fence lines (a ```json block that never closes);
+ *  - an envelope (`bia.assignments/v2` or its type) whose JSON object is still
+ *    open, or inside a string, when the text ends. A structure that is closed
+ *    by a fence line is malformed, not cut off, and gets the usual correction;
+ * then page signals:
+ *  - a "Continue generating" control whose label reached the reply text or a
+ *    notice, or the content side's `interrupted` signal.
+ * Pure; reads only the latest reply and the page notices.
+ */
+export function detectCutOffReply(page: CutOffPage): string | undefined {
+  const text = page.lastAssistantText ?? '';
+  if (!text.trim()) return undefined;
+  const lines = text.split('\n');
+  if (lines.filter((l) => FENCE_LINE_RE.test(l)).length % 2 === 1) return 'a code block is not closed';
+  const m = ENVELOPE_RE.exec(text);
+  if (m) {
+    // The envelope's own opening brace: the last one starting a line before the match, else the nearest one.
+    const before = text.slice(0, m.index);
+    let open = -1;
+    for (const x of before.matchAll(/(^|\n)[ \t]*\{/g)) open = x.index + x[0].length - 1;
+    if (open < 0) open = before.lastIndexOf('{');
+    if (open >= 0 && structureOpenAtEnd(text, open)) return 'the assignment envelope ends mid-structure';
+  }
+  const tail = text.slice(-300);
+  if (CONTINUE_CONTROL_RE.test(tail) || CONTINUE_CONTROL_RE.test(page.blocker?.message ?? '')) return 'ChatGPT shows "Continue generating"';
+  if (typeof page.interrupted === 'string' && page.interrupted.trim()) return 'ChatGPT reports the response was stopped';
+  return undefined;
+}
+
+/** Whether the JSON value starting at `from` is still open when the text ends (a fence line ends the scan as "closed"). */
+function structureOpenAtEnd(text: string, from: number): boolean {
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = from; i < text.length; i++) {
+    const ch = text[i]!;
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (ch === '\\') escaped = true;
+      else if (ch === '"') inString = false;
+      continue;
+    }
+    if (ch === '"') inString = true;
+    else if (ch === '{' || ch === '[') depth++;
+    else if (ch === '}' || ch === ']') {
+      depth--;
+      if (depth <= 0) return false;
+    } else if (ch === '\n' && FENCE_LINE_RE.test(text.slice(i + 1, text.indexOf('\n', i + 1) < 0 ? undefined : text.indexOf('\n', i + 1)))) return false;
+  }
+  return depth > 0 || inString;
+}
+
+/* ------------------------------------------------------------------ */
 /* Assignment extraction                                               */
 /* ------------------------------------------------------------------ */
 
@@ -138,6 +214,9 @@ export function readCoordinatorReply(ins: ChatInspection, expected: Conversation
   const invalid = (error: string): EnvelopeResult => ({ kind: 'invalid', error, warnings: [] });
   if (!sameConversation(ins.url, expected.url)) return invalid('The reply is not from the coordinator conversation.');
   if (c.state !== 'complete' || c.reply === undefined) return invalid('The coordinator reply is not finished.');
+  // Callers check detectCutOffReply first and hold for the owner; a partial envelope is never parsed here either.
+  const cut = detectCutOffReply({ lastAssistantText: c.reply });
+  if (cut) return invalid(`The coordinator's reply was cut off (${cut}); it was not read.`);
   if (!ins.lastUserText.includes(nonceTag(ctx.expectedNonce))) return invalid('The latest message in the conversation is not this round\'s "Next"; the reply is stale or answers something else.');
   return extractAssignments(c.reply, ctx);
 }
@@ -150,12 +229,18 @@ export const chatgptAdapter: ProviderAdapter = {
   provider: 'chatgpt',
   classify(ins: ChatInspection, expected: ConversationExpectation, watch?: ReplyWatch): Classification {
     const manual = (s: AdapterState) => chatgptAdapter.manualInstructions(s);
-    return classifyPage('chatgpt', ins, expected, manual, watch, {
+    const c = classifyPage('chatgpt', ins, expected, manual, watch, {
       notice: (page) => {
         const ctx = detectContextExhaustion(page);
         return ctx.exhausted ? { state: 'context_exhausted', evidence: ctx.evidence, manualFallback: manual('context_exhausted') } : undefined;
       },
     });
+    // A reply that stopped mid-envelope is not finished (item 25): never read, never corrected; the owner continues it.
+    if (c.state === 'complete') {
+      const cut = detectCutOffReply(ins);
+      if (cut) return { state: 'generating', evidence: `The reply was cut off: ${cut}.`, manualFallback: CUT_OFF_INSTRUCTIONS };
+    }
+    return c;
   },
   manualInstructions(state: AdapterState): string {
     switch (state) {

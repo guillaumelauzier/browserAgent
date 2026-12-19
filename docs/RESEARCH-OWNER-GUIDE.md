@@ -205,7 +205,7 @@ The session tab of the coordinator is held during a rollover. Afterwards it foll
 - Conversation links, Drive and spreadsheet IDs, master prompts, project configurations, tab associations and research history stay in this browser (IndexedDB and `chrome.storage.local`). The extension has no server.
 - The dashboard, notices, logs and audit entries show IDs and short labels, never conversation links.
 - Never paste a link, an ID, a prompt, a reply or a screenshot of a conversation into a GitHub issue or pull request. Use the sanitized evidence format below.
-- A JSON export contains private links: keep it local.
+- A JSON export or a full backup (section 16) contains private links and your master prompts: keep it local.
 
 ### 13. Troubleshooting
 
@@ -224,6 +224,41 @@ The session tab of the coordinator is held during a rollover. Afterwards it foll
 | "message box not found" | Not signed in, or the site changed its page layout | Sign in. If the layout changed, stop and report it without links (the selectors are not live-certified) |
 | Coordinator held, "rollover is in progress" | A rollover was started and not finished | Finish it or **Cancel rollover** |
 | The agent's Ollama status is red | Ollama not running, origin not allowed, or model missing | [Local models](LOCAL-MODELS.md). It does not affect the research loop |
+| Coordinator held, "The coordinator's reply was cut off" | ChatGPT stopped part-way through its reply (an open code block or assignment list, or a **Continue generating** button) | In the coordinator conversation, press ChatGPT's **Continue generating** yourself (the extension never does), wait for the reply to finish, then **Resume**. If ChatGPT answered in a new message instead, use **Ask coordinator again** |
+
+### 14. Research scheduling
+
+**Settings → Research scheduling** sets how much researcher-pool work runs at once. Values are checked before they are saved (out-of-range values are refused with a reason) and apply to the next start without restarting anything; work already running is not stopped.
+
+| Setting | Default | Allowed |
+|---|---|---|
+| Researchers per project at once | 8 (a full wave of 4 Perplexity + 4 Gemini) | 1–32 |
+| Projects active at once | 3 | 1–20 (stored now; enforced by a follow-up change) |
+| Perplexity / Gemini: running at once, all projects together | 8 each; extra work queues | 1–16 |
+| Perplexity / Gemini: starts per hour, all projects together | 20 each | 1–200 |
+| Perplexity / Gemini: running at once per signed-in account | none (optional) | 1–16, not above the provider value |
+
+**Reset to defaults** restores the table's defaults. A provider usage limit always wins: a conversation, account or provider that showed a limit stays paused until it resets, whatever these numbers say, and the extension never switches accounts.
+
+### 15. Capacity: tested and maximum numbers
+
+| What | Tested (synthetic) | Maximum or recommendation |
+|---|---|---|
+| Researcher-pool projects | Engine scale suite: 1, 4, 16 and 64 projects, each through setup, two rounds and completion ([performance](PERFORMANCE.md), `tests/perf/loop-scale.perf.test.ts`); one engine step: 1 / 4 / 8 projects ([loop performance](RESEARCH-LOOP-PERFORMANCE.md)); cross-project scheduling with 2–3 projects | No hard cap. **Recommended: up to 20 projects.** The setup wizard warns, without refusing, when a new project goes above 20. Every project adds work to each engine step, and per-step latency grows with the number of projects (p95 ≈ 13 ms at 64 projects in memory, more with real tabs). Archive finished projects |
+| Researchers per project | 1, 4 and 10 per provider in the engine (`research-loop-pool-scale.test.ts`); 4 + 4 certified mid-wave | 50 per provider (`REGISTRY_LIMITS.maxPerProvider`); 8 run at once by default (section 14) |
+| Researchers running at once, all projects | 4 + 4 wave at once (default) and 4 at once (owner setting) | 8 per provider by default, at most 16 per provider (section 14) |
+| Tabs | Opening and reusing 3, 12 and 24 session tabs (1, 4 and 8 projects × 3, `perf-session-tabs.spec.ts`) | At most 30 tabs per open batch; a batch above 12 waits for your confirmation |
+| Queue | Scheduler unit and multi-project tests | At most 5,000 queued assignments and 2,000 remembered waves (`SCHEDULER_LIMITS`); a usage-limit cooldown lasts at most 7 days |
+| Coordinator history | Rollover at the 200-generation cap | 200 archived coordinator generations per project; older ones are pruned and counted |
+| Backup file | Round trip and version 1 import | 5 MB |
+
+These numbers are what the fixtures exercise; they are not permission to exceed a provider's own limits.
+
+### 16. Full local backup
+
+**Loop → Researcher pools → Backup and restore → Export registry backup** saves one local JSON file (backup version 2) after you confirm the warning. It holds your researcher pools, every master prompt version and which one is active, your unlinked loop configurations (without their history: no replies, rounds, turns or tab IDs), your session-tab preferences and your research scheduling settings. It never holds API keys, Google sign-in or other credentials, and it is never uploaded: the file stays where you save it.
+
+**Restore** previews the counts first and writes only after you press **Restore**. Pools in the file replace pools with the same ID; master prompt versions are added (a version stored here with different text refuses the restore), and an active prompt is restored only where none is active here; loop configurations are added as new draft loops, never started, and a loop with the same ID here is kept; preferences and scheduling settings are replaced. Files from before version 2 (pools only) still restore.
 
 ## Part 2: authorized live pilot
 

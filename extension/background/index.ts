@@ -54,7 +54,8 @@ import { IndexedDbLeaseStore } from '../../src/research/orchestration/leases';
 import { IndexedDbPromptStore, PromptLibrary } from '../../src/research/orchestration/promptLibrary';
 import { IndexedDbRolloverStore, RolloverManager } from '../../src/research/orchestration/rollover';
 import { LoopRollover } from '../../src/research/loop/coordinatorRollover';
-import { IndexedDbSchedulerStateStore } from '../../src/research/orchestration/scheduler';
+import { IndexedDbSchedulerStateStore, type SchedulerConfig } from '../../src/research/orchestration/scheduler';
+import { SchedulerSettingsStore } from '../../src/research/orchestration/schedulerSettings';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
 import { SessionTabService, type TabGroupsPort } from '../../src/research/loop/sessionTabs';
@@ -300,7 +301,20 @@ const registryStore = new IndexedDbRegistryStore(getDb);
 const rolloverIntents = new IndexedDbRolloverStore(getDb);
 const rolloverManager = new RolloverManager({ intents: rolloverIntents, registry: registryStore, now: () => Date.now() });
 /** Versioned master prompts (#30): one library for the engine's briefings, the rollover handoff and the side-panel editor. */
-const promptLibrary = new PromptLibrary(new IndexedDbPromptStore(getDb));
+const promptStore = new IndexedDbPromptStore(getDb);
+const promptLibrary = new PromptLibrary(promptStore);
+/**
+ * Owner-editable research scheduling (#36): read at start-up and after every
+ * change into the scheduler deps the engine reads on each plan. Usage-limit
+ * cooldowns stay in the scheduler state and hold whatever these say.
+ */
+const schedulerSettings = new SchedulerSettingsStore(chromeLocalArea());
+const schedulerDeps: { store: IndexedDbSchedulerStateStore; config?: SchedulerConfig } = { store: new IndexedDbSchedulerStateStore(getDb) };
+void schedulerSettings
+  .get()
+  .then((c) => (schedulerDeps.config = c))
+  .catch((e: unknown) => log.warn('scheduling settings not loaded; defaults used', { error: String(e) }));
+schedulerSettings.onChange((c) => (schedulerDeps.config = c));
 let loopTimer: ReturnType<typeof setTimeout> | undefined;
 let stopKeepAlive: (() => void) | undefined;
 const loopChat = new BrowserChatDriver({ tabs, navigation, content, getDomainPolicy: async () => (await settings.get()).domainPolicy });
@@ -342,7 +356,7 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   // Researcher pools, only for loops the owner links to a registry project. Drive and the register are read-only here.
   orchestration: {
     registry: registryStore,
-    scheduler: { store: new IndexedDbSchedulerStateStore(getDb) },
+    scheduler: schedulerDeps,
     leases: new IndexedDbLeaseStore(getDb),
     drive: new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] }),
     sheets,
@@ -540,7 +554,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: 'http://127.0.0.1:4173/mock-google/oauth2/tokeninfo' }) }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets: crmSheets }, memory: { store: memoryStore }, diagnostics, build: BUILD_INFO }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: 'http://127.0.0.1:4173/mock-google/oauth2/tokeninfo' }) }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets: crmSheets }, memory: { store: memoryStore }, diagnostics, build: BUILD_INFO }).then(sendResponse);
   return true;
 });
 
