@@ -39,9 +39,10 @@ Updating in place does not touch your data, so a backup is only a safety net. Th
 | Local table, **Export** (CSV) | Data → Data source → local tables | One imported table | Yes: **Import CSV** creates a new table |
 | CRM, **Export captures (CSV)** | CRM → Your data | Captured contact fields | No import; for your records only |
 | Research loop project, **Export JSON** | Loop → edit a project | The project draft open in the editor | Yes: **Import JSON** in the same editor |
+| Researcher pools, **Export registry backup** (JSON) | Loop → Researcher pools → Backup and restore | Every researcher pool project: coordinator (with archived generations), researchers, Drive mapping | Yes: **Restore from a backup file** (preview, then **Restore**; same-ID projects are replaced, others kept) |
 | Workflow run, **Export** (JSON) | Workflows → a run | That run's evidence | No; evidence only |
 
-**Not covered by any export:** general settings (execution mode, domain lists, privacy toggles, agent limits), the model provider configuration and API key, the Google OAuth client ID, site access grants, CRM configuration, review queue and sheet mapping, tasks, checkpoints and the audit log, and research projects. Write down anything you could not recreate by hand.
+**Not covered by any export:** general settings (execution mode, domain lists, privacy toggles, agent limits), the model provider configuration and API key, the Google OAuth client ID, site access grants, CRM configuration, review queue and sheet mapping, tasks, checkpoints and the audit log, research projects, loop history and master prompts. Write down anything you could not recreate by hand.
 
 Exports can contain private data (contacts, conversation links, page text). Save them outside the clone, or give them a name the repository ignores such as `bia-backup-<date>.json`, and never commit them.
 
@@ -114,7 +115,7 @@ Then click Reload on the extension card and check that **Settings → About this
   git show HEAD:src/shared/constants/index.ts | grep DB_VERSION
   ```
 
-  Roll back only to a commit with the **same** `DB_VERSION`. Otherwise prefer fixing forward. The memory and delegation databases are still at version 1 and have not changed so far.
+  Roll back only to a commit with the **same** `DB_VERSION`. Otherwise prefer fixing forward. Before updating or rolling back, export a registry backup (Loop → Researcher pools → **Export registry backup**): since IndexedDB has no down-migrations, it is the way to bring the researcher pools back if the database has to be cleared. Restore it in a build whose registry schema matches (the file records its format version, and a different version is refused). The memory and delegation databases are still at version 1 and have not changed so far.
 - CRM state in `chrome.storage.local` carries `version: 1`. A build reads any other version as empty, and its next save would overwrite the newer data. Every build so far uses version 1.
 - Settings are merged with each build's defaults. A setting that the older build does not know is ignored, and it can be dropped the next time that build saves settings.
 

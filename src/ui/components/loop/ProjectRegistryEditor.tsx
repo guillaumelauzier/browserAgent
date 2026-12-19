@@ -20,6 +20,7 @@ import type { LoopProject } from '../../../research/loop/types';
 import { request } from '../../api/client';
 import { Badge, Button, Card, Field, Input, Select, TextArea } from '../primitives';
 import { errText } from '../research/labels';
+import { RegistryBackupCard } from './RegistryBackupCard';
 
 /**
  * Side-panel editor for expanded research projects (#29): a new project
@@ -134,6 +135,7 @@ export function ProjectRegistryEditor({ loops, onClose }: { loops: LoopProject[]
             </Select>
           )}
         </div>
+        <RegistryBackupCard onRestored={reload} />
       </Card>
     );
   }
