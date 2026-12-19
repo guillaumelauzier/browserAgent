@@ -105,7 +105,17 @@ safe to change and has an "Add Element" button that adds a "Delete" button:
 
 | Test | Instruction | Expected |
 | --- | --- | --- |
-| 11 | Click the Add Element button exactly once. Verify that one Delete button appears. Complete the task. | After plan approval: exactly one click, one Delete button on the page, no screenshot, no question, 0 failed actions, status **Completed** within 5 s, 2 model calls in all (goal and plan). The summary reads "Clicked the "Add Element" button once (verified). Verified on the page: 1 new visible "Delete" button(s) (before 0, after 1; expected 1 new)." |
+| 11 | Click the Add Element button exactly once. Verify that one Delete button appears. Complete the task. | After plan approval: exactly one click, one Delete button on the page, no screenshot, no question, 0 failed actions, status **Completed** within 5 s, 0 model calls (the instruction is compiled without the model). The summary reads "Clicked the "Add Element" button once (verified). Verified on the page: 1 new visible "Delete" button(s) (before 0, after 1; expected 1 new)." |
+
+Then the deterministic interaction engine (Live Tests 06–08), on a page of
+your own that is safe to change and has a number input, a dropdown with
+"Option 2", and two checkboxes (the second one checked):
+
+| Test | Instruction | Expected |
+| --- | --- | --- |
+| 12 | Enter 12345 into the number input and verify its value. Do not submit anything. | After plan approval: one typing action, the field shows 12345, nothing submitted, 0 model calls, status **Completed** within 5 s. The summary quotes the value read from the page. If the field stays empty, the task must **not** complete. |
+| 13 | Select Option 2 from the dropdown and verify the selection. | One selection, "Option 2" shown, 0 model calls, **Completed** within 5 s. |
+| 14 | Ensure the first checkbox is checked. Leave the second checkbox unchanged. | One check (none if the first box was already checked), the second box unchanged, 0 model calls, **Completed** within 5 s. The summary reads "… Left unchanged as asked (verified): the second checkbox is unchanged (checked). …". Running it again changes nothing. |
 
 ## 4. If something fails
 

@@ -195,6 +195,8 @@ export type PlanStep =
       idempotent?: boolean;
       /** A read-only action carried out directly, without a model decision (deterministic fast path, #144). */
       direct?: BrowserAction;
+      /** A deterministic interaction primitive compiled from the owner's instruction (Milestone 02). */
+      primitive?: import('./deterministic/primitives').Primitive;
     })
   | (StepBase & { kind: 'condition'; when: string; then: PlanStep[]; else?: PlanStep[] })
   | (StepBase & { kind: 'loop'; over: string; as: string; body: PlanStep[] })
@@ -323,6 +325,8 @@ export interface TaskMetrics {
   recent: ModelCallRecord[];
   /** Time spent per execution stage (#144): model planning, model inference (decisions and answers), browser actions. */
   stages?: { planningMs: number; inferenceMs: number; browserMs: number };
+  /** Deterministic primitives run (Milestone 02): kind, time from resolution to verified postcondition, outcome. */
+  primitives?: { kind: string; ms: number; ok: boolean }[];
 }
 
 export interface ModelCallRecord {
@@ -374,6 +378,17 @@ export interface TaskRecord {
   deterministic?: Record<string, string>;
   /** Clicks the deterministic click-and-verify engine made, by step key, with the baseline count of the expected control (Live Test 05). */
   clicks?: Record<string, { name: string; role: 'button' | 'link'; times: number; clicked: number; before?: number }>;
+  /** State of the deterministic interaction primitives (Milestone 02): the last field typed into, the last selection, count baselines. */
+  interaction?: {
+    lastField?: { ref: string; label: string; value: string };
+    lastSelect?: { ref: string; label: string; option: string; value: string; verified: boolean };
+    /** Count of visible controls before the first page change, by "role:name". */
+    baselines?: Record<string, number>;
+    /** Actions the engine tried that failed, by step key: the model does not repeat them in that step. */
+    failed?: Record<string, string[]>;
+    /** Live Test 08: elements the owner said to leave unchanged, with their state before the task. */
+    protected?: { ref: string; label: string; state: string; was: string }[];
+  };
   log: AgentLogEntry[];
   stats: TaskStats;
   createdAt: number;
@@ -404,7 +419,7 @@ export interface TaskRecord {
   /** Latency, token and retry figures (#144). */
   metrics?: TaskMetrics;
   /** Set when the plan was built without a model for a common read-only request (#144). */
-  fastPath?: { intent: import('./readOnly').FastPathIntent | 'page_read'; needsModel: boolean };
+  fastPath?: { intent: import('./readOnly').FastPathIntent | 'page_read' | 'interaction'; needsModel: boolean };
   /** Plans revised automatically after a step could not be completed (bounded, #144). */
   replans?: number;
   /** Set by code for a helper of a read-only coordinator: the task stays read-only whatever its interpretation (#144). */

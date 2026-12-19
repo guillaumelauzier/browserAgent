@@ -69,6 +69,41 @@ gates, read-only enforcement and domain rules are unchanged: the shortcuts
 only skip a model decision for a read or a completion check, never an
 approval.
 
+## Deterministic interaction engine (Milestone 02)
+
+An instruction made only of unambiguous interactions is compiled into
+primitives (`src/agent/deterministic/primitives.ts`) and run with no model
+call at all: no goal, plan, decision or summary call. Every sentence must be
+understood, or the whole instruction goes to the model as before. Plan steps a
+planner writes are compiled the same way, provided every value and target was
+written by the owner.
+
+| Primitive | Example | Precondition | Postcondition (read from the DOM) |
+|---|---|---|---|
+| type | "Enter 12345 into the number input" | One visible, enabled, non-sensitive field by label, placeholder or type; the value suits the field type (number, email, url, date) | The field's `value` equals the value (numbers compared numerically). A field that already holds it is not retyped |
+| select | "Select Option 2 from the dropdown" | One native `<select>` | The browser confirms the selection; an option already selected fires no event |
+| check / uncheck / radio / switch | "Ensure the first checkbox is checked", "Turn off the Dark mode switch" | One toggle by label or position ("first", "second", "last") | The `checked` property (or `aria-checked`) is read first: already right → no action; otherwise one change, then read back |
+| expand / collapse | "Expand the FAQ section" | One control with `aria-expanded` or a `<details>` summary | Already in that state → no action; otherwise one click, then the state is read back |
+| click | "Click the Add Element button exactly once" | One visible, enabled control by role and name | Clicked the number of times asked (Live Test 05) |
+| scroll, open tab, navigate | "Scroll to the bottom", "Open https://… in a new tab" | Domain rules and approvals as usual | The page moved; the tab is at that address |
+| wait, count, verify | "Wait for the Delete button to appear", "Count the Delete buttons", "Verify its value" | — | Polled for up to 5 s; counted on a complete snapshot; compared with the page |
+
+| Rule | Behavior |
+|---|---|
+| Constraints ("Do not submit anything", "without navigating away") | Enforced on every action of the task, from the engine or the model: Enter, a submit control and named submit buttons, or navigation, are refused before execution |
+| Protected elements ("Leave the second checkbox unchanged", "Do not change the Country dropdown") | Their state is recorded before anything is done; any click, typing, selection or check on them is refused; before completion they are compared with that state, and a change keeps the task open with the before and after states. An element that cannot be identified pauses the task before anything changes |
+| A toggle already in the state the owner asked for | A further click or opposite check on it is refused ("changing it again would undo that") |
+| Completion gate | The values, states, selections and counts the owner named are read back from the page before the task completes. A model's claim never replaces them: a contradiction leaves the task waiting for the owner with the evidence (Live Test 06) |
+| Ambiguity, failure or a check not met | The engine stops at the first uncertainty and the model continues that step (bounded recovery: an action the engine already tried and that failed is not repeated by the model) |
+| Change and protect the same element, or navigate under "do not navigate" | Not compiled: the model and the owner resolve the contradiction |
+
+Approvals are unchanged: in supervised mode the compiled plan is shown for
+approval, and every action still goes through the browser-layer approval gate
+and the security policy. Sensitive fields (passwords, codes, card numbers)
+are never filled by the engine. `npm run bench:primitives` measures every
+primitive and Live Tests 06–08 before and after with fakes; it is not a live
+measurement.
+
 ## Proposed model routing and evaluation
 
 Before adding a provider, test tool-schema adherence, cancellation, finish reasons, context limits, latency, usage reporting and privacy. Route only to user-approved origins; local endpoints are not automatically trusted. Track reported token usage separately from unknown usage; never infer exact cost without provider pricing. Maintain a held-out evaluation set with deterministic oracles, injection cases and recovery scenarios. Local recovery and routing remain #9; memory #10; specialized orchestration #11. The proposed M10 delegation contracts (capability narrowing, budget reservation, fenced leases, failure propagation) are specified in [multi-agent orchestration](MULTI-AGENT-ORCHESTRATION.md) and modelled by a simulation in `src/agent/multi/`; they are not runtime features.
