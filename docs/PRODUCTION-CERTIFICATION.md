@@ -5,9 +5,147 @@ Status: NOT CERTIFIED. Verdict: **NOT CERTIFIED FOR PRODUCTION RELEASE.**
 Point-in-time evidence record for the gates defined in [RELEASE-CERTIFICATION.md](RELEASE-CERTIFICATION.md), which stays the authoritative gate list and status. This report does not change that status. Publishing anything (Chrome Web Store upload, git tag, GitHub release, uploaded artifacts) needs the owner's explicit approval, recorded in a release issue. The owner has **not** approved a release, and nothing was published, tagged, uploaded or signed while producing this report. No repository setting was changed.
 
 - **Date:** 2026-12-19
-- **Candidate:** `main` @ `0cc131499cc9e631b4a5f61a0f98c5281f73f2ec` (after CRM PRs #146, #149, #147, #148 and PR #150 merged), plus this release-readiness PR (scripts, docs and one unit test; no `src/` or `extension/` change). See [Re-run after the CRM merges](#re-run-after-the-crm-merges). The first run, on `f58c35d` (merge of PR #146), is kept below for comparison.
+- **Latest candidate:** `main` @ `ec197768972563a6044dde604bb94b1f3a28b7e9` (after PRs #158–#173 merged), evidence only. See [Re-run after Session 03 round 2](#re-run-after-session-03-round-2).
+- **Earlier candidate:** `main` @ `0cc131499cc9e631b4a5f61a0f98c5281f73f2ec` (after CRM PRs #146, #149, #147, #148 and PR #150 merged), plus this release-readiness PR (scripts, docs and one unit test; no `src/` or `extension/` change). See [Re-run after the CRM merges](#re-run-after-the-crm-merges). The first run, on `f58c35d` (merge of PR #146), is kept below for comparison.
 - **Environment:** Linux x64, Node 22.23.5, npm 10.9.9, Playwright 1.66.0 with the preinstalled Chromium build, `xvfb-run`.
-- **Scope:** mission tasks 18–20 (release gates, dependency and package validation, Chromium E2E, reproducible package, this report). Part of #46.
+- **Scope:** mission tasks 18–20 (release gates, dependency and package validation, Chromium E2E, reproducible package, this report); the round 2 re-run also covers the status of mission items 1–20. Part of #46.
+
+## Re-run after Session 03 round 2
+
+Re-run on 2026-12-19 on `main` @ `ec197768972563a6044dde604bb94b1f3a28b7e9` (merge of PR #173), after PRs #158–#173 merged. Clean worktree (`git status --porcelain` empty), Linux x64, Node 22.23.5, npm 10.9.9, Playwright 1.66.0 with the preinstalled Chromium, `xvfb-run`. This section is evidence only: no `src/`, `extension/` or test change, nothing published, tagged, uploaded or signed, and no repository setting changed. The earlier runs below are kept for comparison.
+
+### Gate results (round 2)
+
+Exit code 0 is PASS. "NOT RUN" is not a pass.
+
+| # | Command | Exit | Key output | Result |
+|---|---|---|---|---|
+| 1 | `npm ci` | 0 | `added 97 packages, and audited 98 packages`; `found 0 vulnerabilities` | PASS |
+| 2 | `npm audit --omit=dev` | 0 | `found 0 vulnerabilities` | PASS |
+| 3 | `npm audit` | 0 | `found 0 vulnerabilities` | PASS |
+| 4 | `npm audit signatures` | 1 | `npm error Failed to download`; the session proxy refused the Sigstore TUF host (HTTP 403) | NOT RUN here (environment); CI runs it |
+| 5 | `npm run typecheck` | 0 | `tsc --noEmit -p tsconfig.json`, no diagnostics | PASS |
+| 6 | `npm test` | 0 | `Test Files 209 passed (209)`, `Tests 3183 passed (3183)` | PASS |
+| 7 | `npm run build` (from an empty `dist/`) | 0 | `✓ built`; `dist/` 20 files | PASS |
+| 8 | `npm run check:privacy -- --dist dist` | 0 | `802 text files scanned, 10 binary/oversized skipped, 27 allowlist entries, 0 findings (build output: dist)` | PASS |
+| 9 | `npm run check:docs` | 0 | `80 Markdown files, 676 links, 4 schema documents, 0 problems` (18 external links not checked offline) | PASS |
+| 10 | `npm run check:inventory` | 0 | `102 components, 102 rows (COMPLETE 84, PARTIAL 1, PLANNED 0, BLOCKED 1, NEEDS VERIFICATION 16), 0 problems` | PASS |
+| 11 | `npm run check:sbom` | 0 | `141 packages … strong-copyleft 0, unknown 0`; `check passed (0 problems)`; the same 12 `review:` lines (MPL-2.0 `lightningcss` platform binaries, dev, optional, not bundled) | PASS |
+| 12 | `npm run check:manifest -- --dist dist` | 0 | `permissions 8, optional_permissions 1, host_permissions 0, optional_host_permissions 1, content_scripts 0; package dist: 20 files inspected, version 0.1.0; 0 problems` | PASS |
+| 13 | `npm run scan:private` | 0 | `Private-data scan passed: 786 tracked files, no findings.` | PASS |
+| 14 | `npm run scan:history` | 1 | `469 commits, 144420 added lines scanned, 5 lockfile/binary file diffs skipped, 26 findings` | Known findings, all synthetic (below); not suppressed |
+| 15 | `npm run release:dry-run` | 0 | `evidence complete; publication: BLOCKED (3 blockers); nothing was published` (the same three blockers as the first run) | Evidence PASS; publication BLOCKED |
+| 16 | `npm run check:gates` | 0 | runs 8–12 and 15; last line as 15 | PASS (publication BLOCKED) |
+| 17 | Chromium E2E, full suite, 1 worker | 0 | `npm run build:e2e` exit 0; `91 passed (5.6m)`, `1 skipped` (92 tests) | PASS |
+| 18 | Determinism: two clean builds, `npm run package` twice, plus a fresh clone | 0 | identical manifests and zip (below) | PASS (one machine); one evidence inconsistency found (below) |
+| 19 | `npm run smoke:preflight` | 0 | `Preflight passed.`; `0 case(s) would send live requests` (below) | Offline check only; no live run |
+
+Changes since the earlier runs, all explained by merged PRs: `permissions 8` (was 7) is `tabGroups`, added by PR #162 for named project tab groups. Its justification is in the manifest audit, which passed. The test, link and component counts grew with PRs #158–#173.
+
+**Gate 14 (history).** 26 findings, by class: `chatgpt-conversation` 6, `gemini-conversation` 4, `google-doc` 3, `google-drive` 3, `perplexity-thread` 3, `chrome-extension-id` 2, `private:chatgpt-conversation` 3, `private:chrome-extension-id` 2. This is the same set as the "26 findings in 8 commits" row in [SECURITY.md](SECURITY.md#secret-hygiene-evidence-2). The commit count grew from 393 to 469, and no new finding appeared. With `--details` (output kept in the session's private scratch space, not committed or posted), all 26 findings are in 8 commits that are ancestors of `83062f1`, all in `tests/` paths. No commit after `83062f1` added a finding. No credential class has a finding.
+
+**Gate 17 (E2E).** Command: `npm run build:e2e && PLAYWRIGHT_BROWSERS_PATH=<preinstalled Chromium> flock <lock> xvfb-run -a npx playwright test --trace off`, with no spec filter. The skipped test is the opt-in benchmark `tests/e2e/perf-session-tabs.spec.ts`. New specs since the earlier runs: `build-info-update.spec.ts`, `google-setup.spec.ts`, `registry-backup.spec.ts`, `page-read.spec.ts`, `snapshot-lifecycle.spec.ts` and `session-tabs-prefs.spec.ts`. Every spec uses local mock servers. None is live evidence. The only network refusal logged was Chromium's own component updater host, which no test uses.
+
+**Gate 18 (determinism).**
+
+- Two clean `npm run build` runs in the worktree, and one in a fresh `git clone` of the same commit in another directory, gave the same sorted `sha256sum` manifest of `dist/` (20 files; SHA-256 of the manifest `b5ed2877ebf7b0f93fd67ff605e6647ebe800e194abd32f3595777de95e6be3a`). For that `dist/`, `release:dry-run` reports package digest `sha256:9562e42612e56fe9817494676896d228f2164622d4a4a4a253fcdc3d157a99c7` (8,671,988 bytes).
+- `npm run package` ran twice in the worktree and twice in the clone. All four runs gave package digest `sha256:a11be5fe27f4a450fea8528a3fab5af6df86f410802deae6d3cb7790063e3ddc` (20 files, 8,672,010 bytes) and zip `browser-intelligence-agent-0.1.0.zip` `sha256:6d60da9de2bf51be32138503ad12bd360d10ac3e3c0708acafae54b70770e3b2` (8,674,442 bytes). Unzipping it and running `sha256sum -c SHA256SUMS` gave 20 of 20 OK.
+- **Inconsistency (engineering gap, not fixed here).** A plain `npm run build` and `npm run package` give different digests for the same commit (22 bytes). The embedded build date is the same in both (`2026-12-19T20:25:00Z`, the commit time). The difference is the embedded `dateSource` field. `npm run package` sets `SOURCE_DATE_EPOCH` (`scripts/package-extension.mjs`), so the build records `source-date-epoch`. A plain build falls back to the commit time and records `commit`. The string appears in two bundles (11 bytes each). Each path is deterministic on its own. However, `release:dry-run` on a plain build reports a digest that differs from the digest of the package that `npm run package` produces. The earlier statement that "a build without `SOURCE_DATE_EPOCH` gave the same package digest" therefore no longer holds after PR #159. The comment in `package-extension.mjs` ("The build embeds no timestamp today") is also stale. Release evidence should quote the `npm run package` digest, or run `release:dry-run` with `SOURCE_DATE_EPOCH="$(git log -1 --format=%ct)"`.
+
+**Gate 19 (`npm run smoke:preflight`), verbatim summary.** `OK Node version 22.23.5 matches .nvmrc (22)`; `OK Working tree clean at HEAD ec1977689725`; `WARN Candidate SHA BIA_SMOKE_CANDIDATE_SHA is not set`; `WARN Evidence folder BIA_SMOKE_EVIDENCE_DIR is not set`; `OK Gate closed: Real-service smoke is off`; `OK Case selection 17 of 17 case(s) selected`. All 20 `BIA_SMOKE_*`/`BIA_REAL_SERVICE_*` variables are `not set`, and all 17 cases are `NOT_RUN`. `Summary: 0 case(s) would send live requests; 0 of them can spend money.` `Preflight passed.` This is as expected: the live prerequisites (dedicated test keys, the gate variable, an evidence folder) exist only on the owner's Mac.
+
+### Build identity
+
+- Packaged `dist/manifest.json`: `"version": "0.1.0"`, `"version_name": "0.1.0 (ec1977689725)"`.
+- `computeBuildInfo` (`scripts/build-info.mjs`) on the clean tree: `{"version":"0.1.0","commit":"ec197768972563a6044dde604bb94b1f3a28b7e9","dirty":false,"buildDate":"2026-12-19T20:25:00Z","dateSource":"commit"}`. The build date is the commit time (`git log -1 --format=%ct` = `1797711900`).
+- **Settings → About this build**, with the packaged `dist/` loaded in Chromium (a throwaway Playwright probe, not committed): version `0.1.0`, commit `ec19776`, tooltip `Full commit: ec197768972563a6044dde604bb94b1f3a28b7e9`, date `2026-12-19T20:25:00Z`. No `-dirty` suffix. This matches the candidate commit. `build-info-update.spec.ts` checks the format of these values in CI. This probe checked the exact values once.
+
+### Session 03 mission: feature status
+
+Columns: **Implemented** (code on `main`, with PRs). **Tested** (automated, mock, fake or jsdom unless stated, with the test files). **Live-certified**: "Yes" only if an owner-posted live evidence comment exists on the issue. On 2026-12-19 none exists on #5, #44, #46, #70, #76, #134 or #42. **Production-ready**: "Yes" only if live-certified and unblocked.
+
+| # | Item | Implemented | Tested | Live-certified | Production-ready |
+|---|---|---|---|---|---|
+| 1 | #5 provider and Google OAuth validation | Smoke harness (#85), macOS preflight and OAuth runbook (#158), evidence template (#173) | `real-service-smoke.test.ts`, `smoke-preflight.test.ts`, `google.test.ts`; preflight run above (offline) | No — pending owner live run (G1–G10, provider matrix) | No |
+| 2 | #70 CRM enrichment and ICP | #99, #146–#149, #160, #164 | `crm-*.test.ts` (unit and integration), `crm.spec.ts` | No — pending owner live run | No |
+| 3 | #76 Google Sheets sync | #99, #104, #146–#149, #160, #164 | `crm-sheets.test.ts`, `crm-append.test.ts`, `crm-sheets-client.test.ts`, `crm-routes.test.ts`, `crm.spec.ts`, `data.spec.ts` | No — pending owner live run (`LIVE-SHEETS-TEST.md`, authorized, not yet run) | No |
+| 4 | #44 local-only privacy | #165, #171, #172 (gaps G1–G14) | `privacy-gaps.test.ts`, `export-warning.test.tsx`, `crm-export-warning.test.tsx`, `port-sender.test.ts`, `privacy-rollover-canary.test.ts`, `privacy-provider-canary.test.ts`, `orchestration-privacy.test.ts`, `registry-backup-card.test.tsx`, `registry-backup.spec.ts`; gates 8, 13, 14 | Not a live service; G11 (CI artifact scan) runs only on a failing CI e2e job and was not exercised | No (owner review; release gates) |
+| 5 | #46 admin security | Owner-run `scripts/admin/repo-security.sh` (#158); nothing applied | `repo-security-plan.test.ts`, `repo-security-audit.test.ts`; read-only state below | No — owner admin action pending | No |
+| 6 | Verify hyperlink extraction | #146, #149, #164 (HYPERLINK formula fallback) | `crm-profile-links.test.ts`, `crm-grid-read.test.ts`, `crm-sheets-client.test.ts` | No — pending owner live run | No |
+| 7 | Stable contact and row identities | #146, #164 (re-key migration) | `crm-plan.test.ts`, `crm-lifecycle.test.ts`, `crm-sheets.test.ts`, `crm-live-test-fixture.test.ts` (S14) | No — pending owner live run | No |
+| 8 | User-assisted LinkedIn review (manual only) | #148, #160, #161, #166 | `crm-review-queue.test.ts`, `linkedin-manual-navigation.test.ts`, `table-jobs.test.ts`, `crm.spec.ts`, `data.spec.ts` | No — pending owner live run | No |
+| 9 | Contact capture and validation | #148, #160 | `crm-capture.test.ts`, `crm-panel.test.tsx` | No — pending owner live run | No |
+| 10 | Configurable ICP | #99, #164, #173 (rationale wording) | `crm-icp.test.ts`, `crm-live-test-fixture.test.ts` (S7) | No — pending owner live run | No |
+| 11 | Grey formatting (`#E0E0E0`) | #146 | `crm-formatting.test.ts`, `crm-sheets.test.ts`, `crm.spec.ts` | No — pending owner live run (S12) | No |
+| 12 | Red formatting (`#F4CCCC`) | #146 | `crm-formatting.test.ts`, `crm-sheets.test.ts`, `crm.spec.ts` | No — pending owner live run (S12) | No |
+| 13 | Spreadsheet update accuracy (RAW, read-back, conflicts, drift) | #146, #147, #164 | `crm-sheets.test.ts`, `crm-plan.test.ts`, `crm-mapping.test.ts`, `crm-live-test-fixture.test.ts` | No — pending owner live run (S11–S16) | No |
+| 14 | Background sync and recovery | #148, #160, #164 | `crm-routes.test.ts`, `crm-lifecycle.test.ts`, `crm-panel.test.tsx`, `crm.spec.ts` (slowed mock write for pause) | No — pending owner live run (S17); pause mid-sync cannot be run live with 8 rows | No |
+| 15 | Google setup wizard | #163 | `google-setup-wizard.test.ts`, `google-setup.spec.ts` | No — pending owner live run (S4, G1–G4) | No |
+| 16 | CRM docs | #173 (`CRM-SETUP.md`, `LIVE-SHEETS-TEST.md`) | `crm-live-test-fixture.test.ts` (runbook rehearsal), `check:docs` | Not applicable (docs); used by the owner's live run | No (until the run) |
+| 17 | Diagnostics page | #163, #173 (fix strings) | `diagnostics.test.ts`, `diagnostics-model.test.ts`, `diagnostics-build-facts.test.ts` | No — pending owner live run (S5, S20) | No |
+| 18 | Install, update and rollback | #159 (`UPDATING.md`, `scripts/update-local.sh`), #172 (back up before update) | `build-info-update.spec.ts` (same-folder rebuild keeps ID and data), `build-info.test.tsx` | No — the macOS Chrome steps are owner-run and not verified | No |
+| 19 | Reproducible packaging and version identification | #152, #159 | `package-extension.test.ts`, `build-info.test.tsx`, gates 12, 15, 18 | One machine plus a fresh clone only; no independent rebuild | No (the `dateSource` inconsistency above; independent rebuild) |
+| 20 | Certification evidence | #152 and this re-run | All gates above | Not applicable | No: verdict NOT CERTIFIED |
+
+### Repository admin state (read-only, 2026-12-19)
+
+Only REST `GET` requests were made, and nothing was changed. The token reports `admin: true` on the repository, but the session proxy blocks some paths.
+
+| Setting | Request | Readable? | Observed |
+|---|---|---|---|
+| Visibility | `GET /repos/{repo}` | Yes | public; default branch `main` |
+| Branch protection on `main` | `GET …/branches/main/protection` | Yes | 404 `Branch not protected` |
+| Rulesets | `GET …/rulesets`, `GET …/rules/branches/main` | Yes | `[]`, `[]`: none |
+| Secret scanning, push protection | repository object `security_and_analysis` | Yes | both `enabled`; non-provider patterns and validity checks `disabled` |
+| Dependabot security updates | repository object `security_and_analysis` | Yes | `disabled` |
+| Dependabot alerts | `GET …/vulnerability-alerts` | No: proxy 403 | `GET …/dependabot/alerts` answers `Dependabot alerts are disabled for this repository` (403), so alerts are off |
+| Private vulnerability reporting | `GET …/private-vulnerability-reporting` | Yes | `{"enabled":false}` |
+| CodeQL default setup | `GET …/code-scanning/default-setup` | Yes | `state: not-configured` |
+| Release immutability | `GET …/immutable-releases` | Yes | `{"enabled":false,"enforced_by_owner":false}`; no releases |
+| Automated security fixes | `GET …/automated-security-fixes` | No: proxy 403 | — |
+| Actions permissions, default token | `GET …/actions/permissions`, `…/actions/permissions/workflow` | No: proxy 403 | — |
+| Environments | `GET …/environments` | No: proxy 403 | — |
+| Secret-scanning alerts | `GET …/secret-scanning/alerts` | No: proxy 403 | — |
+
+This is unchanged from the earlier observation below. Every recommended protection is still missing except secret scanning and push protection.
+
+### Remaining blockers
+
+**Owner live run**
+- #5: provider smoke matrix (13 cases, which can spend money) and Google OAuth rows G1–G10 on the Mac (`npm run smoke:preflight`, then `npm run test:smoke:live`; [REAL-SERVICE-CERTIFICATION.md](REAL-SERVICE-CERTIFICATION.md)).
+- #76: the authorized live Sheets runbook S1–S21 on a new synthetic spreadsheet ([LIVE-SHEETS-TEST.md](LIVE-SHEETS-TEST.md)). Post the S rows and two redacted Diagnostics reports on #76, and the G rows on #5. #70 depends on this run.
+- #134: live local-model recovery ([LOCAL-RECOVERY-VALIDATION.md](LOCAL-RECOVERY-VALIDATION.md)).
+- #42: expanded M7 real-service pilot ([RESEARCH-OWNER-GUIDE.md](RESEARCH-OWNER-GUIDE.md)).
+- macOS Chrome install, update and rollback steps from [UPDATING.md](UPDATING.md).
+
+**Owner admin action (#46).** Run `scripts/admin/repo-security.sh` (dry run), then `--apply` (y/N per change), then `--verify`. Its seven changes, as defined in `scripts/admin/repo-security-plan.mjs`:
+1. `ruleset-main`: `POST /rulesets` creates "main-protection (bia #46)", active on the default branch. It restricts deletion, blocks force pushes (`non_fast_forward`), and requires a pull request (0 approvals, stale approvals dismissed, conversations resolved). It also requires the status checks `checks` and `e2e` (GitHub Actions), with branches kept up to date. Bypass: repository admin.
+2. `vulnerability-alerts`: `PUT` enables Dependabot alerts.
+3. `automated-security-fixes`: `PUT` enables Dependabot security updates.
+4. `private-vulnerability-reporting`: `PUT` enables it.
+5. `codeql-default-setup`: `PATCH` configures CodeQL default setup (javascript-typescript, actions).
+6. `immutable-releases`: `PUT` enables release immutability.
+7. `actions-token-permissions`: `PUT` sets the default `GITHUB_TOKEN` to read-only and stops Actions from creating or approving PRs.
+
+The script does not change secret scanning (already on), validity checks, non-provider patterns, deployment environments or SHA-pinning policy. Those stay manual owner decisions ([REPOSITORY-SECURITY-SETTINGS.md](REPOSITORY-SECURITY-SETTINGS.md)).
+
+**Owner release action**
+- Date the `0.1.0` entry in CHANGELOG.md.
+- [RELEASE-CERTIFICATION.md](RELEASE-CERTIFICATION.md) stays NOT CERTIFIED until the live gates pass and an independent reviewer signs off.
+- Explicit publish approval in a release issue (`release:dry-run` blockers 1–3).
+
+**Independent review**
+- An independent reviewer of this evidence and of the live results.
+- An independent rebuild on another machine or toolchain (RELEASE.md).
+
+**Engineering gaps** (found or confirmed in this re-run; none fixed here)
+- `npm run build` and `npm run package` give different digests for one commit (`dateSource` field; see gate 18). The `package-extension.mjs` comment about timestamps is stale.
+- The registry backup (#172) covers researcher pools only. Master prompts, loop history and the other stores are not in it.
+- Pause mid-sync cannot be exercised live with the 8-row synthetic sheet (single batch). It is covered only by fakes and the slowed e2e mock.
+- LinkedIn link shorteners other than `lnkd.in` are not on the manual-only list (`MANUAL_ONLY_DOMAINS`). They are caught only after the page load lands on LinkedIn (`manualOnlyLandingRefusal`), not before navigation.
+- G11 (privacy scan of `test-results/` before the CI artifact upload) runs only when a CI e2e job fails, and has not been exercised.
+
+Verdict unchanged: **NOT CERTIFIED FOR PRODUCTION RELEASE.**
 
 ## Gate results
 
@@ -135,7 +273,7 @@ None of these has a recorded live pass. Each needs the owner, dedicated test acc
 |---|---|---|
 | #5 | Real-service smoke matrix: providers (success, revoked key, exhausted quota, unavailable capability) and Google OAuth scopes | Harness implemented; owner runs it locally; NOT EXECUTED |
 | #134 | Live local-model recovery (Ollama, llama.cpp): server down, killed mid-generation, restart, model unloaded | Synthetic coverage only; owner-run step outstanding |
-| #76 | Live Google Sheets CRM run on a dedicated test spreadsheet with synthetic contacts | Owner decision 2026-12-19: not now. CRM stays mock-tested |
+| #76 | Live Google Sheets CRM run on a dedicated test spreadsheet with synthetic contacts | First owner decision 2026-12-19: not now. Later the same day the owner authorized an owner-run test; runbook [LIVE-SHEETS-TEST.md](LIVE-SHEETS-TEST.md) (PR #173). Not yet run; CRM stays mock-tested |
 | #42 | Expanded M7 real-service certification (waves, rollover, recovery) | NOT EXECUTED |
 
 ## Owner-only repository settings
