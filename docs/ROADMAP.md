@@ -304,8 +304,11 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
   (its successful actions with role/name targets instead of refs; typed
   values become parameters; never published automatically), a JSON editor
   with validation and four built-in examples. Agent steps get what is left
-  of the workflow's action and page budget as their own limits. Open: a
-  form editor.
+  of the workflow's action and page budget as their own limits. A form
+  editor (metadata, parameters, sites, budget, profiles and every step kind,
+  with add, remove and keyboard reorder) shares one definition with a JSON
+  tab, keeps unknown fields read-only, and shows the publish validator's
+  problems inline; drafts and examples open in it.
 
 * Workflow definitions (id, inputs, steps, conditions, retry rules, checkpoints,
   completion criteria), template library, editor.
