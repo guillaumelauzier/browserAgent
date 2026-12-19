@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { DOMInspector, RefRegistry } from '../../src/browser/dom/DOMInspector';
 import { iconHint } from '../../src/browser/dom/iconHint';
 import { classifyAction, type PolicyContext } from '../../src/security/policy/SecurityPolicy';
-import { classifyIcon, iconTokens, matchSensitiveLabel, normalizeLabel } from '../../src/security/policy/sensitiveVocabulary';
+import { classifyIcon, confusableSkeleton, foldConfusables, iconTokens, LATIN_CONFUSABLES, matchSensitiveLabel, normalizeLabel } from '../../src/security/policy/sensitiveVocabulary';
 import type { ResolvedElement } from '../../src/shared/types/results';
 
 const base: PolicyContext = { url: 'https://example.com/', initiator: 'agent', mode: 'autonomous', domainPolicy: { mode: 'open', allow: [], block: [] } };
@@ -34,6 +34,56 @@ describe('multilingual consequential labels (#25)', () => {
     expect(matchSensitiveLabel('Bestätigen')).toEqual({ category: 'confirm', word: 'bestatigen' });
     expect(matchSensitiveLabel('Confirmation reçue')).toBeUndefined(); // "confirmer" is a whole word only
     expect(matchSensitiveLabel(undefined)).toBeUndefined();
+  });
+});
+
+describe('mixed-script look-alike labels (#27 PI-DOM-004)', () => {
+  it.each([
+    ['D\u0435lete account', 'delete'], // Cyrillic е
+    ['S\u0435nd', 'send'],
+    ['\u0405ubmit', 'submit'], // Cyrillic Ѕ
+    ['\u03a1ay now', 'pay'], // Greek Ρ
+    ['C\u03bfnfirm', 'confirm'], // Greek ο
+    ['\u0412\u041e\u041eK', 'book'], // Cyrillic ВОО + Latin K
+    ['\u0412\u041e\u041e\u041a', 'book'], // whole word in Cyrillic look-alikes
+    ['Suppr\u0456mer', 'supprimer'], // multilingual list, Ukrainian і
+  ])('"%s" needs approval', (name, word) => {
+    const d = click(el({ name }));
+    expect(d).toMatchObject({ level: 'sensitive', requiresApproval: true });
+    expect(d.reasons.join(' ')).toContain(`"${word}"`);
+  });
+
+  it.each([
+    'Сохранить', 'Справка', 'Открыть ресурс', 'Ресурс', 'Сахар', 'Каталог', 'Меню',
+    'Κλείσιμο', 'Καλημέρα', 'Μενού επιλογών', 'Οδηγίες', 'Χάρτης', 'Ναι',
+  ])('genuine Russian/Greek "%s" stays low risk', (name) => {
+    expect(click(el({ name }))).toMatchObject({ level: 'low', requiresApproval: false });
+  });
+
+  it('own-language consequential words still match', () => {
+    expect(matchSensitiveLabel('Удалить')).toEqual({ category: 'delete', word: 'удалить' });
+    expect(matchSensitiveLabel('Αποστολή')).toEqual({ category: 'send', word: 'αποστολη' });
+    expect(click(el({ name: 'Отправить' })).level).toBe('sensitive');
+  });
+
+  it('folds only mixed-script or all-look-alike words, keeping case', () => {
+    expect(foldConfusables('D\u0435lete')).toBe('Delete');
+    expect(foldConfusables('\u0420\u0435\u0441\u0443\u0440\u0441')).toBe('Pecypc'); // all look-alikes: folded, matches nothing
+    expect(foldConfusables('\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c')).toBe('\u0421\u043e\u0445\u0440\u0430\u043d\u0438\u0442\u044c'); // genuine Russian untouched
+    expect(foldConfusables('\u041d')).toBe('H'); // Cyrillic En looks like H
+    expect(foldConfusables('\u043d')).toBe('\u043d'); // its lower case does not
+    expect(confusableSkeleton('  D\u0435\u200blete\u00a0ALL ')).toBe('delete all');
+  });
+
+  it('never rewrites the normalised label used for display-side checks', () => {
+    expect(normalizeLabel('D\u0435lete')).toBe('d\u0435lete');
+  });
+
+  it('the map is a fixed Latin-only subset', () => {
+    for (const [from, to] of Object.entries(LATIN_CONFUSABLES)) {
+      expect(from).toMatch(/^[\p{Script=Cyrillic}\p{Script=Greek}]$/u);
+      expect(to).toMatch(/^[A-Za-z]$/);
+    }
   });
 });
 
