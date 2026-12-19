@@ -730,8 +730,20 @@ be published again.
 staleness, report lines) and `tests/integration/research-sources.test.ts`
 (search, archive keeping evidence, provenance storage, verdicts and stale
 sources, private-host option, routes, failed publication retaining the draft,
-UTF-8 size refusal).
+UTF-8 size refusal). `tests/e2e/research-sources.spec.ts` drives the real
+extension against the mock model API:
+* a pasted answer with two public and two private-network links gives two
+  sources and "Links left out: 2 pointed to a private or local network";
+* Mark checked, Dispute and Clear each change the badge and the buttons;
+* search matches title, question and session names (every word) and shows
+  "No matching projects.";
+* Archive hides the project from the default list and from search until
+  "Show archived" is on, keeps its sources and verdicts, and is refused for
+  a draft;
+* Unarchive brings the project back with its verdicts.
 
-**Not done here.** Automatic fetching of sources (would need consent and a
-network policy), splitting oversize reports into several Drive files, and
-real-service checks of platform citation formats.
+**Not done here (open, owner decision pending).** Automatic fetching of
+sources (would need consent and a network policy) and splitting oversize
+reports into several Drive files: oversize reports are refused with a
+pointer to the Markdown download. Real-service checks of platform citation
+formats belong to #5.
