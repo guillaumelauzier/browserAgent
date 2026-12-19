@@ -1,4 +1,6 @@
-# Research orchestration specification (proposed M7)
+# Research orchestration specification (M7)
+
+Status: specification with implementation notes. The parts marked "Implementation status" are implemented and fixture-certified ([M7 certification](M7-CERTIFICATION.md)); live certification is NOT EXECUTED. Owner setup and the live pilot: [owner guide](RESEARCH-OWNER-GUIDE.md).
 
 Extends RESEARCH-ARCHITECTURE.md and existing research modules; does not supersede security or approval policy. Track #8 and #28–#44.
 
@@ -16,7 +18,7 @@ Initialize coordinator once, capture actual private conversation URL from browse
 ## Rollover
 On context exhaustion or owner request, freeze coordinator dispatch, preserve pending assignments and old URL, render master prompt plus recovery handoff, create authorized private successor, verify project identity and atomically activate new generation. Roll back on failure. Keep researcher sessions and wave IDs unchanged.
 
-Implementation status (#31): owner-initiated rollover for loops linked to a pool (`src/research/loop/coordinatorRollover.ts`, dashboard card "Coordinator rollover"). Creating the successor and sending the handoff stay manual owner steps; the extension never automates them. Context exhaustion only proposes a rollover. Verified on synthetic fixtures only; live behaviour is not certified.
+Implementation status (#31): owner-initiated rollover for loops linked to a pool and, since #140, for unlinked loops (`src/research/loop/coordinatorRollover.ts`, `localRollover.ts`, dashboard card "Coordinator rollover"). Researcher sessions, open assignments and wave IDs are kept; fixture-certified mid-wave with 1 + 4 + 4 (`tests/integration/research-certification.test.ts`). Creating the successor and sending the handoff stay manual owner steps; the extension never automates them. Context exhaustion only proposes a rollover. Verified on synthetic fixtures only; live behaviour is not certified.
 
 ## Durability
 Persist intent and outcome, leases per conversation, idempotency keys and ambiguous-send reconciliation. Recover after MV3 suspension/restart; never blindly resend. Fair per-project/provider scheduling, bounded retries and cooldowns, pause/resume/stop and emergency stop. Browser-only execution requires browser/device availability.
