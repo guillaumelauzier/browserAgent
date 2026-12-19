@@ -145,9 +145,9 @@ function crm(f: DiagnosticFacts): DiagnosticItem[] {
   const report = `${c.jobs.length} job(s): ${running} running, ${paused} paused, ${reconcile} need reconciliation, ${blocked} blocked, ${waiting} awaiting approval`;
   const sync: DiagnosticItem =
     reconcile + blocked > 0
-      ? { id: 'crmSync', label: 'CRM sync jobs', status: 'needs_action', detail: `${reconcile} job(s) need reconciliation and ${blocked} are blocked.`, fix: 'Open the CRM tab and click “Reconcile” (it reads the sheet back before anything is retried).', report }
+      ? { id: 'crmSync', label: 'CRM sync jobs', status: 'needs_action', detail: `${reconcile} job(s) need reconciliation and ${blocked} are blocked.`, fix: 'Open the CRM tab. “Check the sheet (reconcile)” reads the sheet back before anything is retried; a blocked job shows its reason (Resume once fixed, or Discard and Preview again after a column change).', report }
       : paused > 0
-        ? { id: 'crmSync', label: 'CRM sync jobs', status: 'needs_action', detail: `${paused} job(s) paused.`, fix: 'Open the CRM tab and resume or cancel the paused job.', report }
+        ? { id: 'crmSync', label: 'CRM sync jobs', status: 'needs_action', detail: `${paused} job(s) paused.`, fix: 'Open the CRM tab and click “Resume” or “Discard” on the paused job.', report }
         : { id: 'crmSync', label: 'CRM sync jobs', status: 'ready', detail: running ? `${running} job(s) running.` : 'No job running, paused or needing reconciliation.', fix: 'Nothing to do.', report };
   return [sheet, sync];
 }

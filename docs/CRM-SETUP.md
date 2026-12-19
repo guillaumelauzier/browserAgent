@@ -1,0 +1,322 @@
+# CRM setup guide (owner)
+
+Status: **procedure**. Every button, label and message below was checked against the code on `main`; the Google Cloud console steps and the flow against a real spreadsheet have **not** been run live. The flow is tested with synthetic fixtures, a fake worksheet and a mock Google API only. Before using the CRM on real contacts, run the [live Google Sheets test](LIVE-SHEETS-TEST.md) on a dedicated spreadsheet with made-up contacts.
+
+This guide is the owner's path from a fresh install to a first approved sync, in order. The engineering reference (rules, safeguards, tests) is [CRM.md](CRM.md); this guide links to it instead of repeating it. Installing and updating the extension: [FIRST-RUN.md](FIRST-RUN.md) and [UPDATING.md](UPDATING.md).
+
+In short: you connect Google once, point the CRM at one worksheet, check the column mapping, import the rows into a review queue, open each LinkedIn profile **yourself**, record what you saw and type the details you are authorized to keep, then preview, approve and write. Nothing is written to the sheet until you approve it, field by field.
+
+## 1. Before you start
+
+- **The extension, built from a git clone and loaded unpacked** from the clone's `dist/` folder ([FIRST-RUN.md](FIRST-RUN.md), [DEVELOPMENT.md](DEVELOPMENT.md)). **Settings → About this build** should show a commit, not `unknown`.
+- **Keep that folder where it is.** An unpacked extension's ID is derived from the folder path. Moving or renaming the clone, or loading a second copy, gives a new extension ID, a new Google redirect URI and empty storage ([UPDATING.md](UPDATING.md#the-one-rule-same-folder-never-remove)).
+- **A Google account** that owns the spreadsheet, or has edit access to it.
+- **A Google Cloud project** you control, for the OAuth client (step 2). No billing is needed for the Sheets API at this volume.
+- **Your CRM spreadsheet.** Until you have run the [live test](LIVE-SHEETS-TEST.md), use only a test spreadsheet with made-up contacts.
+- **Your processing basis.** For every contact whose details you save, the CRM asks you to record a basis (consent, legitimate interest, contract or other documented) and to confirm you are authorized. The extension records your decision; it does not make it ([CRM.md](CRM.md#data-processing-basis)).
+
+## 2. Create the Google OAuth client (Google Cloud console)
+
+The wizard in step 3 shows the two values you need here, each with a **Copy** button. Open it first (**Settings → Google account → Connect Google (step by step)**, then **Continue**) and keep it open beside the console.
+
+A default build (`npm run build` without `BIA_GOOGLE_CLIENT_ID`) signs in through a **Web application** client:
+
+1. In the Google Cloud console, create or pick a project.
+2. **APIs & Services → Library:** enable the **Google Sheets API**. Enable the **Google Drive API** too if you want "Browse my sheets" on the Data tab; the CRM does not need it.
+3. **OAuth consent screen** (in newer consoles: **Google Auth Platform**, pages *Branding* and *Audience*). Choose *External* unless your account is in a Workspace organization. While the app is in *Testing*, add your own Google account under **Test users**; other accounts cannot sign in.
+4. **Credentials → Create credentials → OAuth client ID**, type **Web application**. Under **Authorized redirect URIs**, add the URI from the wizard's **Configure sign-in** step (its **Copy** button, test id `wizard-redirect-url`). It has the form `https://<extension-id>.chromiumapp.org/`. No JavaScript origin is needed.
+5. Copy the **client ID** (it ends in `.apps.googleusercontent.com`). It is not a secret, but keep it out of GitHub, issues and screenshots.
+
+If you build with `BIA_GOOGLE_CLIENT_ID=… npm run build`, the build uses a **Chrome extension** client instead, and the wizard shows "This build signs in with Chrome's Google account integration" with this installation's **extension ID** to copy into that client's *Item ID*. Export the same variable for every rebuild ([UPDATING.md](UPDATING.md#google-sign-in-what-must-stay-stable)).
+
+**The redirect URI and the extension ID belong to this folder on this computer.** After a move, a re-clone elsewhere or another computer, the wizard shows a new value: add it to the client in Google Cloud, or sign-in fails with *Sign-in rejected*.
+
+## 3. Connect Google (setup wizard)
+
+Open **Settings → Google account → Connect Google (step by step)**, or **Set up Google** on the CRM tab (shown while Google is not ready). The wizard resumes at the first step not yet done.
+
+| Step | What you do | What you should see |
+|---|---|---|
+| 1. What is requested | Read, then **Continue**. | Two access scopes: *Google Sheets (read and write your spreadsheets)*, needed for any sheet access, and *Drive file names (browse, read-only)*, only for "Browse my sheets". |
+| 2. Configure sign-in | Paste the client ID into **OAuth client ID**, then **Save client ID**. | The step completes. A wrong value gives *Invalid client ID*. |
+| 3. Allow Google access | **Allow Google access**, then accept Chrome's prompt. | Chrome asks for Google sign-in and three hosts: `sheets.googleapis.com`, `www.googleapis.com`, `oauth2.googleapis.com`. |
+| 4. Connect | **Connect Google**, then pick your account in Google's window and allow access. | The consent screen asks only for your spreadsheets. If Google warns that the app is unverified, that is expected for your own client in *Testing*. |
+| 5. Verify access | **Check access**. | A table of access *Required* / *Granted*. *Google Sheets (read and write your spreadsheets)* must read `yes` / `yes`. |
+| 6. Test a spreadsheet (optional) | Paste a spreadsheet link, then **Open read-only**, or **Skip**. | The spreadsheet title and its worksheet names. Nothing is written. |
+| Done | **Go to CRM**, **Open diagnostics** or **Disconnect**. | "Google is connected and spreadsheet access is verified." |
+
+The access token lives only in Chrome's session memory. It is forgotten when Chrome closes and when the extension is reloaded or updated, so connect again after a restart (step 4; the earlier steps stay done).
+
+**Disconnect** forgets the token, asks Google to revoke it, and says which happened:
+
+- "Disconnected. Google confirmed that the access was revoked."
+- "Disconnected on this computer, but Google did not confirm the revocation. …" Remove the app yourself at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
+- "Nothing to revoke: no Google access was held. Disconnected."
+
+Wizard errors always show a fixed title and fix, never Google's own text:
+
+| Title | Meaning and fix |
+|---|---|
+| Not signed in | Connect your Google account (step 4), then retry. |
+| Sign-in rejected | Google did not complete or rejected the sign-in. Click Connect again. If it keeps failing, check the client ID, the redirect URI registered in Google Cloud, and that your account is a test user on the consent screen. |
+| Missing scope | Spreadsheet access was not granted. Disconnect, connect again and allow access to your Google Sheets on the consent screen. |
+| API disabled | Enable the Google Sheets API (and the Drive API to browse files) in the project of your OAuth client. |
+| Quota exceeded / Rate limited | Wait, then retry. |
+| Protected range | Part of the worksheet is protected; ask the spreadsheet owner for edit access to those cells. |
+| No access / Not found | The spreadsheet is not shared with the account you connected, or the link is wrong. Copy the link again from the address bar. |
+| Bad request / Google unavailable / Unexpected error | Retry. If it persists, open Diagnostics and copy the redacted report. |
+| Permission not granted | Chrome did not grant Google access. Click "Allow Google access" again and accept the prompt. |
+| Invalid client ID | Paste the client ID that ends in `.apps.googleusercontent.com`. |
+| Sign-in not configured | Save an OAuth client ID in step 2 first. |
+| Not a spreadsheet link | Paste a Google Sheets link (it contains `/spreadsheets/d/`). |
+
+## 4. Check Diagnostics
+
+**Settings → Diagnostics → Open diagnostics.** Opening the page reads local state only. **Run checks** also asks Google which access the sign-in carries (one read-only call). Nothing is written.
+
+Before the first sync you want *Ready* on **Build identity**, **Google connection**, **Google access scopes** (after **Run checks**), **Optional permissions** and **Privacy guards**. **CRM worksheet and mapping** reads *Not configured* until step 6. **Model provider** may read *Not configured*: the CRM does not need a model. Each item that is not *Ready* shows a one-line *Fix*, and Google items have an **Open Google setup** button.
+
+**Copy redacted report** copies a plain-text summary built only from fixed text, statuses and numbers (no spreadsheet IDs or titles, links, e-mail addresses, client IDs, tokens or contact data). This report is the evidence to attach to an issue. Read it before you paste it anywhere. More detail: [CRM.md](CRM.md#diagnostics).
+
+## 5. Prepare the spreadsheet
+
+The CRM reads one header row and maps each field to a column by its header text. These headers are recognized automatically:
+
+| Field (panel name) | Default header | Also recognized | Written by the extension? |
+|---|---|---|---|
+| CRM ID (`crmId`) | `CRM ID` | ID, Contact ID, Record ID | Only in a new row it adds |
+| LinkedIn profile (`profileUrl`) | `LinkedIn` | LinkedIn URL, LinkedIn profile, Profile, Profile URL, Profile link | Only in a new row it adds |
+| Name, Company, Role (`name`, `company`, `role`) | `Name`, `Company`, `Role` | Full name, Organization, Employer, Title, Job title, Position… | Yes, when you capture and approve a value |
+| Professional location (`location`) | `Location` | City, Professional location | Yes, as above |
+| Business email, Business phone, Website (`email`, `phone`, `website`) | `Business email`, `Business phone`, `Website` | Email, Work email, Phone, Work phone, URL, Site… | Yes, as above |
+| Industry, Company size, Investment focus (ICP inputs) | `Industry`, `Company size`, `Investment focus` | Sector, Size, Employees, Headcount, Focus, Thesis | **Never**: read only, for ICP |
+| ICP tags, ICP rationale (`icpTags`, `icpRationale`) | `ICP tags`, `ICP rationale` | ICP, Segments, Rationale | Yes, when you approve |
+| Source, Last verified, Review status (`source`, `lastVerified`, `reviewStatus`) | `Source`, `Last verified`, `Review status` | Verified, Verified on, Status | Yes, when you approve |
+
+Header names are matched without regard to case or extra spaces. A field with no column stays unmapped: it is neither read nor written.
+
+**Stable identity.** Each contact is identified by its **CRM ID** when the row has one, otherwise by its normalized LinkedIn profile link (`https://www.linkedin.com/in/<name>`). Row numbers are never used as identity, so sorting or inserting rows is safe between syncs. At least one of the two columns must be mapped.
+
+- The extension never invents a CRM ID and never fills one into an existing row. Use your own IDs (for example `C-0001`), unique per row.
+- A row with neither a CRM ID nor a valid profile link is reported and skipped.
+- If a row without a CRM ID gets one later, the next **Import from sheet** recognizes the same contact by its profile link and moves everything saved for it (details, colours, pending syncs) to the new ID.
+- Two rows with the same CRM ID or the same profile are reported as duplicates and never written.
+
+**Profile links.** The CRM reads the link target of the cell first, then its text: a pasted URL, a link inserted with ⌘K, a smart chip, or `=HYPERLINK("https://www.linkedin.com/in/…","label")` all work. Links are normalized (https, `www.`, lowercase name, no tracking parameters or trailing `/details/…` paths). A company page, a search result or any non-LinkedIn link is rejected as a profile.
+
+**Formulas.** A cell holding a formula is never treated as empty, even when it shows nothing. Replacing it always needs your explicit "replace existing value" approval, and it is never greyed.
+
+## 6. Choose the spreadsheet, worksheet and column mapping
+
+On the **CRM** tab, card **CRM sheet**:
+
+1. Paste the spreadsheet link into **Spreadsheet link**, then **Open**. The worksheet in the link (`#gid=…`) is preselected.
+2. Pick the **Worksheet**. Change the **Header row** number (1–100, default 1) if your headers are not in row 1, then **Read headers**.
+3. Check the mapping list: one selector per field, or **— not mapped —**. The panel proposes a mapping from the headers it found; you can change any of it.
+   - "The mapping matches this worksheet." means you can continue.
+   - Otherwise it lists problems, and **Use this worksheet** stays disabled:
+     - "Map a CRM ID column or a LinkedIn profile column."
+     - `Header "X" (key) was not found.`: rename the column in the sheet or pick another header.
+     - `Header "X" (key) appears more than once.`: two columns share the header; rename one.
+     - `Header "X" is mapped to two fields.`: pick a different header for one of them.
+4. **Use this worksheet.** The background reads the header row again and refuses a mapping that does not match ("This worksheet does not match the mapping: …").
+
+Or type a name into **Or create a new worksheet…** and click **Create worksheet**. This adds a worksheet with the mapped header row in the same spreadsheet. An existing name is refused and nothing is overwritten.
+
+Switching to **another** worksheet clears the review queue, ICP inputs, pending syncs and colour records of the previous one. It is refused while a sync is running ("A sync is running. Pause it first, then switch worksheets.") or while a write is unconfirmed ("… Check the sheet (reconcile) before switching worksheets."). The panel does not keep the spreadsheet ID, so to change the mapping later, open the link again.
+
+## 7. ICP segments and retention
+
+Expand **Mapping, ICP segments and retention**.
+
+**Keep captured details (days)**: 1–3650, default 90. Captured details older than this are deleted locally the next time the CRM opens.
+
+**ICP segments (JSON)**: your own segments, as JSON. Each segment has an `id`, a `label` (the text written to **ICP tags**) and a list of `criteria`. A criterion names:
+
+- a `dimension`: one of `role`, `industry`, `seniority`, `companySize`, `geography`, `investmentFocus`;
+- an `attribute` of the contact to look at: one of `role`, `company`, `location`, `industry`, `companySize`, `investmentFocus`;
+- a `match`: `{"anyOf": [keywords]}`, whole-word and accent-insensitive, or `{"range": {"min": n, "max": n}}`, for `companySize` only. A size such as "51-200 employees" counts as its first number.
+
+Optional fields: `weight` (0–10, default 1) per criterion, and `minMatches` per segment (default: every criterion must match).
+
+Synthetic example:
+
+```json
+{
+  "segments": [
+    {
+      "id": "climate-investors",
+      "label": "Climate investors",
+      "criteria": [
+        { "dimension": "industry", "attribute": "industry", "match": { "anyOf": ["venture capital", "private equity"] } },
+        { "dimension": "investmentFocus", "attribute": "investmentFocus", "match": { "anyOf": ["climate", "energy"] } }
+      ]
+    },
+    {
+      "id": "data-leaders",
+      "label": "Data leaders",
+      "criteria": [
+        { "dimension": "role", "attribute": "role", "match": { "anyOf": ["head of data", "chief data officer"] } },
+        { "dimension": "companySize", "attribute": "companySize", "match": { "range": { "min": 50, "max": 1000 } } }
+      ]
+    }
+  ]
+}
+```
+
+Click **Save settings**. Segmentation is deterministic (no model is involved) and uses the row's Role, Company, Location, Industry, Company size and Investment focus, plus the role, company and location you capture. A contact gets every matching label in **ICP tags**. **ICP rationale** explains it, for example `Climate investors (100%) — matched industry contains "venture capital", investment focus contains "climate"`. When data is missing it says so (`Climate investors: unknown — … — missing investment focus`) and never guesses. With no segments, the ICP columns are left alone.
+
+Validation messages (shown as `<segment id>: <message>`; nothing is saved while any remains):
+
+| Message | Meaning |
+|---|---|
+| The ICP segments are not valid JSON. | A syntax error: a missing comma, quote or bracket. |
+| The ICP segments must be an object with a "segments" list. | The top level must be `{ "segments": [ … ] }`. |
+| A segment needs a "criteria" list. / A segment needs at least one criterion. | Add at least one criterion. |
+| A criterion needs "match" with "anyOf" (keywords) or "range". | Each criterion needs one of the two matchers. |
+| Segment id must be letters, digits, - or _. / Duplicate segment id. | Fix the `id`. |
+| Label must be 1–80 characters. / Keywords must be 1–80 characters. | Shorten the text, or fill in an empty one. |
+| Unknown dimension "…". / Unknown attribute "…". | Use one of the names listed above. |
+| Ranges apply to company size only. / A range needs min or max. / Range min is above max. | Fix the range. |
+| Weight must be in (0, 10]. / minMatches must be between 1 and the number of criteria. | Fix the number. |
+| Segments may not target sensitive traits ("…"). / Criteria may not target sensitive traits ("…"). | Labels and keywords about age, gender, ethnicity, religion, health, sexual orientation, political or union affiliation, family status or nationality are refused. Use professional criteria only. |
+
+## 8. Import the review queue
+
+Card **Review queue → Import from sheet** reads the rows (read-only). The notice reads, for example, "8 new, 0 kept." or "… 1 row(s) need attention (no identity, invalid profile url, duplicate)." The counts line shows **Pending**, **Reviewed**, **Unavailable** and **Skipped**. A row with a bad profile link shows `link: <reason>`, for example `link: not a profile link (/in/<name>)`.
+
+Import again whenever the sheet changes. Contacts already in the queue keep their status and saved details. Each contact shows a badge: `pending`, `reviewed`, `unavailable` or `skipped`.
+
+## 9. Review each profile yourself (LinkedIn is manual-only)
+
+The extension never opens, reads, scrolls or clicks LinkedIn, and never clicks "Contact info". The agent, workflows and table jobs are blocked from LinkedIn as well ([CRM.md](CRM.md#linkedin-is-manual-only-provider-terms-summary)). For each contact:
+
+1. Click **Open profile**. It is a plain link that opens a new tab; you look at the page yourself, signed in or not, as you choose.
+2. Back in the panel, click the contact's name. Under **What did you see when you opened the profile?**, choose:
+   - **Contact info found**: you saw details you may keep. Status: *Reviewed: contact info recorded*.
+   - **No contact info available**: the profile shows none. Status: *Reviewed: no contact info available*, with optional **grey** cells (step 12).
+   - **Profile unavailable / deleted (confirmed)**: the profile does not exist any more. You must then click **Confirm: profile unavailable**. Status: *Profile unavailable (confirmed)*, with optional **red** cells.
+   - **Login wall**, **Rate limited**, **Permission error** or **Temporary error** (each *not verified*): you could not see the profile. The contact stays pending, the status reads *Not verified: login wall* (and so on), and nothing is coloured. After an earlier confirmed result, such a visit only adds a "Last visit" note; the confirmed result and its colour stay.
+3. **Record outcome.** **Skip** marks the contact skipped (status *Skipped*). **Reopen** puts it back to pending.
+
+Do not use LinkedIn automation or bulk tools to fill the CRM. The extension is built so that you review one profile at a time.
+
+## 10. Capture contact details
+
+In the same review card, under **Professional contact details**, type only what you saw and are authorized to keep: **Name**, **Company**, **Role**, **Professional location**, **Business email**, **Business phone**, **Website**. No other field is accepted.
+
+- **Paste text you copied (optional)**: paste text you copied yourself. The panel offers **Use …** buttons for e-mail addresses, phone numbers and websites found in it; nothing is saved until you pick one. LinkedIn links, dates, times and year ranges are never offered.
+- **Source**: *manual entry*, *manual paste* (set when you use a suggestion) or *authorized import*.
+- **Processing basis (your decision)**: *consent*, *legitimate interest*, *contract* or *other documented*.
+- Turn on **I am authorized to process these professional details**, then **Save details**.
+
+Validation (the value is refused with `<field>: Invalid <field>.` and nothing is saved):
+
+- **Business email**: `name@domain.tld`, with a top-level domain of at least two letters. `mailto:` is removed and the domain is lowercased.
+- **Business phone**: 7 to 15 digits, an optional leading `+`, spaces, `( ) . -`, and an optional extension (`ext. 12`, `x12`, `#12`). Your formatting is kept as typed.
+- **Website**: http or https only, no user name or password in the link, and a host with a dot. `example.com` becomes `https://example.com/`.
+- **Other fields**: up to 200 characters. Control characters are removed and repeated spaces collapsed.
+- Missing basis: "Record the processing basis before saving." Missing confirmation: "Confirm you are authorized to process these details."
+
+Saved details are filled in the next time you open the contact. Saving again keeps what is shown; **a box you empty is removed** from the saved details. A blank box never clears a value in the sheet: the CRM only proposes values, it never deletes a cell's content.
+
+## 11. Preview, approve and write
+
+Card **Sync to sheet → Preview changes** builds a dry run. Nothing is written yet. Status: **awaiting approval**.
+
+- Each row with something to change shows **Row N**, then one line per field: `key: "before" → "after"`, with a checkbox. Keys are the field names (`email`, `phone`, `reviewStatus`, `lastVerified`, `icpTags`, …).
+- An empty cell is a **fill**. A cell that already holds a value you typed is an **overwrite**: it also shows **replace existing value**, which you must tick, or the change is not written. *Review status* and *Last verified* are the extension's own columns and only need the first tick. A formula cell is marked **(formula)** and always needs **replace existing value**.
+- **Formatting:** lists the colours the sync would apply or clear (for example `email grey, phone grey, website grey`). Colours are written only if **Apply review colours** is on.
+- **New row (not in the sheet) — add it**: a queued contact that is no longer in the sheet, offered as a new row below the last one. Its CRM ID and profile link are always written (they identify the row); tick every other field you want.
+- "N contact(s) not written: duplicate, missing row." lists contacts that are skipped.
+- **Approve & write** runs the sync in the background, 25 rows per batch. **Discard** drops the preview.
+
+What is written for a reviewed contact: the fields you captured, **Source** (`manual entry 2026-12-20`: the source and the capture date), **Last verified** (the date of a conclusive outcome), **Review status** and, with segments, **ICP tags** and **ICP rationale**. Dates are UTC (`YYYY-MM-DD`). Every value is written as **literal text** (`RAW`): a value starting with `=` is stored as text and never runs as a formula.
+
+During the write, before each batch, the CRM:
+
+1. reads the header row again: any moved, renamed or missing mapped column **blocks** the sync with nothing written;
+2. reads each target row again: a row changed since the preview is a **conflict** and is skipped;
+3. saves its intent, writes, reads the values back and marks each row.
+
+The results line counts **verified**, **conflict**, **not applied**, **failed**, **uncertain** and **skipped** (a previewed row with no approved change). A finished sync reads **completed**. Preview again at any time: values already written show as unchanged and are not proposed again.
+
+## 12. Review colours: grey and red
+
+With **Apply review colours** on, the CRM sets only cell backgrounds:
+
+- **Grey `#E0E0E0`**: on the **Business email**, **Business phone** and **Website** cells that are empty (no value, no link, no formula) when you recorded **No contact info available**. It means "checked; none available", not "not yet checked".
+- **Red `#F4CCCC`**: on the **LinkedIn** and **Review status** cells when you **confirmed** the profile is unavailable or deleted.
+- **Never** for a login wall, rate limit, permission error or temporary error.
+
+The CRM remembers every colour it applied and the colour the cell had before. When a later confirmed review no longer calls for that colour, it restores your earlier colour, and it leaves alone any cell you recoloured yourself. A colour for a newly added row is applied on the next sync.
+
+## 13. Pause, resume, discard and reconcile
+
+| Status | Meaning | What you can do |
+|---|---|---|
+| running | Writing in the background. The panel follows it every half second. | **Pause** (shows "Pausing after this batch…"; takes effect between batches). |
+| paused | Stopped between batches by you, or after Chrome or the extension restarted mid-run. | **Resume** continues where it stopped. **Discard** stops for good: rows already written stay, nothing else is written. |
+| blocked | Google refused, the sheet could not be read, or the columns changed. Nothing was written for the blocked batch. The reason is shown after the status. | Fix the cause, then **Resume**. After a column change, Resume blocks again: **Discard**, fix the mapping or the sheet, then **Preview changes**. |
+| needs reconciliation | A write may or may not have reached Google (timeout, network loss, Google error 5xx). | **Check the sheet (reconcile)**: it reads the rows back and marks each one verified, not applied (offered again in the next preview) or conflict. Nothing is ever resent blindly. |
+| completed / cancelled | Finished, or discarded. | **Preview changes** for the next round. |
+
+Only one sync runs at a time. While it runs, **Preview changes** and **Delete all CRM data** are disabled, and the background refuses a second start. A sync is never restarted on its own after Chrome or the extension restarts.
+
+## 14. Messages and what to do
+
+Messages from Google are mapped to fixed text; Google's own error text is never shown or stored.
+
+| Message (excerpt) | Cause | Fix |
+|---|---|---|
+| Paste a Google Sheets link (docs.google.com/spreadsheets/d/…). | Not a spreadsheet link. | Copy the link from the spreadsheet's address bar. |
+| Connect your Google account … / Your Google session expired … / Connect your Google account first. | No valid sign-in (after a Chrome restart, an extension reload or Disconnect). | **Set up Google** on the CRM tab → **Connect Google**. |
+| Google rejected the sign-in. Reconnect Google … | The token was revoked or expired. | Connect again. |
+| Google access does not include your spreadsheets. … | The spreadsheets scope was not granted. | Disconnect, connect again, and allow spreadsheet access. |
+| The Google Sheets API is not enabled for the Google Cloud project of this sign-in. … | The API is off in the client's project. | Enable the Google Sheets API (step 2). |
+| Google denied access to this spreadsheet. … / Google denied write access to this sheet. Nothing was written. | The connected account cannot read or edit the spreadsheet. | Share it with that account with edit access. |
+| Part of this worksheet is protected. … | A protected range covers the target cells. | Remove the protection or get edit access to it. |
+| Spreadsheet not found, or you do not have access to it. / Worksheet not found in this spreadsheet. / The worksheet "…" no longer exists. | Wrong link, or the spreadsheet or worksheet was deleted. | Check the link; choose the worksheet again. |
+| Google Sheets is limiting requests. Wait about N seconds … / The Google Sheets quota is used up. … | Rate limit or quota. | Wait, then Resume or retry. |
+| Google Sheets did not respond in time. / Cannot reach Google. … / Google Sheets is temporarily unavailable. … | Network or Google outage. | Retry when online. A sync becomes **blocked** (before a write) or **needs reconciliation** (during a write). |
+| Choose the CRM spreadsheet and worksheet first. | No worksheet configured. | Step 6. |
+| The sheet does not match the mapping: … | A mapped header changed since you chose the worksheet. | Open the link again, fix the mapping, **Use this worksheet**. |
+| The CRM worksheet's columns changed since this preview: … Check the column mapping, then Preview again. | Header drift between preview and write. Nothing was written. | Restore the header, or fix the mapping, then **Discard** and **Preview changes**. |
+| Could not read the sheet before writing. Nothing was written. | The pre-write read failed (often offline). | **Resume** once online. |
+| The write was refused (kind). Nothing was written. / Formatting was refused (kind); values written so far are verified. | Google refused the request. | Fix the cause (see *kind*), then **Resume**. |
+| The sheet has more rows than the CRM reads (2000); new rows were not added. | Appending is limited to sheets with at most 2,000 data rows. | Updates still work; add new rows by hand. |
+| The CRM worksheet changed since this preview; nothing was written. Preview again. | You switched worksheets after the preview. | **Preview changes** again. |
+| A sync is running. Pause it first, then … | The action would collide with the running sync. | **Pause**, then retry. |
+| A write to the current worksheet is unconfirmed. Check the sheet (reconcile) before switching worksheets. | An uncertain write is open. | **Check the sheet (reconcile)** first. |
+| Confirm that the profile is unavailable or deleted before recording it. | "Profile unavailable" without the confirmation step. | Use **Confirm: profile unavailable**. |
+| The CRM only talks to the Google Sheets API. | The built-in endpoint guard refused a request (should never happen in a normal build). | Stop using the CRM and report it with the Diagnostics report. |
+
+## 15. What stays local and what is sent to Google
+
+| Data | Where it is kept | Sent to Google? |
+|---|---|---|
+| OAuth client ID, CRM configuration (spreadsheet and worksheet reference, mapping, segments, retention) | `chrome.storage.local` on this computer | Only the spreadsheet and worksheet references, as part of each Sheets request |
+| Access token | Chrome session memory only; never on disk, never shown | Only to Google, with each request |
+| Review queue, outcomes, captured details, ICP inputs, pending syncs, colour records | `chrome.storage.local` (one key, `crm`); never `chrome.storage.sync` | Only the values you approve, written to your sheet |
+| Audit log of CRM writes | Local; counts and outcomes only (no values, contact IDs, links or spreadsheet IDs) | No |
+| Diagnostics report | Built when you click **Copy redacted report**; copied to your clipboard | No |
+
+Network traffic from the CRM goes only to the Google Sheets API (`sheets.googleapis.com`); sign-in uses Google's OAuth endpoints. Nothing goes to LinkedIn, to a model provider or to the developers. The side panel never receives the spreadsheet ID from the background: it shows only titles. Every error a CRM request returns to the panel is redacted (e-mail addresses, phone numbers, profile links, IDs and secrets are masked). Details: [CRM.md](CRM.md#access-controls-and-local-only-settings).
+
+## 16. Your data
+
+Card **Your data**:
+
+- **Export captures (CSV)**: your captured details with source, date and basis. A value that starts with `=`, `+`, `-` or `@` gets a leading `'` so a spreadsheet program does not run it as a formula. There is no import. Keep the file out of the repository.
+- **Delete this contact's local data**: the contact's queue entry, details, ICP inputs, colour records and its entries in stored syncs.
+- **Delete all CRM data**: everything, configuration included. Both deletions are refused while a sync is running. Neither changes the spreadsheet: the sheet is your record.
+
+## 17. Known limitations
+
+See [CRM.md](CRM.md#known-limitations). The ones you will notice most:
+
+- **Not verified against the live Google Sheets API** until the [live test](LIVE-SHEETS-TEST.md) is run and its evidence posted on #76.
+- ICP segments are edited as JSON.
+- A panel reopened during a sync follows it again, but if a run ends while the panel is closed, open the CRM tab to see the result.
+- Rows sorted or moved between preview and write are reported as conflicts, not followed.
+- The "Connect Google in the Data tab first" hint under **Spreadsheet link** predates the wizard. **Set up Google** on the CRM tab, or the Data tab's **Connect Google**, both work.
