@@ -100,6 +100,30 @@ export interface ReceiptLedger {
   load(projectId: string, receipts: readonly DeliveryReceipt[]): void;
   receipts(projectId: string): DeliveryReceipt[];
   projectIds(): string[];
+  /**
+   * File ID → assignment index of a project, derived from its receipts. A
+   * lookup HINT for Session 02 (which file belongs to which assignment): the
+   * loop's assignment record stays the source of truth; on a miss or a stale
+   * entry (revision differs) rescan, and never count an entry as evidence.
+   */
+  fileIndex(projectId: string): FileIndexEntry[];
+  lookupFile(projectId: string, fileId: string): FileIndexEntry | undefined;
+}
+
+export interface FileIndexEntry {
+  fileId: string;
+  assignmentId: string;
+  waveId: string;
+  /** The revision the receipt verified; a different current revision means the entry is stale. */
+  revisionKey: string;
+  verifiedAt: number;
+}
+
+const indexEntry = (r: DeliveryReceipt): FileIndexEntry => ({ fileId: r.fileId, assignmentId: r.assignmentId, waveId: r.waveId, revisionKey: r.revisionKey, verifiedAt: r.verifiedAt });
+
+/** Where the file index is persisted (`FileIndexStore` in ./profileStore.ts satisfies it). */
+export interface FileIndexSink {
+  save(projectId: string, entries: readonly FileIndexEntry[]): Promise<unknown>;
 }
 
 export function createReceiptLedger(opts: { maxPerProject?: number } = {}): ReceiptLedger {
@@ -121,6 +145,11 @@ export function createReceiptLedger(opts: { maxPerProject?: number } = {}): Rece
     },
     receipts: (projectId) => [...(byProject.get(projectId) ?? [])],
     projectIds: () => [...byProject.keys()],
+    fileIndex: (projectId) => (byProject.get(projectId) ?? []).map(indexEntry),
+    lookupFile(projectId, fileId) {
+      const r = [...(byProject.get(projectId) ?? [])].reverse().find((x) => x.fileId === fileId);
+      return r && indexEntry(r);
+    },
   };
 }
 
@@ -206,6 +235,8 @@ export interface ProjectScopeContext {
   /** Every configured project with its profile (this one included), read for each request. */
   allProjects: () => readonly ScopeEntry[] | Promise<readonly ScopeEntry[]>;
   ledger: ReceiptLedger;
+  /** Persists the project's file index after each recorded receipt (a hint; failures are ignored). */
+  fileIndex?: FileIndexSink;
   queue?: ProjectQueue;
   now?: () => number;
 }
@@ -387,10 +418,14 @@ export function createProjectVerifier(project: Pick<RegistryProject, 'id' | 'dri
       queue.run(async () => {
         const otherList = await others();
         const ids = knownIds(otherList, [input.report?.fileId, input.assignment.driveFolderId]);
-        const done = (check: DeliveryCheck, scope: ScopeClassification, receipt?: DeliveryReceipt): ProjectDeliveryResult => {
+        const done = async (check: DeliveryCheck, scope: ScopeClassification, receipt?: DeliveryReceipt): Promise<ProjectDeliveryResult> => {
           const red = redactCheck(check, [...ids, 'fileId' in check ? check.fileId : undefined, receipt?.fileId]);
           const verified = check.status === 'verified' && scope.status === 'in_scope';
-          if (verified && receipt) ctx.ledger.record(projectId, receipt);
+          if (verified && receipt) {
+            ctx.ledger.record(projectId, receipt);
+            // The index is only a hint: a failed save never changes the result.
+            await ctx.fileIndex?.save(projectId, ctx.ledger.fileIndex(projectId)).catch(() => undefined);
+          }
           return { projectId, check: red, scope, verified, ...(verified && receipt && { receipt }), crossProjectDuplicates: verified && receipt ? crossProjectDuplicates(ctx.ledger, projectId, [receipt]) : [] };
         };
         if (!(await accountOk())) return done({ status: 'inaccessible', reason: 'auth', message: SCOPE_MESSAGES.account }, { status: 'account_mismatch', message: SCOPE_MESSAGES.account });
@@ -541,6 +576,7 @@ export interface VerificationHubOptions {
   /** Opaque ID of the account a project's ports act as. */
   currentAccountId?: (projectId: string) => string | undefined | Promise<string | undefined>;
   ledger?: ReceiptLedger;
+  fileIndex?: FileIndexSink;
   maxPendingPerProject?: number;
   now?: () => number;
 }
@@ -572,6 +608,7 @@ export function createVerificationHub(opts: VerificationHubOptions): Verificatio
       return createProjectVerifier(entry.project, profile, opts.portsFor(projectId), {
         allProjects: opts.entries,
         ledger,
+        ...(opts.fileIndex && { fileIndex: opts.fileIndex }),
         queue: queueOf(projectId),
         ...(opts.currentAccountId && { currentAccountId: () => opts.currentAccountId!(projectId) }),
         ...(opts.now && { now: opts.now }),

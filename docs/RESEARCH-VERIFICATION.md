@@ -19,6 +19,7 @@ Code: `src/research/verification/projectProfile.ts`, `projectScope.ts` and `prof
 | Delivery verification policy | profile `deliveryPolicy` (`allowSubfolders`, `maxAgeDays`, `minChars`, `expectedSections`, `requireIndependent`/`requireContent`/`requireMarker`, `requiredDeliverables`) |
 | Research admission requirements | profile `admission` (`requireReceipt`, `requireRegisterRow`, `admittedStatuses`) |
 | Verification receipts | `ReceiptLedger`, kept per project and bounded (2,000 per project) |
+| File ID → assignment index | `ReceiptLedger.fileIndex` / `lookupFile`, persisted by `FileIndexStore` (`chrome.storage.local` key `verificationFileIndex`, keyed by project, bounded). This is a lookup hint only: the loop's assignment record in IndexedDB stays the source of truth. On a miss, or an entry whose `revisionKey` differs from the current file, rescan. An entry is never evidence. |
 | Authorization boundary | the project's own read-only ports, account check, folder and register guards |
 
 Profiles are kept in a separate local record: one `chrome.storage.local` key, `verificationProfiles`, keyed by project ID. They are never synced, never put in IndexedDB (no schema bump) and never exported in diagnostics. `RegistryDriveMapping` is not changed. Master Register columns stay fixed, as `registerGate.ts` defines them.
@@ -60,6 +61,7 @@ const hub = createVerificationHub({
   entries: () => Promise.all(projects.map(async (p) => ({ project: p, profile: await profiles.get(p.id) }))),
   portsFor: (projectId) => ({ drive: driveReadPortFor(projectId), sheets: sheetsReadPortFor(projectId) }),
   currentAccountId: (projectId) => connectedAccountIdFor(projectId), // opaque, from the account identity work
+  fileIndex: new FileIndexStore(chromeLocalArea()), // optional persisted file → assignment hint
 });
 hub.ledger.load(project.id, storedReceipts); // seed from orchestrationState
 const v = await hub.verifier(project.id);

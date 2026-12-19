@@ -9,7 +9,7 @@
  */
 import type { KeyValueArea } from '../../storage/settings/SettingsStore';
 import { PROFILE_SCHEMA, normalizeProfile, validateProfile, type ProfileInput, type ProjectVerificationProfile } from './projectProfile';
-import { ProjectScopeError } from './projectScope';
+import { ProjectScopeError, SCOPE_LIMITS, type FileIndexEntry, type FileIndexSink } from './projectScope';
 
 export const PROFILE_STORE_KEY = 'verificationProfiles';
 export const PROFILE_STORE_LIMITS = { maxProjects: 500 };
@@ -72,6 +72,66 @@ export class VerificationProfileStore {
       const had = projectId in s.profiles;
       delete s.profiles[projectId];
       return had;
+    });
+  }
+}
+
+export const FILE_INDEX_KEY = 'verificationFileIndex';
+
+/**
+ * Persistent per-project file ID → assignment index (a lookup hint for
+ * Session 02; never evidence). One `chrome.storage.local` key, keyed by
+ * project, bounded like the receipt ledger. The loop's assignment record in
+ * IndexedDB stays the source of truth: on a miss or a stale entry, rescan.
+ */
+export class FileIndexStore implements FileIndexSink {
+  private chain: Promise<unknown> = Promise.resolve();
+
+  constructor(
+    private readonly area: KeyValueArea,
+    private readonly maxPerProject = SCOPE_LIMITS.maxReceiptsPerProject,
+  ) {}
+
+  private async read(): Promise<Record<string, FileIndexEntry[]>> {
+    const raw = (await this.area.get(FILE_INDEX_KEY))[FILE_INDEX_KEY];
+    if (!raw || typeof raw !== 'object') return {};
+    const out: Record<string, FileIndexEntry[]> = {};
+    for (const [id, list] of Object.entries(raw as Record<string, unknown>)) {
+      if (!Array.isArray(list)) continue;
+      out[id] = list.filter((e): e is FileIndexEntry => !!e && typeof e === 'object' && typeof (e as FileIndexEntry).fileId === 'string' && typeof (e as FileIndexEntry).assignmentId === 'string');
+    }
+    return out;
+  }
+
+  private write(fn: (s: Record<string, FileIndexEntry[]>) => void): Promise<void> {
+    const run = this.chain.then(async () => {
+      const s = await this.read();
+      fn(s);
+      await this.area.set({ [FILE_INDEX_KEY]: s });
+    });
+    this.chain = run.catch(() => undefined);
+    return run;
+  }
+
+  /** Replaces a project's index (newest entries kept). */
+  save(projectId: string, entries: readonly FileIndexEntry[]): Promise<void> {
+    return this.write((s) => {
+      s[projectId] = entries.slice(-this.maxPerProject).map((e) => ({ fileId: e.fileId, assignmentId: e.assignmentId, waveId: e.waveId, revisionKey: e.revisionKey, verifiedAt: e.verifiedAt }));
+    });
+  }
+
+  async load(projectId: string): Promise<FileIndexEntry[]> {
+    return (await this.read())[projectId] ?? [];
+  }
+
+  /** A hint only; undefined means "rescan". */
+  async lookup(projectId: string, fileId: string): Promise<FileIndexEntry | undefined> {
+    return [...(await this.load(projectId))].reverse().find((e) => e.fileId === fileId);
+  }
+
+  remove(projectId: string): Promise<void> {
+    return this.write((s) => {
+      delete s[projectId];
     });
   }
 }

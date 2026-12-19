@@ -10,7 +10,7 @@ import { parseDeliveryReport } from '../../src/research/orchestration/assignment
 import type { RegistryProject } from '../../src/research/orchestration/registry';
 import { checkProjectIsolation, defaultProfile, effectiveRegisterRange, normalizeProfile, validateProfile, type ProfileInput, type ProjectVerificationProfile, type ScopeEntry } from '../../src/research/verification/projectProfile';
 import { createReceiptLedger, createVerificationHub, ProjectQueue, ProjectScopeError, redactIds, type ProjectPorts } from '../../src/research/verification/projectScope';
-import { PROFILE_STORE_KEY, VerificationProfileStore } from '../../src/research/verification/profileStore';
+import { FILE_INDEX_KEY, FileIndexStore, PROFILE_STORE_KEY, VerificationProfileStore } from '../../src/research/verification/profileStore';
 import { FakeDrive, FakeSheet } from '../orchestrationDriveFakes';
 import { fixtureProject, T0 } from '../orchestrationFixtures';
 import { CANARY_ID, j } from '../privacyCanaries';
@@ -582,6 +582,27 @@ describe('verification profile store', () => {
     a.data[PROFILE_STORE_KEY] = { schema: 1, profiles: { 'prj-a': { ...defaultProfile('prj-b', T0) }, 'prj-c': defaultProfile('prj-c', T0) } };
     const store = new VerificationProfileStore(a, () => T0);
     expect((await store.all()).map((p) => p.projectId)).toEqual(['prj-c']);
+  });
+
+  it('persists a per-project file → assignment index after each verified receipt (a hint, not evidence)', async () => {
+    const a = area();
+    const index = new FileIndexStore(a, 2);
+    const w = await world();
+    const hub = createVerificationHub({ entries: w.entries, portsFor: (id) => ({ drive: w.ports[id.slice(-1) as Tag], sheets: w.sheets[id.slice(-1) as Tag] }), currentAccountId: (id) => w.account[id.slice(-1) as Tag], fileIndex: index, now: () => LATER + 60_000 });
+    const [a1, b1, stray] = [deliver(w, 'a', 1), deliver(w, 'b', 1), deliver(w, 'a', 2, { folder: ID.stray })];
+    const [va, vb] = await Promise.all([hub.verifier('prj-a'), hub.verifier('prj-b')]);
+    await Promise.all([va.verifyDelivery(input(w, 'a', a1.a, a1.fileId)), vb.verifyDelivery(input(w, 'b', b1.a, b1.fileId)), va.verifyDelivery(input(w, 'a', stray.a, stray.fileId))]);
+    expect(Object.keys(a.data)).toEqual([FILE_INDEX_KEY]);
+    expect(await index.load('prj-a')).toEqual([expect.objectContaining({ fileId: a1.fileId, assignmentId: 'W-001-A1', waveId: WAVE })]);
+    expect(await index.lookup('prj-a', b1.fileId)).toBeUndefined(); // keyed by project
+    expect(await index.lookup('prj-a', stray.fileId)).toBeUndefined(); // unverified files are never indexed
+    expect(hub.ledger.lookupFile('prj-b', b1.fileId)).toMatchObject({ assignmentId: 'W-001-B1' });
+    await index.save('prj-c', [1, 2, 3].map((n) => ({ fileId: `SyntheticFile${n}0000`, assignmentId: `W-001-C${n}`, waveId: WAVE, revisionKey: 'v:1', verifiedAt: T0 })));
+    expect((await index.load('prj-c')).map((e) => e.assignmentId)).toEqual(['W-001-C2', 'W-001-C3']);
+    // A failing store never changes a verification result.
+    const failing = createVerificationHub({ entries: w.entries, portsFor: (id) => ({ drive: w.ports[id.slice(-1) as Tag], sheets: w.sheets[id.slice(-1) as Tag] }), currentAccountId: (id) => w.account[id.slice(-1) as Tag], fileIndex: { save: () => Promise.reject(new Error('quota')) } });
+    const c1 = deliver(w, 'c', 1);
+    expect((await (await failing.verifier('prj-c')).verifyDelivery(input(w, 'c', c1.a, c1.fileId))).verified).toBe(true);
   });
 
   it('ledger refuses foreign receipts and stays bounded', () => {

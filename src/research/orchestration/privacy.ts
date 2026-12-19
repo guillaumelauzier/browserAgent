@@ -67,6 +67,7 @@ export const PRIVATE_FIELD_INVENTORY: readonly PrivateFieldEntry[] = [
   { path: 'LoopAssignment (prompt, publication report, Drive file IDs)', store: 'IndexedDB loopAssignments', what: 'Research history' },
   // Project-scoped verification profiles (Session 03, src/research/verification/profileStore.ts).
   { path: 'verificationProfiles.profiles.<projectId>.{accountId,submissionFolders,registerWorksheet}', store: 'chrome.storage.local verificationProfiles', what: 'Bound Google account ID, researcher submission folder IDs and register worksheet per project' },
+  { path: 'verificationFileIndex.<projectId>[].{fileId,assignmentId,waveId}', store: 'chrome.storage.local verificationFileIndex', what: 'Per-project Drive file ID to assignment lookup hint (never evidence)' },
   // Outside orchestration (#44 G12): the same rules apply to every private value the extension keeps.
   { path: 'CrmState.{queue,captures,inputs} (contacts, emails, phones, LinkedIn profile links)', store: 'chrome.storage.local crm', what: 'CRM contact data (#70/#75)' },
   { path: 'CrmState.config and sync jobs (spreadsheet ID, sheet ID, sheet intents)', store: 'chrome.storage.local crm', what: 'CRM spreadsheet reference' },
