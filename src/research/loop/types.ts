@@ -15,6 +15,7 @@ import type { CoordinatorGeneration, RosterSnapshot } from '../orchestration/reg
 import type { RolloverIntent } from '../orchestration/rollover';
 import type { AttentionSession } from './sessionAttention';
 import type { AdapterState } from '../orchestration/adapters/types';
+import type { LabelBaseline, PageLabels } from './labelDrift';
 
 export const LOOP_AGENTS = ['perplexity', 'gemini'] as const;
 export type LoopAgent = (typeof LOOP_AGENTS)[number];
@@ -129,6 +130,12 @@ export interface LoopProject {
   completion?: { at: number; summary: string; deliverables: string[]; flagged?: string };
   /** What each conversation has been observed to be able to do (#41, see ./capabilities.ts). */
   capabilities?: Partial<Record<LoopSessionKey, Partial<Record<CapabilityKind, CapabilityRecord>>>>;
+  /**
+   * Model and mode labels first seen per session (researcher ID for pool
+   * researchers), the drift reference when none is configured (Milestone 03,
+   * see ./labelDrift.ts). Evidence only: drift warns, it never blocks.
+   */
+  labelBaselines?: Record<string, LabelBaseline>;
   /**
    * Unlinked loops only (coordinator rollover, #31; see ./localRollover.ts):
    * the loop is its own coordinator registry. The rollover intent, the active
@@ -269,6 +276,8 @@ export interface ChatTurn {
    * finished.
    */
   replyPage?: { url: string; lastUserText: string; state: AdapterState; evidence: string; manual?: string };
+  /** The model and mode labels the page showed when the reply was read (evidence only, cleaned and bounded; Milestone 03). */
+  pageLabels?: PageLabels;
   error?: string;
   /** Why a `blocked` turn waits: sign-in/CAPTCHA/permission, a different conversation, or something else. */
   blockKind?: 'auth' | 'conversation' | 'other';

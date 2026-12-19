@@ -46,7 +46,7 @@ export interface Conversation {
   /** Answer v1 replies as written, even to a v2 "Next" (an unbriefed coordinator). */
   noV2?: boolean;
   /** Latest-response signals the page reports (Milestone 03: confirmation, interrupted, suggestions…). */
-  signals?: Partial<Pick<ChatInspection, 'confirmation' | 'interrupted' | 'suggestions' | 'links' | 'sources'>>;
+  signals?: Partial<Pick<ChatInspection, 'confirmation' | 'interrupted' | 'suggestions' | 'links' | 'sources' | 'conversationTitle' | 'modelLabel' | 'modeLabel'>>;
 }
 
 /**
