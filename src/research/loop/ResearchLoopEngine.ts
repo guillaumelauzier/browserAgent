@@ -5,6 +5,8 @@ import { DEFAULT_SESSION_TAB_PREFERENCES, planOpenSessions } from './SessionTabP
 import { loopSessionTabProjects } from './sessionTabs';
 import type { ChatDriver } from './ChatDriver';
 import type { PublicationVerifier } from './DriveVerifier';
+import { deliveryGateProblem, evaluateWaveReceipts, freezeRoster, issueReceipt, lastFrozenWave, receiptGateMessage } from './deliveryGate';
+import { checkRegister, reconciliationRecord, registerGateMessage, type RegisterReader } from './registerReconciliation';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
 import { deriveOps } from './opsView';
 import { MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
@@ -95,6 +97,8 @@ export interface LoopEngineDeps {
     /** Re-points session tab associations after a conversation changed. */
     reconcile(): Promise<void>;
   };
+  /** Read-only access to the master register (#38), when a project configures one. */
+  register?: RegisterReader;
 }
 
 export const DEFAULT_VERIFICATION = { mode: 'metadata' as const, minChars: 200, publicationTimeoutMs: 30 * 60_000 };
@@ -363,6 +367,8 @@ export class ResearchLoopEngine {
       if (open.length) throw new AgentError('INVALID_STATE', `Not yet: ${open.map((a) => `${SESSION_LABEL[a.agent]} (${a.researchId})`).join(', ')} still ${open.length === 1 ? 'has' : 'have'} no verified document.`);
       const round = p.currentRoundId ? await this.d.repo.getRound(p.currentRoundId) : undefined;
       if (round && round.state !== 'completed') throw new AgentError('INVALID_STATE', 'The coordinator has already been asked; wait for its reply.');
+      const gate = await this.deliveryGate(p);
+      if (gate) throw new AgentError('INVALID_STATE', gate);
       await this.newRound(p);
       // The owner asked: the continuous-mode budget starts again from this round.
       p.autoRoundsStarted = 0;
@@ -582,6 +588,8 @@ export class ResearchLoopEngine {
       const detail = (await this.d.repo.detail(p.id))!;
       if (detail.assignments.some((x) => x.id !== a.id && x.artifact?.fileId === fileId)) throw new AgentError('INVALID_ACTION', 'That document already counts for another assignment.');
       a.artifact = { fileId, name: a.expectedFile, mimeType: '', webViewLink: `https://drive.google.com/file/d/${fileId}/view`, modifiedTime: '', method: 'user_attested', content: 'not_checked', verifiedAt: this.now() };
+      // Recorded as an owner-attested receipt: projects that require independent verification still block on it (#8).
+      a.receipt = issueReceipt(a, a.artifact, a.submittedAt ?? a.createdAt, this.now());
       this.complete(a);
       await this.d.repo.putAssignment(a);
       await this.event(p, 'warning', `You confirmed ${SESSION_LABEL[a.agent]}'s document for ${a.researchId} yourself (not checked by the extension).`, { session: a.agent, assignmentId: a.id });
@@ -912,6 +920,9 @@ export class ResearchLoopEngine {
     if (turn.kind === 'next' && turn.state === 'pending') {
       const open = (await this.unresolved(p)).filter((a) => a.roundId !== round.id);
       if (open.length) return this.block(p, `"${NEXT_MESSAGE}" was not sent: ${open.length} earlier assignment(s) have no verified document.`);
+      // Delivery gate (#8): the last wave's receipts and the master register, checked before anything is typed.
+      const gate = await this.deliveryGate(p, round.id);
+      if (gate) return this.block(p, gate);
     }
     await this.stepTurn(p, turn);
     if (turn.state === 'blocked' || turn.state === 'uncertain' || turn.state === 'failed' || turn.state === 'timed_out') return this.coordinatorProblem(p, turn);
@@ -962,6 +973,7 @@ export class ResearchLoopEngine {
     round.state = 'dispatching';
     await this.d.repo.putRound(round);
     let order = 0;
+    const dispatched: LoopAssignment[] = [];
     for (const pa of parsed.assignments) {
       const a: LoopAssignment = {
         id: this.newId(),
@@ -987,7 +999,11 @@ export class ResearchLoopEngine {
       const turn2 = await this.newTurn(p, pa.agent, 'research', (m) => agentPrompt({ ...pa, role: p.config.agents[pa.agent].role, ...(p.config.documentFormat && { documentFormat: p.config.documentFormat }) }, m), { roundId: round.id, assignmentId: a.id, key: a.idempotencyKey });
       a.turnIds.push(turn2.id);
       await this.d.repo.putAssignment(a);
+      dispatched.push(a);
     }
+    // Frozen required roster (#8): recorded before any prompt is typed; later config changes do not alter what this wave owes.
+    round.roster = freezeRoster(p.config, dispatched, this.now());
+    await this.d.repo.putRound(round);
     p.phase = 'researching';
     p.corrections = 0;
     await this.save(p);
@@ -1055,6 +1071,11 @@ export class ResearchLoopEngine {
     await this.event(p, 'success', `Round ${round.round} (${round.researchId}) complete: all ${after.length} document(s) verified in Google Drive.`, { roundId: round.id });
     const bounded = p.autoContinueLimit !== undefined && (p.autoRoundsStarted ?? 0) >= p.autoContinueLimit;
     if (p.autoContinue && p.status === 'running' && !bounded) {
+      const gate = await this.deliveryGate(p);
+      if (gate) {
+        p.phase = 'ready';
+        return this.block(p, gate);
+      }
       await this.newRound(p);
       p.autoRoundsStarted = (p.autoRoundsStarted ?? 0) + 1;
       await this.save(p);
@@ -1139,13 +1160,15 @@ export class ResearchLoopEngine {
       if (a.artifact || (a.status !== 'waiting_for_publication' && a.status !== 'publication_reported')) continue;
       if (!force && a.verification.nextAt && a.verification.nextAt > this.now()) continue;
       const turn = detail.turns.find((t) => t.id === a.turnIds[0]);
-      const res = await this.d.verifier.verify({ assignment: a, ...(a.report && { report: a.report }), notBefore: a.submittedAt ?? turn?.submittedAt ?? a.createdAt, settings: p.config.verification, claimed });
+      const notBefore = a.submittedAt ?? turn?.submittedAt ?? a.createdAt;
+      const res = await this.d.verifier.verify({ assignment: a, ...(a.report && { report: a.report }), notBefore, settings: p.config.verification, claimed });
       a.verification.attempts += 1;
       a.verification.lastAt = this.now();
       const who = `${SESSION_LABEL[a.agent]} (${a.researchId})`;
       if (res.status === 'verified') {
         if (res.artifact.method === 'drive_api' && observePublication(p, a.agent, { kind: 'verified', fileName: res.artifact.name }, this.now())) await this.save(p);
         a.artifact = res.artifact;
+        a.receipt = issueReceipt(a, res.artifact, notBefore, this.now());
         a.status = 'publication_verified';
         await this.event(p, 'success', `${who}: document "${res.artifact.name}" verified in Google Drive (${res.artifact.webViewLink}).${res.notes.length ? ` ${res.notes.join(' ')}` : ''}`, { session: a.agent, assignmentId: a.id });
         this.complete(a);
@@ -1435,6 +1458,46 @@ export class ResearchLoopEngine {
     return (detail?.assignments ?? []).filter((a) => a.status !== 'completed');
   }
 
+  /**
+   * Delivery gate for "Next" (#8): the last frozen wave (other than
+   * `exceptRoundId`, the round now asking) must have a valid receipt for every
+   * rostered assignment, each receipt's document must still be in place in
+   * Drive, and, when a master register is configured, the register must
+   * record every receipt so far. Returns why "Next" must wait, or undefined.
+   * Reads only; the register result is stored on the wave.
+   */
+  private async deliveryGate(p: LoopProject, exceptRoundId?: string): Promise<string | undefined> {
+    const detail = (await this.d.repo.detail(p.id, 0))!;
+    const wave = lastFrozenWave(detail.rounds, exceptRoundId);
+    if (!wave) return undefined; // waves from before #8 keep the status-only barrier
+    const policy = p.config.deliveryGate;
+    const others = await Promise.all((await this.d.repo.listProjects()).filter((o) => o.id !== p.id).map((o) => this.d.repo.detail(o.id, 0)));
+    const otherFiles = claimedFiles(others.filter((x): x is LoopProjectDetail => !!x));
+    const res = evaluateWaveReceipts(wave, detail.assignments, policy, otherFiles);
+    if (!res.ok) return receiptGateMessage(res.gaps);
+    if (this.d.verifier.revalidate) {
+      for (const r of res.receipts.filter((x) => x.method === 'drive_api')) {
+        const v = await this.d.verifier.revalidate(r);
+        const who = `${SESSION_LABEL[r.agent]} (${r.researchId})`;
+        if (v.status === 'current') continue;
+        if (v.status === 'changed') {
+          if (policy?.pinRevision) return `"${NEXT_MESSAGE}" was not sent: ${who}'s document changed after it was verified. Check it again before the next wave.`;
+          continue;
+        }
+        return `"${NEXT_MESSAGE}" was not sent: ${who}: ${v.message}`;
+      }
+    }
+    if (policy?.register) {
+      const frozen = new Set(detail.rounds.filter((r) => r.roster).map((r) => r.id));
+      const history = detail.assignments.filter((a) => a.receipt && frozen.has(a.roundId)).map((a) => a.receipt!);
+      const reg = await checkRegister(this.d.register, policy.register, history, wave.id, p.id);
+      wave.reconciliation = reconciliationRecord(reg, this.now());
+      await this.d.repo.putRound(wave);
+      if (!reg.ok) return registerGateMessage(reg);
+    }
+    return undefined;
+  }
+
   private async block(p: LoopProject, reason: string): Promise<void> {
     const changed = p.blockedReason !== reason || p.status !== 'awaiting_user';
     p.status = 'awaiting_user';
@@ -1562,6 +1625,17 @@ export function buildConfig(base: LoopConfig | undefined, input: LoopConfigInput
     if (base.driveFolderSource) config.driveFolderSource = base.driveFolderSource;
   }
   for (const k of ['documentFormat', 'workflowInstructions', 'completionCriteria'] as const) if (base?.[k]) config[k] = base[k];
+  const gate = input.deliveryGate !== undefined ? input.deliveryGate : base?.deliveryGate;
+  if (gate) {
+    const clean: NonNullable<LoopConfig['deliveryGate']> = {};
+    if (gate.requiredAgents?.length) clean.requiredAgents = [...new Set(gate.requiredAgents)];
+    for (const k of ['requireIndependent', 'requireContent', 'requireContentMarker', 'pinRevision'] as const) if (gate[k] === true) clean[k] = true;
+    if (gate.register) clean.register = { spreadsheetId: String(gate.register.spreadsheetId ?? '').trim(), range: String(gate.register.range ?? '').trim() };
+    const problem = deliveryGateProblem(clean);
+    if (problem) throw invalid(problem);
+    if ((clean.requireContent || clean.requireContentMarker) && config.verification.mode !== 'content') throw invalid('Delivery gate: content requirements need the "content" verification mode.');
+    config.deliveryGate = clean;
+  }
   return config;
 }
 

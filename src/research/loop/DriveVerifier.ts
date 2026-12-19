@@ -1,8 +1,9 @@
 import type { DriveClient, DriveFileMeta } from '../../integrations/google-drive/DriveClient';
 import { FOLDER_MIME } from '../../integrations/google-drive/DriveClient';
 import { AgentError, toActionError } from '../../shared/types/results';
+import { contentFingerprint } from './deliveryGate';
 import { parseDriveFileId } from './identity';
-import { SESSION_LABEL, type DriveVerificationSettings, type LoopAssignment, type PublicationReport, type VerifiedArtifact } from './types';
+import { SESSION_LABEL, type DeliveryReceipt, type DriveVerificationSettings, type LoopAssignment, type PublicationReport, type VerifiedArtifact } from './types';
 
 export type FolderCheck = { ok: true; name: string } | { ok: false; reason: 'auth' | 'missing' | 'denied' | 'not_folder' | 'error'; message: string };
 
@@ -26,9 +27,18 @@ export interface VerifyInput {
   claimed: string[];
 }
 
+/** A receipt's document checked again just before "Next" (#37). */
+export type RevalidateResult =
+  | { status: 'current' }
+  /** Still present and in the folder, but changed since the receipt's revision. */
+  | { status: 'changed'; revision: string }
+  | { status: 'gone' | 'trashed' | 'moved' | 'denied' | 'error'; message: string; auth?: boolean };
+
 export interface PublicationVerifier {
   checkFolder(folderId: string): Promise<FolderCheck>;
   verify(input: VerifyInput): Promise<VerifyResult>;
+  /** Optional: re-reads a receipt's file metadata (read-only). Verifiers without it are not re-checked. */
+  revalidate?(receipt: Pick<DeliveryReceipt, 'fileId' | 'folderId' | 'revision'>): Promise<RevalidateResult>;
 }
 
 /** Drive's clock and ours can differ a little. */
@@ -115,12 +125,15 @@ export class DrivePublicationVerifier implements PublicationVerifier {
       }
       let content: VerifiedArtifact['content'] = 'metadata_only';
       let contentChars: number | undefined;
+      let textFacts: Pick<VerifiedArtifact, 'contentFingerprint' | 'markerFound'> = {};
       if (input.settings.mode === 'content') {
         if (!this.content) return { status: 'error', message: 'Document content checks are turned on but Drive read access is not set up.', auth: true };
         const text = await this.content.readText(candidate);
         contentChars = text.trim().length;
         if (contentChars < input.settings.minChars) return { status: 'rejected', message: `"${candidate.name}" has only ${contentChars} characters of text (at least ${input.settings.minChars} expected).` };
         content = 'checked';
+        // Only a fingerprint and a yes/no are kept: the text itself is not stored (#37).
+        textFacts = { contentFingerprint: contentFingerprint(text), markerFound: text.toLowerCase().includes(a.researchId.toLowerCase()) };
       }
       return {
         status: 'verified',
@@ -134,12 +147,28 @@ export class DrivePublicationVerifier implements PublicationVerifier {
           method: 'drive_api',
           content,
           ...(contentChars !== undefined && { contentChars }),
+          ...textFacts,
+          ...(candidate.parents && { parents: [...candidate.parents] }),
           verifiedAt: Date.now(),
         },
       };
     } catch (e) {
       const c = classify(e, 'Google Drive');
       return { status: 'error', message: c.message, auth: c.reason === 'auth' };
+    }
+  }
+
+  async revalidate(receipt: Pick<DeliveryReceipt, 'fileId' | 'folderId' | 'revision'>): Promise<RevalidateResult> {
+    try {
+      const f = await this.meta.fileMeta(receipt.fileId);
+      if (f.trashed) return { status: 'trashed', message: `"${f.name}" is now in the trash.` };
+      if (!(f.parents ?? []).includes(receipt.folderId)) return { status: 'moved', message: `"${f.name}" is no longer in the authorised Drive folder.` };
+      const now = f.modifiedTime ?? '';
+      if (receipt.revision && now && Date.parse(now) !== Date.parse(receipt.revision)) return { status: 'changed', revision: now };
+      return { status: 'current' };
+    } catch (e) {
+      const c = classify(e, 'A delivered document');
+      return { status: c.reason === 'missing' ? 'gone' : c.reason === 'denied' ? 'denied' : 'error', message: c.message, ...(c.reason === 'auth' && { auth: true }) };
     }
   }
 
