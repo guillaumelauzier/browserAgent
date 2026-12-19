@@ -56,6 +56,8 @@ import { IndexedDbRolloverStore, RolloverManager } from '../../src/research/orch
 import { LoopRollover } from '../../src/research/loop/coordinatorRollover';
 import { IndexedDbSchedulerStateStore } from '../../src/research/orchestration/scheduler';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
+import { OwnerAlertPrefsStore, OwnerAlerts, isOwnerAlertId } from '../../src/research/loop/ownerAlerts';
+import type { LoopProject } from '../../src/research/loop/types';
 import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
 import { SessionTabService, type TabGroupsPort } from '../../src/research/loop/sessionTabs';
 import { sessionGroupTitle } from '../../src/research/loop/SessionTabPlan';
@@ -335,6 +337,38 @@ const sessionTabs = new SessionTabService({
   // A session tab that leaves its conversation or shows a sign-in/CAPTCHA holds a running loop before it types into it (#66).
   onAttention: (projectId, sessionId, attention) => void loopEngine.sessionNeedsAttention(projectId, sessionId, attention).catch((e: unknown) => log.warn('session attention not applied', { error: String(e) })),
 });
+/** Shared with the control centre's read-only overview (live leases and cooldowns). */
+const loopSchedulerStore = new IndexedDbSchedulerStateStore(getDb);
+const loopLeases = new IndexedDbLeaseStore(getDb);
+/**
+ * Owner alerts (item 72, owner decision 2026-12-19): generic desktop
+ * notifications (no URLs, IDs or prompt text; a project's local name only
+ * when the owner opted in for it), at most one per loop and kind every five
+ * minutes. The toolbar badge stays.
+ */
+const ownerAlertPrefs = new OwnerAlertPrefsStore(chrome.storage.local);
+const notificationsApi = (chrome as { notifications?: typeof chrome.notifications }).notifications;
+const ownerAlerts = new OwnerAlerts({
+  prefs: () => ownerAlertPrefs.get(),
+  ...(notificationsApi && {
+    notifications: {
+      create: async (id: string, o: { title: string; message: string }) => {
+        await notificationsApi.create(id, { type: 'basic', iconUrl: chrome.runtime.getURL('icons/icon-128.png'), title: o.title, message: o.message, priority: 1 });
+      },
+    },
+  }),
+});
+notificationsApi?.onClicked.addListener((id) => {
+  if (!isOwnerAlertId(id)) return;
+  void notificationsApi.clear(id);
+  // The click is a user gesture: open the side panel on the Loop page, else the same page in a tab.
+  void chrome.windows
+    .getLastFocused()
+    .then((w) => (w.id !== undefined ? chrome.sidePanel.open({ windowId: w.id }) : Promise.reject(new Error('no window'))))
+    .catch(() => chrome.tabs.create({ url: chrome.runtime.getURL('sidepanel/index.html#loop') }))
+    .catch((e: unknown) => log.warn('owner alert click not handled', { error: String(e) }));
+});
+const observeAlerts = (p: LoopProject) => void ownerAlerts.observe(p).catch((e: unknown) => log.warn('owner alert failed', { error: String(e) }));
 const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   repo: loopRepo,
   // E2E builds poll the local mock chat pages faster; production keeps the defaults.
@@ -346,8 +380,8 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   // Researcher pools, only for loops the owner links to a registry project. Drive and the register are read-only here.
   orchestration: {
     registry: registryStore,
-    scheduler: { store: new IndexedDbSchedulerStateStore(getDb) },
-    leases: new IndexedDbLeaseStore(getDb),
+    scheduler: { store: loopSchedulerStore },
+    leases: loopLeases,
     drive: new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] }),
     sheets,
     rollover: rolloverManager,
@@ -357,9 +391,13 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   },
   emit: (project) => {
     hub.emit({ type: 'loop', project });
+    observeAlerts(project);
     void updateLoopBadge();
   },
-  notify: () => void updateLoopBadge(),
+  notify: (project) => {
+    observeAlerts(project);
+    void updateLoopBadge();
+  },
   audit: (e) =>
     audit.append({
       timestamp: Date.now(),
@@ -432,6 +470,8 @@ chrome.alarms?.onAlarm.addListener((a) => {
 void loopRollover
   .recover()
   .catch((e: unknown) => log.error('coordinator rollover recovery failed', { error: String(e) }))
+  // States present at start were alerted (or not) before the restart: only new ones alert.
+  .then(async () => ownerAlerts.prime(await loopRepo.listProjects()))
   .then(() => loopEngine.recover())
   .then(updateLoopBadge)
   .catch((e: unknown) => log.error('research loop recovery failed', { error: String(e) }));
@@ -544,7 +584,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: 'http://127.0.0.1:4173/mock-google/oauth2/tokeninfo' }) }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, registry: registryStore }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets: crmSheets }, memory: { store: memoryStore }, diagnostics, build: BUILD_INFO }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: 'http://127.0.0.1:4173/mock-google/oauth2/tokeninfo' }) }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets: crmSheets }, memory: { store: memoryStore }, diagnostics, build: BUILD_INFO }).then(sendResponse);
   return true;
 });
 

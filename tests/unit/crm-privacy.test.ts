@@ -96,6 +96,7 @@ describe('LinkedIn manual-only guard (#75)', () => {
       'src/ui/components/workflows/WorkflowForm.tsx': 'workflow editor: adds an empty navigate step for the user to fill in',
       'src/workflows/form.ts': 'workflow editor default step with an empty URL',
       'src/workflows/examples.ts': 'example workflows; the URL is a user-supplied input, refused by BrowserController if manual-only',
+      'extension/background/index.ts': "owner alert click: opens only the extension's own side-panel page (chrome.runtime.getURL), never a site",
     };
     const found = [...walk(join(ROOT, 'src')), ...walk(join(ROOT, 'extension'))]
       .filter((f) => NAVIGATES.test(readFileSync(f, 'utf8')))

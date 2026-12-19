@@ -65,7 +65,7 @@ export function BackgroundProvider({ children }: { children: ReactNode }) {
   const [timeline, setTimeline] = useState<TimelineEntry[]>([]);
   const [approvals, setApprovals] = useState<ApprovalRequest[]>([]);
   const [running, setRunning] = useState(0);
-  const [page, setPage] = useState<PageId>('agent');
+  const [page, setPage] = useState<PageId>(() => (typeof location !== 'undefined' && location.hash === '#loop' ? 'loop' : 'agent'));
   const [tasks, setTasks] = useState<TaskRecord[]>([]);
   const [selectedTaskId, selectTask] = useState<string | null>(null);
   const refreshTasks = useCallback(() => {

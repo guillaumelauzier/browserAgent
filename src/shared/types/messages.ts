@@ -20,6 +20,8 @@ import type { LoopRolloverView } from '../../research/loop/coordinatorRollover';
 import type { PromptActivation, PromptCreateResult, PromptLibraryView } from '../../research/orchestration/promptLibrary';
 import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey, LoopStatus } from '../../research/loop/types';
 import type { RolloverView } from '../../research/loop/rolloverFlow';
+import type { LoopOverview } from '../../research/loop/overview';
+import type { OwnerAlertPrefs } from '../../research/loop/ownerAlerts';
 import type { OpenSessionsPlan, SessionTabLimits, SessionTabPreferences, SessionTabScope } from '../../research/loop/SessionTabPlan';
 import type { AuthorizedStartGate, SessionTabNotice, SessionTabRow } from '../../research/loop/sessionTabs';
 import type { ImportPlanView, TabCentreView, TabRunResult } from '../../research/loop/tabInventory';
@@ -196,6 +198,13 @@ export type UiRequest =
   | { type: 'loopDriveConnect'; content?: boolean }
   | { type: 'loopCommand'; command: LoopCommand }
   | { type: 'loopEmergencyStop' }
+  /** Pauses every running loop (resumable, one by one). */
+  | { type: 'loopPauseAll' }
+  /** Control centre (read-only): every loop and project, or one. Never carries URLs, conversation keys or Drive IDs. */
+  | { type: 'loopOverview'; projectId?: string }
+  /** Owner alerts (item 72): local, per-project opt-in to name the project in desktop alerts. */
+  | { type: 'loopAlertPrefs' }
+  | { type: 'loopSetAlertPrefs'; projectId: string; notifyWithName: boolean }
   // CRM enrichment (#70). LinkedIn stays manual-only: no request here touches a page.
   | { type: 'crmView' }
   | { type: 'crmConfigure'; sheet?: { url: string; sheetId: number }; schema?: CrmSchema; retentionDays?: number; taxonomy?: IcpTaxonomy; batchRows?: number }
@@ -395,6 +404,10 @@ export interface UiResponseMap extends MemoryResponseMap {
   loopDriveConnect: LoopDriveStatus;
   loopCommand: LoopCommandAck;
   loopEmergencyStop: { stopped: string[]; failed: { id: string; error: string }[] };
+  loopPauseAll: { paused: string[]; failed: { id: string; error: string }[] };
+  loopOverview: LoopOverview;
+  loopAlertPrefs: OwnerAlertPrefs;
+  loopSetAlertPrefs: OwnerAlertPrefs;
   orchList: RegistryProject[];
   orchPreview: PreviewResult;
   orchSave: RegistryProject;

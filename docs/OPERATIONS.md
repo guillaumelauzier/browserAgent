@@ -14,7 +14,7 @@ After rebuilding, click the reload icon on the extension card. Use a dedicated C
 
 ## 2. Permissions and consent
 
-Install grants only `sidePanel`, `storage`, `scripting`, `activeTab`, `tabs`, `alarms`, `offscreen` and `tabGroups` (see `extension/manifest.json`). Everything else is requested at use time from a click in the panel:
+Install grants only `sidePanel`, `storage`, `scripting`, `activeTab`, `tabs`, `alarms`, `offscreen`, `tabGroups` and `notifications` (see `extension/manifest.json`). Everything else is requested at use time from a click in the panel:
 
 | Request | When | How to withdraw |
 |---|---|---|
