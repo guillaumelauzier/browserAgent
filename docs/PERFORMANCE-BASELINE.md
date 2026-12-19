@@ -171,6 +171,8 @@ Modelled browser time (ms): reads 0–80; simple interaction 330; complex workfl
 | `default` | 11 of 11 | 3 400 | 193.1 | 54.9 |
 | `off` | 0 of 11 | 0 | 67.3 | 17.1 |
 
+This is the baseline (before PERF-03). Since PERF-03, `auto` follows the performance profile: Fast and Balanced 0 of 11 (0 tokens), Advanced 10 of 11 (3 050 tokens); see [PERF-03](PERFORMANCE-BACKLOG.md#perf-03--reasoning-control).
+
 ### Context window (page answer on a 40 000-character page, measured)
 
 | Runtime context | Prompt tokens | Page characters sent | ÷ browser read | ÷ full page |

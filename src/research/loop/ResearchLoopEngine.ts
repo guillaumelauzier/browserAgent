@@ -3,7 +3,7 @@ import { createLogger } from '../../shared/logging/logger';
 import type { ChatInspection } from '../../shared/types/messages';
 import { DEFAULT_SESSION_TAB_PREFERENCES, planOpenSessions } from './SessionTabPlan';
 import { loopSessionTabProjects } from './sessionTabs';
-import { ATTENTION_TEXT, blockKindOf, holdSession, pageAttention, tabAttentionKind, type AttentionSession, type SessionAttention } from './sessionAttention';
+import { ATTENTION_TEXT, blockKindOf, holdSession, pageAttention, replyHold, tabAttentionKind, type AttentionSession, type SessionAttention } from './sessionAttention';
 import type { SessionTabAttention } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
 import { exhaustionProposal, localRolloverHolds, rolloverHolds, type LoopIo } from './coordinatorRollover';
@@ -1731,6 +1731,12 @@ export class ResearchLoopEngine {
     const base = turn.baseline ?? { userCount: 0, assistantCount: 0 };
     const text = ins.lastAssistantText;
     const hasReply = ins.assistantCount > base.assistantCount && text.trim().length > 0;
+    // Milestone 03: a new, quiet reply that asks for confirmation or was stopped is never read as finished.
+    // It is held for the owner on the #66 attention path (replyHold is the single decision); nothing is typed.
+    if (ins.assistantCount > base.assistantCount && !ins.generating && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
+      const hold = replyHold(ins, { label: SESSION_LABEL[turn.session], session: turn.session, ...(turn.researcherId && { researcherId: turn.researcherId }), ...(turn.assignmentId && { assignmentId: turn.assignmentId }) });
+      if (hold.action === 'hold') return this.needsAttention(p, turn, hold.attention);
+    }
     if (ins.blocker && !ins.generating && (ins.blocker.kind === 'error' || ins.blocker.kind === 'rate_limit') && turn.poll && this.now() - turn.poll.since >= this.t.replyQuietMs) {
       turn.state = 'failed';
       turn.error = `${SESSION_LABEL[turn.session]} returned an error: ${ins.blocker.message}`;
@@ -1861,8 +1867,11 @@ export class ResearchLoopEngine {
       const tabs = (p.researcherTabs ??= {});
       const tab = h.researcherId ? { get: () => tabs[h.researcherId!], set: (id: number) => (tabs[h.researcherId!] = id) } : undefined;
       const r = await this.probe(p, h.session, url, tab, !!h.researcherId);
-      if (r.problem) {
-        problems.push(`${who}: ${r.problem}`);
+      // A provider confirmation or stopped reply (Milestone 03) holds until the page no longer shows it.
+      const still = !r.problem && r.inspection && (h.kind === 'provider_confirmation' || h.kind === 'interrupted') ? replyHold(r.inspection, { label: who, session: h.session, ...(h.researcherId && { researcherId: h.researcherId }) }) : undefined;
+      const problem = r.problem ?? (still?.action === 'hold' ? still.attention.message : undefined);
+      if (problem) {
+        problems.push(`${who}: ${problem}`);
         left = holdSession(left, h);
       }
     }

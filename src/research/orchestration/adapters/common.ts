@@ -133,6 +133,9 @@ export function classifyPage(
   if (failed) return stop('error', `${name} replied with an error notice: "${failed}"`);
 
   if (ins.research?.state === 'plan') return stop('plan_awaiting_approval', `${name} shows a research plan waiting for approval: ${short(ins.research.text)}`);
+  // Milestone 03: a provider question or a stopped reply needs the owner; neither is ever a finished reply.
+  if (ins.confirmation && !ins.generating) return stop('confirmation_requested', `${name} asks for confirmation before it goes on: ${short(ins.confirmation.text)}${ins.confirmation.options.length ? ` (answers offered: ${ins.confirmation.options.join(' / ')})` : ''}`, { confirmation: ins.confirmation });
+  if (ins.interrupted && !ins.generating && watch && newReplyOf(ins, watch)) return stop('interrupted', `${name}'s latest reply was stopped: "${short(ins.interrupted, 120)}"`);
   if (ins.research?.state === 'running') return { state: 'research_in_progress', evidence: `${name} is researching${ins.research.text ? `: ${short(ins.research.text)}` : '.'}` };
 
   if (!ins.composer.found && !ins.generating) return stop('unknown', `The ${name} message box was not found; the site may have changed or a dialog covers it.`);
@@ -176,7 +179,9 @@ export function completion(ins: ChatInspection, watch: ReplyWatch, name = 'The a
   const firstText = !watch.poll || watch.poll.hash === 'waiting';
   const poll = watch.poll?.hash === hash ? { ...watch.poll, since: Math.min(watch.poll.since, pageSince) } : { hash, since: firstText ? pageSince : watch.now, length: text.length };
   if (watch.now - poll.since >= quietMs && ins.quietMs >= Math.min(quietMs, 2_000)) {
-    return { state: 'complete', evidence: `${name} finished its reply (${text.length} characters).`, reply: text, poll };
+    const n = ins.suggestions?.length ?? 0;
+    const extra = n ? ` ${n} optional follow-up suggestion${n === 1 ? '' : 's'} (not acted on).` : '';
+    return { state: 'complete', evidence: `${name} finished its reply (${text.length} characters).${extra}`, reply: text, poll, ...(n && { suggestions: n }) };
   }
   return { state: 'generating', evidence: `${name}'s reply is settling (${text.length} characters).`, poll };
 }

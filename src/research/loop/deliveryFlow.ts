@@ -20,25 +20,22 @@ import type { DeliveryReceipt, DriveReadPort, FolderBaseline } from '../orchestr
 import { describeReferences, extractDeliveryReferences, parseDeliveryUrl, pointerReport, type DeliveryReference } from '../orchestration/deliveryReferences';
 import type { SheetsReadPort } from '../orchestration/registerGate';
 import { parseDriveFileId } from './identity';
+import type { ChatInspection } from '../../shared/types/messages';
 import type { ChatTurn, LoopAssignment } from './types';
 
 /** Anchors kept from the latest response: Drive/Docs only, bounded. */
 export const MAX_REPLY_LINKS = 20;
 
 /**
- * Drive anchors of the latest response, read defensively from the page
- * inspection (the optional `links` field of `ChatInspection`, when the page
- * reports it). Anything else is dropped.
+ * Drive anchors of the latest response (`ChatInspection.links`: https only,
+ * latest response only, bounded by the content side). Only Google
+ * Docs/Drive file and folder links are kept, at most `MAX_REPLY_LINKS`.
  */
-export function replyDriveLinks(ins: unknown): { href: string; text: string }[] {
-  const links = (ins as { links?: unknown } | undefined)?.links;
-  if (!Array.isArray(links)) return [];
+export function replyDriveLinks(ins: Pick<ChatInspection, 'links'>): { href: string; text: string }[] {
   const out: { href: string; text: string }[] = [];
-  for (const l of links.slice(0, 100)) {
-    const href = (l as { href?: unknown })?.href;
-    if (typeof href !== 'string' || href.length > 2_000 || !parseDeliveryUrl(href)) continue;
-    const text = (l as { text?: unknown }).text;
-    out.push({ href, text: typeof text === 'string' ? text.slice(0, 200) : '' });
+  for (const l of ins.links ?? []) {
+    if (l.href.length > 2_000 || !parseDeliveryUrl(l.href)) continue;
+    out.push({ href: l.href, text: l.text.slice(0, 200) });
     if (out.length >= MAX_REPLY_LINKS) break;
   }
   return out;

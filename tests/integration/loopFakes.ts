@@ -47,6 +47,8 @@ export interface Conversation {
   projectId?: string;
   /** Answer v1 replies as written, even to a v2 "Next" (an unbriefed coordinator). */
   noV2?: boolean;
+  /** Latest-response signals the page reports (Milestone 03: confirmation, interrupted, suggestions…). */
+  signals?: Partial<Pick<ChatInspection, 'confirmation' | 'interrupted' | 'suggestions' | 'links' | 'sources'>>;
 }
 
 /**
@@ -127,9 +129,10 @@ export class FakeChatWorld implements ChatDriver {
       quietMs: this.clock.now() - c.lastChange,
     };
     if (c.blocker) out.blocker = c.blocker;
-    // Forward-compatible with the optional `links` field (latest response only).
+    if (c.signals) Object.assign(out, c.signals);
+    // The latest response's anchors (`ChatInspection.links`), for free-text delivery tests.
     const links = assistants.at(-1)?.links;
-    if (links) Object.assign(out, { links });
+    if (links) out.links = links;
     return out;
   }
 

@@ -55,6 +55,19 @@ export interface CompletionRequest {
   /** Reasoning for this request; overrides the configured mode. 'off' sends Qwen3's /no_think switch. */
   reasoning?: 'default' | 'off';
   /**
+   * Reasoning chosen by the profile policy for this phase (#174 PERF-03,
+   * src/agent/perf/reasoning.ts). Transport-neutral: the OpenAI-compatible
+   * transport maps think 'off' to Qwen3's /no_think switch and 'on' to the
+   * model default with `budgetChars` as its reasoning budget; the Ollama
+   * native transport (PERF-02) maps it to `think: false` / `think: true`.
+   * Used only when the provider's Reasoning setting is Auto; an explicit
+   * `reasoning` above, or a provider set to Off or Model default, wins.
+   * Never sent to a server as a field.
+   */
+  reasoningControl?: { think: 'off' | 'on'; budgetChars?: number };
+  /** Called once by the request policy with the reasoning it applied (diagnostics record the effective value). */
+  onReasoningApplied?: (applied: { think: 'off' | 'on'; budgetChars?: number }) => void;
+  /**
    * What the request is for (#144): planning (the instruction and the plan),
    * inference (a decision during a step) or answer (writing the result). The
    * configured provider maps it to time limits and a reasoning mode.
@@ -229,6 +242,11 @@ export type PlanStep =
       idempotent?: boolean;
       /** A read-only action carried out directly, without a model decision (deterministic fast path, #144). */
       direct?: BrowserAction;
+      /**
+       * A native route (#174 PERF-13): one rule-parsed action with a name target, resolved on the page when the step
+       * runs and dispatched through the same checks as a model-chosen action; an ambiguous target falls back to the model.
+       */
+      native?: import('./complexity').NativeRoute;
     })
   | (StepBase & { kind: 'condition'; when: string; then: PlanStep[]; else?: PlanStep[] })
   | (StepBase & { kind: 'loop'; over: string; as: string; body: PlanStep[] })
@@ -429,8 +447,16 @@ export interface ModelCallRecord {
   model?: string;
   /** ok; retry: a retry that answered; timeout: a limit fired; error: any other failure. */
   outcome?: 'ok' | 'retry' | 'timeout' | 'error';
-  /** Reasoning was requested off (Qwen3 /no_think) or left on. */
+  /**
+   * The reasoning the request was sent with: the effective value the request
+   * policy applied (profile, phase, escalation and provider setting; PERF-03),
+   * or the requested value when no policy ran. 'off' is Qwen3's /no_think.
+   */
   reasoning?: 'on' | 'off';
+  /** PERF-03: the reasoning budget in characters chosen with reasoning on (enforced on streamed Qwen3 answers). */
+  reasoningBudgetChars?: number;
+  /** PERF-03: a decision whose reasoning was turned on by escalation (failed or idle decisions in its step). */
+  reasoningEscalated?: true;
   source?: ServerCallMetrics['source'];
   estimated?: true;
   cachedTokens?: number;
@@ -613,6 +639,8 @@ export interface AgentContext {
   /** Most recent history entries for this task, oldest first. */
   history: string[];
   page?: Pick<PageSnapshot, 'url' | 'title' | 'elements' | 'headings' | 'truncated' | 'frames'>;
+  /** Elements listed per decision, ranked by relevance to the step (PERF-07, #174); default 100 (Balanced). PERF-15's `maxElementsPerDecision` sets it. */
+  maxElements?: number;
   pageError?: string;
   /** Required outputs and whether each has been remembered. */
   outputs?: { key: string; done: boolean }[];

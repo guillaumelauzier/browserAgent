@@ -86,11 +86,18 @@ describe('pointerReport', () => {
 });
 
 describe('replyDriveLinks', () => {
-  it('keeps only Drive anchors, bounded, from an untrusted inspection', () => {
-    expect(replyDriveLinks(undefined)).toEqual([]);
-    expect(replyDriveLinks({ links: 'x' })).toEqual([]);
-    const links = [{ href: 'javascript:alert(1)', text: 'x' }, { href: `https://docs.google.com/document/d/${ID}/edit`, text: 'Report' }, { href: 42 }];
-    expect(replyDriveLinks({ links })).toEqual([{ href: `https://docs.google.com/document/d/${ID}/edit`, text: 'Report' }]);
+  it('keeps only Drive anchors of ChatInspection.links, bounded', () => {
+    expect(replyDriveLinks({})).toEqual([]);
+    const links = [
+      { href: 'https://example.com/report', text: 'x' },
+      { href: `https://docs.google.com/document/d/${ID}/edit`, text: 'Report' },
+      { href: `https://docs.google.com.evil.example/document/d/${ID}/edit`, text: 'lookalike' },
+      { href: `https://docs.google.com/spreadsheets/d/${ID2}/edit`, text: 'L'.repeat(500) },
+    ];
+    expect(replyDriveLinks({ links })).toEqual([
+      { href: `https://docs.google.com/document/d/${ID}/edit`, text: 'Report' },
+      { href: `https://docs.google.com/spreadsheets/d/${ID2}/edit`, text: 'L'.repeat(200) },
+    ]);
     const lots = Array.from({ length: 80 }, () => ({ href: `https://docs.google.com/document/d/${ID}/edit`, text: '' }));
     expect(replyDriveLinks({ links: lots })).toHaveLength(20);
   });
