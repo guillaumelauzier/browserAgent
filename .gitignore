@@ -24,3 +24,6 @@ bia-*.csv
 # Packaging keys and packed builds: never commit a signing key.
 *.pem
 *.crx
+# Owner-run live smoke evidence (#5) when kept inside the checkout; prefer a
+# folder outside the repository (see docs/REAL-SERVICE-CERTIFICATION.md).
+live-evidence/
