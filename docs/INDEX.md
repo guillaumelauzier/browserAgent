@@ -61,6 +61,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Research orchestration spec](RESEARCH-ORCHESTRATION.md) | Developers | Proposed (expanded M7) | Repository owner |
 | [M7 integration contract](M7-INTEGRATION-CONTRACT.md) | Developers | Proposed sequence | Repository owner |
 | [Provider compatibility](PROVIDER-COMPATIBILITY.md) | All | Not certified; machine-checked fixture matrix | Repository owner |
+| [Local models (Ollama, Qwen3)](LOCAL-MODELS.md) | Owner, users, developers | Implemented (synthetic servers); install and troubleshooting; not live-certified | Repository owner |
 | [Research protocol schemas](schemas/README.md) | Developers | Implemented contract and validator (v1); not yet used by the engine | Repository owner |
 | [Research quality and provenance](RESEARCH-QUALITY.md) | Developers, researchers | Implemented pure functions; not yet wired into reports | Repository owner |
 | [M6 report](MILESTONE-6-REPORT.md), [M7 report](MILESTONE-7-REPORT.md) | Reviewers | Historical | Repository owner |

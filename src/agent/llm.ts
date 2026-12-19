@@ -12,7 +12,13 @@ export interface ToolCallOptions<T> {
   maxCorrections?: number;
   onCall?: () => void;
   maxTokens?: number;
+  /** Ceiling for the answer budget when a reasoning model runs out of it before calling a tool. */
+  maxTokensCeiling?: number;
 }
+
+/** Answer budget by default; a reasoning model that is cut off gets twice as much, up to the ceiling. */
+export const DEFAULT_TOOL_CALL_TOKENS = 1024;
+export const TOOL_CALL_TOKENS_CEILING = 4096;
 
 /**
  * Asks the model for exactly one tool call and validates it. Invalid output is
@@ -24,22 +30,36 @@ export async function requestToolCall<T>(opts: ToolCallOptions<T>): Promise<{ va
   const max = opts.maxCorrections ?? 2;
   let lastProblem = '';
   let lastFinish: string | undefined;
+  let maxTokens = opts.maxTokens ?? DEFAULT_TOOL_CALL_TOKENS;
+  const ceiling = Math.max(maxTokens, opts.maxTokensCeiling ?? TOOL_CALL_TOKENS_CEILING);
   for (let round = 0; round <= max; round++) {
+    opts.signal?.throwIfAborted?.();
     opts.onCall?.();
     const res = await opts.provider.complete({
       messages,
       tools: opts.tools,
       toolChoice: 'required',
-      maxTokens: opts.maxTokens ?? 1024,
+      maxTokens,
       ...(opts.signal && { signal: opts.signal }),
     });
     lastFinish = res.finishReason;
     const calls = res.message.toolCalls ?? [];
     const call = calls[0];
     if (!call) {
-      lastProblem = 'no tool was called';
-      messages.push({ role: 'assistant', content: typeof res.message.content === 'string' ? res.message.content : '' });
-      messages.push({ role: 'user', content: `You must respond by calling exactly one of the provided tools (${opts.tools.map((t) => t.name).join(', ')}).` });
+      const names = opts.tools.map((t) => t.name).join(', ');
+      // Only the actionable text is replayed: reasoning is never sent back.
+      const said = typeof res.message.content === 'string' ? res.message.content : '';
+      if (res.reasoningCutOff || (res.finishReason === 'length' && !said.trim())) {
+        // A reasoning model spent its whole answer budget thinking: more room, and a nudge to be brief.
+        lastProblem = 'the answer was cut off before a tool was called';
+        maxTokens = Math.min(ceiling, maxTokens * 2);
+        messages.push({ role: 'assistant', content: said });
+        messages.push({ role: 'user', content: `Your answer was cut off before you called a tool. Think briefly, then call exactly one of the provided tools (${names}).` });
+        continue;
+      }
+      lastProblem = res.finishReason === 'length' ? 'the answer was cut off' : 'no tool was called';
+      messages.push({ role: 'assistant', content: said });
+      messages.push({ role: 'user', content: `You must respond by calling exactly one of the provided tools (${names}).` });
       continue;
     }
     try {

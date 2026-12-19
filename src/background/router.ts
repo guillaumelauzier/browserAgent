@@ -9,6 +9,7 @@ import type { LookStore } from '../vision/LookStore';
 import type { ExecutionOrchestrator } from '../agent/orchestrator/ExecutionOrchestrator';
 import type { ProviderStore } from '../agent/providers/ProviderStore';
 import { createProvider, testProvider } from '../agent/providers/providerFactory';
+import type { ProviderHealth } from '../agent/providers/ProviderHealth';
 import { AgentError, toActionError } from '../shared/types/results';
 import type { SettingsPatch } from '../shared/types/settings';
 import { checkEndpoint } from '../security/credentials';
@@ -31,6 +32,10 @@ export interface RouterDeps {
   hub: EventHub;
   orchestrator: ExecutionOrchestrator;
   providers: ProviderStore;
+  /** Connection status, pre-task checks and model discovery of local servers. Absent: status reads "not probed". */
+  providerHealth?: ProviderHealth;
+  /** chrome-extension://<id>, named in local-server advice. */
+  extensionOrigin?: string;
   data: DataDeps;
   research: ResearchDeps;
   frameAccess?: FrameAccessTracker;
@@ -134,10 +139,23 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
       return d.looks?.get(req.taskId) ?? null;
     case 'getProvider':
       return d.providers.view();
-    case 'updateProvider':
-      return d.providers.update(req.patch);
+    case 'updateProvider': {
+      const v = await d.providers.update(req.patch);
+      d.providerHealth?.invalidate();
+      return v;
+    }
     case 'testProvider':
-      return testProvider(await createProvider(d.providers), await d.providers.getConfig());
+      d.providerHealth?.invalidate();
+      return testProvider(await createProvider(d.providers, { ...(d.extensionOrigin && { extensionOrigin: d.extensionOrigin }) }), await d.providers.getConfig());
+    case 'providerStatus': {
+      if (!d.providerHealth) throw new AgentError('INVALID_STATE', 'Provider status is not available here.');
+      return d.providerHealth.status(req.force === true);
+    }
+    case 'listLocalModels': {
+      if (!d.providerHealth) throw new AgentError('INVALID_STATE', 'Model discovery is not available here.');
+      if (typeof req.baseUrl !== 'string' || req.baseUrl.length > 2_000) throw new AgentError('INVALID_ACTION', 'Give the local server\'s base URL.');
+      return d.providerHealth.models(req.baseUrl);
+    }
     default:
       throw new AgentError('INVALID_ACTION', `Unknown request ${(req as { type?: string }).type}`);
   }

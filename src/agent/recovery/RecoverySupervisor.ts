@@ -207,7 +207,7 @@ export function providerEscalation(err: unknown, provider?: { kind?: LocalProvid
     provider_offline: local ? `${local.name} is not reachable at ${provider?.baseUrl ?? 'its address'}. ${local.startHint}` : 'The model provider cannot be reached. Check the network and the base URL.',
     provider_timeout: local ? `${local.name} did not answer in time. Local models can be slow: raise the timeout in Settings → Model provider, or use a smaller model.` : 'The model provider did not answer in time.',
     provider_missing_model: local ? `${local.name} does not have ${model}. ${local.pullHint(provider?.model ?? '<model>')}` : 'Check the base URL and the model name.',
-    provider_auth: 'The provider refused the API key.',
+    provider_auth: local ? `${local.name} refused the request (see above).` : 'The provider refused the API key.',
     provider_rate_limited: 'The provider is rate limiting requests. Wait, then resume.',
     provider_context_overflow: local ? `The conversation is longer than ${model}'s context window. ${local.contextHint}` : 'The request is longer than the model\'s context window.',
     provider_invalid_output: local ? `${model} did not produce a usable tool call. Use a model with tool-calling support.` : 'The model did not produce a usable answer.',
