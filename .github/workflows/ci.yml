@@ -24,6 +24,8 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
+      - name: Privacy gate (tracked files and build output)
+        run: npm run check:privacy -- --dist dist
   e2e:
     runs-on: ubuntu-latest
     timeout-minutes: 25

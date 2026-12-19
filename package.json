@@ -12,7 +12,8 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "vitest run",
     "test:watch": "vitest",
-    "test:e2e": "npm run build:e2e && playwright test --trace off"
+    "test:e2e": "npm run build:e2e && playwright test --trace off",
+    "check:privacy": "node scripts/privacy-scan.mjs"
   },
   "dependencies": {
     "react": "^19.3.1",
