@@ -2,13 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { CAPTURE_SOURCES, LAWFUL_BASES, suggestFromPaste, type CaptureSource, type ContactCapture, type FieldError, type LawfulBasis } from '../../crm/capture';
 import { profileLink } from '../../crm/guard';
 import type { IcpTaxonomy } from '../../crm/icp';
-import type { FieldApproval } from '../../crm/plan';
+import type { FieldApproval, FieldChange } from '../../crm/plan';
 import type { CrmView, ReviewAction } from '../../crm/service';
 import { describeSchemaProblem, resolveSchema, suggestMapping, type CrmSchema } from '../../crm/schema';
 import type { SyncJob } from '../../crm/sync';
-import { CONTACT_FIELDS, CRM_COLUMN_KEYS, REVIEW_OUTCOMES, type ContactField, type CrmColumnKey, type ReviewOutcome } from '../../crm/types';
+import { CONTACT_FIELDS, CRM_COLUMN_KEYS, EXTENSION_OWNED_KEYS, REVIEW_OUTCOMES, type ContactField, type CrmColumnKey, type ReviewOutcome } from '../../crm/types';
 import type { SpreadsheetInfo } from '../../integrations/google-sheets/SheetsClient';
-import { parseSpreadsheetUrl } from '../../integrations/table/a1';
 import { request } from '../api/client';
 import { Badge, Button, Card, Empty, Field, Input, Select, TextArea, Toggle } from '../components/primitives';
 import { GoogleStatusNotice } from '../components/google/GoogleStatusNotice';
@@ -75,7 +74,10 @@ export function CrmPage() {
     void run(async () => {
       const v = await request({ type: 'crmView' });
       setView(v);
-      setJob(v.jobs[0] ?? null);
+      const j = v.jobs[0] ?? null;
+      setJob(j);
+      // A sync started before the panel was (re)opened keeps running in the background: follow it.
+      if (j?.status === 'running') setPolling(true);
     });
   }, [run]);
 
@@ -110,6 +112,9 @@ export function CrmPage() {
     setJob(j);
     if (started) setPolling(j.status === 'running' || j.status === 'ready');
   }, []);
+
+  // While a sync is being followed, starting another preview or deleting everything is not offered.
+  const syncing = polling && job?.status === 'running';
 
   if (!view) return <div className="page">{error ? <p className="result-error small">{error}</p> : <p className="muted">Loading…</p>}</div>;
 
@@ -170,7 +175,7 @@ export function CrmPage() {
 
       {item && <ReviewPanel key={item.id} item={item} capture={view.captures.find((c) => c.contactId === item.id)} busy={busy} run={run} onView={setView} />}
 
-      <SyncPanel job={job} busy={busy} run={run} onJob={onJob} hasSheet={!!view.config.sheet} />
+      <SyncPanel job={job} busy={busy} run={run} onJob={onJob} hasSheet={!!view.config.sheet} syncing={syncing} />
 
       <Card title="Your data">
         <p className="muted small">Kept only in this browser. Captures are deleted after {view.config.retention.days} day(s).</p>
@@ -184,7 +189,7 @@ export function CrmPage() {
             URL.revokeObjectURL(a.href);
           })}>Export captures (CSV)</Button>
           {item && <Button size="sm" variant="danger" disabled={busy} onClick={() => void run(async () => { setView(await request({ type: 'crmDeleteContact', contactId: item.id })); setSelected(null); })}>Delete this contact's local data</Button>}
-          <Button size="sm" variant="danger" disabled={busy} onClick={() => { if (confirm('Delete all local CRM data?')) void run(async () => { setView(await request({ type: 'crmWipe' })); setJob(null); }); }}>Delete all CRM data</Button>
+          <Button size="sm" variant="danger" disabled={busy || syncing} title={syncing ? 'Pause the sync first.' : undefined} onClick={() => { if (confirm('Delete all local CRM data?')) void run(async () => { setView(await request({ type: 'crmWipe' })); setJob(null); }); }}>Delete all CRM data</Button>
         </div>
       </Card>
     </div>
@@ -224,15 +229,25 @@ function SheetSetup({ view, busy, run, onView }: { view: CrmView; busy: boolean;
     <Card title="CRM sheet">
       {s && <p className="small">Using <b>{s.spreadsheetTitle ?? 'spreadsheet'}</b> › {s.sheetTitle}</p>}
       <Field label="Spreadsheet link" hint="Your own CRM. Connect Google in the Data tab first.">
-        <Input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://docs.google.com/spreadsheets/d/…" />
+        <Input
+          value={url}
+          onChange={(e) => {
+            // Another link is another spreadsheet: the worksheet chosen for the previous one no longer applies.
+            if (e.target.value !== url) {
+              setInfo(null);
+              setSheetId(null);
+              setHeaders(null);
+            }
+            setUrl(e.target.value);
+          }}
+          placeholder="https://docs.google.com/spreadsheets/d/…" />
       </Field>
       <div className="row wrap">
         <Button size="sm" disabled={busy || !url.trim()} onClick={() => void run(async () => {
           const i = await request({ type: 'sheetsOpen', url });
           setInfo(i);
-          // The worksheet in the pasted link (#gid=…) is preselected.
-          const gid = parseSpreadsheetUrl(url)?.gid;
-          const id = i.sheets.find((w) => w.sheetId === gid)?.sheetId ?? i.sheets[0]?.sheetId ?? null;
+          // The worksheet in the pasted link (#gid=…) is preselected when it exists.
+          const id = i.linkedSheetId ?? i.sheets[0]?.sheetId ?? null;
           setSheetId(id);
           if (id !== null) await inspect(id, row);
         })}>Open</Button>
@@ -375,7 +390,7 @@ function ReviewPanel({ item, capture, busy, run, onView }: { item: CrmView['queu
           </div>
         )}
         <h3 className="small">Professional contact details</h3>
-        {capture && <p className="muted small" data-testid="crm-capture-prefilled">Details saved on {capture.provenance.capturedOn} are filled in. Saving replaces them with what is shown here.</p>}
+        {capture && <p className="muted small" data-testid="crm-capture-prefilled">Details saved on {capture.provenance.capturedOn} are filled in. Saving replaces them with what is shown here: a box you empty is removed from the saved details.</p>}
         {CONTACT_FIELDS.map((f) => (
           <Field key={f} label={FIELD_LABEL[f]}>
             <Input value={fields[f] ?? ''} onChange={(e) => setFields({ ...fields, [f]: e.target.value })} />
@@ -406,7 +421,7 @@ function ReviewPanel({ item, capture, busy, run, onView }: { item: CrmView['queu
         {errors.length > 0 && <ul className="result-error small">{errors.map((e) => <li key={e.field}>{e.field}: {e.message}</li>)}</ul>}
         <div className="row end">
           <Button size="sm" variant="primary" disabled={busy} onClick={() => void run(async () => {
-            const r = await request({ type: 'crmCapture', input: { contactId: item.id, fields, source, ...(basis && { lawfulBasis: basis }), ownerConfirmed: confirmed } });
+            const r = await request({ type: 'crmCapture', input: { contactId: item.id, fields: captureFields(fields, capture), source, ...(basis && { lawfulBasis: basis }), ownerConfirmed: confirmed } });
             if (r.ok) {
               setErrors([]);
               onView(r.view);
@@ -418,7 +433,23 @@ function ReviewPanel({ item, capture, busy, run, onView }: { item: CrmView['queu
   );
 }
 
-function SyncPanel({ job, busy, run, onJob, hasSheet }: { job: SyncJob | null; busy: boolean; run: Run; onJob: (j: SyncJob, started?: boolean) => void; hasSheet: boolean }) {
+/**
+ * What "Save details" sends: the boxes as shown, plus `null` for each saved
+ * field whose box is now empty, so the saved value is removed (an empty
+ * string alone keeps it).
+ */
+export function captureFields(fields: Partial<Record<ContactField, string>>, saved: ContactCapture | undefined): Record<string, string | null> {
+  const out: Record<string, string | null> = { ...fields };
+  for (const f of Object.keys(saved?.fields ?? {}) as ContactField[]) if (!(fields[f] ?? '').trim()) out[f] = null;
+  return out;
+}
+
+/** A change needs "replace existing value": any formula, or a value the owner typed (the status and date columns are the extension's own). */
+export function needsOverwriteApproval(c: Pick<FieldChange, 'key' | 'kind' | 'formula'>): boolean {
+  return c.formula === true || (c.kind === 'overwrite' && !EXTENSION_OWNED_KEYS.includes(c.key));
+}
+
+export function SyncPanel({ job, busy, run, onJob, hasSheet, syncing = false }: { job: SyncJob | null; busy: boolean; run: Run; onJob: (j: SyncJob, started?: boolean) => void; hasSheet: boolean; syncing?: boolean }) {
   const [approved, setApproved] = useState<Record<string, boolean>>({});
   const [overwrite, setOverwrite] = useState<Record<string, boolean>>({});
   const [formatting, setFormatting] = useState(false);
@@ -429,7 +460,7 @@ function SyncPanel({ job, busy, run, onJob, hasSheet }: { job: SyncJob | null; b
   return (
     <Card
       title="Sync to sheet"
-      actions={<Button size="sm" disabled={busy || !hasSheet} onClick={() => void run(async () => { setApproved({}); setOverwrite({}); setAddRow({}); onJob(await request({ type: 'crmPreview' })); })}>Preview changes</Button>}
+      actions={<Button size="sm" disabled={busy || !hasSheet || syncing} title={syncing ? 'A sync is running: pause it first.' : undefined} onClick={() => void run(async () => { setApproved({}); setOverwrite({}); setAddRow({}); onJob(await request({ type: 'crmPreview' })); })}>Preview changes</Button>}
     >
       {!job ? (
         <p className="muted small">Preview shows every proposed change per field. Nothing is written until you approve.</p>
@@ -451,7 +482,8 @@ function SyncPanel({ job, busy, run, onJob, hasSheet }: { job: SyncJob | null; b
                       <label>
                         <input type="checkbox" checked={!!approved[k(p.contactId, c.key)]} onChange={(e) => setApproved({ ...approved, [k(p.contactId, c.key)]: e.target.checked })} /> {c.key}: “{c.before || '—'}” → “{c.after}”
                       </label>
-                      {c.kind === 'overwrite' && !['reviewStatus', 'lastVerified'].includes(c.key) && (
+                      {c.formula && <span className="muted" data-testid="crm-formula-cell" title="This cell holds a formula; writing replaces the formula.">(formula)</span>}
+                      {needsOverwriteApproval(c) && (
                         <label className="warning-text">
                           <input type="checkbox" checked={!!overwrite[k(p.contactId, c.key)]} onChange={(e) => setOverwrite({ ...overwrite, [k(p.contactId, c.key)]: e.target.checked })} /> replace existing value
                         </label>
@@ -497,7 +529,13 @@ function SyncPanel({ job, busy, run, onJob, hasSheet }: { job: SyncJob | null; b
           )}
           <div className="row wrap">
             {job.status === 'running' && <Button size="sm" disabled={!!job.pauseRequested} onClick={() => act('crmPause')}>{job.pauseRequested ? 'Pausing after this batch…' : 'Pause'}</Button>}
-            {(job.status === 'paused' || job.status === 'blocked') && <Button size="sm" disabled={busy} onClick={() => act('crmResume')}>Resume</Button>}
+            {(job.status === 'paused' || job.status === 'blocked') && (
+              <>
+                <Button size="sm" disabled={busy} onClick={() => act('crmResume')}>Resume</Button>
+                {/* Rows already written and verified stay as they are; the rest of this sync is dropped (preview again later). */}
+                <Button size="sm" variant="ghost" disabled={busy} title="Stop this sync for good. Rows already written stay; nothing else is written." onClick={() => act('crmCancel')}>Discard</Button>
+              </>
+            )}
             {job.status === 'needs_reconciliation' && <Button size="sm" variant="primary" disabled={busy} onClick={() => act('crmReconcile')}>Check the sheet (reconcile)</Button>}
           </div>
         </div>

@@ -5,6 +5,7 @@
  * `verifyGoogle` is true (the owner clicked "Run checks").
  */
 import { assertCrmApiUrl, assertNotAutomatedOnManualOnly } from '../../../crm/guard';
+import { buildInfo } from '../../../shared/buildInfo';
 import { validateSchema } from '../../../crm/schema';
 import { GOOGLE_API_ORIGINS, SCOPES } from '../../../integrations/google-sheets/GoogleAuth';
 import { hostPermissions } from '../../../security/permissions/HostPermissionManager';
@@ -36,7 +37,9 @@ export function guardSelfTest(): { linkedinManualOnly: boolean; crmEndpointGuard
  * until it lands only the manifest version is known.
  */
 export function buildFacts(): BuildFacts {
-  return { version: chrome.runtime.getManifest().version, placeholder: true };
+  const version = buildInfo.version !== 'unknown' ? buildInfo.version : chrome.runtime.getManifest().version;
+  if (buildInfo.commit === 'unknown') return { version, placeholder: true };
+  return { version, commit: buildInfo.commit, ...(buildInfo.buildDate !== 'unknown' && { builtAt: buildInfo.buildDate }) };
 }
 
 const settle = async <T, E>(p: Promise<T>, onError: E): Promise<T | E> => {

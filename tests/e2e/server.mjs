@@ -176,6 +176,10 @@ function decide(body) {
 /* ---------------- Mock Google Sheets / Drive API ---------------- */
 
 let spreadsheets = {};
+/** CRM (#76): every repeatCell request received, as sent (cleared by /reset). */
+let formatRequests = [];
+/** CRM (#76): delay before each values:batchUpdate is applied, so a test can act mid-run (cleared by /reset). */
+let writeDelayMs = 0;
 
 function parseRange(range) {
   const m = range.match(/^'((?:[^']|'')*)'!([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/);
@@ -272,11 +276,18 @@ function mockGoogle(req, res, url, body) {
   const p = url.pathname.replace('/mock-google', '');
   if (p === '/reset') {
     spreadsheets = body;
+    formatRequests = [];
+    writeDelayMs = 0;
     return send(200, {});
   }
   if (p === '/state') return send(200, spreadsheets);
   if (p === '/tokeninfo-scopes') {
     tokeninfoScopes = Array.isArray(body.scopes) ? body.scopes : ['https://www.googleapis.com/auth/spreadsheets'];
+    return send(200, {});
+  }
+  if (p === '/format-requests') return send(200, formatRequests);
+  if (p === '/write-delay') {
+    writeDelayMs = Number(body.ms) || 0;
     return send(200, {});
   }
   if (p === '/drive-reset') {
@@ -302,6 +313,7 @@ function mockGoogle(req, res, url, body) {
     if (!fbook) return send(404, { error: { message: 'Requested entity was not found.' } });
     for (const rq of body.requests ?? []) {
       const rc = rq.repeatCell;
+      if (rc) formatRequests.push(rc);
       const sheet = rc && fbook.sheets.find((s) => s.sheetId === rc.range.sheetId);
       if (!sheet || rc.fields !== 'userEnteredFormat.backgroundColor,userEnteredFormat.backgroundColorStyle') return send(400, { error: { message: 'unsupported request' } });
       sheet.formats ??= {};
@@ -354,6 +366,11 @@ function mockGoogle(req, res, url, body) {
     });
   }
   if (m[2] === '/values:batchUpdate') {
+    if (writeDelayMs > 0 && !req.crmDelayed) {
+      req.crmDelayed = true;
+      setTimeout(() => mockGoogle(req, res, url, body), writeDelayMs);
+      return;
+    }
     if (body.valueInputOption !== 'RAW') return send(400, { error: { message: 'expected RAW' } });
     let n = 0;
     for (const d of body.data) {

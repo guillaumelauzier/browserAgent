@@ -85,7 +85,9 @@ test.describe('Google setup wizard and diagnostics (real extension, mock Google 
     await panel.getByRole('button', { name: 'Open diagnostics' }).click();
     const list = panel.getByTestId('diagnostics-list');
     await expect(list.locator('li')).toHaveCount(9);
-    await expect(panel.getByTestId('diag-build')).toHaveAttribute('data-status', 'needs_action');
+    // The build-info module (#159) compiles the commit and date in, so build identity is Ready.
+    await expect(panel.getByTestId('diag-build')).toHaveAttribute('data-status', 'ready');
+    await expect(panel.getByTestId('diag-build')).toContainText(/commit [0-9a-f]{12}/);
     await expect(panel.getByTestId('diag-google')).toHaveAttribute('data-status', 'needs_action');
     await expect(panel.getByTestId('diag-crmSheet')).toHaveAttribute('data-status', 'not_configured');
     await expect(panel.getByTestId('diag-guards')).toHaveAttribute('data-status', 'ready');

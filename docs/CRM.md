@@ -72,7 +72,7 @@ Every failure maps to a fixed, actionable message keyed by the stable diagnostic
 
 Opening the page reads local state only. **Run checks** also runs the tokeninfo verification above; nothing else touches the network and nothing is written. **Copy redacted report** copies plain text built only from fixed text, enums and numbers, then scrubbed for URLs, e-mail addresses, client IDs, long IDs, tokens and phone numbers: no spreadsheet IDs or titles, links, e-mail addresses, tokens or contact data ([`diagnostics-model.test.ts`](../tests/unit/diagnostics-model.test.ts) feeds synthetic canaries through it).
 
-Build identity currently shows the manifest version only: the commit and build date need the build-info module (`src/shared/buildInfo.ts`), added separately; until it is on `main` the item reads *Needs action* and says so.
+Build identity shows the version, commit and build date compiled in by the build-info module ([`buildInfo.ts`](../src/shared/buildInfo.ts)), the same values as Settings → About this build. A build made without git (no commit) reads *Needs action* and says how to rebuild.
 
 These flows are tested against the mock Google API only ([`google-setup.spec.ts`](../tests/e2e/google-setup.spec.ts)); a live sign-in on a real Google account has not been recorded.
 

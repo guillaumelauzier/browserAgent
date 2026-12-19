@@ -74,7 +74,7 @@ function build(b: BuildFacts): DiagnosticItem {
       label: 'Build identity',
       status: 'needs_action',
       detail: `Version ${version}. Build commit and date are not compiled into this build yet.`,
-      fix: 'Rebuild from a checkout that includes the build-info module (npm run build), then reload the extension.',
+      fix: 'Rebuild from a git checkout (npm run build, or scripts/update-local.sh), then reload the extension at chrome://extensions.',
       report: `version ${version}; commit and build date not available in this build`,
     };
   }
