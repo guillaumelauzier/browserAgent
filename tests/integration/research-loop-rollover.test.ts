@@ -336,7 +336,7 @@ describe('coordinator rollover of a linked loop (#31)', () => {
     await t.oneActive();
   });
 
-  it('refuses to start while a coordinator message is in flight, or for an unlinked loop', async () => {
+  it('refuses to start while a coordinator message is in flight, and an unlinked loop rolls over on its own', async () => {
     const t = await linked();
     const { s } = t;
     // The coordinator is slow to answer "Next".
@@ -348,7 +348,9 @@ describe('coordinator rollover of a linked loop (#31)', () => {
     expect(await t.s.intents.list()).toEqual([]);
 
     const u = await pool({ tag: 'unlinked', shared: s.shared });
-    await expect(t.flow().start(u.id)).rejects.toThrow(/Link the loop to a researcher pool/);
+    // An unlinked loop rolls over on its own: the pool's intents are untouched.
+    expect(await t.flow().start(u.id)).toMatchObject({ unlinked: true, current: { state: 'requested' } });
+    expect(await t.s.intents.list()).toEqual([]);
   });
 
   it('context exhaustion only proposes a rollover (needs attention); the owner starts it and the held message goes to the new coordinator', async () => {

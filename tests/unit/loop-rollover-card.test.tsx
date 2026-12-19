@@ -11,6 +11,7 @@ import { MemoryLoopRepository } from '../../src/research/loop/LoopRepository';
 import { buildConfig } from '../../src/research/loop/ResearchLoopEngine';
 import type { ChatTurn, LoopAssignment, LoopProject, LoopRound } from '../../src/research/loop/types';
 import { MemoryRegistryStore } from '../../src/research/orchestration/RegistryStore';
+import type { RolloverIntent } from '../../src/research/orchestration/rollover';
 import { RolloverView, type RolloverViewProps } from '../../src/ui/components/loop/CoordinatorRolloverCard';
 import { T0, chatgptUrl, fixtureProject } from '../orchestrationFixtures';
 
@@ -52,6 +53,11 @@ describe('coordinator rollover control (#31)', () => {
     const proposed = render({ loopId: 'loop-ro', generation: 1, proposal: { at: T0, evidence: 'ChatGPT reports the conversation is full: "start a new chat to continue"' } });
     expect(proposed).toContain('proposed');
     expect(proposed).toContain('Starting a rollover is your decision');
+  });
+
+  it('names an unlinked loop\'s carried work by research ID', () => {
+    expect(render({ loopId: 'loop-ro', unlinked: true, generation: 1, current: { ...summary, lastWaveId: 'DFS-004', state: 'requested' } })).toContain('last research DFS-004');
+    expect(render({ loopId: 'loop-ro', generation: 1, current: { ...summary, state: 'requested' } })).toContain('last wave W-003');
   });
 
   it('walks the owner through link, handoff and confirmation; never shows a conversation URL', () => {
@@ -106,21 +112,31 @@ describe('engine-path rollover helpers (#31)', () => {
   const turn = (over: Partial<ChatTurn>): ChatTurn => ({ id: 't', projectId: 'loop-ro', session: 'coordinator', kind: 'next', text: 'Next', url: pool.coordinator.active.conversationUrl, state: 'pending', attempts: 0, createdAt: T0, updatedAt: T0, ...over });
   const full = { lastAssistantText: '', blocker: { kind: 'error' as const, message: 'The conversation is too long, please start a new chat to continue.' } };
 
-  it('context exhaustion only proposes a rollover, for a linked loop\'s coordinator', () => {
+  it('context exhaustion only proposes a rollover, for a coordinator (linked, or unlinked once initialized)', () => {
     const p = loop();
     const reason = exhaustionProposal(p, turn({}), full, T0 + 5);
     expect(reason).toMatch(/rollover is proposed/);
     expect(reason).toMatch(/Nothing was started automatically/);
     expect(reason).toMatch(/This message was not sent/);
     expect(p.orchestration?.rolloverProposal).toEqual({ at: T0 + 5, evidence: expect.stringMatching(/conversation is full/) });
-    expect(exhaustionProposal(loop({ orchestration: undefined }), turn({}), full, T0)).toBeUndefined();
+    const unlinked = loop({ orchestration: undefined });
+    expect(exhaustionProposal(unlinked, turn({}), full, T0 + 6)).toMatch(/rollover is proposed/);
+    expect(unlinked.coordinatorProposal).toEqual({ at: T0 + 6, evidence: expect.stringMatching(/conversation is full/) });
+    const { initializedAt: _, ...fresh } = loop({ orchestration: undefined });
+    expect(exhaustionProposal(fresh, turn({}), full, T0)).toBeUndefined();
     expect(exhaustionProposal(loop(), turn({ session: 'perplexity' }), full, T0)).toBeUndefined();
     expect(exhaustionProposal(loop(), turn({ state: 'replied' }), full, T0)).toBeUndefined();
     expect(exhaustionProposal(loop(), turn({}), { lastAssistantText: 'A long, normal reply. '.repeat(100) }, T0)).toBeUndefined();
   });
 
-  it('holds only linked loops, and holds when the rollover state cannot be read', async () => {
+  it('holds a linked loop on its pool\'s rollover, an unlinked one on its own, and holds when the rollover state cannot be read', async () => {
     expect(await rolloverHolds(loop({ orchestration: undefined }), { isFrozen: async () => true })).toBe(false);
+    const own = (state: RolloverIntent['state']) => ({ coordinatorRollover: { state } as RolloverIntent });
+    expect(await rolloverHolds(loop({ orchestration: undefined, ...own('handoff_prepared') }), undefined)).toBe(true);
+    expect(await rolloverHolds(loop({ orchestration: undefined, ...own('rolled_back') }), undefined)).toBe(false);
+    // Activated but the loop's messages not yet moved (a restart in between): still held.
+    expect(await rolloverHolds(loop({ orchestration: undefined, ...own('activated'), coordinatorGeneration: 2 }), undefined)).toBe(true);
+    expect(await rolloverHolds(loop({ orchestration: undefined, ...own('activated'), coordinatorGeneration: 2, coordinatorAdopted: 2 }), undefined)).toBe(false);
     expect(await rolloverHolds(loop(), undefined)).toBe(false);
     expect(await rolloverHolds(loop(), { isFrozen: async () => false })).toBe(false);
     expect(await rolloverHolds(loop(), { isFrozen: async () => true })).toBe(true);
@@ -135,7 +151,9 @@ describe('engine-path rollover helpers (#31)', () => {
     expect(waveCountersOf({ rounds: [] })).toEqual({ lastWave: 0, usedWaveIds: [] });
     const d = (p: LoopProject, turns: ChatTurn[] = []) => ({ project: p, turns });
     expect(rolloverStartProblem(d(loop()), pool, false)).toBeUndefined();
-    expect(rolloverStartProblem(d(loop({ orchestration: undefined })), pool, false)).toMatch(/Link the loop/);
+    expect(rolloverStartProblem(d(loop({ orchestration: undefined })), pool, false)).toBeUndefined();
+    const { initializedAt: _i, ...uninitialized } = loop({ orchestration: undefined });
+    expect(rolloverStartProblem(d(uninitialized), undefined, false)).toMatch(/Initialize the loop first/);
     expect(rolloverStartProblem(d(loop()), undefined, false)).toMatch(/no longer exists/);
     expect(rolloverStartProblem(d(loop()), { ...pool, archived: true }, false)).toMatch(/archived/);
     expect(rolloverStartProblem(d(loop()), pool, true)).toMatch(/already in progress/);

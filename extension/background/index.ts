@@ -313,6 +313,8 @@ const sessionTabs = new SessionTabService({
   store: chrome.storage.local,
   // Linked loops read their researcher pool (active coordinator generation, every researcher) from the registry on every plan.
   listProjects: async () => sessionTabProjectsFor(await loopRepo.listProjects(), { registry: registryStore, rollover: rolloverManager }),
+  // A session tab that leaves its conversation or shows a sign-in/CAPTCHA holds a running loop before it types into it (#66).
+  onAttention: (projectId, sessionId, attention) => void loopEngine.sessionNeedsAttention(projectId, sessionId, attention).catch((e: unknown) => log.warn('session attention not applied', { error: String(e) })),
 });
 const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   repo: loopRepo,
@@ -375,7 +377,7 @@ chrome.alarms?.create('bia-research-loop', { periodInMinutes: 1 });
 chrome.alarms?.onAlarm.addListener((a) => {
   if (a.name === 'bia-research-loop') void loopEngine.tick().then(updateLoopBadge);
 });
-/** Owner-initiated coordinator rollover of linked loops (#31): the owner creates the new conversation; nothing is automated against ChatGPT. */
+/** Owner-initiated coordinator rollover of loops, linked or not (#31): the owner creates the new conversation; nothing is automated against ChatGPT. */
 const loopRollover = new LoopRollover({ engine: loopEngine, repo: loopRepo, registry: registryStore, manager: rolloverManager, intents: rolloverIntents, prompts: promptLibrary });
 // A rollover interrupted by a restart is reconciled (and a committed one adopted) before any loop continues.
 void loopRollover

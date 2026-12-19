@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { setup, until } from './loopHarness';
-import { COORD, delegationJson } from './loopFakes';
+import { COORD, delegationJson, isNext } from './loopFakes';
 
-const nexts = (s: ReturnType<typeof setup>) => s.world.userTexts(COORD).filter((t) => t === 'Next').length;
+const nexts = (s: ReturnType<typeof setup>) => s.world.userTexts(COORD).filter(isNext).length;
 const rounds = (n: number) => Array.from({ length: n }, (_, i) => delegationJson(`DFS-00${i + 1}`, i + 1, [{ agent: 'perplexity', prompt: `P${i}` }, { agent: 'gemini', prompt: `G${i}` }]));
 
 describe('operations commands (#40)', () => {

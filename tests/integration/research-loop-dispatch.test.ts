@@ -3,7 +3,7 @@ import { MemoryLoopRepository } from '../../src/research/loop/LoopRepository';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import type { ChatTurn } from '../../src/research/loop/types';
 import { setup, until } from './loopHarness';
-import { COORD, GEM, PPLX } from './loopFakes';
+import { COORD, GEM, PPLX, asV2Reply, isNext } from './loopFakes';
 
 const turnsOf = (s: ReturnType<typeof setup>) => [...(s.repo as MemoryLoopRepository).turns.values()];
 const find = (s: ReturnType<typeof setup>, f: (t: ChatTurn) => boolean) => turnsOf(s).find(f)!;
@@ -79,7 +79,8 @@ describe('dispatch ledger (#39)', () => {
     conv.lastChange = s.clock.now();
     const before = { userCount: conv.messages.filter((m) => m.role === 'user').length, assistantCount: conv.messages.filter((m) => m.role === 'assistant').length };
     conv.messages.push({ role: 'user', text: next.text });
-    conv.pending = { ...conv.respond(next.text, conv)!, left: 1 };
+    const reply = conv.respond(next.text, conv)!;
+    conv.pending = { ...reply, text: asV2Reply(reply.text, next.text, conv), left: 1 };
     (s.repo as MemoryLoopRepository).turns.set(next.id, { ...next, state: 'submitting', baseline: before });
 
     const engine2 = restart(s);
@@ -94,8 +95,8 @@ describe('dispatch ledger (#39)', () => {
     }
     // The first round started from the reconciled "Next": it was never typed a second time.
     expect(phase).toBe('researching');
-    expect(s.world.userTexts(COORD).filter((x) => x === 'Next')).toHaveLength(1);
-    expect(s.world.calls.filter((c) => c.op === 'insert' && c.text === 'Next')).toHaveLength(0);
+    expect(s.world.userTexts(COORD).filter(isNext)).toHaveLength(1);
+    expect(s.world.calls.filter((c) => c.op === 'insert' && isNext(c.text ?? ''))).toHaveLength(0);
   });
 
   it('crash with no trace of the message: uncertain; only a person can release it, and that is logged', async () => {

@@ -51,6 +51,30 @@ function coordinatorReply(text) {
         completion_criteria: `${state.scenario.rounds} rounds`,
       });
   }
+  // Protocol v2 (#35): "Next" carries a nonce (and, the first time, a briefing naming the project ID).
+  const pid = text.match(/"project_id": "([^"]+)"/)?.[1];
+  if (pid) state.projectId = pid;
+  const nonce = text.match(/\[bia nonce (n-[a-z0-9]+)\]/)?.[1];
+  if (nonce) {
+    state.round += 1;
+    const n = state.round;
+    const head = { protocol: 'bia.assignments/v2', project_id: state.projectId, nonce };
+    if (n > state.scenario.rounds) return () => json({ type: 'research_complete', ...head, final_summary: 'Research successfully completed', final_deliverables: [] });
+    const id = `E2E-${String(n).padStart(3, '0')}`;
+    return () =>
+      `Round ${n} assignments.\n` +
+      json({
+        type: 'research_assignments',
+        ...head,
+        wave_id: id,
+        wave: n,
+        assignments: [
+          { assignment_id: `${id}-A1`, agent_id: 'perplexity', provider: 'perplexity', objective: `Market scan ${n}`, prompt: `Survey the market for round ${n}.`, deliverables: ['Doc'], expected_file: `${id}-Perplexity-Research` },
+          { assignment_id: `${id}-A2`, agent_id: 'gemini', provider: 'gemini', objective: `Architecture ${n}`, prompt: `Analyse the architecture for round ${n}.`, deliverables: ['Doc'], expected_file: `${id}-Gemini-Research` },
+        ],
+        completion: false,
+      });
+  }
   if (text.trim() === 'Next') {
     state.round += 1;
     const n = state.round;
@@ -77,6 +101,7 @@ function coordinatorReply(text) {
 
 function agentReply(platform, text) {
   const researchId = text.match(/\[Research task ([^\s·]+)/)?.[1];
+  const assignmentId = text.match(/^\[Research task [^\s·]+ · assignment ([^\s·]+)/)?.[1];
   const file = text.match(/named exactly "([^"]+)"/)?.[1];
   if (!researchId || !file) return () => 'I am not sure what to research.';
   const firstAsk = text.includes('When the research is complete');
@@ -99,7 +124,10 @@ function agentReply(platform, text) {
       platform,
       researchId,
     });
-    const report = { type: 'publication_report', research_id: researchId, agent: platform, document_title: file, drive_url: `https://docs.google.com/document/d/${id}/edit`, file_id: id, status: 'published' };
+    const url = `https://docs.google.com/document/d/${id}/edit`;
+    const report = assignmentId
+      ? { type: 'delivery_receipt', assignment_id: assignmentId, agent_id: platform, wave_id: researchId, document_title: file, drive_url: url, file_id: id, evidence_ids: [], status: 'published' }
+      : { type: 'publication_report', research_id: researchId, agent: platform, document_title: file, drive_url: url, file_id: id, status: 'published' };
     return `Findings for ${researchId}: three key points.\n${json(report)}`;
   };
 }

@@ -11,7 +11,10 @@ import type { OpsView } from './opsView';
 import type { DeliveryReportV2 } from '../orchestration/assignmentProtocol';
 import type { DeliveryReceipt as PoolReceipt, FolderBaseline } from '../orchestration/deliveryReceipt';
 import type { RegisterRow } from '../orchestration/registerGate';
-import type { RosterSnapshot } from '../orchestration/registry';
+import type { CoordinatorGeneration, RosterSnapshot } from '../orchestration/registry';
+import type { RolloverIntent } from '../orchestration/rollover';
+import type { AttentionSession } from './sessionAttention';
+import type { AdapterState } from '../orchestration/adapters/types';
 
 export const LOOP_AGENTS = ['perplexity', 'gemini'] as const;
 export type LoopAgent = (typeof LOOP_AGENTS)[number];
@@ -127,6 +130,20 @@ export interface LoopProject {
   /** What each conversation has been observed to be able to do (#41, see ./capabilities.ts). */
   capabilities?: Partial<Record<LoopSessionKey, Partial<Record<CapabilityKind, CapabilityRecord>>>>;
   /**
+   * Unlinked loops only (coordinator rollover, #31; see ./localRollover.ts):
+   * the loop is its own coordinator registry. The rollover intent, the active
+   * coordinator generation (1 when absent), the archived coordinator
+   * conversations, the revision the activation's compare-and-set checks, the
+   * generation the loop's messages were moved to, and a rollover proposed
+   * because the coordinator page reported a full conversation.
+   */
+  coordinatorRollover?: RolloverIntent;
+  coordinatorGeneration?: number;
+  coordinatorArchive?: CoordinatorGeneration[];
+  coordinatorRevision?: number;
+  coordinatorAdopted?: number;
+  coordinatorProposal?: { at: number; evidence: string };
+  /**
    * Opt-in link to a researcher-pool registry project (see ./orchestrationLink.ts).
    * Absent: the legacy two-agent loop, unchanged.
    */
@@ -135,6 +152,18 @@ export interface LoopProject {
   researcherTabs?: Record<string, number>;
   /** Unlinked loops with a master register (#8): register rows of the last snapshot that opened the gate. */
   registerSnapshot?: RegisterRow[];
+  /**
+   * Sessions that needed the owner while the loop ran (#66, see ./sessionAttention.ts):
+   * signed out, CAPTCHA, another account or another page. The loop waits; resume
+   * checks each of them again before anything is typed.
+   */
+  attentionHold?: { at: number; reason: string; sessions: AttentionSession[] };
+  /**
+   * Unlinked loops (#35): when the coordinator first answered a protocol v2
+   * "Next" (it has had the v2 briefing). Cleared when the loop is initialised
+   * again or linked/unlinked, so the next "Next" briefs it again.
+   */
+  protocolV2BriefedAt?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -231,6 +260,15 @@ export interface ChatTurn {
   /** Completion detection: hash of the last reply text seen, and since when it is unchanged. */
   poll?: { hash: string; since: number; length: number };
   reply?: string;
+  /**
+   * Coordinator turns (#32): the page the reply was read from, as the adapter
+   * needs it (address, and the last user message as ChatPage reports it: at
+   * most 500 whitespace-collapsed characters). Absent on turns replied before
+   * #32, whose replies are read by bounded extraction alone. `state` is the
+   * ChatGPT adapter's classification of the page when the reply was judged
+   * finished.
+   */
+  replyPage?: { url: string; lastUserText: string; state: AdapterState; evidence: string; manual?: string };
   error?: string;
   /** Why a `blocked` turn waits: sign-in/CAPTCHA/permission, a different conversation, or something else. */
   blockKind?: 'auth' | 'conversation' | 'other';
@@ -325,6 +363,12 @@ export interface LoopRound {
   poolWave?: LegacyPoolWave;
   /** Last master register reconciliation of this wave (#38), when a register is configured (unlinked loops). */
   reconciliation?: RegisterReconciliationRecord;
+  /**
+   * Unlinked loops (#35): this round's "Next" carried a nonce and asks for a
+   * `bia.assignments/v2` envelope. Absent on rounds stored before #35, which
+   * are read with the v1 protocol to the end (never re-asked or resent).
+   */
+  protocolV2?: { nonce: string };
 }
 
 /** An unlinked loop's wave in the pool model: roster snapshot of the derived registry, and the assignments it was dispatched with. */
@@ -447,6 +491,12 @@ export interface LoopAssignment {
   poolReceipt?: PoolReceipt;
   /** Linked projects: the v2 assignment, its conversation lease and its receipt. */
   v2?: LoopAssignmentV2;
+  /**
+   * Unlinked loops on protocol v2 (#35): the envelope assignment this
+   * assignment carries and the researcher's v2 delivery report. Absent on
+   * assignments dispatched under v1, whose v1 publication report is read.
+   */
+  envelope?: LoopEnvelopeAssignment;
   /** Drive checks made so far and when the next one is due. */
   verification: { attempts: number; lastAt?: number; nextAt?: number; lastMessage?: string; startedAt?: number };
   error?: string;
@@ -455,6 +505,13 @@ export interface LoopAssignment {
   researchDoneAt?: number;
   completedAt?: number;
   updatedAt: number;
+}
+
+export interface LoopEnvelopeAssignment {
+  assignmentId: string;
+  waveId: string;
+  evidenceIds: string[];
+  report?: DeliveryReportV2;
 }
 
 export interface LoopAssignmentV2 {

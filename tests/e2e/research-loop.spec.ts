@@ -7,6 +7,8 @@ import { expect, FIXTURE, test } from './fixtures';
 // chat site or Google account is touched.
 
 const COORD = `${FIXTURE}/mock-chat/chatgpt/c/coord-e2e-0001`;
+/** A "Next" in protocol v2 (#35): ends with the nonce line; the first one also carries the briefing. */
+const isNext = (text: string) => /(^|\n)Next\n\[bia nonce n-[a-z0-9]+\]$/.test(text.trim());
 
 interface MockState {
   log: { platform: string; id: string; text: string; at: number }[];
@@ -59,11 +61,11 @@ test.describe('research loop (real extension, mock chat sites and Drive)', () =>
     // Only the three configured conversations were ever used: no new chats.
     expect(s.convs.sort()).toEqual(['chatgpt/coord-e2e-0001', 'gemini/gem-e2e-0001', 'perplexity/pplx-e2e-0001']);
     const coord = s.log.filter((m) => m.platform === 'chatgpt');
-    expect(coord.map((m) => (m.text.trim() === 'Next' ? 'Next' : m.text.includes('research loop setup') ? 'setup' : 'other'))).toEqual(['setup', 'Next', 'Next', 'Next']);
+    expect(coord.map((m) => (isNext(m.text) ? 'Next' : m.text.includes('research loop setup') ? 'setup' : 'other'))).toEqual(['setup', 'Next', 'Next', 'Next']);
     for (const agent of ['perplexity', 'gemini']) {
       const prompts = s.log.filter((m) => m.platform === agent);
       expect(prompts).toHaveLength(2);
-      expect(prompts[0]!.text).toMatch(new RegExp(`^\\[Research task E2E-001 · round 1 · ${agent === 'gemini' ? 'Gemini' : 'Perplexity'}`));
+      expect(prompts[0]!.text).toMatch(new RegExp(`^\\[Research task E2E-001 · assignment E2E-001-A\\d · round 1 · ${agent === 'gemini' ? 'Gemini' : 'Perplexity'}`));
     }
     // The barrier: each "Next" after the first was sent only after both of the previous round's documents existed.
     for (const [i, next] of coord.slice(2).entries()) {
@@ -95,7 +97,7 @@ test.describe('research loop (real extension, mock chat sites and Drive)', () =>
     await expect(panel.getByTestId('loop-completion')).toContainText('Research successfully completed', { timeout: 60_000 });
     s = await mockState();
     const coord = s.log.filter((m) => m.platform === 'chatgpt');
-    expect(coord.map((m) => m.text.trim()).slice(1)).toEqual(['Next', 'Next']);
+    expect(coord.slice(1).map((m) => isNext(m.text))).toEqual([true, true]);
     const gemDoc = s.files.find((f) => f.name === 'E2E-001-Gemini-Research')!;
     expect(Date.parse(gemDoc.createdTime)).toBeLessThan(coord[2]!.at);
   });
