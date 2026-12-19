@@ -276,6 +276,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** timing fields on llama.cpp (0 → 4), plus the cache hit rate.
 - **Security:** none (a local server field).
 - **Size:** S.
+- **Result:** llama.cpp `timings` (parser from PERF-01) reach the call record for JSON and streamed answers: 4 of 4 timing fields per call (tokens in, prompt eval ms, tokens out, eval ms), plus cached tokens, without `estimated`. `cache_prompt: true` is sent only when the base URL is a local llama.cpp server (`detectLocalProvider` kind `llamacpp`); never to Ollama, LM Studio, other local servers or remote providers. In `bench:inference` ("llama.cpp timings and cache_prompt"), 5 decision-like requests to a modelled llama-server slot that reuses the prefix only when asked: cache hit rate 0 % → 79.7 %, modelled prompt evaluation 16.7 s → 3.4 s (qwen3:4b assumptions). Synthetic, Linux container, modelled latency; not measured on Apple Silicon or a live llama.cpp (recent llama-server builds enable `cache_prompt` by default, so the live gain may be smaller).
 
 ### PERF-23 — Before/after tooling and a live mode
 - **Goal:**

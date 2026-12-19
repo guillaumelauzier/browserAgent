@@ -147,6 +147,9 @@ export class OpenAICompatibleProvider implements ModelProvider {
       body.stream = true;
       body.stream_options = { include_usage: true };
     }
+    // PERF-22 (#174): ask llama-server to reuse the slot's KV prefix. Sent only to a llama.cpp server:
+    // other servers (Ollama, LM Studio, remote APIs) may reject a field they do not know.
+    if (detectLocalProvider(this.config.baseUrl)?.kind === 'llamacpp') body.cache_prompt = true;
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     const cred = this.credential();
     const decision = credentialFor(cred, url);

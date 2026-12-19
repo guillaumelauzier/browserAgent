@@ -55,6 +55,25 @@ connection: server and version, model, tool calling, reasoning and context.
 It re-checks every 30 s while shown, and **Check again** re-checks now. A check
 reads the server's own endpoints and never sends a prompt.
 
+### llama.cpp server (`llama-server`)
+
+- **Base URL.** `http://localhost:8080/v1` (any loopback host on port 8080 is
+  recognised as llama.cpp). Start it with `--jinja` so tool calls work.
+- **Prompt cache.** The extension sends `cache_prompt: true` with every chat
+  request to a llama.cpp server, so the server reuses the slot's KV cache for
+  the prompt prefix it has already read (the stable system prompt, tools and
+  page). The field goes to llama.cpp only: never to Ollama, LM Studio, another
+  local server or a remote provider (PERF-22, #174).
+- **Recommended server flag on the Mac.** `--cache-reuse 256` lets the server
+  reuse cached chunks even when a middle part of the prompt changed.
+  Documented, not certified: no live llama.cpp run has been recorded, and the
+  effect on the M3 Pro is unmeasured.
+- **Timings.** llama.cpp's `timings` (`prompt_n`, `prompt_ms`, `predicted_n`,
+  `predicted_ms`, `cache_n`) fill tokens in, prompt evaluation, tokens out,
+  generation time, tokens per second and cached tokens in the task diagnostics,
+  for JSON and streamed answers, without the "estimated" flag (see
+  [performance diagnostics](#performance-diagnostics-174)).
+
 ## 3. Before every task
 
 A task starts, or a paused task resumes, only when the local server can serve
