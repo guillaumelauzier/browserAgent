@@ -638,7 +638,12 @@ export interface AgentContext {
   delegation?: boolean;
   /** The task only reads pages: only read-only tools are offered (#144). */
   readOnly?: boolean;
+  /** What this act step needs, from its text (PERF-05, #174): only those tools plus the core and control tools are offered. Absent: every tool. */
+  toolNeeds?: ReadonlySet<ToolNeed>;
 }
+
+/** What an act step needs beyond the core tools (PERF-05, #174); see `stepNeeds` in tools/browserTools.ts. */
+export type ToolNeed = 'form' | 'choice' | 'navigate' | 'read' | 'tabs';
 
 export type AgentDecision =
   | { kind: 'action'; action: BrowserAction; reason?: string }

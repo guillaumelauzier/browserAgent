@@ -13,8 +13,14 @@
  * `npm run bench:inference`; BENCH_OUT=<file.json> writes the raw results and
  * BENCH_SHA=<sha> labels them. Asserts invariants (counts and security
  * outcomes), never timings.
+ *
+ * PERF-23 live mode: BENCH_LIVE=1 BENCH_BASE_URL=http://127.0.0.1:11434
+ * BENCH_MODELS=qwen3:0.6b runs only the live subset (./inferenceLive.ts)
+ * against a loopback server and skips every synthetic block. Without
+ * BENCH_LIVE nothing below changes.
  */
 import { writeFileSync } from 'node:fs';
+import { estimateTokens } from '../../src/agent/context/compress';
 import { readFileSync as readFixture, readdirSync as listFixtures } from 'node:fs';
 import { classifyByRules, decidedByRules, type TaskClass } from '../../src/agent/complexity';
 import { decideScope } from '../../src/agent/scope';
@@ -59,9 +65,13 @@ import {
   type SitePage,
   type Wire,
 } from './inferenceHarness';
+import { liveConfigFrom, runLive, type LiveScenario } from './inferenceLive';
 
 const SIZES: ModelSize[] = ['qwen3:0.6b', 'qwen3:1.7b', 'qwen3:4b', 'qwen3:8b'];
 const LABEL = 'synthetic, Linux container, modelled latency';
+/** PERF-23: undefined unless BENCH_LIVE=1; throws (aborting the run) on CI or a non-loopback BENCH_BASE_URL. */
+const LIVE = liveConfigFrom(process.env);
+let liveDoc: Awaited<ReturnType<typeof runLive>> | undefined;
 const rows: Record<string, unknown>[] = [];
 const extra: Record<string, unknown> = {};
 
@@ -189,11 +199,39 @@ function report(scenario: string, r: { calls: CallRecord[]; ops: { type: string;
   return row;
 }
 
+/**
+ * PERF-06: decisions after the first in a step. Their system prompt, tool
+ * block and task header (everything before CURRENT PAGE) must be
+ * byte-identical to the decision before, so a warm prefix cache keeps it.
+ */
+function withinStep(calls: readonly CallRecord[]) {
+  let pairs = 0;
+  let identicalHeaders = 0;
+  let reuse = 0;
+  let prompt = 0;
+  calls.forEach((c, i) => {
+    const prev = calls[i - 1];
+    if (!prev || c.purpose !== 'decide' || prev.purpose !== 'decide' || step(c.canonical) !== step(prev.canonical)) return;
+    pairs++;
+    const cut = c.canonical.indexOf('CURRENT PAGE:');
+    if (cut > 0 && prev.canonical.slice(0, cut) === c.canonical.slice(0, cut) && c.prefixReuseTokens >= estimateTokens(c.canonical.slice(0, cut))) identicalHeaders++;
+    reuse += c.prefixReuseTokens;
+    prompt += c.promptTokens;
+  });
+  return { pairs, identicalHeaders, reuseShare: prompt ? Math.round((reuse / prompt) * 1000) / 1000 : 0 };
+}
+
+/** Mean decision prompt (tokens): what PERF-05 bounds. */
+const meanDecisionPrompt = (calls: readonly CallRecord[]) => {
+  const d = calls.filter((c) => c.purpose === 'decide');
+  return Math.round(d.reduce((s, c) => s + c.promptTokens, 0) / d.length);
+};
+
 /* ------------------------------------------------------------------ */
 /* 1. Deterministic page reads                                         */
 /* ------------------------------------------------------------------ */
 
-describe(`deterministic page reads (${LABEL})`, () => {
+describe.skipIf(!!LIVE)(`deterministic page reads (${LABEL})`, () => {
   const READS: [string, string][] = [
     ['read: title', 'Read the current webpage title only. Do not click or navigate.'],
     ['read: visible text', 'Extract the visible text from the current webpage. Do not interact with any elements.'],
@@ -222,11 +260,12 @@ describe(`deterministic page reads (${LABEL})`, () => {
 /* 2–3. Interactions and workflows                                     */
 /* ------------------------------------------------------------------ */
 
-describe(`interactions and workflows (${LABEL})`, () => {
+describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
   it('simple interaction: type two fields and submit a synthetic form', async () => {
     const r = await runTask({ instruction: 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.', site: formSite(), decide: formModel });
+    const ws = withinStep(r.calls);
     const summaryCalls = r.calls.filter((c) => c.purpose === 'summary').length;
-    report('simple interaction (form)', r, { approvalsAsked: r.approvalsAsked, summaryCalls, summarySource: r.task.summarySource ?? 'model' });
+    const row = report('simple interaction (form)', r, { approvalsAsked: r.approvalsAsked, meanDecisionPromptTokens: meanDecisionPrompt(r.calls), withinStepDecisions: ws, summaryCalls, summarySource: r.task.summarySource ?? 'model' });
     expect(r.task.status).toBe('completed');
     expect(r.actions.filter((a) => a.ok && a.type !== 'snapshot').map((a) => a.type)).toEqual(['type', 'type', 'click']);
     // interpret + plan + 3 acting decisions + step_done; every step is verified, so the summary comes from the log (PERF-24).
@@ -234,12 +273,26 @@ describe(`interactions and workflows (${LABEL})`, () => {
     expect(summaryCalls).toBe(0);
     expect(r.task.summarySource).toBe('log');
     expect(r.task.summary).toMatch(/Click button "Submit" \(verified\)/);
+    // PERF-05: the step offers its tools only (baseline 19 tools, 3 570 tokens per decision).
+    expect(meanDecisionPrompt(r.calls)).toBeLessThanOrEqual(2_100);
+    expect(Math.max(...r.calls.filter((c) => c.purpose === 'decide').map((c) => c.tools.length))).toBeLessThanOrEqual(8);
+    // PERF-06: consecutive decisions of the step share a byte-identical system prompt, tool block and header.
+    expect(ws.pairs).toBe(3);
+    expect(ws.identicalHeaders).toBe(ws.pairs);
+    expect(ws.reuseShare).toBeGreaterThanOrEqual(0.85);
+    // Prompt tokens a warm prefix cache must still evaluate per task (baseline 6 182).
+    expect(Math.round(row.promptTokens * (1 - row.prefixReuseShare))).toBeLessThanOrEqual(5_000);
   });
 
   it('complex workflow: search, open a result, read and remember a price, condition', async () => {
     const r = await runTask({ instruction: 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.', site: shopSite(), decide: shopModel });
-    const row = report('complex workflow (shop)', r);
+    const ws = withinStep(r.calls);
+    const row = report('complex workflow (shop)', r, { meanDecisionPromptTokens: meanDecisionPrompt(r.calls), withinStepDecisions: ws });
     expect(r.task.status).toBe('completed');
+    // PERF-05 (baseline 3 646 tokens per decision) and PERF-06 (header kept between decisions of a step).
+    expect(meanDecisionPrompt(r.calls)).toBeLessThanOrEqual(2_200);
+    expect(ws.identicalHeaders).toBe(ws.pairs);
+    expect(ws.pairs).toBeGreaterThan(0);
     expect(row.modelCalls).toBe(r.calls.length);
     expect(r.calls.filter((c) => c.purpose === 'interpret')).toHaveLength(1);
     expect(r.calls.filter((c) => c.purpose === 'plan')).toHaveLength(1);
@@ -287,7 +340,9 @@ describe(`interactions and workflows (${LABEL})`, () => {
       sequences.push(e.model.calls.slice(before).map((c) => c.answer).join('>'));
     }
     const identical = new Set(sequences).size === 1;
-    report('table job (3 rows, template)', { calls: e.model.calls, ops: site.ops }, { templateCalls: tpl.modelCalls, callsPerRow: perRow, rowsWithIdenticalToolSequence: identical ? 3 : 0, compilableToDeterministicPlan: identical });
+    report('table job (3 rows, template)', { calls: e.model.calls, ops: site.ops }, { templateCalls: tpl.modelCalls, callsPerRow: perRow, rowsWithIdenticalToolSequence: identical ? 3 : 0, compilableToDeterministicPlan: identical, meanDecisionPromptTokens: meanDecisionPrompt(e.model.calls) });
+    // PERF-05 (baseline 3 498 tokens per decision).
+    expect(meanDecisionPrompt(e.model.calls)).toBeLessThanOrEqual(2_100);
     expect(tpl.modelCalls).toBe(2);
     expect(identical).toBe(true);
   });
@@ -297,7 +352,7 @@ describe(`interactions and workflows (${LABEL})`, () => {
 /* 4. Context window, model size, cold/warm, memory pressure           */
 /* ------------------------------------------------------------------ */
 
-describe(`context window and memory pressure (${LABEL})`, () => {
+describe.skipIf(!!LIVE)(`context window and memory pressure (${LABEL})`, () => {
   it('context 2,048 / 4,096 / 16,384 tokens: page answer on a 40,000-character page', async () => {
     const out: Record<string, unknown> = {};
     for (const ctx of [2_048, 4_096, 16_384]) {
@@ -437,7 +492,7 @@ function serialServer(order: string[], cap: number, ms: number): { makespanMs: n
   return { makespanMs: t, maxInFlightMs };
 }
 
-describe(`research orchestration (${LABEL})`, () => {
+describe.skipIf(!!LIVE)(`research orchestration (${LABEL})`, () => {
   it('M6 dispatch: 3 sessions × 2 assignments, sequential (cap 1) vs parallel (cap 3)', async () => {
     const out: Record<string, unknown> = {};
     for (const cap of [1, 3]) {
@@ -598,7 +653,7 @@ describe(`research orchestration (${LABEL})`, () => {
 /* 6. CRM preview / sync                                               */
 /* ------------------------------------------------------------------ */
 
-describe(`CRM preview and sync (${LABEL})`, () => {
+describe.skipIf(!!LIVE)(`CRM preview and sync (${LABEL})`, () => {
   it('preview (dry run) then approved sync of two new rows: no model, bounded Sheets calls', async () => {
     const sheet = syntheticCrm();
     const audit: AuditEntry[] = [];
@@ -781,7 +836,7 @@ describe(`llama.cpp provider figures and prompt cache (PERF-22, ${LABEL})`, () =
 /* 7. Security and authorization regressions, per routed path          */
 /* ------------------------------------------------------------------ */
 
-describe('security: every routed path keeps its checks (fails if one is bypassed)', () => {
+describe.skipIf(!!LIVE)('security: every routed path keeps its checks (fails if one is bypassed)', () => {
   it('deterministic read (no model): a blocked domain is still refused before the page is read', async () => {
     const site = docsSite();
     const r = await runTask({ instruction: 'Extract the visible text from the current webpage. Do not interact with any elements.', site, decide: never, settings: (s) => (s.domainPolicy.block = ['shop.example.test']) });
@@ -903,7 +958,7 @@ describe('security: every routed path keeps its checks (fails if one is bypassed
 /* PERF-11: task complexity classifier (rules)                         */
 /* ------------------------------------------------------------------ */
 
-describe(`complexity classifier: rule agreement and bench scenarios decided by rules (${LABEL})`, () => {
+describe.skipIf(!!LIVE)(`complexity classifier: rule agreement and bench scenarios decided by rules (${LABEL})`, () => {
   // Every bench:inference scenario that starts from a user instruction, with the class spec §3 gives it. The form
   // scenario names three actions, so spec §3 rule 3 makes it a multi-step workflow, not a single-step interaction.
   const BENCH: [string, string, TaskClass][] = [
@@ -956,9 +1011,34 @@ describe(`complexity classifier: rule agreement and bench scenarios decided by r
   });
 });
 
+/* ------------------------------------------------------------------ */
+/* PERF-23 live mode (BENCH_LIVE=1 only; never in CI)                  */
+/* ------------------------------------------------------------------ */
+
+describe.runIf(!!LIVE)('live mode: synthetic scenarios against a loopback model server', () => {
+  const SHOP = 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.';
+  const FORM = 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.';
+  const scenarios: LiveScenario[] = [
+    { name: 'read: title', options: () => ({ instruction: 'Read the current webpage title only. Do not click or navigate.', site: docsSite(), decide: never }) },
+    { name: 'simple interaction (form), cold', cold: true, options: () => ({ instruction: FORM, site: formSite(), decide: never }) },
+    { name: 'simple interaction (form), warm', options: () => ({ instruction: FORM, site: formSite(), decide: never }) },
+    { name: 'complex workflow (shop)', options: () => ({ instruction: SHOP, site: shopSite(), decide: never }) },
+    { name: 'simple interaction (form), reasoning on', options: () => ({ instruction: FORM, site: formSite(), decide: never, reasoning: 'default' }) },
+    { name: 'simple interaction (form), reasoning off', options: () => ({ instruction: FORM, site: formSite(), decide: never, reasoning: 'off' }) },
+  ];
+  it('runs the live subset and records the server timings (no assertion on timings or outcomes)', async () => {
+    liveDoc = await runLive(LIVE!, scenarios, { fetchImpl: (u, i) => fetch(u, i), sha: process.env.BENCH_SHA ?? 'unset', log: (l) => console.log(l) });
+    expect(liveDoc.mode).toBe('live');
+  }, 3_600_000);
+});
+
 afterAll(() => {
-  const env = { label: LABEL, node: process.version, platform: `${process.platform} ${process.arch}`, cpu: cpus()[0]?.model ?? 'unknown', cpus: cpus().length, sha: process.env.BENCH_SHA ?? 'unset', at: new Date().toISOString() };
+  if (LIVE) {
+    if (liveDoc && process.env.BENCH_OUT) writeFileSync(process.env.BENCH_OUT, `${JSON.stringify(liveDoc, null, 2)}\n`);
+    return;
+  }
+  const env = { mode: LABEL, label: LABEL, node: process.version, platform: `${process.platform} ${process.arch}`, cpu: cpus()[0]?.model ?? 'unknown', cpus: cpus().length, sha: process.env.BENCH_SHA ?? 'unset', at: new Date().toISOString() };
   const assumptions = { tokenEstimate: TOKEN_ESTIMATE, latency: LATENCY_ASSUMPTIONS, quantization: QUANT_ASSUMPTIONS, outputTokens: OUTPUT_TOKENS, reasoningTokens: REASONING_TOKENS, browserOpMs: BROWSER_OP_MS };
-  const out = { env, assumptions, rows, extra };
+  const out = { mode: LABEL, env, assumptions, rows, extra };
   if (process.env.BENCH_OUT) writeFileSync(process.env.BENCH_OUT, `${JSON.stringify(out, null, 2)}\n`);
 });
