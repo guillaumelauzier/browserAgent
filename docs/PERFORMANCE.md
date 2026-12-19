@@ -14,6 +14,7 @@ Status: the budgets below are the ones **already in the code** (with their sourc
 | | Tabs a task may have open | 5 | yes | `checkTabAccess` |
 | | Running minutes per task | 30 | yes | `checkRunBudget` |
 | M6 research dispatch | Simultaneous API requests (all sessions) | 3 | constructor option (`SessionGate.maxConcurrent`) | `src/research/adapters/SessionGate.ts` |
+| | Simultaneous API requests to one local origin (localhost, 127.0.0.1, ::1, `*.localhost`, `*.local`; PERF-14) | 1, as Ollama's `OLLAMA_NUM_PARALLEL` default; never above the overall cap. Remote origins: the overall cap only | constructor option (`SessionGate.localMaxConcurrent`) | same (`AssignmentDispatcher` passes the session's API base URL) |
 | | Requests per session at once | 1 (serialised) | no | same |
 | | Minimum gap between requests to one session | 1 000 ms | constructor option (`minIntervalMs`) | same |
 | | Sessions | 20 | no | `SessionRegistry.MAX_SESSIONS` |

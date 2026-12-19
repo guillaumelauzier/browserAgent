@@ -24,8 +24,9 @@ const WRITE_WORDS =
 /** "check" is a write only for a checkbox ("check the box", "check the terms option"). */
 const CHECK_A_BOX = /\bcheck\s+(?:the\s+|this\s+|that\s+|all\s+)?(?:[\w-]+\s+){0,2}(box|boxes|checkbox(es)?|option|options|item|items)\b/i;
 /** "log" is a write in "log in/out" (above), not in "the chat log". */
+// A question mark ends a question even when a removed prohibition leaves text after it ("Is there X? Do not click anything.").
 const READ_WORDS =
-  /\b(inspect|read|list|show|extract|get|what|what's|which|who|when|where|how|tell|summari[sz]e|describe|analy[sz]e|review|find|identify|report|give|display|count|check|look|see|headings?|links?|title|url|address|meta(data)?|text|tabs?|outline|structure|overview|name)\b|\?\s*$/i;
+  /\b(inspect|read|list|show|extract|get|what|what's|which|who|when|where|how|tell|summari[sz]e|describe|analy[sz]e|review|find|identify|report|give|display|count|check|look|see|headings?|links?|title|url|address|meta(data)?|text|tabs?|outline|structure|overview|name)\b|\?(?=[\s.!]*$|\s)/i;
 const URL_OR_DOMAIN = /https?:\/\/|\bwww\.|\b[a-z0-9-]+\.(com|org|net|io|ai|dev|app|co|edu|gov|fr|de|uk|ca|info|biz|me|tv|us)\b/i;
 /**
  * The page the user is on: "this page", "this ChatGPT conversation", "the current tab", "the page", "here". "The"

@@ -8,7 +8,11 @@ import type { ChatInspection } from '../src/shared/types/messages';
 
 export const MARKER = 'bia-0123456789ab';
 
-/** An idle, signed-in conversation page with one exchange and an empty composer. */
+/**
+ * An idle, signed-in conversation page with one exchange and an empty composer.
+ * Quiet for 2 s, the least quiet a finished reply needs. Completion still takes
+ * the full `quietMs` window, which #174 starts at the page's last change.
+ */
 export function inspection(url: string, over: Partial<ChatInspection> = {}): ChatInspection {
   return {
     url,
@@ -21,7 +25,7 @@ export function inspection(url: string, over: Partial<ChatInspection> = {}): Cha
     lastUserText: 'earlier question',
     markers: [],
     lastAssistantText: 'earlier answer',
-    quietMs: 10_000,
+    quietMs: 2_000,
     ...over,
   };
 }
