@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useBackground } from '../hooks/useBackground';
 import { Badge, Button, Card, Empty } from '../components/primitives';
+import { ControlCentre } from '../components/loop/ControlCentre';
 import { LoopConfigForm } from '../components/loop/LoopConfigForm';
 import { LoopDashboard } from '../components/loop/LoopDashboard';
 import { ProjectRegistryEditor } from '../components/loop/ProjectRegistryEditor';
@@ -25,6 +26,15 @@ export function LoopPage() {
   return (
     <div className="page">
       {current?.tabOpenWarning && <div className="banner-danger small" role="alert">{current.tabOpenWarning}</div>}
+      {mode === 'view' && loops.length > 0 && (
+        <ControlCentre
+          selectedId={selected}
+          onOpen={(id) => {
+            setMode('view');
+            setSelected(id);
+          }}
+        />
+      )}
       {mode === 'wizard' ? (
         <SetupWizard
           onClose={() => {

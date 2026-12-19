@@ -517,6 +517,39 @@ continuation until the mode is set. *Emergency stop* (`loopEmergencyStop`)
 stops every unfinished loop. Nothing more is sent; work already running on
 the platforms continues there.
 
+### Control centre and owner alerts (workstream H, `overview.ts`, `ownerAlerts.ts`, `ControlCentre.tsx`)
+
+Status: fixture-certified, live NOT executed.
+
+`deriveOverview` (pure, in `src/research/loop/overview.ts`) builds one row per
+loop: status, phase, current wave or round, coordinator generation and
+rollover state, per-researcher status (`idle`, `assigned`, `writing`,
+`replied`, `verified`, `blocked`, with cooldown and lease), delivery and
+register gate state, blocker reason, pending approvals (generic
+`{ kind, label }`) and blocked or failed sessions. Linked loops list the
+pool researchers of the current wave's frozen roster (else the pool's enabled
+researchers); two-agent loops list their enabled agents. `deriveOps` uses the
+same function, so `OpsView.researchers` is filled for both kinds of loop.
+
+The read-only `loopOverview` route (optionally `{ projectId }`) adds pool
+names, live conversation leases (`LeaseStore.live`) and the shared scheduler's
+cooldowns and blocked researchers (`SchedulerStateStore.load`); a failed live
+read falls back to the durable records. It never returns a conversation URL,
+a conversation key, a Drive or Sheets ID or prompt text; untrusted error text
+is bounded and its links replaced. `loopPauseAll` pauses every running loop
+(resumable). The control centre sits at the top of the Loop page with
+per-row Open, Pause and Resume (through `loopCommand` with `expectedStatus`),
+**Pause all** and **Emergency stop: all loops** (`loopEmergencyStop`).
+
+Owner alerts (`notifications` permission, owner decision 2026-12-19): the
+background observes every saved loop and raises a generic desktop alert when a
+loop enters *needs owner*, *approval waiting*, *rollover approval* or
+*research complete*, and after an emergency stop. One alert per loop and kind
+every five minutes; states present at worker start are primed, not alerted.
+The project name is included only with the local per-project opt-in
+(`loopSetAlertPrefs`, `chrome.storage.local`, off by default). The badge is
+unchanged.
+
 ### Session tabs (#66, `SessionTabPlan.ts`, `sessionTabs.ts`, `SessionTabsPanel.tsx`)
 
 *Session tabs* opens each configured conversation in its own browser tab.
