@@ -1,0 +1,20 @@
+{
+  "description": "Synthetic instructions (#174, PERF-11): one imperative on one named control or URL (spec §3 rule 2), with the native route of spec §4 when one exists.",
+  "cases": [
+    {"id": "sim-01", "instruction": "Click the Save button.", "expected": {"complexity": "simple", "taskClass": "simple_interaction", "routeKind": "click_named"}},
+    {"id": "sim-02", "instruction": "Click the link named Synthetic link 3 on this page.", "expected": {"complexity": "simple", "taskClass": "simple_interaction", "routeKind": "click_named"}},
+    {"id": "sim-03", "instruction": "Press Submit", "expected": {"complexity": "simple", "taskClass": "simple_interaction", "routeKind": "click_named"}},
+    {"id": "sim-04", "instruction": "Please click on the Contact link.", "expected": {"complexity": "simple", "taskClass": "simple_interaction", "routeKind": "click_named"}},
+    {"id": "sim-05", "instruction": "Type \"Synthetic Person\" into the Name field.", "expected": {"complexity": "simple", "taskClass": "simple_interaction", "routeKind": "type_named"}},
+    {"id": "sim-06", "instruction": "Enter \"synthetic.person@example.test\" in Email", "expected": {"complexity": "simple", "taskClass": "simple_interaction", "routeKind": "type_named"}},
+    {"id": "sim-07", "instruction": "Fill the Query field with \"synthetic widget\"", "expected": {"complexity": "simple", "taskClass": "simple_interaction", "routeKind": "type_named"}},
+    {"id": "sim-08", "instruction": "Open https://docs.example.test/getting-started", "expected": {"complexity": "simple", "taskClass": "simple_interaction", "routeKind": "navigate"}},
+    {"id": "sim-10", "instruction": "Scroll down", "expected": {"complexity": "simple", "taskClass": "simple_interaction", "routeKind": "scroll"}},
+    {"id": "sim-11", "instruction": "Scroll to the bottom of this page.", "expected": {"complexity": "simple", "taskClass": "simple_interaction", "routeKind": "scroll"}},
+    {"id": "sim-12", "instruction": "Check the I agree checkbox", "expected": {"complexity": "simple", "taskClass": "simple_interaction"}},
+    {"id": "sim-13", "instruction": "Go back", "expected": {"complexity": "simple", "taskClass": "simple_interaction"}},
+    {"id": "sim-14", "instruction": "Open the Settings menu", "expected": {"complexity": "simple", "taskClass": "simple_interaction"}},
+    {"id": "sim-15", "instruction": "Click the Save and Close button", "expected": {"complexity": "simple", "taskClass": "simple_interaction", "routeKind": "click_named"}},
+    {"id": "sim-16", "instruction": "Click the Add to basket button", "expected": {"complexity": "simple", "taskClass": "simple_interaction", "routeKind": "click_named"}}
+  ]
+}
