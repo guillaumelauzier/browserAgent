@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { bundledNotices, checkComponents, classifyLicense, inventory, nameFromPath, packageLicense, purl, summarize, thirdPartyNotices, toCycloneDX } from '../../scripts/sbom.mjs';
+import { bundledNotices, checkComponents, embeddedNotices, EMBEDDED_NOTICES_REQUIRED, classifyLicense, inventory, nameFromPath, packageLicense, purl, summarize, thirdPartyNotices, toCycloneDX } from '../../scripts/sbom.mjs';
 
 const SRI = `sha512-${Buffer.alloc(64, 1).toString('base64')}`;
 const reg = (n: string, v: string) => `https://registry.npmjs.org/${n}/-/${n.split('/').pop()}-${v}.tgz`;
@@ -191,3 +191,51 @@ describe('bundled notices (build-time THIRD_PARTY_NOTICES.txt)', () => {
     expect(JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'package.json'), 'utf8')).dependencies).toBeDefined();
   });
 });
+
+describe('notices of components compiled into a bundled WASM core (#3)', () => {
+  /** A synthetic project bundling a package that must list its embedded components. */
+  function wasmProject(): string {
+    const root = mkdtempSync(join(tmpdir(), 'bia-embedded-'));
+    const name = EMBEDDED_NOTICES_REQUIRED[0]!;
+    writeFileSync(join(root, 'package-lock.json'), JSON.stringify({ lockfileVersion: 3, packages: { '': { name: 'example-app', version: '1.0.0', dependencies: { [name]: '9.9.9' } }, [`node_modules/${name}`]: { version: '9.9.9', resolved: reg(name, '9.9.9'), integrity: SRI, license: 'Apache-2.0' } } }));
+    mkdirSync(join(root, 'node_modules', name), { recursive: true });
+    writeFileSync(join(root, 'node_modules', name, 'package.json'), JSON.stringify({ name, version: '9.9.9', license: 'Apache-2.0' }));
+    writeFileSync(join(root, 'node_modules', name, 'LICENSE'), 'Apache License 2.0 (synthetic)');
+    return root;
+  }
+  const listDir = (root: string) => join(root, 'scripts/license-texts/embedded', `${EMBEDDED_NOTICES_REQUIRED[0]}@9.9.9`);
+
+  it('fails while the bundled core has no reviewed list of embedded components, or a listed text is missing', () => {
+    const root = wasmProject();
+    try {
+      expect(bundledNotices(root).missing).toEqual([expect.stringMatching(/embedded components \(no reviewed list/)]);
+      mkdirSync(listDir(root), { recursive: true });
+      writeFileSync(join(listDir(root), 'components.json'), JSON.stringify({ components: [{ name: 'Example zlib', version: '1.0', license: 'Zlib', source: 'example.test', file: 'zlib.txt' }, { name: 'Example png', version: '1.0', license: 'libpng-2.0', source: 'example.test', file: 'png.txt' }] }));
+      writeFileSync(join(listDir(root), 'zlib.txt'), 'Synthetic zlib notice');
+      expect(bundledNotices(root).missing).toEqual([expect.stringMatching(/Example png: license text png\.txt missing/)]);
+      writeFileSync(join(listDir(root), 'png.txt'), 'Synthetic png notice');
+      const n = bundledNotices(root);
+      expect(n.missing).toEqual([]);
+      expect(n.text).toContain('Components compiled into');
+      expect(n.text).toContain('Synthetic png notice');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('the real tesseract.js-core lists every library its WASM build links, each with its license text in the notices', () => {
+    const root = join(import.meta.dirname, '..', '..');
+    const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8')) as { packages: Record<string, { version?: string }> };
+    const version = lock.packages['node_modules/tesseract.js-core']!.version!;
+    const e = embeddedNotices(root, 'tesseract.js-core', version);
+    expect(e.problems).toEqual([]);
+    // From tesseract.js-core's .gitmodules / build.sh at its release tag, plus the Emscripten runtime and system libraries.
+    for (const lib of ['Tesseract OCR', 'Leptonica', 'libpng', 'zlib', 'libjpeg', 'libtiff', 'libwebp', 'giflib', 'OpenLibm', 'Emscripten runtime', 'musl libc', 'libc++', 'libc++abi', 'compiler-rt']) {
+      expect(e.components.some((c) => c.startsWith(lib)), lib).toBe(true);
+    }
+    const n = bundledNotices(root);
+    expect(n.missing).toEqual([]);
+    for (const needle of [`Components compiled into tesseract.js-core@${version}`, 'Leptonica', 'Independent JPEG Group', 'Sam Leffler', 'Jean-loup Gailly', 'Eric S. Raymond', 'LLVM Exceptions']) expect(n.text).toContain(needle);
+  });
+});
+
