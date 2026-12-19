@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { originPermissionPattern, isRestrictedUrl, originOf } from '../../shared/util/url';
+import { isRestrictedUrl, originOf } from '../../shared/util/url';
+import { hostPermissions } from '../../security/permissions/HostPermissionManager';
 
 export interface ActiveTabState {
   tab: chrome.tabs.Tab | null;
@@ -25,8 +26,7 @@ export function useActiveTab(): ActiveTabState {
       const [t] = await chrome.tabs.query({ active: true, windowId: win.id });
       if (cancelled) return;
       setTab(t ?? null);
-      const pattern = t?.url ? originPermissionPattern(t.url) : null;
-      setHasAccess(pattern ? await chrome.permissions.contains({ origins: [pattern] }) : false);
+      setHasAccess(t?.url ? await hostPermissions().has(t.url) : false);
     })().catch(() => undefined);
     return () => {
       cancelled = true;
@@ -53,12 +53,11 @@ export function useActiveTab(): ActiveTabState {
 
   const requestAccess = useCallback(
     async (scope: 'site' | 'all') => {
-      const pattern = tab?.url ? originPermissionPattern(tab.url) : null;
       // <all_urls> (not just http/https patterns) is what captureVisibleTab requires for screenshots.
-      const origins = scope === 'all' ? ['<all_urls>'] : pattern ? [pattern] : [];
-      if (!origins.length) return false;
-      // Must run synchronously inside the click handler's user gesture.
-      const granted = await chrome.permissions.request({ origins });
+      // Both calls reach chrome.permissions synchronously, inside the click handler's user gesture.
+      const url = tab?.url;
+      if (scope === 'site' && !url) return false;
+      const granted = await (scope === 'all' || !url ? hostPermissions().requestAllSites() : hostPermissions().request(url));
       refresh();
       return granted;
     },
