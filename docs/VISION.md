@@ -40,7 +40,10 @@ context, selector and orchestrator.
 when all of these hold:
 
 * the user turned on **Settings → Privacy → Send screenshots to the model
-  provider** (`privacy.allowExternalModelScreenshots`, off by default);
+  provider** (`privacy.allowExternalModelScreenshots`, off by default), and
+  that consent was recorded for the configured provider's origin
+  (`privacy.screenshotConsentOrigin`, #15). A pre-#15 `true` or consent for
+  another provider does not count;
 * the model is marked **Model accepts images** (`supportsVision`);
 * the step has used fewer than 3 looks.
 
@@ -136,9 +139,16 @@ refs whenever the target is marked.
   fields and cross-origin frames are the user's to operate, and the model
   is told so.
 
-It then converts the point to CSS pixels of the view the screenshot showed
-and builds a `clickAt` action. The action carries that view: document id,
-scroll position and viewport size.
+It then converts the point to CSS pixels of the view the screenshot showed.
+Since #3 the point also goes through the DOM-first resolver
+(`resolveVisualTarget`, see [VISION-CONTRACTS.md](VISION-CONTRACTS.md)),
+checked against a snapshot taken now. It requires origin-bound screenshot
+consent, the same document, scroll and size as the screenshot, and a
+screenshot under 15 s old. A point on a sensitive field or unread frame is
+refused, and so is a point that contradicts an element named like its
+description. An element under the point is clicked by ref, as an ordinary
+click. Otherwise it builds a `clickAt` action that carries the view: document
+id, scroll position and viewport size.
 
 **The pipeline**, the same `BrowserController` path as every action:
 

@@ -15,12 +15,15 @@ import { importReviewQueue, queueCounts, recordOutcome, reopenItem, skipItem, st
 import { describeSchemaProblem, lastColumn, resolveSchema, validateSchema, type CrmSchema } from './schema';
 import type { CrmConfig, CrmState, CrmStore } from './store';
 import { CrmSyncEngine, type ContactProposal, type CrmAuditEvent, type SyncJob } from './sync';
-import type { CrmSheetRef, CrmSheetsTransport } from './transport';
+import type { CrmSheetRef, CrmSheetsTransport, CrmWorkbook } from './transport';
+import { createWorksheet, reconcileWorksheet, type WorksheetDeps, type WorksheetIntent } from './worksheet';
 import { CONTACT_FIELDS, REVIEW_OUTCOMES, type CrmColumnKey, type ReviewOutcome, type ReviewStatus } from './types';
 
 export interface CrmServiceDeps {
   store: CrmStore;
   transport: (ref: CrmSheetRef) => CrmSheetsTransport;
+  /** Spreadsheet-level access for creating a worksheet. */
+  workbook?: (spreadsheetId: string) => CrmWorkbook;
   now?: () => number;
   newId: () => string;
   audit?: (entry: AuditEntry) => Promise<void>;
@@ -201,7 +204,12 @@ export class CrmService {
         if (seg.tags.length) values.icpTags = seg.tags.join(', ');
         if (seg.tags.length || seg.unknown.length) values.icpRationale = seg.rationale;
       }
-      out.push({ contactId: item.id, keys: identityKeys(item.crmId, item.profileUrl), ...(item.outcome && { outcome: item.outcome }), values });
+      const newRow: Partial<Record<CrmColumnKey, string>> = {
+        ...(item.crmId && { crmId: item.crmId }),
+        ...(item.profileUrl && { profileUrl: item.profileUrl }),
+        ...(item.displayName && { name: item.displayName }),
+      };
+      out.push({ contactId: item.id, keys: identityKeys(item.crmId, item.profileUrl), ...(item.outcome && { outcome: item.outcome }), values, newRow });
     }
     return out;
   }
@@ -215,9 +223,67 @@ export class CrmService {
     return this.engine(s, t).preview(s.config.schema, this.proposals(s));
   }
 
-  async approve(jobId: string, approvals: FieldApproval[], formatting: boolean): Promise<SyncJob> {
+  /** `append`: contacts whose new row the owner approved (rows not yet in the sheet). */
+  async approve(jobId: string, approvals: FieldApproval[], formatting: boolean, append: string[] = []): Promise<SyncJob> {
     const { s, t } = await this.transport();
-    return this.engine(s, t).approve(jobId, approvals, { formatting });
+    return this.engine(s, t).approve(jobId, approvals, { formatting, append });
+  }
+
+  /**
+   * Creates a new worksheet with the mapped header row in the chosen
+   * spreadsheet (the configured one by default), verifies it and makes it
+   * the CRM worksheet. An earlier uncertain request is checked first, so a
+   * retry never creates a second worksheet. A taken name is refused.
+   */
+  async createWorksheet(input: { title: string; spreadsheetId?: string; spreadsheetTitle?: string }): Promise<CrmView> {
+    if (!this.d.workbook) throw new AgentError('INVALID_STATE', 'Creating worksheets is not available.', false);
+    const s = await this.state();
+    const spreadsheetId = input.spreadsheetId ?? s.config.sheet?.spreadsheetId;
+    if (!spreadsheetId) throw new AgentError('INVALID_STATE', 'Open the CRM spreadsheet first.', false);
+    const spreadsheetTitle = input.spreadsheetTitle ?? (s.config.sheet?.spreadsheetId === spreadsheetId ? s.config.sheet.spreadsheetTitle : undefined);
+    let touched: WorksheetIntent | undefined;
+    const deps: WorksheetDeps = {
+      workbook: this.d.workbook(spreadsheetId),
+      transport: this.d.transport,
+      now: this.now,
+      newId: this.d.newId,
+      save: async (intent) => {
+        touched = intent;
+        await this.saveSheetIntent(intent);
+      },
+    };
+    const schema = s.config.schema;
+    let done: WorksheetIntent | undefined;
+    for (const open of s.sheetIntents.filter((i) => i.spreadsheetId === spreadsheetId && (i.status === 'pending' || i.status === 'uncertain'))) {
+      const r = await reconcileWorksheet(structuredClone(open), deps, schema);
+      await this.worksheetAudit(r);
+      if (r.status === 'verified' && !done) done = r;
+    }
+    if (!done) {
+      touched = undefined;
+      try {
+        done = await createWorksheet({ spreadsheetId, title: input.title, schema }, deps);
+      } finally {
+        const t = touched as WorksheetIntent | undefined;
+        if (t) await this.worksheetAudit(t);
+      }
+    }
+    const ref = { spreadsheetId, sheetId: done.sheetId, sheetTitle: done.title, ...(spreadsheetTitle && { spreadsheetTitle }) };
+    await this.d.store.update((st) => {
+      st.config.sheet = ref;
+    });
+    return this.view();
+  }
+
+  private async saveSheetIntent(intent: WorksheetIntent): Promise<void> {
+    await this.d.store.update((st) => {
+      st.sheetIntents = [structuredClone(intent), ...st.sheetIntents.filter((i) => i.id !== intent.id)].slice(0, 10);
+    });
+  }
+
+  private async worksheetAudit(i: WorksheetIntent): Promise<void> {
+    const outcome: CrmAuditEvent['outcome'] = i.status === 'verified' ? 'verified' : i.status === 'uncertain' || i.status === 'pending' ? 'uncertain' : 'failed';
+    await this.audit({ kind: 'worksheet', rows: 1, cells: i.headers.length, outcome, ...(i.failure && { failure: i.failure }) });
   }
 
   async run(jobId: string): Promise<SyncJob> {

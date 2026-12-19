@@ -91,6 +91,31 @@ test.describe('Visual intelligence (real extension, real capture, mock vision mo
     expect(pixels.gearBg![2]).toBeLessThan(150);
   });
 
+  test('screenshot consent is bound to the provider origin it was given for (#15)', async ({ send, openFixture }) => {
+    // Consent recorded by the background for the provider at 127.0.0.1…
+    await send({ type: 'updateProvider', patch: { baseUrl: `${FIXTURE}/v1`, model: 'mock-model', apiKey: 'test-key-0000', supportsVision: true } });
+    await send({ type: 'updateSettings', patch: { privacy: { allowExternalModelText: true, allowExternalModelScreenshots: true }, executionMode: 'autonomous' } });
+    // …then the provider moves to another origin (the same mock server, reached as localhost).
+    await send({ type: 'updateProvider', patch: { baseUrl: 'http://localhost:4173/v1', apiKey: 'test-key-0000' } });
+    const { page, tabId } = await openFixture('/icons.html');
+    await page.bringToFront();
+
+    const started = await send<TaskRecord>({ type: 'startTask', instruction: 'VISION: open the settings (the gear icon)', tabId });
+    const id = started.ok ? started.data.id : '';
+    await expect
+      .poll(async () => {
+        const r = await send<TaskRecord>({ type: 'getTask', id });
+        return r.ok ? r.data.status : 'error';
+      }, { timeout: 30_000 })
+      .toBe('awaiting_user');
+    const task = await send<TaskRecord>({ type: 'getTask', id });
+    const log = task.ok ? task.data.log.map((e) => e.text).join('\n') : '';
+    // look_at_page was never offered, so no screenshot was taken or sent, and nothing was clicked.
+    expect(log).toContain('look_at_page not offered');
+    expect(log).not.toContain('Screenshot of the visible page sent');
+    await expect(page.locator('#status')).toHaveText('');
+  });
+
   test('the agent clicks a point on a canvas: approved with a preview, verified from the pixels', async ({ send, openFixture, panel }) => {
     await send({ type: 'updateProvider', patch: { baseUrl: `${FIXTURE}/v1`, model: 'mock-model', apiKey: 'test-key-0000', supportsVision: true } });
     // Autonomous mode: the point click still asks, because every point click does.

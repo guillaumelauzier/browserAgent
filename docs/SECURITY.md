@@ -23,8 +23,9 @@
 | `sidePanel` | UI | none |
 | `storage` | settings | none |
 | `scripting` | inject the content script into granted origins | none on its own |
-| `activeTab` | operate the current tab after the user clicks the action, without a host grant | none |
+| `activeTab` | operate the current tab after the user clicks the action, without a host grant. No API names it; the grant is implicit on the action click. Under review before removal: see [Chrome Web Store readiness](CHROME-WEB-STORE.md#activetab-review) | none |
 | `tabs` | read tab URL/title for navigation verification and the tab list | "Read your browsing history" |
+| `alarms` | wake the service worker once a minute to advance a research loop the user started (`chrome.alarms` in `extension/background/index.ts`) | none |
 | `optional_host_permissions: <all_urls>` | requested at runtime from a user gesture in the panel: one origin (`https://example.com/*`) at a time, or all sites (`<all_urls>`, which screenshots need) | shown when requested |
 
 | `optional_permissions: identity` | Google sign-in; requested when the user clicks "Connect Google" | shown when requested |
@@ -345,16 +346,16 @@ issues for security bugs. For suspected incidents follow
 
 ## Threat model and residual risk register
 
-Threat-by-threat controls and their deterministic regression oracles (test file and assertion) for page/model injection, approvals, credential origin and audit output: [THREAT-MODEL.md](THREAT-MODEL.md) (#13).
+Threat-by-threat controls and their deterministic regression oracles (test file and assertion) for page/model injection, approvals, credential origin, audit and side-panel output, screenshot transfer (#15) and project memory (#10): [THREAT-MODEL.md](THREAT-MODEL.md) (#13).
 
 Assets: user credentials, browser sessions, page contents, screenshots, research artifacts, spreadsheet data, task state, approvals and audit evidence. Trust boundaries: web page/content script, extension UI/background, background/provider API, background/Google API and local storage. Threat actors include malicious sites, compromised model responses, unauthorized local users and compromised dependencies.
 
 | Threat | Existing control or documented design | Residual risk / verification |
 |---|---|---|
-| Prompt injection | Untrusted content boundaries, validated tools, policy outside model; all section headers defused, spaced/unterminated block tags escaped (#13) | Oracles in [THREAT-MODEL.md](THREAT-MODEL.md) T1–T3; adversarial corpus #27 |
+| Prompt injection | Untrusted content boundaries, validated tools, policy outside model; all section headers defused, spaced/unterminated block tags escaped, invisible format characters removed before defusing (#13) | Oracles in [THREAT-MODEL.md](THREAT-MODEL.md) T1–T3; homoglyphs/look-alike brackets; adversarial corpus #27 |
 | Consequential action disguised as benign | English keyword and structural classification, approval gate | Multilingual/icon-only cases #25 |
 | Stale approval or target | Timeout and volatile fail-closed approvals; late answers settle as timeouts; tab URL, document id and element identity revalidated after approval (`APPROVAL_STALE`) (#24) | Check-then-act window between revalidation and the click; elements with identical identity fields are indistinguishable |
-| Credential exposure | Local key storage, origin-bound keys, no credentialed redirects, scrubbed errors and logs (#26), session Google tokens; audited navigation URLs and log arrays/messages redacted (#13) | Local attacker with profile access; pattern-based scrubbing ([THREAT-MODEL.md](THREAT-MODEL.md) T5–T6) |
+| Credential exposure | Local key storage, origin-bound keys, no credentialed redirects, scrubbed errors and logs (#26), session Google tokens; audited navigation URLs, timeline and approval-prompt URLs, and log arrays/messages redacted (#13) | Local attacker with profile access; pattern-based scrubbing ([THREAT-MODEL.md](THREAT-MODEL.md) T5–T6) |
 | Duplicate external writes | Uncertain state and explicit reconciliation | Crash/timeout and duplicate fixtures #6, #22 |
 | Screenshot disclosure | Separate consent contract; visual provider not implemented | Redaction and freshness #15–#17 |
 | Spreadsheet corruption | Read-back and overwrite controls | Header drift #14 |

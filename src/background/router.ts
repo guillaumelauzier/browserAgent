@@ -19,6 +19,7 @@ import { isLoopRequest, routeLoop, type LoopDeps } from './loopRoutes';
 import { isOrchestrationRequest, routeOrchestration, type OrchestrationDeps } from './orchestrationRoutes';
 import { isWorkflowRequest, routeWorkflow, type WorkflowDeps } from './workflowRoutes';
 import { isCrmRequest, routeCrm, type CrmDeps } from './crmRoutes';
+import { isMemoryRequest, routeMemory, type MemoryDeps } from './memoryRoutes';
 
 export interface RouterDeps {
   controller: BrowserController;
@@ -41,6 +42,8 @@ export interface RouterDeps {
   workflows?: WorkflowDeps;
   /** CRM enrichment (#70). Absent: CRM requests are refused. */
   crm?: CrmDeps;
+  /** Project memory review (M9, #10). Absent: memory requests are refused. */
+  memory?: MemoryDeps;
 }
 
 /** Handles side-panel requests. Pure dispatch: all behaviour lives in the injected services. */
@@ -64,6 +67,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isCrmRequest(req)) {
     if (!d.crm) throw new AgentError('INVALID_STATE', 'The CRM is not available.', false);
     return routeCrm(req, d.crm);
+  }
+  if (isMemoryRequest(req)) {
+    if (!d.memory) throw new AgentError('INVALID_STATE', 'Memory is not available.', false);
+    return routeMemory(req, d.memory);
   }
   if (isWorkflowRequest(req)) {
     if (!d.workflows) throw new AgentError('INVALID_STATE', 'Workflows are not available.', false);

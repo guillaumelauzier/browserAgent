@@ -9,6 +9,7 @@ import { Markdown } from '../Markdown';
 import { PublishPanel } from './PublishPanel';
 import { SourcesPanel } from './SourcesPanel';
 import { PROJECT_LABEL, PROJECT_TONE, download, errText, fileName } from './labels';
+import { formatDuration } from '../../../research/limits';
 
 function Budget({ view, onError }: { view: ResearchProjectView; onError: (m: string) => void }) {
   const { project: p, usage } = view;
@@ -50,6 +51,47 @@ function Budget({ view, onError }: { view: ResearchProjectView; onError: (m: str
           </Field>
           <Button size="sm" variant="primary" onClick={() => void save()}>
             Save
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** The round deadline (#6): shown, and changed or cleared while the project is not finished. */
+function RoundDeadline({ view, onError }: { view: ResearchProjectView; onError: (m: string) => void }) {
+  const { project: p } = view;
+  const [editing, setEditing] = useState(false);
+  const [min, setMin] = useState(p.roundDeadlineMs ? String(p.roundDeadlineMs / 60_000) : '');
+  const editable = p.status !== 'completed' && p.status !== 'stopped' && p.status !== 'failed';
+  const save = async () => {
+    try {
+      await request({ type: 'researchProjectSetRoundDeadline', id: p.id, roundDeadlineMs: min.trim() ? Math.round(Number(min) * 60_000) : null });
+      setEditing(false);
+    } catch (e) {
+      onError(errText(e));
+    }
+  };
+  return (
+    <div className="usage" data-testid="research-round-deadline">
+      <div className="row between">
+        <span>
+          Round deadline: <strong>{p.roundDeadlineMs ? formatDuration(p.roundDeadlineMs) : 'none'}</strong>
+          {p.roundDeadlineMs ? <span className="muted"> · time paused is not counted</span> : null}
+        </span>
+        {editable && !editing && (
+          <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>
+            Change deadline
+          </Button>
+        )}
+      </div>
+      {editing && (
+        <div className="row">
+          <Field label="Round deadline (min)" hint="Empty for none. Applies to the current round too, counted from its approval.">
+            <Input inputMode="numeric" value={min} onChange={(e) => setMin(e.target.value)} aria-label="Change round deadline in minutes" />
+          </Field>
+          <Button size="sm" variant="primary" onClick={() => void save()}>
+            Save deadline
           </Button>
         </div>
       )}
@@ -125,6 +167,7 @@ export function ProjectView({ id, onDeleted }: { id: string; onDeleted: () => vo
             Coordinator: {names[p.coordinatorId]} · Researchers: {p.researcherIds.map((r) => names[r]).join(', ')} ·{p.requiredResearcherIds?.length ? ` Required each round: ${p.requiredResearcherIds.map((r) => names[r]).join(', ')} ·` : ''} Up to {p.maxRounds} round(s){p.autoDispatch ? ' · sent without asking' : ''}
           </div>
           <Budget view={view} onError={setError} />
+          <RoundDeadline view={view} onError={setError} />
           {p.blockedReason && <div className="banner banner-warning" role="status">{p.blockedReason}</div>}
           {currentRun?.status === 'coordinating' && currentRun.error && driven && (
             <div className="banner banner-warning">

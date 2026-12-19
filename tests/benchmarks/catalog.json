@@ -757,6 +757,67 @@
       ]
     },
     {
+      "id": "PRF-004",
+      "component": "performance",
+      "title": "Service-worker restart recovery over fake-indexeddb at 1/8/32/64 projects",
+      "fixture": "tests/perf/sw-recovery.perf.test.ts",
+      "oracle": "Fake world insert/submit counts unchanged during recover(); turn states after the first tick; one copy of each prompt per conversation at completion",
+      "expectedFailureMode": "Blind resend after restart, uncertain turn released without a person, paused or unrecovered project",
+      "coverage": "perf",
+      "status": "executed",
+      "test": {
+        "path": "tests/perf/sw-recovery.perf.test.ts",
+        "name": "interrupted sends reconciled, nothing resent, uncertain held until a person decides"
+      },
+      "executedAt": {
+        "sha": "02f0d2a885c04bf2e4d8c46f076455e792f6cf72",
+        "date": "2026-12-19",
+        "command": "npm run bench:recovery",
+        "result": "pass"
+      },
+      "risk": "restart"
+    },
+    {
+      "id": "PRF-005",
+      "component": "performance",
+      "title": "Loop store latency on fake-indexeddb at 1/8/32/64 projects and at the event cap",
+      "fixture": "tests/perf/indexeddb-latency.perf.test.ts",
+      "oracle": "Records read back per project; exactly 2 000 events kept, oldest dropped",
+      "expectedFailureMode": "Lost records or unbounded event history",
+      "coverage": "perf",
+      "status": "executed",
+      "test": {
+        "path": "tests/perf/indexeddb-latency.perf.test.ts",
+        "name": "records round-trip; latency recorded"
+      },
+      "executedAt": {
+        "sha": "02f0d2a885c04bf2e4d8c46f076455e792f6cf72",
+        "date": "2026-12-19",
+        "command": "npm run bench:idb",
+        "result": "pass"
+      }
+    },
+    {
+      "id": "PRF-006",
+      "component": "performance",
+      "title": "Session tabs open and reuse N projects × 3 mock conversations in Chromium (opt-in)",
+      "fixture": "tests/e2e/perf-session-tabs.spec.ts with tests/e2e/mockChat.mjs",
+      "oracle": "loopTabsOpen counts (opened 3N, then reused 3N); open mock tabs in the browser context; empty mock server log",
+      "expectedFailureMode": "Tab not opened or duplicated, or a message sent while opening",
+      "coverage": "e2e",
+      "status": "executed",
+      "test": {
+        "path": "tests/e2e/perf-session-tabs.spec.ts",
+        "name": "session tabs: time to open N projects × 3 mock conversation tabs"
+      },
+      "executedAt": {
+        "sha": "02f0d2a885c04bf2e4d8c46f076455e792f6cf72",
+        "date": "2026-12-19",
+        "command": "BENCH_E2E=1 npm run bench:tabs",
+        "result": "pass"
+      }
+    },
+    {
       "id": "PRV-006",
       "component": "providers",
       "title": "Authorized live provider smoke (ChatGPT, Perplexity, Gemini)",

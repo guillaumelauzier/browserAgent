@@ -25,7 +25,11 @@
  * 6. DOM-first: the innermost element of the fresh snapshot under the
  *    target's centre is used by ref. Several unrelated elements there, or an
  *    element that contradicts unique-by-name DOM evidence, is ambiguous.
- * 7. Only when no element is there, and the caller allows point targeting,
+ *    A drawing surface (canvas, image, SVG, video) is not used by ref: a ref
+ *    click lands on its centre, not on the place shown. With
+ *    `pointIsEvidence` (click_at), step 1 is skipped and one same-named
+ *    element elsewhere already contradicts the point.
+ * 7. Only when no element (or only a drawing surface) is there, and the caller allows point targeting,
  *    a `clickAt` action is built for the frame's view. That action still goes
  *    through the content-side hit test, the policy (always sensitive) and the
  *    user's approval; nothing here clicks.
@@ -61,6 +65,14 @@ export interface VisualTargetRequest {
   devicePixelRatio?: number;
   consent: VisualConsent;
   now: number;
+  /**
+   * The candidates are the agent's own pointing at the screenshot (click_at),
+   * not a search for `query`. Then the point is the evidence: step 1 (a
+   * same-named element anywhere on the page) is skipped, and an element named
+   * like the query that the point does not hit contradicts it (ambiguous)
+   * instead of replacing it.
+   */
+  pointIsEvidence?: boolean;
 }
 
 export type VisualRefusalReason =
@@ -112,6 +124,13 @@ const norm = (s: string | undefined) => (s ?? '').normalize('NFKC').toLocaleLowe
 
 const usable = (e: ResolvedElement) => e.visible && e.inViewport;
 
+/**
+ * Elements that draw their own content (canvas, images, SVG, video, plugins):
+ * a click by ref lands on their centre, not on the place the screenshot
+ * showed, so a target inside them is only clickable as a point.
+ */
+const DRAWING_SURFACES = new Set(['canvas', 'img', 'svg', 'video', 'object', 'embed']);
+
 function contains(b: BoundingBox, p: Point): boolean {
   return p.x >= b.x && p.x < b.x + b.width && p.y >= b.y && p.y < b.y + b.height;
 }
@@ -159,7 +178,9 @@ export function resolveVisualTarget(req: VisualTargetRequest, opts: VisualTarget
   // 1. DOM first, by name: no screenshot needed.
   const byName = visible.filter((e) => norm(e.name) === q || (!e.name && norm(e.text) === q));
   const enabledByName = byName.filter((e) => !e.disabled && !e.sensitiveField);
-  if (byName.length === 1 && enabledByName.length === 1) return { status: 'ref', ref: enabledByName[0]!.ref, element: enabledByName[0]!, basis: 'dom_text' };
+  // With a pointed target, one same-named element elsewhere already contradicts the point.
+  const contradictAt = req.pointIsEvidence ? 1 : 2;
+  if (!req.pointIsEvidence && byName.length === 1 && enabledByName.length === 1) return { status: 'ref', ref: enabledByName[0]!.ref, element: enabledByName[0]!, basis: 'dom_text' };
 
   // 2. Consent, read now.
   if (!req.consent.screenshots) {
@@ -218,16 +239,17 @@ export function resolveVisualTarget(req: VisualTargetRequest, opts: VisualTarget
     const el = chain[chain.length - 1]!;
     if (el.sensitiveField) return refuse('masked', 'The target is a sensitive field. The agent does not act there; ask the user to do it.');
     if (el.disabled) return refuse('not_interactable', `The element at the target ("${el.name || el.role}") is disabled.`);
-    if (byName.length > 1 && !byName.some((e) => e.ref === el.ref)) {
-      return refuse('ambiguous', `The screenshot points at "${el.name || el.role}", which is none of the ${byName.length} elements named "${req.query}". Ask the user which one.`, [target]);
+    if (byName.length >= contradictAt && !byName.some((e) => e.ref === el.ref)) {
+      return refuse('ambiguous', `The screenshot points at "${el.name || el.role}", which is none of the ${byName.length} element(s) named "${req.query}". Ask the user which one.`, [target]);
     }
-    return { status: 'ref', ref: el.ref, element: el, basis: 'dom_at_target', target };
+    if (!DRAWING_SURFACES.has(el.tag.toLowerCase())) return { status: 'ref', ref: el.ref, element: el, basis: 'dom_at_target', target };
+    // A drawing surface: the place inside it matters, so only a point can hit it (step 7).
   }
-  if (byName.length > 1) return refuse('ambiguous', `${byName.length} elements are named "${req.query}" and the screenshot points at none of them. Ask the user which one.`, [target]);
+  if (!hits.length && byName.length >= contradictAt) return refuse('ambiguous', `${byName.length} element(s) are named "${req.query}" and the screenshot points at none of them. Ask the user which one.`, [target]);
 
   // 7. No element there: a point, only when offered, always approved later.
   if (!req.consent.pointFallback) {
-    return refuse('no_dom_element', 'No page element is at the target, and clicking by position is not allowed for this request.', [target]);
+    return refuse('no_dom_element', hits.length ? 'The target is inside a drawn area (canvas, image or video), and clicking by position is not allowed for this request.' : 'No page element is at the target, and clicking by position is not allowed for this request.', [target]);
   }
   const v = req.frame.view;
   return {

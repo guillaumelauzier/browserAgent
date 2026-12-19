@@ -12,6 +12,7 @@ import type { ReviewItem } from './reviewQueue';
 import { DEFAULT_SCHEMA, type CrmSchema } from './schema';
 import { CrmSyncEngine, type CrmJobRepo, type SyncJob } from './sync';
 import type { CrmSheetRef } from './transport';
+import type { WorksheetIntent } from './worksheet';
 
 export interface CrmConfig {
   /** The owner's worksheet. Local only: never logged, exported or committed. */
@@ -31,11 +32,13 @@ export interface CrmState {
   inputs: Record<string, IcpSubject>;
   owned: OwnedFormat[];
   jobs: SyncJob[];
+  /** New-worksheet requests (#76), kept until verified so an uncertain one is checked, never repeated. */
+  sheetIntents: WorksheetIntent[];
 }
 
 export const DEFAULT_CRM_CONFIG: CrmConfig = { schema: DEFAULT_SCHEMA, retention: DEFAULT_RETENTION, taxonomy: { segments: [] }, batchRows: 25 };
 
-export const emptyCrmState = (): CrmState => ({ version: 1, config: structuredClone(DEFAULT_CRM_CONFIG), queue: [], captures: [], inputs: {}, owned: [], jobs: [] });
+export const emptyCrmState = (): CrmState => ({ version: 1, config: structuredClone(DEFAULT_CRM_CONFIG), queue: [], captures: [], inputs: {}, owned: [], jobs: [], sheetIntents: [] });
 
 const KEY = 'crm';
 const MAX_JOBS = 10;

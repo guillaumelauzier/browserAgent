@@ -17,7 +17,7 @@ Machine-readable source: [scripts/manifest-permissions.json](../scripts/manifest
 | `scripting` | permission | Injects the content script that reads and operates a page, only on hosts the user granted | `src/browser/content-bridge/ContentBridge.ts`, `src/browser/navigation/NavigationController.ts` (`chrome.scripting.executeScript`) | none on its own |
 | `activeTab` | permission | Temporary access to the current tab after the user clicks the action. No API names it; **review whether it is still needed** (the panel otherwise requests host access explicitly) | implicit grant on action click (`openPanelOnActionClick: true` in `extension/background/index.ts`) | none |
 | `tabs` | permission | Current tab URL/title in the panel, agent-owned tab tracking, research tabs, screenshot capture after approval | `src/browser/tabs/TabManager.ts`, `src/ui/hooks/useActiveTab.ts`, `src/browser/screenshots/ScreenshotController.ts` | "Read your browsing history" |
-| `alarms` | permission | Wakes the service worker once a minute to advance a research loop the user started | `extension/background/index.ts` (`chrome.alarms?.create('bia-research-loop'`) | none |
+| `alarms` | permission | Wakes the service worker once a minute to advance a research loop the user started, and once at a research project's round deadline the user set | `extension/background/index.ts` (`chrome.alarms?.create('bia-research-loop'`), `src/research/deadlineAlarms.ts` (one-shot `bia-research-deadline:<project>` alarm) | none |
 | `identity` | optional permission | Google sign-in for Sheets/Drive, requested when the user clicks "Connect Google" | `src/integrations/google-sheets/GoogleAuth.ts`, `src/ui/api/googlePermissions.ts` | shown when requested |
 | `<all_urls>` | optional host permission | Requested at runtime from a user gesture: one site at a time, or all sites (required by `captureVisibleTab`); Google API origins with `identity`; provider API origins the user configures | `src/ui/hooks/useActiveTab.ts`, `src/ui/api/googlePermissions.ts`, `src/ui/components/ProviderSettings.tsx` | shown when requested |
 
@@ -53,11 +53,21 @@ All scripts are bundled; `content_security_policy.extension_pages` is `script-sr
 
 ## Submission checklist (all require owner approval)
 - [ ] Release gates in [RELEASE.md](RELEASE.md) pass on the candidate SHA; certification status updated.
-- [ ] `activeTab` need reviewed; remove it if unused.
-- [ ] `THIRD_PARTY_NOTICES.txt` included in the package ([SUPPLY-CHAIN.md](SUPPLY-CHAIN.md)).
+- [ ] `activeTab` need reviewed with a manual test; see [activeTab review](#activetab-review). Removal is an owner decision.
+- [x] `THIRD_PARTY_NOTICES.txt` included in the package: the build emits it (`vite.config.ts`) and fails if a bundled dependency has no license text ([SUPPLY-CHAIN.md](SUPPLY-CHAIN.md)).
 - [ ] Single-purpose statement, permission justifications and data disclosure above confirmed by the owner.
 - [ ] Privacy policy published at an owner-approved URL.
 - [ ] Store listing: description, 128px icon, screenshots and promotional images using synthetic data only (no private conversations, Drive ids or account names).
 - [ ] Accessibility walkthrough recorded.
 - [ ] Package built from the tagged commit with `npm ci && npm run build`, checksums from `npm run release:dry-run` attached to the release record.
 - [ ] Owner uploads the package; this repository's automation never submits.
+
+## activeTab review
+
+Status: **proposal, manifest unchanged.** No source file calls an API by the name `activeTab`, but the permission is not necessarily unused: Chrome grants it implicitly when the user clicks the toolbar action, and the action opens the side panel (`openPanelOnActionClick: true`). While that grant lasts, `chrome.scripting.executeScript` and `chrome.tabs.captureVisibleTab` work on the current tab without a host permission. Removing `activeTab` could therefore turn "click the action, then act on this page" into a host-permission prompt.
+
+Before deciding, run this manual check on a build without `activeTab` (the automated suite grants localhost host permissions in the E2E build, so it cannot detect the difference):
+
+1. Install the build fresh, with no optional host permissions granted.
+2. Open an `https://example.com` page, click the toolbar action, and ask the agent to read the page.
+3. If the agent can read the page without a permission prompt only when `activeTab` is present, keep it and record that as its justification; otherwise remove it from `extension/manifest.json` and `scripts/manifest-permissions.json` together.

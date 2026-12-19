@@ -11,7 +11,7 @@ import { classifyAction, framePolicy, type PolicyDecision } from '../security/po
 import type { DomainProfile, RiskLevel } from '../security/policy/types';
 import type { ApprovalManager } from '../security/approval/ApprovalManager';
 import { staleReason, type ApprovedContext, type CurrentContext } from '../security/approval/revalidation';
-import { redactAction, type AuditLog } from '../security/audit/AuditLog';
+import { redactAction, redactActionForDisplay, redactNavigationUrl, redactUrlsInText, type AuditLog } from '../security/audit/AuditLog';
 import { isChannelClosedError, type ContentPort } from './content-bridge/ContentBridge';
 import type { NavigationPort } from './navigation/NavigationController';
 import type { ScreenshotPort } from './screenshots/ScreenshotController';
@@ -234,7 +234,8 @@ export class BrowserController {
     const origin = originFor(action, tab, frameUrl);
     const where = origin ? ` on ${hostnameOf(origin)}${frameUrl && tab?.url ? ` (in a frame of ${hostnameOf(originOf(tab.url))})` : ''}` : '';
     const req: Omit<ApprovalRequest, 'id' | 'createdAt' | 'expiresAt'> = {
-      action,
+      // The prompt shows the address without credentials (#13); execution keeps `action`.
+      action: redactActionForDisplay(action),
       summary: `${summaryWithTarget(summarize(action), target)}${where}`,
       reasons: decision.reasons.length ? decision.reasons : ['Execution mode requires approval for this action.'],
       ...(origin !== undefined && { origin }),
@@ -389,7 +390,7 @@ export class BrowserController {
   private timeline(executionId: string, phase: TimelinePhase, summary: string, initiator: Initiator, risk: RiskLevel, result?: ActionResult): void {
     if (!this.deps.emit) return;
     const entry: TimelineEntry = { id: newId('tl_'), executionId, timestamp: this.now(), phase, summary, initiator, risk };
-    if (result) entry.result = withoutAgentImage(result, initiator);
+    if (result) entry.result = forDisplay(withoutAgentImage(result, initiator));
     try {
       this.deps.emit(entry);
     } catch (err) {
@@ -414,7 +415,7 @@ function validate(action: BrowserAction): void {
   switch (action.type) {
     case 'navigate':
     case 'openTab':
-      if (!normalizeNavigableUrl(action.url ?? '')) throw new AgentError('INVALID_ACTION', `"${action.url}" is not a valid http(s) URL.`);
+      if (!normalizeNavigableUrl(action.url ?? '')) throw new AgentError('INVALID_ACTION', `"${redactNavigationUrl(String(action.url))}" is not a valid http(s) URL.`);
       break;
     case 'type':
       if (typeof action.text !== 'string') throw new AgentError('INVALID_ACTION', 'type requires text.');
@@ -470,9 +471,9 @@ function originFor(action: BrowserAction, tab: TabInfo | undefined, frameUrl?: s
 export function summarize(a: BrowserAction): string {
   switch (a.type) {
     case 'navigate':
-      return `Navigate to ${a.url}`;
+      return `Navigate to ${redactNavigationUrl(a.url)}`;
     case 'openTab':
-      return `Open tab ${a.url}`;
+      return `Open tab ${redactNavigationUrl(a.url)}`;
     case 'click':
       return `Click ${describeTarget(a.target)}`;
     case 'clickAt':
@@ -534,6 +535,19 @@ function summaryWithTarget(summary: string, t: ResolvedElement | undefined): str
   const verb = summary.split(' ')[0];
   if (summary.startsWith('Click') || summary.startsWith('Check') || summary.startsWith('Uncheck')) return `${verb} ${t.role} "${t.name || t.text || t.tag}"`;
   return summary;
+}
+
+/**
+ * The timeline is shown in the side panel: its copy of a result carries no
+ * URL credentials or token parameters, in the action, the error or the
+ * verification evidence (#13). The caller's result is not changed.
+ */
+function forDisplay(result: ActionResult): ActionResult {
+  const out: ActionResult = { ...result, action: redactActionForDisplay(result.action), verification: { ...result.verification, evidence: result.verification.evidence.map(redactUrlsInText) } };
+  if (result.error) out.error = { ...result.error, message: redactUrlsInText(result.error.message) };
+  const r = result.result as { url?: unknown } | undefined;
+  if (r && typeof r === 'object' && !Array.isArray(r) && typeof r.url === 'string') out.result = { ...r, url: redactUrlsInText(r.url) };
+  return out;
 }
 
 /**

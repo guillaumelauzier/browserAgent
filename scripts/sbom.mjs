@@ -226,6 +226,24 @@ export function licenseTextReader(root) {
   };
 }
 
+/**
+ * Notices for the bundled (production) dependencies of the project at `root`,
+ * read from package-lock.json and the installed tree. `missing` lists the
+ * production packages without a license id or license text: a package must not
+ * ship while any is missing (MIT/ISC/BSD require the notice in every copy).
+ * @param {string} root
+ * @returns {{ text: string, packages: string[], missing: string[] }}
+ */
+export function bundledNotices(root) {
+  /** @type {Lockfile} */
+  const lock = JSON.parse(readFileSync(join(root, 'package-lock.json'), 'utf8'));
+  const readText = licenseTextReader(root);
+  const components = inventory(lock, installedReader(root));
+  const prod = components.filter((c) => c.scope === 'prod');
+  const missing = prod.filter((c) => !c.license || !readText(c.path)).map((c) => `${c.name}@${c.version}`);
+  return { text: thirdPartyNotices(components, readText), packages: prod.map((c) => `${c.name}@${c.version}`), missing };
+}
+
 /** Reads `<root>/<path>/package.json`, or undefined. @param {string} root @returns {ReadInstalled} */
 export function installedReader(root) {
   return (path) => {

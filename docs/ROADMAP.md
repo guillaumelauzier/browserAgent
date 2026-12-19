@@ -249,14 +249,18 @@ tab, other document or URL, zoom, resize, scroll) with a retryable
 `STALE_REF`, and maps points without clamping (outside points are refused).
 Any coordinate action must still pass the normal policy and approval checks.
 
-Delivered (#3, not yet wired into the orchestrator): `src/vision/visualTarget.ts`
+Delivered (#3): `src/vision/visualTarget.ts`
 resolves OCR or vision candidates DOM-first. A unique element named like the
 query is used by ref; otherwise the screenshot is used only with screenshot
 consent, a matching capture and a fresh frame, and the element under the
 target is used by ref. Near ties, overlapping unrelated elements, masked
 areas, disabled targets and stale captures are refused; a point (`clickAt`,
 still approved) is built only when no element is there and the caller allows
-it. See [VISION-CONTRACTS.md](VISION-CONTRACTS.md).
+it. The agent's `click_at` goes through it: an element under the point is
+clicked by ref, and only a point on no element (or on a canvas, image or video)
+stays a `clickAt`. `look_at_page` now enforces #15's origin-bound screenshot
+consent and redacts the raw capture through `prepareScreenshotTransfer` before
+annotating it. See [VISION-CONTRACTS.md](VISION-CONTRACTS.md).
 
 ## Milestone 5 — Advanced workflows (in progress)
 
@@ -430,10 +434,10 @@ Historical completion markers above refer to milestone implementation and report
 |---|---|---|---|
 | M4 | Vision/OCR; existing screenshot and locator contracts | Consent, redaction, freshness, ambiguity refusal, coordinate verification; unit and Chromium tests | #3, #15–#17 |
 | M5 | Versioned workflows; existing agent and storage | Validated definitions, bounded loops, tab ownership, durable checkpoints, uncertain-write reconciliation | #4, #18–#20 |
-| M6-HARDEN | Existing research and Google integrations | Real-service smoke evidence, context overflow handling, timeout configuration, source provenance and safe publication | #5–#7 |
+| M6-HARDEN | Existing research and Google integrations | Real-service smoke evidence, context overflow handling, timeout configuration, source provenance and safe publication. Merged slices: opt-in smoke matrix harness, provider/OAuth error classification and sanitized evidence (#5, PR #85; real-service runs still outstanding); separate request timeout, round deadline and context budget with explicit overflow and restart reconciliation (#6, PR #93; follow-up for paused time, editable deadline and `chrome.alarms` wake-up in PR #103); source provenance, safe URL policy, project search and archive (#7, PR #91, with Sources/search/archive E2E). Open: real-service certification (#5), token-based context budget (#6), automatic source fetching and Drive report splitting (#7, owner decision pending; oversize reports are refused, not split) | #5–#7 |
 | M7 | Extend M6; M6 hardening first; M5 for generalized scheduling | Required researcher barrier (implemented, #21), stable IDs, current-round report identity on Drive (implemented, #22), no premature advance or blind resend; researcher deliverables and real-service checks open; API/manual context replay implemented (#23), browser coordinator rollover remains open | #8, #21–#23 |
 | M8 | Extend agent recovery; provider and security gates | Deterministic failure taxonomy, local provider evaluation, bounded recovery, user escalation and regression tests. Implemented with synthetic tests ([RECOVERY.md](RECOVERY.md)); live Ollama/llama.cpp validation outstanding | #9 |
-| M9 | Durable memory; storage and recovery contracts | Provenance, verified vs hypothetical records, retention, deletion, isolation and migration tests; local record store, trust rule and opt-in verified-memory context implemented ([memory](MEMORY.md)), agent-loop wiring, settings UI and purge scheduling open | #10 |
+| M9 | Durable memory; storage and recovery contracts | Provenance, verified vs hypothetical records, retention, deletion, isolation and migration tests; local record store, trust rule, opt-in `memory.enabled` setting (default off), per-site project scope, hypothesis writes from completed tasks, user verification, verified-only agent context, purge at worker start and Settings → Memory review/export/delete implemented ([memory](MEMORY.md)); explicit project choice and import open | #10 |
 | M10 | Specialized orchestration; M5/M7/M8/M9 | Approved architecture, shared state, budgets, conflict handling, evaluation and fault-injection tests before rollout. Proposed design and simulation-only contracts: [MULTI-AGENT-ORCHESTRATION.md](MULTI-AGENT-ORCHESTRATION.md) (`src/agent/multi/`, not wired into the runtime) | #11 |
 
 Cross-cutting gates: governance #2, CI #12, security #13 and #24–#27, spreadsheet safety #14. Each milestone requires a linked implementation inventory, acceptance evidence, exact test results, documentation and handoff. No milestone may be closed on roadmap text alone.

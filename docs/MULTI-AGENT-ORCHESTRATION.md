@@ -1,6 +1,6 @@
 # Multi-agent orchestration (M10, design)
 
-Status: **proposed design with an executable contract model.** Issue #11. Nothing here is wired into the extension runtime: the background worker, side panel, research loop and workflow engine are unchanged. The typed contracts and a deterministic in-memory simulation live in `src/agent/multi/` and are covered by `tests/unit/multi-agent-orchestration.test.ts`. Rollout needs the gates in [Rollout gates](#rollout-gates) and an accepted ADR.
+Status: **accepted design (ADR-014) with an executable contract model; not yet wired into the runtime.** Issue #11. Nothing here is wired into the extension runtime: the background worker, side panel, research loop and workflow engine are unchanged. The typed contracts and a deterministic in-memory simulation live in `src/agent/multi/` and are covered by `tests/unit/multi-agent-orchestration.test.ts`. Rollout needs the gates in [Rollout gates](#rollout-gates); gate 1 (ADR-014) is accepted.
 
 Read with [architecture](ARCHITECTURE.md), [AI architecture](AI-ARCHITECTURE.md), [security](SECURITY.md), [workflows](WORKFLOWS.md), [research orchestration](RESEARCH-ORCHESTRATION.md) and the [M7 integration contract](M7-INTEGRATION-CONTRACT.md).
 
@@ -114,7 +114,7 @@ Before rollout, the same oracle must run against the real orchestrator with mock
 
 ## Rollout gates
 
-1. An ADR accepting this design (role list, failure policies, lease TTLs) with owner approval.
+1. [ADR-014](ARCHITECTURE-DECISIONS.md#adr-014--specialized-agent-delegation-m10) accepted by the owner, with decisions D1–D6 (roles, failure policies, delegation limits, lease TTLs, priority source, budget dimensions) recorded in #11. Status: Accepted (2026-12-19, defaults as written).
 2. M5 checkpoints extended to delegation records; restart reconciliation tests (crash after delegate, after lease, during write) pass.
 3. M8 taxonomy wired into `fail` decisions; M9 provenance for child results.
 4. Runtime enforcement reuses `checkDelegatedGrant`, the budget ledger and the lease table unchanged, with `checkInvariants` in tests and audit.
