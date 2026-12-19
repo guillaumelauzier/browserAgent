@@ -106,7 +106,7 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
     case 'getFrameAccess':
       return d.frameAccess?.get(req.tabId) ?? [];
     case 'startTask':
-      return d.orchestrator.start({ instruction: req.instruction, ...(req.tabId !== undefined && { tabId: req.tabId }) });
+      return d.orchestrator.start({ instruction: req.instruction, ...(req.tabId !== undefined && { tabId: req.tabId }), ...(req.memoryProjectId !== undefined && { memoryProjectId: req.memoryProjectId }) });
     case 'approvePlan':
       return d.orchestrator.approvePlan(req.id, req.approved);
     case 'pauseTask':

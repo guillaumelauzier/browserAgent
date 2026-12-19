@@ -297,7 +297,7 @@ export class CrmService {
   }
 
   private engine(s: CrmState, t: CrmSheetsTransport): CrmSyncEngine {
-    return new CrmSyncEngine({ repo: this.d.store, transport: t, now: this.now, newId: this.d.newId, batchRows: s.config.batchRows, audit: (e) => this.audit(e) });
+    return new CrmSyncEngine({ repo: this.d.store, transport: t, now: this.now, newId: this.d.newId, batchRows: s.config.batchRows, audit: (e) => this.audit(e), ...(s.config.sheet && { sheet: { spreadsheetId: s.config.sheet.spreadsheetId, sheetId: s.config.sheet.sheetId } }) });
   }
 
   async preview(): Promise<SyncJob> {

@@ -3,7 +3,7 @@ import { checkManualAnswer } from './adapters/ManualAdapter';
 import { SessionGate } from './adapters/SessionGate';
 import { coordinatorMessages, researcherMessages, type PriorExchange } from './prompts';
 import { priorExchanges, recapRelayText, unseenBy, type ContextExchange } from './context';
-import { budgetOverflow, overflowMessage } from './limits';
+import { contextOverflow, overflowMessage } from './limits';
 import type { ResearchRepository } from './ResearchRepository';
 import type { SessionRegistry } from './SessionRegistry';
 import type { AssignmentState, DispatchOutcome, DispatchRequest, ResearchAssignment, ResearchPlatformAdapter, ResearchProject, ResearchResponse, ResearchSession, ResponseVia, SessionTransport, UncertainCause } from './types';
@@ -106,8 +106,8 @@ export class AssignmentDispatcher {
     const via = viaOf(session);
     if (session.transport === 'manual') return this.apply(a, await adapter.dispatch(session, req), via);
 
-    // Context budget (#6): an over-long request is refused here, before anything leaves. Nothing is shortened.
-    const overflow = budgetOverflow(messages, session.api?.contextBudgetChars, this.now());
+    // Context budget (#6, #133: characters and/or estimated tokens): an over-long request is refused here, before anything leaves. Nothing is shortened.
+    const overflow = contextOverflow(messages, session.api, session.platform, this.now());
     if (overflow) {
       a.state = 'needs_user';
       a.overflow = overflow;

@@ -121,3 +121,90 @@ export function classifyGoogleError(status: number, body: unknown): GoogleErrorC
   if (status >= 500) return out('unavailable', safe[0]);
   return out('other', safe[0]);
 }
+
+/**
+ * Stable diagnostic kinds for Google Sheets/Drive API failures shown to the
+ * owner (#76). Separate from `GoogleErrorKind` (smoke evidence) so that type
+ * stays a subset of the provider error kinds.
+ */
+export type SheetsDiagnosticKind =
+  | 'not_signed_in'
+  | 'auth_revoked'
+  | 'scope_insufficient'
+  | 'api_disabled'
+  | 'quota'
+  | 'rate_limit'
+  | 'protected_range'
+  | 'permission_denied'
+  | 'not_found'
+  | 'bad_request'
+  | 'unavailable'
+  | 'other';
+
+export interface SheetsDiagnostic {
+  kind: SheetsDiagnosticKind;
+  /** Google's machine reason (validated token), never its free text. */
+  reason?: string;
+  /** A fixed message: no Google free text, sheet titles, ranges, IDs or tokens. */
+  message: string;
+}
+
+const API_DISABLED_REASONS = new Set(['accessNotConfigured', 'SERVICE_DISABLED', 'API_DISABLED']);
+// Google reports an edit of a protected range only in its free text (400 or 403, no machine reason).
+const PROTECTED_TEXT = /protected (cell|range|sheet)|cell or object (that )?is protected|trying to edit a protected/i;
+
+/** Fixed, redacted owner-facing text for each kind. */
+export function sheetsDiagnosticMessage(kind: SheetsDiagnosticKind, retryAfterSec?: number): string {
+  switch (kind) {
+    case 'not_signed_in':
+      return 'Connect your Google account (Data tab).';
+    case 'auth_revoked':
+      return 'Google rejected the sign-in. Reconnect Google (Data tab).';
+    case 'scope_insufficient':
+      return 'Google access does not include your spreadsheets. Disconnect and reconnect Google (Data tab) and allow spreadsheet access.';
+    case 'api_disabled':
+      return 'The Google Sheets API is not enabled for the Google Cloud project of this sign-in. Enable it in the Google Cloud console, then try again.';
+    case 'quota':
+      return 'The Google Sheets quota is used up. Try again later.';
+    case 'rate_limit':
+      return retryAfterSec && retryAfterSec > 0
+        ? `Google Sheets is limiting requests. Wait about ${Math.ceil(retryAfterSec)} seconds, then try again.`
+        : 'Google Sheets is limiting requests. Wait a minute, then try again.';
+    case 'protected_range':
+      return 'Part of this worksheet is protected. Ask the spreadsheet owner for edit access to those cells or to remove the protection.';
+    case 'permission_denied':
+      return 'Google denied access to this spreadsheet. Ask its owner to share it with you (edit access is needed to write).';
+    case 'not_found':
+      return 'Spreadsheet not found, or you do not have access to it.';
+    case 'bad_request':
+      return 'Google rejected the request (the worksheet may have been renamed, deleted or resized). Open the worksheet again and retry.';
+    case 'unavailable':
+      return 'Google Sheets is temporarily unavailable. Try again later.';
+    case 'other':
+      return 'Google Sheets returned an unexpected error. Try again later.';
+  }
+}
+
+/**
+ * Turns a Google API error response into a stable, redacted diagnostic.
+ * Free text is only matched (protected ranges), never copied.
+ */
+export function diagnoseSheetsError(status: number, body: unknown, retryAfterSec?: number): SheetsDiagnostic {
+  const cls = classifyGoogleError(status, body);
+  const b = (body && typeof body === 'object' ? body : {}) as GoogleErrorBody;
+  const text = b.error && typeof b.error === 'object' && typeof b.error.message === 'string' ? b.error.message : '';
+  const kind = ((): SheetsDiagnosticKind => {
+    if (status === 401 || cls.kind === 'auth_revoked') return 'auth_revoked';
+    if (cls.kind === 'scope_insufficient') return 'scope_insufficient';
+    if (cls.kind === 'capability_unavailable') return API_DISABLED_REASONS.has(cls.reason ?? '') ? 'api_disabled' : 'permission_denied';
+    if (cls.kind === 'quota') return 'quota';
+    if (cls.kind === 'rate_limit') return 'rate_limit';
+    if ((status === 400 || status === 403) && PROTECTED_TEXT.test(text)) return 'protected_range';
+    if (status === 403) return 'permission_denied';
+    if (status === 404) return 'not_found';
+    if (status >= 500) return 'unavailable';
+    if (status >= 400 && status < 500) return 'bad_request';
+    return 'other';
+  })();
+  return { kind, ...(cls.reason && { reason: cls.reason }), message: sheetsDiagnosticMessage(kind, kind === 'rate_limit' ? retryAfterSec : undefined) };
+}

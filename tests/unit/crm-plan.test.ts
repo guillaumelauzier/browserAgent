@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { approvedChanges, diffRow, findRow, indexRows, rowHash, type RowPlan } from '../../src/crm/plan';
+import { approvedChanges, diffRow, findRow, indexRows, rowFingerprint, rowHash, rowIdentityKeys, sheetBindingKey, type RowPlan } from '../../src/crm/plan';
 import { DEFAULT_SCHEMA, detectHeaderDrift, resolveSchema, validateSchema } from '../../src/crm/schema';
 import type { SheetCell } from '../../src/crm/types';
 
@@ -90,5 +90,46 @@ describe('dedup and diffs (#73)', () => {
   it('row hashes ignore trailing blanks and change with any edit', () => {
     expect(rowHash(['a', 'b', '', ''])).toBe(rowHash(['a', 'b']));
     expect(rowHash(['a', 'b'])).not.toBe(rowHash(['a', 'c']));
+  });
+
+  it('row fingerprints change when a link target is re-pointed, even with the same label', () => {
+    const a = [c('C-1'), c('Ada'), c('Ada', 'https://www.linkedin.com/in/ada')];
+    const b = [c('C-1'), c('Ada'), c('Ada', 'https://www.linkedin.com/in/someone-else')];
+    expect(rowHash(a.map((x) => x.value))).toBe(rowHash(b.map((x) => x.value))); // values alone can't tell
+    expect(rowFingerprint(a)).not.toBe(rowFingerprint(b));
+    expect(rowFingerprint([...a, c(''), c('')])).toBe(rowFingerprint(a));
+    expect(rowFingerprint([c('x'), c('')])).not.toBe(rowFingerprint([c('x'), { value: '', formula: true }]));
+    expect(rowIdentityKeys(a, idx)).toEqual(['crm:c-1', 'li:ada']);
+    expect(rowIdentityKeys(b, idx)).toEqual(['crm:c-1', 'li:someone-else']);
+  });
+
+  it('a formula cell is never empty: replacing it is an overwrite that needs explicit approval, in any column', () => {
+    const row: SheetCell[] = [c('C-1'), c('Ada'), c('x'), { value: '', formula: true }, { value: '', formula: true }];
+    const d = diffRow(row, idx, { email: 'new@example.test', reviewStatus: 'Reviewed' });
+    expect(d).toEqual([
+      { key: 'email', column: 4, before: '', after: 'new@example.test', kind: 'overwrite', formula: true },
+      { key: 'reviewStatus', column: 5, before: '', after: 'Reviewed', kind: 'overwrite', formula: true },
+    ]);
+    const plan: RowPlan = { contactId: 'crm:c-1', row: 2, rowHash: 'x', changes: d };
+    const approved = d.map((x) => ({ contactId: 'crm:c-1', key: x.key, approved: true }));
+    expect(approvedChanges(plan, approved)).toEqual([]); // not even the extension-owned status column
+    expect(approvedChanges(plan, approved.map((a) => ({ ...a, allowOverwrite: true }))).map((x) => x.key)).toEqual(['email', 'reviewStatus']);
+    // A blank formula row still counts as data (never appended over).
+    expect(indexRows([[c(''), c(''), c(''), { value: '', formula: true }]], idx, 2).lastDataRow).toBe(2);
+  });
+
+  it('changes already applied by the job are never approved again', () => {
+    const plan: RowPlan = { contactId: 'crm:c-1', row: 2, rowHash: 'x', changes: [{ key: 'name', column: 2, before: '', after: 'Ada', kind: 'fill', applied: true }] };
+    expect(approvedChanges(plan, [{ contactId: 'crm:c-1', key: 'name', approved: true }])).toEqual([]);
+  });
+
+  it('worksheet binding keys differ per spreadsheet and per sheet and do not contain the spreadsheet ID', () => {
+    const id = 'SYNTHETIC-spreadsheet-EXAMPLE-id-0000';
+    const k = sheetBindingKey(id, 0);
+    expect(k).toMatch(/^[0-9a-f]{16}$/);
+    expect(k).toBe(sheetBindingKey(id, 0));
+    expect(k).not.toBe(sheetBindingKey(id, 1));
+    expect(k).not.toBe(sheetBindingKey('SYNTHETIC-other-EXAMPLE-0000', 0));
+    expect(k).not.toContain(id);
   });
 });

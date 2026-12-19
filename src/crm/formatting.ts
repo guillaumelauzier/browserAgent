@@ -10,9 +10,16 @@
  * - Only formatting the extension applied (recorded in `OwnedFormat`) is ever
  *   cleared, and only if the cell still has the colour we set; the previous
  *   background is restored.
+ * - Ownership is bound to one worksheet (`sheetKey`: spreadsheet ID + sheet
+ *   ID, hashed): a record made on one worksheet never clears a colour on
+ *   another.
+ * - Colours are written to the current `backgroundColorStyle` field and to
+ *   the deprecated `backgroundColor` field (both in the fields mask), so a
+ *   style colour set by the owner can't keep showing over ours, and a clear
+ *   resets both.
  */
 import type { ColumnIndexes } from './schema';
-import { CONTACT_INFO_FIELDS, isInconclusive, type CrmColumnKey, type ReviewOutcome, type Rgb, type SheetCell } from './types';
+import { CONTACT_INFO_FIELDS, isEmptyCell, isInconclusive, type CrmColumnKey, type ReviewOutcome, type Rgb, type SheetCell } from './types';
 
 export type FormatColor = 'grey' | 'red';
 
@@ -30,7 +37,15 @@ export interface OwnedFormat {
   color: FormatColor;
   /** Background before we coloured it (absent: default). */
   previous?: Rgb;
+  /**
+   * Worksheet the colour was set on (see `sheetBindingKey`). Records without
+   * one predate worksheet binding: they are never used on any worksheet.
+   */
+  sheetKey?: string;
 }
+
+/** The fields mask of every background write: the current style field and the deprecated one. */
+export const BACKGROUND_FIELDS = 'userEnteredFormat.backgroundColor,userEnteredFormat.backgroundColorStyle';
 
 export interface FormatOp {
   contactId: string;
@@ -41,6 +56,11 @@ export interface FormatOp {
   color?: FormatColor;
   /** For `clear`: the background to restore (absent: default). */
   restore?: Rgb;
+  /**
+   * For `apply`: the cell's background when the write intent was saved, so
+   * the owner's colour is kept even when the write is settled by reconcile.
+   */
+  previous?: Rgb;
 }
 
 const to255 = (c: Rgb | undefined) => (c ? [c.red, c.green, c.blue].map((x) => Math.round((x ?? 0) * 255)).join(',') : 'none');
@@ -56,7 +76,8 @@ export function planFormatting(contactId: string, outcome: ReviewOutcome | undef
   if (outcome === 'no_contact_info') {
     for (const key of CONTACT_INFO_FIELDS) {
       const col = indexes[key];
-      if (col && !(cells[col - 1]?.value ?? '').trim()) want.set(key, 'grey');
+      // A formula showing blank is not missing contact info.
+      if (col && isEmptyCell(cells[col - 1])) want.set(key, 'grey');
     }
   } else if (outcome === 'profile_unavailable') {
     for (const key of RED_KEYS) if (indexes[key]) want.set(key, 'red');
@@ -76,18 +97,29 @@ export function planFormatting(contactId: string, outcome: ReviewOutcome | undef
   return ops;
 }
 
-/** Sheets API `repeatCell` requests for the ops (background colour only). */
+/**
+ * Sheets API `repeatCell` requests for the ops (background colour only).
+ * The colour goes in `backgroundColorStyle.rgbColor` (current field, wins
+ * when both are set) and in `backgroundColor` (deprecated fallback); a clear
+ * sends neither, which resets both because both are in the fields mask.
+ */
 export function toSheetsRequests(ops: readonly FormatOp[], sheetId: number): object[] {
   return ops.map((op) => {
     const color = op.action === 'apply' ? COLORS[op.color!] : op.restore;
     return {
       repeatCell: {
         range: { sheetId, startRowIndex: op.row - 1, endRowIndex: op.row, startColumnIndex: op.column - 1, endColumnIndex: op.column },
-        cell: { userEnteredFormat: color ? { backgroundColor: color } : {} },
-        fields: 'userEnteredFormat.backgroundColor',
+        cell: { userEnteredFormat: color ? { backgroundColor: { ...color }, backgroundColorStyle: { rgbColor: { ...color } } } : {} },
+        fields: BACKGROUND_FIELDS,
       },
     };
   });
+}
+
+/** The background a reader should report: `backgroundColorStyle.rgbColor` first, the deprecated `backgroundColor` as fallback. */
+export function effectiveBackground(format: { backgroundColor?: Partial<Rgb>; backgroundColorStyle?: { rgbColor?: Partial<Rgb> } } | undefined): Rgb | undefined {
+  const c = format?.backgroundColorStyle?.rgbColor ?? format?.backgroundColor;
+  return c ? { red: c.red ?? 0, green: c.green ?? 0, blue: c.blue ?? 0 } : undefined;
 }
 
 /**
@@ -110,15 +142,19 @@ export function guardClears(ops: readonly FormatOp[], owned: readonly OwnedForma
   return { ops: keep, forget };
 }
 
-/** Ownership after the ops were applied and verified. Records the previous colour on apply. */
-export function updateOwnership(owned: readonly OwnedFormat[], verified: readonly FormatOp[], before: (op: FormatOp) => Rgb | undefined): OwnedFormat[] {
+/**
+ * Ownership after the ops were applied and verified. Records the previous
+ * colour on apply (`before`, by default the `previous` saved with the op) and
+ * the worksheet the colour was set on.
+ */
+export function updateOwnership(owned: readonly OwnedFormat[], verified: readonly FormatOp[], before: (op: FormatOp) => Rgb | undefined = (op) => op.previous, sheetKey?: string): OwnedFormat[] {
   let next = [...owned];
   for (const op of verified) {
     const existing = next.find((o) => o.contactId === op.contactId && o.key === op.key);
     next = next.filter((o) => o !== existing);
     if (op.action === 'apply') {
       const prev = existing ? existing.previous : before(op);
-      next.push({ contactId: op.contactId, key: op.key, color: op.color!, ...(prev && !isWhite(prev) && !Object.values(COLORS).some((c) => sameColor(c, prev)) && { previous: prev }) });
+      next.push({ contactId: op.contactId, key: op.key, color: op.color!, ...(prev && !isWhite(prev) && !Object.values(COLORS).some((c) => sameColor(c, prev)) && { previous: prev }), ...(sheetKey && { sheetKey }) });
     }
   }
   return next;

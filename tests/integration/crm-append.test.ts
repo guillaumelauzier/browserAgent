@@ -95,6 +95,18 @@ describe('appending contacts that are not in the sheet (#76)', () => {
     expect(again.issues).toEqual([]);
   });
 
+  it('a row holding only a formula that shows blank is data: new rows go below it, the formula is kept (BUG-G)', async () => {
+    const s = setup();
+    await twoMissing(s);
+    // Row 4 now holds only a formula that displays nothing (e.g. =IF(...,"")).
+    s.sheet.cells[3] = [{ value: '' }, { value: '', formula: true }];
+    const job = await s.svc.preview();
+    await s.svc.approve(job.id, approveFields(job), false, allAppends(job));
+    const done = await s.svc.run(job.id);
+    expect(done.results.map((r) => r.detail)).toEqual(['Added as row 5.', 'Added as row 6.']);
+    expect(s.sheet.cell(4, 2)).toEqual({ value: '', formula: true });
+  });
+
   it('requires explicit approval: no row without row approval; only identity columns without field approvals', async () => {
     const s = setup();
     await twoMissing(s);

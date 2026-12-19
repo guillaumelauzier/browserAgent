@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { ExecutionMode } from '../../shared/types/settings';
+import { hostPermissions } from '../../security/permissions/HostPermissionManager';
 import { useBackground } from '../hooks/useBackground';
 import { Button, Card, Field, Input, TextArea, Toggle } from '../components/primitives';
 import { ProviderSettings } from '../components/ProviderSettings';
@@ -17,7 +18,7 @@ const toList = (s: string) => s.split(/[\n,]/).map((x) => x.trim()).filter(Boole
 
 function GrantedSites() {
   const [origins, setOrigins] = useState<string[]>([]);
-  const load = () => void chrome.permissions.getAll().then((p) => setOrigins(p.origins ?? []));
+  const load = () => void hostPermissions().listGranted().then(setOrigins);
   useEffect(load, []);
   if (!origins.length) return <div className="muted">No sites granted yet. Use the banner on a site to allow access.</div>;
   return (
@@ -25,7 +26,7 @@ function GrantedSites() {
       {origins.map((o) => (
         <li key={o}>
           <code>{o}</code>
-          <Button size="sm" variant="ghost" onClick={() => void chrome.permissions.remove({ origins: [o] }).then(load)}>
+          <Button size="sm" variant="ghost" onClick={() => void hostPermissions().revoke(o).then(load)}>
             Revoke
           </Button>
         </li>

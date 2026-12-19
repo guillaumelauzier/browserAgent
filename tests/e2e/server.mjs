@@ -246,6 +246,11 @@ function mockDrive(req, res, p, url, body) {
   return send(404, { error: { message: 'not mocked' } });
 }
 
+/** A mock worksheet's grid: `rowCount`/`columnCount` when the test sets them, else 1000×26 (grown to fit the values). */
+function gridSize(s) {
+  return { rowCount: s.rowCount ?? Math.max(1000, s.values.length), columnCount: s.columnCount ?? Math.max(26, ...s.values.map((r) => r.length)) };
+}
+
 function mockGoogle(req, res, url, body) {
   const send = (status, b) => res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(b));
   const p = url.pathname.replace('/mock-google', '');
@@ -278,10 +283,13 @@ function mockGoogle(req, res, url, body) {
     for (const rq of body.requests ?? []) {
       const rc = rq.repeatCell;
       const sheet = rc && fbook.sheets.find((s) => s.sheetId === rc.range.sheetId);
-      if (!sheet || rc.fields !== 'userEnteredFormat.backgroundColor') return send(400, { error: { message: 'unsupported request' } });
+      if (!sheet || rc.fields !== 'userEnteredFormat.backgroundColor,userEnteredFormat.backgroundColorStyle') return send(400, { error: { message: 'unsupported request' } });
       sheet.formats ??= {};
       const key = `${rc.range.startRowIndex + 1},${rc.range.startColumnIndex + 1}`;
-      if (rc.cell.userEnteredFormat.backgroundColor) sheet.formats[key] = rc.cell.userEnteredFormat.backgroundColor;
+      // The style field wins over the deprecated backgroundColor, as in Google Sheets.
+      const fmt = rc.cell.userEnteredFormat;
+      const bg = fmt.backgroundColorStyle?.rgbColor ?? fmt.backgroundColor;
+      if (bg) sheet.formats[key] = bg;
       else delete sheet.formats[key];
     }
     return send(200, { replies: [] });
@@ -293,14 +301,26 @@ function mockGoogle(req, res, url, body) {
     // CRM (#71): grid data with hyperlinks (`links` map "row,col" → url) and backgrounds.
     const r = parseRange(url.searchParams.get('ranges') ?? '');
     const sheet = r && book.sheets.find((s) => s.title === r.sheet);
-    if (!sheet) return send(400, { error: { message: 'Unable to parse range' } });
+    if (!sheet) return send(400, { error: { code: 400, message: 'Unable to parse range', status: 'INVALID_ARGUMENT' } });
+    // Like the real API (#76 RISK-I): a range past the grid is refused.
+    const grid = gridSize(sheet);
+    if (r.r2 > grid.rowCount || r.c2 > grid.columnCount) {
+      return send(400, { error: { code: 400, message: `Range exceeds grid limits. Max rows: ${grid.rowCount}, max columns: ${grid.columnCount}`, status: 'INVALID_ARGUMENT' } });
+    }
     const rowData = [];
     for (let row = r.r1; row <= Math.min(r.r2, sheet.values.length); row++) {
       const values = [];
       for (let col = r.c1; col <= r.c2; col++) {
         const key = `${row},${col}`;
         const v = sheet.values[row - 1]?.[col - 1] ?? '';
-        values.push({ ...(v !== '' && { formattedValue: v }), ...(sheet.links?.[key] && { hyperlink: sheet.links[key] }), ...(sheet.formats?.[key] && { userEnteredFormat: { backgroundColor: sheet.formats[key] } }) });
+        // `richLinks` map "row,col" → [url, …]: a multi-link cell, whose `hyperlink` Google leaves empty.
+        const rich = sheet.richLinks?.[key];
+        values.push({
+          ...(v !== '' && { formattedValue: v }),
+          ...(sheet.links?.[key] && { hyperlink: sheet.links[key] }),
+          ...(rich && { textFormatRuns: rich.map((uri, i) => ({ ...(i > 0 && { startIndex: i }), format: { link: { uri } } })) }),
+          ...(sheet.formats?.[key] && { userEnteredFormat: { backgroundColor: sheet.formats[key], backgroundColorStyle: { rgbColor: sheet.formats[key] } } }),
+        });
       }
       rowData.push({ values });
     }
@@ -310,7 +330,7 @@ function mockGoogle(req, res, url, body) {
     return send(200, {
       spreadsheetId: m[1],
       properties: { title: book.title },
-      sheets: book.sheets.map((s, i) => ({ properties: { sheetId: s.sheetId, title: s.title, index: i, gridProperties: { rowCount: Math.max(1000, s.values.length), columnCount: 26 } } })),
+      sheets: book.sheets.map((s, i) => ({ properties: { sheetId: s.sheetId, title: s.title, index: i, gridProperties: gridSize(s) } })),
     });
   }
   if (m[2] === '/values:batchUpdate') {
