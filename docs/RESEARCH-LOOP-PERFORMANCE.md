@@ -224,6 +224,7 @@ Setup:
 | 8 | 72 | 64 | 26.5 / 49.1 / 60.5 ms | 66 / 95 | 54.1 | 1 | 24 | 1 | 168 | **5** | 0 |
 | 16 | 144 | 165 | 143.9 / 261.4 / 344.4 ms | 58 / 96 | 54.9 | 1 | 24 | 1 | 336 | **22** | 0 |
 
+- **Run-to-run variation.** Wall times vary because the host is shared. A second run on the merged head gave tick p50 3.3 / 9.5 / 24.0 / 108.7 ms. Counts (writes, events, reads, submits, owner resumes) were identical.
 - **Writes.** Durable writes count repository puts and events, scheduler saves, and lease acquire, renew and release.
 - **Submits.** They equal the oracle exactly: per project, 3 "Next" + 2 receipts messages + 16 researcher prompts. Nothing was sent twice.
 - **Tick time.** One tick grows faster than linearly at 16 projects. All projects share one in-memory store that is cloned on every read, and scheduler conflicts cause retries. Tick times on IndexedDB are in `bench:idb` and `bench:recovery`.
