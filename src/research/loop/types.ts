@@ -142,6 +142,12 @@ export interface LoopProject {
    * checks each of them again before anything is typed.
    */
   attentionHold?: { at: number; reason: string; sessions: AttentionSession[] };
+  /**
+   * Unlinked loops (#35): when the coordinator first answered a protocol v2
+   * "Next" (it has had the v2 briefing). Cleared when the loop is initialised
+   * again or linked/unlinked, so the next "Next" briefs it again.
+   */
+  protocolV2BriefedAt?: number;
   createdAt: number;
   updatedAt: number;
 }
@@ -317,6 +323,12 @@ export interface LoopRound {
   poolWave?: LegacyPoolWave;
   /** Last master register reconciliation of this wave (#38), when a register is configured (unlinked loops). */
   reconciliation?: RegisterReconciliationRecord;
+  /**
+   * Unlinked loops (#35): this round's "Next" carried a nonce and asks for a
+   * `bia.assignments/v2` envelope. Absent on rounds stored before #35, which
+   * are read with the v1 protocol to the end (never re-asked or resent).
+   */
+  protocolV2?: { nonce: string };
 }
 
 /** An unlinked loop's wave in the pool model: roster snapshot of the derived registry, and the assignments it was dispatched with. */
@@ -439,6 +451,12 @@ export interface LoopAssignment {
   poolReceipt?: PoolReceipt;
   /** Linked projects: the v2 assignment, its conversation lease and its receipt. */
   v2?: LoopAssignmentV2;
+  /**
+   * Unlinked loops on protocol v2 (#35): the envelope assignment this
+   * assignment carries and the researcher's v2 delivery report. Absent on
+   * assignments dispatched under v1, whose v1 publication report is read.
+   */
+  envelope?: LoopEnvelopeAssignment;
   /** Drive checks made so far and when the next one is due. */
   verification: { attempts: number; lastAt?: number; nextAt?: number; lastMessage?: string; startedAt?: number };
   error?: string;
@@ -447,6 +465,13 @@ export interface LoopAssignment {
   researchDoneAt?: number;
   completedAt?: number;
   updatedAt: number;
+}
+
+export interface LoopEnvelopeAssignment {
+  assignmentId: string;
+  waveId: string;
+  evidenceIds: string[];
+  report?: DeliveryReportV2;
 }
 
 export interface LoopAssignmentV2 {

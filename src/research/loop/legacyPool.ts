@@ -19,9 +19,11 @@
  *
  * Pure functions; the engine persists and decides.
  */
+import type { EnvelopeContext, EnvelopeResult } from '../orchestration/assignmentProtocol';
 import { RECEIPT_SCHEMA, type DeliveryReceipt as PoolReceipt, type WaveAssignmentState, type WaveDeliveryInput, type WaveDeliveryPolicy } from '../orchestration/deliveryReceipt';
 import { conversationKeyOf, legacyRegistryProjectId, migrateLegacyLoopProject, snapshotRoster, type RegistryProject, type RosterSnapshot } from '../orchestration/registry';
-import { LOOP_AGENTS, SESSION_LABEL, type DeliveryGateSettings, type DeliveryReceipt as StoredReceipt, type LegacyPoolWave, type LoopAgent, type LoopAssignment, type LoopProject, type LoopRound, type VerifiedArtifact } from './types';
+import type { ParsedAssignment } from './protocol';
+import { LOOP_AGENTS, SESSION_LABEL, type DeliveryGateSettings, type DeliveryReceipt as StoredReceipt, type LegacyPoolWave, type LoopAgent, type LoopAssignment, type LoopEnvelopeAssignment, type LoopProject, type LoopRound, type VerifiedArtifact } from './types';
 
 /** Validates owner-supplied gate settings. Returns a message for the first problem. */
 export function deliveryGateProblem(s: DeliveryGateSettings): string | undefined {
@@ -75,6 +77,91 @@ export function freezeLegacyWave(p: LegacyProjectFields, round: Pick<LoopRound, 
   const missing = required.filter((a) => !roster.agents.some((x) => x.agentId === legacyAgentId(a)));
   if (missing.length) roster = { ...roster, agents: [...roster.agents, ...missing.map((a) => ({ agentId: legacyAgentId(a), provider: a, required: true, priority: 50, conversationKey: `${a}:unknown` }))] };
   return { roster, assignmentIds: [...new Set(dispatched.map((a) => a.id))] };
+}
+
+/* ------------------------------------------------------------------ */
+/* Assignment protocol v2 for unlinked loops (#35)                     */
+/* ------------------------------------------------------------------ */
+
+/** Agents the owner made required for every wave (enabled ones only); the rest are optional in the envelope check. */
+export const requiredLegacyAgents = (p: Pick<LoopProject, 'config'>): LoopAgent[] => LOOP_AGENTS.filter((a) => (p.config.deliveryGate?.requiredAgents ?? []).includes(a) && p.config.agents[a]?.enabled);
+
+/**
+ * The roster a v2 envelope of an unlinked loop is validated against: the
+ * derived registry's enabled agents with a conversation, by their legacy IDs.
+ * Same fallback as `freezeLegacyWave` when the registry rules reject the
+ * configuration.
+ */
+export function legacyRoster(p: LegacyProjectFields, waveId: string, now: number): RosterSnapshot {
+  const required = requiredLegacyAgents(p);
+  try {
+    return snapshotRoster(legacyRegistry(p, now, required), waveId, now);
+  } catch {
+    return {
+      projectId: legacyRegistryProjectId(p.id),
+      waveId,
+      revision: 0,
+      coordinatorGeneration: 1,
+      agents: LOOP_AGENTS.filter((a) => p.config.agents[a]?.enabled && p.config.agents[a]?.url).map((a) => ({ agentId: legacyAgentId(a), provider: a, required: required.includes(a), priority: 50, conversationKey: conversationKeyOf(p.config.agents[a]?.url) ?? `${a}:unknown` })),
+      takenAt: now,
+    };
+  }
+}
+
+/**
+ * What a v2 reply of an unlinked loop is checked against: its roster, the
+ * nonce of this round's "Next", the configured folder, and every wave and
+ * assignment ID used so far (v1 research IDs included, so no old document
+ * can satisfy a new wave).
+ */
+export function legacyEnvelopeContext(p: LegacyProjectFields, earlier: { rounds: readonly Pick<LoopRound, 'id' | 'researchId' | 'round'>[]; assignments: readonly Pick<LoopAssignment, 'roundId' | 'researchId' | 'round' | 'envelope'>[] }, roundId: string, nonce: string, now: number): EnvelopeContext {
+  const rounds = earlier.rounds.filter((r) => r.id !== roundId);
+  const assignments = earlier.assignments.filter((a) => a.roundId !== roundId);
+  return {
+    roster: legacyRoster(p, 'pending', now),
+    expectedNonce: nonce,
+    authorizedFolderIds: p.config.driveFolderId ? [p.config.driveFolderId] : [],
+    usedWaveIds: [...new Set([...rounds.flatMap((r) => (r.researchId ? [r.researchId] : [])), ...assignments.map((a) => a.researchId)])],
+    usedAssignmentIds: assignments.flatMap((a) => (a.envelope ? [a.envelope.assignmentId] : [])),
+    lastWave: Math.max(0, ...rounds.map((r) => r.round ?? 0), ...assignments.map((a) => a.round)),
+  };
+}
+
+/** A coordinator reply in the shape the unlinked dispatch uses, from either protocol. */
+export type LegacyCoordinatorReply =
+  | { kind: 'delegation'; researchId: string; round: number; assignments: (ParsedAssignment & { envelope?: Omit<LoopEnvelopeAssignment, 'report'> })[]; warnings: string[] }
+  | { kind: 'complete'; summary: string; deliverables: string[]; warnings: string[] }
+  | { kind: 'invalid'; error: string; warnings: string[] };
+
+/**
+ * A validated v2 envelope as legacy assignments: the wave ID is the research
+ * ID, the wave number is the round, the researcher ID is the agent. Agents
+ * the owner did not make required may go without work, as under v1, so that
+ * warning is dropped.
+ */
+export function fromEnvelope(r: EnvelopeResult): LegacyCoordinatorReply {
+  const warnings = r.warnings.filter((w) => !/optional researcher\(s\) have no assignment/.test(w));
+  if (r.kind === 'invalid') return { kind: 'invalid', error: r.error, warnings };
+  if (r.kind === 'complete') return { kind: 'complete', summary: r.summary, deliverables: r.deliverables, warnings };
+  const e = r.envelope;
+  return {
+    kind: 'delegation',
+    researchId: e.waveId,
+    round: e.wave,
+    warnings,
+    assignments: e.assignments.map((a) => ({
+      agent: a.provider as LoopAgent,
+      researchId: e.waveId,
+      round: e.wave,
+      objective: a.objective,
+      prompt: a.prompt,
+      deliverables: a.deliverables,
+      driveFolderId: a.driveFolderId,
+      expectedFile: a.expectedFile,
+      completionRequirements: a.completionRequirements,
+      envelope: { assignmentId: a.assignmentId, waveId: e.waveId, evidenceIds: a.evidenceIds },
+    })),
+  };
 }
 
 /** Project and wave IDs a round's receipts are bound to. */

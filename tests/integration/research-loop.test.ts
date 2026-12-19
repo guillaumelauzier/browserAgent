@@ -3,7 +3,7 @@ import { IndexedDbLoopRepository, MemoryLoopRepository, type LoopRepository } fr
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import { openDatabase } from '../../src/storage/indexeddb/db';
 import type { LoopProject } from '../../src/research/loop/types';
-import { COORD, Clock, FOLDER, FakeChatWorld, FakeDrive, GEM, PPLX, delegationJson, readTask, reportJson, type Scripted } from './loopFakes';
+import { COORD, Clock, FOLDER, FakeChatWorld, FakeDrive, GEM, PPLX, delegationJson, readTask, reportJson, type Scripted, isNext } from './loopFakes';
 
 const configJson = (over: Record<string, unknown> = {}) =>
   '```json\n' + JSON.stringify({ type: 'research_config', project: 'DeFi Scoring', description: 'Score DeFi protocols', perplexity_url: PPLX, gemini_url: GEM, drive_folder: `https://drive.google.com/drive/folders/${FOLDER}`, agent_roles: { perplexity: 'Market research', gemini: 'Technical research' }, document_format: 'Google Doc', completion_criteria: 'Two rounds', ...over }) + '\n```';
@@ -47,7 +47,7 @@ function setup(o: Options = {}) {
           file = drive.publish(task.file);
           // The agent's reply is written once the document exists.
           const c = world.conv(name === 'perplexity' ? PPLX : GEM);
-          c.messages.at(-1)!.text = `Findings for ${task.researchId}…\n${reportJson(task.researchId, name, file)}`;
+          c.messages.at(-1)!.text = `Findings for ${task.researchId}…\n${reportJson(task.researchId, name, file, task.assignmentId)}`;
         };
       },
     } as Scripted;
@@ -137,7 +137,10 @@ describe('research loop: initialisation (7.1)', () => {
     const d = (await again.detail(p0.id))!;
     expect(d.project.config).toMatchObject({ coordinatorUrl: COORD, driveFolderId: FOLDER, agents: { perplexity: { url: PPLX }, gemini: { url: GEM } } });
     expect(d.project.initializedAt).toBeDefined();
-    expect(d.turns.find((t) => t.kind === 'next')!.text).toBe('Next');
+    // Protocol v2 since #35: the first "Next" carries the briefing and a nonce, which the round keeps.
+    const next = d.turns.find((t) => t.kind === 'next')!;
+    expect(isNext(next.text)).toBe(true);
+    expect(next.text).toContain(`[bia nonce ${d.rounds[0]!.protocolV2!.nonce}]`);
     expect(d.assignments).toHaveLength(2);
     expect(d.events.length).toBeGreaterThan(3);
   });
@@ -149,7 +152,7 @@ describe('research loop: initialisation (7.1)', () => {
     await s.engine.initialize(p0.id);
     const p = await until(s, p0.id, (x) => x.status === 'awaiting_user');
     expect(p.blockedReason).toMatch(/Google Drive: The Google Drive folder was not found/);
-    expect(s.world.userTexts(COORD).filter((t) => t === 'Next')).toHaveLength(0);
+    expect(s.world.userTexts(COORD).filter(isNext)).toHaveLength(0);
   });
 });
 
@@ -164,7 +167,7 @@ describe('research loop: rounds (7.2–7.6)', () => {
 
     // The coordinator got: setup, Next, Next, Next — in its one conversation.
     const coord = s.world.userTexts(COORD);
-    expect(coord.map((t) => (t === 'Next' ? 'Next' : 'setup'))).toEqual(['setup', 'Next', 'Next', 'Next']);
+    expect(coord.map((t) => (isNext(t) ? 'Next' : 'setup'))).toEqual(['setup', 'Next', 'Next', 'Next']);
     // Each agent got exactly its own prompt per round, in its configured conversation.
     const pp = s.world.userTexts(PPLX);
     const gg = s.world.userTexts(GEM);
@@ -173,7 +176,7 @@ describe('research loop: rounds (7.2–7.6)', () => {
     expect(pp[0]).toContain('Research the DeFi risk market.');
     expect(gg[0]).toContain('Research the technical architecture.');
     expect(pp[0]).not.toContain('technical architecture');
-    expect(pp[1]).toMatch(/\[Research task DFS-002 · round 2 · Perplexity/);
+    expect(pp[1]).toMatch(/\[Research task DFS-002 · assignment DFS-002-A1 · round 2 · Perplexity/);
     // No other conversation was ever opened.
     expect(new Set(s.world.calls.map((c) => c.url))).toEqual(new Set([COORD, PPLX, GEM]));
 
@@ -212,10 +215,10 @@ describe('research loop: rounds (7.2–7.6)', () => {
     expect(v.assignments.find((a) => a.agent === 'gemini')!.status).toMatch(/research_in_progress|prompt_submitted/);
     expect(v.nextAction).toBe('Waiting for research.');
     // The barrier holds: still one "Next".
-    expect(s.world.userTexts(COORD).filter((t) => t === 'Next')).toHaveLength(1);
+    expect(s.world.userTexts(COORD).filter(isNext)).toHaveLength(1);
     await expect(s.engine.requestNext(p0.id)).rejects.toThrow(/Gemini \(DFS-001\) still has no verified document/);
 
-    await until(s, p0.id, () => s.world.userTexts(COORD).filter((t) => t === 'Next').length === 2);
+    await until(s, p0.id, () => s.world.userTexts(COORD).filter(isNext).length === 2);
     const after = await s.engine.view(p0.id);
     expect(after.assignments.filter((a) => a.roundId === after.rounds[0]!.id).every((a) => a.status === 'completed')).toBe(true);
   });
@@ -225,7 +228,7 @@ describe('research loop: rounds (7.2–7.6)', () => {
     const p0 = await s.create();
     await s.engine.initialize(p0.id);
     const p = await until(s, p0.id, (x) => x.status === 'awaiting_user');
-    expect(p.blockedReason).toMatch(/could not be used: The reply contains no research_delegation/);
+    expect(p.blockedReason).toMatch(/could not be used: The reply contains no research_assignments/);
     const coord = s.world.userTexts(COORD);
     expect(coord).toHaveLength(3);
     expect(coord[2]).toMatch(/Your last reply could not be used/);
@@ -248,7 +251,7 @@ describe('research loop: rounds (7.2–7.6)', () => {
     expect(gem.artifact).toBeUndefined();
     expect(gem.status).toBe('waiting_for_publication');
     expect(gem.verification.attempts).toBeGreaterThan(3);
-    expect(s.world.userTexts(COORD).filter((t) => t === 'Next')).toHaveLength(1);
+    expect(s.world.userTexts(COORD).filter(isNext)).toHaveLength(1);
     expect(v.drive).toMatchObject({ expected: 2, verified: 1, missing: ['DFS-001-Gemini-Research'] });
 
     // After the publication timeout the user is told; the round still does not advance.
@@ -261,11 +264,11 @@ describe('research loop: rounds (7.2–7.6)', () => {
     // The user asks Gemini to publish; this time it does.
     s.world.conv(GEM).respond = (text) => {
       const f = s.drive.publish('DFS-001-Gemini-Research');
-      return { text: `Done.\n${reportJson('DFS-001', 'gemini', f)}`, polls: 1, ...(text && {}) };
+      return { text: `Done.\n${reportJson('DFS-001', 'gemini', f, 'DFS-001-A2')}`, polls: 1, ...(text && {}) };
     };
     await s.engine.requestPublication(gem.id);
     expect(s.world.userTexts(GEM).at(-1)).toMatch(/could not be found in Google Drive/);
-    await until(s, p0.id, () => s.world.userTexts(COORD).filter((t) => t === 'Next').length === 2);
+    await until(s, p0.id, () => s.world.userTexts(COORD).filter(isNext).length === 2);
   });
 
   it('matches documents to the research id and agent, never an older or misplaced one (10–13)', async () => {
@@ -294,7 +297,7 @@ describe('research loop: rounds (7.2–7.6)', () => {
     const s = setup({ userUrls: true });
     const p0 = await s.create();
     const elsewhere = s.drive.publish('DFS-001-Gemini-Research', { folder: '1SomeOtherFolderAbCdEf' });
-    s.world.conv(GEM).respond = () => ({ text: reportJson('DFS-001', 'gemini', elsewhere), polls: 1 });
+    s.world.conv(GEM).respond = () => ({ text: reportJson('DFS-001', 'gemini', elsewhere, 'DFS-001-A2'), polls: 1 });
     await s.engine.initialize(p0.id);
     await until(s, p0.id, async () => (await s.engine.view(p0.id)).assignments.some((a) => a.agent === 'gemini' && a.verification.attempts > 0));
     const v = await s.engine.view(p0.id);
@@ -322,9 +325,9 @@ describe('research loop: rounds (7.2–7.6)', () => {
     expect(ready.status).toBe('awaiting_user');
     await s.engine.start(p0.id);
     await until(s, p0.id, (x) => x.phase === 'ready' && !!x.currentRoundId);
-    expect(s.world.userTexts(COORD).filter((t) => t === 'Next')).toHaveLength(1);
+    expect(s.world.userTexts(COORD).filter(isNext)).toHaveLength(1);
     await s.engine.requestNext(p0.id);
-    expect(s.world.userTexts(COORD).filter((t) => t === 'Next')).toHaveLength(2);
+    expect(s.world.userTexts(COORD).filter(isNext)).toHaveLength(2);
   });
 });
 
@@ -335,7 +338,7 @@ describe('research loop: failures and recovery (7.8)', () => {
     await s.engine.initialize(p0.id);
     await until(s, p0.id, async () => (await s.engine.view(p0.id)).assignments.some((a) => a.agent === 'perplexity' && a.status === 'failed'));
     await until(s, p0.id, async () => (await s.engine.view(p0.id)).assignments.some((a) => a.agent === 'gemini' && a.status === 'completed'));
-    expect(s.world.userTexts(COORD).filter((t) => t === 'Next')).toHaveLength(1);
+    expect(s.world.userTexts(COORD).filter(isNext)).toHaveLength(1);
     await expect(s.engine.retryAgent(p0.id, 'perplexity')).rejects.toThrow(/Confirm to send it again/);
     s.world.conv(PPLX).blocker = undefined;
     s.world.conv(PPLX).respond = (text) => {
@@ -344,7 +347,7 @@ describe('research loop: failures and recovery (7.8)', () => {
       return { text: reportJson(t.researchId, 'perplexity', f), polls: 1 };
     };
     await s.engine.retryAgent(p0.id, 'perplexity', { confirmDuplicate: true });
-    await until(s, p0.id, () => s.world.userTexts(COORD).filter((t) => t === 'Next').length === 2);
+    await until(s, p0.id, () => s.world.userTexts(COORD).filter(isNext).length === 2);
     const sent = s.world.userTexts(PPLX);
     expect(sent).toHaveLength(2);
     // The resend is the same request with a fresh marker, so the two can be told apart.
@@ -369,7 +372,7 @@ describe('research loop: failures and recovery (7.8)', () => {
     expect(gem.status).toBe('auth_required');
     s.world.conv(GEM).blocker = undefined;
     await s.engine.retryAgent(p0.id, 'gemini');
-    await until(s, p0.id, () => s.world.userTexts(COORD).filter((t) => t === 'Next').length === 2);
+    await until(s, p0.id, () => s.world.userTexts(COORD).filter(isNext).length === 2);
     // Each agent got its prompt exactly once.
     expect(s.world.userTexts(PPLX)).toHaveLength(1);
     expect(s.world.userTexts(GEM)).toHaveLength(1);
@@ -383,12 +386,12 @@ describe('research loop: failures and recovery (7.8)', () => {
     s.world.conv(COORD).redirectTo = 'https://chatgpt.com/';
     const p = await until(s, p0.id, (x) => x.status === 'paused');
     expect(p.blockedReason).toMatch(/not the configured conversation/);
-    const nexts = s.world.userTexts(COORD).filter((t) => t === 'Next').length;
+    const nexts = s.world.userTexts(COORD).filter(isNext).length;
     await s.run(p0.id, 5);
-    expect(s.world.userTexts(COORD).filter((t) => t === 'Next')).toHaveLength(nexts);
+    expect(s.world.userTexts(COORD).filter(isNext)).toHaveLength(nexts);
     s.world.conv(COORD).redirectTo = undefined;
     await s.engine.resume(p0.id);
-    await until(s, p0.id, () => s.world.userTexts(COORD).filter((t) => t === 'Next').length === nexts + 1);
+    await until(s, p0.id, () => s.world.userTexts(COORD).filter(isNext).length === nexts + 1);
   });
 
   it('after a restart mid-send, finds the message in the conversation instead of sending it again (17, 18, H)', async () => {
@@ -410,12 +413,12 @@ describe('research loop: failures and recovery (7.8)', () => {
     // A fresh engine: the service worker restarted.
     const engine2 = new ResearchLoopEngine({ repo, chat: s.world, verifier: s.drive.verifier(), now: s.clock.now, timing: { replyQuietMs: 1_000, verifyIntervalMs: 5_000 } });
     await engine2.recover();
-    for (let i = 0; i < 40 && s.world.userTexts(COORD).filter((t) => t === 'Next').length < 2; i++) {
+    for (let i = 0; i < 40 && s.world.userTexts(COORD).filter(isNext).length < 2; i++) {
       s.clock.tick(1_000);
       await engine2.advance(p0.id);
     }
     expect(s.world.userTexts(GEM)).toHaveLength(1);
-    expect(s.world.userTexts(COORD).filter((t) => t === 'Next')).toHaveLength(2);
+    expect(s.world.userTexts(COORD).filter(isNext)).toHaveLength(2);
     const v = await engine2.view(p0.id);
     expect(v.events.some((e) => /interrupted message is in the conversation; it is not sent again/.test(e.message))).toBe(true);
   });
@@ -479,7 +482,7 @@ describe('research loop: failures and recovery (7.8)', () => {
     await s.run(p0.id, 20);
     expect(s.world.submissions().length).toBe(before);
     await s.engine.resume(p0.id);
-    await until(s, p0.id, () => s.world.userTexts(COORD).filter((t) => t === 'Next').length === 2);
+    await until(s, p0.id, () => s.world.userTexts(COORD).filter(isNext).length === 2);
     await s.engine.stop(p0.id);
     const n = s.world.submissions().length;
     await s.run(p0.id, 10);
@@ -499,7 +502,7 @@ describe('research loop: failures and recovery (7.8)', () => {
     expect(p.blockedReason).toMatch(/Connect Google Drive/);
     s.drive.authError = false;
     await s.engine.verifyNow(p0.id);
-    await until(s, p0.id, () => s.world.userTexts(COORD).filter((t) => t === 'Next').length === 2);
+    await until(s, p0.id, () => s.world.userTexts(COORD).filter(isNext).length === 2);
   });
 
   it('the user can confirm a document the extension cannot read; it is recorded as user-attested', async () => {

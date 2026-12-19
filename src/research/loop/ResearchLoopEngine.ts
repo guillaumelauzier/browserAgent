@@ -8,7 +8,7 @@ import type { SessionTabAttention } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
 import { exhaustionProposal, rolloverHolds, type LoopIo } from './coordinatorRollover';
 import type { PublicationVerifier } from './DriveVerifier';
-import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, lastFrozenWave, legacyReceipt, legacyWaveInput, receiptOf, waveBinding } from './legacyPool';
+import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, fromEnvelope, lastFrozenWave, legacyEnvelopeContext, legacyReceipt, legacyRegistry, legacyRoster, legacyWaveInput, receiptOf, requiredLegacyAgents, waveBinding, type LegacyCoordinatorReply } from './legacyPool';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
 import { deriveOps } from './opsView';
 import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
@@ -19,7 +19,7 @@ import type { LoopRepository } from './LoopRepository';
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage, parseDeliveryReport, parseWaveEnvelope } from '../orchestration/assignmentProtocol';
 import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
-import { conversationKeyOf, snapshotRoster, type RegistryProject } from '../orchestration/registry';
+import { conversationKeyOf, legacyRegistryProjectId, snapshotRoster, type RegistryProject } from '../orchestration/registry';
 import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, applyCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, workItemId, type SchedulerState } from '../orchestration/scheduler';
 import {
   asVerifyResult,
@@ -283,6 +283,8 @@ export class ResearchLoopEngine {
       await this.assertIsolated(p.id, p.config);
       const turn = await this.newTurn(p, 'coordinator', 'init', (m) => initPrompt(p.config, m), {});
       p.pendingTurnId = turn.id;
+      // The setup message describes the v1 format: the next "Next" briefs the coordinator on v2 again (#35).
+      delete p.protocolV2BriefedAt;
       p.phase = 'initializing';
       p.status = 'running';
       p.corrections = 0;
@@ -1038,7 +1040,7 @@ export class ResearchLoopEngine {
     }
     const detail = (await this.d.repo.detail(p.id))!;
     const round: LoopRound = { id: this.newId(), projectId: p.id, seq: detail.rounds.length + 1, state: 'requesting', turnIds: [], warnings: [], startedAt: this.now() };
-    const text = p.orchestration ? await this.prepareWave(p, round) : NEXT_MESSAGE;
+    const text = p.orchestration ? await this.prepareWave(p, round) : await this.prepareLegacyNext(p, round);
     const turn = await this.newTurn(p, 'coordinator', 'next', text, { roundId: round.id, noMarker: true });
     round.turnIds.push(turn.id);
     await this.d.repo.putRound(round);
@@ -1073,11 +1075,14 @@ export class ResearchLoopEngine {
 
     const detail = (await this.d.repo.detail(p.id))!;
     if (p.orchestration && round.wave) return this.acceptWave(p, round, turn, detail);
-    const parsed = parseCoordinatorReply(turn.reply ?? '', {
-      config: p.config,
-      usedResearchIds: [...new Set(detail.assignments.map((a) => a.researchId))],
-      lastRound: Math.max(0, ...detail.assignments.map((a) => a.round)),
-    });
+    // Protocol v2 for rounds asked for since #35; a round stored under v1 is read with v1 to the end.
+    const parsed: LegacyCoordinatorReply = round.protocolV2
+      ? fromEnvelope(parseWaveEnvelope(turn.reply ?? '', legacyEnvelopeContext(p, detail, round.id, round.protocolV2.nonce, this.now())))
+      : parseCoordinatorReply(turn.reply ?? '', {
+          config: p.config,
+          usedResearchIds: [...new Set(detail.assignments.map((a) => a.researchId))],
+          lastRound: Math.max(0, ...detail.assignments.map((a) => a.round)),
+        });
     for (const w of parsed.warnings) await this.event(p, 'warning', `Coordinator reply: ${w}`, { session: 'coordinator', roundId: round.id });
     if (parsed.kind === 'invalid') {
       turn.error = parsed.error;
@@ -1090,6 +1095,8 @@ export class ResearchLoopEngine {
     round.coordinatorReply = turn.reply!;
     round.warnings = parsed.warnings;
     delete round.error;
+    // The coordinator answered in v2: it has had its briefing.
+    if (round.protocolV2) p.protocolV2BriefedAt ??= this.now();
     if (parsed.kind === 'complete') return this.finishResearch(p, round, detail, parsed.summary, parsed.deliverables);
     // A delegation: record every assignment (and its exact prompt) before anything is typed.
     round.researchId = parsed.researchId;
@@ -1113,10 +1120,11 @@ export class ResearchLoopEngine {
         driveFolderId: pa.driveFolderId,
         expectedFile: pa.expectedFile,
         completionRequirements: pa.completionRequirements,
-        idempotencyKey: `${p.id}:${pa.researchId}:${pa.agent}:${pa.expectedFile.toLowerCase()}`,
+        idempotencyKey: pa.envelope ? `${p.id}:${pa.envelope.waveId}:${pa.envelope.assignmentId}` : `${p.id}:${pa.researchId}:${pa.agent}:${pa.expectedFile.toLowerCase()}`,
         status: 'prompt_prepared',
         turnIds: [],
         verification: { attempts: 0 },
+        ...(pa.envelope && { envelope: pa.envelope }),
         createdAt: this.now(),
         updatedAt: this.now(),
       };
@@ -1167,8 +1175,10 @@ export class ResearchLoopEngine {
 
   private async askCorrection(p: LoopProject, after: ChatTurn, error: string, init = after.kind === 'init' || (after.kind === 'correction' && !after.roundId)): Promise<void> {
     p.corrections += 1;
-    const wave = !init && p.orchestration && after.roundId ? (await this.d.repo.getRound(after.roundId))?.wave : undefined;
-    const fix = (m: string) => (init ? initCorrectionPrompt(error, m) : wave ? waveCorrectionPrompt(error, wave.roster.projectId, wave.nonce, m) : correctionPrompt(error, m));
+    const r = !init && after.roundId ? await this.d.repo.getRound(after.roundId) : undefined;
+    // A v2 round (linked, or unlinked since #35) is corrected in v2 with the same nonce; a v1 round stays v1.
+    const v2 = p.orchestration ? (r?.wave && { projectId: r.wave.roster.projectId, nonce: r.wave.nonce }) : r?.protocolV2 && { projectId: legacyRegistryProjectId(p.id), nonce: r.protocolV2.nonce };
+    const fix = (m: string) => (init ? initCorrectionPrompt(error, m) : v2 ? waveCorrectionPrompt(error, v2.projectId, v2.nonce, m) : correctionPrompt(error, m));
     const turn = await this.newTurn(p, 'coordinator', 'correction', fix, { ...(after.roundId && { roundId: after.roundId }), key: `${after.id}:fix` });
     if (after.roundId) {
       const round = (await this.d.repo.getRound(after.roundId))!;
@@ -1300,11 +1310,13 @@ export class ResearchLoopEngine {
         return set('timed_out', turn.error, 'warning', `${who}: ${turn.error}`);
       case 'replied': {
         a.researchDoneAt ??= turn.repliedAt ?? this.now();
-        let report = a.v2 ? undefined : parsePublicationReport(turn.reply ?? '');
-        if (a.v2) {
-          const r2 = parseDeliveryReport(turn.reply ?? '', a.v2.assignmentId);
+        // v2 assignments (pools, and unlinked waves since #35) read the v2 delivery report; v1 ones the v1 report.
+        const v2 = a.v2 ?? a.envelope;
+        let report = v2 ? undefined : parsePublicationReport(turn.reply ?? '');
+        if (v2) {
+          const r2 = parseDeliveryReport(turn.reply ?? '', v2.assignmentId);
           if (r2) {
-            a.v2.report = r2;
+            v2.report = r2;
             report = legacyReport(r2);
           }
         }
@@ -1778,9 +1790,11 @@ export class ResearchLoopEngine {
       const round = p.currentRoundId ? detail.rounds.find((r) => r.id === p.currentRoundId) : undefined;
       const busy = (round && !['completed', 'final', 'stopped'].includes(round.state)) || detail.assignments.some((a) => a.status !== 'completed') || detail.turns.some((t) => t.state === 'pending' || t.state === 'blocked' || IN_FLIGHT.includes(t.state));
       if (busy) throw new AgentError('INVALID_STATE', 'Finish or stop the open round first: a wave never changes protocol halfway.');
+      // The roster changes either way: the next "Next" briefs the coordinator again (#35).
       if (registryProjectId === null) {
         if (!p.orchestration) return p;
         delete p.orchestration;
+        delete p.protocolV2BriefedAt;
         delete p.researcherTabs;
         await this.save(p);
         await this.event(p, 'info', 'Unlinked from the researcher pool: the loop uses its two configured agents again.');
@@ -1794,6 +1808,7 @@ export class ResearchLoopEngine {
       const other = (await this.d.repo.listProjects()).find((x) => x.id !== p.id && x.orchestration?.registryProjectId === registryProjectId);
       if (other) throw new AgentError('INVALID_ACTION', 'That pool already drives another research loop.');
       p.orchestration = { registryProjectId, linkedAt: this.now() };
+      delete p.protocolV2BriefedAt;
       await this.save(p);
       const n = rp!.researchers.filter((r) => r.enabled && r.conversationUrl).length;
       await this.event(p, 'info', `Linked to the researcher pool "${rp!.name}" (${n} researcher(s)). The next "${NEXT_MESSAGE}" briefs the coordinator on the ${ASSIGNMENT_PROTOCOL} protocol.`);
@@ -1816,6 +1831,22 @@ export class ResearchLoopEngine {
   private async researcherUrl(p: LoopProject, researcherId: string): Promise<string | undefined> {
     const r = (await this.pool(p)).researchers.find((x) => x.id === researcherId);
     return r?.enabled ? r.conversationUrl : undefined;
+  }
+
+  /**
+   * The "Next" of an unlinked loop (#35): protocol v2 with a fresh nonce, and
+   * the same briefing linked loops get (rendered master prompt with the
+   * derived pool of two, by researcher ID, never URLs) until the coordinator
+   * has answered a v2 "Next".
+   */
+  private async prepareLegacyNext(p: LoopProject, round: LoopRound): Promise<string> {
+    const nonce = newWaveNonce(this.d.orchestration?.random);
+    round.protocolV2 = { nonce };
+    const next = nextMessage(nonce);
+    if (p.protocolV2BriefedAt) return next;
+    const now = this.now();
+    const rp = legacyRegistry(p, now, requiredLegacyAgents(p));
+    return `${briefing(await masterPromptVersion(this.d.orchestration ?? {}, rp.id, now), rp, legacyRoster(p, 'briefing', now), [])}\n\n${next}`;
   }
 
   /** The v2 "Next" (with the protocol briefing when this coordinator generation has not had it). Freezes the roster. */

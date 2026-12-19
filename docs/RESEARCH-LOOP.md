@@ -39,9 +39,9 @@ as you would. This has consequences you should accept knowingly:
 | 1. Initialise | One setup message (with a reference marker) asks for a `research_config` JSON. It is sent once; "Initialize again" needs confirmation. | `protocol.ts` `initPrompt` / `parseInitReply` |
 | Confirm | URLs or a folder **proposed by the coordinator** must be confirmed by you. URLs you typed always win. | `confirmConfig` |
 | Session check | Each conversation is opened (an existing tab showing it is reused) and must show that exact conversation, signed in, with a message box. The Drive folder must be readable. A loop linked to a researcher pool checks the coordinator and every enabled pool researcher's conversation (by researcher ID) instead of its two configured agents, and the pool's Drive folder; see [M7 integration contract](M7-INTEGRATION-CONTRACT.md). | `checkSessions`, `checkPool` |
-| 2. `Next` | Exactly `Next` is sent to the coordinator. | `stepCoordinator` |
-| 3. Parse | The reply is parsed as `research_delegation` JSON, with a text fallback. Unknown agents, other conversation URLs or folders, reused research ids, rounds that do not increase, and over-long or excessive assignments are rejected. One automatic correction is requested; after that the loop waits for you. | `parseCoordinatorReply` |
-| 4–5. Dispatch | Each agent's prompt goes into its own configured conversation. The prompt carries a header `[Research task <id> · round N · Agent · ref bia-…]` and instructions to publish a Google Doc with an exact name in the folder, then reply with a `publication_report` JSON block. Both agents run in parallel. | `agentPrompt`, `stepResearch` |
+| 2. `Next` | `Next` is sent to the coordinator with a fresh nonce line (`[bia nonce n-…]`). The first `Next` of a loop that has not yet answered in protocol v2 is preceded by the v2 briefing (#35). | `stepCoordinator`, `prepareLegacyNext` |
+| 3. Parse | The reply must be a `bia.assignments/v2` envelope that echoes the project ID and the nonce (#35, same as linked loops). Unknown or disabled researchers, a missing required researcher, other folders, reused wave or assignment IDs, waves that do not increase, and over-long or excessive assignments are rejected. One automatic v2 correction is requested; after that the loop waits for you. Waves stored before #35 (no `LoopRound.protocolV2`) keep the legacy `research_delegation` parser. | `parseWaveEnvelope` + `legacyEnvelopeContext`/`fromEnvelope`; `parseCoordinatorReply` for v1 waves |
+| 4–5. Dispatch | Each agent's prompt goes into its own configured conversation. The prompt carries a header `[Research task <id> · round N · Agent · ref bia-…]` and instructions to publish a Google Doc with an exact name in the folder, then reply with a `publication_report` JSON block. For a v2 wave the header also names the assignment ID and the agent replies with a v2 `delivery_receipt`. Both agents run in parallel. | `agentPrompt`, `stepResearch` |
 | 6. Monitor | Each conversation is watched on its own. A reply is complete when a new assistant message exists, generation has stopped, and the text and page have been quiet for a few seconds. | `ChatPage.inspect` |
 | 7. Verify | Drive API, read-only. See below. | `DriveVerifier.ts` |
 | 8. Barrier | `Next` is sent only when **every** assignment of the round has a verified document. | `stepResearch` |
@@ -49,6 +49,35 @@ as you would. This has consequences you should accept knowingly:
 
 Coordinator text is data: nothing in a reply is executed, and only the parsed
 fields above are used. Agents' replies are stored and shown, but never forwarded.
+
+### Protocol v2 for unlinked loops (#35)
+
+New waves of an unlinked loop use the same assignment protocol as linked
+pools (`bia.assignments/v2`): a per-wave nonce on `Next`, envelopes that
+echo the project ID and nonce, assignment IDs, and a v2 `delivery_receipt`
+from each agent. The roster is the implicit pool of two (`legacyRoster`):
+researcher IDs are the legacy keys `perplexity` and `gemini`, and a
+researcher is required only when `LoopConfig.deliveryGate.requiredAgents`
+names it. The coordinator is briefed once with the same master-prompt
+briefing as linked loops (prefixed to the first `Next`); the loop records
+`protocolV2BriefedAt` when the first valid v2 reply arrives, and briefs again
+after "Initialize again" or a link/unlink. A wave's nonce is written ahead in
+`LoopRound.protocolV2`, and each assignment keeps its envelope references in
+`LoopAssignment.envelope`; the idempotency key becomes
+`project:wave:assignment`.
+
+**Migration safety.** These are optional fields on existing records, so
+there is no IndexedDB schema change. A round stored before #35 has no
+`protocolV2`: its reply is still parsed as `research_delegation`, its
+prompts, follow-ups and reports keep the legacy format, and a restart in the
+middle of such a wave resumes it without resending anything
+(`tests/integration/research-loop-protocol-v2.test.ts`). The next wave is v2.
+v1 research IDs count as used wave IDs, so a v2 wave can never reuse one.
+
+**Differences from v1 to know about.** v2 has no per-assignment
+`session_url`, so "another conversation" is no longer expressible in a reply;
+an assignment to a researcher outside the wave's roster (for example a
+disabled agent) is rejected instead of being ignored.
 
 ## Publication verification
 

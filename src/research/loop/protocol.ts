@@ -388,13 +388,18 @@ export interface AgentPromptInput {
   completionRequirements: string[];
   role?: string;
   documentFormat?: string;
+  /** Unlinked loops on protocol v2 (#35): the envelope assignment; the reply is a v2 delivery report. */
+  envelope?: { assignmentId: string; evidenceIds: string[] };
 }
 
 /** The exact text typed into the agent's conversation: the coordinator's prompt plus how to publish and report. */
 export function agentPrompt(a: AgentPromptInput, marker: string): string {
-  const report = { type: 'publication_report', research_id: a.researchId, agent: a.agent, document_title: a.expectedFile, drive_url: 'https://docs.google.com/document/d/…', file_id: '…', status: 'published' };
+  const e = a.envelope;
+  const report = e
+    ? { type: 'delivery_receipt', assignment_id: e.assignmentId, agent_id: a.agent, wave_id: a.researchId, document_title: a.expectedFile, drive_url: 'https://docs.google.com/document/d/…', file_id: '…', evidence_ids: e.evidenceIds, status: 'published' }
+    : { type: 'publication_report', research_id: a.researchId, agent: a.agent, document_title: a.expectedFile, drive_url: 'https://docs.google.com/document/d/…', file_id: '…', status: 'published' };
   return [
-    `[Research task ${a.researchId} · round ${a.round} · ${SESSION_LABEL[a.agent]} · ref ${marker}]`,
+    `[Research task ${a.researchId} · ${e ? `assignment ${e.assignmentId} · ` : ''}round ${a.round} · ${SESSION_LABEL[a.agent]} · ref ${marker}]`,
     ...(a.role ? [`Your role: ${a.role}`] : []),
     '',
     a.prompt,
@@ -405,6 +410,7 @@ export function agentPrompt(a: AgentPromptInput, marker: string): string {
     ...(a.documentFormat ? [`Document format: ${a.documentFormat}`] : []),
     'When the research is complete:',
     `1. Publish it with your Google Drive integration as one Google Doc named exactly "${a.expectedFile}" in this folder: ${driveFolderUrl(a.driveFolderId)}`,
+    ...(e ? [`   Write the research ID ${a.researchId} and the assignment ID ${e.assignmentId}${e.evidenceIds.length ? ` and the evidence IDs ${e.evidenceIds.join(', ')}` : ''} in the document.`] : []),
     '2. End your reply with this JSON block, filled in with the real document title, URL and file id:',
     '```json',
     JSON.stringify(report),
@@ -413,11 +419,14 @@ export function agentPrompt(a: AgentPromptInput, marker: string): string {
   ].join('\n');
 }
 
-export function publicationFollowup(a: Pick<AgentPromptInput, 'researchId' | 'agent' | 'driveFolderId' | 'expectedFile'>, marker: string, problem: string): string {
+export function publicationFollowup(a: Pick<AgentPromptInput, 'researchId' | 'agent' | 'driveFolderId' | 'expectedFile'> & { envelope?: { assignmentId: string } }, marker: string, problem: string): string {
+  const e = a.envelope;
   return [
-    `[Research task ${a.researchId} · ${SESSION_LABEL[a.agent]} · ref ${marker}]`,
+    `[Research task ${a.researchId} · ${e ? `assignment ${e.assignmentId} · ` : ''}${SESSION_LABEL[a.agent]} · ref ${marker}]`,
     `The document for research ${a.researchId} could not be found in Google Drive: ${problem}`,
-    `Please publish your research now as a Google Doc named exactly "${a.expectedFile}" in ${driveFolderUrl(a.driveFolderId)}, then reply with the publication_report JSON block (research_id, agent, document_title, drive_url, file_id, status).`,
+    e
+      ? `Please publish your research now as a Google Doc named exactly "${a.expectedFile}" in ${driveFolderUrl(a.driveFolderId)}, with the research ID and assignment ID ${e.assignmentId} written in it, then reply with the delivery_receipt JSON block (assignment_id, agent_id, wave_id, document_title, drive_url, file_id, evidence_ids, status).`
+      : `Please publish your research now as a Google Doc named exactly "${a.expectedFile}" in ${driveFolderUrl(a.driveFolderId)}, then reply with the publication_report JSON block (research_id, agent, document_title, drive_url, file_id, status).`,
   ].join('\n');
 }
 

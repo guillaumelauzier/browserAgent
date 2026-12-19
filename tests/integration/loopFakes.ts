@@ -41,6 +41,10 @@ export interface Conversation {
   unclearSubmit?: boolean;
   /** The page lands somewhere else (deleted chat, new chat). */
   redirectTo?: string;
+  /** A coordinator briefed on protocol v2 remembers the project ID from the briefing (#35). */
+  projectId?: string;
+  /** Answer v1 replies as written, even to a v2 "Next" (an unbriefed coordinator). */
+  noV2?: boolean;
 }
 
 /**
@@ -143,6 +147,7 @@ export class FakeChatWorld implements ChatDriver {
     c.composer = '';
     c.lastChange = this.clock.now();
     const reply = c.respond(expected, c);
+    if (reply && c.platform === 'chatgpt') reply.text = asV2Reply(reply.text, expected, c);
     if (reply) c.pending = { ...reply, left: reply.polls ?? 2 };
     if (c.unclearSubmit) {
       // The click happened but the page did not show the message (yet).
@@ -220,11 +225,75 @@ export function delegationJson(researchId: string, round: number, assignments: {
   );
 }
 
-export function reportJson(researchId: string, agent: string, file: DriveFileMeta | { id: string; name: string; webViewLink?: string }): string {
-  return `Research finished.\n\`\`\`json\n${JSON.stringify({ type: 'publication_report', research_id: researchId, agent, document_title: file.name, drive_url: file.webViewLink ?? `https://docs.google.com/document/d/${file.id}/edit`, file_id: file.id, status: 'published' })}\n\`\`\``;
+/** The agent's report: a v1 publication report, or the v2 delivery report when the prompt named an assignment ID (#35). */
+export function reportJson(researchId: string, agent: string, file: DriveFileMeta | { id: string; name: string; webViewLink?: string }, assignmentId?: string): string {
+  const url = file.webViewLink ?? `https://docs.google.com/document/d/${file.id}/edit`;
+  const body = assignmentId
+    ? { type: 'delivery_receipt', assignment_id: assignmentId, agent_id: agent, wave_id: researchId, document_title: file.name, drive_url: url, file_id: file.id, evidence_ids: [], status: 'published' }
+    : { type: 'publication_report', research_id: researchId, agent, document_title: file.name, drive_url: url, file_id: file.id, status: 'published' };
+  return `Research finished.\n\`\`\`json\n${JSON.stringify(body)}\n\`\`\``;
 }
 
-/** Reads the research id and expected file name out of an agent prompt, as an agent would. */
-export function readTask(prompt: string): { researchId: string; file: string } {
-  return { researchId: prompt.match(/\[Research task ([^\s·]+)/)![1]!, file: prompt.match(/named exactly "([^"]+)"/)![1]! };
+/** Reads the research id, assignment ID (v2) and expected file name out of an agent prompt, as an agent would. */
+export function readTask(prompt: string): { researchId: string; file: string; assignmentId?: string } {
+  const assignmentId = prompt.match(/^\[Research task [^\s·]+ · assignment ([^\s·]+)/)?.[1];
+  return { researchId: prompt.match(/\[Research task ([^\s·]+)/)![1]!, file: prompt.match(/named exactly "([^"]+)"/)![1]!, ...(assignmentId && { assignmentId }) };
+}
+
+const NONCE_IN = /\[bia nonce (n-[a-z0-9]+)\]|Copy the nonce (n-[a-z0-9]+)/;
+
+/** A "Next" message in either protocol: the bare v1 word, or v2 with its nonce (and a briefing the first time). */
+export const isNext = (text: string) => text === 'Next' || /(^|\n)Next\n\[bia nonce n-[a-z0-9]+\]$/.test(text);
+
+/**
+ * A coordinator briefed on protocol v2 (#35): when it is asked with a nonce,
+ * it writes what a v1 test script says (research_delegation or
+ * research_complete) as the equivalent bia.assignments/v2 envelope, echoing
+ * the nonce and the project ID from its briefing. Anything else is answered
+ * as written, so malformed replies stay malformed.
+ */
+export function asV2Reply(text: string, incoming: string, conv: Conversation): string {
+  const pid = incoming.match(/"project_id": "([^"]+)"/)?.[1];
+  if (pid) conv.projectId = pid;
+  if (conv.noV2) return text;
+  const m = incoming.match(NONCE_IN);
+  const nonce = m?.[1] ?? m?.[2];
+  if (!nonce || !conv.projectId) return text;
+  const start = text.indexOf('```json');
+  const end = start >= 0 ? text.indexOf('```', start + 7) : -1;
+  const raw = start >= 0 && end > start ? text.slice(start + 7, end) : text.trim().startsWith('{') ? text : '';
+  let o: Record<string, unknown>;
+  try {
+    o = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    return text;
+  }
+  if (o.protocol) return text;
+  let v2: Record<string, unknown>;
+  if (o.type === 'research_complete') {
+    v2 = { type: 'research_complete', protocol: 'bia.assignments/v2', project_id: conv.projectId, nonce, final_summary: o.final_summary ?? '', final_deliverables: o.final_deliverables ?? [] };
+  } else if (o.type === 'research_delegation' && Array.isArray(o.assignments)) {
+    const waveId = String(o.research_id);
+    v2 = {
+      type: 'research_assignments',
+      protocol: 'bia.assignments/v2',
+      project_id: conv.projectId,
+      wave_id: waveId,
+      wave: o.round,
+      nonce,
+      assignments: (o.assignments as Record<string, unknown>[]).map((a, i) => ({
+        assignment_id: `${waveId}-A${i + 1}`,
+        agent_id: a.agent,
+        provider: a.agent,
+        objective: a.objective,
+        prompt: a.prompt,
+        deliverables: a.deliverables ?? [],
+        ...(a.expected_file !== undefined && { expected_file: a.expected_file }),
+        ...(typeof a.drive_folder === 'string' && !/^(PROJECT_FOLDER|CONFIGURED_FOLDER)$/i.test(a.drive_folder) && { drive_folder: a.drive_folder }),
+        completion_requirements: a.completion_requirements ?? [],
+      })),
+      completion: false,
+    };
+  } else return text;
+  return `${start >= 0 ? text.slice(0, start) : ''}\`\`\`json\n${JSON.stringify(v2)}\n\`\`\``;
 }

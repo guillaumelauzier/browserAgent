@@ -9,13 +9,13 @@ import { describe, expect, it } from 'vitest';
 import { updateResearcher } from '../../src/research/orchestration/registry';
 import { SessionTabService } from '../../src/research/loop/sessionTabs';
 import { loopSessionTabProjects } from '../../src/research/loop/sessionTabs';
-import { COORD, GEM, PPLX } from './loopFakes';
+import { COORD, GEM, PPLX, isNext } from './loopFakes';
 import { setup, until } from './loopHarness';
 import { pool } from './poolHarness';
 import { FakeTabs, MemoryArea } from './sessionTabFakes';
 
 const signedOut = { kind: 'login' as const, message: 'You are signed out of this site. Sign in, then resume.' };
-const nexts = (s: ReturnType<typeof setup>) => s.world.userTexts(COORD).filter((t) => t === 'Next').length;
+const nexts = (s: ReturnType<typeof setup>) => s.world.userTexts(COORD).filter(isNext).length;
 const inserts = (s: ReturnType<typeof setup>, url: string) => s.world.calls.filter((c) => c.op === 'insert' && c.url === url).length;
 
 /** An initialised loop whose first "Next" is out and whose researchers have not been typed to yet. */

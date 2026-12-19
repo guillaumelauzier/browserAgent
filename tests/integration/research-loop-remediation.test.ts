@@ -1,14 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { capability } from '../../src/research/loop/capabilities';
 import { setup, until } from './loopHarness';
-import { COORD, GEM } from './loopFakes';
+import { COORD, GEM, isNext } from './loopFakes';
 
 describe('capability checks and remediation (#41)', () => {
   it('a verified Drive document marks the agent able to publish', async () => {
     const s = setup({ userUrls: true });
     const p0 = await s.create();
     await s.engine.initialize(p0.id);
-    await until(s, p0.id, () => s.world.userTexts(COORD).filter((t) => t === 'Next').length === 2);
+    await until(s, p0.id, () => s.world.userTexts(COORD).filter(isNext).length === 2);
     const p = (await s.repo.getProject(p0.id))!;
     expect(capability(p, 'perplexity', 'drive_publish')).toMatchObject({ state: 'available', evidence: expect.stringMatching(/verified in Drive/) });
     expect(capability(p, 'gemini', 'drive_publish').state).toBe('available');
@@ -18,7 +18,7 @@ describe('capability checks and remediation (#41)', () => {
 
   it('an agent that reports it could not publish blocks further research to it until the owner acts', async () => {
     const s = setup({ userUrls: true });
-    s.world.conv(GEM).respond = () => ({ text: `Could not publish.\n\`\`\`json\n${JSON.stringify({ type: 'publication_report', research_id: 'DFS-001', agent: 'gemini', status: 'failed' })}\n\`\`\``, polls: 1 });
+    s.world.conv(GEM).respond = () => ({ text: `Could not publish.\n\`\`\`json\n${JSON.stringify({ type: 'delivery_receipt', assignment_id: 'DFS-001-A2', agent_id: 'gemini', wave_id: 'DFS-001', status: 'failed' })}\n\`\`\``, polls: 1 });
     const p0 = await s.create();
     await s.engine.initialize(p0.id);
     await until(s, p0.id, async () => (await s.engine.view(p0.id)).assignments.some((a) => a.agent === 'gemini' && a.status === 'failed'));
@@ -43,10 +43,10 @@ describe('capability checks and remediation (#41)', () => {
     expect(gem.status).toBe('manual_intervention');
     expect(gem.error).toMatch(/cannot publish to Google Drive/);
     expect(s.world.userTexts(GEM)).toHaveLength(0);
-    expect(s.world.userTexts(COORD).filter((t) => t === 'Next')).toHaveLength(1);
+    expect(s.world.userTexts(COORD).filter(isNext)).toHaveLength(1);
     await s.engine.pause(p0.id);
     await s.engine.resume(p0.id);
-    await until(s, p0.id, () => s.world.userTexts(COORD).filter((t) => t === 'Next').length === 2);
+    await until(s, p0.id, () => s.world.userTexts(COORD).filter(isNext).length === 2);
     v = await s.engine.view(p0.id);
     expect(s.world.userTexts(GEM).length).toBeGreaterThanOrEqual(1);
     expect(capability(v.project, 'gemini', 'drive_publish').state).toBe('available');
@@ -98,6 +98,6 @@ describe('capability checks and remediation (#41)', () => {
     await expect(s.engine.requestPublication(gem.id)).rejects.toThrow(/already asked 2 times/);
     expect(s.world.userTexts(GEM)).toHaveLength(3);
     // The round never advanced on claims alone.
-    expect(s.world.userTexts(COORD).filter((t) => t === 'Next')).toHaveLength(1);
+    expect(s.world.userTexts(COORD).filter(isNext)).toHaveLength(1);
   });
 });
