@@ -9,6 +9,7 @@ import type { LookStore } from '../vision/LookStore';
 import type { ExecutionOrchestrator } from '../agent/orchestrator/ExecutionOrchestrator';
 import type { ProviderStore } from '../agent/providers/ProviderStore';
 import { createProvider, testProvider } from '../agent/providers/providerFactory';
+import { diagnoseToolCalling } from '../agent/providers/toolCallDiagnostic';
 import type { ProviderHealth } from '../agent/providers/ProviderHealth';
 import { AgentError, toActionError } from '../shared/types/results';
 import type { SettingsPatch } from '../shared/types/settings';
@@ -153,6 +154,12 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
     case 'testProvider':
       d.providerHealth?.invalidate();
       return testProvider(await createProvider(d.providers, { ...(d.extensionOrigin && { extensionOrigin: d.extensionOrigin }) }), await d.providers.getConfig());
+    case 'testToolCalling': {
+      // One request, no retries: what came back is shown as it is (#144).
+      const config = await d.providers.getConfig();
+      const provider = await createProvider(d.providers, { maxRetries: 0, ...(d.extensionOrigin && { extensionOrigin: d.extensionOrigin }) });
+      return diagnoseToolCalling({ config, provider });
+    }
     case 'providerStatus': {
       if (!d.providerHealth) throw new AgentError('INVALID_STATE', 'Provider status is not available here.');
       return d.providerHealth.status(req.force === true);

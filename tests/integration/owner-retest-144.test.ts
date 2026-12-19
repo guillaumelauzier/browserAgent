@@ -248,3 +248,70 @@ describe('#144 tasks saved by an earlier build', () => {
     expect(s.model.requests).toHaveLength(0);
   });
 });
+
+describe('#144 consolidated live tests 01–03: one deterministic pipeline, no model', () => {
+  const OPERATIONS: { name: string; prompt: string; parts: string[]; expect: (summary: string) => void; browserReads: number }[] = [
+    { name: 'Test 01 page title', prompt: 'Read the current webpage title only. Do not click or navigate.', parts: ['title'], browserReads: 0, expect: (x) => expect(x).toBe(`Title: ${CHAT_TITLE}`) },
+    {
+      name: 'Test 02 visible text',
+      prompt: 'Extract the visible text from the current webpage. Do not interact with any elements.',
+      parts: ['text'],
+      browserReads: 1,
+      expect: (x) => expect(x).toContain('Monday: review the synthetic report.'),
+    },
+    {
+      name: 'Test 03 links and destinations',
+      prompt: 'Extract all links and their destinations from the current webpage. Do not interact with any elements.',
+      parts: ['links'],
+      browserReads: 1,
+      expect: (x) => expect(x).toContain('https://chat.example.test/c/other-1'),
+    },
+    { name: 'current tab URL', prompt: 'What is the URL of the current tab?', parts: ['url'], browserReads: 0, expect: (x) => expect(x).toBe(`Address: ${CHAT_URL}`) },
+    { name: 'headings', prompt: 'List the headings on this page. Do not click anything.', parts: ['headings'], browserReads: 1, expect: (x) => expect(x).toContain('Weekly plan') },
+    { name: 'metadata', prompt: 'Read the page metadata. Do not navigate.', parts: ['meta'], browserReads: 1, expect: (x) => expect(x).toContain('A synthetic chat application.') },
+    {
+      name: 'tab enumeration',
+      prompt: 'List my open tabs. Do not switch tabs.',
+      parts: ['tabs'],
+      browserReads: 1,
+      expect: (x) => {
+        expect(x).toContain('Open tabs (3):');
+        expect(x).toContain('Synthetic Guide — https://docs.example.test/guide');
+      },
+    },
+  ];
+  for (const op of OPERATIONS) {
+    it(`${op.name}: "${op.prompt}" → 0 model calls, 0 failed or unauthorized actions, 0 questions, under 5 s`, async () => {
+      const s = setup();
+      const started = performance.now();
+      const t = await s.run(op.prompt);
+      expect(performance.now() - started).toBeLessThan(5_000);
+      expect(t.status).toBe('completed');
+      expect(t.scope).toMatchObject({ mode: 'page_read', parts: op.parts, answer: 'format' });
+      expect(s.model.requests).toHaveLength(0); // no goal interpretation, no planning, no answer writing
+      expect(t.stats).toMatchObject({ modelCalls: 0, failed: 0 });
+      expect(s.browser.actions).toHaveLength(op.browserReads);
+      expect(s.browser.actions.filter(notRead)).toEqual([]);
+      expect(t.safety ?? []).toEqual([]);
+      expect(questions(t)).toEqual([]);
+      expect(t.report).toMatchObject({ objective: { status: 'met' }, authorization: { status: 'within_scope' }, modelCalls: 0 });
+      expect(s.browser.url).toBe(CHAT_URL);
+      op.expect(t.summary ?? '');
+    });
+  }
+
+  it('visible text is read whole (up to 50,000 characters), not the 6,000-character model excerpt', async () => {
+    const s = setup();
+    await s.run('Extract the visible text from the current webpage. Do not interact with any elements.');
+    expect(s.browser.actions[0]).toMatchObject({ type: 'inspectPage', include: ['text'], maxTextLength: 50_000 });
+  });
+
+  it('a question about the tabs is answered by the model from the tabs this task may use only', async () => {
+    const s = setup();
+    const t = await s.run('Which tabs are about news?');
+    expect(t.scope).toMatchObject({ mode: 'page_read', parts: ['tabs'], answer: 'model' });
+    expect(s.model.requests).toHaveLength(1);
+    expect(s.model.requests[0]!.tools).toEqual([]);
+    expect(s.model.requests[0]!.user).not.toContain('Synthetic News'); // not a tab this task may use
+  });
+});

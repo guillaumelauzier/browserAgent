@@ -1,3 +1,4 @@
+import type { ToolDiagnosticReport } from '../../agent/providers/toolCallDiagnostic';
 import { useEffect, useState } from 'react';
 import type { ProviderConfigView } from '../../agent/types';
 import type { LocalModelInfo, LocalModelList } from '../../agent/providers/localProviders';
@@ -48,11 +49,17 @@ export function ProviderSettings() {
   const [vision, setVision] = useState(false);
   const [timeoutS, setTimeoutS] = useState('60');
   const [reasoning, setReasoning] = useState<'default' | 'off' | 'auto'>('auto');
+  const [planningS, setPlanningS] = useState('');
+  const [inferenceS, setInferenceS] = useState('');
+  const [firstTokenS, setFirstTokenS] = useState('');
+  const [idleS, setIdleS] = useState('');
+  const [stream, setStream] = useState(true);
   const [localOnly, setLocalOnly] = useState(false);
   const [models, setModels] = useState<LocalModelList | null>(null);
   const [saved, setSaved] = useState(0);
   const [status, setStatus] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [toolTest, setToolTest] = useState<ToolDiagnosticReport | null>(null);
 
   const apply = (v: ProviderConfigView) => {
     setView(v);
@@ -61,6 +68,12 @@ export function ProviderSettings() {
     setVision(v.supportsVision);
     setTimeoutS(String(Math.round(v.timeoutMs / 1000)));
     setReasoning(v.reasoning ?? 'auto');
+    const sec = (ms?: number) => (ms ? String(Math.round(ms / 1000)) : '');
+    setPlanningS(sec(v.timeouts?.planningMs));
+    setInferenceS(sec(v.timeouts?.inferenceMs));
+    setFirstTokenS(sec(v.timeouts?.firstTokenMs));
+    setIdleS(sec(v.timeouts?.idleMs));
+    setStream(v.stream !== false);
     setLocalOnly(v.localOnly === true);
     setApiKey('');
   };
@@ -86,7 +99,9 @@ export function ProviderSettings() {
       .then(async (ok) => {
         if (!ok) throw new Error(`Access to ${new URL(baseUrl).hostname} is needed to reach the model.`);
         const timeoutMs = Math.round(Number(timeoutS) * 1000) || 60_000;
-        const patch = { baseUrl, model, supportsVision: vision, timeoutMs, reasoning, localOnly, ...(apiKey ? { apiKey } : {}) };
+        const ms = (v: string) => (Number(v) > 0 ? Math.round(Number(v) * 1000) : undefined);
+        const timeouts = { planningMs: ms(planningS), inferenceMs: ms(inferenceS), firstTokenMs: ms(firstTokenS), idleMs: ms(idleS) };
+        const patch = { baseUrl, model, supportsVision: vision, timeoutMs, reasoning, localOnly, stream, timeouts, ...(apiKey ? { apiKey } : {}) };
         apply(await request({ type: 'updateProvider', patch }));
         setSaved((n) => n + 1);
         setStatus({ tone: 'ok', text: 'Saved.' });
@@ -107,6 +122,20 @@ export function ProviderSettings() {
       }
       const facts = p ? [p.supportsTools === true ? 'tool calling supported' : p.supportsTools === false ? 'NO tool calling' : 'tool support unknown', ...(p.contextLength ? [`context ${p.contextLength} tokens`] : [])] : [];
       setStatus({ tone: p?.problems.length ? 'error' : 'ok', text: `Connected in ${r.latencyMs} ms.${facts.length ? ` ${facts.join(', ')}.` : ''}${p?.problems.length ? ` ${p.problems.join(' ')}` : ''}` });
+    } catch (e) {
+      setStatus({ tone: 'error', text: e instanceof Error ? e.message : String(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  /** One synthetic tool request, shown stage by stage (#144): capability, request, response, tool call, arguments, execution. */
+  const testTools = async () => {
+    setStatus(null);
+    setToolTest(null);
+    setBusy(true);
+    try {
+      setToolTest(await request({ type: 'testToolCalling' }));
     } catch (e) {
       setStatus({ tone: 'error', text: e instanceof Error ? e.message : String(e) });
     } finally {
@@ -187,12 +216,29 @@ export function ProviderSettings() {
           </div>
         )}
       </Field>
-      <Field label="Request timeout (seconds)" hint="How long one model answer may take. Local models on a laptop can need 60–180 s; a timed-out local request is never resent.">
+      <Field label="Request timeout (seconds)" hint="The default limit of one model answer. A timed-out local request is never resent. Simple page reads (title, address, text, headings, links, metadata, tabs) use no model at all.">
         <Input type="number" min={5} max={300} value={timeoutS} onChange={(e) => setTimeoutS(e.target.value)} aria-label="Request timeout" />
       </Field>
-      <Field label="Reasoning" hint="Qwen3 thinks before it answers. Off sends its /no_think switch: faster tool calls that are not cut off by a long reasoning. Reasoning is never treated as an action either way.">
-        <Select value={reasoning} onChange={(e) => setReasoning(e.target.value === 'off' ? 'off' : 'default')} aria-label="Reasoning">
-          <option value="default">Model default</option>
+      <details data-testid="provider-timeouts">
+        <summary className="small">Timeouts per phase</summary>
+        <Field label="Planning (seconds)" hint="Understanding the instruction and planning. Blank: the request timeout.">
+          <Input type="number" min={5} max={300} value={planningS} onChange={(e) => setPlanningS(e.target.value)} aria-label="Planning timeout" />
+        </Field>
+        <Field label="Inference (seconds)" hint="Each decision during a step, and writing an answer. Blank: the request timeout.">
+          <Input type="number" min={5} max={300} value={inferenceS} onChange={(e) => setInferenceS(e.target.value)} aria-label="Inference timeout" />
+        </Field>
+        <Field label="First token (seconds)" hint="Streamed answers: nothing received within this means the model is still loading or reading the prompt. Blank: 30 s.">
+          <Input type="number" min={5} max={300} value={firstTokenS} onChange={(e) => setFirstTokenS(e.target.value)} aria-label="First token timeout" />
+        </Field>
+        <Field label="Idle (seconds)" hint="Streamed answers: the answer stopped arriving for this long. Blank: 20 s.">
+          <Input type="number" min={5} max={300} value={idleS} onChange={(e) => setIdleS(e.target.value)} aria-label="Idle timeout" />
+        </Field>
+        <Toggle checked={stream} onChange={setStream} label="Stream answers" description="Shows live progress (reasoning, answering) while the model works, and lets a stalled answer be detected early. Browser action time limits are under Agent limits." />
+      </details>
+      <Field label="Reasoning" hint="Auto: Qwen3 reasoning is off (its /no_think switch) for understanding the instruction, planning and writing answers, and on with a budget for decisions; a decision that reasons past the budget without answering is asked once more with reasoning off. Reasoning is never treated as an action.">
+        <Select value={reasoning} onChange={(e) => setReasoning(e.target.value === 'off' ? 'off' : e.target.value === 'default' ? 'default' : 'auto')} aria-label="Reasoning">
+          <option value="auto">Auto (recommended)</option>
+          <option value="default">Model default (budgeted)</option>
           <option value="off">Off (Qwen3 /no_think)</option>
         </Select>
       </Field>
@@ -211,10 +257,49 @@ export function ProviderSettings() {
         <Button size="sm" disabled={busy || !view?.configured} onClick={() => void test()}>
           Test connection
         </Button>
+        <Button size="sm" disabled={busy || !view?.configured} onClick={() => void testTools()} data-testid="test-tool-calling">
+          Test tool calling
+        </Button>
         <Button size="sm" variant="primary" disabled={busy || !baseUrl || !model} onClick={save}>
           Save
         </Button>
       </div>
+      {toolTest && (
+        <div data-testid="tool-test-results" data-verdict={toolTest.verdict} className="small">
+          <div className={toolTest.verdict === 'works' || toolTest.verdict === 'works_recovered' ? '' : 'result-error'}>
+            {TOOL_VERDICT[toolTest.verdict]} {toolTest.advice}
+          </div>
+          <ul>
+            {toolTest.stages.map((st) => (
+              <li key={st.id} data-testid={`tool-test-${st.id}`}>
+                {st.ok === true ? '✓' : st.ok === false ? '✗' : '–'} {TOOL_STAGE[st.id]}: {st.detail}
+              </li>
+            ))}
+          </ul>
+          <div className="muted">Simple page reads (title, address, visible text, headings, links, metadata, open tabs) do not use tool calls or the model.</div>
+        </div>
+      )}
     </Card>
   );
 }
+
+const TOOL_STAGE: Record<ToolDiagnosticReport['stages'][number]['id'], string> = {
+  capability: 'Capability',
+  request: 'Request',
+  response: 'Response',
+  tool_call: 'Tool call',
+  arguments: 'Arguments',
+  execution: 'Execution (local, no page access)',
+  native_api: 'Native API comparison',
+};
+const TOOL_VERDICT: Record<ToolDiagnosticReport['verdict'], string> = {
+  works: 'Tool calling works.',
+  works_recovered: 'Tool calling works (the call was recovered from the answer text).',
+  no_capability: 'The server reports no tool support for this model.',
+  request_failed: 'The request failed.',
+  invalid_response: 'The answer was not a valid chat completion.',
+  call_in_reasoning_only: 'The tool call was written inside the reasoning only.',
+  no_tool_call: 'The model answered without a tool call.',
+  cut_off: 'The answer was cut off before a tool call.',
+  bad_arguments: 'The tool call had wrong arguments.',
+};

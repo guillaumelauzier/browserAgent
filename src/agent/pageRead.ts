@@ -1,8 +1,9 @@
-import type { InspectPageAction } from '../shared/types/actions';
-import type { PageInspection } from '../shared/types/results';
+import type { InspectPageAction, ListTabsAction } from '../shared/types/actions';
+import type { PageInspection, TabInfo } from '../shared/types/results';
 import type { PagePart, Plan, TaskEvidence, TaskRecord, TaskReport, TaskScope, TaskSpec } from './types';
 import { formatFastPathAnswer } from './readOnly';
 import { hostOf } from './scope';
+import { redactUrl } from '../security/audit/AuditLog';
 
 /**
  * Page-read tasks (#144): the current tab is read directly and the answer is
@@ -15,26 +16,37 @@ const TAB_PARTS: readonly PagePart[] = ['title', 'url'];
 
 /** Whether the request is answered from the tab record alone (title, address). */
 export function tabInfoOnly(scope: TaskScope): boolean {
-  return scope.answer === 'format' && !!scope.parts?.length && scope.parts.every((p) => TAB_PARTS.includes(p));
+  const parts = pageParts(scope);
+  return scope.answer === 'format' && !!parts.length && parts.every((p) => TAB_PARTS.includes(p));
 }
+
+/** The parts about the current page (all but the tab list). */
+export const pageParts = (scope: TaskScope): PagePart[] => (scope.parts ?? []).filter((p) => p !== 'tabs');
+/** Whether the tab list is asked for. */
+export const wantsTabs = (scope: TaskScope): boolean => !!scope.parts?.includes('tabs');
+/** Whether the request needs a read of the page (or the tab record): not a tab list alone. */
+export const readsPage = (scope: TaskScope): boolean => !wantsTabs(scope) || pageParts(scope).length > 0 || scope.answer === 'model';
+
+/** Visible text extraction (#144): the whole rendered text up to this size, no model involved. */
+export const VISIBLE_TEXT_CHARS = 50_000;
 
 /** The single read of a page-read task. */
 export function pageReadAction(scope: TaskScope): InspectPageAction {
   if (tabInfoOnly(scope)) return { type: 'inspectPage', include: [] };
-  const named = (scope.parts ?? []).filter((p): p is Exclude<PagePart, 'title' | 'url'> => !TAB_PARTS.includes(p));
+  const named = pageParts(scope).filter((p): p is Exclude<PagePart, 'title' | 'url' | 'tabs'> => !TAB_PARTS.includes(p));
   if (scope.answer === 'format') {
-    return { type: 'inspectPage', include: named, ...(named.includes('links') && { maxLinks: 100 }), ...(named.includes('text') && { maxTextLength: 6_000 }) };
+    return { type: 'inspectPage', include: named, ...(named.includes('links') && { maxLinks: 100 }), ...(named.includes('text') && { maxTextLength: VISIBLE_TEXT_CHARS }) };
   }
   // A question or summary about "this page": its main content, not the navigation around it; links only when asked.
   const include: InspectPageAction['include'] = ['meta', 'headings', 'text', ...(named.includes('links') ? (['links'] as const) : [])];
   return { type: 'inspectPage', include, maxTextLength: 6_000, ...(named.includes('links') && { maxLinks: 60 }), mainOnly: !named.includes('links') };
 }
 
-const PART_LABEL: Record<PagePart, string> = { title: 'title', url: 'address', headings: 'headings', links: 'links', meta: 'metadata', text: 'visible text' };
+const PART_LABEL: Record<PagePart, string> = { title: 'title', url: 'address', headings: 'headings', links: 'links', meta: 'metadata', text: 'visible text', tabs: 'open tabs' };
 
 export function describeRead(scope: TaskScope): string {
-  if (tabInfoOnly(scope)) return `Read the ${scope.parts!.map((p) => PART_LABEL[p]).join(' and ')} of the current tab from the browser (read-only)`;
-  if (scope.answer === 'format') return `Read the ${scope.parts!.map((p) => PART_LABEL[p]).join(', ')} of the current page (read-only)`;
+  if (tabInfoOnly(scope)) return `Read the ${pageParts(scope).map((p) => PART_LABEL[p]).join(' and ')} of the current tab from the browser (read-only)`;
+  if (scope.answer === 'format') return `Read the ${pageParts(scope).map((p) => PART_LABEL[p]).join(', ')} of the current page (read-only)`;
   return 'Read the current page (main content) and answer from it (read-only)';
 }
 
@@ -48,8 +60,13 @@ export function pageReadSpec(instruction: string): TaskSpec {
   };
 }
 
+const LIST_TABS: ListTabsAction = { type: 'listTabs' };
+
 export function pageReadPlan(scope: TaskScope): Plan {
-  return { steps: [{ id: 's1', kind: 'subgoal', description: describeRead(scope), idempotent: true, direct: pageReadAction(scope) }], revision: 1 };
+  const steps: Plan['steps'] = [];
+  if (wantsTabs(scope)) steps.push({ id: `s${steps.length + 1}`, kind: 'subgoal', description: 'List the tabs this task may use, from the browser (read-only)', idempotent: true, direct: LIST_TABS });
+  if (readsPage(scope)) steps.push({ id: `s${steps.length + 1}`, kind: 'subgoal', description: describeRead(scope), idempotent: true, direct: pageReadAction(scope) });
+  return { steps, revision: 1 };
 }
 
 /** The parts a read covers: the tab record gives title and address; an inspection also what it included. */
@@ -59,16 +76,25 @@ export function partsCovered(evidence: readonly TaskEvidence[]): Set<PagePart> {
   return out;
 }
 
+/** The open tabs, as the browser reports them (#144): title, address (credentials and tokens removed), and the active one. */
+export function formatTabList(tabs: readonly TabInfo[]): string {
+  if (!tabs.length) return 'No open tabs were reported.';
+  const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+  return [`Open tabs (${tabs.length}):`, ...tabs.map((t, i) => `${i + 1}. ${clip(t.title || '(untitled)', 120)} — ${clip(redactUrl(t.url), 200)}${t.active ? ' (active)' : ''}`)].join('\n');
+}
+
 /** The answer of a page read that names its parts, formatted from the read (no model). */
-export function formatPageRead(scope: TaskScope, p: PageInspection): string {
-  const parts = scope.parts ?? [];
+export function formatPageRead(scope: TaskScope, p: PageInspection | undefined, tabs?: TabInfo[]): string {
+  const tabList = wantsTabs(scope) ? formatTabList(tabs ?? []) : '';
+  if (!p) return tabList;
+  const parts = pageParts(scope);
   const lines: string[] = [];
   if (parts.includes('title')) lines.push(`Title: ${p.title || '(the page has no title)'}`);
   if (parts.includes('url')) lines.push(`Address: ${p.url}`);
   const sections = (['headings', 'links', 'meta', 'text'] as const).filter((k) => parts.includes(k));
   if (!lines.length && sections.length) lines.push(`Page: ${p.title || '(untitled)'}`);
   const body = sections.map((k) => formatFastPathAnswer(k, p).split('\n').slice(2).join('\n').trim()).filter(Boolean);
-  return [lines.join('\n'), ...body].filter(Boolean).join('\n\n');
+  return [lines.join('\n'), ...body, tabList].filter(Boolean).join('\n\n');
 }
 
 /** Element references and agent-internal wording never reach the user (#144). */
@@ -101,7 +127,7 @@ export function computeReport(task: TaskRecord, now: number): TaskReport {
   let objective: TaskReport['objective'];
   if (scope?.mode === 'page_read') {
     const covered = partsCovered(task.evidence ?? []);
-    const want = scope.answer === 'format' ? scope.parts ?? [] : [];
+    const want = scope.answer === 'format' ? scope.parts ?? [] : wantsTabs(scope) ? (['tabs'] as PagePart[]) : [];
     const missing = want.filter((p) => !covered.has(p));
     const read = (task.evidence ?? []).some((e) => e.sameDocument);
     if (!read || missing.length) objective = { status: 'not_met', detail: !read ? 'The page was not read.' : `Not read: ${missing.map((p) => PART_LABEL[p]).join(', ')}.` };

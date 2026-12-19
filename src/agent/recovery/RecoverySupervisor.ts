@@ -1,3 +1,4 @@
+import type { TimeoutDetails } from '../types';
 import type { BrowserAction, ElementTarget } from '../../shared/types/actions';
 import type { ActionResult, ResolvedElement } from '../../shared/types/results';
 import type { RecoveryDecision } from '../types';
@@ -199,6 +200,30 @@ function replanNote(c: FailureClassification, summary?: string): string {
   }
 }
 
+/**
+ * What to do about a request that ran out of time (#144), from which limit
+ * fired and what had arrived: a model that never started is a different
+ * problem from one that reasons for minutes.
+ */
+export function timeoutAdvice(t: TimeoutDetails | undefined, localName?: string): string {
+  const who = localName ?? 'The model provider';
+  const where = 'Settings → Model provider → Timeouts';
+  if (!t) return localName ? `${who} did not answer in time. See ${where}; a smaller model or Reasoning: Auto shortens answers.` : 'The model provider did not answer in time.';
+  const s = (ms: number) => `${Math.round(ms / 1000)} s`;
+  switch (t.limit) {
+    case 'first_token':
+      return `Nothing arrived within ${s(t.limitMs)}: the model was still loading or reading the prompt.${localName === 'Ollama' ? ' Check `ollama ps`: if the model is not listed it is loaded on each request (set OLLAMA_KEEP_ALIVE); a large context size also slows the first token.' : ''} The first-token limit is in ${where}.`;
+    case 'idle':
+      return `The answer started${t.firstTokenMs !== undefined ? ` after ${s(t.firstTokenMs)}` : ''} and then stopped arriving for ${s(t.limitMs)} (the server may be overloaded or swapping). The idle limit is in ${where}.`;
+    case 'reasoning_budget':
+      return `The model reasoned for ${t.reasoningChars.toLocaleString('en')} characters without starting its answer, and again with reasoning off. Set Reasoning to Off, or use a model that answers directly.`;
+    default:
+      return t.streamed
+        ? `After ${s(t.elapsedMs)} the answer was still arriving (${t.reasoningChars.toLocaleString('en')} characters of reasoning, ${(t.contentChars + t.toolCallChars).toLocaleString('en')} of answer). Reasoning: Auto or Off shortens answers; the phase limits are in ${where}.`
+        : `No answer within ${s(t.limitMs)}; the answer was not streamed, so how far the model got is unknown. Turn streaming on in ${where} to see progress.`;
+  }
+}
+
 /** What the user is told when a model request fails; the task pauses and nothing is retried behind their back. */
 export function providerEscalation(err: unknown, provider?: { kind?: LocalProviderKind; model?: string; baseUrl?: string }): { classification: FailureClassification; message: string } {
   const c = classifyProviderError(err);
@@ -206,7 +231,7 @@ export function providerEscalation(err: unknown, provider?: { kind?: LocalProvid
   const model = provider?.model ? `"${provider.model}"` : 'the model';
   const hint: Partial<Record<FailureClassification['class'], string>> = {
     provider_offline: local ? `${local.name} is not reachable at ${provider?.baseUrl ?? 'its address'}. ${local.startHint}` : 'The model provider cannot be reached. Check the network and the base URL.',
-    provider_timeout: local ? `${local.name} did not answer in time. Local models can be slow: raise the timeout in Settings → Model provider, or use a smaller model.` : 'The model provider did not answer in time.',
+    provider_timeout: timeoutAdvice((err as { details?: { timeout?: TimeoutDetails } } | undefined)?.details?.timeout, local?.name),
     provider_missing_model: local ? `${local.name} does not have ${model}. ${local.pullHint(provider?.model ?? '<model>')}` : 'Check the base URL and the model name.',
     provider_auth: local ? `${local.name} refused the request (see above).` : 'The provider refused the API key.',
     provider_rate_limited: 'The provider is rate limiting requests. Wait, then resume.',

@@ -34,6 +34,7 @@ export function TaskMetricsLine({ metrics: m }: { metrics: TaskMetrics }) {
     m.firstActionMs !== undefined ? `first action after ${secs(m.firstActionMs)}` : '',
     m.idleDecisions ? `${m.idleDecisions} decision(s) without an action` : '',
     m.truncatedPrompts ? `${m.truncatedPrompts} prompt(s) filled the model's context` : '',
+    m.stages ? `time: planning ${secs(m.stages.planningMs)}, inference ${secs(m.stages.inferenceMs)}, browser ${secs(m.stages.browserMs)}` : '',
   ].filter(Boolean);
   if (!parts.length) return null;
   return (

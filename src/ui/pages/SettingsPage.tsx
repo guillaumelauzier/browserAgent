@@ -162,6 +162,16 @@ export function SettingsPage() {
               aria-label="Max model calls per task"
             />
           </Field>
+          <Field label="Browser action timeout (seconds)" hint="How long one page action (read, click, type) may take before it fails. Separate from the model timeouts.">
+            <Input
+              type="number"
+              min={1}
+              max={120}
+              defaultValue={Math.round(settings.defaultActionTimeoutMs / 1000)}
+              onBlur={(e) => void updateSettings({ defaultActionTimeoutMs: Math.round(Number(e.target.value) * 1000) })}
+              aria-label="Browser action timeout"
+            />
+          </Field>
           <Field label="Max open tabs per task" hint="Tabs the agent opened and has not closed.">
             <Input
               type="number"

@@ -54,7 +54,15 @@ export interface CompletionRequest {
   onProgress?: (p: InferenceProgress) => void;
   /** Reasoning for this request; overrides the configured mode. 'off' sends Qwen3's /no_think switch. */
   reasoning?: 'default' | 'off';
+  /**
+   * What the request is for (#144): planning (the instruction and the plan),
+   * inference (a decision during a step) or answer (writing the result). The
+   * configured provider maps it to time limits and a reasoning mode.
+   */
+  phase?: RequestPhase;
 }
+
+export type RequestPhase = 'planning' | 'inference' | 'answer';
 
 /** Time limits of one model request (#144): which one fires says what was slow. */
 export interface RequestLimits {
@@ -296,6 +304,8 @@ export interface TaskStage {
   stepKey?: string;
   /** Model call number (task-wide) for a model stage. */
   call?: number;
+  /** What has arrived of a streamed answer so far (#144). */
+  progress?: InferenceProgress;
 }
 
 /** Performance of a task's runs (#144). Token counts are the server's own figures when it reports them. */
@@ -311,6 +321,8 @@ export interface TaskMetrics {
   runStartedAt?: number;
   /** The most recent model requests (no content: purpose, timing, token counts). */
   recent: ModelCallRecord[];
+  /** Time spent per execution stage (#144): model planning, model inference (decisions and answers), browser actions. */
+  stages?: { planningMs: number; inferenceMs: number; browserMs: number };
 }
 
 export interface ModelCallRecord {
@@ -322,6 +334,10 @@ export interface ModelCallRecord {
   finish?: string;
   /** Error code when the request failed. */
   error?: string;
+  /** The limit that ended the request (#144). */
+  limit?: TimeoutDetails['limit'];
+  firstTokenMs?: number;
+  reasoningChars?: number;
 }
 
 export interface TaskRecord {
@@ -404,7 +420,8 @@ export interface TaskRecord {
 }
 
 /** What a page-read task was asked for, in the user's words (#144). */
-export type PagePart = 'title' | 'url' | 'headings' | 'links' | 'meta' | 'text';
+/** What a page read covers; 'tabs' is the list of tabs the task may use (browser record, no page access). */
+export type PagePart = 'title' | 'url' | 'headings' | 'links' | 'meta' | 'text' | 'tabs';
 
 /**
  * The authorization boundary of a task (#144).

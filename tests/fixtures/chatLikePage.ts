@@ -56,6 +56,12 @@ export function chatLikeBrowser(opts: { url?: string } = {}) {
     switch (a.type) {
       case 'inspectPage':
         return ok(a, inspection(a));
+      case 'listTabs':
+        return ok(a, [
+          { id: 1, url, title: url === CHAT_URL ? CHAT_TITLE : 'Synthetic Chat — Other', active: true, agentControlled: false },
+          { id: 2, url: 'https://docs.example.test/guide', title: 'Synthetic Guide', active: false, agentControlled: false },
+          { id: 3, url: 'https://news.example.test/', title: 'Synthetic News', active: false, agentControlled: false },
+        ]);
       case 'extractText':
         return ok(a, { url, text: 'Weekly plan\nMonday: review the synthetic report.' });
       case 'navigate':

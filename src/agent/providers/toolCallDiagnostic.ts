@@ -61,7 +61,7 @@ function execute(args: Record<string, unknown>): string | undefined {
 }
 
 export interface ToolDiagnosticDeps {
-  config: { baseUrl: string; model: string; reasoning?: 'default' | 'off' };
+  config: { baseUrl: string; model: string; reasoning?: 'default' | 'off' | 'auto' };
   /** A provider built with no retries (one request). */
   provider: ModelProvider;
   fetchFn?: ProbeFetch;
@@ -94,7 +94,7 @@ export async function diagnoseToolCalling(d: ToolDiagnosticDeps): Promise<ToolDi
   const t0 = now();
   let res: Awaited<ReturnType<ModelProvider['complete']>>;
   try {
-    res = await d.provider.complete({ messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: USER }], tools: [TOOL], toolChoice: 'required', maxTokens: 512 });
+    res = await d.provider.complete({ messages: [{ role: 'system', content: SYSTEM }, { role: 'user', content: USER }], tools: [TOOL], toolChoice: 'required', maxTokens: 1024, phase: 'inference' });
   } catch (e) {
     const reason = e instanceof AgentError ? (e.details?.reason as string | undefined) : undefined;
     const msg = e instanceof Error ? e.message : String(e);

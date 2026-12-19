@@ -51,7 +51,8 @@ function normalise(text: string): string {
   return text
     .trim()
     .replace(NEGATED, ' ')
-    .replace(/\bopen\s+(tabs?|page|site|website|webpage|conversation|chat)\b/gi, '$1');
+    .replace(/\bopen\s+(tabs?|page|site|website|webpage|conversation|chat)\b/gi, '$1')
+    .replace(/\btabs\s+(?:are|i have|that are)\s+(?:currently\s+|now\s+)?open\b/gi, 'tabs are listed');
 }
 
 /** Whether the words ask for a change or a navigation. */
@@ -77,8 +78,12 @@ export function namedParts(instruction: string): PagePart[] {
   if (/\blinks?\b/.test(t) && !/\blink (of|to) (this|the) (page|tab|conversation|chat)\b/.test(t)) parts.push('links');
   if (/\bmeta(data)?\b|\bdescription\b|\bcanonical\b|\blanguage\b/.test(t)) parts.push('meta');
   if (/\b(visible\s+)?text\b|\bcontents?\b/.test(t)) parts.push('text');
+  if (TABS.test(t)) parts.push('tabs');
   return parts;
 }
+
+/** The open tabs as a list ("list my open tabs", "which tabs are open?"), read from the browser's tab records. */
+const TABS = /\b(?:all|my|open|the|which|what|other|browser)\s+(?:open\s+)?tabs\b|\btabs\s+(?:are\s+)?open\b|\b(?:list|show|enumerate|count)\s+(?:the\s+|all\s+)?tabs\b/i;
 
 /** Requests that need an answer written from the page, not a listing of parts. */
 const NEEDS_ANSWER =
@@ -102,7 +107,8 @@ export function decideScope(input: ScopeInput): TaskScope {
   if (change && !input.forceReadOnly) return { mode: 'act', reason: 'The instruction asks for a change, a navigation or another site.', ...origin };
   const readOnly = asksOnlyToRead(text) || !!input.forceReadOnly;
   if (!readOnly) return { mode: 'act', reason: 'The instruction does not only ask to read.', ...origin };
-  const aboutThisPage = THIS_PAGE.test(text) || (PAGE_ATTRIBUTE.test(text) && !/\b(on|from|at)\s+(another|other|a different)\b/i.test(text));
+  const tabsOnly = TABS.test(text) && !input.embedded && !!input.tab;
+  const aboutThisPage = tabsOnly || THIS_PAGE.test(text) || (PAGE_ATTRIBUTE.test(text) && !/\b(on|from|at)\s+(another|other|a different)\b/i.test(text));
   // A coordinator (delegation on) that reads the current page stays model-driven, but read-only.
   if (input.embedded && aboutThisPage) return { mode: 'read', reason: 'Read-only request about the current page, run by a coordinator.', ...origin };
   if (input.embedded || !input.tab || !aboutThisPage) {
@@ -113,7 +119,8 @@ export function decideScope(input: ScopeInput): TaskScope {
   }
   const parts = namedParts(text);
   // Named parts only ("the title", "headings and links") are listed as read; anything else is answered from the page.
-  const answer: TaskScope['answer'] = parts.length && !NEEDS_ANSWER.test(text.replace(/\bwhat('s| is| are)\b/gi, '')) ? 'format' : 'model';
+  const plain = text.replace(/\bwhat('s| is| are)\b/gi, '').replace(/\b(which|what)\s+(open\s+)?tabs\b/gi, 'tabs');
+  const answer: TaskScope['answer'] = parts.length && !NEEDS_ANSWER.test(plain) ? 'format' : 'model';
   return { mode: 'page_read', reason: 'Read-only request about the current page.', parts, answer, ...origin };
 }
 

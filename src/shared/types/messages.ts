@@ -5,6 +5,7 @@ import type { RiskLevel } from '../../security/policy/types';
 import type { ProviderConfigView, TaskRecord } from '../../agent/types';
 import type { ProviderConfigPatch } from '../../agent/providers/ProviderStore';
 import type { ProviderTestResult } from '../../agent/providers/providerFactory';
+import type { ToolDiagnosticReport } from '../../agent/providers/toolCallDiagnostic';
 import type { ProviderStatusView } from '../../agent/providers/ProviderHealth';
 import type { LocalModelList } from '../../agent/providers/localProviders';
 import type { GoogleAuthStatus } from '../../integrations/google-sheets/GoogleAuth';
@@ -80,6 +81,8 @@ export type UiRequest =
   | { type: 'getProvider' }
   | { type: 'updateProvider'; patch: ProviderConfigPatch }
   | { type: 'testProvider' }
+  /** One synthetic tool request, stage by stage: capability, request, response, tool call, arguments, execution (#144). */
+  | { type: 'testToolCalling' }
   | { type: 'providerStatus'; force?: boolean }
   | { type: 'listLocalModels'; baseUrl: string }
   /** The background worker's build (#144), compared by the panel with its own. */
@@ -259,6 +262,7 @@ export interface UiResponseMap extends MemoryResponseMap {
   getProvider: ProviderConfigView;
   updateProvider: ProviderConfigView;
   testProvider: ProviderTestResult;
+  testToolCalling: ToolDiagnosticReport;
   providerStatus: ProviderStatusView;
   listLocalModels: LocalModelList;
   getBuildInfo: BuildInfo;
