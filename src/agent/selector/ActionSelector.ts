@@ -8,8 +8,8 @@ import type { AgentContext, AgentDecision, ChatMessage, ModelProvider } from '..
 export class ActionSelector {
   constructor(private readonly provider: ModelProvider) {}
 
-  async decide(ctx: AgentContext, signal?: AbortSignal, onCall?: () => void): Promise<AgentDecision> {
-    const tools = toolsFor(ctx.stepKind, { vision: !!ctx.vision, screenshot: !!ctx.screenshot, ocr: !!ctx.ocr, delegate: !!ctx.delegation });
+  async decide(ctx: AgentContext, signal?: AbortSignal, onCall?: (round: number) => void): Promise<AgentDecision> {
+    const tools = toolsFor(ctx.stepKind, { vision: !!ctx.vision, screenshot: !!ctx.screenshot, ocr: !!ctx.ocr, delegate: !!ctx.delegation, readOnly: !!ctx.readOnly });
     const text = renderContext(ctx);
     // A screenshot goes with this one decision only, after the text that explains it.
     const content: ChatMessage['content'] = ctx.screenshot ? [{ type: 'text', text }, { type: 'image_url', image_url: { url: ctx.screenshot.image } }] : text;

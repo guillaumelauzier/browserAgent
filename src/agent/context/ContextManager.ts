@@ -61,6 +61,7 @@ export function renderContext(ctx: AgentContext): string {
   if (ctx.constraints.length) out.push(`CONSTRAINTS:\n- ${ctx.constraints.join('\n- ')}`);
   out.push(`PLAN:\n${ctx.planOutline}`);
   out.push(`CURRENT STEP (${ctx.stepKind === 'condition' ? 'evaluate a condition' : 'act'}): ${ctx.currentStep}`);
+  if (ctx.readOnly) out.push('READ-ONLY TASK: you may only read the page (inspect_page, extract_text, scroll). Clicking, typing, submitting and navigating are refused.');
   if (ctx.notes.length) out.push(`NOTES:\n- ${ctx.notes.join('\n- ')}`);
   // Already rendered and sanitised by renderVerifiedMemory (inside its own untrusted block).
   if (ctx.memory) out.push(ctx.memory);

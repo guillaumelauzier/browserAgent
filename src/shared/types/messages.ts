@@ -1,5 +1,5 @@
-import type { BrowserAction, ClickAtAction, ElementTarget, PageAction, WaitCondition } from './actions';
-import type { ActionError, ActionResult, PageChangeSummary, PageSnapshot, ResolvedElement, TabInfo, Verification } from './results';
+import type { BrowserAction, ClickAtAction, ElementTarget, InspectPart, PageAction, WaitCondition } from './actions';
+import type { ActionError, ActionResult, PageChangeSummary, PageInspection, PageSnapshot, ResolvedElement, TabInfo, Verification } from './results';
 import type { Settings, SettingsPatch } from './settings';
 import type { RiskLevel } from '../../security/policy/types';
 import type { ProviderConfigView, TaskRecord } from '../../agent/types';
@@ -504,6 +504,7 @@ export type ContentRequest =
   | { channel: 'bia'; type: 'hitTest'; x: number; y: number; expect: ClickAtAction['expect'] }
   | { channel: 'bia'; type: 'perform'; action: PageAction; timeoutMs: number }
   | { channel: 'bia'; type: 'extractText'; target?: ElementTarget; maxLength?: number }
+  | { channel: 'bia'; type: 'inspect'; include: InspectPart[]; maxLinks: number; maxTextLength: number }
   | { channel: 'bia'; type: 'waitFor'; condition: WaitCondition; timeoutMs: number }
   | { channel: 'bia'; type: 'chatInspect'; platform: ChatPlatformId }
   | { channel: 'bia'; type: 'chatInsert'; platform: ChatPlatformId; text: string }
@@ -562,6 +563,7 @@ export interface ContentResponseMap {
   hitTest: ResolvedElement;
   perform: PerformResult;
   extractText: { text: string; truncated: boolean };
+  inspect: PageInspection;
   waitFor: { satisfied: true; elapsedMs: number };
   chatInspect: ChatInspection;
   chatInsert: ChatInsertResult;

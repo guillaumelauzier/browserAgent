@@ -1,4 +1,4 @@
-import type { BrowserAction, ElementTarget, ScrollDirection } from '../../shared/types/actions';
+import { INSPECT_PARTS, type BrowserAction, type ElementTarget, type InspectPart, type ScrollDirection } from '../../shared/types/actions';
 import type { AgentDecision, ToolCall, ToolDefinition } from '../types';
 import { REF_PATTERN } from '../../browser/frames/frameRefs';
 
@@ -38,6 +38,14 @@ export const ACTION_TOOLS: ToolDefinition[] = [
   tool('switch_tab', 'Make another tab the working tab.', { tab_id: { type: 'integer' }, reason: REASON }, ['tab_id']),
   tool('close_tab', 'Close a tab this task opened (default: the working tab). Asks the user for approval.', { tab_id: { type: 'integer' }, reason: REASON }),
   tool('list_tabs', 'List the tabs this task may use (id, url, title).', { reason: REASON }),
+  tool(
+    'inspect_page',
+    'Read the current page without changing it: address, title, metadata (description, canonical, Open Graph), headings, link labels with their destinations, and optionally the visible text. One call answers most questions about the page.',
+    {
+      include: { type: 'array', items: { type: 'string', enum: ['meta', 'headings', 'links', 'text'] }, description: 'Parts to read (default: meta, headings, links). Add "text" for the visible text.' },
+      reason: REASON,
+    },
+  ),
   tool('extract_text', 'Read the visible text of the page or of one element.', { ref: REF, max_length: { type: 'integer' }, reason: REASON }),
   tool('wait_for_text', 'Wait until some text appears on the page.', { text: str('Text to wait for.'), timeout_ms: { type: 'integer' }, reason: REASON }, ['text']),
 ];
@@ -101,7 +109,10 @@ const FROM_SCREENSHOT = {
   description: 'true only when your evidence is what you see in the screenshot attached to this message (a visual check). It is logged as your reading of the image.',
 };
 
-const READ_ONLY_TOOL_NAMES = new Set(['scroll', 'extract_text', 'wait_for_text', 'list_tabs']);
+const READ_ONLY_TOOL_NAMES = new Set(['scroll', 'inspect_page', 'extract_text', 'wait_for_text', 'list_tabs']);
+
+/** Browser actions a read-only task may perform (#144): none of them clicks, types, submits or navigates. */
+export const READ_ONLY_ACTION_TYPES: ReadonlySet<BrowserAction['type']> = new Set(['inspectPage', 'extractText', 'scroll', 'waitFor', 'listTabs', 'snapshot', 'screenshot']);
 
 export const CONTROL_TOOLS: ToolDefinition[] = [
   tool(
@@ -128,8 +139,15 @@ export const CONDITION_TOOL: ToolDefinition = tool(
 );
 
 /** Tools offered for a step. Condition steps may only look, not act. */
-export function toolsFor(kind: 'act' | 'condition', opts: { vision?: boolean; screenshot?: boolean; ocr?: boolean; delegate?: boolean } = {}): ToolDefinition[] {
+export function toolsFor(kind: 'act' | 'condition', opts: { vision?: boolean; screenshot?: boolean; ocr?: boolean; delegate?: boolean; readOnly?: boolean } = {}): ToolDefinition[] {
   const look = opts.vision ? [LOOK_TOOL] : [];
+  if (opts.readOnly) {
+    // A read-only task (#144) is never offered a tool that clicks, types, submits or navigates.
+    const read = ACTION_TOOLS.filter((t) => READ_ONLY_TOOL_NAMES.has(t.name));
+    if (kind === 'condition') return [...read, ...look, CONDITION_TOOL, CONTROL_TOOLS.find((t) => t.name === 'ask_user')!];
+    // A read-only coordinator may still delegate reading (a writer is refused by the orchestrator).
+    return [...read, ...look, ...(opts.delegate ? [DELEGATE_TOOL] : []), ...CONTROL_TOOLS];
+  }
   if (kind === 'condition') {
     return [...ACTION_TOOLS.filter((t) => READ_ONLY_TOOL_NAMES.has(t.name)), ...look, CONDITION_TOOL, CONTROL_TOOLS.find((t) => t.name === 'ask_user')!];
   }
@@ -255,6 +273,14 @@ export function parseDecision(call: ToolCall, allowed: readonly ToolDefinition[]
       const maxLength = optInt(a, 'max_length', 100, 20_000);
       return act({ type: 'extractText', ...(target && { target }), maxLength: maxLength ?? 6_000 });
     }
+    case 'inspect_page': {
+      const include = a.include;
+      if (include !== undefined && include !== null && (!Array.isArray(include) || include.some((x) => !(INSPECT_PARTS as readonly unknown[]).includes(x)))) {
+        throw new ToolArgumentError(`"include" must be a list of ${INSPECT_PARTS.join(', ')}.`);
+      }
+      const parts = Array.isArray(include) && include.length ? [...new Set(include as InspectPart[])] : undefined;
+      return act({ type: 'inspectPage', ...(parts && { include: parts }) });
+    }
     case 'wait_for_text': {
       const timeoutMs = optInt(a, 'timeout_ms', 500, 30_000);
       return act({ type: 'waitFor', condition: { kind: 'text', text: reqString(a, 'text', 500) }, timeoutMs: timeoutMs ?? 10_000 });
@@ -310,6 +336,7 @@ export function isIdempotent(action: BrowserAction): boolean {
   switch (action.type) {
     case 'snapshot':
     case 'extractText':
+    case 'inspectPage':
     case 'waitFor':
     case 'screenshot':
     case 'listTabs':

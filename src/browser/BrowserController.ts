@@ -1,4 +1,4 @@
-import { actionTarget, isPageAction, type BrowserAction, type ClickAtAction } from '../shared/types/actions';
+import { DEFAULT_INSPECT_PARTS, actionTarget, isPageAction, type BrowserAction, type ClickAtAction } from '../shared/types/actions';
 import { AgentError, toActionError, type ActionResult, type FrameInfo, type ResolvedElement, type TabInfo, type Verification } from '../shared/types/results';
 import type { ApprovalRequest, AuditEntry, Initiator, TimelineEntry, TimelinePhase } from '../shared/types/messages';
 import type { Settings } from '../shared/types/settings';
@@ -314,6 +314,11 @@ export class BrowserController {
         const res = await content.request(tab!.id, { type: 'extractText', ...(action.target && { target: localTarget(action.target) }), ...(action.maxLength !== undefined && { maxLength: action.maxLength }) }, timeoutMs, frame);
         return { verification: NOT_APPLICABLE, result: res };
       }
+      case 'inspectPage': {
+        const include = action.include?.length ? [...new Set(action.include)] : DEFAULT_INSPECT_PARTS;
+        const res = await content.request(tab!.id, { type: 'inspect', include, maxLinks: action.maxLinks ?? 100, maxTextLength: action.maxTextLength ?? 6_000 }, timeoutMs);
+        return { verification: NOT_APPLICABLE, result: res };
+      }
       case 'waitFor': {
         const res = await content.request(tab!.id, { type: 'waitFor', condition: action.condition, timeoutMs }, timeoutMs);
         return { verification: { status: 'verified', evidence: [`${action.condition.kind} condition satisfied after ${res.elapsedMs} ms`] }, result: res };
@@ -490,6 +495,8 @@ export function summarize(a: BrowserAction): string {
       return `${a.checked ? 'Check' : 'Uncheck'} ${describeTarget(a.target)}`;
     case 'extractText':
       return a.target ? `Read text of ${describeTarget(a.target)}` : 'Read page text';
+    case 'inspectPage':
+      return `Inspect page (${(a.include?.length ? a.include : DEFAULT_INSPECT_PARTS).join(', ')}; read-only)`;
     case 'waitFor':
       return `Wait for ${a.condition.kind}`;
     case 'snapshot':

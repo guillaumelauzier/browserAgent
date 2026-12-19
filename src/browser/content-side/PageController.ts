@@ -14,6 +14,7 @@ import { TypingController } from '../interaction/TypingController';
 import { PageStateObserver } from '../observation/PageStateObserver';
 import { verifyClick, verifyScroll, verifyState, verifyTyping } from '../verification/BrowserActionVerifier';
 import { ChatPage } from './chat/ChatPage';
+import { inspectDocument } from '../dom/pageInspection';
 
 export interface PageControllerOptions {
   settleQuietMs?: number;
@@ -100,6 +101,8 @@ export class PageController {
         return withTimeout(this.perform(req.action), req.timeoutMs, `${req.action.type} action`);
       case 'extractText':
         return this.extractText(req.target, req.maxLength);
+      case 'inspect':
+        return inspectDocument(this.doc, req);
       case 'waitFor':
         return this.waitFor(req.condition, req.timeoutMs);
       case 'chatInspect':

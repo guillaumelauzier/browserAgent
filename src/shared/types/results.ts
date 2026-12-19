@@ -212,3 +212,21 @@ export function toActionError(err: unknown): ActionError {
   const message = err instanceof Error ? err.message : String(err);
   return actionError('INTERNAL', message, false);
 }
+
+/**
+ * Result of a read-only page inspection (#144). Every string comes from the
+ * page and is untrusted. Links are http(s) only, without credentials or
+ * token-like query parameters.
+ */
+export interface PageInspection {
+  url: string;
+  title: string;
+  lang?: string;
+  meta?: { description?: string; canonical?: string; ogTitle?: string; ogDescription?: string; ogSiteName?: string; ogType?: string; robots?: string };
+  headings?: { level: number; text: string }[];
+  links?: { text: string; href: string; sameOrigin: boolean }[];
+  /** Links found beyond `maxLinks`, or skipped (not http(s), hidden, unnamed). */
+  linksOmitted?: number;
+  text?: string;
+  textTruncated?: boolean;
+}

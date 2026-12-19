@@ -31,6 +31,8 @@ export interface ProviderStatusView {
   supportsThinking?: boolean;
   contextLength?: number;
   runtimeContext?: number;
+  loaded?: boolean;
+  notes?: string[];
   availableModels?: string[];
 }
 
@@ -113,6 +115,8 @@ export class ProviderHealth {
       ...(probe.supportsThinking !== undefined && { supportsThinking: probe.supportsThinking }),
       ...(probe.contextLength !== undefined && { contextLength: probe.contextLength }),
       ...(probe.runtimeContext !== undefined && { runtimeContext: probe.runtimeContext }),
+      ...(probe.loaded !== undefined && { loaded: probe.loaded }),
+      ...(probe.notes?.length && { notes: probe.notes }),
       ...(probe.availableModels && { availableModels: probe.availableModels }),
     };
     if (view.status === 'ready') this.cache = { key, at: t, view };

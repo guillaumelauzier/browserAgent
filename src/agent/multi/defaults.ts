@@ -30,7 +30,7 @@ export const ADR014_ROLE_PRIORITY: Readonly<Record<Adr014RoleId, number>> = Obje
 export const ADR014_BUDGET_DIMENSIONS = BUDGET_KEYS;
 
 /** Tools that only observe or move between pages. */
-export const READ_TOOLS = ['navigate', 'back', 'forward', 'reload', 'snapshot', 'extractText', 'screenshot', 'scroll', 'waitFor', 'listTabs', 'switchTab'] as const satisfies readonly ActionType[];
+export const READ_TOOLS = ['navigate', 'back', 'forward', 'reload', 'snapshot', 'extractText', 'inspectPage', 'screenshot', 'scroll', 'waitFor', 'listTabs', 'switchTab'] as const satisfies readonly ActionType[];
 /** Tools that change page or external state. */
 export const WRITE_TOOLS = ['click', 'clickAt', 'type', 'pressKey', 'select', 'check'] as const satisfies readonly ActionType[];
 

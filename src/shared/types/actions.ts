@@ -91,6 +91,21 @@ export interface ExtractTextAction extends ActionBase {
   maxLength?: number;
 }
 export interface WaitForAction extends ActionBase { type: 'waitFor'; condition: WaitCondition }
+/** Parts of a read-only page inspection (#144). */
+export type InspectPart = 'meta' | 'headings' | 'links' | 'text';
+export const INSPECT_PARTS: readonly InspectPart[] = ['meta', 'headings', 'links', 'text'];
+export const DEFAULT_INSPECT_PARTS: InspectPart[] = ['meta', 'headings', 'links'];
+/**
+ * Read-only, deterministic inspection of the current page: address, title,
+ * selected metadata, headings, link labels and destinations, visible text.
+ */
+export interface InspectPageAction extends ActionBase {
+  type: 'inspectPage';
+  /** Default: meta, headings and links (text only when asked: it is the largest part). */
+  include?: InspectPart[];
+  maxLinks?: number;
+  maxTextLength?: number;
+}
 /**
  * Click at a point in the viewport (CSS pixels), for content without DOM
  * elements such as a canvas (Milestone 4.2). The point comes from a screenshot;
@@ -124,6 +139,7 @@ export type BrowserAction =
   | SelectAction
   | CheckAction
   | ExtractTextAction
+  | InspectPageAction
   | WaitForAction
   | ScreenshotAction
   | ClickAtAction;

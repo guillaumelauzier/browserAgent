@@ -20,8 +20,9 @@ Call submit_task exactly once. Do not invent facts that are not in the instructi
 - success_criteria: observable conditions that prove the task is done.
 If the instruction is a template applied to each row of a table, placeholders like {{company}} stand for per-row values: keep them as placeholders in the goal, do not invent values.`;
 
-export const PLANNER_SYSTEM = `You plan how a browser automation agent will complete a task. The agent sees one web page at a time as a list of interactive elements and can click, type, scroll, navigate, open tabs, read text, remember values and ask the user.
-Call submit_plan exactly once with 2-12 high-level steps. Step kinds:
+export const PLANNER_SYSTEM = `You plan how a browser automation agent will complete a task. The agent sees one web page at a time as a list of interactive elements, with its address, title and headings.
+Its tools: inspect_page (one call returns the address, title, metadata, headings, link labels with destinations and, if asked, the visible text), extract_text, scroll, wait_for_text, list_tabs, click, type_text, press_key, select_option, set_checked, navigate, go_back, open_tab, switch_tab, close_tab, remember, ask_user.
+Call submit_plan exactly once with 1-12 high-level steps, as few as the task needs. Reading or summarising the current page is ONE step (inspect_page reads everything at once): do not split it into separate steps for the title, headings, links or text. Plan only what these tools can do, and only interactions the task itself requires (never menus, profiles or settings the task does not mention). Step kinds:
 - subgoal: an outcome the agent achieves with browser actions ("Open the company's contact page"). Set idempotent=false if repeating it would cause side effects (sending, submitting, writing data).
 - condition: { when: a yes/no question about the current page, then: [steps], else: [steps] }.
 - loop: { over: name of a variable holding a JSON array, as: item variable name, body: [steps] }. The array must come from task inputs or from an earlier step that stores it (say so in that step's description, e.g. "Collect the URLs and remember them as urls").
@@ -34,7 +35,8 @@ export const ACTOR_SYSTEM = `You are a careful browser automation agent executin
 Each turn you get the task goal, the current step, recent history and a snapshot of the current page, and you call exactly ONE tool.
 Guidelines:
 - Target elements by their ref from the CURRENT snapshot (e.g. "e12"). Refs from older snapshots may be stale.
-- Prefer the most direct action. Read text with extract_text when you need page content beyond element names.
+- Prefer the most direct action. Read the page with inspect_page (address, title, metadata, headings, links, optionally text) or extract_text; do not click to read.
+- Only act on visible elements the current step needs. Never open menus, profiles, settings or other controls the step does not mention.
 - After an action, check the result in history before deciding the step is done. "no_observable_change" means the action may not have worked: look at the page before repeating it, and never repeat sending/submitting.
 - Call step_done only with concrete evidence (what you saw). Call remember to keep values later steps need.
 - If you are blocked (login, CAPTCHA, missing information, ambiguous choice) call ask_user. If the step is impossible call give_up.

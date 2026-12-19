@@ -26,6 +26,11 @@ export function PendingPanel({ task, onError }: { task: TaskRecord; onError: (m:
       <div className="pending" data-testid="plan-approval">
         <div className="pending-title">Review the plan</div>
         <div className="muted small">The agent will follow these steps. Sensitive actions still ask for approval as they happen.</div>
+        {task.spec?.readOnly && (
+          <div className="small" data-testid="plan-read-only">
+            Read-only: the agent may only read pages. Clicking, typing, submitting and navigating are refused.
+          </div>
+        )}
         <div className="row end">
           <Button variant="ghost" disabled={busy} onClick={() => void act(() => request({ type: 'approvePlan', id: task.id, approved: false }))}>
             Reject

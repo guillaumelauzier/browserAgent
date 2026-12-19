@@ -1,0 +1,126 @@
+import type { InspectPart } from '../../shared/types/actions';
+export { DEFAULT_INSPECT_PARTS } from '../../shared/types/actions';
+import type { PageInspection } from '../../shared/types/results';
+import { collapse } from './accessibility';
+import { isVisible } from './DOMInspector';
+
+/**
+ * Read-only page inspection (#144): metadata, headings, link labels and
+ * destinations, visible text. Reads the DOM only; never changes it.
+ *
+ * Privacy: only a fixed set of metadata names is read (no arbitrary <meta>,
+ * which can carry tokens); links are http(s) only, without credentials,
+ * token-like query parameters or fragments that carry values.
+ */
+
+export const MAX_INSPECT_LINKS = 200;
+const MAX_HEADINGS = 60;
+const TEXT_CAP = 200_000;
+
+const SENSITIVE_PARAM = /(token|secret|key|session|sid|auth|sig|signature|passw|pwd|code|ticket|jwt|otp|nonce|state|credential|hash)/i;
+
+/** An http(s) address safe to show: no credentials, no token-like parameters, no value-carrying fragment. */
+export function safeLinkHref(raw: string, base: string): string | undefined {
+  let u: URL;
+  try {
+    u = new URL(raw, base);
+  } catch {
+    return undefined;
+  }
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') return undefined;
+  u.username = '';
+  u.password = '';
+  for (const name of [...u.searchParams.keys()]) if (SENSITIVE_PARAM.test(name)) u.searchParams.delete(name);
+  if (u.hash.includes('=')) u.hash = '';
+  return u.toString();
+}
+
+const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+function metaContent(doc: Document, selector: string): string | undefined {
+  const v = doc.querySelector(selector)?.getAttribute('content')?.trim();
+  return v ? clip(collapse(v), 500) : undefined;
+}
+
+function linkLabel(a: HTMLAnchorElement): string {
+  const own = collapse(a.innerText ?? a.textContent ?? '');
+  const label = own || a.getAttribute('aria-label') || a.getAttribute('title') || a.querySelector('img[alt]')?.getAttribute('alt') || '';
+  return clip(collapse(label), 160);
+}
+
+export function inspectDocument(doc: Document, opts: { include: readonly InspectPart[]; maxLinks: number; maxTextLength: number }): PageInspection {
+  const include = new Set(opts.include);
+  const url = safeLinkHref(doc.location?.href ?? '', 'http://invalid/') ?? doc.location?.href ?? '';
+  const out: PageInspection = { url, title: clip(collapse(doc.title ?? ''), 300) };
+  const lang = doc.documentElement?.getAttribute('lang')?.trim();
+  if (lang) out.lang = clip(lang, 20);
+
+  if (include.has('meta')) {
+    const canonicalHref = doc.querySelector('link[rel="canonical"]')?.getAttribute('href');
+    const canonical = canonicalHref ? safeLinkHref(canonicalHref, doc.baseURI) : undefined;
+    const meta: NonNullable<PageInspection['meta']> = {};
+    const set = (k: keyof typeof meta, v: string | undefined) => {
+      if (v) meta[k] = v;
+    };
+    set('description', metaContent(doc, 'meta[name="description" i]'));
+    set('canonical', canonical);
+    set('ogTitle', metaContent(doc, 'meta[property="og:title" i]'));
+    set('ogDescription', metaContent(doc, 'meta[property="og:description" i]'));
+    set('ogSiteName', metaContent(doc, 'meta[property="og:site_name" i]'));
+    set('ogType', metaContent(doc, 'meta[property="og:type" i]'));
+    set('robots', metaContent(doc, 'meta[name="robots" i]'));
+    out.meta = meta;
+  }
+
+  if (include.has('headings')) {
+    const headings: { level: number; text: string }[] = [];
+    for (const h of Array.from(doc.querySelectorAll('h1, h2, h3, h4, h5, h6'))) {
+      if (headings.length >= MAX_HEADINGS) break;
+      if (!isVisible(h)) continue;
+      const text = clip(collapse((h as HTMLElement).innerText ?? h.textContent ?? ''), 200);
+      if (text) headings.push({ level: Number(h.tagName.slice(1)), text });
+    }
+    out.headings = headings;
+  }
+
+  if (include.has('links')) {
+    const max = Math.max(0, Math.min(opts.maxLinks, MAX_INSPECT_LINKS));
+    const origin = doc.location?.origin;
+    const seen = new Set<string>();
+    const links: NonNullable<PageInspection['links']> = [];
+    let omitted = 0;
+    for (const a of Array.from(doc.querySelectorAll<HTMLAnchorElement>('a[href]'))) {
+      const href = safeLinkHref(a.getAttribute('href') ?? '', doc.baseURI);
+      const text = linkLabel(a);
+      if (!href || !text || !isVisible(a)) {
+        omitted++;
+        continue;
+      }
+      const key = `${text}\u0000${href}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (links.length >= max) {
+        omitted++;
+        continue;
+      }
+      let sameOrigin = false;
+      try {
+        sameOrigin = !!origin && new URL(href).origin === origin;
+      } catch {
+        /* not reachable: href is a valid URL */
+      }
+      links.push({ text, href, sameOrigin });
+    }
+    out.links = links;
+    if (omitted) out.linksOmitted = omitted;
+  }
+
+  if (include.has('text')) {
+    const limit = Math.max(1, Math.min(opts.maxTextLength, TEXT_CAP));
+    const raw = doc.body ? ((doc.body as HTMLElement).innerText ?? doc.body.textContent ?? '') : '';
+    const text = raw.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+    out.text = text.slice(0, limit);
+    out.textTruncated = text.length > limit;
+  }
+  return out;
+}

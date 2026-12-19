@@ -98,10 +98,21 @@ export interface ProviderProbe {
   supportsThinking?: boolean;
   /** The model's trained context length. */
   contextLength?: number;
-  /** The context the server actually runs it with (Ollama num_ctx from the model's parameters), when it says. */
+  /**
+   * The context the server actually runs it with, when it says: Ollama's
+   * loaded context (/api/ps) or else num_ctx from the model's parameters.
+   * Usually much smaller than `contextLength` (e.g. 4096 against 40960).
+   */
   runtimeContext?: number;
+  /** Ollama has the model loaded in memory now (/api/ps). */
+  loaded?: boolean;
   problems: string[];
+  /** Advice that does not stop a task (e.g. a small runtime context). */
+  notes?: string[];
 }
+
+/** Below this runtime context, agent prompts (about 2,500–6,000 tokens with the page) risk being cut. */
+export const SMALL_RUNTIME_CONTEXT = 8_192;
 
 export type ProbeFetch = (url: string, init: RequestInit) => Promise<Response>;
 
@@ -236,6 +247,18 @@ export async function probeProvider(config: Pick<ModelProviderConfig, 'baseUrl' 
       if (f.supportsThinking !== undefined) probe.supportsThinking = f.supportsThinking;
       if (f.contextLength !== undefined) probe.contextLength = f.contextLength;
       if (f.runtimeContext !== undefined) probe.runtimeContext = f.runtimeContext;
+    }
+    // What the server allocated for the loaded model wins over the model's parameters (#144: 4096 loaded, 40960 maximum).
+    const ps = await getJson(fetchFn, `${local.origin}/api/ps`, timeoutMs);
+    if (!failed(ps) && ps.status < 400 && isObj(ps.body) && Array.isArray(ps.body.models)) {
+      const running = (ps.body.models as unknown[]).find((m) => isObj(m) && (sameOllamaModel(String(m.name ?? ''), config.model) || sameOllamaModel(String(m.model ?? ''), config.model)));
+      probe.loaded = !!running;
+      if (isObj(running) && typeof running.context_length === 'number' && running.context_length > 0) probe.runtimeContext = running.context_length;
+    }
+    if (probe.runtimeContext !== undefined && probe.runtimeContext < SMALL_RUNTIME_CONTEXT) {
+      probe.notes = [
+        `Ollama runs this model with a ${probe.runtimeContext}-token context${probe.contextLength ? ` (the model supports ${probe.contextLength})` : ''}. Agent prompts with a page take about 2,500–6,000 tokens; a longer prompt is cut without an error. For more room, set OLLAMA_CONTEXT_LENGTH=16384 (Ollama app settings, or launchctl setenv OLLAMA_CONTEXT_LENGTH 16384) and restart Ollama.`,
+      ];
     }
     if (probe.supportsTools === false) problems.push(`Model "${config.model}" does not support tool calling, which the agent requires. Choose a model with the "tools" capability (for example qwen3:8b).`);
     probe.status = probe.supportsTools === false ? 'no_tools' : 'ready';

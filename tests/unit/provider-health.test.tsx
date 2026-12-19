@@ -56,6 +56,18 @@ describe('Ollama probe: running, origin, model, capabilities', () => {
     expect((await probeProvider({ baseUrl: OLLAMA, model: 'Qwen3:8B' }, s.fetchFn)).modelAvailable).toBe(true);
   });
 
+  it('runtime context: the loaded allocation (/api/ps) is reported apart from the model maximum, with advice when small (#144)', async () => {
+    const s = server({ ...healthy, 'GET /api/ps': { body: { models: [{ name: 'qwen3:8b', model: 'qwen3:8b', size_vram: 5_600_000_000, context_length: 4096 }] } } });
+    const p = await probeProvider({ baseUrl: OLLAMA, model: 'qwen3:8b' }, s.fetchFn);
+    expect(p).toMatchObject({ status: 'ready', contextLength: 40960, runtimeContext: 4096, loaded: true, problems: [] });
+    expect(p.notes![0]).toContain('4096-token context (the model supports 40960)');
+    expect(p.notes![0]).toContain('OLLAMA_CONTEXT_LENGTH');
+    // Not loaded yet: num_ctx from the model's parameters, no note above the threshold.
+    const idle = await probeProvider({ baseUrl: OLLAMA, model: 'qwen3:8b' }, server({ ...healthy, 'GET /api/ps': { body: { models: [] } } }).fetchFn);
+    expect(idle).toMatchObject({ runtimeContext: 8192, loaded: false });
+    expect(idle.notes).toBeUndefined();
+  });
+
   it('origin blocked: Ollama answers 403 to an origin it does not allow', async () => {
     const p = await probeProvider({ baseUrl: OLLAMA, model: 'qwen3:8b' }, server({ '*': { status: 403 } }).fetchFn, { extensionOrigin: EXT });
     expect(p).toMatchObject({ status: 'origin_blocked', reachable: true });
@@ -219,7 +231,11 @@ describe('side panel connection status', () => {
   it('shows what is running and what to do when it is not', () => {
     const ready = renderToStaticMarkup(<ProviderStatusPanel view={{ configured: true, kind: 'ollama', baseUrl: OLLAMA, model: 'qwen3:8b', localOnly: true, status: 'ready', problems: [], serverVersion: '0.12.6', supportsTools: true, supportsThinking: true, runtimeContext: 8192 }} />);
     expect(ready).toContain('Ready');
-    expect(ready).toContain('Ollama 0.12.6 · qwen3:8b · tool calling · reasoning · context 8,192 · local only');
+    expect(ready).toContain('Ollama 0.12.6 · qwen3:8b · tool calling · reasoning · runs with 8,192 · local only');
+    // #144: the model's maximum and the context the server actually allocated are shown side by side, with advice.
+    const both = renderToStaticMarkup(<ProviderStatusPanel view={{ configured: true, kind: 'ollama', model: 'qwen3:8b', localOnly: false, status: 'ready', problems: [], contextLength: 40960, runtimeContext: 4096, loaded: true, notes: ['Raise OLLAMA_CONTEXT_LENGTH.'] }} />);
+    expect(both).toContain('model context 40,960 · loaded with 4,096');
+    expect(both).toContain('Raise OLLAMA_CONTEXT_LENGTH.');
     const blocked = renderToStaticMarkup(<ProviderStatusPanel view={{ configured: true, kind: 'ollama', localOnly: false, status: 'origin_blocked', problems: ['Set OLLAMA_ORIGINS.'] }} onRecheck={() => undefined} />);
     expect(blocked).toContain('Extension not allowed');
     expect(blocked).toContain('Set OLLAMA_ORIGINS.');
