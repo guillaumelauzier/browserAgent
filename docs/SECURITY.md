@@ -26,6 +26,8 @@
 | `activeTab` | operate the current tab after the user clicks the action, without a host grant. No API names it; the grant is implicit on the action click. Under review before removal: see [Chrome Web Store readiness](CHROME-WEB-STORE.md#activetab-review) | none |
 | `tabs` | read tab URL/title for navigation verification and the tab list | "Read your browsing history" |
 | `alarms` | wake the service worker once a minute to advance a research loop the user started (`chrome.alarms` in `extension/background/index.ts`) | none |
+| `offscreen` | host the bundled local OCR engine, only when the user turned on local OCR (see [Chrome Web Store readiness](CHROME-WEB-STORE.md#permission-justification)) | none |
+| `tabGroups` | name the tab group of a research project's session tabs (#66) with the project's display name, sanitized and cut to 40 characters, never a URL or private ID (`sessionGroupTitle` in `src/research/loop/SessionTabPlan.ts`). Used only when the owner turned on *Group tabs by project*; touches only groups the extension created. Owner decision 2026-12-19 | none |
 | `optional_host_permissions: <all_urls>` | requested at runtime from a user gesture in the panel: one origin (`https://example.com/*`) at a time, or all sites (`<all_urls>`, which screenshots need) | shown when requested |
 
 | `optional_permissions: identity` | Google sign-in; requested when the user clicks "Connect Google" | shown when requested |

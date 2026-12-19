@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_SESSION_TAB_LIMITS,
   DEFAULT_SESSION_TAB_PREFERENCES as prefs,
+  MAX_GROUP_TITLE,
+  SESSION_TAB_CONFIRM_ABOVE,
+  sessionGroupTitle,
   normalizeSessionTabPreferences,
   planOpenSessions,
   planSessionTabs,
@@ -131,6 +135,48 @@ describe('planOpenSessions', () => {
     const over = plan({ projects, limits: { confirmAbove: 6, maxPerBatch: 10 } });
     expect(over.ok).toBe(false);
     expect(over.actions).toEqual([]);
+  });
+
+  it('owner threshold (2026-12-19): a 1 + 4 + 4 project opens without confirmation; more than 12 new tabs wait', () => {
+    expect(SESSION_TAB_CONFIRM_ABOVE).toBe(12);
+    expect(DEFAULT_SESSION_TAB_LIMITS).toEqual({ maxPerBatch: 30, confirmAbove: 12 });
+    const auto = (projects: SessionTabProject[]) => planOpenSessions({ projects, scope: { kind: 'all' }, existingTabs: [], preferences: prefs, trigger: 'save' });
+    const standard = auto([project('alpha')]);
+    expect(standard.ok && standard.newTabs).toBe(9);
+    expect(standard.requiresConfirmation).toBe(false);
+    // Exactly at the threshold still opens: 1 + 6 + 5 = 12.
+    const twelve = auto([{ ...project('alpha', 6), sessions: project('alpha', 6).sessions.slice(0, 12) }]);
+    expect(twelve.ok && twelve.newTabs).toBe(12);
+    expect(twelve.requiresConfirmation).toBe(false);
+    // 13 waits for the owner: 1 + 6 + 6, and two standard projects together (18).
+    const thirteen = auto([project('alpha', 6)]);
+    expect(thirteen.ok && thirteen.newTabs).toBe(13);
+    expect(thirteen.requiresConfirmation).toBe(true);
+    expect(auto([project('alpha'), project('beta')]).requiresConfirmation).toBe(true);
+  });
+
+  it('titles a project group with its sanitized display name, never a URL or private ID', () => {
+    const titled = (name: string) => plan({ projects: [project('alpha', 1, { name })], preferences: { ...prefs, groupByProject: true } }).groups.alpha;
+    expect(titled('Synthetic Market Study')).toBe('Synthetic Market Study');
+    expect(titled('  Synthetic\n\tStudy\u202e\u0007  ')).toBe('Synthetic Study');
+    expect(titled('Study https://chatgpt.com/c/fixture-alpha-coord notes')).toBe('Study notes');
+    expect(titled('Drive 1FixtureFolderId_abcdefghijklmnop')).toBe('Drive');
+    expect(titled('Mail owner@example.test, see docs.example.test/x')).toBe('Mail see');
+    expect(titled('https://chatgpt.com/c/fixture-alpha-coord')).toBe('Research');
+    expect(titled('')).toBe('Research');
+    const long = titled('Synthetic research project with a very long descriptive display name');
+    expect([...long!].length).toBeLessThanOrEqual(MAX_GROUP_TITLE);
+    expect(sessionGroupTitle('x'.repeat(80))).toHaveLength(MAX_GROUP_TITLE);
+    expect(long!.endsWith('…')).toBe(true);
+    expect(long!.startsWith('Synthetic research project with a very')).toBe(true);
+    // Ordinary words with a colon, digits or hyphens stay.
+    expect(sessionGroupTitle('Q3: well-being survey 2026')).toBe('Q3: well-being survey 2026');
+    expect(sessionGroupTitle(undefined)).toBe('Research');
+    expect(sessionGroupTitle(42)).toBe('Research');
+    // Whatever the name, a title never carries a scheme or a slash.
+    for (const name of ['a https://x.example/y', 'chrome-extension://abc/def', 'javascript:alert(1)', 'file:///etc/passwd', 'x/y/z', 'www.example.com']) {
+      expect(sessionGroupTitle(name)).not.toMatch(/:\/\/|\/|^javascript:|www\./i);
+    }
   });
 
   it('reuses (and for a single explicit open, focuses) an existing tab on the exact conversation', () => {

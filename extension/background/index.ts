@@ -54,6 +54,7 @@ import { IndexedDbSchedulerStateStore } from '../../src/research/orchestration/s
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
 import { SessionTabService, type TabGroupsPort } from '../../src/research/loop/sessionTabs';
+import { sessionGroupTitle } from '../../src/research/loop/SessionTabPlan';
 import { sessionTabProjectsFor } from '../../src/research/loop/sessionTabPool';
 import { checkDomain } from '../../src/security/policy/SecurityPolicy';
 import { DrivePublicationVerifier } from '../../src/research/loop/DriveVerifier';
@@ -294,16 +295,16 @@ let loopTimer: ReturnType<typeof setTimeout> | undefined;
 let stopKeepAlive: (() => void) | undefined;
 const loopChat = new BrowserChatDriver({ tabs, navigation, content, getDomainPolicy: async () => (await settings.get()).domainPolicy });
 /**
- * Optional tab grouping: chrome.tabs.group needs no extra permission. A group
- * title needs chrome.tabGroups ("tabGroups" permission), which this extension
- * does not request, so groups stay untitled unless that API is present.
+ * Tab grouping (#66): chrome.tabs.group needs no extra permission. The group
+ * title (the project's sanitized display name, see sessionGroupTitle) uses
+ * chrome.tabGroups ("tabGroups" permission); without that API groups stay untitled.
  */
 const tabGroupsApi = (chrome as { tabGroups?: typeof chrome.tabGroups }).tabGroups;
 const tabGroups: TabGroupsPort | undefined =
   typeof chrome.tabs.group === 'function'
     ? {
         group: (tabIds, groupId) => chrome.tabs.group({ tabIds: tabIds as [number, ...number[]], ...(groupId !== undefined && { groupId }) }),
-        ...(tabGroupsApi && { title: async (groupId: number, title: string) => void (await tabGroupsApi.update(groupId, { title: title.slice(0, 40) })) }),
+        ...(tabGroupsApi && { title: async (groupId: number, title: string) => void (await tabGroupsApi.update(groupId, { title: sessionGroupTitle(title) })) }),
       }
     : undefined;
 /** Session tabs (#66): navigation only, local-only associations and preferences. */

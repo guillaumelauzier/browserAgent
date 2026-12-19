@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { SessionTabPreferences, SessionTabPreviewRow, SessionTabScope } from '../../../research/loop/SessionTabPlan';
+import { SESSION_TAB_CONFIRM_ABOVE, type SessionTabPreferences, type SessionTabPreviewRow, type SessionTabScope } from '../../../research/loop/SessionTabPlan';
 import type { SessionTabRow } from '../../../research/loop/sessionTabs';
 import type { LoopStatus } from '../../../research/loop/types';
 import type { SessionTabOpenView, SessionTabPreview, UiRequest, UiResponseMap } from '../../../shared/types/messages';
@@ -37,8 +37,8 @@ const roleText = (role: SessionTabRow['role'], generation?: number) => (role ===
 const PREF_TEXT: { key: keyof SessionTabPreferences; label: string; description: string }[] = [
   { key: 'autoOpenOnSave', label: 'Open sessions when a configuration is saved', description: 'Navigation only: no message is sent and nothing starts.' },
   { key: 'reuseExistingTabs', label: 'Reuse tabs already showing a conversation', description: 'Uses the existing tab instead of opening a duplicate (and focuses it for a single open when background opening is off).' },
-  { key: 'groupByProject', label: 'Group tabs by project', description: 'Puts the new tabs the extension opens for a project into one tab group. Tabs you opened yourself are not moved. The group has no name.' },
-  { key: 'restoreMissingTabs', label: 'Restore missing session tabs', description: 'When the browser starts, reopens session tabs that are gone. A tab you close is not reopened until then. More than 6 new tabs still wait for you.' },
+  { key: 'groupByProject', label: 'Group tabs by project', description: 'Puts the new tabs the extension opens for a project into one tab group. Tabs you opened yourself are not moved. The group is named after the project (never a link).' },
+  { key: 'restoreMissingTabs', label: 'Restore missing session tabs', description: `When the browser starts, reopens session tabs that are gone. A tab you close is not reopened until then. More than ${SESSION_TAB_CONFIRM_ABOVE} new tabs still wait for you.` },
   { key: 'openInBackground', label: 'Open in the background', description: 'New tabs do not take focus.' },
   { key: 'startAuthorizedResearch', label: 'Offer to start authorized research', description: 'Shows a Start button once every gate passes. Never starts by itself.' },
 ];
