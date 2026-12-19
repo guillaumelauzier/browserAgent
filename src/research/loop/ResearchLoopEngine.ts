@@ -1,7 +1,8 @@
 import { AgentError, toActionError } from '../../shared/types/results';
 import { createLogger } from '../../shared/logging/logger';
 import type { ChatInspection } from '../../shared/types/messages';
-import { DEFAULT_SESSION_TAB_PREFERENCES, planSessionTabs, type ConfiguredSessionTab } from './SessionTabPlan';
+import { DEFAULT_SESSION_TAB_PREFERENCES, planOpenSessions } from './SessionTabPlan';
+import { loopSessionTabProjects } from './sessionTabs';
 import type { ChatDriver } from './ChatDriver';
 import type { PublicationVerifier } from './DriveVerifier';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
@@ -83,6 +84,17 @@ export interface LoopEngineDeps {
   timing?: Partial<LoopTiming>;
   /** Schedules the next automatic step (a timer in the worker; tests drive steps themselves). */
   schedule?: (delayMs: number) => void;
+  /**
+   * Session tabs (#66, see ./sessionTabs.ts). Navigation only: it never sends,
+   * records a turn or starts the loop. Without it, save-time opening falls
+   * back to the chat driver with the default preferences.
+   */
+  sessionTabs?: {
+    /** Returns an owner-facing warning (never a URL), or undefined. */
+    afterSave(projectId: string, projectChoice: boolean | undefined): Promise<string | undefined>;
+    /** Re-points session tab associations after a conversation changed. */
+    reconcile(): Promise<void>;
+  };
 }
 
 export const DEFAULT_VERIFICATION = { mode: 'metadata' as const, minChars: 200, publicationTimeoutMs: 30 * 60_000 };
@@ -90,6 +102,7 @@ const DEFAULT_RESEARCH_TIMEOUT = 90 * 60_000;
 const DEFAULT_COORDINATOR_TIMEOUT = 10 * 60_000;
 const RESTART_MESSAGE = 'The extension stopped while sending this message, and the conversation does not show it. It may or may not have been sent: confirm before it is sent again.';
 const TERMINAL: LoopProject['status'][] = ['completed', 'stopped', 'failed'];
+const TAB_WARNING = 'Configuration saved, but some session tabs could not be opened. Check permissions, sign-in and conversation mappings.';
 const IN_FLIGHT: TurnState[] = ['submitting', 'submitted', 'uncertain'];
 
 const fnv = (s: string) => {
@@ -148,7 +161,7 @@ export class ResearchLoopEngine {
       tabs: {},
       corrections: 0,
       autoContinue: input.autoContinue ?? true,
-      autoOpenOnSave: input.autoOpenOnSave === true,
+      ...(input.autoOpenOnSave !== undefined && { autoOpenOnSave: input.autoOpenOnSave === true }),
       createdAt: t,
       updatedAt: t,
     };
@@ -156,7 +169,7 @@ export class ResearchLoopEngine {
       await this.assertIsolated(p.id, p.config);
       await this.save(p);
       await this.event(p, 'info', `Project "${p.config.projectName}" configured.`);
-      if (p.autoOpenOnSave) await this.openConfiguredTabs(p);
+      await this.afterSaveTabs(p);
       return p;
     });
   }
@@ -187,7 +200,7 @@ export class ResearchLoopEngine {
       delete p.blockedReason;
       await this.save(p);
       await this.event(p, 'info', 'Configuration updated.');
-      if (p.autoOpenOnSave) await this.openConfiguredTabs(p);
+      await this.afterSaveTabs(p);
       return p;
     });
   }
@@ -269,6 +282,8 @@ export class ResearchLoopEngine {
       await this.assertIsolated(p.id, p.config);
       delete p.proposed;
       await this.event(p, 'success', 'Configuration from the coordinator accepted.');
+      await this.save(p);
+      await this.d.sessionTabs?.reconcile().catch(() => undefined);
       return this.beginSessionCheck(p);
     });
   }
@@ -576,22 +591,33 @@ export class ResearchLoopEngine {
     });
   }
 
-  /** Save-time navigation only: never initialize, submit, or start research. */
+  /** Save-time navigation only: never initialises, submits, records a turn or starts research. */
+  private async afterSaveTabs(p: LoopProject): Promise<void> {
+    if (this.d.sessionTabs) {
+      try {
+        const warning = await this.d.sessionTabs.afterSave(p.id, p.autoOpenOnSave);
+        if (warning) p.tabOpenWarning = warning;
+        else delete p.tabOpenWarning;
+      } catch {
+        p.tabOpenWarning = TAB_WARNING;
+      }
+      await this.save(p);
+      return;
+    }
+    if (p.autoOpenOnSave) await this.openConfiguredTabs(p);
+  }
+
+  /** Fallback without a session tab service: opens this project's enabled sessions through the chat driver. */
   private async openConfiguredTabs(p: LoopProject): Promise<void> {
-    const sessions = (project: LoopProject): ConfiguredSessionTab[] =>
-      (['coordinator', ...LOOP_AGENTS] as LoopSessionKey[]).flatMap(key => {
-        const url = urlOf(project.config, key);
-        if (!url || (key !== 'coordinator' && !project.config.agents[key].enabled)) return [];
-        return [{ projectId: project.id, sessionId: key, platform: SESSION_PLATFORM[key], url, enabled: true }];
-      });
     try {
-      const all = await this.d.repo.listProjects();
-      const roster = all.flatMap(sessions);
-      const validation = planSessionTabs(roster, [], DEFAULT_SESSION_TAB_PREFERENCES, roster.length);
-      if (!validation.ok) throw new Error('Configured conversations are invalid or overlap.');
-      const own = sessions(p);
-      const plan = planSessionTabs(own, [], DEFAULT_SESSION_TAB_PREFERENCES, 3);
-      if (!plan.ok) throw new Error('Session tab preflight failed.');
+      const plan = planOpenSessions({
+        projects: loopSessionTabProjects(await this.d.repo.listProjects()),
+        scope: { kind: 'project', projectId: p.id },
+        existingTabs: [],
+        preferences: DEFAULT_SESSION_TAB_PREFERENCES,
+        trigger: 'save',
+      });
+      if (!plan.ok || plan.requiresConfirmation) throw new Error('Session tab preflight failed.');
       for (const action of plan.actions) {
         if (action.kind !== 'open') continue;
         const key = action.sessionId as LoopSessionKey;
@@ -601,7 +627,7 @@ export class ResearchLoopEngine {
       delete p.tabOpenWarning;
     } catch {
       // Configuration was already saved. Never report a failed save or leak URLs.
-      p.tabOpenWarning = 'Configuration saved, but some session tabs could not be opened. Check permissions, sign-in and conversation mappings.';
+      p.tabOpenWarning = TAB_WARNING;
     }
     await this.save(p);
   }

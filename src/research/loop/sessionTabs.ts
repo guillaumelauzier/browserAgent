@@ -1,0 +1,446 @@
+/**
+ * Session tabs (#66): opens configured research conversations in browser tabs,
+ * remembers which tab shows which session (locally), restores closed tabs and
+ * notices sign-in pages, CAPTCHAs and unexpected navigation.
+ *
+ * Opening a tab is navigation only. Nothing here types into a page, sends a
+ * prompt, records a chat turn, takes a dispatch slot or starts a loop: the only
+ * page read is an optional inspection for a sign-in or CAPTCHA blocker.
+ */
+import type { TabsPort } from '../../browser/tabs/TabManager';
+import type { KeyValueArea } from '../../storage/settings/SettingsStore';
+import type { ChatInspection } from '../../shared/types/messages';
+import { sameConversation } from './identity';
+import { conversationRef } from './isolation';
+import {
+  DEFAULT_SESSION_TAB_PREFERENCES,
+  associationKey,
+  normalizeSessionTabPreferences,
+  planOpenSessions,
+  shouldOpenOnSave,
+  type ConfiguredSessionTab,
+  type OpenSessionsPlan,
+  type SessionTabAssociation,
+  type SessionTabAttention,
+  type SessionTabLimits,
+  type SessionTabPreferences,
+  type SessionTabProject,
+  type SessionTabScope,
+  type SessionTabTrigger,
+} from './SessionTabPlan';
+import { LOOP_AGENTS, SESSION_LABEL, SESSION_PLATFORM, type LoopPlatform, type LoopProject, type LoopSessionKey } from './types';
+
+/** Optional tab grouping (chrome.tabs.group; a title needs chrome.tabGroups, used only when available). */
+export interface TabGroupsPort {
+  group(tabIds: number[], groupId?: number): Promise<number>;
+  title?(groupId: number, title: string): Promise<void>;
+}
+
+export interface SessionTabServiceDeps {
+  tabs: Pick<TabsPort, 'get' | 'list' | 'open' | 'close' | 'activate'>;
+  /** Waits for a tab to finish loading and returns where it landed. */
+  waitForLoad(tabId: number, timeoutMs: number): Promise<{ url: string }>;
+  /** Domain policy check, again at execution time. */
+  isAllowed(url: string): Promise<boolean>;
+  /** Read-only page check for sign-in or CAPTCHA (never types or clicks). */
+  inspect?(tabId: number, platform: LoopPlatform): Promise<Pick<ChatInspection, 'blocker'>>;
+  groups?: TabGroupsPort;
+  /** chrome.storage.local in the extension: preferences and tab associations never leave the device. */
+  store: KeyValueArea;
+  /** Every configured project, mapped to the generic session list. */
+  listProjects(): Promise<SessionTabProject[]>;
+  now?: () => number;
+  loadTimeoutMs?: number;
+  limits?: Partial<SessionTabLimits>;
+}
+
+export interface SessionTabStatus {
+  projectId: string;
+  sessionId: string;
+  ref: string;
+  tabId?: number;
+  owned: boolean;
+  state: SessionTabAssociation['state'];
+  attention?: SessionTabAttention;
+  updatedAt: number;
+}
+
+export interface OpenSessionsOptions {
+  trigger?: SessionTabTrigger;
+  forceNewTab?: boolean;
+  includeDisabled?: boolean;
+  /** The owner confirmed the preview of a large batch. */
+  confirmed?: boolean;
+}
+
+export interface OpenSessionsResult {
+  plan: OpenSessionsPlan;
+  /** Nothing was opened: the plan was refused, or a large batch is waiting for confirmation. */
+  executed: boolean;
+  opened: number;
+  reused: number;
+  needsAttention: number;
+  failed: number;
+  /** For the owner; never contains a URL. */
+  warning?: string;
+}
+
+interface Stored {
+  prefs?: unknown;
+  associations?: Record<string, SessionTabAssociation>;
+  groups?: Record<string, number>;
+}
+
+const STORE_KEY = 'loop.sessionTabs';
+const ATTENTION_TEXT: Record<SessionTabAttention, string> = {
+  login: 'sign-in required',
+  captcha: 'CAPTCHA shown',
+  unexpected_navigation: 'the page left the conversation',
+  blocked_by_policy: 'blocked by the domain policy',
+  load_failed: 'the page did not load',
+};
+
+export class SessionTabService {
+  private chain: Promise<unknown> = Promise.resolve();
+  private readonly now: () => number;
+
+  constructor(private readonly d: SessionTabServiceDeps) {
+    this.now = d.now ?? Date.now;
+  }
+
+  /* ----------------------------- storage ----------------------------- */
+
+  private async load(): Promise<Required<Stored>> {
+    const raw = ((await this.d.store.get(STORE_KEY))[STORE_KEY] ?? {}) as Stored;
+    return { prefs: raw.prefs ?? {}, associations: { ...raw.associations }, groups: { ...raw.groups } };
+  }
+
+  private async write(s: Required<Stored>): Promise<void> {
+    await this.d.store.set({ [STORE_KEY]: s });
+  }
+
+  /** Serialises every read-modify-write of the stored state. */
+  private serial<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.chain.then(fn, fn);
+    this.chain = next.catch(() => undefined);
+    return next;
+  }
+
+  async preferences(): Promise<SessionTabPreferences> {
+    return normalizeSessionTabPreferences((await this.load()).prefs);
+  }
+
+  setPreferences(patch: Partial<SessionTabPreferences>): Promise<SessionTabPreferences> {
+    return this.serial(async () => {
+      const s = await this.load();
+      const next = normalizeSessionTabPreferences(patch, normalizeSessionTabPreferences(s.prefs));
+      s.prefs = next;
+      await this.write(s);
+      return next;
+    });
+  }
+
+  async status(projectId?: string): Promise<SessionTabStatus[]> {
+    const s = await this.load();
+    return Object.values(s.associations)
+      .filter((a) => !projectId || a.projectId === projectId)
+      .map(({ projectId: p, sessionId, ref, tabId, owned, state, attention, updatedAt }) => ({ projectId: p, sessionId, ref, ...(tabId !== undefined && { tabId }), owned, state, ...(attention && { attention }), updatedAt }));
+  }
+
+  /* ----------------------------- planning ----------------------------- */
+
+  async preview(scope: SessionTabScope, opts: OpenSessionsOptions = {}): Promise<OpenSessionsPlan> {
+    const [projects, s, tabs] = await Promise.all([this.d.listProjects(), this.load(), this.d.tabs.list()]);
+    return planOpenSessions({
+      projects,
+      scope,
+      existingTabs: tabs.map((t) => ({ id: t.id, url: t.url })),
+      associations: Object.values(s.associations),
+      preferences: normalizeSessionTabPreferences(s.prefs),
+      trigger: opts.trigger ?? 'user',
+      ...(opts.forceNewTab !== undefined && { forceNewTab: opts.forceNewTab }),
+      ...(opts.includeDisabled !== undefined && { includeDisabled: opts.includeDisabled }),
+      ...(this.d.limits && { limits: this.d.limits }),
+    });
+  }
+
+  /* ----------------------------- execution ----------------------------- */
+
+  /** Opens (or reuses) the sessions in scope. Large batches wait for `confirmed`; automatic triggers never confirm themselves. */
+  open(scope: SessionTabScope, opts: OpenSessionsOptions = {}): Promise<OpenSessionsResult> {
+    return this.serial(async () => {
+      const trigger = opts.trigger ?? 'user';
+      await this.reconcileLocked();
+      const plan = await this.preview(scope, opts);
+      const result: OpenSessionsResult = { plan, executed: false, opened: 0, reused: 0, needsAttention: 0, failed: 0 };
+      if (!plan.ok) return { ...result, warning: plan.reason ?? 'The sessions could not be opened.' };
+      if (plan.requiresConfirmation && !(trigger === 'user' && opts.confirmed === true)) {
+        return { ...result, warning: `${plan.newTabs} new tabs would be opened. Review the preview and confirm from the dashboard.` };
+      }
+      const projects = await this.d.listProjects();
+      const sessionOf = (projectId: string, sessionId: string) => projects.find((p) => p.id === projectId)?.sessions.find((x) => x.sessionId === sessionId);
+      const s = await this.load();
+      const newByProject = new Map<string, number[]>();
+      for (const action of plan.actions) {
+        const session = sessionOf(action.projectId, action.sessionId);
+        if (!session) continue;
+        const key = associationKey(action.projectId, action.sessionId);
+        const prev = s.associations[key];
+        const ref = conversationRef(session.url);
+        if (action.kind === 'reuse') {
+          const tab = await this.d.tabs.get(action.tabId).catch(() => undefined);
+          if (!tab || !sameConversation(tab.url, session.url)) {
+            result.failed++;
+            continue;
+          }
+          s.associations[key] = { projectId: action.projectId, sessionId: action.sessionId, ref, tabId: tab.id, owned: prev?.tabId === tab.id && prev.ref === ref ? prev.owned : false, state: 'open', updatedAt: this.now() };
+          if (action.focus) await this.d.tabs.activate(tab.id).catch(() => undefined);
+          result.reused++;
+          continue;
+        }
+        const assoc = await this.openOne(session, action.url, action.active, ref);
+        s.associations[key] = assoc;
+        if (assoc.state === 'needs_attention') result.needsAttention++;
+        else if (assoc.tabId === undefined) result.failed++;
+        else result.opened++;
+        if (assoc.tabId !== undefined && action.group) newByProject.set(action.group, [...(newByProject.get(action.group) ?? []), assoc.tabId]);
+        // Persist after every tab, so a crash mid-batch keeps the tabs already opened.
+        await this.write(s);
+      }
+      if (this.d.groups) {
+        for (const [projectId, tabIds] of newByProject) {
+          try {
+            const gid = await this.d.groups.group(tabIds, s.groups[projectId]).catch(() => this.d.groups!.group(tabIds));
+            s.groups[projectId] = gid;
+            await this.d.groups.title?.(gid, plan.groups[projectId] ?? 'Research').catch(() => undefined);
+          } catch {
+            // Grouping is cosmetic; the tabs are open either way.
+          }
+        }
+      }
+      await this.write(s);
+      result.executed = true;
+      const problems = result.needsAttention + result.failed;
+      if (problems) result.warning = `${problems} session tab(s) need attention (sign-in, CAPTCHA, policy or an unexpected page). Nothing was sent.`;
+      return result;
+    });
+  }
+
+  private async openOne(session: ConfiguredSessionTab, url: string, active: boolean, ref: string): Promise<SessionTabAssociation> {
+    const base = { projectId: session.projectId, sessionId: session.sessionId, ref, updatedAt: this.now() };
+    if (!(await this.d.isAllowed(url).catch(() => false))) return { ...base, owned: false, state: 'needs_attention', attention: 'blocked_by_policy' };
+    const tab = await this.d.tabs.open(url, active, { makeWorking: false }).catch(() => undefined);
+    if (!tab) return { ...base, owned: false, state: 'needs_attention', attention: 'load_failed' };
+    const owned = { ...base, tabId: tab.id, owned: true };
+    const loaded = await this.d.waitForLoad(tab.id, this.d.loadTimeoutMs ?? 45_000).catch(() => undefined);
+    if (!loaded) return { ...owned, state: 'needs_attention', attention: 'load_failed' };
+    if (!sameConversation(loaded.url, url)) return { ...owned, state: 'needs_attention', attention: blockerFromUrl(loaded.url) ?? 'unexpected_navigation' };
+    const blocker = this.d.inspect ? (await this.d.inspect(tab.id, session.platform).catch(() => undefined))?.blocker : undefined;
+    if (blocker?.kind === 'login' || blocker?.kind === 'captcha') return { ...owned, state: 'needs_attention', attention: blocker.kind };
+    return { ...owned, state: 'open' };
+  }
+
+  /** Closes the tabs the extension opened for these sessions and still showing them. Other tabs are never closed. */
+  close(projectId: string, sessionId?: string): Promise<{ closed: number; kept: number }> {
+    return this.serial(async () => {
+      const [s, projects] = await Promise.all([this.load(), this.d.listProjects()]);
+      let closed = 0;
+      let kept = 0;
+      for (const [key, a] of Object.entries(s.associations)) {
+        if (a.projectId !== projectId || (sessionId && a.sessionId !== sessionId) || a.tabId === undefined) continue;
+        const url = projects.find((p) => p.id === a.projectId)?.sessions.find((x) => x.sessionId === a.sessionId)?.url;
+        const tab = await this.d.tabs.get(a.tabId).catch(() => undefined);
+        if (a.owned && tab && url && sameConversation(tab.url, url)) {
+          await this.d.tabs.close(tab.id).catch(() => undefined);
+          closed++;
+        } else if (tab) {
+          kept++;
+        }
+        s.associations[key] = { ...a, state: 'missing', owned: false, updatedAt: this.now() };
+        delete s.associations[key].tabId;
+        delete s.associations[key].attention;
+      }
+      await this.write(s);
+      return { closed, kept };
+    });
+  }
+
+  /* ----------------------------- lifecycle ----------------------------- */
+
+  /**
+   * Drops associations of removed sessions and marks a session whose
+   * conversation changed (an authorized coordinator rollover, an edited link)
+   * as missing: the old tab is left open and no longer counted as the session's.
+   */
+  reconcile(): Promise<void> {
+    return this.serial(() => this.reconcileLocked());
+  }
+
+  private async reconcileLocked(): Promise<void> {
+    const [s, projects] = await Promise.all([this.load(), this.d.listProjects()]);
+    let changed = false;
+    for (const [key, a] of Object.entries(s.associations)) {
+      const session = projects.find((p) => p.id === a.projectId)?.sessions.find((x) => x.sessionId === a.sessionId);
+      if (!session) {
+        delete s.associations[key];
+        changed = true;
+        continue;
+      }
+      const ref = conversationRef(session.url);
+      if (ref !== a.ref) {
+        s.associations[key] = { projectId: a.projectId, sessionId: a.sessionId, ref, owned: false, state: 'missing', updatedAt: this.now() };
+        changed = true;
+      }
+    }
+    if (changed) await this.write(s);
+  }
+
+  /** chrome.tabs.onRemoved: the session's tab is gone. */
+  onTabRemoved(tabId: number): Promise<void> {
+    return this.serial(async () => {
+      const s = await this.load();
+      let changed = false;
+      for (const [key, a] of Object.entries(s.associations)) {
+        if (a.tabId !== tabId) continue;
+        const next: SessionTabAssociation = { ...a, owned: false, state: 'missing', updatedAt: this.now() };
+        delete next.tabId;
+        delete next.attention;
+        s.associations[key] = next;
+        changed = true;
+      }
+      if (changed) await this.write(s);
+    });
+  }
+
+  /** chrome.tabs.onUpdated with a URL: a session tab that left its conversation needs attention (the session is paused for opening). */
+  onTabNavigated(tabId: number, url: string): Promise<void> {
+    return this.serial(async () => {
+      const s = await this.load();
+      const hits = Object.entries(s.associations).filter(([, a]) => a.tabId === tabId);
+      if (!hits.length) return;
+      const projects = await this.d.listProjects();
+      let changed = false;
+      for (const [key, a] of hits) {
+        const configured = projects.find((p) => p.id === a.projectId)?.sessions.find((x) => x.sessionId === a.sessionId)?.url;
+        if (configured && sameConversation(url, configured)) {
+          if (a.state === 'needs_attention' && a.attention === 'unexpected_navigation') {
+            const next: SessionTabAssociation = { ...a, state: 'open', updatedAt: this.now() };
+            delete next.attention;
+            s.associations[key] = next;
+            changed = true;
+          }
+          continue;
+        }
+        s.associations[key] = { ...a, state: 'needs_attention', attention: blockerFromUrl(url) ?? 'unexpected_navigation', updatedAt: this.now() };
+        changed = true;
+      }
+      if (changed) await this.write(s);
+    });
+  }
+
+  /** After a restart: adopt tabs Chrome restored, then reopen missing ones if the owner enabled it. */
+  async restore(): Promise<OpenSessionsResult> {
+    return this.open({ kind: 'all' }, { trigger: 'restore' });
+  }
+
+  /** After a project's configuration was saved. Returns a warning for the owner, if any. */
+  async afterSave(projectId: string, projectChoice: boolean | undefined): Promise<string | undefined> {
+    await this.reconcile();
+    if (!shouldOpenOnSave(projectChoice, await this.preferences())) return undefined;
+    return (await this.open({ kind: 'project', projectId }, { trigger: 'save' })).warning;
+  }
+}
+
+/** A sign-in page is recognised by its address (accounts.google.com, /login, /auth). */
+function blockerFromUrl(url: string): SessionTabAttention | undefined {
+  try {
+    const u = new URL(url);
+    if (u.hostname === 'accounts.google.com' || /\/(log-?in|sign-?in|auth)(\/|$)/i.test(u.pathname)) return 'login';
+    if (/captcha|challenge/i.test(u.pathname)) return 'captcha';
+  } catch {
+    /* not a URL */
+  }
+  return undefined;
+}
+
+export const ATTENTION_LABEL = ATTENTION_TEXT;
+
+/* ------------------------------------------------------------------ */
+/* Research loop projects as generic session lists                     */
+/* ------------------------------------------------------------------ */
+
+const FINISHED: readonly LoopProject['status'][] = ['completed', 'stopped', 'failed'];
+
+/**
+ * The loop engine still drives a fixed roster (coordinator, Perplexity,
+ * Gemini). Tab planning takes any number of sessions; this maps the loop's
+ * roster into that list. Finished projects are archived for tab purposes.
+ */
+export function loopSessionTabProjects(projects: readonly LoopProject[]): SessionTabProject[] {
+  return projects.map((p) => ({
+    id: p.id,
+    name: p.config.projectName,
+    enabled: true,
+    archived: FINISHED.includes(p.status),
+    sessions: (['coordinator', ...LOOP_AGENTS] as LoopSessionKey[]).flatMap((key): ConfiguredSessionTab[] => {
+      const url = key === 'coordinator' ? p.config.coordinatorUrl : p.config.agents[key].url;
+      if (!url) return [];
+      return [{ projectId: p.id, sessionId: key, platform: SESSION_PLATFORM[key], url, enabled: key === 'coordinator' || p.config.agents[key].enabled, role: key === 'coordinator' ? 'coordinator' : 'researcher', label: SESSION_LABEL[key] }];
+    }),
+  }));
+}
+
+/** One configured session with its tab state, for the dashboard (no URL). */
+export interface SessionTabRow {
+  sessionId: string;
+  label: string;
+  role: 'coordinator' | 'researcher';
+  platform: LoopPlatform;
+  enabled: boolean;
+  state: SessionTabAssociation['state'];
+  attention?: SessionTabAttention;
+}
+
+export function sessionTabRows(project: SessionTabProject, tabs: readonly SessionTabStatus[]): SessionTabRow[] {
+  return project.sessions.map((s) => {
+    const t = tabs.find((x) => x.projectId === project.id && x.sessionId === s.sessionId && x.ref === conversationRef(s.url));
+    return { sessionId: s.sessionId, label: s.label ?? s.sessionId, role: s.role ?? (s.sessionId === 'coordinator' ? 'coordinator' : 'researcher'), platform: s.platform, enabled: s.enabled, state: t?.state ?? 'missing', ...(t?.attention && { attention: t.attention }) };
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* startAuthorizedResearch: a gate, never a trigger                    */
+/* ------------------------------------------------------------------ */
+
+export interface AuthorizedStartGate {
+  allowed: boolean;
+  /** Why starting is not offered (owner-facing, no URLs). */
+  reasons: string[];
+}
+
+/**
+ * Whether the dashboard may offer "Start authorized research" for a project.
+ * Every existing gate must pass: the owner's preference, a project the owner
+ * initialised and whose coordinator-proposed configuration was accepted, no
+ * pending block, a bounded round budget, and every enabled session's tab open
+ * on the right conversation (no sign-in, CAPTCHA or unexpected page). The
+ * owner still clicks; the engine re-checks everything on start.
+ */
+export function authorizedStartGate(project: LoopProject, prefs: Readonly<SessionTabPreferences> = DEFAULT_SESSION_TAB_PREFERENCES, tabs: readonly SessionTabStatus[] = []): AuthorizedStartGate {
+  const reasons: string[] = [];
+  if (!prefs.startAuthorizedResearch) reasons.push('Starting from the session tabs is turned off in the tab preferences.');
+  if (!project.initializedAt) reasons.push('The project has not been initialised by the owner.');
+  if (project.proposed) reasons.push('The coordinator-proposed configuration has not been accepted.');
+  if (project.status !== 'draft' && project.status !== 'paused') reasons.push(`The loop is ${project.status}.`);
+  if (project.blockedReason) reasons.push('The loop is waiting for the owner.');
+  if (project.autoContinue && project.autoContinueLimit === undefined) reasons.push('Set a round limit (continuous mode with a limit, or one wave) before starting.');
+  const [mapped] = loopSessionTabProjects([project]);
+  for (const s of mapped?.sessions ?? []) {
+    if (!s.enabled) continue;
+    const t = tabs.find((x) => x.projectId === project.id && x.sessionId === s.sessionId);
+    const label = s.label ?? s.sessionId;
+    if (!t || t.ref !== conversationRef(s.url) || t.state === 'missing') reasons.push(`${label}: open the session tab first.`);
+    else if (t.state === 'needs_attention') reasons.push(`${label}: ${ATTENTION_TEXT[t.attention ?? 'unexpected_navigation']}.`);
+  }
+  return { allowed: reasons.length === 0, reasons };
+}

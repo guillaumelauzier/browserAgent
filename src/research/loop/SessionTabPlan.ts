@@ -1,24 +1,64 @@
-import { checkLoopConversationUrl, conversationIdentity, sameConversation } from './identity';
+import { checkLoopConversationUrl, conversationIdentity, sameConversation, type ConversationIdentity } from './identity';
+import { conversationRef } from './isolation';
 import type { LoopPlatform } from './types';
 
+/**
+ * Session tabs (#66): which browser tab shows which configured research
+ * conversation. Everything in this file is pure: it plans, it never navigates,
+ * groups, persists, sends a prompt or authorizes research. Opening a tab is
+ * navigation only and never acquires an execution slot or records a turn.
+ */
+
 export interface SessionTabPreferences {
+  /** Open the project's sessions after its configuration is saved. */
   autoOpenOnSave: boolean;
+  /** Use (and focus, for a single explicit open) a tab already showing the exact conversation instead of a new one. */
   reuseExistingTabs: boolean;
+  /** Put the tabs the extension opens for a project into one tab group. */
   groupByProject: boolean;
+  /** After a restart or a closed tab, reopen sessions that had a tab (bounded, never above the confirmation threshold). */
   restoreMissingTabs: boolean;
+  /** New tabs do not take focus. */
   openInBackground: boolean;
+  /**
+   * Offer "Start authorized research" once every existing gate passes. It
+   * never starts anything by itself: the owner still clicks, and the engine's
+   * own checks still apply.
+   */
   startAuthorizedResearch: boolean;
 }
 
-/** Safe defaults for new installations; owner preferences are local configuration. */
-export const DEFAULT_SESSION_TAB_PREFERENCES: Readonly<SessionTabPreferences> = {
+/**
+ * Conservative defaults for a new installation. `reuseExistingTabs` and
+ * `openInBackground` are on because they are the safer choice (no duplicate
+ * tabs on one conversation, no focus stealing); everything that acts on its
+ * own is off. Owners set their own preferences locally.
+ */
+export const DEFAULT_SESSION_TAB_PREFERENCES: Readonly<SessionTabPreferences> = Object.freeze({
   autoOpenOnSave: false,
   reuseExistingTabs: true,
-  groupByProject: true,
+  groupByProject: false,
   restoreMissingTabs: false,
   openInBackground: true,
   startAuthorizedResearch: false,
-};
+});
+
+const PREF_KEYS = Object.keys(DEFAULT_SESSION_TAB_PREFERENCES) as (keyof SessionTabPreferences)[];
+
+/** Stored or submitted preferences: only known boolean keys are kept, anything else falls back to the default. */
+export function normalizeSessionTabPreferences(raw: unknown, base: Readonly<SessionTabPreferences> = DEFAULT_SESSION_TAB_PREFERENCES): SessionTabPreferences {
+  const src = raw && typeof raw === 'object' ? (raw as Record<string, unknown>) : {};
+  const out = { ...base };
+  for (const k of PREF_KEYS) if (typeof src[k] === 'boolean') out[k] = src[k];
+  return out;
+}
+
+/** Project-level choice wins; without one the local preference decides. */
+export function shouldOpenOnSave(projectChoice: boolean | undefined, prefs: Readonly<SessionTabPreferences>): boolean {
+  return projectChoice ?? prefs.autoOpenOnSave;
+}
+
+export type SessionRole = 'coordinator' | 'researcher';
 
 export interface ConfiguredSessionTab {
   projectId: string;
@@ -27,6 +67,24 @@ export interface ConfiguredSessionTab {
   url: string;
   enabled: boolean;
   archived?: boolean;
+  role?: SessionRole;
+  /** Display name (e.g. "Perplexity 3"). Never a URL. */
+  label?: string;
+  /**
+   * The account the conversation must belong to, where the provider encodes
+   * it in the URL (Gemini `/u/1/` → `u1`). A session that names an account on
+   * a provider whose URLs do not carry one cannot be verified and is refused.
+   */
+  account?: string;
+}
+
+export interface SessionTabProject {
+  id: string;
+  name: string;
+  enabled: boolean;
+  /** Finished or archived projects are never opened by default. */
+  archived?: boolean;
+  sessions: ConfiguredSessionTab[];
 }
 
 export interface ExistingSessionTab {
@@ -34,15 +92,264 @@ export interface ExistingSessionTab {
   url: string;
 }
 
+export type SessionTabState = 'open' | 'missing' | 'needs_attention';
+export type SessionTabAttention = 'login' | 'captcha' | 'unexpected_navigation' | 'blocked_by_policy' | 'load_failed';
+
+/** Local-only record of which tab shows a session. Carries a non-reversible conversation reference, never the URL. */
+export interface SessionTabAssociation {
+  projectId: string;
+  sessionId: string;
+  /** `platform#hash` of the conversation the tab was opened for (see isolation.ts). A rollover changes it. */
+  ref: string;
+  tabId?: number;
+  /** The extension created this tab, so it may close it. Tabs the user opened are never closed. */
+  owned: boolean;
+  state: SessionTabState;
+  attention?: SessionTabAttention;
+  updatedAt: number;
+}
+
+export const associationKey = (projectId: string, sessionId: string) => JSON.stringify([projectId, sessionId]);
+
+export type SessionTabScope = { kind: 'session'; projectId: string; sessionId: string } | { kind: 'project'; projectId: string } | { kind: 'all' };
+
+/** user: the owner clicked; save: after a configuration was saved; restore: after a restart or a closed tab. */
+export type SessionTabTrigger = 'user' | 'save' | 'restore';
+
+export interface SessionTabLimits {
+  /** Hard cap on new tabs in one batch. */
+  maxPerBatch: number;
+  /** Above this many new tabs, the owner must confirm the preview first. */
+  confirmAbove: number;
+}
+
+export const DEFAULT_SESSION_TAB_LIMITS: Readonly<SessionTabLimits> = Object.freeze({ maxPerBatch: 30, confirmAbove: 6 });
+
 export type SessionTabAction =
-  | { kind: 'reuse'; projectId: string; sessionId: string; tabId: number }
-  | { kind: 'open'; projectId: string; sessionId: string; url: string; active: boolean };
+  | { kind: 'reuse'; projectId: string; sessionId: string; tabId: number; focus?: boolean }
+  | { kind: 'open'; projectId: string; sessionId: string; url: string; active: boolean; group?: string };
+
+export type SessionTabRejection = 'invalid_url' | 'wrong_account' | 'duplicate_session' | 'duplicate_conversation' | 'ambiguous_tabs' | 'missing_identity';
+export type SessionTabSkip = 'disabled' | 'archived' | 'needs_attention' | 'not_associated' | 'restore_off';
+
+export interface SessionTabPreviewRow {
+  projectId: string;
+  projectName: string;
+  sessionId: string;
+  label: string;
+  role: SessionRole;
+  platform: LoopPlatform;
+  /** Non-reversible conversation reference, safe to display and log. */
+  ref: string;
+  action: 'open' | 'reuse' | 'skip' | 'reject';
+  reason?: SessionTabRejection | SessionTabSkip;
+  tabId?: number;
+}
+
+export interface OpenSessionsPlan {
+  ok: boolean;
+  /** Present when ok is false. */
+  reason?: string;
+  actions: SessionTabAction[];
+  preview: SessionTabPreviewRow[];
+  newTabs: number;
+  /** The owner must confirm the preview before anything is opened. */
+  requiresConfirmation: boolean;
+  /** Project id → name, for the projects whose new tabs are grouped. */
+  groups: Record<string, string>;
+}
+
+export interface OpenSessionsInput {
+  projects: readonly SessionTabProject[];
+  scope: SessionTabScope;
+  existingTabs: readonly ExistingSessionTab[];
+  associations?: readonly SessionTabAssociation[];
+  preferences: Readonly<SessionTabPreferences>;
+  trigger: SessionTabTrigger;
+  /** Explicit owner request only: open a new tab even if one already shows the conversation. */
+  forceNewTab?: boolean;
+  /** Explicit owner request for a single session only: open it even if disabled or archived. */
+  includeDisabled?: boolean;
+  limits?: Partial<SessionTabLimits>;
+}
+
+/** Account a conversation belongs to, when the provider encodes it in the URL. */
+export function accountOf(id: ConversationIdentity): string | undefined {
+  if (id.platform !== 'gemini') return undefined;
+  return /^(u\d{1,2}):/.exec(id.key)?.[1];
+}
+
+const REASON_TEXT: Record<SessionTabRejection, string> = {
+  invalid_url: 'A configured conversation link is not an HTTPS conversation on its provider.',
+  wrong_account: 'A conversation does not belong to the expected account.',
+  duplicate_session: 'A session is configured twice.',
+  duplicate_conversation: 'A conversation is assigned to more than one session.',
+  ambiguous_tabs: 'Several tabs show the same conversation; close the extra tabs first.',
+  missing_identity: 'A session has no project or session identity.',
+};
+
+const roleOf = (s: ConfiguredSessionTab): SessionRole => s.role ?? (s.sessionId === 'coordinator' ? 'coordinator' : 'researcher');
+
+function inScope(scope: SessionTabScope, projectId: string, sessionId: string): boolean {
+  if (scope.kind === 'all') return true;
+  if (scope.kind === 'project') return scope.projectId === projectId;
+  return scope.projectId === projectId && scope.sessionId === sessionId;
+}
+
+/**
+ * Plans opening configured sessions. Rejects the whole batch when any session
+ * in scope is invalid, on the wrong account, duplicated or ambiguous, so a
+ * misconfiguration never opens half a project. Conversations are checked
+ * against every active project, not only the ones in scope.
+ */
+export function planOpenSessions(input: OpenSessionsInput): OpenSessionsPlan {
+  const limits = { ...DEFAULT_SESSION_TAB_LIMITS, ...input.limits };
+  const prefs = input.preferences;
+  const explicit = input.trigger === 'user';
+  const single = input.scope.kind === 'session';
+  const force = explicit && input.forceNewTab === true;
+  const assoc = new Map((input.associations ?? []).map((a) => [associationKey(a.projectId, a.sessionId), a]));
+  const empty: OpenSessionsPlan = { ok: true, actions: [], preview: [], newTabs: 0, requiresConfirmation: false, groups: {} };
+
+  if (!Number.isSafeInteger(limits.maxPerBatch) || limits.maxPerBatch < 0 || !Number.isSafeInteger(limits.confirmAbove) || limits.confirmAbove < 0) {
+    return { ...empty, ok: false, reason: 'Invalid tab limits.' };
+  }
+
+  // Conversation ownership across every active project: a conversation belongs to one session.
+  const owners = new Map<string, string[]>();
+  const seenSessions = new Map<string, number>();
+  for (const p of input.projects) {
+    for (const s of p.sessions) {
+      const k = associationKey(p.id, s.sessionId);
+      seenSessions.set(k, (seenSessions.get(k) ?? 0) + 1);
+      if (!p.enabled || p.archived || !s.enabled || s.archived) continue;
+      const id = conversationIdentity(s.url);
+      if (!id) continue;
+      const ck = `${id.platform}:${id.key}`;
+      owners.set(ck, [...(owners.get(ck) ?? []), k]);
+    }
+  }
+
+  const preview: SessionTabPreviewRow[] = [];
+  const actions: SessionTabAction[] = [];
+  const groups: Record<string, string> = {};
+  let firstRejection: SessionTabRejection | undefined;
+  let newTabs = 0;
+  let focused = false;
+
+  for (const p of input.projects) {
+    for (const s of p.sessions) {
+      if (s.projectId !== p.id || !inScope(input.scope, p.id, s.sessionId)) continue;
+      const row: SessionTabPreviewRow = {
+        projectId: p.id,
+        projectName: p.name,
+        sessionId: s.sessionId,
+        label: s.label ?? s.sessionId,
+        role: roleOf(s),
+        platform: s.platform,
+        ref: conversationRef(s.url),
+        action: 'skip',
+      };
+      preview.push(row);
+      const reject = (reason: SessionTabRejection) => {
+        row.action = 'reject';
+        row.reason = reason;
+        firstRejection ??= reason;
+      };
+      const skip = (reason: SessionTabSkip) => {
+        row.reason = reason;
+      };
+
+      const override = explicit && single && input.includeDisabled === true;
+      if (!override && (!p.enabled || !s.enabled)) {
+        skip('disabled');
+        continue;
+      }
+      if (!override && (p.archived || s.archived)) {
+        skip('archived');
+        continue;
+      }
+      if (!p.id.trim() || !s.sessionId.trim()) {
+        reject('missing_identity');
+        continue;
+      }
+      if ((seenSessions.get(associationKey(p.id, s.sessionId)) ?? 0) > 1) {
+        reject('duplicate_session');
+        continue;
+      }
+      const checked = checkLoopConversationUrl(s.platform, s.url);
+      const id = 'url' in checked ? conversationIdentity(checked.url) : undefined;
+      if (!('url' in checked) || !id) {
+        reject('invalid_url');
+        continue;
+      }
+      if (s.account !== undefined && accountOf(id) !== s.account) {
+        reject('wrong_account');
+        continue;
+      }
+      if ((owners.get(`${id.platform}:${id.key}`)?.length ?? 0) > 1) {
+        reject('duplicate_conversation');
+        continue;
+      }
+
+      const a = assoc.get(associationKey(p.id, s.sessionId));
+      const current = a && a.ref === row.ref ? a : undefined;
+      if (current?.state === 'needs_attention' && !explicit) {
+        skip('needs_attention');
+        continue;
+      }
+      const matches = input.existingTabs.filter((t) => sameConversation(t.url, checked.url));
+      const known = current?.tabId !== undefined ? matches.find((t) => t.id === current.tabId) : undefined;
+
+      if (input.trigger === 'restore' && !current) {
+        // Restore only brings back sessions that had a tab.
+        skip('not_associated');
+        continue;
+      }
+
+      const wantFocus = explicit && single && !prefs.openInBackground && !focused;
+      if (!force) {
+        // Automatic opening never adds a second tab on a conversation; the preference governs explicit opens.
+        const reuseAllowed = prefs.reuseExistingTabs || !explicit;
+        const reuse = known ?? (reuseAllowed && matches.length === 1 ? matches[0] : undefined);
+        if (!known && matches.length > 1 && reuseAllowed) {
+          reject('ambiguous_tabs');
+          continue;
+        }
+        if (reuse) {
+          row.action = 'reuse';
+          row.tabId = reuse.id;
+          actions.push({ kind: 'reuse', projectId: p.id, sessionId: s.sessionId, tabId: reuse.id, ...(wantFocus && { focus: true }) });
+          if (wantFocus) focused = true;
+          continue;
+        }
+      }
+      if (input.trigger === 'restore' && !prefs.restoreMissingTabs) {
+        skip('restore_off');
+        continue;
+      }
+      row.action = 'open';
+      newTabs++;
+      const group = prefs.groupByProject ? p.id : undefined;
+      if (group) groups[p.id] = p.name;
+      actions.push({ kind: 'open', projectId: p.id, sessionId: s.sessionId, url: checked.url, active: wantFocus, ...(group && { group }) });
+      if (wantFocus) focused = true;
+    }
+  }
+
+  if (firstRejection) return { ok: false, reason: REASON_TEXT[firstRejection], actions: [], preview, newTabs: 0, requiresConfirmation: false, groups: {} };
+  if (newTabs > limits.maxPerBatch) {
+    return { ok: false, reason: `Opening ${newTabs} tabs at once exceeds the limit of ${limits.maxPerBatch}. Open one project at a time.`, actions: [], preview, newTabs, requiresConfirmation: false, groups: {} };
+  }
+  return { ok: true, actions, preview, newTabs, requiresConfirmation: newTabs > limits.confirmAbove, groups };
+}
 
 export type SessionTabPlan = { ok: true; actions: SessionTabAction[] } | { ok: false; reason: string };
 
-/** Pure preflight only. Does not navigate, group, persist, or authorize research.
- * Caller must enforce domain policy, account identity, permissions and leases
- * again before executing any action. Never log the plan's private URLs.
+/**
+ * Single-batch preflight (first version, PR #67): a flat session list with a
+ * strict new-tab budget. Kept for callers that already hold the roster; new
+ * code should use planOpenSessions.
  */
 export function planSessionTabs(
   sessions: readonly ConfiguredSessionTab[],
@@ -51,31 +358,11 @@ export function planSessionTabs(
   maxNewTabs: number,
 ): SessionTabPlan {
   if (!Number.isSafeInteger(maxNewTabs) || maxNewTabs < 0) return { ok: false, reason: 'Invalid tab budget.' };
-  const identities = new Set<string>();
-  const sessionIds = new Set<string>();
-  const actions: SessionTabAction[] = [];
-  let newTabs = 0;
-  for (const s of sessions) {
-    if (!s.enabled || s.archived) continue;
-    if (!s.projectId.trim() || !s.sessionId.trim()) return { ok: false, reason: 'Missing session identity.' };
-    const sessionKey = JSON.stringify([s.projectId, s.sessionId]);
-    if (sessionIds.has(sessionKey)) return { ok: false, reason: 'Duplicate session identity.' };
-    sessionIds.add(sessionKey);
-    const checked = checkLoopConversationUrl(s.platform, s.url);
-    if ('error' in checked) return { ok: false, reason: 'Invalid conversation URL.' };
-    const identity = conversationIdentity(checked.url);
-    if (!identity) return { ok: false, reason: 'Invalid conversation identity.' };
-    const key = JSON.stringify([identity.platform, identity.key]);
-    if (identities.has(key)) return { ok: false, reason: 'Conversation assigned more than once.' };
-    identities.add(key);
-    const matches = existing.filter(t => sameConversation(t.url, checked.url));
-    if (preferences.reuseExistingTabs && matches.length > 1) return { ok: false, reason: 'Ambiguous existing tabs.' };
-    if (preferences.reuseExistingTabs && matches.length === 1) {
-      actions.push({ kind: 'reuse', projectId: s.projectId, sessionId: s.sessionId, tabId: matches[0].id });
-    } else {
-      if (++newTabs > maxNewTabs) return { ok: false, reason: 'New tab budget exceeded.' };
-      actions.push({ kind: 'open', projectId: s.projectId, sessionId: s.sessionId, url: checked.url, active: !preferences.openInBackground });
-    }
-  }
-  return { ok: true, actions };
+  const byProject = new Map<string, ConfiguredSessionTab[]>();
+  for (const s of sessions) byProject.set(s.projectId, [...(byProject.get(s.projectId) ?? []), s]);
+  const projects: SessionTabProject[] = [...byProject].map(([id, list]) => ({ id, name: id, enabled: true, sessions: list }));
+  const plan = planOpenSessions({ projects, scope: { kind: 'all' }, existingTabs: existing, preferences: { ...preferences, groupByProject: false }, trigger: 'save', limits: { maxPerBatch: maxNewTabs, confirmAbove: Number.MAX_SAFE_INTEGER } });
+  if (!plan.ok) return { ok: false, reason: plan.reason ?? 'Session tab preflight failed.' };
+  // Save-time opening never focuses; keep the caller's background preference visible on each action.
+  return { ok: true, actions: plan.actions.map((a) => (a.kind === 'open' ? { ...a, active: !preferences.openInBackground } : a)) };
 }
