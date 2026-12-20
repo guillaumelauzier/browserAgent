@@ -181,8 +181,7 @@ export class CrmService {
    * long sync could belong to another account. A held binding stops the
    * sync before the next request is sent.
    */
-  private guarded(t: CrmSheetsTransport): CrmSheetsTransport {
-    const check = () => this.assertAccountAllowed();
+  private guarded(t: CrmSheetsTransport, check: () => Promise<void> = () => this.assertAccountAllowed()): CrmSheetsTransport {
     return {
       sheetId: t.sheetId,
       readRows: async (from, to, last) => (await check(), t.readRows(from, to, last)),
@@ -479,9 +478,17 @@ export class CrmService {
     if (!spreadsheetId) throw new AgentError('INVALID_STATE', 'Open the CRM spreadsheet first.', false);
     const spreadsheetTitle = input.spreadsheetTitle ?? (s.config.sheet?.spreadsheetId === spreadsheetId ? s.config.sheet.spreadsheetTitle : undefined);
     let touched: WorksheetIntent | undefined;
+    // Checked again before every request (#5 item 9): the account seen at the start must still be
+    // the connected one, also while nothing is bound yet (the CRM is bound to it at the end).
+    const check = async () => {
+      const now = await this.binding(s.config, true);
+      if (HELD.has(now.status)) throw accountHoldError(now.status);
+      if (acct.current !== undefined && now.current !== acct.current) throw accountHoldError('mismatch');
+    };
+    const wb = this.d.workbook(spreadsheetId);
     const deps: WorksheetDeps = {
-      workbook: this.d.workbook(spreadsheetId),
-      transport: this.d.transport,
+      workbook: { listSheets: async () => (await check(), wb.listSheets()), addSheet: async (sheet) => (await check(), wb.addSheet(sheet)) },
+      transport: (ref) => this.guarded(this.d.transport(ref), check),
       now: this.now,
       newId: this.d.newId,
       save: async (intent) => {
@@ -500,6 +507,10 @@ export class CrmService {
       touched = undefined;
       try {
         done = await createWorksheet({ spreadsheetId, title: input.title, schema }, deps);
+      } catch (e) {
+        // The worksheet module reports a refused request as "not confirmed"; say why when the account changed.
+        await check();
+        throw e;
       } finally {
         const t = touched as WorksheetIntent | undefined;
         if (t) await this.worksheetAudit(t);

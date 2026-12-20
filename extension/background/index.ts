@@ -41,7 +41,7 @@ import { ResearchOrchestrator } from '../../src/research/ResearchOrchestrator';
 import { deadlineAlarmProject, deadlineScheduler } from '../../src/research/deadlineAlarms';
 import { createSettleWake } from '../../src/research/loop/settleWake';
 import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages';
-import { GoogleAuth, revokeToken, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
+import { accountBoundTokens, GoogleAuth, revokeToken, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { lookupGoogleAccount } from '../../src/integrations/google-sheets/googleAccount';
 import { TOKENINFO_ENDPOINT } from '../../src/integrations/google-sheets/googleVerify';
 import { DRIVE_ENDPOINTS, DriveClient } from '../../src/integrations/google-drive/DriveClient';
@@ -296,8 +296,10 @@ const sheets = new SheetsClient(google, undefined, E2E ? { sheets: 'http://127.0
 // bounded number of times; writes never are, so an uncertain write is reconciled by
 // reading back instead of being resent (#76).
 const crmEndpoints = E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS;
-const crmSheets = new SheetsClient(google, undefined, crmEndpoints, { retries: 2, writeRetries: 0 });
-const crm = new CrmService({ store: new CrmStore(chromeLocalArea()), transport: (ref) => sheetsClientTransport(crmSheets, ref), workbook: (id) => sheetsClientWorkbook(crmSheets, id), newId: () => newId('crm-'), audit: (e) => audit.append(e), sheetsEndpoint: crmEndpoints.sheets, ...(E2E && { extraApiHosts: ['127.0.0.1'] }), account: async (signIn) => (signIn ? google.currentAccountId() : (await google.account())?.accountId) });
+const crmStore = new CrmStore(chromeLocalArea());
+// Account isolation (#5 item 9): once the CRM is bound, every CRM request (retries included) is sent only with a token of the bound account.
+const crmSheets = new SheetsClient(accountBoundTokens(google, async () => (await crmStore.load()).config.accountId), undefined, crmEndpoints, { retries: 2, writeRetries: 0 });
+const crm = new CrmService({ store: crmStore, transport: (ref) => sheetsClientTransport(crmSheets, ref), workbook: (id) => sheetsClientWorkbook(crmSheets, id), newId: () => newId('crm-'), audit: (e) => audit.append(e), sheetsEndpoint: crmEndpoints.sheets, ...(E2E && { extraApiHosts: ['127.0.0.1'] }), account: async (signIn) => (signIn ? google.currentAccountId() : (await google.account())?.accountId) });
 
 // Research reports to Google Drive (6.8): drive.file scope, confirmed and audited.
 const reportPublisher = new ReportPublisher({

@@ -344,6 +344,19 @@ If the status reads **needs reconciliation** instead (the network dropped during
 
 - **Record:** the revoke text and "app removed from Google Account: yes/no". This also covers G5–G7 of #5.
 
+### S22. Optional: a second Google account (account isolation, #5)
+
+Only if you have a **second test account** that is a test user on the consent screen and has **no access** to the test spreadsheet. Run it before S21, or connect the first account again first. The fixture results this checks live are in [CRM-SETUP.md](CRM-SETUP.md#account-isolation-verified-behaviour-fixture-tests-not-live); the account chooser and Google's answers to a token of another account can only be seen live.
+
+1. **Settings → Google account → Connect Google (step by step)** → **Connect**, and pick the **second** account in Google's chooser.
+   - **Expected:** the chooser appears although you are connected; **Connected as** shows the second account.
+2. **CRM** tab.
+   - **Expected:** "CRM sync is paused: the connected Google account is not the one this CRM is set up for." **Import from sheet**, **Preview** and **Resume** are refused with that message, and the test spreadsheet's version history shows no new edit.
+3. Connect again and pick the **first** account. **Import from sheet**.
+   - **Expected:** the import works again; nothing was discarded.
+
+- **Record:** "chooser shown while connected: yes/no", "CRM paused on second account: yes/no", "no edit while paused: yes/no", "works again on first account: yes/no". Never record either address.
+
 ### Not attempted in this run: Pause mid-sync
 
 With 8 contacts and 25 rows per batch, every sync is a single batch, finished in about a second, so **Pause** cannot land between batches. Record S-Pause as `NOT RUN (single batch)`. Pause and Resume between batches are covered only by fake-worksheet and route tests and by an e2e test against the mock Google API (`tests/e2e/crm.spec.ts`, a slowed mock write) ([CRM.md](CRM.md#tests)).

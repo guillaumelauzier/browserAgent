@@ -65,6 +65,30 @@ The research loop adds its own read-only Drive scopes only when you connect Driv
 - **The CRM belongs to one account.** The first worksheet you choose binds the CRM configuration to the connected account. Only an opaque account ID (a hash of Google's account number) is stored with it, never the address. If you later connect a *different* account, CRM sync pauses: nothing is read from or written to the sheet, and the CRM tab says "CRM sync is paused: the connected Google account is not the one this CRM is set up for." Either reconnect the original account, or click **Use the connected account for the CRM** and confirm. Confirming keeps your review queue and captures, and discards sync previews prepared with the other account. It is refused while a write made with the other account is unconfirmed: reconnect that account and check the sheet (reconcile) first, or delete all CRM data.
 - **A CRM configured before this version** has no account yet. Once the connected account is known, CRM sync pauses until you confirm it once with the same button.
 
+### Account isolation: verified behaviour (fixture tests, not live)
+
+These results come from fixture tests with two synthetic accounts (`synthetic-a@example.test`, `synthetic-b@example.test`), a fake token strategy and fake `chrome.identity`, a fake `tokeninfo` lookup and a fake `fetch` ([tests/unit/google-account-isolation.test.ts](../tests/unit/google-account-isolation.test.ts), with [google-account.test.ts](../tests/unit/google-account.test.ts) and [google-account-privacy.test.ts](../tests/unit/google-account-privacy.test.ts)). Nothing in them talks to Google. They are **not** live certification; the live steps are in [LIVE-SHEETS-TEST.md](LIVE-SHEETS-TEST.md) (S22).
+
+| Behaviour | Result (fixture) |
+|---|---|
+| **Connect** shows Google's account chooser on every web sign-in, also when already connected (`prompt=select_account`); renewals are silent (`prompt=none`). Chrome sign-in has no chooser (see above). | Verified |
+| The address is in Settings and the wizard only. Logs, integration call records, error messages, local (disk) storage, diagnostics, audit entries and the CSV export never hold it, across sign-in, switch, a 401 and a hold. | Verified |
+| After **Disconnect** and **Connect** as another account, no token of the first account is served or kept; a renewal of the first account still in progress is discarded and its waiters are told to connect again. | Verified |
+| Identical reads in flight are shared only between requests with the same token: a read of account A never answers a request of account B, and nothing is cached once it ends. | Verified |
+| A token rejected with 401 is dropped and renewed **once**, silently; a second 401 is reported as "connect again". | Verified |
+| **Fixed in this change:** a silent renewal, or the renewal after a 401, that comes back as *another* account (or an account that cannot be identified) is no longer accepted. Google work stops with "Google renewed access for a different account. Reconnect Google (Data tab) and choose the account to use." until you connect again. Before, the new account was taken silently. | Verified |
+| **Fixed in this change:** once the CRM is bound, every CRM request to Google, retries included, is sent only with a token of the bound account (`accountBoundTokens`). A switch between the CRM's own check and the request, or during a retry wait, is refused with `account_mismatch`, and nothing is sent. Before, a retry after a switch could go out as the other account. | Verified |
+| **Fixed in this change:** creating a CRM worksheet checks the account before each of its requests (list, create, read back), and refuses with `account_mismatch` when the account changed since it started. | Verified |
+| CRM import, preview, run, resume, reconcile and worksheet reads are refused with `account_mismatch` before any request while another account is connected; local pause and discard still work. | Verified (existing tests) |
+| Project verification (delivery check, receipt recheck, register gate) of a project bound to an account answers `account_mismatch` / reason `auth` with no Drive or Sheets read when another or an unknown account is connected. | Verified |
+| The opaque account ID is `gacct-` + the first 24 hex characters of SHA-256 over a fixed label and Google's user ID (`sub`); without `sub`, over the lower-cased address. Same account, same ID, after a worker restart and after a new sign-in; never the address. The label is fixed, not a per-device secret, so the ID is stable across devices and reinstalls. | Verified |
+
+Known limits (not changed here):
+
+- After **Disconnect**, a background Google request may still sign in again silently when Google allows it (for example if the revocation was not confirmed). The account check above still applies to that new sign-in: a different account is held. Making Disconnect block silent sign-in until the next Connect is an owner decision; it would change existing, tested behaviour.
+- Clients other than the CRM (Data tab, research publication, verification read ports) use the plain token source: a request retried during a disconnect-and-reconnect as another account could be sent as the new account. The research verification read ports should use `accountBoundTokens` with the project's bound account when they are wired into the background (#228).
+- The account a renewal returns is remembered in memory and in Chrome's session storage only. After Chrome closes, the next sign-in starts fresh, and the CRM and project bindings catch a different account.
+
 The access token lives only in Chrome's session memory. It is forgotten when Chrome closes and when the extension is reloaded or updated, so connect again after a restart (step 4; the earlier steps stay done).
 
 **Disconnect** forgets the token, asks Google to revoke it, and says which happened:

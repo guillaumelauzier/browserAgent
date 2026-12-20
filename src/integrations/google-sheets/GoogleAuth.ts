@@ -212,12 +212,19 @@ export class GoogleAuth {
   private flight: { scopes: string[]; interactive: boolean; chooseAccount: boolean; promise: Promise<StoredGrant> } | undefined;
   /** Bumped by disconnect and a client ID change: an acquisition or read started before is not kept. */
   private epoch = 0;
+  /**
+   * The opaque account of the last grant dropped because the API rejected it (401). A silent
+   * renewal must come back as this account (no silent fallback to another one). Cleared by
+   * disconnect and a client ID change; replaced by the next accepted grant.
+   */
+  private droppedAccountId: string | undefined;
 
   constructor(private readonly d: GoogleAuthDeps) {}
 
   /** Forgets the memo, and makes any acquisition or storage read already in flight unusable. */
   private forget(): void {
     this.memo = null;
+    this.droppedAccountId = undefined;
     this.epoch++;
   }
 
@@ -332,6 +339,15 @@ export class GoogleAuth {
       if (missing.length) throw new AgentError('AUTH_REQUIRED', `Google access was granted without: ${missing.join(', ')}.`, true, { kind: 'scope_insufficient' });
       // Every new token is checked once: a silent renewal could belong to another account.
       const account = await this.lookup(grant);
+      // Account isolation (#5 items 2, 9): a silent renewal (or the refresh after a 401) that comes
+      // back as another account, or as an unknown one, is not kept: only Connect (interactive) may
+      // change the account. Fail closed: the request is refused until the owner reconnects.
+      const expected = g?.account?.accountId ?? this.droppedAccountId;
+      if (!interactive && expected !== undefined && account?.accountId !== expected) {
+        await s.invalidate(grant.token);
+        log.warn('google silent renewal returned another account; held until reconnect', { method: s.method });
+        throw new AgentError('AUTH_REQUIRED', 'Google renewed access for a different account. Reconnect Google (Data tab) and choose the account to use.', true, { kind: 'account_changed' });
+      }
       const stored: StoredGrant = account ? { ...grant, account } : grant;
       if (this.epoch === epoch) await this.d.session.set({ [GRANT_KEY]: stored });
       if (this.epoch !== epoch) {
@@ -342,6 +358,7 @@ export class GoogleAuth {
       }
       // The new grant replaces the old one whole, account included (a sign-in as another account).
       this.memo = stored;
+      this.droppedAccountId = undefined;
       // Least privilege: scopes this extension never requests (identity scopes aside) are counted, never named.
       const excess = grant.scopes.filter((x) => !KNOWN_SCOPES.has(x) && !IDENTITY_SCOPES.has(x)).length;
       log.info('google token acquired', { method: s.method, scopes: grant.scopes.length, ...(excess && { excessScopes: excess }) });
@@ -384,6 +401,19 @@ export class GoogleAuth {
   }
 
   /**
+   * A token only if it belongs to `accountId` (account isolation, #5 item 9). Never opens a
+   * window. Checked against the grant the token came from, so a token of another account, or of
+   * an unknown one, is never returned: work bound to one account cannot be sent as another, even
+   * when the account changed between the caller's own check and this request (or its retry).
+   */
+  async getTokenAs(scopes: string[], accountId: string): Promise<string> {
+    const token = await this.getToken(scopes, false);
+    const g = this.memo;
+    if (!g || g.token !== token || g.account?.accountId !== accountId) throw accountMismatchError();
+    return token;
+  }
+
+  /**
    * Runs a read-only check (e.g. tokeninfo) with the token already held.
    * Never opens a sign-in window; the token is passed to `check` only and
    * never returned. Throws `not_signed_in` when no live token is held.
@@ -398,6 +428,7 @@ export class GoogleAuth {
   async invalidate(token: string): Promise<void> {
     const g = await this.cached();
     if (g?.token === token) {
+      if (g.account?.accountId) this.droppedAccountId = g.account.accountId;
       if (this.memo?.token === token) this.memo = null;
       await this.d.session.remove(GRANT_KEY);
     }
@@ -422,6 +453,29 @@ export class GoogleAuth {
       return 'not_confirmed';
     }
   }
+}
+
+/** The fixed, e-mail-free refusal of a request bound to an account that is not the connected one. */
+export function accountMismatchError(): AgentError {
+  return new AgentError('INVALID_STATE', 'The connected Google account is not the one this work is bound to. Nothing was sent to Google. Reconnect the original account.', false, { kind: 'account_mismatch' });
+}
+
+/**
+ * A token source pinned to one account (#5 item 9): every token, the retries' included, comes
+ * from `auth.getTokenAs` while `boundAccountId()` returns an ID; with no bound ID (nothing bound
+ * yet) it is the plain non-interactive source. Never interactive.
+ */
+export function accountBoundTokens(
+  auth: Pick<GoogleAuth, 'getToken' | 'getTokenAs' | 'invalidate'>,
+  boundAccountId: () => string | undefined | Promise<string | undefined>,
+): { getToken(scopes: string[], interactive?: boolean): Promise<string>; invalidate(token: string): Promise<void> } {
+  return {
+    async getToken(scopes) {
+      const id = await boundAccountId();
+      return id === undefined ? auth.getToken(scopes, false) : auth.getTokenAs(scopes, id);
+    },
+    invalidate: (token) => auth.invalidate(token),
+  };
 }
 
 const KNOWN_SCOPES: ReadonlySet<string> = new Set(Object.values(SCOPES));
