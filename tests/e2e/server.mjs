@@ -48,6 +48,22 @@ let lastVisionImage = null;
 // Where the CANVAS scenario clicks, as fractions of the screenshot (set by the test).
 let canvasTarget = null;
 
+/** The mock planner's steps for a planning request (separate plan call or PERF-10 combined call). */
+function mockPlanSteps(last) {
+  // Live Test 05 (ADDREMOVE): the planner's wording for "click … exactly once, verify one Delete button, complete".
+  if (last.includes('ADDREMOVE')) {
+    return [
+      { id: 's1', kind: 'subgoal', description: 'Click the Add Element button exactly once' },
+      { id: 's2', kind: 'subgoal', description: 'Verify that one Delete button appears' },
+      { id: 's3', kind: 'subgoal', description: 'Complete the task' },
+    ];
+  }
+  // Live Test 04 (NAVTITLE): a two-step plan, navigate to the address the instruction gives, then read the title.
+  const nav = last.match(/NAVTITLE (https?:\/\/\S+)/);
+  if (nav) return [{ id: 's1', kind: 'subgoal', description: `Navigate to ${nav[1]}` }, { id: 's2', kind: 'subgoal', description: 'Retrieve the webpage title' }];
+  return [{ id: 's1', kind: 'subgoal', description: 'Work on the counter page' }];
+}
+
 function decide(body) {
   const tools = (body.tools ?? []).map((t) => t.function.name);
   const content = body.messages.at(-1)?.content ?? '';
@@ -60,22 +76,12 @@ function decide(body) {
     const instruction = last.match(/Instruction:\n(.*)/)?.[1]?.trim() ?? last;
     return toolReply('submit_task', { goal: instruction, inputs: {}, constraints: [], success_criteria: [] });
   }
-  if (tools.includes('submit_plan')) {
-    // Live Test 05 (ADDREMOVE): the planner's wording for "click … exactly once, verify one Delete button, complete".
-    if (last.includes('ADDREMOVE')) {
-      return toolReply('submit_plan', {
-        steps: [
-          { id: 's1', kind: 'subgoal', description: 'Click the Add Element button exactly once' },
-          { id: 's2', kind: 'subgoal', description: 'Verify that one Delete button appears' },
-          { id: 's3', kind: 'subgoal', description: 'Complete the task' },
-        ],
-      });
-    }
-    // Live Test 04 (NAVTITLE): a two-step plan, navigate to the address the instruction gives, then read the title.
-    const nav = last.match(/NAVTITLE (https?:\/\/\S+)/);
-    if (nav) return toolReply('submit_plan', { steps: [{ id: 's1', kind: 'subgoal', description: `Navigate to ${nav[1]}` }, { id: 's2', kind: 'subgoal', description: 'Retrieve the webpage title' }] });
-    return toolReply('submit_plan', { steps: [{ id: 's1', kind: 'subgoal', description: 'Work on the counter page' }] });
+  // PERF-10: one interpret-and-plan call: the mock interpreter's spec and the mock planner's steps together.
+  if (tools.includes('submit_task_and_plan')) {
+    const instruction = last.match(/Instruction:\n(.*)/)?.[1]?.trim() ?? last;
+    return toolReply('submit_task_and_plan', { goal: instruction, inputs: {}, constraints: [], success_criteria: [], steps: mockPlanSteps(last) });
   }
+  if (tools.includes('submit_plan')) return toolReply('submit_plan', { steps: mockPlanSteps(last) });
   if (!tools.length) return textReply('Mock summary: the task finished.');
   const goal = last.match(/^TASK GOAL: (.*)$/m)?.[1] ?? '';
   const history = last.split('RECENT HISTORY')[1]?.split('\n\n')[0] ?? '';
@@ -211,6 +217,12 @@ const PERF_DEFAULTS = { report: 'usage', stream: false, firstTokenDelayMs: 0, pe
 let perfConfig = { ...PERF_DEFAULTS };
 /** Chat-completion requests since the last /mock-model/requests/reset (synthetic request counter). */
 let chatRequests = 0;
+/**
+ * The same count per bearer key. A spec that gives its provider a unique API key reads only its own
+ * requests (`/mock-model/requests?key=...`), so specs running on parallel workers do not mix counts.
+ */
+const chatRequestsByKey = new Map();
+const bearerKey = (req) => /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ''))?.[1] ?? '';
 
 const approxTokens = (text) => Math.max(1, Math.ceil(text.length / 4));
 
@@ -271,6 +283,71 @@ function streamReply(req, res, reqBody, reply) {
     if (res.writableEnded || res.destroyed) return;
     if (i >= events.length) return void res.end('data: [DONE]\n\n');
     res.write(`data: ${JSON.stringify(events[i++])}\n\n`);
+    timer = setTimeout(next, perfConfig.perTokenDelayMs);
+  };
+  timer = setTimeout(next, perfConfig.firstTokenDelayMs);
+  req.on('close', () => clearTimeout(timer));
+}
+
+/* ---------------- Mock Ollama native /api/chat (#174 PERF-02/16/25) ---------------- */
+
+/**
+ * Requests the native mock received: numbers and enums only (num_ctx, keep_alive, think, message count, stream),
+ * never prompt text. Read with GET /mock-native/requests, cleared with /mock-native/reset.
+ */
+let nativeRequests = [];
+
+/** Ollama-shaped final line: nanosecond durations, the cached-prompt count, and done_reason. */
+function nativeTimings(reqBody, reply) {
+  const prompt = approxTokens(JSON.stringify(reqBody.messages ?? []) + JSON.stringify(reqBody.tools ?? []));
+  const output = approxTokens(JSON.stringify(reply.choices?.[0]?.message ?? {}));
+  const genMs = Math.max(1, output * (perfConfig.perTokenDelayMs || 1));
+  const promptMs = perfConfig.firstTokenDelayMs || 5;
+  // The first request after a reset "loads" the model (synthetic load time); later ones are warm (load 0).
+  const loadMs = nativeRequests.length <= 1 ? perfConfig.loadMs : 0;
+  return {
+    total_duration: (promptMs + genMs + loadMs) * 1e6,
+    load_duration: loadMs * 1e6,
+    prompt_eval_count: prompt,
+    prompt_eval_cached_count: Math.min(prompt, perfConfig.cachedTokens),
+    prompt_eval_duration: promptMs * 1e6,
+    eval_count: output,
+    eval_duration: genMs * 1e6,
+  };
+}
+
+/** Answers /api/chat like Ollama: an empty messages array loads the model; otherwise NDJSON (or one object) with timings. */
+function nativeChat(req, res, reqBody) {
+  nativeRequests.push({
+    messages: (reqBody.messages ?? []).length,
+    stream: reqBody.stream !== false,
+    ...(reqBody.options?.num_ctx !== undefined && { numCtx: reqBody.options.num_ctx }),
+    ...(reqBody.keep_alive !== undefined && { keepAlive: reqBody.keep_alive }),
+    ...(reqBody.think !== undefined && { think: reqBody.think }),
+  });
+  if (!(reqBody.messages ?? []).length) {
+    const load = { model: reqBody.model, created_at: new Date().toISOString(), message: { role: 'assistant', content: '' }, done: true, done_reason: 'load', load_duration: perfConfig.loadMs * 1e6 };
+    return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(load));
+  }
+  const reply = decide(reqBody);
+  const msg = reply.choices?.[0]?.message ?? { role: 'assistant', content: '' };
+  const calls = (msg.tool_calls ?? []).map((tc) => ({ function: { name: tc.function.name, arguments: JSON.parse(tc.function.arguments || '{}') } }));
+  const final = { model: reqBody.model, created_at: new Date().toISOString(), message: { role: 'assistant', content: '' }, done: true, done_reason: 'stop', ...nativeTimings(reqBody, reply) };
+  if (reqBody.stream === false) {
+    return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ...final, message: { role: 'assistant', content: msg.content ?? '', ...(calls.length && { tool_calls: calls }) } }));
+  }
+  const lines = [];
+  if (reqBody.think === true) lines.push({ message: { role: 'assistant', content: '', thinking: 'Synthetic reasoning.' }, done: false });
+  for (const p of (msg.content ?? '').match(/[\s\S]{1,4}/g) ?? []) lines.push({ message: { role: 'assistant', content: p }, done: false });
+  if (calls.length) lines.push({ message: { role: 'assistant', content: '', tool_calls: calls }, done: false });
+  lines.push(final);
+  res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+  let i = 0;
+  let timer;
+  const next = () => {
+    if (res.writableEnded || res.destroyed) return;
+    if (i >= lines.length) return void res.end();
+    res.write(`${JSON.stringify(lines[i++])}\n`);
     timer = setTimeout(next, perfConfig.perTokenDelayMs);
   };
   timer = setTimeout(next, perfConfig.firstTokenDelayMs);
@@ -538,13 +615,30 @@ async function handle(req, res) {
     return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
   }
   // Chat-completion requests received (PERF-13 e2e: a native route makes none). Read with GET, cleared with /reset.
-  if (url.pathname === '/mock-model/requests') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ count: chatRequests }));
+  if (url.pathname === '/mock-model/requests') {
+    const key = url.searchParams.get('key');
+    return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ count: key === null ? chatRequests : (chatRequestsByKey.get(key) ?? 0) }));
+  }
   if (url.pathname === '/mock-model/requests/reset') {
+    const key = url.searchParams.get('key');
+    if (key !== null) {
+      chatRequestsByKey.delete(key);
+      return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
+    }
     chatRequests = 0;
+    chatRequestsByKey.clear();
     return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
   }
+  if (url.pathname === '/mock-native/requests') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(nativeRequests));
+  if (url.pathname === '/mock-native/reset') {
+    nativeRequests = [];
+    return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
+  }
+  if (url.pathname === '/api/chat' && req.method === 'POST') return nativeChat(req, res, await readBody(req));
   if (url.pathname === '/v1/chat/completions' && req.method === 'POST') {
     chatRequests++;
+    const key = bearerKey(req);
+    if (key) chatRequestsByKey.set(key, (chatRequestsByKey.get(key) ?? 0) + 1);
     const reqBody = await readBody(req);
     const out = decide(reqBody);
     const send = (b) => {

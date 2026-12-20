@@ -4,6 +4,7 @@
  * after a restart and never depends on transient UI state.
  */
 import { capability } from './capabilities';
+import { deriveResearchers, type ResearcherOverview } from './overview';
 import { LOOP_AGENTS, SESSION_LABEL, type AssignmentStatus, type CapabilityKind, type CapabilityState, type ChatTurn, type LoopProjectDetail, type LoopSessionKey, type LoopStatus } from './types';
 
 export type SessionOpsState = 'disabled' | 'idle' | 'sending' | 'waiting_reply' | 'needs_user' | 'blocked' | 'cooldown';
@@ -26,6 +27,13 @@ export interface OpsView {
   status: LoopStatus;
   mode: { kind: 'one_wave' | 'continuous'; limit?: number; started: number };
   sessions: SessionOps[];
+  /**
+   * Every researcher of the loop (#36, #42): a linked loop's pool researchers
+   * from the current wave's roster, or a two-agent loop's enabled agents, with
+   * status, cooldown and the lease recorded on the assignment. Labels are
+   * researcher IDs here; the control centre adds the pool's names.
+   */
+  researchers: ResearcherOverview[];
   wave?: {
     seq: number;
     researchId?: string;
@@ -92,6 +100,7 @@ export function deriveOps(d: LoopProjectDetail, now: number, staleAfterMs = 10 *
     status: p.status,
     mode: p.autoContinue ? { kind: 'continuous', ...(p.autoContinueLimit !== undefined && { limit: p.autoContinueLimit }), started: p.autoRoundsStarted ?? 0 } : { kind: 'one_wave', started: p.autoRoundsStarted ?? 0 },
     sessions,
+    researchers: deriveResearchers(d, now),
     ...(round && {
       wave: {
         seq: round.seq,

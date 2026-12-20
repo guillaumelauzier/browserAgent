@@ -3,6 +3,7 @@ import { createLogger } from '../../shared/logging/logger';
 import type { ChatInspection } from '../../shared/types/messages';
 import { DEFAULT_SESSION_TAB_PREFERENCES, planOpenSessions } from './SessionTabPlan';
 import { loopSessionTabProjects } from './sessionTabs';
+import { driftWarning, observeLabels } from './labelDrift';
 import { ATTENTION_TEXT, blockKindOf, holdSession, pageAttention, replyHold, tabAttentionKind, type AttentionSession, type SessionAttention } from './sessionAttention';
 import type { SessionTabAttention } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
@@ -1758,6 +1759,9 @@ export class ResearchLoopEngine {
       if (turn.poll.hash === hash && this.now() - turn.poll.since >= this.t.replyQuietMs && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
         // The ChatGPT adapter's view of the page, kept to read the reply as a wave (#32).
         if (turn.session === 'coordinator') turn.replyPage = noteReplyPage(ins, turn.url, base, turn.poll.since, this.now(), this.t.replyQuietMs);
+        // Model/mode labels are evidence; a drift from the first-seen label warns and never blocks (Milestone 03).
+        const labels = observeLabels((p.labelBaselines ??= {}), turn.researcherId ?? turn.session, ins, this.now());
+        if (labels.labels) turn.pageLabels = labels.labels;
         turn.state = 'replied';
         turn.reply = text;
         const links = replyDriveLinks(ins);
@@ -1765,7 +1769,9 @@ export class ResearchLoopEngine {
         turn.repliedAt = this.now();
         delete turn.poll;
         await save();
+        if (labels.changed) await this.save(p);
         await this.event(p, 'info', `${SESSION_LABEL[turn.session]} finished its reply (${text.length} characters).`, { session: turn.session, ...(turn.roundId && { roundId: turn.roundId }) });
+        for (const d of labels.warnings) await this.event(p, 'warning', driftWarning(turn.researcherId ?? SESSION_LABEL[turn.session], d), { session: turn.session, ...(turn.assignmentId && { assignmentId: turn.assignmentId }) });
         return;
       }
     } else if (!turn.poll || turn.poll.hash !== 'waiting') {

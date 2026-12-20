@@ -95,6 +95,7 @@ written by the owner.
 | A toggle already in the state the owner asked for | A further click or opposite check on it is refused ("changing it again would undo that") |
 | Completion gate | The values, states, selections and counts the owner named are read back from the page before the task completes. A model's claim never replaces them: a contradiction leaves the task waiting for the owner with the evidence (Live Test 06) |
 | Ambiguity, failure or a check not met | The engine stops at the first uncertainty and the model continues that step (bounded recovery: an action the engine already tried and that failed is not repeated by the model) |
+| A rejected approval, a policy or permission denial, an expired approval, a budget limit, or an action whose outcome is unknown | Settled by the recovery supervisor as for a model's action: a possible effect is recorded so nothing repeats it without the owner, and the others ask the owner how to continue rather than handing the step to the model. The engine does not try that step again, and the owner's answer never counts as the step being done |
 | Change and protect the same element, or navigate under "do not navigate" | Not compiled: the model and the owner resolve the contradiction |
 | A bare single action ("Click the Privacy link", "Scroll down": one step, nothing to verify or protect) | Left to the PERF-13 native route (`src/agent/nativeRoute.ts`, #174), which resolves the target at planning time: one parser per form. Anything with a postcondition, several steps or a protected element is compiled here |
 

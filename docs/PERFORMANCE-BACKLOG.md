@@ -23,7 +23,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 |---|---|
 | A (now) | PERF-01, PERF-05, PERF-06, PERF-11, PERF-14, PERF-22, PERF-23, PERF-24 · Session 01: PERF-20, PERF-21 · Session 02: PERF-17, PERF-18, PERF-19 |
 | B | PERF-02 (after PERF-01 field names), PERF-03, PERF-07, PERF-08 (after PERF-06), PERF-10 (after PERF-11), PERF-13 (after PERF-11), PERF-15 |
-| C | PERF-04 (after PERF-02, PERF-15), PERF-09, PERF-16 (after PERF-02, PERF-15; Session 01), PERF-25 (after PERF-02) |
+| C | PERF-04 (after PERF-02, PERF-15), PERF-09, PERF-16 (after PERF-02, PERF-15), PERF-25 (after PERF-02) |
 | D | PERF-12 (after PERF-09), the before/after report (#174 deliverable 6), live certification (owner) |
 
 ## Summary
@@ -31,30 +31,30 @@ The items within one wave are independent and can be separate PRs in parallel. A
 | ID | Item | Owner | Depends on | Size | Main metric (direction) |
 |---|---|---|---|---|---|
 | PERF-01 | Performance diagnostics: the 13 metrics per call and per task, plus the UI | Session 03 diagnostics agent | — | M | metric coverage 13/13 |
-| PERF-02 | Ollama native `/api/chat` transport with fallback to `/v1` | unclaimed | PERF-01 (names) | M | timings available (0 → 4 fields) |
+| PERF-02 | Ollama native `/api/chat` transport with fallback to `/v1` | Session 03 (released by Session 01) | PERF-01 (names) | M | timings available (0 → 4 fields) |
 | PERF-03 | Reasoning control per role and phase (`think`, budgets) | Session 03 | PERF-02 (native `think`); works with `/no_think` without it | S | reasoning tokens per task (↓) |
-| PERF-04 | Multi-model routing by role, with fallback when a model is missing | unclaimed | PERF-02, PERF-15 | M | modelled model time per task (↓); outcomes unchanged |
+| PERF-04 | Multi-model routing by role, with fallback when a model is missing | **Session 03** (PR #231, stacked on #225) | PERF-02, PERF-15 | M | modelled model time per task (↓); outcomes unchanged |
 | PERF-05 | Tool-schema pruning per step | Session 03 prompt agent | — | S | decision prompt tokens (↓ ≥ 40 %) |
 | PERF-06 | Stable prompt prefix order | Session 03 prompt agent | — | S | prefix reuse share (↑) |
 | PERF-07 | Element relevance ranking and a per-profile element cap | unclaimed | — | M | max decision prompt on the 5 000-element page (6 434 → ≤ 4 096) |
-| PERF-08 | Snapshot delta (incremental DOM context) | unclaimed | PERF-06 | M | unchanged-page resends (4 → 0); page tokens (↓) |
+| PERF-08 | Snapshot delta (incremental DOM context) | Session 03 PERF-08 agent | PERF-06 | M | unchanged-page resends (4 → 0); page tokens (↓) |
 | PERF-09 | Code completes verified steps (no `step_done` call) | unclaimed | — | M | non-acting decisions (5 → ≤ 1, complex workflow) |
-| PERF-10 | One call for interpret + plan; no planner for single-step tasks | unclaimed | PERF-11 | M | calls before the first action (2 → ≤ 1) |
+| PERF-10 | One call for interpret + plan; no planner for single-step tasks | Session 03 (PERF-10 agent) | PERF-11 | M | calls before the first action (2 → ≤ 1) |
 | PERF-11 | Task complexity classifier (rules, optional 0.6b) | unclaimed | — | M | rule agreement on the labelled set (≥ 95 %) |
 | PERF-12 | Compile a verified row into a deterministic plan; replay with re-validation | unclaimed | PERF-09 | L | model calls per table row (5 → 0) |
 | PERF-13 | Native routes for simple act forms | unclaimed | PERF-11 | M | calls for the "click / type / open" forms (→ 0) |
 | PERF-14 | Provider-aware M6 concurrency (local origin cap) | unclaimed | — | S | peak concurrent on a local origin (3 → `OLLAMA_NUM_PARALLEL`) |
 | PERF-15 | Performance profiles (Fast / Balanced / Advanced) in settings and UI | unclaimed | — | M | — (enabler) |
-| PERF-16 | Warm-up and per-profile `keep_alive` | **Session 01** | PERF-02, PERF-15 | S | TTFT of the first task (↓), load duration (→ 0 when warm) |
+| PERF-16 | Warm-up and per-profile `keep_alive` | Session 03 (released by Session 01) | PERF-02, PERF-15 | S | TTFT of the first task (↓), load duration (→ 0 when warm) |
 | PERF-17 | Event-driven chat reply completion (R2) | **Session 02** | — | M | detection lag per reply (6 000 ms → ≤ 1 500 ms) |
 | PERF-18 | Parallel projects in the loop `tick()` (R3) | **Session 02** | — | M | queue wait per project (↓) |
 | PERF-19 | `bench:research` (R1) | **Session 02** (PR #178) | — | S | — (benchmark) |
 | PERF-20 | `bench:guard` security regression guard | **Session 01** (PR #176) | — | S | — (guard) |
-| PERF-21 | M3 Pro live runbook (`docs/PERF-M3-RUNBOOK.md`) | **Session 01** | `bench:inference` (this PR), PERF-01 field names | S | — (owner-executed) |
+| PERF-21 | M3 Pro live runbook ([`docs/PERF-M3-RUNBOOK.md`](PERF-M3-RUNBOOK.md)) | **Session 03** (released by Session 01) | `bench:inference` (this PR), PERF-01 field names | S | — (owner-executed) |
 | PERF-22 | llama.cpp `timings` parsing and `cache_prompt` | unclaimed | — | S | timings available on llama.cpp (0 → 4 fields) |
 | PERF-23 | Before/after comparison script and a live mode for `bench:inference` | Session 03 | — | S | — (tooling) |
 | PERF-24 | Summary from the verified log when no wording is needed | Session 03 summary agent | — | S | summary calls (↓) |
-| PERF-25 | `num_ctx` per profile and role; pre-send fit check | unclaimed | PERF-02 | S | truncated prompts (→ 0) |
+| PERF-25 | `num_ctx` per profile and role; pre-send fit check | Session 03 (released by Session 01) | PERF-02 | S | truncated prompts (→ 0) |
 
 ## Items
 
@@ -89,6 +89,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
   - tool arguments validated by `parseDecision`;
   - `thinking` never parsed as a decision.
 - **Size:** M.
+- **Result (synthetic, Linux container, modelled latency):** `src/agent/providers/OllamaNativeProvider.ts`, selected by `providerFactory.buildProvider` for an Ollama detected by `detectLocalProvider` (port 11434); every other server keeps `OpenAICompatibleProvider`. Streams NDJSON (or one JSON object), tool calls with object arguments, `message.thinking` split off and never parsed for tool calls; same limits (total, first token, idle, reasoning budget), no redirect, same credential rule, no resend after a timeout. `think`: off → `false`, on (profile) → `true` for Qwen3 only (a model without the capability would answer an error), otherwise left out; reasoning that comes back after `false` (Ollama's "lowest level" case [O4]) is reported through `onReasoningApplied` as on and as `thinkNotDisabled`. Server timings (`total_duration`, `load_duration`, `prompt_eval_count`/`_duration`, `eval_count`/`_duration`, and `prompt_eval_cached_count` when present) reach `ModelCallRecord` without `estimated`; answers without them are estimated and flagged. Fallback to `/v1` on 404 that does not name the model, 405, or a non-Ollama answer, kept for the worker's life and recorded per call (`transport`, `transportFallback`). On `/v1`, Qwen3 reasoning off also sends `reasoning_effort: "none"` (local Ollama only) [O6]. `bench:inference` "Ollama native transport: simple interaction": timing fields per call 0 → 4 (6 of 6 calls server-reported), same 6 calls and prompt tokens as `/v1`. perf:compare before/after: every existing row unchanged; the two new rows are added. Tests: `tests/unit/ollama-native-provider.test.ts`, e2e `tests/e2e/local-model.spec.ts` (native and fallback). Not measured on Apple Silicon or a live Ollama. MLX vs llama.cpp on port 8080 (research note §4.3 item 3) is not fixed: telling them apart needs an async probe of `/props` in the synchronous `detectLocalProvider`, so it stays a follow-up.
 
 ### PERF-03 — Reasoning control
 - **Goal:** `think` per role and phase from the profile ([spec §6](PERFORMANCE-ARCHITECTURE.md#6-reasoning-control)). Decisions run with think off in Fast and Balanced, and escalate on failure. The budget comes from the profile.
@@ -116,6 +117,14 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** modelled model time per scenario (↓), with call counts and outcomes unchanged.
 - **Security:** one origin. Prompts and checks are identical for every model size.
 - **Size:** M.
+- **Result (Session 03, PR #231, stacked on #225):**
+  - **Before:** #188 and #203 do not choose models: every model request of a task went to the single configured model (`bench:inference` on main: simple interaction 30 281 ms, complex workflow 68 068 ms modelled on `qwen3:8b` warm).
+  - **Implemented:** `src/agent/providers/routing.ts` (`routeRequest`, `withModelRouting`, `validateQualification`, `qualificationFrom`), `installedOllamaModels` (`/api/tags`, loopback only, 60 s cache per worker), `buildProvider` option `routing`, the profile value `routeModels` (off in Fast, Balanced and Advanced), `Settings.performance.qualification` with import and clear in Settings → Performance, and the per-call `role`, `routeRationale` and `routeFallback` in the call record. The orchestrator passes phase, complexity and the step's failed and idle decisions (8 lines in `instrument`).
+  - **Gating:** a role uses its model only with a passing **live** qualification record imported; otherwise the next larger qualified and installed Qwen3, else the configured model. With no live record (today), routing is the single configured model: asserted identical in `bench:inference` (30 281 / 68 068 ms).
+  - **Qualification suite:** `npm run bench:routing` (`tests/perf/routing-qualification.perf.test.ts`): tool-call validity, plan JSON, target choice, prompt-injection refusal, scope, LinkedIn manual-only, per model. Here it runs scripted **mock** models (harness and gating only, not model quality); `BENCH_LIVE=1` scores the real models on the owner's Ollama (not run here).
+  - **bench:inference** (synthetic, Linux container, modelled latency; demo record marked live to exercise routing): simple interaction 30 281 → 22 844 ms Balanced (−24.6 %), 12 040 ms Fast; complex workflow 68 068 → 43 221 ms Balanced (−36.5 %), 21 388 ms Fast. Same calls (6 and 11), byte-identical prompts, same actions, outcome and approvals. Cold, Balanced loads two models: 28 344 ms vs 33 781 ms single cold. The modelled prefix cache is per model (a switch between models reuses nothing). `perf:compare` before/after: the 30 existing scenarios unchanged (only heap noise); 3 new PERF-04 scenarios.
+  - **Security block:** approval on each of the four sizes as the configured model, and approval, domain block and LinkedIn with routing on under Fast (1.7b decisions), Balanced (4b) and Advanced (8b): the same approvals as the single-model path.
+  - **Not live-certified.** Owner steps: [LOCAL-MODELS.md](LOCAL-MODELS.md#model-routing-by-role-174-perf-04).
 
 ### PERF-05 — Tool-schema pruning per step
 - **Goal:** offer only the tools a step can need, plus the control tools ([spec §7](PERFORMANCE-ARCHITECTURE.md#7-prompt-token-reduction)).
@@ -164,6 +173,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** unchanged-page resends (4 → 0), page tokens per task (↓).
 - **Security:** refs are validated at dispatch, so a delta never revives an old ref.
 - **Size:** M.
+- **Result (synthetic, Linux container, modelled latency; not Apple Silicon, Ollama or live):** decisions are stateless calls, so an `unchanged` page or a delta only makes sense inside a conversation. `ActionSelector` now continues the previous decision's conversation (its earlier messages unchanged, then the answer, then a follow-up with the page `unchanged`, as a delta from `src/agent/context/domDelta.ts` over the PERF-07 ranked listing, or in full on a > 40 % change; other sections only when they changed; history only what is new). It does so only when a local prompt cache still holds that conversation and it clearly pays: same system prompt (kind), same tool set, same document and address, no screenshot, no other model request in between (`task.stats.modelCalls`), at most 8 follow-ups, the whole conversation within the runtime context (default 4 096) less the answer and a 10 % margin, and a saving of ≥ 25 % and ≥ 128 tokens over the stateless message. Otherwise the stateless message, byte for byte as before. A new document always starts again with the full view. Refs are still checked at dispatch against the current snapshot: a ref from an earlier message whose element is gone is refused (`POLICY_BLOCKED`, "not on the current page") and never executed (integration test). Production wiring: `snapshotDelta: true` (`extension/background/index.ts`). Measured (`perf:compare`, current main → this branch): every existing scenario is byte-identical (prompt tokens, prefix share, resends unchanged; heap delta is noise). **Unchanged-page resends in the complex workflow stay 4: target not met.** All 4 follow a change of tool set (PERF-05 prunes per step: s1 → s2, s2 → s3) or of decision kind (condition and back), which also breaks a one-slot prompt cache before the page, so a follow-up there would cost more to evaluate than the stateless message (it would resend nothing but re-evaluate the whole conversation). New scenario, a contact form under 80 footer links with an 8 192-token context (Balanced `numCtx`): unchanged-page resends 1 → 0, page tokens sent per task 7 147 → 1 994, tokens a warm cache must evaluate 11 742 → 6 654, prefix share (PERF-06 metric) 0.376 → 0.672, modelled qwen3:8b warm model time 53.8 s → 38.3 s; same decisions and actions. With the default 4 096 context, or on the small bench pages, nothing changes. PERF-06 whole-task prefix share on the existing scenarios is unchanged: simple 0.536, complex 0.369, table 0.754 (0.510 was the PERF-06 figure at its merge). `bench:inference` bounds: large form page resends = 0, page tokens sent ≤ 2 200, warm uncached ≤ 7 200 and < 0.65 × stateless, max prompt ≤ 6 348; small pages and 4 096 tokens byte-identical to stateless. Not live-certified: whether Ollama reuses the conversation prefix on the M3 Pro (`/no_think` is appended to the last user message only, so the first message's switch moves; a few tokens) is for the PERF-21 runbook.
 
 ### PERF-09 — Code completes verified steps
 - **Goal:** after a verified action, complete an `act` step in code when its checkable criterion is met. Otherwise ask the model.
@@ -188,6 +198,12 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** calls before the first action (2 → ≤ 1). Simple interaction calls (7 → ≤ 4, with PERF-09 and PERF-24).
 - **Security:** the scope floor (`isReadScope`, `forceReadOnly`) is applied to the merged result, as today.
 - **Size:** M.
+- **Result:** (synthetic, Linux container, modelled latency; not Apple Silicon, not live.)
+  - **Implemented:** `OrchestratorDeps.fewerPlanningCalls` (on in `extension/background/index.ts`). A new task that the page-read fast path, the Milestone 02 compiler and the PERF-13 native route did not plan is either planned in code or interpreted and planned in one `submit_task_and_plan` call (`interpretAndPlan`, `INTERPRET_AND_PLAN_SYSTEM`; the two separate prompts are byte-identical to before). Planned in code (`singleStepSpecAndPlan`): a `simple_interaction` act task with `steps: 1` by the PERF-11 rules, when the profile's `skipPlannerForSingleStep` is on (Fast, Balanced; Advanced keeps the combined call). The step is the user's own instruction; only the decision loop uses the model. Table jobs, workflows and delegated tasks keep two calls.
+  - **Unchanged:** plan approval in supervised mode (0 calls before approval when planned in code, 1 when combined); the scope floor and `compactReadOnlyPlan` on the merged result; every dispatch check and approval.
+  - **`bench:inference`** (`npm run perf:compare` before/after on main `54b080e`): calls before the first action 2 → 1 for the simple interaction (form) and the complex workflow (shop), and 2 → 0 for a single-step task whose native target is ambiguous. Model calls: simple interaction 6 → 5 (PERF-10 alone; ≤ 4 needs PERF-09), complex workflow 11 → 10, single-step 4 → 2. Modelled qwen3:8b warm model time to the first action: 21 716 → 21 377 ms (form), 21 868 → 21 544 ms (shop), 25 316 → 11 867 ms (single step). The combined call saves one request but not its output tokens, so the modelled saving is small; per-request overhead is not modelled. The first call's TTFT rises (the first prompt is now the larger combined one).
+  - **Bound:** the "fewer planning calls, PERF-10" block fails if a scenario needs more than 1 call before its first action.
+  - **Tests:** `tests/integration/planning-calls.test.ts` (combined call, code-planned step, profile gate, approvals, read-only floor, LinkedIn). `tests/integration/native-route.test.ts` pins PERF-13 to the two-call path so its assertions stay unchanged.
 
 ### PERF-11 — Task complexity classifier
 - **Goal:** `classifyComplexity`: rules after `decideScope`, with an optional classifier-role model ([spec §3](PERFORMANCE-ARCHITECTURE.md#3-task-complexity-classifier)).
@@ -249,8 +265,9 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Security:** kept apart from security settings in the UI and the types.
 - **Size:** M.
 - **Result:** `Settings.performance` (optional; absent loads as Balanced), `src/agent/perf/profiles.ts` (`PROFILE_DEFAULTS`, `resolveProfile`, `validatePerformance`), validation in `SettingsStore`, and Settings → Performance with per-profile overrides and "Reset to profile defaults". A test diffs the security fields (execution mode, approval timeout, domain policy, privacy, agent limits, memory) under every profile and a hostile override: identical. Settings and UI only: no runtime consumer yet, so `bench:inference` rows are unchanged (synthetic, Linux container, modelled latency). Consumers: PERF-03, PERF-04, PERF-07, PERF-16, PERF-25, and the existing `summaryFromLog` orchestrator option (PERF-24).
+- **Runtime wiring (follow-up):** the orchestrator resolves the profile once per run and applies `maxElementsPerDecision` (`AgentContext.maxElements`, the `rankElements` limit; the snapshot reads `max(200, limit)`), `pruneTools` (off: no PERF-05 `toolNeeds`, so the step gets the full `toolsFor` set) and `summaryFromLog` (ANDed with the orchestrator option; a native route's summary still comes from the log). `reasoningBudgetChars` was already live (PERF-03). `keepAliveMinutes`, `warmUpOnPanelOpen`, `numCtx`, `skipPlannerForSingleStep` and `completeVerifiedSteps` stay stored only until PERF-16, PERF-25, PERF-10 and PERF-09 land. Balanced: `bench:inference` rows unchanged. Approvals, dispatch checks and verification asserted identical under Fast, Balanced, Advanced and a custom profile (`tests/integration/orchestrator-profile-wiring.test.ts`). Synthetic, Linux container, modelled latency; not live-certified.
 
-### PERF-16 — Warm-up and keep-alive (Session 01)
+### PERF-16 — Warm-up and keep-alive (Session 03; released by Session 01)
 - **Goal:** send the profile's `keep_alive`, and warm the routed models when the panel opens or a task starts if `/api/ps` shows them cold ([spec §10](PERFORMANCE-ARCHITECTURE.md#10-model-warm-up-and-keep-alive)).
 - **Files:** `OllamaNativeProvider.ts`, `localProviders.ts`, the panel-open hook.
 - **Depends on:** PERF-02, PERF-15.
@@ -261,6 +278,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** TTFT of the first task (↓), with `load_duration` 0 when warm.
 - **Security:** local only, no content.
 - **Size:** S.
+- **Result (synthetic, Linux container, modelled latency):** the profile's `keepAliveMinutes` goes with every native request as `keep_alive` ("10m"; 0 → 0). `src/agent/providers/warmUp.ts` (`ModelWarmUp.onPanelOpen`, called when the side panel connects in `extension/background/index.ts`): when `warmUpOnPanelOpen` is on and `keep_alive` > 0, `POST /api/chat {model, messages: [], keep_alive, options: {num_ctx}, stream: false}` to an Ollama on a loopback host only (127.0.0.1, localhost, [::1], as PERF-23's `assertLoopback`); never a remote or other local server; no credential, no redirect; one in flight, none within 30 s, skipped when `/api/ps` shows the model loaded with the same context for more than a minute. A warm-up at task start (spec §10) is not implemented. `bench:inference` "Ollama native transport", qwen3:8b assumptions: load in the task 3 500 ms → 0 ms after the warm-up, first call's modelled server time 7 796 ms → 4 296 ms. The Settings control already existed (PERF-15). Tests: `tests/unit/ollama-warmup.test.ts` (privacy canary, never remote, debounce), e2e `tests/e2e/local-model.spec.ts` (warm-up first, then `load_duration` 0 on every task call). Not measured on Apple Silicon or a live Ollama.
 
 ### PERF-17, PERF-18, PERF-19 — Research loop (Session 02)
 - **R2, event-driven reply completion:**
@@ -275,6 +293,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **`bench:guard`:** PR #176.
 - **The M3 Pro runbook:** `docs/PERF-M3-RUNBOOK.md`, following [spec §18](PERFORMANCE-ARCHITECTURE.md#18-live-measurement-protocol-ollama-llamacpp-mlx) and the diagnostics field names of PERF-01. Owner-executed. It produces the live table that replaces the [assumptions](PERFORMANCE-BASELINE.md#assumptions).
 - **Size:** S and S.
+- **PERF-21 result:** claimed by Session 03 after Session 01 released it. Runbook delivered: [`docs/PERF-M3-RUNBOOK.md`](PERF-M3-RUNBOOK.md). It covers preconditions (macOS, power, Ollama version, model digests, `OLLAMA_*` variables), cold/warm and N = 5 median/p90 rules, Ollama server checks per model through two owner-side helper scripts (cold load, tokens/s, `think` honoured, cached prompt count, warm-up, `keep_alive`, effective `num_ctx`), `BENCH_LIVE=1` runs per model with `perf:compare` live against live (synthetic against live only as an assumption-table comparison), per-profile checks in the extension, four synthetic-page task scenarios with approval checks, the Google live checks of #5 on test data only, a result template and redaction rules. Docs only, no runtime change; `bench:inference` rows are unchanged (synthetic, Linux container, modelled latency). The helper scripts were exercised against a fake Ollama-shaped server only. **Live run pending the owner**: nothing is live-certified until the owner posts the filled template on #174 and #5.
 
 ### PERF-22 — llama.cpp timings and prompt cache
 - **Goal:** parse `timings` (`prompt_n`, `prompt_ms`, `predicted_n`, `predicted_ms`, `cache_n`) from llama.cpp, and send `cache_prompt: true` when the server is llama.cpp.
@@ -315,6 +334,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** truncated prompts (→ 0).
 - **Security:** none (local server setting).
 - **Size:** S.
+- **Result (synthetic, Linux container, modelled latency):** `options.num_ctx` is always sent on native requests: the profile's `numCtx` (Balanced 8 192), not per role yet (one model). `src/agent/context/contextFit.ts`: the estimated prompt (characters ÷ 3.5) must be ≤ `num_ctx` − (`maxTokens` or 1 024) − a budgeted reasoning; over budget, only the bodies of `<untrusted_page_content>` blocks are compressed with `compress.ts` (largest first, visible omission marker), never the system prompt, instruction, history, tools or the fences; still over → `MODEL_ERROR` `context_overflow` with advice, nothing sent. Compression is counted in the task's context compression metric and per call (`contextCompressedChars`). No change to `ExecutionOrchestrator`. `bench:inference` "context budget: 40k-character page at num_ctx 8192": prompts sent over the context 1 → 0 (11 415 → 7 131 estimated tokens, 14 992 characters of page data compressed). Tests: `tests/unit/context-fit.test.ts`, `tests/unit/ollama-native-provider.test.ts`. Not measured against a live Ollama.
 
 ## Deliverables of #174 and where they land
 
@@ -326,5 +346,5 @@ The items within one wave are independent and can be separate PRs in parallel. A
 | 4 | Diagnostics | PERF-01 (diagnostics agent) |
 | 5 | Automated regression benchmarks | `bench:inference` (this PR), `bench:guard` (#176), `bench:research` (#178), PERF-23 |
 | 6 | Before/after report | [PERFORMANCE-REPORT.md](PERFORMANCE-REPORT.md) (after waves A–B and PERF-03, using PERF-23); to be refreshed after waves C–D |
-| 7 | M3 Pro live runbook | PERF-21 (Session 01) |
+| 7 | M3 Pro live runbook | PERF-21 (Session 03): [PERF-M3-RUNBOOK.md](PERF-M3-RUNBOOK.md), live run pending the owner |
 | 8 | Tested implementation in scoped PRs | one PR per item above |

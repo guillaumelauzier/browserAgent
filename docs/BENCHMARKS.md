@@ -139,6 +139,8 @@ Token fetches (`getToken`) equal the request count in every scenario above. On t
 | (c) CRM sync 500 rows: preview / run | 4 / 14 → 1 / 0 | 4 / 14 → unchanged |
 | (d) 3 × 16 poll tick, all delivered | 144 → 1 | 144 → 144 |
 
+**After #213** (register gate filter, merged): scenario (b) with library folders is 61 requests (Sheets values 1, Drive meta 60, 501 value rows), the same as with no library folders. Its ceiling in `tests/perf/budgets/google-integrations.json` is lowered from 161 to 61. Synthetic, Linux container, fake fetch; not live.
+
 | Storage scenario (e), Node, relative only | p50 | p95 | Notes |
 |---|---|---|---|
 | Audit `recent(100)` of 10,000 entries | ≈ 1.3 ms | ≈ 3–6 ms | reverse cursor |

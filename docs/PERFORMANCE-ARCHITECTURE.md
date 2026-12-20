@@ -407,6 +407,8 @@ export function rankElements(els: readonly ResolvedElement[], step: string, opts
 
 **Measured by:** page tokens per decision, unchanged-page resends (target 0), max prompt tokens on the 5 000-element page (target ≤ 4 096 for Balanced), and the compression ratio.
 
+**As implemented (PERF-08).** Decisions are stateless calls, so `unchanged` and a delta are sent as a follow-up message in the previous decision's conversation (`ActionSelector`), only while a one-slot prompt cache still holds it and the follow-up saves ≥ 25 % and ≥ 128 tokens: same decision kind, same tool set, same document and address, no screenshot, no other model request in between, at most 8 follow-ups, within the runtime context. Otherwise the stateless message, unchanged. The diff (`domDelta.ts`, `diffView`) is over the rendered PERF-07 listing; the result and its limits are in the [backlog](PERFORMANCE-BACKLOG.md#perf-08--snapshot-delta).
+
 ## 9. Prompt prefix caching
 
 **Current state.**
@@ -592,6 +594,8 @@ interface OllamaChatFinal {
 
 `Settings.performance.profile`. The default is `balanced` (owner decision 3). The table gives the exact defaults. Every value is editable in Settings → Model provider → Performance.
 
+**Runtime status.** Applied today: reasoning budget, elements per decision, tool pruning and summary from the verified log. Stored only until their items land: `keep_alive` and warm-up (PERF-16), `num_ctx` (PERF-25), planner skip (PERF-10), code-completed steps (PERF-09). Model routing (PERF-04) is the profile value `routeModels`, off in every profile; turned on, a role uses its model only with a passing live BrowserAgent qualification imported (`npm run bench:routing`), otherwise the configured model. Details: [LOCAL-MODELS.md](LOCAL-MODELS.md#performance-profiles-174-perf-15).
+
 | Parameter | Fast | Balanced (default) | Advanced |
 |---|---|---|---|
 | Classifier | rules only | rules, then `qwen3:0.6b` (think off) when ambiguous | rules, then `qwen3:1.7b` (think off) |
@@ -668,7 +672,7 @@ Durations are reported in ms. Values that come from an estimate carry `estimated
 
 ## 18. Live measurement protocol (Ollama, llama.cpp, MLX)
 
-The owner runs this on the M3 Pro. Session 01 writes it up as `docs/PERF-M3-RUNBOOK.md`, executed by the owner only. Synthetic results here never stand in for it.
+The owner runs this on the M3 Pro. The step-by-step procedure is the [M3 Pro live runbook](PERF-M3-RUNBOOK.md) (PERF-21, Session 03), executed by the owner only; it uses the PERF-23 names (`BENCH_LIVE`, `BENCH_BASE_URL`, `BENCH_MODELS`) rather than the `BIA_BENCH_*` names below. Synthetic results here never stand in for it.
 
 **1. Environment record.**
 - macOS version, chip and memory, power source (plugged in), Low Power Mode off, Chrome version, extension build commit.
