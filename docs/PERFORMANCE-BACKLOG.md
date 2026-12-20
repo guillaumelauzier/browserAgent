@@ -50,7 +50,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 | PERF-18 | Parallel projects in the loop `tick()` (R3) | **Session 02** | — | M | queue wait per project (↓) |
 | PERF-19 | `bench:research` (R1) | **Session 02** (PR #178) | — | S | — (benchmark) |
 | PERF-20 | `bench:guard` security regression guard | **Session 01** (PR #176) | — | S | — (guard) |
-| PERF-21 | M3 Pro live runbook (`docs/PERF-M3-RUNBOOK.md`) | **Session 01** | `bench:inference` (this PR), PERF-01 field names | S | — (owner-executed) |
+| PERF-21 | M3 Pro live runbook ([`docs/PERF-M3-RUNBOOK.md`](PERF-M3-RUNBOOK.md)) | **Session 03** (released by Session 01) | `bench:inference` (this PR), PERF-01 field names | S | — (owner-executed) |
 | PERF-22 | llama.cpp `timings` parsing and `cache_prompt` | unclaimed | — | S | timings available on llama.cpp (0 → 4 fields) |
 | PERF-23 | Before/after comparison script and a live mode for `bench:inference` | Session 03 | — | S | — (tooling) |
 | PERF-24 | Summary from the verified log when no wording is needed | Session 03 summary agent | — | S | summary calls (↓) |
@@ -293,6 +293,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **`bench:guard`:** PR #176.
 - **The M3 Pro runbook:** `docs/PERF-M3-RUNBOOK.md`, following [spec §18](PERFORMANCE-ARCHITECTURE.md#18-live-measurement-protocol-ollama-llamacpp-mlx) and the diagnostics field names of PERF-01. Owner-executed. It produces the live table that replaces the [assumptions](PERFORMANCE-BASELINE.md#assumptions).
 - **Size:** S and S.
+- **PERF-21 result:** claimed by Session 03 after Session 01 released it. Runbook delivered: [`docs/PERF-M3-RUNBOOK.md`](PERF-M3-RUNBOOK.md). It covers preconditions (macOS, power, Ollama version, model digests, `OLLAMA_*` variables), cold/warm and N = 5 median/p90 rules, Ollama server checks per model through two owner-side helper scripts (cold load, tokens/s, `think` honoured, cached prompt count, warm-up, `keep_alive`, effective `num_ctx`), `BENCH_LIVE=1` runs per model with `perf:compare` live against live (synthetic against live only as an assumption-table comparison), per-profile checks in the extension, four synthetic-page task scenarios with approval checks, the Google live checks of #5 on test data only, a result template and redaction rules. Docs only, no runtime change; `bench:inference` rows are unchanged (synthetic, Linux container, modelled latency). The helper scripts were exercised against a fake Ollama-shaped server only. **Live run pending the owner**: nothing is live-certified until the owner posts the filled template on #174 and #5.
 
 ### PERF-22 — llama.cpp timings and prompt cache
 - **Goal:** parse `timings` (`prompt_n`, `prompt_ms`, `predicted_n`, `predicted_ms`, `cache_n`) from llama.cpp, and send `cache_prompt: true` when the server is llama.cpp.
@@ -345,5 +346,5 @@ The items within one wave are independent and can be separate PRs in parallel. A
 | 4 | Diagnostics | PERF-01 (diagnostics agent) |
 | 5 | Automated regression benchmarks | `bench:inference` (this PR), `bench:guard` (#176), `bench:research` (#178), PERF-23 |
 | 6 | Before/after report | [PERFORMANCE-REPORT.md](PERFORMANCE-REPORT.md) (after waves A–B and PERF-03, using PERF-23); to be refreshed after waves C–D |
-| 7 | M3 Pro live runbook | PERF-21 (Session 01) |
+| 7 | M3 Pro live runbook | PERF-21 (Session 03): [PERF-M3-RUNBOOK.md](PERF-M3-RUNBOOK.md), live run pending the owner |
 | 8 | Tested implementation in scoped PRs | one PR per item above |
