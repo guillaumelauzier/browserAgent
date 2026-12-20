@@ -13,6 +13,41 @@ Status: NOT EXECUTED. Requires owner authorization, supported provider interacti
 ## Evidence
 Record redacted test IDs, candidate SHA, provider interface/date, expected and observed outcome, PASS/FAIL/BLOCKED/NOT RUN, limitations and reviewer. Keep private artifacts locally. No production research or paid usage without explicit approval. Coordinate #42, #55 and release certification.
 
+## Gate status on main `84cb433` (2026-12-20)
+
+Every gate below is in one of three states. **Nothing is live-certified**: no owner-executed run of any step in this document has been posted on #5, #37, #38, #70 or #76 as of this date.
+
+- **Fixture/mock-tested in CI:** automated tests with fakes, mock servers or fixture pages, run by `npm test`, the CI bench steps or the e2e job. This is not live evidence.
+- **Owner live step pending:** the step the owner runs against the real service, with a dedicated test account and synthetic data; not yet run.
+- **Owner approval required:** a decision or authorization only the owner can give (spending, accounts, release).
+
+Synthetic benchmarks (`bench:*`, `synthetic, Linux container, …`) are never live or Apple Silicon certification. The production release needs **every gate passed and the owner's explicit approval** ([PRODUCTION-CERTIFICATION.md](PRODUCTION-CERTIFICATION.md#gate-register-on-main-84cb433-2026-12-20)).
+
+| Gate | On main | Fixture/mock-tested in CI | Owner live step pending | Owner approval required |
+|---|---|---|---|---|
+| Google account isolation: a silent renewal as another or an unknown account is held; CRM requests pinned to the bound account | #253 (with #207) | `tests/unit/google-account-isolation.test.ts`, `google-account.test.ts`, `google-account-privacy.test.ts` | [LIVE-SHEETS-TEST S22](LIVE-SHEETS-TEST.md#s22-optional-a-second-google-account-account-isolation-5) steps 1–3 (second test account) | a second dedicated test account |
+| Disconnect-until-Connect: after **Disconnect** nothing signs in again until **Connect**, also after a Chrome restart (owner decision 2026-12-20) | #253 (commit b9efe51) | `google-account-isolation.test.ts` section 7, `google-perf-calls.test.ts`, `google-setup-wizard.test.ts` | [S22 step 4](LIVE-SHEETS-TEST.md#s22-optional-a-second-google-account-account-isolation-5), G5–G7 below | — |
+| A wrong-account read in research verification is a sign-in hold (`auth`, "reconnect the original account"), not a generic error; bound projects read only with their account's tokens | #278, #276 | `tests/unit/verification-drive-ports.test.ts`, `background-verification-composition.test.ts` | [Account-bound verification](#account-bound-verification-and-drive-checks-live-steps) V3 below | a second dedicated test account |
+| Per-run parent-folder memo, Drive changes feed as a hint with a full listing every 5th check | #248, #244, #270 | `google-request-scheduler.test.ts`, `verification-change-hints.test.ts`, `tests/integration/research-loop-change-hints.test.ts`; `bench:google` budgets in CI | V1–V2 below; [runbook E6](PERF-M3-RUNBOOK.md#e6-changes-feed-latency-and-restricttomydrive-research-note-66) (feed latency) | — |
+| Delivery receipt (#37) and register gate (#38) fault matrix | #240 | `tests/unit/gate-faults-receipts.test.ts`, `gate-faults-register.test.ts`, `gate-faults-property.test.ts` ([matrix](RESEARCH-VERIFICATION.md#gate-fault-matrix-fixture-tests-not-live)) | [runbook E3–E4](PERF-M3-RUNBOOK.md#e3-drive-delivery-verification-wrong-folder-and-cross-project-201); [owner guide Stage C](RESEARCH-OWNER-GUIDE.md#stage-c-delivery-holds-m03-owner-supervised-not-executed-yet) | live pilot authorization and budget |
+| Deterministic form interactions (engine gaps tracked on #239) | #257 | `tests/integration/form-interactions.test.ts`, `tests/unit/form-implicit-submit.test.ts`, e2e `form-interactions.spec.ts`; `bench:forms` | [FORM-INTERACTIONS owner live check](FORM-INTERACTIONS.md#owner-live-check-m3-pro) (synthetic fixture page only) | — |
+| New-site approval: the model opening a site the task has not been on asks first | #251, #269 | `tests/unit/security-policy-new-site.test.ts`, `tests/integration/supervised-new-site.test.ts`, `security-audit-regressions.test.ts` | a supervised task on the synthetic fixture pages that asks the model to open an address on a host the task has not been on (for example the fixture server as `127.0.0.1` when the task started on `localhost`): the approval card is shown, and a rejection navigates nothing | owner decision for autonomous mode: on `84cb433` **autonomous mode still asks** (rule from #251); PR #280 ("autonomous never asks", owner decision) is **open, not merged** |
+| Email privacy scanner: `check:privacy` fails on an e-mail address outside reserved example domains | #268 | `tests/unit/privacy-scan.test.ts`; `check:privacy` in CI | — (not a live service) | allowlist entries are reviewed by the owner |
+| Benchmarks in CI: `bench:google`, `bench:inference`, `bench:routing` | #208, #267 | CI `checks` job | [M3 Pro runbook](PERF-M3-RUNBOOK.md) B1 and B5 (live mode, loopback Ollama) | — |
+| Provider smoke matrix and Google scopes (this document) | #85, #158 | `real-service-smoke.test.ts`, `smoke-preflight.test.ts` | [smoke harness](#opt-in-smoke-matrix-harness-5), G1–G10 | spending (`BIA_REAL_SERVICE_ALLOW_SPEND=1`), dedicated test accounts |
+| CRM live Google Sheets (#70, #76) | #146–#149, #164, #246, #253 | `crm-*.test.ts`, `crm-live-test-fixture.test.ts`, `crm.spec.ts` | [LIVE-SHEETS-TEST](LIVE-SHEETS-TEST.md) S1–S22 | authorized 2026-12-19 (owner-run) |
+| LinkedIn manual-only safeguard (unchanged) | policy since #148/#160/#161/#166 | `linkedin-manual-navigation.test.ts`, `bench:guard`, `bench:routing` invariants | none: the extension never opens, scrolls, reads or scrapes LinkedIn automatically, and no live step may test otherwise | — |
+
+### Account-bound verification and Drive checks: live steps
+
+Owner-run, with the test Drive folder and test register of [runbook §8](PERF-M3-RUNBOOK.md#8-section-e-google-live-checks) and a linked pool on a **test** project. Never a production folder, the real Master Register or a real contact. Record status words, counts and yes/no only.
+
+1. **V1, one pass per check.** Run Stage A (1 + 1 + 1) of the [owner guide](RESEARCH-OWNER-GUIDE.md#stage-a-1-coordinator--1-perplexity--1-gemini) on the test project. **Expected:** each delivery is verified with text; the pool card's **Drive check** line shows `full` on the first check. Record: verified yes/no, the Drive check line's mode and reason.
+2. **V2, changes feed as a hint.** Leave the loop waiting with no new document for 4 checks, then add one synthetic document. **Expected:** the line shows `hint` on the idle checks and `full` ("every 5th check") at the latest on the 5th; the new document is verified only after its content is read; a hint never marks a delivery missing or timed out. Press **Verify Drive**: every open delivery is read. Record the modes seen per check and seconds from the upload to "verified".
+3. **V3, wrong-account hold.** With the project bound to test account A, connect test account B (Settings → Google account → Connect, pick B). **Expected:** the next check holds the delivery as a sign-in problem with the "reconnect the original account" message; nothing is verified, marked missing or timed out; no request is sent as B. Connect A again and **Recheck**: the delivery verifies. Record: hold shown yes/no, message is the reconnect message yes/no, verifies after reconnecting yes/no. Never record either address.
+
+Post V1–V3 with the candidate SHA on #5 (and the delivery rows on #37 and #38).
+
 ## Opt-in smoke matrix harness (#5)
 
 Status: harness implemented and tested with synthetic replies only. **No live run has been executed**: live evidence for success, revoked OAuth/key, exhausted quota and unavailable capability remains to be produced by the owner with dedicated, authorized test accounts.
@@ -128,7 +163,8 @@ Status: NOT EXECUTED. The owner runs this with a dedicated Google test account a
 4. **G8–G9: re-consent and decline.**
    - Connect again: the consent screen must appear again with the same scopes, and Preview must work.
    - Then disconnect, connect once more and press **Cancel** on the consent screen. The panel must show a clear "not connected" state.
-5. **G10 (optional): token-level checks.** Run the Google stage of the smoke harness (above) to record scope and revoke classification as `bia.real-service-smoke/v1` records.
+5. **G11 (optional): second account and Disconnect-until-Connect.** Run [LIVE-SHEETS-TEST S22](LIVE-SHEETS-TEST.md#s22-optional-a-second-google-account-account-isolation-5) steps 1–4 and record its yes/no answers in the S22 rows of the template.
+6. **G10 (optional): token-level checks.** Run the Google stage of the smoke harness (above) to record scope and revoke classification as `bia.real-service-smoke/v1` records.
 
 **Never record:**
 - tokens, client IDs or the extension ID;

@@ -1,6 +1,6 @@
 # Performance and inference architecture (#174)
 
-Status: **Specification (proposed).** Nothing in sections 3–17 is implemented by this document. The current-state facts are cited from `main` @ `ec19776`. Measurements are in the [baseline](PERFORMANCE-BASELINE.md) and are **synthetic, Linux container, modelled latency**, never Apple Silicon results. The work items are in the [backlog](PERFORMANCE-BACKLOG.md).
+Status: **Specification (proposed), partly implemented.** Nothing in sections 3–17 is implemented by this document; what merged, and where it differs from this design, is in the [backlog reconciliation](PERFORMANCE-BACKLOG.md#reconciliation-on-main-84cb433-2026-12-20) (`main` @ `84cb433`, 2026-12-20). The current-state facts are cited from `main` @ `ec19776`. Measurements are in the [baseline](PERFORMANCE-BASELINE.md) and are **synthetic, Linux container, modelled latency**, never Apple Silicon results. The work items are in the [backlog](PERFORMANCE-BACKLOG.md).
 
 Official-documentation facts behind §9, §10, §15 and §18 (Ollama, llama.cpp, MLX), and behind the Google Drive and Sheets performance work, are cited in [performance research](PERFORMANCE-RESEARCH.md), with corrections to this document listed there (§7).
 
@@ -522,7 +522,7 @@ export async function replay(plan: CompiledPlan, vars: Record<string, string>, d
 
 **Design.**
 - **R3 (Session 02).** Parallel project steps under the existing per-project lock. Leases (`src/agent/multi/leases.ts`), account-wide caps and the scheduler still gate every send.
-- **PERF-14 (M6).** Provider-aware concurrency: a per-origin cap in `SessionGate`. A local Ollama origin gets `min(maxConcurrent, OLLAMA_NUM_PARALLEL)`, read from the profile, default 1. Remote origins keep 3. This prevents queueing many requests on one local GPU, where parallelism only adds memory pressure.
+- **PERF-14 (M6).** Provider-aware concurrency: a per-origin cap in `SessionGate`. A local Ollama origin gets `min(maxConcurrent, OLLAMA_NUM_PARALLEL)`, default 1. **As built (#183):** the cap is the `SessionGate` option `localMaxConcurrent` (default 1); it is **not** read from a profile or from the server's `OLLAMA_NUM_PARALLEL`. Remote origins keep 3. This prevents queueing many requests on one local GPU, where parallelism only adds memory pressure.
 
 **Security.** Unchanged:
 - budgets (`usage.ts`);
@@ -544,7 +544,7 @@ No provider limit is bypassed.
 - Polling remains the fallback and the source of truth after a service-worker restart.
 - The completion rule is unchanged.
 
-For agent tasks, PERF-08 applies the same idea to snapshots: an unchanged generation is not resent.
+For agent tasks, PERF-08 applies the same idea to snapshots: an unchanged generation is sent as `unchanged` or a delta inside a cached decision conversation. **As built (#227, #243):** only when a local prompt cache still holds that conversation and it clearly pays; the synthetic complex workflow still has 2 unchanged-page resends (after a change of decision kind), by design.
 
 **Security.** Nothing is typed or sent differently. An event only triggers an earlier `advance()`, which re-reads the page and applies the same checks.
 
@@ -599,6 +599,15 @@ interface OllamaChatFinal {
 `Settings.performance.profile`. The default is `balanced` (owner decision 3). The table gives the exact defaults. Every value is editable in Settings → Model provider → Performance.
 
 **Runtime status.** Applied today: reasoning budget, elements per decision, tool pruning, summary from the verified log, planner skip (PERF-10) and code-completed steps (PERF-09). With Ollama's native transport: `keep_alive` and warm-up (PERF-16) and `num_ctx` (PERF-25). Model routing (PERF-04) is the profile value `routeModels`, off in every profile; turned on, a role uses its model only with a passing live BrowserAgent qualification imported (`npm run bench:routing`), otherwise the configured model. Details: [LOCAL-MODELS.md](LOCAL-MODELS.md#performance-profiles-174-perf-15).
+
+**As built on `main` @ `84cb433` (differences from the table below).** The table is the design. In the code (`src/agent/perf/profiles.ts`, `ProfileParameters`), the per-profile keys are `keepAliveMinutes`, `numCtx`, `reasoningBudgetChars`, `maxElementsPerDecision`, `pruneTools`, `skipPlannerForSingleStep`, `completeVerifiedSteps`, `summaryFromLog`, `warmUpOnPanelOpen` and `routeModels` (a boolean, not a `routing` object). Rows of the table that are **not** built as profile features:
+- **Classifier model:** rules only in every profile; the classifier-role model is a stub with no caller (PERF-11).
+- **Role models** (`browser_decision`, `reasoning`, and escalation to the reasoning role): the role → model map exists (`ROLE_MODELS` in `routing.ts`), but it is used only when `routeModels` is turned on, which is **off in every profile**, and only for models with an imported **live** qualification. By default every request uses the configured model.
+- **Warm-up "on task start" (Advanced):** not implemented; Advanced has no warm-up. Fast and Balanced warm the configured model on panel open only.
+- **Snapshot delta:** not a profile key; on in production for every profile (`snapshotDelta: true`).
+- **Compiled plan replay for table jobs:** not implemented (PERF-12 table-job opt-in is open, Session 01).
+- **Ollama parallel slots:** not a profile key; the local-origin cap is a `SessionGate` option (PERF-14).
+- **`num_ctx`:** per profile, not per role (PERF-25).
 
 | Parameter | Fast | Balanced (default) | Advanced |
 |---|---|---|---|

@@ -4,11 +4,37 @@ Status: NOT CERTIFIED. Verdict: **NOT CERTIFIED FOR PRODUCTION RELEASE.**
 
 Point-in-time evidence record for the gates defined in [RELEASE-CERTIFICATION.md](RELEASE-CERTIFICATION.md), which stays the authoritative gate list and status. This report does not change that status. Publishing anything (Chrome Web Store upload, git tag, GitHub release, uploaded artifacts) needs the owner's explicit approval, recorded in a release issue. The owner has **not** approved a release, and nothing was published, tagged, uploaded or signed while producing this report. No repository setting was changed.
 
-- **Date:** 2026-12-19
+- **Date:** 2026-12-19; [gate register](#gate-register-on-main-84cb433-2026-12-20) updated 2026-12-20 on `main` @ `84cb433`
 - **Latest candidate:** `main` @ `ec197768972563a6044dde604bb94b1f3a28b7e9` (after PRs #158–#173 merged), evidence only. See [Re-run after Session 03 round 2](#re-run-after-session-03-round-2).
 - **Earlier candidate:** `main` @ `0cc131499cc9e631b4a5f61a0f98c5281f73f2ec` (after CRM PRs #146, #149, #147, #148 and PR #150 merged), plus this release-readiness PR (scripts, docs and one unit test; no `src/` or `extension/` change). See [Re-run after the CRM merges](#re-run-after-the-crm-merges). The first run, on `f58c35d` (merge of PR #146), is kept below for comparison.
 - **Environment:** Linux x64, Node 22.23.5, npm 10.9.9, Playwright 1.66.0 with the preinstalled Chromium build, `xvfb-run`.
 - **Scope:** mission tasks 18–20 (release gates, dependency and package validation, Chromium E2E, reproducible package, this report); the round 2 re-run also covers the status of mission items 1–20. Part of #46.
+
+## Gate register on main `84cb433` (2026-12-20)
+
+A status register, not a re-run of the gate table below: it records where each production gate stands on `main` @ `84cb433b2013c6f4b23554d8301bcdd50b15e7d6` (merge of #276). Each gate is marked **fixture/mock-tested in CI**, **owner live step pending** or **owner approval required**; most are more than one. **No gate is live-certified**: no owner-executed run is documented for any of them. Synthetic benchmarks are never presented as live Apple Silicon certification.
+
+**Production release requires every gate below to pass, including its owner live step, AND the owner's explicit approval** in a release issue. Neither exists today. Verdict unchanged: **NOT CERTIFIED FOR PRODUCTION RELEASE.**
+
+| # | Gate | PRs on main | Fixture/mock-tested in CI | Owner live step pending | Owner approval required |
+|---|---|---|---|---|---|
+| R1 | Automated checks: typecheck, `npm test`, build, `check:privacy` (with the e-mail rule), `check:docs`, `check:inventory`, `check:sbom`, `check:manifest`, `release:dry-run`, Chromium e2e | #268 (e-mail rule) | yes (CI `checks` and `e2e` jobs) | — | — |
+| R2 | Benchmarks as regression budgets: `bench:google`, `bench:inference`, `bench:routing` | #208, #267 | yes (CI `checks` job; synthetic, mock models, fake fetch) | live performance: [M3 Pro runbook](PERF-M3-RUNBOOK.md) A–D, B5 (routing qualification) | — |
+| R3 | Google sign-in, scopes, revoke and re-consent (G1–G10) | #158, #163, #207 | yes (mock OAuth) | [G1–G10](REAL-SERVICE-CERTIFICATION.md#google-oauth-validation-through-the-extension-5) | dedicated test account |
+| R4 | Google account isolation and Disconnect-until-Connect | #253 | yes (`google-account-isolation.test.ts`) | [LIVE-SHEETS-TEST S22](LIVE-SHEETS-TEST.md#s22-optional-a-second-google-account-account-isolation-5) steps 1–4 | second dedicated test account |
+| R5 | Research verification: account-bound reads, wrong-account read as a sign-in hold, per-run folder memo, changes feed as a hint (full check every 5th) | #276, #278, #248, #244, #270 | yes (fixture ports, fake fetch; `bench:google`) | [V1–V3](REAL-SERVICE-CERTIFICATION.md#account-bound-verification-and-drive-checks-live-steps), [runbook E3, E4, E6](PERF-M3-RUNBOOK.md#8-section-e-google-live-checks) | — |
+| R6 | Delivery receipts (#37) and register gate (#38): fault matrix | #240 (with Session 02's #201, #228) | yes (`gate-faults-*.test.ts`, 240-run property test) | owner guide [Stage C](RESEARCH-OWNER-GUIDE.md#stage-c-delivery-holds-m03-owner-supervised-not-executed-yet); [multi-project checklist](LIVE-CERTIFICATION-CHECKLIST.md) | live pilot authorization and budget (#42) |
+| R7 | CRM live Google Sheets (#70, #76) | #146–#149, #164, #246, #253 | yes (fake worksheet, mock Google API) | [LIVE-SHEETS-TEST](LIVE-SHEETS-TEST.md) S1–S21 (S22 optional) | authorized 2026-12-19; owner-run only |
+| R8 | Deterministic form interactions | #257 (gaps on #239) | yes (`form-interactions.test.ts`, e2e, `bench:forms`) | [FORM-INTERACTIONS owner live check](FORM-INTERACTIONS.md#owner-live-check-m3-pro) | — |
+| R9 | New-site approval | #251, #269 | yes (`security-policy-new-site.test.ts`, `supervised-new-site.test.ts`) | a supervised fixture-page task that opens a new host (approval card) | autonomous mode: on `84cb433` it **still asks** (#251); the owner decided "autonomous never asks", implemented in PR #280, **open and not merged** |
+| R10 | Local model recovery (#134) and inference performance (#174) | #225, #252, #255 and the PERF items ([reconciliation](PERFORMANCE-BACKLOG.md#reconciliation-on-main-84cb433-2026-12-20)) | yes (mock servers, modelled latency) | [LOCAL-RECOVERY-VALIDATION](LOCAL-RECOVERY-VALIDATION.md), [M3 Pro runbook](PERF-M3-RUNBOOK.md) | — |
+| R11 | Provider smoke matrix (#5) | #85, #158 | yes (synthetic replies) | [smoke harness](REAL-SERVICE-CERTIFICATION.md#opt-in-smoke-matrix-harness-5) | spending and dedicated provider test accounts |
+| R12 | Expanded M7 real-service certification (#42) | Session 02 | yes (fixture certification) | [RESEARCH-OWNER-GUIDE Part 2](RESEARCH-OWNER-GUIDE.md#part-2-authorized-live-pilot), [checklist](LIVE-CERTIFICATION-CHECKLIST.md) | per-stage authorization and budget |
+| R13 | LinkedIn manual-only safeguard | #148, #160, #161, #166 | yes (`linkedin-manual-navigation.test.ts`, `bench:guard`, routing invariants) | none: no step may automate LinkedIn | — (policy is fixed: the extension never navigates, scrolls, opens, reads or scrapes LinkedIn automatically) |
+| R14 | Repository admin protections (#46) | — | read-only audit only | — | owner admin action ([below](#remaining-blockers)) |
+| R15 | Release: changelog date, independent review and rebuild, publish approval | — | `release:dry-run` (publication BLOCKED) | — | **owner approval** in a release issue |
+
+Known gap found while preparing this register (docs only, not fixed): `npm run bench:idb` fails on `84cb433` (4 of 5 tests, `TurnConflictError` in the fake-IndexedDB loop-store round trip). It is not in CI and not a release gate today; it needs an engineering fix by the loop-store owner.
 
 ## Re-run after Session 03 round 2
 
@@ -261,7 +287,7 @@ Four separate questions per area. **Implemented**: code on `main`. **Tested (moc
 | Memory | Yes (#10 closed; #135 follow-up, PR #142) | Yes: `memory.spec.ts`; `tests/integration/memory-store.test.ts`, `memory-wiring.test.ts` | Not applicable (local IndexedDB only) | No (blocked by release gates only) | `src/storage/memory`; [MEMORY.md](MEMORY.md) |
 | Research orchestration (M6, M7 loop, expanded M7) | M6 and the loop yes; expanded M7 partial (#28–#38, #42 open) | Yes: fixture certification `tests/integration/orchestration-certification.test.ts`; `research*.spec.ts`, `research-loop.spec.ts`, `coordinator-rollover.spec.ts` | No: [M7-CERTIFICATION.md](M7-CERTIFICATION.md) NOT CERTIFIED; real-service runbook NOT EXECUTED (#42, #5) | No | `src/research/**`; [RESEARCH-LOOP.md](RESEARCH-LOOP.md) |
 | Google OAuth / Drive / Sheets | Yes | Yes: mock OAuth, Drive and Sheets in unit, integration and `data.spec.ts`/`research.spec.ts` | No: smoke matrix NOT EXECUTED (#5); no live Sheets run (#76) | No | `src/integrations/google-*`; `tests/unit/real-service-smoke.test.ts` |
-| CRM (enrichment, ICP, review queue) | Yes; hardening PRs #146, #149, #147 and #148 merged | Yes: fake Sheets in `tests/integration/crm-*.test.ts` and `crm.spec.ts` | No: the owner declined a live Sheets test for now (#76 stays open) | No | `src/crm/**`; [CRM.md](CRM.md); PRs #146, #149, #147, #148 (merged) |
+| CRM (enrichment, ICP, review queue) | Yes; hardening PRs #146, #149, #147 and #148 merged | Yes: fake Sheets in `tests/integration/crm-*.test.ts` and `crm.spec.ts` | No: owner-run live Sheets test authorized 2026-12-19, not yet run (#76 stays open) | No | `src/crm/**`; [CRM.md](CRM.md); PRs #146, #149, #147, #148 (merged) |
 | Security / privacy | Yes: approvals, policy, credential isolation, redaction, host permissions (#137, PR #141) | Yes: unit/integration, prompt-injection corpus, privacy canaries; `check:privacy`, `scan:private` | Partly: repository settings audited read-only (#46); admin protections missing (below) | No | [SECURITY.md](SECURITY.md), [THREAT-MODEL.md](THREAT-MODEL.md), [REPOSITORY-SECURITY-SETTINGS.md](REPOSITORY-SECURITY-SETTINGS.md) |
 | Release / supply chain | Yes: SBOM and license gate, manifest audit, dry run, deterministic package (`npm run package`) | Yes: gates 1–18 above; `tests/unit/release-dry-run.test.ts`, `package-extension.test.ts`, `sbom.test.ts` | Independent rebuild not done; no provenance attestation or signed tag (owner decision, #46) | No | [RELEASE.md](RELEASE.md), [SUPPLY-CHAIN.md](SUPPLY-CHAIN.md) |
 
@@ -275,6 +301,9 @@ None of these has a recorded live pass. Each needs the owner, dedicated test acc
 | #134 | Live local-model recovery (Ollama, llama.cpp): server down, killed mid-generation, restart, model unloaded | Synthetic coverage only; owner-run step outstanding |
 | #76 | Live Google Sheets CRM run on a dedicated test spreadsheet with synthetic contacts | First owner decision 2026-12-19: not now. Later the same day the owner authorized an owner-run test; runbook [LIVE-SHEETS-TEST.md](LIVE-SHEETS-TEST.md) (PR #173). Not yet run; CRM stays mock-tested |
 | #42 | Expanded M7 real-service certification (waves, rollover, recovery) | NOT EXECUTED |
+| #5 | Google account isolation and Disconnect-until-Connect (S22 steps 1–4), account-bound verification and Drive checks (V1–V3) | Fixture-tested (#253, #276, #278, #248, #244, #270); NOT EXECUTED |
+| #37, #38 | Delivery receipts and register gate against a real test folder and register | Fault matrix fixture-tested (#240); NOT EXECUTED |
+| #174 | Live performance (M3 Pro runbook, `BENCH_LIVE`, routing qualification B5) | Synthetic benches only; NOT EXECUTED |
 
 ## Owner-only repository settings
 

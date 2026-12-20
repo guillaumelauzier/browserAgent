@@ -1,8 +1,8 @@
 # Inference performance: before-and-after report (#174)
 
-> **Synthetic, Linux container, modelled latency — NOT Apple Silicon live certification.** No Ollama, no GPU, no Apple Silicon and no real model were used. Model calls, prompt tokens, reasoning tokens, prefix reuse, browser operations, approvals and outcomes are **measured** on this code base with a scripted model and synthetic pages. Every second below is **modelled**: those counts multiplied by the placeholder [assumption tables](PERFORMANCE-BASELINE.md#assumptions). Live numbers come only from the owner's M3 Pro runbook (PERF-21, Session 01) and `BENCH_LIVE` ([live mode](PERFORMANCE-BASELINE.md#live-mode-perf-23)).
+> **Synthetic, Linux container, modelled latency — NOT Apple Silicon live certification.** No Ollama, no GPU, no Apple Silicon and no real model were used. Model calls, prompt tokens, reasoning tokens, prefix reuse, browser operations, approvals and outcomes are **measured** on this code base with a scripted model and synthetic pages. Every second below is **modelled**: those counts multiplied by the placeholder [assumption tables](PERFORMANCE-BASELINE.md#assumptions). Live numbers come only from the owner's M3 Pro runbook (PERF-21, Session 03, released by Session 01) and `BENCH_LIVE` ([live mode](PERFORMANCE-BASELINE.md#live-mode-perf-23)).
 
-Status: **Historical** (2026-12-19). Deliverable 6 of #174. Docs and measurement only: this report changes no runtime code.
+Status: **Historical** (2026-12-19, `main` @ `6f04c30`), with a [current-main refresh](#current-main-84cb433-refresh-2026-12-20) on `84cb433`. Deliverable 6 of #174. Docs and measurement only: this report changes no runtime code. The sections after the refresh describe `6f04c30` and are kept unchanged for the record; where they say an item is pending, the refresh and the [backlog reconciliation](PERFORMANCE-BACKLOG.md#reconciliation-on-main-84cb433-2026-12-20) supersede them.
 
 ## Purpose
 
@@ -36,6 +36,32 @@ Status: **Historical** (2026-12-19). Deliverable 6 of #174. Docs and measurement
 - **Single-action forms make 0 model calls** (PERF-13) where the model path made 4 (`find_text`: 1).
 - **Outcomes, browser operations and approvals are unchanged.** Every act scenario performs the identical browser-operation sequence before and after, and the simple interaction still asks for exactly one approval (the Submit click).
 - **Two targets were missed.** The PERF-06 prefix-share target (≥ 0.75), and the §11 call-count targets, which wait for PERF-09 and PERF-10. M7 reply detection (PERF-17, Session 02) reached 4.1 s, not the ≤ 1.5 s target.
+
+## Current main (`84cb433`) refresh (2026-12-20)
+
+> Synthetic, Linux container, modelled latency — NOT Apple Silicon live certification. No live run exists for any item.
+
+`npm run bench:inference` on `main` @ `84cb433` (54 passed, 1 skipped: live mode), the same scenarios as the tables below. Waves C and D have merged since `6f04c30` (PERF-02, -04, -08, -09, -10, -12 parts 1–2, -16, -25). Per-item status, PRs and owners: [backlog reconciliation](PERFORMANCE-BACKLOG.md#reconciliation-on-main-84cb433-2026-12-20).
+
+| Scenario (Balanced) | `6f04c30` | `84cb433` | Moved by |
+|---|---|---|---|
+| Simple interaction: model calls | 6 | 5 | PERF-10 (#223) |
+| Simple interaction: calls before the first action | 2 | 1 | PERF-10 |
+| Simple interaction: prefix-reuse share | 0.533 | 0.538 | — (target ≥ 0.75 still missed) |
+| Complex workflow: model calls | 11 | 8 | PERF-09 (#218), PERF-10 |
+| Complex workflow: non-acting decisions | 5 | 3 | PERF-09 (target ≤ 1 missed) |
+| Complex workflow: unchanged-page resends | 4 | **2** (cause `kind`: the condition and the decision after it) | PERF-08 (#227, #243), PERF-09; target 0 missed |
+| Complex workflow: modelled `qwen3:8b` warm model time | — | 62 353 ms | |
+| Simple interaction: modelled `qwen3:8b` warm model time | — | 30 169 ms | |
+| Max decision prompt, 5 000-element page | 3 918 | 4 050 (≤ 4 096) | Live Test 04 context additions; still within the target |
+| Large form page at 8 192 context: page tokens sent | — | 7 165 → 2 012 with PERF-08 | PERF-08 |
+| 40k-character page at `num_ctx` 8 192: prompts over the context | — | 1 → 0 | PERF-25 (#225, #255) |
+| Ollama native: timing fields per call; load after warm-up | 0; — | 4; 3 500 → 0 ms | PERF-02, PERF-16 (#225) |
+| PERF-04 routing (demo record relabelled live; off by default) | — | simple 30 169 → 22 732 ms, complex 62 353 → 39 931 ms (Balanced) | PERF-04 (#231) |
+
+Other benches on `84cb433`: `bench:routing` 3 passed, 1 skipped (mock models only); `bench:guard` 24 passed; `bench:research` 14 passed (reply lag mean 4 098 ms with the settle notification, 5 484 ms polling; PERF-17 target ≤ 1 500 ms still missed); `bench:google` 10 passed, every gated count equal to its ceiling; `bench:forms` 1 passed; `bench:workflows` 3 passed. `bench:inference` and `bench:routing` run in CI since #267, after `bench:google`. `bench:idb` fails on `84cb433` (4 of 5 tests, `TurnConflictError` in the fake-IndexedDB round trip); it is not in CI and not used by any PERF target; recorded as a gap, not fixed in this docs PR.
+
+Browser and action times in every bench are modelled or fake-page times. Open issue #279 (a read right after a navigating click can return the previous page) is not fixed on `84cb433`; a fix that waits for the new document would add the load wait to navigating actions' browser time.
 
 ## Per-scenario before and after
 
@@ -244,24 +270,11 @@ In the complex workflow, steps with different tool sets break the prefix at the 
 
 ## What remains
 
-- **Session 01:**
-  - **PERF-02:** the Ollama native `/api/chat` transport. It gives real load, prompt-eval and generation durations, and maps the PERF-03 reasoning control to `think`.
-  - **PERF-16:** warm-up and keep_alive per profile.
-  - **PERF-21:** the M3 Pro runbook, `docs/PERF-M3-RUNBOOK.md` (not yet merged).
-- **Unclaimed or not started:**
-  - **PERF-04:** multi-model routing by role (after PERF-02 and PERF-15).
-  - **PERF-08:** snapshot delta (complex workflow still has 4 unchanged-page resends and 4 redundant snapshots).
-  - **PERF-09:** code completes verified steps (still 5 non-acting decisions in the complex workflow).
-  - **PERF-10:** one call for interpret and plan (still 2 calls before the first action).
-  - **PERF-12:** compiled plans for table rows (still 4 model calls per row; the rows are flagged compilable).
-  - **PERF-25:** `num_ctx` per profile and a fit check before sending.
-- **Profile wiring.** Read `pruneTools`, `summaryFromLog` and `maxElementsPerDecision` from `resolveProfile()`, and make `nativeRoutes` a profile key. Each is a small, separate change.
-- **Live certification.** The owner runs the M3 Pro runbook and `BENCH_LIVE=1` (loopback only, see [live mode](PERFORMANCE-BASELINE.md#live-mode-perf-23)). This replaces the [assumption tables](PERFORMANCE-BASELINE.md#assumptions) with real Qwen3 0.6B–8B figures. It also checks:
-  - that Qwen3 chooses the right tools from the pruned sets;
-  - how many tokens Ollama's prefix cache actually reuses (PERF-06);
-  - that decisions in Balanced with reasoning off are good enough.
+As of `84cb433` (superseding the `6f04c30` list that was here; full table in the [backlog reconciliation](PERFORMANCE-BACKLOG.md#reconciliation-on-main-84cb433-2026-12-20)):
 
-  **No live run has been made.** Live-mode code is tested only with a fake fetch.
+- **Targets missed in the synthetic benches:** PERF-06 prefix share (simple 0.538 vs ≥ 0.75), PERF-08 complex-workflow resends (2 vs 0; not safely reachable under a one-slot cache), PERF-09 non-acting decisions (3 vs ≤ 1), PERF-10 simple-interaction calls (5 vs ≤ 4), PERF-17 reply lag (4.1 s vs ≤ 1.5 s, Session 02).
+- **Partial items:** PERF-11 classifier-role model (stub, never called); PERF-12 table-job opt-in (Session 01); PERF-16 warm-up at task start and warm-up of routed role models; PERF-25 `num_ctx` per role; PERF-14 cap read from `OLLAMA_NUM_PARALLEL` or a profile.
+- **Live certification (owner):** the [M3 Pro runbook](PERF-M3-RUNBOOK.md), including `BENCH_LIVE=1 npm run bench:inference` (B1) and the live routing qualification (B5). **No live run has been made.** Live-mode code is tested only with a fake fetch.
 
 ## How to reproduce
 
