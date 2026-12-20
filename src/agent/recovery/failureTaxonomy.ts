@@ -131,7 +131,7 @@ export function classifyActionResult(result: ActionResult): FailureClassificatio
 }
 
 /** Why a provider request failed, as set by the provider client in `details.reason`. */
-export type ProviderFailureReason = 'offline' | 'timeout' | 'http' | 'invalid_json' | 'no_choices' | 'invalid_output' | 'cancelled';
+export type ProviderFailureReason = 'offline' | 'timeout' | 'http' | 'invalid_json' | 'no_choices' | 'invalid_output' | 'cancelled' | 'context_overflow';
 
 const CONTEXT_OVERFLOW = /context(?:[_ ]length|[_ ]window| size)|maximum context|too many tokens|exceeds? the (?:available )?context|n_ctx|prompt is too long/i;
 
@@ -150,6 +150,8 @@ export function classifyProviderError(err: unknown): FailureClassification {
   if (status === 401 || status === 403) return make('provider_auth', err.code, m, 'none', false);
   if (status === 404) return make('provider_missing_model', err.code, m, 'none', false);
   if (status === 429) return make('provider_rate_limited', err.code, m, 'none', true);
+  // The client refused to send a prompt that does not fit the context window (Ollama native, PERF-25): nothing was sent.
+  if (reason === 'context_overflow') return make('provider_context_overflow', err.code, m, 'none', false);
   if ((status === 400 || status === 413 || status === 500) && CONTEXT_OVERFLOW.test(m)) return make('provider_context_overflow', err.code, m, 'none', false);
   if (status !== undefined && status >= 500) return make('provider_unavailable', err.code, m, 'none', true);
   if (reason === 'invalid_json' || reason === 'no_choices' || reason === 'invalid_output' || d.finishReason === 'length') return make('provider_invalid_output', err.code, m, 'none', true);
