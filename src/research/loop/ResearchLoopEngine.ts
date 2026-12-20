@@ -22,8 +22,8 @@ import type { LoopRepository } from './LoopRepository';
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage } from '../orchestration/assignmentProtocol';
 import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
-import { hubDeliveryHold, hubRegisterProblems, recordReceipt, withScopeHolds, type LoopVerificationHook } from './hubGate';
-import { blockerHold, duplicateHold, type DeliveryHold } from '../orchestration/deliveryHolds';
+import { hubRegisterProblems, hubVerifyDelivery, withScopeHolds, withdrawReceipt, type HubDeliveryResult, type LoopVerificationHook } from './hubGate';
+import { blockerHold, duplicateHold, scopeHold, type DeliveryHold } from '../orchestration/deliveryHolds';
 import { afterVerified, misplacedPointer, readDeliveryPointer, replyDriveLinks } from './deliveryFlow';
 import { conversationKeyOf, legacyRegistryProjectId, snapshotRoster, type RegistryProject } from '../orchestration/registry';
 import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, activeCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, recordQuotaCooldown, workItemId, type SchedulerState } from '../orchestration/scheduler';
@@ -43,7 +43,6 @@ import {
   schedulerConfigOf,
   type LoopOrchestrationDeps,
 } from './orchestrationLink';
-import type { VerifyResult } from './DriveVerifier';
 import { COORDINATOR_IN_FLIGHT, neverTyped, rolloverCarry, rolloverTrigger, rolloverView, ROLLOVER_STATE_LABEL, type RolloverView } from './rolloverFlow';
 import { RolloverError, TERMINAL_ROLLOVER, type RolloverIntent, type RolloverState } from '../orchestration/rollover';
 import {
@@ -1420,7 +1419,7 @@ export class ResearchLoopEngine {
       if (!force && a.verification.nextAt && a.verification.nextAt > this.now()) continue;
       const turn = detail.turns.find((t) => t.id === a.turnIds[0]);
       const notBefore = a.submittedAt ?? turn?.submittedAt ?? a.createdAt;
-      const res: VerifyResult & { receipt?: PoolReceipt } = a.v2 ? await this.checkReceipt(p, a, detail, notBefore, claimed) : await this.d.verifier.verify({ assignment: a, ...(a.report && { report: a.report }), notBefore, settings: p.config.verification, claimed });
+      const res: HubDeliveryResult = a.v2 ? await this.checkReceipt(p, a, detail, notBefore, claimed) : await this.d.verifier.verify({ assignment: a, ...(a.report && { report: a.report }), notBefore, settings: p.config.verification, claimed });
       a.verification.attempts += 1;
       a.verification.lastAt = this.now();
       const who = `${SESSION_LABEL[a.agent]} (${a.researchId})`;
@@ -1428,6 +1427,8 @@ export class ResearchLoopEngine {
       const prevHold = a.deliveryHold;
       delete a.deliveryHold;
       const hold = await this.deliveryHoldFor(a, res, detail, notBefore, claimed, a.v2 ? `${a.v2.agentId} (${a.v2.assignmentId})` : who);
+      // Linked loops: a receipt the hub recorded but the loop does not accept (held, retried, not verified) leaves the ledger and the assignment.
+      if (hold || res.status !== 'verified') await this.dropReceipt(p, a, res.status === 'verified' ? res.receipt : undefined);
       if (hold === 'retry') {
         a.verification.nextAt = this.now() + this.t.verifyMaxIntervalMs;
         await this.d.repo.putAssignment(a);
@@ -1489,7 +1490,9 @@ export class ResearchLoopEngine {
    * success); a rejected pointer to a file outside the authorized folder is a
    * reconciliation hold (never accepted in place, never moved).
    */
-  private async deliveryHoldFor(a: LoopAssignment, res: VerifyResult & { receipt?: PoolReceipt }, detail: LoopProjectDetail, notBefore: number, claimed: string[], who: string): Promise<DeliveryHold | 'retry' | undefined> {
+  private async deliveryHoldFor(a: LoopAssignment, res: HubDeliveryResult, detail: LoopProjectDetail, notBefore: number, claimed: string[], who: string): Promise<DeliveryHold | 'retry' | undefined> {
+    // Project-scoped verification (linked loops): its own reason, never a duplicate-deliverable hold.
+    if (res.scopeHold && res.status === 'ambiguous') return scopeHold(who, res.scopeHold, res.message, this.now());
     if (res.status === 'verified' && a.v2 && res.receipt && this.d.orchestration) {
       const turn = detail.turns.find((t) => t.id === a.turnIds.at(-1));
       const r = await afterVerified(this.orch().drive, {
@@ -1516,6 +1519,21 @@ export class ResearchLoopEngine {
     }
     if (res.status === 'rejected') return misplacedPointer(a.v2 ? this.orch().drive : this.recheckPort(), a, who, this.now());
     return undefined;
+  }
+
+  /**
+   * Linked loops: withdraws from the hub's ledger the receipt it recorded for
+   * a delivery the loop did not accept, and any receipt still stored on the
+   * assignment (which would otherwise be re-seeded after a restart). Local
+   * only, idempotent; no Google request. Unlinked loops have no ledger.
+   */
+  private async dropReceipt(p: LoopProject, a: LoopAssignment, recorded: PoolReceipt | undefined): Promise<void> {
+    const hook = p.orchestration ? this.d.verification : undefined;
+    await withdrawReceipt(hook, recorded);
+    if (a.v2?.receipt) {
+      await withdrawReceipt(hook, a.v2.receipt);
+      delete a.v2.receipt;
+    }
   }
 
   private async holdDelivery(p: LoopProject, a: LoopAssignment, hold: DeliveryHold): Promise<void> {
@@ -2594,28 +2612,32 @@ export class ResearchLoopEngine {
   }
 
   /** The receipt check for one pool assignment, in the verifier's result shape. */
-  private async checkReceipt(p: LoopProject, a: LoopAssignment, detail: LoopProjectDetail, dispatchedAt: number, claimed: string[]): Promise<VerifyResult & { receipt?: PoolReceipt }> {
+  private async checkReceipt(p: LoopProject, a: LoopAssignment, detail: LoopProjectDetail, dispatchedAt: number, claimed: string[]): Promise<HubDeliveryResult> {
     const rp = await this.pool(p);
     const baseline = detail.rounds.find((r) => r.id === a.roundId)?.wave?.baseline;
     if (!baseline || !rp.drive.folderId) return { status: 'error', message: 'The wave has no Drive baseline; nothing can be verified.', auth: false };
     const v2 = a.v2!;
-    const hook = p.orchestration ? this.d.verification : undefined;
-    const scoped = hook && (await hubDeliveryHold(hook, rp.id, { waveId: v2.waveId, assignment: { assignmentId: v2.assignmentId, agentId: v2.agentId, expectedFile: a.expectedFile, driveFolderId: a.driveFolderId, evidenceIds: v2.evidenceIds }, ...(v2.report && { report: v2.report }), dispatchedAt, baseline, now: this.now }));
-    if (scoped) return scoped;
-    const check = await verifyDelivery(this.orch().drive, {
-      projectId: rp.id,
+    const base = {
       waveId: v2.waveId,
       assignment: { assignmentId: v2.assignmentId, agentId: v2.agentId, expectedFile: a.expectedFile, driveFolderId: a.driveFolderId, evidenceIds: v2.evidenceIds },
       ...(v2.report && { report: v2.report }),
       dispatchedAt,
       baseline,
-      authorizedFolderIds: [rp.drive.folderId],
       minChars: p.config.verification.minChars,
+      now: this.now,
+    };
+    // Linked loops: the hub runs Session 02's check itself, with the same claimed files and minChars, then adds its scope holds.
+    // It is the only Drive read path for the delivery (no second direct call); it records a verified, in-scope receipt.
+    const hook = p.orchestration ? this.d.verification : undefined;
+    if (hook) return hubVerifyDelivery(hook, rp.id, { ...base, claimedFileIds: claimed });
+    const check = await verifyDelivery(this.orch().drive, {
+      ...base,
+      projectId: rp.id,
+      authorizedFolderIds: [rp.drive.folderId],
       // Files already proving other assignments, here or in another loop (#43), never count again.
       receipts: claimed.map((fileId) => ({ fileId, assignmentId: '' })),
-      now: this.now,
     });
-    return recordReceipt(hook, rp.id, asVerifyResult(check));
+    return asVerifyResult(check);
   }
 
   /** Every document of the wave is verified: the receipts go to the coordinator, then the register gate decides. */

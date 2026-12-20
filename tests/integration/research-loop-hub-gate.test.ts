@@ -1,8 +1,8 @@
 /**
  * Project-scoped verification gates for linked research loops (#201, #42):
  * the engine's delivery and register gates go through Session 03's
- * verification hub for loops linked to a registry project, record each
- * accepted receipt in the hub's ledger, and only ever ADD holds. Unlinked
+ * verification hub for loops linked to a registry project, the hub's ledger
+ * holds exactly the accepted receipts, and the hub only ever ADDS holds. Unlinked
  * loops keep the direct path; without a hub the engine is unchanged.
  *
  * Synthetic only: fake chat pages, fake Drive folders and a fake register.
@@ -43,9 +43,9 @@ function hubOver(shared: PoolShared, profiles: ProjectVerificationProfile[] = []
         calls.push(`verifier:${id}`);
         return inner.verifierFor(id);
       },
-      record: (id, r) => {
-        calls.push(`record:${id}:${r.assignmentId}`);
-        inner.record(id, r);
+      withdraw: (id) => {
+        calls.push(`withdraw:${id}`);
+        return inner.withdraw(id);
       },
     },
   };
@@ -81,7 +81,9 @@ describe('research loop: project-scoped verification hub gates (#201)', () => {
     expect(v.assignments.every((x) => x.status === 'completed')).toBe(true);
     // One ledger entry per accepted receipt, exactly the receipts the loop stored.
     expect(hub.ledger.receipts(a.rp.id).map((r) => r.fileId).sort()).toEqual(v.assignments.map((x) => x.v2!.receipt!.fileId).sort());
-    expect(calls.filter((c) => c.startsWith('record:'))).toHaveLength(4);
+    // The hub's verifier recorded them itself; nothing accepted was withdrawn.
+    expect(hub.ledger.receipts(a.rp.id)).toHaveLength(4);
+    expect(calls.filter((c) => c.startsWith('withdraw:'))).toEqual([]);
     expect(calls).toContain(`verifier:${a.rp.id}`);
     // The register gate read only this project's register worksheet, read-only.
     expect(a.sheet.calls.every((c) => c.startsWith('getValues:') && c.endsWith(':RegisterA!A1:H'))).toBe(true);
@@ -203,7 +205,10 @@ describe('research loop: project-scoped verification hub gates (#201)', () => {
         calls.push(`verifier:${id}`);
         return Promise.reject(new Error('unlinked loops must not reach the hub'));
       },
-      record: (id) => void calls.push(`record:${id}`),
+      withdraw: (id) => {
+        calls.push(`withdraw:${id}`);
+        return Promise.resolve(false);
+      },
     };
     const s = setup({ userUrls: true, autoContinue: false, deps: { verification: spy } });
     const p0 = await s.create();

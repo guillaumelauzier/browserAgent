@@ -3,15 +3,20 @@
  *
  * A loop linked to a registry project (`orchestration.registryProjectId`)
  * passes its delivery and register gates through Session 03's verification
- * hub (`createVerificationHub`, ../verification/projectScope.ts) as well as
- * Session 02's direct checks. The hub only ADDS holds: Session 02's checks
- * still run unchanged, and a delivery counts only when both accept it.
+ * hub (`createVerificationHub`, ../verification/projectScope.ts). The hub only
+ * ADDS holds. At delivery, the hub runs Session 02's `verifyDelivery` itself
+ * (with the loop's claimed files and `minChars`), so the loop makes no second
+ * direct call; the register gate runs both Session 02's direct gate and the
+ * hub's, and either can close it. M03 holds still run after the hub accepts.
+ * A receipt the hub recorded but the loop then rejects is withdrawn from the
+ * ledger (local only) and never stored on the assignment.
  *
  * - Account: a project bound to a Google account (profile `accountId`) is held
  *   as `auth` before anything is read while the connected account is unknown.
  * - Folders: a document in another project's folder, an assignment folder of
  *   another project, or overlapping project folders hold the assignment for
- *   the owner (`manual_intervention`); it never verifies and "Next" waits.
+ *   the owner (`manual_intervention`, a `scope` hold with its own reason, never
+ *   a duplicate-deliverable hold); it never verifies and "Next" waits.
  * - Duplicates: the same file, evidence ID or text in two projects holds the
  *   assignment (at delivery) and the wave (at the register gate).
  * - Register: the hub's project-scoped register check must open too.
@@ -20,13 +25,14 @@
  *   wave-level (it needs the wave's receipts and register rows), so it runs
  *   at the register gate, never as a pass, and reads no Google data.
  *
- * Unlinked loops have no project scope: they never reach this module, and
- * their receipts are not recorded in the hub's ledger. Reads only; nothing
- * here writes to Drive or Sheets.
+ * Unlinked loops have no project scope: they never reach this module, keep
+ * the direct `verifyDelivery` call, and their receipts are not recorded in the
+ * hub's ledger. Reads only; nothing here writes to Drive or Sheets.
  */
 import type { DeliveryReceipt } from '../orchestration/deliveryReceipt';
 import type { GateProblem, GateResult } from '../orchestration/registerGate';
-import { ProjectScopeError, type ProjectDeliveryInput, type ProjectGateInput, type ProjectVerifier } from '../verification/projectScope';
+import type { ScopeHoldReason } from '../orchestration/deliveryHolds';
+import { ProjectScopeError, receiptId, type ProjectDeliveryInput, type ProjectGateInput, type ProjectVerifier, type ScopeStatus } from '../verification/projectScope';
 import type { VerifyResult } from './DriveVerifier';
 import { asVerifyResult } from './orchestrationLink';
 
@@ -34,22 +40,54 @@ import { asVerifyResult } from './orchestrationLink';
 export interface LoopVerificationHook {
   /** The verifier of one registry project. Throws `ProjectScopeError` (unknown project, invalid profile): the gate then fails closed. */
   verifierFor(projectId: string): Promise<ProjectVerifier>;
-  /** Records a receipt the loop accepted into the hub's ledger (one in-memory add, no Google request). */
-  record(projectId: string, receipt: DeliveryReceipt): void;
+  /**
+   * Withdraws a receipt the hub recorded but the loop did not accept
+   * (`hub.withdraw(receiptId(receipt))`): local, idempotent, no Google
+   * request. A withdrawn receipt is never evidence again.
+   */
+  withdraw(receiptId: string): Promise<boolean>;
 }
 
 /** Shown when a linked project's scope cannot be loaded; nothing counts until it can. */
 export const HUB_UNAVAILABLE = 'Project-scoped verification could not load this project (its registry entry or verification profile is missing or not valid). Nothing is counted until it is fixed.';
 
-const held = (message: string): VerifyResult => ({ status: 'ambiguous', message: `${message} The assignment is held for the owner; nothing advances on its own.`, candidates: [] });
+/** A linked loop's delivery check: Session 02's verdict through the hub, a project-scope hold (with its own reason), a wait or an error. */
+export type HubDeliveryResult = VerifyResult & { receipt?: DeliveryReceipt; scopeHold?: ScopeHoldReason };
+
+/** A scope hold: `ambiguous` (a hold for the owner on any path) marked with its own reason, so it is never labelled as a duplicate deliverable. */
+const held = (reason: ScopeHoldReason, message: string): HubDeliveryResult => ({ status: 'ambiguous', message: `${message} The assignment is held for the owner; nothing advances on its own.`, candidates: [], scopeHold: reason });
+
+const SCOPE_REASON: Partial<Record<ScopeStatus, ScopeHoldReason>> = {
+  cross_project: 'cross_project',
+  config_conflict: 'project_overlap',
+  researcher_folder_mismatch: 'researcher_folder',
+  subfolder_not_allowed: 'subfolder',
+  outside_project: 'outside_project',
+};
+
+/** Withdraws a receipt from the hub's ledger (local, idempotent). Never throws: the loop's own state decides. */
+export async function withdrawReceipt(hook: LoopVerificationHook | undefined, receipt: DeliveryReceipt | undefined): Promise<void> {
+  if (!hook || !receipt) return;
+  try {
+    await hook.withdraw(receiptId(receipt));
+  } catch {
+    /* withdraw is local; a failure leaves nothing the loop relies on */
+  }
+}
 
 /**
- * The hub's delivery check for one assignment of a linked loop. Returns the
- * result to use instead of Session 02's direct check (a hold, a wait or an
- * error), or undefined when the hub accepts the delivery and the direct check
- * decides. Never turns a failing direct check into a pass.
+ * The delivery check for one assignment of a linked loop: the ONLY Drive
+ * read path for it. The hub runs Session 02's `verifyDelivery` with the
+ * loop's claimed files and `minChars` (Session 03 pins that its base verdict
+ * equals the direct call when the project has no submission-folder mapping
+ * and no extra profile `minChars`/`expectedSections`), then adds its scope
+ * holds. Never turns a failing check into a pass.
+ *
+ * A verified, in-scope result was already recorded in the hub's ledger: the
+ * caller must `withdrawReceipt` it if it does not accept the delivery (an
+ * M03 hold, a retry). A cross-project duplicate is withdrawn here.
  */
-export async function hubDeliveryHold(hook: LoopVerificationHook, projectId: string, input: ProjectDeliveryInput): Promise<VerifyResult | undefined> {
+export async function hubVerifyDelivery(hook: LoopVerificationHook, projectId: string, input: ProjectDeliveryInput): Promise<HubDeliveryResult> {
   let res;
   try {
     res = await (await hook.verifierFor(projectId)).verifyDelivery(input);
@@ -61,12 +99,17 @@ export async function hubDeliveryHold(hook: LoopVerificationHook, projectId: str
   const { check, scope } = res;
   // Account binding: Session 03 returns `inaccessible`/`auth` before any read; the loop blocks as for any Drive auth problem.
   if (scope.status === 'account_mismatch') return asVerifyResult(check);
-  if (scope.status === 'cross_project' || scope.status === 'config_conflict') return held(`Project-scoped verification: ${scope.message ?? 'the delivery crosses into another project.'}`);
-  if (res.crossProjectDuplicates.length) return held(`Duplicate across projects: ${res.crossProjectDuplicates.map((d) => d.message).join(' ')}`);
-  // The hub's own (project-scoped, possibly stricter) verdict: wait, retry or fail as Session 02 says.
+  if (scope.status === 'cross_project') return held('cross_project', scope.message ?? 'The delivery crosses into another project.');
+  if (scope.status === 'config_conflict') return held('project_overlap', scope.message ?? 'The project folders overlap another project.');
+  if (res.crossProjectDuplicates.length) {
+    // The hub recorded it before finding the duplicate: it is not accepted, so it is not evidence either.
+    await withdrawReceipt(hook, res.receipt);
+    return held('duplicate_across_projects', `Duplicate across projects: ${res.crossProjectDuplicates.map((d) => d.message).join(' ')}`);
+  }
+  // Session 02's verdict (project-scoped): wait, retry or fail as it says.
   if (check.status !== 'verified') return asVerifyResult(check);
-  if (scope.status !== 'in_scope') return held(`Project-scoped verification: ${scope.message ?? "the document is not in this researcher's delivery folder."}`);
-  return undefined;
+  if (scope.status !== 'in_scope') return held(SCOPE_REASON[scope.status] ?? 'outside_project', scope.message ?? "The document is not in this researcher's delivery folder.");
+  return asVerifyResult(check);
 }
 
 /**
@@ -100,16 +143,4 @@ export function withScopeHolds(g: GateResult, extra: readonly GateProblem[]): Ga
   const seen = new Set(g.problems.map((p) => p.message));
   const add = extra.filter((p) => !seen.has(p.message));
   return add.length ? { ...g, open: false, problems: [...g.problems, ...add] } : g;
-}
-
-/** Records an accepted receipt in the hub's ledger. The ledger is in-memory: a refusal (another project's receipt) is ignored, never fatal. */
-export function recordReceipt(hook: LoopVerificationHook | undefined, projectId: string, res: VerifyResult & { receipt?: DeliveryReceipt }): VerifyResult & { receipt?: DeliveryReceipt } {
-  if (hook && res.status === 'verified' && res.receipt) {
-    try {
-      hook.record(projectId, res.receipt);
-    } catch {
-      /* a receipt of another project is never recorded here */
-    }
-  }
-  return res;
 }

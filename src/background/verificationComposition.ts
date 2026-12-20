@@ -95,8 +95,10 @@ export function createBackgroundVerificationHub(deps: BackgroundVerificationDeps
 /**
  * The engine's view of the hub (`LoopEngineDeps.verification`): linked loops'
  * delivery and register gates go through `hub.verifier(projectId)` once the
- * ledger is seeded, and each receipt the loop accepts is recorded in the
- * ledger (in memory, no Google request).
+ * ledger is seeded. The hub's verifier records each verified, in-scope
+ * receipt itself (in memory, no Google request); a receipt the loop then
+ * rejects (an M03 hold, a retry) is withdrawn with `hub.withdraw` (local,
+ * idempotent) and never stored, so a restart does not re-seed it.
  */
 export function loopVerificationHook(v: { hub: VerificationHub; ready?: Promise<void> }): LoopVerificationHook {
   return {
@@ -104,6 +106,6 @@ export function loopVerificationHook(v: { hub: VerificationHub; ready?: Promise<
       await v.ready;
       return v.hub.verifier(projectId);
     },
-    record: (projectId, receipt) => v.hub.ledger.record(projectId, receipt),
+    withdraw: (receiptId) => v.hub.withdraw(receiptId),
   };
 }
