@@ -50,15 +50,16 @@ Procedure, expected values and evidence rules: [LIVE-SHEETS-TEST.md](../LIVE-SHE
 | S7 | ICP segments: two refused, example accepted | `women-founders: Segments may not target sensitive traits ("women").`; `a: A segment needs a "criteria" list.`; example saved | | |
 | S8 | Import from sheet | "8 new, 0 kept."; Fay's link from the `HYPERLINK` target | | |
 | S9 | Outcomes and details; three validation messages | Pending 1 · Reviewed 6 · Unavailable 1 · Skipped 0; `email: Invalid email.` and the basis and authorization messages | | |
-| S10 | Preview changes | Exactly the runbook's table; rows 3 and 8 need "replace existing value"; row 4 grey ×3, row 5 red ×2 | | |
+| S10 | Preview changes | Exactly the runbook's table; row 3 needs "replace existing value"; row 8's website shows "formula kept (conflict)" with no checkbox; row 4 grey ×3, row 5 red ×2 | | |
 | S11 | Approve & write (no replacements, colours on) | completed; 8 verified | | |
 | S12 | Cell-by-cell check | Runbook table matches; G4/H4/I4 `#E0E0E0`; B5/Q5 `#F4CCCC`; F9 literal `=1+2 RAW check`; I8 still a formula | | |
-| S13 | Import and preview again | "0 new, 8 kept."; only rows 3 and 8 (declined replacements); no new row | | |
+| S13 | Import and preview again | "0 new, 8 kept."; only row 3 (declined replacement) and row 8 (formula kept); no new row | | |
 | S14 | `C-0005` typed in A6, import, preview | "0 new, 8 kept."; Eli keeps "details captured"; nothing new for row 6 | | |
-| S15 | Edit D3 between preview and approval | 1 conflict · 1 skipped; then 1 verified · 1 skipped; G3 = `ben.new@example.org` | | |
+| S15 | Edit D3 between preview and approval | 2 conflict (row 3 edited; row 8 formula kept); G3 still `ben@example.org` | | |
 | S16 | Rename O1 between preview and approval | blocked with the header-change reason; Resume blocks again; nothing written | | |
-| S17 | Wi-Fi off at Approve, then Resume | blocked "Could not read the sheet before writing. Nothing was written." (or needs reconciliation → reconcile); then 1 verified; I8 = `https://example.org/gus-studio` | | |
-| S18 | Delete row 7, preview, add it | "1 contact(s) not written: missing row."; new row 9 = C-0006, link, Fay Example, `Not verified: login wall`; no second row after re-preview | | |
+| S17 | Wi-Fi off at Approve, then Resume | blocked "Could not read the sheet before writing. Nothing was written." (or needs reconciliation → reconcile); then 1 verified · 1 conflict; G3 = `ben.new@example.org`; I8 still a formula | | |
+| S18 | Delete row 7, preview, add it | "1 contact(s) not written: missing row."; 1 verified · 1 conflict (Gus's formula); new row 9 = C-0006, link, Fay Example, `Not verified: login wall`; no second row after re-preview | | |
+| S18A | Renamed tab, grey and red on Hal, login wall, replaced tab | written through the renamed tab; I9 `#E0E0E0`, then B9/Q9 `#F4CCCC` and I9 cleared; login wall: no change; owner bold, fill and rule kept; look-alike copy refused, nothing written | | |
 | S19 | Export captures (CSV) | 6 lines; `'=1+2 RAW check` and `'+1 212 555 0101`; file deleted | | |
 | S20 | Diagnostics after the syncs | CRM items *Ready*; report holds no link, ID, e-mail or title | paste report (artifact 2) | |
 | S21 | Disconnect; CRM import; Google Account permissions | Revoke confirmed (or "not confirmed", then removed by hand); CRM asks to connect; app gone from Google Account | | |

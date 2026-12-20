@@ -128,6 +128,9 @@ const CONFIRM: Partial<Record<Action, string>> = {
   rollback: 'Roll back the coordinator rollover? The current coordinator stays active.',
 };
 
+/** Exact mode: the only text sent is the owner's saved master prompt, verbatim. */
+const EXACT_SEND_CONFIRM = 'Paste your saved master prompt, exactly as written and nothing else, into the new coordinator conversation and send it?';
+
 /** Loads the loop's rollover and wires the view to `loopRollover`. */
 export function RolloverPanel({ project: p, generation, busy, act }: { project: LoopProject; generation?: number; busy: boolean; act: (req: UiRequest, confirmText?: string) => Promise<void> }) {
   const [rollover, setRollover] = useState<RolloverView | null>(null);
@@ -147,7 +150,7 @@ export function RolloverPanel({ project: p, generation, busy, act }: { project: 
         url={url}
         busy={busy}
         onUrl={setUrl}
-        onAction={(action) => void act({ type: 'loopRollover', id: p.id, action, ...(action === 'capture' && { url: url.trim() }) }, CONFIRM[action])}
+        onAction={(action) => void act({ type: 'loopRollover', id: p.id, action, ...(action === 'capture' && { url: url.trim() }) }, p.config.protocol === 'exact' && action === 'send' ? EXACT_SEND_CONFIRM : CONFIRM[action])}
       />
     </>
   );

@@ -88,14 +88,60 @@ may open.
   person chooses one of:
   * **mark it done**: it is never repeated;
   * **repeat it**: it runs once more;
-  * **stop the run**.
+  * **stop the run**;
+  * **check the page** (PERF-12), offered only for an action step with
+    postconditions (`expect`): the run reads the page for the step's
+    expected result and dispatches **no** browser action. Counts for
+    `added` compare with the counts saved on the step's intent checkpoint
+    (`baseline`) just before the uncertain attempt, so this also works after
+    a browser restart. If the result is there, the step counts as done and is
+    never performed again; if not, the step stays uncertain with what was
+    missing, and the person chooses again.
 
-  "Mark done" and "repeat" then continue the run.
+  "Mark done", "repeat" and "check the page" then continue the run.
 * **An agent step** that ends any way other than `completed` (failed,
   stopped from the Agent tab) is uncertain too: it may have done part of
   the work.
 * **A condition** that isn't decided pauses the run. It is read-only, so
   resuming simply asks again.
+
+### Typed step checks (format 2, PERF-12)
+
+An action step may carry `require` (preconditions) and `expect`
+(postconditions): lists of typed checks, `src/workflows/checks.ts`. They are
+read from the page by the runner (a fresh DOM snapshot and the tab record),
+never by a model, and they do not trust the controller's own report.
+
+| Check | Holds when |
+|---|---|
+| `{ kind: 'url', equals }` / `{ kind: 'url', host }` | the tab is at that destination (same site, path as a prefix) / on that host |
+| `{ kind: 'title', contains }` | the page title contains the text (case-insensitive) |
+| `{ kind: 'element', target, count }` | exactly `count` visible elements match `target` |
+| `{ kind: 'element', target, added }` (postconditions only) | `added` more match than just before the action |
+| `{ kind: 'element', target, absent: true }` | none matches |
+| `{ kind: 'element', target, value?, checked?, expanded? }` | **exactly one** visible element matches (two is a failure, never "the first"), and its state is the one given |
+
+* **Targets** are described by role and accessible name (or text, label,
+  placeholder), never by a snapshot ref, so a check holds across re-renders
+  and page loads. String fields take `{{templates}}` from the run's inputs.
+* **Waiting.** A check is read until it holds or 5 s pass (pauses of 100,
+  250, 500, then 1000 ms). A count on a snapshot that left elements out
+  never passes.
+* **Preconditions** are read before the step's intent is saved. A failure
+  performs nothing and pauses the run with what was expected and what the
+  page shows; resuming reads them again.
+* **Postconditions** are read after an action the controller reported as
+  done. Counts for `added` are taken just before the action. A failure is
+  treated like a verification failure in the table above: an idempotent step
+  fails and pauses (or retries); a **non-idempotent step is uncertain** and
+  waits for a person. It is never repeated on its own.
+* **Privacy.** A failure names the element and, except for a password,
+  one-time-code or payment field, its value; it is written only to the run's
+  local log.
+* **Formats.** This build writes format 2 and still reads format 1 (a format
+  1 definition is a valid format 2 one). A build that only knows format 1
+  refuses format 2 definitions. The form editor shows `require` and `expect`
+  read-only and keeps them when the step is edited.
 
 ### Allowed sites
 
@@ -147,7 +193,7 @@ When the workflow sets `allowedDomains`:
 | `wfRuns`, `wfRunGet` | history and detail |
 | `wfRunPause`, `wfRunResume`, `wfRunStop` | control |
 | `wfRunContinue` | finish a `pauseForUser` step |
-| `wfRunResolve` (`mark_done`, `repeat`, `stop`) | settle an uncertain step |
+| `wfRunResolve` (`mark_done`, `repeat`, `stop`, `verify`) | settle an uncertain step (`verify`: check the page, PERF-12) |
 | `wfRunDelete` (finished runs only), `wfRunExport` | housekeeping |
 
 Each saved run state is emitted as the `workflowRun` event.
@@ -278,6 +324,44 @@ request, and the **Save a task as a workflow…** picker on the Workflows page.
   the draft; empty for every draft the tests build). The page opens the
   draft in the form editor with the notes; the person edits it and presses
   **Publish**, which validates it again like any other definition.
+
+### Compiling a verified task (PERF-12, #174)
+
+`src/workflows/compile.ts` (`compileTask`). The same request
+(`wfDraftFromTask`) first tries to **compile** the task; when the task does
+not qualify, it returns the plain draft above, with a first note saying why.
+
+* **Only fully verified tasks are compiled.** The task completed; every
+  page-changing action it ran was verified on the page and can be replayed
+  (no click by screen position, tab switch or tab close); no action failed;
+  no action has an unknown outcome; the owner was never asked a question;
+  and nothing was left out of the draft. Each result entry carries the type
+  of its action (`AgentLogEntry.actionType`) for this.
+* **Typed postconditions from verified evidence only:**
+  * navigate / open a tab → `{ kind: 'url', host }`;
+  * type (not a password, code or payment field, not sent with Enter) → the
+    field holds `{{text_N}}`, the run's input;
+  * check / uncheck → the control's `checked` state;
+  * a verified count in the plan ("Verify that one Delete button appears",
+    or the compiled verify primitive) → `added` (or `count` for a total) on
+    the last action at or before that plan step.
+* **Replay is the workflow runner.** There is no second engine: every action
+  goes through the browser layer's security policy and approval gate, the
+  allowed sites and domain profiles are checked again, typed text comes from
+  the run's inputs, and the exactly-once checkpoints apply. Nothing approved
+  during the original task is stored. A run of action steps makes **no model
+  call**.
+* Like any draft, a compiled workflow is never published automatically.
+* **An uncertain step is settled from the page, not by repeating it.** A
+  timeout, a lost result or a restart during a compiled click leaves the
+  step uncertain; **Check the page** reads its postcondition (for example
+  "1 new Delete button" against the count saved before the click) and
+  completes the step without clicking again.
+* **Benchmark:** `npm run bench:workflows` (`tests/perf/workflow-replay.perf.test.ts`)
+  replays compiled tasks on a page that re-renders and asserts 0 model calls,
+  0 agent tasks and the exact number of browser actions; it also measures
+  settling an uncertain step from the page (0 actions). Fakes only: not a live
+  Chrome, Ollama or Apple Silicon measurement.
 
 ### Built-in examples
 

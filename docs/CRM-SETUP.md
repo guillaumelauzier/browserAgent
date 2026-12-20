@@ -148,7 +148,7 @@ Header names are matched without regard to case or extra spaces. A field with no
 
 **Profile links.** The CRM reads the link target of the cell first, then its text: a pasted URL, a link inserted with ⌘K, a smart chip, or `=HYPERLINK("https://www.linkedin.com/in/…","label")` all work. Links are normalized (https, `www.`, lowercase name, no tracking parameters or trailing `/details/…` paths). A company page, a search result or any non-LinkedIn link is rejected as a profile.
 
-**Formulas.** A cell holding a formula is never treated as empty, even when it shows nothing. Replacing it always needs your explicit "replace existing value" approval, and it is never greyed.
+**Formulas.** A cell holding a formula is never treated as empty, even when it shows nothing, and it is never greyed. The CRM **never replaces a formula** in a mapped column, whatever you approve: the preview shows it as *formula kept (conflict)*, and the sync reports that row as a conflict when nothing else is written to it. If the cell should hold a value instead, change it yourself in the sheet. Formulas in columns the CRM does not map are never read for writing and never touched.
 
 ## 6. Choose the spreadsheet, worksheet and column mapping
 
@@ -269,7 +269,7 @@ Saved details are filled in the next time you open the contact. Saving again kee
 Card **Sync to sheet → Preview changes** builds a dry run. Nothing is written yet. Status: **awaiting approval**.
 
 - Each row with something to change shows **Row N**, then one line per field: `key: "before" → "after"`, with a checkbox. Keys are the field names (`email`, `phone`, `reviewStatus`, `lastVerified`, `icpTags`, …).
-- An empty cell is a **fill**. A cell that already holds a value you typed is an **overwrite**: it also shows **replace existing value**, which you must tick, or the change is not written. *Review status* and *Last verified* are the extension's own columns and only need the first tick. A formula cell is marked **(formula)** and always needs **replace existing value**.
+- An empty cell is a **fill**. A cell that already holds a value you typed is an **overwrite**: it also shows **replace existing value**, which you must tick, or the change is not written. *Review status* and *Last verified* are the extension's own columns and only need the first tick. A formula cell shows **formula kept (conflict)** with nothing to tick: it is never replaced.
 - **Formatting:** lists the colours the sync would apply or clear (for example `email grey, phone grey, website grey`). Colours are written only if **Apply review colours** is on.
 - **New row (not in the sheet) — add it**: a queued contact that is no longer in the sheet, offered as a new row below the last one. Its CRM ID and profile link are always written (they identify the row); tick every other field you want.
 - "N contact(s) not written: duplicate, missing row." lists contacts that are skipped.
