@@ -1824,6 +1824,13 @@ export class ExecutionOrchestrator {
         (((task.interaction ??= {}).failed ??= {})[key] ??= []).push(engineActionKey(action));
         await this.settleEngineFailure(task, key, action, result);
       }
+      // #239: the page submitted a form while a field or toggle was set (an auto-submit on change, a toggle that is a
+      // submit button). No compiled instruction authorises a submit: the owner decides, and the engine does not redo it.
+      if (result.success && (result.result as { formSubmitted?: boolean } | undefined)?.formSubmitted) {
+        ((task.interaction ??= {}).handedOff ??= {})[key] = 'IMPLICIT_SUBMIT';
+        this.addLog(task, 'error', `${summarizeAction(action)}: the page submitted a form when this changed. Nothing was asked to be submitted.`, key);
+        await this.waitForUser(task, `The page submitted a form when I made this change (${summarizeAction(action)}), which you did not ask for. Check the page, then reply to continue, or stop the task.`);
+      }
       return result.success ? result : undefined;
     };
     /**
