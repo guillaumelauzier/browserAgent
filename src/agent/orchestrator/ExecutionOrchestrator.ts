@@ -2,6 +2,7 @@ import type { BrowserAction, ClickAtAction, InspectPageAction } from '../../shar
 import { AgentError, type ActionResult, type PageInspection, type PageSnapshot, type ResolvedElement, type TabInfo } from '../../shared/types/results';
 import type { DomainPolicySettings, Settings } from '../../shared/types/settings';
 import type { DomainProfile } from '../../security/policy/types';
+import { hostsNamedIn, webHost, withKnownHost, type NavigationScope } from '../../security/policy/navigationScope';
 import { createLogger } from '../../shared/logging/logger';
 import { newId } from '../../shared/util/id';
 import { summarize as summarizeAction } from '../../browser/BrowserController';
@@ -54,7 +55,7 @@ const log = createLogger('orchestrator');
 export interface OrchestratorDeps {
   repo: TaskRepository;
   /** `domainProfiles` (a workflow's permission profiles, M5 phase 5.4) are applied by the security policy. */
-  executeAction: (action: BrowserAction, opts?: { domainProfiles?: readonly DomainProfile[] }) => Promise<ActionResult>;
+  executeAction: (action: BrowserAction, opts?: { domainProfiles?: readonly DomainProfile[]; navigationScope?: NavigationScope }) => Promise<ActionResult>;
   getProvider: () => Promise<ModelProvider>;
   /**
    * Checks the provider can serve a task before one starts or resumes (a local
@@ -262,6 +263,8 @@ export class ExecutionOrchestrator {
       task.tabId = input.tabId;
       task.ownedTabs = [input.tabId];
     }
+    // #46 audit PI-1: the site of the tab the owner started the task on is in its navigation scope.
+    if (startTab?.url && webHost(startTab.url)) task.knownHosts = withKnownHost(undefined, startTab.url);
     task.build = BUILD_INFO.commit;
     task.scope = scope;
     // #174 PERF-11: the cost class, recorded as data only (routing and authorization are unchanged).
@@ -380,6 +383,8 @@ export class ExecutionOrchestrator {
       return task;
     }
     this.addLog(task, 'info', 'Plan approved.');
+    // #46 audit PI-1: sites the owner saw named in the approved plan may be opened without a further approval.
+    for (const h of hostsNamedIn(JSON.stringify({ spec: task.spec ?? null, plan: task.plan ?? null }))) task.knownHosts = withKnownHost(task.knownHosts, h);
     task.status = 'running';
     await this.save(task);
     this.launch(id);
@@ -2643,7 +2648,13 @@ export class ExecutionOrchestrator {
     task.stage = { kind: 'browser', label: `Running browser action: ${summary}`, since: t0, stepKey: key };
     await this.save(task);
 
-    const result = task.domainProfiles?.length ? await this.d.executeAction(action, { domainProfiles: task.domainProfiles }) : await this.d.executeAction(action);
+    // #46 audit PI-1: the page the task is on is a known site; a navigation elsewhere is judged against the task's scope.
+    task.knownHosts = withKnownHost(task.knownHosts, pageUrl);
+    const opts = {
+      ...(task.domainProfiles?.length && { domainProfiles: task.domainProfiles }),
+      ...((action.type === 'navigate' || action.type === 'openTab') && { navigationScope: navigationScopeOf(task) }),
+    };
+    const result = Object.keys(opts).length ? await this.d.executeAction(action, opts) : await this.d.executeAction(action);
 
     const ms = Math.max(0, this.now() - t0);
     m.tools.count++;
@@ -2662,6 +2673,7 @@ export class ExecutionOrchestrator {
     if (result.success) recordTabResult(task, action, result.result);
     const url = (result.result as { url?: string } | undefined)?.url;
     if (typeof url === 'string') task.currentUrl = url;
+    if (result.success && typeof url === 'string') task.knownHosts = withKnownHost(task.knownHosts, url);
     if (task.scope?.mode === 'page_read' && task.scope.origin && typeof url === 'string' && !sameDocument(url, task.scope.origin.url)) {
       this.recordSafety(task, 'document_changed', `The tab moved from ${hostOf(task.scope.origin.url)} to ${hostOf(url)} during the task.`);
     }
@@ -3072,4 +3084,16 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** The role word for an "option" target ("checkbox", "radio") from the page, for the log. */
 function el0role(elements: readonly ResolvedElement[], t: import('../deterministic/primitives').ControlRef): string {
   return resolveToggle(elements, t)[0]?.role ?? 'option';
+}
+
+/**
+ * The sites an agent task may open without a navigation approval (#46 audit PI-1): where it has been,
+ * hosts in an approved plan, a workflow's allowed domains, and hosts written in the owner's instruction.
+ * A delegated helper's instruction is written by the parent model, not the owner, so it adds nothing.
+ */
+export function navigationScopeOf(task: Pick<TaskRecord, 'knownHosts' | 'instruction' | 'allowedDomains' | 'delegation'>): NavigationScope {
+  let hosts = [...(task.knownHosts ?? [])];
+  for (const d of task.allowedDomains ?? []) hosts = withKnownHost(hosts, d.replace(/^\*\./, ''));
+  if (!task.delegation?.parentTaskId) for (const h of hostsNamedIn(task.instruction)) hosts = withKnownHost(hosts, h);
+  return { knownHosts: hosts };
 }

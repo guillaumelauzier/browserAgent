@@ -44,11 +44,17 @@ test.describe('browser control (real extension, real Chromium)', () => {
     expect(ok.success).toBe(true);
   });
 
-  test('select, checkbox, scroll and text extraction', async ({ exec, openFixture }) => {
+  test('select, checkbox, scroll and text extraction', async ({ exec, send, openFixture }) => {
     const { page, tabId } = await openFixture('/index.html');
     expect((await exec({ type: 'select', tabId, target: { label: 'Country' }, value: 'France' })).verification.status).toBe('verified');
     await expect(page.locator('#country')).toHaveValue('fr');
-    expect((await exec({ type: 'check', tabId, target: { role: 'checkbox', name: 'Subscribe' }, checked: true })).verification.status).toBe('verified');
+    // "Subscribe to newsletter" is a consequential label (#25): checking it waits for approval, like a
+    // click on a "Subscribe" button (#46 audit F4). Approve it.
+    const checking = exec({ type: 'check', tabId, target: { role: 'checkbox', name: 'Subscribe' }, checked: true });
+    await expect.poll(async () => ((await send<{ id: string }[]>({ type: 'getPendingApprovals' })) as { ok: true; data: { id: string }[] }).data.length).toBe(1);
+    const pending = (await send<{ id: string }[]>({ type: 'getPendingApprovals' })) as { ok: true; data: { id: string }[] };
+    await send({ type: 'resolveApproval', id: pending.data[0]!.id, approved: true });
+    expect((await checking).verification.status).toBe('verified');
     await expect(page.locator('#news')).toBeChecked();
 
     const down = await exec({ type: 'scroll', tabId, direction: 'down' });
