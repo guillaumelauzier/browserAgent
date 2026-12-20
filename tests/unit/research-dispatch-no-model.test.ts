@@ -33,8 +33,6 @@ const ENTRIES = [
 ];
 
 const FORBIDDEN = [/^src\/agent\/providers\//, /^src\/agent\/llm\.ts$/, /^src\/agent\/orchestrator\//, /^src\/research\/adapters\/ApiAdapter\.ts$/];
-/** Google call metrics live under providers/ but are not a model client. Drive and Sheets clients record them. */
-const ALLOWED = new Set(['src/agent/providers/integrationCallMetrics.ts']);
 
 /** Value imports, re-exports and dynamic imports; `import type` / `export type` are erased at build time. */
 const IMPORT = /(?:^|[\s;])(?:import|export)\s+(?!type\s)(?:[^'";]*?\sfrom\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
@@ -69,7 +67,7 @@ describe('dispatch and monitoring load no model client (static, runtime imports)
   it('no research-loop, scheduler, lease, adapter or chat-page module can reach a model provider', () => {
     const graph = closure(ENTRIES);
     expect(graph.size).toBeGreaterThan(ENTRIES.length);
-    const bad = [...graph.keys()].filter((f) => !ALLOWED.has(f) && FORBIDDEN.some((re) => re.test(f)));
+    const bad = [...graph.keys()].filter((f) => FORBIDDEN.some((re) => re.test(f)));
     const path = (f: string) => {
       const out = [f];
       while (graph.get(out[0]!)) out.unshift(graph.get(out[0]!)!);
