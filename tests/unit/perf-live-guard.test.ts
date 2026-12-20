@@ -5,7 +5,7 @@
  * against a real Ollama or llama.cpp server here.
  */
 import { describe, expect, it } from 'vitest';
-import { element, syntheticSite, scriptedModel, type CallView, type Wire } from '../perf/inferenceHarness';
+import { element, syntheticSite, scriptedModel, nativeOllamaModel, type CallView, type Wire } from '../perf/inferenceHarness';
 import { assertLoopback, guardedFetch, liveConfigFrom, liveRecorder, LiveGuardError, PROBE_PROMPT, runLive, type FetchLike, type LiveScenario } from '../perf/inferenceLive';
 
 const ORIGIN = 'https://shop.example.test';
@@ -42,10 +42,13 @@ const never = (): Wire => {
 /**
  * A fake loopback server: OpenAI-compatible /v1/chat/completions answered by
  * the scripted model (with llama.cpp-style timings added), and Ollama-native
- * /api/generate (unload) and /api/chat (probe) with nanosecond durations.
+ * /api/generate (unload) and /api/chat with nanosecond durations: the probe,
+ * and (PERF-02) the tasks' own requests, answered by the same scripted model
+ * with fixed Ollama counts (140 prompt tokens, 40 of them cached).
  */
 function fakeServer(opts: { native?: boolean; down?: boolean } = {}) {
   const model = scriptedModel(formModel);
+  const native = nativeOllamaModel(model, 'qwen3:0.6b');
   const urls: string[] = [];
   const inits: RequestInit[] = [];
   const fetchImpl: FetchLike = async (url, init) => {
@@ -62,7 +65,12 @@ function fakeServer(opts: { native?: boolean; down?: boolean } = {}) {
     if (!opts.native) return new Response('not found', { status: 404 });
     if (path === '/api/generate') return Response.json({ done: true });
     if (path === '/api/chat') {
-      const think = (JSON.parse(String(init.body)) as { think: boolean }).think;
+      const req = JSON.parse(String(init.body)) as { think: boolean; messages: { content: string }[] };
+      if (req.messages[0]?.content !== PROBE_PROMPT) {
+        const body = (await (await native.fetchFn(url, init)).json()) as Record<string, unknown>;
+        return Response.json({ ...body, prompt_eval_count: 140, prompt_eval_cached_count: 40, prompt_eval_duration: 20_000_000, eval_count: 10, eval_duration: 50_000_000 });
+      }
+      const think = req.think;
       return Response.json({ message: { role: 'assistant', content: 'OK' }, done: true, prompt_eval_count: 20, prompt_eval_duration: 4_000_000, eval_count: think ? 40 : 2, eval_duration: think ? 80_000_000 : 4_000_000, load_duration: 500_000_000, total_duration: 600_000_000 });
     }
     return new Response('not found', { status: 404 });
@@ -166,7 +174,9 @@ describe('live mode recorder and result document (fake fetch, not a real server)
     expect(s.inits.every((i) => i.redirect === 'manual')).toBe(true);
 
     const [cold, off, native] = doc.rows as Record<string, unknown>[];
-    expect(cold).toMatchObject({ scenario: 'qwen3:0.6b · simple interaction (form), cold', label: 'live', model: 'qwen3:0.6b', status: 'completed', coldStart: 'unloaded first', serverSource: 'llamacpp' });
+    // PERF-02: the tasks' requests go over Ollama's native /api/chat (server timings from the Ollama fields).
+    expect(cold).toMatchObject({ scenario: 'qwen3:0.6b · simple interaction (form), cold', label: 'live', model: 'qwen3:0.6b', status: 'completed', coldStart: 'unloaded first', serverSource: 'ollama' });
+    expect(s.urls.some((u) => u.endsWith('/v1/chat/completions'))).toBe(false);
     expect(cold!.modelCalls).toBeGreaterThan(0);
     expect((cold!.modelCalls as number) + (off!.modelCalls as number)).toBe(s.model.calls.length);
     expect(cold!.promptTokens).toBe((cold!.modelCalls as number) * 140);
@@ -187,7 +197,8 @@ describe('live mode recorder and result document (fake fetch, not a real server)
     const s = fakeServer({ native: false });
     const cfg = liveConfigFrom({ BENCH_LIVE: '1', BENCH_MODELS: 'qwen3:1.7b' })!;
     const doc = await runLive(cfg, scenarios.slice(0, 1), { fetchImpl: s.fetchImpl });
-    expect(doc.rows[0]).toMatchObject({ status: 'completed', coldStart: 'unload not supported (not Ollama?)' });
+    // PERF-02: no native /api/chat: one 404 (recorded, no figures), then every request fell back to /v1 (llama.cpp-style timings in this fake).
+    expect(doc.rows[0]).toMatchObject({ status: 'completed', coldStart: 'unload not supported (not Ollama?)', serverSource: 'none+llamacpp', httpErrors: 1 });
     expect(doc.rows[1]).toMatchObject({ status: 'unavailable' });
     expect(doc.env.modelsNotListed).toEqual(['qwen3:1.7b']);
   });

@@ -26,9 +26,9 @@ describe('profile defaults (spec §16, owner decisions on #174)', () => {
   });
 
   it('exact per-profile values', () => {
-    expect(PROFILE_DEFAULTS.fast).toEqual({ keepAliveMinutes: 30, numCtx: 8192, reasoningBudgetChars: 2000, maxElementsPerDecision: 60, pruneTools: true, skipPlannerForSingleStep: true, completeVerifiedSteps: true, summaryFromLog: true, warmUpOnPanelOpen: true });
-    expect(PROFILE_DEFAULTS.balanced).toEqual({ keepAliveMinutes: 10, numCtx: 8192, reasoningBudgetChars: 4000, maxElementsPerDecision: 100, pruneTools: true, skipPlannerForSingleStep: true, completeVerifiedSteps: true, summaryFromLog: true, warmUpOnPanelOpen: true });
-    expect(PROFILE_DEFAULTS.advanced).toEqual({ keepAliveMinutes: 5, numCtx: 16384, reasoningBudgetChars: 6000, maxElementsPerDecision: 150, pruneTools: false, skipPlannerForSingleStep: false, completeVerifiedSteps: false, summaryFromLog: false, warmUpOnPanelOpen: false });
+    expect(PROFILE_DEFAULTS.fast).toEqual({ keepAliveMinutes: 30, numCtx: 8192, reasoningBudgetChars: 2000, maxElementsPerDecision: 60, pruneTools: true, skipPlannerForSingleStep: true, completeVerifiedSteps: true, summaryFromLog: true, warmUpOnPanelOpen: true, routeModels: false });
+    expect(PROFILE_DEFAULTS.balanced).toEqual({ keepAliveMinutes: 10, numCtx: 8192, reasoningBudgetChars: 4000, maxElementsPerDecision: 100, pruneTools: true, skipPlannerForSingleStep: true, completeVerifiedSteps: true, summaryFromLog: true, warmUpOnPanelOpen: true, routeModels: false });
+    expect(PROFILE_DEFAULTS.advanced).toEqual({ keepAliveMinutes: 5, numCtx: 16384, reasoningBudgetChars: 6000, maxElementsPerDecision: 150, pruneTools: false, skipPlannerForSingleStep: false, completeVerifiedSteps: false, summaryFromLog: false, warmUpOnPanelOpen: false, routeModels: false });
     for (const p of PERFORMANCE_PROFILES) for (const [k, b] of Object.entries(PARAMETER_BOUNDS)) {
       const v = PROFILE_DEFAULTS[p][k as keyof typeof PARAMETER_BOUNDS];
       expect(v >= b.min && v <= b.max, `${p}.${k}`).toBe(true);

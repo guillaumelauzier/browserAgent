@@ -21,6 +21,8 @@ import type { PromptActivation, PromptCreateResult, PromptLibraryView } from '..
 import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
 import type { RolloverView } from '../../research/loop/rolloverFlow';
 import type { ExactOwnerAction } from '../../research/loop/exactLoop';
+import type { LoopOverview } from '../../research/loop/overview';
+import type { OwnerAlertPrefs } from '../../research/loop/ownerAlerts';
 import type { OpenSessionsPlan, SessionTabLimits, SessionTabPreferences, SessionTabScope } from '../../research/loop/SessionTabPlan';
 import type { AuthorizedStartGate, SessionTabNotice, SessionTabRow } from '../../research/loop/sessionTabs';
 import type { PublicationFolder, PublicationFormat, PublishPreview, ResearchArtifact, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView, SourceVerificationState } from '../../research/types';
@@ -198,6 +200,13 @@ export type UiRequest =
   | { type: 'loopDriveConnect'; content?: boolean }
   | { type: 'loopCommand'; command: LoopCommand }
   | { type: 'loopEmergencyStop' }
+  /** Pauses every running loop (resumable, one by one). */
+  | { type: 'loopPauseAll' }
+  /** Control centre (read-only): every loop and project, or one. Never carries URLs, conversation keys or Drive IDs. */
+  | { type: 'loopOverview'; projectId?: string }
+  /** Owner alerts (item 72): local, per-project opt-in to name the project in desktop alerts. */
+  | { type: 'loopAlertPrefs' }
+  | { type: 'loopSetAlertPrefs'; projectId: string; notifyWithName: boolean }
   // CRM enrichment (#70). LinkedIn stays manual-only: no request here touches a page.
   | { type: 'crmView' }
   | { type: 'crmConfigure'; sheet?: { url: string; sheetId: number }; schema?: CrmSchema; retentionDays?: number; taxonomy?: IcpTaxonomy; batchRows?: number }
@@ -383,6 +392,10 @@ export interface UiResponseMap extends MemoryResponseMap {
   loopDriveConnect: LoopDriveStatus;
   loopCommand: LoopCommandAck;
   loopEmergencyStop: { stopped: string[]; failed: { id: string; error: string }[] };
+  loopPauseAll: { paused: string[]; failed: { id: string; error: string }[] };
+  loopOverview: LoopOverview;
+  loopAlertPrefs: OwnerAlertPrefs;
+  loopSetAlertPrefs: OwnerAlertPrefs;
   orchList: RegistryProject[];
   orchPreview: PreviewResult;
   orchSave: RegistryProject;

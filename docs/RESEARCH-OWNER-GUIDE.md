@@ -191,7 +191,43 @@ The researcher's card (and the **Researcher pool** card) shows the hold, what to
 
 The hold keeps the file and folder IDs on this device only. The dashboard, timeline and notifications show names only.
 
-### 9a. Exact mode (default for new projects)
+### 9a. Control centre, alerts, Pause all and Emergency stop
+
+Status: **fixture-certified, live NOT executed.** Unit, integration and end-to-end tests use synthetic loops and the local mock chat pages only.
+
+**Control centre.** The top of the **Loop** page shows every loop and project in one table, the ones that need you first:
+
+| Column | What it shows |
+|---|---|
+| Project | the local project name, and whether it runs a researcher pool or two agents |
+| Status | Running, Paused, Needs you, Stopped, Completed, Failed or Draft, and the phase |
+| Wave | the current wave (pool) or round (two agents): label, verified/total, state |
+| Coordinator | the active coordinator generation, and *rollover proposed* or *rollover in progress* |
+| Researchers | each researcher by name: idle, assigned, writing, replied, verified or blocked. A *cooldown* badge appears while a usage limit holds it (the time is in the tooltip), and *leased* while the extension holds its conversation |
+| Gates | delivery gate and register gate: open, closed (with the number of problems) or not configured, with the last time the register was read |
+| Blocker | why the loop waits, when it does |
+
+Each row has **Open** (shows that loop's dashboard below), **Pause** and **Resume**. Pause and Resume carry the status you saw, so a row that changed meanwhile is refused; refresh and try again.
+
+**Pending approvals** lists everything waiting for you, across projects: a loop that needs you, a session that needs attention (sign-in, CAPTCHA, another page), an uncertain send, a configuration the coordinator proposed, a coordinator rollover to approve, a deep-research plan and a provider confirmation. **Blocked or failed** lists blocked or failed conversations and researchers across projects. Each entry opens its project. Neither list ever shows a conversation link, a Drive or spreadsheet ID, or prompt text. Error text is shortened and links in it are replaced with `[link]`.
+
+The researcher table of **Researcher pool** on a linked loop's dashboard, and the **Operations** panel, show the same per-researcher status, cooldown and lease.
+
+**Pause all** pauses every running loop at once (after a confirmation). Nothing new is sent until you resume each loop from its row or dashboard. Loops that are not running are left as they are.
+
+**Emergency stop: all loops** (in the control centre, set apart from the other buttons; the Operations panel keeps its own) stops every unfinished loop after a confirmation. Nothing more is sent, histories are kept, and stopped loops cannot be resumed. Work already running on a site continues there.
+
+**Desktop alerts.** The extension uses Chrome's `notifications` permission (owner decision 2026-12-19). It shows a desktop alert when:
+
+- a loop needs you (it waits, is held for a session, is paused with a reason, or failed): "A research loop needs you";
+- the coordinator proposed a configuration: "An approval is waiting";
+- a coordinator rollover needs your approval;
+- research is complete: "Research complete";
+- an emergency stop is done.
+
+Alerts are generic. They never contain a link, an ID or prompt text. To include a project's local name, tick **name in alerts** on its row. This setting is stored only in this browser and is off by default. Each loop gets at most one alert per kind every five minutes, and only when it enters that state; states that were already there when Chrome started do not alert again. Clicking an alert opens the side panel, or the Loop page in a tab if the side panel cannot open. The "!" on the toolbar icon is unchanged. To silence alerts, turn off notifications for the extension in Chrome's or your system's settings.
+
+### 9b. Exact mode (default for new projects)
 
 In exact mode ChatGPT is the coordinator and writes the research prompts; the extension types each prompt into its researcher conversation exactly as written and sends the coordinator nothing but `Next`. It sends no setup message, briefing, nonce, header, footer, correction or follow-up. Details: [specification, Exact mode](RESEARCH-ORCHESTRATION.md#exact-mode-p0-exact-continuous-research-loop).
 

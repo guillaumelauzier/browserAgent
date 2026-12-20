@@ -289,6 +289,71 @@ function streamReply(req, res, reqBody, reply) {
   req.on('close', () => clearTimeout(timer));
 }
 
+/* ---------------- Mock Ollama native /api/chat (#174 PERF-02/16/25) ---------------- */
+
+/**
+ * Requests the native mock received: numbers and enums only (num_ctx, keep_alive, think, message count, stream),
+ * never prompt text. Read with GET /mock-native/requests, cleared with /mock-native/reset.
+ */
+let nativeRequests = [];
+
+/** Ollama-shaped final line: nanosecond durations, the cached-prompt count, and done_reason. */
+function nativeTimings(reqBody, reply) {
+  const prompt = approxTokens(JSON.stringify(reqBody.messages ?? []) + JSON.stringify(reqBody.tools ?? []));
+  const output = approxTokens(JSON.stringify(reply.choices?.[0]?.message ?? {}));
+  const genMs = Math.max(1, output * (perfConfig.perTokenDelayMs || 1));
+  const promptMs = perfConfig.firstTokenDelayMs || 5;
+  // The first request after a reset "loads" the model (synthetic load time); later ones are warm (load 0).
+  const loadMs = nativeRequests.length <= 1 ? perfConfig.loadMs : 0;
+  return {
+    total_duration: (promptMs + genMs + loadMs) * 1e6,
+    load_duration: loadMs * 1e6,
+    prompt_eval_count: prompt,
+    prompt_eval_cached_count: Math.min(prompt, perfConfig.cachedTokens),
+    prompt_eval_duration: promptMs * 1e6,
+    eval_count: output,
+    eval_duration: genMs * 1e6,
+  };
+}
+
+/** Answers /api/chat like Ollama: an empty messages array loads the model; otherwise NDJSON (or one object) with timings. */
+function nativeChat(req, res, reqBody) {
+  nativeRequests.push({
+    messages: (reqBody.messages ?? []).length,
+    stream: reqBody.stream !== false,
+    ...(reqBody.options?.num_ctx !== undefined && { numCtx: reqBody.options.num_ctx }),
+    ...(reqBody.keep_alive !== undefined && { keepAlive: reqBody.keep_alive }),
+    ...(reqBody.think !== undefined && { think: reqBody.think }),
+  });
+  if (!(reqBody.messages ?? []).length) {
+    const load = { model: reqBody.model, created_at: new Date().toISOString(), message: { role: 'assistant', content: '' }, done: true, done_reason: 'load', load_duration: perfConfig.loadMs * 1e6 };
+    return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(load));
+  }
+  const reply = decide(reqBody);
+  const msg = reply.choices?.[0]?.message ?? { role: 'assistant', content: '' };
+  const calls = (msg.tool_calls ?? []).map((tc) => ({ function: { name: tc.function.name, arguments: JSON.parse(tc.function.arguments || '{}') } }));
+  const final = { model: reqBody.model, created_at: new Date().toISOString(), message: { role: 'assistant', content: '' }, done: true, done_reason: 'stop', ...nativeTimings(reqBody, reply) };
+  if (reqBody.stream === false) {
+    return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ...final, message: { role: 'assistant', content: msg.content ?? '', ...(calls.length && { tool_calls: calls }) } }));
+  }
+  const lines = [];
+  if (reqBody.think === true) lines.push({ message: { role: 'assistant', content: '', thinking: 'Synthetic reasoning.' }, done: false });
+  for (const p of (msg.content ?? '').match(/[\s\S]{1,4}/g) ?? []) lines.push({ message: { role: 'assistant', content: p }, done: false });
+  if (calls.length) lines.push({ message: { role: 'assistant', content: '', tool_calls: calls }, done: false });
+  lines.push(final);
+  res.writeHead(200, { 'content-type': 'application/x-ndjson' });
+  let i = 0;
+  let timer;
+  const next = () => {
+    if (res.writableEnded || res.destroyed) return;
+    if (i >= lines.length) return void res.end();
+    res.write(`${JSON.stringify(lines[i++])}\n`);
+    timer = setTimeout(next, perfConfig.perTokenDelayMs);
+  };
+  timer = setTimeout(next, perfConfig.firstTokenDelayMs);
+  req.on('close', () => clearTimeout(timer));
+}
+
 /* ---------------- Mock Google Sheets / Drive API ---------------- */
 
 let spreadsheets = {};
@@ -564,6 +629,12 @@ async function handle(req, res) {
     chatRequestsByKey.clear();
     return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
   }
+  if (url.pathname === '/mock-native/requests') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(nativeRequests));
+  if (url.pathname === '/mock-native/reset') {
+    nativeRequests = [];
+    return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
+  }
+  if (url.pathname === '/api/chat' && req.method === 'POST') return nativeChat(req, res, await readBody(req));
   if (url.pathname === '/v1/chat/completions' && req.method === 'POST') {
     chatRequests++;
     const key = bearerKey(req);
