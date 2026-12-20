@@ -15,6 +15,7 @@
     "bench:idb": "vitest run -c vitest.perf.config.ts tests/perf/indexeddb-latency",
     "bench:inspect": "vitest run -c vitest.perf.config.ts tests/perf/inspect-task",
     "bench:pageread": "vitest run -c vitest.perf.config.ts tests/perf/page-read-ops",
+    "bench:domquery": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/dom-query",
     "bench:provider": "vitest run -c vitest.perf.config.ts tests/perf/provider-phases",
     "bench:inference": "vitest run -c vitest.perf.config.ts tests/perf/inference-pipeline",
     "bench:guard": "vitest run -c vitest.perf.config.ts tests/perf/security-guard",

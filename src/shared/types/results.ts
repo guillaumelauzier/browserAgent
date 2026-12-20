@@ -40,6 +40,16 @@ export interface ActionError {
 export interface BoundingBox { x: number; y: number; width: number; height: number }
 
 /** A serialisable description of a concrete element on the page. */
+/** One option of a native <select> (#238). */
+export interface SelectOption {
+  text: string;
+  value: string;
+  selected: boolean;
+  disabled: boolean;
+  /** The label of its <optgroup>, if any. */
+  group?: string;
+}
+
 export interface ResolvedElement {
   ref: string;
   role: string;
@@ -48,6 +58,14 @@ export interface ResolvedElement {
   /** Short visible text (truncated). */
   text?: string;
   value?: string;
+  /** A <select>: the text of its selected option(s), as the user sees it (`value` is the option's value attribute) (#238). */
+  selectedText?: string;
+  /** A native <select> in a query snapshot (#238): its options, at most 200 (untrusted page text). */
+  options?: SelectOption[];
+  /** A native <select> in a query snapshot (#238): how many options it has in all. */
+  optionCount?: number;
+  /** A sensitive field in a query snapshot (#238): the length of its value; the value itself is never read. */
+  valueLength?: number;
   type?: string;
   href?: string;
   placeholder?: string;
