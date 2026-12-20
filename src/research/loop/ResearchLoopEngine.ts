@@ -26,7 +26,9 @@ import { StepLeases, acquireOrTakeOver, claimRecordedLease, findOrphanedDispatch
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage } from '../orchestration/assignmentProtocol';
 import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
-import { blockerHold, duplicateHold, type DeliveryHold } from '../orchestration/deliveryHolds';
+import { hubAccountCheck, hubRegisterProblems, hubVerifyDelivery, withScopeHolds, withdrawReceipt, type HubDeliveryResult, type LoopVerificationHook, type VerificationPass } from './hubGate';
+import type { ChangeCheckPlan } from '../verification/changeHints';
+import { blockerHold, duplicateHold, scopeHold, type DeliveryHold } from '../orchestration/deliveryHolds';
 import { afterVerified, misplacedPointer, readDeliveryPointer, replyDriveLinks } from './deliveryFlow';
 import { conversationKeyOf, legacyRegistryProjectId, snapshotRoster, type RegistryProject } from '../orchestration/registry';
 import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, activeCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, recordQuotaCooldown, workItemId, type SchedulerState } from '../orchestration/scheduler';
@@ -46,7 +48,6 @@ import {
   schedulerConfigOf,
   type LoopOrchestrationDeps,
 } from './orchestrationLink';
-import type { VerifyResult } from './DriveVerifier';
 import { COORDINATOR_IN_FLIGHT, neverTyped, rolloverCarry, rolloverTrigger, rolloverView, ROLLOVER_STATE_LABEL, type RolloverView } from './rolloverFlow';
 import { RolloverError, TERMINAL_ROLLOVER, type RolloverIntent, type RolloverState } from '../orchestration/rollover';
 import {
@@ -87,6 +88,7 @@ import {
   EXACT_DISPATCH_MODES,
   MAX_EXACT_MASTER_PROMPT,
 } from './types';
+import { StopRequestedError, StopSignals, isStopRequested, stoppableChat, stoppedInFlight } from './stopSignals';
 
 const log = createLogger('research-loop');
 
@@ -104,6 +106,12 @@ export interface LoopTiming {
   maxCorrections: number;
   /** How long a coordinator reply that looks cut off may stay unchanged before the turn is held for the owner (item 25). */
   cutOffWaitMs: number;
+  /**
+   * Emergency stop (#265): how long `emergencyStopAll` waits for a project
+   * whose step is still busy (a Drive read, say) before it acknowledges it as
+   * `stopping`. Nothing is sent meanwhile; the stop completes when the step ends.
+   */
+  stopAckMs: number;
 }
 
 export const DEFAULT_TIMING: LoopTiming = {
@@ -114,6 +122,7 @@ export const DEFAULT_TIMING: LoopTiming = {
   maxTypingAttempts: 3,
   maxCorrections: 1,
   cutOffWaitMs: 2 * 60_000,
+  stopAckMs: 2_000,
 };
 
 export interface LoopEngineDeps {
@@ -152,6 +161,12 @@ export interface LoopEngineDeps {
    * to a registry project use it; without it no loop can be linked.
    */
   orchestration?: LoopOrchestrationDeps;
+  /**
+   * Project-scoped verification (#201, see ./hubGate.ts), for linked loops
+   * only. It can only add holds to the delivery and register gates; without
+   * it the loop behaves as before.
+   */
+  verification?: LoopVerificationHook;
   /**
    * Exact mode (./exactLoop.ts): per-researcher submission folders from the
    * project's verification profile (Session 03, `projectScope.ts`), by
@@ -217,6 +232,8 @@ const clampMinutes = (m: number | undefined, def: number, min: number, max: numb
  */
 export class ResearchLoopEngine {
   private readonly locks = new Map<string, Promise<unknown>>();
+  /** Stop intents (#265), recorded outside the step lock and read at every side-effect checkpoint. */
+  private readonly stops = new StopSignals();
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly t: LoopTiming;
@@ -463,11 +480,21 @@ export class ResearchLoopEngine {
     });
   }
 
-  stop(id: string): Promise<LoopProject> {
+  async stop(id: string): Promise<LoopProject> {
+    // The intent is recorded before the lock is taken (#265): a step already running sends nothing more,
+    // and its in-flight page operations stop being awaited, so the lock is released promptly.
+    // Recorded synchronously, before any read: a latch on a loop that already ended changes nothing (it is terminal).
+    this.stops.request(id);
+    return this.finishStop(id);
+  }
+
+  /** The stored part of a stop, under the step lock. The stop intent is already recorded. */
+  private finishStop(id: string): Promise<LoopProject> {
     return this.locked(id, async () => {
       const p = await this.project(id);
       if (TERMINAL.includes(p.status)) throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
       p.status = 'stopped';
+      p.stopRequestedAt ??= this.now();
       const round = p.currentRoundId ? await this.d.repo.getRound(p.currentRoundId) : undefined;
       if (round && round.state !== 'completed' && round.state !== 'final') {
         round.state = 'stopped';
@@ -873,22 +900,45 @@ export class ResearchLoopEngine {
     });
   }
 
-  /** Stops every unfinished loop at once. Nothing new is sent; work already on the platforms continues there. */
-  async emergencyStopAll(): Promise<{ stopped: string[]; failed: { id: string; error: string }[] }> {
+  /**
+   * Stops every unfinished loop at once. Nothing new is sent; work already on the platforms continues there.
+   *
+   * Every stop intent is recorded first, before any lock is awaited (#265): from then on no project types or
+   * sends anything. The stored stops then run concurrently, so one project's slow page never delays another's.
+   * A project whose step is still busy after `stopAckMs` is acknowledged as `stopping`; its stop completes when
+   * the step ends (it sends nothing meanwhile, and a restart finishes it from `stopRequestedAt`).
+   */
+  async emergencyStopAll(): Promise<{ stopped: string[]; stopping: string[]; failed: { id: string; error: string }[] }> {
     const stopped: string[] = [];
+    const stopping: string[] = [];
     const failed: { id: string; error: string }[] = [];
-    for (const p of await this.d.repo.listProjects()) {
-      if (TERMINAL.includes(p.status)) continue;
-      try {
-        const done = await this.stop(p.id);
-        await this.event(done, 'error', 'Emergency stop: every research loop was stopped by the owner.');
-        stopped.push(p.id);
-      } catch (e) {
-        failed.push({ id: p.id, error: toActionError(e).message });
-      }
-    }
+    const open = (await this.d.repo.listProjects()).filter((p) => !TERMINAL.includes(p.status));
+    for (const p of open) this.stops.request(p.id);
+    const pending = { done: false as const };
+    await Promise.all(
+      open.map(async (p) => {
+        const done = this.finishStop(p.id).then(async (s) => {
+          await this.event(s, 'error', 'Emergency stop: every research loop was stopped by the owner.');
+          return s;
+        });
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const late = new Promise<typeof pending>((r) => (timer = setTimeout(() => r(pending), this.t.stopAckMs)));
+        try {
+          const r = await Promise.race([done, late]);
+          if (r === pending) {
+            stopping.push(p.id);
+            done.catch((e: unknown) => log.warn('emergency stop completed with an error', { project: p.id, error: redactConversationUrls(toActionError(e).message) }));
+          } else stopped.push(p.id);
+        } catch (e) {
+          // Already finished meanwhile (completed or failed): nothing more could be sent by it anyway.
+          failed.push({ id: p.id, error: toActionError(e).message });
+        } finally {
+          clearTimeout(timer);
+        }
+      }),
+    );
     await this.d.admission?.clear();
-    return { stopped, failed };
+    return { stopped, stopping, failed };
   }
 
   /* ================================ driving ================================ */
@@ -905,6 +955,12 @@ export class ResearchLoopEngine {
     await this.d.admission?.sync(projects, this.now());
     await Promise.all(
       projects.map(async (p) => {
+        // A stop requested before a restart (#265) is finished first; the loop takes no other step.
+        if (p.stopRequestedAt !== undefined && !TERMINAL.includes(p.status)) {
+          this.stops.request(p.id);
+          await this.finishStop(p.id).catch((e: unknown) => log.warn('finishing a requested stop failed', { project: p.id, error: redactConversationUrls(toActionError(e).message) }));
+          return;
+        }
         // A coordinator rollover (#31) is followed whatever the loop's status: the owner may have paused it.
         if (p.orchestration?.rollover && !p.orchestration.rollover.settled) {
           await this.locked(p.id, async () => this.fenced(p.id, async () => this.stepRollover(await this.project(p.id), false))).catch((e: unknown) => log.warn('rollover step failed', { project: p.id, error: redactConversationUrls(toActionError(e).message) }));
@@ -932,7 +988,7 @@ export class ResearchLoopEngine {
   }
 
   private async step(p: LoopProject): Promise<LoopProject> {
-    if (p.status !== 'running') return p;
+    if (p.status !== 'running' || this.stopping(p)) return p;
     return (await this.fenced(
       p.id,
       // Read again once the step lease is held: another worker may have stepped the project meanwhile.
@@ -945,7 +1001,7 @@ export class ResearchLoopEngine {
   }
 
   private async stepHeld(p: LoopProject): Promise<LoopProject> {
-    if (p.status !== 'running') return p;
+    if (p.status !== 'running' || this.stopping(p)) return p;
     // Project admission (item 62): a queued loop takes no research step until a slot frees.
     if (this.d.admission && !(await this.d.admission.mayStep(p, this.now()))) {
       this.d.schedule?.(this.t.pollIntervalMs);
@@ -973,15 +1029,43 @@ export class ResearchLoopEngine {
       }
     } catch (e) {
       const err = toActionError(e);
+      // The owner stopped the loop mid-step (#265): the stop itself records the outcome; nothing is blocked.
+      if (isStopRequested(e)) log.info('loop step ended by a stop', { project: p.id });
       // Another worker changed shared state first (#174 D1, D3): stepped again later, nothing is blocked.
-      if (transientStepError(e, this.durability)) log.info('loop step deferred', { project: p.id, error: redactConversationUrls(err.message) });
+      else if (transientStepError(e, this.durability)) log.info('loop step deferred', { project: p.id, error: redactConversationUrls(err.message) });
       else {
         log.warn('loop step error', { project: p.id, error: redactConversationUrls(err.message) });
         await this.block(p, `Unexpected problem: ${err.message}`);
       }
     }
-    if (p.status === 'running') this.d.schedule?.(this.t.pollIntervalMs);
+    if (p.status === 'running' && !this.stopping(p)) this.d.schedule?.(this.t.pollIntervalMs);
     return p;
+  }
+
+  /* ---------------------------- stop checkpoints (#265) ---------------------------- */
+
+  /** Whether the owner's stop was requested for this loop, here or (stored) by another worker or before a restart. */
+  private stopping(p: Pick<LoopProject, 'id' | 'stopRequestedAt'>): boolean {
+    return this.stops.requested(p.id) || p.stopRequestedAt !== undefined;
+  }
+
+  /**
+   * The checkpoint right before an external side effect (typing, Send, a confirmation answer, a handoff):
+   * throws StopRequestedError when the stop was requested in this worker, or is stored (another worker,
+   * or a restart) on the project record, read fresh.
+   */
+  private async checkpoint(id: string): Promise<void> {
+    this.stops.checkpoint(id);
+    const stored = await this.d.repo.getProject(id);
+    if (stored && (stored.stopRequestedAt !== undefined || stored.status === 'stopped')) {
+      this.stops.request(id);
+      throw new StopRequestedError(false);
+    }
+  }
+
+  /** The browser driver for one loop's steps: stopped with the loop (see ./stopSignals.ts). */
+  private chatOf(id: string): ChatDriver {
+    return stoppableChat(this.d.chat, this.stops.signal(id));
   }
 
   /* ---------------------------- initialisation ---------------------------- */
@@ -1149,9 +1233,10 @@ export class ResearchLoopEngine {
     quotaUsable = false,
   ): Promise<{ problem?: string; inspection?: ChatInspection; tabId?: number }> {
     try {
-      const tabId = await this.d.chat.open(url, tab.get());
+      const chat = this.chatOf(p.id);
+      const tabId = await chat.open(url, tab.get());
       tab.set(tabId);
-      const ins = await this.d.chat.inspect(tabId, SESSION_PLATFORM[key]);
+      const ins = await chat.inspect(tabId, SESSION_PLATFORM[key]);
       if (!sameConversation(ins.url, url)) {
         const a = pageAttention(ins, url, SESSION_LABEL[key]);
         return { problem: a && a.kind !== 'wrong_conversation' ? a.message : `The tab shows ${ins.url}, not the configured conversation.` };
@@ -1160,6 +1245,8 @@ export class ResearchLoopEngine {
       if (!ins.composer.found) return { problem: 'The message box was not found (is the page fully loaded and signed in?).' };
       return { inspection: ins, tabId };
     } catch (e) {
+      // A stop is not a session problem (#265): it ends the step, and the stop records the outcome.
+      if (isStopRequested(e)) throw e;
       return { problem: describeBrowserError(e) };
     }
   }
@@ -1518,19 +1605,99 @@ export class ResearchLoopEngine {
     // One file proves one assignment in one project (#43): other projects' documents never count here.
     const others = await Promise.all((await this.d.repo.listProjects()).filter((o) => o.id !== p.id).map((o) => this.d.repo.detail(o.id, 0)));
     const claimed = claimedFiles([detail, ...others.filter((x): x is LoopProjectDetail => !!x)]);
+    const isOpen = (a: LoopAssignment) => !a.artifact && (a.status === 'waiting_for_publication' || a.status === 'publication_reported');
+    const isDue = (a: LoopAssignment) => force || !a.verification.nextAt || a.verification.nextAt <= this.now();
+    // Linked loops (#174, #244): one verification pass (folder metadata read once), and the Drive changes feed as a
+    // HINT of which assignments to check. The hint never verifies and never marks anything missing: an assignment it
+    // does not name is not checked on this pass, which is not counted as a check (no attempt, no publication timeout).
+    // The owner's "check now" (force) checks every open assignment and does not consume the feed.
+    const hook = p.orchestration ? this.d.verification : undefined;
+    let pass: VerificationPass | undefined;
+    let plan: ChangeCheckPlan | undefined;
+    if (hook && detail.assignments.some((a) => a.v2 && isOpen(a) && isDue(a))) {
+      const rp = await this.pool(p);
+      pass = hook.beginPass?.(rp.id);
+      if (!force && hook.planCheck) {
+        try {
+          plan = await hook.planCheck(rp.id, detail.assignments.filter((a) => a.v2 && isOpen(a)).map((a) => ({ assignmentId: a.v2!.assignmentId, researcherId: a.v2!.agentId })));
+        } catch {
+          plan = undefined; // no plan: a full check, as before
+        }
+      }
+    }
+    const named = plan?.mode === 'hint' ? new Set(plan.assignmentIds) : undefined;
+    const counts = { checked: 0, skipped: 0 };
+    let finished = false;
+    try {
+      // False: the pass stopped early (Drive unreachable or not authorised) and the loop is blocked.
+      finished = await this.verifyAssignments(p, detail, claimed, { isOpen, isDue, named, counts });
+    } finally {
+      const folderReads = pass?.stats?.();
+      pass?.end();
+      if (pass && p.orchestration) {
+        p.orchestration.driveCheck = {
+          at: this.now(),
+          mode: plan?.mode ?? 'full',
+          ...((plan?.reason ?? (force ? 'forced' : plan ? undefined : 'not_planned')) && { reason: plan?.reason ?? (force ? 'forced' : 'not_planned') }),
+          checked: counts.checked,
+          skipped: counts.skipped,
+          changesRead: plan?.changesRead ?? 0,
+          changesMatched: plan?.changesMatched ?? 0,
+          ...(folderReads && { folderReads }),
+        };
+      }
+    }
+    // The next token is kept only once every planned check ran (a pass that stopped early reads the same changes again).
+    if (finished && plan) await plan.commit().catch(() => false);
+    if (pass) await this.save(p);
+  }
+
+  /** The delivery checks of one pass (`verifyPending`). False when it stopped early (the loop is blocked). */
+  private async verifyAssignments(p: LoopProject, detail: LoopProjectDetail, claimed: string[], o: { isOpen: (a: LoopAssignment) => boolean; isDue: (a: LoopAssignment) => boolean; named: Set<string> | undefined; counts: { checked: number; skipped: number } }): Promise<boolean> {
     for (const a of detail.assignments) {
-      if (a.artifact || (a.status !== 'waiting_for_publication' && a.status !== 'publication_reported')) continue;
-      if (!force && a.verification.nextAt && a.verification.nextAt > this.now()) continue;
+      if (!o.isOpen(a)) continue;
+      const hinted = !!o.named && !!a.v2 && o.named.has(a.v2.assignmentId);
+      // A change the feed reported is checked now, whatever the backoff.
+      if (!o.isDue(a) && !hinted) continue;
+      if (o.named && a.v2 && !hinted) {
+        // Not named by the hint: not checked now, and not counted as a check (no attempt; the timeout is only decided
+        // by a check that looked). A full check (at the latest every 5th) looks at it again.
+        o.counts.skipped++;
+        a.verification.nextAt = this.now() + Math.min(this.t.verifyMaxIntervalMs, this.t.verifyIntervalMs * 2 ** Math.min(6, Math.max(0, a.verification.attempts - 1)));
+        await this.d.repo.putAssignment(a);
+        continue;
+      }
+      if (a.v2) o.counts.checked++;
       const turn = detail.turns.find((t) => t.id === a.turnIds[0]);
       const notBefore = a.submittedAt ?? turn?.submittedAt ?? a.createdAt;
-      const res: VerifyResult & { receipt?: PoolReceipt } = a.v2 ? await this.checkReceipt(p, a, detail, notBefore, claimed) : await this.d.verifier.verify({ assignment: a, ...(a.report && { report: a.report }), notBefore, settings: p.config.verification, claimed });
+      const res: HubDeliveryResult = a.v2 ? await this.checkReceipt(p, a, detail, notBefore, claimed) : await this.d.verifier.verify({ assignment: a, ...(a.report && { report: a.report }), notBefore, settings: p.config.verification, claimed });
+      if (res.status === 'busy') {
+        // Nothing was checked (the hub's queue is full): a transient wait like a failed read ('retry'), never "not found".
+        // The publication timeout does not run on it: the time spent waiting is added back to the check's start.
+        const waitedFrom = a.verification.lastAt ?? this.now();
+        if (a.verification.startedAt !== undefined) a.verification.startedAt += Math.max(0, this.now() - waitedFrom);
+        a.verification.lastAt = this.now();
+        a.verification.lastMessage = res.message;
+        a.verification.nextAt = this.now() + this.t.verifyMaxIntervalMs;
+        await this.d.repo.putAssignment(a);
+        continue;
+      }
       a.verification.attempts += 1;
       a.verification.lastAt = this.now();
       const who = `${SESSION_LABEL[a.agent]} (${a.researchId})`;
       // M03: duplicates, package parts and misplaced files hold the assignment for the owner.
       const prevHold = a.deliveryHold;
       delete a.deliveryHold;
-      const hold = await this.deliveryHoldFor(a, res, detail, notBefore, claimed, a.v2 ? `${a.v2.agentId} (${a.v2.assignmentId})` : who);
+      let hold: Awaited<ReturnType<typeof this.deliveryHoldFor>>;
+      try {
+        hold = await this.deliveryHoldFor(a, res, detail, notBefore, claimed, a.v2 ? `${a.v2.agentId} (${a.v2.assignmentId})` : who);
+      } catch (e) {
+        // A failed M03 check (package parts, pointer) never leaves the hub's receipt behind as evidence.
+        await this.dropReceipt(p, a, res.status === 'verified' ? res.receipt : undefined);
+        throw e;
+      }
+      // Linked loops: a receipt the hub recorded but the loop does not accept (held, retried, not verified) leaves the ledger and the assignment.
+      if (hold || res.status !== 'verified') await this.dropReceipt(p, a, res.status === 'verified' ? res.receipt : undefined);
       if (hold === 'retry') {
         a.verification.nextAt = this.now() + this.t.verifyMaxIntervalMs;
         await this.d.repo.putAssignment(a);
@@ -1563,7 +1730,7 @@ export class ResearchLoopEngine {
         await this.d.repo.putAssignment(a);
         // F: Drive itself is unreachable or not authorised: stop advancing and ask the user.
         await this.block(p, `Google Drive: ${res.message}`);
-        return;
+        return false;
       }
       const startedAt = a.verification.startedAt ?? this.now();
       const backoff = Math.min(this.t.verifyMaxIntervalMs, this.t.verifyIntervalMs * 2 ** Math.min(6, a.verification.attempts - 1));
@@ -1583,6 +1750,7 @@ export class ResearchLoopEngine {
         await this.event(p, res.status === 'rejected' ? 'warning' : 'info', `${who}: ${res.message} Checking again in ${Math.round(backoff / 1000)} s.`, { session: a.agent, assignmentId: a.id });
       }
     }
+    return true;
   }
 
   /**
@@ -1592,7 +1760,9 @@ export class ResearchLoopEngine {
    * success); a rejected pointer to a file outside the authorized folder is a
    * reconciliation hold (never accepted in place, never moved).
    */
-  private async deliveryHoldFor(a: LoopAssignment, res: VerifyResult & { receipt?: PoolReceipt }, detail: LoopProjectDetail, notBefore: number, claimed: string[], who: string): Promise<DeliveryHold | 'retry' | undefined> {
+  private async deliveryHoldFor(a: LoopAssignment, res: Exclude<HubDeliveryResult, { status: 'busy' }>, detail: LoopProjectDetail, notBefore: number, claimed: string[], who: string): Promise<DeliveryHold | 'retry' | undefined> {
+    // Project-scoped verification (linked loops): its own reason, never a duplicate-deliverable hold.
+    if (res.scopeHold && res.status === 'ambiguous') return scopeHold(who, res.scopeHold, res.message, this.now());
     if (res.status === 'verified' && a.v2 && res.receipt && this.d.orchestration) {
       const turn = detail.turns.find((t) => t.id === a.turnIds.at(-1));
       const r = await afterVerified(this.orch().drive, {
@@ -1619,6 +1789,21 @@ export class ResearchLoopEngine {
     }
     if (res.status === 'rejected') return misplacedPointer(a.v2 ? this.orch().drive : this.recheckPort(), a, who, this.now());
     return undefined;
+  }
+
+  /**
+   * Linked loops: withdraws from the hub's ledger the receipt it recorded for
+   * a delivery the loop did not accept, and any receipt still stored on the
+   * assignment (which would otherwise be re-seeded after a restart). Local
+   * only, idempotent; no Google request. Unlinked loops have no ledger.
+   */
+  private async dropReceipt(p: LoopProject, a: LoopAssignment, recorded: PoolReceipt | undefined): Promise<void> {
+    const hook = p.orchestration ? this.d.verification : undefined;
+    await withdrawReceipt(hook, recorded);
+    if (a.v2?.receipt) {
+      await withdrawReceipt(hook, a.v2.receipt);
+      delete a.v2.receipt;
+    }
   }
 
   private async holdDelivery(p: LoopProject, a: LoopAssignment, hold: DeliveryHold): Promise<void> {
@@ -1650,6 +1835,8 @@ export class ResearchLoopEngine {
    */
   private async stepTurn(p: LoopProject, turn: ChatTurn): Promise<void> {
     const platform = SESSION_PLATFORM[turn.session];
+    // Stopped with the loop (#265): no page operation of this step is awaited past the owner's stop.
+    const chat = this.chatOf(p.id);
     const save = async () => {
       turn.updatedAt = this.now();
       await this.d.repo.putTurn(turn);
@@ -1672,14 +1859,14 @@ export class ResearchLoopEngine {
     try {
       // Pool researchers share a provider, so their tabs are kept by researcher ID.
       const known = turn.researcherId ? p.researcherTabs?.[turn.researcherId] : p.tabs[turn.session];
-      tabId = await this.d.chat.open(turn.url, known);
+      tabId = await chat.open(turn.url, known);
       if (known !== tabId) {
         if (turn.researcherId) (p.researcherTabs ??= {})[turn.researcherId] = tabId;
         else p.tabs[turn.session] = tabId;
         await this.save(p);
       }
       // Waiting for a reply: ask the page to report when it settles, so the loop is stepped at once (#174).
-      ins = await this.d.chat.inspect(tabId, platform, turn.state === 'submitted' ? { settleMs: this.t.replyQuietMs } : undefined);
+      ins = await chat.inspect(tabId, platform, turn.state === 'submitted' ? { settleMs: this.t.replyQuietMs } : undefined);
     } catch (e) {
       // The page could not be reached: nothing was typed, so the turn keeps its state unless the user must act.
       const err = toActionError(e);
@@ -1792,16 +1979,27 @@ export class ResearchLoopEngine {
         }
         return;
       }
+      // Checkpoint (#265): nothing is typed once the owner's stop was requested.
+      await this.checkpoint(p.id);
       // Write-ahead: recorded before anything is typed.
       turn.baseline = { userCount: ins.userCount, assistantCount: ins.assistantCount };
       turn.state = 'submitting';
       turn.attempts += 1;
       delete turn.error;
       await save();
+      // The owner stopped the loop before Send (#265): the text may be in the box, but nothing went out.
+      const cancelled = async () => {
+        recordAttempt(turn, 'cancelled', this.now(), 'stopped by the owner before Send');
+        turn.state = 'pending';
+        turn.error = 'Stopped by you before Send was pressed. Nothing was sent.';
+        await save();
+        await this.audit(p, turn, 'failure');
+      };
       let typed;
       try {
-        typed = await this.d.chat.insert(tabId, platform, turn.text);
+        typed = await chat.insert(tabId, platform, turn.text);
       } catch (e) {
+        if (isStopRequested(e)) return cancelled();
         typed = { verified: false, length: 0, expected: turn.text.length, error: toActionError(e).message };
       }
       if (!typed.verified) {
@@ -1822,13 +2020,21 @@ export class ResearchLoopEngine {
         await save();
         return;
       }
+      // Checkpoint (#265), the last one before Send: a stop requested while the text was typed sends nothing.
       try {
-        const sent = await this.d.chat.submit(tabId, platform, turn.text);
+        await this.checkpoint(p.id);
+      } catch (e) {
+        if (isStopRequested(e)) return cancelled();
+        throw e;
+      }
+      try {
+        const sent = await chat.submit(tabId, platform, turn.text);
         if (sent.sent === 'verified') {
           turn.state = 'submitted';
           recordAttempt(turn, 'sent', this.now());
           acknowledge(turn, 'send_verified', this.now());
         } else {
+          // A read only, so it is not stopped: it can still show that the message went out.
           const again = await this.d.chat.inspect(tabId, platform).catch(() => undefined);
           const seen = again && (turn.marker ? again.markers.includes(turn.marker) : again.userCount > turn.baseline.userCount);
           turn.state = seen ? 'submitted' : 'uncertain';
@@ -1837,6 +2043,17 @@ export class ResearchLoopEngine {
           if (!seen) turn.error = 'Send was clicked, but the conversation did not show the message. It may or may not have been sent: check the conversation before sending again.';
         }
       } catch (e) {
+        // Stopped while Send was being pressed (#265): it may or may not have gone out, so it is reconciled, never resent.
+        if (stoppedInFlight(e)) {
+          turn.state = 'uncertain';
+          recordAttempt(turn, 'unclear', this.now(), 'stopped by the owner while Send was being pressed');
+          turn.error = 'You stopped the loop while Send was being pressed. It may or may not have been sent: check the conversation before sending again.';
+          await save();
+          await this.audit(p, turn, 'failure');
+          await this.event(p, 'warning', `${SESSION_LABEL[turn.session]}: ${turn.error}`, { session: turn.session });
+          return;
+        }
+        if (isStopRequested(e)) return cancelled();
         const err = toActionError(e);
         // Refusals before the click (box changed, button disabled or missing) sent nothing.
         const beforeClick = err.code === 'INVALID_STATE' || err.code === 'TARGET_NOT_FOUND' || err.code === 'TARGET_NOT_INTERACTABLE';
@@ -1867,9 +2084,11 @@ export class ResearchLoopEngine {
       const policy = ins.confirmation ? await confirmationContext(this.d.repo, p, turn, platform) : undefined;
       const label = SESSION_LABEL[turn.session];
       const hold = replyHold(ins, { label, session: turn.session, ...(turn.researcherId && { researcherId: turn.researcherId }), ...(turn.assignmentId && { assignmentId: turn.assignmentId }), ...(policy && { confirmation: policy }) });
+      // Checkpoint (#265): no confirmation is answered once the owner's stop was requested.
+      if (hold.action === 'confirm') await this.checkpoint(p.id);
       const held =
         hold.action === 'confirm'
-          ? await answerConfirmation({ repo: this.d.repo, chat: this.d.chat, now: this.now, event: (level, m) => this.event(p, level, m, { session: turn.session, ...(turn.assignmentId && { assignmentId: turn.assignmentId }) }) }, turn, tabId, platform, label, ins.confirmation!.text, hold)
+          ? await answerConfirmation({ repo: this.d.repo, chat: this.chatOf(p.id), now: this.now, event: (level, m) => this.event(p, level, m, { session: turn.session, ...(turn.assignmentId && { assignmentId: turn.assignmentId }) }) }, turn, tabId, platform, label, ins.confirmation!.text, hold)
           : hold.action === 'hold'
             ? hold.attention
             : undefined;
@@ -2293,6 +2512,8 @@ export class ResearchLoopEngine {
   rolloverSend(id: string): Promise<RolloverView> {
     return this.locked(id, async () => {
       const { p, run, r, i } = await this.rolloverRun(id, 'handoff_prepared');
+      // Nothing is sent for a stopped loop (#265).
+      if (p.status === 'stopped' || this.stopping(p)) throw new AgentError('INVALID_STATE', 'The loop was stopped, so the handoff was not sent.');
       const url = i.newUrl!;
       const tabId = await this.d.chat.open(url, run.tabId);
       run.tabId = tabId;
@@ -2323,6 +2544,14 @@ export class ResearchLoopEngine {
       if (!typed.verified) {
         await rolloverCall(() => r.recordSubmit(i.id, 'not_sent'));
         throw new AgentError('INVALID_STATE', `The handoff could not be typed completely (${typed.length} of ${typed.expected} characters). Nothing was sent.`);
+      }
+      // Checkpoint (#265), right before Send: a stop requested while the handoff was typed sends nothing.
+      try {
+        await this.checkpoint(p.id);
+      } catch (e) {
+        if (!isStopRequested(e)) throw e;
+        await rolloverCall(() => r.recordSubmit(i.id, 'not_sent'));
+        throw new AgentError('INVALID_STATE', 'The loop was stopped before Send, so the handoff was not sent.');
       }
       try {
         const sent = await this.d.chat.submit(tabId, 'chatgpt', text);
@@ -2631,6 +2860,10 @@ export class ResearchLoopEngine {
     }
     // Drive before dispatch (#37): a document that already existed never counts as delivered.
     if (!wave.baseline) {
+      // Linked loops: the project's account binding is checked first, so nothing is read under another account.
+      const held = await this.accountHold(p, rp.id);
+      if (held === 'busy') return; // the hub's queue is full: the reply is read again on the next step
+      if (held) return this.block(p, `Google Drive: ${held} Nothing was dispatched.`);
       const b = await baselineFolder(o.drive, [rp.drive.folderId!], this.now());
       if (!b.ok) return this.block(p, `Google Drive: ${b.message} Nothing was dispatched.`);
       wave.baseline = b.baseline;
@@ -2893,23 +3126,30 @@ export class ResearchLoopEngine {
   }
 
   /** The receipt check for one pool assignment, in the verifier's result shape. */
-  private async checkReceipt(p: LoopProject, a: LoopAssignment, detail: LoopProjectDetail, dispatchedAt: number, claimed: string[]): Promise<VerifyResult & { receipt?: PoolReceipt }> {
+  private async checkReceipt(p: LoopProject, a: LoopAssignment, detail: LoopProjectDetail, dispatchedAt: number, claimed: string[]): Promise<HubDeliveryResult> {
     const rp = await this.pool(p);
     const baseline = detail.rounds.find((r) => r.id === a.roundId)?.wave?.baseline;
     if (!baseline || !rp.drive.folderId) return { status: 'error', message: 'The wave has no Drive baseline; nothing can be verified.', auth: false };
     const v2 = a.v2!;
-    const check = await verifyDelivery(this.orch().drive, {
-      projectId: rp.id,
+    const base = {
       waveId: v2.waveId,
       assignment: { assignmentId: v2.assignmentId, agentId: v2.agentId, expectedFile: a.expectedFile, driveFolderId: a.driveFolderId, evidenceIds: v2.evidenceIds },
       ...(v2.report && { report: v2.report }),
       dispatchedAt,
       baseline,
-      authorizedFolderIds: [rp.drive.folderId],
       minChars: p.config.verification.minChars,
+      now: this.now,
+    };
+    // Linked loops: the hub runs Session 02's check itself, with the same claimed files and minChars, then adds its scope holds.
+    // It is the only Drive read path for the delivery (no second direct call); it records a verified, in-scope receipt.
+    const hook = p.orchestration ? this.d.verification : undefined;
+    if (hook) return hubVerifyDelivery(hook, rp.id, { ...base, claimedFileIds: claimed });
+    const check = await verifyDelivery(this.orch().drive, {
+      ...base,
+      projectId: rp.id,
+      authorizedFolderIds: [rp.drive.folderId],
       // Files already proving other assignments, here or in another loop (#43), never count again.
       receipts: claimed.map((fileId) => ({ fileId, assignmentId: '' })),
-      now: this.now,
     });
     return asVerifyResult(check);
   }
@@ -2948,13 +3188,40 @@ export class ResearchLoopEngine {
     await this.runGate(p, round);
   }
 
+  /**
+   * Linked loops: the hub's account check for the registry project, with no
+   * Google request. A message when the project must not be read now (bound to
+   * another or an unknown account, or its scope cannot be loaded), `'busy'`
+   * while the hub's queue is full, undefined when reads may go ahead.
+   */
+  private async accountHold(p: LoopProject, registryProjectId: string): Promise<string | 'busy' | undefined> {
+    const hook = p.orchestration ? this.d.verification : undefined;
+    if (!hook) return undefined;
+    const c = await hubAccountCheck(hook, registryProjectId);
+    return c.status === 'ok' ? undefined : c.status === 'busy' ? 'busy' : c.message;
+  }
+
   /** The master register gate (#38), read-only. Open: the round is complete. Closed: "Next" waits for the owner. */
   private async runGate(p: LoopProject, round: LoopRound): Promise<void> {
-    const o = this.orch();
     const rp = await this.pool(p);
+    // Linked loops: the gate's reads share one verification pass (#174), dropped when the gate ends.
+    const pass = p.orchestration ? this.d.verification?.beginPass?.(rp.id) : undefined;
+    try {
+      await this.runGateIn(p, round, rp);
+    } finally {
+      pass?.end();
+    }
+  }
+
+  private async runGateIn(p: LoopProject, round: LoopRound, rp: Awaited<ReturnType<ResearchLoopEngine['pool']>>): Promise<void> {
+    const o = this.orch();
     const wave = round.wave!;
     const detail = (await this.d.repo.detail(p.id))!;
     const mine = detail.assignments.filter((a) => a.roundId === round.id && a.v2);
+    // Linked loops: the account binding before any read (the direct gate reads Sheets and Drive, the hub's gate Sheets).
+    const held = await this.accountHold(p, rp.id);
+    if (held === 'busy') return; // the hub's queue is full: the gate runs again on the next step
+    if (held) return this.block(p, `The master register was not checked for wave ${wave.waveId}: ${held} "${NEXT_MESSAGE}" stays blocked; resume once the bound account is connected.`);
     // The unified wave gate (#8): roster, frozen assignments, binding, staleness, folder and duplicates (file and text) across waves and projects.
     const others = await Promise.all((await this.d.repo.listProjects()).filter((x) => x.id !== p.id).map((x) => this.d.repo.detail(x.id, 0)));
     const waveCheck = evaluateWaveDeliveries({
@@ -2978,7 +3245,9 @@ export class ResearchLoopEngine {
       sheets: o.sheets,
       drivePort: o.drive,
     });
-    const g: GateResult = waveCheck.ok ? register : { open: false, problems: [...waveCheck.gaps.map((x) => ({ kind: 'unverified_receipt' as const, message: x.message, ...(x.assignmentId && { assignmentId: x.assignmentId }) })), ...register.problems], snapshot: register.snapshot };
+    const hook = this.d.verification;
+    const scoped = hook ? await hubRegisterProblems(hook, rp.id, { waveId: wave.waveId!, receipts: mine.filter((a) => a.v2!.receipt).map((a) => a.v2!.receipt!), requiredAssignmentIds: mine.filter((a) => a.v2!.required).map((a) => a.v2!.assignmentId), ...(p.orchestration!.registerSnapshot && { previousSnapshot: p.orchestration!.registerSnapshot }), requireContentVerification: true }) : [];
+    const g: GateResult = withScopeHolds(waveCheck.ok ? register : { open: false, problems: [...waveCheck.gaps.map((x) => ({ kind: 'unverified_receipt' as const, message: x.message, ...(x.assignmentId && { assignmentId: x.assignmentId }) })), ...register.problems], snapshot: register.snapshot }, scoped);
     wave.gate = { open: g.open, at: this.now(), problems: g.problems.map((x) => x.message) };
     if (!g.open) {
       await this.d.repo.putRound(round);
@@ -3161,6 +3430,8 @@ export class ResearchLoopEngine {
   }
 
   private async save(p: LoopProject): Promise<void> {
+    // A step that was running when the stop was requested keeps the stored intent (#265).
+    if (this.stops.requested(p.id)) p.stopRequestedAt ??= this.now();
     p.updatedAt = this.now();
     await this.d.repo.putProject(p);
     this.d.emit?.(p);
@@ -3177,6 +3448,10 @@ export class ResearchLoopEngine {
         save: (p) => this.save(p),
         event: (p, level, message) => this.event(p, level, message, { session: 'coordinator' }),
         reconcileTabs: async () => void (await this.d.sessionTabs?.reconcile().catch(() => undefined)),
+        stopped: () => this.checkpoint(id).then(() => false, (e: unknown) => {
+          if (isStopRequested(e)) return true;
+          throw e;
+        }),
       }),
     );
   }

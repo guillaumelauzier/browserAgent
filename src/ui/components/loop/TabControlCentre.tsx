@@ -164,7 +164,8 @@ export function TabControlCentre({ onClose }: { onClose?: () => void }) {
     run(async () => {
       if (!window.confirm('Emergency stop: stop every research loop now? Nothing new is sent; work already on the providers continues there.')) return;
       const r = await request({ type: 'loopEmergencyStop' });
-      return `Emergency stop: ${r.stopped.length} loop(s) stopped${r.failed.length ? `, ${r.failed.length} failed` : ''}.`;
+      const finishing = r.stopping?.length ?? 0;
+      return `Emergency stop: ${r.stopped.length} loop(s) stopped${finishing ? `, ${finishing} still finishing a page action (nothing more is sent)` : ''}${r.failed.length ? `, ${r.failed.length} failed` : ''}.`;
     });
 
   const filteredSelect = () => {

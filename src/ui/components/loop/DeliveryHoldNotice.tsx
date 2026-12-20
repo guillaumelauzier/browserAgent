@@ -1,7 +1,7 @@
 import type { LoopAssignment } from '../../../research/loop/types';
 import { Button } from '../primitives';
 
-const TITLE = { blocker: 'Delivery blocker reported', duplicate: 'Duplicate deliverables', incomplete: 'Incomplete research package', misplaced: 'File outside the authorized folder' } as const;
+const TITLE = { blocker: 'Delivery blocker reported', duplicate: 'Duplicate deliverables', incomplete: 'Incomplete research package', misplaced: 'File outside the authorized folder', scope: 'Held by project-scoped verification' } as const;
 
 /**
  * M03: why a delivery waits for the owner, with the exact next step and a

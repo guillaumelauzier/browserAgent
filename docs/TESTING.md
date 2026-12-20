@@ -54,7 +54,7 @@ Dependency-free Node scripts under `scripts/` run in the CI `checks` job after t
 
 | Command | Script | Fails on |
 |---|---|---|
-| `npm run check:privacy -- --dist dist` | `scripts/privacy-scan.mjs` | Secrets or private conversation/Drive URLs in tracked files or build output (#47) |
+| `npm run check:privacy -- --dist dist` | `scripts/privacy-scan.mjs` | Secrets, private conversation/Drive URLs or email addresses outside reserved example domains (`example.com`, `.test`, `.example`, `.invalid`, `.localhost`) in tracked files or build output (#47, #44; rules in [PRIVACY.md](../PRIVACY.md#automated-release-gate)) |
 | `npm run check:docs` | `scripts/check-docs.mjs` | Broken relative links or anchors (case-sensitive, GitHub slug rules), malformed Mermaid blocks, invalid `docs/schemas/*.json`, certification documents without an explicit `Status:` (#63) |
 | `npm run check:inventory` | `scripts/component-inventory.mjs --check` | A path in [docs/COMPONENT-INVENTORY.md](COMPONENT-INVENTORY.md) that no longer exists, a new component missing from it, an invalid status, empty evidence, or a gap without an issue (#2) |
 | `npm run check:sbom` | `scripts/sbom.mjs` | Installed tree differs from `package-lock.json`, unknown or strong-copyleft licenses, packages without registry source or `sha512` integrity (#52) |

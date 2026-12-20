@@ -1,5 +1,5 @@
 import type { BrowserAction, ClickAtAction, ElementTarget, InspectPart, PageAction, WaitCondition } from './actions';
-import type { ActionError, ActionResult, PageChangeSummary, PageInspection, PageSnapshot, ResolvedElement, TabInfo, Verification } from './results';
+import type { ActionError, ActionResult, ChallengeSignal, PageChangeSummary, PageInspection, PageSnapshot, ResolvedElement, TabInfo, Verification } from './results';
 import type { Settings, SettingsPatch } from './settings';
 import type { RiskLevel } from '../../security/policy/types';
 import type { ProviderConfigView, TaskRecord } from '../../agent/types';
@@ -78,6 +78,8 @@ export type UiRequest =
   | { type: 'resumeTask'; id: string }
   | { type: 'stopTask'; id: string }
   | { type: 'answerTask'; id: string; text: string }
+  /** Human verification (#157): bring the waiting task's tab to the front. */
+  | { type: 'showVerificationTab'; id: string }
   /** Delegation (M10 gate 4): the tree a task belongs to (null when it does not delegate). */
   | { type: 'delegationView'; id: string }
   /** Delegation (M10 gate 4): the user's decision on an uncertain delegation command of the task's tree. */
@@ -319,6 +321,7 @@ export interface UiResponseMap extends MemoryResponseMap {
   resumeTask: TaskRecord;
   stopTask: TaskRecord;
   answerTask: TaskRecord;
+  showVerificationTab: null;
   delegationView: unknown;
   delegationResolveUncertain: TaskRecord;
   listTasks: TaskRecord[];
@@ -431,7 +434,8 @@ export interface UiResponseMap extends MemoryResponseMap {
   loopDriveStatus: LoopDriveStatus;
   loopDriveConnect: LoopDriveStatus;
   loopCommand: LoopCommandAck;
-  loopEmergencyStop: { stopped: string[]; failed: { id: string; error: string }[] };
+  /** `stopping` (#265): stop recorded, nothing more is sent; the stored stop completes once a busy step ends. */
+  loopEmergencyStop: { stopped: string[]; stopping: string[]; failed: { id: string; error: string }[] };
   loopCapacity: LoopCapacityView;
   loopConfirmationPolicy: LoopProject;
   loopPauseAll: { paused: string[]; failed: { id: string; error: string }[] };
@@ -639,6 +643,8 @@ export type ContentRequest =
   | { channel: 'bia'; type: 'extractText'; target?: ElementTarget; maxLength?: number }
   | { channel: 'bia'; type: 'inspect'; include: InspectPart[]; maxLinks: number; maxTextLength: number; mainOnly?: boolean }
   | { channel: 'bia'; type: 'waitFor'; condition: WaitCondition; timeoutMs: number }
+  /** Human-verification challenge check (#157): read-only; null when the page shows none. */
+  | { channel: 'bia'; type: 'challengeCheck' }
   /** `settleMs` (#174): also report once (`CHAT_SETTLED_MESSAGE`) when no reply is being written and the page has been quiet that long. */
   | { channel: 'bia'; type: 'chatInspect'; platform: ChatPlatformId; settleMs?: number }
   | { channel: 'bia'; type: 'chatInsert'; platform: ChatPlatformId; text: string }
@@ -796,6 +802,7 @@ export interface ContentResponseMap {
   extractText: { text: string; truncated: boolean };
   inspect: PageInspection;
   waitFor: { satisfied: true; elapsedMs: number };
+  challengeCheck: ChallengeSignal | null;
   chatInspect: ChatInspection;
   chatInsert: ChatInsertResult;
   chatSubmit: ChatSubmitResult;

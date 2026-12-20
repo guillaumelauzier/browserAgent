@@ -190,7 +190,15 @@ How to lower a budget:
 - A PR that reduces a count must lower that ceiling in the same PR. The bench prints `budget slack <scenario> <metric>: <actual> < ceiling <n>` for each count that is now below its ceiling.
 - The PR body must show before and after counts: `BENCH_OUT=before.json npm run bench:google` on the base, `BENCH_OUT=after.json npm run bench:google` on the branch, then `npm run perf:compare -- before.json after.json`. Both files are labelled `synthetic, …`. `perf:compare` refuses to compare them with a live file.
 - Raising a ceiling needs a stated reason in the PR, for example a new verification read that the owner asked for. Never raise a ceiling to make a regression pass.
+
+### Inference and routing benches in CI
+
+The `checks` job also runs `npm run bench:inference` and `npm run bench:routing` after `bench:google` (owner decision, 2026-12-20). Before this, they ran only locally, and three times two PRs that were each green broke them on `main` once both had merged. Both use a mock model and modelled latency, with no network (`BENCH_LIVE` unset; the live mode refuses to run on CI). They assert model-call counts, prompt and reasoning tokens, prefix-reuse share, resends and modelled latency, all deterministic for a given tree; no wall-clock time is asserted. On a container they take about 3.5 s and 1.4 s. A PR that changes one of these numbers on purpose updates the assertion and states why, as for the Google budgets.
 - A count may only go down when verification stays independent. The file being verified is always read fresh, a "missing" verdict needs a real listing, and CRM readback still covers every written row.
+
+## Form interactions (bench:forms)
+
+`npm run bench:forms` ([`tests/perf/form-interactions.perf.test.ts`](../tests/perf/form-interactions.perf.test.ts), #239, #174) runs type (text, email, number, textarea), select, check, uncheck, radio, switch, an idempotent repeat and a multi-field form through the real orchestrator and BrowserController with plan approval, on the synthetic page `tests/fixtures/forms/form-interactions.html` in jsdom. It asserts, per run: completed, 0 model calls, no submit, under 2 000 ms after approval, and prints `BENCH forms …` lines with median and p95. The real-extension timing is in [`tests/e2e/form-interactions.spec.ts`](../tests/e2e/form-interactions.spec.ts). **Synthetic** (Linux container, jsdom or headless Chromium), not live; results and the owner's live table are in [form interactions](FORM-INTERACTIONS.md#measured-performance-synthetic).
 
 ## Gaps (proposed work)
 

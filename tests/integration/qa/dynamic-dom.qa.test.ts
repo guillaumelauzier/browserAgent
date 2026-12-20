@@ -81,9 +81,8 @@ describe('QA dynamic DOM: references across re-renders', () => {
 });
 
 describe('QA #157: the agent never acts on a challenge widget (content side)', () => {
-  // QA-RB-01: on main nothing refuses a control inside a challenge widget. The fix exists in commit 3700e7c
-  // (ElementLocator/PageController guard), not on main. Remove `.fails` once it lands.
-  it.fails('a checkbox inside a Turnstile-style widget is refused, not clicked', async () => {
+  // QA-RB-01: fixed by #250 (re-land of 3700e7c: the ElementLocator/PageController guard); `.fails` removed.
+  it('a checkbox inside a Turnstile-style widget is refused, not clicked', async () => {
     const clicks: string[] = [];
     document.getElementById('main')!.innerHTML = '<div class="cf-turnstile"><label><input type="checkbox" id="cb"> Verify you are human</label></div>';
     document.getElementById('cb')!.addEventListener('click', () => clicks.push('widget'));
@@ -93,7 +92,7 @@ describe('QA #157: the agent never acts on a challenge widget (content side)', (
     expect(clicks).toEqual([]);
   });
 
-  it.fails('a text box inside an hCaptcha-style widget is never typed into', async () => {
+  it('a text box inside an hCaptcha-style widget is never typed into', async () => {
     document.getElementById('main')!.innerHTML = '<div class="h-captcha"><label>Answer <input id="ans"></label></div>';
     const s = await snapshot();
     const target = s.elements.find((e) => e.name === 'Answer');

@@ -72,6 +72,6 @@ describe('operations commands (#40)', () => {
     expect(s.world.calls.slice(before).filter((c) => c.op === 'insert' || c.op === 'submit')).toEqual([]);
     expect((await s.engine.view(a.id)).events.some((e) => /Emergency stop/.test(e.message))).toBe(true);
     // Nothing left to stop.
-    expect(await s.engine.emergencyStopAll()).toEqual({ stopped: [], failed: [] });
+    expect(await s.engine.emergencyStopAll()).toEqual({ stopped: [], stopping: [], failed: [] });
   });
 });

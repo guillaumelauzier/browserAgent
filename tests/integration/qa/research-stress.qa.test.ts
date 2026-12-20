@@ -201,9 +201,10 @@ describe('QA: emergency stop during active research', () => {
     expect(sched.running).toEqual([]);
   }, 60_000);
 
-  // QA-BUG-STOP-2 (open): emergencyStopAll stops projects one by one through each project's lock, so a step waiting on a
-  // slow page (bounded in production by the 10-45 s content and load timeouts) delays the stop of every later project.
-  it.fails('a step stuck on a hung page does not prevent the emergency stop of the other projects', async () => {
+  // QA-BUG-STOP-2 (fixed, #265): emergencyStopAll stopped projects one by one through each project's lock, so a step waiting
+  // on a slow page delayed the stop of every later project. The stop intents are now recorded first, the stops run
+  // concurrently, and in-flight page operations are no longer awaited once the stop is requested.
+  it('a step stuck on a hung page does not prevent the emergency stop of the other projects', async () => {
     const ps = await projects(4);
     await startAll(ps);
     const a = ps[0]!;
@@ -235,8 +236,9 @@ describe('QA: emergency stop during active research', () => {
 });
 
 describe('QA: emergency stop racing an in-flight send', () => {
-  // QA-BUG-STOP-1 (open): stop() waits for the in-flight step, which goes on to submit the prompt it was typing.
-  it.fails('a prompt being typed when the owner presses emergency stop is not submitted afterwards', async () => {
+  // QA-BUG-STOP-1 (fixed, #265): stop() waited for the in-flight step, which went on to submit the prompt it was typing.
+  // The stop is now recorded outside the lock and checked right before Send (and before typing).
+  it('a prompt being typed when the owner presses emergency stop is not submitted afterwards', async () => {
     const ps = await projects(1);
     const s = ps[0]!;
     const world = s.world as unknown as { insert: (tabId: number, p: string, text: string) => Promise<unknown> };

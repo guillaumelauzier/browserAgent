@@ -1,5 +1,5 @@
 import type { BrowserAction, ClickAtAction, InspectPageAction } from '../../shared/types/actions';
-import { AgentError, type ActionResult, type PageInspection, type PageSnapshot, type ResolvedElement, type TabInfo } from '../../shared/types/results';
+import { AgentError, type ActionResult, type ChallengeSignal, type PageInspection, type PageSnapshot, type ResolvedElement, type TabInfo } from '../../shared/types/results';
 import type { DomainPolicySettings, Settings } from '../../shared/types/settings';
 import type { DomainProfile } from '../../security/policy/types';
 import { hostsNamedIn, webHost, withKnownHost, type NavigationScope } from '../../security/policy/navigationScope';
@@ -7,7 +7,7 @@ import { createLogger } from '../../shared/logging/logger';
 import { newId } from '../../shared/util/id';
 import { summarize as summarizeAction } from '../../browser/BrowserController';
 import { ActionSelector, freshViewAfter } from '../selector/ActionSelector';
-import { RecoverySupervisor, providerEscalation, type ElementLookup } from '../recovery/RecoverySupervisor';
+import { RecoverySupervisor, providerEscalation, type ElementLookup, type UncertainAction } from '../recovery/RecoverySupervisor';
 import { detectLocalProvider } from '../providers/localProviders';
 import { isReasoningBudget } from '../providers/requestPolicy';
 import { routeRecordFields, type RouteChoice } from '../providers/routing';
@@ -44,10 +44,11 @@ import { checkAllowedDomains, checkRunBudget, checkTabAccess, checkWorkflowLimit
 import { recordAction } from './actionRecord';
 import { DelegationStorageError, classifyHelperError, reportedFailure, type DelegationService } from '../multi/DelegationService';
 import { DelegationRuntime } from './delegationRuntime';
-import type { FailureClassification } from '../recovery/failureTaxonomy';
-import { clickLabel, compileInstruction, compileSentence, compileStep, instructionPrimitives, constraintsOf, describePrimitive, describeState, fieldLabel, protectedLabel, resolveControl, resolveDropdown, resolveField, resolveProtected, resolveSection, resolveToggle, sentences, stateOf, targetLabel, valueMatches, valueRefusal, type DomCheck, type Primitive } from '../deterministic/primitives';
+import { recoveryTierOf, type FailureClassification } from '../recovery/failureTaxonomy';
+import { clickLabel, compileInstruction, compileSentence, compileStep, instructionPrimitives, constraintsOf, describePrimitive, describeState, fieldLabel, protectedLabel, resolveControl, resolveDropdown, resolveField, resolveProtected, resolveSection, resolveToggle, sanitizedValue, sentences, stateOf, targetLabel, valueMatches, valueRefusal, type DomCheck, type Primitive } from '../deterministic/primitives';
 import { countControls, describePostcondition, isCompletionStep, isVerifyOnlyStep, matchingControls, parseClickIntent, parsePostcondition, postconditionHolds, type Postcondition } from './clickVerify';
 import { asksAboutElementRef, isWhatNextQuestion, metadataReadOf, navigationCompletesStep, navigationStepRefusal, navigationTarget, sameDestination } from './planAdvance';
+import { CHALLENGE_LABEL } from '../../shared/util/challengeHosts';
 import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PagePart, type PlanStep, type SafetyEvent, type TaskMetrics, type CompletionRequest, type CompletionResponse, type InferenceProgress, type ModelCallRecord, type RequestPhase, type TimeoutDetails, type TaskRecord, type TaskSpec, type TaskStage, type WorkflowTaskLimits } from '../types';
 
 const log = createLogger('orchestrator');
@@ -83,6 +84,14 @@ export interface OrchestratorDeps {
   locateText?: (tabId: number | undefined, text: string, signal: AbortSignal) => Promise<OcrLocation>;
   /** Called with each screenshot actually shown to the model, so the panel can show it (kept in memory only). */
   onLook?: (taskId: string, look: PageLook) => void;
+  /**
+   * Human-verification challenge on a tab (#157): the signal, or null when the
+   * page shows none. Throws when the page cannot tell (loading, not answering).
+   * Read-only. Absent: only snapshots report challenges.
+   */
+  checkChallenge?: (tabId: number | undefined) => Promise<ChallengeSignal | null>;
+  /** A task starts ('required') or stops ('cleared') waiting for human verification: focus, notification and badge (#157). */
+  onVerification?: (task: TaskRecord, event: 'required' | 'cleared') => void;
   /** Other work holding the browser (a workflow run, M5), as a message; undefined when free. */
   browserBusy?: () => string | undefined;
   sleep?: (ms: number) => Promise<void>;
@@ -145,6 +154,19 @@ class Interrupt extends Error {
 class HelperFailure extends Error {
   constructor(readonly classification: FailureClassification) {
     super(`${classification.message} (${classification.class})`);
+  }
+}
+
+/** A site that asks for verification again within this time after one was completed is not resumed automatically (#157). */
+export const VERIFICATION_REPEAT_WINDOW_MS = 10 * 60_000;
+
+function originOf(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.origin : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -439,22 +461,47 @@ export class ExecutionOrchestrator {
     return task;
   }
 
+  /**
+   * Exactly-once after a restart (#239): a non-idempotent action that was in flight when the worker died may have
+   * happened. The deterministic engine does not run that step again on its own (it would repeat the action: its own
+   * counters were not updated), and the action is recorded as uncertain, so the model path refuses to repeat the same
+   * effect and asks the owner (RecoverySupervisor.vet).
+   */
+  private markInterrupted(task: TaskRecord, f: NonNullable<TaskRecord['inFlight']>): void {
+    const u: UncertainAction = { stepKey: f.stepKey, action: f.action, summary: f.summary, code: 'INTERRUPTED', at: this.now() };
+    const t = (f.action as { target?: { role?: string; name?: string } }).target;
+    if (t?.role && t.name) u.target = { role: t.role, name: t.name };
+    (task.recovery ??= { replans: 0 }).uncertain = u;
+    ((task.interaction ??= {}).handedOff ??= {})[f.stepKey] = 'INTERRUPTED';
+  }
+
   /** Answer a question, or confirm continuing after an uncertain interruption ("continue"). */
   async answer(id: string, text: string): Promise<TaskRecord> {
     const task = await this.load(id);
     const pending = task.pending;
     if (task.status !== 'awaiting_user' || !pending || pending.kind === 'plan_approval') throw new AgentError('INVALID_STATE', 'This task is not waiting for an answer.');
+    // Human verification (#157): "continue" is never taken on trust; the page is checked first.
+    if (pending.kind === 'verification') return this.checkVerification(id, { manual: true });
     const answer = text.trim().slice(0, 4_000);
     if (!answer) throw new AgentError('INVALID_ACTION', 'Answer is empty.');
     if (pending.kind === 'question' && pending.uncertainSeq !== undefined) return this.delegation.answerUncertain(task, pending.uncertainSeq, answer);
     await this.delegation.delegationResume(task);
+    let interrupted: TaskRecord['inFlight'];
     if (pending.kind === 'uncertain_resume') {
-      if (task.inFlight) this.addLog(task, 'user', `Confirmed: continue after "${task.inFlight.summary}" (outcome unknown). ${answer}`);
+      const f = task.inFlight;
+      if (f) this.addLog(task, 'user', `Confirmed: continue after "${f.summary}" (outcome unknown). ${answer}`);
       this.addLog(task, 'info', 'The outcome of the interrupted action is unknown. Check the page before repeating anything.', task.currentStepKey);
+      if (f && !f.idempotent) interrupted = f;
       delete task.inFlight;
     } else {
       this.addLog(task, 'user', `Q: ${pending.question}\nA: ${answer}`, pending.stepKey ?? task.currentStepKey);
-      if (pending.listFor) {
+      const asked = task.interaction?.askedValue;
+      if (asked && !pending.listFor && !pending.stepKey) {
+        // #239: the owner's reply is the value for the field that could not hold the one asked for; the step runs
+        // again with it (and is checked again), and later checks of that value expect the corrected one.
+        ((task.interaction ??= {}).corrected ??= {})[asked.stepKey] = { from: asked.from, to: answer };
+        delete task.interaction.askedValue;
+      } else if (pending.listFor) {
         if (/^\s*skip\s*$/i.test(answer)) task.completed.push(pending.listFor.loopKey);
         else task.variables[pending.listFor.variable] = answer.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
       } else if (pending.stepKey) {
@@ -466,6 +513,8 @@ export class ExecutionOrchestrator {
     }
     // The user has decided: an action with an unknown outcome may be repeated if they said so, and the replan count restarts.
     if (task.recovery) task.recovery = { replans: 0 };
+    // ...except an action interrupted by a restart: "continue" is not "repeat it" (#239).
+    if (interrupted) this.markInterrupted(task, interrupted);
     delete task.pending;
     delete task.error;
     task.status = 'running';
@@ -487,15 +536,82 @@ export class ExecutionOrchestrator {
     }
     const task = await this.load(id);
     if (TERMINAL_STATUSES.includes(task.status)) return task;
+    const verifying = task.pending?.kind === 'verification';
+    if (verifying) this.endVerification(task, 'stopped');
     task.status = 'stopped';
     delete task.pending;
     this.addLog(task, 'info', 'Stopped by user.');
     await this.save(task);
+    if (verifying) this.d.onVerification?.(task, 'cleared');
     if (task.delegation) {
       await this.delegation.afterDelegatedRun(task);
       await this.delegation.stopHelpers(task);
     }
     return task;
+  }
+
+  /**
+   * Human verification (#157): checks the task's tab, read-only. While the
+   * challenge shows, the task keeps waiting. Once it is gone the task continues
+   * from its checkpoint, by itself (autoResume, not right after an earlier
+   * verification on the same site) or when the owner asks (`manual`).
+   */
+  async checkVerification(id: string, opts: { manual?: boolean } = {}): Promise<TaskRecord> {
+    const task = await this.load(id);
+    const p = task.pending;
+    if (task.status !== 'awaiting_user' || p?.kind !== 'verification') return task;
+    const now = this.now();
+    p.checks++;
+    p.lastCheckedAt = now;
+    const tab = p.tabId !== undefined ? await this.d.getTab(p.tabId).catch(() => undefined) : undefined;
+    if (p.tabId !== undefined && !tab) {
+      p.note = 'The tab with the challenge was closed. Stop the task, or start it again on that page.';
+      await this.save(task);
+      return task;
+    }
+    let signal: ChallengeSignal | null;
+    try {
+      signal = this.d.checkChallenge ? await this.d.checkChallenge(p.tabId) : null;
+    } catch {
+      p.note = 'The page did not answer yet (it may still be loading). It is checked again shortly.';
+      await this.save(task);
+      return task;
+    }
+    if (signal?.blocking) {
+      delete p.note;
+      if (opts.manual) this.addLog(task, 'info', `The verification on ${p.origin} is still showing. Complete it in the tab; the task continues once it is gone.`);
+      await this.save(task);
+      return task;
+    }
+    const settings = await this.d.getSettings();
+    if (!opts.manual && (p.repeated || !settings.humanVerification.autoResume)) {
+      p.note = p.repeated
+        ? 'The challenge is gone. The site asked again soon after an earlier verification, so the task waits for you: press Continue when you are ready.'
+        : 'The challenge is gone. Press Continue to resume the task.';
+      await this.save(task);
+      return task;
+    }
+    if (this.handles.size && !this.handles.has(id)) {
+      p.note = 'The challenge is gone; another task is running, so this one continues when it ends.';
+      await this.save(task);
+      return task;
+    }
+    this.endVerification(task, 'passed');
+    this.addLog(task, 'info', `Verification completed on ${p.origin}. Continuing from the saved step${task.currentStepDescription ? ` ("${task.currentStepDescription}")` : ''}; the page is read again before anything else.`, task.currentStepKey);
+    // The page changed: nothing read before the challenge is reused.
+    delete task.variables.__last_read;
+    delete task.pending;
+    delete task.error;
+    task.status = 'running';
+    await this.save(task);
+    this.d.onVerification?.(task, 'cleared');
+    this.launch(id);
+    return task;
+  }
+
+  /** Ids of tasks waiting for human verification (#157), for the background's checks. */
+  async verificationTaskIds(): Promise<string[]> {
+    return (await this.d.repo.list(200)).filter((t) => t.status === 'awaiting_user' && t.pending?.kind === 'verification').map((t) => t.id);
   }
 
   async get(id: string): Promise<TaskRecord> {
@@ -878,6 +994,54 @@ export class ExecutionOrchestrator {
     this.addLog(task, 'thought', `Asking the user: ${question}`, task.currentStepKey);
     await this.save(task);
     throw new Interrupt('awaiting_user');
+  }
+
+  /** Checks the task's tab for a human-verification challenge (#157) and waits for the owner if one shows. */
+  private async guardChallenge(task: TaskRecord): Promise<void> {
+    if (!this.d.checkChallenge) return;
+    const signal = await this.d.checkChallenge(task.tabId).catch(() => null);
+    if (signal?.blocking) await this.holdForVerification(task, signal);
+  }
+
+  /**
+   * A human-verification challenge is showing (#157): the task waits, with its
+   * checkpoint (plan, completed steps, variables) kept, and nothing is sent to
+   * the page. BrowserAgent never solves or interacts with the challenge.
+   */
+  private async holdForVerification(task: TaskRecord, signal: ChallengeSignal, url?: string): Promise<never> {
+    const origin = originOf(url ?? task.currentUrl) ?? 'this site';
+    const label = CHALLENGE_LABEL[signal.kind];
+    if (task.delegation?.parentTaskId) {
+      // A helper never asks the owner: it ends, and its coordinator meets the challenge on its own tab.
+      throw new HelperFailure({ class: 'user_decision', tier: recoveryTierOf('user_decision'), effect: 'none', retrySafe: true, code: 'POLICY_BLOCKED', message: `Human verification required on ${origin} (${label}); a helper never interacts with it` });
+    }
+    const now = this.now();
+    // Repeat prevention: the same site asking again soon after a verification is not looped through automatically.
+    const repeated = (task.verifications ?? []).some((v) => v.origin === origin && v.outcome === 'passed' && v.endedAt !== undefined && now - v.endedAt < VERIFICATION_REPEAT_WINDOW_MS);
+    (task.verifications ??= []).push({ origin, challenge: signal.kind, at: now });
+    task.status = 'awaiting_user';
+    task.pending = { kind: 'verification', ...(task.tabId !== undefined && { tabId: task.tabId }), origin, challenge: signal.kind, detectedAt: now, checks: 0, ...(repeated && { repeated: true }) };
+    delete task.stage;
+    this.addLog(
+      task,
+      'info',
+      `Human verification required on ${origin} (${label}). The task is paused with its progress kept, and nothing is sent to the page. BrowserAgent never interacts with the challenge: complete it in the tab yourself.${repeated ? ' The site asked again soon after an earlier verification, so the task will wait for you to press Continue.' : ''}`,
+      task.currentStepKey,
+    );
+    await this.save(task);
+    this.d.onVerification?.(task, 'required');
+    throw new Interrupt('awaiting_user');
+  }
+
+  /** Records how the latest open verification ended. */
+  private endVerification(task: TaskRecord, outcome: 'passed' | 'stopped'): void {
+    const p = task.pending;
+    if (p?.kind !== 'verification') return;
+    const open = [...(task.verifications ?? [])].reverse().find((v) => v.origin === p.origin && !v.outcome);
+    if (open) {
+      open.outcome = outcome;
+      open.endedAt = this.now();
+    }
   }
 
   private async execSteps(task: TaskRecord, steps: PlanStep[], prefix: string, rt: Runtime): Promise<void> {
@@ -1652,6 +1816,12 @@ export class ExecutionOrchestrator {
       d = decideNativeRoute({ ...base, snapshot });
     }
     if (!d.ok) return fallback(d.rationale ?? NATIVE_RATIONALES.notAllowed);
+    // #239 gaps 6b and 8: a value the field cannot hold (the owner corrects it), or one the browser stores changed
+    // (sanitised), is the deterministic form engine's: it asks the owner, or verifies the stored form, with no model call.
+    if (d.route.kind === 'type_named' && d.element && (valueRefusal(d.element, d.route.text) || sanitizedValue(d.element, d.route.text) !== d.route.text)) {
+      this.addLog(task, 'info', 'Native route not used: the field type changes or refuses this value, so the form engine enters and checks it.');
+      return false;
+    }
     task.spec = nativeSpec(task.instruction);
     task.plan = nativePlan(d.route);
     metricsOf(task).routing = { ...NATIVE_ROUTING };
@@ -1926,15 +2096,41 @@ export class ExecutionOrchestrator {
       await fallback(`${what}: ${found.length ? `${found.length} matching controls` : 'no visible, enabled match'} on the page`);
       return undefined;
     };
-    const act = async (action: BrowserAction, note: string): Promise<ActionResult | undefined> => {
-      if (await this.preflight(task, key, action)) return undefined;
+    let lastCode: string | undefined;
+    const only = <T,>(xs: readonly T[]): T | undefined => (xs.length === 1 ? xs[0] : undefined);
+    const act = async (action: BrowserAction, note: string, elements?: readonly ResolvedElement[]): Promise<ActionResult | undefined> => {
+      lastCode = undefined;
+      if (await this.preflight(task, key, action, elements)) return undefined;
       this.addLog(task, 'thought', `${note} (no model decision).`, key);
       const result = await this.perform(task, key, action);
+      lastCode = result.error?.code;
       if (!result.success) {
         (((task.interaction ??= {}).failed ??= {})[key] ??= []).push(engineActionKey(action));
         await this.settleEngineFailure(task, key, action, result);
       }
+      // #239: the page submitted a form while a field or toggle was set (an auto-submit on change, a toggle that is a
+      // submit button). No compiled instruction authorises a submit: the owner decides, and the engine does not redo it.
+      if (result.success && (result.result as { formSubmitted?: boolean } | undefined)?.formSubmitted) {
+        ((task.interaction ??= {}).handedOff ??= {})[key] = 'IMPLICIT_SUBMIT';
+        this.addLog(task, 'error', `${summarizeAction(action)}: the page submitted a form when this changed. Nothing was asked to be submitted.`, key);
+        await this.waitForUser(task, `The page submitted a form when I made this change (${summarizeAction(action)}), which you did not ask for. Check the page, then reply to continue, or stop the task.`);
+      }
       return result.success ? result : undefined;
+    };
+    /**
+     * #239: an idempotent state-setting action (type with clear, select, check) refused as STALE_REF was not run: the
+     * control was re-rendered between resolve and dispatch. It is dispatched once more on the control found again by
+     * role and name on a fresh snapshot (exactly one match), never more.
+     */
+    const actFresh = async (action: BrowserAction, note: string, el: ResolvedElement, find: (els: readonly ResolvedElement[]) => ResolvedElement[], elements?: readonly ResolvedElement[]): Promise<{ result: ActionResult | undefined; el: ResolvedElement }> => {
+      const result = await act(action, note, elements);
+      if (result || lastCode !== 'STALE_REF') return { result, el };
+      const snap = await this.domSnapshot(task);
+      const found = snap ? find(snap.elements) : [];
+      if (found.length !== 1) return { result: undefined, el };
+      const fresh = found[0]!;
+      const again = await act({ ...action, target: { ref: fresh.ref, role: fresh.role, name: fresh.name } } as BrowserAction, `${note}, on the control found again after a re-render`, snap!.elements);
+      return { result: again, el: fresh };
     };
     switch (p.kind) {
       case 'navigate':
@@ -2043,31 +2239,42 @@ export class ExecutionOrchestrator {
         if (!snap) return fallback('The page could not be read completely');
         const el = await one(resolveField(snap.elements, p.field), fieldLabel(p.field));
         if (!el) return false;
-        const invalid = valueRefusal(el, p.value);
-        // A value the field cannot hold is the owner's to correct, not the model's to guess.
-        if (invalid) await this.waitForUser(task, `${invalid} Nothing was typed. Reply with another value, or stop the task.`);
+        // #239: a value the owner gave in place of one the field could not hold.
+        const value = task.interaction?.corrected?.[key]?.to ?? p.value;
+        const invalid = valueRefusal(el, value);
+        // A value the field cannot hold is the owner's to correct, not the model's to guess: their reply is the value.
+        if (invalid) {
+          (task.interaction ??= {}).askedValue = { stepKey: key, from: p.value };
+          await this.waitForUser(task, `${invalid} Nothing was typed. Reply with another value, or stop the task.`);
+        }
         // Idempotent (Live Test 08): a field that already holds the value is not retyped.
-        if (valueMatches(el, p.value)) {
-          (task.interaction ??= {}).lastField = { ref: el.ref, label: fieldLabel(p.field), value: p.value };
+        if (valueMatches(el, value)) {
+          (task.interaction ??= {}).lastField = { ref: el.ref, label: fieldLabel(p.field), value: value };
           return done(`${cap(fieldLabel(p.field))} already had the value "${el.value}"; nothing changed (verified on the page).`, `${fieldLabel(p.field)} value is "${el.value}" (read from the page)`);
         }
-        const result = await act(this.bindTab(task, { type: 'type', target: { ref: el.ref, role: el.role, name: el.name }, text: p.value, clear: true, pressEnter: false }), `Typing "${p.value}" into ${fieldLabel(p.field)}`);
-        if (!result) return fallback(`Typing into ${fieldLabel(p.field)} did not run`);
-        const after = await this.readField(task, el.ref, p.field);
-        (task.interaction ??= {}).lastField = { ref: el.ref, label: fieldLabel(p.field), value: p.value };
-        if (!after || !valueMatches(after, p.value)) return fallback(`After typing, ${fieldLabel(p.field)} reads "${after?.value ?? '(unreadable)'}", not "${p.value}"`);
-        return done(`Entered "${p.value}" into ${fieldLabel(p.field)} (verified: the field's value is "${after.value}").`, `${fieldLabel(p.field)} value is "${after.value}" (read from the page)`);
+        // #239: what the field will hold (an email field drops surrounding spaces, a line drops its breaks), so the
+        // browser's own read-back compares like with like.
+        const text = sanitizedValue(el, value);
+        const typed = await actFresh(this.bindTab(task, { type: 'type', target: { ref: el.ref, role: el.role, name: el.name }, text, clear: true, pressEnter: false }), `Typing "${value}" into ${fieldLabel(p.field)}`, el, (els) => resolveField(els, p.field));
+        if (!typed.result) return fallback(`Typing into ${fieldLabel(p.field)} did not run`);
+        const after = await this.readField(task, typed.el.ref, p.field);
+        (task.interaction ??= {}).lastField = { ref: typed.el.ref, label: fieldLabel(p.field), value: value };
+        if (!after || !valueMatches(after, value)) return fallback(`After typing, ${fieldLabel(p.field)} reads "${after?.value ?? '(unreadable)'}", not "${value}"`);
+        return done(`Entered "${value}" into ${fieldLabel(p.field)} (verified: the field's value is "${after.value}").`, `${fieldLabel(p.field)} value is "${after.value}" (read from the page)`);
       }
       case 'select': {
         const snap = await this.domSnapshot(task);
         if (!snap) return fallback('The page could not be read completely');
         const el = await one(resolveDropdown(snap.elements, p.field), fieldLabel(p.field, 'dropdown'));
         if (!el) return false;
-        const result = await act(this.bindTab(task, { type: 'select', target: { ref: el.ref, role: el.role, name: el.name }, value: p.option }), `Selecting "${p.option}" in ${fieldLabel(p.field, 'dropdown')}`);
+        const chosen = await actFresh(this.bindTab(task, { type: 'select', target: { ref: el.ref, role: el.role, name: el.name }, value: p.option }), `Selecting "${p.option}" in ${fieldLabel(p.field, 'dropdown')}`, el, (els) => resolveDropdown(els, p.field));
+        const result = chosen.result;
         if (!result) return fallback(`Selecting "${p.option}" did not run`);
-        const after = (await this.domSnapshot(task))?.elements.find((e) => e.ref === el.ref);
+        const now = await this.domSnapshot(task);
+        // By ref, else (a re-rendered control) the one dropdown with this name.
+        const after = now?.elements.find((e) => e.ref === chosen.el.ref) ?? only(now ? resolveDropdown(now.elements, p.field) : []);
         const verified = result.verification.status === 'verified';
-        (task.interaction ??= {}).lastSelect = { ref: el.ref, label: fieldLabel(p.field, 'dropdown'), option: p.option, value: after?.value ?? '', verified };
+        (task.interaction ??= {}).lastSelect = { ref: after?.ref ?? chosen.el.ref, label: fieldLabel(p.field, 'dropdown'), option: p.option, value: after?.value ?? '', verified };
         if (!verified) return fallback(`The browser could not confirm that "${p.option}" is selected`);
         return done(`Selected "${p.option}" in ${fieldLabel(p.field, 'dropdown')} (verified by the browser: ${result.verification.evidence.join('; ') || 'the selection changed'}).`, `"${p.option}" selected`);
       }
@@ -2083,9 +2290,11 @@ export class ExecutionOrchestrator {
         // Idempotent (Live Test 08): the checked property is read first; a control already in the asked state is not touched.
         if (el.checked === p.checked) return done(`${cap(label)} was already ${state}; nothing changed (verified on the page).`, `${label} is ${state}`);
         if (el.checked === undefined) return fallback(`${cap(label)} has no readable checked state`);
-        const result = await act(this.bindTab(task, { type: 'check', target: { ref: el.ref, role: el.role, name: el.name }, checked: p.checked }), `Setting ${label} to ${state}`);
-        if (!result) return fallback(`Setting ${label} to ${state} did not run`);
-        const after = (await this.domSnapshot(task))?.elements.find((e) => e.ref === el.ref);
+        const set = await actFresh(this.bindTab(task, { type: 'check', target: { ref: el.ref, role: el.role, name: el.name }, checked: p.checked }), `Setting ${label} to ${state}`, el, (els) => resolveToggle(els, p.target), snap.elements);
+        if (!set.result) return fallback(`Setting ${label} to ${state} did not run`);
+        const now = await this.domSnapshot(task);
+        // By ref, else (a keyed re-render replaced the control) the one control with this role and name.
+        const after = now?.elements.find((e) => e.ref === set.el.ref) ?? only(now ? resolveToggle(now.elements, p.target, true) : []);
         if (after?.checked !== p.checked) return fallback(`After the change, ${label} reads ${after?.checked ? on : off}`);
         return done(`${p.checked ? (el.role === 'switch' ? 'Turned on' : 'Checked') : el.role === 'switch' ? 'Turned off' : 'Unchecked'} ${label} once (verified on the page: it is ${state}).`, `${label} is ${state}`);
       }
@@ -2157,7 +2366,9 @@ export class ExecutionOrchestrator {
       }
       case 'value': {
         const last = task.interaction?.lastField;
-        const expected = c.value ?? last?.value;
+        const asked = c.value ?? last?.value;
+        // #239: the value the owner gave in place of one the field could not hold.
+        const expected = asked === undefined ? undefined : (Object.values(task.interaction?.corrected ?? {}).find((v) => v.from === asked)?.to ?? asked);
         if (expected === undefined) return { status: 'unknown', detail: 'no expected value' };
         const label = c.field ? fieldLabel(c.field) : last?.label ?? 'the field';
         let el: ResolvedElement | undefined;
@@ -2192,12 +2403,31 @@ export class ExecutionOrchestrator {
         return found[0]!.expanded === c.expanded ? { status: 'met', detail: `${label} is ${want}` } : { status: 'not_met', detail: `${label} is ${found[0]!.expanded ? 'expanded' : 'collapsed'}, expected ${want}` };
       }
       case 'selected': {
+        // #239: the dropdown named by the check (else the one this task set), read on the page now: the option label it
+        // shows is compared, not the value recorded when it was set.
         const last = task.interaction?.lastSelect;
-        if (!last) return { status: 'unknown', detail: 'no selection was made by this task' };
-        if (c.option && c.option.toLowerCase() !== last.option.toLowerCase()) return { status: 'not_met', detail: `"${last.option}" was selected, expected "${c.option}"` };
-        const now = (await this.domSnapshot(task))?.elements.find((e) => e.ref === last.ref);
-        if (!now) return { status: 'unknown', detail: `${last.label} is not on the page` };
-        return last.verified && (now.value ?? '') === last.value ? { status: 'met', detail: `${last.label} shows "${last.option}"` } : { status: 'not_met', detail: `${last.label} no longer shows "${last.option}"` };
+        const want = c.option ?? last?.option;
+        if (want === undefined) return { status: 'unknown', detail: 'no selection was made by this task' };
+        const snap = await this.domSnapshot(task);
+        let el: ResolvedElement | undefined;
+        let label: string;
+        if (c.field?.name) {
+          label = fieldLabel(c.field, 'dropdown');
+          const found = snap ? resolveDropdown(snap.elements, c.field) : [];
+          if (found.length !== 1) return { status: 'unknown', detail: `${label}: ${found.length} matching dropdowns` };
+          el = found[0];
+        } else {
+          if (!last) return { status: 'unknown', detail: 'no selection was made by this task' };
+          label = last.label;
+          el = snap?.elements.find((e) => e.ref === last.ref);
+        }
+        if (!el) return { status: 'unknown', detail: `${label} is not on the page` };
+        if (el.selectedText !== undefined) {
+          return same0(el.selectedText) === same0(want) ? { status: 'met', detail: `${label} shows "${el.selectedText}"` } : { status: 'not_met', detail: `${label} shows "${el.selectedText}", expected "${want}"` };
+        }
+        // No readable label (an older content script): the browser-verified selection and its recorded value.
+        if (!last || el.ref !== last.ref || same0(want) !== same0(last.option)) return { status: 'unknown', detail: `${label}: the selected option cannot be read` };
+        return last.verified && (el.value ?? '') === last.value ? { status: 'met', detail: `${label} shows "${last.option}"` } : { status: 'not_met', detail: `${label} no longer shows "${last.option}"` };
       }
     }
   }
@@ -2286,6 +2516,8 @@ export class ExecutionOrchestrator {
         else if (p.kind === 'edit' && p.op === 'clear') checks.push({ kind: 'value', field: p.field, value: '' });
         else if (p.kind === 'check') checks.push({ kind: 'checked', target: p.target, checked: p.checked });
         else if (p.kind === 'expand') checks.push({ kind: 'expanded', target: p.target, expanded: p.expanded });
+        // #239: a selection is checked again at the end too (a later change can reset a dependent dropdown).
+        else if (p.kind === 'select') checks.push({ kind: 'selected', ...(p.field.name && { field: p.field }), option: p.option });
         else if (p.kind === 'verify' && p.check.kind !== 'value') checks.push(p.check);
       }
     }
@@ -2339,10 +2571,10 @@ export class ExecutionOrchestrator {
    * The checks every action proposed by the model goes through before dispatch (budget, read-only, tab access, domain
    * rules, delegation). A refusal is logged; a budget refusal ends the task. The approval gate stays in the browser layer.
    */
-  private async preflight(task: TaskRecord, key: string, action: BrowserAction): Promise<{ code: string; message: string } | undefined> {
+  private async preflight(task: TaskRecord, key: string, action: BrowserAction, elements?: readonly ResolvedElement[]): Promise<{ code: string; message: string } | undefined> {
     const settings = await this.d.getSettings();
     const budget = checkWorkflowLimits(task, action);
-    const refused = budget ?? readOnlyRefusal(task, action) ?? checkTabAccess(task, action, settings.agent) ?? checkAllowedDomains(task, action) ?? constraintRefusal(task, action, undefined) ?? (await this.delegation.delegationGate(task, action));
+    const refused = budget ?? readOnlyRefusal(task, action) ?? checkTabAccess(task, action, settings.agent) ?? checkAllowedDomains(task, action) ?? constraintRefusal(task, action, elements) ?? (await this.delegation.delegationGate(task, action));
     if (!refused) return undefined;
     this.addLog(task, 'action', summarizeAction(action), key);
     task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `REFUSED (${refused.code}): ${refused.message}`, outcome: { success: false, verification: 'not_applicable', errorCode: refused.code } });
@@ -2417,6 +2649,8 @@ export class ExecutionOrchestrator {
       // No step key: answering retries the read (a step-keyed question would complete the step instead).
       await this.waitForUser(task, `${refused.message} Stop the task, or answer to try again.`);
     }
+    // A challenge page is not the page to read (#157): the task waits for the owner instead.
+    if (action.type !== 'listTabs') await this.guardChallenge(task);
     const result = await this.perform(task, key, action);
     if (!result.success) {
       const code = result.error?.code;
@@ -2775,6 +3009,8 @@ export class ExecutionOrchestrator {
     if (recorded) entry.recorded = recorded;
     task.log.push(entry);
     await this.save(task);
+    // A page load or a failed action may have led to a challenge (#157): wait for the owner rather than retry.
+    if ((PAGE_LOAD_ACTIONS.has(action.type) || !result.success) && action.type !== 'listTabs') await this.guardChallenge(task);
     return result;
   }
 
@@ -2819,6 +3055,8 @@ export class ExecutionOrchestrator {
       // PERF-08: a delta is only sent within one document.
       ctx.document = { id: p.documentId, ...(p.generation !== undefined && { generation: p.generation }) };
       task.currentUrl = p.url;
+      // Before any decision (#157): a challenge on the page pauses the task; no model call, no action.
+      if (p.challenge?.blocking) await this.holdForVerification(task, p.challenge, p.url);
     } else {
       ctx.pageError = `${snap.error?.code}: ${snap.error?.message}`;
     }
@@ -3078,6 +3316,10 @@ function constraintRefusal(task: TaskRecord, action: BrowserAction, elements: re
   if ((action.type === 'type' && action.pressEnter) || (action.type === 'pressKey' && /^(?:enter|numpadenter)$/i.test(action.key))) {
     return { code: 'POLICY_BLOCKED', message: 'The owner said not to submit anything: Enter (which can submit a form) was not pressed.' };
   }
+  // #239: setting the state of an in-form <button> without a type (a toggle written as a button) clicks a submit button.
+  if (action.type === 'check' && el?.inForm && el.tag === 'button' && (el.type === undefined || el.type === 'submit')) {
+    return { code: 'POLICY_BLOCKED', message: `The owner said not to submit anything: "${el.name || 'this control'}" submits its form, so it was not changed.` };
+  }
   if (action.type === 'click') {
     const name = el?.name ?? action.target?.name ?? '';
     if ((el?.inForm && el.type === 'submit') || /\b(?:submit|send|post|save|place order|confirm|pay|sign up|register)\b/i.test(name)) {
@@ -3170,6 +3412,11 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** The role word for an "option" target ("checkbox", "radio") from the page, for the log. */
 function el0role(elements: readonly ResolvedElement[], t: import('../deterministic/primitives').ControlRef): string {
   return resolveToggle(elements, t)[0]?.role ?? 'option';
+}
+
+/** Option labels compared as the user reads them (#239). */
+function same0(s: string): string {
+  return s.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
 }
 
 /**

@@ -177,6 +177,12 @@ export interface LoopProject {
   corrections: number;
   /** Why the loop waits for the user, when it is not an assignment's own state. */
   blockedReason?: string;
+  /**
+   * When the owner's stop was requested (#265). Written with the next save
+   * after the request, even by a step that was already running, so a restart
+   * before the stop completed still finishes it and sends nothing.
+   */
+  stopRequestedAt?: number;
   /** Rounds keep going automatically after verification (the loop); off: one round per "Start". */
   autoContinue: boolean;
   /** Bounded continuous mode (#40): rounds started automatically before the loop waits for the owner. Absent: unbounded (legacy). */
@@ -244,6 +250,27 @@ export interface LoopProject {
   updatedAt: number;
 }
 
+/**
+ * How the last delivery check of a linked loop chose what to read (#244): a
+ * `full` check of every due assignment, or a `hint` from the Drive changes
+ * feed (only the assignments it named were checked; the others were not
+ * counted as a check). Counts only.
+ */
+export interface DriveCheckSummary {
+  at: number;
+  mode: 'full' | 'hint';
+  /** Why a full check (first run, every 5th check, account changed, feed error...); `forced` when the owner asked to check now. */
+  reason?: string;
+  /** Assignments checked / left for a later check. */
+  checked: number;
+  skipped: number;
+  /** Changes read from the feed and how many touched this project. */
+  changesRead: number;
+  changesMatched: number;
+  /** Folder metadata reads served from this pass's memo / sent to Google. */
+  folderReads?: { hits: number; misses: number };
+}
+
 export interface LoopOrchestrationLink {
   registryProjectId: string;
   linkedAt: number;
@@ -251,6 +278,8 @@ export interface LoopOrchestrationLink {
   briefedGeneration?: number;
   /** Register rows of the last snapshot that opened the gate (#38). */
   registerSnapshot?: RegisterRow[];
+  /** The last delivery check's plan (#244, #174): counts only, no file or folder IDs. */
+  driveCheck?: DriveCheckSummary;
   /**
    * The coordinator page reported context exhaustion (#31): a rollover is
    * proposed to the owner. Only a proposal; it never starts one. Cleared when
@@ -404,6 +433,8 @@ export interface DispatchAttempt {
   outcome:
     /** Typing failed or Send was refused before the click: nothing went out. */
     | 'not_sent'
+    /** The owner stopped the loop before Send was pressed (#265): nothing went out. */
+    | 'cancelled'
     | 'sent'
     /** Send was clicked but the page did not confirm it. */
     | 'unclear'

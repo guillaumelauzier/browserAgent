@@ -233,8 +233,9 @@ export function ControlCentre({ selectedId, onOpen }: { selectedId?: string | nu
         }
         onEmergencyStop={() =>
           void act({ type: 'loopEmergencyStop' }, EMERGENCY_CONFIRM, (r) => {
-            const x = r as { stopped: string[]; failed: unknown[] };
-            return `Emergency stop: ${x.stopped.length} loop(s) stopped${x.failed.length ? `; ${x.failed.length} could not be stopped` : ''}.`;
+            const x = r as { stopped: string[]; stopping?: string[]; failed: unknown[] };
+            const finishing = x.stopping?.length ?? 0;
+            return `Emergency stop: ${x.stopped.length} loop(s) stopped${finishing ? `; ${finishing} still finishing a page action (nothing more is sent)` : ''}${x.failed.length ? `; ${x.failed.length} could not be stopped` : ''}.`;
           })
         }
         onNotifyWithName={(p, on) => void act({ type: 'loopSetAlertPrefs', projectId: p.id, notifyWithName: on })}

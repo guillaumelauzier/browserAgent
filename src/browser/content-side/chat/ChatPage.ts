@@ -3,6 +3,7 @@ import type { ChatConfirmResult, ChatInsertResult, ChatInspection, ChatSubmitRes
 import { sleep } from '../../../shared/util/timeout';
 import { accessibleName, collapse } from '../../dom/accessibility';
 import { isDisabled, isVisible } from '../../dom/DOMInspector';
+import { detectChallenge } from '../../dom/challenge';
 import { ClickController } from '../../interaction/ClickController';
 import { TypingController, readValue } from '../../interaction/TypingController';
 import {
@@ -187,8 +188,9 @@ export class ChatPage {
    * conversation needs a rollover, #31).
    */
   private blocker(p: ChatProfile, composerFound: boolean): ChatInspection['blocker'] {
-    const captcha = { kind: 'captcha' as const, message: 'The site is showing a human-verification check (CAPTCHA). Complete it yourself, then resume.' };
-    if (this.first(CAPTCHA_SELECTORS, false) || CHALLENGE_TITLE_RE.test(this.doc.title.trim())) return captcha;
+    const captcha = { kind: 'captcha' as const, message: 'Human verification required: the site is showing a verification check (CAPTCHA). Complete it yourself; BrowserAgent never interacts with it.' };
+    // The shared detector (#157) adds Turnstile, reCAPTCHA and hCaptcha widgets and interstitial pages; invisible markers never count.
+    if (this.first(CAPTCHA_SELECTORS, false) || CHALLENGE_TITLE_RE.test(this.doc.title.trim()) || detectChallenge(this.doc)?.blocking) return captcha;
     if (!composerFound && CHALLENGE_TEXT_RE.test(collapse(this.doc.body?.textContent).slice(0, 5_000))) return captcha;
     const signedOut = { kind: 'login' as const, message: 'You are signed out of this site. Sign in, then resume.' };
     if (this.first(p.login)) return signedOut;

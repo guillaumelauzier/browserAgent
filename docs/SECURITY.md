@@ -28,7 +28,7 @@
 | `alarms` | wake the service worker once a minute to advance a research loop the user started (`chrome.alarms` in `extension/background/index.ts`) | none |
 | `offscreen` | host the bundled local OCR engine, only when the user turned on local OCR (see [Chrome Web Store readiness](CHROME-WEB-STORE.md#permission-justification)) | none |
 | `tabGroups` | name the tab group of a research project's session tabs (#66) with the project's display name, sanitized and cut to 40 characters, never a URL or private ID (`sessionGroupTitle` in `src/research/loop/SessionTabPlan.ts`). Used only when the owner turned on *Group tabs by project*; touches only groups the extension created. Owner decision 2026-12-19 | none |
-| `notifications` | owner alerts for research loops (item 72): needs you, approval waiting, rollover approval, research complete, emergency stop done. Generic text, no URLs, IDs or prompt text; the local project name only with the per-project opt-in (off by default); at most one alert per loop and kind every five minutes (`src/research/loop/ownerAlerts.ts`). Owner decision 2026-12-19 | none |
+| `notifications` | owner alerts for research loops (item 72): needs you, approval waiting, rollover approval, research complete, emergency stop done. Generic text, no URLs, IDs or prompt text; the local project name only with the per-project opt-in (off by default); at most one alert per loop and kind every five minutes (`src/research/loop/ownerAlerts.ts`). Owner decision 2026-12-19. Also the optional "Human verification required" notification (#157), site host only, off unless turned on in Settings | none |
 | `optional_host_permissions: <all_urls>` | requested at runtime from a user gesture in the panel: one origin (`https://example.com/*`) at a time, or all sites (`<all_urls>`, which screenshots need) | shown when requested |
 
 | `optional_permissions: identity` | Google sign-in; requested when the user clicks "Connect Google" | shown when requested |
@@ -83,6 +83,31 @@ optional permission (M4).
     navigation, new tabs, snapshots, text extraction and element actions are
     blocked; a page load that redirects there stops (manual-only policy, see
     below).
+  * sensitive, new site (owner decision 2026-12-20 "Ask for new sites", and
+    #46 audit PI-1): an agent `navigate` or `openTab` to a site outside the
+    task's navigation scope. The scope is the tab the task started on, every
+    page it has been on, the hosts written in the owner's instruction (so an
+    "Open https://…" the owner typed, native route included, is not asked
+    again) and in a plan the owner approved, and a workflow's allowed
+    domains. Same-site navigation is not asked: a host matches a known one
+    when it is the same, a subdomain or a parent of it, ignoring one leading
+    `www.`; a sibling subdomain (`api.example.com` after
+    `docs.example.com`) is a new site. No public-suffix list is used. An
+    address with a long query or fragment needs approval even on a known
+    site. The approval is the usual card, with the same expiry and
+    revalidation; a rejection navigates nothing and the step is not marked
+    done. Blocked domains, the allowlist, browser-internal pages and
+    manual-only sites are refused first; a refusal is never turned into a
+    prompt and does not carry the new-site reason. Applies in supervised and
+    autonomous mode (assisted mode already asks for every non-read action);
+    the owner's own actions and saved workflow steps are not asked.
+    Source: [navigationScope.ts](../src/security/policy/navigationScope.ts).
+    Tests: [security-policy-new-site](../tests/unit/security-policy-new-site.test.ts),
+    [supervised-new-site](../tests/integration/supervised-new-site.test.ts),
+    [security-audit-regressions](../tests/unit/security-audit-regressions.test.ts).
+    Limitations: only navigations by address; a click on a link, `back` and
+    `forward` load a page without this check (the domain rules still apply
+    to every later action there, and the page joins the scope).
 * **Approval**: sensitive actions wait for explicit Approve/Reject in the side
   panel (default timeout: 5 minutes → rejected). In every execution mode.
   Late answers count as timeouts, and an approved action is revalidated
