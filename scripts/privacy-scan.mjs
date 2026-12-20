@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Privacy release gate (#47, #44): scans git-tracked files (and optionally build
-// output) for secrets and private conversation/Drive URLs. Findings report the
-// file, line, rule and a redacted fingerprint; the matched value is never printed.
+// output) for secrets, private conversation/Drive URLs and email addresses.
+// Findings report the file, line, rule and a redacted fingerprint; the matched
+// value is never printed (for an email, the local part is never printed).
 //
 // Usage: node scripts/privacy-scan.mjs [--dist <dir>]... [--allowlist <file>] [--json] [--suggest] [--root <repo>]
 //   --suggest prints allowlist entries for the current findings with an empty
@@ -14,12 +15,62 @@ import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 /**
- * @typedef {{ id: string, description: string, re: RegExp }} Rule
+ * @typedef {{ id: string, description: string, re: RegExp, synthetic?: (value: string) => boolean, skip?: (line: string, start: number, end: number, value: string) => boolean, label?: (value: string) => string }} Rule
+ *   `synthetic` replaces the generic placeholder test for the rule; `skip` drops
+ *   a match by its context (not a finding of this kind); `label` replaces the
+ *   first-4-characters prefix of the fingerprint.
  * @typedef {{ path: string, line: number, rule: string, fingerprint: string }} Finding
  * @typedef {{ path: string, rule: string, fingerprint?: string, rationale: string }} AllowEntry
  */
 
 const ID = '[A-Za-z0-9_-]';
+
+/**
+ * Email addresses, RFC 5322-ish: a local part, `@`, then a dotted domain. The local part starts
+ * with a letter or digit and may hold `._%+-`; the domain needs at least one dot
+ * and an alphabetic TLD of 2-24 letters.
+ *
+ * Not matched, because there is no local part before `@` or no dotted domain
+ * after it: npm scopes (`@types/node`, `node_modules/@scope/pkg`), package
+ * versions (`pkg@1.2.3`, `lib@latest`), CSS at-rules (`@media`), decorators
+ * (`@Component`), JSDoc tags (`@param`) and `@mentions`.
+ *
+ * Matched but dropped by `isNotEmailContext` (not an email):
+ * - URL userinfo: `https://user@host.tld/`, `https://user:pw@host.tld/`;
+ * - scp-style git remotes: `git@github.com:owner/repo.git` (`:` and a path right after);
+ * - file names whose "TLD" is a file extension: `logo@2x.png`, `lib@0.1.0.txt`
+ *   (so a real address on a `.md` or `.js`-like domain is not detected).
+ *
+ * Allowed without an allowlist entry (`isReservedEmail`): domains reserved for
+ * documentation by RFC 2606 and RFC 6761: `example.com`, `example.net`,
+ * `example.org` and their subdomains, and any domain under `.example`, `.test`,
+ * `.invalid` or `.localhost`. The generic placeholder words (`synthetic`,
+ * `fake`, ...) do NOT make an email synthetic: `fake.person@` on any non-reserved domain fails.
+ */
+export const EMAIL_RE = /(?<![A-Za-z0-9._%+-])[A-Za-z0-9][A-Za-z0-9._%+-]{0,63}@(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,24}(?![A-Za-z0-9-])/g;
+
+const RESERVED_EMAIL_DOMAIN = /(?:^|\.)example\.(?:com|net|org)$|\.(?:example|test|invalid|localhost)$/i;
+const FILE_EXTENSION_TLD = /\.(?:png|jpe?g|gif|svg|webp|avif|ico|bmp|js|mjs|cjs|ts|mts|cts|tsx|jsx|json|css|scss|less|map|html?|txt|md|mdx|ya?ml|toml|lock|log|wasm|zip|t?gz|tar|pdf|woff2?|ttf|otf)$/i;
+
+/** The domain of an email match. */
+const emailDomain = (value) => value.slice(value.lastIndexOf('@') + 1).toLowerCase();
+
+/** True for an address in a domain reserved for examples (RFC 2606/6761). */
+export function isReservedEmail(value) {
+  return RESERVED_EMAIL_DOMAIN.test(emailDomain(value));
+}
+
+/** True when an email-shaped match is URL userinfo, an scp-style git remote or a file name. */
+export function isNotEmailContext(line, start, end, value) {
+  if (/[A-Za-z][A-Za-z0-9+.-]*:\/\/(?:[^\s/@]*:)?$/.test(line.slice(0, start))) return true;
+  if (/^:[A-Za-z0-9~_./-]/.test(line.slice(end))) return true;
+  return FILE_EXTENSION_TLD.test(emailDomain(value));
+}
+
+/** Fingerprint label for an email: the local part is never shown, only the domain. */
+export function emailLabel(value) {
+  return `***@${emailDomain(value)}`;
+}
 
 /** @type {Rule[]} Ordered most specific first; one finding per overlapping span. */
 export const RULES = [
@@ -44,6 +95,10 @@ export const RULES = [
   { id: 'google-oauth-client-id', description: 'Google OAuth client ID', re: /\b\d{6,}-[a-z0-9]{20,}\.apps\.googleusercontent\.com/g },
   { id: 'sheets-api-url', description: 'Google Sheets API URL naming a spreadsheet', re: new RegExp(`sheets\\.googleapis\\.com/v\\d+/spreadsheets/${ID}{25,}`, 'g') },
   { id: 'chrome-extension-id', description: 'Chrome extension origin with a real-looking ID', re: /chrome-extension:\/\/[a-p]{32}(?![a-z])/g },
+  // Owner decision 2026-12-20 (#44): any email address fails the gate unless its
+  // domain is reserved for examples (RFC 2606/6761) or it is allowlisted per file
+  // and value. See EMAIL_RE for what is and is not matched.
+  { id: 'email', description: 'Email address outside a reserved example domain', re: EMAIL_RE, synthetic: isReservedEmail, skip: isNotEmailContext, label: emailLabel },
 ];
 
 /** Markers that identify an obviously synthetic placeholder value. */
@@ -54,9 +109,15 @@ export function isSyntheticPlaceholder(value) {
   return SYNTHETIC.test(value);
 }
 
-/** A non-reversible label for a match: its first 4 characters and a SHA-256 prefix. */
-export function fingerprint(value) {
-  return `${value.slice(0, 4)}…#${createHash('sha256').update(value).digest('hex').slice(0, 12)}`;
+/**
+ * A non-reversible label for a match: its first 4 characters (or the rule's own
+ * `label`, e.g. `***@domain` for an email) and a SHA-256 prefix.
+ * @param {string} value @param {string} [ruleId]
+ */
+export function fingerprint(value, ruleId) {
+  const rule = ruleId ? RULES.find((r) => r.id === ruleId) : undefined;
+  const hash = createHash('sha256').update(value).digest('hex').slice(0, 12);
+  return rule?.label ? `${rule.label(value)}#${hash}` : `${value.slice(0, 4)}…#${hash}`;
 }
 
 /** @param {AllowEntry[]} allowlist @param {Finding} f */
@@ -84,9 +145,10 @@ export function scanText(text, path, opts = {}) {
         const start = m.index ?? 0;
         const end = start + m[0].length;
         if (taken.some(([s, e]) => start < e && end > s)) continue;
+        if (rule.skip?.(line, start, end, m[0])) continue;
         taken.push([start, end]);
-        if (isSyntheticPlaceholder(m[0])) continue;
-        const f = { path, line: i + 1, rule: rule.id, fingerprint: fingerprint(m[0]) };
+        if (rule.synthetic ? rule.synthetic(m[0]) : isSyntheticPlaceholder(m[0])) continue;
+        const f = { path, line: i + 1, rule: rule.id, fingerprint: fingerprint(m[0], rule.id) };
         if (!allowed(allowlist, f)) out.push(f);
       }
     }
@@ -113,6 +175,7 @@ export function parseAllowlist(raw) {
     if (typeof x.rule !== 'string' || !known.has(x.rule)) throw new Error(`allowlist entry ${i}: unknown rule`);
     if (typeof x.rationale !== 'string' || x.rationale.trim().length < 10) throw new Error(`allowlist entry ${i}: a rationale is required`);
     if (x.fingerprint !== undefined && typeof x.fingerprint !== 'string') throw new Error(`allowlist entry ${i}: fingerprint must be a string`);
+    if (x.rule === 'email' && !x.fingerprint) throw new Error(`allowlist entry ${i}: an email entry must pin one value with a fingerprint`);
     return { path: x.path, rule: x.rule, rationale: x.rationale, ...(x.fingerprint ? { fingerprint: x.fingerprint } : {}) };
   });
 }
