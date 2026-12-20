@@ -78,6 +78,7 @@ export class BrowserController {
   async executeAction(action: BrowserAction, opts: ExecuteOptions): Promise<ActionResult> {
     const executionId = newId('ex_');
     const started = this.now();
+    let approvalWaitMs = 0;
     const settings = await this.deps.getSettings();
     let risk: RiskLevel = 'low';
     let tab: TabInfo | undefined;
@@ -87,7 +88,7 @@ export class BrowserController {
     const summary = summarize(action);
 
     const finish = async (partial: Omit<ActionResult, 'action' | 'timestamp' | 'durationMs'>, outcome: AuditEntry['outcome']): Promise<ActionResult> => {
-      const result: ActionResult = { ...partial, action, timestamp: started, durationMs: this.now() - started };
+      const result: ActionResult = { ...partial, action, timestamp: started, durationMs: this.now() - started, approvalWaitMs };
       if (target && !result.target) result.target = target;
       const phase: TimelinePhase = outcome === 'success' ? 'completed' : outcome === 'failure' ? 'failed' : 'blocked';
       this.timeline(executionId, phase, summaryWithTarget(summary, result.target), opts.initiator, risk, result);
@@ -187,6 +188,7 @@ export class BrowserController {
           if (info?.documentId) before.documentId = info.documentId;
         }
         const approved = await this.awaitApproval(executionId, action, decision, tab, target, opts.initiator, settings.approvalTimeoutMs, frame?.url);
+        approvalWaitMs = approved.waitMs;
         if (!approved.approved) {
           return await fail(new AgentError('APPROVAL_REJECTED', approved.reason === 'timeout' ? 'Approval timed out; the action was not performed.' : 'The action was rejected.', false), 'rejected');
         }
@@ -267,9 +269,11 @@ export class BrowserController {
       if (preview) req.preview = preview;
       else req.reasons = [...req.reasons, 'No preview of the point could be taken; check the page itself before approving.'];
     }
+    const requestedAt = this.now();
     const { outcome } = this.deps.approvals.request(req, timeoutMs);
     this.timeline(executionId, 'awaiting_approval', req.summary, initiator, decision.level);
-    return outcome;
+    const decisionResult = await outcome;
+    return { ...decisionResult, waitMs: Math.max(0, this.now() - requestedAt) };
   }
 
   /**
