@@ -18,6 +18,10 @@ interface Mock {
   /** Refuse extension origins with 403, as an Ollama without OLLAMA_ORIGINS for this extension. */
   refuseOrigins: boolean;
   textToolCalls: number;
+  /** PERF-02: serve native /api/chat (forwarded to the fixture server's NDJSON mock); off answers 404 like an old Ollama. */
+  native: boolean;
+  /** Paths of every chat request received (/api/chat or /v1/chat/completions), in order. */
+  chatPaths: string[];
 }
 
 async function body(req: IncomingMessage): Promise<string> {
@@ -40,7 +44,15 @@ function startOllama(mock: Mock): Promise<Server | undefined> {
         if (!mock.installed.includes(model)) return json(404, { error: `model '${model}' not found` });
         return json(200, { capabilities: ['completion', 'tools', 'thinking'], model_info: { 'qwen3.context_length': 40960 }, details: { parameter_size: '8.2B', family: 'qwen3' } });
       }
+      if (url.pathname === '/api/ps') return json(200, { models: [] });
+      if (url.pathname === '/api/chat' && req.method === 'POST' && mock.native) {
+        mock.chatPaths.push(url.pathname);
+        const r = await fetch(`${FIXTURE}/api/chat`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: await body(req) });
+        res.writeHead(r.status, { 'content-type': r.headers.get('content-type') ?? 'application/json' });
+        return res.end(Buffer.from(await r.arrayBuffer()));
+      }
       if (url.pathname === '/v1/chat/completions' && req.method === 'POST') {
+        mock.chatPaths.push(url.pathname);
         const r = await fetch(`${FIXTURE}/v1/chat/completions`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: await body(req) });
         const out = (await r.json()) as { choices: { message: { content?: string | null; tool_calls?: { function: { name: string; arguments: string } }[] } }[] };
         const msg = out.choices[0]!.message;
@@ -63,7 +75,7 @@ function startOllama(mock: Mock): Promise<Server | undefined> {
 
 test.describe('local model (synthetic Ollama, Qwen3-shaped answers)', () => {
   test.use({ extPath: allSitesBuild() });
-  const mock: Mock = { installed: ['qwen3:8b'], refuseOrigins: false, textToolCalls: 0 };
+  const mock: Mock = { installed: ['qwen3:8b'], refuseOrigins: false, textToolCalls: 0, native: false, chatPaths: [] };
   let server: Server | undefined;
 
   test.beforeAll(async () => {
@@ -74,7 +86,7 @@ test.describe('local model (synthetic Ollama, Qwen3-shaped answers)', () => {
   });
   test.beforeEach(() => {
     test.skip(!server, `port ${PORT} is in use (a real Ollama is running?); this test needs it for its synthetic server`);
-    Object.assign(mock, { installed: ['qwen3:8b'], refuseOrigins: false, textToolCalls: 0 });
+    Object.assign(mock, { installed: ['qwen3:8b'], refuseOrigins: false, textToolCalls: 0, native: false, chatPaths: [] });
   });
 
   test('model discovery, status, missing model and blocked origin in the side panel', async ({ send, panel, extensionId }) => {
@@ -131,5 +143,58 @@ test.describe('local model (synthetic Ollama, Qwen3-shaped answers)', () => {
     await expect(panel.getByTestId('task-status')).toHaveText('Completed', { timeout: 30_000 });
     await expect(page.locator('#count')).toHaveText('3');
     expect(mock.textToolCalls).toBeGreaterThanOrEqual(4);
+    // PERF-02: this synthetic Ollama has no /api/chat (404), so the native transport fell back to /v1 and says so.
+    expect(mock.chatPaths.every((p) => p === '/v1/chat/completions')).toBe(true);
+    const task = await send<TaskRecord>({ type: 'getTask', id: started.ok ? started.data.id : '' });
+    const recent = task.ok ? (task.data.metrics?.recent ?? []) : [];
+    expect(recent.length).toBeGreaterThan(0);
+    expect(recent.every((c) => c.transport === 'openai_compatible' && c.transportFallback === 'http_404')).toBe(true);
+  });
+
+  test('native /api/chat (PERF-02/16/25): warm-up on panel open, num_ctx and keep_alive on every request, server timings in diagnostics', async ({ send, openFixture, panel }) => {
+    mock.native = true;
+    await fetch(`${FIXTURE}/mock-native/reset`);
+    await fetch(`${FIXTURE}/mock-perf/config`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ loadMs: 3500, cachedTokens: 100 }) });
+    try {
+      expect((await send({ type: 'updateProvider', patch: { baseUrl: BASE, model: 'qwen3:8b' } })).ok).toBe(true);
+      // The panel opens again with the provider set: Balanced warms the model up (empty messages, no content).
+      await panel.reload();
+      await expect.poll(async () => ((await (await fetch(`${FIXTURE}/mock-native/requests`)).json()) as unknown[]).length, { timeout: 10_000 }).toBeGreaterThanOrEqual(1);
+      const { page, tabId } = await openFixture('/index.html');
+      await send({ type: 'updateSettings', patch: { privacy: { allowExternalModelText: true }, executionMode: 'autonomous' } });
+      await panel.getByRole('tab', { name: 'Agent' }).click();
+      const started = await send<TaskRecord>({ type: 'startTask', instruction: 'COUNTER: click Increment three times', tabId });
+      expect(started.ok).toBe(true);
+      await expect(panel.getByTestId('task-status')).toHaveText('Completed', { timeout: 30_000 });
+      await expect(page.locator('#count')).toHaveText('3');
+      expect(mock.chatPaths.length).toBeGreaterThan(1);
+      expect(mock.chatPaths.every((p) => p === '/api/chat')).toBe(true);
+
+      const reqs = (await (await fetch(`${FIXTURE}/mock-native/requests`)).json()) as { messages: number; numCtx?: number; keepAlive?: string | number; think?: boolean }[];
+      // The warm-up came first: no messages, Balanced keep_alive and num_ctx.
+      expect(reqs[0]).toMatchObject({ messages: 0, numCtx: 8192, keepAlive: '10m' });
+      for (const r of reqs.slice(1)) expect(r).toMatchObject({ numCtx: 8192, keepAlive: '10m' });
+      // Balanced keeps reasoning off: think:false on the task's requests.
+      expect(reqs.slice(1).every((r) => r.think === false)).toBe(true);
+
+      const task = await send<TaskRecord>({ type: 'getTask', id: started.ok ? started.data.id : '' });
+      const m = task.ok ? task.data.metrics : undefined;
+      const recent = m?.recent ?? [];
+      expect(recent.length).toBeGreaterThan(0);
+      for (const c of recent) {
+        expect(c).toMatchObject({ transport: 'ollama_native', source: 'ollama', numCtx: 8192, keepAliveMinutes: 10 });
+        expect(c.estimated).toBeUndefined();
+        expect(typeof c.promptEvalMs).toBe('number');
+        expect(typeof c.evalMs).toBe('number');
+        // Warm after the warm-up: the server reports no load time.
+        expect(c.loadMs).toBe(0);
+      }
+      await panel.getByTestId('task-performance').locator('summary').click();
+      await expect(panel.getByTestId('perf-tokens-per-second')).toContainText('server-reported');
+      await expect(panel.getByTestId('perf-prompt-evaluation')).not.toContainText('not reported');
+    } finally {
+      await fetch(`${FIXTURE}/mock-perf/reset`);
+      await fetch(`${FIXTURE}/mock-native/reset`);
+    }
   });
 });

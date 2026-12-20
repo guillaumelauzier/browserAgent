@@ -129,6 +129,8 @@ None of these numbers is a live, Google or Apple silicon measurement.
 
 Token fetches (`getToken`, one session-storage read each) equal the request count in every scenario above. They are reported but not gated.
 
+**After #213** (register gate filter, merged): scenario (b) with library folders is 61 requests (Sheets values 1, Drive meta 60, 501 value rows), the same as with no library folders. Its ceiling in `tests/perf/budgets/google-integrations.json` is lowered from 161 to 61. Synthetic, Linux container, fake fetch; not live.
+
 | Storage scenario (e), Node, relative only | p50 | p95 | Notes |
 |---|---|---|---|
 | Audit `recent(100)` of 10,000 entries | ≈ 1.3 ms | ≈ 3–6 ms | reverse cursor |

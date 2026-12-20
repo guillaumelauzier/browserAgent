@@ -9,8 +9,9 @@ import { ActionSelector } from '../selector/ActionSelector';
 import { RecoverySupervisor, providerEscalation, type ElementLookup } from '../recovery/RecoverySupervisor';
 import { detectLocalProvider } from '../providers/localProviders';
 import { isReasoningBudget } from '../providers/requestPolicy';
+import { routeRecordFields, type RouteChoice } from '../providers/routing';
 import { DEFAULT_CONTEXT_TOKENS, compressText, fitInspection, promptBudget } from '../context/compress';
-import { perfOf, recordCallPerf, recordCompression, routingFor, DETERMINISTIC_ROUTING, NATIVE_ROUTING } from '../perf/taskPerf';
+import { perfOf, recordCallPerf, recordCompression, routingFor, routerRouting, DETERMINISTIC_ROUTING, NATIVE_ROUTING } from '../perf/taskPerf';
 import { resolveProfile, type ResolvedProfile } from '../perf/profiles';
 import { isEscalated, reasoningFor as profileReasoning, type ReasoningContext, type ReasoningPhase } from '../perf/reasoning';
 import { ResultVerifier } from '../verification/ResultVerifier';
@@ -1370,6 +1371,7 @@ export class ExecutionOrchestrator {
       const profileP = this.d.getSettings().then(resolveProfile, () => resolveProfile(undefined));
       const rPhase = reasoningPhaseOf(purpose.kind, phase);
       let applied: { think: 'off' | 'on'; budgetChars?: number } | undefined;
+      let routed: RouteChoice | undefined; // PERF-04: the model the router chose (none when routing is not wired)
       const t0 = this.now();
       const base = `Waiting for the model: ${purpose.label} (call ${call}${budgetRetry ? ', without reasoning' : ''})`;
       task.stage = { kind: purpose.kind, label: base, since: t0, call, ...(purpose.stepKey && { stepKey: purpose.stepKey }) };
@@ -1392,6 +1394,7 @@ export class ExecutionOrchestrator {
       };
       const record = (ms: number, extra: Partial<TaskMetrics['recent'][number]>) => {
         if (!m.routing || m.routing.kind === 'deterministic') m.routing = routingFor(task, name);
+        if (routed?.routed) m.routing = routerRouting(routed.model);
         m.model.totalMs += ms;
         m.model.maxMs = Math.max(m.model.maxMs, ms);
         m.model.lastMs = ms;
@@ -1412,6 +1415,7 @@ export class ExecutionOrchestrator {
             ...(applied?.think === 'on' && rPhase === 'decide' && profile.profile === 'balanced' && isEscalated(purpose.reasoning) && { reasoningEscalated: true as const }),
             ...(last?.firstTokenMs !== undefined && { firstTokenMs: last.firstTokenMs }),
             ...(last?.reasoningChars && { reasoningChars: last.reasoningChars }),
+            ...routeRecordFields(routed),
             ...extra,
           },
         ].slice(-RECENT_CALLS);
@@ -1424,6 +1428,9 @@ export class ExecutionOrchestrator {
           signal,
           onProgress,
           ...(control && { reasoningControl: control }),
+          // PERF-04: phase, complexity and the step's failed/idle decisions, for model routing (never sent to the server).
+          route: { phase: rPhase, ...(task.complexity && { complexity: task.complexity.complexity }), stepFailures: purpose.reasoning?.stepFailures ?? 0, idleDecisions: purpose.reasoning?.idleDecisions ?? 0 },
+          onRouted: (c) => void (routed = c),
           onReasoningApplied: (a) => {
             applied = a;
             req.onReasoningApplied?.(a);

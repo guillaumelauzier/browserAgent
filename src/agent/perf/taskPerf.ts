@@ -18,7 +18,11 @@ export const ROUTING_RATIONALES = [
   'page question: one model call without tools (configured model)',
   'configured model (single model; no router)',
   'native route: one rule-parsed action, no model (PERF-13)',
+  'model router: role models qualified by BrowserAgent tests (PERF-04)',
 ] as const;
+
+/** PERF-04: the task's routing once a request went to a role model other than the configured one (per call: ModelCallRecord.role, routeRationale). */
+export const routerRouting = (model: string): RoutingDecision => ({ kind: 'router', model, rationale: ROUTING_RATIONALES[4] });
 
 /** The routing of a page read answered from the browser's own data: no model (#144, #174). */
 export const DETERMINISTIC_ROUTING: RoutingDecision = { kind: 'deterministic', rationale: ROUTING_RATIONALES[0] };
@@ -80,6 +84,19 @@ export function recordCallPerf(m: TaskMetrics, res: CompletionResponse, ms: numb
   if (res.attempts) {
     perf.timeouts += res.attempts.timeouts;
     perf.providerRetries += res.attempts.retries;
+  }
+  // PERF-02/16/25: the transport and what it was sent with (enums and numbers only).
+  const tr = res.transport;
+  if (tr) {
+    out.transport = tr.kind;
+    if (tr.fallback) out.transportFallback = tr.fallback;
+    if (tr.numCtx !== undefined) out.numCtx = tr.numCtx;
+    if (tr.keepAliveMinutes !== undefined) out.keepAliveMinutes = tr.keepAliveMinutes;
+    if (tr.thinkNotDisabled) out.thinkNotDisabled = true;
+    if (tr.contextFit) {
+      out.contextCompressedChars = Math.max(0, tr.contextFit.originalChars - tr.contextFit.keptChars);
+      recordCompression(m, tr.contextFit.originalChars, tr.contextFit.keptChars);
+    }
   }
   if (!sm) return out;
   out.source = sm.source;

@@ -25,9 +25,9 @@
       "byKind.driveMeta": 20
     },
     "b.registerGate.500rows": {
-      "requests": 161,
+      "requests": 61,
       "byKind.sheetsValues": 1,
-      "byKind.driveMeta": 160,
+      "byKind.driveMeta": 60,
       "valueRowsRead": 501
     },
     "b.registerGate.500rows.noLibraryFolders": {
