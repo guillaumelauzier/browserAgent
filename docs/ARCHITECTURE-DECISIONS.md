@@ -18,6 +18,7 @@ Accepted entries below summarize existing architecture and M6 report; proposals 
 | 012 | Separate vs existing recovery | Extend existing orchestrator | Requires interface review | Proposed |
 | 013 | Implicit record shapes vs versioned protocol documents | JSON Schema 2020-12 files plus a dependency-free runtime validator; explicit `schemaVersion`, closed objects, forward-only migration table | Unknown versions rejected; new fields need a version bump | Accepted (contract); runtime adoption proposed |
 | 014 | One engine with a delegation tree vs a second multi-agent engine vs no delegation | Delegation tree of existing orchestrator tasks; grants only narrow; reserved budgets; fenced leases; write-ahead log ([design](MULTI-AGENT-ORCHESTRATION.md)) | Owner accepted D1–D6 defaults on 2026-12-19; runtime wiring follows the design's rollout gates 2–6 | Accepted |
+| 015 | Local OCR language data: English only vs a Latin pack vs per-language opt-in vs runtime download | English only stays bundled; other languages through the DOM path; no runtime download ([calibration](OCR-CALIBRATION.md)) | Text drawn in other scripts is refused, not misread; any extra language must pass the corpus with no wrong target | Proposed |
 
 Evidence: [architecture](ARCHITECTURE.md), [security](SECURITY.md), [M6 report](MILESTONE-6-REPORT.md). New ADRs must record context, alternatives, decision, rationale, consequences, status and evidence commit.
 
@@ -160,3 +161,48 @@ Evidence: [architecture](ARCHITECTURE.md), [security](SECURITY.md), [M6 report](
     - Fault-injection and E2E suites pass against mock providers.
   - Until gates 2–6 land, `src/agent/multi/` stays an unwired contract model, and option (a) remains the product behaviour.
 - Evidence: design and simulation in #87 (merged); invariant tests `tests/unit/multi-agent-orchestration.test.ts` (36 tests, including 5 seeded fault-injection runs of 400 commands each). Dependencies: M5 checkpoints (#19, merged), M7 stable ids and per-conversation leases (#28, #36), M8 failure taxonomy (#9, merged), M9 provenance (#10).
+
+### ADR-015 — Local OCR language data
+
+- Status: **Proposed** (#136, 2026-12-20). It keeps current behaviour (English only, accepted with #3), so nothing changes until the owner decides otherwise.
+- Context:
+  - #3 bundled Tesseract.js with English data only (`@tesseract.js-data/eng` 1.0.0, `4.0.0_best_int`, 2.9 MB). #136 asks whether to bundle more.
+  - Constraints from #3, unchanged: nothing is fetched at runtime (no CDN), the image never leaves the browser, and local OCR has its own consent (`privacy.allowLocalOcr`, off by default).
+  - OCR is a fallback. `resolveVisualTarget` resolves exactly named elements from the DOM first, in any language and script.
+- Measurements ([OCR-CALIBRATION.md §7](OCR-CALIBRATION.md#7-multilingual-recognition)), 28 synthetic screens, shipped pipeline and options:
+  - **English only:**
+    - Accented Latin words: recall 0.375, 6 of 18 targets.
+    - Cyrillic, Greek, CJK, Arabic and Hebrew: none read.
+    - 0 wrong picks by OCR alone or by the resolver.
+    - All 34 non-English button targets were still found through the DOM.
+  - **English + French, German, Spanish, Portuguese:**
+    - Accented targets: 13 of 18.
+    - Word precision: 0.743 → 0.626.
+    - OCR alone: 3 wrong picks (the resolver refused or corrected all of them).
+    - Load: 160 → 447 ms. Engine time: +70 %.
+  - **English + one language:**
+    - French: accented 9 of 18, 1 OCR-alone wrong pick.
+    - German: accented 10 of 18, 2 OCR-alone wrong picks.
+    - Russian: Cyrillic 4 of 16, no wrong pick, +30 % time.
+- Sizes (`4.0.0_best_int`, gzip), as each would add to the package, which already carries about 7 MB of OCR files:
+  - fra 0.7 MB, deu 1.3 MB, por 1.4 MB, ita 1.7 MB, spa 2.1 MB;
+  - rus 2.7 MB; `chi_sim` and `jpn` are larger (npm packages 22 MB and 18 MB unpacked, both variants).
+- Licences: every `@tesseract.js-data/*` package is MIT. The model data comes from tesseract-ocr/tessdata_best, which is Apache-2.0. Each package ships no licence file, so each needs a reviewed text in `scripts/license-texts/`, like `eng` (see [SUPPLY-CHAIN.md](SUPPLY-CHAIN.md)).
+- Alternatives:
+  - (a) **English only** (current).
+  - (b) **A bundled Latin pack** loaded together with English. Rejected for now: lower precision on every page and more misreads, for gains only on drawn accented text.
+  - (c) **Bundled per-language data, opt-in per language in Settings**, loaded alone or with English when the page's `lang` matches.
+  - (d) **Runtime download** of language data. Rejected: it breaks the "nothing fetched at runtime" rule of #3 and would add a network dependency to a local-only feature.
+- Decision and rationale: (a).
+  - The DOM path already covers named elements in every language.
+  - Extra data measurably raises false reads. On this corpus the resolver caught them, but the evidence is synthetic and small.
+  - Package size grows with each language.
+- Consequences:
+  - Text drawn in canvases or images in other languages is refused, never misplaced. The agent asks the user.
+  - If (c) is wanted later:
+    - one owner-approved language at a time;
+    - its licence text reviewed;
+    - its size recorded;
+    - the same consent (data stays local; no new permission);
+    - `OCR_LANGS=eng+<lang> npm run eval:ocr` must show no wrong target for OCR alone or the resolver, and no loss of English recall beyond the calibration rule's 5 %.
+- Evidence: the #136 PR (base `e6658265`), `tests/integration/ocr-corpus.test.ts`, and the experiment procedure in OCR-CALIBRATION.md §7. The extra data was evaluated from a scratch folder and is not in the repository.

@@ -225,19 +225,37 @@ export function selectVisualTarget(candidates: readonly VisualCandidate[], opts:
   return { status: 'selected', target: best };
 }
 
-const norm = (s: string) => s.normalize('NFKC').toLocaleLowerCase().replace(/\s+/g, ' ').trim();
+/** One word for comparison: NFKC, case-folded, without surrounding punctuation or symbols ("Home|", "[cancel", "Settings." read as their word). */
+export function normalizeWord(s: string): string {
+  return s.normalize('NFKC').toLocaleLowerCase().replace(/^[\p{P}\p{S}]+|[\p{P}\p{S}]+$/gu, '');
+}
+
+/** Text as its normalised words, without words that were only punctuation (a border read as "|"). */
+export function normalizedWords(s: string): string[] {
+  return s.normalize('NFKC').split(/\s+/).map(normalizeWord).filter(Boolean);
+}
+
+/** Where `needle` occurs in `hay` as a run of whole words (start indexes). */
+export function wordRunMatches(hay: readonly string[], needle: readonly string[]): number[] {
+  const out: number[] = [];
+  if (!needle.length) return out;
+  for (let i = 0; i + needle.length <= hay.length; i++) if (needle.every((w, j) => hay[i + j] === w)) out.push(i);
+  return out;
+}
 
 /**
- * OCR tokens matching `query`, as candidates: an exact (normalised) match
- * keeps the engine's confidence, a containing match is discounted.
+ * OCR tokens matching `query`, as candidates: a token whose words are exactly
+ * the query keeps the engine's confidence; a token that contains the query as
+ * whole words ("Continue" in "Continue later") is discounted. Part of a word
+ * never matches ("Pay" is not in "Payment", "Archive" not in "Unarchive").
  */
 export function ocrCandidates(result: OcrResult, query: string, containsWeight = 0.85): VisualCandidate[] {
-  const q = norm(query);
-  if (!q) return [];
+  const q = normalizedWords(query);
+  if (!q.length) return [];
   const out: VisualCandidate[] = [];
   for (const t of result.tokens) {
-    const n = norm(t.text);
-    const weight = n === q ? 1 : n.includes(q) ? containsWeight : 0;
+    const n = normalizedWords(t.text);
+    const weight = n.length === q.length && wordRunMatches(n, q).length ? 1 : wordRunMatches(n, q).length ? containsWeight : 0;
     if (weight) out.push({ label: t.text, box: t.box, confidence: t.confidence * weight, source: 'ocr' });
   }
   return out;

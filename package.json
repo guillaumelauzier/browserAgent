@@ -23,6 +23,7 @@
     "bench:research": "vitest run -c vitest.perf.config.ts tests/perf/research-latency tests/perf/research-multiproject",
     "bench:google": "vitest run -c vitest.perf.config.ts --silent=false tests/perf/google-integrations",
     "perf:compare": "node scripts/perf-compare.mjs",
+    "eval:ocr": "OCR_EVAL_REPORT=ocr-calibration-report.json vitest run tests/integration/ocr-corpus.test.ts",
     "bench:primitives": "vitest run -c vitest.perf.config.ts tests/perf/primitives",
     "bench:bridge": "vitest run -c vitest.perf.config.ts tests/perf/content-bridge",
     "bench:tabs": "npm run build:e2e && playwright test tests/e2e/perf-session-tabs.spec.ts --trace off",

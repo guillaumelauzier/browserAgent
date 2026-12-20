@@ -271,7 +271,11 @@ drawn in canvases or images on the look_at_page capture, with sensitive fields
 blacked out first; OCR candidates go through `resolveVisualTarget`. The CSP
 adds only `'wasm-unsafe-eval'`; the `offscreen` permission is justified in
 CHROME-WEB-STORE.md. See [VISION.md §9](VISION.md#9-local-ocr-with-tesseractjs-3).
-Open: calibration of OCR thresholds on real sites; languages other than English.
+Calibrated (#136): OCR thresholds, label matching and low-density enlargement
+measured on a fixed synthetic corpus checked into tests, with no wrong target
+through the resolver ([OCR-CALIBRATION.md](OCR-CALIBRATION.md)); languages
+other than English stay unbundled ([ADR-015](ARCHITECTURE-DECISIONS.md#adr-015--local-ocr-language-data), proposed).
+Open: validation on real sites (not live-certified).
 
 ## Milestone 5 — Advanced workflows ✅
 

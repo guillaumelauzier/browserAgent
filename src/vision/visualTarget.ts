@@ -31,6 +31,11 @@
  *    click lands on its centre, not on the place shown. With
  *    `pointIsEvidence` (click_at), step 1 is skipped and one same-named
  *    element elsewhere already contradicts the point.
+ *    Text read by OCR is only text (#136): it cannot tell apart elements the
+ *    DOM names exactly like the query (a copy OCR missed would make another
+ *    look unique), so several such elements refuse; and an element under the
+ *    target whose own name and text do not contain the query as whole words
+ *    ("Löschen" read as "Loschen") contradicts the reading and refuses.
  * 7. Only when no element (or only a drawing surface) is there, and the caller allows point targeting,
  *    a `clickAt` action is built for the frame's view. That action still goes
  *    through the content-side hit test, the policy (always sensitive) and the
@@ -40,7 +45,7 @@
  */
 import type { ClickAtAction } from '../shared/types/actions';
 import { AgentError, type BoundingBox, type ErrorCode, type PageSnapshot, type ResolvedElement } from '../shared/types/results';
-import { selectVisualTarget, DEFAULT_SELECTION, type CaptureIdentity, type SelectionOptions, type VisualCandidate } from './ocr';
+import { normalizedWords, selectVisualTarget, wordRunMatches, DEFAULT_SELECTION, type CaptureIdentity, type SelectionOptions, type VisualCandidate } from './ocr';
 import { checkFreshness, imageToViewport, DEFAULT_FRAME_OPTIONS, type FrameOptions, type Point, type ScreenshotFrame, type ViewState } from './screenshotFrame';
 
 export interface VisualConsent {
@@ -164,6 +169,18 @@ function captureProblem(capture: CaptureIdentity, frame: ScreenshotFrame): strin
   return undefined;
 }
 
+/**
+ * The element's own name or visible text says something else than the OCR
+ * query: neither contains it as whole words. An element with neither (an
+ * unnamed wrapper) gives no evidence either way. Drawing surfaces are not
+ * checked: their name describes the picture, not the text drawn in it.
+ */
+function contradictsText(e: ResolvedElement, query: string): boolean {
+  const q = normalizedWords(query);
+  const own = [e.name, e.text].filter((s): s is string => !!s && !!s.trim());
+  return own.length > 0 && !own.some((s) => wordRunMatches(normalizedWords(s), q).length > 0);
+}
+
 /** Elements under the point, outermost first when nested. Undefined when they are not one nested chain (siblings or overlaps). */
 function nestedChain(hits: ResolvedElement[]): ResolvedElement[] | undefined {
   const sorted = [...hits].sort((a, b) => b.box.width * b.box.height - a.box.width * a.box.height);
@@ -196,6 +213,12 @@ export function resolveVisualTarget(req: VisualTargetRequest, opts: VisualTarget
     return refuse('consent_denied', byName.length > 1
       ? `${byName.length} elements on the page match, and screenshot sharing is off, so the screenshot cannot tell them apart. Ask the user which one, or ask them to turn on screenshot sharing.`
       : 'Screenshot sharing is off, so nothing read from a screenshot is used. Ask the user, or ask them to turn on screenshot sharing.');
+  }
+
+  // Text read by OCR alone, searched for by name (not the agent's own point).
+  const ocrText = !req.pointIsEvidence && req.candidates.length > 0 && ocrOnly;
+  if (ocrText && byName.length > 1) {
+    return refuse('ambiguous', `${byName.length} elements on the page are named "${req.query}", and text read from the screenshot cannot tell them apart. Ask the user which one.`);
   }
 
   // 3. Capture identity and freshness against the page now.
@@ -248,6 +271,9 @@ export function resolveVisualTarget(req: VisualTargetRequest, opts: VisualTarget
     const el = chain[chain.length - 1]!;
     if (el.sensitiveField) return refuse('masked', 'The target is a sensitive field. The agent does not act there; ask the user to do it.');
     if (el.disabled) return refuse('not_interactable', `The element at the target ("${el.name || el.role}") is disabled.`);
+    if (ocrText && !DRAWING_SURFACES.has(el.tag.toLowerCase()) && contradictsText(el, req.query)) {
+      return refuse('ambiguous', `The element at the target ("${el.name || el.role}") does not contain the text "${req.query}" read there. Ask the user which one.`, [target]);
+    }
     if (byName.length >= contradictAt && !byName.some((e) => e.ref === el.ref)) {
       return refuse('ambiguous', `The screenshot points at "${el.name || el.role}", which is none of the ${byName.length} element(s) named "${req.query}". Ask the user which one.`, [target]);
     }
