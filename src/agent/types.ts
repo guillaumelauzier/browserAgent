@@ -331,6 +331,8 @@ export interface AgentLogEntry {
   stepKey?: string;
   /** For results: whether the action executed and what was observed. */
   outcome?: { success: boolean; verification: VerificationStatus; errorCode?: string };
+  /** For results of a browser action: its type (PERF-12: a compiled workflow needs every page change to be replayable). */
+  actionType?: BrowserAction['type'];
   /** A screenshot was sent to the model (M4). The image itself is kept in memory only (LookStore). */
   look?: true;
   /** A judgement the model made from a screenshot (visual check, M4 phase 4.4): its reading, not a page verification. */

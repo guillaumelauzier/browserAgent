@@ -24,10 +24,11 @@ import { DRIVE_DISCOVERY_PAGE_SIZE, DRIVE_RATE_LIMIT_REASONS, FOLDER_MIME } from
 import type { SheetsClient } from '../../integrations/google-sheets/SheetsClient';
 import type { DriveReadPort, InaccessibleReason } from '../orchestration/deliveryReceipt';
 import type { SheetsReadPort } from '../orchestration/registerGate';
+import type { DriveChangesPort } from './changeHints';
 import { AgentError, toActionError } from '../../shared/types/results';
 
-/** The `DriveClient` reads a `DriveReadPort` needs (`withLane` when the source can be scheduled). */
-export type DriveReadSource = Pick<DriveClient, 'fileMeta' | 'listFolderPaged' | 'readText'> & Partial<Pick<DriveClient, 'withLane'>>;
+/** The `DriveClient` reads a `DriveReadPort` needs (`withLane` when the source can be scheduled; `changesFeed` is optional: the changes-feed hint, #174). */
+export type DriveReadSource = Pick<DriveClient, 'fileMeta' | 'listFolderPaged' | 'readText'> & Partial<Pick<DriveClient, 'withLane' | 'changesFeed'>>;
 /** The `SheetsClient` reads a `SheetsReadPortExt` needs (`batchGetValues`, `withLane` when available). */
 export type SheetsReadSource = Pick<SheetsClient, 'getValues' | 'getSpreadsheet'> & Partial<Pick<SheetsClient, 'batchGetValues' | 'withLane'>>;
 
@@ -77,8 +78,11 @@ function inVerificationLane<S extends { withLane?: (lane: 'verification', signal
   return typeof source.withLane === 'function' ? (source.withLane('verification', signal) as S) : source;
 }
 
-/** A Drive port whose paged listing is always present. */
-export type ProductionDriveReadPort = DriveReadPort & Required<Pick<DriveReadPort, 'listFolderPaged'>>;
+/**
+ * A Drive port whose paged listing is always present. `changesFeed` (optional,
+ * a hint only) is present when the source has it; see ./changeHints.ts.
+ */
+export type ProductionDriveReadPort = DriveReadPort & Required<Pick<DriveReadPort, 'listFolderPaged'>> & Partial<DriveChangesPort>;
 
 const AUTH_REASONS = new Set(['authError', 'invalid_token', 'invalid_grant', 'unauthorized_client', 'ACCESS_TOKEN_EXPIRED', 'CREDENTIALS_MISSING', 'UNAUTHENTICATED']);
 const NOT_FOUND_REASONS = new Set(['notFound', 'fileNotFound', 'NOT_FOUND']);
@@ -195,6 +199,7 @@ export function createDriveReadPort(driveClient: DriveReadSource, opts: { listLi
       }
       return mapped(() => client.readText(file));
     },
+    ...(client.changesFeed && { changesFeed: (pageToken?: string) => mapped(() => client.changesFeed!(pageToken)) }),
   };
 }
 

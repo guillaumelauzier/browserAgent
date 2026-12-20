@@ -108,7 +108,7 @@ An **independent oracle** is evidence produced outside the code under test: a fa
 
 **Every number below is synthetic, from a Linux container, fake fetch and modelled latency.**
 - In-memory fakes answer every request. Nothing reaches Google, and all ids are synthetic.
-- "Modelled" times are the request mix multiplied by a fixed table: Drive metadata 80 ms, list 150, export 250; Sheets metadata 100, values 150 + 0.1 ms/row, grid 200 + 0.4 ms/row, write 250, format 250.
+- "Modelled" times are the request mix multiplied by a fixed table: Drive metadata 80 ms, list 150, export 250, changes 150; Sheets metadata 100, values 150 + 0.1 ms/row, grid 200 + 0.4 ms/row, write 250, format 250.
 - "Wall" (d) is measured with real sleeps scaled 1/20.
 - Storage times (e) come from fake-indexeddb and an in-memory `chrome.storage` in Node. They are relative only.
 
@@ -158,6 +158,8 @@ Token fetches (`getToken`) equal the request count in every scenario above. On t
 | (f) baseline listing of a folder holding 900 files (new) | 9 → 1 | Drive list 1 | research listings ask for 1,000 files per page (`DRIVE_DISCOVERY_PAGE_SIZE`); the `.pageSize100` row keeps the old page size for comparison |
 
 Every other scenario is unchanged. The plain `a.verify.20.reportedId` and `b.registerGate.500rows` rows still show the port without a run (today's wiring); the per-run memo takes effect once the verification hub (#228) creates one `VerificationRun` per pass. The memo keeps folders only, so the verified file is never served from it. `maxInFlight` is a gated count; no time is gated.
+
+**Drive changes feed as a hint (scenario d2, new).** The same 3 projects × 16 researchers, with `planChangeCheck` (`src/research/verification/changeHints.ts`) choosing what to verify and a full listing every 5th check (owner decision). An idle hint check is 3 requests (one `changes.list` page per project) instead of 48 listings. The first check is 51 (3 start tokens + 48 listings); a hint check with one delivery is 6; the 6th check (full) with one delivery is 53. An idle 5-check cycle is 63 requests instead of 240. Projects are checked in sequence in this scenario, so the in-flight GET sharing does not lower the count. Budgets added for every (d2) row. Synthetic, Linux container, fake fetch; not live. Details: [research verification, Drive changes feed](RESEARCH-VERIFICATION.md#drive-changes-feed-hint).
 
 | Storage scenario (e), Node, relative only | p50 | p95 | Notes |
 |---|---|---|---|

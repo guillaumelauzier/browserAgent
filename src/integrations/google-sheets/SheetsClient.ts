@@ -51,6 +51,17 @@ export interface GridCell {
   formula?: boolean;
 }
 
+/** Result of `SheetsClient.getGridRanges`: the worksheet the ranges resolved to, and each range's rows. */
+export interface GridRangesResult {
+  /** sheetId of the worksheet Google read (absent when the reply named none). */
+  sheetId?: number;
+  title?: string;
+  rowCount: number;
+  columnCount: number;
+  /** One entry per requested range, in request order. `startRow` is 0-based, as Google sends it. */
+  ranges: { startRow?: number; rows: GridCell[][] }[];
+}
+
 export interface DriveFile {
   id: string;
   name: string;
@@ -386,6 +397,38 @@ export class SheetsClient {
     );
   }
 
+  /**
+   * Several ranges of ONE worksheet in a single read-only request (CRM
+   * row-level reads, #76/#5): the header row and only the target rows, or
+   * only the rows just written. The response also carries the worksheet's
+   * sheetId, title and grid size, so the caller can check that the title it
+   * addressed still names the worksheet it is bound to (a deleted tab
+   * replaced by another with the same title has a different sheetId).
+   * `ranges[i]` of the result holds the rows of `ranges[i]`, relative to its
+   * first row; rows Google omits (trailing empties) are absent.
+   */
+  async getGridRanges(spreadsheetId: string, ranges: readonly string[]): Promise<GridRangesResult> {
+    const fields = `sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)),data(startRow,rowData.values(${GRID_CELL_FIELDS})))`;
+    const p = new URLSearchParams({ includeGridData: 'true', fields });
+    for (const range of ranges) p.append('ranges', range);
+    type Raw = { sheets?: { properties?: { sheetId?: number; title?: string; gridProperties?: { rowCount?: number; columnCount?: number } }; data?: { startRow?: number; rowData?: { values?: RawGridCell[] }[] }[] }[] };
+    const r = await this.request<Raw>(`${this.endpoints.sheets}/spreadsheets/${encodeURIComponent(spreadsheetId)}?${p.toString()}`, {}, undefined, 'grid');
+    const sheets = r.sheets ?? [];
+    // Every range names the same worksheet, so Google answers with one sheet; more than one means the ranges did not.
+    const sheet = sheets.length === 1 ? sheets[0] : undefined;
+    const props = sheet?.properties;
+    return {
+      ...(props?.sheetId !== undefined && { sheetId: props.sheetId }),
+      ...(props?.title !== undefined && { title: props.title }),
+      rowCount: props?.gridProperties?.rowCount ?? 0,
+      columnCount: props?.gridProperties?.columnCount ?? 0,
+      ranges: ranges.map((_, i) => {
+        const d = sheet?.data?.[i];
+        return { ...(d?.startRow !== undefined && { startRow: d.startRow }), rows: (d?.rowData ?? []).map((row) => (row.values ?? []).map(parseGridCell)) };
+      }),
+    };
+  }
+
   /** spreadsheets:batchUpdate with structural/format requests (CRM background formatting, #76). */
   async batchUpdateSpreadsheet(spreadsheetId: string, requests: object[]): Promise<void> {
     if (!requests.length) return;
@@ -401,6 +444,45 @@ export class SheetsClient {
     const r = await this.request<{ files?: DriveFile[] }>(`${this.endpoints.drive}/files?${p.toString()}`, {}, [SCOPES.driveMetadata], 'list', 'drive');
     return r.files ?? [];
   }
+}
+
+/** Cell fields of `getGridRanges` (the same as `getGridData`: text, links, chips, background, formula marker). */
+const GRID_CELL_FIELDS =
+  'formattedValue,hyperlink,textFormatRuns.format.link.uri,chipRuns.chip.richLinkProperties.uri,userEnteredFormat.backgroundColor,userEnteredFormat.backgroundColorStyle.rgbColor,userEnteredFormat.textFormat.link.uri,userEnteredValue.formulaValue';
+
+type RawRgb = { red?: number; green?: number; blue?: number };
+interface RawGridCell {
+  formattedValue?: string;
+  hyperlink?: string;
+  userEnteredValue?: { formulaValue?: string };
+  textFormatRuns?: { format?: { link?: { uri?: string } } }[];
+  chipRuns?: { chip?: { richLinkProperties?: { uri?: string } } }[];
+  userEnteredFormat?: { backgroundColor?: RawRgb; backgroundColorStyle?: { rgbColor?: RawRgb }; textFormat?: { link?: { uri?: string } } };
+}
+
+/** One grid cell of `getGridRanges`, parsed exactly as `getGridData` parses it (tested to agree). */
+function parseGridCell(c: RawGridCell): GridCell {
+  const links = [
+    ...new Set(
+      [
+        c.hyperlink,
+        ...(c.textFormatRuns ?? []).map((t) => t.format?.link?.uri),
+        ...(c.chipRuns ?? []).map((t) => t.chip?.richLinkProperties?.uri),
+        c.userEnteredFormat?.textFormat?.link?.uri,
+        // Last resort: the API left `hyperlink` empty for a =HYPERLINK("url", "label") formula.
+        c.hyperlink ? undefined : hyperlinkFormulaUrl(c.userEnteredValue?.formulaValue),
+      ].filter((u): u is string => typeof u === 'string' && u.length > 0),
+    ),
+  ];
+  // backgroundColorStyle supersedes the deprecated backgroundColor when both are set.
+  const bg = c.userEnteredFormat?.backgroundColorStyle?.rgbColor ?? c.userEnteredFormat?.backgroundColor;
+  return {
+    value: c.formattedValue ?? '',
+    ...(links.length > 0 && { link: links[0] }),
+    ...(links.length > 1 && { links }),
+    ...(bg && { background: { red: bg.red ?? 0, green: bg.green ?? 0, blue: bg.blue ?? 0 } }),
+    ...(c.userEnteredValue?.formulaValue !== undefined && { formula: true }),
+  };
 }
 
 function backoff(attempt: number): number {

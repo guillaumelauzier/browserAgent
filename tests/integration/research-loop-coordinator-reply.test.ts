@@ -5,8 +5,9 @@
  * the owner. Synthetic only.
  */
 import { describe, expect, it } from 'vitest';
-import { MAX_COORDINATOR_REPLY_CHARS } from '../../src/research/orchestration/adapters/chatgpt';
-import { COORD, GEM, PPLX, delegationJson, isNext } from './loopFakes';
+import { DEFAULT_TIMING } from '../../src/research/loop/ResearchLoopEngine';
+import { MAX_COORDINATOR_REPLY_CHARS, detectCutOffReply } from '../../src/research/orchestration/adapters/chatgpt';
+import { COORD, GEM, PPLX, asV2Reply, delegationJson, isNext } from './loopFakes';
 import { configJson, setup, until } from './loopHarness';
 
 const nonceOf = (t: string) => t.match(/\[bia nonce (n-[a-z0-9]+)\]/)?.[1];
@@ -122,5 +123,66 @@ describe('coordinator replies read through the ChatGPT adapter (#32)', () => {
     expect(first.length).toBeGreaterThan(500);
     expect(first.startsWith(`[bia nonce ${nonceOf(first)}]\n`)).toBe(true);
     expect(first.endsWith(`Next\n[bia nonce ${nonceOf(first)}]`)).toBe(true);
+  });
+});
+
+/** A v1-shaped delegation (as the other tests here) and the same reply cut off in the middle of its JSON. */
+const fullReply = () => delegationJson('DFS-001', 1, [{ agent: 'perplexity', prompt: 'P' }, { agent: 'gemini', prompt: 'G' }]);
+const cutReply = (full: string) => full.slice(0, Math.floor(full.length * 0.6));
+
+describe('cut-off coordinator replies (item 25)', () => {
+  it('detects open code blocks, open envelopes and the continue control; a closed but malformed block is not cut off', () => {
+    const full = fullReply();
+    expect(detectCutOffReply({ lastAssistantText: full })).toBeUndefined();
+    expect(detectCutOffReply({ lastAssistantText: cutReply(full) })).toMatch(/code block is not closed/);
+    // As ChatGPT's rendered text shows it: no fences, the envelope's JSON simply stops.
+    const rendered = 'json\nCopy code\n{"type": "research_assignments", "protocol": "bia.assignments/v2", "assignments": [{"assignment_id": "A1", "prompt": "Map the';
+    expect(detectCutOffReply({ lastAssistantText: rendered })).toMatch(/ends mid-structure/);
+    expect(detectCutOffReply({ lastAssistantText: 'Here is the plan so far.', blocker: { kind: 'error', message: 'Continue generating' } })).toMatch(/Continue generating/);
+    expect(detectCutOffReply({ lastAssistantText: 'Partial answer', interrupted: 'Response stopped' })).toMatch(/stopped/);
+    // Finished but malformed: the closing fence was written, so it gets the usual correction instead.
+    expect(detectCutOffReply({ lastAssistantText: '```json\n{"type": "research_assignments", "assignments": [\n```' })).toBeUndefined();
+    expect(detectCutOffReply({ lastAssistantText: 'Prose with a brace { that is never closed.' })).toBeUndefined();
+  });
+
+  it('waits a bounded time, then holds for the owner: no correction, nothing parsed or dispatched; resume reads the continued reply', async () => {
+    const { s, id } = await firstReply(() => cutReply(fullReply()));
+    // The reply settles cut off; within the wait the loop is still running and nothing is decided.
+    await until(s, id, async () => (await s.engine.view(id)).turns.find((t) => t.kind === 'next')?.state === 'submitted' && s.world.conv(COORD).messages.at(-1)?.role === 'assistant');
+    await s.run(id, 5);
+    expect((await s.engine.view(id)).project.status).toBe('running');
+    const p = await until(s, id, (x) => x.status === 'awaiting_user', DEFAULT_TIMING.cutOffWaitMs / 1_000 + 20);
+    expect(p.blockedReason).toMatch(/reply was cut off\. Ask it to continue in the conversation/);
+    expect(p.blockedReason).toMatch(/never presses Continue itself/);
+    let v = await s.engine.view(id);
+    expect(v.turns.some((t) => t.kind === 'correction')).toBe(false);
+    expect(v.assignments).toEqual([]);
+    expect(v.turns.find((t) => t.kind === 'next')!.reply).toBeUndefined();
+    const sentToCoordinator = s.world.userTexts(COORD).length;
+    await s.run(id, 5);
+    expect(s.world.userTexts(COORD)).toHaveLength(sentToCoordinator);
+    expect(s.world.userTexts(PPLX)).toEqual([]);
+
+    // The owner presses ChatGPT's own "Continue generating": the same reply goes on to the end. Then resume.
+    const c = s.world.conv(COORD);
+    c.messages.at(-1)!.text = asV2Reply(fullReply(), s.world.userTexts(COORD).find(isNext)!, c);
+    expect(c.messages.at(-1)!.text).toContain('bia.assignments/v2');
+    c.lastChange = s.clock.now();
+    await s.engine.resume(id);
+    await until(s, id, (x) => x.phase === 'researching');
+    v = await s.engine.view(id);
+    expect(v.turns.some((t) => t.kind === 'correction')).toBe(false);
+    expect(v.assignments).toHaveLength(2);
+    // Nothing more was typed into the coordinator conversation for the cut-off.
+    expect(s.world.userTexts(COORD)).toHaveLength(sentToCoordinator);
+  });
+
+  it('a reply still cut off after resume is held again, never corrected', async () => {
+    const { s, id } = await firstReply(() => cutReply(fullReply()));
+    await until(s, id, (x) => x.status === 'awaiting_user', DEFAULT_TIMING.cutOffWaitMs / 1_000 + 40);
+    await s.engine.resume(id);
+    const p = await until(s, id, (x) => x.status === 'awaiting_user', 10);
+    expect(p.blockedReason).toMatch(/cut off/);
+    expect((await s.engine.view(id)).turns.some((t) => t.kind === 'correction')).toBe(false);
   });
 });

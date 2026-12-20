@@ -72,6 +72,23 @@ provider or spends money.
     read `~/.ollama/logs/server.log` with the app. Each request appears there.
     Use the log only to count requests: do not paste it into the issue.
 
+**What the server log shows (native transport, #174 PERF-02).** With the
+Ollama preset, the extension talks to Ollama's native API, not `/v1`:
+
+* Task requests appear as `POST /api/chat`.
+* If the native API is unavailable, the same request goes to
+  `/v1/chat/completions` on the same server, never to another server. The
+  log then shows two lines for one model call, and the metrics line counts
+  one.
+* Opening the side panel can add a warm-up: `GET /api/ps`, and a
+  `POST /api/chat` with no messages if the model is not loaded. Turn this
+  off in **Settings → Performance → Warm up the model when the panel opens**
+  before counting requests (L3, L4). Do not count warm-up lines as task
+  requests.
+* The native API sends the profile's **Context window** (Settings →
+  Performance, `num_ctx`) on every request. This overrides the server's
+  `OLLAMA_CONTEXT_LENGTH`; see L6.
+
 **How to record a result.** Each case lists what to do and what must be true.
 Record PASS only if every expected point holds:
 
@@ -116,20 +133,25 @@ Expected:
 
 ### L3. Request timeout: no resend to a local server
 
-1. Run `ollama stop qwen3:8b`, so the next request has to load the model.
-2. Set **Request timeout** to 5 s, the minimum. Save.
-3. On `contact.html`, start `Collect the email address shown on this page`
+1. In **Settings → Performance**, turn off **Warm up the model when the panel
+   opens**, so that opening the panel does not load the model. Save.
+2. Run `ollama stop qwen3:8b`, so the next request has to load the model.
+3. Set **Request timeout** to 5 s, the minimum. Save.
+4. On `contact.html`, start `Collect the email address shown on this page`
    and approve the plan.
-4. When the task pauses, count the chat requests in the server log.
-5. Restore the timeout (for example 120 s), press **Resume**, and let the task
-   finish.
+5. When the task pauses, count the chat requests in the server log.
+6. Restore the timeout (for example 120 s) and the warm-up setting, press
+   **Resume**, and let the task finish.
 
 Expected:
 
-- [ ] The task pauses with "Ollama did not answer in time. Local models can be
-  slow: raise the timeout…".
-- [ ] The server log shows **one** chat request for the timed-out call, not a
-  second copy.
+- [ ] The task pauses with a timeout message that ends "Model request timed
+  out." (for example "No answer from the model within 5 s: nothing was
+  received … Model request timed out."), with advice that names **Settings →
+  Model provider → Timeouts**.
+- [ ] The server log shows **one** chat request for the timed-out call
+  (`/api/chat`, or `/v1/chat/completions` after a fallback), not a second
+  copy.
 - [ ] After Resume, the task completes.
 
 If the model loads faster than the minimum timeout, record BLOCKED ("could not
@@ -146,7 +168,9 @@ Expected:
   models.
 - [ ] The task is refused, or pauses, with "Download it with `ollama pull
   qwen3:nonexistent-test`, or choose an installed model…".
-- [ ] 0 model calls, 0 page actions.
+- [ ] 0 model calls in the metrics line, 0 page actions. If warm-up is on, a
+  warm-up request at panel open may appear in the server log as a failed
+  `/api/chat` for the missing model; do not count it.
 
 Afterwards, set the model back to `qwen3:8b`.
 
@@ -171,24 +195,40 @@ Afterwards, restore your normal `OLLAMA_ORIGINS`.
 
 ### L6. Small runtime context
 
-1. Restart Ollama with a 2,048-token context:
-   * the app: `launchctl setenv OLLAMA_CONTEXT_LENGTH 2048`, then quit and
-     reopen Ollama;
-   * or a terminal: `OLLAMA_CONTEXT_LENGTH=2048 ollama serve`.
-2. Load the model, either by running one task or with `ollama run qwen3:8b ""`.
-   Then press **Check again**.
-3. On `index.html`, start `Collect the email address from the contact page`
+With the native transport, the extension sets the context window itself on
+every request, so `OLLAMA_CONTEXT_LENGTH` no longer decides it.
+
+1. In **Settings → Performance**, set **Context window (tokens)** to 2048 and
+   turn off **Warm up the model when the panel opens**. Save.
+2. On `index.html`, start `Collect the email address from the contact page`
    and approve the plan.
+3. After the task ends, press **Check again** in Settings.
 
 Expected:
 
 - [ ] The status line shows both figures: `model context 40,960 · loaded with
   2,048`.
-- [ ] The status line shows the advice to set `OLLAMA_CONTEXT_LENGTH`.
-- [ ] If a request fills the context, the metrics line counts it as probably
-  cut. Record the count and how the task ended.
+- [ ] A request too long for 2,048 tokens is compressed or refused before it
+  is sent. A refusal says "It was not sent, so nothing was cut silently.
+  Raise "Context window" in Settings → Performance…".
+- [ ] The metrics line's probably-cut count stays 0. Record the count and how
+  the task ended. A count above 0 is a FAIL; note it, because it may be a
+  known gap: the probably-cut check reads the server's last reported context
+  (cached up to 60 s), not the context window sent with the request.
 
-Afterwards, restore your normal context length (or unset it).
+Known gap, reported to the provider's owner: the small-context note in the
+status line still suggests `OLLAMA_CONTEXT_LENGTH`. With the native
+transport, the setting that applies is **Context window** in Settings →
+Performance. Record whether the note appears, but do not fail the case on its
+wording.
+
+Afterwards, restore your normal context window (the profile default is
+8,192) and the warm-up setting.
+
+Only if diagnostics show the `/v1` fallback is in use, test the server
+setting instead: restart Ollama with `OLLAMA_CONTEXT_LENGTH=2048 ollama
+serve` (or, for the app, `launchctl setenv OLLAMA_CONTEXT_LENGTH 2048`, then
+reopen it), and expect the advice to set `OLLAMA_CONTEXT_LENGTH`.
 
 ### L7. Pause and Stop cancel the pending request
 
@@ -255,7 +295,9 @@ For each step, record:
 * the time to the first action;
 * the total time;
 * the average request time;
-* the prompt and completion tokens, from the metrics line.
+* the prompt and completion tokens, from the metrics line;
+* the transport: native (`/api/chat` in the server log) or fallback
+  (`/v1/chat/completions`).
 
 ### L10. Local-only: no cloud fallback
 
@@ -322,10 +364,10 @@ in the extension and the counts from the server log.
 | L3 Timeout, no resend | | requests in log for the timed-out call: |
 | L4 Missing model | | |
 | L5 Origin refused (optional) | | |
-| L6 Small runtime context | | status figures: ; probably-cut count: |
+| L6 Small runtime context | | status figures: ; probably-cut count: ; refused or compressed: |
 | L7 Pause / Stop cancel | | |
 | L8 Interrupted uncertain action | | Saved count after resume: |
-| L9.1 Inspect this page | | calls: ; first action (s): ; total (s): ; avg request (s): ; tokens in/out: |
+| L9.1 Inspect this page | | calls: ; first action (s): ; total (s): ; avg request (s): ; tokens in/out: ; transport: |
 | L9.2 Headings and links | | calls: ; first action (s): ; total (s): ; tokens in/out: |
 | L9.3 Find the support email | | calls: ; total (s): ; tokens in/out: |
 | L10 Local-only refusal | | |
