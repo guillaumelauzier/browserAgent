@@ -36,6 +36,8 @@ export const RULES = [
   { id: 'chatgpt-conversation', description: 'ChatGPT conversation/share URL', re: new RegExp(`(?:chatgpt\\.com|chat\\.openai\\.com)/(?:g/${ID}+/)?(?:c|share)/${ID}{6,}`, 'g') },
   { id: 'gemini-conversation', description: 'Gemini conversation/gem/share URL', re: new RegExp(`(?:gemini\\.google\\.com/(?:u/\\d+/)?(?:app|gem|share)/${ID}{6,}|g\\.co/gemini/share/${ID}{6,})`, 'g') },
   { id: 'perplexity-thread', description: 'Perplexity thread/page URL', re: new RegExp(`perplexity\\.ai/(?:search|page)/${ID}{6,}`, 'g') },
+  { id: 'grok-conversation', description: 'Grok conversation/share URL', re: new RegExp(`(?:grok\\.com/(?:c|chat|share)/${ID}{6,}|x\\.com/i/grok(?:/share/|\\?(?:[^\\s"'&]*&)?conversation=)${ID}{6,})`, 'g') },
+  { id: 'deepseek-conversation', description: 'DeepSeek conversation/share URL', re: new RegExp(`chat\\.deepseek\\.com/(?:a/)?(?:chat/)?(?:s|share)/${ID}{6,}`, 'g') },
   { id: 'claude-conversation', description: 'Claude chat/share/project URL', re: new RegExp(`claude\\.ai/(?:chat|share|project)/${ID}{8,}`, 'g') },
   { id: 'google-doc', description: 'Google Docs/Sheets/Slides/Forms document URL', re: new RegExp(`docs\\.google\\.com/(?:document|spreadsheets|presentation|forms)/d/(?:e/)?${ID}{15,}`, 'g') },
   { id: 'google-drive', description: 'Google Drive folder/file URL', re: new RegExp(`drive\\.google\\.com/(?:drive/(?:u/\\d+/)?folders/|file/d/|open\\?id=)${ID}{10,}`, 'g') },

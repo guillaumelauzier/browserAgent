@@ -46,6 +46,9 @@ describe('bench:google request-count budgets (#174)', () => {
     // Token-storage reads are a count (Google perf PR-1): accepted; their time is not.
     expect(parseBudgets({ schemaVersion: 1, budgets: { x: { tokenReads: 1 } } }).budgets.x).toEqual({ tokenReads: 1 });
     expect(() => parseBudgets({ schemaVersion: 1, budgets: { x: { tokenReadMs: 1 } } })).toThrow(/only request counts/);
+    // The most requests in flight at once is a count (Google perf PR-2: the owner's 6 Drive / 4 Sheets limit); a wait time is not.
+    expect(parseBudgets({ schemaVersion: 1, budgets: { x: { maxInFlight: 6 } } }).budgets.x).toEqual({ maxInFlight: 6 });
+    expect(() => parseBudgets({ schemaVersion: 1, budgets: { x: { waitedMs: 1 } } })).toThrow(/only request counts/);
     expect(metricAt(rows[0]!, 'byKind.driveExport')).toBe(1);
     expect(metricAt(rows[0]!, 'byKind.nope')).toBeUndefined();
   });
@@ -56,6 +59,7 @@ describe('bench:google request-count budgets (#174)', () => {
     for (const name of ['a.verify.20.reportedId', 'b.registerGate.500rows', 'c.crmSync.500rows.run', 'd.poll.nothingDelivered', 'd.poll.allDelivered']) {
       expect(committed.budgets[name]?.requests, name).toBeGreaterThan(0);
     }
+    expect(committed.budgets['d.poll.allDelivered.unboundedParallel']?.maxInFlight).toBeLessThanOrEqual(6);
     expect(bench).toContain('budgets/google-integrations.json');
   });
 });

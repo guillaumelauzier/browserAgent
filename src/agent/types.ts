@@ -413,6 +413,11 @@ export interface TaskMetrics {
   stages?: { planningMs: number; inferenceMs: number; browserMs: number };
   /** Cumulative performance figures over every model call of the task (#174); `recent` keeps only the last calls. */
   perf?: TaskPerfTotals;
+  /**
+   * #245: the fold of call records dropped from `recent` (oldest settled first), so every count and duration of the
+   * task still comes from its records. Absent until a record is dropped (and on records made before #245).
+   */
+  evicted?: CallFold;
   /** Which model served the task and why (#174). */
   routing?: RoutingDecision;
   /** Deterministic primitives run (Milestone 02): kind, time from resolution to verified postcondition, outcome. */
@@ -430,6 +435,38 @@ export interface RoutingDecision {
   model?: string;
   /** Short fixed rationale, e.g. "deterministic read: no model". Never page or prompt text. */
   rationale: string;
+}
+
+/**
+ * #245: counts and durations folded from model call records (callLedger.ts). Numbers only. A request is one
+ * call of the instrumented provider and has exactly one record from the moment it is sent.
+ */
+export interface CallFold {
+  /** Requests (records): completed + failed + aborted + inFlight. */
+  requests: number;
+  completed: number;
+  failed: number;
+  aborted: number;
+  inFlight: number;
+  /** Requests that retried the previous request (correction round, or reasoning-budget retry): each has its own record. */
+  retried: number;
+  /** Resends inside the provider (timeout, network, HTTP 429/5xx): no record of their own; their time is in their request's. */
+  resends: number;
+  /** Sum of request durations (in-flight requests up to now). */
+  cumulativeMs: number;
+  /** Sum of durations of settled requests only (what `model.totalMs` counts). */
+  settledMs: number;
+  /** Sum of request durations per phase. */
+  planningMs: number;
+  inferenceMs: number;
+  answerMs: number;
+  /** Time at least one request was in flight (union of request intervals). */
+  windowMs: number;
+  /** Start of the earliest and end of the latest request interval folded so far (later folds do not count that span twice). */
+  coveredFrom?: number;
+  coveredUntil?: number;
+  /** The most requests in flight at once. */
+  peakConcurrency: number;
 }
 
 /** Cumulative performance figures of a task's model calls (#174). Numbers only. */
@@ -483,8 +520,19 @@ export interface ModelCallRecord {
   /** Performance fields (#174), numbers and enums only. */
   phase?: RequestPhase;
   model?: string;
-  /** ok; retry: a retry that answered; timeout: a limit fired; error: any other failure. */
-  outcome?: 'ok' | 'retry' | 'timeout' | 'error';
+  /**
+   * How the request ended. ok: answered; timeout: a limit fired; error: any other failure; aborted: cancelled
+   * (pause, stop) or lost with the background worker; in_flight: sent, not settled yet (#245: the record exists from
+   * the moment the request is counted). 'retry' is only read from records made before #245 (an answered retry);
+   * newer records say so with `retryOf` and `resends`.
+   */
+  outcome?: 'ok' | 'retry' | 'timeout' | 'error' | 'aborted' | 'in_flight';
+  /** #245: the request's number in the task (1-based, the "call N" of the stage line). */
+  call?: number;
+  /** #245: this request retries the previous one: a correction round (no or bad tool call) or the reasoning-budget retry. */
+  retryOf?: 'correction' | 'reasoning_budget';
+  /** #245: requests resent inside the provider before this one settled (no record of their own; their time is in `ms`). */
+  resends?: number;
   /**
    * The reasoning the request was sent with: the effective value the request
    * policy applied (profile, phase, escalation and provider setting; PERF-03),
@@ -533,6 +581,11 @@ export type IntegrationOp = 'meta' | 'list' | 'export' | 'values' | 'grid' | 'wr
  * How the call ended, as a class. `rate_limited` covers 429 and Drive's 403
  * `rateLimitExceeded`: a quota wait is never counted as `denied` or `not_found`.
  */
+/**
+ * Scheduling lane (priority class) of an integration call (#174 Google perf
+ * PR-2): verification requests start before default ones, CRM requests last.
+ */
+export type IntegrationLane = 'default' | 'verification' | 'crm';
 export type IntegrationStatusClass = 'ok' | 'auth' | 'denied' | 'not_found' | 'rate_limited' | 'client_error' | 'server_error' | 'network' | 'timeout' | 'redirect' | 'error';
 
 /**
@@ -545,8 +598,8 @@ export interface IntegrationCallRecord {
   at: number;
   api: IntegrationApi;
   op: IntegrationOp;
-  /** Scheduling lane; always 'default' until request lanes exist. */
-  lane: 'default';
+  /** Scheduling lane (priority class) the call ran in; 'default' unless the client was given one. */
+  lane: IntegrationLane;
   status: IntegrationStatusClass;
   /** Wall time of the whole call, retries and waits included. */
   ms: number;
@@ -576,8 +629,10 @@ export interface TaskRecord {
   ownedTabs?: number[];
   /** Tabs the task opened itself and that are still open (counted against `maxTabsPerTask`). */
   openedTabs?: number[];
-  /** Milliseconds spent running, summed over runs (waiting for the user is not counted). */
+  /** Milliseconds spent running, summed over finished runs (waiting for the user is not counted). */
   activeMs?: number;
+  /** #245: when the current run started; absent between runs. Running time so far is activeMs + (now - runningSince). */
+  runningSince?: number;
   /** Values remembered by the agent, plan inputs and loop variables. */
   variables: Record<string, unknown>;
   /** Keys of completed steps ("s2", "s3[1]/s3a", ...). */
@@ -628,6 +683,12 @@ export interface TaskRecord {
   allowedDomains?: string[];
   /** A workflow's per-domain permission profiles (M5 phase 5.4), applied by the security policy to the task's actions. */
   domainProfiles?: DomainProfile[];
+  /**
+   * Hosts this task has been on, and hosts named in a plan the owner approved (#46 audit PI-1).
+   * With the hosts in the owner's instruction and a workflow's allowedDomains, they are the sites
+   * the agent may open without a navigation approval. Bounded; absent on older records.
+   */
+  knownHosts?: string[];
   /** What is left of the workflow run's budget (M5); the task fails before going past it. */
   workflowLimits?: WorkflowTaskLimits;
   /** Page loads (navigate, openTab, back, forward, reload) the task dispatched. */
