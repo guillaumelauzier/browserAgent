@@ -37,8 +37,11 @@ export interface BudgetReport {
   unbudgeted: string[];
 }
 
-/** Gated metric names: total requests, requests per kind, rows read and token-storage reads (`tokenReads`). All counts, nothing time-based. */
-export const GATED_METRIC = /^(requests|byKind\.[A-Za-z]+|gridRowsRead|valueRowsRead|tokenReads)$/;
+/**
+ * Gated metric names: total requests, requests per kind, rows read, token-storage reads (`tokenReads`) and the most
+ * requests seen in flight at once (`maxInFlight`, #174 Google perf PR-2: the owner's 6 Drive / 4 Sheets limit). All counts, nothing time-based.
+ */
+export const GATED_METRIC = /^(requests|byKind\.[A-Za-z]+|gridRowsRead|valueRowsRead|tokenReads|maxInFlight)$/;
 
 /** Numeric leaf at a dotted path, or undefined. */
 export function metricAt(row: BenchRow, path: string): number | undefined {

@@ -146,6 +146,19 @@ Token fetches (`getToken`) equal the request count in every scenario above. On t
 
 **After #213** (register gate filter, merged): scenario (b) with library folders is 61 requests (Sheets values 1, Drive meta 60, 501 value rows), the same as with no library folders. Its ceiling in `tests/perf/budgets/google-integrations.json` is lowered from 161 to 61. Synthetic, Linux container, fake fetch; not live.
 
+**Google perf PR-2 (request scheduler, shared rate-limit cooldown, per-run folder memo, discovery page size).** Synthetic, Linux container, fake fetch; not live. Before is `main` @ `e665826` (same bench; the new rows did not exist there, so their before is the same scenario without the change, measured in the same run):
+
+| Scenario | Requests before → after | By kind after | Why |
+|---|---|---|---|
+| (a) verify 20, reported file id, one verification run (new, `.runMemo`) | 100 → 62 | Drive meta 42, export 20 | parent folders read once per run; each verified file still read twice (meta) and once (content) |
+| (a) verify 20, reported file id, concurrent | 62 → **64** (ceiling raised) | meta 44, export 20 | at most 6 Drive requests in flight (owner decision), so fewer identical folder reads overlap; with a limit of 1,000 the same code measures 62 |
+| (a) verify 20, concurrent, one verification run (new) | 62 → 62 | meta 42, export 20 | the run memo is single-flight per id, so the cap costs nothing |
+| (b) register gate, 500 rows, one verification run (new) | 61 → 23 | Sheets values 1, Drive meta 22 | 20 receipt files read fresh, 2 folders once |
+| (d) all 48 delivered, one `Promise.all` | 144 → 144 | unchanged | most requests in flight at once: 48 → **6** (`maxInFlight`, gated); modelled wall ≈ 0.77 s → ≈ 4.4 s, the price of the cap |
+| (f) baseline listing of a folder holding 900 files (new) | 9 → 1 | Drive list 1 | research listings ask for 1,000 files per page (`DRIVE_DISCOVERY_PAGE_SIZE`); the `.pageSize100` row keeps the old page size for comparison |
+
+Every other scenario is unchanged. The plain `a.verify.20.reportedId` and `b.registerGate.500rows` rows still show the port without a run (today's wiring); the per-run memo takes effect once the verification hub (#228) creates one `VerificationRun` per pass. The memo keeps folders only, so the verified file is never served from it. `maxInFlight` is a gated count; no time is gated.
+
 | Storage scenario (e), Node, relative only | p50 | p95 | Notes |
 |---|---|---|---|
 | Audit `recent(100)` of 10,000 entries | ≈ 1.3 ms | ≈ 3–6 ms | reverse cursor |
@@ -159,7 +172,7 @@ Storage p95 values vary between runs on a shared container. Compare them only be
 
 ### Budgets and the CI gate
 
-[`tests/perf/budgets/google-integrations.json`](../tests/perf/budgets/google-integrations.json) holds an inclusive ceiling for each Google scenario. The ceilings cover total `requests`, requests per kind (`byKind.*`), rows read (`gridRowsRead`, `valueRowsRead`) and token-storage reads (`tokenReads`). They equal the latest measured counts above, so the gate passes on `main` and fails on any regression.
+[`tests/perf/budgets/google-integrations.json`](../tests/perf/budgets/google-integrations.json) holds an inclusive ceiling for each Google scenario. The ceilings cover total `requests`, requests per kind (`byKind.*`), rows read (`gridRowsRead`, `valueRowsRead`), token-storage reads (`tokenReads`) and the most Drive requests in flight at once (`maxInFlight`, Google perf PR-2). They equal the latest measured counts above, so the gate passes on `main` and fails on any regression.
 
 The owner decided that CI blocks on request counts and rows read only. The `checks` job in `.github/workflows/ci.yml` runs `npm run bench:google`. That step fails only when:
 - a count goes over its ceiling;
