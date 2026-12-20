@@ -225,6 +225,8 @@ export type UiRequest =
   | { type: 'crmExport' }
   | { type: 'crmInspectWorksheet'; url: string; sheetId: number; headerRow: number }
   | { type: 'crmJobStatus'; jobId: string }
+  /** The owner confirms the connected Google account for the CRM configuration (#5 item 9). */
+  | { type: 'crmBindAccount' }
   | { type: 'loopTabsPrefs' }
   | { type: 'loopTabsSetPrefs'; prefs: Partial<SessionTabPreferences> }
   | { type: 'loopTabsPreview'; scope: SessionTabScope; forceNewTab?: boolean; includeDisabled?: boolean }
@@ -457,6 +459,7 @@ export interface UiResponseMap extends MemoryResponseMap {
   crmExport: { name: string; csv: string };
   crmInspectWorksheet: { headers: string[] };
   crmJobStatus: { job: SyncJob; active: boolean; error?: string };
+  crmBindAccount: CrmView;
   loopTabsPrefs: SessionTabPreferences;
   loopTabsSetPrefs: SessionTabPreferences;
   loopTabsPreview: SessionTabPreview;
