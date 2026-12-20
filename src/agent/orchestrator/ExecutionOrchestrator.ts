@@ -2070,12 +2070,31 @@ export class ExecutionOrchestrator {
         return found[0]!.expanded === c.expanded ? { status: 'met', detail: `${label} is ${want}` } : { status: 'not_met', detail: `${label} is ${found[0]!.expanded ? 'expanded' : 'collapsed'}, expected ${want}` };
       }
       case 'selected': {
+        // #239: the dropdown named by the check (else the one this task set), read on the page now: the option label it
+        // shows is compared, not the value recorded when it was set.
         const last = task.interaction?.lastSelect;
-        if (!last) return { status: 'unknown', detail: 'no selection was made by this task' };
-        if (c.option && c.option.toLowerCase() !== last.option.toLowerCase()) return { status: 'not_met', detail: `"${last.option}" was selected, expected "${c.option}"` };
-        const now = (await this.domSnapshot(task))?.elements.find((e) => e.ref === last.ref);
-        if (!now) return { status: 'unknown', detail: `${last.label} is not on the page` };
-        return last.verified && (now.value ?? '') === last.value ? { status: 'met', detail: `${last.label} shows "${last.option}"` } : { status: 'not_met', detail: `${last.label} no longer shows "${last.option}"` };
+        const want = c.option ?? last?.option;
+        if (want === undefined) return { status: 'unknown', detail: 'no selection was made by this task' };
+        const snap = await this.domSnapshot(task);
+        let el: ResolvedElement | undefined;
+        let label: string;
+        if (c.field?.name) {
+          label = fieldLabel(c.field, 'dropdown');
+          const found = snap ? resolveDropdown(snap.elements, c.field) : [];
+          if (found.length !== 1) return { status: 'unknown', detail: `${label}: ${found.length} matching dropdowns` };
+          el = found[0];
+        } else {
+          if (!last) return { status: 'unknown', detail: 'no selection was made by this task' };
+          label = last.label;
+          el = snap?.elements.find((e) => e.ref === last.ref);
+        }
+        if (!el) return { status: 'unknown', detail: `${label} is not on the page` };
+        if (el.selectedText !== undefined) {
+          return same0(el.selectedText) === same0(want) ? { status: 'met', detail: `${label} shows "${el.selectedText}"` } : { status: 'not_met', detail: `${label} shows "${el.selectedText}", expected "${want}"` };
+        }
+        // No readable label (an older content script): the browser-verified selection and its recorded value.
+        if (!last || el.ref !== last.ref || same0(want) !== same0(last.option)) return { status: 'unknown', detail: `${label}: the selected option cannot be read` };
+        return last.verified && (el.value ?? '') === last.value ? { status: 'met', detail: `${label} shows "${last.option}"` } : { status: 'not_met', detail: `${label} no longer shows "${last.option}"` };
       }
     }
   }
@@ -2164,6 +2183,8 @@ export class ExecutionOrchestrator {
         if (p.kind === 'type') checks.push({ kind: 'value', field: p.field, value: p.value });
         else if (p.kind === 'check') checks.push({ kind: 'checked', target: p.target, checked: p.checked });
         else if (p.kind === 'expand') checks.push({ kind: 'expanded', target: p.target, expanded: p.expanded });
+        // #239: a selection is checked again at the end too (a later change can reset a dependent dropdown).
+        else if (p.kind === 'select') checks.push({ kind: 'selected', ...(p.field.name && { field: p.field }), option: p.option });
         else if (p.kind === 'verify' && p.check.kind !== 'value') checks.push(p.check);
       }
     }
@@ -3025,4 +3046,9 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** The role word for an "option" target ("checkbox", "radio") from the page, for the log. */
 function el0role(elements: readonly ResolvedElement[], t: import('../deterministic/primitives').ControlRef): string {
   return resolveToggle(elements, t)[0]?.role ?? 'option';
+}
+
+/** Option labels compared as the user reads them (#239). */
+function same0(s: string): string {
+  return s.normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
 }

@@ -45,6 +45,10 @@ export interface PageOptions {
   check1?: boolean;
   check2?: boolean;
   quantity?: string;
+  /** #239: the label the dropdown shows for each option value (a page can show another option than the one asked for). */
+  selectLabels?: Record<string, string>;
+  /** #239: the page clears the dropdown when a checkbox changes (a dependent form). */
+  resetsSelect?: boolean;
 }
 
 export function page(o: PageOptions = {}) {
@@ -54,7 +58,7 @@ export function page(o: PageOptions = {}) {
     el({ ref: 'e1', role: 'spinbutton', name: '', tag: 'input', type: 'number', editable: true, value: state.number, inForm: true }),
     ...(o.twoNumberInputs ? [el({ ref: 'e11', role: 'spinbutton', name: 'Age', tag: 'input', type: 'number', editable: true, value: '', inForm: true })] : []),
     el({ ref: 'e2', role: 'textbox', name: 'Quantity', tag: 'input', type: 'text', editable: true, value: state.quantity, inForm: true }),
-    el({ ref: 'e3', role: 'combobox', name: 'Dropdown', tag: 'select', value: state.select }),
+    el({ ref: 'e3', role: 'combobox', name: 'Dropdown', tag: 'select', value: state.select, selectedText: ({ '': 'Choose', '1': 'Option 1', '2': 'Option 2', ...o.selectLabels } as Record<string, string>)[state.select] }),
     el({ ref: 'e4', role: 'checkbox', name: 'checkbox 1', tag: 'input', type: 'checkbox', checked: state.check1 }),
     el({ ref: 'e5', role: 'checkbox', name: 'checkbox 2', tag: 'input', type: 'checkbox', checked: state.check2 }),
     el({ ref: 'e6', role: 'radio', name: 'Express', tag: 'input', type: 'radio', checked: state.express }),
@@ -81,6 +85,7 @@ export function page(o: PageOptions = {}) {
         state.select = a.value === 'Option 2' ? '2' : a.value === 'Option 1' ? '1' : '';
         return ok(a, state.select ? 'verified' : 'failed');
       case 'check':
+        if (o.resetsSelect) state.select = '';
         if (a.target.ref === 'e4') {
           state.check1 = a.checked;
           if (o.sideEffect) state.check2 = !state.check2;
