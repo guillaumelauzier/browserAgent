@@ -565,6 +565,11 @@ export class ExecutionOrchestrator {
       await this.save(task);
       return task;
     }
+    if (tab && p.origin !== 'this site' && originOf(tab.url) !== p.origin) {
+      p.note = 'Return to the site that requested verification, then continue.';
+      await this.save(task);
+      return task;
+    }
     let signal: ChallengeSignal | null;
     try {
       signal = this.d.checkChallenge ? await this.d.checkChallenge(p.tabId) : null;

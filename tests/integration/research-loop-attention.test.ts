@@ -134,19 +134,24 @@ describe('session tab state noticed between steps (#117 → #66)', () => {
     await until(s, p0.id, (x) => x.phase === 'researching');
     const tabs = new FakeTabs();
     const noticed: Promise<unknown>[] = [];
+    const observedTabs: { tabId: number; url: string }[] = [];
     const svc = new SessionTabService({
       tabs: tabs.port(),
       waitForLoad: async (tid) => ({ url: tabs.tabs.get(tid) ?? '' }),
       isAllowed: async () => true,
       store: new MemoryArea(),
       listProjects: async () => loopSessionTabProjects(await s.repo.listProjects()),
-      onAttention: (projectId, sessionId, attention) => void noticed.push(s.engine.sessionNeedsAttention(projectId, sessionId, attention)),
+      onAttention: (projectId, sessionId, attention, observed) => {
+        if (observed) observedTabs.push(observed);
+        noticed.push(s.engine.sessionNeedsAttention(projectId, sessionId, attention, observed));
+      },
       now: () => 1,
     });
     await svc.open({ kind: 'project', projectId: p0.id });
     const coordTab = (await svc.status(p0.id)).find((x) => x.sessionId === 'coordinator')!.tabId!;
     await svc.onTabNavigated(coordTab, 'https://chatgpt.com/auth/login');
     expect(noticed).toHaveLength(1);
+    expect(observedTabs).toEqual([{ tabId: coordTab, url: 'https://chatgpt.com/auth/login' }]);
     await Promise.all(noticed);
     const p = await s.engine.view(p0.id);
     expect(p.project.status).toBe('awaiting_user');
