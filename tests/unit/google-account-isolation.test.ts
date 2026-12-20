@@ -9,8 +9,10 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { routeData, type DataDeps } from '../../src/background/dataRoutes';
 import { CrmService } from '../../src/crm/service';
 import { CrmStore, memoryArea } from '../../src/crm/store';
+import { sheetsClientTransport, sheetsClientWorkbook } from '../../src/crm/transport';
+import { createDriveReadPort, createSheetsReadPort } from '../../src/research/verification/drivePorts';
 import { DriveClient } from '../../src/integrations/google-drive/DriveClient';
-import { accountBoundTokens, GoogleAuth, SCOPES, type IdentityApi, type TokenGrant, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
+import { accountBoundTokens, DISCONNECTED_KEY, DISCONNECTED_MESSAGE, GoogleAuth, SCOPES, type IdentityApi, type TokenGrant, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { accountIdOf, isAccountId, parseIdentity, type GoogleAccount } from '../../src/integrations/google-sheets/googleAccount';
 import { SheetsClient } from '../../src/integrations/google-sheets/SheetsClient';
 import type { IntegrationCallRecord } from '../../src/agent/types';
@@ -93,7 +95,8 @@ function world() {
 async function switchTo(w: ReturnType<typeof world>, account: 'a' | 'b') {
   await w.auth.disconnect();
   w.strategy.account = account;
-  await w.auth.getToken([SCOPES.sheets], true, true);
+  // Connect (Data tab / wizard): the only sign-in allowed after Disconnect (owner decision 2026-12-20).
+  await w.auth.connect([SCOPES.sheets], true);
 }
 
 type Handler = (url: string, auth: string) => Response | Promise<Response>;
@@ -185,7 +188,7 @@ describe('2. account switch: nothing of account A serves account B', () => {
     expect(await restarted.getToken([SCOPES.sheets])).toBe('tok-b-2');
   });
 
-  it('a renewal started under A that completes after the switch is discarded; its waiters do not get a token, B is unaffected', async () => {
+  it('a renewal started under A that completes after the switch is discarded; its waiters do not get a token, B is unaffected (switch by Connect only: owner decision 2026-12-20)', async () => {
     const w = world();
     w.strategy.ttlMs = 30_000; // inside the renewal margin: the next request renews
     await w.auth.getToken([SCOPES.sheets], true, true);
@@ -194,10 +197,13 @@ describe('2. account switch: nothing of account A serves account B', () => {
     w.strategy.gate = gate.promise;
     const renewalA = w.auth.getToken([SCOPES.sheets]); // single flight under A, in progress
     const joinerA = w.auth.getToken([SCOPES.sheets]); // shares it
-    await Promise.resolve();
+    // The renewal has reached the strategy (in flight) before Disconnect is pressed.
+    while (w.strategy.calls.length < 2) await new Promise((r) => setTimeout(r, 0));
     await w.auth.disconnect();
     w.strategy.account = 'b';
-    const connectB = w.auth.getToken([SCOPES.sheets], true, true);
+    // Owner decision 2026-12-20: after Disconnect only Connect signs in; a plain request is refused.
+    expect((await errorOf(w.auth.getToken([SCOPES.sheets], true, true)))?.details?.kind).toBe('disconnected');
+    const connectB = w.auth.connect([SCOPES.sheets], true);
     gate.resolve();
     for (const p of [renewalA, joinerA]) expect((await errorOf(p))?.details?.kind).toBe('not_signed_in');
     expect(await connectB).toMatch(/^tok-b-/);
@@ -290,7 +296,7 @@ describe('3. revoked or expired token: one refresh, then a fail-closed hold', ()
 });
 
 describe('4. CRM: every request checks the bound opaque account first', () => {
-  it('pinned tokens: another or an unknown connected account gets no token, so nothing is sent', async () => {
+  it('pinned tokens: another or an unknown connected account gets no token, so nothing is sent (reconnect after Disconnect by Connect only: owner decision 2026-12-20)', async () => {
     const w = world();
     await w.auth.getToken([SCOPES.sheets], true, true);
     const A = await accountIdOf(SUB_A);
@@ -301,7 +307,9 @@ describe('4. CRM: every request checks the bound opaque account first', () => {
     expect((await errorOf(client.getValues(SHEET, 'A1:B2')))?.details?.kind).toBe('account_mismatch');
     await w.auth.disconnect();
     w.lookupState.fail = true;
-    await w.auth.getToken([SCOPES.sheets], true, true);
+    // Owner decision 2026-12-20: after Disconnect nothing but Connect signs in.
+    expect(await errorOf(client.getValues(SHEET, 'A1:B2'))).toMatchObject({ code: 'AUTH_REQUIRED', message: 'Disconnected: press Connect to use Google again.' });
+    await w.auth.connect([SCOPES.sheets], true);
     expect((await errorOf(client.getValues(SHEET, 'A1:B2')))?.details?.kind).toBe('account_mismatch');
     expect(f.calls).toHaveLength(1);
     // Nothing bound yet (first configuration): the plain source is used.
@@ -404,5 +412,166 @@ describe('6. the opaque account ID: hashed, never the e-mail, stable across rest
     await browserRestart.getToken([SCOPES.sheets], true, true);
     expect((await browserRestart.account())!.accountId).toBe(first);
     expect(JSON.stringify(w.local.data)).not.toContain(first!);
+  });
+});
+
+describe('7. after Disconnect nothing signs in again until Connect (owner decision 2026-12-20)', () => {
+  /** Disconnect whose revocation Google did not confirm: Google would still allow a silent sign-in. */
+  async function disconnected() {
+    const w = world();
+    await w.auth.connect([SCOPES.sheets, SCOPES.driveReadonly], true);
+    const A = await accountIdOf(SUB_A);
+    const auth = new GoogleAuth({ identity: identityApi(), session: w.session, local: w.local, strategy: w.strategy, revoke: async () => Promise.reject(new Error('offline')), identityLookup: lookup(), metrics: (r) => w.records.push(r) });
+    expect(await auth.disconnect()).toBe('not_confirmed');
+    w.strategy.calls.length = 0;
+    w.records.length = 0;
+    return { ...w, auth, A };
+  }
+  const refused = { code: 'AUTH_REQUIRED', message: DISCONNECTED_MESSAGE };
+
+  it('every background request (silent renewal, pinned tokens, CRM, read ports, Data tab, Publish) fails fast with AUTH_REQUIRED and sends nothing', async () => {
+    const w = await disconnected();
+    const f = fakeFetch((_u, a) => valuesOf(a));
+    // Silent renewal, an interactive request that is not Connect (Publish to Drive), pinned tokens.
+    await expect(w.auth.getToken([SCOPES.sheets])).rejects.toMatchObject({ ...refused, details: { kind: 'disconnected' } });
+    await expect(w.auth.getToken([SCOPES.driveFile], true)).rejects.toMatchObject({ ...refused, details: { kind: 'disconnected' } });
+    await expect(w.auth.getTokenAs([SCOPES.sheets], w.A)).rejects.toMatchObject(refused);
+    expect(await w.auth.currentAccountId()).toBeUndefined();
+    await expect(w.auth.withCurrentToken(async () => 'checked')).rejects.toMatchObject(refused);
+    await expect(routeData({ type: 'googleVerify' }, { google: w.auth } as unknown as DataDeps)).rejects.toMatchObject(refused);
+    // Data tab: the plain SheetsClient.
+    const sheets = new SheetsClient(w.auth, f.fn, ENDPOINTS, { sleep: async () => undefined });
+    await expect(sheets.getValues(SHEET, 'A1:B2')).rejects.toMatchObject(refused);
+    await expect(sheets.getSpreadsheet(SHEET)).rejects.toMatchObject(refused);
+    // CRM: bound to A, on account-pinned tokens, through the service.
+    const store = new CrmStore(memoryArea());
+    await store.update((s) => {
+      s.config.accountId = w.A;
+      s.config.sheet = { spreadsheetId: SHEET, sheetId: 7, sheetTitle: 'Contacts' };
+    });
+    const crmSheets = new SheetsClient(accountBoundTokens(w.auth, async () => (await store.load()).config.accountId), f.fn, ENDPOINTS, { retries: 2, writeRetries: 0, lane: 'crm', sleep: async () => undefined });
+    const crm = new CrmService({ store, transport: (ref) => sheetsClientTransport(crmSheets, ref), workbook: (id) => sheetsClientWorkbook(crmSheets, id), newId: () => 'crm-0000', account: async (signIn) => (signIn ? w.auth.currentAccountId() : (await w.auth.account())?.accountId) });
+    await expect(crm.importQueue()).rejects.toMatchObject(refused);
+    // Research verification read ports (Drive and Sheets).
+    const drive = new DriveClient(accountBoundTokens(w.auth, () => w.A), f.fn, { drive: ENDPOINTS.drive, upload: ENDPOINTS.drive }, { scopes: [SCOPES.driveReadonly], sleep: async () => undefined });
+    await expect(createDriveReadPort(drive).fileMeta('SyntheticFile0000')).rejects.toMatchObject(refused);
+    await expect(createSheetsReadPort(sheets).getValues(SHEET, 'Register!A1:H')).rejects.toMatchObject(refused);
+    expect(f.calls).toEqual([]);
+    expect(w.strategy.calls).toEqual([]);
+    expect(w.records.filter((r) => r.api === 'oauth')).toEqual([]);
+  });
+
+  it('the web flow is never launched (not even prompt=none) while disconnected', async () => {
+    let launched = 0;
+    const identity = identityApi({ launchWebAuthFlow: async () => (launched++, undefined) });
+    const local = new Area();
+    await local.set({ 'google.clientId': 'synthetic-0000.apps.googleusercontent.com' });
+    const auth = new GoogleAuth({ identity, session: new Area(), local });
+    await auth.disconnect();
+    await expect(auth.getToken([SCOPES.sheets])).rejects.toMatchObject(refused);
+    expect(launched).toBe(0);
+  });
+
+  it('a 401 refresh after Disconnect does not sign in again: the request sends nothing more', async () => {
+    const w = world();
+    await w.auth.connect([SCOPES.sheets], true);
+    const gate = deferred<void>();
+    const f = fakeFetch(async (_u, a) => {
+      if (a === 'Bearer tok-a-1') {
+        await gate.promise;
+        return json({ error: { code: 401 } }, 401);
+      }
+      return valuesOf(a);
+    });
+    const sheets = new SheetsClient(w.auth, f.fn, ENDPOINTS, { sleep: async () => undefined });
+    const read = sheets.getValues(SHEET, 'A1:B2');
+    await new Promise((r) => setTimeout(r, 0));
+    await w.auth.disconnect();
+    gate.resolve();
+    await expect(read).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+    expect(f.calls.map((c) => c.auth)).toEqual(['Bearer tok-a-1']);
+    expect(w.strategy.calls).toHaveLength(1);
+  });
+
+  it('survives a service-worker restart and a browser restart; the flag holds no e-mail, account ID or token', async () => {
+    const w = await disconnected();
+    expect(w.local.data[DISCONNECTED_KEY]).toBe(true);
+    const workerRestart = new GoogleAuth({ identity: identityApi(), session: w.session, local: w.local, strategy: w.strategy, identityLookup: lookup() });
+    await expect(workerRestart.getToken([SCOPES.sheets])).rejects.toMatchObject(refused);
+    const browserRestart = new GoogleAuth({ identity: identityApi(), session: new Area(), local: w.local, strategy: w.strategy, identityLookup: lookup() });
+    expect(await browserRestart.isDisconnected()).toBe(true);
+    await expect(browserRestart.getToken([SCOPES.sheets])).rejects.toMatchObject(refused);
+    expect(w.strategy.calls).toEqual([]);
+    const stored = JSON.stringify(w.local.data);
+    expect(stored).not.toMatch(EMAIL_RE);
+    expect(stored).not.toContain('tok-');
+    expect(stored).not.toContain(w.A);
+  });
+
+  it('a cancelled Connect leaves it disconnected; a completed Connect signs in and background work resumes, also after a restart', async () => {
+    const w = await disconnected();
+    const cancelled = new GoogleAuth({ identity: identityApi(), session: w.session, local: w.local, strategy: { method: 'test', acquire: async () => Promise.reject(new Error('cancelled')), invalidate: async () => undefined }, identityLookup: lookup() });
+    await expect(cancelled.connect([SCOPES.sheets], true)).rejects.toThrow('cancelled');
+    expect(await cancelled.isDisconnected()).toBe(true);
+    await expect(cancelled.getToken([SCOPES.sheets])).rejects.toMatchObject(refused);
+
+    expect(await routeData({ type: 'googleConnect' }, { google: w.auth } as unknown as DataDeps)).toMatchObject({ connected: true });
+    expect(w.strategy.calls).toEqual([{ interactive: true, account: 'a' }]);
+    expect(await w.auth.isDisconnected()).toBe(false);
+    const f = fakeFetch((_u, a) => valuesOf(a));
+    const sheets = new SheetsClient(accountBoundTokens(w.auth, () => w.A), f.fn, ENDPOINTS, { sleep: async () => undefined });
+    expect(await sheets.getValues(SHEET, 'A1:B2')).toEqual([['row of account A']]);
+    // After a browser restart the background may sign in silently again (as before Disconnect).
+    const browserRestart = new GoogleAuth({ identity: identityApi(), session: new Area(), local: w.local, strategy: w.strategy, identityLookup: lookup() });
+    expect(await browserRestart.getToken([SCOPES.sheets])).toMatch(/^tok-a-/);
+  });
+
+  it('a renewal that has not reached Google when Disconnect is pressed never starts (no token served or stored)', async () => {
+    // Disconnect lands after 0..6 microtask steps of the renewal: before, while or after it reads the flag.
+    for (let ticks = 0; ticks <= 6; ticks++) {
+      const w = world();
+      w.strategy.ttlMs = 30_000; // inside the renewal margin: the next request renews
+      await w.auth.connect([SCOPES.sheets], true);
+      w.strategy.ttlMs = 3_600_000;
+      const renewal = w.auth.getToken([SCOPES.sheets]);
+      for (let i = 0; i < ticks; i++) await Promise.resolve();
+      await w.auth.disconnect();
+      expect(await errorOf(renewal)).toMatchObject({ code: 'AUTH_REQUIRED' });
+      expect(JSON.stringify(w.session.data)).not.toContain('tok-');
+      await expect(w.auth.getToken([SCOPES.sheets])).rejects.toMatchObject(refused);
+    }
+  });
+
+  it('a Disconnect pressed while a Connect is finishing wins', async () => {
+    const w = world();
+    const gate = deferred<void>();
+    w.strategy.gate = gate.promise;
+    const connecting = w.auth.connect([SCOPES.sheets], true);
+    await new Promise((r) => setTimeout(r, 0));
+    await w.auth.disconnect();
+    gate.resolve();
+    await expect(connecting).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+    expect(await w.auth.isDisconnected()).toBe(true);
+    await expect(w.auth.getToken([SCOPES.sheets])).rejects.toMatchObject(refused);
+  });
+
+  it('Connect as a different account: the #253 rules apply (CRM bound to A pauses, pinned tokens refuse, B is not held)', async () => {
+    const w = await disconnected();
+    w.strategy.account = 'b';
+    expect(await w.auth.connect([SCOPES.sheets], true)).toMatch(/^tok-b-/);
+    expect((await w.auth.status()).account?.known).toBe(true);
+    const f = fakeFetch((_u, a) => valuesOf(a));
+    const pinnedA = new SheetsClient(accountBoundTokens(w.auth, () => w.A), f.fn, ENDPOINTS, { sleep: async () => undefined });
+    expect((await errorOf(pinnedA.getValues(SHEET, 'A1:B2')))?.details?.kind).toBe('account_mismatch');
+    const store = new CrmStore(memoryArea());
+    await store.update((s) => {
+      s.config.accountId = w.A;
+      s.config.sheet = { spreadsheetId: SHEET, sheetId: 7, sheetTitle: 'Contacts' };
+    });
+    const crm = new CrmService({ store, transport: (ref) => sheetsClientTransport(pinnedA, ref), workbook: (id) => sheetsClientWorkbook(pinnedA, id), newId: () => 'crm-0000', account: async (signIn) => (signIn ? w.auth.currentAccountId() : (await w.auth.account())?.accountId) });
+    expect((await errorOf(crm.importQueue()))?.details?.kind).toBe('account_mismatch');
+    expect(f.calls).toEqual([]);
+    // Background work as B (unbound) runs: Connect chose B.
+    expect(await w.auth.getToken([SCOPES.sheets])).toMatch(/^tok-b-/);
   });
 });

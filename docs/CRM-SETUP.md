@@ -79,19 +79,19 @@ These results come from fixture tests with two synthetic accounts (`synthetic-a@
 | **Fixed in this change:** a silent renewal, or the renewal after a 401, that comes back as *another* account (or an account that cannot be identified) is no longer accepted. Google work stops with "Google renewed access for a different account. Reconnect Google (Data tab) and choose the account to use." until you connect again. Before, the new account was taken silently. | Verified |
 | **Fixed in this change:** once the CRM is bound, every CRM request to Google, retries included, is sent only with a token of the bound account (`accountBoundTokens`). A switch between the CRM's own check and the request, or during a retry wait, is refused with `account_mismatch`, and nothing is sent. Before, a retry after a switch could go out as the other account. | Verified |
 | **Fixed in this change:** creating a CRM worksheet checks the account before each of its requests (list, create, read back), and refuses with `account_mismatch` when the account changed since it started. | Verified |
+| **Changed in this change (owner decision 2026-12-20):** after **Disconnect**, nothing signs in to Google again until you press **Connect**. Every Google request (silent renewal, the renewal after a 401, CRM, Data tab, research publication and verification reads, the spreadsheet check) stops with "Disconnected: press Connect to use Google again." and sends nothing to Google, also when Google did not confirm the revocation. This survives a service-worker restart and closing Chrome. A cancelled Connect leaves it disconnected. Connect as another account then follows the rules above (the CRM bound to the first account pauses). Before, a background request could sign in again silently when Google allowed it. | Verified |
 | CRM import, preview, run, resume, reconcile and worksheet reads are refused with `account_mismatch` before any request while another account is connected; local pause and discard still work. | Verified (existing tests) |
 | Project verification (delivery check, receipt recheck, register gate) of a project bound to an account answers `account_mismatch` / reason `auth` with no Drive or Sheets read when another or an unknown account is connected. | Verified |
 | The opaque account ID is `gacct-` + the first 24 hex characters of SHA-256 over a fixed label and Google's user ID (`sub`); without `sub`, over the lower-cased address. Same account, same ID, after a worker restart and after a new sign-in; never the address. The label is fixed, not a per-device secret, so the ID is stable across devices and reinstalls. | Verified |
 
 Known limits (not changed here):
 
-- After **Disconnect**, a background Google request may still sign in again silently when Google allows it (for example if the revocation was not confirmed). The account check above still applies to that new sign-in: a different account is held. Making Disconnect block silent sign-in until the next Connect is an owner decision; it would change existing, tested behaviour.
 - Clients other than the CRM (Data tab, research publication, verification read ports) use the plain token source: a request retried during a disconnect-and-reconnect as another account could be sent as the new account. The research verification read ports should use `accountBoundTokens` with the project's bound account when they are wired into the background (#228).
 - The account a renewal returns is remembered in memory and in Chrome's session storage only. After Chrome closes, the next sign-in starts fresh, and the CRM and project bindings catch a different account.
 
 The access token lives only in Chrome's session memory. It is forgotten when Chrome closes and when the extension is reloaded or updated, so connect again after a restart (step 4; the earlier steps stay done).
 
-**Disconnect** forgets the token, asks Google to revoke it, and says which happened:
+**Disconnect** forgets the token, asks Google to revoke it, and says which happened. Until you press **Connect** again, nothing signs in to Google, not even in the background or after closing Chrome: Google work stops with "Disconnected: press Connect to use Google again." (owner decision 2026-12-20). Only a "disconnected" yes/no flag is kept on this computer for this; no address, account ID or token.
 
 - "Disconnected. Google confirmed that the access was revoked."
 - "Disconnected on this computer, but Google did not confirm the revocation. …" Remove the app yourself at [myaccount.google.com/permissions](https://myaccount.google.com/permissions).
@@ -315,6 +315,7 @@ Messages from Google are mapped to fixed text; Google's own error text is never 
 |---|---|---|
 | Paste a Google Sheets link (docs.google.com/spreadsheets/d/…). | Not a spreadsheet link. | Copy the link from the spreadsheet's address bar. |
 | Connect your Google account … / Your Google session expired … / Connect your Google account first. | No valid sign-in (after a Chrome restart, an extension reload or Disconnect). | **Set up Google** on the CRM tab → **Connect Google**. |
+| Disconnected: press Connect to use Google again. | You pressed **Disconnect**; nothing signs in to Google until you connect again. | **Set up Google** on the CRM tab → **Connect Google**. |
 | Google rejected the sign-in. Reconnect Google … | The token was revoked or expired. | Connect again. |
 | Google access does not include your spreadsheets. … | The spreadsheets scope was not granted. | Disconnect, connect again, and allow spreadsheet access. |
 | The Google Sheets API is not enabled for the Google Cloud project of this sign-in. … | The API is off in the client's project. | Enable the Google Sheets API (step 2). |
