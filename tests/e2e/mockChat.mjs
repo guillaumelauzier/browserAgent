@@ -204,8 +204,16 @@ function render(s){const k=JSON.stringify(s);if(k===last)return;last=k;
  let ai=0;document.getElementById('thread').innerHTML=s.messages.map((m)=>m.role==='user'?T.user(esc(m.text)):T.assistant(esc(m.text),ai++)).join('');
  stopBtn.hidden=!s.generating;sendBtn.hidden=s.generating;}
 async function poll(){if(sending||!ID)return;try{const r=await fetch('/mock-chat-api/'+PLATFORM+'/'+ID);if(!sending)render(await r.json());}catch{}}
+function draftText(){
+ if(box instanceof HTMLTextAreaElement)return box.value;
+ // Chromium's innerText adds layout line breaks inside empty editor blocks.
+ // Read the native selected text as the mock provider's plain-text payload.
+ const range=document.createRange();range.selectNodeContents(box);
+ const selection=window.getSelection();selection.removeAllRanges();selection.addRange(range);
+ const text=selection.toString();selection.removeAllRanges();return text;
+}
 sendBtn.addEventListener('click',async()=>{
- const text=box instanceof HTMLTextAreaElement?box.value:box.innerText;
+ const text=draftText();
  if(!text.trim())return;
  sending=true;
  if(box instanceof HTMLTextAreaElement)box.value='';else box.textContent='';
