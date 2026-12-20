@@ -34,3 +34,4 @@ export const perplexityAdapter: ProviderAdapter = {
     return researcherInstructions('perplexity', state);
   },
 };
+

@@ -1,82 +1,101 @@
 {
   "schemaVersion": 1,
-  "note": "Ceilings (inclusive) for npm run bench:google: Google request counts and rows read only, never times (owner decision, #174/#5). Synthetic, Linux container, fake fetch, modelled latency. Set to the numbers measured on main @ 6f04c30; a PR that lowers a count lowers its ceiling in the same PR. Raising a ceiling needs a reason in the PR.",
+  "note": "Ceilings (inclusive) for npm run bench:google: Google request counts and rows read only, never times (owner decision, #174/#5). Synthetic, Linux container, fake fetch, modelled latency. Set to the numbers measured on main @ 6f04c30; a PR that lowers a count lowers its ceiling in the same PR. Raising a ceiling needs a reason in the PR. tokenReads (chrome.storage reads made by GoogleAuth to serve tokens) is a count too; Google perf PR-1 set it to the memoised value.",
   "budgets": {
     "a.verify.1.reportedId": {
       "requests": 5,
       "byKind.driveMeta": 4,
-      "byKind.driveExport": 1
+      "byKind.driveExport": 1,
+      "tokenReads": 1
     },
     "a.verify.1.folderSearch": {
       "requests": 3,
       "byKind.driveList": 1,
       "byKind.driveExport": 1,
-      "byKind.driveMeta": 1
+      "byKind.driveMeta": 1,
+      "tokenReads": 1
     },
     "a.verify.20.reportedId": {
       "requests": 100,
       "byKind.driveMeta": 80,
-      "byKind.driveExport": 20
+      "byKind.driveExport": 20,
+      "tokenReads": 1
+    },
+    "a.verify.20.reportedId.concurrent": {
+      "requests": 62,
+      "byKind.driveMeta": 42,
+      "byKind.driveExport": 20,
+      "tokenReads": 1
     },
     "a.verify.20.folderSearch": {
       "requests": 60,
       "byKind.driveList": 20,
       "byKind.driveExport": 20,
-      "byKind.driveMeta": 20
+      "byKind.driveMeta": 20,
+      "tokenReads": 1
     },
     "b.registerGate.500rows": {
       "requests": 61,
       "byKind.sheetsValues": 1,
       "byKind.driveMeta": 60,
-      "valueRowsRead": 501
+      "valueRowsRead": 501,
+      "tokenReads": 1
     },
     "b.registerGate.500rows.noLibraryFolders": {
       "requests": 61,
       "byKind.sheetsValues": 1,
       "byKind.driveMeta": 60,
-      "valueRowsRead": 501
+      "valueRowsRead": 501,
+      "tokenReads": 1
     },
     "c.crmSync.50rows.preview": {
       "requests": 4,
       "byKind.sheetsMeta": 2,
       "byKind.sheetsGrid": 2,
-      "gridRowsRead": 1000
+      "gridRowsRead": 1000,
+      "tokenReads": 1
     },
     "c.crmSync.50rows.run": {
       "requests": 7,
       "byKind.sheetsMeta": 3,
       "byKind.sheetsGrid": 3,
       "byKind.sheetsWrite": 1,
-      "gridRowsRead": 83
+      "gridRowsRead": 83,
+      "tokenReads": 0
     },
     "c.crmSync.500rows.preview": {
       "requests": 4,
       "byKind.sheetsMeta": 2,
       "byKind.sheetsGrid": 2,
-      "gridRowsRead": 1000
+      "gridRowsRead": 1000,
+      "tokenReads": 1
     },
     "c.crmSync.500rows.run": {
       "requests": 14,
       "byKind.sheetsMeta": 6,
       "byKind.sheetsGrid": 6,
       "byKind.sheetsWrite": 2,
-      "gridRowsRead": 966
+      "gridRowsRead": 966,
+      "tokenReads": 0
     },
     "d.poll.nothingDelivered": {
       "requests": 48,
-      "byKind.driveList": 48
+      "byKind.driveList": 48,
+      "tokenReads": 1
     },
     "d.poll.allDelivered": {
       "requests": 144,
       "byKind.driveList": 48,
       "byKind.driveExport": 48,
-      "byKind.driveMeta": 48
+      "byKind.driveMeta": 48,
+      "tokenReads": 1
     },
     "d.poll.allDelivered.unboundedParallel": {
       "requests": 144,
       "byKind.driveList": 48,
       "byKind.driveExport": 48,
-      "byKind.driveMeta": 48
+      "byKind.driveMeta": 48,
+      "tokenReads": 1
     }
   }
 }

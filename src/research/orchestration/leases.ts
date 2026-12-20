@@ -13,6 +13,11 @@
  *    keeps the last token issued after the lease itself is gone.
  *  - An expired lease can be taken over and the new owner gets a higher token;
  *    the stale worker's token then fails `validateFence`, so it cannot submit.
+ *  - A recorded lease can be taken over (`takeover`) by a new worker that
+ *    presents the current token (from its durable assignment record): the
+ *    new owner gets a higher token, so the previous holder (a stopped or
+ *    stalled worker generation) is fenced. Fence checks may also require the
+ *    holder (`validateFence(..., holder)`), not only the token (#174 D1/D2).
  *  - A conversation is bound to the project that first leased it. Another
  *    project is refused, live lease or not, until the owner project unbinds it
  *    (archiving the project): one conversation is never leased by two projects.
@@ -69,6 +74,15 @@ export interface RenewRequest {
   ttlMs: number;
 }
 
+/** A fenced takeover of a recorded lease: `fencingToken` must be the current one. */
+export interface TakeoverRequest {
+  conversationKey: string;
+  fencingToken: number;
+  holder: string;
+  now: number;
+  ttlMs: number;
+}
+
 export type LeaseRefusal = 'held' | 'cross_project' | 'expired' | 'superseded' | 'released' | 'unknown' | 'invalid';
 
 export type AcquireResult =
@@ -84,8 +98,16 @@ export interface LeaseStore {
   renew(req: RenewRequest): Promise<LeaseCheck>;
   /** Releases the lease only when `fencingToken` is the current one. */
   release(conversationKey: string, fencingToken: number, now: number): Promise<LeaseCheck>;
-  /** Must be called immediately before submitting: refuses a superseded, released or expired token. */
-  validateFence(conversationKey: string, fencingToken: number, now: number): Promise<LeaseCheck>;
+  /**
+   * Must be called immediately before submitting: refuses a superseded, released or expired token,
+   * and, when `holder` is given, a lease held by another holder.
+   */
+  validateFence(conversationKey: string, fencingToken: number, now: number, holder?: string): Promise<LeaseCheck>;
+  /**
+   * Gives the lease whose current token is `fencingToken` to `holder` with a new, higher token.
+   * The previous holder's token is then superseded. Refused for any other token.
+   */
+  takeover(req: TakeoverRequest): Promise<LeaseCheck>;
   /** The live lease, if any. */
   current(conversationKey: string, now: number): Promise<ConversationLease | undefined>;
   /** All live leases (for the scheduler). */
@@ -128,13 +150,25 @@ export function decideAcquire(rec: LeaseRecord | undefined, req: AcquireRequest)
   return { next, result: { ok: true, lease: { ...lease } } };
 }
 
-export function checkFence(rec: LeaseRecord | undefined, token: number, now: number): LeaseCheck {
+export function checkFence(rec: LeaseRecord | undefined, token: number, now: number, holder?: string): LeaseCheck {
   if (!rec) return { ok: false, reason: 'unknown' };
   if (!Number.isInteger(token) || token < 1 || token > rec.lastToken) return { ok: false, reason: 'unknown' };
   if (token < rec.lastToken) return { ok: false, reason: 'superseded' };
   if (!rec.lease || rec.lease.fencingToken !== token) return { ok: false, reason: 'released' };
   if (!isLive(rec.lease, now)) return { ok: false, reason: 'expired' };
+  if (holder !== undefined && rec.lease.holder !== holder) return { ok: false, reason: 'superseded' };
   return { ok: true, lease: { ...rec.lease } };
+}
+
+export function decideTakeover(rec: LeaseRecord | undefined, req: TakeoverRequest): { next?: LeaseRecord; result: LeaseCheck } {
+  if (requestProblem(req)) return { result: { ok: false, reason: 'invalid' } };
+  if (!rec) return { result: { ok: false, reason: 'unknown' } };
+  const t = req.fencingToken;
+  if (!Number.isInteger(t) || t < 1 || t > rec.lastToken) return { result: { ok: false, reason: 'unknown' } };
+  if (t < rec.lastToken) return { result: { ok: false, reason: 'superseded' } };
+  if (!rec.lease || rec.lease.fencingToken !== t) return { result: { ok: false, reason: 'released' } };
+  const lease: ConversationLease = { ...rec.lease, holder: req.holder, fencingToken: rec.lastToken + 1, acquiredAt: req.now, expiresAt: req.now + req.ttlMs };
+  return { next: { ...rec, lastToken: lease.fencingToken, lease, updatedAt: req.now }, result: { ok: true, lease: { ...lease } } };
 }
 
 export function decideRenew(rec: LeaseRecord | undefined, req: RenewRequest): { next?: LeaseRecord; result: LeaseCheck } {
@@ -179,8 +213,11 @@ export class MemoryLeaseStore implements LeaseStore {
   async release(conversationKey: string, fencingToken: number, now: number) {
     return this.apply(conversationKey, (r) => decideRelease(r, fencingToken, now));
   }
-  async validateFence(conversationKey: string, fencingToken: number, now: number) {
-    return checkFence(this.records.get(conversationKey), fencingToken, now);
+  async validateFence(conversationKey: string, fencingToken: number, now: number, holder?: string) {
+    return checkFence(this.records.get(conversationKey), fencingToken, now, holder);
+  }
+  async takeover(req: TakeoverRequest) {
+    return this.apply(req.conversationKey, (r) => decideTakeover(r, req));
   }
   async current(conversationKey: string, now: number) {
     const l = this.records.get(conversationKey)?.lease;
@@ -228,8 +265,11 @@ export class IndexedDbLeaseStore implements LeaseStore {
   async release(conversationKey: string, fencingToken: number, now: number) {
     return this.apply(conversationKey, (r) => decideRelease(r, fencingToken, now));
   }
-  async validateFence(conversationKey: string, fencingToken: number, now: number) {
-    return checkFence(await this.read(conversationKey), fencingToken, now);
+  async validateFence(conversationKey: string, fencingToken: number, now: number, holder?: string) {
+    return checkFence(await this.read(conversationKey), fencingToken, now, holder);
+  }
+  async takeover(req: TakeoverRequest) {
+    return this.apply(req.conversationKey, (r) => decideTakeover(r, req));
   }
   async current(conversationKey: string, now: number) {
     const l = (await this.read(conversationKey))?.lease;

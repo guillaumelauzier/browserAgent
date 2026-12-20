@@ -43,6 +43,9 @@ describe('bench:google request-count budgets (#174)', () => {
     expect(() => parseBudgets({ schemaVersion: 1, budgets: { x: { p50Ms: 1 } } })).toThrow(/only request counts/);
     expect(() => parseBudgets({ schemaVersion: 1, budgets: { x: { requests: 1.5 } } })).toThrow(/non-negative integer/);
     expect(() => parseBudgets({ budgets: {} })).toThrow(/schemaVersion/);
+    // Token-storage reads are a count (Google perf PR-1): accepted; their time is not.
+    expect(parseBudgets({ schemaVersion: 1, budgets: { x: { tokenReads: 1 } } }).budgets.x).toEqual({ tokenReads: 1 });
+    expect(() => parseBudgets({ schemaVersion: 1, budgets: { x: { tokenReadMs: 1 } } })).toThrow(/only request counts/);
     expect(metricAt(rows[0]!, 'byKind.driveExport')).toBe(1);
     expect(metricAt(rows[0]!, 'byKind.nope')).toBeUndefined();
   });

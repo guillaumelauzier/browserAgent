@@ -95,3 +95,42 @@ export function mayTypeWithoutConfirmation(turn: Pick<ChatTurn, 'ack' | 'attempt
   if (turn.ack && i < 0) return false;
   return !log.slice(i + 1).some((a) => MAY_HAVE_GONE_OUT.includes(a.outcome));
 }
+
+/* ------------------------------------------------------------------ */
+/* Provider confirmations (Milestone 03, #33)                           */
+/* ------------------------------------------------------------------ */
+
+/**
+ * One provider confirmation the extension answered (or set out to answer)
+ * for an assignment under the owner's `auto_exact` policy. Written BEFORE
+ * the answer button is pressed (write-ahead, outcome `answering`) and kept
+ * whatever happens next: any entry, whatever its outcome, means a later
+ * confirmation for the same assignment is never answered automatically.
+ */
+export interface ConfirmationLedgerEntry {
+  at: number;
+  /** confirmationFingerprint of the parsed operation. */
+  fingerprint: string;
+  /** The turn whose reply asked. */
+  turnId: string;
+  outcome: 'answering' | 'answered' | 'unclear' | 'refused';
+  /** The button label pressed (untrusted page text, bounded). */
+  option?: string;
+  note?: string;
+}
+
+export const MAX_CONFIRMATION_LEDGER = 20;
+
+/** Fingerprint of a parsed provider operation: kind, filename, folder and IDs, case and spacing aside. */
+export function confirmationFingerprint(op: { kind: string; filename?: string; folder?: { name?: string; id?: string }; ids: readonly string[] }): string {
+  const n = (s?: string) => (s ?? '').replace(/\s+/g, ' ').trim().toLowerCase();
+  return promptFingerprint(['op1', op.kind, n(op.filename), n(op.folder?.name), op.folder?.id ?? '', [...op.ids].map(n).sort().join(',')].join('|'));
+}
+
+/** Records the intent to answer, before anything is pressed. Returns the entry to settle later. */
+export function recordConfirmationIntent(ledger: ConfirmationLedgerEntry[], e: Omit<ConfirmationLedgerEntry, 'outcome'>): ConfirmationLedgerEntry {
+  const entry: ConfirmationLedgerEntry = { ...e, outcome: 'answering' };
+  ledger.push(entry);
+  if (ledger.length > MAX_CONFIRMATION_LEDGER) ledger.splice(0, ledger.length - MAX_CONFIRMATION_LEDGER);
+  return entry;
+}

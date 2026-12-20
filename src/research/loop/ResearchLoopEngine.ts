@@ -3,6 +3,7 @@ import { createLogger } from '../../shared/logging/logger';
 import type { ChatInspection } from '../../shared/types/messages';
 import { DEFAULT_SESSION_TAB_PREFERENCES, planOpenSessions } from './SessionTabPlan';
 import { loopSessionTabProjects } from './sessionTabs';
+import { answerConfirmation, attachReview, confirmationContext } from './confirmationAnswer';
 import { driftWarning, observeLabels } from './labelDrift';
 import { ATTENTION_TEXT, blockKindOf, holdSession, pageAttention, replyHold, tabAttentionKind, type AttentionSession, type SessionAttention } from './sessionAttention';
 import type { SessionTabAttention } from './SessionTabPlan';
@@ -20,6 +21,7 @@ import { detectQuota, quietSince } from '../orchestration/adapters/common';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
 import type { LoopRepository } from './LoopRepository';
+import { StepLeases, acquireOrTakeOver, claimRecordedLease, findOrphanedDispatch, instanceHolder, isEngineHolder, mutateSchedulerState, newDurabilityStats, refreshInPlace, transientStepError, withSchedulerLock, type DurabilityStats } from './durability';
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage } from '../orchestration/assignmentProtocol';
 import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
@@ -203,11 +205,19 @@ export class ResearchLoopEngine {
   private readonly now: () => number;
   private readonly newId: () => string;
   private readonly t: LoopTiming;
+  /** This instance's lease holder (one per worker generation, see ./durability.ts). */
+  private readonly holderId: string;
+  /** Durable per-project step leases (#174 D1); absent without a lease store. */
+  private readonly steps?: StepLeases;
+  /** Durability counters for diagnostics and benchmarks. */
+  readonly durability: DurabilityStats = newDurabilityStats();
 
   constructor(private readonly d: LoopEngineDeps) {
     this.now = d.now ?? Date.now;
     this.newId = d.newId ?? (() => crypto.randomUUID());
     this.t = { ...DEFAULT_TIMING, ...d.timing };
+    this.holderId = instanceHolder(d.orchestration?.holder ?? 'research-loop');
+    if (d.orchestration) this.steps = new StepLeases(d.orchestration.leases, this.holderId, this.now, this.durability);
   }
 
   /* ================================ configuration ================================ */
@@ -850,7 +860,7 @@ export class ResearchLoopEngine {
       projects.map(async (p) => {
         // A coordinator rollover (#31) is followed whatever the loop's status: the owner may have paused it.
         if (p.orchestration?.rollover && !p.orchestration.rollover.settled) {
-          await this.locked(p.id, async () => this.stepRollover(await this.project(p.id), false)).catch((e: unknown) => log.warn('rollover step failed', { project: p.id, error: redactConversationUrls(toActionError(e).message) }));
+          await this.locked(p.id, async () => this.fenced(p.id, async () => this.stepRollover(await this.project(p.id), false))).catch((e: unknown) => log.warn('rollover step failed', { project: p.id, error: redactConversationUrls(toActionError(e).message) }));
         }
         if (p.status !== 'running') return;
         await this.advance(p.id).catch((e: unknown) => log.warn('loop step failed', { project: p.id, error: redactConversationUrls(toActionError(e).message) }));
@@ -869,7 +879,25 @@ export class ResearchLoopEngine {
     return this.locked(id, async () => this.step(await this.project(id)));
   }
 
+  /** Runs `fn` holding the project's durable step lease (#174 D1); skipped while another worker holds it. */
+  private fenced<T>(id: string, fn: () => Promise<T>, refused?: () => T): Promise<T | undefined> {
+    return this.steps ? this.steps.run(id, fn, () => refused?.()) : fn();
+  }
+
   private async step(p: LoopProject): Promise<LoopProject> {
+    if (p.status !== 'running') return p;
+    return (await this.fenced(
+      p.id,
+      // Read again once the step lease is held: another worker may have stepped the project meanwhile.
+      async () => this.stepHeld(refreshInPlace(p, await this.project(p.id))),
+      () => {
+        this.d.schedule?.(this.t.pollIntervalMs);
+        return p;
+      },
+    ))!;
+  }
+
+  private async stepHeld(p: LoopProject): Promise<LoopProject> {
     if (p.status !== 'running') return p;
     // Project admission (item 62): a queued loop takes no research step until a slot frees.
     if (this.d.admission && !(await this.d.admission.mayStep(p, this.now()))) {
@@ -898,8 +926,12 @@ export class ResearchLoopEngine {
       }
     } catch (e) {
       const err = toActionError(e);
-      log.warn('loop step error', { project: p.id, error: redactConversationUrls(err.message) });
-      await this.block(p, `Unexpected problem: ${err.message}`);
+      // Another worker changed shared state first (#174 D1, D3): stepped again later, nothing is blocked.
+      if (transientStepError(e, this.durability)) log.info('loop step deferred', { project: p.id, error: redactConversationUrls(err.message) });
+      else {
+        log.warn('loop step error', { project: p.id, error: redactConversationUrls(err.message) });
+        await this.block(p, `Unexpected problem: ${err.message}`);
+      }
     }
     if (p.status === 'running') this.d.schedule?.(this.t.pollIntervalMs);
     return p;
@@ -1364,6 +1396,10 @@ export class ResearchLoopEngine {
     const p = await this.project(a.projectId);
     const set = async (status: AssignmentStatus, error?: string, level: LoopEventLevel = 'info', message?: string) => {
       if (a.status === status && a.error === error) return;
+      // The lease as stored: the send check may have renewed or taken it over in this step (#174 D1).
+      const stored = a.v2 ? (await this.d.repo.getAssignment(a.id))?.v2 : undefined;
+      if (stored && a.v2) a.v2.lease = stored.lease;
+      if (a.v2 && !a.v2.lease) delete a.v2.lease;
       a.status = status;
       if (error) a.error = error;
       else delete a.error;
@@ -1564,6 +1600,15 @@ export class ResearchLoopEngine {
     if (!['pending', 'submitting', 'submitted'].includes(turn.state)) return;
     // Coordinator rollover (#31): nothing new is typed for a linked loop while one is in progress.
     if (turn.state === 'pending' && (await rolloverHolds(p, this.d.orchestration?.rollover))) return;
+    // Paused by the owner for this one session (tab control centre): nothing new is typed into it.
+    if (turn.state === 'pending' && p.sessionPauses?.[turn.researcherId ?? turn.session]) {
+      if (turn.error !== SESSION_PAUSED_TEXT) {
+        turn.error = SESSION_PAUSED_TEXT;
+        await save();
+      }
+      if (turn.researcherId && p.orchestration) await this.yieldSlot(turn);
+      return;
+    }
 
     let tabId: number;
     let ins: ChatInspection;
@@ -1711,6 +1756,15 @@ export class ResearchLoopEngine {
         await this.audit(p, turn, 'failure');
         return;
       }
+      // The step lease (#174 D1) is checked again right before Send: a worker that lost it sends nothing.
+      const lost = await this.steps?.lost(p.id);
+      if (lost) {
+        recordAttempt(turn, 'not_sent', this.now(), lost);
+        turn.state = 'pending';
+        turn.error = `${lost} Nothing was sent.`;
+        await save();
+        return;
+      }
       try {
         const sent = await this.d.chat.submit(tabId, platform, turn.text);
         if (sent.sent === 'verified') {
@@ -1752,8 +1806,22 @@ export class ResearchLoopEngine {
     // Milestone 03: a new, quiet reply that asks for confirmation or was stopped is never read as finished.
     // It is held for the owner on the #66 attention path (replyHold is the single decision); nothing is typed.
     if (ins.assistantCount > base.assistantCount && !ins.generating && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
-      const hold = replyHold(ins, { label: SESSION_LABEL[turn.session], session: turn.session, ...(turn.researcherId && { researcherId: turn.researcherId }), ...(turn.assignmentId && { assignmentId: turn.assignmentId }) });
-      if (hold.action === 'hold') return this.needsAttention(p, turn, hold.attention);
+      // #33: a confirmation is parsed and compared with the approved assignment (policy context); auto_exact answers once.
+      const policy = ins.confirmation ? await confirmationContext(this.d.repo, p, turn, platform) : undefined;
+      const label = SESSION_LABEL[turn.session];
+      const hold = replyHold(ins, { label, session: turn.session, ...(turn.researcherId && { researcherId: turn.researcherId }), ...(turn.assignmentId && { assignmentId: turn.assignmentId }), ...(policy && { confirmation: policy }) });
+      const held =
+        hold.action === 'confirm'
+          ? await answerConfirmation({ repo: this.d.repo, chat: this.d.chat, now: this.now, event: (level, m) => this.event(p, level, m, { session: turn.session, ...(turn.assignmentId && { assignmentId: turn.assignmentId }) }) }, turn, tabId, platform, label, ins.confirmation!.text, hold)
+          : hold.action === 'hold'
+            ? hold.attention
+            : undefined;
+      if (hold.action === 'confirm' && !held) return;
+      if (held) {
+        await this.needsAttention(p, turn, held);
+        if (attachReview(p, turn, held.review)) await this.save(p);
+        return;
+      }
     }
     if (ins.blocker && !ins.generating && (ins.blocker.kind === 'error' || ins.blocker.kind === 'rate_limit') && turn.poll && this.now() - turn.poll.since >= this.t.replyQuietMs) {
       turn.state = 'failed';
@@ -1877,6 +1945,47 @@ export class ResearchLoopEngine {
       await this.block(p, reason);
       return p;
     });
+  }
+
+  /**
+   * Owner pause for one session (tab control centre): the loop keeps running,
+   * but nothing new is typed into this conversation until the owner resumes
+   * it. A required session therefore holds its wave; replies already on their
+   * way are still read. Stored with the project, locally.
+   */
+  pauseSession(projectId: string, sessionId: string): Promise<LoopProject> {
+    return this.locked(projectId, async () => {
+      const p = await this.project(projectId);
+      if (!(await this.sessionIdsOf(p)).includes(sessionId)) throw new AgentError('INVALID_ACTION', 'That session is not configured in this project.');
+      if (p.sessionPauses?.[sessionId]) return p;
+      p.sessionPauses = { ...p.sessionPauses, [sessionId]: { at: this.now() } };
+      await this.save(p);
+      await this.event(p, 'info', `Session ${sessionLabelOf(sessionId)} paused by the owner: nothing new is typed into it until it is resumed.`);
+      return p;
+    });
+  }
+
+  /** Ends an owner pause for one session. The page is still checked before anything is typed. */
+  resumeSession(projectId: string, sessionId: string): Promise<LoopProject> {
+    return this.locked(projectId, async () => {
+      const p = await this.project(projectId);
+      if (!p.sessionPauses?.[sessionId]) return p;
+      const next = { ...p.sessionPauses };
+      delete next[sessionId];
+      if (Object.keys(next).length) p.sessionPauses = next;
+      else delete p.sessionPauses;
+      await this.save(p);
+      await this.event(p, 'info', `Session ${sessionLabelOf(sessionId)} resumed by the owner.`);
+      this.d.schedule?.(0);
+      return p;
+    });
+  }
+
+  /** The planner's session IDs of a project: the fixed roster, or the pool's coordinator and researchers. */
+  private async sessionIdsOf(p: LoopProject): Promise<string[]> {
+    if (!p.orchestration) return ['coordinator', ...LOOP_AGENTS];
+    const pool = await this.pool(p).catch(() => undefined);
+    return ['coordinator', ...(pool?.researchers.map((r) => r.id) ?? [])];
   }
 
   /** Checks every held session again (#66). Returns the problems still there; an empty list releases the hold. */
@@ -2461,20 +2570,30 @@ export class ResearchLoopEngine {
     const now = this.now();
     const waiting = new Map(mine.filter((a) => a.v2 && !a.v2.dispatched && !a.v2.finished && !resolvedForBarrier(a)).map((a) => [a.v2!.workItemId, a]));
     if (!waiting.size) return;
-    const state = (await o.scheduler.store.load(o.scheduler.poolId)) ?? emptySchedulerState();
-    const plan = planDispatch(state, schedulerConfigOf(o), now, await o.leases.live(now));
-    const take = plan.start.filter((it) => it.projectId === rp.id && waiting.has(it.id));
-    if (!take.length) return;
-    const { started } = await acquireForPlan({ start: take, deferred: [] }, o.leases, this.holder(), now, ttlMs);
-    if (!started.length) return;
-    try {
-      await o.scheduler.store.save(commitDispatch(state, started.map((x) => x.item), now, schedulerConfigOf(o)), o.scheduler.poolId);
-    } catch (e) {
-      // Another worker changed the schedule first: give the leases back and plan again next step.
-      for (const x of started) await o.leases.release(x.item.conversationKey, x.lease.fencingToken, now);
-      log.info('scheduler changed concurrently; dispatch planned again', { project: p.id, error: toActionError(e).message });
-      return;
-    }
+    // Serialised with this worker's other scheduler changes (#174 D3); other workers are caught by the compare-and-set.
+    const started = await withSchedulerLock(o.scheduler.store, o.scheduler.poolId, async () => {
+      let state = (await o.scheduler.store.load(o.scheduler.poolId)) ?? emptySchedulerState();
+      let live = await o.leases.live(now);
+      // A worker that stopped between taking leases and recording the dispatch left them behind (#174 D2).
+      const orphans = await findOrphanedDispatch({ projectId: rp.id, mine, waiting: [...waiting.values()], state, live, isEngine: this.isEngine, getTurn: (id) => this.d.repo.getTurn(id), stats: this.durability });
+      if (orphans.release.length || orphans.requeue.length) log.info('loop recovery: dispatch left by a stopped worker reclaimed; nothing had been sent', { project: p.id, leases: orphans.release.length, slots: orphans.requeue.length });
+      for (const l of orphans.release) await o.leases.release(l.conversationKey, l.fencingToken, now);
+      for (const id of orphans.requeue) state = markFinished(state, id, { requeue: true });
+      if (orphans.release.length) live = live.filter((l) => !orphans.release.includes(l));
+      const plan = planDispatch(state, schedulerConfigOf(o), now, live);
+      const take = plan.start.filter((it) => it.projectId === rp.id && waiting.has(it.id));
+      const got = take.length ? (await acquireForPlan({ start: take, deferred: [] }, o.leases, this.holder(), now, ttlMs)).started : [];
+      if (!got.length && !orphans.requeue.length) return [];
+      try {
+        await o.scheduler.store.save(got.length ? commitDispatch(state, got.map((x) => x.item), now, schedulerConfigOf(o)) : state, o.scheduler.poolId);
+      } catch (e) {
+        // Another worker changed the schedule first: give the leases back and plan again next step.
+        for (const x of got) await o.leases.release(x.item.conversationKey, x.lease.fencingToken, now);
+        log.info('scheduler changed concurrently; dispatch planned again', { project: p.id, error: toActionError(e).message });
+        return [];
+      }
+      return got;
+    });
     for (const x of started) {
       const a = waiting.get(x.item.id)!;
       a.v2!.lease = { fencingToken: x.lease.fencingToken, expiresAt: x.lease.expiresAt };
@@ -2484,12 +2603,15 @@ export class ResearchLoopEngine {
     }
   }
 
-  private async renewLease(a: LoopAssignment, ttlMs: number): Promise<void> {
+  private async renewLease(stale: LoopAssignment, ttlMs: number): Promise<void> {
+    if (!stale.v2?.lease || stale.v2.finished) return;
+    const now = this.now();
+    if (stale.v2.lease.expiresAt - now > ttlMs / 2) return;
+    // The stored record: the send check may have renewed or taken the lease over in this step.
+    const a = (await this.d.repo.getAssignment(stale.id)) ?? stale;
     const lease = a.v2?.lease;
     if (!lease || a.v2!.finished) return;
-    const now = this.now();
-    if (lease.expiresAt - now > ttlMs / 2) return;
-    const r = await this.orch().leases.renew({ conversationKey: a.v2!.conversationKey, holder: this.holder(), fencingToken: lease.fencingToken, now, ttlMs });
+    const r = await claimRecordedLease(this.orch().leases, { conversationKey: a.v2!.conversationKey, holder: this.holder(), fencingToken: lease.fencingToken, now, ttlMs }, this.durability);
     if (r.ok) a.v2!.lease = { fencingToken: r.lease.fencingToken, expiresAt: r.lease.expiresAt };
     else delete a.v2!.lease;
     a.updatedAt = now;
@@ -2502,6 +2624,8 @@ export class ResearchLoopEngine {
    * taken again only if the conversation is free; otherwise nothing is sent.
    */
   private async fenceProblem(p: LoopProject, turn: ChatTurn): Promise<string | undefined> {
+    // Every message, coordinator included: only the holder of the project's step lease writes ahead and sends (#174 D1).
+    await this.steps?.assertHeld(p.id);
     if (!p.orchestration || !turn.researcherId || !turn.assignmentId) return undefined;
     const a = await this.d.repo.getAssignment(turn.assignmentId);
     if (!a?.v2) return undefined;
@@ -2509,11 +2633,18 @@ export class ResearchLoopEngine {
     const now = this.now();
     const key = a.v2.conversationKey;
     if (a.v2.lease) {
-      const c = await o.leases.validateFence(key, a.v2.lease.fencingToken, now);
-      if (c.ok) return undefined;
+      // Ours, or recorded here by an earlier worker generation: renewed or taken over with a higher token (#174 D1, D2).
+      const c = await claimRecordedLease(o.leases, { conversationKey: key, fencingToken: a.v2.lease.fencingToken, holder: this.holder(), now, ttlMs: leaseTtl(p.config.researchTimeoutMs) }, this.durability);
+      if (c.ok) {
+        if (c.lease.fencingToken !== a.v2.lease.fencingToken) {
+          a.v2.lease = { fencingToken: c.lease.fencingToken, expiresAt: c.lease.expiresAt };
+          await this.d.repo.putAssignment(a);
+        }
+        return undefined;
+      }
     }
     const rp = await this.pool(p);
-    const r = await o.leases.acquire({ conversationKey: key, projectId: rp.id, agentId: a.v2.agentId, holder: this.holder(), now, ttlMs: leaseTtl(p.config.researchTimeoutMs) });
+    const r = await acquireOrTakeOver(o.leases, { conversationKey: key, projectId: rp.id, agentId: a.v2.agentId, holder: this.holder(), now, ttlMs: leaseTtl(p.config.researchTimeoutMs) }, this.isEngine, this.durability);
     if (!r.ok) {
       if (a.v2.lease) {
         delete a.v2.lease;
@@ -2708,23 +2839,18 @@ export class ResearchLoopEngine {
     await this.afterRound(p);
   }
 
-  /** Compare-and-set update of the shared scheduler state, retried a few times on a concurrent change. */
+  /** Compare-and-set update of the shared scheduler state (#174 D3): serialised here, jittered retries across workers, transient on exhaustion. */
   private async mutateScheduler(fn: (s: SchedulerState) => SchedulerState): Promise<void> {
     const o = this.orch();
-    for (let i = 0; ; i++) {
-      const cur = (await o.scheduler.store.load(o.scheduler.poolId)) ?? emptySchedulerState();
-      try {
-        await o.scheduler.store.save(fn(cur), o.scheduler.poolId);
-        return;
-      } catch (e) {
-        if (!(e instanceof SchedulerError && e.code === 'conflict') || i >= 3) throw e;
-      }
-    }
+    await mutateSchedulerState(o.scheduler.store, o.scheduler.poolId, fn, { stats: this.durability });
   }
 
   private holder(): string {
-    return this.d.orchestration?.holder ?? 'research-loop';
+    return this.holderId;
   }
+
+  /** Whether a lease holder is an engine worker generation (this one or an earlier one). */
+  private readonly isEngine = (holder: string) => isEngineHolder(holder, this.d.orchestration?.holder ?? 'research-loop');
 
   /* ---------------------------- helpers ---------------------------- */
 
@@ -2960,6 +3086,9 @@ function urlOf(c: LoopConfig, key: LoopSessionKey): string | undefined {
 }
 
 /** Applies input to a config and validates every field. Throws INVALID_ACTION on bad values. */
+const SESSION_PAUSED_TEXT = 'Paused by the owner for this session: nothing new is typed into it until it is resumed.';
+const sessionLabelOf = (sessionId: string): string => (sessionId in SESSION_LABEL ? SESSION_LABEL[sessionId as LoopSessionKey] : sessionId);
+
 export function buildConfig(base: LoopConfig | undefined, input: LoopConfigInput): LoopConfig {
   const invalid = (m: string) => new AgentError('INVALID_ACTION', m);
   const name = (input.projectName ?? base?.projectName ?? '').trim().replace(/\s+/g, ' ');

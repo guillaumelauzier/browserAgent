@@ -314,6 +314,43 @@ describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
     expect(r.task.summarySource).toBeUndefined();
     // Each decision re-sends the full system prompt and tool schemas: counted, so a regression shows.
     extra.complexDecisionCalls = r.calls.filter((c) => c.purpose === 'decide').length;
+    // PERF-09 (Balanced): s1 (search) and s2 (open a result) end in code after their verified actions (main: 5 and 11).
+    expect(row.redundant.nonActingDecisions).toBeLessThanOrEqual(3);
+    expect(row.modelCalls).toBeLessThanOrEqual(9);
+  });
+
+  it('PERF-09: code completes verified steps (Balanced on, off as before; conditions and action-less steps keep the model)', async () => {
+    const SHOP = 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.';
+    const run = (completeVerifiedSteps?: boolean) =>
+      runTask({ instruction: SHOP, site: shopSite(), decide: shopModel, settings: (s) => (s.performance = { profile: 'balanced', ...(completeVerifiedSteps !== undefined && { overrides: { balanced: { completeVerifiedSteps } } }) }) });
+    const on = await run();
+    const off = await run(false);
+    const answers = (r: Awaited<ReturnType<typeof run>>, s: string) => r.calls.filter((c) => c.purpose === 'decide' && step(c.canonical) === s).map((c) => c.answer);
+    const nonActing = (r: Awaited<ReturnType<typeof run>>) => redundancy(r.calls, r.ops).nonActingDecisions;
+    const row = { scenario: 'PERF-09: complex workflow, completeVerifiedSteps on vs off', label: LABEL, on: { modelCalls: on.calls.length, nonActingDecisions: nonActing(on) }, off: { modelCalls: off.calls.length, nonActingDecisions: nonActing(off) } };
+    console.log(`BENCH ${JSON.stringify(row)}`);
+    extra.perf09 = row;
+    for (const r of [on, off]) {
+      expect(r.task.status).toBe('completed');
+      // The same browser actions, each verified, whichever way the steps end.
+      expect(r.actions.filter((a) => a.ok && a.type !== 'snapshot').map((a) => a.type)).toEqual(['type', 'click', 'click']);
+      expect(r.calls.filter((c) => c.purpose === 'condition')).toHaveLength(1);
+    }
+    // Off (Advanced semantics): a step_done decision after each step's last action, as on main
+    // (10 calls since PERF-10 (#223) combined the interpret and plan calls; 11 before).
+    expect(answers(off, 's1')).toEqual(['type_text', 'click', 'step_done']);
+    expect(answers(off, 's2')).toEqual(['click', 'step_done']);
+    expect(row.off).toEqual({ modelCalls: 10, nonActingDecisions: 5 });
+    // On (Balanced default): the search and the opened result are checked in code; no step_done decision for them.
+    expect(answers(on, 's1')).toEqual(['type_text', 'click']);
+    expect(answers(on, 's2')).toEqual(['click']);
+    expect(on.task.log.filter((e) => e.kind === 'thought' && /^Step done in code: /.test(e.text)).map((e) => e.stepKey)).toEqual(['s1', 's2']);
+    // Bound: non-acting decisions 5 → ≤ 3 and model calls 10 → ≤ 8 (with PERF-10). The rest are the condition (never in code) and
+    // s3 / c1a, which end with no browser action: their step_done is a model claim code cannot check, so it stays.
+    expect(row.on.nonActingDecisions).toBeLessThanOrEqual(3);
+    expect(row.on.modelCalls).toBeLessThanOrEqual(8);
+    expect(answers(on, 's3')).toEqual(['step_done']);
+    expect(answers(on, 'c1/c1a')).toEqual(['step_done']);
   });
 
   it('reasoning on vs off: the same workflow with reasoning auto per profile (PERF-03), default (always on) and off', async () => {
@@ -367,7 +404,9 @@ describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
       return shopModel(c);
     };
     let stalls = 0;
-    const r = await runTask({ instruction: 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.', site: shopSite(), decide: stalling });
+    // PERF-09 would complete s2 in code after its verified click (no 4th decision to show that escalation stays on for
+    // the step), so this PERF-03 check runs Balanced with completeVerifiedSteps off; PERF-09 is measured on its own below.
+    const r = await runTask({ instruction: 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.', site: shopSite(), decide: stalling, settings: (s) => (s.performance = { profile: 'balanced', overrides: { balanced: { completeVerifiedSteps: false } } }) });
     expect(r.task.status).toBe('completed');
     const recent = r.task.metrics?.recent ?? [];
     const escalated = recent.filter((c) => c.reasoningEscalated);
@@ -1183,7 +1222,8 @@ describe.skipIf(!!LIVE)(`model routing by role, PERF-04 (${LABEL})`, () => {
       for (const [r, profile] of [[balanced, 'balanced'], [fast, 'fast']] as const) {
         const roles = ROLE_MODELS[profile];
         for (const c of r.calls) {
-          const want = c.purpose === 'interpret' || c.purpose === 'plan' ? (complexity === 'simple' || complexity === 'deterministic' ? roles.browser_decision : roles.reasoning) : roles.browser_decision;
+          // PERF-10 (#223): the combined interpret-and-plan call is routed as an interpret call.
+          const want = c.purpose === 'interpret' || c.purpose === 'plan' || c.purpose === 'interpret_plan' ? (complexity === 'simple' || complexity === 'deterministic' ? roles.browser_decision : roles.reasoning) : roles.browser_decision;
           expect(c.model, `${profile} ${c.purpose}`).toBe(want);
         }
         const recent = r.task.metrics!.recent;
@@ -1254,8 +1294,9 @@ describe.skipIf(!!LIVE)(`model routing by role, PERF-04 (${LABEL})`, () => {
     const recent = r.task.metrics!.recent;
     const s2 = recent.filter((c) => /step s2/.test(c.purpose));
     // The model escalates with the reasoning (PERF-03): decisions 1–2 of s2 on qwen3:4b, then qwen3:8b with reasoning on.
-    expect(s2.map((c) => c.model)).toEqual(['qwen3:4b', 'qwen3:4b', 'qwen3:8b', 'qwen3:8b']);
-    expect(s2.map((c) => c.reasoning)).toEqual(['off', 'off', 'on', 'on']);
+    // PERF-09 (Balanced): the verified click that opens the result ends s2 in code, so no step_done decision follows.
+    expect(s2.map((c) => c.model)).toEqual(['qwen3:4b', 'qwen3:4b', 'qwen3:8b']);
+    expect(s2.map((c) => c.reasoning)).toEqual(['off', 'off', 'on']);
     expect(s2.slice(2).every((c) => c.role === 'reasoning' && /escalated after 2 failed or idle decisions/.test(c.routeRationale ?? ''))).toBe(true);
     // The next step starts again on the browser_decision model.
     expect(recent.filter((c) => /step s3/.test(c.purpose)).every((c) => c.model === 'qwen3:4b')).toBe(true);

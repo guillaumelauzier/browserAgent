@@ -113,6 +113,18 @@ The reply text is taken from the profile's `responseBody` inside the latest resp
 
 **Not live-verified:** the selectors of every new field on all three sites, the live wording of confirmation requests and stop notices, whether Perplexity renders confirmations as buttons, a dialog or plain text, and where its sources sit relative to the answer.
 
+## Perplexity researcher sessions and confirmations (Milestone 03, #33)
+
+Status: **fixture-certified, live NOT executed.** Selectors and wording are synthetic, approximating the public UI. Owner checklist: [Perplexity live certification](PERPLEXITY-LIVE-CERTIFICATION.md).
+
+- **Page:** the composer is also found by its accessible name ("Ask a follow-up", "Ask anything"; textarea or contenteditable); sources are read from the latest exchange (above or beside the answer), `https` only; mode (Search / Research / Labs) and model labels are evidence only: drift warns and never stops (provider-neutral label-drift module, Gemini PR #210), and the picker is never touched; related questions are never pressed.
+- **Confirmation requests** (`adapters/providerOperation.ts`): the request text is parsed into an operation: `create_doc`, `create_sheet`, `create_file` or `unknown`; filename; folder (name or path, Drive link or labelled ID); labelled research/assignment IDs; number of deliverables; and any destructive or outward-facing wording (delete, overwrite, share, publish, move, rename, send, payment or upgrade, permissions). EN/FR/DE/ES.
+- **Policy** (`loop/confirmationPolicy.ts`, owner decision 2026-12-19): default **ask**, every confirmation pauses for the owner with the parsed operation and its checks. Per-project local opt-in **`auto_exact`** (off by default) answers once only when every check passes: Perplexity session with an assignment; one Google Doc or Sheet of the assignment's deliverable type; filename equal to the expected file (case and spacing aside; no "contains"); folder ID equal to the authorized folder, or folder name equal to the name the owner set; one of the assignment's research/wave/assignment IDs named and no other labelled ID; nothing unauthorized; exactly one affirmative button; no earlier confirmation for the assignment. A field the assignment does not define (for example an assignment without expected file or folder) never matches.
+- **Once only:** the dispatch ledger (`ChatTurn.confirmations`, `loop/dispatch.ts`) is written before the button is pressed; any entry on any turn of the assignment blocks further automatic answers, so a repeated confirmation is held ("Repeated confirmation").
+- **Press:** `chatConfirm` (`ChatPage.confirm`) presses, by element, the single affirmative button inside the confirmation container the latest inspection detected, only if the page still shows the exact text that was checked; a plain-text request is never answered (nothing is typed). `answered`, `unclear` and `refused` are recorded; anything but `answered` holds.
+
+**Not live-verified:** how Perplexity renders confirmations (card, dialog or text), its wording, the sources and mode markup, and whether the composer's accessible name matches.
+
 ## Gemini researcher session (Milestone 03, #34)
 
 Status: **fixture-certified, live NOT executed.** Selectors are synthetic, approximating the public UI ([`profiles.ts`](../src/browser/content-side/chat/profiles.ts), fixtures in [`tests/fixtures/geminiUi.ts`](../tests/fixtures/geminiUi.ts)). Owner checklist: [Gemini live certification](GEMINI-LIVE-CERTIFICATION.md).

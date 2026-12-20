@@ -1,4 +1,5 @@
 import type { ActionResult } from '../../shared/types/results';
+import { criterionMet, stepCriterion } from './stepCriterion';
 
 export interface StepVerdict {
   satisfied: boolean;
@@ -36,5 +37,16 @@ export class ResultVerifier {
       };
     }
     return { satisfied: true, reason: 'evidence not contradicted by action results' };
+  }
+
+  /**
+   * PERF-09 (#174): completion of an `act` step in code, with no `step_done`
+   * decision. The evidence line when the step has a machine-checkable criterion
+   * (see stepCriterion.ts) that its verified results meet; undefined otherwise,
+   * and the model decides as before.
+   */
+  completesStep(description: string, stepResults: readonly ActionResult[]): string | undefined {
+    const c = stepCriterion(description);
+    return c ? criterionMet(c, stepResults) : undefined;
   }
 }

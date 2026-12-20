@@ -5,6 +5,9 @@ import { SCOPES } from './GoogleAuth';
 import { diagnoseSheetsError, type SheetsDiagnosticKind } from './oauthVerification';
 import { columnLetter, quoteSheet, rowRange } from '../table/a1';
 import { MAX_TABLE_COLS, pad, type CellWrite, type TableSource, type TableSourceRef } from '../table/types';
+import { InFlightReads } from './inFlightReads';
+import { integrationStatusClass, recordIntegrationCall, startIntegrationCall, statusFromError, type IntegrationCallSink, type IntegrationCallTracker } from '../../agent/providers/integrationCallMetrics';
+import type { IntegrationApi, IntegrationOp } from '../../agent/types';
 
 const log = createLogger('sheets');
 
@@ -70,6 +73,8 @@ export interface SheetsClientOptions {
   writeRetries?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
+  /** Receives one numbers-only record per call (default: the in-memory integration call ring). */
+  metrics?: IntegrationCallSink;
 }
 
 /**
@@ -81,6 +86,9 @@ export interface SheetsClientOptions {
  * Google's free text never reaches the message (#76).
  */
 export class SheetsClient {
+  /** Identical reads in flight share one request; writes never do (#174 Google perf PR-1). */
+  private readonly inFlight = new InFlightReads();
+
   constructor(
     private readonly auth: TokenSource,
     private readonly fetchFn: FetchFn = (i, init) => fetch(i, init),
@@ -97,14 +105,59 @@ export class SheetsClient {
     }
   }
 
-  private async request<T>(url: string, init: { method?: string; body?: unknown } = {}, scopes: string[] = [SCOPES.sheets]): Promise<T> {
+  /**
+   * One logical request, reported as one IntegrationCallRecord (numbers and
+   * enums only). A GET identical to one in flight (same URL and token) joins
+   * it instead of being sent again; each caller gets its own copy. A write
+   * is never shared, and reads begun before it are not shared with reads after.
+   */
+  private async request<T>(url: string, init: { method?: string; body?: unknown } = {}, scopes: string[] = [SCOPES.sheets], op: IntegrationOp = 'values', api: IntegrationApi = 'sheets'): Promise<T> {
+    const method = init.method ?? 'GET';
+    const sink = this.opts.metrics ?? recordIntegrationCall;
+    if (method !== 'GET') {
+      this.inFlight.writeStarted();
+      return this.tracked<T>(url, init, scopes, startIntegrationCall(api, op, sink));
+    }
+    const generation = this.inFlight.generation;
+    let token: string;
+    try {
+      token = await this.token(scopes);
+    } catch (e) {
+      startIntegrationCall(api, op, sink).end(statusFromError(e));
+      throw e;
+    }
+    const joined = startIntegrationCall(api, op, sink);
+    const info = { shared: false };
+    try {
+      const value = await this.inFlight.run('GET', url, token, () => this.tracked<T>(url, init, scopes, startIntegrationCall(api, op, sink), token), info, generation);
+      if (info.shared) joined.end('ok', { shared: true });
+      return value;
+    } catch (e) {
+      if (info.shared) joined.end(statusFromError(e), { shared: true });
+      throw e;
+    }
+  }
+
+  private async tracked<T>(url: string, init: { method?: string; body?: unknown }, scopes: string[], call: IntegrationCallTracker, firstToken?: string): Promise<T> {
+    try {
+      const value = await this.attempts<T>(url, init, scopes, call, firstToken);
+      call.end('ok');
+      return value;
+    } catch (e) {
+      call.end(statusFromError(e));
+      throw e;
+    }
+  }
+
+  private async attempts<T>(url: string, init: { method?: string; body?: unknown }, scopes: string[], call: IntegrationCallTracker, firstToken?: string): Promise<T> {
     const method = init.method ?? 'GET';
     const readRetries = this.opts.retries ?? 3;
     const retries = method === 'GET' ? readRetries : (this.opts.writeRetries ?? readRetries);
     const sleep = this.opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     let authRetried = false;
     for (let attempt = 0; ; attempt++) {
-      const token = await this.token(scopes);
+      if (attempt > 0) call.retry();
+      const token = attempt === 0 && firstToken !== undefined ? firstToken : await this.token(scopes);
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), this.opts.timeoutMs ?? 20_000);
       let res: Response;
@@ -119,7 +172,7 @@ export class SheetsClient {
         });
       } catch (e) {
         if (attempt < retries) {
-          await sleep(backoff(attempt));
+          await call.wait(sleep, backoff(attempt));
           continue;
         }
         const kind: SheetsDiagnosticKind = 'unavailable';
@@ -127,21 +180,27 @@ export class SheetsClient {
       } finally {
         clearTimeout(timer);
       }
-      if (isRedirect(res)) throw new AgentError('DATA_SOURCE_ERROR', 'Google answered with a redirect; it was not followed and the sign-in was not sent elsewhere.', false);
+      if (isRedirect(res)) {
+        call.end('redirect');
+        throw new AgentError('DATA_SOURCE_ERROR', 'Google answered with a redirect; it was not followed and the sign-in was not sent elsewhere.', false);
+      }
       if (res.ok) return (await res.json()) as T;
       if (res.status === 401 && !authRetried) {
         authRetried = true;
         await this.auth.invalidate(token);
         continue;
       }
+      if (res.status === 429) call.rateLimited();
       const retryAfterMs = parseRetryAfter(res.headers.get('retry-after'), (this.opts.now ?? Date.now)());
       if (RETRY.has(res.status) && attempt < retries && (retryAfterMs === undefined || retryAfterMs <= MAX_RETRY_WAIT_MS)) {
-        await sleep(retryAfterMs ?? backoff(attempt));
+        await call.wait(sleep, retryAfterMs ?? backoff(attempt));
         continue;
       }
       const retryAfterSec = retryAfterMs === undefined ? undefined : Math.ceil(retryAfterMs / 1000);
       const diag = diagnoseSheetsError(res.status, await errorBody(res), retryAfterSec);
       log.warn('google api error', { status: res.status, kind: diag.kind });
+      if (diag.kind === 'rate_limit' || diag.kind === 'quota') call.rateLimited();
+      call.end(diag.kind === 'rate_limit' || diag.kind === 'quota' ? 'rate_limited' : integrationStatusClass(res.status));
       const details = { status: res.status, kind: diag.kind, ...(diag.reason && { reason: diag.reason }), ...(retryAfterSec !== undefined && { retryAfterSec }) };
       if (diag.kind === 'auth_revoked' || diag.kind === 'scope_insufficient') throw new AgentError('AUTH_REQUIRED', diag.message, true, details);
       if (diag.kind === 'not_found') throw new AgentError('NOT_FOUND', diag.message, false, details);
@@ -154,7 +213,7 @@ export class SheetsClient {
   async getSpreadsheet(spreadsheetId: string, opts: { gid?: number } = {}): Promise<SpreadsheetInfo> {
     const fields = 'spreadsheetId,properties.title,sheets.properties(sheetId,title,index,gridProperties(rowCount,columnCount))';
     type Raw = { spreadsheetId: string; properties?: { title?: string }; sheets?: { properties?: { sheetId?: number; title?: string; index?: number; gridProperties?: { rowCount?: number; columnCount?: number } } }[] };
-    const r = await this.request<Raw>(`${this.endpoints.sheets}/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=${encodeURIComponent(fields)}`);
+    const r = await this.request<Raw>(`${this.endpoints.sheets}/spreadsheets/${encodeURIComponent(spreadsheetId)}?fields=${encodeURIComponent(fields)}`, {}, undefined, 'meta');
     const sheets = (r.sheets ?? []).map((s, i) => ({
         sheetId: s.properties?.sheetId ?? 0,
         title: s.properties?.title ?? `Sheet${i + 1}`,
@@ -169,6 +228,9 @@ export class SheetsClient {
   async getValues(spreadsheetId: string, range: string): Promise<string[][]> {
     const r = await this.request<{ values?: unknown[][] }>(
       `${this.endpoints.sheets}/spreadsheets/${encodeURIComponent(spreadsheetId)}/values/${encodeURIComponent(range)}?majorDimension=ROWS&valueRenderOption=FORMATTED_VALUE`,
+      {},
+      undefined,
+      'values',
     );
     return (r.values ?? []).map((row) => row.map((v) => (v === null || v === undefined ? '' : String(v))));
   }
@@ -177,7 +239,7 @@ export class SheetsClient {
     const r = await this.request<{ totalUpdatedCells?: number }>(`${this.endpoints.sheets}/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchUpdate`, {
       method: 'POST',
       body: { valueInputOption: 'RAW', data },
-    });
+    }, undefined, 'write');
     return { updatedCells: r.totalUpdatedCells ?? 0 };
   }
 
@@ -201,7 +263,7 @@ export class SheetsClient {
     };
     type Raw = { sheets?: { data?: { rowData?: { values?: RawCell[] }[] }[] }[] };
     const p = new URLSearchParams({ ranges: range, includeGridData: 'true', fields });
-    const r = await this.request<Raw>(`${this.endpoints.sheets}/spreadsheets/${encodeURIComponent(spreadsheetId)}?${p.toString()}`);
+    const r = await this.request<Raw>(`${this.endpoints.sheets}/spreadsheets/${encodeURIComponent(spreadsheetId)}?${p.toString()}`, {}, undefined, 'grid');
     const rows = r.sheets?.[0]?.data?.[0]?.rowData ?? [];
     return rows.map((row) =>
       (row.values ?? []).map((c): GridCell => {
@@ -235,7 +297,7 @@ export class SheetsClient {
   /** spreadsheets:batchUpdate with structural/format requests (CRM background formatting, #76). */
   async batchUpdateSpreadsheet(spreadsheetId: string, requests: object[]): Promise<void> {
     if (!requests.length) return;
-    await this.request<unknown>(`${this.endpoints.sheets}/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`, { method: 'POST', body: { requests } });
+    await this.request<unknown>(`${this.endpoints.sheets}/spreadsheets/${encodeURIComponent(spreadsheetId)}:batchUpdate`, { method: 'POST', body: { requests } }, undefined, 'format');
   }
 
   /** Lists spreadsheets by name (needs the Drive metadata scope). */
@@ -244,7 +306,7 @@ export class SheetsClient {
     const name = query.trim().slice(0, 100);
     if (name) q += ` and name contains '${name.replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
     const p = new URLSearchParams({ q, orderBy: 'modifiedTime desc', pageSize: '50', fields: 'files(id,name,modifiedTime)' });
-    const r = await this.request<{ files?: DriveFile[] }>(`${this.endpoints.drive}/files?${p.toString()}`, {}, [SCOPES.driveMetadata]);
+    const r = await this.request<{ files?: DriveFile[] }>(`${this.endpoints.drive}/files?${p.toString()}`, {}, [SCOPES.driveMetadata], 'list', 'drive');
     return r.files ?? [];
   }
 }
