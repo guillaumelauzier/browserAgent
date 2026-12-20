@@ -111,9 +111,173 @@ The hub only **adds** holds on top: `cross_project`, `config_conflict`, `account
 
 Session 02 will wire `createProjectVerifier` / `createVerificationHub` into the engine after this PR and its own delivery PR merge. Wiring belongs to Session 02, because `src/research/loop/**` is theirs.
 
+## Drive changes feed (hint)
+
+Status: **implemented and tested with a fake feed and fake fetch only. Not wired into the engine, and not live-certified.** Session 03, part of #174 and #5. Code: `src/research/verification/changeHints.ts`, `src/integrations/google-drive/changesFeed.ts` and `DriveClient.changesFeed`. Tests: `tests/unit/verification-change-hints.test.ts` and scenario (d2) of `npm run bench:google`.
+
+### Decision
+
+The owner decided (2026-12-19) that the feed is a **hint only**:
+- It chooses which researcher folders to list and which assignments to run through verification on this check. Nothing else.
+- It never verifies, never marks a delivery missing, never writes a receipt and never replaces the content read-back. The plan it returns has no verdict field. Assignments it does not name are simply not checked on that tick, and must not be marked missing because of it.
+- A full listing of every watched folder (every open assignment) runs:
+  - on the first check of a project (no stored token);
+  - on every 5th check (4 hint checks, then a full one);
+  - when the connected account differs from the one the token was taken with;
+  - when Drive rejects the token (400, 404 or 410), on any other feed error, or on a reply without a continuation token;
+  - when the feed is longer than 10 pages of 1,000 changes;
+  - when the Drive port has no feed (for example the in-memory fakes).
+
+Verification itself is unchanged: the caller runs Session 02's `verifyDelivery` / `recheckReceipt` (through the project verifier) on the assignments the plan names. Those calls read the file's metadata and content back from Google as before.
+
+### Scopes
+
+`changes.getStartPageToken` and `changes.list` accept, among others, `drive.readonly` and `drive.metadata.readonly`. The research Drive client already uses `drive.readonly` (`SCOPES.driveReadonly` in `GoogleAuth.ts`, the scope #199 wires for verification). **No new or broader scope is requested**, and no host permission changes: the feed is on `www.googleapis.com/drive/v3`, like every other Drive read. With `drive.file` alone the feed would only show files the extension created, so it is not useful for researcher deliveries. A test checks that the client asks for `drive.readonly` only.
+
+`changes.watch` (push notifications) is not used: it needs a public HTTPS receiver, and BrowserAgent is local-only.
+
+### Requests
+
+| Request | Parameters |
+|---|---|
+| `GET drive/v3/changes/startPageToken` | `supportsAllDrives=true`, `fields=startPageToken` |
+| `GET drive/v3/changes` | `pageToken`, `pageSize=1000` (Drive's maximum), `includeRemoved=true`, `restrictToMyDrive=false`, `spaces=drive`, `supportsAllDrives=true`, `includeItemsFromAllDrives=true`, `fields=nextPageToken,newStartPageToken,changes(changeType,fileId,removed,time,file(id,parents,trashed,mimeType,modifiedTime,version))` |
+
+`restrictToMyDrive` stays `false`, so deliveries shared into the owner's Drive without being added to My Drive still appear. Files are filtered by parent folder instead.
+
+### How a check works
+
+1. `planChangeCheck({ projectId, accountId, assignments, fileIndex }, { port, store })`. `assignments` are this project's open assignments with their watched folders (`watchedAssignments(project, profile, open)` gives the researcher's mapped submission folder, else the project root). `fileIndex` is this project's file index (`FileIndexStore.load`).
+2. In hint mode, every feed page is read until `newStartPageToken`. A change is matched to this project only:
+   - when its file is in the project's file index (edited, moved, trashed or removed), its assignment is rechecked;
+   - when one of its parents is a watched folder, that folder and its assignments are checked (a trashed file too).
+   - Anything else is ignored: changes outside every project, changes of another project, removed files that were never indexed, and shared-drive entries.
+3. The caller verifies what the plan names, then calls `plan.commit()`. Only then are the new token and the check counter stored. Without a commit (failed verification, worker stopped), the same changes are read again next time. A commit is dropped when the project's token changed meanwhile.
+4. In full mode, a fresh start token is taken **before** the caller lists, so a file added during the listing is seen on the next check. If that request fails, the stored token is removed and the next check is a full listing again.
+
+### Storage and isolation
+
+- Tokens are kept per project in `chrome.storage.local` under `verificationChangeTokens` (schema 1, at most 500 projects), next to `verificationFileIndex`. Each entry holds the token, the opaque account ID it was taken with, the hint-check counter and a time. It holds no file, folder or e-mail data.
+- Never synced, never in IndexedDB, never in diagnostics or exports. It is listed in the private-data inventory (`src/research/orchestration/privacy.ts`).
+- A token is never shared across projects: each project stores and advances its own. A change in project B never triggers a check in project A, because A matches only its own folders and index.
+- A token is never used for another account: a different (or newly unknown) account ID means a full listing and a new token. `ChangeTokenStore.clear()` forgets every token, for sign-out or an account switch.
+- An entry that does not validate is dropped on read, which gives a full listing.
+
+### Request counts (synthetic)
+
+**Synthetic, Linux container, fake fetch: not a live measurement.** Scenario (d2) of `npm run bench:google`: 3 projects × 16 researchers, 30 old files per folder, projects checked one after another. Budgets are in `tests/perf/budgets/google-integrations.json`.
+
+| Check | Requests | By kind |
+|---|---|---|
+| Today, without the feed: one poll tick, nothing delivered (scenario d) | 48 | list 48 |
+| First check (full) | 51 | changes 3, list 48 |
+| Idle hint check | 3 | changes 3 |
+| Hint check, one researcher delivered | 6 | changes 3, list 1, meta 1, export 1 |
+| 6th check (every 5th, full), one delivered | 53 | changes 3, list 48, meta 1, export 1 |
+| Idle 5-check cycle (1 full + 4 hint) | 63 | changes 15, list 48 |
+| Same 5 checks without the feed | 240 | list 240 |
+
+When projects check at the same moment, `DriveClient`'s in-flight GET sharing can join their identical feed reads (same URL and same OAuth token, so never across accounts). The bench runs projects in sequence so that the counts above are the hint's own.
+
+### Limits and open questions
+
+- Not wired: Session 02 owns the loop (`src/research/loop/**`) and decides when to call `planChangeCheck`. The production port (`createDriveReadPort`) exposes `changesFeed` when `DriveClient` has it; the method is optional, so the `DriveReadPort` contract and every fake are unchanged.
+- Subfolders: only direct parents are matched. With `allowSubfolders`, a delivery inside a nested subfolder is found by the next full listing (at most 4 checks later), or earlier when its file is indexed.
+- A file moved out of a watched folder is matched only through the file index (Drive does not report the old parent).
+- The feed is per user, so every project reads the same user-wide changes. Busy accounts with more than 10,000 changes between checks fall back to a full listing.
+- Live questions for the owner's runbook (research note §6.6): how quickly a new file appears in `changes.list`, and whether shared-drive deliveries appear with `includeItemsFromAllDrives=true` without a `driveId`. Nothing here was run against Google.
+
 ## Limits
 
 - Only fake ports were used: in-memory Drive and Sheets with synthetic IDs. No live Drive or Sheets run.
 - Of `requiredDeliverables`, only documents are checked, at admission, by name. Sheet deliverables and `minRows` are stored and validated. They are enforced by the sheet deliverable check, which is planned separately.
 - The ledger is in memory. Session 02 seeds it from the receipts it already stores.
 - Nested-root detection needs known folder parents, for example from a read-only setup probe. Without them, only direct ID overlaps are found.
+
+## Gate fault matrix (fixture tests, not live)
+
+Adversarial tests for delivery receipts (#37) and the master register gate (#38). Each fault runs through Session 02's base modules (`verifyDelivery`, `recheckReceipt`, `evaluateWaveDeliveries`, `runRegisterGate`) and, where the hub adds a boundary, through the project-scoped hub. They use fake read-only Drive and Sheets ports with synthetic IDs (`tests/gateFaultFixtures.ts`). **These are fixture results. No real Drive folder or spreadsheet was read, so nothing here is live-certified.**
+
+Files: `tests/unit/gate-faults-receipts.test.ts` (R), `tests/unit/gate-faults-register.test.ts` (G) and `tests/unit/gate-faults-property.test.ts` (P).
+
+"Hold" means the gate stays closed. On every hold, `nextAllowed` (the loop's rule: the wave's deliveries pass **and** the register gate is open, plus hub admission when used) is false, so "Next" is not sent.
+
+### Delivery receipts (#37)
+
+| Fault | Expected verdict | Test (file › name) |
+|---|---|---|
+| Document unchanged since the pre-dispatch baseline | `rejected` / `stale`; hub: not verified, nothing recorded | R › rejects a document unchanged since the pre-dispatch baseline |
+| Document last changed before dispatch; receipt revision predates dispatch | `rejected` / `stale`; wave gap `stale_receipt` | R › rejects a document last changed before dispatch… |
+| File moved after its receipt (within the project or out of it) | recheck `moved`; hub `valid: false` | R › recheck reports a file moved out of its verified folder chain |
+| Reported file in the wrong folder | `rejected` / `wrong_folder`; hub scope `outside_project`, or `cross_project` in another project's root | R › rejects a reported file outside the authorized folder… |
+| Assignment names another project's folder | `rejected` / `unauthorized_folder`; hub `cross_project` | R › rejects an assignment naming another project's folder… |
+| File in a subfolder while the policy forbids subfolders | base `verified`; hub `verified: false`, `subfolder_not_allowed`, no receipt; recheck reports a policy problem | R › a file in a subfolder verifies in the base module but is held by the hub… |
+| Trashed file, file in a trashed folder | `rejected` / `trashed`; recheck `trashed` | R › rejects a trashed file and a file in a trashed folder… |
+| Empty, whitespace-only or too-short text; project `minChars` | `rejected` / `empty` | R › rejects … as empty; honours the project minChars policy through the hub |
+| Missing expected sections (call or project policy); heading words only inside a sentence | `rejected` / `sections_missing` | R › rejects missing expected sections |
+| Marker absent | `rejected` / `marker_missing` | R › rejects a document without its marker |
+| Evidence ID absent, or present only inside a longer ID (`EV-10`, `XEV-1`) | `rejected` / `evidence_missing` | R › rejects absent evidence IDs… |
+| Evidence ID duplicated in one assignment; one evidence ID claimed by two receipts | Exactly one row needed (two rows: `duplicate`); two receipts: gate `conflict` | R › a duplicated evidence ID still needs exactly one register row… |
+| One file claimed by two assignments (ledger or the loop's `claimedFileIds`) | `rejected` / `duplicate` | R › one file claimed by two assignments of the same project… |
+| One file or evidence ID in two projects | `crossProjectDuplicates` reported to both; wave gap `duplicate_file` | R › one file across projects… |
+| Identical text in two files of one project | wave gap `duplicate_content` | R › identical text delivered as two files… |
+| New revision after the receipt | Different text: `changed`. Identical text: `valid`. Metadata-only receipt: `changed` | R › a new revision with different text is "changed"… |
+| File replaced (old one trashed, a new one with the same name) | recheck `trashed`; the new file does not satisfy the old receipt | R › a replacement file… |
+| Access failure: auth, 403, 404 (folder), network, text read 403 | `inaccessible` / `auth`, `denied`, `not_found`, `error`, `denied`; never verified | R › inaccessible mapping (verify) |
+| A 404 on the reported file | Falls back to the folder search; the document is verified only if found there by name | R › a 404 on the reported file falls back… |
+| Access failure on recheck: auth, 403, 404, network | recheck `inaccessible` / `auth`, `denied`, `not_found`, `error` | R › recheck maps a … failure |
+| Bound account mismatch | hub `inaccessible` / `auth`, `account_mismatch`, zero Drive calls | R › a bound account mismatch… |
+| Project A's receipt presented to project B (also relabelled) | B's recheck refuses it without a read. `record` and `load` throw. Not admitted. Wave gap `mismatched_receipt` | R › project A's receipt presented to project B… |
+| Withdrawn receipt re-seeded (`load`, `record`) | Ignored. Recheck refuses it without a read. Gate `unverified_receipt`. Not admitted. A new verification counts again | R › a withdrawn receipt re-seeded… |
+
+### Master register gate (#38)
+
+| Fault | Expected verdict | Test (file › name) |
+|---|---|---|
+| None (control) | open; base and hub agree | G › opens on exact rows (control) |
+| Missing row | hold `missing` | G › missing row |
+| Duplicate rows (same ID, other case, other wave) | hold `duplicate` | G › duplicate rows |
+| A row for this wave that no receipt backs | hold `conflict` | G › conflicting evidence IDs |
+| Row with the wrong assignment or the wrong file | hold `conflict` | G › row pointing to the wrong assignment or the wrong file |
+| Stale row: updated before delivery, not integrated, another wave, no timestamp | hold `stale` | G › stale row… |
+| File edited after verification (the register records an older revision) | hold `unverified_receipt` (recheck) | G › a receipt whose file was edited after verification… |
+| Register unreadable: auth, 403, 404, network | hold `access_denied`, empty snapshot | G › register read failure … |
+| No register configured | hold `schema`, nothing read | G › no register configured |
+| Schema drift: renamed, missing or duplicated fixed column; empty sheet; invalid evidence ID | hold `schema` | G › schema drift |
+| Worksheet that does not match the registry range | hub refuses the profile (`invalid_profile`), nothing read | G › a register worksheet that does not match… |
+| Extra columns, header case and spacing, blank rows | tolerated (open) | G › extra columns… are tolerated |
+| Earlier rows with old timestamps or progressed status | open: history is never required to be rewritten | G › earlier rows are never required to be rewritten |
+| History removed or rewritten | hold `history_removed` | G › removed or rewritten history |
+| Read-only use | Sheets: only `getValues`. Drive: only `fileMeta`, `listFolder`, `readText`. Input values are not mutated | G › the gate only reads |
+| Worksheet shared without `project_id_column` | hub `cross_project`, nothing read | G › a worksheet shared without project_id_column… |
+| Shared with `project_id_column` | Other project's rows are ignored. A row without `project_id`: base open, hub hold `schema`. Rows with only the other `project_id`: hold `missing` | G › shared with project_id_column…; a row carrying only another project_id… |
+| Library rows with no library folder configured | ignored (open), no extra ancestry reads | G › library rows are not checked when no library folder is configured |
+| Library row outside the configured library; file moved into the library | hold `library_missing`; open | G › library rows |
+| Another project's receipt, or one relabelled as this project's, passed to the hub gate | hold `unverified_receipt`, and its file is **never** read with this project's port | G › another project's receipt, or one relabelled… |
+
+### Property test
+
+P › *240 seeded random fault combinations*. The seed is fixed, so failures reproduce. The test combines 21 faults with 4 benign variations:
+
+- Faults: file edited, moved or trashed; Drive auth or network failure; metadata-only receipt; another project's receipt; dropped receipt; the row faults above; renamed or missing column; register auth or network failure; removed history.
+- Benign variations: a new revision with the same text, an extra column, blank rows, kept history.
+
+Both the base gate and the hub gate must be open **exactly** when no fault is present. Every open gate must meet all of these:
+
+- each receipt is `drive_api` and content-checked;
+- verification read at least one text per receipt;
+- the gate re-read each receipt's file (`fileMeta`);
+- the register was read once.
+
+Each fault is exercised at least 5 times, and at least 30 runs pass. A second test checks that a metadata-only receipt (no content read) never opens a content-mandatory gate.
+
+### Defect found and fixed (Session 03)
+
+The hub's `runRegisterGate` passed every receipt it was given to `runRegisterGate` with this project's Drive port. So a receipt of another project, or one relabelled with this project's ID but pointing at another project's folder, had its file read with this project's account. The relabelled receipt was not flagged by Session 02's project check either.
+
+The fix is in `projectScope.ts` and affects only out-of-scope receipts:
+
+- the Drive port given to the gate refuses those files, unless one of this project's own receipts names the same file;
+- each such receipt adds an `unverified_receipt` hold.
+
+The gate result for in-scope receipts is unchanged, and `tests/unit/verification-hub-api.test.ts` still passes.

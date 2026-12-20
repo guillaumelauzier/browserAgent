@@ -110,7 +110,7 @@ describe('orchestration certification fixtures (#42)', () => {
   });
 
   it('restart mid-wave: durable queue and leases prevent duplicate dispatch', async () => {
-    const w = new World({ ...DEFAULT_SCHEDULER_CONFIG, maxStartsPerTick: 3 });
+    const w = new World({ ...DEFAULT_SCHEDULER_CONFIG, maxParallelPerProject: 4, maxStartsPerTick: 3 });
     const p = fixtureProject({ perplexity: 4, gemini: 4 });
     await w.addProject(p);
     const r = await w.requestNext(p.id);

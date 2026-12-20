@@ -19,7 +19,10 @@ export interface FieldChange {
   before: string;
   after: string;
   kind: ChangeKind;
-  /** The cell holds a formula (possibly showing blank): replacing it always needs `allowOverwrite`. */
+  /**
+   * The cell holds a formula (possibly showing blank). Shown in the preview
+   * as a conflict and never written, whatever the approval (#76).
+   */
   formula?: boolean;
   /** Already written and verified by this job (a resumed batch never writes it again). */
   applied?: boolean;
@@ -159,8 +162,8 @@ export function findRow(index: RowIndex, keys: readonly string[]): IndexedRow | 
 /**
  * Field-level diff of one row against proposed values. Blank proposals are
  * ignored. Pass cells (not just values) so formula cells are recognized: a
- * formula is never "empty", even when it displays blank, so replacing it is an
- * overwrite that needs explicit approval (#76).
+ * formula is never "empty", even when it displays blank; a change to it is an
+ * `overwrite` marked `formula`, which `approvedChanges` never returns (#76).
  */
 export function diffRow(row: readonly SheetCell[] | readonly string[], indexes: ColumnIndexes, proposed: Partial<Record<CrmColumnKey, string>>): FieldChange[] {
   const out: FieldChange[] = [];
@@ -180,15 +183,16 @@ export function diffRow(row: readonly SheetCell[] | readonly string[], indexes: 
 /**
  * Keeps the changes the owner approved. A fill needs `approved`; an
  * overwrite of an owner value also needs `allowOverwrite`. Extension-owned
- * status/date columns only need `approved`. Unchanged fields are dropped.
+ * status/date columns only need `approved`. Unchanged fields are dropped, and
+ * so is every change to a formula cell, whatever the approval (#76).
  */
 export function approvedChanges(plan: RowPlan, approvals: readonly FieldApproval[]): FieldChange[] {
   return plan.changes.filter((c) => {
     if (c.kind === 'unchanged' || c.applied) return false;
     const a = approvals.find((x) => x.contactId === plan.contactId && x.key === c.key);
     if (!a?.approved) return false;
-    // A formula is the owner's, whatever column it is in.
-    if (c.formula) return a.allowOverwrite === true;
+    // A formula is the owner's, whatever column it is in: never overwritten, even with "replace" (#76).
+    if (c.formula) return false;
     if (c.kind === 'overwrite' && !EXTENSION_OWNED_KEYS.includes(c.key)) return a.allowOverwrite === true;
     return true;
   });

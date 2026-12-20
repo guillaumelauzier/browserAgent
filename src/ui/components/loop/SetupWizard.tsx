@@ -543,6 +543,11 @@ export function SetupWizard({ onClose, onDone }: { onClose: () => void; onDone: 
         </ul>
       )}
 
+      {step === 4 && review?.preview.warnings?.map((w) => (
+        <div key={w} className="warning-text small" role="note" data-testid="wizard-capacity-warning">
+          {w}
+        </div>
+      ))}
       {step < 5 && (
         <div className="row gap">
           <Button disabled={busy || step === 0} onClick={() => go((step - 1) as Step)}>
