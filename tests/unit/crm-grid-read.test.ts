@@ -99,3 +99,40 @@ describe('=HYPERLINK formula fallback (#76)', () => {
     ]);
   });
 });
+
+describe('SheetsClient.getGridRanges (#76/#5 row-level reads)', () => {
+  const cells = [
+    { formattedValue: 'a', userEnteredFormat: { backgroundColor: { red: 1, green: 1, blue: 1 }, backgroundColorStyle: { rgbColor: { red: 1, green: 1 } } } },
+    { userEnteredValue: { formulaValue: '=IF(FALSE,"x","")' } },
+    { formattedValue: 'Ada', userEnteredValue: { formulaValue: '=HYPERLINK("https://www.linkedin.com/in/synthetic-ada","Ada")' } },
+    { formattedValue: 'Bo', textFormatRuns: [{ format: { link: { uri: 'https://example.test/one' } } }, { format: { link: { uri: 'https://www.linkedin.com/in/synthetic-bo' } } }] },
+    { formattedValue: 'Cy', chipRuns: [{ chip: { richLinkProperties: { uri: 'https://www.linkedin.com/in/synthetic-cy' } } }] },
+  ];
+  const client = (fetchFn: FetchFn) => new SheetsClient({ getToken: async () => 'tok', invalidate: async () => undefined }, fetchFn, { sheets: 'https://sheets.test/v4', drive: 'https://drive.test' }, { sleep: async () => undefined, retries: 0 });
+
+  it('sends every range in one GET with the worksheet properties in the field mask, and parses cells exactly like getGridData', async () => {
+    const urls: string[] = [];
+    const c = client(async (url) => {
+      urls.push(url);
+      const multi = new URL(url).searchParams.getAll('ranges').length > 1;
+      return json({ sheets: [{ ...(multi && { properties: { sheetId: 7, title: 'Contacts', gridProperties: { rowCount: 50, columnCount: 26 } } }), data: multi ? [{ startRow: 0, rowData: [{ values: cells }] }, { startRow: 9 }] : [{ rowData: [{ values: cells }] }] }] });
+    });
+    const single = await c.getGridData('SYNTHETIC-spreadsheet-EXAMPLE-id-0000', "'Contacts'!A1:E1");
+    const multi = await c.getGridRanges('SYNTHETIC-spreadsheet-EXAMPLE-id-0000', ["'Contacts'!A1:E1", "'Contacts'!A10:E12"]);
+    expect(multi).toEqual({ sheetId: 7, title: 'Contacts', rowCount: 50, columnCount: 26, ranges: [{ startRow: 0, rows: single }, { startRow: 9, rows: [] }] });
+    const u = new URL(urls[1]!);
+    expect(u.searchParams.getAll('ranges')).toEqual(["'Contacts'!A1:E1", "'Contacts'!A10:E12"]);
+    expect(u.searchParams.get('includeGridData')).toBe('true');
+    const fields = u.searchParams.get('fields')!;
+    expect(fields).toContain('properties(sheetId,title,gridProperties(rowCount,columnCount))');
+    expect(fields).toContain(new URL(urls[0]!).searchParams.get('fields')!.replace(/^sheets\.data\(startRow,rowData\.values\(|\)\)$/g, ''));
+  });
+
+  it('a reply naming no worksheet or several leaves sheetId unset (the CRM transport then refuses it)', async () => {
+    for (const sheets of [[], [{ data: [] }, { data: [] }]]) {
+      const r = await client(async () => json({ sheets })).getGridRanges('SYNTHETIC-spreadsheet-EXAMPLE-id-0000', ["'Contacts'!A1:B1"]);
+      expect(r.sheetId).toBeUndefined();
+      expect(r.ranges).toEqual([{ rows: [] }]);
+    }
+  });
+});

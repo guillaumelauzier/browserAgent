@@ -239,16 +239,21 @@ class FakeSheet {
         return json({ values: vals });
       }
       if (u.searchParams.get('includeGridData') === 'true') {
-        const m = A1.exec(u.searchParams.get('ranges') ?? '');
-        if (!m) throw new Error('fake sheet: unexpected grid range');
-        const from = Number(m[2]) - 1;
-        const to = Number(m[4]);
-        const lastCol = colNum(m[3] ?? 'A');
-        c.gridRowsRead += to - from;
-        c.gridSpans.push(to - from);
-        count(c, 'sheetsGrid', (to - from) * PER_ROW_MS.sheetsGrid);
-        const rowData = this.rows.slice(from, to).map((r) => ({ values: Array.from({ length: lastCol }, (_, i) => ({ formattedValue: r[i] ?? '' })) }));
-        return json({ sheets: [{ data: [{ rowData }] }] });
+        // One or more `ranges` of this worksheet (CRM row-level reads send several): one `data` entry each.
+        let rowsRead = 0;
+        const data = u.searchParams.getAll('ranges').map((range) => {
+          const m = A1.exec(range);
+          if (!m) throw new Error('fake sheet: unexpected grid range');
+          const from = Number(m[2]) - 1;
+          const to = Number(m[4]);
+          const lastCol = colNum(m[3] ?? 'A');
+          rowsRead += to - from;
+          c.gridSpans.push(to - from);
+          return { startRow: from, rowData: this.rows.slice(from, to).map((r) => ({ values: Array.from({ length: lastCol }, (_, i) => ({ formattedValue: r[i] ?? '' })) })) };
+        });
+        c.gridRowsRead += rowsRead;
+        count(c, 'sheetsGrid', rowsRead * PER_ROW_MS.sheetsGrid);
+        return json({ sheets: [{ properties: { sheetId: this.sheetId, title: this.title, gridProperties: { rowCount: Math.max(1000, this.rows.length + 10), columnCount: 26 } }, data }] });
       }
       count(c, 'sheetsMeta');
       return json({
