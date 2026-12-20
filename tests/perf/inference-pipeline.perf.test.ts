@@ -1183,7 +1183,8 @@ describe.skipIf(!!LIVE)(`model routing by role, PERF-04 (${LABEL})`, () => {
       for (const [r, profile] of [[balanced, 'balanced'], [fast, 'fast']] as const) {
         const roles = ROLE_MODELS[profile];
         for (const c of r.calls) {
-          const want = c.purpose === 'interpret' || c.purpose === 'plan' ? (complexity === 'simple' || complexity === 'deterministic' ? roles.browser_decision : roles.reasoning) : roles.browser_decision;
+          // PERF-10 (#223): the combined interpret-and-plan call is routed as an interpret call.
+          const want = c.purpose === 'interpret' || c.purpose === 'plan' || c.purpose === 'interpret_plan' ? (complexity === 'simple' || complexity === 'deterministic' ? roles.browser_decision : roles.reasoning) : roles.browser_decision;
           expect(c.model, `${profile} ${c.purpose}`).toBe(want);
         }
         const recent = r.task.metrics!.recent;
