@@ -130,6 +130,35 @@ describe.each(stores)('conversation leases (#36, %s)', (_name, make) => {
     expect(await store.unbind(KEY, 'prj-a', T0 + 1)).toBe(false);
   });
 
+  it('a fence check with a holder refuses a lease held by another holder (#174 D1)', async () => {
+    const store = await make();
+    const a = await store.acquire(req('worker-a#gen-0000000000000001'));
+    if (!a.ok) throw new Error('not acquired');
+    expect((await store.validateFence(KEY, a.lease.fencingToken, T0 + 1, 'worker-a#gen-0000000000000001')).ok).toBe(true);
+    expect(await store.validateFence(KEY, a.lease.fencingToken, T0 + 1, 'worker-b#gen-0000000000000002')).toEqual({ ok: false, reason: 'superseded' });
+    // Without a holder, the token alone decides (the existing contract).
+    expect((await store.validateFence(KEY, a.lease.fencingToken, T0 + 1)).ok).toBe(true);
+  });
+
+  it('takeover with the current token issues a higher token and fences the previous holder (#174 D1, D2)', async () => {
+    const store = await make();
+    const a = await store.acquire(req('gen-a'));
+    if (!a.ok) throw new Error('not acquired');
+    const t = await store.takeover({ conversationKey: KEY, fencingToken: a.lease.fencingToken, holder: 'gen-b', now: T0 + 5, ttlMs: TTL });
+    expect(t).toMatchObject({ ok: true, lease: { holder: 'gen-b', fencingToken: a.lease.fencingToken + 1, projectId: 'prj-a', agentId: 'perplexity-a1', expiresAt: T0 + 5 + TTL } });
+    // The previous holder can neither send, renew nor take it back with its old token.
+    expect(await store.validateFence(KEY, a.lease.fencingToken, T0 + 6)).toEqual({ ok: false, reason: 'superseded' });
+    expect(await store.renew({ conversationKey: KEY, holder: 'gen-a', fencingToken: a.lease.fencingToken, now: T0 + 6, ttlMs: TTL })).toEqual({ ok: false, reason: 'superseded' });
+    expect(await store.takeover({ conversationKey: KEY, fencingToken: a.lease.fencingToken, holder: 'gen-a', now: T0 + 6, ttlMs: TTL })).toEqual({ ok: false, reason: 'superseded' });
+    // A released lease, an unknown token or an unknown conversation is never taken over.
+    if (!t.ok) return;
+    await store.release(KEY, t.lease.fencingToken, T0 + 7);
+    expect(await store.takeover({ conversationKey: KEY, fencingToken: t.lease.fencingToken, holder: 'gen-c', now: T0 + 8, ttlMs: TTL })).toEqual({ ok: false, reason: 'released' });
+    expect(await store.takeover({ conversationKey: KEY, fencingToken: 99, holder: 'gen-c', now: T0 + 8, ttlMs: TTL })).toEqual({ ok: false, reason: 'unknown' });
+    expect(await store.takeover({ conversationKey: 'gemini:none', fencingToken: 1, holder: 'gen-c', now: T0 + 8, ttlMs: TTL })).toEqual({ ok: false, reason: 'unknown' });
+    expect(await store.takeover({ conversationKey: KEY, fencingToken: t.lease.fencingToken, holder: '', now: T0 + 8, ttlMs: TTL })).toEqual({ ok: false, reason: 'invalid' });
+  });
+
   it('rejects invalid requests', async () => {
     const store = await make();
     expect(await store.acquire(req('w', T0, { ttlMs: 0 }))).toMatchObject({ ok: false, reason: 'invalid' });

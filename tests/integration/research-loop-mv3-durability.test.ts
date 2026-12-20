@@ -24,13 +24,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
-import { leaseTtl } from '../../src/research/loop/orchestrationLink';
-import type { LoopProject } from '../../src/research/loop/types';
+import { STEP_LEASE_TTL_MS } from '../../src/research/loop/durability';
+import type { ChatTurn, LoopProject } from '../../src/research/loop/types';
 import { pool } from './poolHarness';
 import { WorkerControl, probe, type CallInfo } from './portProbe';
 
 const WAVES = 2;
-const stalls: { boundary: string; stalledMs: number; humans: number }[] = [];
+const stalls: { boundary: string; stalledMs: number; resumeMs: number; humans: number; reclaimed: number; takenOver: number }[] = [];
 
 type S = Awaited<ReturnType<typeof pool>>;
 
@@ -60,6 +60,8 @@ const textOf = (c: CallInfo) => (typeof c.args[2] === 'string' ? c.args[2] : '')
 const isAssignment = (c: CallInfo) => textOf(c).includes('[Assignment ');
 const isNext2 = (c: CallInfo) => /^Next\n\[bia nonce /.test(textOf(c));
 const isReceipts = (c: CallInfo) => textOf(c).includes('verified_receipts');
+/** A conversation lease (not the project's step lease, #174 D1). */
+const isConversationLease = (c: CallInfo) => !String((c.args[0] as { conversationKey?: string }).conversationKey ?? '').startsWith('step:');
 
 interface Boundary {
   name: string;
@@ -69,7 +71,7 @@ interface Boundary {
 
 const BOUNDARIES: Boundary[] = [
   { name: 'right after the wave is queued (scheduler state persisted, no assignment record yet)', at: (ph, c) => ph === 'after' && c.op === 'scheduler.save' && ((c.args[0] as { queue: unknown[] }).queue?.length ?? 0) > 0 },
-  { name: 'after the leases are taken, before the scheduler commit and the dispatch record', at: (ph, c) => ph === 'after' && c.op === 'leases.acquire' },
+  { name: 'after the leases are taken, before the scheduler commit and the dispatch record', at: (ph, c) => ph === 'after' && c.op === 'leases.acquire' && isConversationLease(c) },
   { name: 'after the write-ahead "submitting" record, before typing', at: (ph, c) => ph === 'before' && c.op === 'chat.insert' && isAssignment(c) },
   { name: 'mid-typing: the prompt is in the box, Send not clicked', at: (ph, c) => ph === 'after' && c.op === 'chat.insert' && isAssignment(c) },
   { name: 'after Send, before the acknowledgement is stored', at: (ph, c) => ph === 'after' && c.op === 'chat.submit' && isAssignment(c) },
@@ -105,6 +107,10 @@ interface RunResult {
   visible: Map<string, number>;
   /** Fake time spent waiting with nothing to do (e.g. an orphaned lease running out). */
   stalledMs: number;
+  /** Longest fake time from a kill to the next page call of a new worker (includes the dead worker's step lease running out). */
+  resumeMs: number;
+  /** Durability counters of the last worker (./durability.ts). */
+  stats: ResearchLoopEngine['durability'];
 }
 
 /**
@@ -116,10 +122,12 @@ async function run(s: S, arm: (c: WorkerControl) => void = () => undefined, maxS
   let ctl = new WorkerControl();
   arm(ctl);
   let engine = worker(s, ctl);
-  const out: RunResult = { p: undefined as unknown as LoopProject, restarts: 0, humans: [], unknowable: new Set(), visible: new Map(), stalledMs: 0 };
+  const out: RunResult = { p: undefined as unknown as LoopProject, restarts: 0, humans: [], unknowable: new Set(), visible: new Map(), stalledMs: 0, resumeMs: 0, stats: engine.durability };
+  let killedAt: { t: number; calls: number } | undefined;
   /** After a kill: what the durable state and the pages show, then a new worker over the same storage. */
   const restart = async () => {
     out.restarts += 1;
+    killedAt ??= { t: s.clock.t, calls: s.world.calls.length };
     for (const t of await s.repo.listTurnsByState('submitting')) {
       if (s.world.userTexts(t.url).includes(t.text)) out.visible.set(t.id, out.humans.length);
       else out.unknowable.add(t.id);
@@ -151,6 +159,10 @@ async function run(s: S, arm: (c: WorkerControl) => void = () => undefined, maxS
     s.clock.tick(jump);
     const r = await call((e) => e.advance(s.id));
     const calls = s.world.calls.length;
+    if (killedAt && calls > killedAt.calls) {
+      out.resumeMs = Math.max(out.resumeMs, s.clock.t - killedAt.t);
+      killedAt = undefined;
+    }
     idle = calls === lastCalls ? idle + 1 : 0;
     lastCalls = calls;
     if (r === 'killed') continue;
@@ -166,6 +178,7 @@ async function run(s: S, arm: (c: WorkerControl) => void = () => undefined, maxS
     if (r.status === 'awaiting_user' && r.phase === 'ready') await call((e) => e.requestNext(s.id));
     else if (r.status === 'awaiting_user' && !v.turns.some((x) => x.state === 'uncertain')) throw new Error(`stuck: ${r.phase} ${r.blockedReason ?? ''}`);
   }
+  out.stats = engine.durability;
   return out;
 }
 
@@ -253,9 +266,14 @@ describe('MV3 worker termination at every step boundary of a wave (synthetic)', 
       expect(fired).toBe(1);
       expect(r.restarts).toBe(1);
       assertHumans(r);
-      // Liveness: whatever the boundary, the wave goes on within one lease lifetime (an orphaned lease of the dead worker runs out).
-      expect(r.stalledMs).toBeLessThanOrEqual(leaseTtl(90 * 60_000) + 5 * 60_000);
-      stalls.push({ boundary: b.name, stalledMs: r.stalledMs, humans: r.humans.length });
+      // Liveness (#174 D2): whatever the boundary, a new worker goes on once the dead worker's short step lease
+      // has run out. Orphaned conversation leases (killed between acquire and the scheduler commit) are reclaimed,
+      // not waited out (that took a whole lease lifetime, 95 min, before the fix).
+      expect(r.stalledMs).toBe(0);
+      expect(r.resumeMs).toBeLessThanOrEqual(STEP_LEASE_TTL_MS + 2_000);
+      // The orphaned lease is released by the new worker, never taken over while a send may have happened.
+      if (b.name.startsWith('after the leases are taken')) expect(r.stats.leasesReclaimed).toBeGreaterThan(0);
+      stalls.push({ boundary: b.name, stalledMs: r.stalledMs, resumeMs: r.resumeMs, humans: r.humans.length, reclaimed: r.stats.leasesReclaimed, takenOver: r.stats.leasesTakenOver });
       await assertExactlyOnce(s);
     });
   }
@@ -307,7 +325,7 @@ describe('leases and fencing across worker instances (synthetic)', () => {
     expect((await s.leases.validateFence(key, taken.lease.fencingToken, s.clock.t)).ok).toBe(true);
   });
 
-  it('a worker that stalls after its write-ahead record (zombie) and a new worker: one send; the new worker holds it for a person', async () => {
+  it('a worker that stalls after its write-ahead record (zombie) and a new worker: the zombie is fenced before Send; one send after a person checks', async () => {
     const s = seeded(await pool({ waves: 1, tag: 'mv3-zombie' }));
     // Worker A links and starts the wave, then stalls inside its first researcher insert (after the write-ahead record).
     const a = new WorkerControl();
@@ -336,25 +354,30 @@ describe('leases and fencing across worker instances (synthetic)', () => {
       await Promise.race([stepA, new Promise((r) => setTimeout(r, 0))]);
     }
     expect(stalled).toBe(true);
-    // Worker B starts over the same storage while A is stalled (A's lock is in A's memory only).
+    // Worker B starts over the same storage while A is stalled. A's in-memory lock is A's only, but A also holds the
+    // project's durable step lease (#174 D1): B steps the project only once that short lease has run out.
     const engineB = worker(s, new WorkerControl(), 'worker-b');
     await engineB.recover();
-    for (let i = 0; i < 5; i++) {
+    let held: ChatTurn[] = [];
+    for (let i = 0; i < 60 && !held.length; i++) {
       s.clock.tick(1_000);
       await engineB.advance(s.id);
+      held = (await engineB.view(s.id)).turns.filter((t) => t.state === 'uncertain');
     }
+    expect(engineB.durability.stepLeaseRefusals).toBeGreaterThan(0);
     // B saw the write-ahead record, could not find the message on the page, and holds it for a person instead of typing.
-    const held = (await engineB.view(s.id)).turns.filter((t) => t.state === 'uncertain');
     expect(held.map((t) => t.text)).toEqual([target]);
     const conv = held[0]!.url;
     expect(s.world.userTexts(conv)).toEqual([]);
-    // A wakes up and finishes its send.
+    // A wakes up with its prompt typed, checks its step lease right before Send, finds it superseded, and does not click Send.
     release();
     await stepA;
-    expect(s.world.userTexts(conv)).toEqual([target]);
-    // B (and every later step) never types it again; the person sees it on the page and confirms.
-    const now = (await engineB.view(s.id)).turns.find((t) => t.id === held[0]!.id)!;
-    if (now.state === 'uncertain') await engineB.resolveUncertain(now.id, s.world.userTexts(now.url).includes(now.text));
+    expect(s.world.userTexts(conv)).toEqual([]);
+    expect(s.world.calls.filter((c) => c.op === 'submit' && c.text === target)).toEqual([]);
+    // A's stale write of the turn was refused (compare-and-set): B's "uncertain" record stands.
+    expect((await engineB.view(s.id)).turns.find((t) => t.id === held[0]!.id)!.state).toBe('uncertain');
+    // The person checks the page (not there), and B sends it exactly once.
+    await engineB.resolveUncertain(held[0]!.id, s.world.userTexts(conv).includes(target!));
     for (let i = 0; i < 200; i++) {
       s.clock.tick(1_000);
       const p = await engineB.advance(s.id);

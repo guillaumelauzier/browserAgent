@@ -80,7 +80,7 @@ This part covers many projects running at once. It records:
 - engine-level measurements over the existing v2 pool path;
 - MV3 worker-termination tests at every step boundary of a wave;
 - a research-backed design note;
-- the defects these runs found.
+- the defects these runs found (D1–D3), and their fixes in #224, with before and after numbers.
 
 > **All numbers below are SYNTHETIC.** They were measured in a Linux container (4 vCPU, shared with other jobs), with seeded models of provider timing and in-memory fakes. They are not live ChatGPT, Perplexity, Gemini or Google measurements. They are not Apple Silicon numbers, and they certify nothing. Capacity shown here is **not** permission to exceed any provider's limits.
 
@@ -91,6 +91,8 @@ This part covers many projects running at once. It records:
 | C. Discrete-event simulation (no engine) | [`tests/perf/research-multiproject.perf.test.ts`](../tests/perf/research-multiproject.perf.test.ts) | `npm run bench:research` (`BENCH_OUT_MULTI=<file>` writes JSON) | no |
 | D. Engine-level, 1/4/8/16 projects | same file | `npm run bench:research` | no |
 | MV3 termination at every step boundary; fencing; stalled zombie | [`tests/integration/research-loop-mv3-durability.test.ts`](../tests/integration/research-loop-mv3-durability.test.ts) | `npm test` | yes |
+| Two live engines on one project (REC-008, D1); 16 concurrent projects with one and two engines, CAS backoff and exhaustion (D3) | [`tests/integration/research-loop-concurrency.test.ts`](../tests/integration/research-loop-concurrency.test.ts) | `npm test` | yes |
+| Step leases, holders, lease takeover, orphan decision (D1, D2) | [`tests/unit/research-loop-durability.test.ts`](../tests/unit/research-loop-durability.test.ts), [`tests/unit/orchestration-leases.test.ts`](../tests/unit/orchestration-leases.test.ts) | `npm test` | yes |
 | Dispatch and monitoring reach no model client (runtime import graph) | [`tests/unit/research-dispatch-no-model.test.ts`](../tests/unit/research-dispatch-no-model.test.ts) | `npm test` | yes |
 | Port instrumentation (call counts, worker kill) | [`tests/integration/portProbe.ts`](../tests/integration/portProbe.ts) | — | helper |
 
@@ -217,6 +219,8 @@ Setup:
 - **Ticks.** The fake clock advances 1 s per `tick()`. The harness pages answer after 1–2 page reads, so fake minutes are not comparable to live time; the tick and write counts are the point.
 - **No network.** `fetch` is stubbed to fail: any model or network call would fail the run.
 
+**Before the fixes** (perf2 head `9bd01d0`):
+
 | Projects | Tabs | Ticks | Tick wall p50 / p95 / max | Durable writes per tick p50 / p95 | Events per wave | Drive listFolder per wave | Drive fileMeta per wave | Sheets reads per wave | Submits | Owner resumes after a scheduler conflict | Local model calls |
 |---|---|---|---|---|---|---|---|---|---|---|---|
 | 1 | 9 | 16 | 6.4 / 17.5 / 17.5 ms | 5 / 82 | 53.5 | 1 | 24 | 1 | 21 | 0 | 0 |
@@ -224,31 +228,48 @@ Setup:
 | 8 | 72 | 64 | 26.5 / 49.1 / 60.5 ms | 66 / 95 | 54.1 | 1 | 24 | 1 | 168 | **5** | 0 |
 | 16 | 144 | 165 | 143.9 / 261.4 / 344.4 ms | 58 / 96 | 54.9 | 1 | 24 | 1 | 336 | **22** | 0 |
 
+**After the fixes** (#224, code at `c2799cc`; same harness and settings):
+
+| Projects | Tabs | Ticks | Tick wall p50 / p95 / max | Durable writes per tick p50 / p95 | Total durable writes | Events per wave | Drive listFolder / fileMeta / Sheets reads per wave | Submits | Owner resumes after a scheduler conflict | CAS retries / deferred steps | Local model calls |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| 1 | 9 | 16 | 2.8 / 21.4 / 21.4 ms | 8 / 108 | 504 (was 408) | 53.5 | 1 / 24 / 1 | 21 | 0 | 0 / 0 | 0 |
+| 4 | 36 | 26 | 14.0 / 25.6 / 27.3 ms | 67 / 168 | 2 120 (was 1 816) | 53.5 | 1 / 24 / 1 | 84 | 0 | 0 / 0 | 0 |
+| 8 | 72 | **41** | 35.2 / 83.0 / 133.1 ms | 98 / 187 | 4 584 (was 4 369) | 53.5 | 1 / 24 / 1 | 168 | **0** | 0 / 0 | 0 |
+| 16 | 144 | **72** | 135.1 / 286.9 / 368.8 ms | 64 / 336 | 10 304 (was 10 931) | 53.5 | 1 / 24 / 1 | 336 | **0** | 0 / 0 | 0 |
+
+- **D3 fixed.** No owner resume at any size (was 5 at 8 projects and 22 at 16). Without the conflict blocks, the 8- and 16-project runs need 41 and 72 ticks instead of 64 and 165, and events per wave fall back to the single-project 53.5. Inside one engine, scheduler changes are now serialised, so no compare-and-set fails at all (0 retries).
+- **Cost of D1.** Each project step now takes and releases its step lease, and each send renews its conversation lease. That adds about 2 durable writes per project step: total writes rise 5–24 % at 1–8 projects. At 16 projects the total still falls by 6 %, because far fewer ticks are needed. Per-tick writes rise for the same reason: the same work is packed into fewer ticks.
+- **Tick time** is within the run-to-run variation of this shared host (see below); the extra lease writes are in-memory here. On IndexedDB each is one small readwrite transaction. The table is the first run, on the working tree just before `c2799cc` (that commit only moved a helper and added a log line). A second run at `c2799cc` gave tick p50 3.1 / 10.6 / 31.7 / 166.7 ms, with every count identical.
+
 - **Run-to-run variation.** Wall times vary because the host is shared. A second run on the merged head gave tick p50 3.3 / 9.5 / 24.0 / 108.7 ms. Counts (writes, events, reads, submits, owner resumes) were identical.
 - **Writes.** Durable writes count repository puts and events, scheduler saves, and lease acquire, renew and release.
 - **Submits.** They equal the oracle exactly: per project, 3 "Next" + 2 receipts messages + 16 researcher prompts. Nothing was sent twice.
 - **Tick time.** One tick grows faster than linearly at 16 projects. All projects share one in-memory store that is cloned on every read, and scheduler conflicts cause retries. Tick times on IndexedDB are in `bench:idb` and `bench:recovery`.
 - **Drive reads.** Each wave makes 1 folder listing (the pre-dispatch baseline) and 3 file reads per assignment.
-- **Owner resumes.** The last bold column is defect D3 below.
+- **Owner resumes.** The bold column is defect D3 below: 0 since the fix.
 
 ### MV3 durability (synthetic, in `npm test`)
 
 [`research-loop-mv3-durability.test.ts`](../tests/integration/research-loop-mv3-durability.test.ts) kills the worker at each boundary below. From that moment, every call of that engine instance never settles: no catch block and no later write runs, as when Chrome stops the service worker. A new engine is then built over the same repository, scheduler, lease, registry, Drive and Sheets stores. It runs `recover()`, and the owner's actions drive two waves to completion.
 
-| Boundary | Result | Person asked | Recovery stall (fake time) |
-|---|---|---|---|
-| Right after the wave is queued (scheduler saved, no assignment record) | exactly once | 0 | 0 |
-| After the leases are taken, before the scheduler commit | exactly once | 0 | **95 min** (orphaned leases; D2) |
-| After the write-ahead `submitting` record, before typing | exactly once | 3 | 0 |
-| Mid-typing (prompt in the box, Send not clicked) | exactly once | 4 | 0 |
-| After Send, before the acknowledgement is stored | exactly once | 2 | 0 |
-| While monitoring replies | exactly once | 0 | 0 |
-| During the Drive delivery check | exactly once | 0 | 0 |
-| After the receipts reached the coordinator, before the ack | exactly once | 0 | 0 |
-| During the master register check | exactly once | 0 | 0 |
-| Before "Next" (wave 2) is typed, after its write-ahead record | exactly once | 1 | 0 |
-| After "Next" (wave 2) was sent, before the ack | exactly once | 0 | 0 |
-| A worker that dies at the next boundary each time it starts | exactly once | per boundary | ≤ 1 lease lifetime |
+| Boundary | Result | Person asked | Recovery stall before → after the fixes (fake time) | New worker's first page action after the kill (after the fixes) |
+|---|---|---|---|---|
+| Right after the wave is queued (scheduler saved, no assignment record) | exactly once | 0 | 0 → 0 | 20 s |
+| After the leases are taken, before the scheduler commit | exactly once | 0 | **95 min → 0** (orphaned lease reclaimed; D2) | 20 s |
+| After the write-ahead `submitting` record, before typing | exactly once | 3 | 0 → 0 | 20 s |
+| Mid-typing (prompt in the box, Send not clicked) | exactly once | 4 | 0 → 0 | 20 s |
+| After Send, before the acknowledgement is stored | exactly once | 2 | 0 → 0 | 20 s |
+| While monitoring replies | exactly once | 0 | 0 → 0 | 20 s |
+| During the Drive delivery check | exactly once | 0 | 0 → 0 | 20 s |
+| After the receipts reached the coordinator, before the ack | exactly once | 0 | 0 → 0 | 20 s |
+| During the master register check | exactly once | 0 | 0 → 0 | 21 s |
+| Before "Next" (wave 2) is typed, after its write-ahead record | exactly once | 1 | 0 → 0 | 20 s |
+| After "Next" (wave 2) was sent, before the ack | exactly once | 0 | 0 → 0 | 20 s |
+| A worker that dies at the next boundary each time it starts | exactly once | per boundary | ≤ 1 lease lifetime → ≤ 1 step lease (20 s) per death | — |
+
+- **Recovery stall** counts the 5-minute jumps the driver makes when nothing happens for 30 s; the test now asserts it is 0 at every boundary.
+- **First page action.** A worker killed mid-step leaves its project's step lease (D1 fix) behind. The new worker steps that project once the lease has run out: 20 s, against 95 min for an orphaned conversation lease before. The test asserts at most 22 s.
+- **Reclaimed, not taken.** At the "leases taken" boundary the new worker releases the dead worker's unrecorded lease (`leasesReclaimed` = 1) because the message shows no sign of having been sent. At the boundaries where a message is recorded as being sent, nothing is reclaimed: leases recorded on an assignment are taken over with a higher token instead, and the person is asked exactly as before.
 
 The oracle is the fake pages, not the engine:
 - each researcher conversation holds each of its prompts once;
@@ -261,42 +282,57 @@ A person is asked **only** about a message recorded as being sent that the page 
 Fencing:
 - Two workers acquiring one conversation at once get exactly one lease.
 - After the lease lapses, a new owner gets a higher token, and the dead worker's token fails `validateFence` (`superseded`).
-- A worker that stalls after its write-ahead record (a zombie) leaves the message to the new worker as `uncertain`: it is never typed twice.
+- A worker that stalls after its write-ahead record (a zombie) loses its project step lease to the new worker. The new worker holds the message as `uncertain` for a person. When the zombie wakes, its step-lease check right before Send fails, so it does not click Send, and its stale write of the turn is refused (compare-and-set). Before the fixes the zombie's Send went through.
 
-Two engine instances stepping the **same** project at the same moment are not protected (D1 below). The source is unchanged by this work: the defects are reported with reproductions. The test file covers only the stalled-zombie case. The concurrent case is reported, not tested, because a failing or skipped test is not allowed here.
+Two engine instances stepping the **same** project at the same moment are now protected (D1, fixed in #224). [`research-loop-concurrency.test.ts`](../tests/integration/research-loop-concurrency.test.ts) runs the REC-008 scenario: two engines advance the same project concurrently through two waves, in both orders, and through the report's reproduction. No message is sent twice.
 
-### Defects found (reproductions)
+### Defects found (reproductions) and fixes
 
-**D1. Two live engine instances over the same storage can both send the same message.** Severity: latent.
-- **Impact today.** MV3 runs one service-worker instance per extension, and only the background constructs an engine. It becomes real if a second context ever steps the loop over the same IndexedDB.
-- **Causes.**
-  - The per-project lock lives in instance memory.
-  - `fenceProblem` validates the token stored in the shared assignment record without checking the holder, and every instance uses the holder `research-loop`.
-  - Coordinator turns are not leased at all.
-  - A losing instance's refused Send writes the turn back to `pending`, overwriting the winner's `submitted` (a lost update).
-  - A "Next" carries no `bia-` marker, so the history check cannot find it, and it is typed again.
-- **Reproduction** (scratch test, not committed):
+All three are **fixed in #224** (code at `c2799cc`). The helpers are in [`src/research/loop/durability.ts`](../src/research/loop/durability.ts) and [`src/research/orchestration/leases.ts`](../src/research/orchestration/leases.ts); the engine calls them at a few points.
+
+**D1. Two live engine instances over the same storage could both send the same message.** Severity: latent. **Fixed.**
+- **Impact.** MV3 runs one service-worker instance per extension, and only the background constructs an engine. It would become real if a second context ever stepped the loop over the same IndexedDB.
+- **Causes (before).**
+  - The per-project lock lived in instance memory only.
+  - `fenceProblem` validated the token stored in the shared assignment record without checking the holder, and every instance used the holder `research-loop`.
+  - Coordinator turns were not leased at all.
+  - A losing instance's refused Send wrote the turn back to `pending`, overwriting the winner's `submitted` (a lost update).
+  - A "Next" carries no `bia-` marker, so the history check could not find it, and it was typed again.
+- **Fix.**
+  - **Per-instance holder.** Each engine instance holds leases as `<holder>#gen-<random>`.
+  - **Project step lease.** A durable, fenced lease on `step:<loopId>` (20 s) is taken before a project is stepped and released after the step. Another instance skips that project until the lease is free. The project is read again once the lease is held.
+  - **Fence checks.** The step lease is checked again (and extended) before the write-ahead record and right before Send, for coordinator and researcher messages alike. A lost lease means nothing is sent. Conversation leases are renewed only by their holder, and `validateFence` can require the holder.
+  - **Compare-and-set on turns.** `ChatTurn.version` makes `putTurn` refuse a write over a newer record. A losing instance cannot write a turn back to `pending`. The step that met the conflict is retried later, not blocked.
+- **Before → after.** The report's reproduction (scratch test below): the first "Next" was typed 3 times, then the loop blocked. Now it is sent once, and the same scenario over two full waves in both orders completes with every message once (REC-008, executed).
+- **Reproduction** (now a passing test):
   ```ts
   const s = await pool({ waves: 1, tag: 'race' });
   const mk = (holder: string) => new ResearchLoopEngine({ ...s.deps, orchestration: { ...s.deps.orchestration!, holder } });
   const A = mk('worker-a'), B = mk('worker-b');
   await A.linkRegistry(s.id, s.rp.id); await A.start(s.id);
   for (let i = 0; i < 200; i++) { s.clock.tick(1000); const [p] = await Promise.all([A.advance(s.id), B.advance(s.id)]); if (p.status === 'awaiting_user') break; }
-  // Observed: the coordinator conversation holds the same first "Next" 3 times; the loop then blocks.
+  // Before: the coordinator conversation held the same first "Next" 3 times. After: once.
   ```
-- **Suggested fix (loop owners).**
-  - Add a per-project step lease in the lease store (key `project:<id>`), with a per-instance holder id. Check its fencing token before the write-ahead record and again before Send.
-  - Use compare-and-set (a revision) on turn records.
 
-**D2. Orphaned leases stall a wave for a whole lease lifetime after a crash between `acquireForPlan` and the scheduler commit.** Severity: liveness.
-- **Cause.** The holder name is the same for every worker, and nothing records the leases before they are taken. A new worker therefore sees the conversations as busy until the leases expire, after `researchTimeout` + 10 min. That is 95 min with the 90 min default.
-- **Reproduction.** In the durability test, the boundary "after the leases are taken" records `stalledMs` = 5 700 000.
-- **Suggested fix.** Record the intended acquisitions before acquiring. On `recover()`, release leases held by this extension that no assignment references.
+**D2. Orphaned leases stalled a wave for a whole lease lifetime after a crash between `acquireForPlan` and the scheduler commit.** Severity: liveness. **Fixed.**
+- **Cause (before).** The holder name was the same for every worker, and nothing recorded the leases before they were taken. A new worker therefore saw the conversations as busy until the leases expired, after `researchTimeout` + 10 min. That is 95 min with the 90 min default.
+- **Fix.** Holding the project's step lease, a worker checks the project's undispatched assignments before planning. It releases a live lease when all of these hold:
+  - the lease is on that assignment's conversation, for this project;
+  - an engine worker generation holds it;
+  - no assignment records its token;
+  - the assignment's message shows no sign that it may have been sent (`pending`, never acknowledged, no unclear or interrupted attempt).
 
-**D3. Scheduler compare-and-set retries run out under concurrent ticks.** Severity: liveness and owner burden; nothing is sent twice.
-- **Cause.** `mutateScheduler` tries 4 times, with no backoff and no jitter. With 8 or 16 projects stepped concurrently (#174, PR #182), wave acceptance fails with "Unexpected problem: The scheduler state was changed elsewhere…". The project is then blocked until the owner resumes it.
-- **Reproduction.** `npm run bench:research`, part D: 5 owner resumes at 8 projects, 22 at 16.
-- **Suggested fix.** Serialise scheduler mutations inside one instance (an in-memory mutex per pool). Retry with jittered backoff, and treat `conflict` as transient: try again at the next step instead of calling `block()`.
+  A scheduler slot committed for such an assignment, but not recorded on it, is requeued. When a send may have happened, nothing is reclaimed, and the existing "ask the owner about unconfirmed sends" path applies. A lease recorded on the project's own assignment is renewed, or taken over with a higher fencing token (`LeaseStore.takeover`), so the stopped worker generation's token fails every later check.
+- **Before → after.** In the durability test, the boundary "after the leases are taken" recorded `stalledMs` = 5 700 000 (95 min). Now `stalledMs` = 0, and the new worker's first page action comes 20 s after the kill (the dead worker's step lease running out).
+
+**D3. Scheduler compare-and-set retries ran out under concurrent ticks.** Severity: liveness and owner burden; nothing was sent twice. **Fixed.**
+- **Cause (before).** `mutateScheduler` tried 4 times, with no backoff and no jitter. With 8 or 16 projects stepped concurrently (#174, PR #182), wave acceptance failed with "Unexpected problem: The scheduler state was changed elsewhere…". The project was then blocked until the owner resumed it.
+- **Fix.**
+  - **One process.** Scheduler mutations of one engine are serialised per scheduler state, including the plan-acquire-commit of dispatch.
+  - **Across processes.** Up to 8 attempts, with full-jitter exponential backoff (4 ms base, 80 ms cap).
+  - **On exhaustion.** The step is deferred to the next tick as transient contention, counted in `engine.durability.schedulerDeferrals`. No block, and no owner action.
+  - **Unchanged.** The compare-and-set itself: a stale state is never written, so nothing is double-dispatched.
+- **Before → after.** `npm run bench:research`, part D: owner resumes 5 → 0 at 8 projects and 22 → 0 at 16, with 0 CAS retries in one engine. With two engines racing on the shared state across 16 projects, retries absorb the contention: 0 owner blocks and 0 duplicate sends. When contention outlasts every retry, the step is deferred and the wave still completes once.
 
 ### Design note (research-backed)
 
@@ -313,8 +349,8 @@ Sources were cited from knowledge and **not re-fetched**, because network access
   - **Idempotency keys.** Dispatch ledger fingerprints and `bia-` markers identify a message. Without them, a retry is unsafe ([Stripe: Designing robust and predictable APIs with idempotency](https://stripe.com/blog/idempotency); [AWS Builders' Library: Making retries safe with idempotent APIs](https://aws.amazon.com/builders-library/making-retries-safe-with-idempotent-APIs/)).
   - **Fencing.** A lease alone cannot stop a paused holder. The token must be checked by the guarded resource, or as close to the side effect as possible ([Kleppmann: How to do distributed locking](https://martin.kleppmann.com/2016/02/08/how-to-do-distributed-locking.html); Gray and Cheriton, *Leases*, SOSP 1989).
   - **At-most-once with verification.** A chat page has no idempotent API. After an unclear send, the only safe choices are verify on the page, or ask a person (Helland, *Life beyond Distributed Transactions*, CIDR 2007).
-- **Gaps.** D1 and D2 are the places where the loop departs from these rules: a fence validated against shared state rather than the holder's own token, and leases acquired before their intent was recorded.
-- **Retries.** Retry contention needs backoff with jitter, not a fixed small budget ([AWS Builders' Library: Timeouts, retries and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/)). This is D3.
+- **Gaps (closed in #224).** D1 and D2 were the places where the loop departed from these rules: a fence validated against shared state rather than the holder's own token, and leases acquired before their intent was recorded. The fix fences per holder and generation, and reclaims unrecorded leases only when nothing may have been sent.
+- **Retries.** Retry contention needs backoff with jitter, not a fixed small budget ([AWS Builders' Library: Timeouts, retries and backoff with jitter](https://aws.amazon.com/builders-library/timeouts-retries-and-backoff-with-jitter/)). This was D3, fixed the same way.
 
 **Chrome MV3 service-worker lifecycle** ([Extension service worker lifecycle](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/lifecycle); [Migrate to a service worker](https://developer.chrome.com/docs/extensions/develop/migrate/to-service-workers); [chrome.alarms](https://developer.chrome.com/docs/extensions/reference/api/alarms); [chrome.storage](https://developer.chrome.com/docs/extensions/reference/api/storage)):
 - **Idle termination.** Chrome stops an extension service worker after about 30 s without events or extension API calls. It also stops one when a single event or call runs longer than about 5 minutes. Since Chrome 110, events and extension API calls reset the idle timer. Global variables are lost, so state must live in storage. The loop stores everything in IndexedDB and steps from stored state.
@@ -350,6 +386,8 @@ The two kinds of evidence are kept apart. Synthetic results never count as live,
 | Simulation, parts C1–C7 | Linux 6.18 x64 container, 4 vCPU (shared; load average 13–18 during the runs), Node v22.23.5 | tests at `e177f0e` on `main` `6f04c30` | `npm run bench:research` | 14/14 passed; tables above |
 | Engine, part D, 1/4/8/16 projects | same | same | `npm run bench:research` | passed; D3 measured (5 and 22 owner resumes) |
 | MV3 termination at 11 boundaries + repeated deaths + fencing + stalled zombie | same | same | `npm test` (file alone: 16/16 passed) | passed; D2 stall measured |
+| Engine, part D, after the D1–D3 fixes | same container, Node v22.23.5 | `c2799cc` (#224) | `npm run bench:research` | 14/14 passed; owner resumes 0 at every size |
+| MV3 termination after the fixes; REC-008 two live engines; 16 concurrent projects with one and two engines | same | `c2799cc` | `npm test` | passed; stall 0 at every boundary, first page action 20–21 s after a kill |
 | No model client in dispatch and monitoring (static) | same | same | `npm test` | passed |
 
 ### LIVE (owner-supervised; not executed)

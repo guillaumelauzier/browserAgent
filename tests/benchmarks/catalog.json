@@ -951,15 +951,26 @@
       "id": "REC-008",
       "component": "recovery",
       "title": "Two live engine instances stepping the same project concurrently never both send (per-project step lease)",
-      "fixture": "Two ResearchLoopEngine instances over one set of stores (reproduction in docs/RESEARCH-LOOP-PERFORMANCE.md, defect D1)",
+      "fixture": "Two ResearchLoopEngine instances over one set of stores (tests/integration/poolHarness.ts), advanced concurrently; defect D1 in docs/RESEARCH-LOOP-PERFORMANCE.md",
       "oracle": "Fake pages: one copy of each message per conversation",
       "expectedFailureMode": "Same Next or prompt typed by both instances; lost update of the turn record",
       "coverage": "integration",
-      "status": "proposed",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/research-loop-concurrency.test.ts",
+        "name": "stepping the same project at the same moment never sends a message twice"
+      },
+      "executedAt": {
+        "sha": "c2799cc41c844f4ebb67ed9da9ef2174f9020c0a",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
       "issues": [
         174,
         42
-      ]
+      ],
+      "risk": "restart"
     },
     {
       "id": "PRF-012",
