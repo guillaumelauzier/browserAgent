@@ -24,12 +24,14 @@ export interface Scripted {
   polls?: number;
   error?: string;
   onDone?: () => void;
+  /** Anchors of the reply (the optional `ChatInspection.links` of the M03 foundation), for free-text delivery tests. */
+  links?: { href: string; text: string }[];
 }
 
 export interface Conversation {
   url: string;
   platform: ChatPlatformId;
-  messages: { role: 'user' | 'assistant'; text: string }[];
+  messages: { role: 'user' | 'assistant'; text: string; links?: { href: string; text: string }[] }[];
   composer: string;
   pending?: Scripted & { left: number };
   lastChange: number;
@@ -45,6 +47,8 @@ export interface Conversation {
   projectId?: string;
   /** Answer v1 replies as written, even to a v2 "Next" (an unbriefed coordinator). */
   noV2?: boolean;
+  /** Latest-response signals the page reports (Milestone 03: confirmation, interrupted, suggestions…). */
+  signals?: Partial<Pick<ChatInspection, 'confirmation' | 'interrupted' | 'suggestions' | 'links' | 'sources' | 'conversationTitle' | 'modelLabel' | 'modeLabel'>>;
 }
 
 /**
@@ -104,7 +108,7 @@ export class FakeChatWorld implements ChatDriver {
         const done = c.pending;
         delete c.pending;
         if (done.error) c.blocker = { kind: 'error', message: done.error };
-        else c.messages.push({ role: 'assistant', text: done.text });
+        else c.messages.push({ role: 'assistant', text: done.text, ...(done.links && { links: done.links }) });
         c.lastChange = this.clock.now();
         done.onDone?.();
       }
@@ -125,6 +129,10 @@ export class FakeChatWorld implements ChatDriver {
       quietMs: this.clock.now() - c.lastChange,
     };
     if (c.blocker) out.blocker = c.blocker;
+    if (c.signals) Object.assign(out, c.signals);
+    // The latest response's anchors (`ChatInspection.links`), for free-text delivery tests.
+    const links = assistants.at(-1)?.links;
+    if (links) out.links = links;
     return out;
   }
 

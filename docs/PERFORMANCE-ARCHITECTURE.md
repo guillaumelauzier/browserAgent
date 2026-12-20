@@ -221,7 +221,7 @@ export interface ComplexityModel {
 
 ## 4. Deterministic routing to native browser APIs
 
-**Current state.** #168 routes page reads only (`pageRead.ts`, `readOnly.ts`).
+**Current state.** #168 routes page reads (`pageRead.ts`, `readOnly.ts`). PERF-13 adds the act forms below and `find_text` (`nativeRoute.ts`, behind the orchestrator's `nativeRoutes` option, on in production). As implemented, the resolved element is dispatched by ref from a fresh snapshot (exact name match, exactly one visible, enabled element; resolved again when the step runs), the plan step carries the route, not the ref, and a verified action completes the step and the summary with no model call.
 
 **Design.** Extend `NativeRoute` with a small, closed set of act forms parsed by rules:
 
@@ -407,6 +407,8 @@ export function rankElements(els: readonly ResolvedElement[], step: string, opts
 
 **Measured by:** page tokens per decision, unchanged-page resends (target 0), max prompt tokens on the 5 000-element page (target ≤ 4 096 for Balanced), and the compression ratio.
 
+**As implemented (PERF-08).** Decisions are stateless calls, so `unchanged` and a delta are sent as a follow-up message in the previous decision's conversation (`ActionSelector`), only while a one-slot prompt cache still holds it and the follow-up saves ≥ 25 % and ≥ 128 tokens: same decision kind, same tool set, same document and address, no screenshot, no other model request in between, at most 8 follow-ups, within the runtime context. Otherwise the stateless message, unchanged. The diff (`domDelta.ts`, `diffView`) is over the rendered PERF-07 listing; the result and its limits are in the [backlog](PERFORMANCE-BACKLOG.md#perf-08--snapshot-delta).
+
 ## 9. Prompt prefix caching
 
 **Current state.**
@@ -591,6 +593,8 @@ interface OllamaChatFinal {
 ## 16. Performance profiles
 
 `Settings.performance.profile`. The default is `balanced` (owner decision 3). The table gives the exact defaults. Every value is editable in Settings → Model provider → Performance.
+
+**Runtime status.** Applied today: reasoning budget, elements per decision, tool pruning and summary from the verified log. Stored only until their items land: `keep_alive` and warm-up (PERF-16), `num_ctx` (PERF-25), planner skip (PERF-10), code-completed steps (PERF-09); model routing (PERF-04) is not a profile value yet. Details: [LOCAL-MODELS.md](LOCAL-MODELS.md#performance-profiles-174-perf-15).
 
 | Parameter | Fast | Balanced (default) | Advanced |
 |---|---|---|---|

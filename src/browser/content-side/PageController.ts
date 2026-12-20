@@ -195,7 +195,7 @@ export class PageController {
         const { element, description } = this.locator.locate(action.target);
         const out = this.forms.select(element, action.value);
         const matched = out.value === action.value || out.label.toLowerCase() === collapse(action.value).toLowerCase();
-        return { target: description, result: out, verification: matched ? { status: 'verified', evidence: [`selected "${out.label}"`] } : { status: 'failed', evidence: [`selection is "${out.label}"`] } };
+        return { target: description, result: out, verification: matched ? { status: 'verified', evidence: [out.changed ? `selected "${out.label}"` : `"${out.label}" was already selected (nothing changed)`] } : { status: 'failed', evidence: [`selection is "${out.label}"`] } };
       }
       case 'clickAt': {
         const hit = this.hitAt(action.x, action.y, action.expect);

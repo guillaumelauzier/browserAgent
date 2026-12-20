@@ -222,3 +222,232 @@ export const CHALLENGE_TITLE_RE = /^(?:just a moment|attention required|un insta
 /** Challenge wording on a page without a message box. */
 export const CHALLENGE_TEXT_RE =
   /verify you are human|unusual traffic|checking (?:if the site connection is secure|your browser)|vérifiez que vous êtes humain|vérification que vous êtes humain|bestätigen sie, dass sie ein mensch sind|ungewöhnlichen datenverkehr|verifica que eres humano|tráfico inusual/i;
+
+/* ------------------------------------------------------------------ */
+/* Latest-response signals (Milestone 03)                               */
+/* ------------------------------------------------------------------ */
+
+/** Bounds on the latest-response signals of ChatInspection (suggestions, confirmation, links…). */
+export const CHAT_SIGNAL_BOUNDS = {
+  suggestions: 8,
+  suggestionChars: 200,
+  confirmationChars: 2_000,
+  confirmationOptions: 6,
+  optionChars: 80,
+  noticeChars: 300,
+  titleChars: 200,
+  labelChars: 80,
+  links: 100,
+  hrefChars: 2_048,
+  linkTextChars: 300,
+} as const;
+
+/**
+ * A stopped or cut-off reply, as the provider labels it. Matched only against
+ * a whole short line (the notice itself), never inside research text.
+ */
+export const INTERRUPTED_RE = new RegExp(
+  '^\\s*(?:' +
+    [
+      // English
+      'you stopped this response',
+      '(?:the )?(?:response|answer|reply|generation) (?:was )?(?:stopped|interrupted|cancell?ed|cut off)',
+      'stopped generating',
+      'generation (?:stopped|interrupted)',
+      // French
+      'vous avez (?:interrompu|arrêté) cette réponse',
+      'tu as (?:interrompu|arrêté) cette réponse',
+      '(?:réponse|génération) (?:a été )?(?:interrompue|arrêtée|annulée)',
+      // German
+      '(?:du hast|sie haben) diese antwort (?:gestoppt|angehalten|abgebrochen)',
+      '(?:antwort|generierung) (?:wurde )?(?:gestoppt|angehalten|abgebrochen|unterbrochen)',
+      // Spanish
+      '(?:has|ha) detenido esta respuesta',
+      '(?:respuesta|generación) (?:fue )?(?:detenida|interrumpida|cancelada)',
+    ]
+      .map((s) => s.replace(/ /g, '\\s+'))
+      .join('|') +
+    ')\\s*[.!…]?\\s*$',
+  'iu',
+);
+
+/** Longest line read as an interruption notice. */
+const INTERRUPTED_LINE_CHARS = 120;
+
+/**
+ * The interruption notice in `text` when one of its last lines is exactly
+ * such a notice ("You stopped this response"), or undefined. A research
+ * report that discusses stopped responses does not match: the notice must be
+ * a whole short line at the end of the reply.
+ */
+export function findInterruption(text: string): string | undefined {
+  if (!text) return undefined;
+  const lines = text.slice(-2_000).split(/\n/).map((l) => l.trim()).filter(Boolean).slice(-2);
+  for (const line of lines.reverse()) {
+    if (line.length <= INTERRUPTED_LINE_CHARS && INTERRUPTED_RE.test(line)) return line.slice(0, CHAT_SIGNAL_BOUNDS.noticeChars);
+  }
+  return undefined;
+}
+
+/** Labels of buttons that answer a provider confirmation (button-level detection). */
+export const CONFIRM_OPTION_RE =
+  /^(?:yes|no|ok|okay|confirm|cancel|approve|deny|decline|allow|continue|proceed|create|go ahead|not now|oui|non|confirmer|annuler|approuver|continuer|créer|ja|nein|bestätigen|abbrechen|erlauben|fortfahren|erstellen|sí|si|confirmar|cancelar|aprobar|continuar|crear)(?![\p{L}])/iu;
+
+type Lang = 'en' | 'fr' | 'de' | 'es';
+const YES_NO: Record<Lang, [string, string]> = { en: ['Yes', 'No'], fr: ['Oui', 'Non'], de: ['Ja', 'Nein'], es: ['Sí', 'No'] };
+
+/** An answer format the reply offers: "(yes/no)", "[y/n]", or "yes/no" closing the text. */
+const yn = (y: string, n: string) => `(?:[(\\[]\\s*(?:${y})\\s*/\\s*(?:${n})\\s*[)\\]]|(?:${y})\\s*/\\s*(?:${n})\\s*[?.!]?\\s*$)`;
+const Q = '["“”«»„\']?\\s*';
+
+/**
+ * Explicit yes/no requests: the provider asks for a decision before it goes
+ * on. Each names the decision outright (an answer format, "reply yes to
+ * confirm", "shall I proceed"); a polite closing offer ("Let me know if
+ * you'd like more detail") does not match, nor does an instruction to the
+ * reader ("Please confirm the figures with the filings").
+ */
+const EXPLICIT_CONFIRM: readonly [Lang, RegExp][] = [
+  ['en', rx(yn('yes|y', 'no|n'))],
+  ['en', rx(`(?:answer|reply|respond|type|say) (?:with )?${Q}(?:yes|no)${Q}(?:or ${Q}(?:yes|no)${Q})?(?:to (?:confirm|proceed|continue|approve|go ahead|cancel)|\\s*[.!:]?\\s*$)`)],
+  ['en', rx("please confirm (?:whether|if|that you|before I|so (?:that )?I can|and I(?:['’]ll| will))")],
+  ['en', rx('please confirm\\s*[.!:]?\\s*$')],
+  ['en', rx('do you (?:confirm|approve)')],
+  ['en', rx('(?:shall|should|may|can) I (?:proceed|go ahead|continue)')],
+  ['en', rx('(?:do you want|would you like) me to (?:proceed|go ahead|continue)')],
+  ['en', rx('(?:is it|is that) (?:ok|okay|alright|all right) (?:if I|for me to|to) (?:proceed|go ahead|continue|create|save|upload|write)')],
+  ['fr', rx(yn('oui', 'non'))],
+  ['fr', rx(`(?:répondez|réponds|tapez|tape) (?:par )?${Q}oui${Q}(?:ou ${Q}non${Q})?(?:pour (?:confirmer|continuer|procéder)|\\s*[.!:]?\\s*$)`)],
+  ['fr', rx('(?:veuillez|merci de) confirmer (?:si|que|avant)')],
+  ['fr', rx('(?:confirmez|confirmes)-(?:vous|tu)')],
+  ['fr', rx('(?:dois|puis)-je (?:continuer|procéder|poursuivre|y aller)')],
+  ['fr', rx('(?:voulez-vous|veux-tu|souhaitez-vous) que je (?:continue|procède|poursuive)')],
+  ['de', rx(yn('ja', 'nein'))],
+  ['de', rx(`(?:antworte|antworten Sie) mit ${Q}ja${Q}(?:oder ${Q}nein${Q})?`)],
+  ['de', rx('bitte bestätigen? (?:Sie )?(?:ob|dass|bevor)')],
+  ['de', rx('(?:bestätigen Sie|bestätigst du)(?=[^.!\\n]*\\?)')],
+  ['de', rx('(?:soll|darf|kann) ich (?:fortfahren|weitermachen|loslegen)')],
+  ['es', rx(yn('sí|si', 'no'))],
+  ['es', rx(`(?:responde|responda|escribe|escriba) ${Q}sí${Q}(?:o ${Q}no${Q})?(?:para (?:confirmar|continuar|proceder)|\\s*[.!:]?\\s*$)`)],
+  ['es', rx('(?:por favor,? )?confirm[ae] (?:si|que|antes)')],
+  ['es', rx('(?:confirmas|confirma usted)(?=[^.!\\n]*\\?)')],
+  ['es', rx('(?:debo|puedo) (?:continuar|proceder|seguir)')],
+  ['es', rx('(?:quieres|desea|quiere) que (?:continúe|proceda|siga)')],
+];
+
+/** Operations on a deliverable the provider may propose before doing them. */
+const OPERATION_VERBS = {
+  en: 'create|save|upload|export|write|publish|generate|add|append|move|delete|overwrite|replace|share|insert|update|put',
+  fr: 'crée|créer|enregistre|enregistrer|exporte|exporter|ajoute|ajouter|publie|publier|déplace|déplacer|supprime|supprimer|partage|partager|génère|générer',
+  de: 'erstellen|anlegen|speichern|hochladen|exportieren|hinzufügen|veröffentlichen|verschieben|löschen|überschreiben|teilen|aktualisieren',
+  es: 'cree|crear|guarde|guardar|suba|subir|exporte|exportar|añada|añadir|publique|publicar|mueva|mover|elimine|eliminar|comparta|compartir|actualice|actualizar',
+};
+/** The object of the operation must be a deliverable, not "more detail" or "an example". */
+const DELIVERABLE =
+  '(?:google (?:docs?|sheets?|drive)|docs?|documents?|sheets?|spreadsheets?|files?|folders?|drive|register|\\.docx|\\.xlsx|\\.csv|fichiers?|dossiers?|feuilles? de calcul|tableurs?|dokument(?:e)?|datei(?:en)?|ordner|tabellen?|archivos?|documentos?|carpetas?|hojas? de cálculo)(?![\\p{L}])';
+/** Up to four words between the verb and its object, none of them a preposition that moves away from it ("a table for these files"). */
+const filler = (stop: string) => `(?:(?!(?:${stop})(?![\\p{L}]))[\\p{L}\\p{N}'’"“”«».-]+\\s+){0,4}?`;
+const STOP_EN = 'for|about|on|of|from|with|comparing|summari[sz]ing|listing|based';
+const STOP_FR = 'pour|sur|de|des|du|à partir|avec|comparant|résumant';
+const STOP_ES = 'para|sobre|de|del|con|comparando|resumiendo';
+
+/**
+ * Proposed operations put as a question ("Would you like me to create the
+ * Google Doc …?", "Soll ich das Dokument erstellen?"). Counted only when the
+ * last sentence of the reply is that question, it names a deliverable as the
+ * operation's object, and it is not an extra offer.
+ */
+const OPERATION_QUESTION: readonly [Lang, RegExp][] = [
+  ['en', rx(`(?:would you like|do you want|shall|should|may|can) (?:me to|I) (?:now )?(?:${OPERATION_VERBS.en})\\s+${filler(STOP_EN)}${DELIVERABLE}`)],
+  ['fr', rx(`(?:voulez-vous|veux-tu|souhaitez-vous|souhaites-tu) que je (?:${OPERATION_VERBS.fr})\\s+${filler(STOP_FR)}${DELIVERABLE}`)],
+  ['fr', rx(`(?:dois|puis)-je (?:${OPERATION_VERBS.fr})\\s+${filler(STOP_FR)}${DELIVERABLE}`)],
+  ['de', rx(`(?:soll|darf|kann) ich (?:[\\p{L}\\p{N}'’"“”„.-]+\\s+){0,6}?${DELIVERABLE}(?:\\s+[\\p{L}\\p{N}'’"“”„.-]+){0,4}?\\s+(?:${OPERATION_VERBS.de})`)],
+  ['de', rx(`(?:möchten Sie|möchtest du|willst du|wollen Sie),? dass ich (?:[\\p{L}\\p{N}'’"“”„.-]+\\s+){0,6}?${DELIVERABLE}(?:\\s+[\\p{L}\\p{N}'’"“”„.-]+){0,4}?\\s+(?:${OPERATION_VERBS.de})`)],
+  ['es', rx(`(?:quieres|desea|quiere|deseas) que (?:${OPERATION_VERBS.es})\\s+${filler(STOP_ES)}${DELIVERABLE}`)],
+  ['es', rx(`(?:debo|puedo) (?:${OPERATION_VERBS.es})\\s+${filler(STOP_ES)}${DELIVERABLE}`)],
+];
+
+/** Wording that makes a sentence an offer rather than a decision the provider waits for. */
+const OFFER_RE = rx("(?:let me know|feel free|if you(?:['’]d| would)? (?:like|want|prefer|need)|n['’]hésitez pas|si vous (?:le )?souhaitez|si tu veux|sag(?:en Sie)? Bescheid|falls (?:du|Sie)|avísame|si quieres|si lo desea)");
+
+/** Optional, additional offers: never a request to approve what the provider is about to do. */
+const OPTIONAL_OFFER_RE = rx(
+  "(?:let me know|feel free|if you(?:['’]d| would)? (?:like|want|prefer|need)|also|as well|additionally|in addition|happy to|n['’]hésitez pas|si vous (?:le )?souhaitez|aussi|également|sag(?:en Sie)? Bescheid|falls (?:du|Sie)|auch|gerne|avísame|si quieres|si lo desea|también)",
+);
+
+/** At most this much of the reply's end is read for a text-level confirmation. */
+const CONFIRM_WINDOW_CHARS = 800;
+
+/**
+ * A text-level confirmation request: the reply's final paragraph explicitly
+ * asks the user for a yes/no or approve decision before the provider goes on
+ * ("Shall I create the Google Doc …? (yes/no)", "Reply yes to confirm").
+ * Conservative: quoted or code text is ignored, an optional offer ("Let me
+ * know if you'd like more detail", "Would you also like a table?") never
+ * counts, and a question inside a research report (not at its end, or not
+ * addressed to the user as a decision) does not match.
+ *
+ * Returns the decision text (the reply's tail, bounded) and the answers it
+ * offers, or undefined.
+ */
+export function findConfirmationRequest(reply: string): { text: string; options: string[] } | undefined {
+  if (!reply?.trim()) return undefined;
+  // Code blocks and quotations are never the provider's own question.
+  const cleaned = reply
+    .replace(/```[\s\S]*?```/g, '\n\n')
+    .split('\n')
+    .filter((l) => !/^\s*>/.test(l))
+    .join('\n')
+    .trimEnd();
+  const paras = cleaned.split(/\n\s*\n/).map((s) => s.trim()).filter(Boolean);
+  if (!paras.length) return undefined;
+  let window = paras.at(-1)!;
+  // A bare answer format on its own line ("(yes/no)", "Reply yes to confirm.") belongs to the paragraph before it.
+  if (window.length < 60 && paras.length > 1) window = `${paras.at(-2)!}\n${window}`;
+  if (window.length > CONFIRM_WINDOW_CHARS) window = window.slice(-CONFIRM_WINDOW_CHARS);
+  if (quoted(window)) return undefined;
+
+  let lang: Lang | undefined;
+  for (const [l, re] of EXPLICIT_CONFIRM) {
+    const m = window.match(re);
+    if (!m) continue;
+    // "Let me know if you'd like me to proceed" stays an offer.
+    if (OFFER_RE.test(sentenceAround(window, m.index ?? 0, m[0].length))) continue;
+    lang = l;
+    break;
+  }
+  if (!lang) {
+    // A proposed operation only when the final sentence is that question.
+    const last = lastSentence(window);
+    if (!last.endsWith('?')) return undefined;
+    if (OPTIONAL_OFFER_RE.test(last)) return undefined;
+    lang = OPERATION_QUESTION.find(([, re]) => re.test(last))?.[0];
+    if (!lang) return undefined;
+  }
+  const options = offeredOptions(window) ?? YES_NO[lang];
+  const tail = cleaned.length > CHAT_SIGNAL_BOUNDS.confirmationChars ? cleaned.slice(-CHAT_SIGNAL_BOUNDS.confirmationChars) : cleaned;
+  // From the start of a paragraph when the tail cut one.
+  const start = cleaned.length > CHAT_SIGNAL_BOUNDS.confirmationChars ? Math.max(0, tail.search(/\n\s*\n/)) : 0;
+  return { text: tail.slice(start).trim(), options };
+}
+
+/** The answer pair the text offers ("(yes/no)", "oui/non"), as written. */
+function offeredOptions(text: string): string[] | undefined {
+  const m = text.match(/(?<![\p{L}])(yes|oui|ja|sí|si|y)\s*\/\s*(no|non|nein|n)(?![\p{L}])/iu);
+  return m ? [m[1]!, m[2]!].map((s) => s.slice(0, CHAT_SIGNAL_BOUNDS.optionChars)) : undefined;
+}
+
+function sentenceAround(text: string, at: number, len: number): string {
+  const before = text.slice(0, at);
+  const start = Math.max(before.search(/[^.!?\n]*$/u), 0);
+  const rest = text.slice(at + len);
+  const end = rest.search(/[.!?\n]/u);
+  return text.slice(start, end >= 0 ? at + len + end + 1 : text.length);
+}
+
+/** The last sentence, ending punctuation kept. */
+function lastSentence(text: string): string {
+  const t = text.trim();
+  // A sentence ends at . ! ? followed by a space or the end ("report.docx" stays one word).
+  return t.split(/(?<=[.!?])\s+|\n/u).map((x) => x.trim()).filter(Boolean).at(-1) ?? t;
+}

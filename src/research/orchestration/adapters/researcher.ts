@@ -39,7 +39,8 @@ export function extractReceipt(reply: string, expect: ReceiptExpectation): Recei
   return { kind: 'receipt', report };
 }
 
-const NO_DRIVE_RE =
+/** "Cannot access Drive" in a researcher reply (also read by ../deliveryBlockers.ts). */
+export const NO_DRIVE_RE =
   /\b(?:(?:can(?:no|'|’)t|cannot|unable to|not able to|don(?:'|’)t have (?:the ability|access) to)\s+(?:access|save (?:files )?to|write to|upload to|create (?:files|documents) in|publish (?:to|in))\s+(?:your\s+)?(?:Google\s+)?Drive|(?:Google\s+)?(?:Drive|Workspace)\s+(?:extension|app|connector|integration)\s+is\s+(?:not (?:enabled|connected|available)|disabled|turned off))/i;
 
 export type DriveSignal =
@@ -86,6 +87,10 @@ export function researcherInstructions(provider: ChatPlatformId, state: AdapterS
       return `${name} shows an error. Read it in the conversation; retry there yourself if appropriate, then resume.`;
     case 'unknown':
       return `The ${name} page could not be read (the site may have changed or a dialog covers it). Send the prompt by hand: copy it, paste it in the conversation, send it, then mark it as sent.`;
+    case 'confirmation_requested':
+      return `The provider asks for confirmation; review it in the ${name} conversation and answer it yourself, or decline it, then resume. The extension does not answer provider confirmations unless an explicit owner policy for this project allows that exact operation.`;
+    case 'interrupted':
+      return `${name}'s latest reply was stopped before it finished. Regenerate or continue it yourself in the conversation, or retry the assignment, then resume. A stopped reply is never read as finished.`;
     case 'research_in_progress':
     case 'generating':
     case 'awaiting_reply':

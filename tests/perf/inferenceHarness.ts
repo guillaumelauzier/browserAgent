@@ -52,12 +52,12 @@ export const QUANT_ASSUMPTIONS: Record<Quant, { prompt: number; gen: number; wei
   Q8_0: { prompt: 0.9, gen: 0.6, weights: 1.8, load: 1.7 },
 };
 
-export type Purpose = 'interpret' | 'plan' | 'decide' | 'condition' | 'answer' | 'summary';
+export type Purpose = 'interpret' | 'plan' | 'interpret_plan' | 'decide' | 'condition' | 'answer' | 'summary';
 
 /** ASSUMPTIONS — answer tokens per request kind (tool call JSON or text). */
-export const OUTPUT_TOKENS: Record<Purpose, number> = { interpret: 80, plan: 160, decide: 50, condition: 50, answer: 150, summary: 150 };
+export const OUTPUT_TOKENS: Record<Purpose, number> = { interpret: 80, plan: 160, interpret_plan: 240, decide: 50, condition: 50, answer: 150, summary: 150 };
 /** ASSUMPTIONS — Qwen3 reasoning tokens before the answer when reasoning is on (0 with /no_think or think:false). */
-export const REASONING_TOKENS: Record<Purpose, number> = { interpret: 250, plan: 400, decide: 300, condition: 300, answer: 350, summary: 350 };
+export const REASONING_TOKENS: Record<Purpose, number> = { interpret: 250, plan: 400, interpret_plan: 650, decide: 300, condition: 300, answer: 350, summary: 350 };
 
 /** ASSUMPTIONS — browser time per operation in a real tab (Chrome, content script round trip). Not measured here. */
 export const BROWSER_OP_MS: Record<string, number> = {
@@ -104,7 +104,12 @@ export interface CallRecord {
   reasoningTokens: number;
   /** Characters of untrusted page data in the prompt. */
   pageChars: number;
-  /** The CURRENT PAGE block, to find an unchanged page sent again. */
+  /**
+   * Characters of untrusted page data newly sent with this request: its last user message. Equal to
+   * pageChars for a stateless request; a PERF-08 follow-up resends nothing of its earlier messages.
+   */
+  newPageChars: number;
+  /** The CURRENT PAGE block of the last user message that has one, to find an unchanged page sent again. */
   pageBlock?: string;
   canonical: string;
   answer: string;
@@ -113,6 +118,7 @@ export interface CallRecord {
 const BROWSER_TOOLS = new Set(['click', 'type_text', 'press_key', 'select_option', 'set_checked', 'navigate', 'go_back', 'open_tab', 'switch_tab', 'close_tab', 'scroll', 'wait_for_text', 'inspect_page', 'extract_text', 'list_tabs', 'look_at_page', 'click_at', 'click_text']);
 
 export function purposeOf(tools: string[], system: string): Purpose {
+  if (tools.includes('submit_task_and_plan')) return 'interpret_plan';
   if (tools.includes('submit_task')) return 'interpret';
   if (tools.includes('submit_plan')) return 'plan';
   if (tools.includes('evaluate_condition')) return 'condition';
@@ -121,7 +127,8 @@ export function purposeOf(tools: string[], system: string): Purpose {
 }
 
 const blockOf = (user: string, head: string) => {
-  const i = user.indexOf(`${head}:`);
+  // `CURRENT PAGE:` (a full view) or `CURRENT PAGE (…):` (a PERF-08 follow-up).
+  const i = user.search(new RegExp(`${head}( \\([^)\\n]*\\))?:`));
   if (i < 0) return undefined;
   const end = user.indexOf('</untrusted_page_content>', i);
   return end < 0 ? user.slice(i) : user.slice(i, end);
@@ -149,10 +156,22 @@ function canonicalPrompt(messages: { role: string; content: unknown }[], tools: 
   const text = (c: unknown) => (typeof c === 'string' ? c : JSON.stringify(c));
   const out: string[] = [];
   messages.forEach((m, i) => {
-    out.push(`<|${m.role}|>${text(m.content)}`);
+    const calls = (m as { tool_calls?: unknown }).tool_calls;
+    out.push(`<|${m.role}|>${text(m.content)}${calls ? JSON.stringify(calls) : ''}`);
     if (i === 0 && m.role === 'system' && tools.length) out.push(`<|tools|>${JSON.stringify(tools)}`);
   });
   return out.join('\n');
+}
+
+/**
+ * PERF-10: a scenario's script answers `interpret` and `plan` separately; the combined call merges both answers
+ * (the spec fields and `steps`), so every scenario runs unchanged with one call instead of two.
+ */
+function combinedAnswer(decide: (c: CallView) => Wire, tools: string[], user: string, n: number): Wire {
+  const spec = decide({ purpose: 'interpret', tools, user, n });
+  const plan = decide({ purpose: 'plan', tools, user, n });
+  if (typeof spec === 'string' || typeof plan === 'string') return typeof spec === 'string' ? spec : plan;
+  return { name: 'submit_task_and_plan', args: { ...spec.args, steps: plan.args.steps } };
 }
 
 /** An OpenAI-compatible server whose answers come from `decide`; Qwen3-style <think> unless /no_think. */
@@ -164,14 +183,15 @@ export function scriptedModel(decide: (c: CallView) => Wire) {
     const tools = body.tools ?? [];
     const names = tools.map((t) => t.function.name);
     const system = body.messages.filter((m) => m.role === 'system').map((m) => String(m.content)).join('\n');
-    const user = body.messages.filter((m) => m.role === 'user').map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
+    const users = body.messages.filter((m) => m.role === 'user').map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content)));
+    const user = users.join('\n');
     const purpose = purposeOf(names, system);
     const n = (perPurpose.get(purpose) ?? 0) + 1;
     perPurpose.set(purpose, n);
     const canonical = canonicalPrompt(body.messages, tools);
     const prev = calls.at(-1);
     const reasoning = !/\/no_think\s*$/.test(user);
-    const d = decide({ purpose, tools: names, user, n });
+    const d = purpose === 'interpret_plan' ? combinedAnswer(decide, names, user, n) : decide({ purpose, tools: names, user, n });
     const rec: CallRecord = {
       purpose,
       tools: names,
@@ -185,10 +205,11 @@ export function scriptedModel(decide: (c: CallView) => Wire) {
       outputTokens: OUTPUT_TOKENS[purpose],
       reasoningTokens: reasoning ? REASONING_TOKENS[purpose] : 0,
       pageChars: untrustedChars(user),
+      newPageChars: untrustedChars(users.at(-1) ?? ''),
       canonical,
       answer: typeof d === 'string' ? 'text' : d.name,
     };
-    const page = blockOf(user, 'CURRENT PAGE');
+    const page = [...users].reverse().map((u) => blockOf(u, 'CURRENT PAGE')).find((b) => b !== undefined);
     if (page) rec.pageBlock = page;
     calls.push(rec);
     if ((init.signal as AbortSignal | undefined)?.aborted) throw new DOMException('aborted', 'AbortError');
@@ -347,8 +368,16 @@ export interface RunOptions {
   model?: ModelProviderConfig['model'];
   reasoning?: ModelProviderConfig['reasoning'];
   runtimeContext?: number;
+  /** PERF-08: decisions continue one conversation per document (on in production, extension/background/index.ts). Default true. */
+  snapshotDelta?: boolean;
   /** PERF-24: summary from the verified log (on in production, extension/background/index.ts). Default true. */
   summaryFromLog?: boolean;
+  /** PERF-13: native routes for single-action forms (on in production, extension/background/index.ts). Default true. */
+  nativeRoutes?: boolean;
+  /** PERF-10: one interpret-and-plan call; single-step simple tasks planned in code (on in production). Default true. */
+  fewerPlanningCalls?: boolean;
+  /** A task repository the test can seed (default: a fresh in-memory one). */
+  repo?: MemoryTaskRepository;
   settings?: (s: Settings) => void;
   /** Approve (true) or reject (false) every approval the controller asks for. */
   approve?: boolean;
@@ -364,10 +393,11 @@ export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
   const settings = mergeSettings(DEFAULT_SETTINGS, { privacy: { allowExternalModelText: true }, executionMode: 'supervised' });
   o.settings?.(settings);
   const approvals = new ApprovalManager();
-  const env = { approvalsAsked: 0 };
+  const env = { approvalsAsked: 0, approvalRequests: [] as { summary: string; reasons: string[]; action: unknown; target?: unknown }[] };
   approvals.onChange((e) => {
     if (e.type === 'requested') {
       env.approvalsAsked++;
+      env.approvalRequests.push({ summary: e.approval.summary, reasons: e.approval.reasons, action: e.approval.action, ...(e.approval.target && { target: e.approval.target }) });
       queueMicrotask(() => approvals.resolve(e.approval.id, o.approve ?? true));
     }
   });
@@ -377,7 +407,7 @@ export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
   const cfg: ModelProviderConfig = { baseUrl: o.baseUrl ?? 'http://localhost:11434/v1', model: o.model ?? 'qwen3:8b', supportsVision: false, timeoutMs: o.timeoutMs ?? 60_000, ...(o.reasoning && { reasoning: o.reasoning }) };
   const fetchFn = o.fetchFn ?? model.fetchFn;
   const orch = new ExecutionOrchestrator({
-    repo: new MemoryTaskRepository(),
+    repo: o.repo ?? new MemoryTaskRepository(),
     executeAction: async (a, opts) => {
       const r: ActionResult = await controller.executeAction(a, { initiator: 'agent', ...opts });
       actions.push({ type: a.type, ok: r.success, ...(r.error && { code: r.error.code }) });
@@ -394,6 +424,9 @@ export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
     sleep: async () => undefined,
     ...(o.runtimeContext && { runtimeContext: async () => o.runtimeContext }),
     summaryFromLog: o.summaryFromLog ?? true,
+    snapshotDelta: o.snapshotDelta ?? true,
+    nativeRoutes: o.nativeRoutes ?? true,
+    fewerPlanningCalls: o.fewerPlanningCalls ?? true,
   });
   return { orch, model, audit, actions, env, settings };
 }
@@ -416,7 +449,7 @@ export async function runTask(o: RunOptions) {
   const started = o.prepared ? await e.orch.startPrepared(o.prepared) : await e.orch.start({ instruction: o.instruction, tabId: 1 });
   const task = await drive(e.orch, started);
   const heapDeltaMB = (process.memoryUsage().heapUsed - heap0) / 1_048_576;
-  return { task, calls: e.model.calls, actions: e.actions, ops: o.site.ops, audit: e.audit.entries, approvalsAsked: e.env.approvalsAsked, content: o.site.content, heapDeltaMB, orch: e.orch };
+  return { task, calls: e.model.calls, actions: e.actions, ops: o.site.ops, audit: e.audit.entries, approvalsAsked: e.env.approvalsAsked, approvalRequests: e.env.approvalRequests, content: o.site.content, heapDeltaMB, orch: e.orch, settings: e.settings };
 }
 
 /* ------------------------------------------------------------------ */
@@ -469,7 +502,11 @@ export function browserTime(ops: readonly BrowserOp[]): number {
 export interface Redundancy {
   /** A request identical to an earlier one in the task. */
   duplicateRequests: number;
-  /** A decision request that resends the same CURRENT PAGE block as the decision before it. */
+  /**
+   * A decision request that sends a full CURRENT PAGE view identical to the last full view sent
+   * (for stateless requests: the same block as the decision before it). A PERF-08 `unchanged` or
+   * delta message is not a resend.
+   */
   unchangedPageResends: number;
   /** Interpretation and planning as two calls where one would do. */
   separateInterpretAndPlan: number;
@@ -483,13 +520,17 @@ export function redundancy(calls: readonly CallRecord[], ops: readonly BrowserOp
   const seen = new Set<string>();
   let duplicateRequests = 0;
   let unchangedPageResends = 0;
-  let prevPage: string | undefined;
+  let lastFull: string | undefined;
+  // The listing of a full view, whether first in a conversation (`CURRENT PAGE:`) or inside a follow-up (`CURRENT PAGE (full view now …):`).
+  const fullView = (b: string | undefined) => (b && /^CURRENT PAGE(:| \(full view)/.test(b) ? b.slice(b.indexOf('<untrusted_page_content>')) : undefined);
   for (const c of calls) {
     if (seen.has(c.canonical)) duplicateRequests++;
     seen.add(c.canonical);
     if (c.purpose === 'decide' || c.purpose === 'condition') {
-      if (c.pageBlock !== undefined && c.pageBlock === prevPage) unchangedPageResends++;
-      prevPage = c.pageBlock;
+      const full = fullView(c.pageBlock);
+      if (full !== undefined && full === lastFull) unchangedPageResends++;
+      // A delta means the page changed: a later full view is not a resend of the earlier one.
+      if (full !== undefined || c.pageBlock === undefined || /^CURRENT PAGE \(changed/.test(c.pageBlock)) lastFull = full;
     }
   }
   const has = (p: Purpose) => calls.some((c) => c.purpose === p);
@@ -505,7 +546,7 @@ export function redundancy(calls: readonly CallRecord[], ops: readonly BrowserOp
 /** Untrusted page characters sent to the model ÷ characters the browser returned from reads (lower = more compressed). */
 export function compressionRatio(calls: readonly CallRecord[], ops: readonly BrowserOp[]): number | null {
   const read = ops.filter((o) => o.type.startsWith('content:')).reduce((s, o) => s + o.resultChars, 0);
-  const sent = calls.reduce((s, c) => s + c.pageChars, 0);
+  const sent = calls.reduce((s, c) => s + c.newPageChars, 0);
   return read ? Math.round((sent / read) * 1000) / 1000 : null;
 }
 
@@ -521,6 +562,8 @@ export function summarizeCalls(calls: readonly CallRecord[]) {
     reasoningTokens: sum((c) => c.reasoningTokens),
     systemPlusToolsTokens: sum((c) => c.systemTokens + c.toolsTokens),
     prefixReuseShare: prompt ? Math.round((sum((c) => c.prefixReuseTokens) / prompt) * 1000) / 1000 : 0,
+    /** PERF-08: untrusted page tokens newly sent per task (a follow-up's earlier messages are not counted again). */
+    pageTokensSent: sum((c) => (c.newPageChars ? estimateTokens('x'.repeat(c.newPageChars)) : 0)),
     reasoningCalls: calls.filter((c) => c.reasoning).length,
     /** Mean prompt composition per request kind: system prompt, tool schemas, user turn (tokens). */
     composition: Object.fromEntries(

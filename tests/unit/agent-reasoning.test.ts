@@ -47,10 +47,17 @@ describe('renderContext', () => {
 
   it('caps elements and reports the remainder', () => {
     const elements = Array.from({ length: 200 }, (_, i) => el({ ref: `e${i}`, name: `Item ${i}` }));
-    const out = renderContext(ctx({ page: { url: 'u', title: 't', headings: [], elements, frames: [], truncated: 0 } }));
-    expect(out).toContain('[e149]');
-    expect(out).not.toContain('[e150]');
-    expect(out).toContain('+50 more elements');
+    const page = { url: 'u', title: 't', headings: [], elements, frames: [], truncated: 0 };
+    // Default cap: 100 (Balanced, PERF-07); no element matches the step, so the first 100 in document order.
+    const out = renderContext(ctx({ page }));
+    expect(out).toContain('[e99]');
+    expect(out).not.toContain('[e100]');
+    expect(out).toContain('+100 more elements');
+    // The per-profile cap (Advanced: 150, the cap before PERF-07).
+    const wide = renderContext(ctx({ page, maxElements: 150 }));
+    expect(wide).toContain('[e149]');
+    expect(wide).not.toContain('[e150]');
+    expect(wide).toContain('+50 more elements');
   });
 
   it('reports an unavailable page and condition steps', () => {

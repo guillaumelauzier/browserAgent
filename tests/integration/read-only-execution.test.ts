@@ -13,7 +13,7 @@
  * Synthetic server and page only.
  */
 import { describe, expect, it } from 'vitest';
-import { ExecutionOrchestrator, MAX_IDLE_DECISIONS } from '../../src/agent/orchestrator/ExecutionOrchestrator';
+import { ExecutionOrchestrator, MAX_IDENTICAL_REFUSALS, MAX_IDLE_DECISIONS } from '../../src/agent/orchestrator/ExecutionOrchestrator';
 import { MemoryTaskRepository } from '../../src/agent/orchestrator/TaskRepository';
 import { OpenAICompatibleProvider } from '../../src/agent/providers/OpenAICompatibleProvider';
 import { READ_ONLY_ACTION_TYPES } from '../../src/agent/tools/browserTools';
@@ -137,7 +137,7 @@ describe('#144 read-only tasks never change the page', () => {
   it('the model\'s read_only flag or the user\'s words make a task read-only; a write task is not', async () => {
     const server = qwen3Server();
     const s = setup(server.fetchFn, { mode: 'autonomous' });
-    const t = await s.settle((await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 })).id);
+    const t = await s.settle((await s.orch.start({ instruction: 'Follow the Guide link', tabId: 1 })).id);
     expect(t.spec!.readOnly).toBeUndefined();
   });
 });
@@ -154,14 +154,14 @@ describe('#144 actions that cannot advance the step', () => {
   };
 
   it('a hidden element is not clicked, and a failed click is not repeated', async () => {
-    const server = writeTask((_u, n) => (n <= 2 ? { name: 'click', args: { ref: 'e2' } } : n === 3 ? { name: 'click', args: { ref: 'e1' } } : n === 4 ? { name: 'click', args: { ref: 'e1' } } : { name: 'step_done', args: { evidence: 'stopped trying' } }));
+    const server = writeTask((_u, n) => (n === 1 ? { name: 'click', args: { ref: 'e2' } } : n === 2 ? { name: 'click', args: { ref: 'e1' } } : n === 3 ? { name: 'click', args: { ref: 'e1' } } : { name: 'step_done', args: { evidence: 'stopped trying' } }));
     const s = setup(server.fetchFn, { mode: 'autonomous' });
-    const t = await s.settle((await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 })).id);
+    const t = await s.settle((await s.orch.start({ instruction: 'Follow the Guide link', tabId: 1 })).id);
     const clicks = s.browser.actions.filter((a) => a.type === 'click');
     // e2 is hidden: never dispatched. e1 is dispatched once (it fails in the fixture) and refused the second time.
     expect(clicks.map((c) => (c as { target: { ref: string } }).target.ref)).toEqual(['e1']);
     const refusals = t.log.filter((e) => e.text.startsWith('REFUSED')).map((e) => e.text);
-    expect(refusals.filter((r) => /not visible/.test(r))).toHaveLength(2);
+    expect(refusals.filter((r) => /not visible/.test(r))).toHaveLength(1);
     expect(refusals.filter((r) => /already failed in this step/.test(r))).toHaveLength(1);
   });
 
@@ -170,7 +170,7 @@ describe('#144 actions that cannot advance the step', () => {
       // The live failure: the model keeps reaching for a hidden "Open profile menu" button; every attempt is refused.
       const server = writeTask(() => ({ name: 'click', args: { ref: 'e2', reason: 'maybe the menu has it' } }));
       const s = setup(server.fetchFn, { mode });
-      let t = await s.settle((await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 })).id);
+      let t = await s.settle((await s.orch.start({ instruction: 'Follow the Guide link', tabId: 1 })).id);
       if (mode === 'supervised') {
         await s.orch.approvePlan(t.id, true);
         t = await s.settle(t.id);
@@ -183,9 +183,11 @@ describe('#144 actions that cannot advance the step', () => {
       t = await s.settle(t.id);
       expect(t.status).toBe('awaiting_user');
       expect(t.pending).toMatchObject({ kind: 'question' });
-      // interpret + plan + idle decisions + replan + idle decisions — far below maxDecisionsPerStep (25) per step.
-      expect(t.stats.modelCalls).toBe(2 + MAX_IDLE_DECISIONS + 1 + MAX_IDLE_DECISIONS);
-      expect(t.metrics!.idleDecisions).toBe(2 * MAX_IDLE_DECISIONS);
+      // interpret + plan + decisions + replan + decisions: the same refused proposal ends inference on the step at its
+      // MAX_IDENTICAL_REFUSALS-th proposal (Live Test 04), before the idle limit (MAX_IDLE_DECISIONS) is reached.
+      expect(MAX_IDENTICAL_REFUSALS).toBeLessThan(MAX_IDLE_DECISIONS);
+      expect(t.stats.modelCalls).toBe(2 + MAX_IDENTICAL_REFUSALS + 1 + MAX_IDENTICAL_REFUSALS);
+      expect(t.metrics!.idleDecisions).toBe(2 * MAX_IDENTICAL_REFUSALS);
       expect(s.browser.actions).toEqual([]);
     }
   });
@@ -204,7 +206,7 @@ describe('#144 actions that cannot advance the step', () => {
       return planned === 1 ? { name: 'click', args: { ref: 'e2' } } : { name: 'step_done', args: { evidence: 'ok' } };
     });
     const s = setup(server.fetchFn, { mode: 'autonomous' });
-    let t = await s.settle((await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 })).id);
+    let t = await s.settle((await s.orch.start({ instruction: 'Follow the Guide link', tabId: 1 })).id);
     expect(t.status).toBe('awaiting_plan_approval');
     expect(feedback).toMatch(/<untrusted_page_content>[\s\S]*not visible[\s\S]*<\/untrusted_page_content>/);
     expect(t.variables['__cond:s1']).toBeUndefined();
@@ -218,7 +220,7 @@ describe('#144 actions that cannot advance the step', () => {
   it('give_up asks the user (unchanged)', async () => {
     const server = writeTask(() => ({ name: 'give_up', args: { reason: 'No such control.' } }));
     const s = setup(server.fetchFn, { mode: 'autonomous' });
-    const t = await s.settle((await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 })).id);
+    const t = await s.settle((await s.orch.start({ instruction: 'Follow the Guide link', tabId: 1 })).id);
     expect(t.status).toBe('awaiting_user');
     expect(t.replans).toBeUndefined();
     expect(t.stats.modelCalls).toBe(3);
@@ -227,7 +229,7 @@ describe('#144 actions that cannot advance the step', () => {
   it('remembering several values in a row is progress, not idling', async () => {
     const server = writeTask((_u, n) => (n <= 6 ? { name: 'remember', args: { key: `k${n}`, value: n } } : { name: 'step_done', args: { evidence: 'all remembered' } }));
     const s = setup(server.fetchFn, { mode: 'autonomous' });
-    const t = await s.settle((await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 })).id);
+    const t = await s.settle((await s.orch.start({ instruction: 'Follow the Guide link', tabId: 1 })).id);
     expect(t.status).toBe('completed');
     expect(t.replans).toBeUndefined();
   });
@@ -248,7 +250,7 @@ describe('#144 review fixes', () => {
       return { name: 'step_done', args: { evidence: 'done' } };
     });
     const s = setup(server.fetchFn, { mode: 'autonomous' });
-    const t = await s.settle((await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 })).id);
+    const t = await s.settle((await s.orch.start({ instruction: 'Follow the Guide link', tabId: 1 })).id);
     expect(t.status).toBe('completed');
     expect(seen[0]).toBe('s1:fresh');
     expect(seen).toContain('s2:carried');
@@ -294,7 +296,7 @@ describe('#144 review fixes', () => {
       { delay: async (signal) => { if (server.seen.at(-1)!.length === 0) { entered(); await Promise.race([open, new Promise<void>((r) => signal?.addEventListener('abort', () => r()))]); } } },
     );
     const s = setup(server.fetchFn, { mode: 'autonomous' });
-    const t0 = await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 });
+    const t0 = await s.orch.start({ instruction: 'Follow the Guide link', tabId: 1 });
     await inside;
     await s.orch.pause(t0.id);
     const t = await s.settle(t0.id);
@@ -351,7 +353,7 @@ describe('#144 stage diagnostics, pause and stop while the model is slow', () =>
     const g = gate();
     const server = slowDecision(g);
     const s = setup(server.fetchFn, { mode: 'autonomous' });
-    const t0 = await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 });
+    const t0 = await s.orch.start({ instruction: 'Follow the Guide link', tabId: 1 });
     await g.inside;
     const during = await s.repo.get(t0.id);
     expect(during!.status).toBe('running');
@@ -369,7 +371,7 @@ describe('#144 stage diagnostics, pause and stop while the model is slow', () =>
     const g = gate();
     const server = slowDecision(g);
     const s = setup(server.fetchFn, { mode: 'autonomous' });
-    const t0 = await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 });
+    const t0 = await s.orch.start({ instruction: 'Follow the Guide link', tabId: 1 });
     await g.inside;
     await s.orch.pause(t0.id);
     let t = await s.settle(t0.id);
@@ -385,7 +387,7 @@ describe('#144 stage diagnostics, pause and stop while the model is slow', () =>
     const g = gate();
     const server = slowDecision(g);
     const s = setup(server.fetchFn, { mode: 'autonomous' });
-    const t0 = await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 });
+    const t0 = await s.orch.start({ instruction: 'Follow the Guide link', tabId: 1 });
     await g.inside;
     const t = await s.orch.stop(t0.id);
     expect(t.status).toBe('stopped');
@@ -397,7 +399,7 @@ describe('#144 runtime context', () => {
   it('a prompt that fills the allocated context is reported instead of silently cut', async () => {
     const server = scriptedServer((tools) => (tools.includes('submit_task') ? { name: 'submit_task', args: { goal: 'Open the guide', inputs: {}, constraints: [], success_criteria: [] } } : tools.includes('submit_plan') ? { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Open the guide' }] } } : tools.length ? { name: 'step_done', args: { evidence: 'done' } } : 'Done.'), { promptTokens: 4096 });
     const s = setup(server.fetchFn, { mode: 'autonomous', runtimeContext: 4096 });
-    const t = await s.settle((await s.orch.start({ instruction: 'Click the Guide link', tabId: 1 })).id);
+    const t = await s.settle((await s.orch.start({ instruction: 'Follow the Guide link', tabId: 1 })).id);
     expect(t.metrics!.truncatedPrompts).toBe(t.stats.modelCalls);
     expect(t.log.some((e) => /whole 4096-token context the server allocated/.test(e.text))).toBe(true);
   });

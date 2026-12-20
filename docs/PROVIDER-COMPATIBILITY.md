@@ -90,6 +90,46 @@ What the synthetic fixtures verify (Vitest, jsdom; no live calls). Fixture files
 
 Adapters must verify account and conversation identity, use semantic locators, distinguish streaming/research/error/quota states, preserve full text, and reconcile ambiguous sends. Respect provider terms and limits; use supported APIs or manual relay when automation is unsupported. Never bypass CAPTCHA, login or quotas. Connected Drive access does not prove write capability.
 
+## Latest-response signals (Milestone 03, #33, #34)
+
+Status: **fixture-certified, live NOT executed.** Selectors and wording are synthetic, approximating the public UIs; none has been observed on the live sites.
+
+ChatPage reports these optional, bounded, untrusted fields on `ChatInspection`, read only from the **latest** assistant response (inside it, inside its exchange wrapper `turn` when that wrapper holds no other response, or after it in the page). Nothing is reported while a newer user message has no reply yet, and nothing is ever read from an earlier reply. Bounds are `CHAT_SIGNAL_BOUNDS` in [`adapters/notices.ts`](../src/research/orchestration/adapters/notices.ts).
+
+| Field | What it is | Bound | Effect |
+|---|---|---|---|
+| `suggestions` | optional follow-up chips / "Related" questions | 8 items × 200 chars | none: a finished reply stays `complete`; evidence notes "N optional follow-up suggestions (not acted on)". Never clicked (`click_suggestion` is never automatic). |
+| `confirmation` | a yes/no or approve/cancel request: buttons in the latest reply, an open dialog with answer buttons, or a final paragraph that explicitly asks for a yes/no decision | text 2,000 chars; ≤ 6 options × 80 chars | state `confirmation_requested`, never `complete`; the loop holds for the owner |
+| `interrupted` | "You stopped this response", "Response stopped", "Réponse interrompue"… (selector, or a whole short final line) | 300 chars | state `interrupted` for a new reply; never read as final; the loop holds for the owner |
+| `links` | anchors inside the latest reply; `https:` only (no `javascript:`, `data:`, `http:`) | 100 links; text 300 chars; href 2,048 chars | none (evidence for later delivery checks) |
+| `sources` | citations or source cards attached to the latest reply (Perplexity) | as `links` | none |
+| `conversationTitle`, `modelLabel`, `modeLabel` | sidebar title or heading; model picker; search/research mode | 200 / 80 / 80 chars | none: recorded as evidence only, never blocking (owner decision: drift warns, it does not stop) |
+
+The reply text is taken from the profile's `responseBody` inside the latest response when it matches (no icon ligatures or action-button labels), else from the whole response element as before.
+
+**Text-level confirmation detection** (`findConfirmationRequest`) is conservative: only the reply's final paragraph is read; quoted and code text is ignored; it needs an explicit decision request (an answer format such as "(yes/no)", "Reply yes to confirm", "Please confirm before I…", "Shall I proceed?") or a final question proposing an operation on a deliverable ("Would you like me to create the Google Doc … in the folder …?"), in EN/FR/DE/ES. Optional offers ("Let me know if you'd like more detail", "If you would like me to continue…", "Would you also like a spreadsheet version?") and questions inside a research report never count. Fixtures: [`tests/unit/orchestration-latest-signals.test.ts`](../tests/unit/orchestration-latest-signals.test.ts), [`tests/unit/loop-chat-page-signals.test.ts`](../tests/unit/loop-chat-page-signals.test.ts), [`tests/unit/orchestration-adapter-signals.test.ts`](../tests/unit/orchestration-adapter-signals.test.ts).
+
+**Owner hold.** In the research loop a new, quiet reply showing a confirmation or a stopped reply is never marked replied. `replyHold` (in [`sessionAttention.ts`](../src/research/loop/sessionAttention.ts)) is the single decision; today it always holds. The turn is blocked (`blockKind: other`), the project goes to `awaiting_user` with the attention kind `provider_confirmation` or `interrupted`, nothing is typed or answered, and resume checks the page again first: the hold stays while the page still shows the request. An optional pool researcher is set aside instead (#120). The opt-in per-project exact-match policy for Perplexity confirmations is a later change on top of this seam; the default stays "ask the owner". Fixture: [`tests/integration/research-loop-provider-confirmation.test.ts`](../tests/integration/research-loop-provider-confirmation.test.ts).
+
+**Not live-verified:** the selectors of every new field on all three sites, the live wording of confirmation requests and stop notices, whether Perplexity renders confirmations as buttons, a dialog or plain text, and where its sources sit relative to the answer.
+
+## Gemini researcher session (Milestone 03, #34)
+
+Status: **fixture-certified, live NOT executed.** Selectors are synthetic, approximating the public UI ([`profiles.ts`](../src/browser/content-side/chat/profiles.ts), fixtures in [`tests/fixtures/geminiUi.ts`](../tests/fixtures/geminiUi.ts)). Owner checklist: [Gemini live certification](GEMINI-LIVE-CERTIFICATION.md).
+
+- **Composer:** `rich-textarea [contenteditable][role="textbox"]` first, then the label "Enter a prompt here" or "Ask Gemini" (aria-label or placeholder), then the old Quill classes. **Send/Stop** by aria-label ("Send message", "Stop response"); a Stop shown in the Send slot (`.send-button.stop`) is never taken for Send.
+- **Reply text** from `message-content` inside the latest `model-response` only: never the toolbar (icon ligatures), "Show drafts", the drafts or the "Show thinking" panel. A code block's header ("JSON", copy icon) stays in the text; receipt extraction still finds the JSON after it.
+- **Exchange wrapper** `.conversation-container`; **suggestion chips** of the latest reply are reported and never clicked; "You stopped this response" → `interrupted` (held for the owner); an error toast (`role="alert"` with error wording) → `error`, a benign toast → nothing; a Google sign-in link → `login_required`.
+- **Labels (evidence only):** conversation title (display only, never put in evidence), model pill (label text without the arrow ligature), selected toolbox tool ("Deep Research", "Canvas") as the mode. The loop records the model and mode labels on each replied turn (`ChatTurn.pageLabels`). When a label differs from the one first seen in that session (`LoopProject.labelBaselines`, see [`labelDrift.ts`](../src/research/loop/labelDrift.ts)), it emits one warning per distinct label and keeps going. The Gemini adapter compares against configured labels (`GeminiExpectation.model`/`mode`) when a caller supplies them. The extension never opens or changes the picker. A per-researcher configuration field for the expected labels is not added yet (shared registry schema).
+- **Hazards:**
+  - Gemini may create a Drive file outside the assignment's folder. The independent delivery check reports it (`deliveryReceipt.ts`), and the extension cannot move it (read-only Drive access).
+  - Gemini extensions ("@Google Drive") are the researcher's own business and are never operated by the extension.
+- **Not live-verified:**
+  - every selector above;
+  - whether chips, the stop notice and toasts render as in the fixtures;
+  - the model pill's inner structure;
+  - how the selected tool is marked.
+
 ## Certification record
 For each capability record provider, interface/version/date, commit, fixture or authorized live test, expected/observed result, limitations and evidence. Use synthetic data and dedicated test folders; no paid live research without approval. A changed interface invalidates affected certification until retested. See #5, #32–#34, #41–#42.
 

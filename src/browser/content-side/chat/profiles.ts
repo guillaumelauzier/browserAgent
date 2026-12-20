@@ -26,6 +26,34 @@ export interface ChatProfile {
    * Read only: the plan's approval button is never clicked by the extension.
    */
   research?: { plan: string[]; running: string[]; done: string[] };
+  /*
+   * Latest-response signals (Milestone 03, optional). Read only, and only for
+   * the latest assistant response (ChatPage scopes them); never clicked.
+   * Semantic (role/aria) selectors come first, class selectors last.
+   * Synthetic, approximating the public UI; not live-verified.
+   */
+  /**
+   * The wrapper of one exchange (question, sources, answer), used to find
+   * what is attached to the latest response outside its own element
+   * (Perplexity shows sources above the answer text). Optional.
+   */
+  turn?: string[];
+  /** The reply text inside a response, without icon ligatures or action-button labels. */
+  responseBody?: string[];
+  /** Optional follow-up suggestion chips or "Related" questions under the latest reply. */
+  suggestions?: string[];
+  /** A confirmation prompt (container) and its answer buttons, inside the latest reply or in an open dialog. */
+  confirmation?: { container: string[]; buttons: string[] };
+  /** A "response stopped" notice inside or under the latest reply. */
+  interrupted?: string[];
+  /** The selected conversation's title in the sidebar, or the page heading. */
+  conversationTitle?: string[];
+  /** The model picker's current label. */
+  model?: string[];
+  /** The search or research mode control's current label. */
+  mode?: string[];
+  /** Source or citation links attached to the latest reply. */
+  sources?: string[];
 }
 
 export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
@@ -37,6 +65,13 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     assistantMessages: ['[data-message-author-role="assistant"]'],
     login: ['[data-testid="login-button"]', 'a[href*="/auth/login"]'],
     errors: ['[data-testid="conversation-error"]', '.text-token-text-error'],
+    turn: ['article[data-testid^="conversation-turn-"]'],
+    responseBody: ['.markdown'],
+    suggestions: ['[data-testid="follow-up-suggestions"] button', '[data-testid="suggestion-chip"]'],
+    confirmation: { container: ['[role="alertdialog"]', '[role="dialog"][data-testid="confirmation-dialog"]', '[data-testid="tool-confirmation"]'], buttons: ['button', '[role="button"]'] },
+    interrupted: ['[data-testid="response-stopped"]'],
+    conversationTitle: ['nav [aria-current="page"]', 'nav a[data-active]'],
+    model: ['button[data-testid="model-switcher-dropdown-button"]', '[aria-label^="Model selector"]'],
   },
   perplexity: {
     composer: ['textarea#ask-input', '#ask-input[contenteditable="true"]', 'textarea[placeholder*="follow" i]', 'textarea[placeholder*="Ask" i]'],
@@ -46,6 +81,15 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     assistantMessages: ['[id^="markdown-content-"]', '[data-testid="answer"]'],
     login: ['button[data-testid="login-button"]', 'a[href*="/auth/signin"]'],
     errors: ['[data-testid="answer-error"]'],
+    turn: ['[data-testid="thread-entry"]', '[data-testid="query-block"]'],
+    responseBody: ['.prose'],
+    suggestions: ['[data-testid="related-questions"] [role="button"]', '[data-testid="related-questions"] button', '[data-testid="related-question"]'],
+    confirmation: { container: ['[role="alertdialog"]', '[data-testid="confirmation-request"]'], buttons: ['button', '[role="button"]'] },
+    interrupted: ['[data-testid="answer-stopped"]'],
+    conversationTitle: ['[data-testid="thread-title"]', 'h1[data-testid="user-query"]'],
+    model: ['button[aria-label="Choose a model"]', 'button[data-testid="model-selector"]'],
+    mode: ['[role="radiogroup"][aria-label="Search mode"] [aria-checked="true"]', '[data-testid="search-mode"] [aria-pressed="true"]'],
+    sources: ['[data-testid="sources"] a[href]', '[data-testid="source-item"] a[href]', '.citation a[href]'],
     research: {
       plan: [],
       running: ['[data-testid="research-progress"]', '[data-testid="deep-research-status"][data-state="running"]'],
@@ -53,13 +97,56 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     },
   },
   gemini: {
-    composer: ['rich-textarea .ql-editor[contenteditable="true"]', 'rich-textarea [contenteditable="true"]', 'div.ql-editor[contenteditable="true"]'],
-    send: ['button.send-button', 'button[aria-label="Send message"]'],
-    stop: ['button.stop', 'button[aria-label="Stop response"]'],
+    /*
+     * Gemini (#34, Milestone 03). Synthetic, approximating the public UI; not
+     * live-verified. Semantic attributes first (aria-label, placeholder,
+     * role), Angular custom elements next, classes last. One exchange is a
+     * `.conversation-container` holding a `user-query` and a `model-response`;
+     * the reply text is the `message-content` inside the response, never its
+     * toolbar ("Show drafts", copy, thumbs), the "Show thinking" panel or the
+     * drafts carousel. The model picker and the selected tool are evidence
+     * only: the extension never opens or changes them.
+     */
+    composer: [
+      'rich-textarea [contenteditable="true"][role="textbox"]',
+      '[contenteditable="true"][aria-label="Enter a prompt here" i]',
+      '[contenteditable="true"][aria-label*="Ask Gemini" i]',
+      '[contenteditable="true"][data-placeholder*="Ask Gemini" i]',
+      'rich-textarea .ql-editor[contenteditable="true"]',
+      'rich-textarea [contenteditable="true"]',
+      'div.ql-editor[contenteditable="true"]',
+    ],
+    // The Send button turns into the Stop button in place (same slot, class `stop`): never read a Stop as Send.
+    send: ['button[aria-label="Send message"]', 'button.send-button:not(.stop)'],
+    stop: ['button[aria-label="Stop response"]', 'button[aria-label="Stop generating"]', 'button.send-button.stop', 'button.stop'],
     userMessages: ['user-query', '.user-query-container'],
     assistantMessages: ['model-response', '.model-response-text'],
-    login: ['a[href*="accounts.google.com/ServiceLogin"]', 'a[aria-label="Sign in"]'],
-    errors: ['.error-message', 'model-response .response-error'],
+    // Signed out: a Google sign-in link or button (the signed-in account menu has none of these).
+    login: ['a[href*="accounts.google.com/ServiceLogin"]', 'a[href*="accounts.google.com/v3/signin"]', 'a[aria-label="Sign in"]', 'button[aria-label="Sign in"]'],
+    // In-conversation failures; transient toasts ("Something went wrong") are read through role="alert" with the error wording.
+    errors: ['.error-message', 'model-response .response-error', 'model-response [data-test-id="response-error"]'],
+    turn: ['.conversation-container', '[data-test-id="conversation-turn"]'],
+    responseBody: ['message-content.model-response-text', 'message-content', '.markdown.markdown-main-panel'],
+    suggestions: ['[aria-label="Suggested follow-ups"] button', '[aria-label="Suggested follow-ups"] [role="button"]', 'follow-up-suggestions button', '.follow-up-suggestions button'],
+    confirmation: { container: ['[role="alertdialog"]', 'mat-dialog-container[role="dialog"]'], buttons: ['button', '[role="button"]'] },
+    interrupted: ['[data-test-id="response-stopped"]', 'model-response .stopped-response-message', '.stopped-draft-message'],
+    conversationTitle: [
+      '[role="navigation"] [aria-current="page"] .conversation-title',
+      'conversations-list .conversation.selected .conversation-title',
+      '.conversation.selected .conversation-title',
+      '[role="navigation"] [aria-current="page"]',
+      '[data-test-id="conversation-title"]',
+    ],
+    // Label text only (no dropdown icon ligature); the whole button is the fallback.
+    model: [
+      '[data-test-id="bard-mode-menu-button"] .logo-pill-label-container',
+      'button[aria-label^="Open mode picker"] .logo-pill-label-container',
+      '[data-test-id="bard-mode-menu-button"]',
+      'button[aria-label^="Open mode picker"]',
+    ],
+    // The tool selected in the toolbox ("Deep Research", "Canvas"), when one is.
+    mode: ['toolbox-drawer [aria-pressed="true"] .toolbox-drawer-item-label', '.toolbox-drawer-item-deselect-button .toolbox-drawer-item-label', 'toolbox-drawer [aria-pressed="true"]', '.toolbox-drawer-item-deselect-button'],
+    sources: ['sources-list a[href]', '.source-footnote a[href]'],
     research: {
       plan: ['deep-research-confirmation-widget', '[data-test-id="research-plan"]'],
       running: ['deep-research-immersive-panel .research-in-progress', '[data-test-id="research-in-progress"]'],

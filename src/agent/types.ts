@@ -55,6 +55,19 @@ export interface CompletionRequest {
   /** Reasoning for this request; overrides the configured mode. 'off' sends Qwen3's /no_think switch. */
   reasoning?: 'default' | 'off';
   /**
+   * Reasoning chosen by the profile policy for this phase (#174 PERF-03,
+   * src/agent/perf/reasoning.ts). Transport-neutral: the OpenAI-compatible
+   * transport maps think 'off' to Qwen3's /no_think switch and 'on' to the
+   * model default with `budgetChars` as its reasoning budget; the Ollama
+   * native transport (PERF-02) maps it to `think: false` / `think: true`.
+   * Used only when the provider's Reasoning setting is Auto; an explicit
+   * `reasoning` above, or a provider set to Off or Model default, wins.
+   * Never sent to a server as a field.
+   */
+  reasoningControl?: { think: 'off' | 'on'; budgetChars?: number };
+  /** Called once by the request policy with the reasoning it applied (diagnostics record the effective value). */
+  onReasoningApplied?: (applied: { think: 'off' | 'on'; budgetChars?: number }) => void;
+  /**
    * What the request is for (#144): planning (the instruction and the plan),
    * inference (a decision during a step) or answer (writing the result). The
    * configured provider maps it to time limits and a reasoning mode.
@@ -229,6 +242,13 @@ export type PlanStep =
       idempotent?: boolean;
       /** A read-only action carried out directly, without a model decision (deterministic fast path, #144). */
       direct?: BrowserAction;
+      /**
+       * A native route (#174 PERF-13): one rule-parsed action with a name target, resolved on the page when the step
+       * runs and dispatched through the same checks as a model-chosen action; an ambiguous target falls back to the model.
+       */
+      native?: import('./complexity').NativeRoute;
+      /** A deterministic interaction primitive compiled from the owner's instruction (Milestone 02). */
+      primitive?: import('./deterministic/primitives').Primitive;
     })
   | (StepBase & { kind: 'condition'; when: string; then: PlanStep[]; else?: PlanStep[] })
   | (StepBase & { kind: 'loop'; over: string; as: string; body: PlanStep[] })
@@ -361,6 +381,8 @@ export interface TaskMetrics {
   perf?: TaskPerfTotals;
   /** Which model served the task and why (#174). */
   routing?: RoutingDecision;
+  /** Deterministic primitives run (Milestone 02): kind, time from resolution to verified postcondition, outcome. */
+  primitives?: { kind: string; ms: number; ok: boolean }[];
 }
 
 /**
@@ -429,8 +451,16 @@ export interface ModelCallRecord {
   model?: string;
   /** ok; retry: a retry that answered; timeout: a limit fired; error: any other failure. */
   outcome?: 'ok' | 'retry' | 'timeout' | 'error';
-  /** Reasoning was requested off (Qwen3 /no_think) or left on. */
+  /**
+   * The reasoning the request was sent with: the effective value the request
+   * policy applied (profile, phase, escalation and provider setting; PERF-03),
+   * or the requested value when no policy ran. 'off' is Qwen3's /no_think.
+   */
   reasoning?: 'on' | 'off';
+  /** PERF-03: the reasoning budget in characters chosen with reasoning on (enforced on streamed Qwen3 answers). */
+  reasoningBudgetChars?: number;
+  /** PERF-03: a decision whose reasoning was turned on by escalation (failed or idle decisions in its step). */
+  reasoningEscalated?: true;
   source?: ServerCallMetrics['source'];
   estimated?: true;
   cachedTokens?: number;
@@ -468,6 +498,25 @@ export interface TaskRecord {
   /** Checkpoint: set before an action is dispatched, cleared after its result is recorded. */
   inFlight?: InFlightAction;
   pending?: PendingInput;
+  /** Questions about what to do next sent to the owner, per step (Live Test 04 clarification-loop detection). */
+  clarifications?: Record<string, number>;
+  /** Plan steps (by key) the browser carried out and verified without a model decision, with their report line (Live Test 04). */
+  deterministic?: Record<string, string>;
+  /** Clicks the deterministic click-and-verify engine made, by step key, with the baseline count of the expected control (Live Test 05). */
+  clicks?: Record<string, { name: string; role: 'button' | 'link'; times: number; clicked: number; before?: number }>;
+  /** State of the deterministic interaction primitives (Milestone 02): the last field typed into, the last selection, count baselines. */
+  interaction?: {
+    lastField?: { ref: string; label: string; value: string };
+    lastSelect?: { ref: string; label: string; option: string; value: string; verified: boolean };
+    /** Count of visible controls before the first page change, by "role:name". */
+    baselines?: Record<string, number>;
+    /** Actions the engine tried that failed, by step key: the model does not repeat them in that step. */
+    failed?: Record<string, string[]>;
+    /** Steps whose engine action the recovery supervisor settled (error code by step key): the engine does not retry them. */
+    handedOff?: Record<string, string>;
+    /** Live Test 08: elements the owner said to leave unchanged, with their state before the task. */
+    protected?: { ref: string; label: string; state: string; was: string }[];
+  };
   log: AgentLogEntry[];
   stats: TaskStats;
   createdAt: number;
@@ -498,7 +547,7 @@ export interface TaskRecord {
   /** Latency, token and retry figures (#144). */
   metrics?: TaskMetrics;
   /** Set when the plan was built without a model for a common read-only request (#144). */
-  fastPath?: { intent: import('./readOnly').FastPathIntent | 'page_read'; needsModel: boolean };
+  fastPath?: { intent: import('./readOnly').FastPathIntent | 'page_read' | 'interaction'; needsModel: boolean };
   /** Plans revised automatically after a step could not be completed (bounded, #144). */
   replans?: number;
   /** Set by code for a helper of a read-only coordinator: the task stays read-only whatever its interpretation (#144). */
@@ -605,6 +654,17 @@ export interface TaskDelegation {
 /** Compact per-decision context. Page-derived strings are untrusted. */
 export interface AgentContext {
   goal: string;
+  /**
+   * The owner's own words (Live Test 04): kept verbatim in every decision, so
+   * the objective survives a paraphrased goal, compression and interventions.
+   */
+  instruction?: string;
+  /** What the task may do: scope, destinations and approvals, in words (Live Test 04). */
+  authorization?: string[];
+  /** Verified outcomes so far (completed steps, verified actions, values read), kept outside the recent-history window. */
+  verified?: string[];
+  /** The owner's answers in this task, kept outside the recent-history window. */
+  ownerAnswers?: string[];
   constraints: string[];
   planOutline: string;
   currentStep: string;
@@ -613,6 +673,10 @@ export interface AgentContext {
   /** Most recent history entries for this task, oldest first. */
   history: string[];
   page?: Pick<PageSnapshot, 'url' | 'title' | 'elements' | 'headings' | 'truncated' | 'frames'>;
+  /** The page's document (PageSnapshot.documentId and generation): a PERF-08 delta is only sent within one document (#174). */
+  document?: { id: string; generation?: number };
+  /** Elements listed per decision, ranked by relevance to the step (PERF-07, #174); default 100 (Balanced). PERF-15's `maxElementsPerDecision` sets it. */
+  maxElements?: number;
   pageError?: string;
   /** Required outputs and whether each has been remembered. */
   outputs?: { key: string; done: boolean }[];

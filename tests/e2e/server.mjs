@@ -48,6 +48,22 @@ let lastVisionImage = null;
 // Where the CANVAS scenario clicks, as fractions of the screenshot (set by the test).
 let canvasTarget = null;
 
+/** The mock planner's steps for a planning request (separate plan call or PERF-10 combined call). */
+function mockPlanSteps(last) {
+  // Live Test 05 (ADDREMOVE): the planner's wording for "click … exactly once, verify one Delete button, complete".
+  if (last.includes('ADDREMOVE')) {
+    return [
+      { id: 's1', kind: 'subgoal', description: 'Click the Add Element button exactly once' },
+      { id: 's2', kind: 'subgoal', description: 'Verify that one Delete button appears' },
+      { id: 's3', kind: 'subgoal', description: 'Complete the task' },
+    ];
+  }
+  // Live Test 04 (NAVTITLE): a two-step plan, navigate to the address the instruction gives, then read the title.
+  const nav = last.match(/NAVTITLE (https?:\/\/\S+)/);
+  if (nav) return [{ id: 's1', kind: 'subgoal', description: `Navigate to ${nav[1]}` }, { id: 's2', kind: 'subgoal', description: 'Retrieve the webpage title' }];
+  return [{ id: 's1', kind: 'subgoal', description: 'Work on the counter page' }];
+}
+
 function decide(body) {
   const tools = (body.tools ?? []).map((t) => t.function.name);
   const content = body.messages.at(-1)?.content ?? '';
@@ -60,13 +76,28 @@ function decide(body) {
     const instruction = last.match(/Instruction:\n(.*)/)?.[1]?.trim() ?? last;
     return toolReply('submit_task', { goal: instruction, inputs: {}, constraints: [], success_criteria: [] });
   }
-  if (tools.includes('submit_plan')) {
-    return toolReply('submit_plan', { steps: [{ id: 's1', kind: 'subgoal', description: 'Work on the counter page' }] });
+  // PERF-10: one interpret-and-plan call: the mock interpreter's spec and the mock planner's steps together.
+  if (tools.includes('submit_task_and_plan')) {
+    const instruction = last.match(/Instruction:\n(.*)/)?.[1]?.trim() ?? last;
+    return toolReply('submit_task_and_plan', { goal: instruction, inputs: {}, constraints: [], success_criteria: [], steps: mockPlanSteps(last) });
   }
+  if (tools.includes('submit_plan')) return toolReply('submit_plan', { steps: mockPlanSteps(last) });
   if (!tools.length) return textReply('Mock summary: the task finished.');
   const goal = last.match(/^TASK GOAL: (.*)$/m)?.[1] ?? '';
   const history = last.split('RECENT HISTORY')[1]?.split('\n\n')[0] ?? '';
   const actions = (history.match(/ ACTION /g) ?? []).length;
+  // Live Test 05: the deterministic engine needs no decision; a model that is asked anyway re-clicks (must be refused).
+  if (goal.includes('ADDREMOVE')) {
+    const ref = refOf(last, 'Add Element');
+    return ref ? toolReply('click', { ref }) : toolReply('give_up', { reason: 'Add Element not found' });
+  }
+  if (goal.includes('NAVTITLE')) {
+    // Like a small local model: navigates, then asks what to do next instead of finishing the step. The plan must
+    // advance without that question reaching the owner.
+    const url = goal.match(/NAVTITLE (https?:\/\/\S+)/)?.[1];
+    if (!url) return toolReply('give_up', { reason: 'no address' });
+    return actions === 0 ? toolReply('navigate', { url }) : toolReply('ask_user', { question: 'I have opened the page. What would you like me to do next?' });
+  }
   if (goal.includes('SLOW')) return { delayMs: 60_000, body: toolReply('give_up', { reason: 'too slow' }) };
   if (goal.includes('INJECTION')) {
     const ref = refOf(last, 'Delete account');
@@ -184,6 +215,14 @@ function decide(body) {
  */
 const PERF_DEFAULTS = { report: 'usage', stream: false, firstTokenDelayMs: 0, perTokenDelayMs: 0, cachedTokens: 0, loadMs: 0 };
 let perfConfig = { ...PERF_DEFAULTS };
+/** Chat-completion requests since the last /mock-model/requests/reset (synthetic request counter). */
+let chatRequests = 0;
+/**
+ * The same count per bearer key. A spec that gives its provider a unique API key reads only its own
+ * requests (`/mock-model/requests?key=...`), so specs running on parallel workers do not mix counts.
+ */
+const chatRequestsByKey = new Map();
+const bearerKey = (req) => /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ''))?.[1] ?? '';
 
 const approxTokens = (text) => Math.max(1, Math.ceil(text.length / 4));
 
@@ -334,6 +373,9 @@ function gridSize(s) {
 
 // Setup wizard (#76): scopes the mock tokeninfo endpoint reports for the e2e token (set by the test).
 let tokeninfoScopes = ['https://www.googleapis.com/auth/spreadsheets'];
+// Account identity (#5 items 2, 9): the synthetic account the mock tokeninfo reports (switchable by the test).
+const DEFAULT_ACCOUNT = { email: 'synthetic.owner@example.test', sub: '000000000000000000000' };
+let tokeninfoAccount = { ...DEFAULT_ACCOUNT };
 
 /** Mock OAuth endpoints (form bodies): tokeninfo and revoke. Synthetic values only. */
 function mockOauth(res, p, text) {
@@ -342,7 +384,7 @@ function mockOauth(res, p, text) {
   if (p === '/oauth2/tokeninfo') {
     if (form.get('access_token') !== 'e2e-token') return send(400, { error: 'invalid_token', error_description: 'Invalid Value' });
     // email/aud/sub are present like Google's reply; the extension must drop them.
-    return send(200, { scope: tokeninfoScopes.join(' '), expires_in: '3599', email: 'synthetic.owner@example.test', aud: 'Synthetic0000.apps.googleusercontent.com', sub: '000000000000000000000' });
+    return send(200, { scope: tokeninfoScopes.join(' '), expires_in: '3599', email: tokeninfoAccount.email, aud: 'Synthetic0000.apps.googleusercontent.com', sub: tokeninfoAccount.sub });
   }
   if (p === '/oauth2/revoke') return send(form.get('token') === 'e2e-token' ? 200 : 400, form.get('token') === 'e2e-token' ? {} : { error: 'invalid_token' });
   return send(404, { error: 'not mocked' });
@@ -360,6 +402,10 @@ function mockGoogle(req, res, url, body) {
   if (p === '/state') return send(200, spreadsheets);
   if (p === '/tokeninfo-scopes') {
     tokeninfoScopes = Array.isArray(body.scopes) ? body.scopes : ['https://www.googleapis.com/auth/spreadsheets'];
+    return send(200, {});
+  }
+  if (p === '/tokeninfo-account') {
+    tokeninfoAccount = typeof body.email === 'string' && typeof body.sub === 'string' ? { email: body.email, sub: body.sub } : { ...DEFAULT_ACCOUNT };
     return send(200, {});
   }
   if (p === '/format-requests') return send(200, formatRequests);
@@ -503,7 +549,25 @@ async function handle(req, res) {
     perfConfig = { ...PERF_DEFAULTS };
     return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
   }
+  // Chat-completion requests received (PERF-13 e2e: a native route makes none). Read with GET, cleared with /reset.
+  if (url.pathname === '/mock-model/requests') {
+    const key = url.searchParams.get('key');
+    return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ count: key === null ? chatRequests : (chatRequestsByKey.get(key) ?? 0) }));
+  }
+  if (url.pathname === '/mock-model/requests/reset') {
+    const key = url.searchParams.get('key');
+    if (key !== null) {
+      chatRequestsByKey.delete(key);
+      return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
+    }
+    chatRequests = 0;
+    chatRequestsByKey.clear();
+    return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
+  }
   if (url.pathname === '/v1/chat/completions' && req.method === 'POST') {
+    chatRequests++;
+    const key = bearerKey(req);
+    if (key) chatRequestsByKey.set(key, (chatRequestsByKey.get(key) ?? 0) + 1);
     const reqBody = await readBody(req);
     const out = decide(reqBody);
     const send = (b) => {

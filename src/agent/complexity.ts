@@ -81,8 +81,17 @@ export interface ComplexityModel {
  */
 export type RoutingRationale = Pick<ComplexityDecision, 'complexity' | 'taskClass' | 'source' | 'rationale'> & { routeKind?: NativeRoute['kind'] };
 
+/**
+ * What became of a native route (PERF-13): planned without the model, executed and verified, or the model path used
+ * instead. The rationale is a fixed sentence (nativeRoute.ts NATIVE_RATIONALES), never content.
+ */
+export interface NativeRouteOutcome {
+  outcome: 'planned' | 'executed' | 'fallback';
+  rationale: string;
+}
+
 /** What is recorded on the task (`TaskRecord.complexity`): data only, no route arguments (they can quote the user). */
-export type TaskComplexity = RoutingRationale & { readOnly: boolean; steps?: 1 };
+export type TaskComplexity = RoutingRationale & { readOnly: boolean; steps?: 1; native?: NativeRouteOutcome };
 
 /* ------------------------------------------------------------------ */
 /* Rules                                                               */
@@ -120,6 +129,13 @@ const FILL = /^fill\s+(?:in\s+)?(?:the\s+)?(.+?)\s+with\s+(["“'])(.+?)["”']$
 const NAVIGATE = /^(?:open|go\s+to|navigate\s+to|visit|load|ouvr(?:e|ez|ir)|abre|öffne)\s+(https?:\/\/[^\s"'<>]+?)[.,!]?$/i;
 const SCROLL =
   /^(?:scroll|défile[rz]?|despl[aá]zate|scrolle)\s+(?:the\s+page\s+)?(up|down|to\s+the\s+top|to\s+the\s+bottom|vers\s+le\s+(?:haut|bas)|hacia\s+(?:arriba|abajo)|nach\s+(?:oben|unten))(?:\s+of\s+(?:the|this)\s+page)?$/i;
+/**
+ * A search for quoted text on the current page (PERF-13, spec §4 find_text): "find "X" on this page", "is "X" on this
+ * page?", "does this page contain "X"?". Quoted text only: the match is done in code on one read, never guessed.
+ */
+const FIND_TEXT =
+  /^(?:(?:find|locate)\s+(?:the\s+(?:text|words?|phrase)\s+)?(["“])(.+?)["”]|(?:is|are)\s+(?:the\s+(?:text|words?|phrase)\s+)?(["“])(.+?)["”]\s*(?:(?:on|in)\s+(?:this|the(?:\s+current)?)\s+page|here|anywhere)?|does\s+(?:this|the(?:\s+current)?)\s+page\s+(?:contain|mention|say|include|show)\s+(["“])(.+?)["”])\s*\??$/i;
+
 /** One-control forms with no native route yet: still a single step. */
 const OTHER_SIMPLE =
   /^(?:(?:check|uncheck|toggle|select|choose)\s+(?:the\s+)?.+|open\s+(?:the\s+)?[\w' -]+?\s+(?:page|menu|tab|dialog|section|panel|settings)|go\s+back|reload(?:\s+the\s+page)?|refresh(?:\s+the\s+page)?|close\s+(?:the\s+|this\s+)?(?:dialog|popup|pop-up|banner|modal|menu))$/i;
@@ -186,6 +202,16 @@ function simpleForm(text: string): { route?: NativeRoute } | undefined {
   return undefined;
 }
 
+/** The quoted text of a find_text request on a page-read scope (no tab list, no other part named), or undefined. */
+function findTextForm(scope: TaskScope, instruction: string): string | undefined {
+  if (scope.parts?.some((p) => p !== 'text')) return undefined;
+  const raw = (instruction ?? '').trim();
+  if (!raw || INJECTION.test(raw)) return undefined;
+  const m = FIND_TEXT.exec(core(withoutProhibitions(raw).replace(/\s+/g, ' ')));
+  const text = m && (m[2] ?? m[4] ?? m[6])?.trim();
+  return text && text.length <= 200 ? text : undefined;
+}
+
 const RATIONALE = {
   formatRead: 'Page read of named parts: formatted in code from one read, no model call (#168).',
   answerRead: 'Question or summary about the current page: one read, then one model answer with no tools (#168).',
@@ -198,6 +224,7 @@ const RATIONALE = {
   goal: 'An outcome that needs several steps (an order, a booking, a sign-up): a multi-step workflow.',
   readElsewhere: 'Reads, but not only the current page: may need navigation, planned by the model.',
   readCoordinator: 'Read-only, run by a model-driven coordinator or helper.',
+  findText: 'Search for a quoted text on the current page: one read, matched in code, no model call (spec §4, PERF-13).',
   simpleRoute: 'A single imperative on one named control or URL, with no condition, loop or sequence: one step, native route available (spec §4).',
   simple: 'A single imperative on one named control, with no condition, loop or sequence: one step.',
   severalActions: 'Several actions are asked for: a multi-step workflow.',
@@ -216,6 +243,8 @@ export function classifyByRules(scope: TaskScope, instruction: string): Complexi
   const readScope = isReadScope(scope);
   // 1. A page read (decided by decideScope, #168) is deterministic: formatted in code, or one model answer.
   if (scope.mode === 'page_read') {
+    const find = findTextForm(scope, instruction);
+    if (find) return { complexity: 'deterministic', taskClass: 'deterministic_read', rationale: RATIONALE.findText, source: 'rules', route: { kind: 'find_text', text: find }, readOnly: true };
     const format = scope.answer === 'format';
     return {
       complexity: 'deterministic',
@@ -317,5 +346,6 @@ export function taskComplexity(d: ComplexityDecision): TaskComplexity {
 
 /** One line for diagnostics (PERF-01's routing rationale): class, source and the fixed rationale. */
 export function routingRationaleText(r: RoutingRationale): string {
-  return `${r.taskClass.replace(/_/g, ' ')} (${r.complexity}, by ${r.source === 'rules' ? 'rules' : 'classifier model'}${r.routeKind ? `, route ${r.routeKind}` : ''}): ${r.rationale}`;
+  const native = (r as { native?: NativeRouteOutcome }).native;
+  return `${r.taskClass.replace(/_/g, ' ')} (${r.complexity}, by ${r.source === 'rules' ? 'rules' : 'classifier model'}${r.routeKind ? `, route ${r.routeKind}` : ''}): ${r.rationale}${native ? ` ${native.rationale}` : ''}`;
 }

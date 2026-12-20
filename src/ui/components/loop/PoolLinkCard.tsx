@@ -7,6 +7,7 @@ import type { RegistryProject } from '../../../research/orchestration/registry';
 import type { UiRequest } from '../../../shared/types/messages';
 import { request } from '../../api/client';
 import { Badge, Button, Card, Select } from '../primitives';
+import { DeliveryHoldNotice } from './DeliveryHoldNotice';
 import { errText } from '../research/labels';
 
 export interface PoolChoice {
@@ -72,10 +73,12 @@ export interface PoolLinkViewProps {
   onSelect: (id: string) => void;
   onLink: () => void;
   onUnlink: () => void;
+  /** M03: re-runs the read-only Drive check for deliveries held for the owner. */
+  onRecheck?: () => void;
 }
 
 /** Pure view: link state, pool choice, and the current wave per researcher. Never shows conversation URLs. */
-export function PoolLinkView({ project: p, choices, round, current, locked, researchers: status, selected, busy, onSelect, onLink, onUnlink }: PoolLinkViewProps) {
+export function PoolLinkView({ project: p, choices, round, current, locked, researchers: status, selected, busy, onSelect, onLink, onUnlink, onRecheck }: PoolLinkViewProps) {
   const linked = p.orchestration ? choices.find((c) => c.pool.id === p.orchestration!.registryProjectId)?.pool : undefined;
   if (p.orchestration) {
     const gate = round?.wave?.gate;
@@ -182,6 +185,11 @@ export function PoolLinkView({ project: p, choices, round, current, locked, rese
             </tbody>
           </table>
         )}
+        {current
+          .filter((a) => a.v2 && (a.deliveryHold || a.reconciled))
+          .map((a) => (
+            <DeliveryHoldNotice key={a.id} a={a} busy={busy} {...(onRecheck && { onRecheck })} />
+          ))}
         <div className="row wrap" style={{ marginTop: 8 }}>
           <Button size="sm" variant="ghost" disabled={busy || !!locked} title={locked} onClick={onUnlink}>
             Unlink pool
@@ -273,6 +281,7 @@ export function PoolLinkCard(props: { project: LoopProject; round?: LoopRound; c
           if (pool) void act({ type: 'loopLinkRegistry', id: p.id, registryProjectId: pool.id }, `Link this loop to the researcher pool "${pool.name}"? From the next "Next", waves go to the pool's researchers under the v2 protocol.`);
         }}
         onUnlink={() => void act({ type: 'loopLinkRegistry', id: p.id, registryProjectId: null }, 'Unlink the researcher pool? The loop goes back to its two configured agents.')}
+        onRecheck={() => void act({ type: 'loopVerifyDrive', id: p.id })}
       />
     </Card>
   );

@@ -9,7 +9,11 @@ import {
   ALERT_HINT_RE,
   CHALLENGE_TEXT_RE,
   CHALLENGE_TITLE_RE,
+  CHAT_SIGNAL_BOUNDS as BOUNDS,
+  CONFIRM_OPTION_RE,
+  findConfirmationRequest,
   findContextExhaustion,
+  findInterruption,
   LIMIT_HINT_RE,
   LOGIN_NAME_RE,
   MAX_INSPECTED_REPLY_CHARS,
@@ -225,7 +229,7 @@ export class ChatPage {
     const assistants = this.all(p.assistantMessages);
     const userTexts = users.map((u) => (u as HTMLElement).innerText ?? u.textContent ?? '');
     const lastAssistant = assistants.at(-1);
-    const lastText = lastAssistant ? ((lastAssistant as HTMLElement).innerText ?? lastAssistant.textContent ?? '').trim() : '';
+    const lastText = lastAssistant ? this.replyText(p, lastAssistant) : '';
     const markers = [...new Set(userTexts.flatMap((t) => t.match(MARKER_RE) ?? []))];
     const out: ChatInspection = {
       url: this.doc.location?.href ?? '',
@@ -244,7 +248,117 @@ export class ChatPage {
     if (b) out.blocker = b;
     const research = this.research(p);
     if (research) out.research = research;
+    this.pageLabels(p, out);
+    // A user message after the last reply means the latest response is not there yet: nothing older is reported.
+    const latest = lastAssistant && !users.some((u) => lastAssistant.compareDocumentPosition(u) & Node.DOCUMENT_POSITION_FOLLOWING) ? lastAssistant : undefined;
+    if (latest) this.latestSignals(p, latest, assistants, lastText, out);
     return out;
+  }
+
+  /**
+   * The reply text of a response: the profile's reply body inside it when
+   * one matches (no icon ligatures or action-button labels), otherwise the
+   * whole response element.
+   */
+  private replyText(p: ChatProfile, el: Element): string {
+    const textOf = (e: Element) => ((e as HTMLElement).innerText ?? e.textContent ?? '').trim();
+    for (const s of p.responseBody ?? []) {
+      let parts: Element[];
+      try {
+        parts = el.matches(s) ? [el] : Array.from(el.querySelectorAll(s));
+      } catch {
+        continue;
+      }
+      parts = parts.filter((e) => !parts.some((o) => o !== e && o.contains(e)));
+      if (parts.length) return parts.map(textOf).filter(Boolean).join('\n\n');
+    }
+    return textOf(el);
+  }
+
+  /** Conversation title, model and mode labels, as shown (bounded). */
+  private pageLabels(p: ChatProfile, out: ChatInspection): void {
+    const label = (sels: string[] | undefined, max: number) => {
+      const el = sels && this.first(sels);
+      if (!el) return undefined;
+      const t = collapse(el.textContent) || accessibleName(el);
+      return t ? t.slice(0, max) : undefined;
+    };
+    const title = label(p.conversationTitle, BOUNDS.titleChars);
+    if (title) out.conversationTitle = title;
+    const model = label(p.model, BOUNDS.labelChars);
+    if (model) out.modelLabel = model;
+    const mode = label(p.mode, BOUNDS.labelChars);
+    if (mode) out.modeLabel = mode;
+  }
+
+  /**
+   * Suggestions, links, sources, a confirmation request and an interruption
+   * notice of the LATEST response only (Milestone 03). An element counts when
+   * it is inside the latest response, inside its exchange wrapper (the
+   * profile's `turn`, when that wrapper holds no other response), or after
+   * it in the page; anything before it belongs to an earlier reply and is
+   * never read. Everything is bounded, links are https only.
+   */
+  private latestSignals(p: ChatProfile, last: Element, assistants: Element[], lastText: string, out: ChatInspection): void {
+    let scope: Element = last;
+    for (const s of p.turn ?? []) {
+      try {
+        const t = last.closest(s);
+        if (t && !assistants.some((a) => a !== last && t.contains(a))) {
+          scope = t;
+          break;
+        }
+      } catch {
+        /* invalid selector on this engine */
+      }
+    }
+    const attached = (el: Element) => scope.contains(el) || !!(last.compareDocumentPosition(el) & Node.DOCUMENT_POSITION_FOLLOWING);
+    // Every selector of the list counts (a chip list mixes buttons and role="button"), in page order, outermost only.
+    const found = (sels: string[] | undefined, ok: (el: Element) => boolean) => {
+      const hits = new Set<Element>();
+      for (const s of sels ?? []) {
+        try {
+          for (const e of Array.from(this.doc.querySelectorAll(s))) if (isVisible(e) && ok(e)) hits.add(e);
+        } catch {
+          /* invalid selector on this engine */
+        }
+      }
+      const els = [...hits].sort((a, b) => (a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1));
+      return els.filter((e) => !els.some((o) => o !== e && o.contains(e)));
+    };
+
+    const suggestions = [...new Set(found(p.suggestions, attached).map((e) => (collapse(e.textContent) || accessibleName(e)).slice(0, BOUNDS.suggestionChars)).filter(Boolean))].slice(0, BOUNDS.suggestions);
+    if (suggestions.length) out.suggestions = suggestions;
+
+    const links = httpsLinks(Array.from(last.querySelectorAll('a[href]')), (a) => collapse(a.textContent) || accessibleName(a), BOUNDS.linkTextChars).map(({ href, label }) => ({ href, text: label }));
+    if (links.length) out.links = links;
+    const sourceEls = found(p.sources, attached).map((e) => (e.matches('a[href]') ? e : e.querySelector('a[href]'))).filter((e): e is Element => !!e);
+    const sources = httpsLinks(sourceEls, (a) => collapse(a.getAttribute('title')) || accessibleName(a) || collapse(a.textContent), BOUNDS.linkTextChars).map(({ href, label }) => ({ href, title: label }));
+    if (sources.length) out.sources = sources;
+
+    const stopped = found(p.interrupted, attached)[0];
+    const interrupted = stopped ? collapse(stopped.textContent).slice(0, BOUNDS.noticeChars) || 'The response was stopped.' : findInterruption(lastText);
+    if (interrupted) out.interrupted = interrupted;
+
+    const inDialog = (el: Element) => !!el.closest('[role="dialog"], [role="alertdialog"], dialog[open]');
+    for (const box of found(p.confirmation?.container, (e) => attached(e) || inDialog(e))) {
+      const buttons = (p.confirmation?.buttons ?? ['button', '[role="button"]']).flatMap((s) => {
+        try {
+          return Array.from(box.querySelectorAll(s));
+        } catch {
+          return [];
+        }
+      });
+      const options = [...new Set(buttons.filter((b) => isVisible(b)).map((b) => accessibleName(b).slice(0, BOUNDS.optionChars)).filter((n) => CONFIRM_OPTION_RE.test(n)))].slice(0, BOUNDS.confirmationOptions);
+      if (!options.length) continue;
+      out.confirmation = { text: collapse(box.textContent).slice(0, BOUNDS.confirmationChars), options };
+      return;
+    }
+    // Text-level: only a finished reply whose last paragraph asks for a yes/no decision.
+    if (!out.generating && !interrupted) {
+      const asked = findConfirmationRequest(lastText);
+      if (asked) out.confirmation = asked;
+    }
   }
 
   /** Puts the whole text in the composer and reads it back. Nothing is sent. */
@@ -308,4 +422,24 @@ export class ChatPage {
       await sleep(100);
     }
   }
+}
+
+/** `https:` links only (never javascript:, data: or http:), deduplicated by address and bounded. */
+function httpsLinks(els: Element[], labelOf: (a: Element) => string, maxLabel: number): { href: string; label: string }[] {
+  const out: { href: string; label: string }[] = [];
+  const seen = new Set<string>();
+  for (const a of els) {
+    if (out.length >= BOUNDS.links) break;
+    const raw = (a as HTMLAnchorElement).href || a.getAttribute('href') || '';
+    let u: URL;
+    try {
+      u = new URL(raw, a.ownerDocument.location?.href || undefined);
+    } catch {
+      continue;
+    }
+    if (u.protocol !== 'https:' || u.href.length > BOUNDS.hrefChars || seen.has(u.href)) continue;
+    seen.add(u.href);
+    out.push({ href: u.href, label: labelOf(a).slice(0, maxLabel) });
+  }
+  return out;
 }

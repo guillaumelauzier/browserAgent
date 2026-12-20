@@ -117,6 +117,46 @@ wait, the assignment becomes "timed out". You can then:
 * check Drive again;
 * confirm the document yourself (recorded as *confirmed by you*, not as verified by the API).
 
+### Drive rate limits and production read ports (items 21, 33)
+
+Google answers a Drive rate limit either with HTTP 429 or with HTTP 403 and
+the reason `rateLimitExceeded` / `userRateLimitExceeded` (in
+`error.errors[0].reason`, or `error.status: RATE_LIMIT_EXCEEDED`).
+`DriveClient` reads that machine reason only, never Google's free text:
+
+* A **read** answered with a 429 or a 403 rate limit is retried with the
+  existing bounded backoff: at most 2 retries, waiting `Retry-After` when
+  given (capped at 30 s), otherwise 0.5 s then 1 s.
+* A **write** (folder creation, upload) is never retried, rate limit or not:
+  a lost reply may hide a created file.
+* A rate limit still failing after the retries is a retryable
+  `DATA_SOURCE_ERROR` with `details.kind: 'rate_limit'`, the reason and
+  `httpStatus: 403` (no `status: 403`, so it is never read as "no access").
+  Any other 403 stays a non-retryable refusal (`status: 403`,
+  `kind: 'permission_denied'`).
+
+`src/research/verification/drivePorts.ts` adapts `DriveClient` and
+`SheetsClient` to the read-only `DriveReadPort` and `SheetsReadPort` of the
+delivery and register gates (`createDriveReadPort`, `createSheetsReadPort`,
+with an optional `getSheetMetadata`: worksheet titles and row counts, no
+values). `toInaccessibleReason` maps an error to the gate's reason: `auth`
+(401, expired or revoked sign-in), `denied` (any 403 that is not a rate
+limit), `not_found` (404, trashed) and `error` (everything else, including an
+exhausted rate limit: try again later). Tested against a fake Google HTTP
+endpoint only; not live-certified.
+
+### M03 delivery checks (free-text references, blockers, duplicates, packages, misplaced files)
+
+Status: **fixture-certified, live NOT executed** (`tests/integration/research-loop-delivery-m03.test.ts`, `tests/unit/delivery-*.test.ts`).
+
+* **Free-text references** (`orchestration/deliveryReferences.ts`). Without a JSON receipt, Google Docs, Sheets, Slides and Drive file or folder URLs in the latest reply (and the latest response's anchors, `ChatInspection.links`, kept on the turn as `replyLinks`) are read with strict patterns. Only `https` on `docs.google.com` and `drive.google.com` and the known path shapes count. A bare ID counts only when labelled ("File ID: …"). The first Doc (else other file) becomes a `free_text` pointer report. It is a pointer only: `verifyDelivery` still decides.
+* **Reported blockers** (`orchestration/deliveryBlockers.ts`). EN/FR/DE/ES phrases ("I couldn't create the document", "je n'ai pas accès à votre Drive", "die Datei konnte nicht gespeichert werden", "la exportación falló", plus the existing `NO_DRIVE_RE`), in a reply with no receipt and no link, hold the assignment (`deliveryHold.kind = 'blocker'`) for the owner. Nothing is retried.
+* **Duplicates** (`orchestration/deliveryHolds.ts` `findDuplicateDocuments`). After the main document verifies, another fresh file of the same type in the folder that has the expected name (or the verified file's name), or a linked document already proving another assignment, is a `duplicate` hold. Several files named with the assignment ID and no pointer were already `ambiguous` in `verifyDelivery`; they now also carry a `duplicate` hold.
+* **Package completeness** (`checkPackage`). Optional, backward-compatible envelope fields per assignment: `required_deliverables: [{kind:'doc'|'sheet', name_contains, min_rows?, role?:'evidence_log'}]` and the shorthand `evidence_log: true | {name_contains?, min_rows?}` (at most 5 parts). Each part must be exactly one fresh file (not an unchanged baseline file, not claimed elsewhere in the project) in the folder, either linked or named with the assignment ID. It must name the assignment ID in its name or content. Sheet rows are read with the existing read-only `SheetsReadPort.getValues(id, 'A1:Z')` (non-empty rows minus a header). A missing evidence log, too few rows, or a missing part is an `incomplete` hold. Verified parts are stored on `v2.package`. Researcher prompts list declared parts; prompts without them are unchanged.
+* **Misplaced files** (`misplacedFile`, `misplacedHold`). A rejected pointer whose file exists outside the authorized folder (any loop), or a linked package part outside it, becomes a `misplaced` hold. The hold records the file name, the current parent folder name, the expected folder name and when it was found, with the IDs kept locally. Owner text uses names only: "Move file '<name>' into folder '<expected>' in Google Drive, then click Recheck Drive". The file is never accepted in place and never moved (Drive stays read-only; there is no relocate). **Recheck Drive** (`verifyNow`) re-arms held assignments (not blockers). A pass clears the hold and records `reconciled: { by: 'owner', … }`.
+* **No advancement**: a held assignment is `manual_intervention`, which never resolves the wave barrier. So "Next" is not sent, and `requestNext` is refused, while any blocker, duplicate, incomplete package or misplaced file is open. The register gate still runs afterwards and can still hold the wave.
+* Unchanged: `verifyDelivery`, `recheckReceipt`, `evaluateWaveDeliveries` and `runRegisterGate` signatures; `wrong_folder` remains the reject/gap reason; `REGISTER_COLUMNS`; OAuth scopes. Duplicate and package checks run for researcher-pool (v2) assignments. Pointers, blockers and misplaced-file holds also apply to unlinked loops.
+
 ### Capabilities and remediation (#41, `capabilities.ts`)
 
 Each conversation keeps four capabilities. Each one is *unknown*,
