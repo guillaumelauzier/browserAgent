@@ -451,6 +451,8 @@ Only after stage A passed.
 | B6 (optional) | A usage limit, a sign-in page or a Gemini deep-research plan, if one appears naturally. Never provoke one against the provider's terms. | The loop holds that conversation only and tells you; it never bypasses or switches accounts. |
 | B7 (optional) | A second project at the same time, with its own conversations, folder and register. | No conversation used by both projects. Each project's receipts and register rows are its own. |
 
+After stage B, continue with more than one project in the [multi-project live certification checklist](LIVE-CERTIFICATION-CHECKLIST.md): tabs only, then 3 and 5 target projects, and fault drills.
+
 ### Stage C: delivery holds (M03, owner-supervised; NOT executed yet)
 
 Use a throwaway Drive folder and synthetic topics. Record pass or fail for each, with no links or IDs in the report.

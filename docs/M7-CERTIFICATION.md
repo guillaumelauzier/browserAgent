@@ -110,7 +110,7 @@ The real `ResearchLoopEngine` with a linked pool (`tests/integration/research-lo
 
 ## Live certification runbook (owner-authorized only)
 
-NOT EXECUTED. The detailed, step-by-step pilot (stages 1 + 1 + 1 and 1 + 4 + 4, stop conditions, sanitized evidence) is in the [owner guide](RESEARCH-OWNER-GUIDE.md#part-2-authorized-live-pilot). Summary: before running it, the owner must approve all of the following, and the results must be recorded in issue #42:
+NOT EXECUTED. For more than one project (1, 3 and 5 target projects, tabs-only first, fault drills), use the [multi-project live certification checklist](LIVE-CERTIFICATION-CHECKLIST.md). The detailed, step-by-step pilot (stages 1 + 1 + 1 and 1 + 4 + 4, stop conditions, sanitized evidence) is in the [owner guide](RESEARCH-OWNER-GUIDE.md#part-2-authorized-live-pilot). Summary: before running it, the owner must approve all of the following, and the results must be recorded in issue #42:
 
 - dedicated test conversations (1 coordinator, ≥4 Perplexity, ≥4 Gemini) on the owner's own accounts;
 - a test Drive folder and a test register spreadsheet;
