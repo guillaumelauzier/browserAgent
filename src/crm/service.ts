@@ -3,6 +3,7 @@
  * segmentation and Sheets sync over the local store. Used by the background
  * routes; the side panel only renders what this returns.
  */
+import { accountBindingStatus, type AccountBindingStatus } from '../integrations/google-sheets/googleAccount';
 import { toCsv } from '../integrations/table/csv';
 import type { AuditEntry } from '../shared/types/messages';
 import { AgentError } from '../shared/types/results';
@@ -36,6 +37,13 @@ export interface CrmServiceDeps {
   sheetsEndpoint?: string;
   /** Extra hosts accepted as the Sheets API (the local e2e mock only). */
   extraApiHosts?: readonly string[];
+  /**
+   * The opaque ID of the connected Google account (#5 item 9), undefined when
+   * unknown. `signIn`: a silent (never interactive) sign-in may be tried
+   * first, so the account is checked before any request is sent. Without
+   * this dependency the account is always unknown and nothing is gated.
+   */
+  account?: (signIn: boolean) => Promise<string | undefined>;
 }
 
 export interface CrmView {
@@ -44,6 +52,12 @@ export interface CrmView {
   counts: Record<ReviewStatus, number>;
   captures: ContactCapture[];
   jobs: SyncJob[];
+  /**
+   * How the CRM configuration relates to the connected Google account (no
+   * e-mail, no ID). `mismatch` and `unbound`: CRM sync is paused until the
+   * owner confirms with `crmBindAccount`.
+   */
+  account?: { status: AccountBindingStatus };
 }
 
 export type ReviewAction = ReviewOutcome | 'skip' | 'reopen';
@@ -60,6 +74,16 @@ const MAX_IMPORT_ROWS = 5_000;
 
 /** Sync runs in progress in this worker (their engine saves the job between batches). */
 const activeRuns = new Set<string>();
+
+/** Binding states in which no CRM request may reach Google. */
+const HELD: ReadonlySet<AccountBindingStatus> = new Set(['mismatch', 'unbound']);
+
+/** The fixed, e-mail-free refusal for a held account binding. */
+export function accountHoldError(status: AccountBindingStatus): AgentError {
+  return status === 'mismatch'
+    ? new AgentError('INVALID_STATE', 'CRM sync is paused: the connected Google account is not the one this CRM is set up for. Reconnect the original account, or confirm in the CRM tab to use the connected account.', false, { kind: 'account_mismatch' })
+    : new AgentError('INVALID_STATE', 'CRM sync is paused until you confirm the connected Google account for this CRM (CRM tab).', false, { kind: 'account_unconfirmed' });
+}
 
 const sameSheet = (a: CrmSheetRef | undefined, b: CrmSheetRef) => !!a && a.spreadsheetId === b.spreadsheetId && a.sheetId === b.sheetId;
 
@@ -135,6 +159,77 @@ export class CrmService {
     this.guardNetwork();
   }
 
+  /** The binding of `config` to the connected account. `signIn`: see `CrmServiceDeps.account`. */
+  private async binding(config: CrmConfig, signIn: boolean): Promise<{ status: AccountBindingStatus; current?: string }> {
+    const current = this.d.account ? await this.d.account(signIn).catch(() => undefined) : undefined;
+    return { status: accountBindingStatus(config.accountId, current, !!config.sheet), ...(current && { current }) };
+  }
+
+  /**
+   * Account isolation (#5 item 9): refuses any CRM request to Google while
+   * another Google account is connected than the one the CRM is bound to, or
+   * while a configuration saved before binding existed is not yet confirmed.
+   * An unknown account (identity access not granted) is not held.
+   */
+  async assertAccountAllowed(): Promise<void> {
+    const { status } = await this.binding((await this.d.store.load()).config, true);
+    if (HELD.has(status)) throw accountHoldError(status);
+  }
+
+  /**
+   * The transport, checked again before every call: a token renewed during a
+   * long sync could belong to another account. A held binding stops the
+   * sync before the next request is sent.
+   */
+  private guarded(t: CrmSheetsTransport): CrmSheetsTransport {
+    const check = () => this.assertAccountAllowed();
+    return {
+      sheetId: t.sheetId,
+      readRows: async (from, to, last) => (await check(), t.readRows(from, to, last)),
+      writeValues: async (cells) => (await check(), t.writeValues(cells)),
+      format: async (requests) => (await check(), t.format(requests)),
+      ...(t.ensureRows && { ensureRows: async (lastRow: number) => (await check(), t.ensureRows!(lastRow)) }),
+    };
+  }
+
+  /**
+   * Called after Google is connected (or reconnected). When the connected
+   * account is not the CRM's, a running sync is asked to pause before its
+   * next batch (the guarded transport refuses the batch anyway). Returns the
+   * binding status; never sends anything to Google.
+   */
+  async checkAccount(): Promise<AccountBindingStatus> {
+    const s = await this.d.store.load();
+    const { status } = await this.binding(s.config, false);
+    if (HELD.has(status) && s.config.sheet) {
+      const engine = this.engine(s, this.guarded(this.d.transport(s.config.sheet)));
+      for (const job of s.jobs.filter((j) => j.status === 'running' || j.status === 'ready')) await engine.pause(job.id).catch(() => undefined);
+    }
+    return status;
+  }
+
+  /**
+   * The owner confirms that the connected Google account may use this CRM
+   * configuration (#5 item 9): a legacy configuration is bound, or the
+   * binding moves to the connected account. On a move, sync jobs prepared
+   * under the other account are discarded (approvals are not carried over);
+   * refused while a write of the other account is unconfirmed.
+   */
+  async bindAccount(): Promise<CrmView> {
+    this.assertNoActiveRun('change the Google account');
+    const s = await this.d.store.load();
+    const { status, current } = await this.binding(s.config, true);
+    if (!current) throw new AgentError('INVALID_STATE', 'The connected Google account is not known. Connect Google and allow the e-mail address on the consent screen, then try again.', false, { kind: 'account_unknown' });
+    if (status === 'mismatch' && s.jobs.some(hasOpenIntent)) {
+      throw new AgentError('INVALID_STATE', 'A write made with the other Google account is unconfirmed. Reconnect that account and check the sheet (reconcile) first, or delete all CRM data.', false, { kind: 'account_mismatch' });
+    }
+    await this.d.store.update((st) => {
+      if (status === 'mismatch') st.jobs = [];
+      st.config.accountId = current;
+    });
+    return this.view();
+  }
+
   /**
    * Loads state and applies retention. Skipped while a sync runs: its engine
    * saves the job between batches and would put purged values back.
@@ -170,6 +265,7 @@ export class CrmService {
 
   async view(): Promise<CrmView> {
     const s = await this.state();
+    const account = this.d.account ? (await this.binding(s.config, false)).status : undefined;
     const has = new Set(s.captures.map((c) => c.contactId));
     const { sheet, ...rest } = s.config;
     return {
@@ -179,6 +275,7 @@ export class CrmService {
       counts: queueCounts(s.queue),
       captures: s.captures,
       jobs: s.jobs,
+      ...(account && { account: { status: account } }),
     };
   }
 
@@ -192,7 +289,15 @@ export class CrmService {
       if (problems.length) throw new AgentError('INVALID_ACTION', problems.map((p) => `${p.segmentId}: ${p.message}`).join(' '), false);
     }
     if (patch.sheet) this.assertNoActiveRun('switch worksheets');
+    let bindTo: string | undefined;
+    if (patch.sheet) {
+      const { status, current } = await this.binding((await this.d.store.load()).config, true);
+      if (HELD.has(status)) throw accountHoldError(status);
+      // A first worksheet chosen while connected binds the CRM to that account.
+      if (status === 'none') bindTo = current;
+    }
     await this.d.store.update((s) => {
+      if (bindTo) s.config.accountId = bindTo;
       if (patch.sheet) this.switchSheet(s, patch.sheet, false);
       if (patch.sheet) s.config.sheet = { spreadsheetId: patch.sheet.spreadsheetId, sheetId: patch.sheet.sheetId, sheetTitle: patch.sheet.sheetTitle, ...(patch.sheet.spreadsheetTitle && { spreadsheetTitle: patch.sheet.spreadsheetTitle }) };
       if (patch.schema) s.config.schema = patch.schema;
@@ -203,11 +308,13 @@ export class CrmService {
     return this.view();
   }
 
-  private async transport(): Promise<{ s: CrmState; t: CrmSheetsTransport }> {
+  /** `gate: false` only for local job changes (pause, discard) that send nothing to Google. */
+  private async transport(gate = true): Promise<{ s: CrmState; t: CrmSheetsTransport }> {
     this.guardNetwork();
     const s = await this.state();
     if (!s.config.sheet) throw new AgentError('INVALID_STATE', 'Choose the CRM spreadsheet and worksheet first.', false);
-    return { s, t: this.d.transport(s.config.sheet) };
+    if (gate) await this.assertAccountAllowed();
+    return { s, t: this.guarded(this.d.transport(s.config.sheet)) };
   }
 
   /** Reads the CRM rows (read-only) and refreshes the review queue. */
@@ -365,6 +472,8 @@ export class CrmService {
     this.guardNetwork();
     this.assertNoActiveRun('create a worksheet');
     const s = await this.state();
+    const acct = await this.binding(s.config, true);
+    if (HELD.has(acct.status)) throw accountHoldError(acct.status);
     if (s.jobs.some(hasOpenIntent)) throw new AgentError('INVALID_STATE', 'A write to the current worksheet is unconfirmed. Check the sheet (reconcile) before switching worksheets.', false);
     const spreadsheetId = input.spreadsheetId ?? s.config.sheet?.spreadsheetId;
     if (!spreadsheetId) throw new AgentError('INVALID_STATE', 'Open the CRM spreadsheet first.', false);
@@ -401,6 +510,7 @@ export class CrmService {
       // The queue moves to the new worksheet (its contacts become new rows); jobs and colours do not.
       this.switchSheet(st, ref, true);
       st.config.sheet = ref;
+      if (acct.status === 'none' && acct.current) st.config.accountId = acct.current;
     });
     return this.view();
   }
@@ -456,7 +566,8 @@ export class CrmService {
       const settled = await this.settleRunning(jobId);
       if (settled) return settled;
     }
-    const { s, t } = await this.transport();
+    // Pausing sends nothing to Google: allowed whatever account is connected.
+    const { s, t } = await this.transport(false);
     return this.engine(s, t).pause(jobId);
   }
 
@@ -471,7 +582,8 @@ export class CrmService {
   }
 
   async cancel(jobId: string): Promise<SyncJob> {
-    const { s, t } = await this.transport();
+    // Discarding a job is local only: allowed whatever account is connected.
+    const { s, t } = await this.transport(false);
     return this.engine(s, t).cancel(jobId);
   }
 

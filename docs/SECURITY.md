@@ -184,6 +184,14 @@ and `src/agent/tools/browserTools.ts`:
   files, not contents) is requested only when the user browses Drive.
   `drive.file` (only files the extension creates) is requested only when the
   user publishes a research report.
+* Identity (#5 items 2, 9, owner-approved): `openid` and `email` only, both
+  non-sensitive and never required. The web flow sends `prompt=select_account`
+  on every interactive sign-in. The account's e-mail is read once per new
+  token from `tokeninfo`, kept in session storage next to the token, shown in
+  Settings and the setup wizard, and never logged, audited, exported or put
+  in an error. The CRM configuration is bound to an opaque account ID (SHA-256
+  of Google's `sub`); another connected account pauses every CRM request until
+  the owner confirms ([CRM-SETUP.md](CRM-SETUP.md#which-account-is-connected-and-switching-accounts)).
 * Writes use `valueInputOption=RAW`, so text taken from web pages cannot run
   as a formula (for example `=IMPORTXML(...)`). CSV export prefixes cells that
   start with `= + - @` with an apostrophe.
