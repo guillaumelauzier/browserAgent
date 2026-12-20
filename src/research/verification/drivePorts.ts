@@ -17,10 +17,11 @@ import { DRIVE_RATE_LIMIT_REASONS } from '../../integrations/google-drive/DriveC
 import type { SheetsClient } from '../../integrations/google-sheets/SheetsClient';
 import type { DriveReadPort, InaccessibleReason } from '../orchestration/deliveryReceipt';
 import type { SheetsReadPort } from '../orchestration/registerGate';
+import type { DriveChangesPort } from './changeHints';
 import { AgentError, toActionError } from '../../shared/types/results';
 
-/** The `DriveClient` reads a `DriveReadPort` needs. */
-export type DriveReadSource = Pick<DriveClient, 'fileMeta' | 'listFolderPaged' | 'readText'>;
+/** The `DriveClient` reads a `DriveReadPort` needs (`changesFeed` is optional: the changes-feed hint, #174). */
+export type DriveReadSource = Pick<DriveClient, 'fileMeta' | 'listFolderPaged' | 'readText'> & Partial<Pick<DriveClient, 'changesFeed'>>;
 /** The `SheetsClient` reads a `SheetsReadPortExt` needs. */
 export type SheetsReadSource = Pick<SheetsClient, 'getValues' | 'getSpreadsheet'>;
 
@@ -34,8 +35,11 @@ export interface SheetsReadPortExt extends SheetsReadPort {
   getSheetMetadata?(spreadsheetId: string): Promise<SheetMetadata>;
 }
 
-/** A Drive port whose paged listing is always present. */
-export type ProductionDriveReadPort = DriveReadPort & Required<Pick<DriveReadPort, 'listFolderPaged'>>;
+/**
+ * A Drive port whose paged listing is always present. `changesFeed` (optional,
+ * a hint only) is present when the source has it; see ./changeHints.ts.
+ */
+export type ProductionDriveReadPort = DriveReadPort & Required<Pick<DriveReadPort, 'listFolderPaged'>> & Partial<DriveChangesPort>;
 
 const AUTH_REASONS = new Set(['authError', 'invalid_token', 'invalid_grant', 'unauthorized_client', 'ACCESS_TOKEN_EXPIRED', 'CREDENTIALS_MISSING', 'UNAUTHENTICATED']);
 const NOT_FOUND_REASONS = new Set(['notFound', 'fileNotFound', 'NOT_FOUND']);
@@ -111,6 +115,7 @@ export function createDriveReadPort(driveClient: DriveReadSource, opts: { listLi
     listFolder: async (folderId: string, modifiedAfter?: Date): Promise<DriveFileMeta[]> => (await listFolderPaged(folderId, modifiedAfter)).files,
     listFolderPaged,
     readText: (file: Pick<DriveFileMeta, 'id' | 'mimeType'>): Promise<string> => mapped(() => driveClient.readText(file)),
+    ...(driveClient.changesFeed && { changesFeed: (pageToken?: string) => mapped(() => driveClient.changesFeed!(pageToken)) }),
   };
 }
 

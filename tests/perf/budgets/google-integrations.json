@@ -96,6 +96,48 @@
       "byKind.driveExport": 48,
       "byKind.driveMeta": 48,
       "tokenReads": 1
+    },
+    "d2.changes.firstFullTick": {
+      "requests": 51,
+      "byKind.driveChanges": 3,
+      "byKind.driveList": 48,
+      "tokenReads": 1
+    },
+    "d2.changes.idleHintTick": {
+      "requests": 3,
+      "byKind.driveChanges": 3,
+      "tokenReads": 0
+    },
+    "d2.changes.oneDeliveryHintTick": {
+      "requests": 6,
+      "byKind.driveChanges": 3,
+      "byKind.driveList": 1,
+      "byKind.driveMeta": 1,
+      "byKind.driveExport": 1,
+      "tokenReads": 0
+    },
+    "d2.changes.idleHintTick.2": {
+      "requests": 3,
+      "byKind.driveChanges": 3,
+      "tokenReads": 0
+    },
+    "d2.changes.idleHintTick.3": {
+      "requests": 3,
+      "byKind.driveChanges": 3,
+      "tokenReads": 0
+    },
+    "d2.changes.everyFifthFullTick": {
+      "requests": 53,
+      "byKind.driveChanges": 3,
+      "byKind.driveList": 48,
+      "byKind.driveMeta": 1,
+      "byKind.driveExport": 1,
+      "tokenReads": 0
+    },
+    "d2.changes.idleFiveCheckCycle": {
+      "requests": 63,
+      "byKind.driveChanges": 15,
+      "byKind.driveList": 48
     }
   }
 }
