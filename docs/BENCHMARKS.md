@@ -132,7 +132,17 @@ None of these numbers is a live, Google or Apple silicon measurement.
 | (d) same tick, all 48 delivered | 144 | list 48, export 48, meta 48 | — | 23.0 s serial, ≈ 8.0 s wall | projects in parallel, researchers in sequence |
 | (d) all 48 delivered, one unbounded `Promise.all` | 144 | same | — | ≈ 0.7 s wall | 144 requests in flight; no concurrency limit exists yet |
 
-Token fetches (`getToken`, one session-storage read each) equal the request count in every scenario above. They are reported but not gated.
+Token fetches (`getToken`) equal the request count in every scenario above. On this baseline each one read `chrome.storage.session` once.
+
+**Google perf PR-1 (integration call metrics, token single-flight, in-flight GET dedup).** Tokens are now served by the real `GoogleAuth` with counting storage areas, and the bench reports `tokenReads`: the `chrome.storage` reads made to serve them. `GoogleAuth` keeps the grant in memory and renews it single-flight, so `tokenReads` fell from the request count to 1 per scenario (0 for a CRM run that follows its preview). HTTP request counts are unchanged in every existing scenario. One scenario was added, (a) 20 reported deliveries verified concurrently in one tree: identical folder-metadata reads in flight at the same time share one request. Requests fell from 100 to 62 and Drive meta from 80 to 42, while the export of each file is still its own request (20). Before is the same bench run on the PR's base source.
+
+| Scenario | tokenReads before → after | Requests before → after |
+|---|---|---|
+| (a) verify 20, reported file id | 100 → 1 | 100 → 100 |
+| (a) verify 20, reported file id, concurrent (new) | 100 → 1 | 100 → 62 |
+| (b) register gate, 500 rows | 161 → 1 | 161 → 161 |
+| (c) CRM sync 500 rows: preview / run | 4 / 14 → 1 / 0 | 4 / 14 → unchanged |
+| (d) 3 × 16 poll tick, all delivered | 144 → 1 | 144 → 144 |
 
 **After #213** (register gate filter, merged): scenario (b) with library folders is 61 requests (Sheets values 1, Drive meta 60, 501 value rows), the same as with no library folders. Its ceiling in `tests/perf/budgets/google-integrations.json` is lowered from 161 to 61. Synthetic, Linux container, fake fetch; not live.
 
@@ -149,7 +159,7 @@ Storage p95 values vary between runs on a shared container. Compare them only be
 
 ### Budgets and the CI gate
 
-[`tests/perf/budgets/google-integrations.json`](../tests/perf/budgets/google-integrations.json) holds an inclusive ceiling for each Google scenario. The ceilings cover total `requests`, requests per kind (`byKind.*`) and rows read (`gridRowsRead`, `valueRowsRead`). They equal the baseline above, so the gate passes on `main` and fails on any regression.
+[`tests/perf/budgets/google-integrations.json`](../tests/perf/budgets/google-integrations.json) holds an inclusive ceiling for each Google scenario. The ceilings cover total `requests`, requests per kind (`byKind.*`), rows read (`gridRowsRead`, `valueRowsRead`) and token-storage reads (`tokenReads`). They equal the latest measured counts above, so the gate passes on `main` and fails on any regression.
 
 The owner decided that CI blocks on request counts and rows read only. The `checks` job in `.github/workflows/ci.yml` runs `npm run bench:google`. That step fails only when:
 - a count goes over its ceiling;

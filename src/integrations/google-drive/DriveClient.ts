@@ -4,6 +4,9 @@ import { SCOPES } from '../google-sheets/GoogleAuth';
 import { isRedirect } from '../../security/credentials';
 import { classifyGoogleError } from '../google-sheets/oauthVerification';
 import type { FetchFn, TokenSource } from '../google-sheets/SheetsClient';
+import { InFlightReads } from '../google-sheets/inFlightReads';
+import { integrationStatusClass, recordIntegrationCall, startIntegrationCall, statusFromError, type IntegrationCallSink, type IntegrationCallTracker } from '../../agent/providers/integrationCallMetrics';
+import type { IntegrationOp } from '../../agent/types';
 
 const log = createLogger('drive');
 
@@ -111,19 +114,44 @@ async function isRateLimited403(res: Response): Promise<boolean> {
  * check for it with `findByAppProperty` instead.
  */
 export class DriveClient {
+  /** Identical metadata and listing reads in flight share one request (never content, never writes). */
+  private readonly inFlight = new InFlightReads();
+
   constructor(
     private readonly auth: TokenSource,
     private readonly fetchFn: FetchFn = (i, init) => fetch(i, init),
     private readonly endpoints = DRIVE_ENDPOINTS,
-    private readonly opts: { timeoutMs?: number; retries?: number; sleep?: (ms: number) => Promise<void>; scopes?: string[] } = {},
+    private readonly opts: { timeoutMs?: number; retries?: number; sleep?: (ms: number) => Promise<void>; scopes?: string[]; metrics?: IntegrationCallSink } = {},
   ) {}
 
-  private async send(url: string, init: { method?: string; headers?: Record<string, string>; body?: string }, read: boolean): Promise<{ res?: Response; error?: string; timedOut?: boolean; redirected?: boolean }> {
+  private get scopes(): string[] {
+    return this.opts.scopes ?? [SCOPES.driveFile];
+  }
+
+  /**
+   * One logical request, retries included, reported as one IntegrationCallRecord
+   * (numbers and enums only). `firstToken`: the token for the first attempt, when the caller already has it.
+   */
+  private async send(url: string, init: { method?: string; headers?: Record<string, string>; body?: string }, read: boolean, op: IntegrationOp, firstToken?: string): Promise<{ res?: Response; error?: string; timedOut?: boolean; redirected?: boolean }> {
+    const call = startIntegrationCall('drive', op, this.opts.metrics ?? recordIntegrationCall);
+    try {
+      const out = await this.attempts(url, init, read, call, firstToken);
+      if (out.res) call.end(integrationStatusClass(out.res.status, await isRateLimited403(out.res)));
+      else call.end(out.redirected ? 'redirect' : out.timedOut ? 'timeout' : 'network');
+      return out;
+    } catch (e) {
+      call.end(statusFromError(e));
+      throw e;
+    }
+  }
+
+  private async attempts(url: string, init: { method?: string; headers?: Record<string, string>; body?: string }, read: boolean, call: IntegrationCallTracker, firstToken?: string): Promise<{ res?: Response; error?: string; timedOut?: boolean; redirected?: boolean }> {
     const retries = read ? (this.opts.retries ?? 2) : 0;
     const sleep = this.opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
     let authRetried = false;
     for (let attempt = 0; ; attempt++) {
-      const token = await this.auth.getToken(this.opts.scopes ?? [SCOPES.driveFile], false);
+      if (attempt > 0) call.retry();
+      const token = attempt === 0 && firstToken !== undefined ? firstToken : await this.auth.getToken(this.scopes, false);
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), this.opts.timeoutMs ?? 30_000);
       let res: Response;
@@ -131,7 +159,7 @@ export class DriveClient {
         res = await this.fetchFn(url, { method: init.method ?? 'GET', headers: { authorization: `Bearer ${token}`, ...init.headers }, ...(init.body !== undefined && { body: init.body }), signal: ctrl.signal, redirect: 'manual' });
       } catch (e) {
         if (attempt < retries) {
-          await sleep(500 * 2 ** attempt);
+          await call.wait(sleep, 500 * 2 ** attempt);
           continue;
         }
         return { error: ctrl.signal.aborted ? 'Google Drive did not respond in time.' : `Cannot reach Google Drive: ${e instanceof Error ? e.message : String(e)}`, timedOut: ctrl.signal.aborted };
@@ -146,26 +174,55 @@ export class DriveClient {
         await this.auth.invalidate(token);
         continue;
       }
+      const limited = res.status === 429 || (await isRateLimited403(res));
+      if (limited) call.rateLimited();
       // Writes are never retried (a lost reply may hide a created file); a 403 rate limit is retried for reads only.
-      if (read && attempt < retries && (RETRY_READ.has(res.status) || (await isRateLimited403(res)))) {
+      if (read && attempt < retries && (RETRY_READ.has(res.status) || limited)) {
         const ra = Number(res.headers.get('retry-after'));
-        await sleep(Number.isFinite(ra) && ra > 0 ? Math.min(ra * 1000, 30_000) : 500 * 2 ** attempt);
+        await call.wait(sleep, Number.isFinite(ra) && ra > 0 ? Math.min(ra * 1000, 30_000) : 500 * 2 ** attempt);
         continue;
       }
       return { res };
     }
   }
 
-  private async read<T>(url: string): Promise<T> {
-    const { res, error, timedOut, redirected } = await this.send(url, {}, true);
-    if (!res) throw new AgentError(timedOut ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', error ?? 'Google Drive failed.', !redirected);
-    if (res.ok) return (await res.json()) as T;
-    throw await apiError(res);
+  /**
+   * A JSON read. `share`: an identical read already in flight (same URL and
+   * token) is joined instead of sent again; each caller gets its own copy.
+   */
+  private async read<T>(url: string, op: IntegrationOp, share = true, fileId?: string): Promise<T> {
+    const once = async (token?: string): Promise<T> => {
+      const { res, error, timedOut, redirected } = await this.send(url, {}, true, op, token);
+      if (!res) throw new AgentError(timedOut ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', error ?? 'Google Drive failed.', !redirected);
+      if (res.ok) return (await res.json()) as T;
+      throw await apiError(res);
+    };
+    if (!share) return once();
+    const generation = this.inFlight.generation;
+    let token: string;
+    try {
+      token = await this.auth.getToken(this.scopes, false);
+    } catch (e) {
+      startIntegrationCall('drive', op, this.opts.metrics ?? recordIntegrationCall).end(statusFromError(e));
+      throw e;
+    }
+    // A caller that joins a read in flight sends nothing: it gets its own record, marked shared.
+    const joined = startIntegrationCall('drive', op, this.opts.metrics ?? recordIntegrationCall);
+    const info = { shared: false };
+    try {
+      const value = await this.inFlight.run('GET', url, token, () => once(token), info, generation, fileId);
+      if (info.shared) joined.end('ok', { shared: true });
+      return value;
+    } catch (e) {
+      if (info.shared) joined.end(statusFromError(e), { shared: true });
+      throw e;
+    }
   }
 
   /** A write: never retried; a lost or unclear reply is `uncertain`. */
   private async write(url: string, init: { headers: Record<string, string>; body: string }): Promise<DriveWriteOutcome> {
-    const { res, error, redirected } = await this.send(url, { method: 'POST', ...init }, false);
+    this.inFlight.writeStarted();
+    const { res, error, redirected } = await this.send(url, { method: 'POST', ...init }, false, 'write');
     // A redirect answers instead of creating anything.
     if (redirected) return { status: 'failed', message: error!, code: 'DATA_SOURCE_ERROR' };
     if (!res) return { status: 'uncertain', message: `${error ?? 'No reply.'} The file may have been created.` };
@@ -190,7 +247,7 @@ export class DriveClient {
   /** The signed-in account, and whether Markdown can be converted to a Google Doc. */
   async account(): Promise<DriveAccount> {
     type Raw = { user?: { emailAddress?: string; displayName?: string }; importFormats?: Record<string, string[]> };
-    const r = await this.read<Raw>(`${this.endpoints.drive}/about?fields=${encodeURIComponent('user(emailAddress,displayName),importFormats')}`);
+    const r = await this.read<Raw>(`${this.endpoints.drive}/about?fields=${encodeURIComponent('user(emailAddress,displayName),importFormats')}`, 'meta');
     const email = r.user?.emailAddress ?? '';
     if (!email) throw new AgentError('AUTH_REQUIRED', 'Google did not say which account is signed in, so nothing was published.', true);
     return { email, name: r.user?.displayName ?? email, canConvertMarkdown: (r.importFormats?.['text/markdown'] ?? []).includes(DOC_MIME) };
@@ -202,13 +259,13 @@ export class DriveClient {
     let q = `appProperties has { key='${esc(key)}' and value='${esc(value)}' } and trashed=false`;
     if (mimeType) q += ` and mimeType='${esc(mimeType)}'`;
     const p = new URLSearchParams({ q, spaces: 'drive', pageSize: '10', fields: `files(${FILE_FIELDS})` });
-    const r = await this.read<{ files?: DriveFileRef[] }>(`${this.endpoints.drive}/files?${p.toString()}`);
+    const r = await this.read<{ files?: DriveFileRef[] }>(`${this.endpoints.drive}/files?${p.toString()}`, 'list');
     return r.files ?? [];
   }
 
   /** Full metadata of any file the granted scope can see (research loop verification). */
   async fileMeta(id: string): Promise<DriveFileMeta> {
-    return this.read<DriveFileMeta>(`${this.endpoints.drive}/files/${encodeURIComponent(id)}?fields=${encodeURIComponent(META_FIELDS)}&supportsAllDrives=true`);
+    return this.read<DriveFileMeta>(`${this.endpoints.drive}/files/${encodeURIComponent(id)}?fields=${encodeURIComponent(META_FIELDS)}&supportsAllDrives=true`, 'meta', true, id);
   }
 
   /**
@@ -238,7 +295,7 @@ export class DriveClient {
     for (let page = 0; page < maxPages; page++) {
       const p = new URLSearchParams({ q, pageSize: String(pageSize), orderBy: 'modifiedTime desc', fields: `nextPageToken,files(${META_FIELDS})`, supportsAllDrives: 'true', includeItemsFromAllDrives: 'true' });
       if (token !== undefined) p.set('pageToken', token);
-      const r = await this.read<{ files?: DriveFileMeta[]; nextPageToken?: unknown }>(`${this.endpoints.drive}/files?${p.toString()}`);
+      const r = await this.read<{ files?: DriveFileMeta[]; nextPageToken?: unknown }>(`${this.endpoints.drive}/files?${p.toString()}`, 'list');
       const got = Array.isArray(r.files) ? r.files : [];
       const room = maxFiles - files.length;
       files.push(...got.slice(0, room));
@@ -263,14 +320,21 @@ export class DriveClient {
     const url = google
       ? `${this.endpoints.drive}/files/${encodeURIComponent(file.id)}/export?mimeType=${encodeURIComponent(file.mimeType === 'application/vnd.google-apps.spreadsheet' ? 'text/csv' : 'text/plain')}`
       : `${this.endpoints.drive}/files/${encodeURIComponent(file.id)}?alt=media&supportsAllDrives=true`;
-    const { res, error, timedOut, redirected } = await this.send(url, {}, true);
-    if (!res) throw new AgentError(timedOut ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', error ?? 'Google Drive failed.', !redirected);
-    if (!res.ok) throw await apiError(res);
-    return (await res.text()).slice(0, maxChars);
+    // The file's content is never shared with another caller or kept: always its own request (owner rule).
+    try {
+      const { res, error, timedOut, redirected } = await this.send(url, {}, true, 'export');
+      if (!res) throw new AgentError(timedOut ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', error ?? 'Google Drive failed.', !redirected);
+      if (!res.ok) throw await apiError(res);
+      return (await res.text()).slice(0, maxChars);
+    } finally {
+      // Integrity: a read of this file issued from now on never joins one begun before or during this content read
+      // (verification re-reads the metadata after the content to prove the file did not change meanwhile).
+      this.inFlight.contentReadEnded(file.id);
+    }
   }
 
   async getFile(id: string): Promise<DriveFileRef> {
-    return this.read<DriveFileRef>(`${this.endpoints.drive}/files/${encodeURIComponent(id)}?fields=${FILE_FIELDS}`);
+    return this.read<DriveFileRef>(`${this.endpoints.drive}/files/${encodeURIComponent(id)}?fields=${FILE_FIELDS}`, 'meta', true, id);
   }
 
   createFolder(name: string, appProperties: Record<string, string>): Promise<DriveWriteOutcome> {
@@ -288,7 +352,8 @@ export class DriveClient {
   async generateIds(count: number): Promise<string[]> {
     if (!Number.isInteger(count) || count < 1 || count > 100) throw new AgentError('INVALID_ACTION', 'Between 1 and 100 file ids can be reserved at a time.');
     const p = new URLSearchParams({ count: String(count), space: 'drive', type: 'files' });
-    const r = await this.read<{ ids?: unknown }>(`${this.endpoints.drive}/files/generateIds?${p.toString()}`);
+    // Never shared: every caller must get ids of its own.
+    const r = await this.read<{ ids?: unknown }>(`${this.endpoints.drive}/files/generateIds?${p.toString()}`, 'meta', false);
     const ids = Array.isArray(r.ids) ? r.ids.filter((x): x is string => typeof x === 'string' && /^[A-Za-z0-9_-]{10,64}$/.test(x)) : [];
     if (ids.length !== count || new Set(ids).size !== count) throw new AgentError('DATA_SOURCE_ERROR', 'Google Drive did not reserve the file ids that were asked for.', true);
     return ids;

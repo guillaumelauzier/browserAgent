@@ -37,8 +37,8 @@ export interface BudgetReport {
   unbudgeted: string[];
 }
 
-/** Gated metric names: total requests, requests per kind and rows read. Nothing time-based. */
-export const GATED_METRIC = /^(requests|byKind\.[A-Za-z]+|gridRowsRead|valueRowsRead)$/;
+/** Gated metric names: total requests, requests per kind, rows read and token-storage reads (`tokenReads`). All counts, nothing time-based. */
+export const GATED_METRIC = /^(requests|byKind\.[A-Za-z]+|gridRowsRead|valueRowsRead|tokenReads)$/;
 
 /** Numeric leaf at a dotted path, or undefined. */
 export function metricAt(row: BenchRow, path: string): number | undefined {
