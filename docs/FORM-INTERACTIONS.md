@@ -29,6 +29,8 @@ Not supported (falls back to the model): custom comboboxes and listboxes, "press
 
 ## Verification and read-back
 
+The write side keeps its own minimal read-back (`readField`, `checkDom`). Session 02's read side for #238 (`evaluateDomQuery`, `matchElements`, select option details in the snapshot; draft PR #256) is not on main yet; once it merges, the read-back and the select-label check switch to it instead of growing a second matcher.
+
 - **type**: the field is read back from a fresh snapshot (by ref, else re-resolved by its description). A field whose node the page replaced is read from the replacement. A controlled field that rejects the value is never reported done.
 - **select**: the browser confirms the chosen option (label or value); the `verify the selection` step checks the recorded selection still holds.
 - **check**: the checked state is read first (no action if already right) and read back after.
@@ -102,7 +104,7 @@ Still open without a patch: field ordinals and fieldset scoping (needs a section
 | idempotent repeat (multi-field) | 0 | 21.4 | 34.2 |
 | multi-field form (6 controls + protected + no submit) | 6 | 219.1 | 237.5 |
 
-Real extension ([`tests/e2e/form-interactions.spec.ts`](../tests/e2e/form-interactions.spec.ts), headless Chromium under xvfb, mock model, supervised, 4 changes + 1 protected field + "do not submit"): approval click to "Completed" shown, 5 runs: 444, 474, 449, 494, 512 ms (median 474 ms); the extension's own "Plan approved." to summary: median 452 ms. 0 model requests (per-key mock counter). The clock starts when the click reaches the button: in some runs Playwright waited about 2 s for the Approve button to become clickable after the plan appeared, which is outside the measured window.
+Real extension ([`tests/e2e/form-interactions.spec.ts`](../tests/e2e/form-interactions.spec.ts), headless Chromium under xvfb, mock model, supervised, 4 changes + 1 protected field + "do not submit"): approval click to "Completed" shown, two sessions of 5 runs: 444, 474, 449, 494, 512 ms (median 474 ms) and 294, 265, 242, 261, 333 ms (median 265 ms); the extension's own "Plan approved." to summary: medians 452 ms and 253 ms. 0 model requests (per-key mock counter). The clock starts when the click reaches the button: in some runs Playwright waited about 2 s for the Approve button to become clickable after the plan appeared, which is outside the measured window.
 
 All of these are **synthetic** (Linux container, jsdom or headless Chromium, synthetic page) — not the owner's M3 Pro, not live.
 
@@ -110,7 +112,7 @@ All of these are **synthetic** (Linux container, jsdom or headless Chromium, syn
 
 On the MacBook Pro, Chrome, the extension loaded unpacked from a local clone at the PR's head:
 
-1. Serve the fixture from the clone: `node tests/e2e/server.mjs`, then open `http://127.0.0.1:4173/form-interactions.html`.
+1. Serve the fixture from the clone: `python3 -m http.server 4173 --bind 127.0.0.1 --directory tests/fixtures/forms`, then open `http://127.0.0.1:4173/form-interactions.html` (grant the extension access to that site if asked).
 2. Settings: Supervised mode, any configured model (it must not be called).
 3. In the side panel, run: `Type "person@example.test" into the Contact email field. Type "Synthetic Person" into the Full name field. Select Pro from the Plan dropdown. Check the News checkbox. Leave the Beta features checkbox unchanged. Do not submit the form.`
 4. Approve the plan; note the time from the click to "Completed" (Task diagnostics shows the model calls: expect 0). Check the page: values set, "Submits: 0", Beta still checked.

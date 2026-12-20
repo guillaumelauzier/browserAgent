@@ -4,7 +4,7 @@
  *
  * Each operation runs through the REAL ExecutionOrchestrator, BrowserController (policy, approvals), and the
  * content-side PageController (TypingController, FormController) on the synthetic fixture page
- * tests/e2e/fixtures/form-interactions.html in jsdom, in supervised mode with the plan approved (as the owner does),
+ * tests/fixtures/forms/form-interactions.html in jsdom, in supervised mode with the plan approved (as the owner does),
  * the production orchestrator flags and a model that counts calls. Asserted per operation: completed, 0 model calls,
  * and under 2 000 ms from the approval to the end of the task. BENCH lines give median and p95.
  *

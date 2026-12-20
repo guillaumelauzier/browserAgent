@@ -1,7 +1,7 @@
 /**
  * #239: deterministic form interactions (the write side) through the REAL ExecutionOrchestrator, BrowserController,
  * SecurityPolicy, ApprovalManager and content-side PageController (FormController, TypingController) on the
- * synthetic fixture page tests/e2e/fixtures/form-interactions.html loaded into jsdom. Only the model (a counter that
+ * synthetic fixture page tests/fixtures/forms/form-interactions.html loaded into jsdom. Only the model (a counter that
  * gives up) and the Chrome tab APIs are fakes. Synthetic page, fakes and jsdom: not a live certification.
  *
  * Oracles (#239):

@@ -1,5 +1,5 @@
 /**
- * #239: the synthetic form page (tests/e2e/fixtures/form-interactions.html) loaded into jsdom, served to the REAL
+ * #239: the synthetic form page (tests/fixtures/forms/form-interactions.html) loaded into jsdom, served to the REAL
  * BrowserController through a content port that calls the REAL content-side PageController, and the REAL
  * ExecutionOrchestrator with the production flags. Only the model (a counter that gives up) and the Chrome tab/
  * navigation APIs are fakes. Shared by tests/integration/form-interactions.test.ts and
@@ -22,7 +22,7 @@ import { DEFAULT_SETTINGS, mergeSettings, type ExecutionMode } from '../../src/s
 import { FakeNavigation, FakeTabs, fakeScreenshots, tab } from '../integration/fakes';
 import { Model } from './interactionFixture';
 
-const FIXTURE = join(import.meta.dirname, '../e2e/fixtures/form-interactions.html');
+const FIXTURE = join(import.meta.dirname, '../fixtures/forms/form-interactions.html');
 
 /** Loads the fixture's body and runs its behaviour script in the current jsdom document. */
 export function loadFormPage(): void {

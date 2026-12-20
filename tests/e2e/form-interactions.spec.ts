@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import type { Page } from '@playwright/test';
 import { expect, FIXTURE, test } from './fixtures';
 import type { TaskRecord } from '../../src/agent/types';
@@ -7,13 +8,15 @@ type Send = <T>(msg: Record<string, unknown>) => Promise<Envelope<T>>;
 
 /**
  * #239: deterministic form interactions in the real extension on the synthetic page
- * tests/e2e/fixtures/form-interactions.html. A supervised task types, selects and checks with plan approval, leaves
+ * tests/fixtures/forms/form-interactions.html. A supervised task types, selects and checks with plan approval, leaves
  * the other fields as they were, submits nothing and makes zero model requests (the mock model's per-key counter, as
  * in native-route.spec.ts). The time from the approval click to "Completed" is measured over several runs.
  *
  * Linux container, headless Chromium under xvfb, synthetic page and mock model: NOT the owner's M3 Pro, not live.
  */
 let apiKey = '';
+/** The shared synthetic page lives in tests/fixtures/forms/ (also loaded by the integration suite and bench); served here at the fixture origin. */
+const FORM_PAGE = resolve(import.meta.dirname, '../fixtures/forms/form-interactions.html');
 const chatRequests = async () => ((await (await fetch(`${FIXTURE}/mock-model/requests?key=${encodeURIComponent(apiKey)}`)).json()) as { count: number }).count;
 
 const INSTRUCTION =
@@ -60,7 +63,8 @@ async function runApproved(send: Send, panel: Page, instruction: string, tabId: 
 }
 
 test.describe('deterministic form interactions (#239, synthetic page, mock model request counter)', () => {
-  test.beforeEach(async ({ send }, testInfo) => {
+  test.beforeEach(async ({ send, context }, testInfo) => {
+    await context.route(`${FIXTURE}/form-interactions.html`, (route) => route.fulfill({ path: FORM_PAGE, contentType: 'text/html; charset=utf-8' }));
     apiKey = `test-key-forms-${testInfo.workerIndex}-${testInfo.testId}-${Date.now()}`;
     const p = await send({ type: 'updateProvider', patch: { baseUrl: `${FIXTURE}/v1`, model: 'mock-model', apiKey } });
     expect(p.ok).toBe(true);
