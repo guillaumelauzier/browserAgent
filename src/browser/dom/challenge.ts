@@ -95,18 +95,23 @@ export function detectChallenge(doc: Document, url: string = doc.location?.href 
     kind ??= rule.kind;
   }
 
+  // QA-BUG-157-FP1..3: a title or an address alone ("Security check: ten tips", "Just a moment of silence",
+  // /blog/captcha) does not make an article a challenge. They count with a visible widget, on a short page (an
+  // interstitial), or (for the address) when it is a Cloudflare challenge address itself.
+  const body = doc.body;
+  const short = collapse(body?.textContent).length < INTERSTITIAL_TEXT_LIMIT;
   const title = collapse(doc.title);
-  if (CHALLENGE_TITLE_RE.test(title) || EXTRA_TITLE_RE.test(title)) {
+  if ((CHALLENGE_TITLE_RE.test(title) || EXTRA_TITLE_RE.test(title)) && (kind || short)) {
     evidence.push('challenge_title');
     kind ??= /^(just a moment|attention required)/i.test(title) ? 'cloudflare_interstitial' : 'interstitial';
   }
-  if (URL_RE.test(url)) {
+  const cloudflareUrl = /[?&]__cf_chl_|\/cdn-cgi\/challenge-platform\//i.test(url);
+  if (URL_RE.test(url) && (cloudflareUrl || kind || short)) {
     evidence.push('challenge_url');
-    kind ??= /__cf_chl_|challenge-platform/i.test(url) ? 'cloudflare_interstitial' : 'interstitial';
+    kind ??= cloudflareUrl ? 'cloudflare_interstitial' : 'interstitial';
   }
   // Wording such as "Verify you are human" counts only as a visible heading of a short page: an article or a chat
   // reply that quotes it is not a challenge (body text alone never counts).
-  const body = doc.body;
   if (body && !kind) {
     const headings = Array.from(doc.querySelectorAll('h1, h2, h3')).filter((h) => isVisible(h) && !h.closest('article, [role="article"], main [role="log"]')).map((h) => collapse(h.textContent));
     if (headings.some((h) => CHALLENGE_TEXT_RE.test(h) || EXTRA_TITLE_RE.test(h)) && collapse(body.textContent).length < INTERSTITIAL_TEXT_LIMIT) {

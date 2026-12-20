@@ -24,6 +24,8 @@ The owner decides severity and release scope. *Blocker* means the defect breaks 
 
 Each pinned defect is an `it.fails` test with its ID in a comment. The suite stays green, and the test flips to a failure when the defect is fixed, which is the signal to remove `.fails`. No assertion was weakened.
 
+**Status update (Session 01, PR #250, not yet merged):** QA-RB-01 and QA-BUG-157-FP1..3 are addressed on the #250 branch. Its pinned tests flipped, and `.fails` was removed from them without changing any assertion. The detector now counts a challenge title, or a `/captcha` or `/sorry/index` address, only with a visible widget or on a short page. A Cloudflare challenge address always counts. These rows stay open until #250 is on main and the owner's live tests confirm the change; this is not live certification.
+
 ## Verification results by task
 
 ### #196 duplicate Chrome tab group (fix merged through #209, commit `45d1b85`)
