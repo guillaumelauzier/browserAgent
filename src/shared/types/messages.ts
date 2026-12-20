@@ -18,6 +18,7 @@ import type { RegistryProject } from '../../research/orchestration/registry';
 import type { RegistryBackupFile, RestorePlan, RestoreResult } from '../../research/orchestration/backupRestore';
 import type { SchedulerSettingsSave, SchedulerSettingsView } from '../../research/orchestration/schedulerSettings';
 import type { LoopRolloverView } from '../../research/loop/coordinatorRollover';
+import type { LoopCapacityView } from '../../research/loop/capacity';
 import type { PromptActivation, PromptCreateResult, PromptLibraryView } from '../../research/orchestration/promptLibrary';
 import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
 import type { RolloverView } from '../../research/loop/rolloverFlow';
@@ -196,6 +197,8 @@ export type UiRequest =
   | { type: 'loopDriveConnect'; content?: boolean }
   | { type: 'loopCommand'; command: LoopCommand }
   | { type: 'loopEmergencyStop' }
+  /** Read-only: project slots and queue, browser-action permits, resource sample and the project's wave metrics (items 62, 63, 69). */
+  | { type: 'loopCapacity'; projectId?: string }
   // CRM enrichment (#70). LinkedIn stays manual-only: no request here touches a page.
   | { type: 'crmView' }
   | { type: 'crmConfigure'; sheet?: { url: string; sheetId: number }; schema?: CrmSchema; retentionDays?: number; taxonomy?: IcpTaxonomy; batchRows?: number }
@@ -382,6 +385,7 @@ export interface UiResponseMap extends MemoryResponseMap {
   loopDriveConnect: LoopDriveStatus;
   loopCommand: LoopCommandAck;
   loopEmergencyStop: { stopped: string[]; failed: { id: string; error: string }[] };
+  loopCapacity: LoopCapacityView;
   orchList: RegistryProject[];
   orchPreview: PreviewResult;
   orchSave: RegistryProject;

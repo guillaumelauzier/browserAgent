@@ -6,6 +6,7 @@ import { loopSessionTabProjects } from './sessionTabs';
 import { ATTENTION_TEXT, blockKindOf, holdSession, pageAttention, tabAttentionKind, type AttentionSession, type SessionAttention } from './sessionAttention';
 import type { SessionTabAttention } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
+import type { ProjectAdmission } from './projectAdmission';
 import { exhaustionProposal, localRolloverHolds, rolloverHolds, type LoopIo } from './coordinatorRollover';
 import { coordinatorReplyCutOff, noteReplyPage, readWaveReply } from './coordinatorReply';
 import { captureConversationUrl } from '../orchestration/adapters/chatgpt';
@@ -141,6 +142,12 @@ export interface LoopEngineDeps {
    * to a registry project use it; without it no loop can be linked.
    */
   orchestration?: LoopOrchestrationDeps;
+  /**
+   * Project admission (audit item 62, see ./projectAdmission.ts): at most
+   * `maxActiveProjects` running loops take research steps at once; the others
+   * wait in a persisted queue. Absent: every running loop steps.
+   */
+  admission?: Pick<ProjectAdmission, 'sync' | 'mayStep' | 'clear'>;
 }
 
 export const DEFAULT_VERIFICATION = { mode: 'metadata' as const, minChars: 200, publicationTimeoutMs: 30 * 60_000 };
@@ -817,6 +824,7 @@ export class ResearchLoopEngine {
         failed.push({ id: p.id, error: toActionError(e).message });
       }
     }
+    await this.d.admission?.clear();
     return { stopped, failed };
   }
 
@@ -831,6 +839,7 @@ export class ResearchLoopEngine {
    */
   async tick(): Promise<void> {
     const projects = await this.d.repo.listProjects();
+    await this.d.admission?.sync(projects, this.now());
     await Promise.all(
       projects.map(async (p) => {
         // A coordinator rollover (#31) is followed whatever the loop's status: the owner may have paused it.
@@ -856,6 +865,11 @@ export class ResearchLoopEngine {
 
   private async step(p: LoopProject): Promise<LoopProject> {
     if (p.status !== 'running') return p;
+    // Project admission (item 62): a queued loop takes no research step until a slot frees.
+    if (this.d.admission && !(await this.d.admission.mayStep(p, this.now()))) {
+      this.d.schedule?.(this.t.pollIntervalMs);
+      return p;
+    }
     try {
       switch (p.phase) {
         case 'initializing':

@@ -33,7 +33,7 @@ Implementation status (#36): `scheduler.ts` and `leases.ts` are used by every li
 - **Leases and crash recovery:** a lease has a fencing token that only increases. The engine renews leases while research runs and checks the token right before every send. After a crash, a restarted engine resumes its own dispatched assignment and takes its lease again before sending. `reclaimStale` puts running items without a live lease back in their queue for another worker; it is a scheduler primitive the single in-browser engine does not call. A stale holder's token is refused for submit, renew and release.
 - **Usage-limit cooldowns (#120):** cooldowns are pool-wide. A second limit notice on an account where another conversation is already cooling, in any project, adds an account cooldown that holds every conversation on that account in every project. Other accounts and providers keep going.
 
-- **Owner-editable limits (item 63, owner decisions 2026-12-19):** **Settings → Research scheduling** edits the scheduler limits. They are stored in `chrome.storage.local` under `research.schedulerConfig` (`schedulerSettings.ts`), validated against `SCHEDULER_CONFIG_BOUNDS` by `validateSchedulerSettings`, read at worker start-up and applied to the next plan after every change, without a restart. Routes: `orchSchedulerGet`, `orchSchedulerSet`, `orchSchedulerReset`. Defaults (`DEFAULT_SCHEDULER_CONFIG`): 8 researchers per project at once (a full 4+4 wave), 8 Perplexity and 8 Gemini conversations at once shared by every project (extra work queues), 20 starts per provider per hour, no per-account cap, 8 starts per step, and `maxActiveProjects` 3 (stored and validated here; the engine limiter that applies it is a separate change).
+- **Owner-editable limits (item 63, owner decisions 2026-12-19):** **Settings → Research scheduling** edits the scheduler limits. They are stored in `chrome.storage.local` under `research.schedulerConfig` (`schedulerSettings.ts`), validated against `SCHEDULER_CONFIG_BOUNDS` by `validateSchedulerSettings`, read at worker start-up and applied to the next plan after every change, without a restart. Routes: `orchSchedulerGet`, `orchSchedulerSet`, `orchSchedulerReset`. Defaults (`DEFAULT_SCHEDULER_CONFIG`): 8 researchers per project at once (a full 4+4 wave), 8 Perplexity and 8 Gemini conversations at once shared by every project (extra work queues), 20 starts per provider per hour, no per-account cap, 8 starts per step, `maxActiveProjects` 3 (applied by the engine's project admission, `src/research/loop/projectAdmission.ts`), and the research loop's page-action limits: 4 browser actions (typing, Send) and 8 read-only inspections at once across every project (`chatActionLimiter.ts`), and 1 local model call at once for research-layer callers (`localInferenceLimit.ts`; the loop itself makes none). See [loop performance](RESEARCH-LOOP-PERFORMANCE.md#capacity-limits-and-monitoring-audit-items-62-63-64-69-30).
 
   | Setting | Field | Default | Minimum | Maximum |
   |---|---|---|---|---|
@@ -43,10 +43,13 @@ Implementation status (#36): `scheduler.ts` and `leases.ts` are used by every li
   | Starts per hour, per provider (all projects) | `budgets.<provider>.maxPerWindow` (window fixed at one hour) | 20 | 1 | 200 |
   | Running at once on one account (optional) | `budgets.<provider>.maxConcurrentPerAccount` | none | 1 | 16, and not above the provider cap |
   | Starts per scheduler step | `maxStartsPerTick` | 8 | 1 | 64 |
+  | Browser actions at once (typing, Send; all projects) | `maxConcurrentBrowserActions` | 4 | 1 | 16 |
+  | Page inspections at once (read-only; all projects) | `maxConcurrentInspections` | 8 | 1 (not below browser actions) | 32 |
+  | Local model calls at once (research layer) | `maxLocalInference` | 1 | 1 | 4 |
 
   A stored value that is no longer valid falls back to the defaults. Settings never lift a usage-limit hold: cooldowns live in the scheduler state and are checked before any of these limits, whatever the settings say. There are no cooldown settings: a cooldown lasts as long as the provider's notice says, else `DEFAULT_QUOTA_COOLDOWN_MS` (30 min).
 
-Not implemented: freeing a conversation from an archived project's lease binding, and the engine limiter for `maxActiveProjects`. Live behaviour is not certified.
+Not implemented: freeing a conversation from an archived project's lease binding, and one local-inference limiter shared with the agent's own model calls (Session 01). Live behaviour is not certified.
 
 ### "Next": exact mode (owner decision) and the legacy protocol-v2 nonce line
 

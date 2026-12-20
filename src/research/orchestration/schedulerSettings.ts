@@ -43,8 +43,14 @@ export const SCHEDULER_CONFIG_BOUNDS = {
   maxConcurrentPerAccount: { min: 1, max: 16 },
   /** Starts in one scheduler step (all projects). */
   maxStartsPerTick: { min: 1, max: 64 },
-  /** Research loops active at once (default 3; applied by the engine limiter of a follow-up change). */
+  /** Research loops active at once (default 3; applied by the engine's project admission). */
   maxActiveProjects: { min: 1, max: 20 },
+  /** Typing / Send actions in research conversations at once, all projects (default 4). */
+  maxConcurrentBrowserActions: { min: 1, max: 16 },
+  /** Read-only inspections of research conversations at once, all projects (default 8). */
+  maxConcurrentInspections: { min: 1, max: 32 },
+  /** Local model calls by research-layer code at once (default 1). */
+  maxLocalInference: { min: 1, max: 4 },
 } as const;
 
 export type SchedulerSettingsResult = { ok: true; config: SchedulerConfig } | { ok: false; problems: string[] };
@@ -76,6 +82,10 @@ export function validateSchedulerSettings(raw: unknown): SchedulerSettingsResult
   const problems: string[] = [];
   const perProject = int(raw.maxParallelPerProject, 'Researchers per project at once', B.maxParallelPerProject, problems);
   const activeProjects = raw.maxActiveProjects === undefined ? DEFAULT_SCHEDULER_CONFIG.maxActiveProjects! : int(raw.maxActiveProjects, 'Projects active at once', B.maxActiveProjects, problems);
+  const opt = (k: 'maxConcurrentBrowserActions' | 'maxConcurrentInspections' | 'maxLocalInference', what: string) => (raw[k] === undefined ? DEFAULT_SCHEDULER_CONFIG[k]! : int(raw[k], what, B[k], problems));
+  const browserActions = opt('maxConcurrentBrowserActions', 'Browser actions at once');
+  const inspections = opt('maxConcurrentInspections', 'Page inspections at once');
+  const localInference = opt('maxLocalInference', 'Local model calls at once');
   const perTick = raw.maxStartsPerTick === undefined ? DEFAULT_SCHEDULER_CONFIG.maxStartsPerTick : int(raw.maxStartsPerTick, 'Starts per step', B.maxStartsPerTick, problems);
   const budgetsRaw = isObj(raw.budgets) ? raw.budgets : {};
   const budgets = {} as Record<ResearcherProvider, ProviderBudget>;
@@ -88,8 +98,9 @@ export function validateSchedulerSettings(raw: unknown): SchedulerSettingsResult
     if (perAccount !== undefined && maxConcurrent !== undefined && perAccount > maxConcurrent) problems.push(`${name}: the per-account cap cannot be higher than the provider cap (${maxConcurrent}).`);
     if (maxConcurrent !== undefined && maxPerWindow !== undefined) budgets[p] = { maxConcurrent, maxPerWindow, windowMs: HOURLY_WINDOW_MS, ...(perAccount !== undefined && { maxConcurrentPerAccount: perAccount }) };
   }
-  if (problems.length || perProject === undefined || perTick === undefined || activeProjects === undefined) return { ok: false, problems: problems.length ? problems : ['The scheduling settings are not valid.'] };
-  const config: SchedulerConfig = { budgets, maxParallelPerProject: perProject, maxStartsPerTick: perTick, maxActiveProjects: activeProjects };
+  if (browserActions !== undefined && inspections !== undefined && inspections < browserActions) problems.push('Page inspections at once cannot be lower than browser actions at once.');
+  if (problems.length || perProject === undefined || perTick === undefined || activeProjects === undefined || browserActions === undefined || inspections === undefined || localInference === undefined) return { ok: false, problems: problems.length ? problems : ['The scheduling settings are not valid.'] };
+  const config: SchedulerConfig = { budgets, maxParallelPerProject: perProject, maxStartsPerTick: perTick, maxActiveProjects: activeProjects, maxConcurrentBrowserActions: browserActions, maxConcurrentInspections: inspections, maxLocalInference: localInference };
   // The scheduler's own structural check, as a backstop.
   const structural = validateConfig(config);
   return structural.length ? { ok: false, problems: structural } : { ok: true, config };

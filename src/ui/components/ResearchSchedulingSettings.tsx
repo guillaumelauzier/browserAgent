@@ -20,12 +20,18 @@ const PROVIDERS: { id: ResearcherProvider; label: string }[] = [
 interface Draft {
   maxParallelPerProject: string;
   maxActiveProjects: string;
+  maxConcurrentBrowserActions: string;
+  maxConcurrentInspections: string;
+  maxLocalInference: string;
   budgets: Record<ResearcherProvider, { maxConcurrent: string; maxPerWindow: string; maxConcurrentPerAccount: string }>;
 }
 
 const toDraft = (c: SchedulerConfig): Draft => ({
   maxParallelPerProject: String(c.maxParallelPerProject),
   maxActiveProjects: String(c.maxActiveProjects ?? ''),
+  maxConcurrentBrowserActions: String(c.maxConcurrentBrowserActions ?? ''),
+  maxConcurrentInspections: String(c.maxConcurrentInspections ?? ''),
+  maxLocalInference: String(c.maxLocalInference ?? ''),
   budgets: {
     perplexity: { maxConcurrent: String(c.budgets.perplexity.maxConcurrent), maxPerWindow: String(c.budgets.perplexity.maxPerWindow), maxConcurrentPerAccount: c.budgets.perplexity.maxConcurrentPerAccount === undefined ? '' : String(c.budgets.perplexity.maxConcurrentPerAccount) },
     gemini: { maxConcurrent: String(c.budgets.gemini.maxConcurrent), maxPerWindow: String(c.budgets.gemini.maxPerWindow), maxConcurrentPerAccount: c.budgets.gemini.maxConcurrentPerAccount === undefined ? '' : String(c.budgets.gemini.maxConcurrentPerAccount) },
@@ -41,7 +47,7 @@ function fromDraft(d: Draft, base: SchedulerConfig): unknown {
     maxPerWindow: num(d.budgets[p].maxPerWindow),
     ...(d.budgets[p].maxConcurrentPerAccount.trim() !== '' && { maxConcurrentPerAccount: num(d.budgets[p].maxConcurrentPerAccount) }),
   });
-  return { maxParallelPerProject: num(d.maxParallelPerProject), maxActiveProjects: num(d.maxActiveProjects), maxStartsPerTick: base.maxStartsPerTick, budgets: { perplexity: budget('perplexity'), gemini: budget('gemini') } };
+  return { maxParallelPerProject: num(d.maxParallelPerProject), maxActiveProjects: num(d.maxActiveProjects), maxConcurrentBrowserActions: num(d.maxConcurrentBrowserActions), maxConcurrentInspections: num(d.maxConcurrentInspections), maxLocalInference: num(d.maxLocalInference), maxStartsPerTick: base.maxStartsPerTick, budgets: { perplexity: budget('perplexity'), gemini: budget('gemini') } };
 }
 
 export function ResearchSchedulingSettings() {
@@ -91,6 +97,17 @@ export function ResearchSchedulingSettings() {
         <Field label="Projects active at once" hint={`${b.maxActiveProjects.min}–${b.maxActiveProjects.max}; default ${view.defaults.maxActiveProjects ?? ''}. Other projects wait their turn.`}>
           <Input type="number" min={b.maxActiveProjects.min} max={b.maxActiveProjects.max} step={1} value={draft.maxActiveProjects} onChange={(e) => setDraft({ ...draft, maxActiveProjects: e.target.value })} aria-label="Projects active at once" />
         </Field>
+        <div className="grid-2" role="group" aria-label="Browser and local model limits">
+          <Field label="Browser actions at once" hint={`Typing and Send in research conversations, all projects; ${b.maxConcurrentBrowserActions.min}–${b.maxConcurrentBrowserActions.max}; default ${view.defaults.maxConcurrentBrowserActions ?? ''}.`}>
+            <Input type="number" min={b.maxConcurrentBrowserActions.min} max={b.maxConcurrentBrowserActions.max} step={1} value={draft.maxConcurrentBrowserActions} onChange={(e) => setDraft({ ...draft, maxConcurrentBrowserActions: e.target.value })} aria-label="Browser actions at once" />
+          </Field>
+          <Field label="Page inspections at once" hint={`Read-only checks of research conversations; ${b.maxConcurrentInspections.min}–${b.maxConcurrentInspections.max}; default ${view.defaults.maxConcurrentInspections ?? ''}; not below browser actions.`}>
+            <Input type="number" min={b.maxConcurrentInspections.min} max={b.maxConcurrentInspections.max} step={1} value={draft.maxConcurrentInspections} onChange={(e) => setDraft({ ...draft, maxConcurrentInspections: e.target.value })} aria-label="Page inspections at once" />
+          </Field>
+          <Field label="Local model calls at once" hint={`Research-layer local inference; ${b.maxLocalInference.min}–${b.maxLocalInference.max}; default ${view.defaults.maxLocalInference ?? ''}. The research loop itself makes no model calls.`}>
+            <Input type="number" min={b.maxLocalInference.min} max={b.maxLocalInference.max} step={1} value={draft.maxLocalInference} onChange={(e) => setDraft({ ...draft, maxLocalInference: e.target.value })} aria-label="Local model calls at once" />
+          </Field>
+        </div>
         {PROVIDERS.map((p) => (
           <div key={p.id} className="grid-2" role="group" aria-label={`${p.label} limits`}>
             <Field label={`${p.label}: running at once`} hint={`All projects; ${b.maxConcurrent.min}–${b.maxConcurrent.max}.`}>
