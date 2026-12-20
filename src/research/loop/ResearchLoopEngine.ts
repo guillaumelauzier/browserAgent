@@ -1886,7 +1886,7 @@ export class ResearchLoopEngine {
             if (turn.researcherId) (p.researcherTabs ??= {})[turn.researcherId] = redirect.observed.tabId;
             else p.tabs[turn.session] = redirect.observed.tabId;
           }
-          return this.needsAttention(p, turn, redirect.attention, redirect.observed);
+          return this.needsObservedAttention(p, turn, redirect.attention, redirect.observed);
         }
         return this.blockTurn(p, turn, describeBrowserError(e), 'conversation');
       }
@@ -1902,14 +1902,14 @@ export class ResearchLoopEngine {
     // Needs the owner (#66): another page, conversation or account stops the turn before anything else is read.
     const attention = pageAttention(ins, turn.url, SESSION_LABEL[turn.session]);
     if (attention && (attention.kind === 'wrong_account' || !sameConversation(ins.url, turn.url))) {
-      return this.needsAttention(p, turn, attention, { tabId, url: ins.url });
+      return this.needsObservedAttention(p, turn, attention, { tabId, url: ins.url });
     }
     // Pool researchers' usage limits are kept per conversation in the shared scheduler (below), not per provider,
     // and a sign-in or CAPTCHA on one pool conversation is that researcher's (#66), not the whole provider's.
     const pooled = !!turn.researcherId && !!p.orchestration;
     const seen = pooled && (ins.blocker?.kind === 'rate_limit' || attention) ? { composer: ins.composer } : ins;
     if (observeInspection(p, turn.session, seen, this.now())) await this.save(p);
-    if (attention) return this.needsAttention(p, turn, attention, { tabId, url: ins.url });
+    if (attention) return this.needsObservedAttention(p, turn, attention, { tabId, url: ins.url });
     // A full coordinator conversation (#31) only proposes a rollover to the owner; it never starts one.
     const full = exhaustionProposal(p, turn, ins, this.now());
     if (full) {
@@ -2182,7 +2182,7 @@ export class ResearchLoopEngine {
    *  - an optional pool researcher is only a warning (#120): its assignment is
    *    set aside so the wave barrier does not wait for it.
    */
-  private async needsAttention(p: LoopProject, turn: ChatTurn, a: SessionAttention, observed?: AttentionTab): Promise<void> {
+  private async needsAttention(p: LoopProject, turn: ChatTurn, a: SessionAttention): Promise<void> {
     const optional = await this.optionalResearcher(p, turn);
     if (optional && turn.state !== 'submitting') {
       turn.state = 'failed';
@@ -2198,9 +2198,14 @@ export class ResearchLoopEngine {
     const reason = `${who} ${ATTENTION_TEXT[a.kind]}: ${a.message} The loop waits; nothing more is typed into that conversation. Fix it, then resume: it is checked again first.`;
     p.attentionHold = { at: this.now(), reason, sessions: holdSession(p.attentionHold?.sessions, held) };
     // The coordinator's own problem handling sets the loop's state (coordinatorProblem).
-    if (turn.session === 'coordinator') await this.save(p);
-    else await this.block(p, reason);
-    await this.focusHumanAttention(a.kind, turn.url, observed);
+    if (turn.session === 'coordinator') return this.save(p);
+    return this.block(p, reason);
+  }
+
+  private async needsObservedAttention(p: LoopProject, turn: ChatTurn, attention: SessionAttention, observed?: AttentionTab): Promise<void> {
+    await this.needsAttention(p, turn, attention);
+    const held = p.attentionHold?.sessions.some((s) => s.session === turn.session && s.researcherId === turn.researcherId && s.kind === attention.kind);
+    if (held) await this.focusHumanAttention(attention.kind, turn.url, observed);
   }
 
   private async focusHumanAttention(kind: SessionAttention['kind'], expectedUrl: string, observed?: AttentionTab): Promise<void> {
