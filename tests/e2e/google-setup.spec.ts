@@ -38,6 +38,8 @@ test.describe('Google setup wizard and diagnostics (real extension, mock Google 
     await test_.getByRole('button', { name: 'Open read-only' }).click();
     const done = wizard.getByTestId('wizard-done');
     await expect(done).toContainText('spreadsheet access is verified');
+    // The wizard summary names the connected (synthetic) account (#5 item 2).
+    await expect(done.getByTestId('google-account')).toHaveText('Connected as synthetic.owner@example.test');
     await expect(done.getByTestId('wizard-test-result')).toContainText('2 worksheet(s): Contacts, Archive');
     // Nothing was written.
     expect(await (await request.get(`${FIXTURE}/mock-google/state`)).json()).toEqual(BOOK);
@@ -104,5 +106,50 @@ test.describe('Google setup wizard and diagnostics (real extension, mock Google 
     expect(text).toContain('Browser Agent integration diagnostics (redacted)');
     expect(text).toContain('- Google access scopes: Ready (required scopes granted; no excess scope)');
     expect(text).not.toMatch(/https?:|@|e2e-token|chrome-extension|127\.0\.0\.1/);
+  });
+
+  test('account identity and isolation: the connected account is shown; switching to another account pauses CRM sync until confirmed', async ({ panel, send, request }) => {
+    const CRM_SHEET = 'SYNTHETICaccountEXAMPLEsheet00000001';
+    await request.post(`${FIXTURE}/mock-google/reset`, {
+      data: { [CRM_SHEET]: { title: 'Synthetic account CRM', sheets: [{ sheetId: 3, title: 'Contacts', values: [['CRM ID', 'Name', 'LinkedIn', 'Review status'], ['C-1', 'Ada Example', 'https://www.linkedin.com/in/ada-example', '']] }] } },
+    });
+    await request.post(`${FIXTURE}/mock-google/tokeninfo-scopes`, { data: { scopes: [SHEETS, 'openid', 'https://www.googleapis.com/auth/userinfo.email'] } });
+    await request.post(`${FIXTURE}/mock-google/tokeninfo-account`, { data: {} });
+    try {
+      expect((await send({ type: 'googleConnect' })).ok).toBe(true);
+      await panel.getByRole('tab', { name: 'Settings' }).click();
+      await expect(panel.getByTestId('google-account')).toHaveText('Connected as synthetic.owner@example.test');
+
+      // The CRM worksheet chosen with this account binds the CRM to it (opaque ID; the address is not stored with it).
+      const configured = await send<{ account?: { status: string }; config: Record<string, unknown> }>({ type: 'crmConfigure', sheet: { url: `https://docs.google.com/spreadsheets/d/${CRM_SHEET}/edit`, sheetId: 3 }, schema: { headerRow: 1, columns: { crmId: 'CRM ID', name: 'Name', profileUrl: 'LinkedIn', reviewStatus: 'Review status' } } });
+      expect(configured.ok && configured.data.account).toEqual({ status: 'bound' });
+      expect(JSON.stringify(configured.ok && configured.data)).not.toContain('example.test');
+      expect((await send({ type: 'crmImport' })).ok).toBe(true);
+
+      // Another (synthetic) account connects: CRM sync is paused, nothing is read or written until the owner decides.
+      await request.post(`${FIXTURE}/mock-google/tokeninfo-account`, { data: { email: 'synthetic.second@example.test', sub: '000000000000000000002' } });
+      expect((await send({ type: 'googleConnect' })).ok).toBe(true);
+      const refused = await send({ type: 'crmImport' });
+      expect(refused.ok).toBe(false);
+      expect(JSON.stringify(refused)).toContain('account_mismatch');
+      expect(JSON.stringify(refused)).not.toContain('example.test');
+
+      await panel.getByRole('tab', { name: 'CRM' }).click();
+      const hold = panel.getByTestId('crm-account-hold');
+      await expect(hold).toHaveAttribute('data-status', 'mismatch');
+      await expect(hold).toContainText('CRM sync is paused');
+      await expect(hold).not.toContainText('@');
+      panel.once('dialog', (d) => void d.accept());
+      await hold.getByRole('button', { name: 'Use the connected account for the CRM' }).click();
+      await expect(hold).toHaveCount(0);
+      expect((await send({ type: 'crmImport' })).ok).toBe(true);
+      // Settings (opened afresh) names the account now connected.
+      await panel.getByRole('tab', { name: 'Settings' }).click();
+      await expect(panel.getByTestId('google-account')).toHaveText('Connected as synthetic.second@example.test');
+    } finally {
+      await request.post(`${FIXTURE}/mock-google/tokeninfo-account`, { data: {} });
+      await request.post(`${FIXTURE}/mock-google/tokeninfo-scopes`, { data: { scopes: [SHEETS] } });
+      await send({ type: 'crmWipe' });
+    }
   });
 });

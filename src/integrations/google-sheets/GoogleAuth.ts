@@ -1,6 +1,7 @@
 import { AgentError } from '../../shared/types/results';
 import { createLogger } from '../../shared/logging/logger';
 import type { KeyValueArea } from '../../storage/settings/SettingsStore';
+import { IDENTITY_SCOPES_REQUESTED, type GoogleAccount, type IdentityLookup } from './googleAccount';
 
 const log = createLogger('google-auth');
 
@@ -96,7 +97,9 @@ export class WebAuthFlowStrategy implements TokenStrategy {
       include_granted_scopes: 'true',
       state,
     });
-    if (!interactive) p.set('prompt', 'none');
+    // Interactive: Google always shows its account chooser, so the owner picks the account on every connect
+    // (consent is still shown by Google whenever a scope is new). Silent renewal: no window at all.
+    p.set('prompt', interactive ? 'select_account' : 'none');
     return `https://accounts.google.com/o/oauth2/v2/auth?${p.toString()}`;
   }
 
@@ -149,6 +152,12 @@ export interface GoogleAuthStatus {
   /** For the web flow: the redirect URI to register in Google Cloud. */
   redirectUrl?: string;
   clientId?: string;
+  /**
+   * The connected account (#5 items 2, 9). `email` is shown in Settings and
+   * the setup wizard only; `known: false` when the identity scopes were not
+   * granted (nothing else is affected). Absent when not connected.
+   */
+  account?: { known: boolean; email?: string };
 }
 
 const GRANT_KEY = 'google.grant';
@@ -166,7 +175,12 @@ export interface GoogleAuthDeps {
   strategy?: TokenStrategy;
   /** Revokes a token at Google; resolves only when Google confirmed it (default: `revokeToken`). */
   revoke?: (token: string) => Promise<void>;
+  /** Reads who a new token belongs to (tokeninfo). Without it the account is always unknown. */
+  identityLookup?: IdentityLookup;
 }
+
+/** The grant as stored in session storage: the token and, once known, its account. */
+type StoredGrant = TokenGrant & { account?: GoogleAccount };
 
 /** What `disconnect` could confirm: the token was revoked at Google, or only forgotten locally. */
 export type RevokeOutcome = 'revoked' | 'not_confirmed' | 'no_token';
@@ -200,8 +214,8 @@ export class GoogleAuth {
     return id ? new WebAuthFlowStrategy(this.d.identity, id) : null;
   }
 
-  private async cached(): Promise<TokenGrant | undefined> {
-    const g = (await this.d.session.get(GRANT_KEY))[GRANT_KEY] as TokenGrant | undefined;
+  private async cached(): Promise<StoredGrant | undefined> {
+    const g = (await this.d.session.get(GRANT_KEY))[GRANT_KEY] as StoredGrant | undefined;
     return g && typeof g.token === 'string' ? g : undefined;
   }
 
@@ -209,6 +223,7 @@ export class GoogleAuth {
     const s = await this.strategy();
     const g = await this.cached();
     const st: GoogleAuthStatus = { method: s?.method ?? null, configured: !!s, connected: !!g && g.expiresAt > now(), scopes: g?.scopes ?? [] };
+    if (st.connected) st.account = { known: !!g?.account?.accountId, ...(g?.account?.accountEmail && { email: g.account.accountEmail }) };
     if (!this.d.manifestClientId && !this.d.strategy) {
       st.redirectUrl = this.d.identity.getRedirectURL();
       const id = await this.clientId();
@@ -217,22 +232,59 @@ export class GoogleAuth {
     return st;
   }
 
-  /** Returns a token covering `scopes`. Non-interactive calls never open a window. */
-  async getToken(scopes: string[], interactive = false): Promise<string> {
+  /**
+   * Returns a token covering `scopes`. Non-interactive calls never open a window.
+   * `chooseAccount` (interactive Connect only): a new sign-in is made even when a
+   * token is held, so the owner sees Google's account chooser and can switch accounts.
+   */
+  async getToken(scopes: string[], interactive = false, chooseAccount = false): Promise<string> {
     const s = await this.strategy();
     if (!s) throw new AgentError('AUTH_REQUIRED', 'Google sign-in is not set up. Add an OAuth client ID in Settings → Google account.', false, { kind: 'not_configured' });
     const g = await this.cached();
-    if (g && g.expiresAt - now() > 60_000 && scopes.every((x) => g.scopes.includes(x))) return g.token;
-    // Ask for everything already granted plus the new scopes (incremental authorisation).
-    const want = [...new Set([...(g?.scopes ?? []), ...scopes])];
+    if (!(interactive && chooseAccount) && g && g.expiresAt - now() > 60_000 && scopes.every((x) => g.scopes.includes(x))) return g.token;
+    // Ask for everything already granted plus the new scopes (incremental authorisation),
+    // and the owner-approved identity scopes (openid, email) so the connected account can be shown.
+    const want = [...new Set([...(g?.scopes ?? []), ...scopes, ...IDENTITY_SCOPES_REQUESTED])];
     const grant = await s.acquire(want, interactive);
     const missing = scopes.filter((x) => !grant.scopes.includes(x));
     if (missing.length) throw new AgentError('AUTH_REQUIRED', `Google access was granted without: ${missing.join(', ')}.`, true, { kind: 'scope_insufficient' });
-    await this.d.session.set({ [GRANT_KEY]: grant });
+    // Every new token is checked once: a silent renewal could belong to another account.
+    const account = await this.lookup(grant);
+    await this.d.session.set({ [GRANT_KEY]: account ? { ...grant, account } : grant });
     // Least privilege: scopes this extension never requests (identity scopes aside) are counted, never named.
     const excess = grant.scopes.filter((x) => !KNOWN_SCOPES.has(x) && !IDENTITY_SCOPES.has(x)).length;
     log.info('google token acquired', { method: s.method, scopes: grant.scopes.length, ...(excess && { excessScopes: excess }) });
     return grant.token;
+  }
+
+  /** Who the token belongs to; undefined when the identity scopes were not granted or the lookup failed. */
+  private async lookup(grant: TokenGrant): Promise<GoogleAccount | undefined> {
+    if (!this.d.identityLookup) return undefined;
+    // Without the e-mail scope Google may still send `sub`, so the lookup always runs.
+    return this.d.identityLookup(grant.token).catch(() => undefined);
+  }
+
+  /**
+   * The connected account, for display (Settings, wizard). Never opens a window and never
+   * requests a token: undefined when no live token is held.
+   */
+  async account(): Promise<GoogleAccount | undefined> {
+    const g = await this.cached();
+    return g && g.expiresAt > now() ? g.account : undefined;
+  }
+
+  /**
+   * The opaque ID of the account Google work would run as now (CRM isolation, #5 item 9).
+   * When no live token is held, a silent (non-interactive) sign-in is tried first, so the
+   * account is checked before a request is sent, never after. Undefined when unknown.
+   */
+  async currentAccountId(scopes: string[] = [SCOPES.sheets]): Promise<string | undefined> {
+    let g = await this.cached();
+    if (!g || g.expiresAt - now() <= 60_000) {
+      await this.getToken(scopes, false).catch(() => undefined);
+      g = await this.cached();
+    }
+    return g && g.expiresAt > now() ? g.account?.accountId : undefined;
   }
 
   /**

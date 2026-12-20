@@ -88,7 +88,8 @@ describe('GoogleAuth', () => {
     expect(await auth.getToken([SCOPES.sheets])).toBe('t1');
     expect(strategy.calls).toHaveLength(1);
     expect(await auth.getToken([SCOPES.driveMetadata], true)).toBe('t2');
-    expect(strategy.calls[1]).toEqual({ scopes: [SCOPES.sheets, SCOPES.driveMetadata], interactive: true });
+    // The owner-approved identity scopes (openid, email) are requested with every sign-in (#5 item 2).
+    expect(strategy.calls[1]).toEqual({ scopes: [SCOPES.sheets, 'openid', 'email', SCOPES.driveMetadata], interactive: true });
     await auth.invalidate('t2');
     expect(await auth.getToken([SCOPES.sheets])).toBe('t3');
     await auth.disconnect();

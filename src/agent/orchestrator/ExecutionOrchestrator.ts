@@ -11,11 +11,11 @@ import { detectLocalProvider } from '../providers/localProviders';
 import { isReasoningBudget } from '../providers/requestPolicy';
 import { DEFAULT_CONTEXT_TOKENS, compressText, fitInspection, promptBudget } from '../context/compress';
 import { perfOf, recordCallPerf, recordCompression, routingFor, DETERMINISTIC_ROUTING, NATIVE_ROUTING } from '../perf/taskPerf';
-import { resolveProfile } from '../perf/profiles';
+import { resolveProfile, type ResolvedProfile } from '../perf/profiles';
 import { isEscalated, reasoningFor as profileReasoning, type ReasoningContext, type ReasoningPhase } from '../perf/reasoning';
 import { ResultVerifier } from '../verification/ResultVerifier';
 import { TaskInterpreter } from '../interpreter/TaskInterpreter';
-import { TaskPlanner, outlinePlan, outlinePlanProgress } from '../planner/TaskPlanner';
+import { TaskPlanner, interpretAndPlan, singleStepSpecAndPlan, outlinePlan, outlinePlanProgress } from '../planner/TaskPlanner';
 import { PAGE_ANSWER_SYSTEM, SUMMARY_SYSTEM } from '../prompts';
 import { summaryFromVerifiedLog } from './logSummary';
 import { requestText } from '../llm';
@@ -100,8 +100,16 @@ export interface OrchestratorDeps {
    * PERF-24 (#174): write the final summary from the verified action log, with
    * no model call, when every step is verified and nothing needs wording
    * (`summaryFromVerifiedLog`). Absent or false: the model writes every summary.
+   * When true, the task's performance profile decides (PERF-15 `summaryFromLog`;
+   * on in Fast and Balanced). A native route's summary comes from the log either way.
    */
   summaryFromLog?: boolean;
+  /**
+   * PERF-08 (#174): consecutive decisions on one document continue one conversation, so an
+   * unchanged page is not sent again and a changed one only as a delta (ActionSelector). Absent or
+   * false: every decision is one stateless call. Refs are still validated at dispatch.
+   */
+  snapshotDelta?: boolean;
   /**
    * PERF-13 (#174): run the rule-parsed single-action forms (open a URL, click or type into a control named in the
    * instruction, scroll) and quoted-text searches of the current page without a model call, when the target is
@@ -109,6 +117,13 @@ export interface OrchestratorDeps {
    * ambiguous falls back to the model. Absent or false: every task uses the model pipeline, as before.
    */
   nativeRoutes?: boolean;
+  /**
+   * PERF-10 (#174): fewer planning calls before the first action. A single-step `simple` task (PERF-11 rules) is
+   * planned in code when the profile's `skipPlannerForSingleStep` is on; any other new task is interpreted and planned
+   * in one `submit_task_and_plan` call. The scope floor, plan approval and every dispatch check are unchanged.
+   * Absent or false: interpret and plan are two calls, as before.
+   */
+  fewerPlanningCalls?: boolean;
 }
 
 /** Thrown to unwind the run loop after the task's state was updated (pause, stop, waiting for the user). */
@@ -616,12 +631,21 @@ export class ExecutionOrchestrator {
           return;
         }
       }
+      // PERF-10: a plan made with the spec (in code, or by the same model call); the floor and approval below still apply.
+      let preplanned: Plan | undefined;
+      const planning = !task.spec && !task.plan && this.d.fewerPlanningCalls === true ? await this.planningRoute(task) : undefined;
+      if (!task.spec && planning === 'code') {
+        ({ spec: task.spec, plan: preplanned } = singleStepSpecAndPlan(task.instruction));
+        this.addLog(task, 'thought', 'One action on one named control: planned without the model (one step). The model chooses the action; approvals and site rules apply as usual.');
+      }
       if (!task.spec) {
         task.status = 'interpreting';
-        h.purpose = { kind: 'interpreting', label: 'interpreting the instruction' };
+        h.purpose = planning === 'combined' ? { kind: 'planning', label: 'interpreting and planning the instruction' } : { kind: 'interpreting', label: 'interpreting the instruction' };
         await this.save(task);
         const tab = task.tabId !== undefined ? await this.d.getTab(task.tabId).catch(() => undefined) : undefined;
-        task.spec = await new TaskInterpreter(provider).interpret(task.instruction, { ...(tab && { activeUrl: tab.url, activeTitle: tab.title }) }, h.abort.signal, onCall);
+        const context = { ...(tab && { activeUrl: tab.url, activeTitle: tab.title }) };
+        if (planning === 'combined') ({ spec: task.spec, plan: preplanned } = await interpretAndPlan(provider, task.instruction, context, h.abort.signal, onCall));
+        else task.spec = await new TaskInterpreter(provider).interpret(task.instruction, context, h.abort.signal, onCall);
         // The user's own words about the current page or tabs can make a task read-only even when the model did not
         // say so (never the other way round); a read-only coordinator's helper is always read-only.
         if (!task.spec.readOnly && (task.forceReadOnly || isReadScope(task.scope) || (!task.scope && isReadOnlyPageInstruction(task.instruction)))) task.spec.readOnly = true;
@@ -633,11 +657,14 @@ export class ExecutionOrchestrator {
       if (task.spec && !task.spec.readOnly && (task.forceReadOnly || isReadScope(task.scope))) task.spec.readOnly = true;
       this.checkSignals(task, h);
       if (!task.plan) {
-        task.status = 'planning';
-        h.purpose = { kind: 'planning', label: 'planning' };
-        await this.save(task);
-        const tab = task.tabId !== undefined ? await this.d.getTab(task.tabId).catch(() => undefined) : undefined;
-        task.plan = await new TaskPlanner(provider).plan(task.spec, { ...(tab && { activeUrl: tab.url }) }, h.abort.signal, onCall);
+        if (preplanned) task.plan = preplanned;
+        else {
+          task.status = 'planning';
+          h.purpose = { kind: 'planning', label: 'planning' };
+          await this.save(task);
+          const tab = task.tabId !== undefined ? await this.d.getTab(task.tabId).catch(() => undefined) : undefined;
+          task.plan = await new TaskPlanner(provider).plan(task.spec, { ...(tab && { activeUrl: tab.url }) }, h.abort.signal, onCall);
+        }
         if (task.spec.readOnly) {
           const compact = compactReadOnlyPlan(task.plan);
           if (compact !== task.plan) this.addLog(task, 'info', `Read-only task: the ${task.plan.steps.length} reading steps were combined into one (one page read answers them).`);
@@ -655,10 +682,13 @@ export class ExecutionOrchestrator {
       metricsOf(task).runStartedAt ??= this.now();
       await this.save(task);
 
-      const selector = new ActionSelector(provider);
+      // PERF-08: follow-ups only while no other model request went out (the local prompt cache still holds the conversation).
+      const selector = new ActionSelector(provider, this.d.snapshotDelta === true ? { contextTokens: () => this.d.runtimeContext?.() ?? Promise.resolve(undefined), requests: () => task.stats.modelCalls } : undefined);
       // Live Test 08: the elements the owner said to leave unchanged, recorded before anything is done.
       await this.captureProtected(task);
-      await this.execSteps(task, task.plan.steps, '', { provider, selector, h, onCall });
+      // PERF-15: the performance profile, resolved once for this run (elements per decision, tool pruning, log summary).
+      const profile = await this.d.getSettings().then(resolveProfile, () => resolveProfile(undefined));
+      await this.execSteps(task, task.plan.steps, '', { provider, selector, h, onCall, profile });
 
       delete task.currentStepKey;
       delete task.currentStepDescription;
@@ -687,7 +717,7 @@ export class ExecutionOrchestrator {
       } else if (task.fastPath && !task.fastPath.needsModel && direct !== undefined) {
         // The answer is the read result itself: no model call.
         task.summary = formatFastPathAnswer(task.fastPath.intent as Parameters<typeof formatFastPathAnswer>[0], direct);
-      } else if ((this.d.summaryFromLog === true || task.complexity?.native?.outcome === 'executed') && (fromLog = summaryFromVerifiedLog(task, { nativeRoute: task.complexity?.native?.outcome === 'executed' })) !== undefined) {
+      } else if (((this.d.summaryFromLog === true && profile.summaryFromLog) || task.complexity?.native?.outcome === 'executed') && (fromLog = summaryFromVerifiedLog(task, { nativeRoute: task.complexity?.native?.outcome === 'executed' })) !== undefined) {
         // PERF-24: every step verified and nothing to word, so the summary is the verified log itself (no model call).
         task.summary = fromLog;
         task.summarySource = 'log';
@@ -810,13 +840,16 @@ export class ExecutionOrchestrator {
           // A step that opens an explicit address is carried out without a model decision (hybrid plan); the model
           // takes over only if the browser did not reach the destination.
           const destination = step.direct || metadata || task.spec?.readOnly ? undefined : navigationTarget(step.description, task.instruction);
-          if (step.primitive && !task.spec?.readOnly && (await this.runPrimitive(task, key, step.primitive))) break;
+          // A step whose deterministic action was settled by the recovery supervisor (a rejected approval, a denial, a
+          // possible effect) stays with the model and the owner's answer: the engine does not try it again.
+          const engine = !task.spec?.readOnly && !task.interaction?.handedOff?.[key];
+          if (step.primitive && engine && (await this.runPrimitive(task, key, step.primitive))) break;
           if (step.direct) await this.runDirect(task, key, step.direct);
           else if (this.d.nativeRoutes === true && isActRoute(step.native)) await this.runNative(task, key, step.description, step.native, rt);
           else if (metadata) await this.runDirect(task, key, metadata.action, metadata.parts);
-          else if (destination && (await this.navigateDirect(task, key, destination))) break;
-          else if (!task.spec?.readOnly && !step.primitive && (await this.clickVerifyStep(task, key, step.description))) break;
-          else if (!task.spec?.readOnly && !step.primitive && (await this.plannedPrimitives(task, key, step.description))) break;
+          else if (destination && !task.interaction?.handedOff?.[key] && (await this.navigateDirect(task, key, destination))) break;
+          else if (engine && !step.primitive && (await this.clickVerifyStep(task, key, step.description))) break;
+          else if (engine && !step.primitive && (await this.plannedPrimitives(task, key, step.description))) break;
           else await this.runStep(task, key, step.description, 'act', rt);
           break;
         }
@@ -945,7 +978,7 @@ export class ExecutionOrchestrator {
       }
       idle++;
 
-      const ctx = await this.buildContext(task, description, kind, notes.slice(-4), lastExtract);
+      const ctx = await this.buildContext(task, description, kind, notes.slice(-4), lastExtract, rt.profile.maxElementsPerDecision);
       if (readOnly) ctx.readOnly = true;
       shownUrl = ctx.page?.url;
       if (ctx.page && rejectedRefs.size) {
@@ -953,7 +986,8 @@ export class ExecutionOrchestrator {
         ctx.page = { ...ctx.page, elements: ctx.page.elements.filter((e) => !rejectedRefs.has(`${url}#${e.ref}`)) };
       }
       // PERF-05: an allow-list in code from the step text; unknown needs keep every tool. Read-only and condition steps keep their own sets.
-      const needs = kind === 'act' && !readOnly ? stepNeeds(description) : undefined;
+      // PERF-15: a profile with pruneTools off offers the step's full set (the set a pruned offer widens to).
+      const needs = kind === 'act' && !readOnly && rt.profile.pruneTools ? stepNeeds(description) : undefined;
       if (needs) ctx.toolNeeds = needs;
       const elements = ctx.page?.elements;
       lookup = elements ? (ref) => elements.find((e) => e.ref === ref) : undefined;
@@ -1195,7 +1229,7 @@ export class ExecutionOrchestrator {
               // approves), then to the owner, as a step that is not advancing.
               const target = kind === 'act' ? navigationTarget(description, task.instruction) : undefined;
               this.addLog(task, 'thought', `${same >= MAX_IDENTICAL_REFUSALS ? `The same refused action was proposed again ("${summarizeAction(action)}")` : `${refusalsInStep} actions were refused in this step`}: the model is not asked again for this step.`, key);
-              if (target && (await this.navigateDirect(task, key, target))) return true;
+              if (target && !task.interaction?.handedOff?.[key] && (await this.navigateDirect(task, key, target))) return true;
               metricsOf(task).idleDecisions += idle;
               await this.replanOrAsk(task, key, description, `${refusalsInStep} proposed action(s) were refused (first: ${firstRefusal}; last: ${summarizeAction(action)})`, rt);
             }
@@ -1455,6 +1489,22 @@ export class ExecutionOrchestrator {
   }
 
   /**
+   * PERF-10: how a new task is planned. 'code': a single-step `simple` act task by the PERF-11 rules, when the
+   * profile's `skipPlannerForSingleStep` is on (Fast and Balanced); it runs after the Milestone 02 compiler and the
+   * PERF-13 native route, so it never takes their forms. 'combined': any other task, one interpret-and-plan call.
+   * Undefined: two calls, as before (option off, or a table job, workflow or delegated task).
+   */
+  private async planningRoute(task: TaskRecord): Promise<'code' | 'combined' | undefined> {
+    if (!this.fastPathAllowed(task) || task.delegation) return undefined;
+    const profile = await this.d.getSettings().then(resolveProfile, () => resolveProfile(undefined));
+    if (!profile.skipPlannerForSingleStep || !task.scope || task.scope.mode !== 'act' || task.forceReadOnly || task.tabId === undefined) return 'combined';
+    const d = classifyByRules(task.scope, task.instruction);
+    // One sentence only: the rules read "Click X. Verify Y. Complete the task." as one click on a long name.
+    const single = d.source === 'rules' && d.complexity === 'simple' && d.taskClass === 'simple_interaction' && d.steps === 1 && !d.readOnly;
+    return single && sentences(task.instruction).length === 1 ? 'code' : 'combined';
+  }
+
+  /**
    * Plans a new act task as its native route (spec, one-step plan, routing) when one applies and is unambiguous now
    * (`decideNativeRoute`). Otherwise records why and returns false: the model interprets and plans it as before.
    */
@@ -1554,6 +1604,29 @@ export class ExecutionOrchestrator {
   }
 
   /**
+   * A failed action of the deterministic engine is settled the way a model's is (#144): the recovery supervisor
+   * classifies it and records a possible effect in the ledger, so nothing repeats it unvetted. A rejected approval, a
+   * policy or permission denial, an expired approval, a budget limit or a possible effect ends the engine's part of
+   * the step (it is not tried again after the owner answers); the first four ask the owner rather than handing the
+   * step straight to the model. A delegated helper stops with the classification instead (D2). Other failures (a
+   * stale or missing element) hand the step to the model as before.
+   */
+  private async settleEngineFailure(task: TaskRecord, key: string, action: BrowserAction, result: ActionResult): Promise<void> {
+    if (result.success) return;
+    const ledger = (task.recovery ??= { replans: 0 });
+    const outcome = this.recovery.afterResult(result, { stepKey: key, attempt: 1, consecutiveFailures: 1, stepReplans: 0, staleRefreshes: 0, summary: summarizeAction(action), now: this.now() }, ledger);
+    const c = outcome.classification;
+    if (!c || !HELPER_STOP_CLASSES.includes(c.class)) return;
+    ((task.interaction ??= {}).handedOff ??= {})[key] = c.code;
+    await this.save(task);
+    if (task.delegation?.parentTaskId) throw new HelperFailure(c);
+    const rec = outcome.decision;
+    if (rec?.kind === 'abort') throw new AgentError('INVALID_STATE', rec.reason);
+    // No step key: the answer resumes this step (with the model); it does not count as the step being done.
+    if (rec?.kind === 'ask_user') await this.waitForUser(task, rec.question);
+  }
+
+  /**
    * A navigation-only plan step with an explicit destination, without a model decision (Live Test 04). The same
    * checks as a model's navigation apply (budget, read-only, tab access, domain rules, delegation, and the approval
    * gate in the browser layer). True when the tab is verified at the destination; false hands the step to the model.
@@ -1587,6 +1660,7 @@ export class ExecutionOrchestrator {
       await this.save(task);
       return true;
     }
+    await this.settleEngineFailure(task, key, action, result);
     this.addLog(task, 'info', `The direct navigation did not reach ${target.href}${reached ? ` (the tab is at ${reached})` : ''}; the model continues this step.`, key);
     await this.save(task);
     return false;
@@ -1640,6 +1714,7 @@ export class ExecutionOrchestrator {
       const result = await this.perform(task, key, action);
       if (!result.success) {
         (((task.interaction ??= {}).failed ??= {})[key] ??= []).push(engineActionKey(action));
+        await this.settleEngineFailure(task, key, action, result);
         return false;
       }
       if (result.verification.status !== 'verified') confirmed = false;
@@ -1723,7 +1798,10 @@ export class ExecutionOrchestrator {
       if (await this.preflight(task, key, action)) return undefined;
       this.addLog(task, 'thought', `${note} (no model decision).`, key);
       const result = await this.perform(task, key, action);
-      if (!result.success) (((task.interaction ??= {}).failed ??= {})[key] ??= []).push(engineActionKey(action));
+      if (!result.success) {
+        (((task.interaction ??= {}).failed ??= {})[key] ??= []).push(engineActionKey(action));
+        await this.settleEngineFailure(task, key, action, result);
+      }
       return result.success ? result : undefined;
     };
     switch (p.kind) {
@@ -2448,7 +2526,7 @@ export class ExecutionOrchestrator {
     return result;
   }
 
-  private async buildContext(task: TaskRecord, description: string, kind: 'act' | 'condition', notes: string[], lastExtract?: string): Promise<AgentContext> {
+  private async buildContext(task: TaskRecord, description: string, kind: 'act' | 'condition', notes: string[], lastExtract?: string, maxElements?: number): Promise<AgentContext> {
     task.stage = { kind: 'reading_page', label: 'Reading the page for the next decision', since: this.now(), ...(task.currentStepKey && { stepKey: task.currentStepKey }) };
     await this.save(task);
     const ctx: AgentContext = {
@@ -2467,6 +2545,8 @@ export class ExecutionOrchestrator {
       variables: Object.fromEntries(Object.entries(task.variables).filter(([k]) => !k.startsWith('__'))),
       history: task.log.filter((e) => e.kind !== 'plan' && e.kind !== 'summary').slice(-14).map(historyLine),
       notes,
+      // PERF-15: the profile's elements per decision (rankElements limit); undefined keeps the Balanced default.
+      ...(maxElements !== undefined && { maxElements }),
     };
     if (lastExtract !== undefined) {
       // A small local context (Ollama's default is 4,096 tokens) gets a compressed read, not a cut one (#144).
@@ -2479,10 +2559,13 @@ export class ExecutionOrchestrator {
     }
     if (task.spec?.outputs?.length) ctx.outputs = task.spec.outputs.map((key) => ({ key, done: task.variables[key] !== undefined && task.variables[key] !== null && task.variables[key] !== '' }));
     // Observing is not an "action" for budgets or stats.
-    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: 200 }));
+    // At least 200 are read (as before), more when the profile lists more, so a larger limit has elements to rank.
+    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: Math.max(200, maxElements ?? 0) }));
     if (snap.success) {
       const p = snap.result as PageSnapshot;
       ctx.page = { url: p.url, title: p.title, elements: p.elements, headings: p.headings, truncated: p.truncated, frames: p.frames };
+      // PERF-08: a delta is only sent within one document.
+      ctx.document = { id: p.documentId, ...(p.generation !== undefined && { generation: p.generation }) };
       task.currentUrl = p.url;
     } else {
       ctx.pageError = `${snap.error?.code}: ${snap.error?.message}`;
@@ -2556,6 +2639,8 @@ interface Runtime {
   selector: ActionSelector;
   h: RunHandle;
   onCall: (round?: number) => void;
+  /** PERF-15: the run's performance profile (resolved once per run). */
+  profile: ResolvedProfile;
 }
 
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
