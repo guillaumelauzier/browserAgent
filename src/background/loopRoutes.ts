@@ -31,7 +31,7 @@ function scopeOf(raw: unknown): SessionTabScope {
 function exactActionOf(raw: unknown): ExactOwnerAction {
   const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
   const id = (v: unknown) => (typeof v === 'string' && ID.test(v) ? v : undefined);
-  if (r.kind === 'skip' || r.kind === 'accept_submitted') return { kind: r.kind };
+  if (r.kind === 'skip' || r.kind === 'accept_submitted' || r.kind === 'confirm_sent' || r.kind === 'confirm_not_sent') return { kind: r.kind };
   const researcherId = id(r.researcherId);
   if (r.kind === 'assign' && researcherId) return { kind: 'assign', researcherId };
   const fileId = id(r.fileId);

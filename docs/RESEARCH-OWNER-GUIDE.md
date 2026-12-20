@@ -196,7 +196,15 @@ Also understood: a JSON block `{"assignments": [{"researcher": "Perplexity 01", 
 - A document that cannot be told apart from others in the research folder (several researchers writing into the same folder at once): pick the right one (it is still checked in Drive). Giving each researcher its own submission folder avoids this.
 - A document that does not appear in time: the wave waits. Ask the researcher yourself, then "Verify Drive".
 - Provider confirmations, sign-in, CAPTCHA, usage limits: as in section 9. "Next" is never sent while anything above is open.
-- Coordinator rollover is not automatic in exact mode yet (section 10): start a new ChatGPT conversation yourself and set it as the coordinator.
+- "This prompt may already have been sent": the extension stopped (or a Send could not be confirmed) while that prompt was being sent, and the conversation does not show it. It is never typed again on its own. Look at the researcher's conversation, then choose "The prompt is there (do not send)" or "It is not there (type it once)".
+- A researcher you paused (disabled in the pool): its prompt is not typed and the wave waits for it; nothing is skipped. Enable it again to continue.
+
+**Dispatch mode** (loop settings, exact mode only; synthetic/fixture-certified, not yet live-tested):
+- **Strict sequential** (default): prompts go out one after another in order; anything that cannot be sent yet holds the prompts after it.
+- **Prompt prefetch**: as strict sequential, and while researchers work the extension also *reads* the ChatGPT conversation. If ChatGPT writes the next prompts on its own, they are kept and sent right after the current wave is verified (and the register checked), without typing `Next`. `Next` is never sent early.
+- **Rolling per researcher**: a researcher that cannot take its prompt yet (paused, busy) does not hold the others, and a researcher gets its next prompt once its own previous document is verified. Still one Send at a time; `Next` only after the whole wave is verified.
+
+**Coordinator rollover in exact mode** (section 10): save your own master prompt in the loop settings ("Master prompt for a coordinator rollover"; it stays on this computer). When you approve a rollover and press Send, that text is pasted into the new ChatGPT conversation exactly as you wrote it, and nothing else; the loop then reads the new coordinator's reply as the next wave. Without a saved master prompt, the rollover does not start and the loop waits for you.
 
 ### 10. Coordinator rollover
 

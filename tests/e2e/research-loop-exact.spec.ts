@@ -66,4 +66,42 @@ test.describe('research loop, exact mode (real extension, mock chat sites and Dr
     const next = s.log.find((m) => m.platform === 'chatgpt')!;
     for (const f of s.files) expect(Date.parse(f.createdTime)).toBeLessThan(next.at);
   });
+
+  test('rolling dispatch mode with a saved master prompt: the mode is kept, prompts are typed exactly, "Next" only after both documents', async ({ panel }) => {
+    await reset({ exact: true, rounds: 1 });
+    panel.on('dialog', (d) => void d.accept());
+    await panel.getByRole('tab', { name: 'Loop' }).click();
+    await panel.getByRole('button', { name: 'New loop' }).click();
+    await panel.getByLabel('Project name').fill('E2E Exact Rolling');
+    await expect(panel.getByLabel('Dispatch mode')).toHaveValue('sequential');
+    await panel.getByLabel('Dispatch mode').selectOption('rolling');
+    await panel.getByLabel('Exact master prompt').fill('Synthetic master prompt (e2e fixture).');
+    await panel.getByLabel('Coordinator URL').fill(COORD);
+    await panel.getByLabel('Perplexity URL').fill(PPLX);
+    await panel.getByLabel('Gemini URL').fill(GEM);
+    await panel.getByLabel('Drive folder').fill(FOLDER);
+    await panel.getByRole('button', { name: 'Create' }).click();
+    const dash = panel.getByTestId('loop-dashboard');
+    await expect(panel.getByTestId('loop-protocol')).toContainText('rolling');
+    await dash.getByRole('button', { name: 'Connect Google Drive' }).click();
+    await expect(panel.getByTestId('loop-drive')).toContainText('Connected');
+    await dash.getByRole('button', { name: 'Initialize project' }).click();
+
+    const exact = panel.getByTestId('loop-exact');
+    await expect(exact).toContainText('dispatch: rolling', { timeout: 60_000 });
+    const first = exact.getByTestId('loop-exact-0');
+    const hold = first.getByTestId('loop-exact-hold-0');
+    await expect(hold.or(panel.getByTestId('loop-blocked'))).toBeVisible({ timeout: 60_000 });
+    if (await hold.isVisible()) await first.locator('.row', { hasText: 'Exact perplexity wave 1' }).getByRole('button', { name: 'This is the document' }).click();
+
+    await expect(panel.getByTestId('loop-blocked')).toContainText(/no research prompt/i, { timeout: 60_000 });
+    const s = await mockState();
+    expect(s.log.filter((m) => m.platform === 'chatgpt').map((m) => m.text)).toEqual(['Next']);
+    expect(s.log.filter((m) => m.platform === 'perplexity').map((m) => m.text)).toEqual([prompt(1, 'perplexity')]);
+    expect(s.log.filter((m) => m.platform === 'gemini').map((m) => collapse(m.text))).toEqual([collapse(prompt(1, 'gemini'))]);
+    // The master prompt is only for a rollover the owner approves: it was never typed here.
+    for (const m of s.log) expect(m.text).not.toContain('Synthetic master prompt');
+    const next = s.log.find((m) => m.platform === 'chatgpt')!;
+    for (const f of s.files) expect(Date.parse(f.createdTime)).toBeLessThan(next.at);
+  });
 });

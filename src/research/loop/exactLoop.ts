@@ -27,14 +27,37 @@
  * or rollover handoff: where the structured protocol would type one of those,
  * exact mode pauses for the owner instead.
  *
- * Only the `sequential` dispatch mode is implemented (types.ts
- * EXACT_DISPATCH_MODES). The engine calls into this module through a few
- * marked hooks and gives it the `ExactHost` capabilities below.
+ * Dispatch modes (types.ts EXACT_DISPATCH_MODES, owner decision 2026-12-19):
+ * `sequential` (default), `prefetch` and `rolling`. They change only WHEN a
+ * recorded prompt is handed to the typing step, never what is typed and never
+ * a gate: one Send at a time, each checked in its conversation after Send;
+ * "Next" (or a prefetched reply) only after every assignment of the wave is
+ * verified in Drive and the register check passes; a paused researcher's
+ * prompt waits (and so does its wave); an unmappable prompt holds only its
+ * own assignment.
+ *
+ * Duplicate-submission safety (exact assignments do not use the v2 scheduler
+ * leases or fencing): before a prompt is handed to the typing step, a
+ * write-ahead record (`LoopExactAssignment.send`) is persisted on its
+ * assignment. A record that says the prompt may already have been sent stops
+ * it from being typed again: the page is read, and unless it shows the prompt
+ * as sent, the assignment waits for the owner (`send_unconfirmed`).
+ *
+ * Coordinator rollover in exact mode (ResearchLoopEngine rolloverBegin and
+ * after): after the owner's approval, the owner's saved master prompt
+ * (`LoopConfig.exactMasterPrompt`) is pasted verbatim into the new coordinator
+ * conversation; without one the loop pauses and says so. The wave after a
+ * rollover reads the new coordinator's latest finished reply (`afterRollover`).
+ *
+ * The engine calls into this module through a few marked hooks and gives it
+ * the `ExactHost` capabilities below.
  */
 import type { ChatDriver } from './ChatDriver';
 import type { LoopRepository } from './LoopRepository';
-import { promptFingerprint } from './dispatch';
+import { acknowledge, promptFingerprint, recordAttempt } from './dispatch';
 import { sameConversation } from './identity';
+import { noteReplyPage } from './coordinatorReply';
+import { replyHold } from './sessionAttention';
 import { NEXT_MESSAGE } from './protocol';
 import { dispatchOrder, extractExactPrompts, type ExactRosterEntry } from './exactExtract';
 import { attributeDeliveries, checkOwnerPick, type ExactDeliveryScope, type ExactOutstanding } from './exactDelivery';
@@ -46,6 +69,8 @@ import {
   SESSION_LABEL,
   SESSION_PLATFORM,
   type ChatTurn,
+  type ExactDispatchMode,
+  type ExactPrefetch,
   type LoopAgent,
   type LoopAssignment,
   type LoopEventLevel,
@@ -96,9 +121,26 @@ export type ExactOwnerAction =
   /** Hold `submitted_mismatch`: the owner checked the conversation, the prompt is there as written. */
   | { kind: 'accept_submitted' }
   /** Hold `attribution` (or a missing document): this Drive document is the delivery; it is still checked in Drive. */
-  | { kind: 'pick'; fileId: string };
+  | { kind: 'pick'; fileId: string }
+  /** Hold `send_unconfirmed`: the owner checked the conversation, the prompt IS there (it is never typed again). */
+  | { kind: 'confirm_sent' }
+  /** Hold `send_unconfirmed`: the owner checked the conversation, the prompt is NOT there; it may be typed (once). */
+  | { kind: 'confirm_not_sent' };
 
 const IN_FLIGHT = new Set(['pending', 'submitting']);
+const PAUSED_TAIL = '. Nothing is skipped: enable it to continue.';
+/** Turn states after which the prompt is (or may be) in the conversation. */
+const SENT_STATES = new Set(['submitted', 'replied', 'timed_out']);
+/** Write-ahead states that say the prompt may already have been sent. */
+const MAY_BE_SENT = new Set(['intent', 'unknown', 'sent']);
+
+/** The loop's dispatch mode (absent: `sequential`). */
+export const dispatchModeOf = (p: Pick<LoopProject, 'config'>): ExactDispatchMode => p.config.dispatchMode ?? 'sequential';
+
+/** Whether a person decided about this turn's send after `since` (said it was not sent, or asked to send it again). */
+function ownerCleared(turn: Pick<ChatTurn, 'attemptLog'> | undefined, since: number): boolean {
+  return !!turn?.attemptLog?.some((x) => x.at >= since && (x.outcome === 'user_not_sent' || x.outcome === 'user_resend'));
+}
 const collapse = (s: string) => s.replace(/[\u200b-\u200d\ufeff]/g, '').replace(/\s+/g, ' ').trim();
 
 /**
@@ -144,7 +186,11 @@ export class ExactLoop {
 
   /**
    * Starts a wave. The project's first exact wave reads the coordinator's
-   * latest finished reply (nothing typed); every later one types exactly "Next".
+   * latest finished reply (nothing typed); so does the first wave after a
+   * coordinator rollover (the new coordinator's reply to the master prompt).
+   * In prefetch mode, a reply the coordinator wrote on its own during the
+   * previous wave (read and kept locally) becomes this wave, nothing typed.
+   * Otherwise exactly "Next" is typed.
    */
   async newRound(p: LoopProject): Promise<void> {
     const detail = (await this.h.repo.detail(p.id))!;
@@ -153,16 +199,53 @@ export class ExactLoop {
       p.config.coordinatorUrl = rp.coordinator.active.conversationUrl;
       await this.h.event(p, 'warning', `The coordinator is now generation ${rp.coordinator.active.generation}; the loop follows the active coordinator conversation.`, { session: 'coordinator' });
     }
-    const first = !detail.rounds.some((r) => r.exact);
-    const round: LoopRound = { id: this.h.newId(), projectId: p.id, seq: detail.rounds.length + 1, state: 'requesting', turnIds: [], warnings: [], startedAt: this.h.now(), exact: { source: first ? 'latest' : 'next' } };
-    const turn = first ? await this.adoptTurn(p, round.id) : await this.h.newTurn(p, 'coordinator', 'next', NEXT_MESSAGE, { roundId: round.id, noMarker: true });
+    const last = detail.rounds.filter((r) => r.exact).sort((a, b) => a.seq - b.seq).at(-1);
+    const lastTurn = last ? detail.turns.find((t) => t.id === last.turnIds.at(-1)) : undefined;
+    const pf = last?.exact?.prefetch;
+    const prefetch = pf && !pf.usedByRoundId && dispatchModeOf(p) === 'prefetch' && sameConversation(pf.url, p.config.coordinatorUrl) ? pf : undefined;
+    // EXACT ROLLOVER: the last wave was read from another coordinator conversation.
+    const rolled = !!lastTurn && !sameConversation(lastTurn.url, p.config.coordinatorUrl);
+    const source: NonNullable<LoopRound['exact']>['source'] = !last ? 'latest' : prefetch ? 'prefetch' : rolled ? 'rollover' : 'next';
+    const round: LoopRound = { id: this.h.newId(), projectId: p.id, seq: detail.rounds.length + 1, state: 'requesting', turnIds: [], warnings: [], startedAt: this.h.now(), exact: { source } };
+    const turn =
+      source === 'prefetch'
+        ? await this.prefetchedTurn(p, round.id, prefetch!)
+        : source === 'next'
+          ? await this.h.newTurn(p, 'coordinator', 'next', NEXT_MESSAGE, { roundId: round.id, noMarker: true })
+          : await this.adoptTurn(p, round.id);
     if (!turn) return;
+    if (prefetch && last?.exact?.prefetch) {
+      last.exact.prefetch.usedByRoundId = round.id;
+      await this.h.repo.putRound(last);
+    }
     round.turnIds.push(turn.id);
     await this.h.repo.putRound(round);
     p.currentRoundId = round.id;
     p.phase = 'requesting_next';
     p.corrections = 0;
-    await this.h.event(p, 'info', first ? 'Reading the coordinator\'s latest finished reply (nothing is typed).' : `Requesting the next prompts from ChatGPT ("${NEXT_MESSAGE}").`, { session: 'coordinator', roundId: round.id });
+    const said = {
+      latest: 'Reading the coordinator\'s latest finished reply (nothing is typed).',
+      rollover: 'Reading the new coordinator\'s latest finished reply after the rollover (nothing is typed).',
+      prefetch: `Using the coordinator reply read early during wave ${last?.seq ?? '?'} (prefetch): "${NEXT_MESSAGE}" is not typed, because the coordinator already wrote this wave.`,
+      next: `Requesting the next prompts from ChatGPT ("${NEXT_MESSAGE}").`,
+    }[source];
+    await this.h.event(p, 'info', said, { session: 'coordinator', roundId: round.id });
+  }
+
+  /** Prefetch mode: a coordinator turn that types nothing and already holds the reply read during the previous wave. */
+  private async prefetchedTurn(p: LoopProject, roundId: string, pf: ExactPrefetch): Promise<ChatTurn> {
+    const turn = await this.h.newTurn(p, 'coordinator', 'adopt', '', { roundId, noMarker: true });
+    const now = this.h.now();
+    turn.state = 'replied';
+    turn.baseline = { userCount: pf.counts.userCount, assistantCount: pf.counts.assistantCount - 1 };
+    turn.submittedAt = now;
+    turn.repliedAt = now;
+    turn.reply = pf.reply;
+    if (pf.blocks?.length) turn.replyBlocks = pf.blocks;
+    turn.replyPage = { url: pf.url, lastUserText: '', state: 'complete', evidence: `read early (prefetch) as a finished, stable reply at ${new Date(pf.at).toISOString()}` };
+    turn.updatedAt = now;
+    await this.h.repo.putTurn(turn);
+    return turn;
   }
 
   /**
@@ -214,7 +297,7 @@ export class ExactLoop {
   async stepCoordinator(p: LoopProject, round: LoopRound): Promise<void> {
     const turn = await this.h.repo.getTurn(round.turnIds.at(-1)!);
     if (!turn) return this.h.block(p, 'The coordinator message is missing.');
-    if (turn.kind === 'next' && turn.state === 'pending') {
+    if ((turn.kind === 'next' && turn.state === 'pending') || (round.exact?.source === 'prefetch' && !round.exact.recordedAt)) {
       // Never premature: every earlier assignment resolved, and nothing holds the coordinator.
       const detail = (await this.h.repo.detail(p.id))!;
       const open = detail.assignments.filter((a) => a.roundId !== round.id && !resolved(a));
@@ -340,29 +423,71 @@ export class ExactLoop {
   async stepResearch(p: LoopProject, round: LoopRound): Promise<void> {
     let detail = (await this.h.repo.detail(p.id))!;
     const mine = detail.assignments.filter((a) => a.roundId === round.id && a.exact).sort((a, b) => a.order - b.order);
-    // Sequential dispatch: the next prompt is typed only once the one before it is submitted and verified.
+    const mode = dispatchModeOf(p);
+    const turnOf = (a: LoopAssignment) => detail.turns.find((t) => t.id === a.turnIds.at(-1));
+    // One Send at a time, each checked in its conversation after Send: no prompt is typed while another one's Send is unchecked.
+    let unchecked = mine.some((a) => !a.exact!.hold && !a.exact!.skipped && !a.exact!.submitVerified && (turnOf(a)?.state === 'submitting' || SENT_STATES.has(turnOf(a)?.state ?? '')));
+    // Sequential and prefetch: strictly in dispatch order, so a prompt that cannot be typed yet holds every prompt after it.
+    // Rolling: each researcher conversation is a lane; a prompt that cannot be typed yet holds only its own lane.
     let cursor = true;
     for (const a of mine) {
-      if (a.exact!.hold || a.exact!.skipped) continue;
-      const turn = detail.turns.find((t) => t.id === a.turnIds.at(-1));
+      if (a.exact!.skipped) continue;
+      const turn = turnOf(a);
       if (!turn) continue;
-      if (IN_FLIGHT.has(turn.state)) {
-        if (!cursor || p.status !== 'running') continue;
-        // One conversation takes one prompt at a time.
-        const busy = mine.some((b) => b !== a && b.order < a.order && b.exact!.researcherId === a.exact!.researcherId && !b.researchDoneAt && !resolved(b));
-        if (busy) continue;
-        await this.h.stepTurn(p, turn);
-        await this.h.syncAssignment(turn, a);
-        if (turn.state !== 'submitted') {
-          cursor = false;
+      if (a.exact!.hold) {
+        if (a.exact!.hold.kind !== 'send_unconfirmed' || !(await this.releaseSendHold(p, a, turn))) {
+          // An unconfirmed send keeps its place in the order; other holds (mapping, attribution) hold only their own assignment.
+          if (mode !== 'rolling' && a.exact!.hold?.kind === 'send_unconfirmed') cursor = false;
           continue;
         }
       }
-      if (turn.state === 'submitted' && !a.exact!.submitVerified) {
+      if (IN_FLIGHT.has(turn.state)) {
+        if (p.status !== 'running') continue;
+        if (mode !== 'rolling' && !cursor) continue;
+        // One conversation takes one prompt at a time: sequential waits for the earlier reply; rolling for the earlier delivery, verified.
+        const lane = mine.filter((b) => b !== a && b.order < a.order && !b.exact!.skipped && b.exact!.researcherId === a.exact!.researcherId);
+        if (mode === 'rolling' ? lane.some((b) => !resolved(b)) : lane.some((b) => !b.researchDoneAt && !resolved(b))) continue;
+        if (turn.state === 'pending') {
+          if (unchecked) {
+            cursor = false;
+            continue;
+          }
+          // A paused researcher's prompt waits; so does its wave (nothing is skipped).
+          if (await this.pausedResearcher(p, a, round)) {
+            if (mode !== 'rolling') cursor = false;
+            continue;
+          }
+          const go = await this.writeAhead(p, a, turn);
+          if (go === 'hold') {
+            if (mode !== 'rolling') cursor = false;
+            continue;
+          }
+          if (go === 'go') {
+            await this.h.stepTurn(p, turn);
+            await this.recordOutcome(p, a, turn);
+          }
+        } else {
+          // `submitting`: interrupted mid-send. The engine reconciles it from the page and never types it again.
+          await this.h.stepTurn(p, turn);
+          await this.recordOutcome(p, a, turn);
+        }
+        await this.h.syncAssignment(turn, a);
+        if (a.exact!.hold) {
+          cursor = false;
+          continue;
+        }
+        if (turn.state !== 'submitted') {
+          if (mode !== 'rolling') cursor = false;
+          continue;
+        }
+        if (!a.exact!.submitVerified) unchecked = true;
+      }
+      if (SENT_STATES.has(turn.state) && !a.exact!.submitVerified) {
         if (!(await this.verifySubmitted(p, a, turn))) {
           cursor = false;
           continue;
         }
+        unchecked = false;
       }
       if (turn.state === 'submitted') {
         await this.h.stepTurn(p, turn);
@@ -380,6 +505,8 @@ export class ExactLoop {
       await this.h.event(p, 'success', `All ${live.length} prompt(s) of wave ${round.seq} were submitted exactly once and verified in their conversations.`, { roundId: round.id });
     }
     await this.verify(p, false);
+    // Prefetch mode: read (never type) a further reply the coordinator wrote on its own; it waits for this wave's gates.
+    if (mode === 'prefetch') await this.watchPrefetch(p, round);
     // The barrier: every assignment of the wave resolved (verified in Drive, or skipped by the owner).
     const after = (await this.h.repo.detail(p.id))!.assignments.filter((a) => a.roundId === round.id);
     if (!after.length || after.some((a) => !resolved(a))) return;
@@ -426,6 +553,231 @@ export class ExactLoop {
     await this.h.repo.putAssignment(a);
     await this.h.block(p, reason);
     return false;
+  }
+
+  /* ---------------------------- dispatch modes and duplicate-submission safety ---------------------------- */
+
+  /**
+   * A paused researcher (disabled in the pool or the loop, or without a
+   * conversation): its prompt is not typed, nothing is skipped, and the wave
+   * waits for it. Returns whether the assignment waits.
+   */
+  private async pausedResearcher(p: LoopProject, a: LoopAssignment, round: LoopRound): Promise<boolean> {
+    // Read right before typing: a researcher paused while the wave runs is honoured at once.
+    const r = (await this.roster(p)).find((y) => y.id === a.exact!.researcherId);
+    const was = !!a.error?.endsWith(PAUSED_TAIL);
+    if (r?.usable) {
+      if (was) {
+        delete a.error;
+        a.updatedAt = this.h.now();
+        await this.h.repo.putAssignment(a);
+      }
+      return false;
+    }
+    if (!was) {
+      const who = a.exact!.researcherLabel ?? SESSION_LABEL[a.agent];
+      a.error = `${who} is paused (disabled, or without a conversation): its prompt is not typed, and wave ${round.seq} waits for it${PAUSED_TAIL}`;
+      a.updatedAt = this.h.now();
+      await this.h.repo.putAssignment(a);
+      await this.h.event(p, 'warning', a.error, { session: a.agent, assignmentId: a.id, roundId: a.roundId });
+    }
+    return true;
+  }
+
+  /**
+   * The write-ahead record, persisted before the prompt is handed to the
+   * typing step. A record that says the prompt may already have been sent
+   * (and no later owner decision) is never followed by a retype: the page is
+   * read (`found`: it is there, recorded as sent), else the assignment waits
+   * for the owner (`hold`).
+   */
+  private async writeAhead(p: LoopProject, a: LoopAssignment, turn: ChatTurn): Promise<'go' | 'hold' | 'found'> {
+    const x = a.exact!;
+    const fp = promptFingerprint(a.prompt);
+    const rec = x.send;
+    if (rec && rec.fingerprint === fp && MAY_BE_SENT.has(rec.state)) {
+      const recTurn = rec.turnId === turn.id ? turn : await this.h.repo.getTurn(rec.turnId);
+      const cleared = (rec.owner && !rec.owner.sent && rec.owner.at >= rec.at) || ownerCleared(recTurn, rec.at) || (rec.turnId !== turn.id && ownerCleared(turn, rec.at));
+      if (!cleared) {
+        if (await this.foundOnPage(p, a, turn)) return 'found';
+        const who = x.researcherLabel ?? SESSION_LABEL[a.agent];
+        const why = rec.state === 'sent' ? 'it was recorded as sent' : rec.state === 'unknown' ? 'its Send could not be confirmed' : 'the extension stopped while handing it to the conversation';
+        await this.holdSend(p, a, `${who}: this prompt may already have been sent (${why}), and the conversation does not show it as the newest message. It is not typed again: check the conversation, then confirm whether it is there.`);
+        return 'hold';
+      }
+    }
+    x.send = { state: 'intent', turnId: turn.id, fingerprint: fp, ...(x.researcherId && { researcherId: x.researcherId }), at: this.h.now(), count: (rec?.count ?? 0) + 1, ...(rec?.owner && { owner: rec.owner }) };
+    a.updatedAt = this.h.now();
+    await this.h.repo.putAssignment(a);
+    return 'go';
+  }
+
+  /** Records what the typing step did with the prompt (only for this step's write-ahead). */
+  private async recordOutcome(p: LoopProject, a: LoopAssignment, turn: ChatTurn): Promise<void> {
+    const rec = a.exact!.send;
+    if (!rec || rec.turnId !== turn.id || rec.state !== 'intent') return;
+    if (SENT_STATES.has(turn.state)) rec.state = 'sent';
+    else if (turn.state === 'uncertain') {
+      if (await this.foundOnPage(p, a, turn)) return;
+      rec.state = 'unknown';
+      await this.holdSend(p, a, `${a.exact!.researcherLabel ?? SESSION_LABEL[a.agent]}: ${turn.error ?? 'the Send could not be confirmed.'} It is not typed again until you confirm.`);
+      return;
+    } else if (turn.state === 'submitting') return;
+    else if (!turn.submittedAt) rec.state = 'not_sent';
+    a.updatedAt = this.h.now();
+    await this.h.repo.putAssignment(a);
+  }
+
+  /**
+   * Reads the researcher's conversation: when its newest user message is the
+   * prompt (and newer than the turn's write-ahead counts, when known), the
+   * prompt is recorded as sent and checked, and is never typed again.
+   */
+  private async foundOnPage(p: LoopProject, a: LoopAssignment, turn: ChatTurn): Promise<boolean> {
+    let ins;
+    try {
+      const known = turn.researcherId ? p.researcherTabs?.[turn.researcherId] : p.tabs[turn.session];
+      const tabId = await this.h.chat.open(turn.url, known);
+      ins = await this.h.chat.inspect(tabId, SESSION_PLATFORM[turn.session]);
+    } catch {
+      return false;
+    }
+    if (!sameConversation(ins.url, turn.url) || !ins.userCount || !submittedMatches(ins.lastUserText, turn.text)) return false;
+    if (turn.baseline && ins.userCount <= turn.baseline.userCount) return false;
+    const now = this.h.now();
+    recordAttempt(turn, 'found_in_history', now, 'exact mode: the newest user message is the prompt');
+    acknowledge(turn, 'found_in_history', now);
+    turn.state = 'submitted';
+    turn.baseline ??= { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
+    turn.submittedAt ??= now;
+    turn.deadline = now + p.config.researchTimeoutMs;
+    delete turn.error;
+    delete turn.blockKind;
+    turn.updatedAt = now;
+    await this.h.repo.putTurn(turn);
+    const x = a.exact!;
+    if (x.send) x.send.state = 'sent';
+    x.submitVerified = { at: now, via: 'page' };
+    if (x.hold?.kind === 'send_unconfirmed') delete x.hold;
+    a.submittedAt ??= turn.submittedAt;
+    a.status = 'prompt_submitted';
+    delete a.error;
+    a.updatedAt = now;
+    await this.h.repo.putAssignment(a);
+    await this.h.event(p, 'warning', `${x.researcherLabel ?? SESSION_LABEL[a.agent]}: the prompt is already the newest message in the conversation, so it was not typed again.`, { session: a.agent, assignmentId: a.id, roundId: a.roundId });
+    return true;
+  }
+
+  private async holdSend(p: LoopProject, a: LoopAssignment, reason: string): Promise<void> {
+    const x = a.exact!;
+    if (x.send?.state === 'intent') x.send.state = 'unknown';
+    x.hold = { kind: 'send_unconfirmed', reason, at: this.h.now() };
+    a.status = 'manual_intervention';
+    a.error = reason;
+    a.updatedAt = this.h.now();
+    await this.h.repo.putAssignment(a);
+    this.h.notify?.(p, 'A research prompt may already have been sent: check it before it is sent again.');
+    await this.h.block(p, reason);
+  }
+
+  /** A `send_unconfirmed` hold the owner settled on the turn itself (confirmed sent, or not sent). Returns whether it was released. */
+  private async releaseSendHold(p: LoopProject, a: LoopAssignment, turn: ChatTurn): Promise<boolean> {
+    const x = a.exact!;
+    const rec = x.send;
+    const since = rec?.at ?? x.hold!.at;
+    const now = this.h.now();
+    if (SENT_STATES.has(turn.state) && turn.attemptLog?.some((y) => y.at >= since && y.outcome === 'user_sent')) {
+      if (rec) rec.state = 'sent';
+      a.status = 'prompt_submitted';
+      a.submittedAt ??= turn.submittedAt ?? now;
+    } else if (turn.state === 'pending' && ownerCleared(turn, since)) {
+      if (rec) {
+        rec.state = 'not_sent';
+        rec.owner = { at: now, sent: false };
+      }
+      a.status = 'prompt_prepared';
+    } else return false;
+    delete x.hold;
+    delete a.error;
+    a.updatedAt = now;
+    await this.h.repo.putAssignment(a);
+    await this.h.event(p, 'info', `${x.researcherLabel ?? SESSION_LABEL[a.agent]}: your decision on the unconfirmed send was recorded.`, { session: a.agent, assignmentId: a.id, roundId: a.roundId });
+    return true;
+  }
+
+  /**
+   * Prefetch mode: while the wave runs, the coordinator conversation is READ
+   * for a further finished reply the coordinator wrote on its own (nothing is
+   * typed, "Next" is never sent early). A stable reply with prompts is kept
+   * locally on the round; it becomes the next wave only once this wave is
+   * verified and the register checked (`newRound`).
+   */
+  private async watchPrefetch(p: LoopProject, round: LoopRound): Promise<void> {
+    const x = round.exact;
+    if (!x?.recordedAt || x.prefetch || p.status !== 'running') return;
+    const now = this.h.now();
+    if (x.prefetchPoll && now - x.prefetchPoll.checkedAt < this.h.replyQuietMs) return;
+    if (await this.h.coordinatorHold(p)) return;
+    const detail = (await this.h.repo.detail(p.id))!;
+    const from = detail.turns.find((t) => t.id === round.turnIds.at(-1));
+    if (!from?.baseline || !sameConversation(from.url, p.config.coordinatorUrl)) return;
+    const ref = from.baseline.assistantCount + 1;
+    let ins;
+    try {
+      const tabId = await this.h.chat.open(p.config.coordinatorUrl, p.tabs.coordinator);
+      p.tabs.coordinator = tabId;
+      ins = await this.h.chat.inspect(tabId, 'chatgpt');
+    } catch {
+      return;
+    }
+    const save = async () => this.h.repo.putRound(round);
+    const text = ins.lastAssistantText;
+    const hash = promptFingerprint(text);
+    if (!sameConversation(ins.url, p.config.coordinatorUrl) || ins.generating || ins.blocker || ins.assistantCount <= ref || !text.trim() || hash === x.replyFingerprint) {
+      x.prefetchPoll = { hash: '', since: now, checkedAt: now };
+      return save();
+    }
+    // A confirmation question or a stopped reply is never read as finished.
+    if (replyHold(ins, { label: 'ChatGPT', session: 'coordinator' }).action === 'hold') return;
+    if (x.prefetchPoll?.hash !== hash) {
+      x.prefetchPoll = { hash, since: now, checkedAt: now };
+      return save();
+    }
+    x.prefetchPoll.checkedAt = now;
+    if (x.prefetchPoll.ignored || now - x.prefetchPoll.since < this.h.replyQuietMs || ins.quietMs < Math.min(this.h.replyQuietMs, 2_000)) return save();
+    const page = noteReplyPage(ins, p.config.coordinatorUrl, { userCount: ins.userCount, assistantCount: ref - 1 }, x.prefetchPoll.since, now, this.h.replyQuietMs);
+    const ex = page.state === 'complete' && !detail.rounds.some((r) => r.exact?.replyFingerprint === hash) ? extractExactPrompts({ text, ...(ins.codeBlocks?.length && { blocks: ins.codeBlocks }) }, await this.roster(p)) : undefined;
+    if (!ex || ex.error || !ex.prompts.length) {
+      // Not a set of prompts (or not finished): ignored; "Next" is typed as usual after the wave.
+      x.prefetchPoll.ignored = true;
+      return save();
+    }
+    x.prefetch = { reply: text, ...(ins.codeBlocks?.length && { blocks: ins.codeBlocks }), fingerprint: hash, prompts: ex.prompts.length, url: p.config.coordinatorUrl, counts: { userCount: ins.userCount, assistantCount: ins.assistantCount }, at: now };
+    delete x.prefetchPoll;
+    await save();
+    await this.h.event(p, 'info', `Prefetch: the coordinator wrote its next reply (${ex.prompts.length} prompt(s)) on its own; it was read and kept locally. Nothing was typed; it is dispatched only after wave ${round.seq} is verified.`, { session: 'coordinator', roundId: round.id });
+  }
+
+  /**
+   * EXACT ROLLOVER: the new coordinator is active. A wave whose prompts were
+   * not read yet reads the new coordinator's latest finished reply (its reply
+   * to the master prompt) instead of anything queued for the old one; a
+   * message never typed to the old coordinator is not typed anywhere.
+   */
+  async afterRollover(p: LoopProject): Promise<void> {
+    const round = p.currentRoundId ? await this.h.repo.getRound(p.currentRoundId) : undefined;
+    if (!round?.exact || round.exact.recordedAt || round.state === 'completed' || round.state === 'stopped') return;
+    const turn = await this.h.repo.getTurn(round.turnIds.at(-1)!);
+    if (!turn || sameConversation(turn.url, p.config.coordinatorUrl)) return;
+    if (turn.state !== 'replied') {
+      recordAttempt(turn, 'not_sent', this.h.now(), 'superseded by the coordinator rollover');
+      turn.state = 'failed';
+      turn.error = 'Superseded by the coordinator rollover: the new coordinator\'s reply is read instead.';
+      turn.updatedAt = this.h.now();
+      await this.h.repo.putTurn(turn);
+    }
+    round.exact.source = 'rollover';
+    await this.rereadLatest(p, round);
   }
 
   /* ---------------------------- step 18: Drive ---------------------------- */
@@ -597,6 +949,57 @@ export class ExactLoop {
         await this.h.repo.putAssignment(a);
         await this.h.event(p, 'success', `You picked "${f.name}" for ${x.researcherLabel ?? SESSION_LABEL[a.agent]}; it was checked in Google Drive.`, { session: a.agent, assignmentId: a.id, roundId: a.roundId });
         await this.recheckHeldAttributions(p, a.roundId);
+        return;
+      }
+      case 'confirm_sent':
+      case 'confirm_not_sent': {
+        if (x.hold?.kind !== 'send_unconfirmed') throw new AgentError('INVALID_STATE', 'This prompt does not wait for you to confirm a send.');
+        const turn = await this.h.repo.getTurn(a.turnIds.at(-1)!);
+        if (!turn) throw new AgentError('INVALID_STATE', 'The prompt\'s message record is missing.');
+        const who = x.researcherLabel ?? SESSION_LABEL[a.agent];
+        const rec = x.send ?? { state: 'unknown' as const, turnId: turn.id, fingerprint: promptFingerprint(a.prompt), ...(x.researcherId && { researcherId: x.researcherId }), at: x.hold.at, count: 0 };
+        if (action.kind === 'confirm_sent') {
+          if (!SENT_STATES.has(turn.state)) {
+            // The reply is recognised from the counts before the prompt: read them from the page when the turn has none.
+            let base = turn.baseline;
+            try {
+              const known = turn.researcherId ? p.researcherTabs?.[turn.researcherId] : p.tabs[turn.session];
+              const ins = await this.h.chat.inspect(await this.h.chat.open(turn.url, known), SESSION_PLATFORM[turn.session]);
+              if (!base || ins.userCount <= base.userCount) base = { userCount: Math.max(0, ins.userCount - 1), assistantCount: Math.min(ins.assistantCount, Math.max(0, ins.userCount - 1)) };
+            } catch (e) {
+              if (!base) throw new AgentError('INVALID_STATE', `${who}'s conversation could not be read (${e instanceof Error ? e.message : String(e)}); open it, then confirm again.`);
+            }
+            recordAttempt(turn, 'user_sent', now);
+            acknowledge(turn, 'user_confirmed', now);
+            turn.state = 'submitted';
+            turn.baseline = base;
+            turn.submittedAt ??= now;
+            turn.deadline = now + p.config.researchTimeoutMs;
+            delete turn.error;
+            delete turn.blockKind;
+            turn.updatedAt = now;
+            await this.h.repo.putTurn(turn);
+          }
+          x.send = { ...rec, state: 'sent', owner: { at: now, sent: true } };
+          x.submitVerified = { at: now, via: 'owner' };
+          a.status = 'prompt_submitted';
+          a.submittedAt ??= turn.submittedAt ?? now;
+        } else {
+          if (turn.state !== 'pending' && turn.state !== 'uncertain') throw new AgentError('INVALID_STATE', `The message record says the prompt reached ${who}'s conversation; it cannot be marked as not sent.`);
+          recordAttempt(turn, 'user_not_sent', now);
+          turn.state = 'pending';
+          turn.attempts = 0;
+          delete turn.error;
+          turn.updatedAt = now;
+          await this.h.repo.putTurn(turn);
+          x.send = { ...rec, state: 'not_sent', owner: { at: now, sent: false } };
+          a.status = 'prompt_prepared';
+        }
+        delete x.hold;
+        delete a.error;
+        a.updatedAt = now;
+        await this.h.repo.putAssignment(a);
+        await this.h.event(p, 'info', action.kind === 'confirm_sent' ? `You confirmed the prompt is in ${who}'s conversation; it is not typed again.` : `You confirmed the prompt is not in ${who}'s conversation; it is typed once.`, { session: a.agent, assignmentId: a.id, roundId: a.roundId });
         return;
       }
     }

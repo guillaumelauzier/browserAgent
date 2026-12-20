@@ -20,9 +20,10 @@ export function ExactWaveCard({ view, busy, act }: { view: LoopProjectView; busy
       </p>
       {round?.exact && (
         <p className="muted" data-testid="loop-exact-source">
-          Wave {round.seq}: {round.exact.source === 'latest' ? 'read from the coordinator\'s latest reply' : 'reply to "Next"'}
+          Wave {round.seq}: {SOURCE_LABEL[round.exact.source]}
           {round.exact.format && ` · ${round.exact.format.replace('_', ' ')}`}
           {round.exact.allSubmittedAt && ' · all prompts submitted and verified'}
+          {round.exact.prefetch && !round.exact.prefetch.usedByRoundId && ` · next reply read early (${round.exact.prefetch.prompts} prompt(s)), dispatched after this wave is verified`}
         </p>
       )}
       {!list.length && <p className="muted">No prompts recorded for this wave yet.</p>}
@@ -60,6 +61,7 @@ function ExactRow({ a, view, busy, act }: { a: LoopAssignment; view: LoopProject
           {x.hold.reason}
         </div>
       )}
+      {!x.hold && a.error && a.status !== 'completed' && <p className="muted small">{a.error}</p>}
       {show && <pre className="prompt-text" data-testid={`loop-exact-prompt-${x.index}`}>{a.prompt}</pre>}
       {x.hold?.kind === 'mapping' && (
         <div className="row">
@@ -84,6 +86,16 @@ function ExactRow({ a, view, busy, act }: { a: LoopAssignment; view: LoopProject
           The prompt is there as written
         </Button>
       )}
+      {x.hold?.kind === 'send_unconfirmed' && (
+        <div className="row">
+          <Button size="sm" variant="primary" disabled={busy} onClick={() => void act({ type: 'loopExactResolve', assignmentId: a.id, action: { kind: 'confirm_sent' } }, `Check ${x.researcherLabel ?? SESSION_LABEL[a.agent]}'s conversation first. Is the prompt there? It will not be typed again.`)}>
+            The prompt is there (do not send)
+          </Button>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act({ type: 'loopExactResolve', assignmentId: a.id, action: { kind: 'confirm_not_sent' } }, `Check ${x.researcherLabel ?? SESSION_LABEL[a.agent]}'s conversation first. The prompt is NOT there and should be typed once?`)}>
+            It is not there (type it once)
+          </Button>
+        </div>
+      )}
       {(x.hold?.kind === 'attribution' || ((a.status === 'timed_out' || a.status === 'waiting_for_publication') && a.researchDoneAt)) && (
         <div className="stack">
           {x.hold?.candidates?.map((c) => (
@@ -105,3 +117,10 @@ function ExactRow({ a, view, busy, act }: { a: LoopAssignment; view: LoopProject
     </li>
   );
 }
+
+const SOURCE_LABEL: Record<NonNullable<LoopProjectView['rounds'][number]['exact']>['source'], string> = {
+  latest: "read from the coordinator's latest reply",
+  next: 'reply to "Next"',
+  prefetch: 'reply read early during the previous wave (prefetch; "Next" not typed)',
+  rollover: "the new coordinator's reply after the rollover",
+};

@@ -5,7 +5,7 @@
  */
 import { MemoryLoopRepository } from '../../src/research/loop/LoopRepository';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
-import type { LoopProject } from '../../src/research/loop/types';
+import type { ExactDispatchMode, LoopProject } from '../../src/research/loop/types';
 import { MemoryLeaseStore } from '../../src/research/orchestration/leases';
 import { createProject, type RegistryProject } from '../../src/research/orchestration/registry';
 import { MemoryRegistryStore } from '../../src/research/orchestration/RegistryStore';
@@ -34,6 +34,10 @@ export interface ExactOptions {
   reply?: (wave: number) => string;
   /** Researchers add their document to the register (default true). */
   register?: boolean;
+  /** Exact dispatch mode (default: none set, i.e. sequential). */
+  dispatchMode?: ExactDispatchMode;
+  /** The owner's saved master prompt for an exact-mode rollover (synthetic). */
+  masterPrompt?: string;
 }
 
 export async function exactLoop(o: ExactOptions = {}) {
@@ -97,7 +101,7 @@ export async function exactLoop(o: ExactOptions = {}) {
   };
   let engine = new ResearchLoopEngine(deps);
   const restart = () => (engine = new ResearchLoopEngine(deps));
-  const created = await engine.create({ projectName: 'Project A loop', coordinatorUrl: coord, protocol: 'exact', autoContinue: true });
+  const created = await engine.create({ projectName: 'Project A loop', coordinatorUrl: coord, protocol: 'exact', autoContinue: true, ...(o.dispatchMode && { dispatchMode: o.dispatchMode }), ...(o.masterPrompt && { exactMasterPrompt: o.masterPrompt }) });
   await engine.linkRegistry(created.id, rp.id);
   const id = created.id;
 
@@ -113,8 +117,16 @@ export async function exactLoop(o: ExactOptions = {}) {
     const v = await engine.view(id);
     throw new Error(`not reached: ${v.project.status}/${v.project.phase} ${v.project.blockedReason ?? ''} ${v.assignments.map((a) => `${a.exact?.researcherLabel}:${a.status}:${a.error ?? ''}`).join(' | ')}`);
   };
+  /** Every Send that reached a conversation, with the fake clock time. */
+  const sends: { url: string; text: string; at: number }[] = [];
+  const submit = world.submit.bind(world);
+  world.submit = async (tabId, platform, expected) => {
+    const r = await submit(tabId, platform, expected);
+    sends.push({ url: world.tabs.get(tabId)!, text: expected, at: clock.t });
+    return r;
+  };
   /** Every text typed (inserted) into any conversation, in order. */
   const typed = () => world.calls.filter((c) => c.op === 'insert').map((c) => ({ url: c.url, text: c.text! }));
   const submitted = () => world.calls.filter((c) => c.op === 'submit').map((c) => ({ url: c.url, text: c.text! }));
-  return { clock, world, drive, sheet, registry, rp, repo, coord, folders, convs, nextAt, deps, id, step, until, typed, submitted, restart, get engine() { return engine; } };
+  return { clock, world, drive, sheet, registry, rp, repo, coord, folders, convs, nextAt, deps, id, step, until, typed, submitted, sends, restart, get engine() { return engine; } };
 }
