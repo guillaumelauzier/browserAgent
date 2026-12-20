@@ -88,9 +88,17 @@ may open.
   person chooses one of:
   * **mark it done**: it is never repeated;
   * **repeat it**: it runs once more;
-  * **stop the run**.
+  * **stop the run**;
+  * **check the page** (PERF-12), offered only for an action step with
+    postconditions (`expect`): the run reads the page for the step's
+    expected result and dispatches **no** browser action. Counts for
+    `added` compare with the counts saved on the step's intent checkpoint
+    (`baseline`) just before the uncertain attempt, so this also works after
+    a browser restart. If the result is there, the step counts as done and is
+    never performed again; if not, the step stays uncertain with what was
+    missing, and the person chooses again.
 
-  "Mark done" and "repeat" then continue the run.
+  "Mark done", "repeat" and "check the page" then continue the run.
 * **An agent step** that ends any way other than `completed` (failed,
   stopped from the Agent tab) is uncertain too: it may have done part of
   the work.
@@ -185,7 +193,7 @@ When the workflow sets `allowedDomains`:
 | `wfRuns`, `wfRunGet` | history and detail |
 | `wfRunPause`, `wfRunResume`, `wfRunStop` | control |
 | `wfRunContinue` | finish a `pauseForUser` step |
-| `wfRunResolve` (`mark_done`, `repeat`, `stop`) | settle an uncertain step |
+| `wfRunResolve` (`mark_done`, `repeat`, `stop`, `verify`) | settle an uncertain step (`verify`: check the page, PERF-12) |
 | `wfRunDelete` (finished runs only), `wfRunExport` | housekeeping |
 
 Each saved run state is emitted as the `workflowRun` event.
@@ -344,6 +352,16 @@ not qualify, it returns the plain draft above, with a first note saying why.
   during the original task is stored. A run of action steps makes **no model
   call**.
 * Like any draft, a compiled workflow is never published automatically.
+* **An uncertain step is settled from the page, not by repeating it.** A
+  timeout, a lost result or a restart during a compiled click leaves the
+  step uncertain; **Check the page** reads its postcondition (for example
+  "1 new Delete button" against the count saved before the click) and
+  completes the step without clicking again.
+* **Benchmark:** `npm run bench:workflows` (`tests/perf/workflow-replay.perf.test.ts`)
+  replays compiled tasks on a page that re-renders and asserts 0 model calls,
+  0 agent tasks and the exact number of browser actions; it also measures
+  settling an uncertain step from the page (0 actions). Fakes only: not a live
+  Chrome, Ollama or Apple Silicon measurement.
 
 ### Built-in examples
 
