@@ -37,7 +37,7 @@ const roleText = (role: SessionTabRow['role'], generation?: number) => (role ===
 const PREF_TEXT: { key: keyof SessionTabPreferences; label: string; description: string }[] = [
   { key: 'autoOpenOnSave', label: 'Open sessions when a configuration is saved', description: 'Navigation only: no message is sent and nothing starts.' },
   { key: 'reuseExistingTabs', label: 'Reuse tabs already showing a conversation', description: 'Uses the existing tab instead of opening a duplicate (and focuses it for a single open when background opening is off).' },
-  { key: 'groupByProject', label: 'Group tabs by project', description: 'Puts the new tabs the extension opens for a project into one tab group. Tabs you opened yourself are not moved. The group is named after the project (never a link).' },
+  { key: 'groupByProject', label: 'Group tabs by project', description: "One tab group per project, named after it (never a link) and coloured automatically (change the colour in the tab control centre). Holds the tabs the extension opens and your tabs that show the project's sessions; other tabs are never moved." },
   { key: 'restoreMissingTabs', label: 'Restore missing session tabs', description: `When the browser starts, reopens session tabs that are gone. A tab you close is not reopened until then. More than ${SESSION_TAB_CONFIRM_ABOVE} new tabs still wait for you.` },
   { key: 'openInBackground', label: 'Open in the background', description: 'New tabs do not take focus.' },
   { key: 'startAuthorizedResearch', label: 'Offer to start authorized research', description: 'Shows a Start button once every gate passes. Never starts by itself.' },

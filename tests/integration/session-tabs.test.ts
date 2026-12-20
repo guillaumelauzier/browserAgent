@@ -155,6 +155,49 @@ describe('SessionTabService', () => {
     expect(h.grouped.at(-1)).toEqual({ tabIds: [7], groupId: 901 });
   });
 
+  it('#196: two concurrent opens for one project create exactly one tab group', async () => {
+    // Four concurrent single-session opens for one project: exactly one call creates a group, the rest join it.
+    const one = harness([roster('beta', 2)]);
+    await one.svc.setPreferences({ groupByProject: true });
+    await Promise.all(['perplexity-0', 'gemini-0', 'perplexity-1', 'gemini-1'].map((sessionId) => one.svc.open({ kind: 'session', projectId: 'beta', sessionId })));
+    expect(one.grouped.filter((g) => g.groupId === undefined)).toHaveLength(1);
+    expect(new Set(one.grouped.map((g) => g.groupId ?? 901))).toEqual(new Set([901]));
+  });
+
+  it('#196: a remembered group that refuses tabs for a moment is retried, never duplicated', async () => {
+    const calls: { tabIds: number[]; groupId?: number }[] = [];
+    let refuse = 2;
+    const h = harness([roster('alpha', 2)], {
+      sleep: async () => undefined,
+      groups: {
+        group: async (tabIds, groupId) => {
+          calls.push({ tabIds, ...(groupId !== undefined && { groupId }) });
+          if (groupId !== undefined && refuse-- > 0) throw new Error('Tabs cannot be edited right now (user may be dragging a tab).');
+          return groupId ?? 500;
+        },
+        exists: async () => true,
+      },
+    });
+    await h.svc.setPreferences({ groupByProject: true });
+    await h.svc.open({ kind: 'session', projectId: 'alpha', sessionId: 'perplexity-0' });
+    await h.svc.open({ kind: 'session', projectId: 'alpha', sessionId: 'gemini-0' });
+    expect(calls.filter((c) => c.groupId === undefined)).toHaveLength(1);
+    expect(calls.at(-1)).toEqual({ tabIds: [2], groupId: 500 });
+    // A group that keeps refusing while it still exists leaves the tab ungrouped rather than starting a second group.
+    refuse = 99;
+    await h.svc.open({ kind: 'session', projectId: 'alpha', sessionId: 'perplexity-1' });
+    expect(calls.filter((c) => c.groupId === undefined)).toHaveLength(1);
+    // A group that is gone (the owner closed it) is replaced by one new group.
+    const gone = harness([roster('beta', 2)], {
+      sleep: async () => undefined,
+      groups: { group: async (_t, groupId) => (groupId !== undefined ? Promise.reject(new Error('No group with id')) : 600 + calls.length), exists: async () => false },
+    });
+    await gone.svc.setPreferences({ groupByProject: true });
+    await gone.svc.open({ kind: 'session', projectId: 'beta', sessionId: 'perplexity-0' });
+    await gone.svc.open({ kind: 'session', projectId: 'beta', sessionId: 'gemini-0' });
+    expect(Object.keys(((await gone.store.get('loop.sessionTabs'))['loop.sessionTabs'] as { groups: object }).groups)).toEqual(['beta']);
+  });
+
   it('names each project group with its sanitized display name, and degrades to untitled groups without chrome.tabGroups', async () => {
     const titles: { groupId: number; title: string }[] = [];
     const grouped: number[][] = [];

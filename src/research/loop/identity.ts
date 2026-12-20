@@ -71,6 +71,20 @@ export function conversationIdentity(raw: string | undefined): ConversationIdent
   return undefined;
 }
 
+/**
+ * The provider a page belongs to, from its address alone (any path, not only a
+ * conversation), or undefined for other sites. Used for display and selection
+ * in the tab control centre; it never grants anything by itself.
+ */
+export function providerOfUrl(raw: string | undefined): LoopPlatform | undefined {
+  const u = raw ? parse(raw) : null;
+  if (!u) return undefined;
+  if (E2E && u.origin === E2E_ORIGIN) return u.pathname.match(/^\/mock-chat\/(chatgpt|perplexity|gemini)\//)?.[1] as LoopPlatform | undefined;
+  if (u.protocol !== 'https:') return undefined;
+  const host = u.hostname.toLowerCase();
+  return (Object.keys(HOSTS) as LoopPlatform[]).find((platform) => HOSTS[platform].includes(host));
+}
+
 export function sameConversation(a: string | undefined, b: string | undefined): boolean {
   const x = conversationIdentity(a);
   const y = conversationIdentity(b);

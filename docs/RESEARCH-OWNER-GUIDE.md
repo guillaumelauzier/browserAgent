@@ -46,20 +46,21 @@ The master register is read with the Sheets `spreadsheets` scope. The research l
 
 ### 4. Session-tab preferences
 
-The **Session tabs** card on a loop's dashboard has **Tab preferences**. They are stored in this browser only (`chrome.storage.local`). New installations start conservative; set your six choices there:
+The **Session tabs** card on a loop's dashboard has **Tab preferences**. They are stored in this browser only (`chrome.storage.local`). New installations start conservative, except **Group tabs by project**, which is on by default (owner decision 2026-12-19); set your six choices there:
 
 | Preference (label) | What it does | Your choice |
 |---|---|---|
 | **Open sessions when a configuration is saved** (`autoOpenOnSave`) | Saving a loop, or a researcher pool linked to a loop, opens that project's conversation tabs. A per-loop setting, **Open configured conversations on save**, overrides it. | on |
 | **Reuse tabs already showing a conversation** (`reuseExistingTabs`) | A tab already on the exact conversation is used instead of a new one. A trailing slash, a query or a fragment is the same conversation; another Gemini account (`/u/N/`) is not. Automatic opening never adds a second tab for a conversation. | on |
-| **Group tabs by project** (`groupByProject`) | The tabs the extension opens for a project go into one tab group named after the project. The name is sanitized: no URLs, hosts, e-mail addresses or ID-like words, at most 40 characters, "Research" when empty. Your own tabs are never moved into a group. | on |
+| **Group tabs by project** (`groupByProject`, **on by default**) | One Chrome tab group per project, named after the project and coloured automatically (section 9c). It holds the tabs the extension opens for the project and your own tabs that show one of the project's sessions (they stay yours: never closed by the extension). The name is sanitized: no URLs, hosts, e-mail addresses or ID-like words, at most 40 characters, "Research" when empty. A tab that shows none of the project's sessions is never moved; a session tab you put in a group of your own stays there. Preferences saved before this default changed take the new default once; once you turn it off, it stays off. | on |
 | **Restore missing session tabs** (`restoreMissingTabs`) | About 5 seconds after the browser starts, the extension adopts the tabs Chrome restored, then reopens the sessions that had a tab and lost it. It runs once per browser session, and also after an extension reload or update. | on |
 | **Open in the background** (`openInBackground`) | New tabs do not take focus. | on |
 | **Offer to start authorized research** (`startAuthorizedResearch`) | Shows **Start authorized research** once every gate passes. It never starts anything by itself; you click, and the engine checks everything again. | on |
 
 Limits and rules:
 
-- **12-tab threshold.** A batch of more than 12 new tabs waits for you: the card shows the preview and an **Open N tabs** button. A 1 coordinator + 4 Perplexity + 4 Gemini project (9 tabs) opens directly. A 1 + 8 + 8 project (17 tabs) waits. Automatic opening (on save or restore) can never confirm a large batch; it leaves a notice in the card instead. The hard cap is 30 tabs per batch.
+- **12-tab threshold.** A batch of more than 12 new tabs waits for you: the card shows the preview and an **Open N tabs** button. A 1 coordinator + 4 Perplexity + 4 Gemini project (9 tabs) opens directly. A 1 + 8 + 8 project (17 tabs) waits. Automatic opening (on save or restore) can never confirm a large batch; it leaves a notice in the card instead.
+- **Many projects at once.** Opening several projects (for example 6 projects × 9 sessions = 54 tabs) needs **one** confirmation and then opens in staggered batches of 9 tabs, a second apart, each batch grouped as it opens. A hard safety limit of **120 new tabs per open** remains; above it the open is refused (open fewer projects at a time). The limit of 3 active projects applies to research, not to opening tabs. A pasted import list keeps its own cap of 30.
 - **No Drive tab.** The Drive folder is never opened as a tab.
 - Opening tabs only navigates. It never types, sends a prompt, takes a lease or starts the loop. The only page read is a check for a sign-in page or a CAPTCHA.
 - **Close tabs opened by the extension** closes only tabs the extension opened that still show their conversation. Your own tabs, and tabs adopted after a restart, are left alone.
@@ -227,6 +228,22 @@ The researcher table of **Researcher pool** on a linked loop's dashboard, and th
 
 Alerts are generic. They never contain a link, an ID or prompt text. To include a project's local name, tick **name in alerts** on its row. This setting is stored only in this browser and is off by default. Each loop gets at most one alert per kind every five minutes, and only when it enters that state; states that were already there when Chrome started do not alert again. Clicking an alert opens the side panel, or the Loop page in a tab if the side panel cannot open. The "!" on the toolbar icon is unchanged. To silence alerts, turn off notifications for the extension in Chrome's or your system's settings.
 
+### 9b. Tab control centre
+
+**Loop** page → **Tab control centre** lists every open browser tab next to your projects: provider, active tab, duplicates, missing sessions, researcher status and pending confirmations. From there you can open or import conversation links (never a second tab for an open conversation), assign a tab to a project as coordinator or researcher, restore missing tabs, pause one session or a whole project, start the loops behind selected tabs through the start gate, and use the emergency stop. Details: [Research tab control centre](RESEARCH-TAB-CONTROL-CENTRE.md). Status: fixture-certified, live NOT executed.
+
+### 9c. Project tab groups
+
+In the **Tab control centre**, **Project tab groups** lists one row per project:
+
+- **Colour**: each project gets one of Chrome's nine colours (grey, blue, red, yellow, green, pink, purple, cyan, orange) by project order, oldest project first, and keeps it when other projects are added or deleted. Pick another colour per project; your choice is stored in this browser with the tab preferences. A colour you set in Chrome's own group menu is kept as your choice too.
+- **Collapse / Expand**: groups start expanded. Collapse or expand one project's group; a collapse you make in Chrome is remembered.
+- **Move session tabs into group**: puts the open tabs that show the project's sessions (opened by the extension, reused or adopted) into its group. Other tabs are never moved; a session tab in a group of your own stays there.
+- **Open or restore selected projects**: tick projects, then open or restore their session tabs with one confirmation (staggered batches, as above).
+- **Close group…**: a dialog lists every tab and what happens to it. On **Pause research and close group**, the project's research is paused first (refused, with nothing closed, if the project's status changed since you looked); then the tabs BrowserAgent opened for it are closed and every other tab in the group (your own) is ungrouped and stays open. Tabs outside the group are not touched.
+
+**After a browser restart** Chrome restores groups with new ids. The extension finds the project's group again only if its title is the project's name **and** it holds at least one of the project's own session tabs; a group with the same name holding only other tabs is never taken over. Your colour is re-applied. If no group qualifies, the next open creates one. Renaming a project's group in Chrome means it is not recognised after a restart.
+
 ### 10. Coordinator rollover
 
 When the coordinator's conversation is full (context exhaustion is detected on the ChatGPT page), the loop holds and the **Coordinator rollover** card proposes a replacement. You can also start one whenever you want. Researcher conversations, researcher IDs, open assignments and wave numbers are never changed by a rollover.
@@ -257,7 +274,7 @@ The session tab of the coordinator is held during a rollover. Afterwards it foll
 - **Interrupted sends are checked, not repeated.** A message whose marker is found in the conversation counts as sent. Otherwise it becomes *uncertain*, and you decide.
 - **Leases and the queue are stored.** A restarted worker takes its own leases again before sending, so no conversation gets two prompts.
 - **Rollovers recover.** A rollover interrupted by a restart is reconciled. A generation activated just before a restart is adopted once.
-- **Tabs are restored** per your preference (section 4). Restored tabs are adopted, not duplicated. A batch above 12 waits for you.
+- **Tabs are restored** per your preference (section 4). Restored tabs are adopted, not duplicated. A batch above 12 waits for you. Project tab groups are found again (section 9c).
 
 ### 12. Privacy
 

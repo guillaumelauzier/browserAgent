@@ -66,6 +66,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Research (M6)](RESEARCH.md) | Developers, researchers | Implemented (mock-tested) | Repository owner |
 | [Research architecture](RESEARCH-ARCHITECTURE.md) | Developers | Implemented | Repository owner |
 | [Research owner guide](RESEARCH-OWNER-GUIDE.md) | Owner | Configuration, tab preferences, rollover, troubleshooting and the step-by-step authorized live pilot; live NOT EXECUTED | Repository owner |
+| [Research tab control centre](RESEARCH-TAB-CONTROL-CENTRE.md) | Owner | Implemented (fixtures and mock pages): every browser tab, selection, open/import, assignment, per-session pause, restart re-binding; live NOT executed | Repository owner |
 | [Research loop (M7)](RESEARCH-LOOP.md) | Researchers, developers | Implemented: two-agent loops and linked researcher pools of any size (fixtures and mock pages); not live-validated | Repository owner |
 | [Research loop performance](RESEARCH-LOOP-PERFORMANCE.md) | Developers | Implemented: synthetic benchmark (`npm run bench:research`), page-quiet completion, settle notification and concurrent projects with before-and-after numbers (#174); not live-measured | Repository owner |
 | [Research orchestration spec](RESEARCH-ORCHESTRATION.md) | Developers | Specification; marked parts implemented and fixture-certified | Repository owner |

@@ -1547,6 +1547,15 @@ export class ResearchLoopEngine {
     if (!['pending', 'submitting', 'submitted'].includes(turn.state)) return;
     // Coordinator rollover (#31): nothing new is typed for a linked loop while one is in progress.
     if (turn.state === 'pending' && (await rolloverHolds(p, this.d.orchestration?.rollover))) return;
+    // Paused by the owner for this one session (tab control centre): nothing new is typed into it.
+    if (turn.state === 'pending' && p.sessionPauses?.[turn.researcherId ?? turn.session]) {
+      if (turn.error !== SESSION_PAUSED_TEXT) {
+        turn.error = SESSION_PAUSED_TEXT;
+        await save();
+      }
+      if (turn.researcherId && p.orchestration) await this.yieldSlot(turn);
+      return;
+    }
 
     let tabId: number;
     let ins: ChatInspection;
@@ -1856,6 +1865,47 @@ export class ResearchLoopEngine {
       await this.block(p, reason);
       return p;
     });
+  }
+
+  /**
+   * Owner pause for one session (tab control centre): the loop keeps running,
+   * but nothing new is typed into this conversation until the owner resumes
+   * it. A required session therefore holds its wave; replies already on their
+   * way are still read. Stored with the project, locally.
+   */
+  pauseSession(projectId: string, sessionId: string): Promise<LoopProject> {
+    return this.locked(projectId, async () => {
+      const p = await this.project(projectId);
+      if (!(await this.sessionIdsOf(p)).includes(sessionId)) throw new AgentError('INVALID_ACTION', 'That session is not configured in this project.');
+      if (p.sessionPauses?.[sessionId]) return p;
+      p.sessionPauses = { ...p.sessionPauses, [sessionId]: { at: this.now() } };
+      await this.save(p);
+      await this.event(p, 'info', `Session ${sessionLabelOf(sessionId)} paused by the owner: nothing new is typed into it until it is resumed.`);
+      return p;
+    });
+  }
+
+  /** Ends an owner pause for one session. The page is still checked before anything is typed. */
+  resumeSession(projectId: string, sessionId: string): Promise<LoopProject> {
+    return this.locked(projectId, async () => {
+      const p = await this.project(projectId);
+      if (!p.sessionPauses?.[sessionId]) return p;
+      const next = { ...p.sessionPauses };
+      delete next[sessionId];
+      if (Object.keys(next).length) p.sessionPauses = next;
+      else delete p.sessionPauses;
+      await this.save(p);
+      await this.event(p, 'info', `Session ${sessionLabelOf(sessionId)} resumed by the owner.`);
+      this.d.schedule?.(0);
+      return p;
+    });
+  }
+
+  /** The planner's session IDs of a project: the fixed roster, or the pool's coordinator and researchers. */
+  private async sessionIdsOf(p: LoopProject): Promise<string[]> {
+    if (!p.orchestration) return ['coordinator', ...LOOP_AGENTS];
+    const pool = await this.pool(p).catch(() => undefined);
+    return ['coordinator', ...(pool?.researchers.map((r) => r.id) ?? [])];
   }
 
   /** Checks every held session again (#66). Returns the problems still there; an empty list releases the hold. */
@@ -2939,6 +2989,9 @@ function urlOf(c: LoopConfig, key: LoopSessionKey): string | undefined {
 }
 
 /** Applies input to a config and validates every field. Throws INVALID_ACTION on bad values. */
+const SESSION_PAUSED_TEXT = 'Paused by the owner for this session: nothing new is typed into it until it is resumed.';
+const sessionLabelOf = (sessionId: string): string => (sessionId in SESSION_LABEL ? SESSION_LABEL[sessionId as LoopSessionKey] : sessionId);
+
 export function buildConfig(base: LoopConfig | undefined, input: LoopConfigInput): LoopConfig {
   const invalid = (m: string) => new AgentError('INVALID_ACTION', m);
   const name = (input.projectName ?? base?.projectName ?? '').trim().replace(/\s+/g, ' ');

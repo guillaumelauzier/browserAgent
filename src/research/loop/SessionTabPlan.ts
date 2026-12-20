@@ -14,7 +14,7 @@ export interface SessionTabPreferences {
   autoOpenOnSave: boolean;
   /** Use (and focus, for a single explicit open) a tab already showing the exact conversation instead of a new one. */
   reuseExistingTabs: boolean;
-  /** Put the tabs the extension opens for a project into one tab group. */
+  /** One named, coloured tab group per project: the tabs the extension opens, and existing tabs mapped to the project's sessions. Unmapped tabs are never moved. */
   groupByProject: boolean;
   /** When the browser starts, reopen sessions that had a tab and lost it (bounded: a batch above the confirmation threshold waits for the owner). A closed tab is not reopened before then. */
   restoreMissingTabs: boolean;
@@ -29,15 +29,23 @@ export interface SessionTabPreferences {
 }
 
 /**
- * Conservative defaults for a new installation. `reuseExistingTabs` and
- * `openInBackground` are on because they are the safer choice (no duplicate
- * tabs on one conversation, no focus stealing); everything that acts on its
- * own is off. Owners set their own preferences locally.
+ * Defaults for a new installation. `reuseExistingTabs` and `openInBackground`
+ * are on because they are the safer choice (no duplicate tabs on one
+ * conversation, no focus stealing). `groupByProject` is on (owner decision
+ * 2026-12-19: one named, coloured group per project); grouping never opens,
+ * closes or sends anything. Everything else that acts on its own is off.
+ * Owners set their own preferences locally.
+ *
+ * Migration: preferences stored before this default changed carry no record
+ * of which keys the owner chose (every save wrote all six), so their stored
+ * `groupByProject: false` (the old default) gives way to the new default once;
+ * every other stored value is kept. Preferences saved since are versioned
+ * ({@link SESSION_TAB_PREFS_VERSION}) and an owner's `false` stays `false`.
  */
 export const DEFAULT_SESSION_TAB_PREFERENCES: Readonly<SessionTabPreferences> = Object.freeze({
   autoOpenOnSave: false,
   reuseExistingTabs: true,
-  groupByProject: false,
+  groupByProject: true,
   restoreMissingTabs: false,
   openInBackground: true,
   startAuthorizedResearch: false,
@@ -51,6 +59,20 @@ export function normalizeSessionTabPreferences(raw: unknown, base: Readonly<Sess
   const out = { ...base };
   for (const k of PREF_KEYS) if (typeof src[k] === 'boolean') out[k] = src[k];
   return out;
+}
+
+/** Version of the stored preferences; stored preferences without it predate the `groupByProject` default change. */
+export const SESSION_TAB_PREFS_VERSION = 2;
+
+/**
+ * Stored preferences with their version: legacy (unversioned) preferences
+ * take the current `groupByProject` default (see {@link DEFAULT_SESSION_TAB_PREFERENCES});
+ * versioned ones are the owner's choices as saved.
+ */
+export function migrateSessionTabPreferences(raw: unknown, version: unknown): SessionTabPreferences {
+  const prefs = normalizeSessionTabPreferences(raw);
+  if (version === SESSION_TAB_PREFS_VERSION) return prefs;
+  return { ...prefs, groupByProject: DEFAULT_SESSION_TAB_PREFERENCES.groupByProject };
 }
 
 /** Project-level choice wins; without one the local preference decides. */
@@ -140,16 +162,38 @@ export const MAX_PREVIOUS_TABS = 5;
 
 export const associationKey = (projectId: string, sessionId: string) => JSON.stringify([projectId, sessionId]);
 
-export type SessionTabScope = { kind: 'session'; projectId: string; sessionId: string } | { kind: 'project'; projectId: string } | { kind: 'all' };
+export type SessionTabScope =
+  | { kind: 'session'; projectId: string; sessionId: string }
+  | { kind: 'project'; projectId: string }
+  /** Several selected projects at once (restore or open selected project groups). */
+  | { kind: 'projects'; projectIds: string[] }
+  | { kind: 'all' };
+
+/** Whether a project is in a scope. */
+export function scopeHasProject(scope: SessionTabScope, projectId: string): boolean {
+  if (scope.kind === 'all') return true;
+  if (scope.kind === 'projects') return scope.projectIds.includes(projectId);
+  return scope.projectId === projectId;
+}
 
 /** user: the owner clicked; save: after a configuration was saved; restore: after a restart or a closed tab. */
 export type SessionTabTrigger = 'user' | 'save' | 'restore';
 
 export interface SessionTabLimits {
-  /** Hard cap on new tabs in one batch. */
+  /** Hard cap on new tabs for a pasted import list, and for the legacy single-batch preflight (planSessionTabs). */
   maxPerBatch: number;
-  /** Above this many new tabs, the owner must confirm the preview first. */
+  /** Above this many new tabs, the owner must confirm the preview first (once, for every batch). */
   confirmAbove: number;
+  /**
+   * Safety upper bound on new tabs in one open request, however many
+   * projects it covers ({@link MAX_SESSION_TABS_PER_OPEN}). Above it the open
+   * is refused; below it a large open is staggered, not refused.
+   */
+  maxTotal: number;
+  /** New tabs per staggered batch. */
+  batchSize: number;
+  /** Pause between staggered batches, in milliseconds. */
+  batchDelayMs: number;
 }
 
 /**
@@ -159,7 +203,26 @@ export interface SessionTabLimits {
  */
 export const SESSION_TAB_CONFIRM_ABOVE = 12;
 
-export const DEFAULT_SESSION_TAB_LIMITS: Readonly<SessionTabLimits> = Object.freeze({ maxPerBatch: 30, confirmAbove: SESSION_TAB_CONFIRM_ABOVE });
+/**
+ * Owner decision (2026-12-19): opening many projects at once (e.g. 6 projects
+ * × 9 sessions = 54 tabs) is allowed with ONE confirmation and opens in
+ * staggered batches. This hard upper bound stays as a safety net against a
+ * runaway configuration: 120 tabs covers the 99-tab benchmark with room to
+ * spare. The research limit of active projects (3) governs research, not
+ * tab opening.
+ */
+export const MAX_SESSION_TABS_PER_OPEN = 120;
+/** One standard project (1 coordinator + 4 Perplexity + 4 Gemini) per batch. */
+export const SESSION_TAB_BATCH_SIZE = 9;
+export const SESSION_TAB_BATCH_DELAY_MS = 1_000;
+
+export const DEFAULT_SESSION_TAB_LIMITS: Readonly<SessionTabLimits> = Object.freeze({
+  maxPerBatch: 30,
+  confirmAbove: SESSION_TAB_CONFIRM_ABOVE,
+  maxTotal: MAX_SESSION_TABS_PER_OPEN,
+  batchSize: SESSION_TAB_BATCH_SIZE,
+  batchDelayMs: SESSION_TAB_BATCH_DELAY_MS,
+});
 
 /** Longest tab-group title, in characters (the ellipsis included). */
 export const MAX_GROUP_TITLE = 40;
@@ -261,9 +324,8 @@ export const ROLLOVER_HOLD_TEXT = 'A coordinator rollover is in progress: the co
 const roleOf = (s: ConfiguredSessionTab): SessionRole => s.role ?? (s.sessionId === 'coordinator' ? 'coordinator' : 'researcher');
 
 function inScope(scope: SessionTabScope, projectId: string, sessionId: string): boolean {
-  if (scope.kind === 'all') return true;
-  if (scope.kind === 'project') return scope.projectId === projectId;
-  return scope.projectId === projectId && scope.sessionId === sessionId;
+  if (scope.kind === 'session') return scope.projectId === projectId && scope.sessionId === sessionId;
+  return scopeHasProject(scope, projectId);
 }
 
 /**
@@ -281,7 +343,7 @@ export function planOpenSessions(input: OpenSessionsInput): OpenSessionsPlan {
   const assoc = new Map((input.associations ?? []).map((a) => [associationKey(a.projectId, a.sessionId), a]));
   const empty: OpenSessionsPlan = { ok: true, actions: [], preview: [], newTabs: 0, requiresConfirmation: false, groups: {} };
 
-  if (!Number.isSafeInteger(limits.maxPerBatch) || limits.maxPerBatch < 0 || !Number.isSafeInteger(limits.confirmAbove) || limits.confirmAbove < 0) {
+  if ([limits.maxPerBatch, limits.confirmAbove, limits.maxTotal, limits.batchDelayMs].some((n) => !Number.isSafeInteger(n) || n < 0) || !Number.isSafeInteger(limits.batchSize) || limits.batchSize < 1) {
     return { ...empty, ok: false, reason: 'Invalid tab limits.' };
   }
 
@@ -417,8 +479,8 @@ export function planOpenSessions(input: OpenSessionsInput): OpenSessionsPlan {
 
   if (held && single && actions.length === 0 && !firstRejection) return { ok: false, reason: ROLLOVER_HOLD_TEXT, actions: [], preview, newTabs: 0, requiresConfirmation: false, groups: {} };
   if (firstRejection) return { ok: false, reason: REASON_TEXT[firstRejection], actions: [], preview, newTabs: 0, requiresConfirmation: false, groups: {} };
-  if (newTabs > limits.maxPerBatch) {
-    return { ok: false, reason: `Opening ${newTabs} tabs at once exceeds the limit of ${limits.maxPerBatch}. Open one project at a time.`, actions: [], preview, newTabs, requiresConfirmation: false, groups: {} };
+  if (newTabs > limits.maxTotal) {
+    return { ok: false, reason: `Opening ${newTabs} tabs at once exceeds the safety limit of ${limits.maxTotal}. Open fewer projects at a time.`, actions: [], preview, newTabs, requiresConfirmation: false, groups: {} };
   }
   return { ok: true, actions, preview, newTabs, requiresConfirmation: newTabs > limits.confirmAbove, groups, ...(held && { notice: ROLLOVER_HOLD_TEXT }) };
 }
@@ -440,7 +502,7 @@ export function planSessionTabs(
   const byProject = new Map<string, ConfiguredSessionTab[]>();
   for (const s of sessions) byProject.set(s.projectId, [...(byProject.get(s.projectId) ?? []), s]);
   const projects: SessionTabProject[] = [...byProject].map(([id, list]) => ({ id, name: id, enabled: true, sessions: list }));
-  const plan = planOpenSessions({ projects, scope: { kind: 'all' }, existingTabs: existing, preferences: { ...preferences, groupByProject: false }, trigger: 'save', limits: { maxPerBatch: maxNewTabs, confirmAbove: Number.MAX_SAFE_INTEGER } });
+  const plan = planOpenSessions({ projects, scope: { kind: 'all' }, existingTabs: existing, preferences: { ...preferences, groupByProject: false }, trigger: 'save', limits: { maxTotal: maxNewTabs, confirmAbove: Number.MAX_SAFE_INTEGER } });
   if (!plan.ok) return { ok: false, reason: plan.reason ?? 'Session tab preflight failed.' };
   // Save-time opening never focuses; keep the caller's background preference visible on each action.
   return { ok: true, actions: plan.actions.map((a) => (a.kind === 'open' ? { ...a, active: !preferences.openInBackground } : a)) };
