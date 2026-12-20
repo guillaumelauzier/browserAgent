@@ -512,6 +512,8 @@ export interface TaskRecord {
     baselines?: Record<string, number>;
     /** Actions the engine tried that failed, by step key: the model does not repeat them in that step. */
     failed?: Record<string, string[]>;
+    /** Steps whose engine action the recovery supervisor settled (error code by step key): the engine does not retry them. */
+    handedOff?: Record<string, string>;
     /** Live Test 08: elements the owner said to leave unchanged, with their state before the task. */
     protected?: { ref: string; label: string; state: string; was: string }[];
   };
