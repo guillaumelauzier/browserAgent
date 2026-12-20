@@ -108,6 +108,78 @@ The real `ResearchLoopEngine` with a linked pool (`tests/integration/research-lo
 | Optional researcher fails | The wave completes; the failure is listed as not delivered and is not recorded in the register |
 | Link refusals; stop | Missing pool or register refused; no unlink mid-wave; stop releases leases and scheduler slots |
 
+## Scale certification at the target configuration (1, 3 and 5 projects)
+
+FIXTURE only. Live: NOT EXECUTED. Base: main `1628561`. Session `session_016tbn4Qt1HkDbZyxcz9ZECp`.
+
+Each project is the owner's target configuration: 1 ChatGPT coordinator, 4 Perplexity and 4 Gemini, which is 9 tabs. The tests use production defaults:
+
+- a save opens 9 tabs directly;
+- a batch of more than 12 new tabs waits for the owner;
+- large opens are staggered 9 tabs at a time;
+- at most 8 Perplexity + 8 Gemini conversations run at once across all projects;
+- each provider allows 20 starts per hour.
+
+The oracles read the fake browser, pages, Drive and register, not the engine's own records.
+
+### Tabs and groups: `tests/integration/multi-project-tabs-scale.test.ts`
+
+These tests run `SessionTabService` against the stricter Chrome group model, `qa/chromeGroupsModel.ts`.
+
+| Scenario | 1 project (9 tabs) | 3 projects (27) | 5 projects (45) |
+|---|---|---|---|
+| Concurrent setup: coordinators first; then each project's pool save fires twice at once, a restore races them, and Chrome refuses 2 joins per project | pass | pass | pass |
+| Each conversation open in exactly 1 tab; 1 group per project, titled with the project name, holding only its own tabs; every tab opened in the background; no tab activated; the owner's own group untouched | pass | pass | pass |
+| The next save regroups tabs that Chrome refused, with no second group | pass (0 stranded) | pass (8 stranded, then regrouped) | pass (8 stranded, then regrouped) |
+| 3 more rounds of concurrent saves open nothing | pass | pass | pass |
+| Expansion: project 0 gains 2 Perplexity + 1 Gemini; exactly 3 tabs open, in its group | pass | pass | pass |
+| Browser restart with new tab and group ids, losing 3 tabs per project: only those are reopened, the rest adopted. 15 lost tabs (5 projects) is above 12, so the restore waits for the owner and opens after confirmation | pass (3) | pass (9) | pass (15, confirmed) |
+| A save after the restart opens nothing | pass | pass | pass |
+
+**99 tabs (11 projects):** one confirmation, 99 opened, 10 stagger pauses, one group per project. Pass.
+
+**Regression guard.** Reintroducing the pre-#209 behaviour, where a refused join creates a new group, fails the 1, 3 and 5-project cases with 2 groups for one project.
+
+### Research waves: `tests/integration/multi-project-waves-scale.test.ts`
+
+These tests use one engine, the shared scheduler, leases, a fake Drive and a register with a `project_id` column.
+
+| Scenario | Result |
+|---|---|
+| 1, 3 and 5 projects × 8 researchers, one wave each | pass |
+| Every researcher gets exactly one prompt, carrying the coordinator's Markdown verbatim (headings, emphasis, lists, links, code fence) for the agent it was assigned to | pass |
+| One "Next" per coordinator, no cross-project text, one live lease per conversation, never leased by two projects | pass |
+| At most 16 live leases (8 + 8) | pass |
+| Every project's first prompt within 2 engine ticks of the first | pass (spread 0) |
+| Every gate opens; queues and leases drain | pass |
+| 5 projects, three held: a CAPTCHA (held before anything is sent), a swapped conversation (nothing typed into it) and a document outside the project folder (`manual_intervention`: "Move file … then click Recheck Drive"; no second "Next") | pass |
+| In that run, the 2 unaffected projects finish while the 3 are held | pass |
+| After the owner's fixes (complete the check, reopen the conversation, move the file and press **Recheck Drive**), all 5 finish with no duplicate prompt | pass |
+| 3 projects: pause one, restart the worker and resume mid-wave; nothing is sent twice | pass |
+
+**Mutation checks.**
+
+- Disabling all three CAPTCHA checks at once makes the test fail on a prompt typed into the blocked conversation. The three checks are page attention, the session check and the pre-typing check.
+- Disabling any single check is caught by the other two (defence in depth).
+
+### Measurements
+
+Fixture wall times on a 4-core Linux container, three runs: min to max. They are not performance certification. Real tab, page and provider latency dominate live runs.
+
+| Configuration | Setup (concurrent saves) | 3 re-saves | Restart restore | Engine ticks per wave | Wave wall time |
+|---|---|---|---|---|---|
+| 1 project, 9 tabs / 8 researchers | 8 ms | 3–5 ms | 3 ms | 8 | 77–86 ms |
+| 3 projects, 27 tabs / 24 researchers | 16 ms | 12 ms | 7 ms | 13 | 99–101 ms |
+| 5 projects, 45 tabs / 40 researchers | 30 ms | 22–24 ms | 17–18 ms | 17 | 199–205 ms |
+| 11 projects, 99 tabs (confirmed open) | 26–30 ms | – | – | – | – |
+
+### Limitations of this scale run
+
+- Project admission is not wired into the pool harness. The default is 3 active projects (#222), so all 5 projects run at once here. Admission has its own tests from #222.
+- 5 projects × 4 researchers per provider is exactly the hourly budget of 20 starts. A second wave within the hour queues until the window rolls over: the queue waits and loses nothing (QA-OBS-01).
+- Grouping is cosmetic. If Chrome refuses every join attempt (3 tries over about 0.75 s), the tabs stay ungrouped until the next open; they are never put in a second group.
+- Chrome behaviour is modelled, not observed. The live behaviour is for the owner pilot ([owner guide](RESEARCH-OWNER-GUIDE.md#part-2-authorized-live-pilot)).
+
 ## Live certification runbook (owner-authorized only)
 
 NOT EXECUTED. The detailed, step-by-step pilot (stages 1 + 1 + 1 and 1 + 4 + 4, stop conditions, sanitized evidence) is in the [owner guide](RESEARCH-OWNER-GUIDE.md#part-2-authorized-live-pilot). Summary: before running it, the owner must approve all of the following, and the results must be recorded in issue #42:
