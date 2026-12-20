@@ -2,14 +2,14 @@ import { AgentError } from '../../../shared/types/results';
 import type { ChatConfirmResult, ChatInsertResult, ChatInspection, ChatSubmitResult } from '../../../shared/types/messages';
 import { sleep } from '../../../shared/util/timeout';
 import { accessibleName, collapse } from '../../dom/accessibility';
-import { isDisabled, isVisible } from '../../dom/DOMInspector';
-import { detectChallenge } from '../../dom/challenge';
+import { isDisabled, isEditable, isVisible, sensitiveFieldKind } from '../../dom/DOMInspector';
+import { detectChallenge, inChallengeWidget } from '../../dom/challenge';
 import { ClickController } from '../../interaction/ClickController';
-import { TypingController, readValue } from '../../interaction/TypingController';
+import { TypingController } from '../../interaction/TypingController';
+import { composerText, matchesComposerText } from './composerText';
 import {
   ALERT_HINT_RE,
   CHALLENGE_TEXT_RE,
-  CHALLENGE_TITLE_RE,
   CHAT_SIGNAL_BOUNDS as BOUNDS,
   CONFIRM_OPTION_RE,
   findConfirmationRequest,
@@ -22,13 +22,13 @@ import {
   START_RESEARCH_NAME_RE,
   STOP_NAME_RE,
 } from '../../../research/orchestration/adapters/notices';
-import { CAPTCHA_SELECTORS, CHAT_PROFILES, type ChatPlatform, type ChatProfile } from './profiles';
+import { CHAT_PROFILES, type ChatPlatform, type ChatProfile } from './profiles';
 
 const MARKER_RE = /bia-[0-9a-f]{12}/g;
 const MAX_REPLY_CHARS = MAX_INSPECTED_REPLY_CHARS;
 
-/** Same comparison on both sides: whitespace differences from rich editors do not count. */
-const norm = (s: string) => collapse(s).replace(/\s+/g, ' ').trim();
+/** Provider-rendered history and notices can collapse whitespace. Composer verification uses plain text. */
+const norm = collapse;
 
 export interface ChatPageOptions {
   /** How long `submit` watches the page for proof that the message was sent. */
@@ -113,7 +113,7 @@ export class ChatPage {
     }
   }
 
-  private first(selectors: string[], visibleOnly = true): Element | undefined {
+  private first(selectors: string[], allowed: (el: Element) => boolean = () => true): Element | undefined {
     for (const s of selectors) {
       let els: Element[];
       try {
@@ -121,7 +121,7 @@ export class ChatPage {
       } catch {
         continue;
       }
-      const el = els.find((e) => !visibleOnly || isVisible(e));
+      const el = els.find((e) => isVisible(e) && allowed(e));
       if (el) return el;
     }
     return undefined;
@@ -142,7 +142,7 @@ export class ChatPage {
   }
 
   private buttonNamed(re: RegExp, p?: ChatProfile): HTMLElement | undefined {
-    return Array.from(this.doc.querySelectorAll('button, [role="button"]')).find((b) => isVisible(b) && re.test(accessibleName(b)) && !(p && this.inMessage(b, p))) as HTMLElement | undefined;
+    return Array.from(this.doc.querySelectorAll('button, [role="button"]')).find((b) => isVisible(b) && re.test(accessibleName(b)) && !(p && this.inMessage(b, p)) && !inChallengeWidget(b)) as HTMLElement | undefined;
   }
 
   /**
@@ -162,21 +162,16 @@ export class ChatPage {
   }
 
   private composer(p: ChatProfile): Element | undefined {
-    const profiled = this.first(p.composer);
-    if (profiled) return profiled;
-    for (const s of ['[role="textbox"][contenteditable="true"]', 'div[contenteditable="true"]', 'textarea']) {
-      const el = Array.from(this.doc.querySelectorAll(s)).find((e) => isVisible(e) && !this.inMessage(e, p));
-      if (el) return el;
-    }
-    return undefined;
+    return this.first([...p.composer, '[role="textbox"][contenteditable="true"]', 'div[contenteditable="true"]', 'textarea'],
+      (el) => isEditable(el) && !sensitiveFieldKind(el) && !this.inMessage(el, p) && !inChallengeWidget(el));
   }
 
   private sendButton(p: ChatProfile): HTMLElement | undefined {
-    return (this.first(p.send) as HTMLElement | undefined) ?? this.buttonNamed(SEND_NAME_RE, p);
+    return (this.first(p.send, (el) => !this.inMessage(el, p) && !inChallengeWidget(el) && !STOP_NAME_RE.test(accessibleName(el))) as HTMLElement | undefined) ?? this.buttonNamed(SEND_NAME_RE, p);
   }
 
   private stopButton(p: ChatProfile): Element | undefined {
-    return this.first(p.stop) ?? this.buttonNamed(STOP_NAME_RE, p);
+    return this.first(p.stop, (el) => !this.inMessage(el, p)) ?? this.buttonNamed(STOP_NAME_RE, p);
   }
 
   /**
@@ -190,8 +185,12 @@ export class ChatPage {
   private blocker(p: ChatProfile, composerFound: boolean): ChatInspection['blocker'] {
     const captcha = { kind: 'captcha' as const, message: 'Human verification required: the site is showing a verification check (CAPTCHA). Complete it yourself; BrowserAgent never interacts with it.' };
     // The shared detector (#157) adds Turnstile, reCAPTCHA and hCaptcha widgets and interstitial pages; invisible markers never count.
-    if (this.first(CAPTCHA_SELECTORS, false) || CHALLENGE_TITLE_RE.test(this.doc.title.trim()) || detectChallenge(this.doc)?.blocking) return captcha;
-    if (!composerFound && CHALLENGE_TEXT_RE.test(collapse(this.doc.body?.textContent).slice(0, 5_000))) return captcha;
+    if (detectChallenge(this.doc)?.blocking) return captcha;
+    if (!composerFound) {
+      const text = collapse(this.doc.body?.textContent);
+      // Some short interstitials expose only the response field or a localized notice.
+      if (text.length < 3_000 && (this.doc.querySelector('input[name="cf-turnstile-response"]') || CHALLENGE_TEXT_RE.test(text))) return captcha;
+    }
     const signedOut = { kind: 'login' as const, message: 'You are signed out of this site. Sign in, then resume.' };
     if (this.first(p.login)) return signedOut;
     if (!composerFound && this.buttonNamed(LOGIN_NAME_RE)) return signedOut;
@@ -234,12 +233,14 @@ export class ChatPage {
     const assistants = this.all(p.assistantMessages);
     const userTexts = users.map((u) => (u as HTMLElement).innerText ?? u.textContent ?? '');
     const lastAssistant = assistants.at(-1);
-    const lastText = lastAssistant ? this.replyText(p, lastAssistant) : '';
+    // Reply counts can change as older history loads while the latest question still waits.
+    const latest = lastAssistant && !users.some((u) => lastAssistant.compareDocumentPosition(u) & Node.DOCUMENT_POSITION_FOLLOWING) ? lastAssistant : undefined;
+    const lastText = latest ? this.replyText(p, latest) : '';
     const markers = [...new Set(userTexts.flatMap((t) => t.match(MARKER_RE) ?? []))];
     const out: ChatInspection = {
       url: this.doc.location?.href ?? '',
       title: this.doc.title,
-      composer: { found: !!composer, length: composer ? readValue(composer).length : 0 },
+      composer: { found: !!composer, length: composer ? composerText(composer).length : 0 },
       canSend: !!send && !isDisabled(send),
       generating: !!this.stopButton(p),
       userCount: users.length,
@@ -254,8 +255,6 @@ export class ChatPage {
     const research = this.research(p);
     if (research) out.research = research;
     this.pageLabels(p, out);
-    // A user message after the last reply means the latest response is not there yet: nothing older is reported.
-    const latest = lastAssistant && !users.some((u) => lastAssistant.compareDocumentPosition(u) & Node.DOCUMENT_POSITION_FOLLOWING) ? lastAssistant : undefined;
     if (latest) {
       this.latestSignals(p, latest, assistants, lastText, out);
       const blocks = codeBlocksOf(latest);
@@ -383,6 +382,8 @@ export class ChatPage {
   async confirm(platform: ChatPlatform, expectedText: string): Promise<ChatConfirmResult> {
     const p = CHAT_PROFILES[platform];
     const ins = this.inspect(platform);
+    if (ins.blocker) return { outcome: 'refused', reason: ins.blocker.message };
+    if (ins.research?.state === 'plan') return { outcome: 'refused', reason: 'The research plan needs your approval.' };
     const box = this.confirmBox;
     if (!ins.confirmation || ins.confirmation.via !== 'buttons' || !box) return { outcome: 'refused', reason: 'The page no longer shows a confirmation with answer buttons.' };
     if (norm(ins.confirmation.text) !== norm(expectedText)) return { outcome: 'refused', reason: 'The confirmation on the page is not the one that was checked.' };
@@ -394,7 +395,7 @@ export class ChatPage {
         return [];
       }
     });
-    const yes = [...new Set(buttons)].filter((b) => isVisible(b) && box.contains(b) && !this.inMessageUser(b, p) && AFFIRMATIVE_RE.test(accessibleName(b)));
+    const yes = [...new Set(buttons)].filter((b) => isVisible(b) && box.contains(b) && !this.inMessageUser(b, p) && !inChallengeWidget(b) && AFFIRMATIVE_RE.test(accessibleName(b)));
     if (yes.length !== 1) return { outcome: 'refused', reason: yes.length ? 'Several affirmative buttons: the answer is ambiguous.' : 'No affirmative answer button inside the confirmation.' };
     const button = yes[0] as HTMLElement;
     if (isDisabled(button)) return { outcome: 'refused', reason: 'The answer button is disabled.' };
@@ -403,10 +404,23 @@ export class ChatPage {
     const until = Date.now() + (this.opts.submitConfirmMs ?? 8_000);
     for (;;) {
       const now = this.inspect(platform);
+      if (now.blocker) return { outcome: 'unclear', option, reason: now.blocker.message };
       if (!box.isConnected || !isVisible(box) || !now.confirmation || norm(now.confirmation.text) !== norm(expectedText)) return { outcome: 'answered', option };
       if (Date.now() >= until) return { outcome: 'unclear', option, reason: 'The button was pressed but the confirmation is still shown.' };
       await sleep(100);
     }
+  }
+
+  private writableComposer(p: ChatProfile): Element {
+    const composer = this.composer(p);
+    const blocker = this.blocker(p, !!composer);
+    if (blocker) throw new AgentError('INVALID_STATE', blocker.message);
+    const research = this.research(p);
+    if (research?.state === 'plan' || research?.state === 'running' || this.stopButton(p)) {
+      throw new AgentError('INVALID_STATE', 'The conversation is busy or waiting for research approval.');
+    }
+    if (!composer) throw new AgentError('TARGET_NOT_FOUND', 'The message box was not found on this page.');
+    return composer;
   }
 
   /** Whether an element sits inside a user message (never pressed). */
@@ -424,19 +438,19 @@ export class ChatPage {
   async insert(platform: ChatPlatform, text: string): Promise<ChatInsertResult> {
     this.watch();
     const p = CHAT_PROFILES[platform];
-    const composer = this.composer(p);
-    if (!composer) throw new AgentError('TARGET_NOT_FOUND', 'The message box was not found on this page.');
-    const want = norm(text);
-    const out = this.typer.type(composer, text, { clear: true, perCharacter: false });
-    let got = norm(readValue(out.element));
-    if (got === want) return { verified: true, method: 'insertText', length: got.length, expected: want.length };
+    const composer = this.writableComposer(p);
+    const expected = text.replace(/\r\n?/g, '\n').length;
+    this.typer.type(composer, text, { clear: true, perCharacter: false });
+    let current = this.writableComposer(p);
+    const length = () => composerText(current).length;
+    if (matchesComposerText(current, text)) return { verified: true, method: 'insertText', length: length(), expected };
     // Rich editors (ProseMirror, Quill) accept a paste event when insertText is ignored.
-    if (this.paste(out.element, text)) {
+    if (this.paste(current, text)) {
       await sleep(50);
-      got = norm(readValue(out.element));
-      if (got === want) return { verified: true, method: 'paste', length: got.length, expected: want.length };
+      current = this.writableComposer(p);
+      return { verified: matchesComposerText(current, text), method: 'paste', length: length(), expected };
     }
-    return { verified: false, method: 'insertText', length: got.length, expected: want.length };
+    return { verified: false, method: 'insertText', length: length(), expected };
   }
 
   private paste(el: Element, text: string): boolean {
@@ -455,29 +469,28 @@ export class ChatPage {
 
   /**
    * Clicks Send, but only when the composer holds exactly `expected`, then
-   * watches for proof: a new user message, an emptied composer or a reply
-   * starting. `unclear` means the click happened but no proof appeared.
+   * watches for the resulting user message. An emptied composer or a reply
+   * indicator alone could follow a failed Send, so the outcome stays unclear.
    */
   async submit(platform: ChatPlatform, expected: string): Promise<ChatSubmitResult> {
     const p = CHAT_PROFILES[platform];
-    const composer = this.composer(p);
-    if (!composer) throw new AgentError('TARGET_NOT_FOUND', 'The message box was not found on this page.');
-    if (norm(readValue(composer)) !== norm(expected)) throw new AgentError('INVALID_STATE', 'The message box does not hold the exact prompt; nothing was sent.');
+    const composer = this.writableComposer(p);
+    if (!expected || !matchesComposerText(composer, expected)) throw new AgentError('INVALID_STATE', 'The message box does not hold the exact prompt; nothing was sent.');
     const send = this.sendButton(p);
     if (!send) throw new AgentError('TARGET_NOT_FOUND', 'The Send button was not found.');
     if (isDisabled(send)) throw new AgentError('TARGET_NOT_INTERACTABLE', 'The Send button is disabled.');
     const before = this.all(p.userMessages).length;
     this.clicker.click(send);
-    const evidence: string[] = [];
     const until = Date.now() + (this.opts.submitConfirmMs ?? 8_000);
     for (;;) {
-      const users = this.all(p.userMessages).length;
-      if (users > before) evidence.push(`a new message appeared in the conversation (${before} → ${users})`);
-      const c = this.composer(p);
-      if (c && !norm(readValue(c))) evidence.push('the message box was emptied');
-      if (this.stopButton(p)) evidence.push('the reply started');
-      if (evidence.length) return { sent: 'verified', evidence, userCount: users };
-      if (Date.now() >= until) return { sent: 'unclear', evidence: ['Send was clicked but the page showed no sign of the message'], userCount: users };
+      const users = this.all(p.userMessages);
+      const latest = users.at(-1) as HTMLElement | undefined;
+      const blocker = this.blocker(p, !!this.composer(p));
+      if (blocker) return { sent: 'unclear', evidence: [blocker.message], userCount: users.length };
+      if (users.length > before && norm(latest?.innerText ?? latest?.textContent ?? '') === norm(expected)) {
+        return { sent: 'verified', evidence: ['the prompt appeared as a new user message'], userCount: users.length };
+      }
+      if (Date.now() >= until) return { sent: 'unclear', evidence: ['Send was clicked but the prompt was not found in the conversation'], userCount: users.length };
       await sleep(100);
     }
   }
