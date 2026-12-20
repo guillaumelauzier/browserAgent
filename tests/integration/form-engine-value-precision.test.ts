@@ -60,3 +60,15 @@ it('a reply that is still invalid is asked about again, and nothing is typed', a
   expect(valueOf('qty')).toBe('');
   expect(e.model.calls).toBe(0);
 });
+
+it('a single "Type" into an email field with surrounding spaces is entered and verified as stored: zero model calls', async () => {
+  // One step: the native route (PERF-13) would type the raw text and fail its exact read-back; the form engine takes it.
+  const untouched = stateExcept(['contact']);
+  const e = makeFormEnv();
+  const { task } = await e.run('Type " person@example.test " into the Contact email field.');
+  expect(task.status, task.error ?? JSON.stringify(task.pending ?? {})).toBe('completed');
+  expect(e.model.calls).toBe(0);
+  expect(valueOf('contact')).toBe('person@example.test');
+  expect(stateExcept(['contact'])).toEqual(untouched);
+  expect(submits()).toBe(0);
+});

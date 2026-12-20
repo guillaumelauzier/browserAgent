@@ -1804,6 +1804,12 @@ export class ExecutionOrchestrator {
       d = decideNativeRoute({ ...base, snapshot });
     }
     if (!d.ok) return fallback(d.rationale ?? NATIVE_RATIONALES.notAllowed);
+    // #239 gaps 6b and 8: a value the field cannot hold (the owner corrects it), or one the browser stores changed
+    // (sanitised), is the deterministic form engine's: it asks the owner, or verifies the stored form, with no model call.
+    if (d.route.kind === 'type_named' && d.element && (valueRefusal(d.element, d.route.text) || sanitizedValue(d.element, d.route.text) !== d.route.text)) {
+      this.addLog(task, 'info', 'Native route not used: the field type changes or refuses this value, so the form engine enters and checks it.');
+      return false;
+    }
     task.spec = nativeSpec(task.instruction);
     task.plan = nativePlan(d.route);
     metricsOf(task).routing = { ...NATIVE_ROUTING };
