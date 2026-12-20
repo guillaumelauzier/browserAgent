@@ -5,7 +5,7 @@
  * model name must match a strict pattern and also passes the Diagnostics
  * scrubber; the routing rationale must be one of ROUTING_RATIONALES.
  */
-import type { PerformanceSummary } from '../../../agent/perf/performanceSummary';
+import { checkPerfConsistency, type PerformanceSummary, type PerfViolation } from '../../../agent/perf/performanceSummary';
 import { ROUTING_RATIONALES } from '../../../agent/perf/taskPerf';
 import { scrubReport } from '../diagnostics/diagnosticsModel';
 
@@ -29,41 +29,64 @@ export const fmtInt = (n: number): string => Math.round(n).toLocaleString('en');
 export const fmtPct = (r: number): string => `${(r * 100).toFixed(1)}%`;
 export const fmtTps = (v: number): string => `${v.toFixed(1)} tok/s`;
 
-/** Lines of the performance summary, shared by the panel and the report. */
-export function performanceLines(s: PerformanceSummary): [label: string, value: string][] {
+/**
+ * Lines of the performance summary, shared by the panel and the report: label,
+ * value and a stable id (the panel's test id). Each label says what is
+ * measured and how it is summed (#245); the definitions are in
+ * docs/PERFORMANCE.md, "Task performance figures".
+ */
+export function performanceLines(s: PerformanceSummary): [label: string, value: string, id: string][] {
   const est = (b: boolean) => (b ? ' (estimated)' : '');
+  const t = s.timing;
+  const a = s.attempts;
+  const none = s.modelCalls ? 'not reported by this server' : 'no model call';
   return [
-    ['Total task time', fmtMs(s.totalMs)],
-    ['Time to first token', s.ttft.samples ? `first ${fmtMs(s.ttft.firstMs)}, median ${fmtMs(s.ttft.medianMs)} (${s.ttft.samples} streamed call(s))` : s.modelCalls ? 'not measured (no streamed answer)' : 'no model call'],
-    ['Prompt evaluation', s.promptEvalMs !== undefined ? fmtMs(s.promptEvalMs) : 'not reported by this server'],
-    ['Inference (generation)', s.generation ? `${fmtMs(s.generation.ms)} (${s.generation.basis === 'server' ? 'server-reported' : 'client-measured'})` : s.modelCalls ? 'not reported by this server' : 'no model call'],
-    ['Model time (requests)', fmtMs(s.modelMs)],
-    ['Input tokens', `${fmtInt(s.tokensIn)}${est(s.tokensEstimated)}`],
-    ['Output tokens', `${fmtInt(s.tokensOut)}${est(s.tokensEstimated)}`],
-    ['Tokens per second', s.tokensPerSecond ? `${fmtTps(s.tokensPerSecond.value)} (${s.tokensPerSecond.basis === 'server' ? 'server-reported' : 'client-measured'})${est(s.tokensPerSecond.estimated)}` : s.modelCalls ? 'not measured' : 'no model call'],
-    ['Model loading', s.loadMs !== undefined ? fmtMs(s.loadMs) : 'not reported by this server'],
-    ['Browser execution', `${fmtMs(s.browserMs)} (${s.browserActions} action(s))`],
-    ['Model calls', String(s.modelCalls)],
-    ['Context compression', s.compression ? `${fmtPct(s.compression.ratio)} kept (${fmtInt(s.compression.keptChars)} of ${fmtInt(s.compression.originalChars)} chars, ${s.compression.events} time(s))` : 'none'],
-    ['Cache hit rate', s.cache.status === 'reported' ? `${fmtPct(s.cache.rate)} (${fmtInt(s.cache.cachedTokens)} of ${fmtInt(s.cache.promptTokens)} prompt tokens)` : s.modelCalls ? 'not reported by this server' : 'no model call'],
-    ['Selected model', safeModelName(s.routing?.model)],
-    ['Routing rationale', safeRationale(s.routing?.rationale)],
-    ['Timeouts', String(s.timeouts)],
-    ['Retries', String(s.retries)],
+    ['Wall-clock time (created to finished, waits included)', fmtMs(t.wallMs), 'wall-clock-time'],
+    ['Running time (agent runs, waits for you excluded)', fmtMs(t.activeMs), 'total-task-time'],
+    ['Model requests (one record each)', `${a.requests}: ${a.completed} completed, ${a.failed} failed, ${a.aborted} aborted${a.inFlight ? `, ${a.inFlight} in flight` : ''}`, 'model-calls'],
+    ['Retries', `${s.retries}: ${a.retried} retry request(s) (own record), ${a.providerResends} provider resend(s) (inside a request, no record)`, 'retries'],
+    ['Model time (sum of requests, may exceed wall time when requests overlap)', `${fmtMs(t.modelCumulativeMs)} over ${a.requests} request(s)`, 'model-time-requests'],
+    ['Model in flight (time at least one request was pending)', s.modelCalls ? fmtMs(t.modelWindowMs) : 'no model call', 'model-window'],
+    ['Model concurrency (sum ÷ time in flight)', t.meanConcurrency !== undefined ? `peak ${t.peakConcurrency}, mean ${t.meanConcurrency.toFixed(2)}` : 'no model call', 'model-concurrency'],
+    ['Planning model time (sum of planning requests)', fmtMs(t.planningMs), 'planning-time'],
+    ['Inference model time (sum of decision and answer requests)', fmtMs(t.inferenceMs + t.answerMs), 'inference-time'],
+    ['Time to first token', s.ttft.samples ? `first ${fmtMs(s.ttft.firstMs)}, median ${fmtMs(s.ttft.medianMs)} (${s.ttft.samples} streamed call(s))` : s.modelCalls ? 'not measured (no streamed answer)' : 'no model call', 'time-to-first-token'],
+    ['Prompt processing (server prompt evaluation, sum)', s.promptEvalMs !== undefined ? fmtMs(s.promptEvalMs) : none, 'prompt-evaluation'],
+    ['Generation (server eval time, sum)', s.generation ? `${fmtMs(s.generation.ms)} (${s.generation.basis === 'server' ? 'server-reported' : 'client-measured: first token to end of stream'})` : none, 'inference-generation'],
+    ['Input tokens', `${fmtInt(s.tokensIn)}${est(s.tokensEstimated)}`, 'input-tokens'],
+    ['Output tokens', `${fmtInt(s.tokensOut)}${est(s.tokensEstimated)}`, 'output-tokens'],
+    ['Tokens per second (output tokens ÷ generation time)', s.tokensPerSecond ? `${fmtTps(s.tokensPerSecond.value)} (${s.tokensPerSecond.basis === 'server' ? 'server-reported' : 'client-measured'})${est(s.tokensPerSecond.estimated)}` : s.modelCalls ? 'not measured' : 'no model call', 'tokens-per-second'],
+    ['Model loading (server, sum)', s.loadMs !== undefined ? fmtMs(s.loadMs) : 'not reported by this server', 'model-loading'],
+    ['Browser execution (browser actions, sum)', `${fmtMs(s.browserMs)} (${s.browserActions} action(s))`, 'browser-execution'],
+    ['Other running time (neither a model request nor a browser action)', fmtMs(t.unattributedMs), 'other-running-time'],
+    ['Context compression', s.compression ? `${fmtPct(s.compression.ratio)} kept (${fmtInt(s.compression.keptChars)} of ${fmtInt(s.compression.originalChars)} chars, ${s.compression.events} time(s))` : 'none', 'context-compression'],
+    ['Cache hit rate', s.cache.status === 'reported' ? `${fmtPct(s.cache.rate)} (${fmtInt(s.cache.cachedTokens)} of ${fmtInt(s.cache.promptTokens)} prompt tokens)` : none, 'cache-hit-rate'],
+    ['Selected model', safeModelName(s.routing?.model), 'selected-model'],
+    ['Routing rationale', safeRationale(s.routing?.rationale), 'routing-rationale'],
+    ['Timeouts (limits that fired)', String(s.timeouts), 'timeouts'],
+    ['Consistency', consistencyText(checkPerfConsistency(s)), 'consistency'],
   ];
+}
+
+/** "consistent", or the broken invariants by code (fixed words and numbers only). */
+export function consistencyText(v: readonly PerfViolation[]): string {
+  return v.length ? `WARNING: ${v.length} inconsistent figure(s): ${v.map((x) => x.code).join(', ')}` : 'consistent (counts match the records; times add up)';
 }
 
 /** Plain-text performance report with no private data. */
 export function performanceReport(s: PerformanceSummary, generatedAt: Date): string {
+  const violations = checkPerfConsistency(s);
   const lines = [
     'Browser Agent task performance (redacted)',
     `Generated: ${generatedAt.toISOString().slice(0, 10)}`,
     '',
     ...performanceLines(s).map(([k, v]) => `- ${k}: ${v}`),
+    ...violations.map((x) => `  ! ${x.code}: ${x.message} (${Object.entries(x.values).map(([k, n]) => `${k} ${Math.round(n)}`).join(', ')})`),
     '',
-    'Calls (phase | model | ms | TTFT ms | tokens in | tokens out | tok/s | cached | outcome):',
+    `Requests (${s.attempts.recordsListed} of ${s.attempts.requests} listed; # | phase | model | ms | TTFT ms | tokens in | tokens out | tok/s | cached | outcome | retry of | resends):`,
     ...s.calls.map((c) =>
       [
+        c.call ?? '-',
         c.phase ?? '-',
         safeModelName(c.model),
         Math.round(c.ms),
@@ -73,10 +96,13 @@ export function performanceReport(s: PerformanceSummary, generatedAt: Date): str
         c.tokensPerSecond !== undefined ? c.tokensPerSecond.toFixed(1) : '-',
         c.cachedTokens ?? '-',
         c.outcome,
+        c.retry ?? '-',
+        c.resends ?? 0,
       ].join(' | '),
     ),
     '',
     '~ = estimated from characters (the server reported no token counts).',
+    'Times: wall-clock = created to finished; running = agent runs only; model time = sum of request durations, which exceeds the time requests were in flight when they overlap (concurrency); generation and prompt processing are the server\'s own durations inside those requests.',
     'Only numbers, model names and fixed labels are included: no instruction, answer, page text, title or address.',
   ];
   return lines.join('\n');

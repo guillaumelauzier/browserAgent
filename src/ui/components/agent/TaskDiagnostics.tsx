@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { routingRationaleText, type TaskComplexity } from '../../../agent/complexity';
 import type { TaskMetrics, TaskRecord, TaskStage } from '../../../agent/types';
-import { summarizePerformance } from '../../../agent/perf/performanceSummary';
+import { checkPerfConsistency, summarizePerformance } from '../../../agent/perf/performanceSummary';
 import { Button } from '../primitives';
 import { performanceLines, performanceReport, safeModelName } from './performanceReport';
 
@@ -66,6 +66,7 @@ export function TaskComplexityLine({ complexity }: { complexity: TaskComplexity 
 export function TaskPerformance({ task }: { task: TaskRecord }) {
   const [copied, setCopied] = useState<string | null>(null);
   const s = summarizePerformance(task);
+  const violations = checkPerfConsistency(s);
   const copy = () => {
     void navigator.clipboard
       .writeText(performanceReport(s, new Date()))
@@ -77,17 +78,23 @@ export function TaskPerformance({ task }: { task: TaskRecord }) {
       <summary>Performance</summary>
       {/* Inline layout: the shared stylesheet is claimed by another open PR (#169). */}
       <dl className="perf-list" data-testid="perf-summary" style={{ margin: '4px 0' }}>
-        {performanceLines(s).map(([k, v]) => (
-          <div key={k} data-testid={`perf-${k.toLowerCase().replace(/[^a-z]+/g, '-')}`} style={{ display: 'flex', gap: 8 }}>
+        {performanceLines(s).map(([k, v, id]) => (
+          <div key={id} data-testid={`perf-${id}`} style={{ display: 'flex', gap: 8 }}>
             <dt className="muted" style={{ minWidth: '11em' }}>{k}</dt>
             <dd style={{ margin: 0 }}>{v}</dd>
           </div>
         ))}
       </dl>
+      {violations.length > 0 && (
+        <div className="small" role="status" data-testid="perf-consistency-warning">
+          These figures do not add up ({violations.map((x) => x.code).join(', ')}); see the copied report for the numbers.
+        </div>
+      )}
       {s.calls.length > 0 && (
         <table className="perf-calls" data-testid="perf-calls" style={{ width: '100%', borderCollapse: 'collapse', textAlign: 'right' }}>
           <thead>
             <tr>
+              <th>#</th>
               <th>Phase</th>
               <th>Model</th>
               <th>ms</th>
@@ -96,11 +103,13 @@ export function TaskPerformance({ task }: { task: TaskRecord }) {
               <th>Out</th>
               <th>tok/s</th>
               <th>Cached</th>
+              <th>Outcome</th>
             </tr>
           </thead>
           <tbody>
             {s.calls.map((c, i) => (
-              <tr key={i} data-outcome={c.outcome}>
+              <tr key={i} data-outcome={c.outcome} {...(c.retry && { 'data-retry': c.retry })}>
+                <td>{c.call ?? '–'}</td>
                 <td>{c.phase ?? '–'}</td>
                 <td>{safeModelName(c.model)}</td>
                 <td>{Math.round(c.ms)}</td>
@@ -109,6 +118,7 @@ export function TaskPerformance({ task }: { task: TaskRecord }) {
                 <td>{c.tokensOut !== undefined ? `${c.tokensOut}${c.estimated ? '~' : ''}` : '–'}</td>
                 <td>{c.tokensPerSecond !== undefined ? c.tokensPerSecond.toFixed(1) : '–'}</td>
                 <td>{c.cachedTokens ?? '–'}</td>
+                <td>{`${c.outcome.replace('_', ' ')}${c.retry ? ' (retry)' : ''}${c.resends ? ` (+${c.resends} resent)` : ''}`}</td>
               </tr>
             ))}
           </tbody>
