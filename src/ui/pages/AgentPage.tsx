@@ -2,6 +2,7 @@ import { ProviderStatus } from '../components/ProviderStatus';
 import { TaskComplexityLine, TaskMetricsLine, TaskPerformance, TaskStageLine } from '../components/agent/TaskDiagnostics';
 import { useEffect, useState } from 'react';
 import type { ProviderConfigView, TaskRecord } from '../../agent/types';
+import { parseDomQueryJson } from '../../agent/domQueryJson';
 import { AgentError } from '../../shared/types/results';
 import { request } from '../api/client';
 import { useBackground } from '../hooks/useBackground';
@@ -14,6 +15,8 @@ import { MemoryProjectPicker } from '../components/MemoryRecordForms';
 import { STATUS_LABEL, STATUS_TONE, isTerminal } from '../components/agent/status';
 import { TaskBuildNotice, TaskLastFailure, TaskReportView } from '../components/agent/TaskIntegrity';
 import { buildLabel } from '../../shared/buildInfo';
+import { ConfirmedExportButton } from '../components/ExportWarning';
+import { download } from '../components/research/labels';
 
 const EXAMPLES = ['Search this site for "pricing" and summarise what you find', 'Fill in the contact form with my name, then stop before sending', 'Open the first three results and note their titles'];
 
@@ -111,6 +114,11 @@ function TaskCard({ task, onError }: { task: TaskRecord; onError: (m: string) =>
       {task.summary && (
         <Card title="Result">
           <div className="summary" data-testid="task-summary">{task.summary}</div>
+          {task.scope?.query === 'dom' && parseDomQueryJson(task.summary) && (
+            <ConfirmedExportButton onExport={() => download('dom-query.json', task.summary!, 'application/json')}>
+              Download JSON
+            </ConfirmedExportButton>
+          )}
         </Card>
       )}
 

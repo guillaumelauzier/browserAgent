@@ -16,6 +16,14 @@
     </optgroup>
   </select>
   <p id="changes" data-count="0">Changes: 0</p>
+  <p>Shipping ready</p>
+  <p hidden>Shipping delayed</p>
+  <button type="button" role="combobox" aria-label="Delivery" aria-expanded="true" aria-controls="delivery">Standard</button>
+  <div id="delivery" role="listbox" aria-label="Delivery choices">
+    <div role="option" aria-selected="true">Standard</div>
+    <div role="option" aria-disabled="true">Express</div>
+    <div role="option" hidden>Hidden choice</div>
+  </div>
   <script>
     // Every input or change event on the dropdown is counted, so a test can prove nothing selected another option.
     const out = document.getElementById('changes');

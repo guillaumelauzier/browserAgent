@@ -43,6 +43,13 @@ afterEach(() => {
 });
 
 describe('inspectDocument', () => {
+  it('does not expose fallback text from a hidden main content root', () => {
+    document.body.innerHTML = '<section style="display:none"><main>Synthetic hidden text</main></section>';
+    const r = inspectDocument(document, { include: ['text'], maxLinks: 10, maxTextLength: 100, mainOnly: true });
+    expect(r.text).toBe('');
+    expect(r.textTruncated).toBe(false);
+  });
+
   it('reads metadata, visible headings and safe links without changing the page', () => {
     setPage();
     const before = document.documentElement.outerHTML;
