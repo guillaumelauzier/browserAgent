@@ -193,11 +193,11 @@ export function compileSentence(s: string): Primitive[] | 'constraint' | null | 
   // "Ensure Option 2 is selected in the dropdown", "Make sure the Country dropdown is set to France" (idempotent).
   if ((e = new RegExp(`^(?:please\\s+)?(?:ensure|make\\s+sure)\\s+(?:that\\s+)?${Q}\\s+is\\s+(?:selected|chosen)\\s+(?:in|from|on)\\s+(.+)$`, 'i').exec(s))) {
     const field = parseDropdown(e[2]!);
-    if (field) return [{ kind: 'select', field, option: e[1]! }, { kind: 'verify', check: { kind: 'selected', option: e[1]! } }];
+    if (field) return [{ kind: 'select', field, option: e[1]! }, { kind: 'verify', check: { kind: 'selected', ...(field.name && { field }), option: e[1]! } }];
   }
   if ((e = new RegExp(`^(?:please\\s+)?(?:ensure|make\\s+sure)\\s+(?:that\\s+)?(.+?)\\s+(?:is\\s+set\\s+to|is|contains|has\\s+the\\s+value|equals|reads)\\s+${Q}$`, 'i').exec(s))) {
     const dropdown = parseDropdown(e[1]!);
-    if (dropdown) return [{ kind: 'select', field: dropdown, option: e[2]! }, { kind: 'verify', check: { kind: 'selected', option: e[2]! } }];
+    if (dropdown) return [{ kind: 'select', field: dropdown, option: e[2]! }, { kind: 'verify', check: { kind: 'selected', ...(dropdown.name && { field: dropdown }), option: e[2]! } }];
     const field = parseField(e[1]!);
     if (field && (field.name || field.inputType)) return [{ kind: 'type', field, value: e[2]! }, { kind: 'verify', check: { kind: 'value', field, value: e[2]! } }];
   }
@@ -227,7 +227,7 @@ export function compileSentence(s: string): Primitive[] | 'constraint' | null | 
   if ((m = new RegExp(`^(?:please\\s+)?(?:select|choose|pick)\\s+${Q}\\s+(?:from|in|on)\\s+(.+?)(?:\\s+and\\s+(verify|check|confirm)\\s+(?:the|its)\\s+(?:selection|selected\\s+(?:option|value)|value))?$`, 'i').exec(s))) {
     const field = parseDropdown(m[2]!);
     if (!field) return undefined;
-    return [{ kind: 'select', field, option: m[1]! }, ...(m[3] ? [{ kind: 'verify', check: { kind: 'selected', option: m[1]! } } as Primitive] : [])];
+    return [{ kind: 'select', field, option: m[1]! }, ...(m[3] ? [{ kind: 'verify', check: { kind: 'selected', ...(field.name && { field }), option: m[1]! } } as Primitive] : [])];
   }
   // "Check the Remember me checkbox", "Uncheck the Newsletter box", "Select the Express radio button".
   if ((m = /^(?:please\s+)?(check|tick|select|uncheck|untick|clear)\s+(.+)$/i.exec(s))) {
