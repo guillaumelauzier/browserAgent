@@ -7,7 +7,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import { createBackgroundVerificationHub, createLoopReadPorts, seedReceiptLedger, storedReceiptsByProject } from '../../src/background/verificationComposition';
+import { createBackgroundVerificationHub, createLoopReadPorts, loopVerificationHook, seedReceiptLedger, storedReceiptsByProject } from '../../src/background/verificationComposition';
+import { HUB_UNAVAILABLE, hubAccountCheck, hubVerifyDelivery } from '../../src/research/loop/hubGate';
 import { DOC_MIME, DriveClient } from '../../src/integrations/google-drive/DriveClient';
 import { SCOPES } from '../../src/integrations/google-sheets/GoogleAuth';
 import { SheetsClient } from '../../src/integrations/google-sheets/SheetsClient';
@@ -153,15 +154,56 @@ describe('background verification hub (#201)', () => {
     expect(reads).toEqual([]);
   });
 
-  it('a failing receipt load is reported and leaves the hub usable', async () => {
+  it('the connected account is wired: a bound project is checked against it, with no Google read for the check', async () => {
+    const reads: string[] = [];
+    const drive = { fileMeta: async (id: string) => (reads.push(id), Promise.reject(new Error('not used'))), listFolder: async () => (reads.push('list'), []), readText: async () => (reads.push('text'), '') };
+    let current: string | undefined = 'synthetic-account-a';
+    const v = createBackgroundVerificationHub({
+      registry: { list: async () => [project('a')] },
+      profiles: { all: async () => [normalizeProfile({ projectId: 'prj-a', accountId: 'synthetic-account-a' }, T0)] },
+      ports: { drive, sheets: { getValues: async () => (reads.push('values'), []) } },
+      loops: fakeLoops([]),
+      currentAccountId: async () => current,
+    });
+    const hook = loopVerificationHook(v);
+    expect(await hubAccountCheck(hook, 'prj-a')).toEqual({ status: 'ok' });
+    current = 'synthetic-account-b';
+    expect(await hubAccountCheck(hook, 'prj-a')).toMatchObject({ status: 'held', message: expect.stringMatching(/bound to a different Google account/) });
+    current = undefined;
+    expect(await hubAccountCheck(hook, 'prj-a')).toMatchObject({ status: 'held' });
+    expect(reads).toEqual([]);
+  });
+
+  it("the hook exposes the stored profile's minChars (only a stricter one applies at delivery)", async () => {
+    const v = createBackgroundVerificationHub({
+      registry: { list: async () => [project('a'), project('b')] },
+      profiles: { all: async () => [normalizeProfile({ projectId: 'prj-a', deliveryPolicy: { minChars: 5_000 } }, T0)] },
+      ports: { drive: { fileMeta: async () => Promise.reject(new Error('x')), listFolder: async () => [], readText: async () => '' }, sheets: { getValues: async () => [] } },
+      loops: fakeLoops([]),
+    });
+    const hook = loopVerificationHook(v);
+    expect(await hook.minCharsFor?.('prj-a')).toBe(5_000);
+    expect(await hook.minCharsFor?.('prj-b')).toBeUndefined();
+    // A profile store that cannot be read fails closed at delivery.
+    const broken = loopVerificationHook({ ...v, profile: () => Promise.reject(new Error('synthetic storage failure')) });
+    expect(await hubVerifyDelivery(broken, 'prj-a', { minChars: 200 } as never)).toEqual({ status: 'error', message: HUB_UNAVAILABLE, auth: false });
+  });
+
+  it('a failing receipt load is reported once and fails closed: the hook gives no verifier', async () => {
     const errors: unknown[] = [];
-    const { hub, ready } = createBackgroundVerificationHub(
+    const v = createBackgroundVerificationHub(
       { registry: { list: async () => [project('a')] }, profiles: { all: async () => [] }, ports: { drive: { fileMeta: async () => Promise.reject(new Error('x')), listFolder: async () => [], readText: async () => '' }, sheets: { getValues: async () => [] } }, loops: { listProjects: () => Promise.reject(new Error('synthetic IndexedDB failure')), detail: async () => undefined } },
       (e) => errors.push(e),
     );
-    await ready;
+    await v.ready;
     expect(errors).toHaveLength(1);
-    await expect(hub.verifier('prj-a')).resolves.toBeDefined();
+    expect(v.seedFailed()).toBe(true);
+    const hook = loopVerificationHook(v);
+    await expect(hook.verifierFor('prj-a')).rejects.toBeInstanceOf(ProjectScopeError);
+    // The gate maps it to the hub-unavailable hold; the error is not reported again.
+    expect(await hubVerifyDelivery(hook, 'prj-a', {} as never)).toEqual({ status: 'error', message: HUB_UNAVAILABLE, auth: false });
+    expect(await hubAccountCheck(hook, 'prj-a')).toEqual({ status: 'held', message: HUB_UNAVAILABLE });
+    expect(errors).toHaveLength(1);
   });
 });
 
@@ -170,6 +212,8 @@ describe('extension/background/index.ts composition', () => {
   it('the loop and the hub share read-only ports built over a drive.readonly DriveClient', () => {
     expect(src).toMatch(/const loopReadPorts = createLoopReadPorts\(new DriveClient\(google, undefined, driveEndpoints, \{ scopes: \[SCOPES\.driveReadonly\] \}\), sheets\);/);
     expect(src).toMatch(/drive: loopReadPorts\.drive,\s*sheets: loopReadPorts\.sheets,/);
-    expect(src).toMatch(/createBackgroundVerificationHub\(\s*\{ registry: registryStore, profiles: new VerificationProfileStore\(chromeLocalArea\(\)\), ports: loopReadPorts, loops: loopRepo, fileIndex: new FileIndexStore\(chromeLocalArea\(\)\) \}/);
+    expect(src).toMatch(/createBackgroundVerificationHub\(\s*(\/\/[^\n]*\n\s*)?\{ registry: registryStore, profiles: new VerificationProfileStore\(chromeLocalArea\(\)\), ports: loopReadPorts, loops: loopRepo, fileIndex: new FileIndexStore\(chromeLocalArea\(\)\), currentAccountId: \(\) => google\.currentAccountId\(\[SCOPES\.driveReadonly\]\) \}/);
+    // The engine's hook carries the seeding state and the profile lookup (fail closed, stricter minChars).
+    expect(src).toMatch(/verification: loopVerificationHook\(verification\),/);
   });
 });

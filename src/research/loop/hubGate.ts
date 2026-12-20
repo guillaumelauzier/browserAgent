@@ -12,7 +12,13 @@
  * ledger (local only) and never stored on the assignment.
  *
  * - Account: a project bound to a Google account (profile `accountId`) is held
- *   as `auth` before anything is read while the connected account is unknown.
+ *   as `auth` before anything is read while the connected account is another
+ *   or unknown. The engine asks first (`hubAccountCheck`, no Google request)
+ *   before the wave's Drive baseline and before the register gate, so neither
+ *   the direct gate nor the baseline reads anything under the wrong account.
+ * - Busy: a full hub queue is a transient wait (`busy`), never "not found": it
+ *   does not run the publication timeout.
+ * - Profile `minChars`: the stricter of the loop's and the profile's applies.
  * - Folders: a document in another project's folder, an assignment folder of
  *   another project, or overlapping project folders hold the assignment for
  *   the owner (`manual_intervention`, a `scope` hold with its own reason, never
@@ -29,7 +35,7 @@
  * the direct `verifyDelivery` call, and their receipts are not recorded in the
  * hub's ledger. Reads only; nothing here writes to Drive or Sheets.
  */
-import type { DeliveryReceipt } from '../orchestration/deliveryReceipt';
+import { RECEIPT_SCHEMA, type DeliveryReceipt } from '../orchestration/deliveryReceipt';
 import type { GateProblem, GateResult } from '../orchestration/registerGate';
 import type { ScopeHoldReason } from '../orchestration/deliveryHolds';
 import { ProjectScopeError, receiptId, type ProjectDeliveryInput, type ProjectGateInput, type ProjectVerifier, type ScopeStatus } from '../verification/projectScope';
@@ -46,13 +52,28 @@ export interface LoopVerificationHook {
    * request. A withdrawn receipt is never evidence again.
    */
   withdraw(receiptId: string): Promise<boolean>;
+  /**
+   * The project profile's `deliveryPolicy.minChars`, if any (undefined when
+   * the profile sets none). Throws `ProjectScopeError` when the profile cannot
+   * be read: the delivery check then fails closed. Optional: a hook without
+   * it leaves the loop's own `minChars`.
+   */
+  minCharsFor?(projectId: string): Promise<number | undefined>;
 }
 
 /** Shown when a linked project's scope cannot be loaded; nothing counts until it can. */
-export const HUB_UNAVAILABLE = 'Project-scoped verification could not load this project (its registry entry or verification profile is missing or not valid). Nothing is counted until it is fixed.';
+export const HUB_UNAVAILABLE = 'Project-scoped verification could not load this project (its registry entry or verification profile is missing or not valid, or the stored delivery receipts could not be loaded). Nothing is counted until it is fixed.';
 
-/** A linked loop's delivery check: Session 02's verdict through the hub, a project-scope hold (with its own reason), a wait or an error. */
-export type HubDeliveryResult = VerifyResult & { receipt?: DeliveryReceipt; scopeHold?: ScopeHoldReason };
+/** Shown while the hub's queue for the project is full: a transient wait, never "not found". */
+export const HUB_BUSY = 'Project-scoped verification is busy; checking again shortly.';
+
+/**
+ * A linked loop's delivery check: Session 02's verdict through the hub, a
+ * project-scope hold (with its own reason), a wait or an error; or `busy`
+ * (the hub's queue is full: nothing was checked, the check runs again later
+ * and the publication timeout does not run on it).
+ */
+export type HubDeliveryResult = (VerifyResult & { receipt?: DeliveryReceipt; scopeHold?: ScopeHoldReason }) | { status: 'busy'; message: string };
 
 /** A scope hold: `ambiguous` (a hold for the owner on any path) marked with its own reason, so it is never labelled as a duplicate deliverable. */
 const held = (reason: ScopeHoldReason, message: string): HubDeliveryResult => ({ status: 'ambiguous', message: `${message} The assignment is held for the owner; nothing advances on its own.`, candidates: [], scopeHold: reason });
@@ -90,10 +111,13 @@ export async function withdrawReceipt(hook: LoopVerificationHook | undefined, re
 export async function hubVerifyDelivery(hook: LoopVerificationHook, projectId: string, input: ProjectDeliveryInput): Promise<HubDeliveryResult> {
   let res;
   try {
-    res = await (await hook.verifierFor(projectId)).verifyDelivery(input);
+    // Only a stricter profile minimum applies: max(loop, profile).
+    const profileMin = await hook.minCharsFor?.(projectId);
+    const minChars = profileMin !== undefined && (input.minChars === undefined || profileMin > input.minChars) ? profileMin : input.minChars;
+    res = await (await hook.verifierFor(projectId)).verifyDelivery({ ...input, ...(minChars !== undefined && { minChars }) });
   } catch (e) {
     if (!(e instanceof ProjectScopeError)) throw e;
-    if (e.code === 'busy') return { status: 'missing', message: 'Project-scoped verification is busy; checking again shortly.' };
+    if (e.code === 'busy') return { status: 'busy', message: HUB_BUSY };
     return { status: 'error', message: HUB_UNAVAILABLE, auth: false };
   }
   const { check, scope } = res;
@@ -112,10 +136,65 @@ export async function hubVerifyDelivery(hook: LoopVerificationHook, projectId: s
   return asVerifyResult(check);
 }
 
+/** The account pre-check of a linked project: `held` (with the hub's reason) means nothing may be read for it now. */
+export type HubAccountCheck = { status: 'ok' } | { status: 'held'; message: string } | { status: 'busy'; message: string };
+
+/**
+ * A receipt that can never be this project's (its project ID is not one), so
+ * the hub's `recheckReceipt` refuses it without any Google request. Its only
+ * use is to run the hub's own account check (`accountOk`), which comes first.
+ */
+function accountProbe(projectId: string): DeliveryReceipt {
+  return {
+    schema: RECEIPT_SCHEMA,
+    projectId: `${projectId} (account check)`,
+    waveId: '',
+    assignmentId: '',
+    agentId: '',
+    fileId: '',
+    name: '',
+    mimeType: '',
+    parentId: '',
+    ancestry: [],
+    authorizedFolderId: '',
+    revision: { modifiedTime: new Date(0).toISOString() },
+    revisionKey: '',
+    marker: '',
+    sectionsFound: [],
+    evidenceIds: [],
+    evidenceIdsFound: [],
+    verifiedAt: 0,
+    method: 'drive_api',
+    content: 'metadata_only',
+  };
+}
+
+/**
+ * Whether the connected Google account may be used for this project, asked of
+ * the hub itself (the same check its verifiers run before every read) with NO
+ * Drive or Sheets request: a probe receipt that is refused as another
+ * project's once the account check passed. `held` for a project bound to a
+ * different (or an unknown) account, or one whose scope cannot be loaded;
+ * `busy` when the hub's queue is full (try again later, read nothing now).
+ */
+export async function hubAccountCheck(hook: LoopVerificationHook, projectId: string): Promise<HubAccountCheck> {
+  let res;
+  try {
+    res = await (await hook.verifierFor(projectId)).recheckReceipt(accountProbe(projectId));
+  } catch (e) {
+    if (!(e instanceof ProjectScopeError)) throw e;
+    if (e.code === 'busy') return { status: 'busy', message: HUB_BUSY };
+    return { status: 'held', message: HUB_UNAVAILABLE };
+  }
+  return res.scope.status === 'account_mismatch' ? { status: 'held', message: res.scope.message ?? ('message' in res.check ? res.check.message : HUB_UNAVAILABLE) } : { status: 'ok' };
+}
+
 /**
  * The hub's register gate and cross-project duplicates for one wave of a
  * linked loop, as extra gate problems (empty when the hub adds none). Drive
- * re-checks are left to the direct gate, which already ran them.
+ * re-checks are left to the direct gate, which already ran them. The register
+ * is read again here (one more Sheets read per gate): the hub reads through
+ * its own project-scoped port and range, and takes no snapshot from outside.
  */
 export async function hubRegisterProblems(hook: LoopVerificationHook, projectId: string, input: Omit<ProjectGateInput, 'recheckInDrive'>): Promise<GateProblem[]> {
   let verifier: ProjectVerifier;

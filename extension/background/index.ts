@@ -329,7 +329,8 @@ const loopReadPorts = createLoopReadPorts(new DriveClient(google, undefined, dri
  * on the same read-only ports, its ledger seeded from the receipts the loop stored. The file index is a hint only.
  */
 const verification = createBackgroundVerificationHub(
-  { registry: registryStore, profiles: new VerificationProfileStore(chromeLocalArea()), ports: loopReadPorts, loops: loopRepo, fileIndex: new FileIndexStore(chromeLocalArea()) },
+  // currentAccountId: the account the read ports act as (silent sign-in only, never a window); a project bound to another account reads nothing.
+  { registry: registryStore, profiles: new VerificationProfileStore(chromeLocalArea()), ports: loopReadPorts, loops: loopRepo, fileIndex: new FileIndexStore(chromeLocalArea()), currentAccountId: () => google.currentAccountId([SCOPES.driveReadonly]) },
   (e) => log.warn('verification receipts not loaded', { error: String(e) }),
 );
 // Start-up configuration check only (counts, never project or folder IDs). Consumers take the hub from `verification.hub` after `ready`.

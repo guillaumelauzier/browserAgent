@@ -14,7 +14,7 @@
  * hub's verifiers, never read here as evidence.
  */
 import { createDriveReadPort, createSheetsReadPort, type DriveReadSource, type SheetsReadSource } from '../research/verification/drivePorts';
-import { createVerificationHub, type FileIndexSink, type ProjectPorts, type ReceiptLedger, type VerificationHub } from '../research/verification/projectScope';
+import { createVerificationHub, ProjectScopeError, type FileIndexSink, type ProjectPorts, type ReceiptLedger, type VerificationHub } from '../research/verification/projectScope';
 import type { ProjectVerificationProfile, ScopeEntry } from '../research/verification/projectProfile';
 import type { DeliveryReceipt } from '../research/orchestration/deliveryReceipt';
 import type { RegistryStore } from '../research/orchestration/RegistryStore';
@@ -66,16 +66,38 @@ export interface BackgroundVerificationDeps {
   ports: ProjectPorts;
   loops: Pick<LoopRepository, 'listProjects' | 'detail'>;
   fileIndex?: FileIndexSink;
+  /**
+   * Opaque ID of the Google account the ports act as now (undefined when
+   * unknown), e.g. `google.currentAccountId([SCOPES.driveReadonly])`. Without
+   * it, every project bound to an account (profile `accountId`) is held as
+   * `auth` and nothing is read for it.
+   */
+  currentAccountId?: () => Promise<string | undefined>;
+}
+
+/** The background hub, its seeding and the profile lookup the loop needs (`loopVerificationHook`). */
+export interface BackgroundVerification {
+  hub: VerificationHub;
+  /** Settles once the ledger seeding finished; never rejects (a failure is reported once and kept in `seedFailed`). */
+  ready: Promise<void>;
+  /** True once seeding failed: the hook then fails closed (no verifier) until the extension restarts. */
+  seedFailed(): boolean;
+  /** The stored verification profile of one project, if any. */
+  profile(projectId: string): Promise<ProjectVerificationProfile | undefined>;
 }
 
 /**
  * One hub over every registry project and its stored profile. All projects
  * share the extension's single Google connection, so `portsFor` returns the
- * same read-only ports; no current account ID is supplied, so a project bound
- * to an account (profile `accountId`) is held as `auth` and nothing is read.
- * `ready` settles once the ledger is seeded (failures are reported, not thrown).
+ * same read-only ports and `currentAccountId` is that connection's account:
+ * a project bound to another account (or any account while it is unknown) is
+ * held as `auth` and nothing is read.
+ * `ready` settles once the ledger is seeded. A failed seed is reported once
+ * through `onSeedError` and kept: the hook then refuses every verifier
+ * (fail closed), since receipts the loop stored would otherwise be missing
+ * from the cross-project duplicate checks.
  */
-export function createBackgroundVerificationHub(deps: BackgroundVerificationDeps, onSeedError?: (e: unknown) => void): { hub: VerificationHub; ready: Promise<void> } {
+export function createBackgroundVerificationHub(deps: BackgroundVerificationDeps, onSeedError?: (e: unknown) => void): BackgroundVerification {
   const entries = async (): Promise<ScopeEntry[]> => {
     const [projects, profiles] = await Promise.all([deps.registry.list(), deps.profiles.all()]);
     const byId = new Map(profiles.map((p) => [p.projectId, p]));
@@ -84,13 +106,30 @@ export function createBackgroundVerificationHub(deps: BackgroundVerificationDeps
       return profile ? { project, profile } : { project };
     });
   };
-  const hub = createVerificationHub({ entries, portsFor: () => deps.ports, ...(deps.fileIndex && { fileIndex: deps.fileIndex }) });
+  const currentAccountId = deps.currentAccountId;
+  const hub = createVerificationHub({ entries, portsFor: () => deps.ports, ...(deps.fileIndex && { fileIndex: deps.fileIndex }), ...(currentAccountId && { currentAccountId: () => currentAccountId() }) });
+  let failed = false;
   const ready = seedReceiptLedger(hub.ledger, deps.loops).then(
     () => undefined,
-    (e: unknown) => onSeedError?.(e),
+    (e: unknown) => {
+      failed = true;
+      try {
+        onSeedError?.(e);
+      } catch {
+        /* reporting must not change the outcome: the failure is kept */
+      }
+    },
   );
-  return { hub, ready };
+  return {
+    hub,
+    ready,
+    seedFailed: () => failed,
+    profile: async (projectId) => (await deps.profiles.all()).find((p) => p.projectId === projectId),
+  };
 }
+
+/** Shown (as the hub-unavailable hold) while the stored receipts are not loaded. */
+export const SEED_FAILED_MESSAGE = 'The stored delivery receipts could not be loaded, so cross-project checks would be incomplete. Nothing is verified until the extension restarts and loads them.';
 
 /**
  * The engine's view of the hub (`LoopEngineDeps.verification`): linked loops'
@@ -100,12 +139,24 @@ export function createBackgroundVerificationHub(deps: BackgroundVerificationDeps
  * rejects (an M03 hold, a retry) is withdrawn with `hub.withdraw` (local,
  * idempotent) and never stored, so a restart does not re-seed it.
  */
-export function loopVerificationHook(v: { hub: VerificationHub; ready?: Promise<void> }): LoopVerificationHook {
+export function loopVerificationHook(v: { hub: VerificationHub; ready?: Promise<void>; seedFailed?: () => boolean; profile?: (projectId: string) => Promise<ProjectVerificationProfile | undefined> }): LoopVerificationHook {
+  const profile = v.profile;
   return {
     async verifierFor(projectId) {
       await v.ready;
+      // Fail closed: without the stored receipts the ledger would miss earlier deliveries.
+      if (v.seedFailed?.()) throw new ProjectScopeError('unknown_project', SEED_FAILED_MESSAGE);
       return v.hub.verifier(projectId);
     },
     withdraw: (receiptId) => v.hub.withdraw(receiptId),
+    ...(profile && {
+      async minCharsFor(projectId: string) {
+        try {
+          return (await profile(projectId))?.deliveryPolicy.minChars;
+        } catch {
+          throw new ProjectScopeError('invalid_profile', 'The verification profile could not be read.');
+        }
+      },
+    }),
   };
 }
