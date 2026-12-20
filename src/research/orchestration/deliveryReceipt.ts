@@ -248,7 +248,11 @@ function nameMatches(name: string, a: VerifyDeliveryInput['assignment']): boolea
 
 function classify(e: unknown, what: string): { reason: InaccessibleReason; message: string } {
   const err = e instanceof AgentError ? e : toActionError(e);
-  if (err.code === 'AUTH_REQUIRED') return { reason: 'auth', message: 'Connect Google Drive so deliveries can be checked.' };
+  if (err.code === 'AUTH_REQUIRED') {
+    // #253: a project bound to another Google account keeps the fixed, e-mail-free "reconnect the original account" message.
+    const kind = (err as { details?: { kind?: unknown } }).details?.kind;
+    return { reason: 'auth', message: kind === 'account_mismatch' ? err.message : 'Connect Google Drive so deliveries can be checked.' };
+  }
   if (err.code === 'NOT_FOUND') return { reason: 'not_found', message: `${what} was not found, or this Google account cannot see it.` };
   const status = (err as { details?: { status?: number } }).details?.status;
   if (status === 403) return { reason: 'denied', message: `${what} cannot be read with this Google account.` };
