@@ -5,6 +5,7 @@ import type { Initiator } from '../../shared/types/messages';
 import { domainMatches, hostnameOf, isRestrictedUrl } from '../../shared/util/url';
 import type { DomainProfile, DomainProfileMode, RiskAssessment, RiskLevel } from './types';
 import { scrubSecrets } from '../credentials';
+import { navigationScopeReason, type NavigationScope } from './navigationScope';
 import { classifyIcon, confusableSkeleton, matchSensitiveEmoji, matchSensitiveLabel, normalizeLabel } from './sensitiveVocabulary';
 
 /**
@@ -49,6 +50,12 @@ export interface PolicyContext {
    * frame; the strictest match applies. They only add restrictions.
    */
   domainProfiles?: readonly DomainProfile[];
+  /**
+   * The sites an agent task may open without approval (#46 audit PI-1). When set, an agent
+   * navigation outside it, or with an exfiltration-shaped address, is sensitive. Unset
+   * (user actions, callers that track no task): the rule does not apply.
+   */
+  navigationScope?: NavigationScope;
 }
 
 export interface PolicyDecision extends RiskAssessment {
@@ -182,6 +189,10 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
   if (action.type === 'navigate' || action.type === 'openTab') {
     const refusal = manualOnlyNavigationRefusal(ctx.url);
     if (refusal) raise('blocked', refusal);
+    if (ctx.initiator === 'agent' && ctx.navigationScope) {
+      const why = navigationScopeReason(ctx.url, ctx.navigationScope);
+      if (why) raise('sensitive', why);
+    }
   } else if (isManualOnlyDomain(ctx.url) && (PAGE_READ.has(action.type) || 'target' in action || action.type === 'pressKey' || action.type === 'clickAt')) {
     raise('blocked', 'This site is manual-only: the agent does not read or interact with it. Please review it yourself.');
   }

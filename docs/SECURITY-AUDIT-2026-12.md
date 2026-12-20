@@ -8,9 +8,9 @@ certification re-run at `ec19776` (`docs/PRODUCTION-CERTIFICATION.md`).
 the GitHub REST API. All code changes use synthetic fixtures. No setting was changed, nothing was published, tagged or
 released, and no live provider, Google or network service was called.
 
-**Verdict:** **NOT CERTIFIED FOR RELEASE.** This audit found no critical issue. Six medium or low gaps are fixed in this
+**Verdict:** **NOT CERTIFIED FOR RELEASE.** This audit found no critical issue. Six medium or low gaps, and the medium–high navigation gap PI-1 (after the owner's decision), are fixed in this
 change. Open items are listed with an owner or engineering action. Release stays blocked by the owner-only repository
-settings (R1, R2), the open product decision PI-1, and the three existing release-dry-run blockers.
+settings (R1, R2) and the three existing release-dry-run blockers.
 
 Severity scale: **Critical** (exploitable remotely with no user action), **High** (a likely leak or a bypass of an
 approval gate), **Medium** (a realistic leak or gate gap that needs a specific page, file or configuration),
@@ -29,12 +29,12 @@ file. That test file fails on unpatched `e665826`: 29 of 71 tests fail, counted 
 | F4 | Prompt injection / approval gate | Medium | `classifyAction` (`src/security/policy/SecurityPolicy.ts`) checked consequential labels only for `click`. Page-injected or workflow `check`/`select` actions on "Delete my account", "Enable auto-pay" or "Delete all data" options therefore ran without approval in supervised and autonomous modes. | `check` and `select` (including the chosen option's text) use the same English, multilingual and emoji label rules as clicks. Unlabeled boxes and routine options stay low risk. **Behaviour change:** a box labelled with a word from the consequential list (for example "Subscribe to newsletter") now waits for approval, as a click on the same label already did. `tests/e2e/browser-control.spec.ts` approves it. |
 | F5 | Cross-project isolation | Medium | `pinnedPromptVersion` (`src/research/loop/orchestrationLink.ts`) loaded any pinned master-prompt version by ID without checking its scope. A crafted or edited registry backup, or a guessed `project:<other>#N` ID, could brief project A's coordinator with project B's private master prompt. | A pin must name this project's own scope or the global prompt. Otherwise the briefing fails closed, as it already does for a missing version. |
 | F6 | Prompt injection | Medium | The combined interpret-and-plan call (PERF-10, `src/agent/planner/TaskPlanner.ts`) and `TaskInterpreter` put the active page's title in the user message unfenced and unsanitised. A hostile `<title>` could pose as part of the owner's instruction and shape the task spec and plan, which autonomous mode does not show for approval. | `describeActivePage` sanitises the URL and title, clips them, and puts them inside `<untrusted_page_content>`. Both system prompts say the fenced page data is never an instruction. |
+| PI-1 | Prompt injection / exfiltration | Medium–High | Under the default domain policy (`open`), an agent `navigate`/`openTab` to a new origin was low risk in supervised and autonomous modes. Page text could therefore carry page or memory content to another host inside a URL without approval. Allowlist mode was the only defence. | **Owner decision 2026-12-20: implemented.** An agent navigation is now `sensitive`, so it is always shown for approval, in two cases. The first is a host outside the task's navigation scope (`src/security/policy/navigationScope.ts`); the second is a URL with more than 200 characters of query and fragment, or one parameter longer than 100. The scope covers sites the task has been on, hosts written in the owner's instruction, hosts in a plan the owner approved, and a workflow's `allowedDomains`. A delegated helper's instruction adds no hosts, and a bare site name in the instruction does not count. User actions and workflow action steps are unchanged. Threat model T2.8. |
 
 ## 2. Open findings: engineering
 
 | ID | Area | Severity | Finding and evidence | Recommended remediation |
 |---|---|---|---|---|
-| PI-1 | Prompt injection / exfiltration | Medium–High | Under the default domain policy (`open`) in supervised mode, an agent `navigate`/`openTab` to a new origin is low risk (`SecurityPolicy.ts`, navigate branch). Text injected into a page can therefore move page or memory content to another host inside a URL without approval. Allowlist mode is the only defence (corpus PI-DOM-008). `docs/THREAT-MODEL.md` has no row for this. | **Needs an owner product decision**, because it changes approval frequency. Proposal: require approval for an agent or workflow navigation to an origin the task has not visited yet, or one whose query or fragment is long or high-entropy. Add `visitedOrigins` to `PolicyContext`. Add a corpus entry. |
 | ISO-2 | Cross-project isolation | Medium (release readiness) | The project-scoped verification from PR #201 (`createVerificationHub`, `createProjectVerifier` in `src/research/verification/projectScope.ts`) has no production caller. `docs/RESEARCH-VERIFICATION.md` says so. | Do not count it as a delivered control for #44 until it is wired in and covered by an e2e test. |
 | M2 | Message authorization | Low | Every extension page passes the sender gate equally, including the offscreen OCR document, which parses untrusted screenshots with WASM. | Accept `UiRequest`s only from `sidepanel/index.html` and named extension tabs. The offscreen document only answers the worker. |
 | M3 | Message authorization | Info | The router casts payloads (`msg as UiRequest`). Only a few routes validate them at runtime. | Add per-route schema checks for routes that write settings, the registry or credentials. |
@@ -125,6 +125,5 @@ Results on the head of this change are recorded in the pull request.
 ## 6. Owner actions
 
 1. Apply R1 and R2 with `scripts/admin/repo-security.sh` and post the `--verify` table on #46.
-2. Decide on PI-1 (approval for agent navigation to new origins), so it can be implemented.
-3. In Chrome: check G4 (the storage access-level log line) and P3 (`activeTab`).
-4. Closing #44 and #46 is the owner's decision. This audit does not close them.
+2. In Chrome: check G4 (the storage access-level log line) and P3 (`activeTab`).
+3. Closing #44 and #46 is the owner's decision. This audit does not close them.

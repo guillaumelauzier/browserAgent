@@ -624,6 +624,12 @@ export interface TaskRecord {
   allowedDomains?: string[];
   /** A workflow's per-domain permission profiles (M5 phase 5.4), applied by the security policy to the task's actions. */
   domainProfiles?: DomainProfile[];
+  /**
+   * Hosts this task has been on, and hosts named in a plan the owner approved (#46 audit PI-1).
+   * With the hosts in the owner's instruction and a workflow's allowedDomains, they are the sites
+   * the agent may open without a navigation approval. Bounded; absent on older records.
+   */
+  knownHosts?: string[];
   /** What is left of the workflow run's budget (M5); the task fails before going past it. */
   workflowLimits?: WorkflowTaskLimits;
   /** Page loads (navigate, openTab, back, forward, reload) the task dispatched. */

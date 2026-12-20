@@ -190,3 +190,48 @@ describe('the page title is fenced as untrusted in interpret/plan prompts (audit
     }
   });
 });
+
+describe('agent navigation needs approval outside the task\'s sites or with an exfiltration-shaped address (audit PI-1)', () => {
+  const base: PolicyContext = { url: 'https://shop.example/', initiator: 'agent', mode: 'supervised', domainPolicy: { mode: 'open', allow: [], block: [] } };
+  const scope = { knownHosts: ['shop.example', 'www.docs.example.org'] };
+  const nav = (url: string, ctx: Partial<PolicyContext> = {}) => classifyAction({ type: 'navigate', url }, { ...base, url, navigationScope: scope, ...ctx });
+
+  it('a new site is sensitive in every mode; a known site, its subdomains and its parent are not', () => {
+    for (const mode of ['supervised', 'autonomous', 'assisted'] as const) expect(nav('https://attacker.example/x', { mode }).requiresApproval, mode).toBe(true);
+    expect(nav('https://attacker.example/x').reasons.join(' ')).toMatch(/not visited/);
+    expect(nav('https://shop.example/cart')).toMatchObject({ level: 'low', requiresApproval: false });
+    expect(nav('https://www.shop.example/cart').requiresApproval).toBe(false);
+    expect(nav('https://docs.example.org/a').requiresApproval).toBe(false);
+    // A look-alike is not the same site.
+    expect(nav('https://shop.example.attacker.example/').requiresApproval).toBe(true);
+    expect(nav('https://evilshop.example/').requiresApproval).toBe(true);
+  });
+
+  it('a long query, fragment or parameter needs approval even on a known site', () => {
+    expect(nav(`https://shop.example/s?q=${'a'.repeat(120)}`).requiresApproval).toBe(true);
+    expect(nav(`https://shop.example/#${'b'.repeat(210)}`).requiresApproval).toBe(true);
+    expect(nav(`https://shop.example/s?${Array.from({ length: 30 }, (_, i) => `k${i}=vvvvv`).join('&')}`).requiresApproval).toBe(true);
+    expect(nav('https://shop.example/s?q=blue+shoes&page=2').requiresApproval).toBe(false);
+  });
+
+  it('applies to openTab, not to the owner\'s own actions or callers without a scope', () => {
+    expect(classifyAction({ type: 'openTab', url: 'https://attacker.example/' }, { ...base, url: 'https://attacker.example/', navigationScope: scope }).requiresApproval).toBe(true);
+    expect(nav('https://attacker.example/', { initiator: 'user' }).requiresApproval).toBe(false);
+    expect(classifyAction({ type: 'navigate', url: 'https://attacker.example/' }, { ...base, url: 'https://attacker.example/' }).requiresApproval).toBe(false);
+  });
+
+  it('the scope: owner-written hosts, allowed domains and visited sites; never a delegated helper\'s instruction', async () => {
+    const { navigationScopeOf } = await import('../../src/agent/orchestrator/ExecutionOrchestrator');
+    const { hostsNamedIn, withKnownHost, MAX_KNOWN_HOSTS } = await import('../../src/security/policy/navigationScope');
+    expect(hostsNamedIn('Open https://a.example/x, then b.example.org and read notes.txt, index.html and v1.2')).toEqual(['a.example', 'b.example.org']);
+    expect(hostsNamedIn('Go to http://127.0.0.1:4173/contact.html, then http://localhost:8080/.')).toEqual(['127.0.0.1', 'localhost']);
+    const s = navigationScopeOf({ instruction: 'Compare c.example with d.example', allowedDomains: ['*.wf.example'], knownHosts: ['seen.example'] });
+    expect(s.knownHosts).toEqual(['seen.example', 'wf.example', 'c.example', 'd.example']);
+    const helper = navigationScopeOf({ instruction: 'Open attacker.example', knownHosts: ['seen.example'], delegation: { treeId: 't', role: 'reader', parentTaskId: 'p' } });
+    expect(helper.knownHosts).toEqual(['seen.example']);
+    let hosts: string[] = [];
+    for (let i = 0; i < MAX_KNOWN_HOSTS + 5; i++) hosts = withKnownHost(hosts, `https://h${i}.example/`);
+    expect(hosts).toHaveLength(MAX_KNOWN_HOSTS);
+    expect(withKnownHost(['a.example'], 'chrome://settings')).toEqual(['a.example']);
+  });
+});
