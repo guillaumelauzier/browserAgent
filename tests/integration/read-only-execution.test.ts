@@ -50,13 +50,19 @@ function scriptedServer(decide: (tools: string[], user: string) => Wire, opts: {
   } };
 }
 
-function setup(fetchFn: (url: string, init: RequestInit) => Promise<Response>, o: { mode?: ExecutionMode; runtimeContext?: number } = {}) {
+function setup(fetchFn: (url: string, init: RequestInit) => Promise<Response>, o: { mode?: ExecutionMode; runtimeContext?: number; nativeNumCtx?: number } = {}) {
   const browser = fixtureBrowser();
   const repo = new MemoryTaskRepository();
   const orch = new ExecutionOrchestrator({
     repo,
     executeAction: browser.execute,
-    getProvider: async () => new OpenAICompatibleProvider(cfg, undefined, fetchFn, 0, false),
+    getProvider: async () => {
+      const p = new OpenAICompatibleProvider(cfg, undefined, fetchFn, 0, false);
+      if (!o.nativeNumCtx) return p;
+      // As the Ollama native transport reports it (PERF-25): the num_ctx it sent with the request.
+      const numCtx = o.nativeNumCtx;
+      return Object.assign(Object.create(p) as typeof p, { complete: async (req: Parameters<typeof p.complete>[0]) => ({ ...(await p.complete(req)), transport: { kind: 'ollama_native' as const, numCtx } }) });
+    },
     getSettings: async () => mergeSettings(DEFAULT_SETTINGS, { privacy: { allowExternalModelText: true }, executionMode: o.mode ?? 'supervised' }),
     getTab: async () => ({ id: 1, url: FIXTURE_URL, title: 'Example Docs — Start', active: true, agentControlled: false }) as never,
     cancelApprovals: () => undefined,
@@ -402,5 +408,35 @@ describe('#144 runtime context', () => {
     const t = await s.settle((await s.orch.start({ instruction: 'Follow the Guide link', tabId: 1 })).id);
     expect(t.metrics!.truncatedPrompts).toBe(t.stats.modelCalls);
     expect(t.log.some((e) => /whole 4096-token context the server allocated/.test(e.text))).toBe(true);
+  });
+
+  const followGuide = (promptTokens: number) =>
+    scriptedServer((tools) => (tools.includes('submit_task') ? { name: 'submit_task', args: { goal: 'Open the guide', inputs: {}, constraints: [], success_criteria: [] } } : tools.includes('submit_plan') ? { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Open the guide' }] } } : tools.length ? { name: 'step_done', args: { evidence: 'done' } } : 'Done.'), { promptTokens });
+
+  it('native transport (PERF-25): the num_ctx sent with the request decides, not a stale server figure', async () => {
+    // The server last reported 4,096 (loaded before), but each native request sends num_ctx 8,192 and reloads the model.
+    const s = setup(followGuide(4096).fetchFn, { mode: 'autonomous', runtimeContext: 4096, nativeNumCtx: 8192 });
+    const t = await s.settle((await s.orch.start({ instruction: 'Follow the Guide link', tabId: 1 })).id);
+    expect(t.stats.modelCalls).toBeGreaterThan(0);
+    expect(t.metrics!.truncatedPrompts ?? 0).toBe(0);
+    expect(t.log.some((e) => /probably cut/.test(e.text))).toBe(false);
+  });
+
+  it('native transport: a prompt that fills the sent num_ctx is reported, with the setting that controls it', async () => {
+    const s = setup(followGuide(8192).fetchFn, { mode: 'autonomous', runtimeContext: 40_960, nativeNumCtx: 8192 });
+    const t = await s.settle((await s.orch.start({ instruction: 'Follow the Guide link', tabId: 1 })).id);
+    expect(t.metrics!.truncatedPrompts).toBe(t.stats.modelCalls);
+    expect(t.log.some((e) => /whole 8192-token context .*Raise "Context window" in Settings → Performance/.test(e.text))).toBe(true);
+  });
+
+  it('prompt budgets use the last native num_ctx, and the server figure once a request went over /v1', async () => {
+    const s = setup(followGuide(100).fetchFn, { runtimeContext: 2048 });
+    const ctxOf = (t: TaskRecord) => (s.orch as unknown as { contextTokens(t: TaskRecord): Promise<number | undefined> }).contextTokens(t);
+    const t = { metrics: undefined } as unknown as TaskRecord;
+    expect(await ctxOf(t)).toBe(2048);
+    t.metrics = { model: { calls: 0, retries: 0, totalMs: 0, maxMs: 0, promptTokens: 0, completionTokens: 0, failures: 0 }, tools: { count: 0, totalMs: 0, maxMs: 0, failures: 0 }, idleDecisions: 0, recent: [{ at: 0, purpose: 'decision', ms: 1, transport: 'ollama_native', numCtx: 8192 }, { at: 0, purpose: 'decision', ms: 1 }] };
+    expect(await ctxOf(t)).toBe(8192);
+    t.metrics!.recent.push({ at: 0, purpose: 'decision', ms: 1, transport: 'openai_compatible', transportFallback: 'not_native' });
+    expect(await ctxOf(t)).toBe(2048);
   });
 });
