@@ -2,7 +2,7 @@ import { AgentError } from '../../shared/types/results';
 import { createLogger } from '../../shared/logging/logger';
 import type { KeyValueArea } from '../../storage/settings/SettingsStore';
 import { IDENTITY_SCOPES_REQUESTED, type GoogleAccount, type IdentityLookup } from './googleAccount';
-import { recordIntegrationCall, startIntegrationCall, statusFromError, type IntegrationCallSink } from '../../agent/providers/integrationCallMetrics';
+import { recordIntegrationCall, startIntegrationCall, statusFromError, type IntegrationCallSink } from '../integrationCallMetrics';
 
 const log = createLogger('google-auth');
 
