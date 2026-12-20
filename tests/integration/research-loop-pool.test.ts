@@ -427,15 +427,15 @@ describe('research loop with a researcher pool (opt-in)', () => {
       await s.engine.rolloverCapture(s.id, newCoord);
       conv.unclearSubmit = true;
       expect((await s.engine.rolloverSend(s.id)).state).toBe('submit_uncertain');
-      // Not on the page: back to "ready to send", nothing re-sent by itself.
-      expect((await s.engine.rolloverCheck(s.id))!.state).toBe('handoff_prepared');
-      expect(s.world.submissions(newCoord)).toHaveLength(1);
-      expect((await s.engine.rolloverSend(s.id)).state).toBe('handoff_submitted');
-      expect(s.world.userTexts(newCoord)).toHaveLength(1);
-      // A send repeated after the handoff is on the page is refused, not typed.
+      // A delayed page does not make the message eligible for a second Send.
+      expect((await s.engine.rolloverCheck(s.id))!.state).toBe('submit_uncertain');
       await expect(s.engine.rolloverSend(s.id)).rejects.toThrow(/Not now/);
+      const submits = s.world.submissions(newCoord);
+      expect(submits).toHaveLength(1);
+      conv.messages.push({ role: 'user', text: submits[0]!.text! });
       await ticks(s, 5);
       expect((await status(s)).state).toBe('activated');
+      expect(s.world.submissions(newCoord)).toHaveLength(1);
     });
 
     it('rolls back after three replies that are not the confirmation; the old coordinator stays active', async () => {
