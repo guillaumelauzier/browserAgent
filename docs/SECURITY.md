@@ -98,9 +98,13 @@ optional permission (M4).
     revalidation; a rejection navigates nothing and the step is not marked
     done. Blocked domains, the allowlist, browser-internal pages and
     manual-only sites are refused first; a refusal is never turned into a
-    prompt and does not carry the new-site reason. Applies in supervised and
-    autonomous mode (assisted mode already asks for every non-read action);
-    the owner's own actions and saved workflow steps are not asked.
+    prompt and does not carry the new-site reason. Applies in supervised mode
+    (assisted mode already asks for every non-read action). Autonomous mode
+    is never asked about a new site (owner decision 2026-12-20 "Autonomous
+    never asks"): the domain policy, allowlist and manual-only refusals still
+    apply to it, and an address with a long query or fragment is still asked
+    about in every mode. The owner's own actions and saved workflow steps are
+    not asked.
     Source: [navigationScope.ts](../src/security/policy/navigationScope.ts).
     Tests: [security-policy-new-site](../tests/unit/security-policy-new-site.test.ts),
     [supervised-new-site](../tests/integration/supervised-new-site.test.ts),

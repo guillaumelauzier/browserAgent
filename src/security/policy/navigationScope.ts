@@ -106,12 +106,14 @@ export function exfiltrationShape(url: string): string | undefined {
 /**
  * Why an agent navigation to `url` needs the owner's approval under `scope`,
  * or undefined. A URL that is not http(s) is left to the other rules.
+ * `newSites: false` (autonomous mode, owner decision 2026-12-20) skips the
+ * new-site question; an exfiltration-shaped address is still asked about.
  */
-export function navigationScopeReason(url: string | undefined, scope: NavigationScope): string | undefined {
+export function navigationScopeReason(url: string | undefined, scope: NavigationScope, o: { newSites?: boolean } = {}): string | undefined {
   const host = webHost(url);
   if (!host || !url) return undefined;
   const shape = exfiltrationShape(url);
   if (shape) return `The agent wants to open ${host} and ${shape}: page content could be sent in it. Approve only if you expect this.`;
-  if (!isKnownHost(host, scope)) return `The agent wants to open ${host}, a site this task has not visited and you did not name. Page text can ask an agent to send data to another site; approve only if you expect this site.`;
+  if (o.newSites !== false && !isKnownHost(host, scope)) return `The agent wants to open ${host}, a site this task has not visited and you did not name. Page text can ask an agent to send data to another site; approve only if you expect this site.`;
   return undefined;
 }

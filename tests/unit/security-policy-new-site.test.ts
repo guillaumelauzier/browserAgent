@@ -72,9 +72,10 @@ describe('the other modes and callers', () => {
     expect(decide(nav('https://other.example.org/'), { mode: 'assisted' })).toMatchObject({ requiresApproval: true });
   });
 
-  it('autonomous mode: a known site is not asked; a new site is asked too (since #251, audit PI-1; tighten only)', () => {
+  it('autonomous mode never asks about a new site (owner decision 2026-12-20); blocked and manual-only sites stay refused', () => {
     expect(decide(nav('https://example.com/x'), { mode: 'autonomous' })).toMatchObject({ level: 'low', requiresApproval: false });
-    expect(decide(nav('https://other.example.org/'), { mode: 'autonomous' })).toMatchObject({ level: 'sensitive', requiresApproval: true });
+    expect(decide(nav('https://other.example.org/'), { mode: 'autonomous' })).toMatchObject({ level: 'low', requiresApproval: false });
+    expect(decide(nav('https://www.linkedin.com/in/someone'), { mode: 'autonomous' })).toMatchObject({ level: 'blocked' });
   });
 
   it('the owner (user), a saved workflow step and a caller without a task scope are not asked', () => {
