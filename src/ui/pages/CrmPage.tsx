@@ -477,9 +477,13 @@ export function captureFields(fields: Partial<Record<ContactField, string>>, sav
   return out;
 }
 
-/** A change needs "replace existing value": any formula, or a value the owner typed (the status and date columns are the extension's own). */
+/**
+ * A change needs "replace existing value" when it replaces a value the owner
+ * typed (the status and date columns are the extension's own). A formula is
+ * never replaced at all (#76): it is shown as kept, with nothing to tick.
+ */
 export function needsOverwriteApproval(c: Pick<FieldChange, 'key' | 'kind' | 'formula'>): boolean {
-  return c.formula === true || (c.kind === 'overwrite' && !EXTENSION_OWNED_KEYS.includes(c.key));
+  return c.formula !== true && c.kind === 'overwrite' && !EXTENSION_OWNED_KEYS.includes(c.key);
 }
 
 export function SyncPanel({ job, busy, run, onJob, hasSheet, syncing = false }: { job: SyncJob | null; busy: boolean; run: Run; onJob: (j: SyncJob, started?: boolean) => void; hasSheet: boolean; syncing?: boolean }) {
@@ -512,10 +516,15 @@ export function SyncPanel({ job, busy, run, onJob, hasSheet, syncing = false }: 
                   <div className="small"><b>Row {p.row}</b>{p.formatPreview.length > 0 && <span className="muted"> · formatting: {p.formatPreview.map((f) => `${f.key} ${f.action === 'apply' ? f.color : 'clear'}`).join(', ')}</span>}</div>
                   {p.changes.filter((c) => c.kind !== 'unchanged').map((c) => (
                     <div key={c.key} className="row wrap small">
-                      <label>
-                        <input type="checkbox" checked={!!approved[k(p.contactId, c.key)]} onChange={(e) => setApproved({ ...approved, [k(p.contactId, c.key)]: e.target.checked })} /> {c.key}: “{c.before || '—'}” → “{c.after}”
-                      </label>
-                      {c.formula && <span className="muted" data-testid="crm-formula-cell" title="This cell holds a formula; writing replaces the formula.">(formula)</span>}
+                      {c.formula ? (
+                        <span className="warning-text" data-testid="crm-formula-cell" title="This cell holds a formula. The CRM never overwrites formulas; change the cell yourself if it should hold a value.">
+                          {c.key}: formula kept (conflict) — proposed “{c.after}” is not written
+                        </span>
+                      ) : (
+                        <label>
+                          <input type="checkbox" checked={!!approved[k(p.contactId, c.key)]} onChange={(e) => setApproved({ ...approved, [k(p.contactId, c.key)]: e.target.checked })} /> {c.key}: “{c.before || '—'}” → “{c.after}”
+                        </label>
+                      )}
                       {needsOverwriteApproval(c) && (
                         <label className="warning-text">
                           <input type="checkbox" checked={!!overwrite[k(p.contactId, c.key)]} onChange={(e) => setOverwrite({ ...overwrite, [k(p.contactId, c.key)]: e.target.checked })} /> replace existing value
@@ -549,7 +558,7 @@ export function SyncPanel({ job, busy, run, onJob, hasSheet, syncing = false }: 
                 <Button size="sm" variant="primary" disabled={busy} onClick={() => void run(async () => {
                   const append = (job.appends ?? []).filter((p) => addRow[p.contactId]).map((p) => p.contactId);
                   const rows = [...job.plans, ...(job.appends ?? []).filter((p) => addRow[p.contactId])];
-                  const approvals: FieldApproval[] = rows.flatMap((p) => p.changes.filter((c) => approved[k(p.contactId, c.key)]).map((c) => ({ contactId: p.contactId, key: c.key, approved: true, ...(overwrite[k(p.contactId, c.key)] && { allowOverwrite: true }) })));
+                  const approvals: FieldApproval[] = rows.flatMap((p) => p.changes.filter((c) => !c.formula && approved[k(p.contactId, c.key)]).map((c) => ({ contactId: p.contactId, key: c.key, approved: true, ...(overwrite[k(p.contactId, c.key)] && { allowOverwrite: true }) })));
                   onJob(await request({ type: 'crmApprove', jobId: job.id, approvals, formatting, append }), true);
                 })}>Approve & write</Button>
               </div>

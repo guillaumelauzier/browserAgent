@@ -132,6 +132,25 @@ describe('reconcileRun after a restart', () => {
     expect(() => resolveUncertain(s.run, s.cps, decision, 9)).toThrow(/Nothing is waiting/);
   });
 
+  it('verify (PERF-12): the step is marked check-only, its baseline from the intent is kept, and its next start is a new attempt', () => {
+    const s = new State();
+    s.apply(beginStep(s.run, s.cps, { ...pay, baseline: { k: 2 } }, 1));
+    expect(s.cps.at(-1)).toMatchObject({ state: 'intent', baseline: { k: 2 } });
+    s.apply(reconcileRun(s.run, s.cps, 5));
+    s.apply(resolveUncertain(s.run, s.cps, 'verify', 6));
+    expect(s.cps.at(-1)).toMatchObject({ state: 'abandoned', resolvedBy: 'user', verifyOnly: true });
+    expect(s.run.log.at(-1)!.message).toMatch(/check the page .* not repeated/);
+    s.run = resumeRun(s.run, 7);
+    const again = s.apply(beginStep(s.run, s.cps, { ...pay, idempotent: true }, 8)).checkpoints[0]!;
+    expect(again).toMatchObject({ attempt: 2, idempotent: true });
+    expect(again.baseline).toBeUndefined();
+  });
+
+  it('an empty baseline is not stored', () => {
+    const s = new State();
+    expect(s.apply(beginStep(s.run, s.cps, { ...pay, baseline: {} }, 1)).checkpoints[0]!.baseline).toBeUndefined();
+  });
+
   it('refuses a stale decision', () => {
     const s = new State();
     s.apply(beginStep(s.run, s.cps, pay, 1));

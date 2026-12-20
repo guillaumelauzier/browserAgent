@@ -111,6 +111,82 @@ The hub only **adds** holds on top: `cross_project`, `config_conflict`, `account
 
 Session 02 will wire `createProjectVerifier` / `createVerificationHub` into the engine after this PR and its own delivery PR merge. Wiring belongs to Session 02, because `src/research/loop/**` is theirs.
 
+## Drive changes feed (hint)
+
+Status: **implemented and tested with a fake feed and fake fetch only. Not wired into the engine, and not live-certified.** Session 03, part of #174 and #5. Code: `src/research/verification/changeHints.ts`, `src/integrations/google-drive/changesFeed.ts` and `DriveClient.changesFeed`. Tests: `tests/unit/verification-change-hints.test.ts` and scenario (d2) of `npm run bench:google`.
+
+### Decision
+
+The owner decided (2026-12-19) that the feed is a **hint only**:
+- It chooses which researcher folders to list and which assignments to run through verification on this check. Nothing else.
+- It never verifies, never marks a delivery missing, never writes a receipt and never replaces the content read-back. The plan it returns has no verdict field. Assignments it does not name are simply not checked on that tick, and must not be marked missing because of it.
+- A full listing of every watched folder (every open assignment) runs:
+  - on the first check of a project (no stored token);
+  - on every 5th check (4 hint checks, then a full one);
+  - when the connected account differs from the one the token was taken with;
+  - when Drive rejects the token (400, 404 or 410), on any other feed error, or on a reply without a continuation token;
+  - when the feed is longer than 10 pages of 1,000 changes;
+  - when the Drive port has no feed (for example the in-memory fakes).
+
+Verification itself is unchanged: the caller runs Session 02's `verifyDelivery` / `recheckReceipt` (through the project verifier) on the assignments the plan names. Those calls read the file's metadata and content back from Google as before.
+
+### Scopes
+
+`changes.getStartPageToken` and `changes.list` accept, among others, `drive.readonly` and `drive.metadata.readonly`. The research Drive client already uses `drive.readonly` (`SCOPES.driveReadonly` in `GoogleAuth.ts`, the scope #199 wires for verification). **No new or broader scope is requested**, and no host permission changes: the feed is on `www.googleapis.com/drive/v3`, like every other Drive read. With `drive.file` alone the feed would only show files the extension created, so it is not useful for researcher deliveries. A test checks that the client asks for `drive.readonly` only.
+
+`changes.watch` (push notifications) is not used: it needs a public HTTPS receiver, and BrowserAgent is local-only.
+
+### Requests
+
+| Request | Parameters |
+|---|---|
+| `GET drive/v3/changes/startPageToken` | `supportsAllDrives=true`, `fields=startPageToken` |
+| `GET drive/v3/changes` | `pageToken`, `pageSize=1000` (Drive's maximum), `includeRemoved=true`, `restrictToMyDrive=false`, `spaces=drive`, `supportsAllDrives=true`, `includeItemsFromAllDrives=true`, `fields=nextPageToken,newStartPageToken,changes(changeType,fileId,removed,time,file(id,parents,trashed,mimeType,modifiedTime,version))` |
+
+`restrictToMyDrive` stays `false`, so deliveries shared into the owner's Drive without being added to My Drive still appear. Files are filtered by parent folder instead.
+
+### How a check works
+
+1. `planChangeCheck({ projectId, accountId, assignments, fileIndex }, { port, store })`. `assignments` are this project's open assignments with their watched folders (`watchedAssignments(project, profile, open)` gives the researcher's mapped submission folder, else the project root). `fileIndex` is this project's file index (`FileIndexStore.load`).
+2. In hint mode, every feed page is read until `newStartPageToken`. A change is matched to this project only:
+   - when its file is in the project's file index (edited, moved, trashed or removed), its assignment is rechecked;
+   - when one of its parents is a watched folder, that folder and its assignments are checked (a trashed file too).
+   - Anything else is ignored: changes outside every project, changes of another project, removed files that were never indexed, and shared-drive entries.
+3. The caller verifies what the plan names, then calls `plan.commit()`. Only then are the new token and the check counter stored. Without a commit (failed verification, worker stopped), the same changes are read again next time. A commit is dropped when the project's token changed meanwhile.
+4. In full mode, a fresh start token is taken **before** the caller lists, so a file added during the listing is seen on the next check. If that request fails, the stored token is removed and the next check is a full listing again.
+
+### Storage and isolation
+
+- Tokens are kept per project in `chrome.storage.local` under `verificationChangeTokens` (schema 1, at most 500 projects), next to `verificationFileIndex`. Each entry holds the token, the opaque account ID it was taken with, the hint-check counter and a time. It holds no file, folder or e-mail data.
+- Never synced, never in IndexedDB, never in diagnostics or exports. It is listed in the private-data inventory (`src/research/orchestration/privacy.ts`).
+- A token is never shared across projects: each project stores and advances its own. A change in project B never triggers a check in project A, because A matches only its own folders and index.
+- A token is never used for another account: a different (or newly unknown) account ID means a full listing and a new token. `ChangeTokenStore.clear()` forgets every token, for sign-out or an account switch.
+- An entry that does not validate is dropped on read, which gives a full listing.
+
+### Request counts (synthetic)
+
+**Synthetic, Linux container, fake fetch: not a live measurement.** Scenario (d2) of `npm run bench:google`: 3 projects × 16 researchers, 30 old files per folder, projects checked one after another. Budgets are in `tests/perf/budgets/google-integrations.json`.
+
+| Check | Requests | By kind |
+|---|---|---|
+| Today, without the feed: one poll tick, nothing delivered (scenario d) | 48 | list 48 |
+| First check (full) | 51 | changes 3, list 48 |
+| Idle hint check | 3 | changes 3 |
+| Hint check, one researcher delivered | 6 | changes 3, list 1, meta 1, export 1 |
+| 6th check (every 5th, full), one delivered | 53 | changes 3, list 48, meta 1, export 1 |
+| Idle 5-check cycle (1 full + 4 hint) | 63 | changes 15, list 48 |
+| Same 5 checks without the feed | 240 | list 240 |
+
+When projects check at the same moment, `DriveClient`'s in-flight GET sharing can join their identical feed reads (same URL and same OAuth token, so never across accounts). The bench runs projects in sequence so that the counts above are the hint's own.
+
+### Limits and open questions
+
+- Not wired: Session 02 owns the loop (`src/research/loop/**`) and decides when to call `planChangeCheck`. The production port (`createDriveReadPort`) exposes `changesFeed` when `DriveClient` has it; the method is optional, so the `DriveReadPort` contract and every fake are unchanged.
+- Subfolders: only direct parents are matched. With `allowSubfolders`, a delivery inside a nested subfolder is found by the next full listing (at most 4 checks later), or earlier when its file is indexed.
+- A file moved out of a watched folder is matched only through the file index (Drive does not report the old parent).
+- The feed is per user, so every project reads the same user-wide changes. Busy accounts with more than 10,000 changes between checks fall back to a full listing.
+- Live questions for the owner's runbook (research note §6.6): how quickly a new file appears in `changes.list`, and whether shared-drive deliveries appear with `includeItemsFromAllDrives=true` without a `driveId`. Nothing here was run against Google.
+
 ## Limits
 
 - Only fake ports were used: in-memory Drive and Sheets with synthetic IDs. No live Drive or Sheets run.

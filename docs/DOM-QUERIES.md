@@ -1,0 +1,118 @@
+# Questions and checks about the current page, answered without the model (#238)
+
+**Status: Implemented.** Synthetic benchmarks and tests only (measured in CI or the container). Not live-certified: no live owner measurement of this feature has been recorded yet. Live measurements go in [their own section](#live-owner-measurements), never mixed with synthetic ones.
+
+Some requests only ask about what is on the page you are looking at: how many visible Delete buttons there are, whether the Save button is enabled, what the Email field contains, which options a dropdown offers. The agent answers these in code. It reads the page **once** and evaluates the question on what it read. It makes **no model call** and writes no AI summary: the answer is built from fixed templates, with the evidence listed under it.
+
+Before this change, "count the visible Delete buttons" took 6 model calls, 8,029 prompt tokens, 29 s of planning and 13 s of inference in a live owner test, while the browser read took 5 ms.
+
+## What you can ask
+
+Write one sentence about the page you are on. Put names and values in quotes when they contain several words or unusual characters, for example `"Save and close"`. Text inside quotes is always read literally.
+
+| Kind | Example phrasings |
+|---|---|
+| Count visible elements by name and kind | "How many visible Delete buttons are there?" · "Count the Delete buttons" · "How many links are on this page?" · "How many disabled buttons are there?" |
+| Exact count (passes or fails) | "There are exactly 2 Delete buttons" · "Verify that there are exactly two Delete buttons" · "Are there exactly 3 Delete buttons?" · "Verify there are at least 1 Save buttons" |
+| Existence | "Is there a Save button?" · "Does the page have a "Log out" link?" · "Verify that there is a Save button" |
+| Visible, hidden, enabled, disabled | "Is the Save button visible?" · "Is the Submit button disabled?" · "The Delete button is enabled" |
+| First, last, nth match | "Is the 2nd Delete button enabled?" · "Verify that the last Delete button is enabled" · "Is the first checkbox checked?" |
+| Checkbox, radio button, switch | "Is the Terms checkbox checked?" · "Is the Express radio button selected?" · "Is the Dark mode switch on?" |
+| Field value (by label or placeholder) | "What is the value of the Email field?" · "Does the Email field contain "example.test"?" · "Verify that the Quantity field has the value "5"" |
+| Selected option | "Which option is selected in the Country dropdown?" · "Is "France" selected in the Country dropdown?" · "Verify that the Country dropdown is set to "France"" |
+| Dropdown options | "What are the options in the Country dropdown?" · "List the options of the Country dropdown" · "How many options does the Country dropdown have?" · "Is 'Canada' an option in the Country dropdown?" |
+| Text on the page | "Verify that the page shows "Order saved"" · ""Order saved" is displayed" · "Is "Order saved" shown?" |
+
+Kinds of element: button, link, checkbox, radio button, switch or toggle, field (input, text box, text area), dropdown (select, combo box, list box) and menu item.
+
+A sentence starting with "verify", "confirm", "assert", "validate" or "check that" is an **assertion**: it passes or fails. A question ("is…?", "how many…?", "check whether…") is **answered**.
+
+## What you get
+
+The answer starts with the result. Under it come the matching elements, in page order: their kind, name and state (visible or hidden, enabled or disabled, checked, value or selected option). For a dropdown it lists each option with its text, value, position, group, and whether it is selected or disabled. The last line gives the time taken and "model calls: 0".
+
+- **Visible** means what the browser rendered: the element has a box, and it is not `display: none`, `visibility: hidden` or transparent. Hidden elements are listed as evidence but never counted as visible.
+- **First, 2nd, last** count the visible matches in page order. For "visible" and "hidden" questions, the hidden matches count too.
+- **Names** are compared whole, ignoring case and spacing. "Delete" never matches "Delete all".
+- If several elements match a question about one element ("Is the Delete button enabled?"), the agent answers when they all agree. When they differ, it says so and asks you to name one by position.
+
+### How the task is reported
+
+| Result | Task status | Objective |
+|---|---|---|
+| A question answered | completed | met |
+| An assertion that holds | completed | met |
+| An assertion that does not hold | completed | **assertion failed** (never "met" or "verified") |
+| The page cannot settle it (several elements differ, the element has no such state, the page has more than 2,000 controls, a closed custom dropdown) | completed | unverified, with the reason |
+
+## What falls back to the normal agent
+
+If the sentence is not exactly one supported question or check, nothing changes: the usual model path handles it, as before. This happens when:
+
+- the sentence also asks for an action, for example "Count the Delete buttons and click the first one", or "Is the Save button enabled? If so, click it";
+- it has more than one sentence, or a condition, a sequence or a loop;
+- it states a prohibition ("do not", "never", "without", "not", "no"): the model path reads such limits whole. "Is the Save button not disabled?" and "there are no Delete buttons" therefore fall back; write "0" or "zero" instead, as in "there are 0 Delete buttons";
+- it names no kind of element ("Is Delete enabled?"), or names an element vaguely ("the button near the top");
+- an unquoted name contains a joining word such as "and", "or", "then" or "if" (quote it: `"Save and close"`);
+- it is a find-text request ("Find "X" on this page", "Does this page contain "X"?"). That route already makes no model call (PERF-13) and is unchanged;
+- it asks about tabs ("How many tabs are open?"), or about a page that is not the current one;
+- it is "make sure… / ensure…", which is an action (the box is checked if needed), not a check;
+- the task runs inside a table job, a workflow or a delegated helper.
+
+Other limits:
+
+- Only the top page is read. Elements inside embedded frames are not counted.
+- Custom (ARIA) dropdowns only show their options once opened, and opening one is an action. The agent does not open it. It says the options are not rendered and changes nothing. Ask the agent to open the dropdown and list its options instead. Native `<select>` options are read directly, up to 200, and the answer says when there are more.
+- Text checks search the first 50,000 characters of the visible text. A text not found beyond that point is reported as "not certain".
+
+## Safety
+
+These requests are **read-only page reads**. The scope is fixed by code when the task starts: nothing can be clicked, typed, submitted or navigated. Any such action would be refused at dispatch, and a test proves it. Everything else is unchanged:
+
+- In supervised mode, the one-step plan still needs your approval.
+- The domain allow and block lists, site access, and the same-tab and same-document checks still apply.
+- Page content stays untrusted data. Names, option text and values are only compared and quoted back on one line. They never decide what is done. Text on the page that tries to give instructions is just counted.
+- Values of password, one-time-code and payment fields, and of fields whose name looks sensitive ("API key", "PIN", "secret"…), are shown as `[redacted]` with their length only. They are never compared.
+- The diagnostics export contains only the kind of query, the outcome, counts and timings. It never contains element names, option text or values.
+- No page content is sent anywhere, so these requests do not need the consent to send page content to the model provider.
+
+## Measured (synthetic)
+
+`npm run bench:domquery` ([tests/perf/dom-query.perf.test.ts](../tests/perf/dom-query.perf.test.ts)) runs each kind through the orchestrator and the real BrowserController, with a simulated content script and a model that fails the run if it is called. There are 15 runs per kind. The run asserts 0 model calls, 0 retries, 0 prompt tokens, one browser read and a p95 under 1 s. Measured in the Linux container on 2026-12-20. The browser is simulated, so the times are the extension's own overhead, not Chrome's.
+
+| Query | Model calls | Prompt tokens | Retries | Median ms | p95 ms | Evaluation in code, median ms |
+|---|---|---|---|---|---|---|
+| Count (2 visible + 1 hidden Delete buttons → 2) | 0 | 0 | 0 | 1.77 | 25.56 | 0.029 |
+| Exact count, passes | 0 | 0 | 0 | 1.04 | 1.65 | 0.019 |
+| Exact count, fails | 0 | 0 | 0 | 0.95 | 2.54 | 0.018 |
+| Existence | 0 | 0 | 0 | 1.06 | 1.33 | 0.020 |
+| Disabled | 0 | 0 | 0 | 1.07 | 3.06 | 0.030 |
+| 2nd match | 0 | 0 | 0 | 1.04 | 2.51 | 0.028 |
+| Last match (assertion) | 0 | 0 | 0 | 0.91 | 2.14 | 0.023 |
+| nth out of range | 0 | 0 | 0 | 0.97 | 3.79 | 0.023 |
+| Visibility | 0 | 0 | 0 | 0.81 | 1.11 | 0.021 |
+| Checkbox | 0 | 0 | 0 | 0.80 | 4.44 | 0.022 |
+| Radio button | 0 | 0 | 0 | 0.82 | 2.24 | 0.022 |
+| Field value | 0 | 0 | 0 | 1.40 | 1.72 | 0.041 |
+| Field value (assertion) | 0 | 0 | 0 | 1.38 | 1.72 | 0.035 |
+| Selected option | 0 | 0 | 0 | 1.20 | 2.62 | 0.029 |
+| Dropdown options: list | 0 | 0 | 0 | 1.40 | 1.78 | 0.079 |
+| Dropdown options: count | 0 | 0 | 0 | 1.47 | 1.55 | 0.051 |
+| Dropdown options: membership | 0 | 0 | 0 | 1.43 | 3.25 | 0.059 |
+| Displayed text | 0 | 0 | 0 | 0.80 | 1.46 | 0.016 |
+| Count on a ~500-element page | 0 | 0 | 0 | 2.14 | 5.20 | 0.142 |
+| Exact count on a ~500-element page | 0 | 0 | 0 | 1.86 | 4.90 | 0.101 |
+| 200-option dropdown (350 in all, list capped) | 0 | 0 | 0 | 2.60 | 4.79 | 0.272 |
+
+The first row's p95 includes the first run's warm-up (module loading).
+
+### Live owner measurements
+
+None recorded yet for this feature. The baseline is the owner's live test quoted at the top: 6 model calls, 8,029 prompt tokens, 29 s of planning and 13 s of inference. A second owner test asked about a dropdown and took 4 model calls, 2 retries, 4,563 input tokens, 752 output tokens and 30.95 s of generation on Qwen3:8b.
+
+## For developers
+
+- Parsing, evaluation, answer templates and the before/after diff live in [src/agent/domQuery.ts](../src/agent/domQuery.ts). They are pure functions. Tests: [tests/unit/domQuery.test.ts](../tests/unit/domQuery.test.ts).
+- At task start, `ExecutionOrchestrator.start` gives the task the `page_read` scope with `query: 'dom'` (`domQueryScope`). This only narrows what the task may do. The scope is set when native routes are on (as in production) and the task has a tab. The page-read fast path plans one direct read-only step (`domQueryRead`): a `snapshot` with `includeHidden` (every interactive element in document order, hidden ones marked, native `<select>` options, a sensitive field's value length) or an `inspectPage` text read. `runDirect` checks the document and evaluates the query there. The snapshot itself is not kept on the task. The answer is `formatDomQueryAnswer`, and the evidence is `task.domQuery`.
+- `diffDomQuery(before, after)` compares the same query on two reads. The click-and-verify postcondition ("1 new Delete button appears") logs its before/after diff through it, with no extra model call.
+- Integration tests: [tests/integration/dom-query.test.ts](../tests/integration/dom-query.test.ts). Content side: [tests/unit/domQuery-snapshot.test.ts](../tests/unit/domQuery-snapshot.test.ts).
