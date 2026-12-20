@@ -233,6 +233,9 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
     }
     case 'check':
     case 'select': {
+      // #239: setting a state clicks the control. An in-form <button> without a type (a toggle written as a plain
+      // button) is a submit button, so the "check" submits its form: the same implicit submit a click would be.
+      if (action.type === 'check' && t && submitsForm(t)) raise('sensitive', 'Control submits a form.');
       // #46 audit PI-2: a checkbox or option can be as consequential as a button ("Delete my data",
       // "Enable auto-pay", "Make profile public"). Labels only: an unlabeled box is not assumed risky.
       const desc = [t ? describeTarget(t) : '', action.type === 'select' ? action.value : ''].filter(Boolean).join(' ');

@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Fixture: Form interactions (synthetic)</title></head>
+<body>
+  <!--
+    #239: a synthetic form for deterministic write-side interactions. Every value is a placeholder
+    (example.test, "Synthetic", 0000). Shared by tests/e2e/form-interactions.spec.ts,
+    tests/integration/form-interactions.test.ts and tests/perf/form-interactions.perf.test.ts
+    (the last two load it into jsdom and run the script at the bottom).
+  -->
+  <h1>Form interactions (synthetic)</h1>
+  <form id="profile">
+    <p><label for="fullname">Full name</label> <input id="fullname" type="text"></p>
+    <p><label>Work email * <input id="workemail" type="email" aria-required="true"></label></p>
+    <p><label for="contact">Contact email</label> <input id="contact" type="email"></p>
+    <p><input id="qty" type="number" aria-label="Quantity"></p>
+    <p><span id="notes-label">Notes</span> <textarea id="notes" aria-labelledby="notes-label"></textarea></p>
+    <p><input id="city" type="text" placeholder="City"></p>
+    <p><label for="phone">Phone:</label> <input id="phone" type="tel"></p>
+    <p><label for="plan">Plan</label>
+      <select id="plan"><option value="">Choose a plan</option><option value="plan-basic-0000">Basic</option><option value="plan-pro-0000">Pro</option></select></p>
+    <fieldset id="interests"><legend>Interests</legend>
+      <label><input type="checkbox" id="news"> News</label>
+      <label><input type="checkbox" id="offers"> Offers</label>
+      <label><input type="checkbox" id="updates" checked> Updates</label>
+    </fieldset>
+    <fieldset id="delivery"><legend>Delivery</legend>
+      <label><input type="radio" name="delivery" id="standard" value="standard" checked> Standard</label>
+      <label><input type="radio" name="delivery" id="express" value="express"> Express</label>
+    </fieldset>
+    <p><button type="button" id="alerts" role="switch" aria-checked="false">Alerts</button></p>
+    <!-- An in-form toggle with no type attribute: a submit button. Clicking it submits the form. -->
+    <p><button id="digest" role="switch" aria-checked="false">Weekly digest</button></p>
+    <fieldset id="billing"><legend>Billing</legend><label for="billing-email">Email</label> <input id="billing-email" type="email"></fieldset>
+    <fieldset id="shipping"><legend>Shipping</legend><label for="shipping-email">Email</label> <input id="shipping-email" type="email"></fieldset>
+    <!-- React-style controlled input: the page re-renders the value from its own state on every input. -->
+    <p><label for="nickname">Nickname</label> <input id="nickname" type="text"></p>
+    <!-- Controlled input that rejects edits: the page resets it to its state ("") after every input. -->
+    <p><label for="reference">Reference</label> <input id="reference" type="text"></p>
+    <!-- The node is replaced by a fresh one (same label, same value) when it changes. -->
+    <p><label for="coupon">Coupon</label> <input id="coupon" type="text"></p>
+    <!-- window.rerenderCompany() replaces this node (tests call it between resolve and dispatch). -->
+    <p id="company-slot"><label for="company">Company</label> <input id="company" type="text"></p>
+    <!-- A keyed re-render: the checkbox is replaced by a fresh node (same label, new state) when it changes. -->
+    <p id="terms-slot"><label><input type="checkbox" id="terms"> Accept terms</label></p>
+    <p><button type="submit" id="save">Save profile</button></p>
+  </form>
+  <p>Submits: <output id="submit-count">0</output></p>
+
+  <!-- A non-idempotent control outside every form: each click adds one row with a "Remove row" button. -->
+  <section id="rows"><button type="button" id="addrow">Add row</button><ul id="row-list"></ul></section>
+
+  <!-- Auto-submit on change: choosing an option submits this form. -->
+  <form id="sort-form">
+    <label for="sort">Sort order</label>
+    <select id="sort"><option value="relevance">Relevance</option><option value="newest">Newest</option></select>
+  </form>
+
+  <!-- Unrelated fields: no task touches them; their values must stay byte-for-byte the same. -->
+  <form id="prefs">
+    <fieldset><legend>Preferences (unrelated)</legend>
+      <p><label for="team">Team</label> <input id="team" type="text" value="Synthetic Team 0000"></p>
+      <p><label for="region">Region</label> <select id="region"><option value="region-a-0000">Region A</option><option value="region-b-0000" selected>Region B</option></select></p>
+      <p><label><input type="checkbox" id="beta" checked> Beta features</label></p>
+      <p><label for="bio">Bio</label> <textarea id="bio">Synthetic bio, line one.</textarea></p>
+      <label><input type="radio" name="theme" id="light" checked> Light theme</label>
+      <label><input type="radio" name="theme" id="darktheme"> Dark theme</label>
+    </fieldset>
+  </form>
+
+  <script id="behaviour">
+    (function () {
+      window.submits = 0;
+      window.rows = 0;
+      var byId = function (id) { return document.getElementById(id); };
+      var counted = function (e) {
+        e.preventDefault();
+        window.submits += 1;
+        byId('submit-count').textContent = String(window.submits);
+      };
+      byId('profile').addEventListener('submit', counted);
+      byId('sort-form').addEventListener('submit', counted);
+      byId('prefs').addEventListener('submit', counted);
+      var toggle = function (e) {
+        var b = e.currentTarget;
+        b.setAttribute('aria-checked', b.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
+      };
+      byId('alerts').addEventListener('click', toggle);
+      byId('digest').addEventListener('click', toggle);
+      var setValue = function (el, v) {
+        var d = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+        d.set.call(el, v);
+      };
+      // React-style: state follows the input, then the "render" writes the state back.
+      var nickState = '';
+      byId('nickname').addEventListener('input', function (e) {
+        nickState = e.target.value;
+        setValue(e.target, nickState);
+      });
+      // Controlled without an onChange: the render always writes back the old state.
+      byId('reference').addEventListener('input', function (e) { setValue(e.target, ''); });
+      var replaceOnChange = function (e) {
+        var old = e.target;
+        var fresh = old.cloneNode(false);
+        fresh.value = old.value;
+        fresh.addEventListener('change', replaceOnChange);
+        old.replaceWith(fresh);
+      };
+      byId('coupon').addEventListener('change', replaceOnChange);
+      var replaceCheckbox = function (e) {
+        var old = e.target;
+        var fresh = old.cloneNode(false);
+        fresh.checked = old.checked;
+        fresh.addEventListener('change', replaceCheckbox);
+        old.replaceWith(fresh);
+      };
+      byId('terms').addEventListener('change', replaceCheckbox);
+      window.rerenderCompany = function () {
+        var old = byId('company');
+        var fresh = old.cloneNode(false);
+        fresh.value = old.value;
+        old.replaceWith(fresh);
+      };
+      byId('addrow').addEventListener('click', function () {
+        window.rows += 1;
+        var li = document.createElement('li');
+        li.textContent = 'Row ' + window.rows + ' ';
+        var b = document.createElement('button');
+        b.type = 'button';
+        b.textContent = 'Remove row';
+        li.appendChild(b);
+        byId('row-list').appendChild(li);
+      });
+      byId('sort').addEventListener('change', function () { byId('sort-form').requestSubmit(); });
+    })();
+  </script>
+</body></html>
