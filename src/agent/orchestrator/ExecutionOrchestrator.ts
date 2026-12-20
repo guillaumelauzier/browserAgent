@@ -28,7 +28,7 @@ import { compactReadOnlyPlan, formatFastPathAnswer, isReadOnlyPageInstruction, r
 import { decideScope, hostOf, isReadScope, sameDocument } from '../scope';
 import { classifyByRules, taskComplexity, type NativeRouteOutcome } from '../complexity';
 import { FIND_TEXT_READ, NATIVE_RATIONALES, NATIVE_SNAPSHOT_MAX, decideNativeRoute, formatFindText, isActRoute, nativePlan, nativeSpec, resolveNamed, routeAction, typeAlreadyDone, type ActRoute, type NativeRationale } from '../nativeRoute';
-import { describeDomQuery, diffDomQuery, domQueryEvidence, domQueryRead, domQueryScope, evaluateDomQuery, formatDomQueryAnswer, parseDomQuery, postconditionQuery, type DomQuery, type DomQueryResult } from '../domQuery';
+import { describeDomQuery, diffDomQuery, domQueryEvidence, domQueryRead, domQueryScope, evaluateDomQuery, formatDomQueryAnswer, isAssertion, looksLikeAssertion, parseDomQuery, postconditionQuery, type DomQuery, type DomQueryResult } from '../domQuery';
 import { computeReport, formatPageRead, mentionsRef, pageReadPlan, pageReadSpec, tabInfoOnly, userFacingText } from '../pageRead';
 import { BUILD_INFO } from '../../shared/buildInfo';
 import { startKeepAlive } from './keepAlive';
@@ -253,7 +253,10 @@ export class ExecutionOrchestrator {
     let scope = decideScope({ instruction, ...tabFacts });
     // #238: a query or assertion about elements or text of the current page ("how many visible Delete buttons?") is a
     // page read answered in code. Only narrows: the scope becomes read-only, whatever word the element's name is.
-    if (this.d.nativeRoutes === true && tabFacts.tab && !(scope.mode === 'page_read' && classifyByRules(scope, instruction).route?.kind === 'find_text') && parseDomQuery(instruction)) scope = domQueryScope(tabFacts.tab);
+    // An explicit predicate ("Verify that the page contains "X"") is evaluated before any generic read route: a
+    // successful read is not a satisfied predicate. A plain search ("find "X" on this page") keeps its own route.
+    const domQuery = this.d.nativeRoutes === true && tabFacts.tab ? parseDomQuery(instruction) : undefined;
+    if (domQuery && tabFacts.tab && (isAssertion(domQuery) || !(scope.mode === 'page_read' && classifyByRules(scope, instruction).route?.kind === 'find_text'))) scope = domQueryScope(tabFacts.tab);
     if (scope.mode !== 'page_read' && delegating) scope = decideScope({ instruction, ...tabFacts, embedded: true });
     // Formatted page reads never reach the model (#144): they need neither the consent to send page content nor a provider.
     const usesModel = !(scope.mode === 'page_read' && scope.answer === 'format');
@@ -865,7 +868,11 @@ export class ExecutionOrchestrator {
           // #238: the answer is the evaluation of the read, from templates; no model, no LLM summary.
           task.summary = this.answerDomQuery(task, query);
           this.noteNative(task, 'executed', NATIVE_RATIONALES.domQuery);
-        } else if (task.scope.answer === 'format') task.summary = formatPageRead(task.scope, page, tabs);
+        } else if (task.scope.answer === 'format') {
+          task.summary = formatPageRead(task.scope, page, tabs);
+          // A check the code did not understand is never answered by the read alone (the report says "unverified").
+          if (looksLikeAssertion(task.instruction)) task.summary = `Not evaluated: the check you asked for was not understood by code, so it was not verified. The page was read; its content follows.\n\n${task.summary}`;
+        }
         else if (find !== undefined) {
           // PERF-13: the answer is the search of the read, done in code.
           task.summary = formatFindText(find, page);

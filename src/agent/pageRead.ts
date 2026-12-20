@@ -115,6 +115,14 @@ export function userFacingText(text: string): string {
 export const mentionsRef = (text: string): boolean => /\b(?:f\d+:)?e\d+\b|\bref(erence)?s?\b|\belement id\b/i.test(text);
 
 /**
+ * Whether the words ask to check something ("Verify that…", "Confirm…", "Make sure…"). Such a request routed to a
+ * generic page read (its predicate not understood) is reported as not evaluated, never as met.
+ */
+export function looksLikeAssertion(instruction: string): boolean {
+  return /^(?:please\s+)?(?:(?:verify|confirm|assert|validate|check|ensure)\s+(?:that\s+)?|make\s+sure\s+(?:that\s+)?)/i.test(instruction.trim());
+}
+
+/**
  * The final report, computed from the task's records (#144): what was executed
  * and verified, whether everything stayed in scope, and whether the requested
  * result is backed by evidence. The model's own words are never the source.
@@ -140,6 +148,9 @@ export function computeReport(task: TaskRecord, now: number): TaskReport {
       else if (q.outcome === 'failed') objective = { status: 'assertion_failed', detail: `The assertion does not hold: ${how}; ${q.total} visible match(es). The task completed; the assertion failed.` };
       else if (q.outcome === 'inconclusive') objective = { status: 'unverified', detail: `Not certain: ${how}, but the page does not settle it (an ambiguous target, a read cut short or no readable state).` };
       else objective = { status: 'met', detail: `${q.outcome === 'passed' ? 'The assertion holds' : 'Answered'}: ${how}; ${q.total} visible match(es).` };
+    } else if (scope.answer === 'format' && looksLikeAssertion(task.instruction)) {
+      // A predicate the code did not evaluate: the read succeeded, the check was not made. Never "met".
+      objective = { status: 'unverified', detail: 'The page was read, but the requested check was not evaluated by code: it is not verified.' };
     } else if (scope.answer === 'format') objective = { status: 'met', detail: `Read from the ${tabInfoOnly(scope) ? "browser's tab record" : 'page'} the task started on.` };
     else if (task.complexity?.routeKind === 'find_text' && task.complexity.native?.outcome === 'executed') objective = { status: 'met', detail: 'The visible text read from the page the task started on was searched for the quoted text in code (no model).' };
     else objective = { status: 'unverified', detail: 'The page was read (verified); the answer was written by the model from that read.' };

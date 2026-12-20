@@ -79,7 +79,15 @@ export type DomQuery =
   /** "Which option is selected in the Country dropdown?"; with an expected option: "Is "France" selected in the Country dropdown?" */
   | { kind: 'selected'; target: DomTarget; expected?: string; assert: boolean }
   /** "Verify that the page shows "Order saved"", "Is "Order saved" displayed?" */
-  | { kind: 'text'; text: string; assert: boolean }
+  | {
+      kind: 'text';
+      text: string;
+      assert: boolean;
+      /** "does not contain", "is not visible", "is hidden": the text must NOT be in the page's visible text. */
+      negate?: boolean;
+      /** 'exact': the whole visible text of the page equals the text (case and spacing aside). Default: contains. */
+      match?: 'contains' | 'exact';
+    }
   /**
    * A dropdown's options: "what are the options in the Country dropdown" (list), "how many options does the Country
    * dropdown have" (count), "is 'Canada' an option in the Country dropdown" (has).
@@ -302,8 +310,15 @@ function parseCore(s: string, mode: 'assert' | 'ask' | undefined): DomQuery | un
     if (t) return { kind: 'options', target: t, mode: 'has', expected: (m[3] ?? m[4])!.trim(), assert: question ? false : assert };
   }
 
-  // Displayed text: "the page shows "Order saved"", ""Order saved" is displayed", "is "Order saved" shown?".
-  if ((m = new RegExp(`^(?:the|this)\\s+page\\s+(?:shows|displays|contains|says|mentions|includes)\\s+(?:the\\s+(?:text|message|words?)\\s+)?${QUOTE}$`, 'i').exec(s))) return { kind: 'text', text: m[2]!.trim(), assert };
+  // Displayed text: "the page shows "Order saved"", ""Order saved" is displayed", "is "Order saved" shown?",
+  // "the current webpage contains the visible text "X"", "the page does not contain "X"", "the page text is exactly "X"".
+  const PAGE = '(?:the|this)\\s+(?:current\\s+)?(?:web\\s*-?\\s*)?page';
+  const PAGE_TEXT = `(?:(?:the\\s+)?(?:visible\\s+)?text\\s+(?:of|on)\\s+${PAGE}|${PAGE}(?:['’]s)?\\s+(?:visible\\s+)?text)`;
+  const TEXT_NOUN = '(?:(?:the|a|any)\\s+)?(?:visible\\s+)?(?:text|message|words?|string|phrase)\\s+';
+  if ((m = new RegExp(`^${PAGE}\\s+(?:shows|displays|contains|says|mentions|includes|has)\\s+(?:${TEXT_NOUN})?${QUOTE}$`, 'i').exec(s))) return { kind: 'text', text: m[2]!.trim(), assert };
+  if ((m = new RegExp(`^${PAGE}\\s+(?:does\\s+not|doesn['’]t|do\\s+not)\\s+(?:show|display|contain|say|mention|include|have)\\s+(?:${TEXT_NOUN})?${QUOTE}$`, 'i').exec(s))) return { kind: 'text', text: m[2]!.trim(), assert, negate: true };
+  if ((m = new RegExp(`^${PAGE_TEXT}\\s+(?:is\\s+exactly|exactly\\s+(?:matches|equals|is)|equals|is\\s+equal\\s+to|matches\\s+exactly|is)\\s+${QUOTE}$`, 'i').exec(s))) return { kind: 'text', text: m[2]!.trim(), assert, match: 'exact' };
+  if ((m = new RegExp(`^(?:the\\s+(?:text|message|words?)\\s+)?${QUOTE}\\s+(?:is|are)\\s+(?:not\\s+(?:shown|displayed|visible|present)|hidden|invisible|absent|missing)$`, 'i').exec(s))) return { kind: 'text', text: m[2]!.trim(), assert, negate: true };
   if ((m = new RegExp(`^(?:the\\s+(?:text|message|words?)\\s+)?${QUOTE}\\s+(?:is|are)\\s+(?:shown|displayed|visible|present)$`, 'i').exec(s))) return { kind: 'text', text: m[2]!.trim(), assert };
   if (!mode && (m = new RegExp(`^(?:is|are)\\s+(?:the\\s+(?:text|message|words?)\\s+)?${QUOTE}\\s+(?:shown|displayed|visible|present)$`, 'i').exec(s))) return { kind: 'text', text: m[2]!.trim(), assert: false };
 
@@ -417,7 +432,11 @@ function parseCore(s: string, mode: 'assert' | 'ask' | undefined): DomQuery | un
 export function parseDomQuery(instruction: string): DomQuery | undefined {
   const raw = (instruction ?? '').trim();
   if (!raw || raw.length > 240) return undefined;
-  if (addressesModel(raw) || statesProhibition(raw)) return undefined;
+  // A negated text predicate ("does not contain "X"", ""X" is not visible") is the condition itself, not a prohibition.
+  const predicate = raw
+    .replace(/\b(?:does\s+not|doesn['’]t|do\s+not)\s+(?=(?:show|display|contain|say|mention|include|have)\s+(?:(?:the|a|any)\s+)?(?:visible\s+)?(?:(?:text|message|words?|string|phrase)\s+)?["“«])/gi, '')
+    .replace(/(["”»])\s+(is|are)\s+not\s+(?=(?:shown|displayed|visible|present)\b)/gi, '$1 $2 ');
+  if (addressesModel(raw) || statesProhibition(predicate)) return undefined;
   // One sentence only: "Is the Save button enabled? If so, click it." is two requests.
   const plain = raw.replace(/(["“«])[^"”»]*["”»]/g, 'Q');
   if (/[.!?;]\s*\S/.test(plain.replace(/[.!?;]+\s*$/, '')) || /\n/.test(raw)) return undefined;
@@ -582,7 +601,7 @@ export function describeTarget(t: DomTarget, plural = t.plural): string {
 export function describeDomQuery(q: DomQuery): string {
   switch (q.kind) {
     case 'text':
-      return `Read the visible text of the current page and check, in code, whether it shows "${quote(q.text)}" (read-only)`;
+      return `Read the visible text of the current page and check, in code, whether ${q.match === 'exact' ? `it is exactly "${quote(q.text)}"` : q.negate ? `it does not show "${quote(q.text)}"` : `it shows "${quote(q.text)}"`} (read-only)`;
     case 'count':
       return `Read the elements of the current page and count the visible ${describeTarget(q.target, true)} in code (read-only)`;
     case 'count_assert':
@@ -867,19 +886,47 @@ function evaluateValue(q: Extract<DomQuery, { kind: 'value' | 'selected' }>, t: 
   return { ...base, description, outcome: 'answered', answer: `${yesNo(holds)}: ${detail}` };
 }
 
+/**
+ * A text predicate on the page's visible text (#238): contains, does not contain, or an exact match of the whole
+ * visible text. Text split across elements ("Count:" and "999" in two spans) is found whatever the spacing the read
+ * puts between them. A read cut short that does not settle the predicate is inconclusive, never passed.
+ */
 function evaluateText(q: Extract<DomQuery, { kind: 'text' }>, page: Read['page']): DomQueryResult {
-  const n = countText(page?.text ?? '', q.text);
+  const visible = page?.text ?? '';
   const complete = !page?.textTruncated;
-  const description = `the page shows "${quote(q.text)}"`;
-  const base = { kind: q.kind, total: n, hidden: 0, matches: [], complete, modelCalls: 0 as const };
-  const where = n > 1 ? ` (${n} times)` : '';
-  if (!n && !complete) {
-    return { ...base, description, outcome: 'inconclusive', answer: `"${quote(q.text)}" was not found in the first ${VISIBLE_TEXT_CHARS.toLocaleString('en')} characters of the page's visible text (the rest was not read).` };
+  const t = quote(q.text);
+  const exact = q.match === 'exact';
+  const direct = countText(visible, q.text);
+  // "Count:" + "999" in two elements reads as "Count:\n999" or "Count:999": compared without spacing too.
+  const squash = (x: string) => norm(x).replace(/\s+/g, '');
+  const split = !direct && !!squash(q.text) && squash(visible).includes(squash(q.text));
+  const n = direct || (split ? 1 : 0);
+  const found = exact ? norm(visible) === norm(q.text) || (!!squash(q.text) && squash(visible) === squash(q.text)) : n > 0;
+  const description = exact ? `the page's visible text is exactly "${t}"` : q.negate ? `the page does not show "${t}"` : `the page shows "${t}"`;
+  const base = { kind: q.kind, total: exact ? (found ? 1 : 0) : n, hidden: 0, matches: [], complete, modelCalls: 0 as const };
+  const observed = observation(visible, q.text, found, exact, split, direct);
+  if (!complete && (exact || !found)) {
+    return { ...base, description, outcome: 'inconclusive', answer: `Not certain: expected ${description}, but only the first ${VISIBLE_TEXT_CHARS.toLocaleString('en')} characters of the page's visible text were read. Observed: ${observed}` };
   }
-  const detail = n ? `"${quote(q.text)}" appears in the page's visible text${where}.` : `"${quote(q.text)}" does not appear in the page's visible text.`;
-  if (q.assert) return { ...base, description, outcome: n ? 'passed' : 'failed', answer: `Assertion ${n ? 'passed' : 'failed'}: expected ${description}. ${detail}` };
-  return { ...base, description, outcome: 'answered', answer: `${yesNo(n > 0)}: ${detail}` };
+  const holds = q.negate ? !found : found;
+  if (q.assert) return { ...base, description, outcome: holds ? 'passed' : 'failed', answer: `Assertion ${holds ? 'passed' : 'failed'}: expected ${description}. Observed: ${observed}` };
+  return { ...base, description, outcome: 'answered', answer: `${yesNo(holds)}: ${observed}` };
 }
+
+/** What the read showed for a text predicate, in words: the occurrence, or the closest visible text when absent. */
+function observation(visible: string, text: string, found: boolean, exact: boolean, split: boolean, count: number): string {
+  const t = quote(text);
+  const excerpt = (s: string) => `"${quote(s.replace(/\s+/g, ' ').trim().slice(0, 160))}${s.replace(/\s+/g, ' ').trim().length > 160 ? '…' : ''}"`;
+  if (exact) return found ? `the page's visible text is ${excerpt(visible)}.` : visible.trim() ? `the page's visible text is ${excerpt(visible)}.` : 'the page has no visible text.';
+  if (found) return split ? `"${t}" appears in the page's visible text, split across elements.` : `"${t}" appears in the page's visible text${count > 1 ? ` (${count} times)` : ''}.`;
+  // The nearest text the page does show: the line holding the first word of the expected text ("Count: 3" for "Count: 999").
+  const first = norm(text).split(' ')[0] ?? '';
+  const line = first ? visible.split(/\n+/).find((l) => norm(l).includes(first)) : undefined;
+  return `"${t}" does not appear in the page's visible text${line ? `; the page shows ${excerpt(line)}` : ''}.`;
+}
+
+/** Re-exported for the query module's callers. */
+export { looksLikeAssertion } from './pageRead';
 
 const cap = (s: string): string => s.charAt(0).toUpperCase() + s.slice(1);
 
