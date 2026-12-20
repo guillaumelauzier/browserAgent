@@ -217,6 +217,12 @@ const PERF_DEFAULTS = { report: 'usage', stream: false, firstTokenDelayMs: 0, pe
 let perfConfig = { ...PERF_DEFAULTS };
 /** Chat-completion requests since the last /mock-model/requests/reset (synthetic request counter). */
 let chatRequests = 0;
+/**
+ * The same count per bearer key. A spec that gives its provider a unique API key reads only its own
+ * requests (`/mock-model/requests?key=...`), so specs running on parallel workers do not mix counts.
+ */
+const chatRequestsByKey = new Map();
+const bearerKey = (req) => /^Bearer (.+)$/.exec(String(req.headers.authorization ?? ''))?.[1] ?? '';
 
 const approxTokens = (text) => Math.max(1, Math.ceil(text.length / 4));
 
@@ -544,13 +550,24 @@ async function handle(req, res) {
     return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
   }
   // Chat-completion requests received (PERF-13 e2e: a native route makes none). Read with GET, cleared with /reset.
-  if (url.pathname === '/mock-model/requests') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ count: chatRequests }));
+  if (url.pathname === '/mock-model/requests') {
+    const key = url.searchParams.get('key');
+    return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ count: key === null ? chatRequests : (chatRequestsByKey.get(key) ?? 0) }));
+  }
   if (url.pathname === '/mock-model/requests/reset') {
+    const key = url.searchParams.get('key');
+    if (key !== null) {
+      chatRequestsByKey.delete(key);
+      return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
+    }
     chatRequests = 0;
+    chatRequestsByKey.clear();
     return res.writeHead(200, { 'content-type': 'application/json' }).end('true');
   }
   if (url.pathname === '/v1/chat/completions' && req.method === 'POST') {
     chatRequests++;
+    const key = bearerKey(req);
+    if (key) chatRequestsByKey.set(key, (chatRequestsByKey.get(key) ?? 0) + 1);
     const reqBody = await readBody(req);
     const out = decide(reqBody);
     const send = (b) => {
