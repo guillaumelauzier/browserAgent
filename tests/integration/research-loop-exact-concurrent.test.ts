@@ -7,6 +7,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { ExactDispatchMode } from '../../src/research/loop/types';
+import { DEFAULT_SCHEDULER_CONFIG } from '../../src/research/orchestration/scheduler';
 import { LABELS, exactLoops, promptOf } from './exactHarness';
 
 const NAMES = ['Project A', 'Project B', 'Project C'] as const;
@@ -20,7 +21,12 @@ const replyFor = (k: number, wave: number) =>
 
 describe.each(['sequential', 'prefetch', 'rolling'] as ExactDispatchMode[])('three concurrent exact projects, dispatch mode "%s"', (mode) => {
   it('types every prompt byte-for-byte once into its own project\'s researcher only; each project\'s next wave only after its own wave is verified', async () => {
-    const h = await exactLoops(NAMES, { waves: WAVES, dispatchMode: mode, reply: replyFor });
+    const config = structuredClone(DEFAULT_SCHEDULER_CONFIG);
+    // Three waves of three projects require 36 starts per provider. This
+    // fixture tests ordering over several waves without waiting an hour.
+    config.budgets.perplexity.maxPerWindow = 36;
+    config.budgets.gemini.maxPerWindow = 36;
+    const h = await exactLoops(NAMES, { waves: WAVES, dispatchMode: mode, reply: replyFor }, { config });
     const urls = h.projects.map((pr) => pr.rp.researchers.map((r) => h.world.conv(r.conversationUrl!).url));
     const coords = h.projects.map((pr) => h.world.conv(pr.coord).url);
     const projectOfUrl = (u: string) => urls.findIndex((us) => us.includes(u));
