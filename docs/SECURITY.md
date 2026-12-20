@@ -28,6 +28,7 @@
 | `alarms` | wake the service worker once a minute to advance a research loop the user started (`chrome.alarms` in `extension/background/index.ts`) | none |
 | `offscreen` | host the bundled local OCR engine, only when the user turned on local OCR (see [Chrome Web Store readiness](CHROME-WEB-STORE.md#permission-justification)) | none |
 | `tabGroups` | name the tab group of a research project's session tabs (#66) with the project's display name, sanitized and cut to 40 characters, never a URL or private ID (`sessionGroupTitle` in `src/research/loop/SessionTabPlan.ts`). Used only when the owner turned on *Group tabs by project*; touches only groups the extension created. Owner decision 2026-12-19 | none |
+| `notifications` | owner alerts for research loops (item 72): needs you, approval waiting, rollover approval, research complete, emergency stop done. Generic text, no URLs, IDs or prompt text; the local project name only with the per-project opt-in (off by default); at most one alert per loop and kind every five minutes (`src/research/loop/ownerAlerts.ts`). Owner decision 2026-12-19 | none |
 | `optional_host_permissions: <all_urls>` | requested at runtime from a user gesture in the panel: one origin (`https://example.com/*`) at a time, or all sites (`<all_urls>`, which screenshots need) | shown when requested |
 
 | `optional_permissions: identity` | Google sign-in; requested when the user clicks "Connect Google" | shown when requested |
