@@ -163,12 +163,26 @@ export interface GoogleAuthStatus {
 
 const GRANT_KEY = 'google.grant';
 const CLIENT_KEY = 'google.clientId';
+/**
+ * Set by Disconnect, cleared only by a successful interactive Connect (owner decision 2026-12-20).
+ * chrome.storage.local, so it survives a worker and a browser restart. Holds `true` or `false`
+ * only: no e-mail, account ID or token.
+ */
+export const DISCONNECTED_KEY = 'google.disconnected';
+
+/** The fixed owner-facing refusal while disconnected. Nothing is sent to Google. */
+export const DISCONNECTED_MESSAGE = 'Disconnected: press Connect to use Google again.';
+
+/** Refusal of every token request between Disconnect and the next Connect (`kind: 'disconnected'`). */
+export function disconnectedError(): AgentError {
+  return new AgentError('AUTH_REQUIRED', DISCONNECTED_MESSAGE, true, { kind: 'disconnected' });
+}
 
 export interface GoogleAuthDeps {
   identity: IdentityApi;
   /** chrome.storage.session: in-memory, cleared when the browser closes. Holds the access token. */
   session: KeyValueArea & { remove(key: string): Promise<void> };
-  /** chrome.storage.local: holds the (public) web client ID. */
+  /** chrome.storage.local: holds the (public) web client ID and the "disconnected" flag. */
   local: KeyValueArea;
   /** Client ID from the manifest's oauth2 section, if built with one. */
   manifestClientId?: string;
@@ -212,13 +226,43 @@ export class GoogleAuth {
   private flight: { scopes: string[]; interactive: boolean; chooseAccount: boolean; promise: Promise<StoredGrant> } | undefined;
   /** Bumped by disconnect and a client ID change: an acquisition or read started before is not kept. */
   private epoch = 0;
+  /**
+   * The opaque account of the last grant dropped because the API rejected it (401). A silent
+   * renewal must come back as this account (no silent fallback to another one). Cleared by
+   * disconnect and a client ID change; replaced by the next accepted grant.
+   */
+  private droppedAccountId: string | undefined;
+  /**
+   * The persistent "disconnected" flag (DISCONNECTED_KEY) as last read or written here:
+   * undefined = not read yet. While true, no token is served or acquired except by `connect`.
+   */
+  private disconnectedMemo: boolean | undefined;
+  private disconnectedLoad: Promise<boolean> | undefined;
 
   constructor(private readonly d: GoogleAuthDeps) {}
 
   /** Forgets the memo, and makes any acquisition or storage read already in flight unusable. */
   private forget(): void {
     this.memo = null;
+    this.droppedAccountId = undefined;
     this.epoch++;
+  }
+
+  /** Whether Disconnect was pressed and no Connect succeeded since (read from storage once per worker). */
+  async isDisconnected(): Promise<boolean> {
+    if (this.disconnectedMemo !== undefined) return this.disconnectedMemo;
+    // Concurrent first reads share one storage read.
+    this.disconnectedLoad ??= this.d.local.get(DISCONNECTED_KEY).then((r) => {
+      // A Disconnect or Connect while reading wins over what was read.
+      if (this.disconnectedMemo === undefined) this.disconnectedMemo = r[DISCONNECTED_KEY] === true;
+      return this.disconnectedMemo;
+    });
+    try {
+      await this.disconnectedLoad;
+    } finally {
+      this.disconnectedLoad = undefined;
+    }
+    return this.disconnectedMemo ?? true;
   }
 
   private async clientId(): Promise<string | undefined> {
@@ -291,6 +335,30 @@ export class GoogleAuth {
    * token is held, so the owner sees Google's account chooser and can switch accounts.
    */
   async getToken(scopes: string[], interactive = false, chooseAccount = false): Promise<string> {
+    // After Disconnect nothing signs in again until Connect (owner decision 2026-12-20). Known in
+    // memory: refused at once. Otherwise the flag is read before any new sign-in (see `token`).
+    // Interactive requests other than Connect (e.g. Publish to Drive) are refused too.
+    if (this.disconnectedMemo === true) throw disconnectedError();
+    return this.token(scopes, interactive, chooseAccount, false);
+  }
+
+  /**
+   * The owner's explicit Connect (Data tab, setup wizard, research Drive connect): an interactive
+   * sign-in, and the only call that may sign in after Disconnect. On success it clears the
+   * "disconnected" flag; a cancelled or failed Connect leaves it set.
+   */
+  async connect(scopes: string[], chooseAccount = false): Promise<string> {
+    const epoch = this.epoch;
+    const token = await this.token(scopes, true, chooseAccount, true);
+    // A Disconnect pressed while this Connect was finishing wins.
+    if (this.epoch === epoch && this.disconnectedMemo !== false) {
+      this.disconnectedMemo = false;
+      await this.d.local.set({ [DISCONNECTED_KEY]: false });
+    }
+    return token;
+  }
+
+  private async token(scopes: string[], interactive: boolean, chooseAccount: boolean, connect: boolean): Promise<string> {
     const choose = interactive && chooseAccount;
     // A live memoised token: no storage read and no strategy lookup (a client ID change clears the memo).
     if (!choose && this.live(this.memo ?? undefined, scopes)) return this.memo!.token;
@@ -308,7 +376,14 @@ export class GoogleAuth {
     const g = await this.cached();
     if (!choose && this.live(g, scopes)) return g.token;
     // Another caller may have started an acquisition while storage was read.
-    if (this.flight) return this.getToken(scopes, interactive, chooseAccount);
+    if (this.flight) return this.token(scopes, interactive, chooseAccount, connect);
+    // Disconnect removes the grant and only Connect stores one, so a live grant needs no flag
+    // read (#174 token-read budget). A new sign-in other than Connect is refused while
+    // disconnected, with no strategy call and nothing sent to Google (owner decision 2026-12-20).
+    // Checked again after the await, in the same step that starts the acquisition: a Disconnect
+    // pressed while the flag was being read must not let this sign-in start under the new epoch.
+    if (!connect && ((await this.isDisconnected()) || this.disconnectedMemo === true)) throw disconnectedError();
+    if (this.flight) return this.token(scopes, interactive, chooseAccount, connect);
     const promise = this.acquire(s, g, scopes, interactive);
     const flight = { scopes, interactive, chooseAccount: choose, promise };
     this.flight = flight;
@@ -332,6 +407,15 @@ export class GoogleAuth {
       if (missing.length) throw new AgentError('AUTH_REQUIRED', `Google access was granted without: ${missing.join(', ')}.`, true, { kind: 'scope_insufficient' });
       // Every new token is checked once: a silent renewal could belong to another account.
       const account = await this.lookup(grant);
+      // Account isolation (#5 items 2, 9): a silent renewal (or the refresh after a 401) that comes
+      // back as another account, or as an unknown one, is not kept: only Connect (interactive) may
+      // change the account. Fail closed: the request is refused until the owner reconnects.
+      const expected = g?.account?.accountId ?? this.droppedAccountId;
+      if (!interactive && expected !== undefined && account?.accountId !== expected) {
+        await s.invalidate(grant.token);
+        log.warn('google silent renewal returned another account; held until reconnect', { method: s.method });
+        throw new AgentError('AUTH_REQUIRED', 'Google renewed access for a different account. Reconnect Google (Data tab) and choose the account to use.', true, { kind: 'account_changed' });
+      }
       const stored: StoredGrant = account ? { ...grant, account } : grant;
       if (this.epoch === epoch) await this.d.session.set({ [GRANT_KEY]: stored });
       if (this.epoch !== epoch) {
@@ -342,6 +426,7 @@ export class GoogleAuth {
       }
       // The new grant replaces the old one whole, account included (a sign-in as another account).
       this.memo = stored;
+      this.droppedAccountId = undefined;
       // Least privilege: scopes this extension never requests (identity scopes aside) are counted, never named.
       const excess = grant.scopes.filter((x) => !KNOWN_SCOPES.has(x) && !IDENTITY_SCOPES.has(x)).length;
       log.info('google token acquired', { method: s.method, scopes: grant.scopes.length, ...(excess && { excessScopes: excess }) });
@@ -384,13 +469,29 @@ export class GoogleAuth {
   }
 
   /**
+   * A token only if it belongs to `accountId` (account isolation, #5 item 9). Never opens a
+   * window. Checked against the grant the token came from, so a token of another account, or of
+   * an unknown one, is never returned: work bound to one account cannot be sent as another, even
+   * when the account changed between the caller's own check and this request (or its retry).
+   */
+  async getTokenAs(scopes: string[], accountId: string): Promise<string> {
+    const token = await this.getToken(scopes, false);
+    const g = this.memo;
+    if (!g || g.token !== token || g.account?.accountId !== accountId) throw accountMismatchError();
+    return token;
+  }
+
+  /**
    * Runs a read-only check (e.g. tokeninfo) with the token already held.
    * Never opens a sign-in window; the token is passed to `check` only and
    * never returned. Throws `not_signed_in` when no live token is held.
    */
   async withCurrentToken<T>(check: (token: string) => Promise<T>): Promise<T> {
     const g = await this.cached();
-    if (!g || g.expiresAt <= now()) throw new AgentError('AUTH_REQUIRED', 'Connect your Google account first.', true, { kind: 'not_signed_in' });
+    if (!g || g.expiresAt <= now()) {
+      if (await this.isDisconnected()) throw disconnectedError();
+      throw new AgentError('AUTH_REQUIRED', 'Connect your Google account first.', true, { kind: 'not_signed_in' });
+    }
     return check(g.token);
   }
 
@@ -398,6 +499,7 @@ export class GoogleAuth {
   async invalidate(token: string): Promise<void> {
     const g = await this.cached();
     if (g?.token === token) {
+      if (g.account?.accountId) this.droppedAccountId = g.account.accountId;
       if (this.memo?.token === token) this.memo = null;
       await this.d.session.remove(GRANT_KEY);
     }
@@ -411,7 +513,12 @@ export class GoogleAuth {
   async disconnect(): Promise<RevokeOutcome> {
     const g = await this.cached();
     this.forget();
+    // Nothing signs in again until Connect (owner decision 2026-12-20), also after a restart.
+    // In memory at once; the grant is removed before the flag is written, so a stored grant
+    // never sits next to a set flag (a live grant is served without reading the flag).
+    this.disconnectedMemo = true;
     await this.d.session.remove(GRANT_KEY);
+    await this.d.local.set({ [DISCONNECTED_KEY]: true });
     if (!g) return 'no_token';
     await (await this.strategy())?.invalidate(g.token);
     try {
@@ -422,6 +529,29 @@ export class GoogleAuth {
       return 'not_confirmed';
     }
   }
+}
+
+/** The fixed, e-mail-free refusal of a request bound to an account that is not the connected one. */
+export function accountMismatchError(): AgentError {
+  return new AgentError('INVALID_STATE', 'The connected Google account is not the one this work is bound to. Nothing was sent to Google. Reconnect the original account.', false, { kind: 'account_mismatch' });
+}
+
+/**
+ * A token source pinned to one account (#5 item 9): every token, the retries' included, comes
+ * from `auth.getTokenAs` while `boundAccountId()` returns an ID; with no bound ID (nothing bound
+ * yet) it is the plain non-interactive source. Never interactive.
+ */
+export function accountBoundTokens(
+  auth: Pick<GoogleAuth, 'getToken' | 'getTokenAs' | 'invalidate'>,
+  boundAccountId: () => string | undefined | Promise<string | undefined>,
+): { getToken(scopes: string[], interactive?: boolean): Promise<string>; invalidate(token: string): Promise<void> } {
+  return {
+    async getToken(scopes) {
+      const id = await boundAccountId();
+      return id === undefined ? auth.getToken(scopes, false) : auth.getTokenAs(scopes, id);
+    },
+    invalidate: (token) => auth.invalidate(token),
+  };
 }
 
 const KNOWN_SCOPES: ReadonlySet<string> = new Set(Object.values(SCOPES));

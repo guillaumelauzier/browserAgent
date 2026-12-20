@@ -123,7 +123,7 @@ Status: NOT EXECUTED. The owner runs this with a dedicated Google test account a
    - Afterwards, the sheet's version history must show no new edit.
 3. **G5–G7: token revoke.**
    - Press **Disconnect**. The extension forgets the token and asks Google to revoke it.
-   - Preview again: the extension must ask you to connect again.
+   - Preview again: the extension must ask you to connect again ("Disconnected: press Connect to use Google again."). Nothing signs in again until you press **Connect**, also after restarting Chrome (owner decision 2026-12-20).
    - In the Google Account page, confirm that the extension's access is gone. The wizard's **Disconnect** also shows whether Google confirmed the revoke; the Data tab's **Disconnect** does not.
 4. **G8–G9: re-consent and decline.**
    - Connect again: the consent screen must appear again with the same scopes, and Preview must work.

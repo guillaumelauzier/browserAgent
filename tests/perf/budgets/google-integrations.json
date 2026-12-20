@@ -1,78 +1,78 @@
 {
   "schemaVersion": 1,
-  "note": "Ceilings (inclusive) for npm run bench:google: Google request counts and rows read only, never times (owner decision, #174/#5). Synthetic, Linux container, fake fetch, modelled latency. Set to the numbers measured on main @ 6f04c30; a PR that lowers a count lowers its ceiling in the same PR. Raising a ceiling needs a reason in the PR. tokenReads (chrome.storage reads made by GoogleAuth to serve tokens) is a count too; Google perf PR-1 set it to the memoised value. Google perf PR-2 (#174/#5): the request scheduler caps Drive at 6 requests in flight (owner decision), so in a.verify.20.reportedId.concurrent fewer identical folder reads overlap and in-flight sharing saves 2 fewer: its ceiling is raised 62 -> 64 (driveMeta 42 -> 44) for that reason only; with the 1000-in-flight limit the same code measures 62. The production path for a verification pass is the per-run folder memo (.runMemo rows, 62 concurrent, 23 for the register gate). maxInFlight is the most Drive requests the fake saw at once.",
+  "note": "Ceilings (inclusive) for npm run bench:google: Google request counts and rows read only, never times (owner decision, #174/#5). Synthetic, Linux container, fake fetch, modelled latency. Set to the numbers measured on main @ 6f04c30; a PR that lowers a count lowers its ceiling in the same PR. Raising a ceiling needs a reason in the PR. tokenReads (chrome.storage reads made by GoogleAuth to serve tokens) is a count too; Google perf PR-1 set it to the memoised value. Google perf PR-2 (#174/#5): the request scheduler caps Drive at 6 requests in flight (owner decision), so in a.verify.20.reportedId.concurrent fewer identical folder reads overlap and in-flight sharing saves 2 fewer: its ceiling is raised 62 -> 64 (driveMeta 42 -> 44) for that reason only; with the 1000-in-flight limit the same code measures 62. The production path for a verification pass is the per-run folder memo (.runMemo rows, 62 concurrent, 23 for the register gate). maxInFlight is the most Drive requests the fake saw at once. The disconnected flag (owner decision 2026-12-20: after Disconnect nothing signs in until Connect) is kept in chrome.storage.local so it survives a browser restart; a worker that has to sign in reads it once before the first acquisition (a held live grant is served without it), so tokenReads is raised 1 -> 2 in the rows that start without a grant, for that reason only.",
   "budgets": {
     "a.verify.1.reportedId": {
       "requests": 5,
       "byKind.driveMeta": 4,
       "byKind.driveExport": 1,
-      "tokenReads": 1
+      "tokenReads": 2
     },
     "a.verify.1.folderSearch": {
       "requests": 3,
       "byKind.driveList": 1,
       "byKind.driveExport": 1,
       "byKind.driveMeta": 1,
-      "tokenReads": 1
+      "tokenReads": 2
     },
     "a.verify.20.reportedId": {
       "requests": 100,
       "byKind.driveMeta": 80,
       "byKind.driveExport": 20,
-      "tokenReads": 1
+      "tokenReads": 2
     },
     "a.verify.20.reportedId.runMemo": {
       "requests": 62,
       "byKind.driveMeta": 42,
       "byKind.driveExport": 20,
-      "tokenReads": 1
+      "tokenReads": 2
     },
     "a.verify.20.reportedId.concurrent": {
       "requests": 64,
       "byKind.driveMeta": 44,
       "byKind.driveExport": 20,
-      "tokenReads": 1
+      "tokenReads": 2
     },
     "a.verify.20.reportedId.concurrent.runMemo": {
       "requests": 62,
       "byKind.driveMeta": 42,
       "byKind.driveExport": 20,
-      "tokenReads": 1
+      "tokenReads": 2
     },
     "a.verify.20.folderSearch": {
       "requests": 60,
       "byKind.driveList": 20,
       "byKind.driveExport": 20,
       "byKind.driveMeta": 20,
-      "tokenReads": 1
+      "tokenReads": 2
     },
     "b.registerGate.500rows": {
       "requests": 61,
       "byKind.sheetsValues": 1,
       "byKind.driveMeta": 60,
       "valueRowsRead": 501,
-      "tokenReads": 1
+      "tokenReads": 2
     },
     "b.registerGate.500rows.noLibraryFolders": {
       "requests": 61,
       "byKind.sheetsValues": 1,
       "byKind.driveMeta": 60,
       "valueRowsRead": 501,
-      "tokenReads": 1
+      "tokenReads": 2
     },
     "b.registerGate.500rows.runMemo": {
       "requests": 23,
       "byKind.sheetsValues": 1,
       "byKind.driveMeta": 22,
       "valueRowsRead": 501,
-      "tokenReads": 1
+      "tokenReads": 2
     },
     "c.crmSync.50rows.preview": {
       "requests": 4,
       "byKind.sheetsMeta": 2,
       "byKind.sheetsGrid": 2,
       "gridRowsRead": 1000,
-      "tokenReads": 1
+      "tokenReads": 2
     },
     "c.crmSync.50rows.run": {
       "requests": 3,
@@ -86,7 +86,7 @@
       "byKind.sheetsMeta": 2,
       "byKind.sheetsGrid": 2,
       "gridRowsRead": 1000,
-      "tokenReads": 1
+      "tokenReads": 2
     },
     "c.crmSync.500rows.run": {
       "requests": 6,
@@ -98,38 +98,38 @@
     "d.poll.nothingDelivered": {
       "requests": 48,
       "byKind.driveList": 48,
-      "tokenReads": 1
+      "tokenReads": 2
     },
     "d.poll.allDelivered": {
       "requests": 144,
       "byKind.driveList": 48,
       "byKind.driveExport": 48,
       "byKind.driveMeta": 48,
-      "tokenReads": 1
+      "tokenReads": 2
     },
     "d.poll.allDelivered.unboundedParallel": {
       "requests": 144,
       "byKind.driveList": 48,
       "byKind.driveExport": 48,
       "byKind.driveMeta": 48,
-      "tokenReads": 1,
+      "tokenReads": 2,
       "maxInFlight": 6
     },
     "f.discovery.baseline.900files": {
       "requests": 1,
       "byKind.driveList": 1,
-      "tokenReads": 1
+      "tokenReads": 2
     },
     "f.discovery.baseline.900files.pageSize100": {
       "requests": 9,
       "byKind.driveList": 9,
-      "tokenReads": 1
+      "tokenReads": 2
     },
     "d2.changes.firstFullTick": {
       "requests": 51,
       "byKind.driveChanges": 3,
       "byKind.driveList": 48,
-      "tokenReads": 1
+      "tokenReads": 2
     },
     "d2.changes.idleHintTick": {
       "requests": 3,
