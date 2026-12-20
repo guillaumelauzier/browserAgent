@@ -11,6 +11,7 @@ import { detectLocalProvider } from '../providers/localProviders';
 import { isReasoningBudget } from '../providers/requestPolicy';
 import { routeRecordFields, type RouteChoice } from '../providers/routing';
 import { DEFAULT_CONTEXT_TOKENS, compressText, fitInspection, promptBudget } from '../context/compress';
+import { abortLostCalls, appendCallRecord, settleCallRecord } from '../perf/callLedger';
 import { perfOf, recordCallPerf, recordCompression, routingFor, routerRouting, DETERMINISTIC_ROUTING, NATIVE_ROUTING } from '../perf/taskPerf';
 import { resolveProfile, type ResolvedProfile } from '../perf/profiles';
 import { isEscalated, reasoningFor as profileReasoning, type ReasoningContext, type ReasoningPhase } from '../perf/reasoning';
@@ -45,7 +46,7 @@ import type { FailureClassification } from '../recovery/failureTaxonomy';
 import { compileInstruction, compileSentence, compileStep, constraintsOf, describePrimitive, describeState, fieldLabel, protectedLabel, resolveControl, resolveDropdown, resolveField, resolveProtected, resolveSection, resolveToggle, sentences, stateOf, targetLabel, valueMatches, valueRefusal, type DomCheck, type Primitive } from '../deterministic/primitives';
 import { countControls, describePostcondition, isCompletionStep, isVerifyOnlyStep, matchingControls, parseClickIntent, parsePostcondition, postconditionHolds, type Postcondition } from './clickVerify';
 import { asksAboutElementRef, isWhatNextQuestion, metadataReadOf, navigationCompletesStep, navigationStepRefusal, navigationTarget, sameDestination } from './planAdvance';
-import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PagePart, type PlanStep, type SafetyEvent, type TaskMetrics, type CompletionRequest, type CompletionResponse, type InferenceProgress, type RequestPhase, type TimeoutDetails, type TaskRecord, type TaskSpec, type TaskStage, type WorkflowTaskLimits } from '../types';
+import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PagePart, type PlanStep, type SafetyEvent, type TaskMetrics, type CompletionRequest, type CompletionResponse, type InferenceProgress, type ModelCallRecord, type RequestPhase, type TimeoutDetails, type TaskRecord, type TaskSpec, type TaskStage, type WorkflowTaskLimits } from '../types';
 
 const log = createLogger('orchestrator');
 
@@ -156,6 +157,8 @@ interface RunHandle {
   purpose?: { kind: TaskStage['kind']; label: string; stepKey?: string; reasoning?: ReasoningContext };
   /** When this run started (for the running-time budget). */
   startedAt: number;
+  /** #245: the next model request is a correction round of the previous one (set by onCall, taken by that request). */
+  nextIsCorrection?: boolean;
   pause: boolean;
   stop: boolean;
   done: Promise<void>;
@@ -170,7 +173,6 @@ const MAX_LOOP_ITEMS = 500;
 export const MAX_IDLE_DECISIONS = 4;
 /** Automatic plan revisions per task (each needs approval again in supervised mode). */
 export const MAX_AUTO_REPLANS = 1;
-const RECENT_CALLS = 20;
 /** Actions that target an element and change the page: the element must be visible. */
 const ELEMENT_ACTIONS: ReadonlySet<BrowserAction['type']> = new Set(['click', 'type', 'select', 'check', 'pressKey']);
 /** Screenshots per plan step: looking again and again is costly and rarely helps. */
@@ -503,6 +505,13 @@ export class ExecutionOrchestrator {
     const ids: string[] = [];
     for (const task of await this.d.repo.list(200)) {
       if (!ACTIVE_STATUSES.includes(task.status) || this.handles.has(task.id)) continue;
+      // #245: the run ended with the worker. Its running time counts up to the last save (a lower bound), and a request
+      // it had in flight ended with it (aborted), so counts and records still agree.
+      if (task.runningSince !== undefined) {
+        task.activeMs = (task.activeMs ?? 0) + Math.max(0, task.updatedAt - task.runningSince);
+        delete task.runningSince;
+      }
+      abortLostCalls(task.metrics, task.updatedAt);
       task.status = 'paused';
       delete task.stage; // what it was doing ended with the worker
       task.error = 'Interrupted: the browser restarted the extension’s background worker. Press Resume to continue.';
@@ -568,15 +577,21 @@ export class ExecutionOrchestrator {
   private async run(id: string, h: RunHandle): Promise<void> {
     const stopKeepAlive = (this.d.keepAlive ?? startKeepAlive)();
     let task = await this.load(id);
+    // #245: running time so far is activeMs + (now - runningSince), also while this run is still going.
+    task.runningSince = h.startedAt;
     try {
       // Every model request is counted, timed and shown as the task's stage as it happens (#144).
       // The provider is built on the first model request: a formatted page read never needs one (#144).
       let inner: Promise<ModelProvider> | undefined;
       const lazy: ModelProvider = { complete: async (r) => (await (inner ??= this.d.getProvider())).complete(r) };
       const provider = this.instrument(() => task, lazy, h);
-      // Correction rounds of one request (the model called no tool or a bad one) are retries.
+      // Correction rounds of one request (the model called no tool or a bad one) are retries; the request they
+      // precede is marked so on its own record (#245).
       const onCall = (round?: number) => {
-        if (round) metricsOf(task).model.retries++;
+        if (round) {
+          metricsOf(task).model.retries++;
+          h.nextIsCorrection = true;
+        }
       };
       await this.checkBudgets(task, h);
       await this.adoptCurrentBuild(task);
@@ -796,6 +811,7 @@ export class ExecutionOrchestrator {
         for (const k of ['__page', '__page_rendered', '__last_read', '__tabs']) delete task.variables[k];
       }
       task.activeMs = (task.activeMs ?? 0) + Math.max(0, this.now() - h.startedAt);
+      delete task.runningSince;
       await this.save(task).catch((e: unknown) => log.error('final save failed', { error: String(e) }));
       if (task.delegation) await this.delegation.afterDelegatedRun(task).catch((e: unknown) => log.error('delegation settlement failed', { error: String(e) }));
     }
@@ -1373,6 +1389,11 @@ export class ExecutionOrchestrator {
       let applied: { think: 'off' | 'on'; budgetChars?: number } | undefined;
       let routed: RouteChoice | undefined; // PERF-04: the model the router chose (none when routing is not wired)
       const t0 = this.now();
+      // #245: the record exists from the moment the request is counted (in flight until it settles), so the number of
+      // requests and the number of records never differ, also while one is pending or after the worker died mid-request.
+      const retryOf: ModelCallRecord['retryOf'] = budgetRetry ? 'reasoning_budget' : h.nextIsCorrection ? 'correction' : undefined;
+      delete h.nextIsCorrection;
+      appendCallRecord(m, { at: t0, call, purpose: purpose.label, ms: 0, phase, outcome: 'in_flight', ...(retryOf && { retryOf }) });
       const base = `Waiting for the model: ${purpose.label} (call ${call}${budgetRetry ? ', without reasoning' : ''})`;
       task.stage = { kind: purpose.kind, label: base, since: t0, call, ...(purpose.stepKey && { stepKey: purpose.stepKey }) };
       await this.save(task);
@@ -1401,24 +1422,24 @@ export class ExecutionOrchestrator {
         const st = (m.stages ??= { planningMs: 0, inferenceMs: 0, browserMs: 0 });
         if (phase === 'planning') st.planningMs += ms;
         else st.inferenceMs += ms;
-        m.recent = [
-          ...m.recent,
-          {
-            at: t0,
-            purpose: purpose.label,
-            ms,
-            phase,
-            ...(name && { model: name }),
-            // The effective value the request policy applied (PERF-03), else the requested one.
-            reasoning: applied?.think ?? ((budgetRetry || req.reasoning === 'off' ? 'off' : 'on') as 'off' | 'on'),
-            ...(applied?.think === 'on' && applied.budgetChars !== undefined && { reasoningBudgetChars: applied.budgetChars }),
-            ...(applied?.think === 'on' && rPhase === 'decide' && profile.profile === 'balanced' && isEscalated(purpose.reasoning) && { reasoningEscalated: true as const }),
-            ...(last?.firstTokenMs !== undefined && { firstTokenMs: last.firstTokenMs }),
-            ...(last?.reasoningChars && { reasoningChars: last.reasoningChars }),
-            ...routeRecordFields(routed),
-            ...extra,
-          },
-        ].slice(-RECENT_CALLS);
+        const settled: ModelCallRecord = {
+          at: t0,
+          call,
+          purpose: purpose.label,
+          ms,
+          phase,
+          ...(retryOf && { retryOf }),
+          ...(name && { model: name }),
+          // The effective value the request policy applied (PERF-03), else the requested one.
+          reasoning: applied?.think ?? ((budgetRetry || req.reasoning === 'off' ? 'off' : 'on') as 'off' | 'on'),
+          ...(applied?.think === 'on' && applied.budgetChars !== undefined && { reasoningBudgetChars: applied.budgetChars }),
+          ...(applied?.think === 'on' && rPhase === 'decide' && profile.profile === 'balanced' && isEscalated(purpose.reasoning) && { reasoningEscalated: true as const }),
+          ...(last?.firstTokenMs !== undefined && { firstTokenMs: last.firstTokenMs }),
+          ...(last?.reasoningChars && { reasoningChars: last.reasoningChars }),
+          ...routeRecordFields(routed),
+          ...extra,
+        };
+        if (!settleCallRecord(m, call, settled)) appendCallRecord(m, settled);
       };
       let res;
       try {
@@ -1446,7 +1467,14 @@ export class ExecutionOrchestrator {
         // The final timeout is counted here unless the provider already counted it among its attempts.
         perf.timeouts += attempts?.timeouts ?? (timeout ? 1 : 0);
         perf.providerRetries += attempts?.retries ?? 0;
-        record(Math.max(0, this.now() - t0), { error: e instanceof AgentError ? e.code : 'ERROR', outcome: timeout ? 'timeout' : 'error', ...(timeout && { limit: timeout.limit }) });
+        // A pause or stop cancels the request: aborted, not failed (#245).
+        const aborted = h.pause || h.stop || (e instanceof AgentError && (e.details as { cancelled?: boolean } | undefined)?.cancelled === true);
+        record(Math.max(0, this.now() - t0), {
+          error: e instanceof AgentError ? e.code : 'ERROR',
+          outcome: aborted ? 'aborted' : timeout ? 'timeout' : 'error',
+          ...(timeout && { limit: timeout.limit }),
+          ...(attempts?.retries && { resends: attempts.retries }),
+        });
         throw e;
       }
       const ms = Math.max(0, this.now() - t0);
@@ -1457,7 +1485,7 @@ export class ExecutionOrchestrator {
         m.model.completionTokens += usage.outputTokens;
       }
       const callPerf = recordCallPerf(m, res, ms, last?.firstTokenMs);
-      record(ms, { ...(usage && { promptTokens: usage.inputTokens, completionTokens: usage.outputTokens }), finish: res.finishReason, outcome: budgetRetry || res.attempts?.retries ? 'retry' : 'ok', ...callPerf });
+      record(ms, { ...(usage && { promptTokens: usage.inputTokens, completionTokens: usage.outputTokens }), finish: res.finishReason, outcome: 'ok', ...(res.attempts?.retries && { resends: res.attempts.retries }), ...callPerf });
       // A prompt that fills the server's allocated context was probably cut from the front: say so instead of failing silently.
       const ctx = usage ? await this.d.runtimeContext?.().catch(() => undefined) : undefined;
       if (usage && ctx && usage.inputTokens + 16 >= ctx) {
