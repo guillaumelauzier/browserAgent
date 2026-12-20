@@ -146,6 +146,14 @@ export function computeReport(task: TaskRecord, now: number): TaskReport {
   } else if (task.summarySource === 'already_done' && task.stats.actions === 0) {
     // #239: the one native type step found its field already holding exactly the requested text on the page.
     objective = { status: 'met', detail: 'The field already held exactly the requested text when read on the page; nothing was typed. Checked in code (no model).' };
+  } else if (task.postconditions?.some((x) => x.status !== 'met')) {
+    // The owner's own checks: one contradicted by the page fails the objective; one code could not settle leaves it
+    // unverified, with what was expected and what was seen. Never "met".
+    const failed = task.postconditions.filter((x) => x.status === 'not_met');
+    const open = task.postconditions.filter((x) => x.status === 'unknown' || x.status === 'unsupported');
+    objective = failed.length
+      ? { status: 'assertion_failed', detail: `The page contradicts what was asked: ${failed.map((x) => `${x.clause}: ${x.detail}`).join('; ')}.` }
+      : { status: 'unverified', detail: `Not verified by code: ${open.map((x) => `${x.clause} (${x.detail})`).join('; ')}.` };
   } else {
     objective = {
       status: 'unverified',
