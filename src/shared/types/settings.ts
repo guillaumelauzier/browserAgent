@@ -84,6 +84,38 @@ export interface ProfileParameters {
   summaryFromLog: boolean;
   /** Warm the decision model when the side panel opens (local servers only). */
   warmUpOnPanelOpen: boolean;
+  /**
+   * PERF-04: route each request to its role's model (src/agent/providers/routing.ts). Off in every profile by
+   * default; even on, a role is routed only to a model whose live qualification for it is recorded as passing.
+   */
+  routeModels: boolean;
+}
+
+/** PERF-04 model roles (spec §5): the classifier, browser decisions, and reasoning (complex plans, escalations). */
+export type ModelRole = 'classifier' | 'browser_decision' | 'reasoning';
+
+/**
+ * PERF-04: BrowserAgent qualification results per model and role, produced by `npm run bench:routing`
+ * (tests/perf/routing-qualification.perf.test.ts) and imported in Settings → Performance. Model names,
+ * roles, task ids and counts only: never prompts, pages, URLs or answers. Only `source: 'live'` results
+ * can enable routing; a mock record (container run) never does.
+ */
+export interface RoutingQualification {
+  version: 1;
+  source: 'live' | 'mock';
+  /** ISO date (or date-time, UTC) of the run. */
+  recordedAt: string;
+  results: RoutingQualificationResult[];
+}
+
+export interface RoutingQualificationResult {
+  model: string;
+  role: ModelRole;
+  passed: boolean;
+  passedTasks: number;
+  totalTasks: number;
+  /** Ids of the qualification tasks that failed (a closed set, see routing.ts QUALIFICATION_TASKS). */
+  failedTasks?: string[];
 }
 
 export interface PerformanceSettings {
@@ -91,6 +123,11 @@ export interface PerformanceSettings {
   profile: PerformanceProfile;
   /** Per-profile overrides; absent fields use the profile's defaults. */
   overrides?: Partial<Record<PerformanceProfile, Partial<ProfileParameters>>>;
+  /**
+   * PERF-04: the imported qualification record. Absent: no model is qualified, so routing keeps the configured model.
+   * A patch with null clears it (stored as absent).
+   */
+  qualification?: RoutingQualification | null;
 }
 
 export const DEFAULT_PERFORMANCE: PerformanceSettings = { profile: 'balanced' };
