@@ -32,7 +32,7 @@ export function LoopConfigForm({ project, onDone, onCancel }: { project?: LoopPr
   const [auto, setAuto] = useState(project?.autoContinue ?? true);
   // Exact mode is the default for new projects; a saved loop keeps its protocol (absent: structured).
   const [protocol, setProtocol] = useState<LoopProtocolMode>(project ? (c?.protocol ?? 'structured') : 'exact');
-  const [dispatchMode, setDispatchMode] = useState<ExactDispatchMode>(c?.dispatchMode ?? 'sequential');
+  const [dispatchMode, setDispatchMode] = useState<ExactDispatchMode>(c?.dispatchMode === 'rolling' ? 'rolling' : 'sequential');
   const [masterPrompt, setMasterPrompt] = useState(c?.exactMasterPrompt ?? '');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -91,7 +91,6 @@ export function LoopConfigForm({ project, onDone, onCancel }: { project?: LoopPr
             <Field label="Dispatch mode" hint={DISPATCH_HINT[dispatchMode]}>
               <Select value={dispatchMode} onChange={(e) => setDispatchMode(e.target.value as ExactDispatchMode)} aria-label="Dispatch mode">
                 <option value="sequential">Strict sequential (default)</option>
-                <option value="prefetch">Prompt prefetch</option>
                 <option value="rolling">Rolling per researcher</option>
               </Select>
             </Field>
@@ -132,13 +131,15 @@ export function LoopConfigForm({ project, onDone, onCancel }: { project?: LoopPr
           <Input value={folder} onChange={(e) => setFolder(e.target.value)} aria-label="Drive folder" placeholder="https://drive.google.com/drive/folders/…" />
         </Field>
         <div className="grid-2">
-          <Field label="Publication check" hint={mode === 'content' ? 'Reads the document text (drive.readonly).' : 'Name, folder, date and size (drive.metadata.readonly).'}>
-            <Select value={mode} onChange={(e) => setMode(e.target.value as 'metadata' | 'content')} aria-label="Verification mode">
-              <option value="metadata">Metadata</option>
-              <option value="content">Metadata and text</option>
-            </Select>
-          </Field>
-          {mode === 'content' && (
+          {protocol === 'structured' && (
+            <Field label="Publication check" hint={mode === 'content' ? 'Reads the document text (drive.readonly).' : 'Name, folder, date and size (drive.metadata.readonly).'}>
+              <Select value={mode} onChange={(e) => setMode(e.target.value as 'metadata' | 'content')} aria-label="Verification mode">
+                <option value="metadata">Metadata</option>
+                <option value="content">Metadata and text</option>
+              </Select>
+            </Field>
+          )}
+          {(protocol === 'exact' || mode === 'content') && (
             <Field label="Minimum characters">
               <Input inputMode="numeric" value={minChars} onChange={(e) => setMinChars(e.target.value)} aria-label="Minimum characters" />
             </Field>
@@ -169,6 +170,6 @@ export function LoopConfigForm({ project, onDone, onCancel }: { project?: LoopPr
 /** What each exact-mode dispatch mode does (shown under the selector). */
 const DISPATCH_HINT: Record<ExactDispatchMode, string> = {
   sequential: 'Prompts are typed one after another, in order; "Next" is sent only after every document of the wave is verified in Drive (and the register checked).',
-  prefetch: 'Opt-in. As strict sequential, but "Next" is sent to the coordinator early, once every prompt of the wave is typed and confirmed (still exactly "Next", once per wave). The next prompts are held locally: nothing from them is dispatched until the current wave is verified in Drive (and the register checked), and "Next" is not typed again.',
+  prefetch: 'Previously saved prefetch uses strict sequential dispatch. Any recorded prefetch is recovered after verification.',
   rolling: 'Each researcher conversation moves on its own: one that cannot take its prompt yet (paused, busy) does not hold the others, and a researcher gets its next prompt once its own previous document is verified. Still one Send at a time, and "Next" only after the whole wave is verified.',
 };

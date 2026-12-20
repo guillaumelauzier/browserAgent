@@ -2375,10 +2375,21 @@ export class ResearchLoopEngine {
       pool: async (p) => (p.orchestration ? this.pool(p) : undefined),
       drive: (p) => (p.orchestration ? (this.d.orchestration?.drive ?? this.recheckPort()) : this.recheckPort()),
       sheets: (p) => (p.orchestration ? this.d.orchestration?.sheets : (this.d.sheets ?? this.d.orchestration?.sheets)),
-      submissionFolders: async (p) => this.d.exactScope?.(p),
-      claimed: async (p) => {
+      deliveryScope: async (p) => {
+        const suppliedFolders = await this.d.exactScope?.(p);
+        const projectId = p.orchestration?.registryProjectId;
+        if (!projectId || !this.d.verification) return { submissionFolders: suppliedFolders };
+        const verifier = await this.d.verification.verifierFor(projectId);
+        const account = await verifier.accountOk();
+        if (!account.ok) throw new AgentError('AUTH_REQUIRED', account.message);
+        return { submissionFolders: suppliedFolders ?? verifier.submissionFolders(), policy: verifier.deliveryPolicy() };
+      },
+      claimed: async (p, exceptRoundId) => {
         const all = await Promise.all((await this.d.repo.listProjects()).map((o) => this.d.repo.detail(o.id, o.id === p.id ? undefined : 0)));
-        return new Set(claimedFiles(all.filter((x): x is LoopProjectDetail => !!x)));
+        const details = all.filter((x): x is LoopProjectDetail => !!x);
+        return new Set(claimedFiles(details.map((d) => ({
+          assignments: exceptRoundId && d.project.id === p.id ? d.assignments.filter((a) => a.roundId !== exceptRoundId) : d.assignments,
+        }))));
       },
       coordinatorHold: async (p) => {
         if (p.orchestration ? await this.d.orchestration?.rollover?.isFrozen(p.orchestration.registryProjectId) : localRolloverHolds(p)) return `"${NEXT_MESSAGE}" was not sent: a coordinator rollover is in progress.`;

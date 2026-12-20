@@ -40,9 +40,8 @@ describe.each(['sequential', 'prefetch', 'rolling'] as ExactDispatchMode[])('thr
         if (expected !== 'Next') violations.push(`${NAMES[c]}: "${expected}" typed into the coordinator`);
         const wave = ofWave(w);
         if (wave.length !== 8) violations.push(`${NAMES[c]}: "Next" #${w} with ${wave.length} assignment(s) in wave ${w}`);
-        // Prefetch sends "Next" once its wave is submitted; the others only once it is verified and registered.
-        const ok = mode === 'prefetch' ? wave.every((a) => !!a.exact!.submitVerified) : wave.every((a) => a.status === 'completed') && !!d.rounds.find((r) => r.seq === w)?.exact?.register?.ok;
-        if (!ok) violations.push(`${NAMES[c]}: "Next" #${w} before wave ${w} was ${mode === 'prefetch' ? 'submitted' : 'verified'}`);
+        const ok = wave.every((a) => a.status === 'completed') && !!d.rounds.find((r) => r.seq === w)?.exact?.register?.ok;
+        if (!ok) violations.push(`${NAMES[c]}: "Next" #${w} before wave ${w} was verified and registered`);
       } else {
         const m = /Wave (\d+) —/.exec(expected);
         const w = m ? Number(m[1]) : 0;
