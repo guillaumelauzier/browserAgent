@@ -40,6 +40,8 @@ import type { OcrLocation } from '../../vision/OcrLocator';
 import { checkEndpoint } from '../../security/credentials';
 import type { TaskRepository } from './TaskRepository';
 import { memoryProjectChoice, type TaskMemoryPort } from '../context/taskMemory';
+import { clickThenRead } from '../deterministic/clickThenRead';
+import { NAVIGATING_ACTIONS, navigationSignalOf, sameAddress, settleNavigation, type NavigationOutcome } from './navigationSettle';
 import { checkAllowedDomains, checkRunBudget, checkTabAccess, checkWorkflowLimits, PAGE_LOAD_ACTIONS, recordTabResult, tabHolder, visibleTabs } from './taskGuards';
 import { recordAction } from './actionRecord';
 import { DelegationStorageError, classifyHelperError, reportedFailure, type DelegationService } from '../multi/DelegationService';
@@ -753,6 +755,25 @@ export class ExecutionOrchestrator {
           task.plan = { steps: compiled.steps.map((p, i) => ({ id: `s${i + 1}`, kind: 'subgoal' as const, description: describePrimitive(p), primitive: p })), revision: 1 };
           task.fastPath = { intent: 'interaction', needsModel: false };
           this.addLog(task, 'thought', 'Unambiguous interaction: planned without the model. Each step is carried out and verified on the page; approvals and site rules apply as usual.');
+          this.addLog(task, 'plan', outlinePlan(task.plan.steps));
+          if (task.mode !== 'autonomous') {
+            task.status = 'awaiting_plan_approval';
+            task.pending = { kind: 'plan_approval' };
+            await this.save(task);
+            return;
+          }
+        }
+      }
+      if (!task.spec && !task.plan && task.scope?.mode === 'act' && !task.forceReadOnly && task.tabId !== undefined && this.fastPathAllowed(task)) {
+        // #279: "Click the Contact link and report the resulting webpage title": the click (which waits for the page it
+        // opens) and a read of the settled tab, both without the model.
+        const nav = clickThenRead(task.instruction);
+        if (nav && (await this.metadataStep(task, nav.read))) {
+          const click: Primitive = { kind: 'click', target: { name: nav.click.name, role: nav.click.role }, times: 1 };
+          task.spec = { goal: task.instruction.trim(), inputs: {}, constraints: [], successCriteria: ['The click is verified and the page it opens is read after it has loaded.'] };
+          task.plan = { steps: [{ id: 's1', kind: 'subgoal', description: describePrimitive(click), primitive: click }, { id: 's2', kind: 'subgoal', description: nav.read }], revision: 1 };
+          task.fastPath = { intent: 'interaction', needsModel: false };
+          this.addLog(task, 'thought', 'A click, then a read of the page it opens: planned without the model. The read waits for the new page to load; approvals and site rules apply as usual.');
           this.addLog(task, 'plan', outlinePlan(task.plan.steps));
           if (task.mode !== 'autonomous') {
             task.status = 'awaiting_plan_approval';
@@ -2470,11 +2491,14 @@ export class ExecutionOrchestrator {
     if (!scope && metadataParts && task.tabId !== undefined && action.type === 'inspectPage' && !action.include?.length) {
       // A step of a larger task that reads the tab's title or address (Live Test 04): from the browser's record of the
       // tab as it is now (after the earlier steps), with no model decision and no page access.
+      // #279: a navigation an earlier step started must have finished first; until then the tab record (and the old
+      // document) still describe the page the task left.
+      const settled = await this.documentSettled(task);
       const tab = await this.d.getTab(task.tabId).catch(() => undefined);
       if (!tab) throw new AgentError('TAB_NOT_FOUND', 'The tab the task works in was closed.');
       // The same tab and domain rules as any read: a refusal takes the general path below, which explains it.
       const outside = checkTabAccess(task, action, (await this.d.getSettings()).agent) ?? checkAllowedDomains(task, action);
-      if (!outside && tab.status === 'complete' && tab.title && tab.title !== tab.url) {
+      if (settled && !outside && tab.status === 'complete' && tab.title && tab.title !== tab.url) {
         const what = metadataParts.includes('title') && metadataParts.includes('url') ? 'title and address' : metadataParts.includes('url') ? 'address' : 'title';
         this.addLog(task, 'action', `Read the tab's ${what} (from the browser; read-only)`, key);
         task.stats.actions++;
@@ -2575,7 +2599,19 @@ export class ExecutionOrchestrator {
     const textQuery = scope && action.type === 'inspectPage' ? this.domQueryOf(task) : undefined;
     if (textQuery) this.evaluateQuery(task, key, textQuery, { page: value as PageInspection }, result.durationMs);
     if (action.type === 'inspectPage' && value && typeof value === 'object') task.variables.__page_rendered = renderInspection(value as PageInspection);
-    if (!scope && metadataParts && action.type === 'inspectPage' && value && typeof value === 'object') this.storeMetadata(task, value as PageInspection);
+    if (!scope && metadataParts && action.type === 'inspectPage' && value && typeof value === 'object') {
+      const page = value as PageInspection;
+      const nav = task.navigation;
+      // #279: a read answered by the document the task navigated away from is not the resulting page.
+      if (nav?.state === 'pending' && nav.tabId === task.tabId && nav.from && sameAddress(page.url, nav.from)) {
+        task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `NOT VERIFIED: the page read was still ${page.url}, the page the task left; the new page had not loaded. Nothing from it is reported.`, outcome: { success: false, verification: 'not_applicable' } });
+        // No step key: answering retries the read.
+        await this.waitForUser(task, `The new page had not finished loading, so its ${metadataParts.includes('title') ? 'title' : 'address'} could not be read. Answer "retry" once it has loaded, or stop the task.`);
+      }
+      this.storeMetadata(task, page);
+      // Read from the page itself: the answer needs no model call either.
+      if (page.title || page.url) (task.deterministic ??= {})[key] = [metadataParts.includes('title') && page.title ? `Page title: "${clip(page.title, 300)}".` : '', metadataParts.includes('url') && page.url ? `Page address: ${page.url}.` : ''].filter(Boolean).join(' ');
+    }
     this.addLog(task, 'thought', 'Read the page directly (no model call).', key);
   }
 
@@ -2846,7 +2882,12 @@ export class ExecutionOrchestrator {
       ...(task.domainProfiles?.length && { domainProfiles: task.domainProfiles }),
       ...((action.type === 'navigate' || action.type === 'openTab') && { navigationScope: navigationScopeOf(task) }),
     };
-    const result = Object.keys(opts).length ? await this.d.executeAction(action, opts) : await this.d.executeAction(action);
+    // #279: the tab as it was before an action that can start a navigation, to tell the new document from the old one.
+    const navTabId = NAVIGATING_ACTIONS.has(action.type) ? (action.tabId ?? task.tabId) : undefined;
+    const navBefore = navTabId !== undefined ? await this.d.getTab(navTabId).catch(() => undefined) : undefined;
+    let result = Object.keys(opts).length ? await this.d.executeAction(action, opts) : await this.d.executeAction(action);
+    let settled: AgentLogEntry | undefined;
+    if (navTabId !== undefined) ({ result, entry: settled } = await this.settleAfter(task, key, action, result, navTabId, navBefore));
 
     const ms = Math.max(0, this.now() - t0);
     m.tools.count++;
@@ -2880,10 +2921,84 @@ export class ExecutionOrchestrator {
     const recorded = recordAction(action, result, pageUrl);
     if (recorded) entry.recorded = recorded;
     task.log.push(entry);
+    if (settled) task.log.push(settled);
     await this.save(task);
     // A page load or a failed action may have led to a challenge (#157): wait for the owner rather than retry.
     if ((PAGE_LOAD_ACTIONS.has(action.type) || !result.success) && action.type !== 'listTabs') await this.guardChallenge(task);
     return result;
+  }
+
+  /**
+   * #279: after an action that started a navigation, waits for the new document on the same tab before anything reads
+   * "the resulting page", and forgets what belonged to the old document (its address, field and selection refs). A
+   * navigation not seen to finish leaves the action unverified and the task's document `pending`.
+   */
+  private async settleAfter(task: TaskRecord, key: string, action: BrowserAction, result: ActionResult, tabId: number, before: TabInfo | undefined): Promise<{ result: ActionResult; entry?: AgentLogEntry }> {
+    const signal = navigationSignalOf(action, result);
+    if (!signal) return { result };
+    const from = before?.url ?? task.currentUrl;
+    const t0 = this.now();
+    task.stage = { kind: 'browser', label: 'Waiting for the new page to load', since: t0, stepKey: key };
+    task.navigation = { tabId, ...(from && { from }), at: t0, state: 'pending' };
+    await this.save(task);
+    const outcome: NavigationOutcome = await settleNavigation(this.settleDeps(), tabId, { url: from, title: before?.title }, signal);
+    delete task.stage;
+    const ms = Math.max(0, this.now() - t0);
+    const m = metricsOf(task);
+    m.tools.totalMs += ms;
+    (m.stages ??= { planningMs: 0, inferenceMs: 0, browserMs: 0 }).browserMs += ms;
+    if (outcome.kind === 'committed' || outcome.kind === 'spa') {
+      const { url, title } = outcome.tab;
+      task.currentUrl = url;
+      task.knownHosts = withKnownHost(task.knownHosts, url);
+      task.navigation = { tabId, ...(from && { from }), url, title, at: this.now(), state: 'settled' };
+      // Refs belong to the document they were read from: a new document invalidates them (an SPA keeps its document).
+      if (outcome.kind === 'committed' && task.interaction) {
+        delete task.interaction.lastField;
+        delete task.interaction.lastSelect;
+      }
+      const what = outcome.kind === 'spa' ? 'The address changed in the page' : 'The new page loaded';
+      return { result, entry: { at: this.now(), kind: 'result', stepKey: key, text: `VERIFIED: ${what}: "${clip(title, 200)}" at ${url} (waited ${outcome.waitedMs} ms)`, outcome: { success: true, verification: 'verified' } } };
+    }
+    if (outcome.kind === 'none') {
+      // The browser never started the navigation the page announced (cancelled, or a download): same document.
+      delete task.navigation;
+      return { result };
+    }
+    if (outcome.kind === 'closed') {
+      delete task.navigation;
+      await this.save(task);
+      throw new AgentError('TAB_NOT_FOUND', 'The tab the task works in was closed while its page was loading.');
+    }
+    const still = outcome.tab ? ` (the tab still shows ${outcome.tab.url}, ${outcome.tab.status})` : '';
+    return {
+      result: { ...result, verification: { status: 'no_observable_change', evidence: [...result.verification.evidence, `the navigation had not finished after ${outcome.waitedMs} ms`] } },
+      entry: { at: this.now(), kind: 'result', stepKey: key, text: `NOT VERIFIED: the new page had not finished loading after ${Math.round(outcome.waitedMs / 1000)} s${still}. Nothing is read from it until it has.`, outcome: { success: true, verification: 'no_observable_change' } },
+    };
+  }
+
+  private settleDeps() {
+    return { getTab: (id: number) => this.d.getTab(id), sleep: (ms: number) => this.sleep(ms), now: () => this.now() };
+  }
+
+  /**
+   * #279: before reading "the resulting page", a navigation still pending on the task's tab is waited for once more.
+   * True when the tab's document is settled (or no navigation is known); false when it is still not.
+   */
+  private async documentSettled(task: TaskRecord): Promise<boolean> {
+    const nav = task.navigation;
+    if (!nav || nav.state !== 'pending' || nav.tabId !== task.tabId) return true;
+    const outcome = await settleNavigation(this.settleDeps(), nav.tabId, { url: nav.from }, 'document');
+    if (outcome.kind === 'committed' || outcome.kind === 'spa') {
+      task.currentUrl = outcome.tab.url;
+      task.navigation = { ...nav, url: outcome.tab.url, title: outcome.tab.title, at: this.now(), state: 'settled' };
+      return true;
+    }
+    if (outcome.kind === 'none') {
+      delete task.navigation;
+      return true;
+    }
+    return false;
   }
 
   private async buildContext(task: TaskRecord, description: string, kind: 'act' | 'condition', notes: string[], lastExtract?: string, maxElements?: number): Promise<AgentContext> {
