@@ -30,7 +30,7 @@ import { IDBFactory } from 'fake-indexeddb';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { openDatabase } from '../../src/storage/indexeddb/db';
 import { IndexedDbLoopRepository, MemoryLoopRepository, type LoopRepository } from '../../src/research/loop/LoopRepository';
-import type { LoopEvent, LoopProjectDetail } from '../../src/research/loop/types';
+import type { ChatTurn, LoopEvent, LoopProjectDetail } from '../../src/research/loop/types';
 import { setup, until } from '../integration/loopHarness';
 
 const SIZES = [1, 8, 32, 64] as const;
@@ -78,7 +78,13 @@ async function fill(repo: LoopRepository, d: LoopProjectDetail) {
   await repo.putProject(d.project);
   for (const r of d.rounds) await repo.putRound(r);
   for (const a of d.assignments) await repo.putAssignment(a);
-  for (const t of d.turns) await repo.putTurn(t);
+  // Turn writes are compare-and-set (#174 D1): a new store has no version yet, so a seed turn (copied from a run,
+  // where it was stored before) goes in without one, as a copy (putTurn sets the version on what it is given).
+  for (const t of d.turns) {
+    const seed: ChatTurn = { ...t };
+    delete seed.version;
+    await repo.putTurn(seed);
+  }
   for (const e of d.events) await repo.addEvent(e);
 }
 
@@ -100,11 +106,24 @@ async function measure(repo: LoopRepository, details: LoopProjectDetail[]) {
     return d.turns[k % d.turns.length]!;
   };
   let ev = 0;
+  // Turn writes are compare-and-set (#174 D1): each timed put carries the stored version (read before timing) and
+  // gets the next one back, so every sample is a successful write, never a conflict.
+  const live = new Map<string, ChatTurn>();
+  for (let k = 0; k < SAMPLES.point; k++) {
+    const id = turnOf(k).id;
+    if (!live.has(id)) live.set(id, (await repo.getTurn(id))!);
+  }
   const row = {
     getProject: stats(await time(SAMPLES.point, (k) => repo.getProject(pick(k).project.id))),
     putProject: stats(await time(SAMPLES.point, (k) => repo.putProject({ ...pick(k).project, updatedAt: pick(k).project.updatedAt + 1 }))),
     getTurn: stats(await time(SAMPLES.point, (k) => repo.getTurn(turnOf(k).id))),
-    putTurn: stats(await time(SAMPLES.point, (k) => repo.putTurn({ ...turnOf(k), updatedAt: turnOf(k).updatedAt + 1 }))),
+    putTurn: stats(
+      await time(SAMPLES.point, (k) => {
+        const t = live.get(turnOf(k).id)!;
+        t.updatedAt += 1;
+        return repo.putTurn(t);
+      }),
+    ),
     addEvent: stats(await time(SAMPLES.point, (k) => repo.addEvent({ id: `bench-ev-${++ev}`, projectId: pick(k).project.id, at: 2_000_000_000_000 + ev, level: 'info', message: 'Synthetic benchmark event.' }))),
     detail: stats(await time(SAMPLES.detail, (k) => repo.detail(pick(k).project.id))),
     listProjects: stats(await time(SAMPLES.list, () => repo.listProjects())),
