@@ -147,7 +147,7 @@ describe('verifyGrant (tokeninfo, read-only)', () => {
     expect(calls[0]!.init.method).toBe('POST');
     expect(calls[0]!.init.redirect).toBe('manual');
     expect(String(calls[0]!.init.body)).toContain('access_token=');
-    expect(v).toEqual({ ok: false, granted: [SCOPES.sheets, 'openid'], required: [SCOPES.sheets], missing: [], excessCount: 1, expiresInSec: 3599 });
+    expect(v).toEqual({ ok: false, granted: [SCOPES.sheets, 'openid'], required: [SCOPES.sheets], missing: [], excessCount: 1, expiresInSec: 3599, identity: 'missing' });
     expect(JSON.stringify(v)).not.toMatch(/example\.test|Synthetic0000|synthetic-access-token/);
   });
 

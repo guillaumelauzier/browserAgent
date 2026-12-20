@@ -20,7 +20,8 @@
  *     (enforced again inside the Sheets port), and refuses a register
  *     worksheet another project uses exclusively.
  *  4. Receipts: recorded per project (bounded); a receipt of project A is
- *     never rechecked, admitted or counted by project B.
+ *     never rechecked, admitted or counted by project B. A withdrawn receipt
+ *     (`withdraw`, local only) is never evidence again in any project.
  *  5. Duplicates: within a project, Session 02's checks report them (the
  *     project's own receipts are passed in). Across projects, the same file,
  *     evidence ID or text in two projects is reported to both.
@@ -70,6 +71,7 @@ export const SCOPE_MESSAGES = {
   researcherFolder: "The assignment names a submission folder that is not this researcher's.",
   subfolder: "The document is in a subfolder; this project's policy requires documents directly in the submission folder.",
   expired: "The document's verified revision is older than this project's maximum age.",
+  withdrawn: 'This receipt was withdrawn; it is not checked or counted.',
 } as const;
 
 /** Replaces every known ID (and any long opaque token) in `text` with `[id]`. */
@@ -90,7 +92,18 @@ export const SCOPE_LIMITS = {
   maxReceiptsPerProject: 2_000,
   /** Requests waiting per project before new ones are refused as busy. */
   maxPendingPerProject: 64,
+  /** Withdrawn receipt IDs remembered (oldest forgotten first), so a re-seed cannot bring one back. */
+  maxWithdrawn: 10_000,
 };
+
+/**
+ * A receipt's local identity in the ledger, for `withdraw`: project, wave,
+ * assignment, file, revision and verification time. It holds a file ID, so
+ * it is a local key only: never put it in a message, a log or an export.
+ */
+export function receiptId(r: Pick<DeliveryReceipt, 'projectId' | 'waveId' | 'assignmentId' | 'fileId' | 'revisionKey' | 'verifiedAt'>): string {
+  return ['receipt', r.projectId, r.waveId, r.assignmentId.toLowerCase(), r.fileId, r.revisionKey, String(r.verifiedAt)].join('\u0000');
+}
 
 /** Receipts per project. In memory; seed it from Session 02's stored receipts with `load`. */
 export interface ReceiptLedger {
@@ -108,6 +121,16 @@ export interface ReceiptLedger {
    */
   fileIndex(projectId: string): FileIndexEntry[];
   lookupFile(projectId: string, fileId: string): FileIndexEntry | undefined;
+  /**
+   * Withdraws one receipt (`receiptId(receipt)`): it leaves the project's
+   * receipts, cross-project duplicate detection and the file index, and a
+   * later `record` or `load` of the same receipt is ignored. Local and in
+   * memory; idempotent; an unknown ID is a no-op. Returns true when a held
+   * receipt was removed.
+   */
+  withdraw(receiptId: string): boolean;
+  /** True when `receiptId` was withdrawn (and is still remembered). */
+  isWithdrawn(receiptId: string): boolean;
 }
 
 export interface FileIndexEntry {
@@ -126,22 +149,26 @@ export interface FileIndexSink {
   save(projectId: string, entries: readonly FileIndexEntry[]): Promise<unknown>;
 }
 
-export function createReceiptLedger(opts: { maxPerProject?: number } = {}): ReceiptLedger {
+export function createReceiptLedger(opts: { maxPerProject?: number; maxWithdrawn?: number } = {}): ReceiptLedger {
   const max = opts.maxPerProject ?? SCOPE_LIMITS.maxReceiptsPerProject;
+  const maxWithdrawn = opts.maxWithdrawn ?? SCOPE_LIMITS.maxWithdrawn;
   const byProject = new Map<string, DeliveryReceipt[]>();
+  /** Insertion-ordered, so the oldest is forgotten first. */
+  const withdrawn = new Set<string>();
   const own = (projectId: string, r: DeliveryReceipt) => {
     if (r.projectId !== projectId) throw new ProjectScopeError('project_mismatch', SCOPE_MESSAGES.receiptOtherProject);
   };
   return {
     record(projectId, receipt) {
       own(projectId, receipt);
+      if (withdrawn.has(receiptId(receipt))) return;
       const list = (byProject.get(projectId) ?? []).filter((r) => r.assignmentId.toLowerCase() !== receipt.assignmentId.toLowerCase() || r.waveId !== receipt.waveId);
       list.push(receipt);
       byProject.set(projectId, list.slice(-max));
     },
     load(projectId, receipts) {
       for (const r of receipts) own(projectId, r);
-      byProject.set(projectId, [...receipts].slice(-max));
+      byProject.set(projectId, receipts.filter((r) => !withdrawn.has(receiptId(r))).slice(-max));
     },
     receipts: (projectId) => [...(byProject.get(projectId) ?? [])],
     projectIds: () => [...byProject.keys()],
@@ -150,6 +177,21 @@ export function createReceiptLedger(opts: { maxPerProject?: number } = {}): Rece
       const r = [...(byProject.get(projectId) ?? [])].reverse().find((x) => x.fileId === fileId);
       return r && indexEntry(r);
     },
+    withdraw(id) {
+      withdrawn.delete(id);
+      withdrawn.add(id);
+      while (withdrawn.size > maxWithdrawn) withdrawn.delete(withdrawn.values().next().value as string);
+      let removed = false;
+      for (const [projectId, list] of byProject) {
+        const kept = list.filter((r) => receiptId(r) !== id);
+        if (kept.length !== list.length) {
+          byProject.set(projectId, kept);
+          removed = true;
+        }
+      }
+      return removed;
+    },
+    isWithdrawn: (id) => withdrawn.has(id),
   };
 }
 
@@ -266,7 +308,16 @@ export interface ScopeClassification {
   message?: string;
 }
 
-export type ProjectDeliveryInput = Omit<VerifyDeliveryInput, 'projectId' | 'authorizedFolderIds' | 'receipts'>;
+export type ProjectDeliveryInput = Omit<VerifyDeliveryInput, 'projectId' | 'authorizedFolderIds' | 'receipts'> & {
+  /**
+   * Optional: file IDs the loop already counts for other assignments (its
+   * claimed-files list, here or in another loop). Passed to `verifyDelivery`
+   * exactly as the loop's direct call passes them, as receipts with an empty
+   * assignment ID, ahead of this project's ledger receipts; so the base
+   * verdict equals the direct call's. Ledger receipts can only add a duplicate.
+   */
+  claimedFileIds?: readonly string[];
+};
 
 export interface ProjectDeliveryResult {
   projectId: string;
@@ -417,7 +468,8 @@ export function createProjectVerifier(project: Pick<RegistryProject, 'id' | 'dri
     verifyDelivery: (input) =>
       queue.run(async () => {
         const otherList = await others();
-        const ids = knownIds(otherList, [input.report?.fileId, input.assignment.driveFolderId]);
+        const { claimedFileIds = [], ...direct } = input;
+        const ids = knownIds(otherList, [input.report?.fileId, input.assignment.driveFolderId, ...claimedFileIds]);
         const done = async (check: DeliveryCheck, scope: ScopeClassification, receipt?: DeliveryReceipt): Promise<ProjectDeliveryResult> => {
           const red = redactCheck(check, [...ids, 'fileId' in check ? check.fileId : undefined, receipt?.fileId]);
           const verified = check.status === 'verified' && scope.status === 'in_scope';
@@ -433,7 +485,8 @@ export function createProjectVerifier(project: Pick<RegistryProject, 'id' | 'dri
         const owners = otherOwners(otherList);
         const folder = input.assignment.driveFolderId;
         const authorized = expectedFolders(input.assignment.agentId);
-        const check = await verifyDelivery(ports.drive, { ...input, projectId, authorizedFolderIds: authorized, receipts: ctx.ledger.receipts(projectId), ...(input.minChars === undefined && policy.minChars !== undefined && { minChars: policy.minChars }), ...(input.expectedSections === undefined && policy.expectedSections && { expectedSections: policy.expectedSections }) });
+        const receipts = [...claimedFileIds.map((fileId) => ({ fileId, assignmentId: '' })), ...ctx.ledger.receipts(projectId)];
+        const check = await verifyDelivery(ports.drive, { ...direct, projectId, authorizedFolderIds: authorized, receipts, ...(input.minChars === undefined && policy.minChars !== undefined && { minChars: policy.minChars }), ...(input.expectedSections === undefined && policy.expectedSections && { expectedSections: policy.expectedSections }) });
 
         // The assignment's folder itself.
         const folderOwners = owners.get(folder);
@@ -462,6 +515,7 @@ export function createProjectVerifier(project: Pick<RegistryProject, 'id' | 'dri
         const refuse = (scope: ScopeClassification, message: string): ProjectRecheckResult => ({ projectId, check: { status: 'inaccessible', reason: 'denied', message }, scope: { ...scope, message }, policyProblems: [], valid: false });
         if (!(await accountOk())) return { projectId, check: { status: 'inaccessible', reason: 'auth', message: SCOPE_MESSAGES.account }, scope: { status: 'account_mismatch', message: SCOPE_MESSAGES.account }, policyProblems: [], valid: false };
         if (receipt.projectId !== projectId) return refuse({ status: 'cross_project', otherProjectIds: [receipt.projectId] }, SCOPE_MESSAGES.receiptOtherProject);
+        if (ctx.ledger.isWithdrawn(receiptId(receipt))) return refuse({ status: 'unclassified' }, SCOPE_MESSAGES.withdrawn);
         if (!verificationFolders(self).includes(receipt.authorizedFolderId)) {
           const theirs = otherOwners(otherList).get(receipt.authorizedFolderId);
           return refuse(theirs ? { status: 'cross_project', otherProjectIds: [...new Set(theirs)].sort() } : { status: 'outside_project' }, theirs ? SCOPE_MESSAGES.fileOtherProject : SCOPE_MESSAGES.receiptOutside);
@@ -502,6 +556,8 @@ export function createProjectVerifier(project: Pick<RegistryProject, 'id' | 'dri
           ...(recheckInDrive !== false && { drivePort: ports.drive }),
         });
         const problems = gate.problems.map((p) => ({ ...p, message: redactIds(p.message, ids) }));
+        // A withdrawn receipt is never evidence: the gate stays closed while it is passed in.
+        for (const r of input.receipts) if (ctx.ledger.isWithdrawn(receiptId(r))) problems.push({ kind: 'unverified_receipt', message: `The receipt for ${r.assignmentId} was withdrawn; it does not count.`, assignmentId: r.assignmentId });
         // A register shared through project_id: every row must name its project.
         if (profile.registerSharing === 'project_id_column' && captured) {
           const parsed = parseRegister(captured);
@@ -587,6 +643,12 @@ export interface VerificationHub {
   verifier(projectId: string): Promise<ProjectVerifier>;
   /** Whole-configuration isolation check. */
   isolation(): Promise<ReturnType<typeof checkProjectIsolation>>;
+  /**
+   * `ledger.withdraw(receiptId)`, then the affected project's file index is
+   * saved again (a hint; a failed save is ignored). Local only: no Drive or
+   * Sheets request. Idempotent; an unknown ID is a no-op (false).
+   */
+  withdraw(receiptId: string): Promise<boolean>;
 }
 
 /** One verifier and one queue per project, sharing one receipt ledger. */
@@ -615,5 +677,11 @@ export function createVerificationHub(opts: VerificationHubOptions): Verificatio
       });
     },
     isolation: async () => checkProjectIsolation(await opts.entries()),
+    async withdraw(id) {
+      const affected = ledger.projectIds().filter((p) => ledger.receipts(p).some((r) => receiptId(r) === id));
+      const removed = ledger.withdraw(id);
+      for (const p of affected) await opts.fileIndex?.save(p, ledger.fileIndex(p)).catch(() => undefined);
+      return removed;
+    },
   };
 }

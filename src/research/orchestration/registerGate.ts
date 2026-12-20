@@ -309,7 +309,7 @@ export function evaluateRegisterGate(input: RegisterGateInput): GateResult {
     const libraryStatuses = new Set<string>(LIBRARY_STATUSES);
     for (const row of rows) {
       if (!libraryStatuses.has(key(row.status)) || !expected.has(key(row.evidenceId))) continue;
-      const chain = input.library.ancestry[row.fileId];
+      const chain = Object.hasOwn(input.library.ancestry, row.fileId) ? input.library.ancestry[row.fileId] : undefined;
       if (!chain || !chain.some((f) => libs.has(f))) close({ kind: 'library_missing', message: `Register row ${row.row} says ${row.evidenceId} is in a library, but its file is not in a configured library folder.`, evidenceId: row.evidenceId, fileId: row.fileId, row: row.row });
     }
   }
@@ -358,11 +358,20 @@ export async function runRegisterGate(input: RunRegisterGateInput): Promise<Gate
     if (drive.libraryFolderIds.length && 'values' in register) {
       const parsed = parseRegister(register.values);
       const libs = new Set(drive.libraryFolderIds);
-      const ancestry: Record<string, string[] | undefined> = {};
+      // Null prototype: a file ID such as "constructor" must not hit Object.prototype.
+      const ancestry: Record<string, string[] | undefined> = Object.create(null) as Record<string, string[] | undefined>;
       const libraryStatuses = new Set<string>(LIBRARY_STATUSES);
+      // Walk only rows whose ancestry evaluateRegisterGate reads (its library
+      // check): status in LIBRARY_STATUSES, project_id empty or this project
+      // (its `rows` filter), and evidence ID among ANY input receipt's evidence
+      // IDs (its `expected` set, filled for every receipt, valid or not). Other
+      // library rows (older waves, other projects) were walked before but their
+      // ancestry was never read; the verdict is unchanged (proposed by Session 03).
+      const expected = new Set(input.receipts.flatMap((r) => r.evidenceIds.map(key)));
       if (parsed.ok) {
         for (const row of parsed.rows) {
           if (!libraryStatuses.has(key(row.status)) || row.fileId in ancestry) continue;
+          if ((row.projectId && row.projectId !== input.projectId) || !expected.has(key(row.evidenceId))) continue;
           let meta: DriveFileMeta | undefined;
           try {
             meta = await drivePort.fileMeta(row.fileId);

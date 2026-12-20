@@ -1,6 +1,7 @@
-import { PLANNER_SYSTEM } from '../prompts';
+import { INTERPRET_AND_PLAN_SYSTEM, PLANNER_SYSTEM } from '../prompts';
 import { requestToolCall } from '../llm';
 import { ToolArgumentError } from '../tools/browserTools';
+import { SUBMIT_TASK_TOOL, parseTaskSpec } from '../interpreter/TaskInterpreter';
 import type { ModelProvider, Plan, PlanStep, TaskSpec, ToolCall, ToolDefinition } from '../types';
 
 const STEP_SCHEMA = {
@@ -132,6 +133,62 @@ export class TaskPlanner {
     });
     return { steps: value, revision: (context.previous?.revision ?? 0) + 1 };
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* PERF-10 (#174): fewer planning calls                                */
+/* ------------------------------------------------------------------ */
+
+const TASK_PARAMS = SUBMIT_TASK_TOOL.parameters as { properties: Record<string, unknown>; required: string[] };
+
+/** The interpreter's and the planner's arguments in one tool: the spec fields plus `steps`. */
+export const SUBMIT_TASK_AND_PLAN_TOOL: ToolDefinition = {
+  name: 'submit_task_and_plan',
+  description: 'Submit the structured task specification and its execution plan in one call. Nested steps (then/else/body) use the same step shape.',
+  parameters: { type: 'object', properties: { ...TASK_PARAMS.properties, steps: { type: 'array', items: STEP_SCHEMA } }, required: [...TASK_PARAMS.required, 'steps'] },
+};
+
+/** Both halves are validated exactly as the separate calls validate them (parseTaskSpec, validatePlan). */
+export function parseTaskAndPlan(call: ToolCall): { spec: TaskSpec; steps: PlanStep[] } {
+  const spec = parseTaskSpec(call);
+  return { spec, steps: parsePlan(call) };
+}
+
+/** Interpret and plan in one model call (PERF-10). The instruction is the user's own text (trusted), as for the interpreter. */
+export async function interpretAndPlan(
+  provider: ModelProvider,
+  instruction: string,
+  context: { activeUrl?: string; activeTitle?: string },
+  signal?: AbortSignal,
+  onCall?: (round: number) => void,
+): Promise<{ spec: TaskSpec; plan: Plan }> {
+  const where = context.activeUrl ? `\nThe user is currently on: ${context.activeUrl}${context.activeTitle ? ` (${context.activeTitle})` : ''}` : '';
+  const { value } = await requestToolCall({
+    provider,
+    messages: [
+      { role: 'system', content: INTERPRET_AND_PLAN_SYSTEM },
+      { role: 'user', content: `Instruction:\n${instruction}${where}` },
+    ],
+    tools: [SUBMIT_TASK_AND_PLAN_TOOL],
+    parse: parseTaskAndPlan,
+    maxTokens: 2048,
+    ...(signal && { signal }),
+    ...(onCall && { onCall }),
+  });
+  return { spec: value.spec, plan: { steps: value.steps, revision: 1 } };
+}
+
+/**
+ * A single-step `simple` task (PERF-11 rules: one imperative on one named control, no condition, loop or sequence)
+ * planned in code: the spec and a one-step plan whose step is the user's own instruction. Only the decision loop
+ * uses the model. Not read-only here: the orchestrator applies the scope floor to it as to any spec.
+ */
+export function singleStepSpecAndPlan(instruction: string): { spec: TaskSpec; plan: Plan } {
+  const text = instruction.trim();
+  return {
+    spec: { goal: text, inputs: {}, constraints: [], successCriteria: ['The one requested action is performed and verified on the page.'] },
+    plan: { steps: [{ id: 's1', kind: 'subgoal', description: text.length > 500 ? `${text.slice(0, 499)}…` : text, idempotent: false }], revision: 1 },
+  };
 }
 
 /**

@@ -170,6 +170,56 @@ describe('Live Test 05: click exactly once → verify one Delete button → comp
     expect(t.log.some((l) => /already failed in this step/.test(l.text))).toBe(true);
   });
 
+  describe('a failed engine click is settled by the recovery supervisor, not handed straight to the model', () => {
+    const failing = (code: string) => {
+      const p = page();
+      return { ...p, execute: async (a: BrowserAction) => (a.type === 'click' ? (p.actions.push(a), fail(a, code)) : p.execute(a)) } as typeof p;
+    };
+    for (const [path, instruction] of [
+      ['planned step (click-and-verify)', PLANNED],
+      ['compiled prompt (primitive)', EXACT],
+    ] as const) {
+      it(`${path}: a rejected approval asks the owner; the engine does not click again, and the model is not asked first`, async () => {
+        const model = new Model(PLAN3);
+        const s = setup(model, failing('APPROVAL_REJECTED'), 'supervised');
+        let t = await s.run(instruction);
+        expect(t.status).toBe('awaiting_user');
+        expect(t.pending).toMatchObject({ kind: 'question', question: 'You rejected that action. How would you like me to continue with this step?' });
+        expect(s.page.clicks()).toHaveLength(1);
+        expect(model.actor).toBe(0);
+        expect(t.interaction?.handedOff?.s1).toBe('APPROVAL_REJECTED');
+        // The owner's answer goes to the model; the engine does not try the rejected click again.
+        t = await s.orch.answer(t.id, 'Skip it, do not click anything.');
+        await s.orch.idle(t.id);
+        t = await s.orch.get(t.id);
+        expect(model.actor).toBeGreaterThan(0);
+        expect(s.page.clicks()).toHaveLength(1);
+        // The owner's answer is not evidence that the click happened: no false completion.
+        expect(t.completed).not.toContain('s1');
+        expect(t.status).not.toBe('completed');
+      });
+    }
+
+    it('a click whose outcome is unknown (timeout) is recorded as a possible effect: a repeat by the model needs the owner', async () => {
+      const model = new Model(PLAN3, () => ['click', { ref: 'e2' }]);
+      const s = setup(model, failing('TIMEOUT'));
+      const t = await s.run(PLANNED);
+      expect(s.page.clicks()).toHaveLength(1);
+      expect(t.recovery?.uncertain).toMatchObject({ stepKey: 's1', code: 'TIMEOUT', action: { type: 'click' } });
+      expect(t.interaction?.handedOff?.s1).toBe('TIMEOUT');
+      expect(t.status).not.toBe('completed');
+    });
+
+    it('a stale or missing control still hands the step to the model directly (no question)', async () => {
+      const model = new Model(PLAN3, () => ['give_up', { reason: 'synthetic' }]);
+      const s = setup(model, failing('TARGET_NOT_FOUND'));
+      const t = await s.run(PLANNED);
+      expect(t.interaction?.handedOff?.s1).toBeUndefined();
+      expect(model.actor).toBeGreaterThan(0);
+      expect(t.log.filter((l) => /You rejected that action/.test(l.text))).toHaveLength(0);
+    });
+  });
+
   it('one combined step ("click … exactly once and verify …") is done the same way', async () => {
     const model = new Model([{ id: 's1', kind: 'subgoal', description: 'Click the Add Element button exactly once and verify that one Delete button appears' }]);
     const s = setup(model);

@@ -121,12 +121,13 @@ npm run smoke:preflight
 2. Step 6: paste the test spreadsheet's link into **Test spreadsheet link**, then **Open read-only**.
 
 - **Expected:**
-  - Google's consent screen asks only for access to your spreadsheets.
+  - Google shows its account chooser before the consent screen (web sign-in), and the consent screen asks only for access to your spreadsheets and your e-mail address.
+  - **Done** and **Settings → Google account** show **Connected as** with the address of the account you picked. Check that it is the account that owns the test spreadsheet. Do **not** record the address: write "shown account matches: yes/no".
   - **Verify access**: *Google Sheets (read and write your spreadsheets)* reads Required `yes`, Granted `yes`, with no "also granted … scope(s)" note.
   - Step 6 lists the spreadsheet title and one worksheet.
   - **Done**: "Google is connected and spreadsheet access is verified."
   - The spreadsheet's **File → Version history** shows no edit by the extension.
-- **Record:** the scope rows of the Verify table (names and yes/no only); "test open listed 1 worksheet; no edit in version history". This also covers G1–G4 of #5 if you fill those rows too.
+- **Record:** the scope rows of the Verify table (names and yes/no only); "shown account matches: yes/no"; "test open listed 1 worksheet; no edit in version history". This also covers G1–G4 of #5 if you fill those rows too.
 
 ### S5. Diagnostics, before the CRM is configured
 
