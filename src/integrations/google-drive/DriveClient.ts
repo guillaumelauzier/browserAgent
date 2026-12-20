@@ -5,7 +5,7 @@ import { isRedirect } from '../../security/credentials';
 import { classifyGoogleError } from '../google-sheets/oauthVerification';
 import type { FetchFn, TokenSource } from '../google-sheets/SheetsClient';
 import { InFlightReads } from '../google-sheets/inFlightReads';
-import { integrationStatusClass, recordIntegrationCall, startIntegrationCall, statusFromError, type IntegrationCallSink, type IntegrationCallTracker } from '../../agent/providers/integrationCallMetrics';
+import { integrationStatusClass, recordIntegrationCall, startIntegrationCall, statusFromError, type IntegrationCallSink, type IntegrationCallTracker } from '../integrationCallMetrics';
 import type { IntegrationOp } from '../../agent/types';
 
 const log = createLogger('drive');
