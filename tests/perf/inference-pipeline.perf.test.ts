@@ -1294,8 +1294,9 @@ describe.skipIf(!!LIVE)(`model routing by role, PERF-04 (${LABEL})`, () => {
     const recent = r.task.metrics!.recent;
     const s2 = recent.filter((c) => /step s2/.test(c.purpose));
     // The model escalates with the reasoning (PERF-03): decisions 1–2 of s2 on qwen3:4b, then qwen3:8b with reasoning on.
-    expect(s2.map((c) => c.model)).toEqual(['qwen3:4b', 'qwen3:4b', 'qwen3:8b', 'qwen3:8b']);
-    expect(s2.map((c) => c.reasoning)).toEqual(['off', 'off', 'on', 'on']);
+    // PERF-09 (Balanced): the verified click that opens the result ends s2 in code, so no step_done decision follows.
+    expect(s2.map((c) => c.model)).toEqual(['qwen3:4b', 'qwen3:4b', 'qwen3:8b']);
+    expect(s2.map((c) => c.reasoning)).toEqual(['off', 'off', 'on']);
     expect(s2.slice(2).every((c) => c.role === 'reasoning' && /escalated after 2 failed or idle decisions/.test(c.routeRationale ?? ''))).toBe(true);
     // The next step starts again on the browser_decision model.
     expect(recent.filter((c) => /step s3/.test(c.purpose)).every((c) => c.model === 'qwen3:4b')).toBe(true);
