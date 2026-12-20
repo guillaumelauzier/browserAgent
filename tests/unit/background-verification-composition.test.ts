@@ -19,6 +19,7 @@ import { normalizeProfile } from '../../src/research/verification/projectProfile
 import { createReceiptLedger, ProjectScopeError, type FileIndexEntry } from '../../src/research/verification/projectScope';
 import { AgentError } from '../../src/shared/types/results';
 import { ChangeTokenStore } from '../../src/research/verification/changeHints';
+import { accountBoundTokens, accountMismatchError } from '../../src/integrations/google-sheets/GoogleAuth';
 import { createVerificationRun } from '../../src/research/verification/drivePorts';
 import type { DriveChangesPage } from '../../src/integrations/google-drive/changesFeed';
 import type { KeyValueArea } from '../../src/storage/settings/SettingsStore';
@@ -233,7 +234,9 @@ describe('extension/background/index.ts composition', () => {
   it('the loop and the hub share read-only ports built over a drive.readonly DriveClient', () => {
     expect(src).toMatch(/const loopDriveSource = new DriveClient\(google, undefined, driveEndpoints, \{ scopes: \[SCOPES\.driveReadonly\] \}\);\s*const loopReadPorts = createLoopReadPorts\(loopDriveSource, sheets\);/);
     expect(src).toMatch(/drive: loopReadPorts\.drive,\s*sheets: loopReadPorts\.sheets,/);
-    expect(src).toMatch(/createBackgroundVerificationHub\(\s*(\/\/[^\n]*\n\s*)?\{ registry: registryStore, profiles: new VerificationProfileStore\(chromeLocalArea\(\)\), ports: loopReadPorts, sources: \{ drive: loopDriveSource, sheets \}, changeTokens: new ChangeTokenStore\(chromeLocalArea\(\)\), loops: loopRepo, fileIndex: new FileIndexStore\(chromeLocalArea\(\)\), currentAccountId: \(\) => google\.currentAccountId\(\[SCOPES\.driveReadonly\]\) \}/);
+    expect(src).toMatch(/createBackgroundVerificationHub\(\s*(\/\/[^\n]*\n\s*)?\{ registry: registryStore, profiles: new VerificationProfileStore\(chromeLocalArea\(\)\), ports: loopReadPorts, sources: \{ drive: loopDriveSource, sheets \}, sourcesFor: loopSourcesFor, changeTokens: new ChangeTokenStore\(chromeLocalArea\(\)\), loops: loopRepo, fileIndex: new FileIndexStore\(chromeLocalArea\(\)\), currentAccountId: \(\) => google\.currentAccountId\(\[SCOPES\.driveReadonly\]\) \}/);
+    // A bound project's sources take every token from its own account (#253), never interactively.
+    expect(src).toMatch(/const loopSourcesFor = \(accountId: string\) => \{\s*const tokens = accountBoundTokens\(google, \(\) => accountId\);\s*return \{\s*drive: new DriveClient\(tokens, undefined, driveEndpoints, \{ scopes: \[SCOPES\.driveReadonly\] \}\),\s*sheets: new SheetsClient\(tokens,/);
     // The engine's hook carries the seeding state (fail closed); minChars comes from the verifier's deliveryPolicy().
     expect(src).toMatch(/verification: loopVerificationHook\(verification\),/);
   });
@@ -365,5 +368,89 @@ describe('one verification pass per check (#174) and the Drive changes feed as a
     const { v, feed } = feedHub({ account: 'synthetic-account-a' });
     expect(await v.planCheck('prj-a', [])).toBeUndefined();
     expect(feed).toEqual([]);
+  });
+});
+
+describe('account-bound read ports per project (#253)', () => {
+  const FOLDER = 'SyntheticFolder0000';
+  /** A Google connection double: the connected account, and every token handed out (by account) and request sent (by token). */
+  function connection(connected: string) {
+    const tokens: string[] = [];
+    const sent: string[] = [];
+    const auth = {
+      getToken: async () => (tokens.push('unbound'), 'tok-unbound'),
+      getTokenAs: async (_s: string[], id: string) => {
+        if (id !== conn.connected) throw accountMismatchError();
+        tokens.push(id);
+        return `tok-${id}`;
+      },
+      invalidate: async () => undefined,
+    };
+    const fetchFn = async (url: string, init: RequestInit): Promise<Response> => {
+      sent.push(new Headers(init.headers).get('authorization') ?? '');
+      if (url.includes('/changes/startPageToken')) return json(200, { startPageToken: 'tok-start' });
+      return json(200, { id: FOLDER, name: 'Synthetic folder', mimeType: 'application/vnd.google-apps.folder', parents: [], modifiedTime: new Date(T0).toISOString(), trashed: false });
+    };
+    const made: string[] = [];
+    const sourcesFor = (accountId: string) => {
+      made.push(accountId);
+      const t = accountBoundTokens(auth, () => accountId);
+      return { drive: new DriveClient(t, fetchFn, { drive: DRIVE, upload: 'https://drive.fixture.test/upload' }, { scopes: [SCOPES.driveReadonly], retries: 0 }), sheets: new SheetsClient(t, fetchFn, { sheets: SHEETS, drive: DRIVE }) };
+    };
+    const conn = { connected, tokens, sent, made, sourcesFor };
+    return conn;
+  }
+  const hubFor = (conn: ReturnType<typeof connection>, shared: string[]) =>
+    createBackgroundVerificationHub({
+      registry: { list: async () => [project('a'), project('b')] },
+      profiles: { all: async () => [normalizeProfile({ projectId: 'prj-a', accountId: 'synthetic-account-a' }, T0)] },
+      ports: { drive: { fileMeta: async (id: string) => (shared.push(id), Promise.reject(new AgentError('NOT_FOUND', 'synthetic'))), listFolder: async () => [], readText: async () => '' }, sheets: { getValues: async () => [] } },
+      sourcesFor: conn.sourcesFor,
+      changeTokens: new ChangeTokenStore(memoryArea()),
+      loops: fakeLoops([
+        { id: 'loop-a', registryProjectId: 'prj-a', receipts: [receipt('prj-a', 'A-001', FOLDER, T0)] },
+        { id: 'loop-b', registryProjectId: 'prj-b', receipts: [receipt('prj-b', 'B-001', FOLDER, T0)] },
+      ]),
+      currentAccountId: async () => conn.connected,
+    });
+
+  it('a bound project is read only with its own account\'s tokens (in and out of a pass, the feed included); an unbound one with the shared ports', async () => {
+    const conn = connection('synthetic-account-a');
+    const shared: string[] = [];
+    const v = hubFor(conn, shared);
+    await v.ready;
+    const ra = v.hub.ledger.receipts('prj-a')[0]!;
+    await (await v.hub.verifier('prj-a')).recheckReceipt(ra);
+    const pass = v.beginPass('prj-a');
+    await (await v.hub.verifier('prj-a')).recheckReceipt(ra);
+    const plan = await v.planCheck('prj-a', [{ assignmentId: 'A-002', researcherId: project('a').researchers[0]!.id }]);
+    pass.end();
+    expect(plan?.mode).toBe('full');
+    expect(conn.sent.length).toBeGreaterThan(2);
+    expect(new Set(conn.sent)).toEqual(new Set(['Bearer tok-synthetic-account-a']));
+    expect(conn.tokens.every((t) => t === 'synthetic-account-a')).toBe(true);
+    // One source per account, reused.
+    expect(conn.made).toEqual(['synthetic-account-a']);
+    // Project B has no bound account: the shared ports, never the bound ones.
+    await (await v.hub.verifier('prj-b')).recheckReceipt(v.hub.ledger.receipts('prj-b')[0]!);
+    expect(shared).toEqual([FOLDER]);
+  });
+
+  it('after the connected account changes, a bound project sends nothing to Google: held before any read, and no token for another account', async () => {
+    const conn = connection('synthetic-account-a');
+    const v = hubFor(conn, []);
+    await v.ready;
+    conn.connected = 'synthetic-account-b';
+    const res = await (await v.hub.verifier('prj-a')).recheckReceipt(v.hub.ledger.receipts('prj-a')[0]!);
+    expect(res.scope.status).toBe('account_mismatch');
+    expect(await v.planCheck('prj-a', [{ assignmentId: 'A-002', researcherId: project('a').researchers[0]!.id }])).toBeUndefined();
+    expect(conn.sent).toEqual([]);
+    expect(conn.tokens).toEqual([]);
+  });
+
+  it('even past the account check (a switch in between), the bound port never gets a token of another account', async () => {
+    const conn = connection('synthetic-account-b');
+    const t = accountBoundTokens({ getToken: async () => 'tok-unbound', getTokenAs: async (_s, id) => (id === conn.connected ? `tok-${id}` : Promise.reject(accountMismatchError())), invalidate: async () => undefined }, () => 'synthetic-account-a');
+    await expect(t.getToken([SCOPES.driveReadonly])).rejects.toMatchObject({ details: { kind: 'account_mismatch' } });
   });
 });
