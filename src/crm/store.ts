@@ -21,6 +21,12 @@ export interface CrmConfig {
   retention: RetentionPolicy;
   taxonomy: IcpTaxonomy;
   batchRows: number;
+  /**
+   * The Google account this configuration belongs to (#5 item 9): the opaque
+   * account ID (a hash), never the e-mail. Absent on configurations saved
+   * before account binding existed; those are bound once the owner confirms.
+   */
+  accountId?: string;
 }
 
 export interface CrmState {

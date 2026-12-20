@@ -104,6 +104,8 @@ export class FakeDrive implements DriveReadPort {
 /** A read-only sheet: `getValues` only. */
 export class FakeSheet {
   values: string[][] = [];
+  /** Other spreadsheets by ID (M03 package sheets); any other ID reads `values` (the register). */
+  readonly sheets = new Map<string, string[][]>();
   failure?: FakeFailure | 'network';
   readonly calls: string[] = [];
 
@@ -111,6 +113,6 @@ export class FakeSheet {
     this.calls.push(`getValues:${spreadsheetId}:${range}`);
     if (this.failure === 'network') throw new AgentError('DATA_SOURCE_ERROR', 'Cannot reach Google', true);
     if (this.failure) throw failure(this.failure);
-    return this.values.map((r) => [...r]);
+    return (this.sheets.get(spreadsheetId) ?? this.values).map((r) => [...r]);
   }
 }

@@ -212,5 +212,22 @@ describe('master register gate (#38)', () => {
       drive.move(receipts[0]!.fileId, ROOT);
       expect(kinds(await run()).sort()).toEqual(['library_missing', 'unverified_receipt']);
     });
+
+    it('walks ancestry only for library rows the verdict reads (this project, this wave\'s evidence); verdict unchanged', async () => {
+      const { drive, receipts } = await wave();
+      for (const r of receipts) drive.move(r.fileId, LIBRARY);
+      const sheet = new FakeSheet();
+      const old = Array.from({ length: 30 }, (_, i) => [`EV-OLD-${i}`, `W-000-A${i}`, 'W-000', `fixtureDocOld${String(i).padStart(5, '0')}`, 'archived', new Date(T0).toISOString(), '']);
+      const foreign = ['EV-1', 'W-001-A1', 'W-001', 'fixtureDocForeign01', 'library', LATER, '', 'prj-other'];
+      const header = [...HEADER, 'Project ID'];
+      const pad = (row: string[]) => (row.length < header.length ? [...row, ''] : row);
+      sheet.values = [header, ...rowsFor(receipts, 'library').map(pad), ...old.map(pad), foreign, pad(['EV-X', 'W-000-AX', 'W-000', 'constructor', 'library', LATER, ''])];
+      drive.calls.length = 0;
+      const r = await runRegisterGate({ projectId: 'prj-p', waveId: 'W-001', receipts, requireContentVerification: true, drive: mapping, sheets: sheet, drivePort: drive });
+      expect(r).toMatchObject({ open: true, problems: [] });
+      const walked = new Set(drive.calls.filter((c) => c.startsWith('fileMeta:')).map((c) => c.slice('fileMeta:'.length)));
+      // Only this wave's receipt files: no old-wave, other-project or prototype-named rows.
+      expect([...walked].sort()).toEqual([...new Set(receipts.map((x) => x.fileId))].sort());
+    });
   });
 });

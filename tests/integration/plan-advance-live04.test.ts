@@ -46,7 +46,7 @@ class Model implements ModelProvider {
   }
 }
 
-function setup(model: Model, o: { settings?: SettingsPatch; loading?: boolean; redirectTo?: string; failNavigations?: number } = {}) {
+function setup(model: Model, o: { settings?: SettingsPatch; loading?: boolean; redirectTo?: string; failNavigations?: number; rejectNavigation?: boolean } = {}) {
   let url = START;
   let failNavigations = o.failNavigations ?? 0;
   const actions: BrowserAction[] = [];
@@ -66,6 +66,7 @@ function setup(model: Model, o: { settings?: SettingsPatch; loading?: boolean; r
       if (a.type === 'snapshot') return ok(a, 'not_applicable', snapshot());
       actions.push(a);
       if (a.type === 'navigate') {
+        if (o.rejectNavigation) return fail(a, 'APPROVAL_REJECTED');
         if (failNavigations > 0) {
           failNavigations--;
           return fail(a, 'NAVIGATION_FAILED', true);
@@ -161,6 +162,24 @@ describe('Live Test 04: navigation → verified destination → title → comple
     expect(t.status).toBe('awaiting_user');
     expect(t.pending).toMatchObject({ kind: 'question' });
     expect(t.completed).toEqual([]);
+  });
+
+  it('the owner rejects the direct navigation: the owner is asked how to continue; no model decision first, and no second navigation after the answer', async () => {
+    const model = new Model(PLAN, () => ({ name: 'give_up', args: { reason: 'The owner declined the navigation.' } }));
+    const s = setup(model, { rejectNavigation: true });
+    let t = await s.run(INSTRUCTION);
+    expect(t.status).toBe('awaiting_user');
+    expect(t.pending).toMatchObject({ kind: 'question', question: 'You rejected that action. How would you like me to continue with this step?' });
+    expect(model.actorCalls).toBe(0);
+    expect(s.actions.map((a) => a.type)).toEqual(['navigate']);
+    t = await s.orch.answer(t.id, 'Do not open it.');
+    await s.orch.idle(t.id);
+    t = await s.orch.get(t.id);
+    // The answer does not count as the navigation being done: the step stays with the model, and the task is not completed.
+    expect(t.completed).not.toContain('s1');
+    expect(t.status).not.toBe('completed');
+    expect(model.actorCalls).toBeGreaterThan(0);
+    expect(s.actions.filter((a) => a.type === 'navigate')).toHaveLength(1);
   });
 
   it('a genuine question (not "what next") still reaches the owner', async () => {

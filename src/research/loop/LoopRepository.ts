@@ -20,14 +20,17 @@ export interface LoopRepository {
 }
 
 const CHILD = [STORES.loopRounds, STORES.loopAssignments, STORES.loopTurns, STORES.loopEvents] as const;
-const MAX_EVENTS_PER_PROJECT = 2_000;
+export const MAX_EVENTS_PER_PROJECT = 2_000;
+/** Events a project may hold past the cap before one pruning pass trims it back (detail() still returns at most its limit). */
+export const EVENT_PRUNE_SLACK = 200;
 
 function sortDetail(d: LoopProjectDetail, eventLimit: number): LoopProjectDetail {
   d.rounds.sort((a, b) => a.seq - b.seq);
   d.assignments.sort((a, b) => a.createdAt - b.createdAt || a.order - b.order);
   d.turns.sort((a, b) => a.createdAt - b.createdAt);
   d.events.sort((a, b) => a.at - b.at);
-  if (d.events.length > eventLimit) d.events = d.events.slice(-eventLimit);
+  const keep = Math.min(eventLimit, MAX_EVENTS_PER_PROJECT);
+  if (d.events.length > keep) d.events = d.events.slice(-keep);
   return d;
 }
 
@@ -96,10 +99,13 @@ export class IndexedDbLoopRepository implements LoopRepository {
     const tx = db.transaction(STORES.loopEvents, 'readwrite');
     const store = tx.objectStore(STORES.loopEvents);
     store.put(structuredClone(e));
-    // Keep the history bounded per project: drop the oldest events past the cap.
-    const keys = (await requestToPromise(store.index('projectId').getAll(e.projectId))) as LoopEvent[];
-    if (keys.length > MAX_EVENTS_PER_PROJECT) {
-      for (const old of keys.sort((a, b) => a.at - b.at).slice(0, keys.length - MAX_EVENTS_PER_PROJECT)) store.delete(old.id);
+    // Keep the history bounded per project. Counting through the index is cheap;
+    // the full read and sort happen only once a project is EVENT_PRUNE_SLACK past
+    // the cap, and then trim back to the cap (amortized, append stays O(1) reads).
+    const count = await requestToPromise(store.index('projectId').count(e.projectId));
+    if (count > MAX_EVENTS_PER_PROJECT + EVENT_PRUNE_SLACK) {
+      const events = (await requestToPromise(store.index('projectId').getAll(e.projectId))) as LoopEvent[];
+      for (const old of events.sort((a, b) => a.at - b.at).slice(0, events.length - MAX_EVENTS_PER_PROJECT)) store.delete(old.id);
     }
     await transactionDone(tx);
   }

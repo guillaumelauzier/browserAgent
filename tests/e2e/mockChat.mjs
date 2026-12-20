@@ -174,10 +174,13 @@ const LAYOUT = {
     user: (t) => `<div data-testid="user-query" class="msg">${t}</div>`,
     assistant: (t, i) => `<div id="markdown-content-${i}" class="msg">${t}</div>`,
   },
+  // Synthetic, approximating the public Gemini UI (#34, Milestone 03): model picker pill, rich-text composer
+  // labelled "Enter a prompt here", Send and Stop in the same slot, and a reply whose text sits in
+  // message-content beside "Show drafts" and an icon toolbar (ligature text) that must never be read as the reply.
   gemini: {
-    composer: '<rich-textarea><div class="ql-editor" contenteditable="true" role="textbox" aria-label="Enter a prompt"></div></rich-textarea><button type="button" class="send-button" aria-label="Send message">Send</button><button type="button" class="stop" aria-label="Stop response" hidden>Stop</button>',
+    composer: '<bard-mode-switcher><button type="button" data-test-id="bard-mode-menu-button" aria-label="Open mode picker"><span class="logo-pill-label-container"><span>Synthetic Model</span></span><mat-icon aria-hidden="true">keyboard_arrow_down</mat-icon></button></bard-mode-switcher><rich-textarea><div class="ql-editor textarea" contenteditable="true" role="textbox" aria-label="Enter a prompt here" data-placeholder="Ask Gemini"></div></rich-textarea><button type="button" class="send-button" aria-label="Send message"><mat-icon aria-hidden="true">send</mat-icon></button><button type="button" class="send-button stop" aria-label="Stop response" hidden><mat-icon aria-hidden="true">stop</mat-icon></button>',
     user: (t) => `<user-query class="msg">${t}</user-query>`,
-    assistant: (t) => `<model-response class="msg">${t}</model-response>`,
+    assistant: (t) => `<model-response><button type="button" aria-label="Show drafts">Show drafts</button><message-content class="model-response-text msg"><div class="markdown">${t}</div></message-content><message-actions><button type="button" aria-label="Copy"><mat-icon aria-hidden="true">content_copy</mat-icon></button><button type="button" aria-label="Redo"><mat-icon aria-hidden="true">refresh</mat-icon></button></message-actions></model-response>`,
   },
 };
 
