@@ -1,16 +1,18 @@
 import type { BrowserAction, ClickAtAction, InspectPageAction } from '../../shared/types/actions';
-import { AgentError, type ActionResult, type PageInspection, type PageSnapshot, type ResolvedElement, type TabInfo } from '../../shared/types/results';
+import { AgentError, type ActionResult, type ChallengeSignal, type PageInspection, type PageSnapshot, type ResolvedElement, type TabInfo } from '../../shared/types/results';
 import type { DomainPolicySettings, Settings } from '../../shared/types/settings';
 import type { DomainProfile } from '../../security/policy/types';
+import { hostsNamedIn, webHost, withKnownHost, type NavigationScope } from '../../security/policy/navigationScope';
 import { createLogger } from '../../shared/logging/logger';
 import { newId } from '../../shared/util/id';
 import { summarize as summarizeAction } from '../../browser/BrowserController';
 import { ActionSelector, freshViewAfter } from '../selector/ActionSelector';
-import { RecoverySupervisor, providerEscalation, type ElementLookup } from '../recovery/RecoverySupervisor';
+import { RecoverySupervisor, providerEscalation, type ElementLookup, type UncertainAction } from '../recovery/RecoverySupervisor';
 import { detectLocalProvider } from '../providers/localProviders';
 import { isReasoningBudget } from '../providers/requestPolicy';
 import { routeRecordFields, type RouteChoice } from '../providers/routing';
 import { DEFAULT_CONTEXT_TOKENS, compressText, fitInspection, promptBudget } from '../context/compress';
+import { abortLostCalls, appendCallRecord, settleCallRecord } from '../perf/callLedger';
 import { perfOf, recordCallPerf, recordCompression, routingFor, routerRouting, DETERMINISTIC_ROUTING, NATIVE_ROUTING } from '../perf/taskPerf';
 import { resolveProfile, type ResolvedProfile } from '../perf/profiles';
 import { isEscalated, reasoningFor as profileReasoning, type ReasoningContext, type ReasoningPhase } from '../perf/reasoning';
@@ -25,7 +27,7 @@ import { READ_ONLY_ACTION_TYPES, isIdempotent, stepNeeds } from '../tools/browse
 import { compactReadOnlyPlan, formatFastPathAnswer, isReadOnlyPageInstruction, renderInspection } from '../readOnly';
 import { decideScope, hostOf, isReadScope, sameDocument } from '../scope';
 import { classifyByRules, taskComplexity, type NativeRouteOutcome } from '../complexity';
-import { FIND_TEXT_READ, NATIVE_RATIONALES, NATIVE_SNAPSHOT_MAX, decideNativeRoute, formatFindText, isActRoute, nativePlan, nativeSpec, resolveNamed, routeAction, type ActRoute, type NativeRationale } from '../nativeRoute';
+import { FIND_TEXT_READ, NATIVE_RATIONALES, NATIVE_SNAPSHOT_MAX, decideNativeRoute, formatFindText, isActRoute, nativePlan, nativeSpec, resolveNamed, routeAction, typeAlreadyDone, type ActRoute, type NativeRationale } from '../nativeRoute';
 import { describeDomQuery, diffDomQuery, domQueryEvidence, domQueryRead, domQueryScope, evaluateDomQuery, formatDomQueryAnswer, parseDomQuery, postconditionQuery, type DomQuery, type DomQueryResult } from '../domQuery';
 import { computeReport, formatPageRead, mentionsRef, pageReadPlan, pageReadSpec, tabInfoOnly, userFacingText } from '../pageRead';
 import { BUILD_INFO } from '../../shared/buildInfo';
@@ -42,18 +44,19 @@ import { checkAllowedDomains, checkRunBudget, checkTabAccess, checkWorkflowLimit
 import { recordAction } from './actionRecord';
 import { DelegationStorageError, classifyHelperError, reportedFailure, type DelegationService } from '../multi/DelegationService';
 import { DelegationRuntime } from './delegationRuntime';
-import type { FailureClassification } from '../recovery/failureTaxonomy';
+import { recoveryTierOf, type FailureClassification } from '../recovery/failureTaxonomy';
 import { compileInstruction, compileSentence, compileStep, constraintsOf, describePrimitive, describeState, fieldLabel, protectedLabel, resolveControl, resolveDropdown, resolveField, resolveProtected, resolveSection, resolveToggle, sanitizedValue, sentences, stateOf, targetLabel, valueMatches, valueRefusal, type DomCheck, type Primitive } from '../deterministic/primitives';
 import { countControls, describePostcondition, isCompletionStep, isVerifyOnlyStep, matchingControls, parseClickIntent, parsePostcondition, postconditionHolds, type Postcondition } from './clickVerify';
 import { asksAboutElementRef, isWhatNextQuestion, metadataReadOf, navigationCompletesStep, navigationStepRefusal, navigationTarget, sameDestination } from './planAdvance';
-import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PagePart, type PlanStep, type SafetyEvent, type TaskMetrics, type CompletionRequest, type CompletionResponse, type InferenceProgress, type RequestPhase, type TimeoutDetails, type TaskRecord, type TaskSpec, type TaskStage, type WorkflowTaskLimits } from '../types';
+import { CHALLENGE_LABEL } from '../../shared/util/challengeHosts';
+import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PagePart, type PlanStep, type SafetyEvent, type TaskMetrics, type CompletionRequest, type CompletionResponse, type InferenceProgress, type ModelCallRecord, type RequestPhase, type TimeoutDetails, type TaskRecord, type TaskSpec, type TaskStage, type WorkflowTaskLimits } from '../types';
 
 const log = createLogger('orchestrator');
 
 export interface OrchestratorDeps {
   repo: TaskRepository;
   /** `domainProfiles` (a workflow's permission profiles, M5 phase 5.4) are applied by the security policy. */
-  executeAction: (action: BrowserAction, opts?: { domainProfiles?: readonly DomainProfile[] }) => Promise<ActionResult>;
+  executeAction: (action: BrowserAction, opts?: { domainProfiles?: readonly DomainProfile[]; navigationScope?: NavigationScope }) => Promise<ActionResult>;
   getProvider: () => Promise<ModelProvider>;
   /**
    * Checks the provider can serve a task before one starts or resumes (a local
@@ -81,6 +84,14 @@ export interface OrchestratorDeps {
   locateText?: (tabId: number | undefined, text: string, signal: AbortSignal) => Promise<OcrLocation>;
   /** Called with each screenshot actually shown to the model, so the panel can show it (kept in memory only). */
   onLook?: (taskId: string, look: PageLook) => void;
+  /**
+   * Human-verification challenge on a tab (#157): the signal, or null when the
+   * page shows none. Throws when the page cannot tell (loading, not answering).
+   * Read-only. Absent: only snapshots report challenges.
+   */
+  checkChallenge?: (tabId: number | undefined) => Promise<ChallengeSignal | null>;
+  /** A task starts ('required') or stops ('cleared') waiting for human verification: focus, notification and badge (#157). */
+  onVerification?: (task: TaskRecord, event: 'required' | 'cleared') => void;
   /** Other work holding the browser (a workflow run, M5), as a message; undefined when free. */
   browserBusy?: () => string | undefined;
   sleep?: (ms: number) => Promise<void>;
@@ -146,6 +157,19 @@ class HelperFailure extends Error {
   }
 }
 
+/** A site that asks for verification again within this time after one was completed is not resumed automatically (#157). */
+export const VERIFICATION_REPEAT_WINDOW_MS = 10 * 60_000;
+
+function originOf(url: string | undefined): string | undefined {
+  if (!url) return undefined;
+  try {
+    const u = new URL(url);
+    return u.protocol === 'http:' || u.protocol === 'https:' ? u.origin : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 /** Classes that end a helper at once: a possible effect, and policy or approval denials. */
 const HELPER_STOP_CLASSES: readonly FailureClassification['class'][] = ['uncertain_effect', 'policy', 'stale_approval', 'permission', 'user_decision', 'budget'];
 
@@ -157,6 +181,8 @@ interface RunHandle {
   purpose?: { kind: TaskStage['kind']; label: string; stepKey?: string; reasoning?: ReasoningContext };
   /** When this run started (for the running-time budget). */
   startedAt: number;
+  /** #245: the next model request is a correction round of the previous one (set by onCall, taken by that request). */
+  nextIsCorrection?: boolean;
   pause: boolean;
   stop: boolean;
   done: Promise<void>;
@@ -171,7 +197,6 @@ const MAX_LOOP_ITEMS = 500;
 export const MAX_IDLE_DECISIONS = 4;
 /** Automatic plan revisions per task (each needs approval again in supervised mode). */
 export const MAX_AUTO_REPLANS = 1;
-const RECENT_CALLS = 20;
 /** Actions that target an element and change the page: the element must be visible. */
 const ELEMENT_ACTIONS: ReadonlySet<BrowserAction['type']> = new Set(['click', 'type', 'select', 'check', 'pressKey']);
 /** Screenshots per plan step: looking again and again is costly and rarely helps. */
@@ -260,6 +285,8 @@ export class ExecutionOrchestrator {
       task.tabId = input.tabId;
       task.ownedTabs = [input.tabId];
     }
+    // #46 audit PI-1: the site of the tab the owner started the task on is in its navigation scope.
+    if (startTab?.url && webHost(startTab.url)) task.knownHosts = withKnownHost(undefined, startTab.url);
     task.build = BUILD_INFO.commit;
     task.scope = scope;
     // #174 PERF-11: the cost class, recorded as data only (routing and authorization are unchanged).
@@ -378,6 +405,8 @@ export class ExecutionOrchestrator {
       return task;
     }
     this.addLog(task, 'info', 'Plan approved.');
+    // #46 audit PI-1: sites the owner saw named in the approved plan may be opened without a further approval.
+    for (const h of hostsNamedIn(JSON.stringify({ spec: task.spec ?? null, plan: task.plan ?? null }))) task.knownHosts = withKnownHost(task.knownHosts, h);
     task.status = 'running';
     await this.save(task);
     this.launch(id);
@@ -428,18 +457,37 @@ export class ExecutionOrchestrator {
     return task;
   }
 
+  /**
+   * Exactly-once after a restart (#239): a non-idempotent action that was in flight when the worker died may have
+   * happened. The deterministic engine does not run that step again on its own (it would repeat the action: its own
+   * counters were not updated), and the action is recorded as uncertain, so the model path refuses to repeat the same
+   * effect and asks the owner (RecoverySupervisor.vet).
+   */
+  private markInterrupted(task: TaskRecord, f: NonNullable<TaskRecord['inFlight']>): void {
+    const u: UncertainAction = { stepKey: f.stepKey, action: f.action, summary: f.summary, code: 'INTERRUPTED', at: this.now() };
+    const t = (f.action as { target?: { role?: string; name?: string } }).target;
+    if (t?.role && t.name) u.target = { role: t.role, name: t.name };
+    (task.recovery ??= { replans: 0 }).uncertain = u;
+    ((task.interaction ??= {}).handedOff ??= {})[f.stepKey] = 'INTERRUPTED';
+  }
+
   /** Answer a question, or confirm continuing after an uncertain interruption ("continue"). */
   async answer(id: string, text: string): Promise<TaskRecord> {
     const task = await this.load(id);
     const pending = task.pending;
     if (task.status !== 'awaiting_user' || !pending || pending.kind === 'plan_approval') throw new AgentError('INVALID_STATE', 'This task is not waiting for an answer.');
+    // Human verification (#157): "continue" is never taken on trust; the page is checked first.
+    if (pending.kind === 'verification') return this.checkVerification(id, { manual: true });
     const answer = text.trim().slice(0, 4_000);
     if (!answer) throw new AgentError('INVALID_ACTION', 'Answer is empty.');
     if (pending.kind === 'question' && pending.uncertainSeq !== undefined) return this.delegation.answerUncertain(task, pending.uncertainSeq, answer);
     await this.delegation.delegationResume(task);
+    let interrupted: TaskRecord['inFlight'];
     if (pending.kind === 'uncertain_resume') {
-      if (task.inFlight) this.addLog(task, 'user', `Confirmed: continue after "${task.inFlight.summary}" (outcome unknown). ${answer}`);
+      const f = task.inFlight;
+      if (f) this.addLog(task, 'user', `Confirmed: continue after "${f.summary}" (outcome unknown). ${answer}`);
       this.addLog(task, 'info', 'The outcome of the interrupted action is unknown. Check the page before repeating anything.', task.currentStepKey);
+      if (f && !f.idempotent) interrupted = f;
       delete task.inFlight;
     } else {
       this.addLog(task, 'user', `Q: ${pending.question}\nA: ${answer}`, pending.stepKey ?? task.currentStepKey);
@@ -461,6 +509,8 @@ export class ExecutionOrchestrator {
     }
     // The user has decided: an action with an unknown outcome may be repeated if they said so, and the replan count restarts.
     if (task.recovery) task.recovery = { replans: 0 };
+    // ...except an action interrupted by a restart: "continue" is not "repeat it" (#239).
+    if (interrupted) this.markInterrupted(task, interrupted);
     delete task.pending;
     delete task.error;
     task.status = 'running';
@@ -482,15 +532,82 @@ export class ExecutionOrchestrator {
     }
     const task = await this.load(id);
     if (TERMINAL_STATUSES.includes(task.status)) return task;
+    const verifying = task.pending?.kind === 'verification';
+    if (verifying) this.endVerification(task, 'stopped');
     task.status = 'stopped';
     delete task.pending;
     this.addLog(task, 'info', 'Stopped by user.');
     await this.save(task);
+    if (verifying) this.d.onVerification?.(task, 'cleared');
     if (task.delegation) {
       await this.delegation.afterDelegatedRun(task);
       await this.delegation.stopHelpers(task);
     }
     return task;
+  }
+
+  /**
+   * Human verification (#157): checks the task's tab, read-only. While the
+   * challenge shows, the task keeps waiting. Once it is gone the task continues
+   * from its checkpoint, by itself (autoResume, not right after an earlier
+   * verification on the same site) or when the owner asks (`manual`).
+   */
+  async checkVerification(id: string, opts: { manual?: boolean } = {}): Promise<TaskRecord> {
+    const task = await this.load(id);
+    const p = task.pending;
+    if (task.status !== 'awaiting_user' || p?.kind !== 'verification') return task;
+    const now = this.now();
+    p.checks++;
+    p.lastCheckedAt = now;
+    const tab = p.tabId !== undefined ? await this.d.getTab(p.tabId).catch(() => undefined) : undefined;
+    if (p.tabId !== undefined && !tab) {
+      p.note = 'The tab with the challenge was closed. Stop the task, or start it again on that page.';
+      await this.save(task);
+      return task;
+    }
+    let signal: ChallengeSignal | null;
+    try {
+      signal = this.d.checkChallenge ? await this.d.checkChallenge(p.tabId) : null;
+    } catch {
+      p.note = 'The page did not answer yet (it may still be loading). It is checked again shortly.';
+      await this.save(task);
+      return task;
+    }
+    if (signal?.blocking) {
+      delete p.note;
+      if (opts.manual) this.addLog(task, 'info', `The verification on ${p.origin} is still showing. Complete it in the tab; the task continues once it is gone.`);
+      await this.save(task);
+      return task;
+    }
+    const settings = await this.d.getSettings();
+    if (!opts.manual && (p.repeated || !settings.humanVerification.autoResume)) {
+      p.note = p.repeated
+        ? 'The challenge is gone. The site asked again soon after an earlier verification, so the task waits for you: press Continue when you are ready.'
+        : 'The challenge is gone. Press Continue to resume the task.';
+      await this.save(task);
+      return task;
+    }
+    if (this.handles.size && !this.handles.has(id)) {
+      p.note = 'The challenge is gone; another task is running, so this one continues when it ends.';
+      await this.save(task);
+      return task;
+    }
+    this.endVerification(task, 'passed');
+    this.addLog(task, 'info', `Verification completed on ${p.origin}. Continuing from the saved step${task.currentStepDescription ? ` ("${task.currentStepDescription}")` : ''}; the page is read again before anything else.`, task.currentStepKey);
+    // The page changed: nothing read before the challenge is reused.
+    delete task.variables.__last_read;
+    delete task.pending;
+    delete task.error;
+    task.status = 'running';
+    await this.save(task);
+    this.d.onVerification?.(task, 'cleared');
+    this.launch(id);
+    return task;
+  }
+
+  /** Ids of tasks waiting for human verification (#157), for the background's checks. */
+  async verificationTaskIds(): Promise<string[]> {
+    return (await this.d.repo.list(200)).filter((t) => t.status === 'awaiting_user' && t.pending?.kind === 'verification').map((t) => t.id);
   }
 
   async get(id: string): Promise<TaskRecord> {
@@ -513,6 +630,13 @@ export class ExecutionOrchestrator {
     const ids: string[] = [];
     for (const task of await this.d.repo.list(200)) {
       if (!ACTIVE_STATUSES.includes(task.status) || this.handles.has(task.id)) continue;
+      // #245: the run ended with the worker. Its running time counts up to the last save (a lower bound), and a request
+      // it had in flight ended with it (aborted), so counts and records still agree.
+      if (task.runningSince !== undefined) {
+        task.activeMs = (task.activeMs ?? 0) + Math.max(0, task.updatedAt - task.runningSince);
+        delete task.runningSince;
+      }
+      abortLostCalls(task.metrics, task.updatedAt);
       task.status = 'paused';
       delete task.stage; // what it was doing ended with the worker
       task.error = 'Interrupted: the browser restarted the extension’s background worker. Press Resume to continue.';
@@ -578,15 +702,21 @@ export class ExecutionOrchestrator {
   private async run(id: string, h: RunHandle): Promise<void> {
     const stopKeepAlive = (this.d.keepAlive ?? startKeepAlive)();
     let task = await this.load(id);
+    // #245: running time so far is activeMs + (now - runningSince), also while this run is still going.
+    task.runningSince = h.startedAt;
     try {
       // Every model request is counted, timed and shown as the task's stage as it happens (#144).
       // The provider is built on the first model request: a formatted page read never needs one (#144).
       let inner: Promise<ModelProvider> | undefined;
       const lazy: ModelProvider = { complete: async (r) => (await (inner ??= this.d.getProvider())).complete(r) };
       const provider = this.instrument(() => task, lazy, h);
-      // Correction rounds of one request (the model called no tool or a bad one) are retries.
+      // Correction rounds of one request (the model called no tool or a bad one) are retries; the request they
+      // precede is marked so on its own record (#245).
       const onCall = (round?: number) => {
-        if (round) metricsOf(task).model.retries++;
+        if (round) {
+          metricsOf(task).model.retries++;
+          h.nextIsCorrection = true;
+        }
       };
       await this.checkBudgets(task, h);
       await this.adoptCurrentBuild(task);
@@ -701,7 +831,7 @@ export class ExecutionOrchestrator {
       await this.save(task);
 
       // PERF-08: follow-ups only while no other model request went out (the local prompt cache still holds the conversation).
-      const selector = new ActionSelector(provider, this.d.snapshotDelta === true ? { contextTokens: () => this.d.runtimeContext?.() ?? Promise.resolve(undefined), requests: () => task.stats.modelCalls } : undefined);
+      const selector = new ActionSelector(provider, this.d.snapshotDelta === true ? { contextTokens: () => this.contextTokens(task), requests: () => task.stats.modelCalls } : undefined);
       // Live Test 08: the elements the owner said to leave unchanged, recorded before anything is done.
       await this.captureProtected(task);
       // PERF-15: the performance profile, resolved once for this run (elements per decision, tool pruning, log summary).
@@ -734,6 +864,10 @@ export class ExecutionOrchestrator {
           h.purpose = { kind: 'summary', label: 'answering from the page read' };
           task.summary = await this.answerFromPage(task, provider, h.abort.signal);
         }
+      } else if (task.complexity?.native?.rationale === NATIVE_RATIONALES.alreadyDone && task.stats.actions === 0) {
+        // #239: the one native type step was already satisfied on the page; the report says so, with no model call.
+        task.summary = 'Nothing to do: the field already held exactly the requested text when it was read on the page, so nothing was typed. Written by code from the page read.';
+        task.summarySource = 'already_done';
       } else if (deterministicReport(task)) {
         // Every step was carried out and verified by the browser (Live Test 04): the report is those results, with no model call.
         task.summary = deterministicReport(task)!;
@@ -820,6 +954,7 @@ export class ExecutionOrchestrator {
         for (const k of ['__page', '__page_rendered', '__last_read', '__tabs', '__dom_query']) delete task.variables[k];
       }
       task.activeMs = (task.activeMs ?? 0) + Math.max(0, this.now() - h.startedAt);
+      delete task.runningSince;
       await this.save(task).catch((e: unknown) => log.error('final save failed', { error: String(e) }));
       if (task.delegation) await this.delegation.afterDelegatedRun(task).catch((e: unknown) => log.error('delegation settlement failed', { error: String(e) }));
     }
@@ -847,6 +982,54 @@ export class ExecutionOrchestrator {
     this.addLog(task, 'thought', `Asking the user: ${question}`, task.currentStepKey);
     await this.save(task);
     throw new Interrupt('awaiting_user');
+  }
+
+  /** Checks the task's tab for a human-verification challenge (#157) and waits for the owner if one shows. */
+  private async guardChallenge(task: TaskRecord): Promise<void> {
+    if (!this.d.checkChallenge) return;
+    const signal = await this.d.checkChallenge(task.tabId).catch(() => null);
+    if (signal?.blocking) await this.holdForVerification(task, signal);
+  }
+
+  /**
+   * A human-verification challenge is showing (#157): the task waits, with its
+   * checkpoint (plan, completed steps, variables) kept, and nothing is sent to
+   * the page. BrowserAgent never solves or interacts with the challenge.
+   */
+  private async holdForVerification(task: TaskRecord, signal: ChallengeSignal, url?: string): Promise<never> {
+    const origin = originOf(url ?? task.currentUrl) ?? 'this site';
+    const label = CHALLENGE_LABEL[signal.kind];
+    if (task.delegation?.parentTaskId) {
+      // A helper never asks the owner: it ends, and its coordinator meets the challenge on its own tab.
+      throw new HelperFailure({ class: 'user_decision', tier: recoveryTierOf('user_decision'), effect: 'none', retrySafe: true, code: 'POLICY_BLOCKED', message: `Human verification required on ${origin} (${label}); a helper never interacts with it` });
+    }
+    const now = this.now();
+    // Repeat prevention: the same site asking again soon after a verification is not looped through automatically.
+    const repeated = (task.verifications ?? []).some((v) => v.origin === origin && v.outcome === 'passed' && v.endedAt !== undefined && now - v.endedAt < VERIFICATION_REPEAT_WINDOW_MS);
+    (task.verifications ??= []).push({ origin, challenge: signal.kind, at: now });
+    task.status = 'awaiting_user';
+    task.pending = { kind: 'verification', ...(task.tabId !== undefined && { tabId: task.tabId }), origin, challenge: signal.kind, detectedAt: now, checks: 0, ...(repeated && { repeated: true }) };
+    delete task.stage;
+    this.addLog(
+      task,
+      'info',
+      `Human verification required on ${origin} (${label}). The task is paused with its progress kept, and nothing is sent to the page. BrowserAgent never interacts with the challenge: complete it in the tab yourself.${repeated ? ' The site asked again soon after an earlier verification, so the task will wait for you to press Continue.' : ''}`,
+      task.currentStepKey,
+    );
+    await this.save(task);
+    this.d.onVerification?.(task, 'required');
+    throw new Interrupt('awaiting_user');
+  }
+
+  /** Records how the latest open verification ended. */
+  private endVerification(task: TaskRecord, outcome: 'passed' | 'stopped'): void {
+    const p = task.pending;
+    if (p?.kind !== 'verification') return;
+    const open = [...(task.verifications ?? [])].reverse().find((v) => v.origin === p.origin && !v.outcome);
+    if (open) {
+      open.outcome = outcome;
+      open.endedAt = this.now();
+    }
   }
 
   private async execSteps(task: TaskRecord, steps: PlanStep[], prefix: string, rt: Runtime): Promise<void> {
@@ -1400,6 +1583,11 @@ export class ExecutionOrchestrator {
       let applied: { think: 'off' | 'on'; budgetChars?: number } | undefined;
       let routed: RouteChoice | undefined; // PERF-04: the model the router chose (none when routing is not wired)
       const t0 = this.now();
+      // #245: the record exists from the moment the request is counted (in flight until it settles), so the number of
+      // requests and the number of records never differ, also while one is pending or after the worker died mid-request.
+      const retryOf: ModelCallRecord['retryOf'] = budgetRetry ? 'reasoning_budget' : h.nextIsCorrection ? 'correction' : undefined;
+      delete h.nextIsCorrection;
+      appendCallRecord(m, { at: t0, call, purpose: purpose.label, ms: 0, phase, outcome: 'in_flight', ...(retryOf && { retryOf }) });
       const base = `Waiting for the model: ${purpose.label} (call ${call}${budgetRetry ? ', without reasoning' : ''})`;
       task.stage = { kind: purpose.kind, label: base, since: t0, call, ...(purpose.stepKey && { stepKey: purpose.stepKey }) };
       await this.save(task);
@@ -1428,24 +1616,24 @@ export class ExecutionOrchestrator {
         const st = (m.stages ??= { planningMs: 0, inferenceMs: 0, browserMs: 0 });
         if (phase === 'planning') st.planningMs += ms;
         else st.inferenceMs += ms;
-        m.recent = [
-          ...m.recent,
-          {
-            at: t0,
-            purpose: purpose.label,
-            ms,
-            phase,
-            ...(name && { model: name }),
-            // The effective value the request policy applied (PERF-03), else the requested one.
-            reasoning: applied?.think ?? ((budgetRetry || req.reasoning === 'off' ? 'off' : 'on') as 'off' | 'on'),
-            ...(applied?.think === 'on' && applied.budgetChars !== undefined && { reasoningBudgetChars: applied.budgetChars }),
-            ...(applied?.think === 'on' && rPhase === 'decide' && profile.profile === 'balanced' && isEscalated(purpose.reasoning) && { reasoningEscalated: true as const }),
-            ...(last?.firstTokenMs !== undefined && { firstTokenMs: last.firstTokenMs }),
-            ...(last?.reasoningChars && { reasoningChars: last.reasoningChars }),
-            ...routeRecordFields(routed),
-            ...extra,
-          },
-        ].slice(-RECENT_CALLS);
+        const settled: ModelCallRecord = {
+          at: t0,
+          call,
+          purpose: purpose.label,
+          ms,
+          phase,
+          ...(retryOf && { retryOf }),
+          ...(name && { model: name }),
+          // The effective value the request policy applied (PERF-03), else the requested one.
+          reasoning: applied?.think ?? ((budgetRetry || req.reasoning === 'off' ? 'off' : 'on') as 'off' | 'on'),
+          ...(applied?.think === 'on' && applied.budgetChars !== undefined && { reasoningBudgetChars: applied.budgetChars }),
+          ...(applied?.think === 'on' && rPhase === 'decide' && profile.profile === 'balanced' && isEscalated(purpose.reasoning) && { reasoningEscalated: true as const }),
+          ...(last?.firstTokenMs !== undefined && { firstTokenMs: last.firstTokenMs }),
+          ...(last?.reasoningChars && { reasoningChars: last.reasoningChars }),
+          ...routeRecordFields(routed),
+          ...extra,
+        };
+        if (!settleCallRecord(m, call, settled)) appendCallRecord(m, settled);
       };
       let res;
       try {
@@ -1473,7 +1661,14 @@ export class ExecutionOrchestrator {
         // The final timeout is counted here unless the provider already counted it among its attempts.
         perf.timeouts += attempts?.timeouts ?? (timeout ? 1 : 0);
         perf.providerRetries += attempts?.retries ?? 0;
-        record(Math.max(0, this.now() - t0), { error: e instanceof AgentError ? e.code : 'ERROR', outcome: timeout ? 'timeout' : 'error', ...(timeout && { limit: timeout.limit }) });
+        // A pause or stop cancels the request: aborted, not failed (#245).
+        const aborted = h.pause || h.stop || (e instanceof AgentError && (e.details as { cancelled?: boolean } | undefined)?.cancelled === true);
+        record(Math.max(0, this.now() - t0), {
+          error: e instanceof AgentError ? e.code : 'ERROR',
+          outcome: aborted ? 'aborted' : timeout ? 'timeout' : 'error',
+          ...(timeout && { limit: timeout.limit }),
+          ...(attempts?.retries && { resends: attempts.retries }),
+        });
         throw e;
       }
       const ms = Math.max(0, this.now() - t0);
@@ -1484,12 +1679,15 @@ export class ExecutionOrchestrator {
         m.model.completionTokens += usage.outputTokens;
       }
       const callPerf = recordCallPerf(m, res, ms, last?.firstTokenMs);
-      record(ms, { ...(usage && { promptTokens: usage.inputTokens, completionTokens: usage.outputTokens }), finish: res.finishReason, outcome: budgetRetry || res.attempts?.retries ? 'retry' : 'ok', ...callPerf });
+      record(ms, { ...(usage && { promptTokens: usage.inputTokens, completionTokens: usage.outputTokens }), finish: res.finishReason, outcome: 'ok', ...(res.attempts?.retries && { resends: res.attempts.retries }), ...callPerf });
       // A prompt that fills the server's allocated context was probably cut from the front: say so instead of failing silently.
-      const ctx = usage ? await this.d.runtimeContext?.().catch(() => undefined) : undefined;
+      // On Ollama's native transport the context is the num_ctx sent with this request (PERF-25), not the server's cached figure.
+      const nativeCtx = res.transport?.kind === 'ollama_native' ? res.transport.numCtx : undefined;
+      const ctx = usage ? (nativeCtx ?? (await this.d.runtimeContext?.().catch(() => undefined))) : undefined;
       if (usage && ctx && usage.inputTokens + 16 >= ctx) {
         m.truncatedPrompts = (m.truncatedPrompts ?? 0) + 1;
-        this.addLog(task, 'error', `The model request used ${usage.inputTokens} prompt tokens, the whole ${ctx}-token context the server allocated: the start of the prompt was probably cut. Raise the server's context length (see Local models in the docs).`, purpose.stepKey);
+        const raise = nativeCtx ? 'Raise "Context window" in Settings → Performance.' : "Raise the server's context length (see Local models in the docs).";
+        this.addLog(task, 'error', `The model request used ${usage.inputTokens} prompt tokens, the whole ${ctx}-token context the server allocated: the start of the prompt was probably cut. ${raise}`, purpose.stepKey);
       }
       task.stage = { kind: 'parsing', label: `Checking the model's answer (call ${call}, ${(ms / 1000).toFixed(1)} s)`, since: this.now(), call, ...(purpose.stepKey && { stepKey: purpose.stepKey }) };
       return res;
@@ -1637,6 +1835,13 @@ export class ExecutionOrchestrator {
       if (!snap) return toModel(NATIVE_RATIONALES.snapshotFailed);
       const r = resolveNamed(route, snap);
       if (!r.ok) return toModel(r.rationale);
+      if (typeAlreadyDone(route, r.element)) {
+        // Idempotent retry or resume (#239): the field already holds exactly the requested text, so nothing is typed.
+        this.noteNative(task, 'executed', NATIVE_RATIONALES.alreadyDone);
+        this.addLog(task, 'thought', 'Step done: the field already holds exactly the requested text (read on the page); nothing was typed (no model call).', key);
+        await this.save(task);
+        return;
+      }
       action = routeAction(route, r.element);
       elements = snap.elements;
     } else action = routeAction(route);
@@ -2342,6 +2547,8 @@ export class ExecutionOrchestrator {
       // No step key: answering retries the read (a step-keyed question would complete the step instead).
       await this.waitForUser(task, `${refused.message} Stop the task, or answer to try again.`);
     }
+    // A challenge page is not the page to read (#157): the task waits for the owner instead.
+    if (action.type !== 'listTabs') await this.guardChallenge(task);
     const result = await this.perform(task, key, action);
     if (!result.success) {
       const code = result.error?.code;
@@ -2410,6 +2617,22 @@ export class ExecutionOrchestrator {
     (task.evidence ??= []).push({ at: this.now(), kind, parts: [...new Set(parts)], ...(tabId !== undefined && { tabId }), sameDocument });
   }
 
+  /**
+   * The model's context window for budgeting a prompt. On Ollama's native transport the extension sends num_ctx
+   * itself (PERF-25), so the last native request's value is used: the server's cached /api/ps figure can be stale
+   * until the model is reloaded with it. Otherwise, the context the server reports (#144).
+   */
+  private async contextTokens(task: TaskRecord): Promise<number | undefined> {
+    const recent = metricsOf(task).recent;
+    for (let i = recent.length - 1; i >= 0; i--) {
+      const r = recent[i]!;
+      if (!r.transport) continue;
+      if (r.transport === 'ollama_native' && r.numCtx) return r.numCtx;
+      break;
+    }
+    return this.d.runtimeContext?.().catch(() => undefined);
+  }
+
   private recordSafety(task: TaskRecord, kind: SafetyEvent['kind'], detail: string): void {
     (task.safety ??= []).push({ at: this.now(), kind, detail });
     this.addLog(task, 'error', `Safety: ${detail}`, task.currentStepKey);
@@ -2418,7 +2641,7 @@ export class ExecutionOrchestrator {
   /** The answer to a question or summary about the page, written by the model from the read only, with no tools (#144). */
   private async answerFromPage(task: TaskRecord, provider: ModelProvider, signal: AbortSignal): Promise<string> {
     // Context-aware (#144): the read is compressed to the model's runtime context instead of being cut by the server.
-    const contextTokens = await this.d.runtimeContext?.().catch(() => undefined);
+    const contextTokens = await this.contextTokens(task);
     const budget = promptBudget({ ...(contextTokens && { contextTokens }), maxOutputTokens: 800, fixedText: `${PAGE_ANSWER_SYSTEM}\n${task.instruction}` });
     const read = task.variables.__page as PageInspection | undefined;
     const fitted = read ? fitInspection(read, budget) : undefined;
@@ -2643,7 +2866,13 @@ export class ExecutionOrchestrator {
     task.stage = { kind: 'browser', label: `Running browser action: ${summary}`, since: t0, stepKey: key };
     await this.save(task);
 
-    const result = task.domainProfiles?.length ? await this.d.executeAction(action, { domainProfiles: task.domainProfiles }) : await this.d.executeAction(action);
+    // #46 audit PI-1: the page the task is on is a known site; a navigation elsewhere is judged against the task's scope.
+    task.knownHosts = withKnownHost(task.knownHosts, pageUrl);
+    const opts = {
+      ...(task.domainProfiles?.length && { domainProfiles: task.domainProfiles }),
+      ...((action.type === 'navigate' || action.type === 'openTab') && { navigationScope: navigationScopeOf(task) }),
+    };
+    const result = Object.keys(opts).length ? await this.d.executeAction(action, opts) : await this.d.executeAction(action);
 
     const ms = Math.max(0, this.now() - t0);
     m.tools.count++;
@@ -2662,6 +2891,7 @@ export class ExecutionOrchestrator {
     if (result.success) recordTabResult(task, action, result.result);
     const url = (result.result as { url?: string } | undefined)?.url;
     if (typeof url === 'string') task.currentUrl = url;
+    if (result.success && typeof url === 'string') task.knownHosts = withKnownHost(task.knownHosts, url);
     if (task.scope?.mode === 'page_read' && task.scope.origin && typeof url === 'string' && !sameDocument(url, task.scope.origin.url)) {
       this.recordSafety(task, 'document_changed', `The tab moved from ${hostOf(task.scope.origin.url)} to ${hostOf(url)} during the task.`);
     }
@@ -2677,6 +2907,8 @@ export class ExecutionOrchestrator {
     if (recorded) entry.recorded = recorded;
     task.log.push(entry);
     await this.save(task);
+    // A page load or a failed action may have led to a challenge (#157): wait for the owner rather than retry.
+    if ((PAGE_LOAD_ACTIONS.has(action.type) || !result.success) && action.type !== 'listTabs') await this.guardChallenge(task);
     return result;
   }
 
@@ -2704,7 +2936,7 @@ export class ExecutionOrchestrator {
     };
     if (lastExtract !== undefined) {
       // A small local context (Ollama's default is 4,096 tokens) gets a compressed read, not a cut one (#144).
-      const contextTokens = await this.d.runtimeContext?.().catch(() => undefined);
+      const contextTokens = await this.contextTokens(task);
       ctx.extractBudgetTokens = promptBudget({ ...(contextTokens && { contextTokens }), maxOutputTokens: 1_024, fixedText: `${READ_DECISION_OVERHEAD}${renderContext(ctx)}`, ceilingTokens: 1_700 });
       // Compressed here once so its size is measured (#174); renderContext leaves text that already fits unchanged.
       const fit = compressText(lastExtract, ctx.extractBudgetTokens);
@@ -2721,6 +2953,8 @@ export class ExecutionOrchestrator {
       // PERF-08: a delta is only sent within one document.
       ctx.document = { id: p.documentId, ...(p.generation !== undefined && { generation: p.generation }) };
       task.currentUrl = p.url;
+      // Before any decision (#157): a challenge on the page pauses the task; no model call, no action.
+      if (p.challenge?.blocking) await this.holdForVerification(task, p.challenge, p.url);
     } else {
       ctx.pageError = `${snap.error?.code}: ${snap.error?.message}`;
     }
@@ -3076,4 +3310,16 @@ const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
 /** The role word for an "option" target ("checkbox", "radio") from the page, for the log. */
 function el0role(elements: readonly ResolvedElement[], t: import('../deterministic/primitives').ControlRef): string {
   return resolveToggle(elements, t)[0]?.role ?? 'option';
+}
+
+/**
+ * The sites an agent task may open without a navigation approval (#46 audit PI-1): where it has been,
+ * hosts in an approved plan, a workflow's allowed domains, and hosts written in the owner's instruction.
+ * A delegated helper's instruction is written by the parent model, not the owner, so it adds nothing.
+ */
+export function navigationScopeOf(task: Pick<TaskRecord, 'knownHosts' | 'instruction' | 'allowedDomains' | 'delegation'>): NavigationScope {
+  let hosts = [...(task.knownHosts ?? [])];
+  for (const d of task.allowedDomains ?? []) hosts = withKnownHost(hosts, d.replace(/^\*\./, ''));
+  if (!task.delegation?.parentTaskId) for (const h of hostsNamedIn(task.instruction)) hosts = withKnownHost(hosts, h);
+  return { knownHosts: hosts };
 }

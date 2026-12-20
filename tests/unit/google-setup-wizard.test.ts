@@ -199,10 +199,12 @@ describe('googleVerify and googleDisconnect routes', () => {
     await expect(routeData({ type: 'googleVerify' }, deps(google))).rejects.toMatchObject({ code: 'AUTH_REQUIRED', details: { kind: 'not_signed_in' } });
   });
 
-  it('googleDisconnect returns the revoke outcome with the status', async () => {
+  it('googleDisconnect returns the revoke outcome with the status; afterwards only Connect signs in (owner decision 2026-12-20)', async () => {
     const google = new GoogleAuth({ identity, session: new Area(), local: new Area(), strategy, revoke: async () => undefined });
     expect(await routeData({ type: 'googleDisconnect' }, deps(google))).toMatchObject({ connected: false, revoke: 'no_token' });
-    await google.getToken([SCOPES.sheets], true);
+    // Owner decision 2026-12-20: after Disconnect even an interactive request other than Connect is refused.
+    await expect(google.getToken([SCOPES.sheets], true)).rejects.toMatchObject({ code: 'AUTH_REQUIRED', details: { kind: 'disconnected' } });
+    expect(await routeData({ type: 'googleConnect' }, deps(google))).toMatchObject({ connected: true });
     expect(await routeData({ type: 'googleDisconnect' }, deps(google))).toMatchObject({ connected: false, revoke: 'revoked' });
     const failing = new GoogleAuth({ identity, session: new Area(), local: new Area(), strategy, revoke: async () => Promise.reject(new Error('offline')) });
     await failing.getToken([SCOPES.sheets], true);

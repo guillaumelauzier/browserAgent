@@ -9,13 +9,14 @@ import type { RegistryStore } from '../research/orchestration/RegistryStore';
 import type { SchedulerStateStore } from '../research/orchestration/scheduler';
 import { authorizedStartGate, loopSessionTabProjects, sessionTabRows, type SessionTabService } from '../research/loop/sessionTabs';
 import type { OpenSessionsPlan, SessionTabScope } from '../research/loop/SessionTabPlan';
+import type { ExactOwnerAction } from '../research/loop/exactLoop';
 import { AgentError } from '../shared/types/results';
 import type { LoopDriveStatus, SessionTabPreview, UiRequest, UiResponseMap } from '../shared/types/messages';
 import { isTabCentreRequest, routeTabCentre } from './loopTabCentreRoutes';
 
 export interface LoopDeps {
   engine: ResearchLoopEngine;
-  google: Pick<GoogleAuth, 'status' | 'getToken'>;
+  google: Pick<GoogleAuth, 'status' | 'getToken'> & Partial<Pick<GoogleAuth, 'connect'>>;
   /** Session tabs (#66). Requests reach it only from the extension's own pages (see the background message listener). */
   sessionTabs?: SessionTabService;
   /** Capacity view (items 62, 63, 69): read-only. */
@@ -56,6 +57,18 @@ function scopeOf(raw: unknown): SessionTabScope {
   const sessionId = id(r.sessionId);
   if (r.kind === 'session' && projectId && sessionId) return { kind: 'session', projectId, sessionId };
   throw new AgentError('INVALID_ACTION', 'Unknown session tab scope.');
+}
+
+/** Exact mode owner actions, checked before use (extension pages only, but still validated). */
+function exactActionOf(raw: unknown): ExactOwnerAction {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const id = (v: unknown) => (typeof v === 'string' && ID.test(v) ? v : undefined);
+  if (r.kind === 'skip' || r.kind === 'accept_submitted' || r.kind === 'confirm_sent' || r.kind === 'confirm_not_sent') return { kind: r.kind };
+  const researcherId = id(r.researcherId);
+  if (r.kind === 'assign' && researcherId) return { kind: 'assign', researcherId };
+  const fileId = id(r.fileId);
+  if (r.kind === 'pick' && fileId) return { kind: 'pick', fileId };
+  throw new AgentError('INVALID_ACTION', 'Unknown exact-mode action.');
 }
 
 /** The UI never receives the plan's URLs. */
@@ -132,6 +145,8 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
       return e.verifyNow(req.id);
     case 'loopAttest':
       return e.attestPublication(req.assignmentId, req.url);
+    case 'loopExactResolve':
+      return e.exactResolve(req.assignmentId, exactActionOf(req.action));
     case 'loopOpenSession':
       await e.openSession(req.id, req.session);
       return true as const;
@@ -189,7 +204,12 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
       return driveStatus(d);
     case 'loopDriveConnect':
       // Interactive: opens Google's consent screen for read-only Drive access.
-      await d.google.getToken(req.content ? [SCOPES.driveMetadata, SCOPES.driveReadonly] : [SCOPES.driveMetadata], true);
+      // An explicit Connect: the only sign-in allowed after Disconnect (owner decision 2026-12-20). Without
+      // `connect` (test fakes) the plain interactive request is used, which is refused while disconnected.
+      {
+        const scopes = req.content ? [SCOPES.driveMetadata, SCOPES.driveReadonly] : [SCOPES.driveMetadata];
+        await (d.google.connect ? d.google.connect(scopes) : d.google.getToken(scopes, true));
+      }
       return driveStatus(d);
   }
 }

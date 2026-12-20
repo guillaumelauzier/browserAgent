@@ -352,11 +352,26 @@ Steps 3–5 are rehearsed against the fake worksheet in [`crm-live-test-fixture.
    - **Expected:** "Disconnected. Google confirmed that the access was revoked." If you see "… Google did not confirm the revocation …", record it and continue: step 3 is the check.
 2. **CRM** tab.
    - **Expected:** the Google line reads "Google is not connected." with **Set up Google**.
-   - **Import from sheet** fails with a message asking you to connect Google again, and nothing is read.
+   - **Import from sheet** fails with "Disconnected: press Connect to use Google again.", and nothing is read.
 3. Open [myaccount.google.com/permissions](https://myaccount.google.com/permissions) (*Third-party apps & services*).
    - **Expected:** your OAuth client's app is no longer listed, or lists no access.
 
 - **Record:** the revoke text and "app removed from Google Account: yes/no". This also covers G5–G7 of #5.
+
+### S22. Optional: a second Google account (account isolation, #5)
+
+Only if you have a **second test account** that is a test user on the consent screen and has **no access** to the test spreadsheet. Run it before S21, or connect the first account again first. The fixture results this checks live are in [CRM-SETUP.md](CRM-SETUP.md#account-isolation-verified-behaviour-fixture-tests-not-live); the account chooser and Google's answers to a token of another account can only be seen live.
+
+1. **Settings → Google account → Connect Google (step by step)** → **Connect**, and pick the **second** account in Google's chooser.
+   - **Expected:** the chooser appears although you are connected; **Connected as** shows the second account.
+2. **CRM** tab.
+   - **Expected:** "CRM sync is paused: the connected Google account is not the one this CRM is set up for." **Import from sheet**, **Preview** and **Resume** are refused with that message, and the test spreadsheet's version history shows no new edit.
+3. Connect again and pick the **first** account. **Import from sheet**.
+   - **Expected:** the import works again; nothing was discarded.
+4. **Disconnect check** (owner decision 2026-12-20). **Settings → Google account → Connect Google (step by step)** → **Disconnect**. Wait a minute, then on the **CRM** tab press **Import from sheet**, and on the **Data** tab press **Preview** on the test sheet. Then quit Chrome completely (⌘Q), open it again, and repeat both.
+   - **Expected:** each is refused with "Disconnected: press Connect to use Google again."; **Connected as** stays empty (no silent sign-in, also after the restart); the test spreadsheet's version history shows no new edit. Then **Connect** and pick the first account: the import works again.
+
+- **Record:** "chooser shown while connected: yes/no", "CRM paused on second account: yes/no", "no edit while paused: yes/no", "works again on first account: yes/no", "no sign-in after Disconnect, before and after the Chrome restart: yes/no". Never record either address.
 
 ### Not attempted in this run: Pause mid-sync
 

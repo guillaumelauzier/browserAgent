@@ -28,7 +28,11 @@ export interface RawOcrPage {
 export const OCR_CHANNEL = 'bia-ocr';
 export const OFFSCREEN_OCR_PATH = 'offscreen/ocr.html';
 
-export type OcrRequestMessage = { channel: typeof OCR_CHANNEL; cmd: 'recognize'; id: string; image: string } | { channel: typeof OCR_CHANNEL; cmd: 'cancel' };
+/**
+ * `upscale` (#136): enlarge the image by this factor before reading it
+ * (`ocrUpscaleFactor`); boxes come back in the original image's pixels.
+ */
+export type OcrRequestMessage = { channel: typeof OCR_CHANNEL; cmd: 'recognize'; id: string; image: string; upscale?: number } | { channel: typeof OCR_CHANNEL; cmd: 'cancel' };
 export type OcrResponseMessage = { ok: true; raw: RawOcrPage } | { ok: false; error: string };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);

@@ -19,13 +19,15 @@ import { deriveOps } from './opsView';
 import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, observeInspection, observePublication, resetBlocked } from './capabilities';
 import { detectQuota, quietSince } from '../orchestration/adapters/common';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
+import { ExactLoop, resolved as exactResolved, submittedMatches, type ExactOwnerAction } from './exactLoop';
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
 import type { LoopRepository } from './LoopRepository';
 import { StepLeases, acquireOrTakeOver, claimRecordedLease, findOrphanedDispatch, instanceHolder, isEngineHolder, mutateSchedulerState, newDurabilityStats, refreshInPlace, transientStepError, withSchedulerLock, type DurabilityStats } from './durability';
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage } from '../orchestration/assignmentProtocol';
 import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
-import { blockerHold, duplicateHold, type DeliveryHold } from '../orchestration/deliveryHolds';
+import { hubAccountCheck, hubRegisterProblems, hubVerifyDelivery, withScopeHolds, withdrawReceipt, type HubDeliveryResult, type LoopVerificationHook } from './hubGate';
+import { blockerHold, duplicateHold, scopeHold, type DeliveryHold } from '../orchestration/deliveryHolds';
 import { afterVerified, misplacedPointer, readDeliveryPointer, replyDriveLinks } from './deliveryFlow';
 import { conversationKeyOf, legacyRegistryProjectId, snapshotRoster, type RegistryProject } from '../orchestration/registry';
 import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, activeCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, recordQuotaCooldown, workItemId, type SchedulerState } from '../orchestration/scheduler';
@@ -45,7 +47,6 @@ import {
   schedulerConfigOf,
   type LoopOrchestrationDeps,
 } from './orchestrationLink';
-import type { VerifyResult } from './DriveVerifier';
 import { COORDINATOR_IN_FLIGHT, neverTyped, rolloverCarry, rolloverTrigger, rolloverView, ROLLOVER_STATE_LABEL, type RolloverView } from './rolloverFlow';
 import { RolloverError, TERMINAL_ROLLOVER, type RolloverIntent, type RolloverState } from '../orchestration/rollover';
 import {
@@ -81,6 +82,10 @@ import {
   type SessionCheckResult,
   type TurnKind,
   type TurnState,
+  isExactMode,
+  LOOP_PROTOCOL_MODES,
+  EXACT_DISPATCH_MODES,
+  MAX_EXACT_MASTER_PROMPT,
 } from './types';
 
 const log = createLogger('research-loop');
@@ -148,6 +153,19 @@ export interface LoopEngineDeps {
    */
   orchestration?: LoopOrchestrationDeps;
   /**
+   * Project-scoped verification (#201, see ./hubGate.ts), for linked loops
+   * only. It can only add holds to the delivery and register gates; without
+   * it the loop behaves as before.
+   */
+  verification?: LoopVerificationHook;
+  /**
+   * Exact mode (./exactLoop.ts): per-researcher submission folders from the
+   * project's verification profile (Session 03, `projectScope.ts`), by
+   * researcher ID. Absent or empty: deliveries are attributed in the
+   * project's research root by time window.
+   */
+  exactScope?: (p: LoopProject) => Promise<Readonly<Record<string, string>> | undefined>;
+  /**
    * Project admission (audit item 62, see ./projectAdmission.ts): at most
    * `maxActiveProjects` running loops take research steps at once; the others
    * wait in a persisted queue. Absent: every running loop steps.
@@ -162,6 +180,9 @@ const RESTART_MESSAGE = 'The extension stopped while sending this message, and t
 const TERMINAL: LoopProject['status'][] = ['completed', 'stopped', 'failed'];
 const TAB_WARNING = 'Configuration saved, but some session tabs could not be opened. Check permissions, sign-in and conversation mappings.';
 const IN_FLIGHT: TurnState[] = ['submitting', 'submitted', 'uncertain'];
+/** Exact mode: a rollover pastes only the owner's saved master prompt, verbatim; without one the loop pauses (owner decision 2026-12-19). */
+export const EXACT_ROLLOVER_TEXT =
+  'Exact mode: a coordinator rollover pastes your saved master prompt, exactly as you wrote it, into the new ChatGPT conversation, and nothing else. No master prompt is saved for this loop, so the rollover did not start and the loop waits. Save your master prompt in the loop\'s settings (it is stored only on this computer), then start the rollover again.';
 
 /** Rollover refusals (#31) reach the owner as ordinary refusals. */
 async function rolloverCall<T>(f: () => Promise<T>): Promise<T> {
@@ -256,6 +277,10 @@ export class ResearchLoopEngine {
       if (p.status === 'running') throw new AgentError('INVALID_STATE', 'Pause the loop before changing its configuration.');
       if (p.status === 'completed') throw new AgentError('INVALID_STATE', 'This research is complete.');
       const next = buildConfig(p.config, input);
+      // A wave never changes protocol halfway (exact mode).
+      if ((next.protocol ?? 'structured') !== (p.config.protocol ?? 'structured') && (await this.unresolved(p)).length) {
+        throw new AgentError('INVALID_STATE', 'Finish or stop the open round before changing the coordinator protocol.');
+      }
       // An unlinked loop's rollover (#31) owns the coordinator conversation until it ends.
       if (!p.orchestration && localRolloverHolds(p) && !sameConversation(p.config.coordinatorUrl, next.coordinatorUrl)) {
         throw new AgentError('INVALID_STATE', 'A coordinator rollover is in progress: finish or cancel it before changing the coordinator conversation.');
@@ -306,7 +331,10 @@ export class ResearchLoopEngine {
     const rp = link && (await this.d.orchestration?.registry.get(link.registryProjectId).catch(() => undefined));
     if (rp) ops.coordinatorGeneration = rp.coordinator.active.generation;
     else if (!link) ops.coordinatorGeneration = detail.project.coordinatorGeneration ?? 1;
+    // EXACT MODE HOOK: the roster the owner can assign a held prompt to (labels and IDs only).
+    const exactRoster = isExactMode(detail.project.config) ? (await this.exactLoop().roster(detail.project).catch(() => [])).map((r) => ({ id: r.id, label: r.label, provider: r.provider, usable: r.usable })) : undefined;
     return {
+      ...(exactRoster && { exactRoster }),
       ...detail,
       nextAction: nextAction(detail),
       ops,
@@ -331,6 +359,8 @@ export class ResearchLoopEngine {
       if (p.phase === 'initializing' && p.pendingTurnId) throw new AgentError('INVALID_STATE', 'The setup message is already being handled.');
       if (p.currentRoundId && (await this.unresolved(p)).length) throw new AgentError('INVALID_STATE', 'Finish or stop the current round before initialising again.');
       await this.assertIsolated(p.id, p.config);
+      // EXACT MODE HOOK: no setup message is ever typed; initialising only checks the sessions, then the loop starts.
+      if (isExactMode(p.config)) return this.exactInitialize(p);
       const turn = await this.newTurn(p, 'coordinator', 'init', (m) => initPrompt(p.config, m), {});
       p.pendingTurnId = turn.id;
       // The setup message describes the v1 format: the next "Next" briefs the coordinator on v2 again (#35).
@@ -381,6 +411,11 @@ export class ResearchLoopEngine {
     return this.locked(id, async () => {
       const p = await this.project(id);
       if (TERMINAL.includes(p.status)) throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
+      // EXACT MODE HOOK: there is no setup message, so "Start" on a new exact project checks the sessions and starts.
+      if (!p.initializedAt && isExactMode(p.config)) {
+        await this.assertIsolated(p.id, p.config);
+        return this.exactInitialize(p);
+      }
       if (!p.initializedAt) throw new AgentError('INVALID_STATE', 'Initialise the project first.');
       await this.assertIsolated(p.id, p.config);
       p.status = 'running';
@@ -487,7 +522,12 @@ export class ResearchLoopEngine {
       const p = await this.project(id);
       const turn = await this.coordinatorTurn(p);
       if (!turn) throw new AgentError('INVALID_STATE', 'The coordinator has nothing to retry.');
-      if (turn.state === 'replied') {
+      const exactRound = turn.roundId ? await this.d.repo.getRound(turn.roundId) : undefined;
+      if (turn.state === 'replied' && exactRound?.exact) {
+        // EXACT MODE HOOK: no correction is typed; the coordinator's latest finished reply is read again.
+        if (!turn.error) throw new AgentError('INVALID_STATE', 'The coordinator has nothing to retry.');
+        await this.exactLoop().rereadLatest(p, exactRound);
+      } else if (turn.state === 'replied') {
         if (!turn.error) throw new AgentError('INVALID_STATE', 'The coordinator has nothing to retry.');
         p.corrections = 0;
         await this.askCorrection(p, turn, turn.error);
@@ -585,6 +625,8 @@ export class ResearchLoopEngine {
 
   /** The same message again, on purpose, as a new turn with a fresh marker so it can be told apart. */
   private async resend(p: LoopProject, prev: ChatTurn): Promise<ChatTurn> {
+    // EXACT MODE HOOK: an `adopt` turn typed nothing, so there is nothing to send again.
+    if (prev.kind === 'adopt') throw new AgentError('INVALID_STATE', 'Nothing was typed to the coordinator for this wave; use "Ask coordinator again" to read its latest reply again.');
     const turn = await this.newTurn(p, prev.session, prev.kind, (m) => (prev.marker && m ? prev.text.split(prev.marker).join(m) : prev.text), {
       ...(prev.roundId && { roundId: prev.roundId }),
       ...(prev.assignmentId && { assignmentId: prev.assignmentId }),
@@ -628,6 +670,8 @@ export class ResearchLoopEngine {
   requestPublication(assignmentId: string): Promise<LoopProject> {
     return this.lockedAssignment(assignmentId, async (p, a) => {
       if (a.artifact) throw new AgentError('INVALID_STATE', 'This document is already verified.');
+      // EXACT MODE HOOK: the extension types nothing of its own into a researcher conversation.
+      if (a.exact || isExactMode(p.config)) throw new AgentError('INVALID_STATE', 'Exact mode types only the coordinator\'s prompts: ask the researcher yourself in its conversation, then use "Check Drive".');
       const last = await this.d.repo.getTurn(a.turnIds.at(-1)!);
       if (!last || last.state !== 'replied') throw new AgentError('INVALID_STATE', `Wait for ${SESSION_LABEL[a.agent]} to finish before asking it to publish.`);
       // Bounded remediation (#41): a few short follow-ups for the same assignment, then only the owner acts.
@@ -693,6 +737,15 @@ export class ResearchLoopEngine {
   attestPublication(assignmentId: string, url: string): Promise<LoopProject> {
     return this.lockedAssignment(assignmentId, async (p, a) => {
       if (a.artifact) throw new AgentError('INVALID_STATE', 'This document is already verified.');
+      // EXACT MODE HOOK: the owner's pick only attributes; the document is still checked in Drive.
+      if (a.exact) {
+        const fileId = parseDriveFileId(url);
+        if (!fileId) throw new AgentError('INVALID_ACTION', 'Paste the Google Docs or Drive link of the document.');
+        await this.exactLoop().resolve(p, a, { kind: 'pick', fileId });
+        if (p.status === 'awaiting_user') p.status = 'running';
+        await this.save(p);
+        return this.step(p);
+      }
       // The register gate (#38) counts only receipts the extension verified itself.
       if (a.v2) throw new AgentError('INVALID_STATE', 'Researcher-pool assignments need a receipt verified in Drive by the extension. Make the document readable to the connected Google account, then use "Check Drive".');
       const last = await this.d.repo.getTurn(a.turnIds.at(-1)!);
@@ -1133,6 +1186,8 @@ export class ResearchLoopEngine {
         return;
       }
     }
+    // EXACT MODE HOOK: the first wave reads the coordinator's latest reply; later ones type exactly "Next".
+    if (isExactMode(p.config)) return this.exactLoop().newRound(p);
     const detail = (await this.d.repo.detail(p.id))!;
     const round: LoopRound = { id: this.newId(), projectId: p.id, seq: detail.rounds.length + 1, state: 'requesting', turnIds: [], warnings: [], startedAt: this.now() };
     const text = p.orchestration ? await this.prepareWave(p, round) : await this.prepareLegacyNext(p, round);
@@ -1154,6 +1209,8 @@ export class ResearchLoopEngine {
   private async stepCoordinator(p: LoopProject): Promise<void> {
     const round = p.currentRoundId ? await this.d.repo.getRound(p.currentRoundId) : undefined;
     if (!round) return this.block(p, 'The current round is missing.');
+    // EXACT MODE HOOK: prompts are extracted verbatim; an unusable reply pauses for the owner (no correction).
+    if (round.exact) return this.exactLoop().stepCoordinator(p, round);
     const turn = await this.d.repo.getTurn(round.turnIds.at(-1)!);
     if (!turn) return this.block(p, 'The coordinator message is missing.');
     // The barrier, checked again at the last moment: "Next" never goes out while documents are unverified.
@@ -1290,6 +1347,8 @@ export class ResearchLoopEngine {
   }
 
   private async askCorrection(p: LoopProject, after: ChatTurn, error: string, init = after.kind === 'init' || (after.kind === 'correction' && !after.roundId)): Promise<void> {
+    // EXACT MODE HOOK (safety net): no correction is ever typed to the coordinator in exact mode.
+    if (isExactMode(p.config)) return this.block(p, `The coordinator's reply could not be used: ${error} Nothing was typed.`);
     p.corrections += 1;
     const r = !init && after.roundId ? await this.d.repo.getRound(after.roundId) : undefined;
     // A v2 round (linked, or unlinked since #35) is corrected in v2 with the same nonce; a v1 round stays v1.
@@ -1326,6 +1385,8 @@ export class ResearchLoopEngine {
   private async stepResearch(p: LoopProject): Promise<void> {
     const round = p.currentRoundId ? await this.d.repo.getRound(p.currentRoundId) : undefined;
     if (!round) return;
+    // EXACT MODE HOOK: strictly sequential dispatch, independent monitoring and Drive attribution.
+    if (round.exact) return this.exactLoop().stepResearch(p, round);
     const detail = (await this.d.repo.detail(p.id))!;
     const mine = detail.assignments.filter((a) => a.roundId === round.id);
     if (p.orchestration && round.wave) await this.stepWave(p, mine, detail);
@@ -1457,6 +1518,8 @@ export class ResearchLoopEngine {
 
   /** Checks Drive for assignments whose research is done and whose document is not verified yet. */
   private async verifyPending(p: LoopProject, force: boolean): Promise<void> {
+    // EXACT MODE HOOK: exact assignments are attributed by read-only Drive search (./exactDelivery.ts).
+    if (isExactMode(p.config)) return this.exactLoop().verify(p, force);
     const detail = (await this.d.repo.detail(p.id))!;
     // One file proves one assignment in one project (#43): other projects' documents never count here.
     const others = await Promise.all((await this.d.repo.listProjects()).filter((o) => o.id !== p.id).map((o) => this.d.repo.detail(o.id, 0)));
@@ -1466,14 +1529,34 @@ export class ResearchLoopEngine {
       if (!force && a.verification.nextAt && a.verification.nextAt > this.now()) continue;
       const turn = detail.turns.find((t) => t.id === a.turnIds[0]);
       const notBefore = a.submittedAt ?? turn?.submittedAt ?? a.createdAt;
-      const res: VerifyResult & { receipt?: PoolReceipt } = a.v2 ? await this.checkReceipt(p, a, detail, notBefore, claimed) : await this.d.verifier.verify({ assignment: a, ...(a.report && { report: a.report }), notBefore, settings: p.config.verification, claimed });
+      const res: HubDeliveryResult = a.v2 ? await this.checkReceipt(p, a, detail, notBefore, claimed) : await this.d.verifier.verify({ assignment: a, ...(a.report && { report: a.report }), notBefore, settings: p.config.verification, claimed });
+      if (res.status === 'busy') {
+        // Nothing was checked (the hub's queue is full): a transient wait like a failed read ('retry'), never "not found".
+        // The publication timeout does not run on it: the time spent waiting is added back to the check's start.
+        const waitedFrom = a.verification.lastAt ?? this.now();
+        if (a.verification.startedAt !== undefined) a.verification.startedAt += Math.max(0, this.now() - waitedFrom);
+        a.verification.lastAt = this.now();
+        a.verification.lastMessage = res.message;
+        a.verification.nextAt = this.now() + this.t.verifyMaxIntervalMs;
+        await this.d.repo.putAssignment(a);
+        continue;
+      }
       a.verification.attempts += 1;
       a.verification.lastAt = this.now();
       const who = `${SESSION_LABEL[a.agent]} (${a.researchId})`;
       // M03: duplicates, package parts and misplaced files hold the assignment for the owner.
       const prevHold = a.deliveryHold;
       delete a.deliveryHold;
-      const hold = await this.deliveryHoldFor(a, res, detail, notBefore, claimed, a.v2 ? `${a.v2.agentId} (${a.v2.assignmentId})` : who);
+      let hold: Awaited<ReturnType<typeof this.deliveryHoldFor>>;
+      try {
+        hold = await this.deliveryHoldFor(a, res, detail, notBefore, claimed, a.v2 ? `${a.v2.agentId} (${a.v2.assignmentId})` : who);
+      } catch (e) {
+        // A failed M03 check (package parts, pointer) never leaves the hub's receipt behind as evidence.
+        await this.dropReceipt(p, a, res.status === 'verified' ? res.receipt : undefined);
+        throw e;
+      }
+      // Linked loops: a receipt the hub recorded but the loop does not accept (held, retried, not verified) leaves the ledger and the assignment.
+      if (hold || res.status !== 'verified') await this.dropReceipt(p, a, res.status === 'verified' ? res.receipt : undefined);
       if (hold === 'retry') {
         a.verification.nextAt = this.now() + this.t.verifyMaxIntervalMs;
         await this.d.repo.putAssignment(a);
@@ -1535,7 +1618,9 @@ export class ResearchLoopEngine {
    * success); a rejected pointer to a file outside the authorized folder is a
    * reconciliation hold (never accepted in place, never moved).
    */
-  private async deliveryHoldFor(a: LoopAssignment, res: VerifyResult & { receipt?: PoolReceipt }, detail: LoopProjectDetail, notBefore: number, claimed: string[], who: string): Promise<DeliveryHold | 'retry' | undefined> {
+  private async deliveryHoldFor(a: LoopAssignment, res: Exclude<HubDeliveryResult, { status: 'busy' }>, detail: LoopProjectDetail, notBefore: number, claimed: string[], who: string): Promise<DeliveryHold | 'retry' | undefined> {
+    // Project-scoped verification (linked loops): its own reason, never a duplicate-deliverable hold.
+    if (res.scopeHold && res.status === 'ambiguous') return scopeHold(who, res.scopeHold, res.message, this.now());
     if (res.status === 'verified' && a.v2 && res.receipt && this.d.orchestration) {
       const turn = detail.turns.find((t) => t.id === a.turnIds.at(-1));
       const r = await afterVerified(this.orch().drive, {
@@ -1562,6 +1647,21 @@ export class ResearchLoopEngine {
     }
     if (res.status === 'rejected') return misplacedPointer(a.v2 ? this.orch().drive : this.recheckPort(), a, who, this.now());
     return undefined;
+  }
+
+  /**
+   * Linked loops: withdraws from the hub's ledger the receipt it recorded for
+   * a delivery the loop did not accept, and any receipt still stored on the
+   * assignment (which would otherwise be re-seeded after a restart). Local
+   * only, idempotent; no Google request. Unlinked loops have no ledger.
+   */
+  private async dropReceipt(p: LoopProject, a: LoopAssignment, recorded: PoolReceipt | undefined): Promise<void> {
+    const hook = p.orchestration ? this.d.verification : undefined;
+    await withdrawReceipt(hook, recorded);
+    if (a.v2?.receipt) {
+      await withdrawReceipt(hook, a.v2.receipt);
+      delete a.v2.receipt;
+    }
   }
 
   private async holdDelivery(p: LoopProject, a: LoopAssignment, hold: DeliveryHold): Promise<void> {
@@ -1848,6 +1948,8 @@ export class ResearchLoopEngine {
         if (cut) return this.now() - turn.poll.since < this.t.cutOffWaitMs ? undefined : this.blockTurn(p, turn, cut, 'other');
         // The ChatGPT adapter's view of the page, kept to read the reply as a wave (#32).
         if (turn.session === 'coordinator') turn.replyPage = noteReplyPage(ins, turn.url, base, turn.poll.since, this.now(), this.t.replyQuietMs);
+        // EXACT MODE HOOK: the reply's code blocks as the page holds them (exact text) for prompt extraction.
+        if (turn.session === 'coordinator' && ins.codeBlocks?.length) turn.replyBlocks = ins.codeBlocks;
         // Model/mode labels are evidence; a drift from the first-seen label warns and never blocks (Milestone 03).
         const labels = observeLabels((p.labelBaselines ??= {}), turn.researcherId ?? turn.session, ins, this.now());
         if (labels.labels) turn.pageLabels = labels.labels;
@@ -2071,6 +2173,72 @@ export class ResearchLoopEngine {
     return turn;
   }
 
+  /* ---------------------------- exact mode (./exactLoop.ts) ---------------------------- */
+
+  private exactHost?: ExactLoop;
+
+  /** The exact-mode steps, with the engine's own private steps lent to them. */
+  private exactLoop(): ExactLoop {
+    return (this.exactHost ??= new ExactLoop({
+      repo: this.d.repo,
+      chat: this.d.chat,
+      now: () => this.now(),
+      newId: () => this.newId(),
+      replyQuietMs: this.t.replyQuietMs,
+      verifyIntervalMs: this.t.verifyIntervalMs,
+      verifyMaxIntervalMs: this.t.verifyMaxIntervalMs,
+      newTurn: (p, session, kind, text, o) => this.newTurn(p, session, kind, text, o),
+      stepTurn: (p, turn) => this.stepTurn(p, turn),
+      syncAssignment: (turn, a) => this.syncAssignment(turn, a),
+      coordinatorProblem: (p, turn) => this.coordinatorProblem(p, turn),
+      afterRound: (p) => this.afterRound(p),
+      event: (p, level, message, extra) => this.event(p, level, message, extra),
+      block: (p, reason) => this.block(p, reason),
+      save: (p) => this.save(p),
+      notify: (p, message) => this.d.notify?.(p, message),
+      pool: async (p) => (p.orchestration ? this.pool(p) : undefined),
+      drive: (p) => (p.orchestration ? (this.d.orchestration?.drive ?? this.recheckPort()) : this.recheckPort()),
+      sheets: (p) => (p.orchestration ? this.d.orchestration?.sheets : (this.d.sheets ?? this.d.orchestration?.sheets)),
+      submissionFolders: async (p) => this.d.exactScope?.(p),
+      claimed: async (p) => {
+        const all = await Promise.all((await this.d.repo.listProjects()).map((o) => this.d.repo.detail(o.id, o.id === p.id ? undefined : 0)));
+        return new Set(claimedFiles(all.filter((x): x is LoopProjectDetail => !!x)));
+      },
+      coordinatorHold: async (p) => {
+        if (p.orchestration ? await this.d.orchestration?.rollover?.isFrozen(p.orchestration.registryProjectId) : localRolloverHolds(p)) return `"${NEXT_MESSAGE}" was not sent: a coordinator rollover is in progress.`;
+        return undefined;
+      },
+    }));
+  }
+
+  /** Exact mode: nothing is typed to set up; the sessions are checked and the loop starts. */
+  private async exactInitialize(p: LoopProject): Promise<LoopProject> {
+    p.initializedAt ??= this.now();
+    p.corrections = 0;
+    delete p.proposed;
+    delete p.pendingTurnId;
+    if (p.orchestration) p.orchestration.roundAfterCheck = true;
+    await this.event(p, 'info', 'Exact mode: no setup message is sent to the coordinator. Checking the sessions, then reading the coordinator\'s latest reply.', { session: 'coordinator' });
+    return this.beginSessionCheck(p);
+  }
+
+  /**
+   * Exact mode: the owner settles one held assignment (assign a researcher,
+   * skip it, confirm the submitted message, or pick its Drive document).
+   * Only that assignment changes; the rest of the wave proceeds.
+   */
+  exactResolve(assignmentId: string, action: ExactOwnerAction): Promise<LoopProject> {
+    return this.lockedAssignment(assignmentId, async (p, a) => {
+      await this.exactLoop().resolve(p, a, action);
+      if (p.status === 'awaiting_user') {
+        p.status = 'running';
+        delete p.blockedReason;
+      }
+      await this.save(p);
+      return this.step(p);
+    });
+  }
+
   /* ---------------------------- coordinator rollover (#31) ---------------------------- */
 
   /** The loop's current or last coordinator rollover, for the side panel; null when there is none. */
@@ -2091,6 +2259,12 @@ export class ResearchLoopEngine {
       const p = await this.project(id);
       if (!p.orchestration) throw new AgentError('INVALID_STATE', 'Coordinator rollover is for loops linked to a researcher pool.');
       if (TERMINAL.includes(p.status)) throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
+      // EXACT MODE HOOK: the handoff is the owner's saved master prompt, verbatim; without one the loop pauses and says why.
+      const exact = isExactMode(p.config);
+      if (exact && !p.config.exactMasterPrompt?.trim()) {
+        if (p.status === 'running') await this.block(p, EXACT_ROLLOVER_TEXT);
+        throw new AgentError('INVALID_STATE', EXACT_ROLLOVER_TEXT);
+      }
       const r = this.rollover();
       const rp = await this.pool(p);
       const detail = (await this.d.repo.detail(p.id))!;
@@ -2099,9 +2273,10 @@ export class ResearchLoopEngine {
         throw new AgentError('INVALID_STATE', 'A message to the coordinator is still outstanding. Wait for its reply, or resolve it, before starting a rollover.');
       }
       const carry = rolloverCarry(detail.rounds, detail.assignments);
-      const version = await masterPromptVersion(this.orch(), rp.id, this.now());
+      // EXACT MODE HOOK: no prompt-library version is pinned; the owner's own master prompt is pasted as it is.
+      const version = exact ? undefined : await masterPromptVersion(this.orch(), rp.id, this.now());
       const trigger = rolloverTrigger(coord.at(-1));
-      const i = await rolloverCall(() => r.begin(rp.id, trigger, { ...carry, ...promptPin(version) }));
+      const i = await rolloverCall(() => r.begin(rp.id, trigger, { ...carry, ...(version && promptPin(version)) }));
       p.orchestration.rollover = { intentId: i.id };
       await this.save(p);
       await this.event(
@@ -2137,6 +2312,14 @@ export class ResearchLoopEngine {
       if (cap.kind !== 'captured') throw new AgentError('INVALID_STATE', 'The tab does not show an existing ChatGPT conversation. Open it, then capture it again.');
       await rolloverCall(() => r.captureConversation(i.id, cap.url));
       const rp = await this.pool(p);
+      // EXACT MODE HOOK: the owner's saved master prompt, verbatim (no recovery summary, marker or nonce).
+      if (isExactMode(p.config)) {
+        const master = p.config.exactMasterPrompt;
+        if (!master?.trim()) throw new AgentError('INVALID_STATE', EXACT_ROLLOVER_TEXT);
+        const ready = await rolloverCall(() => r.prepareHandoff(i.id, master, { verbatim: true }));
+        await this.event(p, 'info', `New coordinator conversation captured. Your saved master prompt (${master.length} characters, exactly as written) is ready; send it when you are ready.`, { session: 'coordinator' });
+        return rolloverView(ready);
+      }
       const version = await pinnedPromptVersion(this.orch(), rp.id, i.promptVersionId, this.now());
       const prompt = briefing(version, rp, snapshotRoster(rp, 'rollover', this.now()), []);
       const ready = await rolloverCall(() => r.prepareHandoff(i.id, prompt));
@@ -2159,7 +2342,10 @@ export class ResearchLoopEngine {
       const ins = await this.d.chat.inspect(tabId, 'chatgpt');
       if (!sameConversation(ins.url, url)) throw new AgentError('INVALID_STATE', 'The tab does not show the captured conversation, so nothing was sent.');
       let out: RolloverIntent;
-      if (ins.markers.includes(i.marker)) {
+      // EXACT MODE HOOK: a verbatim master prompt carries no marker; the page's newest user message (after the write-ahead counts) shows it.
+      const verbatim = !!i.handoff?.verbatim;
+      const shown = (x: ChatInspection) => (verbatim ? !!run.baseline && x.userCount > run.baseline.userCount && submittedMatches(x.lastUserText, i.handoff!.text) : x.markers.includes(i.marker));
+      if (shown(ins)) {
         out = await rolloverCall(() => r.recordSubmit(i.id, 'sent'));
         run.baseline = { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
         delete run.poll;
@@ -2183,7 +2369,8 @@ export class ResearchLoopEngine {
       }
       try {
         const sent = await this.d.chat.submit(tabId, 'chatgpt', text);
-        const seen = sent.sent === 'verified' || ((await this.d.chat.inspect(tabId, 'chatgpt').catch(() => undefined))?.markers.includes(i.marker) ?? false);
+        const again = sent.sent === 'verified' ? undefined : await this.d.chat.inspect(tabId, 'chatgpt').catch(() => undefined);
+        const seen = sent.sent === 'verified' || (!!again && shown(again));
         out = await rolloverCall(() => r.recordSubmit(i.id, seen ? 'sent' : 'unclear'));
       } catch (e) {
         const err = toActionError(e);
@@ -2259,7 +2446,14 @@ export class ResearchLoopEngine {
         return;
       }
       if (i.state === 'submit_uncertain') {
-        i = await rolloverCall(() => r.reconcileSubmit(i!.id, ins.markers));
+        // EXACT MODE HOOK: a verbatim master prompt is reconciled by the page's newest user message, never re-sent blindly.
+        const base = run.baseline;
+        const verbatimSeen = !i.handoff?.verbatim ? undefined : base && ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text) ? 'shown' : base && ins.userCount <= base.userCount ? 'absent' : 'unclear';
+        i = await rolloverCall(() => (verbatimSeen ? r.reconcileVerbatim(i!.id, verbatimSeen) : r.reconcileSubmit(i!.id, ins.markers)));
+        if (i.state === 'submit_uncertain') {
+          if (owner) throw new AgentError('INVALID_STATE', 'The new conversation shows another message, not your master prompt: check it there, or roll back. Nothing is sent again automatically.');
+          return;
+        }
         if (i.state === 'handoff_submitted') {
           run.baseline = { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
           await this.event(p, 'info', 'The handoff is in the new conversation. Waiting for its confirmation.', { session: 'coordinator' });
@@ -2271,7 +2465,8 @@ export class ResearchLoopEngine {
         if (ins.assistantCount > base.assistantCount && text.trim() && !ins.generating) {
           const hash = fnv(text);
           if (run.poll?.hash === hash && this.now() - run.poll.since >= this.t.replyQuietMs) {
-            i = await rolloverCall(() => r.verify(i!.id, text));
+            // EXACT MODE HOOK: the new coordinator's finished reply to the verbatim master prompt confirms it (no coordinator_ready object is asked for).
+            i = await rolloverCall(() => (i!.handoff?.verbatim ? r.acceptVerbatim(i!.id) : r.verify(i!.id, text)));
             delete run.poll;
             if (i.state === 'handoff_submitted') {
               // A reply that is not the confirmation: the next reply is checked, up to the limit.
@@ -2312,7 +2507,9 @@ export class ResearchLoopEngine {
     if (p.capabilities?.coordinator) delete p.capabilities.coordinator;
     p.orchestration!.briefedGeneration = i.oldGeneration + 1;
     let moved = 0;
-    for (const t of (await this.d.repo.detail(p.id))!.turns) {
+    // EXACT MODE HOOK: nothing queued for the old coordinator is typed to the new one; the open wave reads the new coordinator's reply.
+    if (isExactMode(p.config)) await this.exactLoop().afterRollover(p);
+    else for (const t of (await this.d.repo.detail(p.id))!.turns) {
       if (t.session !== 'coordinator' || !neverTyped(t) || sameConversation(t.url, i.newUrl!)) continue;
       t.url = i.newUrl!;
       sealIntent(t);
@@ -2477,6 +2674,10 @@ export class ResearchLoopEngine {
     }
     // Drive before dispatch (#37): a document that already existed never counts as delivered.
     if (!wave.baseline) {
+      // Linked loops: the project's account binding is checked first, so nothing is read under another account.
+      const held = await this.accountHold(p, rp.id);
+      if (held === 'busy') return; // the hub's queue is full: the reply is read again on the next step
+      if (held) return this.block(p, `Google Drive: ${held} Nothing was dispatched.`);
       const b = await baselineFolder(o.drive, [rp.drive.folderId!], this.now());
       if (!b.ok) return this.block(p, `Google Drive: ${b.message} Nothing was dispatched.`);
       wave.baseline = b.baseline;
@@ -2739,23 +2940,30 @@ export class ResearchLoopEngine {
   }
 
   /** The receipt check for one pool assignment, in the verifier's result shape. */
-  private async checkReceipt(p: LoopProject, a: LoopAssignment, detail: LoopProjectDetail, dispatchedAt: number, claimed: string[]): Promise<VerifyResult & { receipt?: PoolReceipt }> {
+  private async checkReceipt(p: LoopProject, a: LoopAssignment, detail: LoopProjectDetail, dispatchedAt: number, claimed: string[]): Promise<HubDeliveryResult> {
     const rp = await this.pool(p);
     const baseline = detail.rounds.find((r) => r.id === a.roundId)?.wave?.baseline;
     if (!baseline || !rp.drive.folderId) return { status: 'error', message: 'The wave has no Drive baseline; nothing can be verified.', auth: false };
     const v2 = a.v2!;
-    const check = await verifyDelivery(this.orch().drive, {
-      projectId: rp.id,
+    const base = {
       waveId: v2.waveId,
       assignment: { assignmentId: v2.assignmentId, agentId: v2.agentId, expectedFile: a.expectedFile, driveFolderId: a.driveFolderId, evidenceIds: v2.evidenceIds },
       ...(v2.report && { report: v2.report }),
       dispatchedAt,
       baseline,
-      authorizedFolderIds: [rp.drive.folderId],
       minChars: p.config.verification.minChars,
+      now: this.now,
+    };
+    // Linked loops: the hub runs Session 02's check itself, with the same claimed files and minChars, then adds its scope holds.
+    // It is the only Drive read path for the delivery (no second direct call); it records a verified, in-scope receipt.
+    const hook = p.orchestration ? this.d.verification : undefined;
+    if (hook) return hubVerifyDelivery(hook, rp.id, { ...base, claimedFileIds: claimed });
+    const check = await verifyDelivery(this.orch().drive, {
+      ...base,
+      projectId: rp.id,
+      authorizedFolderIds: [rp.drive.folderId],
       // Files already proving other assignments, here or in another loop (#43), never count again.
       receipts: claimed.map((fileId) => ({ fileId, assignmentId: '' })),
-      now: this.now,
     });
     return asVerifyResult(check);
   }
@@ -2794,6 +3002,19 @@ export class ResearchLoopEngine {
     await this.runGate(p, round);
   }
 
+  /**
+   * Linked loops: the hub's account check for the registry project, with no
+   * Google request. A message when the project must not be read now (bound to
+   * another or an unknown account, or its scope cannot be loaded), `'busy'`
+   * while the hub's queue is full, undefined when reads may go ahead.
+   */
+  private async accountHold(p: LoopProject, registryProjectId: string): Promise<string | 'busy' | undefined> {
+    const hook = p.orchestration ? this.d.verification : undefined;
+    if (!hook) return undefined;
+    const c = await hubAccountCheck(hook, registryProjectId);
+    return c.status === 'ok' ? undefined : c.status === 'busy' ? 'busy' : c.message;
+  }
+
   /** The master register gate (#38), read-only. Open: the round is complete. Closed: "Next" waits for the owner. */
   private async runGate(p: LoopProject, round: LoopRound): Promise<void> {
     const o = this.orch();
@@ -2801,6 +3022,10 @@ export class ResearchLoopEngine {
     const wave = round.wave!;
     const detail = (await this.d.repo.detail(p.id))!;
     const mine = detail.assignments.filter((a) => a.roundId === round.id && a.v2);
+    // Linked loops: the account binding before any read (the direct gate reads Sheets and Drive, the hub's gate Sheets).
+    const held = await this.accountHold(p, rp.id);
+    if (held === 'busy') return; // the hub's queue is full: the gate runs again on the next step
+    if (held) return this.block(p, `The master register was not checked for wave ${wave.waveId}: ${held} "${NEXT_MESSAGE}" stays blocked; resume once the bound account is connected.`);
     // The unified wave gate (#8): roster, frozen assignments, binding, staleness, folder and duplicates (file and text) across waves and projects.
     const others = await Promise.all((await this.d.repo.listProjects()).filter((x) => x.id !== p.id).map((x) => this.d.repo.detail(x.id, 0)));
     const waveCheck = evaluateWaveDeliveries({
@@ -2824,7 +3049,9 @@ export class ResearchLoopEngine {
       sheets: o.sheets,
       drivePort: o.drive,
     });
-    const g: GateResult = waveCheck.ok ? register : { open: false, problems: [...waveCheck.gaps.map((x) => ({ kind: 'unverified_receipt' as const, message: x.message, ...(x.assignmentId && { assignmentId: x.assignmentId }) })), ...register.problems], snapshot: register.snapshot };
+    const hook = this.d.verification;
+    const scoped = hook ? await hubRegisterProblems(hook, rp.id, { waveId: wave.waveId!, receipts: mine.filter((a) => a.v2!.receipt).map((a) => a.v2!.receipt!), requiredAssignmentIds: mine.filter((a) => a.v2!.required).map((a) => a.v2!.assignmentId), ...(p.orchestration!.registerSnapshot && { previousSnapshot: p.orchestration!.registerSnapshot }), requireContentVerification: true }) : [];
+    const g: GateResult = withScopeHolds(waveCheck.ok ? register : { open: false, problems: [...waveCheck.gaps.map((x) => ({ kind: 'unverified_receipt' as const, message: x.message, ...(x.assignmentId && { assignmentId: x.assignmentId }) })), ...register.problems], snapshot: register.snapshot }, scoped);
     wave.gate = { open: g.open, at: this.now(), problems: g.problems.map((x) => x.message) };
     if (!g.open) {
       await this.d.repo.putRound(round);
@@ -2862,7 +3089,7 @@ export class ResearchLoopEngine {
   /** Assignments that hold "Next" back (an optional pool researcher's definitive failure does not). */
   private async blocking(p: LoopProject): Promise<LoopAssignment[]> {
     const detail = await this.d.repo.detail(p.id);
-    return (detail?.assignments ?? []).filter((a) => !resolvedForBarrier(a));
+    return (detail?.assignments ?? []).filter((a) => !resolvedForBarrier(a) && !(a.exact && exactResolved(a)));
   }
 
   /**
@@ -3153,6 +3380,23 @@ export function buildConfig(base: LoopConfig | undefined, input: LoopConfigInput
     if ((clean.requireContent || clean.requireContentMarker) && config.verification.mode !== 'content') throw invalid('Delivery gate: content requirements need the "content" verification mode.');
     config.deliveryGate = clean;
   }
+  // Exact mode (./exactLoop.ts): kept from the base unless the input sets it.
+  const protocol = input.protocol ?? base?.protocol;
+  if (protocol !== undefined) {
+    if (!(LOOP_PROTOCOL_MODES as readonly string[]).includes(protocol)) throw invalid('Unknown coordinator protocol.');
+    config.protocol = protocol;
+  }
+  const mode = input.dispatchMode ?? base?.dispatchMode;
+  if (mode !== undefined) {
+    if (!(EXACT_DISPATCH_MODES as readonly string[]).includes(mode)) throw invalid(`Unknown dispatch mode: use ${EXACT_DISPATCH_MODES.map((m) => `"${m}"`).join(', ')}.`);
+    config.dispatchMode = mode;
+  }
+  // The owner's exact-mode master prompt (rollover): kept verbatim, local only; null or empty removes it.
+  const master = input.exactMasterPrompt === undefined ? base?.exactMasterPrompt : input.exactMasterPrompt;
+  if (typeof master === 'string' && master.trim()) {
+    if (master.length > MAX_EXACT_MASTER_PROMPT) throw invalid(`The master prompt is longer than ${MAX_EXACT_MASTER_PROMPT} characters.`);
+    config.exactMasterPrompt = master;
+  } else if (master !== undefined && master !== null && typeof master !== 'string') throw invalid('The master prompt must be text.');
   return config;
 }
 

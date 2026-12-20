@@ -75,7 +75,13 @@ export interface RolloverIntent {
   waves: { lastWaveId?: string; lastWave: number; usedWaveIds: string[] };
   nonce: string;
   marker: string;
-  handoff?: { text: string; fingerprint: string };
+  /**
+   * `verbatim` (exact mode): the text is the owner's saved master prompt, as
+   * it is, with no recovery handoff, marker or nonce. It is recognised on the
+   * page by the newest user message, and confirmed by a finished reply
+   * instead of a coordinator_ready object.
+   */
+  handoff?: { text: string; fingerprint: string; verbatim?: boolean };
   verifyAttempts: number;
   error?: string;
   /** Automatic replacement after one owner approval (#31, owner decision 2026-12-19); absent for a manual rollover. */
@@ -349,14 +355,47 @@ export class RolloverManager {
     return this.save(i, 'conversation_captured');
   }
 
-  /** Fixes the exact text to send: the rendered master prompt plus the recovery handoff. */
-  async prepareHandoff(id: string, renderedMasterPrompt: string): Promise<RolloverIntent> {
+  /**
+   * Fixes the exact text to send: the rendered master prompt plus the recovery
+   * handoff, or (`verbatim`, exact mode) the owner's master prompt exactly as
+   * given, nothing added, trimmed or rewritten.
+   */
+  async prepareHandoff(id: string, renderedMasterPrompt: string, o: { verbatim?: boolean } = {}): Promise<RolloverIntent> {
     const i = await this.load(id);
     this.expect(i, 'conversation_captured');
-    const text = composeHandoff(renderedMasterPrompt, i);
+    if (o.verbatim && !renderedMasterPrompt.trim()) throw new RolloverError('No master prompt is saved for this project.');
+    const text = o.verbatim ? renderedMasterPrompt : composeHandoff(renderedMasterPrompt, i);
     if (text.length > MAX_HANDOFF_CHARS) throw new RolloverError(`The handoff is longer than ${MAX_HANDOFF_CHARS} characters.`);
-    i.handoff = { text, fingerprint: promptFingerprint(text) };
+    i.handoff = { text, fingerprint: promptFingerprint(text), ...(o.verbatim && { verbatim: true }) };
     return this.save(i, 'handoff_prepared');
+  }
+
+  /**
+   * Exact mode: reconciles an unclear send of a verbatim handoff by what the
+   * page shows (it carries no marker). `shown`: the newest user message is the
+   * master prompt; `absent`: no new user message since the write-ahead (safe to
+   * send again on the owner's request); `unclear`: something else is there, so
+   * it stays uncertain for the owner.
+   */
+  async reconcileVerbatim(id: string, seen: 'shown' | 'absent' | 'unclear'): Promise<RolloverIntent> {
+    const i = await this.load(id);
+    this.expect(i, 'submit_uncertain');
+    if (!i.handoff?.verbatim) throw new RolloverError('This handoff is reconciled by its marker.');
+    if (seen === 'shown') return this.save(i, 'handoff_submitted', 'master prompt found on the page');
+    if (seen === 'absent') return this.save(i, 'handoff_prepared', 'no new message on the page: safe to send');
+    return i; // unchanged: the owner checks the conversation (or rolls back)
+  }
+
+  /**
+   * Exact mode: the new coordinator answered the verbatim master prompt with
+   * a finished reply. The extension authored nothing it could echo, so the
+   * finished reply (checked by the caller) is the confirmation.
+   */
+  async acceptVerbatim(id: string): Promise<RolloverIntent> {
+    const i = await this.load(id);
+    this.expect(i, 'handoff_submitted');
+    if (!i.handoff?.verbatim) throw new RolloverError('This handoff needs a coordinator_ready confirmation.');
+    return this.save(i, 'verified', 'finished reply to the master prompt');
   }
 
   /** The text to type, refused if it changed since it was prepared. */

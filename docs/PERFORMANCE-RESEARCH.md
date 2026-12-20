@@ -300,6 +300,7 @@ Quota numbers: the usage-limit pages `[G3]` `[G4]` were **not retrieved** (host 
 - Drive 403 rate-limit retry and production read ports: PR #199 (#5 items 21, 33).
 - Incremental Drive verification with the changes feed and the local index: the changes-feed hint (`src/research/verification/changeHints.ts`, [research verification](RESEARCH-VERIFICATION.md#drive-changes-feed-hint)), fakes only, not wired. The per-run folder cache: planned Google-perf PR.
 - Quota-aware batched Sheets reads for the register gate and CRM: planned Google-perf PR (not yet opened).
+- Google perf PR-2 (#174, #5): request scheduler with 6 Drive / 4 Sheets requests in flight and verification-before-CRM priority, shared lane cooldown on 429 and 403 rate-limit reasons (Retry-After, else full jitter, capped at 30 s), no retry of writes, the per-run parent-folder memo (`VerificationRun`), `values:batchGet` (`SheetsClient.batchGetValues`) and 1,000-file pages for research listings. Fixture-tested with a fake fetch; not live-certified.
 - Live confirmation: the owner-run [live Sheets test](LIVE-SHEETS-TEST.md) on a dedicated synthetic spreadsheet.
 
 ### 6.6 Open questions for the live Google runbook

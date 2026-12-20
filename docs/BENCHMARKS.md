@@ -148,6 +148,19 @@ Token fetches (`getToken`) equal the request count in every scenario above. On t
 
 **After #213** (register gate filter, merged): scenario (b) with library folders is 61 requests (Sheets values 1, Drive meta 60, 501 value rows), the same as with no library folders. Its ceiling in `tests/perf/budgets/google-integrations.json` is lowered from 161 to 61. Synthetic, Linux container, fake fetch; not live.
 
+**Google perf PR-2 (request scheduler, shared rate-limit cooldown, per-run folder memo, discovery page size).** Synthetic, Linux container, fake fetch; not live. Before is `main` @ `e665826` (same bench; the new rows did not exist there, so their before is the same scenario without the change, measured in the same run):
+
+| Scenario | Requests before → after | By kind after | Why |
+|---|---|---|---|
+| (a) verify 20, reported file id, one verification run (new, `.runMemo`) | 100 → 62 | Drive meta 42, export 20 | parent folders read once per run; each verified file still read twice (meta) and once (content) |
+| (a) verify 20, reported file id, concurrent | 62 → **64** (ceiling raised) | meta 44, export 20 | at most 6 Drive requests in flight (owner decision), so fewer identical folder reads overlap; with a limit of 1,000 the same code measures 62 |
+| (a) verify 20, concurrent, one verification run (new) | 62 → 62 | meta 42, export 20 | the run memo is single-flight per id, so the cap costs nothing |
+| (b) register gate, 500 rows, one verification run (new) | 61 → 23 | Sheets values 1, Drive meta 22 | 20 receipt files read fresh, 2 folders once |
+| (d) all 48 delivered, one `Promise.all` | 144 → 144 | unchanged | most requests in flight at once: 48 → **6** (`maxInFlight`, gated); modelled wall ≈ 0.77 s → ≈ 4.4 s, the price of the cap |
+| (f) baseline listing of a folder holding 900 files (new) | 9 → 1 | Drive list 1 | research listings ask for 1,000 files per page (`DRIVE_DISCOVERY_PAGE_SIZE`); the `.pageSize100` row keeps the old page size for comparison |
+
+Every other scenario is unchanged. The plain `a.verify.20.reportedId` and `b.registerGate.500rows` rows still show the port without a run (today's wiring); the per-run memo takes effect once the verification hub (#228) creates one `VerificationRun` per pass. The memo keeps folders only, so the verified file is never served from it. `maxInFlight` is a gated count; no time is gated.
+
 **Drive changes feed as a hint (scenario d2, new).** The same 3 projects × 16 researchers, with `planChangeCheck` (`src/research/verification/changeHints.ts`) choosing what to verify and a full listing every 5th check (owner decision). An idle hint check is 3 requests (one `changes.list` page per project) instead of 48 listings. The first check is 51 (3 start tokens + 48 listings); a hint check with one delivery is 6; the 6th check (full) with one delivery is 53. An idle 5-check cycle is 63 requests instead of 240. Projects are checked in sequence in this scenario, so the in-flight GET sharing does not lower the count. Budgets added for every (d2) row. Synthetic, Linux container, fake fetch; not live. Details: [research verification, Drive changes feed](RESEARCH-VERIFICATION.md#drive-changes-feed-hint).
 
 | Storage scenario (e), Node, relative only | p50 | p95 | Notes |
@@ -163,7 +176,7 @@ Storage p95 values vary between runs on a shared container. Compare them only be
 
 ### Budgets and the CI gate
 
-[`tests/perf/budgets/google-integrations.json`](../tests/perf/budgets/google-integrations.json) holds an inclusive ceiling for each Google scenario. The ceilings cover total `requests`, requests per kind (`byKind.*`), rows read (`gridRowsRead`, `valueRowsRead`) and token-storage reads (`tokenReads`). They equal the latest measured counts above, so the gate passes on `main` and fails on any regression.
+[`tests/perf/budgets/google-integrations.json`](../tests/perf/budgets/google-integrations.json) holds an inclusive ceiling for each Google scenario. The ceilings cover total `requests`, requests per kind (`byKind.*`), rows read (`gridRowsRead`, `valueRowsRead`), token-storage reads (`tokenReads`) and the most Drive requests in flight at once (`maxInFlight`, Google perf PR-2). They equal the latest measured counts above, so the gate passes on `main` and fails on any regression.
 
 The owner decided that CI blocks on request counts and rows read only. The `checks` job in `.github/workflows/ci.yml` runs `npm run bench:google`. That step fails only when:
 - a count goes over its ceiling;
@@ -176,6 +189,10 @@ How to lower a budget:
 - A PR that reduces a count must lower that ceiling in the same PR. The bench prints `budget slack <scenario> <metric>: <actual> < ceiling <n>` for each count that is now below its ceiling.
 - The PR body must show before and after counts: `BENCH_OUT=before.json npm run bench:google` on the base, `BENCH_OUT=after.json npm run bench:google` on the branch, then `npm run perf:compare -- before.json after.json`. Both files are labelled `synthetic, …`. `perf:compare` refuses to compare them with a live file.
 - Raising a ceiling needs a stated reason in the PR, for example a new verification read that the owner asked for. Never raise a ceiling to make a regression pass.
+
+### Inference and routing benches in CI
+
+The `checks` job also runs `npm run bench:inference` and `npm run bench:routing` after `bench:google` (owner decision, 2026-12-20). Before this, they ran only locally, and three times two PRs that were each green broke them on `main` once both had merged. Both use a mock model and modelled latency, with no network (`BENCH_LIVE` unset; the live mode refuses to run on CI). They assert model-call counts, prompt and reasoning tokens, prefix-reuse share, resends and modelled latency, all deterministic for a given tree; no wall-clock time is asserted. On a container they take about 3.5 s and 1.4 s. A PR that changes one of these numbers on purpose updates the assertion and states why, as for the Google budgets.
 - A count may only go down when verification stays independent. The file being verified is always read fresh, a "missing" verdict needs a real listing, and CRM readback still covers every written row.
 
 ## Form interactions (bench:forms)

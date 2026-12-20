@@ -4,6 +4,7 @@ import { LIMITS } from '../../shared/constants';
 import { accessibleName, collapse, contentText, getRole, isContentEditable } from './accessibility';
 import { iconHint } from './iconHint';
 import { pageKey } from '../../shared/util/pageKey';
+import { detectChallenge } from './challenge';
 
 /**
  * What a ref named when it was handed out (#144): enough to recognise the
@@ -418,6 +419,8 @@ export class DOMInspector {
       if (inViewport(box, win)) sensitive.push({ kind, box });
     }
     const se = this.doc.scrollingElement ?? this.doc.documentElement;
+    // Human-verification challenge (#157): reported with every snapshot, so the agent sees it before any decision.
+    const challenge = detectChallenge(this.doc);
     return {
       url: this.doc.location?.href ?? '',
       title: this.doc.title,
@@ -436,6 +439,7 @@ export class DOMInspector {
       frames,
       headings,
       sensitive,
+      ...(challenge && { challenge }),
     };
   }
 }

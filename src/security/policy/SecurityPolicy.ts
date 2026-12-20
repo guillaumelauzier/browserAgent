@@ -1,10 +1,12 @@
 import type { BrowserAction } from '../../shared/types/actions';
+import { isChallengeFrameUrl } from '../../shared/util/challengeHosts';
 import type { ResolvedElement } from '../../shared/types/results';
 import type { DomainPolicySettings, ExecutionMode } from '../../shared/types/settings';
 import type { Initiator } from '../../shared/types/messages';
 import { domainMatches, hostnameOf, isRestrictedUrl } from '../../shared/util/url';
 import type { DomainProfile, DomainProfileMode, RiskAssessment, RiskLevel } from './types';
 import { scrubSecrets } from '../credentials';
+import { navigationScopeReason, type NavigationScope } from './navigationScope';
 import { classifyIcon, confusableSkeleton, matchSensitiveEmoji, matchSensitiveLabel, normalizeLabel } from './sensitiveVocabulary';
 
 /**
@@ -49,6 +51,12 @@ export interface PolicyContext {
    * frame; the strictest match applies. They only add restrictions.
    */
   domainProfiles?: readonly DomainProfile[];
+  /**
+   * The sites an agent task may open without approval (#46 audit PI-1). When set, an agent
+   * navigation outside it, or with an exfiltration-shaped address, is sensitive. Unset
+   * (user actions, callers that track no task): the rule does not apply.
+   */
+  navigationScope?: NavigationScope;
 }
 
 export interface PolicyDecision extends RiskAssessment {
@@ -177,11 +185,16 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
     const verdict = checkDomain(ctx.frameUrl, ctx.domainPolicy);
     if (!verdict.allowed) raise('blocked', `Embedded frame: ${verdict.reason}`);
     if (isManualOnlyDomain(ctx.frameUrl)) raise('blocked', 'The embedded frame is from a manual-only site: the agent may not read or interact with it. Please review it yourself.');
+    if (isChallengeFrameUrl(ctx.frameUrl)) raise('blocked', 'The embedded frame is a human-verification challenge: BrowserAgent never interacts with one. The owner completes it.');
   }
 
   if (action.type === 'navigate' || action.type === 'openTab') {
     const refusal = manualOnlyNavigationRefusal(ctx.url);
     if (refusal) raise('blocked', refusal);
+    if (ctx.initiator === 'agent' && ctx.navigationScope) {
+      const why = navigationScopeReason(ctx.url, ctx.navigationScope);
+      if (why) raise('sensitive', why);
+    }
   } else if (isManualOnlyDomain(ctx.url) && (PAGE_READ.has(action.type) || 'target' in action || action.type === 'pressKey' || action.type === 'clickAt')) {
     raise('blocked', 'This site is manual-only: the agent does not read or interact with it. Please review it yourself.');
   }
@@ -218,10 +231,19 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
       break;
     }
     case 'check':
+    case 'select': {
       // #239: setting a state clicks the control. An in-form <button> without a type (a toggle written as a plain
       // button) is a submit button, so the "check" submits its form: the same implicit submit a click would be.
-      if (t && submitsForm(t)) raise('sensitive', 'Control submits a form.');
+      if (action.type === 'check' && t && submitsForm(t)) raise('sensitive', 'Control submits a form.');
+      // #46 audit PI-2: a checkbox or option can be as consequential as a button ("Delete my data",
+      // "Enable auto-pay", "Make profile public"). Labels only: an unlabeled box is not assumed risky.
+      const desc = [t ? describeTarget(t) : '', action.type === 'select' ? action.value : ''].filter(Boolean).join(' ');
+      const en = desc ? englishSensitiveWord(desc) : undefined;
+      const word = en ? undefined : desc ? (matchSensitiveLabel(desc) ?? matchSensitiveEmoji(desc)) : undefined;
+      if (en) raise('sensitive', `Control label suggests a consequential action ("${en}").`);
+      else if (word) raise('sensitive', `Control label suggests a consequential action ("${word.word}", ${word.category}).`);
       break;
+    }
     case 'type':
       if (action.pressEnter) raise('sensitive', 'Pressing Enter may submit a form.');
       break;
@@ -280,6 +302,7 @@ export function framePolicy(policy: DomainPolicySettings): (url: string) => { al
     const v = checkDomain(url, policy);
     if (!v.allowed) return v;
     if (isManualOnlyDomain(url)) return { allowed: false, reason: 'Manual-only site: the agent does not read it.' };
+    if (isChallengeFrameUrl(url)) return { allowed: false, reason: 'Human-verification challenge: the agent never reads or acts in it.' };
     return { allowed: true };
   };
 }

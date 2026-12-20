@@ -41,7 +41,7 @@ Profiles are kept in a separate local record: one `chrome.storage.local` key, `v
 5. **Receipts.** A receipt of project A is never rechecked, admitted or recorded by project B. This holds even when it is relabelled, because its authorized folder is still A's.
 6. **Duplicates.**
    - Within a project, Session 02 reports duplicates: the project's receipts are passed to `verifyDelivery`, and the register gate checks evidence IDs.
-   - Across projects, the same Drive file, evidence ID or normalised text found in two projects is reported to both, by `crossProjectDuplicates()`.
+   - Across projects, the same Drive file, evidence ID or normalised text found in two projects is found by `crossProjectDuplicates()`: the later delivery is held for the owner (a linked research loop withdraws its receipt), and the earlier one stands.
    - `waveContext().otherClaimedFiles` feeds `evaluateWaveDeliveries`, so a file that proves another project is a `duplicate_file` gap.
 7. **Concurrency.**
    - Requests run one at a time within a project and in parallel across projects. Each project's queue holds at most 64 waiting requests; more are refused as `busy`.
