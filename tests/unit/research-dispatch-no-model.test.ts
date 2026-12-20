@@ -33,13 +33,6 @@ const ENTRIES = [
 ];
 
 const FORBIDDEN = [/^src\/agent\/providers\//, /^src\/agent\/llm\.ts$/, /^src\/agent\/orchestrator\//, /^src\/research\/adapters\/ApiAdapter\.ts$/];
-/**
- * Files under a forbidden folder that are not model clients. Google integration
- * call metrics (#216) live in src/agent/providers but only count Drive, Sheets
- * and OAuth calls; the walker still follows their imports, so a model client
- * reached through them is still reported.
- */
-const NOT_MODEL_CLIENTS = new Set(['src/agent/providers/integrationCallMetrics.ts']);
 
 /** Value imports, re-exports and dynamic imports; `import type` / `export type` are erased at build time. */
 const IMPORT = /(?:^|[\s;])(?:import|export)\s+(?!type\s)(?:[^'";]*?\sfrom\s+)?['"]([^'"]+)['"]|import\(\s*['"]([^'"]+)['"]\s*\)/g;
@@ -74,7 +67,7 @@ describe('dispatch and monitoring load no model client (static, runtime imports)
   it('no research-loop, scheduler, lease, adapter or chat-page module can reach a model provider', () => {
     const graph = closure(ENTRIES);
     expect(graph.size).toBeGreaterThan(ENTRIES.length);
-    const bad = [...graph.keys()].filter((f) => !NOT_MODEL_CLIENTS.has(f) && FORBIDDEN.some((re) => re.test(f)));
+    const bad = [...graph.keys()].filter((f) => FORBIDDEN.some((re) => re.test(f)));
     const path = (f: string) => {
       const out = [f];
       while (graph.get(out[0]!)) out.unshift(graph.get(out[0]!)!);
