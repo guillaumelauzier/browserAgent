@@ -41,7 +41,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 | PERF-09 | Code completes verified steps (no `step_done` call) | **Session 03** (PERF-09 agent) | — | M | non-acting decisions (5 → ≤ 1, complex workflow) |
 | PERF-10 | One call for interpret + plan; no planner for single-step tasks | Session 03 (#223, merged) | PERF-11 | M | calls before the first action (2 → ≤ 1) |
 | PERF-11 | Task complexity classifier (rules, optional 0.6b) | unclaimed | — | M | rule agreement on the labelled set (≥ 95 %) |
-| PERF-12 | Compile a verified row into a deterministic plan; replay with re-validation | unclaimed | PERF-09 | L | model calls per table row (5 → 0) |
+| PERF-12 | Compile a verified row into a deterministic plan; replay with re-validation | **Session 01** (owner-authorized; handed over from Session 03) | PERF-09 | L | model calls per table row (5 → 0) |
 | PERF-13 | Native routes for simple act forms | unclaimed | PERF-11 | M | calls for the "click / type / open" forms (→ 0) |
 | PERF-14 | Provider-aware M6 concurrency (local origin cap) | unclaimed | — | S | peak concurrent on a local origin (3 → `OLLAMA_NUM_PARALLEL`) |
 | PERF-15 | Performance profiles (Fast / Balanced / Advanced) in settings and UI | unclaimed | — | M | — (enabler) |
@@ -230,6 +230,11 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** model calls per row (5 → 0).
 - **Security:** no stored approvals. Policy is read at dispatch. The owner opts in per job.
 - **Size:** L.
+- **Result, part 1** (synthetic fixtures, Linux container; not live):
+  - **Design change:** the compiled plan is a workflow definition (format 2) and replay is `WorkflowRunner`, extended rather than a second engine (the `replay()` sketched in spec §12 is not built). Compilation is `src/workflows/compile.ts`; typed checks are `src/workflows/checks.ts`. See [WORKFLOWS.md](WORKFLOWS.md#typed-step-checks-format-2-perf-12).
+  - **Implemented:** compiling a fully verified task into a parameterized draft with typed postconditions; preconditions and postconditions read from the page at replay; a failed postcondition after a non-idempotent action is an uncertain step for the owner.
+  - **Tests:** `tests/integration/workflow-compile-replay.test.ts` (Live Test 05 and a form task compiled and replayed on a re-rendering page with 0 model calls; parameters; a changed page; an ambiguous target; a rejected approval; a tab on another site; a timeout; preconditions; refusals) and `tests/unit/workflow-checks.test.ts`.
+  - **Not yet:** table-job opt-in (`TableJobRunner`) and its `bench:inference` row, restart recovery driven by postconditions, the benchmark. Those are the next PRs.
 
 ### PERF-13 — Native routes for simple act forms
 - **Goal:** rule-parsed `navigate`, `click_named`, `type_named`, `scroll` and `find_text` routes with name targets ([spec §4](PERFORMANCE-ARCHITECTURE.md#4-deterministic-routing-to-native-browser-apis)).

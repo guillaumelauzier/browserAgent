@@ -9,7 +9,7 @@
 import type { BrowserAction } from '../shared/types/actions';
 import { AgentError } from '../shared/types/results';
 import { domainMatches, isRestrictedUrl, normalizeNavigableUrl } from '../shared/util/url';
-import type { WorkflowDefinition, WorkflowParameter } from './types';
+import type { StepCheck, WorkflowDefinition, WorkflowParameter } from './types';
 
 export const RUN_LIMITS = {
   /** Items one forEach may iterate over. */
@@ -109,6 +109,17 @@ export function renderAction(action: BrowserAction, vars: Record<string, unknown
     out.url = u;
   }
   return out;
+}
+
+/** Copies of typed step checks (PERF-12) with every string field rendered; `kind` is never templated. */
+export function renderChecks(checks: readonly StepCheck[], vars: Record<string, unknown>): StepCheck[] {
+  const walk = (v: unknown, key?: string): unknown => {
+    if (typeof v === 'string') return key === 'kind' ? v : renderText(v, vars);
+    if (Array.isArray(v)) return v.map((x) => walk(x));
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, k)]));
+    return v;
+  };
+  return checks.map((c) => walk(c) as StepCheck);
 }
 
 /** Whether a URL's host is within the workflow's allowedDomains (always true when none are set). */
