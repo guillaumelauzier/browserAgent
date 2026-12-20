@@ -673,6 +673,8 @@ export interface AgentContext {
   /** Most recent history entries for this task, oldest first. */
   history: string[];
   page?: Pick<PageSnapshot, 'url' | 'title' | 'elements' | 'headings' | 'truncated' | 'frames'>;
+  /** The page's document (PageSnapshot.documentId and generation): a PERF-08 delta is only sent within one document (#174). */
+  document?: { id: string; generation?: number };
   /** Elements listed per decision, ranked by relevance to the step (PERF-07, #174); default 100 (Balanced). PERF-15's `maxElementsPerDecision` sets it. */
   maxElements?: number;
   pageError?: string;

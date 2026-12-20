@@ -122,7 +122,8 @@ const never = (): Wire => {
   throw new Error('the model must not be called');
 };
 
-const step = (user: string) => /CURRENT STEP \([^)]*\): \[([^\]]*)\]/.exec(user)?.[1] ?? '';
+// The last CURRENT STEP: a PERF-08 follow-up continues a conversation whose first message named an earlier step.
+const step = (user: string) => [...user.matchAll(/CURRENT STEP \([^)]*\): \[([^\]]*)\]/g)].at(-1)?.[1] ?? '';
 const onPage = (user: string, path: string) => user.includes(`URL: ${ORIGIN}${path}\n`);
 
 function formModel(c: CallView): Wire {
@@ -399,6 +400,81 @@ describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
     expect(identical).toBe(true);
     // PERF-03: Balanced (default) sends every call of the job, template included, without reasoning (baseline 14 of 14).
     expect(summarizeCalls(e.model.calls).reasoningCalls).toBe(0);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* PERF-08: snapshot delta on a large page                             */
+/* ------------------------------------------------------------------ */
+
+/** A contact form under 80 synthetic footer links (a realistic page size), then a thank-you page. */
+function largeFormSite() {
+  const links = Array.from({ length: 80 }, (_, i) => element({ ref: `e${i + 10}`, role: 'link', tag: 'a', name: `Synthetic footer link ${i + 1}`, href: `${ORIGIN}/l/${i + 1}` }));
+  const form = page('/contact', 'Synthetic Contact Form', {
+    elements: [
+      element({ ref: 'e1', role: 'textbox', tag: 'input', type: 'text', name: 'Name', editable: true }),
+      element({ ref: 'e2', role: 'textbox', tag: 'input', type: 'email', name: 'Email', editable: true }),
+      element({ ref: 'e3', role: 'button', tag: 'button', type: 'submit', name: 'Submit' }),
+      ...links,
+    ],
+  });
+  const thanks = page('/thanks', 'Synthetic Thanks', { text: 'Thank you. Your synthetic message was received.' });
+  return syntheticSite({ [form.url]: form, [thanks.url]: thanks }, form.url, { onSubmit: { [form.url]: thanks.url } });
+}
+
+/** Two steps on one page (same tools), so the second step starts on an unchanged page. Reads the whole conversation, as a model does. */
+function largeFormModel(c: CallView): Wire {
+  if (c.purpose === 'interpret') return { name: 'submit_task', args: { goal: 'Fill in the synthetic contact form and submit it', inputs: { name: 'Synthetic Person', email: 'synthetic.person@example.test' }, constraints: [], success_criteria: ['The thank-you page is shown'] } };
+  if (c.purpose === 'plan')
+    return { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Type the name into Name' }, { id: 's2', kind: 'subgoal', description: 'Type the email into Email, then click Submit', idempotent: false }] } };
+  if (c.purpose === 'summary' || c.purpose === 'answer') return 'Filled in the synthetic form and submitted it.';
+  const named = (label: string) => new RegExp(`"${label}"[^\\n]*value=`).test(c.user);
+  if (onPage(c.user.slice(c.user.lastIndexOf('URL: ')), '/thanks')) return { name: 'step_done', args: { evidence: 'The thank-you page is shown.' } };
+  if (step(c.user) === 's1') return named('Name') ? { name: 'step_done', args: { evidence: 'Name is filled in.' } } : { name: 'type_text', args: { ref: 'e1', text: 'Synthetic Person' } };
+  return named('Email') ? { name: 'click', args: { ref: 'e3' } } : { name: 'type_text', args: { ref: 'e2', text: 'synthetic.person@example.test' } };
+}
+
+describe.skipIf(!!LIVE)(`snapshot delta, PERF-08 (${LABEL})`, () => {
+  it('large form page, 8,192-token context: unchanged page and deltas instead of resending the listing', async () => {
+    const instruction = 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.';
+    const off = await runTask({ instruction, site: largeFormSite(), decide: largeFormModel, runtimeContext: 8_192, snapshotDelta: false });
+    const on = await runTask({ instruction, site: largeFormSite(), decide: largeFormModel, runtimeContext: 8_192 });
+    const uncached = (r: ReturnType<typeof summarizeCalls>) => Math.round(r.promptTokens * (1 - r.prefixReuseShare));
+    const decisionMessages = (r: typeof on) => r.calls.filter((c) => c.purpose === 'decide').map((c) => (c.canonical.match(/<\|user\|>/g) ?? []).length);
+    const warmOff = uncached(summarizeCalls(off.calls));
+    const warmOn = uncached(summarizeCalls(on.calls));
+    const rowOff = report('large form page, 8,192 context (PERF-08 off: stateless)', off, { warmUncachedTokens: warmOff });
+    const rowOn = report('large form page, 8,192 context (PERF-08 snapshot delta)', on, { warmUncachedTokens: warmOn, userMessagesPerDecision: decisionMessages(on) });
+    for (const r of [off, on]) {
+      expect(r.task.status).toBe('completed');
+      expect(r.actions.filter((a) => a.ok && a.type !== 'snapshot').map((a) => a.type)).toEqual(['type', 'type', 'click']);
+    }
+    // Same decisions either way; only what is sent changes.
+    expect(on.calls.map((c) => c.answer)).toEqual(off.calls.map((c) => c.answer));
+    // Stateless: the second step starts on the unchanged page and resends it (1). PERF-08: never.
+    expect(rowOff.redundant.unchangedPageResends).toBe(1);
+    expect(rowOn.redundant.unchangedPageResends).toBe(0);
+    // Follow-ups on the form document (1, 2, 3, 4 user messages), the full view again on the thank-you page.
+    expect(decisionMessages(on)).toEqual([1, 2, 3, 4, 1]);
+    // Page tokens newly sent per task: measured 7 147 stateless, 1 994 with deltas.
+    expect(rowOff.pageTokensSent).toBeGreaterThanOrEqual(6_000);
+    expect(rowOn.pageTokensSent).toBeLessThanOrEqual(2_200);
+    // Tokens a warm prefix cache must still evaluate: measured 11 742 stateless, 6 654 with deltas.
+    expect(warmOn).toBeLessThanOrEqual(7_200);
+    expect(warmOn).toBeLessThan(warmOff * 0.65);
+    // The conversation fits the context it was sized for (answer room and a 10 % margin).
+    expect(rowOn.maxPromptTokens).toBeLessThanOrEqual(8_192 - 1_024 - 820);
+    extra.snapshotDelta = { stateless: { pageTokensSent: rowOff.pageTokensSent, warmUncachedTokens: warmOff, resends: rowOff.redundant.unchangedPageResends }, delta: { pageTokensSent: rowOn.pageTokensSent, warmUncachedTokens: warmOn, resends: rowOn.redundant.unchangedPageResends } };
+  });
+
+  it('small pages and a 4,096-token context: stateless, exactly as before (no follow-up pays off or fits)', async () => {
+    const instruction = 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.';
+    const small = await runTask({ instruction, site: formSite(), decide: formModel });
+    const smallOff = await runTask({ instruction, site: formSite(), decide: formModel, snapshotDelta: false });
+    expect(small.calls.map((c) => c.canonical)).toEqual(smallOff.calls.map((c) => c.canonical));
+    const large = await runTask({ instruction, site: largeFormSite(), decide: largeFormModel });
+    const largeOff = await runTask({ instruction, site: largeFormSite(), decide: largeFormModel, snapshotDelta: false });
+    expect(large.calls.map((c) => c.canonical)).toEqual(largeOff.calls.map((c) => c.canonical));
   });
 });
 

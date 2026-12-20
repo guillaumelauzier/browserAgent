@@ -407,6 +407,8 @@ export function rankElements(els: readonly ResolvedElement[], step: string, opts
 
 **Measured by:** page tokens per decision, unchanged-page resends (target 0), max prompt tokens on the 5 000-element page (target ≤ 4 096 for Balanced), and the compression ratio.
 
+**As implemented (PERF-08).** Decisions are stateless calls, so `unchanged` and a delta are sent as a follow-up message in the previous decision's conversation (`ActionSelector`), only while a one-slot prompt cache still holds it and the follow-up saves ≥ 25 % and ≥ 128 tokens: same decision kind, same tool set, same document and address, no screenshot, no other model request in between, at most 8 follow-ups, within the runtime context. Otherwise the stateless message, unchanged. The diff (`domDelta.ts`, `diffView`) is over the rendered PERF-07 listing; the result and its limits are in the [backlog](PERFORMANCE-BACKLOG.md#perf-08--snapshot-delta).
+
 ## 9. Prompt prefix caching
 
 **Current state.**
