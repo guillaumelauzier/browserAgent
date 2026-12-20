@@ -218,6 +218,8 @@ export interface DecisionRecord {
 
 const purposeOfRequest = (req: CompletionRequest) => {
   const names = (req.tools ?? []).map((t) => t.name);
+  // PERF-10 (#223): the combined interpret-and-plan call; before it, it was counted as a browser decision.
+  if (names.includes('submit_task_and_plan')) return 'interpret_plan';
   if (names.includes('submit_task')) return 'interpret';
   if (names.includes('submit_plan')) return 'plan';
   return names.length ? 'decide' : 'text';
@@ -228,13 +230,15 @@ const canned = (name: string, args: Record<string, unknown>): CompletionResponse
   finishReason: 'tool_calls',
 });
 
-/** Interpret and plan answered from the task's script; every decision recorded. */
+/** Interpret and plan (separate or combined) answered from the task's script; every decision recorded. */
 export function scriptAndRecord(task: DecisionTask, records: DecisionRecord[]) {
   return (inner: ModelProvider): ModelProvider => ({
     complete: async (req) => {
       const p = purposeOfRequest(req);
       if (p === 'interpret') return canned('submit_task', task.spec);
       if (p === 'plan') return canned('submit_plan', task.plan);
+      // PERF-10 (#223): interpret and plan in one call; answered from the same script, so the task's spec (read_only included) applies.
+      if (p === 'interpret_plan') return canned('submit_task_and_plan', { ...task.spec, ...task.plan });
       const res = await inner.complete(req);
       if (p === 'decide') records.push({ offered: (req.tools ?? []).map((t) => t.name), calls: (res.message.toolCalls ?? []).map((c) => ({ name: c.name, arguments: c.arguments })) });
       return res;
