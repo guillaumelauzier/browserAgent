@@ -36,6 +36,21 @@ describe('native route type_named is idempotent (Session 02 follow-up; fails on 
     expect(r.task.status).toBe('completed');
     expect(r.calls).toHaveLength(0);
     expect(performed(r).filter((a) => a.type === 'type')).toEqual([]);
+    // Completion and verification agree: the report is code-written and met, never "Reported by the model".
+    expect(r.task.report?.objective).toMatchObject({ status: 'met' });
+    expect(r.task.report?.objective.detail).not.toMatch(/model;/);
+    expect(r.task.summary).toMatch(/already held exactly the requested text/);
+  });
+
+  it('a value that only differs in case or spacing is not treated as done (exact equality): typed once', async () => {
+    const name = element({ ref: 'e1', role: 'textbox', tag: 'input', type: 'text', name: 'Name', editable: true, inForm: true, value: 'synthetic person ' });
+    const r = await runTask({ ...NATIVE_ALONE, instruction: 'Type "Synthetic Person" into the Name field', site: site([name]), decide: never });
+    expect(performed(r).filter((a) => a.type === 'type')).toHaveLength(1);
+  });
+
+  it('a sensitive field is never treated as done and never typed natively, even when the value matches', async () => {
+    const pin = element({ ref: 'e3', role: 'textbox', tag: 'input', type: 'password', name: 'PIN', editable: true, inForm: true, sensitiveField: 'password', value: '1234' });
+    expect(decideNativeRoute({ instruction: 'Type "1234" into the PIN field', snapshot: { elements: [pin], truncated: 0 } })).toMatchObject({ ok: false });
   });
 
   it('a field holding different text is typed into exactly once (guard: the skip is by value, not by name)', async () => {
@@ -51,7 +66,7 @@ describe('native route type_named accepts spinbutton (Session 02 follow-up; fail
   const quantity = element({ ref: 'e2', role: 'spinbutton', tag: 'input', type: 'number', name: 'Quantity', editable: true, inForm: true });
 
   it('pure: decideNativeRoute resolves a number field by its label', () => {
-    const d = decideNativeRoute({ instruction: 'Type "3" into the Quantity field', snapshot: { elements: [quantity] } });
+    const d = decideNativeRoute({ instruction: 'Type "3" into the Quantity field', snapshot: { elements: [quantity], truncated: 0 } });
     expect(d).toMatchObject({ ok: true, action: { type: 'type', target: { ref: 'e2' }, text: '3' } });
   });
 

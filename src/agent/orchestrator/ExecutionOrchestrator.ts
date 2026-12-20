@@ -25,7 +25,7 @@ import { READ_ONLY_ACTION_TYPES, isIdempotent, stepNeeds } from '../tools/browse
 import { compactReadOnlyPlan, formatFastPathAnswer, isReadOnlyPageInstruction, renderInspection } from '../readOnly';
 import { decideScope, hostOf, isReadScope, sameDocument } from '../scope';
 import { classifyByRules, taskComplexity, type NativeRouteOutcome } from '../complexity';
-import { FIND_TEXT_READ, NATIVE_RATIONALES, NATIVE_SNAPSHOT_MAX, decideNativeRoute, formatFindText, isActRoute, nativePlan, nativeSpec, resolveNamed, routeAction, type ActRoute, type NativeRationale } from '../nativeRoute';
+import { FIND_TEXT_READ, NATIVE_RATIONALES, NATIVE_SNAPSHOT_MAX, decideNativeRoute, formatFindText, isActRoute, nativePlan, nativeSpec, resolveNamed, routeAction, typeAlreadyDone, type ActRoute, type NativeRationale } from '../nativeRoute';
 import { computeReport, formatPageRead, mentionsRef, pageReadPlan, pageReadSpec, tabInfoOnly, userFacingText } from '../pageRead';
 import { BUILD_INFO } from '../../shared/buildInfo';
 import { startKeepAlive } from './keepAlive';
@@ -712,6 +712,10 @@ export class ExecutionOrchestrator {
           h.purpose = { kind: 'summary', label: 'answering from the page read' };
           task.summary = await this.answerFromPage(task, provider, h.abort.signal);
         }
+      } else if (task.complexity?.native?.rationale === NATIVE_RATIONALES.alreadyDone && task.stats.actions === 0) {
+        // #239: the one native type step was already satisfied on the page; the report says so, with no model call.
+        task.summary = 'Nothing to do: the field already held exactly the requested text when it was read on the page, so nothing was typed. Written by code from the page read.';
+        task.summarySource = 'already_done';
       } else if (deterministicReport(task)) {
         // Every step was carried out and verified by the browser (Live Test 04): the report is those results, with no model call.
         task.summary = deterministicReport(task)!;
@@ -1576,6 +1580,13 @@ export class ExecutionOrchestrator {
       if (!snap) return toModel(NATIVE_RATIONALES.snapshotFailed);
       const r = resolveNamed(route, snap);
       if (!r.ok) return toModel(r.rationale);
+      if (typeAlreadyDone(route, r.element)) {
+        // Idempotent retry or resume (#239): the field already holds exactly the requested text, so nothing is typed.
+        this.noteNative(task, 'executed', NATIVE_RATIONALES.alreadyDone);
+        this.addLog(task, 'thought', 'Step done: the field already holds exactly the requested text (read on the page); nothing was typed (no model call).', key);
+        await this.save(task);
+        return;
+      }
       action = routeAction(route, r.element);
       elements = snap.elements;
     } else action = routeAction(route);

@@ -656,8 +656,11 @@ export interface TaskRecord {
   safety?: SafetyEvent[];
   /** Final report computed from the records, not from the model (#144). */
   report?: TaskReport;
-  /** PERF-24 (#174): `log` when the summary was written by code from the verified action log (no model call). */
-  summarySource?: 'log';
+  /**
+   * Who wrote the summary when no model did: `log`, from the verified action log (PERF-24, #174); `already_done`, a
+   * native type step whose field already held exactly the requested text (#239), so nothing was typed.
+   */
+  summarySource?: 'log' | 'already_done';
 }
 
 /** What a page-read task was asked for, in the user's words (#144). */
