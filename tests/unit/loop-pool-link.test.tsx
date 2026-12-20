@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { buildConfig } from '../../src/research/loop/ResearchLoopEngine';
 import type { LoopAssignment, LoopProject, LoopRound } from '../../src/research/loop/types';
-import { checkSummary, failedChecks, linkLocked, poolChoices, PoolLinkView, type PoolLinkViewProps } from '../../src/ui/components/loop/PoolLinkCard';
+import { checkSummary, driveCheckSummary, failedChecks, linkLocked, poolChoices, PoolLinkView, type PoolLinkViewProps } from '../../src/ui/components/loop/PoolLinkCard';
 import { T0, chatgptUrl, fixtureProject } from '../orchestrationFixtures';
 
 const pool = fixtureProject({ id: 'prj-ui', tag: 'ui', perplexity: 2, gemini: 1 });
@@ -66,6 +66,15 @@ describe('researcher pool link control', () => {
     expect(linked).toContain(pool.researchers[0]!.id);
     for (const r of pool.researchers) expect(linked).not.toContain(r.conversationUrl!);
     expect(linked).not.toContain(chatgptUrl('ui-coord-1'));
+  });
+
+  it('#244: shows how the last Drive check chose what to read (counts only; the feed is a hint)', () => {
+    const hint = { at: T0, mode: 'hint' as const, checked: 1, skipped: 3, changesRead: 12, changesMatched: 1, folderReads: { hits: 4, misses: 1 } };
+    expect(driveCheckSummary(hint)).toBe('hint from Drive changes · 1 checked, 3 not changed (checked later) · 1 of 12 changes in this project · folder reads 1 (4 reused)');
+    expect(driveCheckSummary({ at: T0, mode: 'full', reason: 'every_nth', checked: 4, skipped: 0, changesRead: 0, changesMatched: 0 })).toBe('full · 4 checked (every 5th check)');
+    expect(driveCheckSummary({ at: T0, mode: 'full', reason: 'forced', checked: 2, skipped: 0, changesRead: 0, changesMatched: 0 })).toBe('full · 2 checked (you pressed Verify Drive)');
+    const p = loop({ orchestration: { registryProjectId: pool.id, linkedAt: T0, briefedGeneration: 1, driveCheck: hint } });
+    expect(view({ project: p, choices: poolChoices([pool], p) })).toContain('Drive check');
   });
 
   it('shows the pool session check per researcher, ignoring checks of an older conversation, without URLs', () => {

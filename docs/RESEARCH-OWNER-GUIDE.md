@@ -154,7 +154,7 @@ One wave:
 1. **"Next"**: the loop types `Next` with a fresh nonce into the coordinator. The first "Next" of a coordinator generation also carries the master-prompt briefing, which names researchers by ID, never by link.
 2. **Assignments**: the coordinator replies with a `bia.assignments/v2` JSON envelope that echoes the nonce. A reply without the nonce, or with unknown researchers or duplicates, gets one correction request, and nothing is dispatched.
 3. **Dispatch**: the loop takes a Drive baseline, then sends each assignment to its researcher's own conversation, one message at a time per conversation, under a lease. Two projects never share a conversation.
-4. **Monitoring**: the loop waits for each reply to finish, reads the delivery receipt, then checks the document in Drive (section 7).
+4. **Monitoring**: the loop waits for each reply to finish, reads the delivery receipt, then checks the document in Drive (section 7). For a linked pool, the Drive changes feed only chooses which deliveries to read now: the pool card's **Drive check** line shows `full` (every due delivery read, with the reason, e.g. "every 5th check") or `hint` (only the deliveries whose folder changed; the others are read again at the latest on the 5th check and are never timed out by a hint). **Verify Drive** always reads every open delivery. Fixture-tested only; not live-certified.
 5. **Receipts**: when every required document is verified, the loop sends the IDs-only receipts to the coordinator.
 6. **Register gate**: the loop reads the register. When the gate opens, the round is complete. The next "Next" is sent only when you ask (**Request Next manually** or **Start**), or automatically in continuous mode within its limit.
 

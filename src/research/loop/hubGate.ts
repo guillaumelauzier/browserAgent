@@ -40,6 +40,7 @@
 import type { DeliveryReceipt } from '../orchestration/deliveryReceipt';
 import type { GateProblem, GateResult } from '../orchestration/registerGate';
 import type { ScopeHoldReason } from '../orchestration/deliveryHolds';
+import type { ChangeCheckPlan } from '../verification/changeHints';
 import { ProjectScopeError, receiptId, type ProjectDeliveryInput, type ProjectGateInput, type ProjectVerifier, type ScopeStatus } from '../verification/projectScope';
 import type { VerifyResult } from './DriveVerifier';
 import { asVerifyResult } from './orchestrationLink';
@@ -54,6 +55,30 @@ export interface LoopVerificationHook {
    * request. A withdrawn receipt is never evidence again.
    */
   withdraw(receiptId: string): Promise<boolean>;
+  /**
+   * Optional (#174 Google perf PR-2): one verification pass of a project (its
+   * delivery checks, or its register gate). Reads in between share one
+   * `VerificationRun` (parent-folder metadata read once). Always `end()` it.
+   */
+  beginPass?(projectId: string): VerificationPass;
+  /**
+   * Optional (#244): which open assignments to check now, from the Drive
+   * changes feed. A HINT only: it never verifies and never marks anything
+   * missing. Undefined: check as before (all due assignments).
+   */
+  planCheck?(projectId: string, open: readonly CheckAssignment[]): Promise<ChangeCheckPlan | undefined>;
+}
+
+/** An open pool assignment as the change plan sees it: its v2 assignment ID and researcher (agent) ID. */
+export interface CheckAssignment {
+  assignmentId: string;
+  researcherId: string;
+}
+
+export interface VerificationPass {
+  end(): void;
+  /** Folder metadata reads of this pass served from its memo / sent to Google (counts only). */
+  stats?(): { hits: number; misses: number };
 }
 
 /** Shown when a linked project's scope cannot be loaded; nothing counts until it can. */
