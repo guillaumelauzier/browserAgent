@@ -13,17 +13,12 @@
  * anything.
  */
 import { CHALLENGE_TEXT_RE, CHALLENGE_TITLE_RE } from '../../research/orchestration/adapters/notices';
+import type { ChallengeKind, ChallengeSignal } from '../../shared/types/results';
+import { isChallengeFrameUrl } from '../../shared/util/challengeHosts';
 import { isVisible } from './DOMInspector';
 
-export type ChallengeKind = 'recaptcha' | 'hcaptcha' | 'turnstile' | 'cloudflare_interstitial' | 'interstitial';
-
-export interface ChallengeSignal {
-  kind: ChallengeKind;
-  /** Names of the rules that matched (never page text). */
-  evidence: string[];
-  /** The person must act before the page can be used. */
-  blocking: boolean;
-}
+export type { ChallengeKind, ChallengeSignal };
+export { CHALLENGE_LABEL, isChallengeFrameUrl } from '../../shared/util/challengeHosts';
 
 interface Rule {
   name: string;
@@ -66,20 +61,6 @@ const INTERSTITIAL_TEXT_LIMIT = 3_000;
 /** The selectors of every widget and challenge frame: used to refuse any interaction with them. */
 export const CHALLENGE_WIDGET_SELECTOR = WIDGET_RULES.map((r) => r.selector).join(', ');
 
-/** Hosts that serve challenge frames: never read into, never acted in. */
-export function isChallengeFrameUrl(url: string | undefined): boolean {
-  if (!url) return false;
-  let u: URL;
-  try {
-    u = new URL(url);
-  } catch {
-    return false;
-  }
-  const host = u.hostname.toLowerCase();
-  if (host === 'challenges.cloudflare.com' || host === 'hcaptcha.com' || host.endsWith('.hcaptcha.com') || host === 'recaptcha.net' || host.endsWith('.recaptcha.net')) return true;
-  return /(^|\.)google\.com$|(^|\.)gstatic\.com$/.test(host) && /^\/recaptcha\//.test(u.pathname);
-}
-
 /** Whether an element is, or is inside, a challenge widget or frame. */
 export function inChallengeWidget(el: Element): boolean {
   try {
@@ -114,26 +95,27 @@ export function detectChallenge(doc: Document, url: string = doc.location?.href 
     kind ??= rule.kind;
   }
 
+  // QA-BUG-157-FP1..3: a title or an address alone ("Security check: ten tips", "Just a moment of silence",
+  // /blog/captcha) does not make an article a challenge. They count with a visible widget, on a short page (an
+  // interstitial), or (for the address) when it is a Cloudflare challenge address itself.
+  const body = doc.body;
+  const short = collapse(body?.textContent).length < INTERSTITIAL_TEXT_LIMIT;
   const title = collapse(doc.title);
-  if (CHALLENGE_TITLE_RE.test(title) || EXTRA_TITLE_RE.test(title)) {
+  if ((CHALLENGE_TITLE_RE.test(title) || EXTRA_TITLE_RE.test(title)) && (kind || short)) {
     evidence.push('challenge_title');
     kind ??= /^(just a moment|attention required)/i.test(title) ? 'cloudflare_interstitial' : 'interstitial';
   }
-  if (URL_RE.test(url)) {
+  const cloudflareUrl = /[?&]__cf_chl_|\/cdn-cgi\/challenge-platform\//i.test(url);
+  if (URL_RE.test(url) && (cloudflareUrl || kind || short)) {
     evidence.push('challenge_url');
-    kind ??= /__cf_chl_|challenge-platform/i.test(url) ? 'cloudflare_interstitial' : 'interstitial';
+    kind ??= cloudflareUrl ? 'cloudflare_interstitial' : 'interstitial';
   }
-  // Wording such as "Verify you are human" counts only on a short page, in its headings or its few lines of text:
-  // an article that quotes it is not a challenge.
-  const body = doc.body;
+  // Wording such as "Verify you are human" counts only as a visible heading of a short page: an article or a chat
+  // reply that quotes it is not a challenge (body text alone never counts).
   if (body && !kind) {
-    const headings = Array.from(doc.querySelectorAll('h1, h2, h3')).filter((h) => isVisible(h)).map((h) => collapse(h.textContent));
-    const text = collapse(body.textContent);
-    if (headings.some((h) => CHALLENGE_TEXT_RE.test(h) || EXTRA_TITLE_RE.test(h)) && text.length < INTERSTITIAL_TEXT_LIMIT) {
+    const headings = Array.from(doc.querySelectorAll('h1, h2, h3')).filter((h) => isVisible(h) && !h.closest('article, [role="article"], main [role="log"]')).map((h) => collapse(h.textContent));
+    if (headings.some((h) => CHALLENGE_TEXT_RE.test(h) || EXTRA_TITLE_RE.test(h)) && collapse(body.textContent).length < INTERSTITIAL_TEXT_LIMIT) {
       evidence.push('challenge_heading');
-      kind = 'interstitial';
-    } else if (text.length < 600 && CHALLENGE_TEXT_RE.test(text)) {
-      evidence.push('challenge_text');
       kind = 'interstitial';
     }
   }
@@ -147,11 +129,3 @@ export function detectChallenge(doc: Document, url: string = doc.location?.href 
   return kind ? { kind, evidence, blocking: false } : undefined;
 }
 
-/** What the owner is told: the kind in words. */
-export const CHALLENGE_LABEL: Record<ChallengeKind, string> = {
-  recaptcha: 'reCAPTCHA',
-  hcaptcha: 'hCaptcha',
-  turnstile: 'Cloudflare Turnstile',
-  cloudflare_interstitial: 'Cloudflare check',
-  interstitial: 'verification page',
-};

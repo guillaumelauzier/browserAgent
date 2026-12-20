@@ -144,6 +144,23 @@ export interface Settings {
   memory: MemorySettings;
   /** Performance profile (PERF-15). Optional: settings stored before it load as Balanced. */
   performance?: PerformanceSettings;
+  /** What happens when a page shows a human-verification challenge (#157). */
+  humanVerification: HumanVerificationSettings;
+}
+
+/**
+ * Human-verification challenges (#157). BrowserAgent never solves or
+ * interacts with one: it pauses the affected task and tells the owner.
+ */
+export interface HumanVerificationSettings {
+  /** Bring the challenge's tab and window to the front (default on). */
+  focusTab: boolean;
+  /** A system notification (default off). */
+  systemNotification: boolean;
+  /** The system notification plays the system sound (default off; only with systemNotification). */
+  sound: boolean;
+  /** Continue the task by itself once the challenge is gone (default on). Off: the owner presses Continue. */
+  autoResume: boolean;
 }
 
 export const DEFAULT_SETTINGS: Settings = {
@@ -155,6 +172,7 @@ export const DEFAULT_SETTINGS: Settings = {
   agent: { maxActionsPerTask: 80, maxDecisionsPerStep: 25, maxModelCallsPerTask: 150, maxTabsPerTask: 5, maxTaskMinutes: 30 },
   memory: { enabled: false },
   performance: DEFAULT_PERFORMANCE,
+  humanVerification: { focusTab: true, systemNotification: false, sound: false, autoResume: true },
 };
 
 export type SettingsPatch = {
@@ -173,5 +191,6 @@ export function mergeSettings(base: Settings, patch: SettingsPatch): Settings {
     memory: { ...DEFAULT_SETTINGS.memory, ...base.memory, ...patch.memory },
     // Shallow: a patch's `overrides` replaces the stored one, so a profile's overrides can be reset.
     performance: { ...DEFAULT_PERFORMANCE, ...base.performance, ...patch.performance },
+    humanVerification: { ...DEFAULT_SETTINGS.humanVerification, ...base.humanVerification, ...patch.humanVerification },
   };
 }

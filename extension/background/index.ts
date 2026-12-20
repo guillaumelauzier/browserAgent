@@ -75,7 +75,8 @@ import { SessionTabService, type TabGroupProps, type TabGroupsPort } from '../..
 import { isTabGroupColor, type LiveTabGroup } from '../../src/research/loop/projectTabGroups';
 import { sessionGroupTitle } from '../../src/research/loop/SessionTabPlan';
 import { sessionTabProjectsFor } from '../../src/research/loop/sessionTabPool';
-import { checkDomain } from '../../src/security/policy/SecurityPolicy';
+import { checkDomain, framePolicy } from '../../src/security/policy/SecurityPolicy';
+import { VERIFICATION_ALARM, VerificationService } from '../../src/background/verification';
 import { DrivePublicationVerifier } from '../../src/research/loop/DriveVerifier';
 import { startKeepAlive } from '../../src/agent/orchestrator/keepAlive';
 import { SCOPES } from '../../src/integrations/google-sheets/GoogleAuth';
@@ -197,8 +198,18 @@ const ocrLocator = new OcrLocator({
   redactor: new OffscreenRedactor(),
   domainPolicy: async () => (await settings.get()).domainPolicy,
 });
+// Human verification (#157): alerts and read-only checks; created below, once the orchestrator exists.
+let humanVerification: VerificationService | undefined;
 const orchestrator = new ExecutionOrchestrator({
   repo: new IndexedDbTaskRepository(getDb),
+  // Read-only challenge check; never on blocked, manual-only or browser pages (nothing is injected there).
+  checkChallenge: async (tabId) => {
+    if (tabId === undefined) return null;
+    const tab = await tabs.get(tabId);
+    if (!framePolicy((await settings.get()).domainPolicy)(tab.url).allowed) return null;
+    return content.request(tabId, { type: 'challengeCheck' }, 5_000);
+  },
+  onVerification: (task, event) => void humanVerification?.onVerification(task, event),
   executeAction: (action, opts) => controller.executeAction(action, { initiator: 'agent', ...opts }),
   // PERF-02/16/25 (#174): a local Ollama gets its native transport, with the profile's num_ctx and keep_alive per request.
   // PERF-04 (#174): model routing by role, off unless the profile turns it on and a live qualification is imported.
@@ -264,9 +275,32 @@ const workflowRunner = new WorkflowRunner({
 
 // Tasks that were running when the worker was last terminated become paused (never auto-restarted);
 // then workflow runs are reconciled: an interrupted step is repeated only if idempotent, otherwise a person decides.
+humanVerification = new VerificationService({
+  tabs: chrome.tabs as never,
+  windows: chrome.windows as never,
+  notifications: async () => (chrome.notifications ? (chrome.notifications as never) : undefined),
+  ...(chrome.alarms && { alarms: chrome.alarms as never }),
+  iconUrl: chrome.runtime.getURL('icons/icon-128.png'),
+  getSettings: () => settings.get(),
+  orchestrator,
+  refreshBadge: () => void updateLoopBadge(),
+});
+chrome.alarms?.onAlarm.addListener((a) => {
+  if (a.name === VERIFICATION_ALARM) void humanVerification?.checkAll();
+});
+// A waiting task's tab finished loading (the owner may have completed the check): look again at once.
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.status === 'complete' && humanVerification?.pendingCount()) void humanVerification.checkAll(tabId);
+});
+chrome.notifications?.onClicked.addListener((id) => {
+  const taskId = VerificationService.taskIdOfNotification(id);
+  if (taskId) void humanVerification?.focusTask(taskId).catch(() => undefined);
+});
 void orchestrator
   .recover()
   .catch((e: unknown) => log.error('task recovery failed', { error: String(e) }))
+  // Tasks waiting for verification keep waiting across restarts; their checks start again.
+  .then(() => humanVerification?.checkAll())
   .then(() => workflowRunner.recover())
   .catch((e: unknown) => log.error('workflow recovery failed', { error: String(e) }));
 
@@ -554,7 +588,7 @@ async function updateLoopBadge(): Promise<void> {
     stopKeepAlive();
     stopKeepAlive = undefined;
   }
-  const attention = loops.some((p) => p.status === 'awaiting_user' || (p.status === 'paused' && !!p.blockedReason));
+  const attention = loops.some((p) => p.status === 'awaiting_user' || (p.status === 'paused' && !!p.blockedReason)) || !!humanVerification?.pendingCount();
   await chrome.action.setBadgeText({ text: attention ? '!' : '' }).catch(() => undefined);
 }
 /** Settle notifications from research chat pages (#174): step the loop now, at most once a second. */
@@ -721,7 +755,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (!isExtensionPageSender(sender, chrome.runtime.id, chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: 'http://127.0.0.1:4173/mock-google/oauth2/tokeninfo' }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets: crmSheets }, memory: { store: memoryStore }, diagnostics, build: BUILD_INFO }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: 'http://127.0.0.1:4173/mock-google/oauth2/tokeninfo' }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets: crmSheets }, memory: { store: memoryStore }, diagnostics, verification: humanVerification, build: BUILD_INFO }).then(sendResponse);
   return true;
 });
 
