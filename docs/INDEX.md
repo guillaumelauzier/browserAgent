@@ -55,6 +55,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Performance architecture (#174)](PERFORMANCE-ARCHITECTURE.md) | Developers, owner | Specification (proposed): classifier, routing, reasoning, prompts, DOM delta, caching, warm-up, compilation, profiles, diagnostics metrics, live protocol | Repository owner |
 | [Inference baseline (#174)](PERFORMANCE-BASELINE.md) | Developers, reviewers | Implemented `bench:inference`; synthetic, Linux container, modelled latency; not live | Repository owner |
 | [Performance backlog (#174)](PERFORMANCE-BACKLOG.md) | Developers | Plan (PERF-01…PERF-25, owners and waves) | Repository owner |
+| [M3 Pro live performance runbook (#174 PERF-21)](PERF-M3-RUNBOOK.md) | Owner | NOT EXECUTED: owner-run procedure for Ollama on the M3 Pro (server checks, `bench:inference` live mode, profiles, synthetic-page tasks) and the Google live checks of #5 on test data; result template; nothing live-certified until the owner fills it in | Repository owner |
 | [Performance before-and-after report (#174)](PERFORMANCE-REPORT.md) | Owner, developers, reviewers | Historical (2026-12-19): `bench:inference` on `24232be` vs `6f04c30`, per-item attribution, targets met and missed, security evidence; synthetic, Linux container, modelled latency; not live | Repository owner |
 
 ## Research

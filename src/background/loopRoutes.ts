@@ -1,6 +1,11 @@
 import { SCOPES, type GoogleAuth } from '../integrations/google-sheets/GoogleAuth';
+import { deriveOverview, type LoopOverview, type ProjectOverviewInput } from '../research/loop/overview';
+import type { OwnerAlertPrefsStore } from '../research/loop/ownerAlerts';
 import type { ResearchLoopEngine } from '../research/loop/ResearchLoopEngine';
 import type { LoopCapacity } from '../research/loop/capacity';
+import type { LeaseStore } from '../research/orchestration/leases';
+import type { RegistryStore } from '../research/orchestration/RegistryStore';
+import type { SchedulerStateStore } from '../research/orchestration/scheduler';
 import { authorizedStartGate, loopSessionTabProjects, sessionTabRows, type SessionTabService } from '../research/loop/sessionTabs';
 import type { OpenSessionsPlan, SessionTabScope } from '../research/loop/SessionTabPlan';
 import { AgentError } from '../shared/types/results';
@@ -13,6 +18,18 @@ export interface LoopDeps {
   sessionTabs?: SessionTabService;
   /** Capacity view (items 62, 63, 69): read-only. */
   capacity?: Pick<LoopCapacity, 'view'>;
+  /** Control centre (read-only): pool names, live leases and scheduler cooldowns. Absent: durable records only. */
+  overview?: {
+    registry?: Pick<RegistryStore, 'get'>;
+    leases?: Pick<LeaseStore, 'live'>;
+    scheduler?: { store: Pick<SchedulerStateStore, 'load'>; poolId?: string };
+  };
+  /** Owner alerts (item 72): local preferences, and the alert after an emergency stop. */
+  alerts?: {
+    prefs: Pick<OwnerAlertPrefsStore, 'get' | 'setNotifyWithName'>;
+    onEmergencyStop?: (r: { stopped: string[] }) => void;
+  };
+  now?: () => number;
 }
 
 const ID = /^[\w:.-]{1,200}$/;
@@ -107,8 +124,22 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
       return true as const;
     case 'loopCommand':
       return e.command(req.command);
-    case 'loopEmergencyStop':
-      return e.emergencyStopAll();
+    case 'loopEmergencyStop': {
+      const r = await e.emergencyStopAll();
+      d.alerts?.onEmergencyStop?.(r);
+      return r;
+    }
+    case 'loopPauseAll':
+      return pauseAll(e);
+    case 'loopOverview':
+      return overview(d, req.projectId);
+    case 'loopAlertPrefs':
+      return d.alerts ? d.alerts.prefs.get() : { notifyWithName: [] };
+    case 'loopSetAlertPrefs':
+      if (!d.alerts) throw new AgentError('INVALID_STATE', 'Owner alerts are not available.');
+      if (typeof req.projectId !== 'string' || !ID.test(req.projectId)) throw new AgentError('INVALID_ACTION', 'Unknown research loop.');
+      await e.view(req.projectId);
+      return d.alerts.prefs.setNotifyWithName(req.projectId, req.notifyWithName === true);
     case 'loopCapacity': {
       if (!d.capacity) throw new AgentError('INVALID_STATE', 'The capacity view is not available.');
       if (req.projectId !== undefined && (typeof req.projectId !== 'string' || !ID.test(req.projectId))) throw new AgentError('INVALID_ACTION', 'Unknown project.');
@@ -151,4 +182,43 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
 async function driveStatus(d: LoopDeps): Promise<LoopDriveStatus> {
   const s = await d.google.status();
   return { configured: s.configured, metadata: s.connected && (s.scopes.includes(SCOPES.driveMetadata) || s.scopes.includes(SCOPES.driveReadonly)), content: s.connected && s.scopes.includes(SCOPES.driveReadonly) };
+}
+
+/** Pauses every running loop; each stays resumable. Loops in another state are left alone. */
+async function pauseAll(e: ResearchLoopEngine): Promise<{ paused: string[]; failed: { id: string; error: string }[] }> {
+  const paused: string[] = [];
+  const failed: { id: string; error: string }[] = [];
+  for (const p of await e.list()) {
+    if (p.status !== 'running') continue;
+    try {
+      await e.pause(p.id);
+      paused.push(p.id);
+    } catch (err) {
+      failed.push({ id: p.id, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+  return { paused, failed };
+}
+
+/** The control centre's read-only overview. Live leases and cooldowns are best effort: a failed read shows durable state only. */
+async function overview(d: LoopDeps, projectId: unknown): Promise<LoopOverview> {
+  if (projectId !== undefined && (typeof projectId !== 'string' || !ID.test(projectId))) throw new AgentError('INVALID_ACTION', 'Unknown research loop.');
+  const now = (d.now ?? Date.now)();
+  const all = await d.engine.list();
+  const projects = projectId === undefined ? all : all.filter((p) => p.id === projectId);
+  if (projectId !== undefined && !projects.length) throw new AgentError('NOT_FOUND', 'Research loop not found.');
+  const o = d.overview;
+  const [leases, scheduler, prefs] = await Promise.all([
+    o?.leases?.live(now).catch(() => undefined),
+    o?.scheduler?.store.load(o.scheduler.poolId).catch(() => undefined),
+    d.alerts?.prefs.get().catch(() => undefined),
+  ]);
+  const inputs: ProjectOverviewInput[] = [];
+  for (const p of projects) {
+    const view = await d.engine.view(p.id).catch(() => undefined);
+    if (!view) continue;
+    const pool = p.orchestration ? await o?.registry?.get(p.orchestration.registryProjectId).catch(() => undefined) : undefined;
+    inputs.push({ detail: view, ...(pool && { pool }), coordinatorGeneration: view.ops.coordinatorGeneration, notifyWithName: !!prefs?.notifyWithName.includes(p.id) });
+  }
+  return deriveOverview(inputs, now, { ...(leases && { leases }), ...(scheduler && { scheduler }) });
 }

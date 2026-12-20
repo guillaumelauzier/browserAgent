@@ -53,6 +53,13 @@
         { "file": "extension/background/index.ts", "pattern": "tabGroupsApi.update(groupId, { title: sessionGroupTitle(title) })" },
         { "file": "src/research/loop/SessionTabPlan.ts", "pattern": "export function sessionGroupTitle" }
       ]
+    },
+    "notifications": {
+      "feature": "Owner alerts for research loops (item 72, owner decision 2026-12-19): a desktop notification when a loop needs the owner, an approval waits, a coordinator rollover needs approval, research is complete or an emergency stop is done. Generic text only: no URLs, IDs or prompt text; a project's local name only when the owner opted in for that project. At most one alert per loop and kind every five minutes; a click opens the side panel.",
+      "evidence": [
+        { "file": "extension/background/index.ts", "pattern": "notificationsApi.create(id" },
+        { "file": "src/research/loop/ownerAlerts.ts", "pattern": "export const ALERT_TEXT" }
+      ]
     }
   },
   "optional_permissions": {

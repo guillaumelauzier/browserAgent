@@ -22,6 +22,8 @@ import type { LoopCapacityView } from '../../research/loop/capacity';
 import type { PromptActivation, PromptCreateResult, PromptLibraryView } from '../../research/orchestration/promptLibrary';
 import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey } from '../../research/loop/types';
 import type { RolloverView } from '../../research/loop/rolloverFlow';
+import type { LoopOverview } from '../../research/loop/overview';
+import type { OwnerAlertPrefs } from '../../research/loop/ownerAlerts';
 import type { OpenSessionsPlan, SessionTabLimits, SessionTabPreferences, SessionTabScope } from '../../research/loop/SessionTabPlan';
 import type { AuthorizedStartGate, SessionTabNotice, SessionTabRow } from '../../research/loop/sessionTabs';
 import type { PublicationFolder, PublicationFormat, PublishPreview, ResearchArtifact, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView, SourceVerificationState } from '../../research/types';
@@ -199,6 +201,13 @@ export type UiRequest =
   | { type: 'loopEmergencyStop' }
   /** Read-only: project slots and queue, browser-action permits, resource sample and the project's wave metrics (items 62, 63, 69). */
   | { type: 'loopCapacity'; projectId?: string }
+  /** Pauses every running loop (resumable, one by one). */
+  | { type: 'loopPauseAll' }
+  /** Control centre (read-only): every loop and project, or one. Never carries URLs, conversation keys or Drive IDs. */
+  | { type: 'loopOverview'; projectId?: string }
+  /** Owner alerts (item 72): local, per-project opt-in to name the project in desktop alerts. */
+  | { type: 'loopAlertPrefs' }
+  | { type: 'loopSetAlertPrefs'; projectId: string; notifyWithName: boolean }
   // CRM enrichment (#70). LinkedIn stays manual-only: no request here touches a page.
   | { type: 'crmView' }
   | { type: 'crmConfigure'; sheet?: { url: string; sheetId: number }; schema?: CrmSchema; retentionDays?: number; taxonomy?: IcpTaxonomy; batchRows?: number }
@@ -388,6 +397,10 @@ export interface UiResponseMap extends MemoryResponseMap {
   loopCommand: LoopCommandAck;
   loopEmergencyStop: { stopped: string[]; failed: { id: string; error: string }[] };
   loopCapacity: LoopCapacityView;
+  loopPauseAll: { paused: string[]; failed: { id: string; error: string }[] };
+  loopOverview: LoopOverview;
+  loopAlertPrefs: OwnerAlertPrefs;
+  loopSetAlertPrefs: OwnerAlertPrefs;
   orchList: RegistryProject[];
   orchPreview: PreviewResult;
   orchSave: RegistryProject;
