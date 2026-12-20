@@ -91,7 +91,7 @@ export interface RunUpdate {
  * effect starts. Refuses a step that already happened, a second step while one
  * is in flight, and any step while the run is not running or awaits a person.
  */
-export function beginStep(run: WorkflowRun, cps: readonly WorkflowCheckpoint[], step: StepRef & { idempotent: boolean }, now: number): RunUpdate {
+export function beginStep(run: WorkflowRun, cps: readonly WorkflowCheckpoint[], step: StepRef & { idempotent: boolean; baseline?: Record<string, number> }, now: number): RunUpdate {
   if (run.status !== 'running') throw new AgentError('INVALID_STATE', `Run ${run.id} is ${run.status}; steps can only start while it is running.`, false);
   if (run.pending) throw new AgentError('INVALID_STATE', 'This run is waiting for a person to resolve an uncertain step.', false);
   const open = inFlight(cps);
@@ -101,7 +101,8 @@ export function beginStep(run: WorkflowRun, cps: readonly WorkflowCheckpoint[], 
   if (prev && SETTLED.includes(prev.state)) throw new AgentError('INVALID_STATE', `Step ${key} already ran; it is never repeated.`, false);
   if (prev && prev.state === 'uncertain') throw new AgentError('INVALID_STATE', `Step ${key} has an unresolved outcome.`, false);
   const attempts = cps.filter((c) => stepKey(c) === key && c.state === 'intent').length;
-  const cp = record(run, cps, { ...step, attempt: attempts + 1 }, 'intent', now);
+  const { baseline, ...ref } = step;
+  const cp = record(run, cps, { ...ref, attempt: attempts + 1 }, 'intent', now, baseline && Object.keys(baseline).length ? { baseline: { ...baseline } } : {});
   const next: WorkflowRun = { ...run, log: [...run.log], cursor: { stepPath: [...step.stepPath], iterations: [...(step.iterations ?? [])] }, updatedAt: now };
   return { run: next, checkpoints: [cp] };
 }
@@ -207,7 +208,12 @@ export function reconcileRun(run: WorkflowRun, cps: readonly WorkflowCheckpoint[
   return { run: changed ? next : run, checkpoints: written, changed };
 }
 
-export type UncertainDecision = 'mark_done' | 'repeat' | 'stop';
+/**
+ * mark_done: it happened, never repeat it. repeat: run it again. stop: end the run. verify (PERF-12): read the page for
+ * the step's expected result instead of repeating it; met settles the step as done, unmet asks again. Only for a step
+ * with postconditions (the runner checks).
+ */
+export type UncertainDecision = 'mark_done' | 'repeat' | 'stop' | 'verify';
 
 /** A person's decision about an uncertain step. Clears `pending`; the run stays paused until resumed. */
 export function resolveUncertain(run: WorkflowRun, cps: readonly WorkflowCheckpoint[], decision: UncertainDecision, now: number): RunUpdate {
@@ -220,12 +226,22 @@ export function resolveUncertain(run: WorkflowRun, cps: readonly WorkflowCheckpo
   const next: WorkflowRun = { ...run, log: [...run.log], updatedAt: now };
   delete next.pending;
   const state: WorkflowCheckpointState = decision === 'mark_done' ? 'skipped' : 'abandoned';
-  const cp = record(run, cps, latest, state, now, { resolvedBy: 'user' });
+  const cp = record(run, cps, latest, state, now, { resolvedBy: 'user', ...(decision === 'verify' && { verifyOnly: true as const }) });
   if (decision === 'stop') {
     next.status = 'stopped';
     log(next, now, lastId(p), 'info', 'Stopped by the user after an uncertain step.');
   } else {
-    log(next, now, lastId(p), 'info', decision === 'mark_done' ? 'The user confirmed the step already happened; it will not run again.' : 'The user chose to run the step again.');
+    log(
+      next,
+      now,
+      lastId(p),
+      'info',
+      decision === 'mark_done'
+        ? 'The user confirmed the step already happened; it will not run again.'
+        : decision === 'verify'
+          ? "The user chose to check the page for the step's expected result; the step is not repeated."
+          : 'The user chose to run the step again.',
+    );
   }
   return { run: next, checkpoints: [cp] };
 }

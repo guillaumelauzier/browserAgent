@@ -21,7 +21,7 @@ export function isWorkflowRequest(req: UiRequest): req is WorkflowRequest {
   return req.type.startsWith('wf');
 }
 
-const DECISIONS = ['mark_done', 'repeat', 'stop'] as const;
+const DECISIONS = ['mark_done', 'repeat', 'stop', 'verify'] as const;
 
 /** Reusable workflows (Milestone 5). Pure dispatch: behaviour lives in the runner and the repository. */
 export async function routeWorkflow(req: WorkflowRequest, d: WorkflowDeps): Promise<UiResponseMap[WorkflowRequest['type']]> {
