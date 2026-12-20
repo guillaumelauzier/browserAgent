@@ -18,7 +18,8 @@ import { estimateTokens } from '../../src/agent/context/compress';
 import { withRequestPolicy } from '../../src/agent/providers/requestPolicy';
 import { buildProvider } from '../../src/agent/providers/providerFactory';
 import type { NativeRuntime } from '../../src/agent/providers/OllamaNativeProvider';
-import type { ModelProviderConfig, TaskRecord } from '../../src/agent/types';
+import type { ModelProvider, ModelProviderConfig, TaskRecord } from '../../src/agent/types';
+import { QWEN3_LADDER, withModelRouting, type RoutingSettings } from '../../src/agent/providers/routing';
 import { BrowserController } from '../../src/browser/BrowserController';
 import { ApprovalManager } from '../../src/security/approval/ApprovalManager';
 import { MemoryAuditLog } from '../../src/security/audit/AuditLog';
@@ -110,6 +111,8 @@ export interface CallRecord {
   pageBlock?: string;
   canonical: string;
   answer: string;
+  /** PERF-04: the model the request named (the routed model, or the configured one). */
+  model?: string;
 }
 
 const BROWSER_TOOLS = new Set(['click', 'type_text', 'press_key', 'select_option', 'set_checked', 'navigate', 'go_back', 'open_tab', 'switch_tab', 'close_tab', 'scroll', 'wait_for_text', 'inspect_page', 'extract_text', 'list_tabs', 'look_at_page', 'click_at', 'click_text']);
@@ -162,7 +165,7 @@ export function scriptedModel(decide: (c: CallView) => Wire) {
   const calls: CallRecord[] = [];
   const perPurpose = new Map<Purpose, number>();
   const fetchFn = async (_url: string, init: RequestInit): Promise<Response> => {
-    const body = JSON.parse(String(init.body)) as { messages: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
+    const body = JSON.parse(String(init.body)) as { model?: string; messages: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
     const tools = body.tools ?? [];
     const names = tools.map((t) => t.function.name);
     const system = body.messages.filter((m) => m.role === 'system').map((m) => String(m.content)).join('\n');
@@ -189,6 +192,7 @@ export function scriptedModel(decide: (c: CallView) => Wire) {
       pageChars: untrustedChars(user),
       canonical,
       answer: typeof d === 'string' ? 'text' : d.name,
+      ...(typeof body.model === 'string' && body.model !== 'synthetic' && { model: body.model }),
     };
     const page = blockOf(user, 'CURRENT PAGE');
     if (page) rec.pageBlock = page;
@@ -226,7 +230,7 @@ export function nativeOllamaModel(scripted: ReturnType<typeof scriptedModel>, si
   const fetchFn = async (url: string, init: RequestInit): Promise<Response> => {
     const path = new URL(url).pathname;
     if (path !== '/api/chat') return scripted.fetchFn(url, init);
-    const body = JSON.parse(String(init.body)) as { messages: { role: string; content: string; tool_calls?: { function: { name: string; arguments: unknown } }[] }[]; tools?: unknown[]; think?: boolean; keep_alive?: unknown; options?: { num_ctx?: number } };
+    const body = JSON.parse(String(init.body)) as { model?: string; messages: { role: string; content: string; tool_calls?: { function: { name: string; arguments: unknown } }[] }[]; tools?: unknown[]; think?: boolean; keep_alive?: unknown; options?: { num_ctx?: number } };
     const rec: (typeof sent)[number] = { path, messages: body.messages.length, ...(body.options?.num_ctx !== undefined && { numCtx: body.options.num_ctx }), ...(body.keep_alive !== undefined && { keepAlive: body.keep_alive }), ...(body.think !== undefined && { think: body.think }) };
     sent.push(rec);
     const loadMs = loaded ? 0 : a.loadMs;
@@ -240,7 +244,7 @@ export function nativeOllamaModel(scripted: ReturnType<typeof scriptedModel>, si
       content: i === lastUser && body.think === false ? `${m.content}\n\n/no_think` : m.content,
       ...(m.tool_calls && { tool_calls: m.tool_calls.map((c, k) => ({ id: `call_${k}`, type: 'function', function: { name: c.function.name, arguments: JSON.stringify(c.function.arguments) } })) }),
     }));
-    const res = await scripted.fetchFn(url, { ...init, body: JSON.stringify({ model: 'synthetic', messages, ...(body.tools && { tools: body.tools }) }) });
+    const res = await scripted.fetchFn(url, { ...init, body: JSON.stringify({ model: body.model ?? 'synthetic', messages, ...(body.tools && { tools: body.tools }) }) });
     const out = (await res.json()) as { choices: { message: { content?: string | null; tool_calls?: { function: { name: string; arguments: string } }[] } }[] };
     const msg = out.choices[0]!.message;
     const call = scripted.calls.at(-1)!;
@@ -427,6 +431,13 @@ export interface RunOptions {
   transport?: 'openai' | 'auto';
   /** PERF-16/25: the profile's num_ctx and keep_alive for the native transport (default Balanced). */
   runtime?: NativeRuntime;
+  /**
+   * PERF-04: model routing as production wires it (providerFactory `routing`), with these settings and installed
+   * models (default: the four Qwen3 sizes). Absent: the single configured model.
+   */
+  routing?: { settings: RoutingSettings; installed?: readonly string[] };
+  /** PERF-04 qualification: wraps the provider the orchestrator gets (records or scripts requests at the provider level). */
+  wrapProvider?: (p: ModelProvider) => ModelProvider;
 }
 
 export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
@@ -457,10 +468,18 @@ export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
     },
     // As in production (providerFactory.createProvider): the per-phase request policy, no resend of timed-out local requests.
     // PERF-02: 'auto' is production selection (buildProvider): native /api/chat for an Ollama, with its /v1 fallback.
-    getProvider: async () =>
-      (o.transport ?? (o.baseUrl ? 'auto' : 'openai')) === 'auto'
-        ? buildProvider(cfg, undefined, { fetchFn, maxRetries: 2, ...(o.runtime && { runtime: () => o.runtime! }) })
-        : withRequestPolicy(new OpenAICompatibleProvider(cfg, undefined, fetchFn, 2, false), cfg),
+    getProvider: async () => {
+      const r = o.routing;
+      const routing = r && { routing: () => r.settings, installedModels: async () => new Set(r.installed ?? QWEN3_LADDER) };
+      const openai = (c: ModelProviderConfig) => withRequestPolicy(new OpenAICompatibleProvider(c, undefined, fetchFn, 2, false), c);
+      const p =
+        (o.transport ?? (o.baseUrl ? 'auto' : 'openai')) === 'auto'
+          ? buildProvider(cfg, undefined, { fetchFn, maxRetries: 2, ...(o.runtime && { runtime: () => o.runtime! }), ...routing })
+          : routing
+            ? withModelRouting(cfg, (model) => openai({ ...cfg, model }), { settings: routing.routing, installed: routing.installedModels })
+            : openai(cfg);
+      return o.wrapProvider ? o.wrapProvider(p) : p;
+    },
     getSettings: async () => settings,
     getTab: async (id) => o.site.tabs.get(id).catch(() => undefined),
     cancelApprovals: () => undefined,
@@ -530,6 +549,43 @@ export function modelTime(calls: readonly CallRecord[], size: ModelSize, o: { co
   });
   const r = (x: number) => Math.round(x);
   return { loadMs: r(loadMs), ttftMs: r(ttftMs), promptEvalMs: r(promptEvalMs), inferenceMs: r(inferenceMs), totalModelMs: r(loadMs + promptEvalMs + inferenceMs) };
+}
+
+/**
+ * PERF-04: modelled model time of a ROUTED task: each call at the size it was sent to (`CallRecord.model`; any other
+ * name counts as `fallback`). Each model has its own KV/prefix cache, so a prompt reuses only the prefix it shares
+ * with the previous call to the SAME model; cold, each model used loads once.
+ */
+export function modelTimeRouted(calls: readonly CallRecord[], fallback: ModelSize, o: { cold?: boolean } = {}): ModelledTime & { byModel: Record<string, number> } {
+  const sizeOf = (c: CallRecord): ModelSize => ((QWEN3_LADDER as readonly string[]).includes(c.model ?? '') ? (c.model as ModelSize) : fallback);
+  const lastBy = new Map<ModelSize, string>();
+  let loadMs = 0;
+  let promptEvalMs = 0;
+  let inferenceMs = 0;
+  let ttftMs = 0;
+  const byModel: Record<string, number> = {};
+  calls.forEach((c, i) => {
+    const size = sizeOf(c);
+    const a = LATENCY_ASSUMPTIONS[size];
+    const prev = lastBy.get(size);
+    const load = o.cold && prev === undefined ? a.loadMs : 0;
+    let shared = 0;
+    if (prev !== undefined) {
+      const n = Math.min(prev.length, c.canonical.length);
+      while (shared < n && prev.charCodeAt(shared) === c.canonical.charCodeAt(shared)) shared++;
+    }
+    const evalTokens = prev === undefined ? c.promptTokens : c.promptTokens - estimateTokens(c.canonical.slice(0, shared));
+    const pe = (evalTokens / a.promptTokPerS) * 1000;
+    const gen = ((c.outputTokens + c.reasoningTokens) / a.genTokPerS) * 1000;
+    if (i === 0) ttftMs = load + pe + 1000 / a.genTokPerS;
+    lastBy.set(size, c.canonical);
+    loadMs += load;
+    promptEvalMs += pe;
+    inferenceMs += gen;
+    byModel[size] = (byModel[size] ?? 0) + 1;
+  });
+  const r = (x: number) => Math.round(x);
+  return { loadMs: r(loadMs), ttftMs: r(ttftMs), promptEvalMs: r(promptEvalMs), inferenceMs: r(inferenceMs), totalModelMs: r(loadMs + promptEvalMs + inferenceMs), byModel };
 }
 
 export function browserTime(ops: readonly BrowserOp[]): number {

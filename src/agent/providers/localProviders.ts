@@ -372,3 +372,34 @@ export async function listLocalModels(baseUrl: string, fetchFn: ProbeFetch = (u,
   };
 }
 
+
+/* PERF-04: installed models for routing ------------------------------- */
+
+/** How long the installed set is reused before `/api/tags` is read again (per worker). */
+export const INSTALLED_MODELS_TTL_MS = 60_000;
+const LOOPBACK_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
+const installedCache = new Map<string, { at: number; models: ReadonlySet<string> }>();
+
+/** Tests only. */
+export function clearInstalledModelsCache(): void {
+  installedCache.clear();
+}
+
+/**
+ * The model names an Ollama on this machine has installed (`GET /api/tags`; no prompt, no `/api/show`), for model
+ * routing (#174 PERF-04). Loopback only (`localhost`, 127.0.0.1, ::1): any other base URL, an unreachable server or a
+ * non-Ollama answer gives undefined, and routing then keeps the configured model. Cached per origin for
+ * {@link INSTALLED_MODELS_TTL_MS}; a failure is not cached.
+ */
+export async function installedOllamaModels(baseUrl: string, fetchFn: ProbeFetch = (u, i) => fetch(u, i), options: { now?: number; timeoutMs?: number; ttlMs?: number } = {}): Promise<ReadonlySet<string> | undefined> {
+  const local = detectLocalProvider(baseUrl);
+  if (!local || local.kind !== 'ollama' || !LOOPBACK_HOSTS.has(new URL(local.origin).hostname)) return undefined;
+  const now = options.now ?? Date.now();
+  const hit = installedCache.get(local.origin);
+  if (hit && now - hit.at < (options.ttlMs ?? INSTALLED_MODELS_TTL_MS)) return hit.models;
+  const tags = await getJson(fetchFn, `${local.origin}/api/tags`, options.timeoutMs ?? 2_000);
+  if (failed(tags) || tags.status >= 400 || !isObj(tags.body) || !Array.isArray(tags.body.models)) return undefined;
+  const models = new Set(tags.body.models.filter(isObj).flatMap((m) => (typeof m.name === 'string' ? [m.name] : typeof m.model === 'string' ? [m.model] : [])));
+  installedCache.set(local.origin, { at: now, models });
+  return models;
+}

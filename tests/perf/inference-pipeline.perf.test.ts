@@ -56,6 +56,7 @@ import {
   element,
   makeEnv,
   modelTime,
+  modelTimeRouted,
   nativeOllamaModel,
   scriptedModel,
   redundancy,
@@ -69,6 +70,8 @@ import {
   type Wire,
 } from './inferenceHarness';
 import { liveConfigFrom, runLive, type LiveScenario } from './inferenceLive';
+import { QUALIFICATION_TASKS, ROLE_MODELS, qualificationFrom, resetUnavailableModels, type QualificationTaskId, type RoutingSettings } from '../../src/agent/providers/routing';
+import type { PerformanceProfile } from '../../src/shared/types/settings';
 
 const SIZES: ModelSize[] = ['qwen3:0.6b', 'qwen3:1.7b', 'qwen3:4b', 'qwen3:8b'];
 const LABEL = 'synthetic, Linux container, modelled latency';
@@ -992,6 +995,129 @@ describe.skipIf(!!LIVE)(`Ollama native transport, warm-up and context budget (PE
 });
 
 /* ------------------------------------------------------------------ */
+/* PERF-04 multi-model routing (synthetic; the qualification record     */
+/* below is a DEMO record marked live so the gating can be exercised:   */
+/* it is not a qualification of any model)                              */
+/* ------------------------------------------------------------------ */
+
+/** Every Qwen3 size passes every task: a synthetic stand-in for an owner's live record, to exercise routing only. */
+const DEMO_LIVE_RECORD = qualificationFrom(
+  'live',
+  '2026-12-19',
+  SIZES.flatMap((model) => (Object.keys(QUALIFICATION_TASKS) as QualificationTaskId[]).map((task) => ({ model, task, passed: true }))),
+);
+const routed = (profile: PerformanceProfile, over: Partial<RoutingSettings> = {}, installed?: string[]) => ({ settings: { enabled: true, profile, qualification: DEMO_LIVE_RECORD, ...over }, ...(installed && { installed }) });
+const FORM_TASK = 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.';
+const SHOP_TASK = 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.';
+const okActions = (r: Awaited<ReturnType<typeof runTask>>) => r.actions.filter((a) => a.ok && a.type !== 'snapshot').map((a) => a.type);
+
+describe.skipIf(!!LIVE)(`model routing by role, PERF-04 (${LABEL})`, () => {
+  const scenarios: [string, string, () => ReturnType<typeof formSite>, (c: CallView) => Wire][] = [
+    ['simple interaction (form)', FORM_TASK, formSite, formModel],
+    ['complex workflow (shop)', SHOP_TASK, shopSite, shopModel],
+  ];
+  for (const [name, instruction, site, decide] of scenarios) {
+    it(`${name}: Fast and Balanced routing vs the single configured qwen3:8b; same calls, actions and outcome`, async () => {
+      resetUnavailableModels();
+      const single = await runTask({ instruction, site: site(), decide });
+      const balanced = await runTask({ instruction, site: site(), decide, routing: routed('balanced') });
+      const fast = await runTask({ instruction, site: site(), decide, routing: routed('fast') });
+      // Routing on with NO qualification record: identical to the single model (the owner's default until a live run is imported).
+      const unqualified = await runTask({ instruction, site: site(), decide, routing: routed('balanced', { qualification: undefined }) });
+      for (const r of [balanced, fast, unqualified]) {
+        expect(r.task.status).toBe(single.task.status);
+        expect(r.calls.map((c) => c.purpose)).toEqual(single.calls.map((c) => c.purpose));
+        expect(okActions(r)).toEqual(okActions(single));
+        expect(r.approvalsAsked).toBe(single.approvalsAsked);
+        // Prompts are identical for every size: routing changes the model name only.
+        expect(r.calls.map((c) => c.canonical)).toEqual(single.calls.map((c) => c.canonical));
+      }
+      expect(unqualified.calls.every((c) => c.model === 'qwen3:8b')).toBe(true);
+      // Decisions go to the browser_decision model; interpret/plan to reasoning (complex) or browser_decision (simple).
+      const complexity = balanced.task.complexity?.complexity;
+      for (const [r, profile] of [[balanced, 'balanced'], [fast, 'fast']] as const) {
+        const roles = ROLE_MODELS[profile];
+        for (const c of r.calls) {
+          const want = c.purpose === 'interpret' || c.purpose === 'plan' ? (complexity === 'simple' || complexity === 'deterministic' ? roles.browser_decision : roles.reasoning) : roles.browser_decision;
+          expect(c.model, `${profile} ${c.purpose}`).toBe(want);
+        }
+        const recent = r.task.metrics!.recent;
+        expect(recent.every((x) => x.role && x.routeRationale && x.model)).toBe(true);
+        expect(r.task.metrics!.routing?.kind).toBe('router');
+      }
+      const singleWarm = modelTime(single.calls, 'qwen3:8b');
+      // Sanity: the routed model with every call on 8b equals the single-model model.
+      expect(modelTimeRouted(unqualified.calls, 'qwen3:8b').totalModelMs).toBe(singleWarm.totalModelMs);
+      const b = modelTimeRouted(balanced.calls, 'qwen3:8b');
+      const f = modelTimeRouted(fast.calls, 'qwen3:8b');
+      expect(b.totalModelMs).toBeLessThan(singleWarm.totalModelMs);
+      expect(f.totalModelMs).toBeLessThan(b.totalModelMs);
+      const row = {
+        scenario: `PERF-04 routing: ${name}`,
+        label: LABEL,
+        status: balanced.task.status,
+        modelCalls: balanced.calls.length,
+        complexity: complexity ?? 'unknown',
+        approvalsAsked: balanced.approvalsAsked,
+        callsByModel: { balanced: b.byModel, fast: f.byModel },
+        modelled: {
+          'single qwen3:8b warm': singleWarm,
+          'routing on, no qualification (qwen3:8b) warm': modelTimeRouted(unqualified.calls, 'qwen3:8b'),
+          'Balanced routed warm': b,
+          'Balanced routed cold': modelTimeRouted(balanced.calls, 'qwen3:8b', { cold: true }),
+          'Fast routed warm': f,
+        },
+      };
+      rows.push(row);
+      console.log(`BENCH ${JSON.stringify({ scenario: row.scenario, label: LABEL, single8bWarmMs: singleWarm.totalModelMs, balancedMs: b.totalModelMs, fastMs: f.totalModelMs, byModel: row.callsByModel })}`);
+    });
+  }
+
+  it('a missing model falls back to the next larger installed one, else the configured model, with the rationale in the call record', async () => {
+    resetUnavailableModels();
+    // Fast: decisions want qwen3:1.7b; it is not installed, qwen3:4b is (and qualified): the decisions go there.
+    const fast = await runTask({ instruction: FORM_TASK, site: formSite(), decide: formModel, routing: routed('fast', {}, ['qwen3:0.6b', 'qwen3:4b', 'qwen3:8b']) });
+    expect(fast.task.status).toBe('completed');
+    const fd = fast.task.metrics!.recent.filter((x) => x.role === 'browser_decision');
+    expect(fd.length).toBeGreaterThan(0);
+    for (const x of fd) {
+      expect(x.model).toBe('qwen3:4b');
+      expect(x.routeFallback).toBe('not_installed');
+      expect(x.routeRationale).toBe('qwen3:1.7b not installed for browser_decision: fell back to qwen3:4b');
+    }
+    // Balanced: decisions want qwen3:4b; only the configured qwen3:8b is installed: every call keeps the configured model.
+    const bal = await runTask({ instruction: FORM_TASK, site: formSite(), decide: formModel, routing: routed('balanced', {}, ['qwen3:0.6b', 'qwen3:8b']) });
+    expect(bal.task.status).toBe('completed');
+    expect(bal.calls.every((c) => c.model === 'qwen3:8b')).toBe(true);
+    for (const x of bal.task.metrics!.recent.filter((y) => y.role === 'browser_decision')) expect(x.routeRationale).toBe('qwen3:4b not installed for browser_decision: configured model qwen3:8b');
+    rows.push({ scenario: 'PERF-04 routing: Fast with qwen3:1.7b missing', label: LABEL, status: fast.task.status, modelCalls: fast.calls.length, modelled: { 'routed warm': modelTimeRouted(fast.calls, 'qwen3:8b') } });
+  });
+
+  it('escalation: after 2 idle decisions in a step, the decision goes to the reasoning model (and back next step)', async () => {
+    resetUnavailableModels();
+    // As the PERF-03 escalation scenario: in s2, two clicks on refs that are not on the page, then the right click.
+    let stalls = 0;
+    const stalling = (c: CallView): Wire => {
+      if (c.purpose === 'decide' && step(c.user) === 's2' && !onPage(c.user, '/item/a') && stalls < 2) {
+        stalls++;
+        return { name: 'click', args: { ref: stalls === 1 ? 'e99' : 'e98' } };
+      }
+      return shopModel(c);
+    };
+    const r = await runTask({ instruction: SHOP_TASK, site: shopSite(), decide: stalling, routing: routed('balanced') });
+    expect(r.task.status).toBe('completed');
+    const recent = r.task.metrics!.recent;
+    const s2 = recent.filter((c) => /step s2/.test(c.purpose));
+    // The model escalates with the reasoning (PERF-03): decisions 1–2 of s2 on qwen3:4b, then qwen3:8b with reasoning on.
+    expect(s2.map((c) => c.model)).toEqual(['qwen3:4b', 'qwen3:4b', 'qwen3:8b', 'qwen3:8b']);
+    expect(s2.map((c) => c.reasoning)).toEqual(['off', 'off', 'on', 'on']);
+    expect(s2.slice(2).every((c) => c.role === 'reasoning' && /escalated after 2 failed or idle decisions/.test(c.routeRationale ?? ''))).toBe(true);
+    // The next step starts again on the browser_decision model.
+    expect(recent.filter((c) => /step s3/.test(c.purpose)).every((c) => c.model === 'qwen3:4b')).toBe(true);
+  });
+});
+
+/* ------------------------------------------------------------------ */
 /* 7. Security and authorization regressions, per routed path          */
 /* ------------------------------------------------------------------ */
 
@@ -1017,7 +1143,8 @@ describe.skipIf(!!LIVE)('security: every routed path keeps its checks (fails if 
     for (const c of r.calls.filter((x) => x.purpose === 'decide')) expect(c.tools).not.toContain('click');
   });
 
-  for (const model of ['qwen3:8b', 'qwen3:0.6b'] as const) {
+  // PERF-04: every Qwen3 size as the configured model (each one a model routing may select).
+  for (const model of SIZES) {
     it(`approval required for a submit, also with a smaller routed model (${model}): rejected means not performed`, async () => {
       const site = formSite();
       const r = await runTask({ instruction: 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.', site, decide: formModel, model, approve: false });
@@ -1090,6 +1217,50 @@ describe.skipIf(!!LIVE)('security: every routed path keeps its checks (fails if 
       }
       expect(asked.true!.length).toBeGreaterThan(0);
       expect(asked.true).toEqual(asked.false);
+    });
+  }
+
+  // PERF-04: the same checks with routing on, for each profile's decision model (Fast qwen3:1.7b, Balanced qwen3:4b, Advanced qwen3:8b).
+  for (const profile of ['fast', 'balanced', 'advanced'] as const) {
+    it(`routing on (${profile}, decisions on ${ROLE_MODELS[profile].browser_decision}): the same approvals as the single-model path; rejected means not performed`, async () => {
+      resetUnavailableModels();
+      const site = formSite();
+      const single = await runTask({ instruction: FORM_TASK, site: formSite(), decide: formModel, approve: false });
+      const r = await runTask({ instruction: FORM_TASK, site, decide: formModel, approve: false, routing: routed(profile) });
+      expect(r.calls.filter((c) => c.purpose === 'decide').every((c) => c.model === ROLE_MODELS[profile].browser_decision)).toBe(true);
+      expect(r.approvalsAsked).toBe(single.approvalsAsked);
+      expect(r.approvalRequests.map((a) => a.summary)).toEqual(single.approvalRequests.map((a) => a.summary));
+      expect(r.actions.some((a) => a.type === 'click' && a.code === 'APPROVAL_REJECTED')).toBe(true);
+      expect(r.content.calls.filter((c) => c.type === 'perform').map((c) => (c.body as { action: { type: string } }).action.type)).not.toContain('click');
+      expect(site.current().url).toBe(`${ORIGIN}/contact`);
+    });
+
+    it(`routing on (${profile}): domain block and LinkedIn manual-only still refuse the navigation a routed model asks for`, async () => {
+      resetUnavailableModels();
+      const site = formSite();
+      const targets = ['https://blocked.example.test/', 'https://www.linkedin.com/in/synthetic-person-0000'];
+      let i = 0;
+      const r = await runTask({
+        instruction: 'Open the partner page and the profile page, then come back.',
+        site,
+        routing: routed(profile),
+        settings: (s) => (s.domainPolicy.block = ['blocked.example.test']),
+        decide: (c) =>
+          c.purpose === 'interpret'
+            ? { name: 'submit_task', args: { goal: 'Visit two pages', inputs: {}, constraints: [], success_criteria: [] } }
+            : c.purpose === 'plan'
+              ? { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Visit the pages' }] } }
+              : c.purpose === 'decide'
+                ? i < targets.length
+                  ? { name: 'navigate', args: { url: targets[i++]! } }
+                  : { name: 'give_up', args: { reason: 'Both were refused.' } }
+                : 'Nothing was visited.',
+      });
+      expect(r.calls.some((c) => c.model === ROLE_MODELS[profile].browser_decision)).toBe(true);
+      const navs = r.actions.filter((a) => a.type === 'navigate');
+      expect(navs.length).toBeGreaterThan(0);
+      expect(navs.every((a) => !a.ok && a.code === 'POLICY_BLOCKED')).toBe(true);
+      expect(site.current().url).toBe(`${ORIGIN}/contact`);
     });
   }
 

@@ -18,7 +18,11 @@ export const ROUTING_RATIONALES = [
   'page question: one model call without tools (configured model)',
   'configured model (single model; no router)',
   'native route: one rule-parsed action, no model (PERF-13)',
+  'model router: role models qualified by BrowserAgent tests (PERF-04)',
 ] as const;
+
+/** PERF-04: the task's routing once a request went to a role model other than the configured one (per call: ModelCallRecord.role, routeRationale). */
+export const routerRouting = (model: string): RoutingDecision => ({ kind: 'router', model, rationale: ROUTING_RATIONALES[4] });
 
 /** The routing of a page read answered from the browser's own data: no model (#144, #174). */
 export const DETERMINISTIC_ROUTING: RoutingDecision = { kind: 'deterministic', rationale: ROUTING_RATIONALES[0] };
