@@ -270,6 +270,26 @@ describe('diagnostics export', () => {
     expect(findPrivateLeaks(JSON.stringify(data), [PAGE_TITLE, PAGE_TEXT, ELEMENT_NAME, '/c/abc123'])).toEqual([]);
   });
 
+  it('#238: a DOM query exports counts and timings only, never element names, option text or input values', async () => {
+    const domQuery: TaskRecord['domQuery'] = {
+      kind: 'options',
+      description: `the options of the "${ELEMENT_NAME}" dropdown`,
+      outcome: 'answered',
+      total: 2,
+      hidden: 0,
+      matches: [{ ordinal: 1, role: 'combobox', name: ELEMENT_NAME, visible: true, enabled: true, selected: PAGE_TEXT, value: 'canary-input-value-3307' }, { ordinal: 2, role: 'textbox', name: 'Password', visible: true, enabled: true, sensitive: true, value: '[redacted]', valueLength: 9 }],
+      options: [{ ordinal: 1, text: PAGE_TEXT, value: 'canary-option-value-6620', selected: true, disabled: false, group: PAGE_TITLE }],
+      complete: true,
+      readMs: 4,
+      evalMs: 0.2,
+      modelCalls: 0,
+    };
+    const f = await buildDiagnostics(exportDeps([task({ domQuery })]));
+    const data = JSON.parse(f.json) as Record<string, any>;
+    expect(data.tasks[0].domQuery).toEqual({ kind: 'options', outcome: 'answered', total: 2, hidden: 0, matches: 2, options: 1, complete: true, readMs: 4, evalMs: 0.2, modelCalls: 0 });
+    for (const canary of [...PRIVATE, 'canary-input-value-3307', 'canary-option-value-6620']) expect(f.json).not.toContain(canary);
+  });
+
   it('survives unavailable settings, provider and tasks', async () => {
     const f = await buildDiagnostics({ build: BUILD, getSettings: () => Promise.reject(new Error('x')), providerStatus: () => Promise.reject(new Error('y')), listTasks: () => Promise.reject(new Error('z')), recentLogs: () => [] });
     expect(JSON.parse(f.json)).toMatchObject({ settings: null, provider: null, tasks: [], recentLogs: [] });

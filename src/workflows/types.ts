@@ -1,5 +1,5 @@
 /** Milestone 5 contracts — reusable workflows. Validation: ./schema.ts. Storage: ./WorkflowDefinitionRepository.ts. */
-import type { BrowserAction } from '../shared/types/actions';
+import type { BrowserAction, ElementTarget } from '../shared/types/actions';
 import type { DomainProfile } from '../security/policy/types';
 
 export type { DomainProfile, DomainProfileMode } from '../security/policy/types';
@@ -19,15 +19,47 @@ export interface RetryRule {
   retryOn: string[];
 }
 
+/**
+ * A typed check on the run's page (PERF-12, format 2), read from a fresh DOM snapshot and the tab record, never
+ * from a model. Elements are found by role and name (an `ElementTarget` without a ref), so a check survives
+ * re-renders and page loads. String fields may use `{{templates}}`.
+ *  url     — the tab's address: `equals` is the same destination (same site, the given path as a prefix; query and fragment ignored, as for verified navigation), `host` the host;
+ *  title   — the page title contains the text (case-insensitive);
+ *  element — the visible elements matching `target`:
+ *            `count` exact number of matches; `added` how many more than just before the action (postconditions
+ *            only); otherwise exactly one match, whose `value`, `checked` and `expanded` must equal the ones given;
+ *            `absent: true` means no match.
+ */
+export type StepCheck =
+  | { kind: 'url'; equals?: string; host?: string }
+  | { kind: 'title'; contains: string }
+  | { kind: 'element'; target: ElementTarget; count?: number; added?: number; absent?: boolean; value?: string; checked?: boolean; expanded?: boolean };
+
 export type WorkflowStep =
-  | { id: string; type: 'action'; action: BrowserAction; idempotent: boolean; retry?: RetryRule; checkpoint?: boolean }
+  | {
+      id: string;
+      type: 'action';
+      action: BrowserAction;
+      idempotent: boolean;
+      retry?: RetryRule;
+      checkpoint?: boolean;
+      /** Preconditions (format 2): checked before the step's intent is saved; a failure performs nothing and pauses the run. */
+      require?: StepCheck[];
+      /** Postconditions (format 2): checked after the action; a failure is not success (uncertain for a non-idempotent step). */
+      expect?: StepCheck[];
+    }
   | { id: string; type: 'agent'; instruction: string; retry?: RetryRule; checkpoint?: boolean }
   | { id: string; type: 'if'; condition: string; then: WorkflowStep[]; else?: WorkflowStep[] }
   | { id: string; type: 'forEach'; items: string; as: string; body: WorkflowStep[] }
   | { id: string; type: 'pauseForUser'; message: string };
 
-/** Definition format understood by this build. Definitions declaring another format are refused. */
-export const WORKFLOW_SCHEMA_VERSION = 1;
+/**
+ * Definition format written by this build. Format 1 definitions are still read (and stored as format 2: they are
+ * valid format 2). Format 2 adds typed step checks (`require`, `expect`); builds that only know format 1 refuse it.
+ */
+export const WORKFLOW_SCHEMA_VERSION = 2;
+/** Formats this build reads. */
+export const WORKFLOW_SCHEMA_VERSIONS_READ: readonly number[] = [1, 2];
 
 export interface WorkflowDefinition {
   /** Definition format; absent means WORKFLOW_SCHEMA_VERSION. */
@@ -148,6 +180,13 @@ export interface WorkflowCheckpoint {
   at: number;
   /** Who settled an uncertain step. */
   resolvedBy?: 'restart' | 'user';
+  /**
+   * PERF-12: counts of the elements a postcondition compares with, read just before the action (intent checkpoints
+   * only), so "1 new Delete button" can still be checked after a restart.
+   */
+  baseline?: Record<string, number>;
+  /** PERF-12: the person chose to check the page instead of repeating the step; the step's next attempt only reads. */
+  verifyOnly?: true;
   error?: { code: string; message: string };
   /** Small JSON-safe result (e.g. extracted text) needed by later steps. */
   output?: unknown;

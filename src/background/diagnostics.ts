@@ -66,6 +66,8 @@ export interface DiagnosticsDeps {
   recentLogs: () => readonly LogRecord[];
   userAgent?: string;
   lastSelfTest?: () => SelfTestResult | undefined;
+  /** Research capacity (items 62, 63, 69): slot counts, permits, resource sample and wave timings; no IDs, names or links. */
+  researchCapacity?: () => Promise<Record<string, unknown>>;
 }
 
 const errorParts = (e: unknown): { code: string; message: string } => {
@@ -303,6 +305,12 @@ function taskView(t: TaskRecord) {
   if (t.safety?.length) out.safety = t.safety.map((s) => ({ at: s.at, kind: s.kind, detail: withoutRefsAndPaths(s.detail) }));
   if (t.evidence?.length) out.evidence = t.evidence.map((e) => ({ at: e.at, kind: e.kind, parts: [...e.parts], sameDocument: e.sameDocument }));
   if (t.plan) out.plan = { steps: t.plan.steps.length, revision: t.plan.revision, completed: t.completed.length };
+  // #238: a DOM query's evidence as counts and timings only: element names, option text and input values are page
+  // content and never leave in an export.
+  if (t.domQuery) {
+    const q = t.domQuery;
+    out.domQuery = { kind: q.kind, outcome: q.outcome, total: q.total, hidden: q.hidden, matches: q.matches.length, ...(q.options && { options: q.options.length }), ...(q.optionsTruncated && { optionsTruncated: true }), complete: q.complete, readMs: q.readMs, evalMs: q.evalMs, modelCalls: q.modelCalls };
+  }
   out.log = t.log.map((e) => ({
     at: e.at,
     kind: e.kind,
@@ -327,10 +335,11 @@ export function userAgentMajor(ua: string | undefined): string | undefined {
 /** The diagnostics export: allow-listed fields only, then redacted again. */
 export async function buildDiagnostics(d: DiagnosticsDeps): Promise<DiagnosticsFile> {
   const now = (d.now ?? Date.now)();
-  const [settings, provider, tasks] = await Promise.all([
+  const [settings, provider, tasks, capacity] = await Promise.all([
     d.getSettings().catch(() => undefined),
     d.providerStatus().catch(() => undefined),
     d.listTasks(10).catch(() => [] as TaskRecord[]),
+    d.researchCapacity?.().catch(() => undefined),
   ]);
   const ua = userAgentMajor(d.userAgent);
   const last = d.lastSelfTest?.();
@@ -354,6 +363,7 @@ export async function buildDiagnostics(d: DiagnosticsDeps): Promise<DiagnosticsF
       : null,
     ...(last && { lastSelfTest: { at: last.at, build: last.build.commit, checks: last.checks.map((c) => ({ id: c.id, ok: c.ok, ...(c.skipped && { skipped: true }), ...(c.code && { code: c.code }), detail: withoutRefsAndPaths(c.detail), ms: c.ms })) } }),
     tasks: tasks.slice(0, 10).map(taskView),
+    ...(capacity && { researchCapacity: capacity }),
     recentLogs: d.recentLogs().slice(-100).map((r) => ({ level: r.level, scope: r.scope, msg: withoutRefsAndPaths(r.msg) })),
   };
   const safe = redactValue(data);

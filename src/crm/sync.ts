@@ -31,7 +31,7 @@ import { formatApplied, guardClears, planFormatting, toSheetsRequests, updateOwn
 import { identityKeys } from './identity';
 import { approvedChanges, diffRow, findRow, indexRows, rowFingerprint, rowIdentityKeys, sheetBindingKey, type FieldApproval, type FieldChange, type RowPlan } from './plan';
 import { describeSchemaProblem, detectHeaderDrift, lastColumn, resolveSchema, type ColumnIndexes, type CrmSchema } from './schema';
-import { classifyFailure, padCells, type CellValueWrite, type CrmSheetsTransport, type FailureKind } from './transport';
+import { classifyFailure, padCells, type CellValueWrite, type CrmSheetsTransport, type FailureKind, type RowSpan } from './transport';
 import { isEmptyCell, type CrmColumnKey, type ReviewOutcome, type SheetCell } from './types';
 
 export interface ContactProposal {
@@ -183,6 +183,21 @@ export function describeCrmDrift(d: ColumnDrift): string {
 export const WORKSHEET_CHANGED = 'The CRM worksheet changed since this preview; nothing was written. Preview again.';
 const sameText = (a: string, b: string) => a.trim().replace(/\s+/g, ' ') === b.trim().replace(/\s+/g, ' ');
 
+/** Shown for a proposed change to a formula cell: formulas in mapped columns are never overwritten (#76). */
+export const FORMULA_KEPT = 'A formula in a mapped column was kept: the CRM never overwrites formulas. Change the cell yourself if it should hold a value.';
+
+/** The fewest contiguous spans covering `rows` (1-based, any order, duplicates allowed). */
+export function rowSpans(rows: Iterable<number>): RowSpan[] {
+  const sorted = [...new Set(rows)].sort((a, b) => a - b);
+  const out: RowSpan[] = [];
+  for (const r of sorted) {
+    const last = out[out.length - 1];
+    if (last && r === last.to + 1) last.to = r;
+    else out.push({ from: r, to: r });
+  }
+  return out;
+}
+
 /** Pause requests for running jobs, shared by every engine instance in this worker (also persisted on the job). */
 const pauseFlags = new Set<string>();
 
@@ -233,6 +248,42 @@ export class CrmSyncEngine {
   private async readHeader(headerRow: number, lastCol = MAX_TABLE_COLS): Promise<string[]> {
     const [row] = await this.d.transport.readRows(headerRow, headerRow, lastCol);
     return values(padCells(row, lastCol));
+  }
+
+  /**
+   * Row-level read (#76/#5): only the given rows, in one request when the
+   * transport can (`readRowSets`), else one `readRows` per contiguous span.
+   * Returns the cells of each row read, padded to `lastCol`.
+   */
+  private async readRowsAt(rows: Iterable<number>, lastCol: number, extra: readonly RowSpan[] = []): Promise<{ at: (row: number) => SheetCell[]; extra: SheetCell[][][] }> {
+    const spans = rowSpans(rows);
+    const all = [...extra, ...spans];
+    const t = this.d.transport;
+    let read: SheetCell[][][];
+    if (t.readRowSets) read = await t.readRowSets(all, lastCol);
+    else {
+      read = [];
+      for (const s of all) read.push(await t.readRows(s.from, s.to, lastCol));
+    }
+    const byRow = new Map<number, SheetCell[]>();
+    spans.forEach((s, i) => {
+      const got = read[extra.length + i] ?? [];
+      for (let r = s.from; r <= s.to; r++) byRow.set(r, padCells(got[r - s.from], lastCol));
+    });
+    return { at: (row) => byRow.get(row) ?? padCells(undefined, lastCol), extra: read.slice(0, extra.length) };
+  }
+
+  /**
+   * Refuses a write outside what the preview mapped (#76 preservation):
+   * only rows below the header row and only the mapped column of each key.
+   * Unmapped columns, the header and frozen rows above it are never written.
+   */
+  private assertWritable(job: SyncJob, rows: WriteIntent['rows']): void {
+    for (const r of rows) {
+      for (const c of r.cells) {
+        if (r.row <= job.headerRow || job.indexes[c.key] !== c.col) throw new AgentError('INVALID_STATE', 'A write outside the mapped columns or above the data rows was refused; nothing was written.', false);
+      }
+    }
   }
 
   /** Dry run: reads the sheet and builds the per-field diff. Writes nothing. */
@@ -391,6 +442,11 @@ export class CrmSyncEngine {
     } catch (e) {
       return this.blockOnRead(job, e);
     }
+    return this.drifted(job, header);
+  }
+
+  /** Blocks the job (returns true) when the header row read now drifted from the preview's snapshot. */
+  private async drifted(job: SyncJob, header: string[]): Promise<boolean> {
     const drift = detectHeaderDrift(job.indexes, job.headerSnapshot, header);
     if (!drift) return false;
     job.status = 'blocked';
@@ -451,6 +507,7 @@ export class CrmSyncEngine {
         return true;
       }
     }
+    this.assertWritable(job, rowsAppended);
     const intent: WriteIntent = { id: this.d.newId(), kind: 'append', status: 'pending', createdAt: this.d.now(), rows: rowsAppended };
     job.intents.push(intent);
     await this.save(job); // intent (with identity markers) persisted before the write
@@ -516,20 +573,19 @@ export class CrmSyncEngine {
   /** Returns true when the run must stop (job status already set). */
   private async runBatch(job: SyncJob, batch: JobPlan[]): Promise<boolean> {
     const t = this.d.transport;
-    if (await this.headerChanged(job)) return true;
-    const from = batch[0]!.row;
-    const to = batch[batch.length - 1]!.row;
-    let current: SheetCell[][];
+    // One row-level read: the header row (drift check) and only this batch's target rows.
+    let current: (row: number) => SheetCell[];
     try {
-      current = await t.readRows(from, to, job.lastCol);
+      const read = await this.readRowsAt(batch.map((p) => p.row), job.lastCol, [{ from: job.headerRow, to: job.headerRow }]);
+      if (await this.drifted(job, values(padCells(read.extra[0]?.[0], job.lastCol)))) return true;
+      current = read.at;
     } catch (e) {
       return this.blockOnRead(job, e);
     }
-    const at = (rows: SheetCell[][], row: number) => padCells(rows[row - from], job.lastCol);
     const valueRows: WriteIntent['rows'] = [];
     const formatCandidates: JobPlan[] = [];
     for (const plan of batch) {
-      const cells = at(current, plan.row);
+      const cells = current(plan.row);
       const wroteBefore = plan.changes.some((c) => c.applied);
       if (!this.sameRow(job, plan, cells)) {
         this.result(job, plan.contactId, 'conflict', wroteBefore ? 'The row changed after our verified write; formatting was not applied.' : 'The row changed since the preview; nothing was written to it.');
@@ -538,11 +594,16 @@ export class CrmSyncEngine {
       const changes: FieldChange[] = approvedChanges(plan, job.approvals);
       if (changes.length) valueRows.push({ contactId: plan.contactId, row: plan.row, cells: changes.map((c) => ({ col: c.column, key: c.key, before: c.before, after: c.after })) });
       if (job.approveFormatting && plan.formatPreview.length) formatCandidates.push(plan);
-      if (!changes.length && !(job.approveFormatting && plan.formatPreview.length)) this.result(job, plan.contactId, 'skipped', 'No approved change.');
+      if (!changes.length && !(job.approveFormatting && plan.formatPreview.length)) {
+        // A formula change is never written (#76): say so instead of "no approved change".
+        if (plan.changes.some((c) => c.formula && !c.applied)) this.result(job, plan.contactId, 'conflict', FORMULA_KEPT);
+        else this.result(job, plan.contactId, 'skipped', 'No approved change.');
+      }
     }
 
     let readBack = current;
     if (valueRows.length) {
+      this.assertWritable(job, valueRows);
       const intent: WriteIntent = { id: this.d.newId(), kind: 'values', status: 'pending', createdAt: this.d.now(), rows: valueRows };
       job.intents.push(intent);
       await this.save(job); // intent persisted before the write
@@ -566,14 +627,15 @@ export class CrmSyncEngine {
         return true;
       }
       try {
-        readBack = await t.readRows(from, to, job.lastCol);
+        // Row-level read-back: every written row (every written cell is compared) and the rows about to be formatted.
+        readBack = (await this.readRowsAt([...valueRows.map((r) => r.row), ...formatCandidates.map((p) => p.row)], job.lastCol)).at;
       } catch {
         intent.status = 'uncertain';
         job.status = 'needs_reconciliation';
         await this.audit({ kind: 'values', rows: valueRows.length, cells: writes.length, outcome: 'uncertain', failure: 'uncertain' });
         return true;
       }
-      const ok = this.verifyValues(job, valueRows, (row) => at(readBack, row));
+      const ok = this.verifyValues(job, valueRows, readBack);
       intent.status = ok === valueRows.length ? 'verified' : 'partial';
       // Verified rows now read as we wrote them: remember that, so a batch
       // re-run after a later failure (e.g. formatting refused) neither writes
@@ -583,8 +645,8 @@ export class CrmSyncEngine {
         const plan = batch.find((p) => p.contactId === r.contactId)!;
         const written = new Set(r.cells.map((c) => c.key));
         plan.changes = plan.changes.map((c) => (written.has(c.key) ? { ...c, applied: true } : c));
-        plan.rowHash = rowFingerprint(at(readBack, r.row));
-        if (IDENTITY_KEYS.some((k) => written.has(k))) plan.keys = rowIdentityKeys(at(readBack, r.row), job.indexes);
+        plan.rowHash = rowFingerprint(readBack(r.row));
+        if (IDENTITY_KEYS.some((k) => written.has(k))) plan.keys = rowIdentityKeys(readBack(r.row), job.indexes);
       }
       await this.audit({ kind: 'values', rows: valueRows.length, cells: writes.length, outcome: intent.status === 'verified' ? 'verified' : 'partial' });
     }
@@ -596,17 +658,17 @@ export class CrmSyncEngine {
     const formatPlans = formatCandidates.filter((p) => {
       if (!verifiedOrUntouched(p.contactId)) return false;
       // Identity re-checked on the latest read, right before the format request.
-      if (!p.keys || sameKeys(p.keys, rowIdentityKeys(at(readBack, p.row), job.indexes))) return true;
+      if (!p.keys || sameKeys(p.keys, rowIdentityKeys(readBack(p.row), job.indexes))) return true;
       this.result(job, p.contactId, 'conflict', 'The row no longer carries this contact; formatting was not applied.');
       return false;
     });
     if (formatPlans.length) {
       const { mine: owned, others } = await this.ownedHere();
-      const planned = formatPlans.flatMap((p) => planFormatting(p.contactId, p.outcome, p.row, at(readBack, p.row), job.indexes, owned));
-      const { ops: guarded, forget } = guardClears(planned, owned, (row) => at(readBack, row));
+      const planned = formatPlans.flatMap((p) => planFormatting(p.contactId, p.outcome, p.row, readBack(p.row), job.indexes, owned));
+      const { ops: guarded, forget } = guardClears(planned, owned, readBack);
       // The colour before ours is saved with the intent (kept even if the write is settled by reconcile).
       const ops = guarded.map((op) => {
-        const bg = op.action === 'apply' ? at(readBack, op.row)[op.column - 1]?.background : undefined;
+        const bg = op.action === 'apply' ? readBack(op.row)[op.column - 1]?.background : undefined;
         return bg ? { ...op, previous: bg } : op;
       });
       let nextOwned = owned.filter((o) => !forget.includes(o));
@@ -615,6 +677,7 @@ export class CrmSyncEngine {
         job.intents.push(intent);
         await this.save(job);
         try {
+          if (ops.some((op) => op.row <= job.headerRow || job.indexes[op.key] !== op.column)) throw new AgentError('INVALID_STATE', 'Formatting outside the mapped columns or above the data rows was refused.', false);
           await t.format(toSheetsRequests(ops, t.sheetId));
         } catch (e) {
           const f = classifyFailure(e);
@@ -626,16 +689,17 @@ export class CrmSyncEngine {
           await this.audit({ kind: 'format', rows: formatPlans.length, cells: ops.length, outcome: f.definite ? 'failed' : 'uncertain', failure: f.kind });
           return true;
         }
-        let after: SheetCell[][];
+        let after: (row: number) => SheetCell[];
         try {
-          after = await t.readRows(from, to, job.lastCol);
+          // Row-level read-back of the formatted rows only.
+          after = (await this.readRowsAt(ops.map((op) => op.row), job.lastCol)).at;
         } catch {
           intent.status = 'uncertain';
           job.status = 'needs_reconciliation';
           await this.putOwnedHere(others, nextOwned);
           return true;
         }
-        const applied = ops.filter((op) => formatApplied(op, at(after, op.row)[op.column - 1]));
+        const applied = ops.filter((op) => formatApplied(op, after(op.row)[op.column - 1]));
         nextOwned = updateOwnership(nextOwned, applied);
         intent.status = applied.length === ops.length ? 'verified' : 'partial';
         for (const p of formatPlans) {
@@ -698,10 +762,7 @@ export class CrmSyncEngine {
         intent.status = 'reconciled';
         continue;
       }
-      const from = Math.min(...rows);
-      const to = Math.max(...rows);
-      const current = await this.d.transport.readRows(from, to, job.lastCol);
-      const at = (row: number) => padCells(current[row - from], job.lastCol);
+      const { at } = await this.readRowsAt(rows, job.lastCol);
       if (intent.kind === 'values') this.verifyValues(job, intent.rows, at);
       else {
         const applied = (intent.formats ?? []).filter((op) => formatApplied(op, at(op.row)[op.column - 1]));

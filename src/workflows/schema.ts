@@ -12,7 +12,7 @@
 import { INSPECT_PARTS, type ActionType } from '../shared/types/actions';
 import type { ErrorCode } from '../shared/types/results';
 import { domainMatches, isRestrictedUrl, normalizeNavigableUrl } from '../shared/util/url';
-import { WORKFLOW_SCHEMA_VERSION, type WorkflowDefinition, type WorkflowParameter, type WorkflowStep } from './types';
+import { WORKFLOW_SCHEMA_VERSION, WORKFLOW_SCHEMA_VERSIONS_READ, type WorkflowDefinition, type WorkflowParameter, type WorkflowStep } from './types';
 
 export const WORKFLOW_LIMITS = {
   maxSteps: 500,
@@ -31,6 +31,8 @@ export const WORKFLOW_LIMITS = {
   nameLength: 120,
   descriptionLength: 2_000,
   textLength: 4_000,
+  maxStepChecks: 10,
+  maxCheckCount: 1_000,
 } as const;
 
 export interface WorkflowValidationError {
@@ -235,6 +237,53 @@ const ACTIONS: Record<ActionType, ActionCheck> = {
   },
 };
 
+const CHECK_KINDS = ['url', 'title', 'element'] as const;
+
+/** Typed step checks (PERF-12): `added` (a change since the action) is only meaningful after it. */
+function checks(c: Collector, path: string, v: unknown, scope: Scope, post: boolean): void {
+  if (v === undefined) return;
+  if (!Array.isArray(v) || v.length === 0) {
+    c.add(path, 'Must be a non-empty list of checks (leave the field out for none).');
+    return;
+  }
+  if (v.length > WORKFLOW_LIMITS.maxStepChecks) c.add(path, `At most ${WORKFLOW_LIMITS.maxStepChecks} checks.`);
+  v.forEach((x, i) => {
+    const at = `${path}[${i}]`;
+    if (!isObj(x) || !CHECK_KINDS.includes(x.kind as (typeof CHECK_KINDS)[number])) {
+      c.add(`${at}.kind`, `Must be one of ${CHECK_KINDS.join(', ')}.`);
+      return;
+    }
+    switch (x.kind) {
+      case 'url':
+        strictKeys(c, at, x, ['kind', 'equals', 'host']);
+        if (x.equals === undefined && x.host === undefined) c.add(at, 'Give the address (equals) or the host.');
+        if (x.equals !== undefined) text(c, `${at}.equals`, x.equals, scope, { max: 2_048 });
+        if (x.host !== undefined) text(c, `${at}.host`, x.host, scope, { max: 253 });
+        return;
+      case 'title':
+        strictKeys(c, at, x, ['kind', 'contains']);
+        text(c, `${at}.contains`, x.contains, scope, { max: 500 });
+        return;
+      case 'element': {
+        strictKeys(c, at, x, ['kind', 'target', 'count', 'added', 'absent', 'value', 'checked', 'expanded']);
+        target(c, `${at}.target`, x.target, scope, true);
+        intIn(c, `${at}.count`, x.count, 0, WORKFLOW_LIMITS.maxCheckCount);
+        intIn(c, `${at}.added`, x.added, 0, WORKFLOW_LIMITS.maxCheckCount);
+        if (x.added !== undefined && !post) c.add(`${at}.added`, 'A change since the action can only be checked after it (in expect).');
+        bool(c, `${at}.absent`, x.absent);
+        if (x.value !== undefined) text(c, `${at}.value`, x.value, scope, { max: WORKFLOW_LIMITS.textLength });
+        bool(c, `${at}.checked`, x.checked);
+        bool(c, `${at}.expanded`, x.expanded);
+        const counting = [x.count, x.added, x.absent].filter((y) => y !== undefined).length;
+        const state = [x.value, x.checked, x.expanded].some((y) => y !== undefined);
+        if (counting > 1) c.add(at, 'Use only one of count, added and absent.');
+        if (counting && state) c.add(at, 'A state (value, checked, expanded) applies to one element: do not combine it with count, added or absent.');
+        return;
+      }
+    }
+  });
+}
+
 function action(c: Collector, path: string, v: unknown, scope: Scope, domains: readonly string[] | undefined): void {
   if (!isObj(v)) {
     c.add(path, 'Must be a browser action.');
@@ -309,7 +358,9 @@ function step(ctx: StepContext, path: string, v: unknown, scope: Scope, depth: n
 
   switch (v.type) {
     case 'action':
-      strictKeys(c, path, v, ['id', 'type', 'action', 'idempotent', 'retry', 'checkpoint']);
+      strictKeys(c, path, v, ['id', 'type', 'action', 'idempotent', 'retry', 'checkpoint', 'require', 'expect']);
+      checks(c, `${path}.require`, v.require, scope, false);
+      checks(c, `${path}.expect`, v.expect, scope, true);
       action(c, `${path}.action`, v.action, scope, ctx.domains);
       bool(c, `${path}.idempotent`, v.idempotent, true);
       retry(c, `${path}.retry`, v.retry, v.idempotent === true);
@@ -450,8 +501,8 @@ export function validateWorkflowDefinition(raw: unknown): WorkflowValidationResu
   const c = new Collector();
   if (!isObj(raw)) return { ok: false, errors: [{ path: '', message: 'A workflow definition must be an object.' }] };
   strictKeys(c, '', raw, ['schemaVersion', 'id', 'name', 'description', 'version', 'parameters', 'steps', 'completionCriteria', 'allowedDomains', 'budget', 'domainProfiles']);
-  if (raw.schemaVersion !== undefined && raw.schemaVersion !== WORKFLOW_SCHEMA_VERSION) {
-    c.add('schemaVersion', `Format ${String(raw.schemaVersion)} is not supported by this version of the extension (supports ${WORKFLOW_SCHEMA_VERSION}).`);
+  if (raw.schemaVersion !== undefined && !WORKFLOW_SCHEMA_VERSIONS_READ.includes(raw.schemaVersion as number)) {
+    c.add('schemaVersion', `Format ${String(raw.schemaVersion)} is not supported by this version of the extension (supports ${WORKFLOW_SCHEMA_VERSIONS_READ.join(' and ')}).`);
     return { ok: false, errors: c.errors };
   }
   if (typeof raw.id !== 'string' || !ID_RE.test(raw.id) || raw.id.length > WORKFLOW_LIMITS.idLength) c.add('id', 'Must be letters, digits, "-" or "_" (max 64).');

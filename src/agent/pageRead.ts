@@ -130,8 +130,17 @@ export function computeReport(task: TaskRecord, now: number): TaskReport {
     const want = scope.answer === 'format' ? scope.parts ?? [] : wantsTabs(scope) ? (['tabs'] as PagePart[]) : [];
     const missing = want.filter((p) => !covered.has(p));
     const read = (task.evidence ?? []).some((e) => e.sameDocument);
+    const q = task.domQuery;
     if (!read || missing.length) objective = { status: 'not_met', detail: !read ? 'The page was not read.' : `Not read: ${missing.map((p) => PART_LABEL[p]).join(', ')}.` };
-    else if (scope.answer === 'format') objective = { status: 'met', detail: `Read from the ${tabInfoOnly(scope) ? "browser's tab record" : 'page'} the task started on.` };
+    else if (scope.query === 'dom') {
+      // #238: the outcome of the evaluation itself; a failed assertion completes the task but is never "met".
+      const how = 'evaluated in code on one read of the page the task started on (no model)';
+      if (!q) objective = { status: 'not_met', detail: 'The query was not evaluated.' };
+      // Fixed sentences and counts only (diagnostics): the query and the matches are in the answer and `task.domQuery`.
+      else if (q.outcome === 'failed') objective = { status: 'assertion_failed', detail: `The assertion does not hold: ${how}; ${q.total} visible match(es). The task completed; the assertion failed.` };
+      else if (q.outcome === 'inconclusive') objective = { status: 'unverified', detail: `Not certain: ${how}, but the page does not settle it (an ambiguous target, a read cut short or no readable state).` };
+      else objective = { status: 'met', detail: `${q.outcome === 'passed' ? 'The assertion holds' : 'Answered'}: ${how}; ${q.total} visible match(es).` };
+    } else if (scope.answer === 'format') objective = { status: 'met', detail: `Read from the ${tabInfoOnly(scope) ? "browser's tab record" : 'page'} the task started on.` };
     else if (task.complexity?.routeKind === 'find_text' && task.complexity.native?.outcome === 'executed') objective = { status: 'met', detail: 'The visible text read from the page the task started on was searched for the quoted text in code (no model).' };
     else objective = { status: 'unverified', detail: 'The page was read (verified); the answer was written by the model from that read.' };
   } else if (task.summarySource === 'already_done' && task.stats.actions === 0) {
@@ -140,7 +149,12 @@ export function computeReport(task: TaskRecord, now: number): TaskReport {
   } else {
     objective = {
       status: 'unverified',
-      detail: task.summarySource === 'log' ? 'Summary written from the verified action log (no model); every action was verified, but code does not judge the whole goal.' : 'Reported by the model; the action results above are what was verified.',
+      detail:
+        task.summarySource === 'log'
+          ? 'Summary written from the verified action log (no model); every action was verified, but code does not judge the whole goal.'
+          : task.summarySource === 'deterministic'
+            ? 'Summary written by code from the step results checked on the page (no model); code does not judge the whole goal.'
+            : 'Reported by the model; the action results above are what was verified.',
     };
   }
   const identity: TaskReport['identity'] = changed ? 'changed' : (task.evidence ?? []).length ? 'same_document' : 'not_checked';

@@ -636,6 +636,17 @@ export interface Redundancy {
    * delta message is not a resend.
    */
   unchangedPageResends: number;
+  /**
+   * PERF-08 (#174): why each unchanged-page resend was a stateless message rather than a follow-up, from the request
+   * just before it (what a one-slot local prompt cache holds):
+   * - `kind`: another kind of decision (actor and condition have different system prompts and tools);
+   * - `tools`: another tool set (PERF-05 prunes per step), so the cache breaks at the tool block;
+   * - `other_request`: another kind of model request in between (summary, plan, answer ...);
+   * - `prefix_cached`: same kind and tools, and the whole repeated page lies inside the prefix shared with that
+   *   request, so a warm prefix cache evaluates none of it again (a follow-up would not be cheaper);
+   * - `uncached`: none of the above: a resend a warm cache must evaluate again (should stay 0).
+   */
+  unchangedPageResendCauses: Partial<Record<'kind' | 'tools' | 'other_request' | 'prefix_cached' | 'uncached', number>>;
   /** Interpretation and planning as two calls where one would do. */
   separateInterpretAndPlan: number;
   /** Decisions that chose no browser action (remember, step_done, ask_user ...). */
@@ -644,10 +655,23 @@ export interface Redundancy {
   redundantSnapshots: number;
 }
 
+/** See Redundancy.unchangedPageResendCauses. */
+function resendCause(c: CallRecord, prev: CallRecord | undefined): keyof Redundancy['unchangedPageResendCauses'] {
+  if (!prev || (prev.purpose !== 'decide' && prev.purpose !== 'condition')) return 'other_request';
+  if (prev.purpose !== c.purpose) return 'kind';
+  if (prev.tools.join(',') !== c.tools.join(',')) return 'tools';
+  // The full view that was resent: the last one in the prompt (a follow-up's `full view now` is in its last message).
+  const start = [...c.canonical.matchAll(/CURRENT PAGE(:| \(full view)/g)].at(-1)?.index ?? -1;
+  const end = c.canonical.indexOf('</untrusted_page_content>', start);
+  return start >= 0 && end >= 0 && commonPrefix(prev.canonical, c.canonical) >= end ? 'prefix_cached' : 'uncached';
+}
+
 export function redundancy(calls: readonly CallRecord[], ops: readonly BrowserOp[]): Redundancy {
   const seen = new Set<string>();
   let duplicateRequests = 0;
   let unchangedPageResends = 0;
+  const causes: Redundancy['unchangedPageResendCauses'] = {};
+  let prev: CallRecord | undefined;
   let lastFull: string | undefined;
   // The listing of a full view, whether first in a conversation (`CURRENT PAGE:`) or inside a follow-up (`CURRENT PAGE (full view now …):`).
   const fullView = (b: string | undefined) => (b && /^CURRENT PAGE(:| \(full view)/.test(b) ? b.slice(b.indexOf('<untrusted_page_content>')) : undefined);
@@ -656,15 +680,21 @@ export function redundancy(calls: readonly CallRecord[], ops: readonly BrowserOp
     seen.add(c.canonical);
     if (c.purpose === 'decide' || c.purpose === 'condition') {
       const full = fullView(c.pageBlock);
-      if (full !== undefined && full === lastFull) unchangedPageResends++;
+      if (full !== undefined && full === lastFull) {
+        unchangedPageResends++;
+        const cause = resendCause(c, prev);
+        causes[cause] = (causes[cause] ?? 0) + 1;
+      }
       // A delta means the page changed: a later full view is not a resend of the earlier one.
       if (full !== undefined || c.pageBlock === undefined || /^CURRENT PAGE \(changed/.test(c.pageBlock)) lastFull = full;
     }
+    prev = c;
   }
   const has = (p: Purpose) => calls.some((c) => c.purpose === p);
   return {
     duplicateRequests,
     unchangedPageResends,
+    unchangedPageResendCauses: causes,
     separateInterpretAndPlan: has('interpret') && has('plan') ? 1 : 0,
     nonActingDecisions: calls.filter((c) => (c.purpose === 'decide' || c.purpose === 'condition') && !BROWSER_TOOLS.has(c.answer)).length,
     redundantSnapshots: ops.filter((o) => o.redundant).length,

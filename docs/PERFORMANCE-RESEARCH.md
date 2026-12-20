@@ -298,7 +298,7 @@ Quota numbers: the usage-limit pages `[G3]` `[G4]` were **not retrieved** (host 
 ### 6.5 Where it is used
 
 - Drive 403 rate-limit retry and production read ports: PR #199 (#5 items 21, 33).
-- Incremental Drive verification with the changes feed, the local index and the per-run folder cache: planned Google-perf PR (not yet opened).
+- Incremental Drive verification with the changes feed and the local index: the changes-feed hint (`src/research/verification/changeHints.ts`, [research verification](RESEARCH-VERIFICATION.md#drive-changes-feed-hint)), fakes only, not wired. The per-run folder cache: planned Google-perf PR.
 - Quota-aware batched Sheets reads for the register gate and CRM: planned Google-perf PR (not yet opened).
 - Live confirmation: the owner-run [live Sheets test](LIVE-SHEETS-TEST.md) on a dedicated synthetic spreadsheet.
 

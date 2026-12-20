@@ -72,6 +72,7 @@ export const NATIVE_RATIONALES = {
   frame: 'Native route not used: the element is inside an embedded frame.',
   findText: 'Native route: the quoted text was searched for in one read of the page, in code; no model call.',
   alreadyDone: 'Native route: the field already holds exactly the requested text, read on the page; nothing was typed and no model call was made.',
+  domQuery: 'Native route: the query was evaluated in code on one read of the page (read-only); no model call.',
 } as const;
 
 export type NativeRationale = (typeof NATIVE_RATIONALES)[keyof typeof NATIVE_RATIONALES];
