@@ -82,7 +82,8 @@ describe('background read ports (#199)', () => {
     for (const s of driveScopes) expect(s).toEqual([SCOPES.driveReadonly]);
     expect(g.requests.every((r) => r.method === 'GET')).toBe(true);
     // The ports expose reads only.
-    expect(Object.keys(ports.drive).sort()).toEqual(['fileMeta', 'listFolder', 'listFolderPaged', 'readText']);
+    // `changesFeed` (#244) is a Drive GET too (changes.getStartPageToken / changes.list), a hint only.
+    expect(Object.keys(ports.drive).sort()).toEqual(['changesFeed', 'fileMeta', 'listFolder', 'listFolderPaged', 'readText']);
     expect(Object.keys(ports.sheets).sort()).toEqual(['getSheetMetadata', 'getValues']);
   });
 
