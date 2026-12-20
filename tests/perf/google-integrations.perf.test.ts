@@ -37,12 +37,13 @@ import { openDatabase } from '../../src/storage/indexeddb/db';
 import { IndexedDbAuditLog } from '../../src/security/audit/AuditLog';
 import { IndexedDbLoopRepository } from '../../src/research/loop/LoopRepository';
 import { createDriveReadPort, createSheetsReadPort } from '../../src/research/verification/drivePorts';
+import { ChangeTokenStore, planChangeCheck, type WatchedAssignment } from '../../src/research/verification/changeHints';
 import { checkBudgets, formatBudgetReport, parseBudgets, type BenchRow } from './googleBudgets';
 
 export const MODE = 'synthetic, Linux container, fake fetch, modelled latency';
 
 /** Modelled latency per request kind (ms). Fixed so that runs compare; not measured on Google. */
-const LATENCY = { driveMeta: 80, driveList: 150, driveExport: 250, sheetsMeta: 100, sheetsValues: 150, sheetsGrid: 200, sheetsWrite: 250, sheetsFormat: 250 } as const;
+const LATENCY = { driveMeta: 80, driveList: 150, driveExport: 250, driveChanges: 150, sheetsMeta: 100, sheetsValues: 150, sheetsGrid: 200, sheetsWrite: 250, sheetsFormat: 250 } as const;
 /** Extra modelled ms per row returned by a values or grid read. */
 const PER_ROW_MS = { sheetsValues: 0.1, sheetsGrid: 0.4 } as const;
 /** Real sleep = modelled ms × SLEEP_SCALE; only scenario (d) sleeps, to measure concurrency. */
@@ -147,8 +148,11 @@ const meta = ({ text: _t, ...f }: FakeFile) => f;
 
 class FakeDrive {
   readonly files = new Map<string, FakeFile>();
+  /** The user-wide changes feed (#174 hint): one entry per add; tokens are positions. */
+  readonly changeLog: string[] = [];
   add(f: FakeFile) {
     this.files.set(f.id, f);
+    this.changeLog.push(f.id);
   }
   fetch(c: Counter, realSleep = false) {
     return async (url: string): Promise<Response> => {
@@ -156,7 +160,18 @@ class FakeDrive {
       const path = u.pathname;
       let kind: Kind;
       let res: Response;
-      if (path.endsWith('/export') || u.searchParams.get('alt') === 'media') {
+      if (path.endsWith('/changes/startPageToken') || path.endsWith('/changes')) {
+        // changes.getStartPageToken / changes.list (one page of up to pageSize changes).
+        kind = 'driveChanges';
+        const from = Number(/^SyntheticToken-(\d+)$/.exec(u.searchParams.get('pageToken') ?? '')?.[1] ?? this.changeLog.length);
+        const size = Number(u.searchParams.get('pageSize') ?? 100);
+        const ids = path.endsWith('/startPageToken') ? [] : this.changeLog.slice(from, from + size);
+        const end = from + ids.length;
+        const changes = ids.map((id) => ({ changeType: 'file', fileId: id, removed: false, file: meta(this.files.get(id)!) }));
+        res = path.endsWith('/startPageToken')
+          ? json({ startPageToken: `SyntheticToken-${this.changeLog.length}` })
+          : json({ changes, ...(end < this.changeLog.length ? { nextPageToken: `SyntheticToken-${end}` } : { newStartPageToken: `SyntheticToken-${end}` }) });
+      } else if (path.endsWith('/export') || u.searchParams.get('alt') === 'media') {
         kind = 'driveExport';
         res = new Response(this.files.get(decodeURIComponent(path.split('/')[4] ?? ''))?.text ?? '', { status: 200 });
       } else if (/\/files\/[^/]+$/.test(path)) {
@@ -481,6 +496,74 @@ describe(`Google integrations benchmark (${MODE})`, () => {
     const all = await Promise.all(plan.map((x) => verifyDelivery(dc, verifyInput(x.p, x.a, x.folderId, false))));
     expect(all.every((r) => r.status === 'verified')).toBe(true);
     googleRow('d.poll.allDelivered.unboundedParallel', c, { researchers: PROJECTS * RESEARCHERS, modelledWallMs: Math.round((performance.now() - t) / SLEEP_SCALE), maxInFlight: PROJECTS * RESEARCHERS });
+  });
+
+  it('(d2) the same 3 × 16 poll with the Drive changes feed as a hint (full listing every 5th check)', async () => {
+    const d = new FakeDrive();
+    const PROJECTS = 3;
+    const RESEARCHERS = 16;
+    const plan: { p: string; folderId: string; a: Delivery }[] = [];
+    const watched = new Map<string, WatchedAssignment[]>();
+    for (let p = 0; p < PROJECTS; p++) {
+      const root = `SyntheticRoot-e${p}-0000`;
+      d.add(folder(root, 'SyntheticTop0000'));
+      for (let r = 0; r < RESEARCHERS; r++) {
+        const folderId = `SyntheticSub-e${p}-r${r}-0000`;
+        d.add(folder(folderId, root));
+        for (let k = 0; k < 30; k++) d.add({ id: `SyntheticOld-e${p}-${r}-${k}-0000`, name: `old ${k}`, mimeType: DOC_MIME, parents: [folderId], modifiedTime: iso(T0 - 1e8), version: '1' });
+        const assignmentId = `ASG-e${p}-${r}`;
+        plan.push({ p: `e${p}`, folderId, a: { assignmentId, fileId: `SyntheticFile-e${p}-${r}-0000`, evidenceIds: [`EV-e${p}-${r}`] } });
+        watched.set(`e${p}`, [...(watched.get(`e${p}`) ?? []), { assignmentId, folderIds: [folderId] }]);
+      }
+    }
+    // One port and one token store for the whole run, as the background keeps them; tokens are per project.
+    const store = new ChangeTokenStore(memoryArea());
+    const c = newCounter();
+    const dc = driveClient(d, c);
+    const tick = async (): Promise<{ modes: string[]; statuses: Record<string, number> }> => {
+      const modes: string[] = [];
+      const statuses: Record<string, number> = {};
+      // Projects one after another here, so that DriveClient's in-flight GET sharing (identical feed reads of
+      // projects checked at the same moment) does not lower the count: these are the hint's own numbers.
+      for (let p = 0; p < PROJECTS; p++) {
+        const pid = `e${p}`;
+        const hint = await planChangeCheck({ projectId: pid, accountId: 'SyntheticAccount0000', assignments: watched.get(pid)! }, { port: dc, store });
+        modes.push(hint.mode);
+        // The hint only chooses what to check: each named assignment still goes through the unchanged verifyDelivery.
+        for (const x of plan.filter((y) => y.p === pid && hint.assignmentIds.includes(y.a.assignmentId))) {
+          const r = await verifyDelivery(dc, verifyInput(x.p, x.a, x.folderId, false));
+          statuses[r.status] = (statuses[r.status] ?? 0) + 1;
+        }
+        await hint.commit();
+      }
+      return { modes, statuses };
+    };
+    const measure = async (scenario: string, expectMode: string, expectStatuses: Record<string, number>, extra: Record<string, unknown> = {}) => {
+      const before = snapshot(c);
+      const r = await tick();
+      expect(new Set(r.modes)).toEqual(new Set([expectMode]));
+      expect(r.statuses).toEqual(expectStatuses);
+      return googleRow(scenario, since(before, c), { researchers: PROJECTS * RESEARCHERS, statuses: r.statuses, ...extra });
+    };
+    // Check 1: no token yet, full listing (3 start tokens + 48 listings), all missing.
+    const full = await measure('d2.changes.firstFullTick', 'full', { missing: PROJECTS * RESEARCHERS });
+    // Checks 2-5: hint ticks. Idle: one changes.list per project and nothing else.
+    const idle = await measure('d2.changes.idleHintTick', 'hint', {});
+    // One researcher delivers: only that assignment is verified (list, meta, export) in a hint tick.
+    const x = plan[5]!;
+    d.add({ id: x.a.fileId, name: `${x.a.assignmentId}.md`, mimeType: DOC_MIME, parents: [x.folderId], modifiedTime: iso(T0 + 60_000), version: '3', text: docText(x.a.assignmentId, x.a.evidenceIds) });
+    await measure('d2.changes.oneDeliveryHintTick', 'hint', { verified: 1 });
+    await measure('d2.changes.idleHintTick.2', 'hint', {});
+    // Check 5 is still a hint; check 6 is the owner's full listing (every 5th check).
+    await measure('d2.changes.idleHintTick.3', 'hint', {});
+    await measure('d2.changes.everyFifthFullTick', 'full', { missing: PROJECTS * RESEARCHERS - 1, verified: 1 });
+    // Steady state over a 5-check cycle while idle: 1 full + 4 hint ticks, versus 5 × 48 listings without the feed.
+    expect(full.requests).toBe(PROJECTS * (1 + RESEARCHERS));
+    expect(idle.requests).toBe(PROJECTS);
+    const kinds = (r: BenchRow) => r.byKind as Partial<Record<Kind, number>>;
+    const cycleKinds: Partial<Record<Kind, number>> = {};
+    for (const [k, v] of [...Object.entries(kinds(full)), ...Object.entries(kinds(idle)).map(([k2, v2]) => [k2, 4 * (v2 ?? 0)] as const)]) cycleKinds[k as Kind] = (cycleKinds[k as Kind] ?? 0) + (v ?? 0);
+    rows.push({ scenario: 'd2.changes.idleFiveCheckCycle', requests: Number(full.requests) + 4 * Number(idle.requests), byKind: cycleKinds, withoutFeedRequests: 5 * PROJECTS * RESEARCHERS });
   });
 
   it('(e) storage: audit recent(100) at 10k, CRM putJob at 10k captures, loop addEvent at 2k events', async () => {
