@@ -324,6 +324,10 @@ export class DOMInspector {
       else if (!/^(checkbox|radio)$/i.test(el.getAttribute('type') ?? '')) d.value = String((el as HTMLInputElement).value ?? '').slice(0, LIMITS.elementTextLength);
       const type = el.getAttribute('type');
       if (type) d.type = type.toLowerCase();
+      if (tag === 'select') {
+        const chosen = [...(el as HTMLSelectElement).selectedOptions].map((o) => collapse(o.text)).filter(Boolean);
+        if (chosen.length) d.selectedText = chosen.join(', ').slice(0, LIMITS.elementTextLength);
+      }
       const ph = el.getAttribute('placeholder');
       if (ph) d.placeholder = collapse(ph);
     } else if (isContentEditable(el)) {
@@ -364,9 +368,10 @@ export class DOMInspector {
     const win = this.doc.defaultView ?? window;
     const all = this.interactiveElements()
       .map((el) => this.describe(el))
-      .filter((d) => d.visible && (!options.viewportOnly || d.inViewport));
-    // Prefer what the user can see: viewport elements first, then document order.
-    const ordered = [...all.filter((d) => d.inViewport), ...all.filter((d) => !d.inViewport)];
+      .filter((d) => (d.visible || options.includeHidden === true) && (!options.viewportOnly || d.inViewport));
+    // Prefer what the user can see: viewport elements first, then document order. A query snapshot (#238) keeps
+    // document order, hidden elements included (marked visible: false), so "first", "2nd" and "last" are positions.
+    const ordered = options.includeHidden ? all : [...all.filter((d) => d.inViewport), ...all.filter((d) => !d.inViewport)];
     const elements = ordered.slice(0, max);
     const frames: FrameInfo[] = [];
     for (const f of walkElements(this.doc)) {

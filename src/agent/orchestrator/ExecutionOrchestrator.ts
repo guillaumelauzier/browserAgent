@@ -26,6 +26,7 @@ import { compactReadOnlyPlan, formatFastPathAnswer, isReadOnlyPageInstruction, r
 import { decideScope, hostOf, isReadScope, sameDocument } from '../scope';
 import { classifyByRules, taskComplexity, type NativeRouteOutcome } from '../complexity';
 import { FIND_TEXT_READ, NATIVE_RATIONALES, NATIVE_SNAPSHOT_MAX, decideNativeRoute, formatFindText, isActRoute, nativePlan, nativeSpec, resolveNamed, routeAction, type ActRoute, type NativeRationale } from '../nativeRoute';
+import { describeDomQuery, diffDomQuery, domQueryEvidence, domQueryRead, domQueryScope, evaluateDomQuery, formatDomQueryAnswer, parseDomQuery, postconditionQuery, type DomQuery, type DomQueryResult } from '../domQuery';
 import { computeReport, formatPageRead, mentionsRef, pageReadPlan, pageReadSpec, tabInfoOnly, userFacingText } from '../pageRead';
 import { BUILD_INFO } from '../../shared/buildInfo';
 import { startKeepAlive } from './keepAlive';
@@ -224,6 +225,9 @@ export class ExecutionOrchestrator {
     const tabFacts = startTab && input.tabId !== undefined ? { tab: { id: input.tabId, url: startTab.url, title: startTab.title } } : {};
     const delegating = settings.agent.delegation?.enabled === true && !!this.d.delegation;
     let scope = decideScope({ instruction, ...tabFacts });
+    // #238: a query or assertion about elements or text of the current page ("how many visible Delete buttons?") is a
+    // page read answered in code. Only narrows: the scope becomes read-only, whatever word the element's name is.
+    if (this.d.nativeRoutes === true && tabFacts.tab && !(scope.mode === 'page_read' && classifyByRules(scope, instruction).route?.kind === 'find_text') && parseDomQuery(instruction)) scope = domQueryScope(tabFacts.tab);
     if (scope.mode !== 'page_read' && delegating) scope = decideScope({ instruction, ...tabFacts, embedded: true });
     // Formatted page reads never reach the model (#144): they need neither the consent to send page content nor a provider.
     const usesModel = !(scope.mode === 'page_read' && scope.answer === 'format');
@@ -584,11 +588,18 @@ export class ExecutionOrchestrator {
         // A read of the current page: planned here, with no model call, and run without the model choosing actions (#144).
         // PERF-13: "find "X" on this page" is one read of the visible text, searched in code (no model).
         const find = this.findTextOf(task);
+        // #238: a DOM query or assertion is one read (an element snapshot, or the visible text), evaluated in code.
+        const query = this.domQueryOf(task);
         task.spec = pageReadSpec(task.instruction);
-        task.plan = find !== undefined ? { steps: [{ id: 's1', kind: 'subgoal', description: 'Read the visible text of the current page and search it for the quoted text (read-only)', idempotent: true, direct: FIND_TEXT_READ }], revision: 1 } : pageReadPlan(task.scope);
-        task.fastPath = { intent: 'page_read', needsModel: find === undefined && task.scope.answer === 'model' };
+        task.plan = query
+          ? { steps: [{ id: 's1', kind: 'subgoal', description: describeDomQuery(query), idempotent: true, direct: domQueryRead(query) }], revision: 1 }
+          : find !== undefined
+            ? { steps: [{ id: 's1', kind: 'subgoal', description: 'Read the visible text of the current page and search it for the quoted text (read-only)', idempotent: true, direct: FIND_TEXT_READ }], revision: 1 }
+            : pageReadPlan(task.scope);
+        task.fastPath = { intent: 'page_read', needsModel: !query && find === undefined && task.scope.answer === 'model' };
         if (find !== undefined) this.noteNative(task, 'planned', NATIVE_RATIONALES.findText);
-        if (find !== undefined || task.scope.answer !== 'model') metricsOf(task).routing = { ...(find !== undefined ? NATIVE_ROUTING : DETERMINISTIC_ROUTING) };
+        if (query) this.noteNative(task, 'planned', NATIVE_RATIONALES.domQuery);
+        if (query || find !== undefined || task.scope.answer !== 'model') metricsOf(task).routing = { ...(query || find !== undefined ? NATIVE_ROUTING : DETERMINISTIC_ROUTING) };
         this.addLog(task, 'thought', 'Read-only request about the current page: planned without the model. Only this tab is read; nothing is clicked, typed, submitted or navigated.');
         this.addLog(task, 'plan', outlinePlan(task.plan.steps));
         if (task.mode !== 'autonomous') {
@@ -702,7 +713,12 @@ export class ExecutionOrchestrator {
         const tabs = task.variables.__tabs as TabInfo[] | undefined;
         if (!page && !tabs) throw new AgentError('INVALID_STATE', 'The page was not read.');
         const find = task.complexity?.native ? this.findTextOf(task) : undefined;
-        if (task.scope.answer === 'format') task.summary = formatPageRead(task.scope, page, tabs);
+        const query = this.domQueryOf(task);
+        if (query) {
+          // #238: the answer is the evaluation of the read, from templates; no model, no LLM summary.
+          task.summary = this.answerDomQuery(task, query);
+          this.noteNative(task, 'executed', NATIVE_RATIONALES.domQuery);
+        } else if (task.scope.answer === 'format') task.summary = formatPageRead(task.scope, page, tabs);
         else if (find !== undefined) {
           // PERF-13: the answer is the search of the read, done in code.
           task.summary = formatFindText(find, page);
@@ -715,6 +731,8 @@ export class ExecutionOrchestrator {
       } else if (deterministicReport(task)) {
         // Every step was carried out and verified by the browser (Live Test 04): the report is those results, with no model call.
         task.summary = deterministicReport(task)!;
+        // #238: the report says so (it was not "reported by the model").
+        task.summarySource = 'deterministic';
       } else if (task.fastPath && !task.fastPath.needsModel && direct !== undefined) {
         // The answer is the read result itself: no model call.
         task.summary = formatFastPathAnswer(task.fastPath.intent as Parameters<typeof formatFastPathAnswer>[0], direct);
@@ -793,7 +811,7 @@ export class ExecutionOrchestrator {
         task.activeMs = (task.activeMs ?? 0) + Math.max(0, this.now() - h.startedAt);
         h.startedAt = this.now();
         task.report = computeReport(task, this.now());
-        for (const k of ['__page', '__page_rendered', '__last_read', '__tabs']) delete task.variables[k];
+        for (const k of ['__page', '__page_rendered', '__last_read', '__tabs', '__dom_query']) delete task.variables[k];
       }
       task.activeMs = (task.activeMs ?? 0) + Math.max(0, this.now() - h.startedAt);
       await this.save(task).catch((e: unknown) => log.error('final save failed', { error: String(e) }));
@@ -1497,6 +1515,40 @@ export class ExecutionOrchestrator {
     return route?.kind === 'find_text' ? route.text : undefined;
   }
 
+  /** #238: the DOM query of a page-read task given a query scope at start, parsed again from the owner's words. */
+  private domQueryOf(task: TaskRecord): DomQuery | undefined {
+    if (task.scope?.mode !== 'page_read' || task.scope.query !== 'dom') return undefined;
+    const q = parseDomQuery(task.instruction);
+    if (!q) throw new AgentError('INVALID_STATE', 'This query can no longer be read without the model. Start the task again.');
+    return q;
+  }
+
+  /**
+   * #238: evaluates the query on the one read, in code, and records the evidence: the query, the matches with their
+   * role, name, state and position, pass or fail, the time taken and 0 model calls. Page content is only compared.
+   */
+  private evaluateQuery(task: TaskRecord, key: string, query: DomQuery, read: Parameters<typeof evaluateDomQuery>[1], readMs: number): void {
+    const t0 = performance.now();
+    const result = evaluateDomQuery(query, read);
+    const evalMs = Math.round((performance.now() - t0) * 1000) / 1000;
+    const timing = { readMs: Math.max(0, readMs), evalMs };
+    task.variables.__dom_query = { result, timing };
+    task.domQuery = domQueryEvidence(result, timing);
+    const verdict = result.outcome === 'passed' ? 'assertion passed' : result.outcome === 'failed' ? 'assertion failed' : result.outcome === 'inconclusive' ? 'not certain' : 'answered';
+    task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `VERIFIED: read from the page the task started on and evaluated in code (${verdict}; ${result.total} visible match${result.total === 1 ? '' : 'es'}; no model)`, outcome: { success: true, verification: 'verified' } });
+    task.stats.verified++;
+  }
+
+  /** #238: the answer of a DOM query task, from the evaluation recorded at the read (templates only). */
+  private answerDomQuery(task: TaskRecord, query: DomQuery): string {
+    const stored = task.variables.__dom_query as { result: DomQueryResult; timing: { readMs: number; evalMs: number } } | undefined;
+    if (stored) return formatDomQueryAnswer(stored.result, stored.timing);
+    // A text query read before this build's evaluation was recorded: evaluate the stored read now.
+    const page = task.variables.__page as PageInspection | undefined;
+    if (query.kind === 'text' && page) return formatDomQueryAnswer(evaluateDomQuery(query, { page }));
+    throw new AgentError('INVALID_STATE', 'The page was not read.');
+  }
+
   /** A snapshot of the task's tab to resolve a named target: an observation, like the one before every decision. */
   private async nativeSnapshot(task: TaskRecord): Promise<PageSnapshot | undefined> {
     const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: NATIVE_SNAPSHOT_MAX }));
@@ -1963,13 +2015,24 @@ export class ExecutionOrchestrator {
         const baseline = task.interaction?.baselines?.[`${c.post.role}:${c.post.name.toLowerCase()}`] ?? Object.values(task.clicks ?? {}).find((x) => x.before !== undefined)?.before;
         if (!c.post.total && baseline === undefined) return { status: 'unknown', detail: `no count of "${c.post.name}" ${c.post.role}s from before the change` };
         let after = -1;
+        // #238: the same query before and after the action, compared in code (no model): logged as evidence.
+        const before = task.interaction?.queryBaselines?.[`${c.post.role}:${c.post.name.toLowerCase()}`];
+        const compare = (snap: PageSnapshot): void => {
+          if (before) this.addLog(task, 'info', `Before and after, compared in code: ${diffDomQuery(before, evaluateDomQuery(postconditionQuery(c.post), { snapshot: snap })).summary}`, task.currentStepKey);
+        };
+        let last: PageSnapshot | undefined;
         for (let i = 0; i < POSTCONDITION_ATTEMPTS; i++) {
           if (i) await this.sleep(POSTCONDITION_WAIT_MS);
           const snap = await this.domSnapshot(task);
           if (!snap) return { status: 'unknown', detail: 'the page could not be read completely' };
+          last = snap;
           after = countControls(snap.elements, c.post.name, c.post.role);
-          if (postconditionHolds(c.post, baseline ?? 0, after)) return { status: 'met', detail: describePostcondition(c.post, baseline ?? 0, after) };
+          if (postconditionHolds(c.post, baseline ?? 0, after)) {
+            compare(snap);
+            return { status: 'met', detail: describePostcondition(c.post, baseline ?? 0, after) };
+          }
         }
+        if (last) compare(last);
         return { status: 'not_met', detail: describePostcondition(c.post, baseline ?? 0, after) };
       }
       case 'value': {
@@ -2026,7 +2089,12 @@ export class ExecutionOrchestrator {
     const snap = await this.domSnapshot(task);
     if (!snap) return;
     const b = ((task.interaction ??= {}).baselines ??= {});
-    for (const p of wanted) b[`${p.role}:${p.name.toLowerCase()}`] = countControls(snap.elements, p.name, p.role);
+    const qb = (task.interaction.queryBaselines ??= {});
+    for (const p of wanted) {
+      b[`${p.role}:${p.name.toLowerCase()}`] = countControls(snap.elements, p.name, p.role);
+      // #238: the matches themselves, so the check after the action can report what changed (diffDomQuery).
+      qb[`${p.role}:${p.name.toLowerCase()}`] = evaluateDomQuery(postconditionQuery(p), { snapshot: snap });
+    }
   }
 
   /**
@@ -2247,6 +2315,21 @@ export class ExecutionOrchestrator {
       this.addLog(task, 'thought', 'Listed the tabs directly (no model call).', key);
       return;
     }
+    if (scope && action.type === 'snapshot') {
+      // #238: the one element read of a DOM query, from the document the task started on; evaluated here, in code, so
+      // the snapshot itself is not kept on the task.
+      const snap = value as PageSnapshot;
+      if (!scope.origin || !sameDocument(snap.url, scope.origin.url)) {
+        this.recordSafety(task, 'document_changed', `The page read was not the page the task started on (${hostOf(snap.url)}).`);
+        throw new AgentError('INVALID_STATE', 'The tab no longer shows the page the task started on, so what was read is not used. Start the task again on the page you want read.');
+      }
+      this.addEvidence(task, 'page_inspection', ['title', 'url'], scope.tabId, true);
+      task.variables.__page = { url: snap.url, title: snap.title };
+      const query = this.domQueryOf(task);
+      if (query) this.evaluateQuery(task, key, query, { snapshot: snap }, result.durationMs);
+      this.addLog(task, 'thought', 'Read the page directly (no model call).', key);
+      return;
+    }
     if (scope && action.type === 'inspectPage') {
       const page = value as PageInspection;
       const same = !!scope.origin && sameDocument(page.url, scope.origin.url);
@@ -2258,6 +2341,8 @@ export class ExecutionOrchestrator {
       this.addEvidence(task, 'page_inspection', parts, scope.tabId, true);
     }
     task.variables.__page = value;
+    const textQuery = scope && action.type === 'inspectPage' ? this.domQueryOf(task) : undefined;
+    if (textQuery) this.evaluateQuery(task, key, textQuery, { page: value as PageInspection }, result.durationMs);
     if (action.type === 'inspectPage' && value && typeof value === 'object') task.variables.__page_rendered = renderInspection(value as PageInspection);
     if (!scope && metadataParts && action.type === 'inspectPage' && value && typeof value === 'object') this.storeMetadata(task, value as PageInspection);
     this.addLog(task, 'thought', 'Read the page directly (no model call).', key);
@@ -2877,7 +2962,10 @@ function deterministicReport(task: TaskRecord): string | undefined {
   const keys = task.plan.steps.map((s) => s.id);
   if (!task.plan.steps.every((s) => s.kind === 'subgoal' && done[s.id] !== undefined)) return undefined;
   const failed = task.stats.failed;
-  return `${keys.map((k) => done[k]).filter(Boolean).join(' ')} Completed ${keys.length} plan step${keys.length === 1 ? '' : 's'}: ${task.stats.verified} verified, ${failed} failed.`;
+  const steps = `Completed ${keys.length} plan step${keys.length === 1 ? '' : 's'}`;
+  // #238: steps that only read and check the page take no browser action; "0 verified" would contradict the checks above.
+  if (!task.stats.actions && !failed) return `${keys.map((k) => done[k]).filter(Boolean).join(' ')} ${steps}: read-only checks on the page, no browser action needed.`;
+  return `${keys.map((k) => done[k]).filter(Boolean).join(' ')} ${steps}: ${task.stats.verified} verified, ${failed} failed.`;
 }
 
 function historyLine(e: AgentLogEntry): string {

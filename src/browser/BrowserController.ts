@@ -323,7 +323,7 @@ export class BrowserController {
       }
       case 'snapshot':
       {
-        const options = { ...(action.viewportOnly !== undefined && { viewportOnly: action.viewportOnly }), ...(action.maxElements !== undefined && { maxElements: action.maxElements }) };
+        const options = { ...(action.viewportOnly !== undefined && { viewportOnly: action.viewportOnly }), ...(action.maxElements !== undefined && { maxElements: action.maxElements }), ...(action.includeHidden === true && { includeHidden: true }) };
         const snap = await this.frames.snapshot(tab!.id, () => content.request(tab!.id, { type: 'snapshot', options }, timeoutMs), options, framePolicy(settings.domainPolicy));
         this.deps.onFrames?.(tab!.id, snap.frames);
         return { verification: NOT_APPLICABLE, result: snap };

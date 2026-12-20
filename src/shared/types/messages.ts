@@ -592,7 +592,7 @@ export interface AuditEntry {
 /* Background → content script                                         */
 /* ------------------------------------------------------------------ */
 
-export interface SnapshotOptions { viewportOnly?: boolean; maxElements?: number }
+export interface SnapshotOptions { viewportOnly?: boolean; maxElements?: number; /** #238: hidden elements too, in document order. */ includeHidden?: boolean }
 
 export interface PerformResult {
   target?: ResolvedElement;

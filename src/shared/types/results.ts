@@ -48,6 +48,8 @@ export interface ResolvedElement {
   /** Short visible text (truncated). */
   text?: string;
   value?: string;
+  /** A <select>: the text of its selected option(s), as the user sees it (`value` is the option's value attribute) (#238). */
+  selectedText?: string;
   type?: string;
   href?: string;
   placeholder?: string;

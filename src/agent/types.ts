@@ -598,6 +598,8 @@ export interface TaskRecord {
     lastSelect?: { ref: string; label: string; option: string; value: string; verified: boolean };
     /** Count of visible controls before the first page change, by "role:name". */
     baselines?: Record<string, number>;
+    /** #238: the matching controls before the first page change, by "role:name", to report what the action changed. */
+    queryBaselines?: Record<string, import('./domQuery').DomQueryResult>;
     /** Actions the engine tried that failed, by step key: the model does not repeat them in that step. */
     failed?: Record<string, string[]>;
     /** Steps whose engine action the recovery supervisor settled (error code by step key): the engine does not retry them. */
@@ -656,8 +658,13 @@ export interface TaskRecord {
   safety?: SafetyEvent[];
   /** Final report computed from the records, not from the model (#144). */
   report?: TaskReport;
-  /** PERF-24 (#174): `log` when the summary was written by code from the verified action log (no model call). */
-  summarySource?: 'log';
+  /**
+   * PERF-24 (#174): `log` when the summary was written by code from the verified action log (no model call);
+   * `deterministic` (#238) when it is the deterministic engine's own step report (no model call).
+   */
+  summarySource?: 'log' | 'deterministic';
+  /** #238: the evidence of a deterministic DOM query (matches, outcome, timing; no element references). */
+  domQuery?: import('./domQuery').DomQueryEvidence;
 }
 
 /** What a page-read task was asked for, in the user's words (#144). */
@@ -679,6 +686,8 @@ export interface TaskScope {
   parts?: PagePart[];
   /** page_read: whether the answer needs the model (a question or summary) or is formatted from the read. */
   answer?: 'format' | 'model';
+  /** page_read: a deterministic query or assertion about elements or text of the page (#238, domQuery.ts), answered in code. */
+  query?: 'dom';
   /** The tab the task was started on, and the document it showed then. */
   tabId?: number;
   origin?: { url: string; title: string };
@@ -703,7 +712,11 @@ export interface SafetyEvent {
 
 export interface TaskReport {
   /** Whether the requested result was obtained, from evidence (not from the model's claim). */
-  objective: { status: 'met' | 'not_met' | 'unverified'; detail: string };
+  /**
+   * `assertion_failed` (#238): the task completed and its assertion was evaluated on the page, and it does not hold;
+   * never shown as met or verified.
+   */
+  objective: { status: 'met' | 'not_met' | 'unverified' | 'assertion_failed'; detail: string };
   /** Browser actions executed and their verification. */
   actions: { executed: number; verified: number; failed: number; refused: number };
   /** Whether everything executed stayed inside the task's scope. */
