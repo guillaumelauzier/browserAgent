@@ -695,7 +695,7 @@ export class ExecutionOrchestrator {
       await this.save(task);
 
       // PERF-08: follow-ups only while no other model request went out (the local prompt cache still holds the conversation).
-      const selector = new ActionSelector(provider, this.d.snapshotDelta === true ? { contextTokens: () => this.d.runtimeContext?.() ?? Promise.resolve(undefined), requests: () => task.stats.modelCalls } : undefined);
+      const selector = new ActionSelector(provider, this.d.snapshotDelta === true ? { contextTokens: () => this.contextTokens(task), requests: () => task.stats.modelCalls } : undefined);
       // Live Test 08: the elements the owner said to leave unchanged, recorded before anything is done.
       await this.captureProtected(task);
       // PERF-15: the performance profile, resolved once for this run (elements per decision, tool pruning, log summary).
@@ -1480,10 +1480,13 @@ export class ExecutionOrchestrator {
       const callPerf = recordCallPerf(m, res, ms, last?.firstTokenMs);
       record(ms, { ...(usage && { promptTokens: usage.inputTokens, completionTokens: usage.outputTokens }), finish: res.finishReason, outcome: budgetRetry || res.attempts?.retries ? 'retry' : 'ok', ...callPerf });
       // A prompt that fills the server's allocated context was probably cut from the front: say so instead of failing silently.
-      const ctx = usage ? await this.d.runtimeContext?.().catch(() => undefined) : undefined;
+      // On Ollama's native transport the context is the num_ctx sent with this request (PERF-25), not the server's cached figure.
+      const nativeCtx = res.transport?.kind === 'ollama_native' ? res.transport.numCtx : undefined;
+      const ctx = usage ? (nativeCtx ?? (await this.d.runtimeContext?.().catch(() => undefined))) : undefined;
       if (usage && ctx && usage.inputTokens + 16 >= ctx) {
         m.truncatedPrompts = (m.truncatedPrompts ?? 0) + 1;
-        this.addLog(task, 'error', `The model request used ${usage.inputTokens} prompt tokens, the whole ${ctx}-token context the server allocated: the start of the prompt was probably cut. Raise the server's context length (see Local models in the docs).`, purpose.stepKey);
+        const raise = nativeCtx ? 'Raise "Context window" in Settings → Performance.' : "Raise the server's context length (see Local models in the docs).";
+        this.addLog(task, 'error', `The model request used ${usage.inputTokens} prompt tokens, the whole ${ctx}-token context the server allocated: the start of the prompt was probably cut. ${raise}`, purpose.stepKey);
       }
       task.stage = { kind: 'parsing', label: `Checking the model's answer (call ${call}, ${(ms / 1000).toFixed(1)} s)`, since: this.now(), call, ...(purpose.stepKey && { stepKey: purpose.stepKey }) };
       return res;
@@ -2363,6 +2366,22 @@ export class ExecutionOrchestrator {
     (task.evidence ??= []).push({ at: this.now(), kind, parts: [...new Set(parts)], ...(tabId !== undefined && { tabId }), sameDocument });
   }
 
+  /**
+   * The model's context window for budgeting a prompt. On Ollama's native transport the extension sends num_ctx
+   * itself (PERF-25), so the last native request's value is used: the server's cached /api/ps figure can be stale
+   * until the model is reloaded with it. Otherwise, the context the server reports (#144).
+   */
+  private async contextTokens(task: TaskRecord): Promise<number | undefined> {
+    const recent = metricsOf(task).recent;
+    for (let i = recent.length - 1; i >= 0; i--) {
+      const r = recent[i]!;
+      if (!r.transport) continue;
+      if (r.transport === 'ollama_native' && r.numCtx) return r.numCtx;
+      break;
+    }
+    return this.d.runtimeContext?.().catch(() => undefined);
+  }
+
   private recordSafety(task: TaskRecord, kind: SafetyEvent['kind'], detail: string): void {
     (task.safety ??= []).push({ at: this.now(), kind, detail });
     this.addLog(task, 'error', `Safety: ${detail}`, task.currentStepKey);
@@ -2371,7 +2390,7 @@ export class ExecutionOrchestrator {
   /** The answer to a question or summary about the page, written by the model from the read only, with no tools (#144). */
   private async answerFromPage(task: TaskRecord, provider: ModelProvider, signal: AbortSignal): Promise<string> {
     // Context-aware (#144): the read is compressed to the model's runtime context instead of being cut by the server.
-    const contextTokens = await this.d.runtimeContext?.().catch(() => undefined);
+    const contextTokens = await this.contextTokens(task);
     const budget = promptBudget({ ...(contextTokens && { contextTokens }), maxOutputTokens: 800, fixedText: `${PAGE_ANSWER_SYSTEM}\n${task.instruction}` });
     const read = task.variables.__page as PageInspection | undefined;
     const fitted = read ? fitInspection(read, budget) : undefined;
@@ -2657,7 +2676,7 @@ export class ExecutionOrchestrator {
     };
     if (lastExtract !== undefined) {
       // A small local context (Ollama's default is 4,096 tokens) gets a compressed read, not a cut one (#144).
-      const contextTokens = await this.d.runtimeContext?.().catch(() => undefined);
+      const contextTokens = await this.contextTokens(task);
       ctx.extractBudgetTokens = promptBudget({ ...(contextTokens && { contextTokens }), maxOutputTokens: 1_024, fixedText: `${READ_DECISION_OVERHEAD}${renderContext(ctx)}`, ceilingTokens: 1_700 });
       // Compressed here once so its size is measured (#174); renderContext leaves text that already fits unchanged.
       const fit = compressText(lastExtract, ctx.extractBudgetTokens);

@@ -160,10 +160,33 @@ describe('resolveVisualTarget: ambiguous matches cannot click', () => {
     expect(onNothing).toMatchObject({ status: 'refused', reason: 'ambiguous' });
   });
 
-  it('lets the screenshot pick one of several DOM name matches', () => {
+  it('lets a vision candidate pick one of several DOM name matches', () => {
     const a = el({ ref: 'e1', name: 'Export', box: { x: 10, y: 10, width: 60, height: 20 } });
     const b = el({ ref: 'e2', name: 'Export', box: { x: 270, y: 185, width: 60, height: 30 } });
-    expect(resolveVisualTarget(request({ snapshot: snapshot({ elements: [a, b] }) }))).toMatchObject({ status: 'ref', ref: 'e2', basis: 'dom_at_target' });
+    const vision = { ...at(300, 200), source: 'vision' as const };
+    expect(resolveVisualTarget(request({ snapshot: snapshot({ elements: [a, b] }), candidates: [vision] }))).toMatchObject({ status: 'ref', ref: 'e2', basis: 'dom_at_target' });
+  });
+
+  it('never lets OCR text pick one of several elements named like the query (#136: a copy OCR missed would look unique)', () => {
+    const a = el({ ref: 'e1', name: 'Export', box: { x: 10, y: 10, width: 60, height: 20 } });
+    const b = el({ ref: 'e2', name: 'Export', box: { x: 270, y: 185, width: 60, height: 30 } });
+    // OCR read only the second "Export": one clear candidate, still refused.
+    const r = resolveVisualTarget(request({ snapshot: snapshot({ elements: [a, b] }) }));
+    expect(r).toMatchObject({ status: 'refused', reason: 'ambiguous' });
+    if (r.status === 'refused') expect(visualRefusalError(r).code).toBe('AMBIGUOUS_TARGET');
+  });
+
+  it('refuses OCR text whose element says something else (#136: "Löschen" read as "Loschen")', () => {
+    const del = el({ ref: 'e5', name: 'Löschen', text: 'Löschen', box: { x: 270, y: 185, width: 60, height: 30 } });
+    expect(resolveVisualTarget(request({ query: 'Loschen', snapshot: snapshot({ elements: [del] }) }))).toMatchObject({ status: 'refused', reason: 'ambiguous' });
+    // The same element is fine when its name contains the query as whole words.
+    const save = el({ ref: 'e6', name: 'Save draft', box: { x: 270, y: 185, width: 60, height: 30 } });
+    expect(resolveVisualTarget(request({ query: 'draft', snapshot: snapshot({ elements: [save] }) }))).toMatchObject({ status: 'ref', ref: 'e6' });
+    // An unnamed wrapper or a drawing surface gives no evidence against the reading.
+    const wrap = el({ ref: 'e7', name: '', role: 'generic', tag: 'div', box: { x: 270, y: 185, width: 60, height: 30 } });
+    expect(resolveVisualTarget(request({ query: 'Loschen', snapshot: snapshot({ elements: [wrap] }) }))).toMatchObject({ status: 'ref', ref: 'e7' });
+    const img = el({ ref: 'e8', name: 'Banner', role: 'img', tag: 'img', box: { x: 270, y: 185, width: 60, height: 30 } });
+    expect(resolveVisualTarget(request({ query: 'Loschen', snapshot: snapshot({ elements: [img] }), consent: { screenshots: true, pointFallback: true } }))).toMatchObject({ status: 'point' });
   });
 });
 

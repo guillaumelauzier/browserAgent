@@ -304,7 +304,8 @@ const sheets = new SheetsClient(google, undefined, E2E ? { sheets: 'http://127.0
 const crmEndpoints = E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS;
 const crmStore = new CrmStore(chromeLocalArea());
 // Account isolation (#5 item 9): once the CRM is bound, every CRM request (retries included) is sent only with a token of the bound account.
-const crmSheets = new SheetsClient(accountBoundTokens(google, async () => (await crmStore.load()).config.accountId), undefined, crmEndpoints, { retries: 2, writeRetries: 0 });
+// CRM work yields to verification in the shared Google request scheduler (#174 Google perf PR-2).
+const crmSheets = new SheetsClient(accountBoundTokens(google, async () => (await crmStore.load()).config.accountId), undefined, crmEndpoints, { retries: 2, writeRetries: 0, lane: 'crm' });
 const crm = new CrmService({ store: crmStore, transport: (ref) => sheetsClientTransport(crmSheets, ref), workbook: (id) => sheetsClientWorkbook(crmSheets, id), newId: () => newId('crm-'), audit: (e) => audit.append(e), sheetsEndpoint: crmEndpoints.sheets, ...(E2E && { extraApiHosts: ['127.0.0.1'] }), account: async (signIn) => (signIn ? google.currentAccountId() : (await google.account())?.accountId) });
 
 // Research reports to Google Drive (6.8): drive.file scope, confirmed and audited.

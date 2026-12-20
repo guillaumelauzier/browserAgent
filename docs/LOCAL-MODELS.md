@@ -404,12 +404,33 @@ the extension uses the same origin's `/api/chat`.
   only it takes `options.num_ctx`, `keep_alive` and `think` per request; the
   OpenAI-compatible `/v1` has none of them (research note §2.2,
   `docs/PERFORMANCE-RESEARCH.md`, PR #206).
-- **Fallback.** If `/api/chat` answers 404 (not "model not found") or 405, or
-  the answer is not an Ollama one, the extension uses `/v1` for the rest of
-  the browser session. Each call's diagnostics record the transport
-  (`ollama_native` or `openai_compatible`) and the fallback reason
-  (`http_404`, `http_405`, `not_native`). A missing model is reported with
-  `ollama pull`, never a fallback.
+- **Fallback.** Only a server that does not speak `/api/chat` makes the
+  extension use `/v1` for the rest of the browser session: a 404 (not "model
+  not found"), 405 or 501; an error naming an unknown endpoint or route; an
+  HTML page; a content type that is neither NDJSON nor JSON (plain text, an
+  event stream); or JSON that is not an Ollama answer. Each call's diagnostics
+  record the transport (`ollama_native` or `openai_compatible`) and the
+  fallback reason (`http_404`, `http_405`, `not_native`). A missing model is
+  reported with `ollama pull`, never a fallback.
+- **A cut answer is not a fallback.** When `/api/chat` answered but the answer
+  was cut (a stream that ends before its first or final line, a JSON body cut
+  in the middle or empty, an answer without `done`, or an Ollama error in the
+  answer), the call fails as a provider error with the same retry policy as
+  `/v1`: a broken stream is retried on `/api/chat` up to the retry limit and
+  recorded in the call's attempts; invalid JSON is reported (retryable, not
+  resent by the client). It is never resent to `/v1` and native is never
+  turned off by one cut answer, so `num_ctx` and `keep_alive` are not dropped.
+- **Pause, time limits and errors.** A Pause is seen from the first step of a
+  request (also while the profile is read): nothing is sent, and the request
+  ends with the same "cancelled" error as `/v1`, never a resend. A time limit
+  is never resent, because a local server keeps generating. A refused
+  connection is retried, then reported as offline. A 403 gives the
+  `OLLAMA_ORIGINS` advice. A 5xx (408, 409, 425, 429, 500, 502, 503, 504) is
+  retried up to the retry limit, as on `/v1`; in the rare case that a local
+  server fails after it has generated, a retry generates again (unchanged
+  policy, the same as `/v1`). A prompt that does not fit the context window is
+  classed `provider_context_overflow` in the failure taxonomy (escalated, not
+  retried).
 - **Reasoning.** Off sends `think: false` (no `/no_think` in the prompt). On,
   when the profile asks for it (Advanced, or a Balanced decision after two
   failed or idle decisions), sends `think: true` for Qwen3; other models keep
@@ -434,6 +455,9 @@ the extension uses the same origin's `/api/chat`.
   memory, and a different `num_ctx` makes Ollama reload the model, so the
   value is fixed per profile. This also means `OLLAMA_CONTEXT_LENGTH` no
   longer decides the context for the extension's requests: the profile does.
+  "Test connection" advises accordingly: on the native transport a small
+  loaded context points to **Settings → Performance → Context window**; after
+  a fallback to `/v1` it keeps the `OLLAMA_CONTEXT_LENGTH` advice.
 - **Keep model loaded (`keep_alive`).** The profile's value (Fast 30, Balanced
   10, Advanced 5 minutes) goes with every native request; 0 unloads the model
   after each answer.
@@ -448,7 +472,8 @@ the extension uses the same origin's `/api/chat`.
   starts while the model is cold is not warmed separately: its first call
   loads the model, as before.
 - **Not live-certified.** All of this is tested against mock servers on a
-  Linux container (unit tests, `tests/e2e/local-model.spec.ts`, and
+  Linux container (unit tests, including
+  `tests/unit/ollama-native-robustness.test.ts`, `tests/e2e/local-model.spec.ts`, and
   `bench:inference` rows with modelled latency). It has not been run against a
   real Ollama or on Apple Silicon. The owner-run live mode
   (`BENCH_LIVE=1 BENCH_BASE_URL=http://127.0.0.1:11434 BENCH_MODELS=qwen3:0.6b npm run bench:inference`)

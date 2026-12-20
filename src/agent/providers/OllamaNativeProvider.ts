@@ -22,9 +22,20 @@
  *   reserve: page data is compressed (contextFit.ts), or the request fails
  *   with advice. Nothing is cut silently.
  * - `keep_alive` is the profile's value on every request (PERF-16).
- * - When `/api/chat` answers 404 (not a missing model) or 405, or the answer
- *   is not an Ollama one, the request goes to the OpenAI-compatible endpoint
- *   instead, for the rest of the worker's life, and diagnostics say so.
+ * - When the server does not speak `/api/chat` (404 that is not a missing
+ *   model, 405, 501, an "unknown endpoint" error, an HTML page, a content type
+ *   that is neither NDJSON nor JSON, or JSON that is not an Ollama answer), the
+ *   request goes to the OpenAI-compatible endpoint instead, for the rest of
+ *   the worker's life, and diagnostics say so.
+ * - When `/api/chat` did answer but the answer was cut (a stream that ends
+ *   before its first or final line, a JSON body cut in the middle or empty, an
+ *   answer without `done`), that is a provider error with the same retry
+ *   policy as the `/v1` client (a broken stream is retried; invalid JSON is
+ *   reported, not resent). It is never resent to `/v1` and never disables
+ *   native, so `num_ctx` and `keep_alive` are not dropped silently.
+ * - A Pause (the request's abort signal) is watched from the first await: an
+ *   abort before or during the request ends it with the `/v1` client's
+ *   cancelled error, and nothing is sent or resent after it.
  *
  * Security is the OpenAI-compatible client's: same origin as the configured
  * base URL, the credential rules of `credentialFor`, no redirect followed,
@@ -40,6 +51,7 @@ import type { ChatMessage, CompletionRequest, CompletionResponse, ModelProvider,
 import { fitToContext } from '../context/contextFit';
 import { detectLocalProvider, ollamaOriginAdvice } from './localProviders';
 import { estimateCallMetrics, parseOllamaNative } from './callMetrics';
+import { nativeFallbackFor, recordNativeFallback } from './nativeFallbacks';
 import { supportsNoThinkSwitch } from './modelOutput';
 import {
   OpenAICompatibleProvider,
@@ -91,16 +103,8 @@ export function nativeThink(model: string, req: Pick<CompletionRequest, 'reasoni
   return undefined;
 }
 
-/** Origins whose `/api/chat` was found unavailable, with the reason (kept for the worker's life). */
-const nativeUnavailable = new Map<string, NonNullable<TransportInfo['fallback']>>();
-
-/** Tests: forget every recorded fallback. */
-export function resetNativeFallbacks(): void {
-  nativeUnavailable.clear();
-}
-
-/** The recorded fallback for an origin, if any. */
-export const nativeFallbackFor = (origin: string): TransportInfo['fallback'] => nativeUnavailable.get(origin);
+// Origins whose `/api/chat` was found unavailable live in nativeFallbacks.ts (read by the probe too).
+export { nativeFallbackFor, resetNativeFallbacks } from './nativeFallbacks';
 
 class NativeUnavailable extends Error {
   constructor(readonly reason: NonNullable<TransportInfo['fallback']>) {
@@ -171,15 +175,41 @@ function toolCallsOf(calls: NativeToolCall[] | undefined, offset: number): WireT
 /** An Ollama chat object: it carries `done` or a `message`. Anything else (an HTML page, another API) is not native. */
 const isNativeObject = (v: unknown): v is NativeChunk => typeof v === 'object' && v !== null && !Array.isArray(v) && ('done' in v || 'message' in v || 'error' in v);
 
-async function readNativeJson(res: Response, signal: AbortSignal): Promise<NativeAnswer> {
+/** An error that says the server has no such endpoint (another server on the port), not a failure of /api/chat itself. */
+const UNKNOWN_ENDPOINT = /unknown (?:endpoint|route|path|url)|no (?:such )?(?:route|endpoint|handler)|(?:endpoint|route|path|url) (?:is )?not (?:found|supported|implemented)|404 page not found|cannot post/i;
+
+/** A body that is plainly not Ollama's (an HTML page). */
+const looksHtml = (text: string): boolean => /^\s*</.test(text);
+
+/** The error text of a native object, if it carries one. */
+const errorText = (c: NativeChunk): string | undefined => (c.error === undefined ? undefined : typeof c.error === 'string' ? c.error : (c.error.message ?? 'unknown error'));
+
+/** The answer was an Ollama one but it was cut or incomplete: a provider error, never a fallback. */
+class NativeCut extends Error {}
+
+/**
+ * Whether a 200 answer is in a shape `/api/chat` may give: NDJSON or JSON, or no content type at all.
+ * HTML, plain text and server-sent events (an OpenAI-style server) are positive evidence of another server.
+ */
+const nativeContentType = (contentType: string): boolean => !contentType.trim() || /ndjson|jsonl|json/i.test(contentType);
+
+async function readNativeJson(res: Response, signal: AbortSignal, scrub: (s: string) => string): Promise<NativeAnswer> {
   const text = await untilAborted(res.text(), signal);
+  if (looksHtml(text)) throw new NativeUnavailable('not_native');
   let json: unknown;
   try {
     json = JSON.parse(text);
   } catch {
-    throw new NativeUnavailable('not_native');
+    // The server sent JSON (or said it would) and it does not parse: the answer was cut (as /v1 reports it).
+    throw new AgentError('MODEL_ERROR', text.trim() ? 'Model provider returned invalid JSON (the answer was cut off).' : 'Model provider returned an empty answer.', true, { reason: 'invalid_json' });
   }
-  if (!isNativeObject(json) || json.done !== true) throw new NativeUnavailable('not_native');
+  if (!isNativeObject(json)) throw new NativeUnavailable('not_native');
+  const err = errorText(json);
+  if (err !== undefined) {
+    if (UNKNOWN_ENDPOINT.test(err)) throw new NativeUnavailable('not_native');
+    throw new AgentError('MODEL_ERROR', `The model provider reported an error while answering: ${truncate(scrub(err), 300)}`, true, { reason: 'stream_error' });
+  }
+  if (json.done !== true) throw new AgentError('MODEL_ERROR', 'The model provider returned an incomplete answer (no final "done").', true, { reason: 'invalid_output' });
   return answerOf(json.message, json, toolCallsOf(json.message?.tool_calls, 0));
 }
 
@@ -216,17 +246,22 @@ async function readNativeStream(res: Response, watch: RequestWatch, signal: Abor
     try {
       chunk = JSON.parse(t);
     } catch {
-      if (!sawNative) throw new NativeUnavailable('not_native');
+      if (!sawNative) {
+        // A JSON line cut off (the stream ended inside it): native spoke. Anything else (HTML, text): another server.
+        if (t.startsWith('{')) throw new NativeCut('the stream ended inside its first line');
+        throw new NativeUnavailable('not_native');
+      }
       return;
     }
     if (!isNativeObject(chunk)) {
       if (!sawNative) throw new NativeUnavailable('not_native');
       return;
     }
+    const err = errorText(chunk);
+    if (err !== undefined && !sawNative && UNKNOWN_ENDPOINT.test(err)) throw new NativeUnavailable('not_native');
     sawNative = true;
-    if (chunk.error) {
-      const msg = typeof chunk.error === 'string' ? chunk.error : (chunk.error.message ?? 'unknown error');
-      throw new AgentError('MODEL_ERROR', `The model provider reported an error while answering: ${truncate(scrub(msg), 300)}`, true, { reason: 'stream_error' });
+    if (err !== undefined) {
+      throw new AgentError('MODEL_ERROR', `The model provider reported an error while answering: ${truncate(scrub(err), 300)}`, true, { reason: 'stream_error' });
     }
     const m = chunk.message;
     if (typeof m?.content === 'string' && m.content) content.push(m.content);
@@ -259,8 +294,9 @@ async function readNativeStream(res: Response, watch: RequestWatch, signal: Abor
     if (final || signal.aborted) void reader.cancel().catch(() => undefined);
   }
   if (signal.aborted) throw new DOMException('aborted', 'AbortError');
-  if (!sawNative) throw new NativeUnavailable('not_native');
-  if (!final) throw new Error('the stream ended before the final line');
+  // The server said NDJSON (Ollama's streaming type) and then closed: a cut answer, retried like a broken /v1 stream.
+  if (!sawNative) throw new NativeCut('the stream ended before its first line');
+  if (!final) throw new NativeCut('the stream ended before the final line');
   return answerOf(undefined, final, calls, content.raw, thinking);
 }
 
@@ -294,14 +330,16 @@ export class OllamaNativeProvider implements ModelProvider {
   }
 
   async complete(req: CompletionRequest): Promise<CompletionResponse> {
-    const known = nativeUnavailable.get(this.origin);
+    const known = nativeFallbackFor(this.origin);
     if (known) return this.viaFallback(req, known);
     const attempts = { timeouts: 0, retries: 0 };
     try {
       return await this.completeNative(req, attempts);
     } catch (e) {
       if (e instanceof NativeUnavailable) {
-        nativeUnavailable.set(this.origin, e.reason);
+        // Paused while the answer was read: a cancel, never a resend and never a recorded fallback.
+        if (req.signal?.aborted) throw cancelled();
+        recordNativeFallback(this.origin, e.reason);
         log.warn('Ollama native /api/chat unavailable; using the OpenAI-compatible endpoint', { reason: e.reason });
         return this.viaFallback(req, e.reason);
       }
@@ -326,7 +364,9 @@ export class OllamaNativeProvider implements ModelProvider {
     const url = nativeChatUrl(this.config.baseUrl);
     if (req.signal?.aborted) throw cancelled();
     const limits: RequestLimits = req.limits ?? { totalMs: this.config.timeoutMs };
-    const runtime = await (this.opts.runtime?.() ?? BALANCED_RUNTIME);
+    // The Pause signal is watched from the first await: a runtime getter that is slow (or never settles) cannot hide it.
+    const runtime = await this.untilCancelled(Promise.resolve(this.opts.runtime?.() ?? BALANCED_RUNTIME), req.signal);
+    if (req.signal?.aborted) throw cancelled();
     const think = nativeThink(this.config.model, { reasoning: req.reasoning ?? (this.config.reasoning === 'off' ? 'off' : 'default'), ...(req.reasoningControl && { reasoningControl: req.reasoningControl }) });
     const tools = req.toolChoice === 'none' ? [] : (req.tools ?? []);
 
@@ -372,6 +412,8 @@ export class OllamaNativeProvider implements ModelProvider {
     const maxRetries = this.opts.maxRetries ?? 2;
 
     for (let attempt = 0; ; attempt++) {
+      // Re-checked before every send (first attempt and each retry): nothing is sent after a Pause.
+      if (req.signal?.aborted) throw cancelled();
       const ctrl = new AbortController();
       const onAbort = () => ctrl.abort();
       req.signal?.addEventListener('abort', onAbort);
@@ -404,10 +446,13 @@ export class OllamaNativeProvider implements ModelProvider {
         if (!res.ok) {
           watch.stop();
           const text = await res.text().catch(() => '');
+          if (req.signal?.aborted) throw cancelled();
           const message = providerMessage(text);
           // A 404 that names the model is a missing model, not a missing endpoint: reported, never a fallback.
           if (res.status === 404 && !/model\b[\s\S]*not found/i.test(message)) throw new NativeUnavailable('http_404');
           if (res.status === 405) throw new NativeUnavailable('http_405');
+          // Another server on the port: "not implemented", or a 400 that names an unknown endpoint.
+          if (res.status === 501 || (res.status === 400 && UNKNOWN_ENDPOINT.test(message))) throw new NativeUnavailable('not_native');
           if (RETRY_STATUSES.has(res.status) && attempt < maxRetries) {
             const retryAfter = Number(res.headers.get('retry-after'));
             attempts.retries++;
@@ -416,15 +461,20 @@ export class OllamaNativeProvider implements ModelProvider {
           }
           throw new AgentError('MODEL_ERROR', `Model provider returned HTTP ${res.status}.${this.statusHint(res.status)} ${truncate(scrub(message), 300)}`.trim(), RETRY_STATUSES.has(res.status), { status: res.status, reason: 'http' });
         }
-        const isStream = wantStream && !!res.body && /ndjson|jsonl/i.test(res.headers.get('content-type') ?? '');
+        const contentType = res.headers.get('content-type') ?? '';
+        if (!nativeContentType(contentType)) {
+          watch.stop();
+          throw new NativeUnavailable('not_native');
+        }
+        const isStream = wantStream && !!res.body && /ndjson|jsonl/i.test(contentType);
         watch.headers(isStream);
         let answer: NativeAnswer;
         try {
-          answer = isStream ? await readNativeStream(res, watch, ctrl.signal, scrub) : await readNativeJson(res, ctrl.signal);
+          answer = isStream ? await readNativeStream(res, watch, ctrl.signal, scrub) : await readNativeJson(res, ctrl.signal, scrub);
         } catch (err) {
           watch.stop();
-          if (err instanceof NativeUnavailable) throw err;
           if (req.signal?.aborted) throw cancelled();
+          if (err instanceof NativeUnavailable) throw err;
           if (watch.fired) limitFired();
           if (err instanceof AgentError) throw err;
           if (isStream && attempt < maxRetries) {
@@ -468,6 +518,15 @@ export class OllamaNativeProvider implements ModelProvider {
         req.signal?.removeEventListener('abort', onAbort);
       }
     }
+  }
+
+  /** Resolves with `p`, or rejects with the cancelled error as soon as the signal aborts. */
+  private untilCancelled<T>(p: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+    if (!signal) return p;
+    return untilAborted(p, signal).catch((e: unknown) => {
+      if (signal.aborted) throw cancelled();
+      throw e;
+    });
   }
 
   private statusHint(status: number): string {
