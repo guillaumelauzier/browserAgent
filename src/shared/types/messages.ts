@@ -23,7 +23,8 @@ import type { RolloverView } from '../../research/loop/rolloverFlow';
 import type { LoopOverview } from '../../research/loop/overview';
 import type { OwnerAlertPrefs } from '../../research/loop/ownerAlerts';
 import type { OpenSessionsPlan, SessionTabLimits, SessionTabPreferences, SessionTabScope } from '../../research/loop/SessionTabPlan';
-import type { AuthorizedStartGate, SessionTabNotice, SessionTabRow } from '../../research/loop/sessionTabs';
+import type { AuthorizedStartGate, GroupCloseResult, GroupMoveResult, ProjectGroupView, SessionTabNotice, SessionTabRow } from '../../research/loop/sessionTabs';
+import type { GroupCloseTab, ProjectGroupStyle, TabGroupColor } from '../../research/loop/projectTabGroups';
 import type { ImportPlanView, TabCentreView, TabRunResult } from '../../research/loop/tabInventory';
 import type { PublicationFolder, PublicationFormat, PublishPreview, ResearchArtifact, ResearchAssignment, ResearchBudget, ResearchProject, ResearchProjectView, ResearchProjectInput, ResearchSessionInput, ResearchSessionPatch, ResearchSessionView, SourceVerificationState } from '../../research/types';
 import type { ProjectSources } from '../../research/ResearchProjects';
@@ -247,6 +248,17 @@ export type UiRequest =
    * resume. With tabIds, pause and resume act on the selected sessions only.
    */
   | { type: 'loopTabsRun'; action: 'start' | 'pause' | 'resume'; tabIds?: number[]; projectIds?: string[]; expected?: Record<string, LoopStatus>; confirmed?: boolean }
+  /* Project tab groups (#66 follow-up): appearance, identity, move and close. */
+  /** Every project's tab group with its colour and collapsed state (reconciles group ids first). */
+  | { type: 'loopTabsGroups' }
+  /** The owner sets a project's group colour (one of Chrome's nine) or collapses/expands it. */
+  | { type: 'loopTabsGroupStyle'; projectId: string; color?: TabGroupColor; collapsed?: boolean }
+  /** Moves the open tabs mapped to the project's sessions into its group (never an unmapped tab). */
+  | { type: 'loopTabsGroupMove'; projectId: string }
+  /** The tabs closing the project's group would close or ungroup (nothing changes). */
+  | { type: 'loopTabsGroupClosePreview'; projectId: string }
+  /** After the owner confirmed: pauses the project's research (guarded by the status they saw), closes the tabs BrowserAgent opened and ungroups the rest. */
+  | { type: 'loopTabsGroupClose'; projectId: string; expectedStatus: LoopStatus; confirmed: boolean }
   /* Expanded orchestration: project registry and editor (#28, #29). */
   | { type: 'orchList' }
   | { type: 'orchPreview'; draft: ProjectDraft }
@@ -461,6 +473,11 @@ export interface UiResponseMap extends MemoryResponseMap {
   loopTabsAssign: { projectId: string; sessionId: string; adopted: boolean };
   loopTabsPauseSession: LoopProject;
   loopTabsRun: TabRunResult;
+  loopTabsGroups: ProjectGroupView[];
+  loopTabsGroupStyle: ProjectGroupStyle;
+  loopTabsGroupMove: GroupMoveResult;
+  loopTabsGroupClosePreview: { projectId: string; loopStatus: LoopStatus; tabs: GroupCloseTab[] };
+  loopTabsGroupClose: GroupCloseResult & { paused: boolean; status: LoopStatus };
 }
 
 /** A session tab plan as the UI sees it: roles, providers and references, never the conversation URLs. */
