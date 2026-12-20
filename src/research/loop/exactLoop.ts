@@ -876,7 +876,7 @@ export class ExactLoop {
     const history = detail.assignments.filter((a) => a.exact && a.roundId !== round.id && a.artifact && detail.rounds.some((r) => r.id === a.roundId && r.seq < round.seq && r.state === 'completed'));
     const claimed = await this.h.claimed(p, round.id);
     const registered = new Set(history.map((a) => a.artifact!.fileId));
-    const problems = [];
+    const problems: string[] = [];
     const scope = await this.scope(p).catch((error: unknown) => {
       problems.push(error instanceof Error ? error.message : 'The project verification scope could not be checked.');
       return undefined;
