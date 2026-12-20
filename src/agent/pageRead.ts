@@ -84,8 +84,9 @@ export function formatTabList(tabs: readonly TabInfo[]): string {
 }
 
 /** The answer of a page read that names its parts, formatted from the read (no model). */
-export function formatPageRead(scope: TaskScope, p: PageInspection | undefined, tabs?: TabInfo[]): string {
-  const tabList = wantsTabs(scope) ? formatTabList(tabs ?? []) : '';
+export function formatPageRead(scope: TaskScope, p: PageInspection | undefined, tabs?: TabInfo[], scopedTabs?: string): string {
+  // A scoped tab list (tabScope.ts) is formatted from the filtered tabs only, with the IDs the owner asked for.
+  const tabList = wantsTabs(scope) ? (scope.tabFilter && scopedTabs !== undefined ? scopedTabs : formatTabList(tabs ?? [])) : '';
   if (!p) return tabList;
   const parts = pageParts(scope);
   const lines: string[] = [];
@@ -131,7 +132,14 @@ export function computeReport(task: TaskRecord, now: number): TaskReport {
     const missing = want.filter((p) => !covered.has(p));
     const read = (task.evidence ?? []).some((e) => e.sameDocument);
     const q = task.domQuery;
+    const inv = task.tabInventory;
     if (!read || missing.length) objective = { status: 'not_met', detail: !read ? 'The page was not read.' : `Not read: ${missing.map((p) => PART_LABEL[p]).join(', ')}.` };
+    // A scoped tab list: reading the tabs is not enough; the owner's filter must have been applied to them.
+    else if (scope.tabFilter && !inv) objective = { status: 'not_met', detail: 'The tab filter in the request was not applied.' };
+    // Fixed sentences and counts only (diagnostics export): the filter can name a private project (#44); the answer has it.
+    else if (scope.tabFilter && inv?.status !== 'listed') objective = { status: 'not_met', detail: 'The tab filter in the request could not be applied, so no tab was listed (the answer says why).' };
+    else if (scope.tabFilter && scope.answer === 'format' && !pageParts(scope).length)
+      objective = { status: 'met', detail: `Filtered in code from the browser's tab records: ${inv!.listed} tab(s) listed, ${inv!.excluded} left out (not shown).` };
     else if (scope.query === 'dom') {
       // #238: the outcome of the evaluation itself; a failed assertion completes the task but is never "met".
       const how = 'evaluated in code on one read of the page the task started on (no model)';

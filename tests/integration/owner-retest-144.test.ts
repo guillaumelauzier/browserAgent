@@ -395,7 +395,8 @@ describe('Live Test 13: tab enumeration is a deterministic read of the browser t
         expect(questions(t)).toEqual([]);
         expect(t.safety ?? []).toEqual([]);
         expect(t.report).toMatchObject({ objective: { status: 'met' }, authorization: { status: 'within_scope' }, modelCalls: 0 });
-        expect(t.summary).toContain('Open tabs (3):');
+        // "In this window" is a filter now (tabScope.ts): the same three tabs, all in the starting tab's window.
+        expect(t.summary).toContain(/in this window/.test(prompt) ? 'Open tabs in the current window (3):' : 'Open tabs (3):');
         expect(t.summary).toContain('Synthetic Guide — https://docs.example.test/guide');
         // The current page's own title and address are not added as a separate read: they are in the list.
         expect(t.summary).not.toMatch(/^Title: /m);
