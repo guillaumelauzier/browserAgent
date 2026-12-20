@@ -75,15 +75,13 @@ export interface BackgroundVerificationDeps {
   currentAccountId?: () => Promise<string | undefined>;
 }
 
-/** The background hub, its seeding and the profile lookup the loop needs (`loopVerificationHook`). */
+/** The background hub and its seeding, as the loop needs them (`loopVerificationHook`). */
 export interface BackgroundVerification {
   hub: VerificationHub;
   /** Settles once the ledger seeding finished; never rejects (a failure is reported once and kept in `seedFailed`). */
   ready: Promise<void>;
   /** True once seeding failed: the hook then fails closed (no verifier) until the extension restarts. */
   seedFailed(): boolean;
-  /** The stored verification profile of one project, if any. */
-  profile(projectId: string): Promise<ProjectVerificationProfile | undefined>;
 }
 
 /**
@@ -124,7 +122,6 @@ export function createBackgroundVerificationHub(deps: BackgroundVerificationDeps
     hub,
     ready,
     seedFailed: () => failed,
-    profile: async (projectId) => (await deps.profiles.all()).find((p) => p.projectId === projectId),
   };
 }
 
@@ -139,8 +136,7 @@ export const SEED_FAILED_MESSAGE = 'The stored delivery receipts could not be lo
  * rejects (an M03 hold, a retry) is withdrawn with `hub.withdraw` (local,
  * idempotent) and never stored, so a restart does not re-seed it.
  */
-export function loopVerificationHook(v: { hub: VerificationHub; ready?: Promise<void>; seedFailed?: () => boolean; profile?: (projectId: string) => Promise<ProjectVerificationProfile | undefined> }): LoopVerificationHook {
-  const profile = v.profile;
+export function loopVerificationHook(v: { hub: VerificationHub; ready?: Promise<void>; seedFailed?: () => boolean }): LoopVerificationHook {
   return {
     async verifierFor(projectId) {
       await v.ready;
@@ -149,14 +145,5 @@ export function loopVerificationHook(v: { hub: VerificationHub; ready?: Promise<
       return v.hub.verifier(projectId);
     },
     withdraw: (receiptId) => v.hub.withdraw(receiptId),
-    ...(profile && {
-      async minCharsFor(projectId: string) {
-        try {
-          return (await profile(projectId))?.deliveryPolicy.minChars;
-        } catch {
-          throw new ProjectScopeError('invalid_profile', 'The verification profile could not be read.');
-        }
-      },
-    }),
   };
 }

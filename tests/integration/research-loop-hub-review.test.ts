@@ -33,8 +33,7 @@ function hubOver(shared: PoolShared, profiles: ProjectVerificationProfile[]) {
     portsFor: () => ({ drive: shared.drive, sheets: shared.sheet }),
     now: shared.clock.now,
   });
-  // The profile lookup is what the background composition passes too (`createBackgroundVerificationHub(...).profile`).
-  return { hub, hook: loopVerificationHook({ hub, profile: async (id) => profiles.find((p) => p.projectId === id) }) };
+  return { hub, hook: loopVerificationHook({ hub }) };
 }
 
 describe('linked research loop through the verification hub (PR #228 review)', () => {
