@@ -111,7 +111,7 @@ The model follows the owner's settings:
 - **Runs.** Each row is 3 waves per project, averaged over 5 seeds.
 
 The two other owner settings are **modelled as parameters only**:
-- The dispatch modes (`sequential`, `prefetch`, `rolling`) are being built on a separate branch. They are not merged, and this code does not use them. The engine-level benchmark of these modes follows once that PR merges.
+- The dispatch modes (`sequential`, `prefetch`, `rolling`) are implemented in the exact loop (`src/research/loop/exactLoop.ts`) and covered by `tests/integration/research-loop-exact-modes.test.ts` and `research-loop-exact-concurrent.test.ts` (3 projects × 4 Perplexity + 4 Gemini, synthetic). This benchmark does not run them; it models them as parameters. Prefetch sends "Next" once all of a wave's prompts are submitted and holds the reply locally until the wave is verified.
 - The cap and max-active-projects settings are also on a separate branch. They are modelled here, not read from the extension.
 
 Invariants are asserted on every run, never timing thresholds:
