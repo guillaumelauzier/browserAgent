@@ -37,13 +37,33 @@ Open **Settings → Google account → Connect Google (step by step)**, or **Set
 
 | Step | What you do | What you should see |
 |---|---|---|
-| 1. What is requested | Read, then **Continue**. | Two access scopes: *Google Sheets (read and write your spreadsheets)*, needed for any sheet access, and *Drive file names (browse, read-only)*, only for "Browse my sheets". |
+| 1. What is requested | Read, then **Continue**. | The access scopes (table below): *Google Sheets (read and write your spreadsheets)*, needed for any sheet access, *Drive file names (browse, read-only)*, only for "Browse my sheets", and your account's e-mail address (optional), to show which account is connected. |
 | 2. Configure sign-in | Paste the client ID into **OAuth client ID**, then **Save client ID**. | The step completes. A wrong value gives *Invalid client ID*. |
 | 3. Allow Google access | **Allow Google access**, then accept Chrome's prompt. | Chrome asks for Google sign-in and three hosts: `sheets.googleapis.com`, `www.googleapis.com`, `oauth2.googleapis.com`. |
-| 4. Connect | **Connect Google**, then pick your account in Google's window and allow access. | The consent screen asks only for your spreadsheets. If Google warns that the app is unverified, that is expected for your own client in *Testing*. |
+| 4. Connect | **Connect Google**, then pick your account in Google's account chooser and allow access. | Google always shows its account chooser first (web sign-in). The consent screen asks for your spreadsheets and your e-mail address. If Google warns that the app is unverified, that is expected for your own client in *Testing*. |
 | 5. Verify access | **Check access**. | A table of access *Required* / *Granted*. *Google Sheets (read and write your spreadsheets)* must read `yes` / `yes`. |
 | 6. Test a spreadsheet (optional) | Paste a spreadsheet link, then **Open read-only**, or **Skip**. | The spreadsheet title and its worksheet names. Nothing is written. |
-| Done | **Go to CRM**, **Open diagnostics** or **Disconnect**. | "Google is connected and spreadsheet access is verified." |
+| Done | **Go to CRM**, **Open diagnostics** or **Disconnect**. | "Google is connected and spreadsheet access is verified." and "Connected as" with the address of the account you picked. |
+
+### Scopes requested
+
+| Scope | Google classification | Requested | Needed for | If not granted |
+|---|---|---|---|---|
+| `https://www.googleapis.com/auth/spreadsheets` | Sensitive | Every sign-in | Any spreadsheet access (CRM, table jobs) | CRM and sheet access fail with *Missing scope* |
+| `https://www.googleapis.com/auth/drive.metadata.readonly` | Restricted | Only on **Browse my sheets** | Listing spreadsheet names | Paste links instead |
+| `openid` | Non-sensitive | Every sign-in | Which account is connected | Account shown as *unknown*; nothing else changes |
+| `email` (Google reports it as `…/auth/userinfo.email`) | Non-sensitive | Every sign-in | Showing "Connected as …" and keeping each account's CRM settings separate | Account shown as *unknown*; nothing else changes |
+
+The research loop adds its own read-only Drive scopes only when you connect Drive on the Loop page ([RESEARCH-LOOP.md](RESEARCH-LOOP.md)). Verify access lists `openid` and the e-mail scope with *Required* `no`: they never block the setup.
+
+### Which account is connected, and switching accounts
+
+- **Settings → Google account** and the wizard's last step show **Connected as** with the address of the connected account. If you did not allow the e-mail address, they show "account unknown" instead, and everything else works as before.
+- The address is read once per new sign-in from Google's `tokeninfo` endpoint (on `oauth2.googleapis.com`, already one of the three allowed hosts). It is kept next to the access token in Chrome's session memory on this computer only, and forgotten on **Disconnect** or when Chrome closes. It is never written to logs, the audit log, diagnostics reports, exports or error messages.
+- **Web sign-in (default build):** **Connect Google** always opens Google's account chooser, even when you are already connected, so you can switch accounts there.
+- **Chrome sign-in (build with `BIA_GOOGLE_CLIENT_ID`):** Chrome always uses the Google account of the current Chrome profile; there is no chooser. To use another account, open a Chrome profile signed in to it.
+- **The CRM belongs to one account.** The first worksheet you choose binds the CRM configuration to the connected account. Only an opaque account ID (a hash of Google's account number) is stored with it, never the address. If you later connect a *different* account, CRM sync pauses: nothing is read from or written to the sheet, and the CRM tab says "CRM sync is paused: the connected Google account is not the one this CRM is set up for." Either reconnect the original account, or click **Use the connected account for the CRM** and confirm. Confirming keeps your review queue and captures, and discards sync previews prepared with the other account. It is refused while a write made with the other account is unconfirmed: reconnect that account and check the sheet (reconcile) first, or delete all CRM data.
+- **A CRM configured before this version** has no account yet. Once the connected account is known, CRM sync pauses until you confirm it once with the same button.
 
 The access token lives only in Chrome's session memory. It is forgotten when Chrome closes and when the extension is reloaded or updated, so connect again after a restart (step 4; the earlier steps stay done).
 
@@ -295,7 +315,8 @@ Messages from Google are mapped to fixed text; Google's own error text is never 
 
 | Data | Where it is kept | Sent to Google? |
 |---|---|---|
-| OAuth client ID, CRM configuration (spreadsheet and worksheet reference, mapping, segments, retention) | `chrome.storage.local` on this computer | Only the spreadsheet and worksheet references, as part of each Sheets request |
+| OAuth client ID, CRM configuration (spreadsheet and worksheet reference, mapping, segments, retention, opaque account ID) | `chrome.storage.local` on this computer | Only the spreadsheet and worksheet references, as part of each Sheets request |
+| Connected account's e-mail address | Chrome session memory only, next to the access token; shown in Settings and the wizard; never logged, audited, exported or put in a diagnostics report | Read from Google (`tokeninfo`), never sent anywhere |
 | Access token | Chrome session memory only; never on disk, never shown | Only to Google, with each request |
 | Review queue, outcomes, captured details, ICP inputs, pending syncs, colour records | `chrome.storage.local` (one key, `crm`); never `chrome.storage.sync` | Only the values you approve, written to your sheet |
 | Audit log of CRM writes | Local; counts and outcomes only (no values, contact IDs, links or spreadsheet IDs) | No |

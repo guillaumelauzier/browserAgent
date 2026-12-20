@@ -34,8 +34,8 @@ test.describe('Click and verify (Live Test 05)', () => {
     expect(task.log.filter((e) => e.kind === 'action' && /click/i.test(e.text))).toHaveLength(1);
     expect(task.log.filter((e) => /^Asking the user/.test(e.text))).toHaveLength(0);
     expect(task.stats.failed).toBe(0);
-    // Goal and plan only: no decision, no summary call.
-    expect(task.stats.modelCalls).toBe(2);
+    // Goal and plan only, in one call (PERF-10; two before): no decision, no summary call.
+    expect(task.stats.modelCalls).toBe(1);
     expect(task.completed).toEqual(['s1', 's2', 's3']);
   });
 });

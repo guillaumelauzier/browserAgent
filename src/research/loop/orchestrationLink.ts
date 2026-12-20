@@ -15,7 +15,7 @@
  * Unlinked projects never reach this code. Everything here is pure or takes
  * its ports as arguments; the engine owns state and persistence.
  */
-import type { DeliveryReportV2 } from '../orchestration/assignmentProtocol';
+import type { DeliveryReportV2, RequiredDeliverable } from '../orchestration/assignmentProtocol';
 import { ASSIGNMENT_PROTOCOL } from '../orchestration/assignmentProtocol';
 import type { DeliveryCheck, DeliveryReceipt, DriveReadPort } from '../orchestration/deliveryReceipt';
 import type { LeaseStore } from '../orchestration/leases';
@@ -137,7 +137,7 @@ export function briefing(v: PromptVersion, rp: RegistryProject, roster: RosterSn
 
 /** The research prompt for one v2 assignment. The document must carry the assignment ID: the receipt checks it. */
 export function researcherPrompt(
-  a: { assignmentId: string; agentId: string; waveId: string; wave: number; objective: string; prompt: string; deliverables: string[]; expectedFile: string; driveFolderId: string; evidenceIds: string[]; completionRequirements: string[] },
+  a: { assignmentId: string; agentId: string; waveId: string; wave: number; objective: string; prompt: string; deliverables: string[]; expectedFile: string; driveFolderId: string; evidenceIds: string[]; completionRequirements: string[]; requiredDeliverables?: RequiredDeliverable[] },
   r: Pick<ResearcherAgent, 'label' | 'role'>,
   marker: string,
   documentFormat?: string,
@@ -157,12 +157,22 @@ export function researcherPrompt(
     'When the research is complete:',
     `1. Publish it with your Google Drive integration as one Google Doc named exactly "${a.expectedFile}" in this folder: ${driveFolderUrl(a.driveFolderId)}`,
     `2. Write the assignment ID ${a.assignmentId}${a.evidenceIds.length ? ` and the evidence IDs ${a.evidenceIds.join(', ')}` : ''} in the document.`,
+    ...packageLines(a),
     '3. End your reply with this JSON block, filled in with the real document title, URL and file id:',
     '```json',
     JSON.stringify(report),
     '```',
     'If you could not publish, set "status" to "failed" and say why. Do not report a document that does not exist.',
   ].join('\n');
+}
+
+/** Extra package parts (M03), only when the assignment declares some: existing prompts are unchanged. */
+function packageLines(a: { assignmentId: string; requiredDeliverables?: RequiredDeliverable[] }): string[] {
+  if (!a.requiredDeliverables?.length) return [];
+  return [
+    'Also publish these in the same folder, each with the assignment ID in its name or content, and give each link in your reply:',
+    ...a.requiredDeliverables.map((d) => `- a Google ${d.kind === 'sheet' ? 'Sheet' : 'Doc'} whose name contains "${d.nameContains}"${d.role === 'evidence_log' ? ' (the evidence log)' : ''}${d.minRows ? ` with at least ${d.minRows} data rows below a header row` : ''}`),
+  ];
 }
 
 export function researcherFollowup(a: Pick<LoopAssignment, 'expectedFile' | 'driveFolderId'> & { v2: { assignmentId: string } }, marker: string, problem: string): string {

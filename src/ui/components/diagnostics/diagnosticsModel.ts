@@ -39,7 +39,8 @@ export interface BuildFacts {
 
 export interface DiagnosticFacts {
   build: BuildFacts;
-  google: { method: AuthMethod | null; configured: boolean; connected: boolean; grantedScopeCount: number } | { error: true };
+  /** `accountKnown`: whether the connected account could be identified (never the address itself). */
+  google: { method: AuthMethod | null; configured: boolean; connected: boolean; grantedScopeCount: number; accountKnown?: boolean } | { error: true };
   /** Result of the owner-started tokeninfo check: absent until "Run checks". */
   verification?: { missingCount: number; excessCount: number; sheetsGranted: boolean } | { errorKind: string };
   /** `google`: the optional "identity" permission and Google's API hosts are both held. */
@@ -51,6 +52,8 @@ export interface DiagnosticFacts {
         sheetTitle?: string;
         mappingProblems: number;
         jobs: SyncJobStatus[];
+        /** CRM account binding (#5 item 9): `mismatch`/`unbound` mean CRM sync is paused until the owner confirms. */
+        accountBinding?: 'bound' | 'mismatch' | 'unbound' | 'none' | 'unknown';
       }
     | { error: true };
   provider: { configured: boolean; hasApiKey: boolean; localOnly: boolean } | { error: true };
@@ -95,7 +98,9 @@ function google(f: DiagnosticFacts): DiagnosticItem[] {
     ? { id: 'google', label: 'Google connection', status: 'not_configured', detail: 'No Google sign-in method is set up.', fix: 'Open Settings → Connect Google (setup wizard) and save an OAuth client ID.', report: `method ${method}; not configured` }
     : !g.connected
       ? { id: 'google', label: 'Google connection', status: 'needs_action', detail: 'Sign-in is set up but Google is not connected in this browser session.', fix: 'Open the setup wizard and click Connect Google.', report: `method ${method}; configured; not connected` }
-      : { id: 'google', label: 'Google connection', status: 'ready', detail: `Connected (${method} sign-in).`, fix: 'Nothing to do.', report: `method ${method}; connected` };
+      : g.accountKnown === false
+        ? { id: 'google', label: 'Google connection', status: 'ready', detail: `Connected (${method} sign-in); account unknown (the e-mail identity access was not granted).`, fix: 'Optional: disconnect and connect again, and allow the e-mail address on Google’s consent screen to see which account is connected.', report: `method ${method}; connected; account unknown` }
+        : { id: 'google', label: 'Google connection', status: 'ready', detail: `Connected (${method} sign-in).`, fix: 'Nothing to do.', report: `method ${method}; connected` };
 
   let scopes: DiagnosticItem;
   const v = f.verification;
@@ -144,7 +149,16 @@ function crm(f: DiagnosticFacts): DiagnosticItem[] {
   const waiting = count(['awaiting_approval']);
   const report = `${c.jobs.length} job(s): ${running} running, ${paused} paused, ${reconcile} need reconciliation, ${blocked} blocked, ${waiting} awaiting approval`;
   const sync: DiagnosticItem =
-    reconcile + blocked > 0
+    c.accountBinding === 'mismatch' || c.accountBinding === 'unbound'
+      ? {
+          id: 'crmSync',
+          label: 'CRM sync jobs',
+          status: 'needs_action',
+          detail: c.accountBinding === 'mismatch' ? 'CRM sync is paused: the connected Google account is not the one the CRM is set up for.' : 'CRM sync is paused until you confirm the connected Google account for the CRM.',
+          fix: 'Open the CRM tab and confirm the account, or reconnect the original Google account.',
+          report: `${report}; account ${c.accountBinding === 'mismatch' ? 'mismatch' : 'unconfirmed'}`,
+        }
+      : reconcile + blocked > 0
       ? { id: 'crmSync', label: 'CRM sync jobs', status: 'needs_action', detail: `${reconcile} job(s) need reconciliation and ${blocked} are blocked.`, fix: 'Open the CRM tab. “Check the sheet (reconcile)” reads the sheet back before anything is retried; a blocked job shows its reason (Resume once fixed, or Discard and Preview again after a column change).', report }
       : paused > 0
         ? { id: 'crmSync', label: 'CRM sync jobs', status: 'needs_action', detail: `${paused} job(s) paused.`, fix: 'Open the CRM tab and click “Resume” or “Discard” on the paused job.', report }

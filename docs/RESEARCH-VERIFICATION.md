@@ -4,7 +4,7 @@ Status: **Implemented with fake ports only.** It is not wired into the research 
 
 Session 02 owns the delivery and register checks: `verifyDelivery`, `recheckReceipt` and `evaluateWaveDeliveries` in `src/research/orchestration/deliveryReceipt.ts`, and `runRegisterGate` in `registerGate.ts`. This layer calls those functions **unchanged**. Around them it adds the boundaries between projects, so a research file is never verified against another project's folders or Master Register.
 
-Code: `src/research/verification/projectProfile.ts`, `projectScope.ts` and `profileStore.ts`. Tests: `tests/unit/verification-project-scope.test.ts`.
+Code: `src/research/verification/projectProfile.ts`, `projectScope.ts` and `profileStore.ts`. Tests: `tests/unit/verification-project-scope.test.ts` and `tests/unit/verification-hub-api.test.ts`.
 
 ## What each project has
 
@@ -50,7 +50,7 @@ Profiles are kept in a separate local record: one `chrome.storage.local` key, `v
    - errors: shared roots, folders or register worksheets, library overlaps, nested roots (when folder parents are known), missing roots and invalid profiles;
    - warnings: a missing register, researchers sharing one submission folder, a submission folder outside its root, and a spreadsheet shared through separate worksheets.
 
-   A verified delivery in a project with an overlap error is not counted (scope `config_conflict`).
+   A verified delivery in a project with an overlap error is not counted (scope `config_conflict`). In particular, **projects sharing a Drive root are held as a configuration conflict (fail closed)**: Session 02's verdict is kept as it is, but `verified` stays false and no receipt is recorded until the configuration is fixed.
 
 Messages never contain folder, file, spreadsheet or account IDs. IDs inside Session 02's messages are replaced with `[id]`. The result objects themselves still carry the file IDs Session 02 returns, and they stay local.
 
@@ -74,6 +74,40 @@ const ctx = v.waveContext();                                     // projectDeliv
 evaluateWaveDeliveries({ ...waveInput, projectDeliveries: ctx.projectDeliveries, otherClaimedFiles: ctx.otherClaimedFiles, policy: ctx.policy });
 const admission = v.admit({ waveId, requiredAssignmentIds, gate });
 ```
+
+### Delivery check with the loop's claimed files
+
+`verifyDelivery` takes an optional `claimedFileIds`: the loop's claimed-files list (file IDs already counted for other assignments, here or in another loop). The hub passes them to Session 02's `verifyDelivery` exactly as the loop's direct call does, as receipts with an empty assignment ID. This project's ledger receipts come after them. Existing calls without `claimedFileIds` stay valid.
+
+```ts
+const r = await v.verifyDelivery({ waveId, assignment, report, dispatchedAt, baseline, minChars, claimedFileIds: claimed });
+```
+
+For the same inputs, `r.check` equals the direct `verifyDelivery` result, and the hub's `runRegisterGate` result (open, problems, snapshot) equals the direct `runRegisterGate` result. The only differences are IDs in messages, which are replaced with `[id]`. The project must be configured as the loop configures it: the assignment folder is the project root (no submission-folder mapping for the researcher), and the delivery policy adds no `minChars` or `expectedSections` the call does not pass. `tests/unit/verification-hub-api.test.ts` checks this for these cases:
+
+- delivery: verified (reported, or found by folder search), missing, wrong folder, stale, changing, duplicate (claimed file), reported file not found, denied, evidence missing;
+- register: open, missing row, stale status, history removed, library row outside the library, unreadable register.
+
+The hub only **adds** holds on top: `cross_project`, `config_conflict`, `account_mismatch` (held as `auth` before any read), a cross-project duplicate, a withdrawn receipt and admission. A receipt already in the ledger can only add a `duplicate`. So Session 02 can drop its duplicate direct call without weakening the gate.
+
+### Withdrawing a receipt
+
+`hub.withdraw(receiptId(receipt))`, or `hub.ledger.withdraw(id)` without the index save, withdraws one receipt. The ID covers project, wave, assignment, file, revision and verification time. It contains a file ID, so it is a local key only: never put it in a message, a log or an export.
+
+- **Local only.** There is no Drive or Sheets request. The project's persisted file index (`FileIndexStore`) is saved again; a failed save is ignored.
+- **Idempotent.** Withdrawing twice, or withdrawing an unknown ID, changes nothing and returns `false`.
+- **What it removes.** The receipt leaves the project's receipts, `crossProjectDuplicates()`, `waveContext()` (`projectDeliveries`, `otherClaimedFiles`), the ledger's duplicate guard in `verifyDelivery` and the file index (`fileIndex`, `lookupFile`).
+- **Never evidence again.**
+  - `admit` no longer counts it.
+  - `recheckReceipt` refuses it without a Drive read.
+  - `runRegisterGate` stays closed while it is passed in (`unverified_receipt`).
+  - A later `record` or `load` (re-seed) of the same receipt is ignored.
+  - A new verification of the assignment makes a new receipt, which counts.
+- **In memory.** The ledger remembers the last 10,000 withdrawn IDs. Session 02's stored assignment record stays the source of truth: drop the receipt there too, or a re-seed after a restart can bring it back.
+
+### Admission is local
+
+`verifier.admit({ waveId, requiredAssignmentIds, gate })` is synchronous and reads no Google data: no Drive, no Sheets and no account lookup. It uses only the ledger, the profile and the `gate` result passed in. A failed admission is never an error. It returns `ok: false` with each hold in `held`, each with a `reason` (`no_receipt`, `no_register_row`, `register_closed`, `status_not_admitted`, `expired`, `deliverable_missing`) and an ID-free message. A missing `gate` holds as `register_closed` when the profile requires a register row.
 
 Session 02 will wire `createProjectVerifier` / `createVerificationHub` into the engine after this PR and its own delivery PR merge. Wiring belongs to Session 02, because `src/research/loop/**` is theirs.
 
