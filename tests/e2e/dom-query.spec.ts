@@ -52,4 +52,47 @@ test.describe('#238 DOM queries (mock model request counter)', () => {
     expect(page.url()).toBe(`${FIXTURE}/add-remove.html`);
     expect(await chatRequests()).toBe(0);
   });
+
+  test('lists the Country dropdown options without changing its selected value: read-only, zero model requests', async ({ send, openFixture, panel }) => {
+    // The owner's exact live instruction on build 051d18d0963e, which went to model planning with an action scope.
+    const instruction = 'List Country dropdown options without changing its selected value';
+    const { page, tabId } = await openFixture('/country-select.html');
+    const country = page.locator('#country');
+    await expect(country).toHaveValue('fr');
+    await panel.getByRole('tab', { name: 'Agent' }).click();
+
+    const started = await send<TaskRecord>({ type: 'startTask', instruction, tabId });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    // Authorised as a read-only page read at start, not as a general action task.
+    expect(started.data.scope).toMatchObject({ mode: 'page_read', query: 'dom', answer: 'format' });
+    await expect(panel.getByTestId('plan-approval')).toBeVisible({ timeout: 20_000 });
+    await panel.getByRole('button', { name: 'Approve plan & start' }).click();
+    await expect(panel.getByTestId('task-status')).toHaveText('Completed', { timeout: 10_000 });
+
+    const t = await send<TaskRecord>({ type: 'getTask', id: started.data.id });
+    expect(t.ok).toBe(true);
+    if (!t.ok) return;
+    expect(t.data.status).toBe('completed');
+    expect(t.data.scope).toMatchObject({ mode: 'page_read', query: 'dom' });
+    expect(t.data.spec?.readOnly).toBe(true);
+    expect(t.data.complexity).toMatchObject({ taskClass: 'deterministic_read', routeKind: 'dom_query', readOnly: true });
+    // The returned options, in page order, with value, group, selected and disabled.
+    expect(t.data.summary ?? '').toMatch(
+      /^The "Country" dropdown has 6 options:\n1\. "Choose…" — value "", disabled\n2\. "Canada" — value "ca", group "Americas"\n3\. "United States" — value "us", group "Americas"\n4\. "France" — value "fr", group "Europe", selected\n5\. "Spain" — value "es", group "Europe"\n6\. "Closed region" — value "xx", group "Europe", disabled\nThe selection was not changed \(read-only: nothing was selected\); "France" is selected\./,
+    );
+    expect(t.data.domQuery).toMatchObject({ kind: 'options', outcome: 'answered', total: 6, modelCalls: 0, selectionKept: { selected: 'France' } });
+    expect(t.data.domQuery?.options?.map((o) => o.text)).toEqual(['Choose…', 'Canada', 'United States', 'France', 'Spain', 'Closed region']);
+    expect(t.data.domQuery?.options?.filter((o) => o.selected).map((o) => o.value)).toEqual(['fr']);
+    expect(t.data.stats.modelCalls).toBe(0);
+    expect(t.data.report?.objective.status).toBe('met');
+
+    // The selection is unchanged on the page, and no input or change event fired.
+    await expect(country).toHaveValue('fr');
+    expect(await country.evaluate((el: HTMLSelectElement) => el.selectedOptions[0]?.textContent)).toBe('France');
+    await expect(page.locator('#changes')).toHaveAttribute('data-count', '0');
+    expect(page.url()).toBe(`${FIXTURE}/country-select.html`);
+    // Zero requests reached the (mock) model provider.
+    expect(await chatRequests()).toBe(0);
+  });
 });
