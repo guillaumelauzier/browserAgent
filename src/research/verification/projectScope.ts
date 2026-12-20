@@ -548,14 +548,32 @@ export function createProjectVerifier(project: Pick<RegistryProject, 'id' | 'dri
           },
         };
         const { recheckInDrive, ...rest } = input;
+        // A receipt of another project, or one whose authorized folder is not
+        // this project's (relabelled), is never evidence here and its file is
+        // never read with this project's port (gate fault matrix, #38): the
+        // Drive port refuses its file IDs, unless one of this project's own
+        // receipts names the same file.
+        const mine = new Set(verificationFolders(self));
+        const outOfScope = input.receipts.filter((r) => r.projectId !== projectId || !mine.has(r.authorizedFolderId));
+        const ownFiles = new Set(input.receipts.filter((r) => !outOfScope.includes(r)).map((r) => r.fileId));
+        const blocked = new Set(outOfScope.map((r) => r.fileId).filter((f) => !ownFiles.has(f)));
+        const refuse = () => new AgentError('POLICY_BLOCKED', SCOPE_MESSAGES.receiptOutside, false, { status: 403 });
+        const drivePort: DriveReadPort = blocked.size
+          ? {
+              fileMeta: (id) => (blocked.has(id) ? Promise.reject(refuse()) : ports.drive.fileMeta(id)),
+              listFolder: (id, after) => ports.drive.listFolder(id, after),
+              readText: (f) => (blocked.has(f.id) ? Promise.reject(refuse()) : ports.drive.readText(f)),
+            }
+          : ports.drive;
         const gate = await runRegisterGate({
           ...rest,
           projectId,
           drive: { ...(spreadsheetId && { registerSpreadsheetId: spreadsheetId }), ...(range && { registerRange: range }), libraryFolderIds: project.drive.libraryFolderIds },
           sheets: scopedSheets,
-          ...(recheckInDrive !== false && { drivePort: ports.drive }),
+          ...(recheckInDrive !== false && { drivePort }),
         });
         const problems = gate.problems.map((p) => ({ ...p, message: redactIds(p.message, ids) }));
+        for (const r of outOfScope) problems.push({ kind: 'unverified_receipt', message: `The receipt for ${r.assignmentId}: ${r.projectId !== projectId ? SCOPE_MESSAGES.receiptOtherProject : SCOPE_MESSAGES.receiptOutside}`, assignmentId: r.assignmentId });
         // A withdrawn receipt is never evidence: the gate stays closed while it is passed in.
         for (const r of input.receipts) if (ctx.ledger.isWithdrawn(receiptId(r))) problems.push({ kind: 'unverified_receipt', message: `The receipt for ${r.assignmentId} was withdrawn; it does not count.`, assignmentId: r.assignmentId });
         // A register shared through project_id: every row must name its project.

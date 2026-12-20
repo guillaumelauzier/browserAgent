@@ -117,3 +117,91 @@ Session 02 will wire `createProjectVerifier` / `createVerificationHub` into the 
 - Of `requiredDeliverables`, only documents are checked, at admission, by name. Sheet deliverables and `minRows` are stored and validated. They are enforced by the sheet deliverable check, which is planned separately.
 - The ledger is in memory. Session 02 seeds it from the receipts it already stores.
 - Nested-root detection needs known folder parents, for example from a read-only setup probe. Without them, only direct ID overlaps are found.
+
+## Gate fault matrix (fixture tests, not live)
+
+Adversarial tests for delivery receipts (#37) and the master register gate (#38). Each fault runs through Session 02's base modules (`verifyDelivery`, `recheckReceipt`, `evaluateWaveDeliveries`, `runRegisterGate`) and, where the hub adds a boundary, through the project-scoped hub. They use fake read-only Drive and Sheets ports with synthetic IDs (`tests/gateFaultFixtures.ts`). **These are fixture results. No real Drive folder or spreadsheet was read, so nothing here is live-certified.**
+
+Files: `tests/unit/gate-faults-receipts.test.ts` (R), `tests/unit/gate-faults-register.test.ts` (G) and `tests/unit/gate-faults-property.test.ts` (P).
+
+"Hold" means the gate stays closed. On every hold, `nextAllowed` (the loop's rule: the wave's deliveries pass **and** the register gate is open, plus hub admission when used) is false, so "Next" is not sent.
+
+### Delivery receipts (#37)
+
+| Fault | Expected verdict | Test (file › name) |
+|---|---|---|
+| Document unchanged since the pre-dispatch baseline | `rejected` / `stale`; hub: not verified, nothing recorded | R › rejects a document unchanged since the pre-dispatch baseline |
+| Document last changed before dispatch; receipt revision predates dispatch | `rejected` / `stale`; wave gap `stale_receipt` | R › rejects a document last changed before dispatch… |
+| File moved after its receipt (within the project or out of it) | recheck `moved`; hub `valid: false` | R › recheck reports a file moved out of its verified folder chain |
+| Reported file in the wrong folder | `rejected` / `wrong_folder`; hub scope `outside_project`, or `cross_project` in another project's root | R › rejects a reported file outside the authorized folder… |
+| Assignment names another project's folder | `rejected` / `unauthorized_folder`; hub `cross_project` | R › rejects an assignment naming another project's folder… |
+| File in a subfolder while the policy forbids subfolders | base `verified`; hub `verified: false`, `subfolder_not_allowed`, no receipt; recheck reports a policy problem | R › a file in a subfolder verifies in the base module but is held by the hub… |
+| Trashed file, file in a trashed folder | `rejected` / `trashed`; recheck `trashed` | R › rejects a trashed file and a file in a trashed folder… |
+| Empty, whitespace-only or too-short text; project `minChars` | `rejected` / `empty` | R › rejects … as empty; honours the project minChars policy through the hub |
+| Missing expected sections (call or project policy); heading words only inside a sentence | `rejected` / `sections_missing` | R › rejects missing expected sections |
+| Marker absent | `rejected` / `marker_missing` | R › rejects a document without its marker |
+| Evidence ID absent, or present only inside a longer ID (`EV-10`, `XEV-1`) | `rejected` / `evidence_missing` | R › rejects absent evidence IDs… |
+| Evidence ID duplicated in one assignment; one evidence ID claimed by two receipts | Exactly one row needed (two rows: `duplicate`); two receipts: gate `conflict` | R › a duplicated evidence ID still needs exactly one register row… |
+| One file claimed by two assignments (ledger or the loop's `claimedFileIds`) | `rejected` / `duplicate` | R › one file claimed by two assignments of the same project… |
+| One file or evidence ID in two projects | `crossProjectDuplicates` reported to both; wave gap `duplicate_file` | R › one file across projects… |
+| Identical text in two files of one project | wave gap `duplicate_content` | R › identical text delivered as two files… |
+| New revision after the receipt | Different text: `changed`. Identical text: `valid`. Metadata-only receipt: `changed` | R › a new revision with different text is "changed"… |
+| File replaced (old one trashed, a new one with the same name) | recheck `trashed`; the new file does not satisfy the old receipt | R › a replacement file… |
+| Access failure: auth, 403, 404 (folder), network, text read 403 | `inaccessible` / `auth`, `denied`, `not_found`, `error`, `denied`; never verified | R › inaccessible mapping (verify) |
+| A 404 on the reported file | Falls back to the folder search; the document is verified only if found there by name | R › a 404 on the reported file falls back… |
+| Access failure on recheck: auth, 403, 404, network | recheck `inaccessible` / `auth`, `denied`, `not_found`, `error` | R › recheck maps a … failure |
+| Bound account mismatch | hub `inaccessible` / `auth`, `account_mismatch`, zero Drive calls | R › a bound account mismatch… |
+| Project A's receipt presented to project B (also relabelled) | B's recheck refuses it without a read. `record` and `load` throw. Not admitted. Wave gap `mismatched_receipt` | R › project A's receipt presented to project B… |
+| Withdrawn receipt re-seeded (`load`, `record`) | Ignored. Recheck refuses it without a read. Gate `unverified_receipt`. Not admitted. A new verification counts again | R › a withdrawn receipt re-seeded… |
+
+### Master register gate (#38)
+
+| Fault | Expected verdict | Test (file › name) |
+|---|---|---|
+| None (control) | open; base and hub agree | G › opens on exact rows (control) |
+| Missing row | hold `missing` | G › missing row |
+| Duplicate rows (same ID, other case, other wave) | hold `duplicate` | G › duplicate rows |
+| A row for this wave that no receipt backs | hold `conflict` | G › conflicting evidence IDs |
+| Row with the wrong assignment or the wrong file | hold `conflict` | G › row pointing to the wrong assignment or the wrong file |
+| Stale row: updated before delivery, not integrated, another wave, no timestamp | hold `stale` | G › stale row… |
+| File edited after verification (the register records an older revision) | hold `unverified_receipt` (recheck) | G › a receipt whose file was edited after verification… |
+| Register unreadable: auth, 403, 404, network | hold `access_denied`, empty snapshot | G › register read failure … |
+| No register configured | hold `schema`, nothing read | G › no register configured |
+| Schema drift: renamed, missing or duplicated fixed column; empty sheet; invalid evidence ID | hold `schema` | G › schema drift |
+| Worksheet that does not match the registry range | hub refuses the profile (`invalid_profile`), nothing read | G › a register worksheet that does not match… |
+| Extra columns, header case and spacing, blank rows | tolerated (open) | G › extra columns… are tolerated |
+| Earlier rows with old timestamps or progressed status | open: history is never required to be rewritten | G › earlier rows are never required to be rewritten |
+| History removed or rewritten | hold `history_removed` | G › removed or rewritten history |
+| Read-only use | Sheets: only `getValues`. Drive: only `fileMeta`, `listFolder`, `readText`. Input values are not mutated | G › the gate only reads |
+| Worksheet shared without `project_id_column` | hub `cross_project`, nothing read | G › a worksheet shared without project_id_column… |
+| Shared with `project_id_column` | Other project's rows are ignored. A row without `project_id`: base open, hub hold `schema`. Rows with only the other `project_id`: hold `missing` | G › shared with project_id_column…; a row carrying only another project_id… |
+| Library rows with no library folder configured | ignored (open), no extra ancestry reads | G › library rows are not checked when no library folder is configured |
+| Library row outside the configured library; file moved into the library | hold `library_missing`; open | G › library rows |
+| Another project's receipt, or one relabelled as this project's, passed to the hub gate | hold `unverified_receipt`, and its file is **never** read with this project's port | G › another project's receipt, or one relabelled… |
+
+### Property test
+
+P › *240 seeded random fault combinations*. The seed is fixed, so failures reproduce. The test combines 21 faults with 4 benign variations:
+
+- Faults: file edited, moved or trashed; Drive auth or network failure; metadata-only receipt; another project's receipt; dropped receipt; the row faults above; renamed or missing column; register auth or network failure; removed history.
+- Benign variations: a new revision with the same text, an extra column, blank rows, kept history.
+
+Both the base gate and the hub gate must be open **exactly** when no fault is present. Every open gate must meet all of these:
+
+- each receipt is `drive_api` and content-checked;
+- verification read at least one text per receipt;
+- the gate re-read each receipt's file (`fileMeta`);
+- the register was read once.
+
+Each fault is exercised at least 5 times, and at least 30 runs pass. A second test checks that a metadata-only receipt (no content read) never opens a content-mandatory gate.
+
+### Defect found and fixed (Session 03)
+
+The hub's `runRegisterGate` passed every receipt it was given to `runRegisterGate` with this project's Drive port. So a receipt of another project, or one relabelled with this project's ID but pointing at another project's folder, had its file read with this project's account. The relabelled receipt was not flagged by Session 02's project check either.
+
+The fix is in `projectScope.ts` and affects only out-of-scope receipts:
+
+- the Drive port given to the gate refuses those files, unless one of this project's own receipts names the same file;
+- each such receipt adds an `unverified_receipt` hold.
+
+The gate result for in-scope receipts is unchanged, and `tests/unit/verification-hub-api.test.ts` still passes.
