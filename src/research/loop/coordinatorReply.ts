@@ -16,7 +16,7 @@
 import type { ChatInspection } from '../../shared/types/messages';
 import { promptFingerprint } from './dispatch';
 import type { EnvelopeContext, EnvelopeResult } from '../orchestration/assignmentProtocol';
-import { chatgptAdapter, extractAssignments, readCoordinatorReply } from '../orchestration/adapters/chatgpt';
+import { CUT_OFF_INSTRUCTIONS, MAX_COORDINATOR_REPLY_CHARS, chatgptAdapter, detectCutOffReply, extractAssignments, readCoordinatorReply } from '../orchestration/adapters/chatgpt';
 import type { AdapterState, Classification } from '../orchestration/adapters/types';
 import type { ChatTurn } from './types';
 
@@ -40,6 +40,18 @@ export function noteReplyPage(ins: ChatInspection, expectedUrl: string, baseline
   };
 }
 
+/**
+ * Item 25: why the coordinator's reply on the page looks cut off (an open
+ * code block or envelope, or ChatGPT's "Continue generating"), as the
+ * owner-facing hold message; undefined when it does not. The engine waits a
+ * bounded time for the reply to finish, then holds the turn for the owner:
+ * no correction is typed and nothing partial is parsed.
+ */
+export function coordinatorReplyCutOff(ins: ChatInspection): string | undefined {
+  const why = detectCutOffReply(ins);
+  return why && `${CUT_OFF_INSTRUCTIONS} (Seen: ${why}.)`;
+}
+
 export type WaveReadResult =
   | EnvelopeResult
   /** The page was not showing a finished reply: the owner must look; no correction is asked. */
@@ -52,6 +64,10 @@ export type WaveReadResult =
 export function readWaveReply(turn: Pick<ChatTurn, 'reply' | 'replyPage'>, expectedUrl: string, ctx: EnvelopeContext): WaveReadResult {
   const reply = turn.reply ?? '';
   const page = turn.replyPage;
+  // A cut-off reply is handed to the owner, never corrected or partly parsed (item 25).
+  // An oversized reply is refused by size first (extractAssignments), never scanned.
+  const cut = reply.length <= MAX_COORDINATOR_REPLY_CHARS ? detectCutOffReply({ lastAssistantText: reply }) : undefined;
+  if (cut) return { kind: 'page', state: 'generating', error: `The coordinator's reply was cut off (${cut}). Nothing was read or dispatched. ${CUT_OFF_INSTRUCTIONS}`, warnings: [] };
   if (!page) return extractAssignments(reply, ctx);
   if (page.state !== 'complete' && page.state !== 'wrong_conversation') {
     return { kind: 'page', state: page.state, error: `The coordinator page was not showing a finished reply (${page.evidence}). Nothing was read or dispatched.${page.manual ? ` ${page.manual}` : ''}`, warnings: [] };

@@ -16,7 +16,9 @@ import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../j
 import type { PreviewResult, ProjectDraft } from '../../research/orchestration/configDraft';
 import type { RegistryProject } from '../../research/orchestration/registry';
 import type { RegistryBackupFile, RestorePlan, RestoreResult } from '../../research/orchestration/backupRestore';
+import type { SchedulerSettingsSave, SchedulerSettingsView } from '../../research/orchestration/schedulerSettings';
 import type { LoopRolloverView } from '../../research/loop/coordinatorRollover';
+import type { LoopCapacityView } from '../../research/loop/capacity';
 import type { PromptActivation, PromptCreateResult, PromptLibraryView } from '../../research/orchestration/promptLibrary';
 import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey, LoopStatus } from '../../research/loop/types';
 import type { RolloverView } from '../../research/loop/rolloverFlow';
@@ -199,6 +201,8 @@ export type UiRequest =
   | { type: 'loopDriveConnect'; content?: boolean }
   | { type: 'loopCommand'; command: LoopCommand }
   | { type: 'loopEmergencyStop' }
+  /** Read-only: project slots and queue, browser-action permits, resource sample and the project's wave metrics (items 62, 63, 69). */
+  | { type: 'loopCapacity'; projectId?: string }
   /** Milestone 03 (#33): the project's provider-confirmation policy; `expectedMode` is the mode the owner saw (compare-and-set). */
   | { type: 'loopConfirmationPolicy'; id: string; mode: 'ask' | 'auto_exact'; folderName?: string; expectedMode: 'ask' | 'auto_exact' }
   /** Pauses every running loop (resumable, one by one). */
@@ -288,6 +292,10 @@ export type UiRequest =
   | { type: 'orchBackupExport'; confirmed: boolean }
   | { type: 'orchBackupPreview'; json: string }
   | { type: 'orchBackupRestore'; json: string; confirmed: boolean; stateToken: string }
+  /* Research scheduling (#36): owner-editable limits, validated against fixed bounds; never lifts a usage-limit hold. */
+  | { type: 'orchSchedulerGet' }
+  | { type: 'orchSchedulerSet'; config: unknown }
+  | { type: 'orchSchedulerReset' }
   // Project memory (M9, #10).
   | MemoryRequest;
 
@@ -420,6 +428,7 @@ export interface UiResponseMap extends MemoryResponseMap {
   loopDriveConnect: LoopDriveStatus;
   loopCommand: LoopCommandAck;
   loopEmergencyStop: { stopped: string[]; failed: { id: string; error: string }[] };
+  loopCapacity: LoopCapacityView;
   loopConfirmationPolicy: LoopProject;
   loopPauseAll: { paused: string[]; failed: { id: string; error: string }[] };
   loopOverview: LoopOverview;
@@ -444,6 +453,9 @@ export interface UiResponseMap extends MemoryResponseMap {
   orchBackupExport: RegistryBackupFile;
   orchBackupPreview: RestorePlan;
   orchBackupRestore: RestoreResult;
+  orchSchedulerGet: SchedulerSettingsView;
+  orchSchedulerSet: SchedulerSettingsSave;
+  orchSchedulerReset: SchedulerSettingsView;
   crmView: CrmView;
   crmConfigure: CrmView;
   crmImport: { view: CrmView; added: number; kept: number; issues: QueueImportIssue[] };

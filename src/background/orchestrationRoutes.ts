@@ -4,7 +4,9 @@ import type { RegistryStore } from '../research/orchestration/RegistryStore';
 import type { LoopRollover } from '../research/loop/coordinatorRollover';
 import type { LoopRepository } from '../research/loop/LoopRepository';
 import { AgentError } from '../shared/types/results';
-import { buildRegistryBackup, planRegistryRestore, restoreWrites, type RestoreResult } from '../research/orchestration/backupRestore';
+import type { RestoreResult } from '../research/orchestration/backupRestore';
+import { applyFullRestore, exportFullBackup, planFullRestore, type BackupSources } from '../research/orchestration/fullBackup';
+import type { SchedulerSettingsStore } from '../research/orchestration/schedulerSettings';
 import {
   DEFAULT_MASTER_TEMPLATE,
   MAX_TEMPLATE_CHARS,
@@ -36,6 +38,23 @@ export interface OrchestrationDeps {
    * failure never fails the save.
    */
   afterSave?(registryProjectId: string): Promise<void>;
+  /** Owner-editable research scheduling (#36). Absent: scheduling requests are refused. */
+  scheduler?: SchedulerSettingsStore;
+  /**
+   * Full local backup (item 10): the other stores a version 2 backup covers.
+   * Each is optional; the registry is always included. The scheduling
+   * settings come from `scheduler`.
+   */
+  backup?: Omit<BackupSources, 'registry' | 'scheduler'>;
+}
+
+function backupSources(d: OrchestrationDeps): BackupSources {
+  return { registry: d.registry, ...d.backup, ...(d.scheduler && { scheduler: d.scheduler }) };
+}
+
+function schedulerOf(d: OrchestrationDeps): SchedulerSettingsStore {
+  if (!d.scheduler) throw new AgentError('INVALID_STATE', 'Research scheduling settings are not available here.');
+  return d.scheduler;
 }
 
 const LOOP_ID = /^[\w:.-]{1,200}$/;
@@ -115,36 +134,31 @@ export async function routeOrchestration(req: OrchRequest, d: OrchestrationDeps)
       return routePrompts(req, d, now);
     case 'orchBackupExport':
       if (req.confirmed !== true) throw new AgentError('INVALID_ACTION', 'Exporting the registry needs your explicit confirmation.');
-      return buildRegistryBackup(await d.registry.list(), true, now);
+      return exportFullBackup(backupSources(d), true, now);
     case 'orchBackupPreview':
-      return planRegistryRestore(req.json, await d.registry.list());
+      return planFullRestore(req.json, backupSources(d), now);
     case 'orchBackupRestore':
-      return restore(req, d);
+      return restore(req, d, now);
+    case 'orchSchedulerGet':
+      return schedulerOf(d).view();
+    case 'orchSchedulerSet':
+      return schedulerOf(d).set(req.config);
+    case 'orchSchedulerReset':
+      return schedulerOf(d).reset();
   }
 }
 
 /**
- * Applies a planned restore (#44 G6). Re-plans against the current registry,
- * refuses unless the owner confirmed and nothing changed since the preview,
- * then writes every project in one all-or-nothing step.
+ * Applies a planned restore (#44 G6, item 10). Re-plans against the current
+ * device state, refuses unless the owner confirmed and nothing changed since
+ * the preview, then writes every project in one all-or-nothing step, then the
+ * other sections of a version 2 backup.
  */
-async function restore(req: Extract<OrchRequest, { type: 'orchBackupRestore' }>, d: OrchestrationDeps): Promise<RestoreResult> {
+async function restore(req: Extract<OrchRequest, { type: 'orchBackupRestore' }>, d: OrchestrationDeps, now: number): Promise<RestoreResult> {
   if (req.confirmed !== true) return { ok: false, code: 'not_confirmed', problemCount: 1 };
   if (!d.registry.saveMany) throw new AgentError('INVALID_STATE', 'Restoring a backup is not available here.');
-  const existing = await d.registry.list();
-  const plan = planRegistryRestore(req.json, existing);
-  if (!plan.ok) return plan;
-  if (plan.stateToken !== req.stateToken) return { ok: false, code: 'changed', problemCount: 1 };
-  try {
-    await d.registry.saveMany(restoreWrites(req.json as string, existing));
-  } catch (e) {
-    // A concurrent edit or a store-level check: report a fixed code, never the store's message.
-    if (e instanceof RegistryError) return { ok: false, code: e.code === 'conflict' ? 'changed' : 'conflicts', problemCount: Math.max(1, e.problems.length) };
-    throw e;
-  }
-  return { ok: true, counts: plan.counts };
+  return applyFullRestore(req.json, req.stateToken, req.confirmed, backupSources(d), now);
 }
-
 
 type PromptRequest = Extract<OrchRequest, { type: `orchPrompt${string}` }>;
 
