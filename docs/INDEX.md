@@ -99,4 +99,5 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Live evidence template (Google OAuth, CRM Sheets test)](templates/live-evidence-template.md) | Owner | Fill-in template; no evidence recorded | Repository owner |
 | [Live Google Sheets test runbook (CRM, #76)](LIVE-SHEETS-TEST.md), [synthetic test sheet](templates/crm-live-test-sheet.tsv) | Owner | NOT EXECUTED: owner-authorized, owner-run on a dedicated synthetic spreadsheet; rehearsed against the fake worksheet only | Repository owner |
 | [Release certification](RELEASE-CERTIFICATION.md) | Owner, reviewers | NOT CERTIFIED | Repository owner |
+| [Independent QA release-blocker register](QA-RELEASE-BLOCKERS.md) | Owner, reviewers | NOT CERTIFIED: fixture and E2E verification at main `e665826`; open blockers QA-RB-01 to 03 | Repository owner |
 | [Production certification report](PRODUCTION-CERTIFICATION.md) | Owner, reviewers | Historical (2026-12-19, main `f58c35d`): gate results, capability matrix, open live gates, owner-only settings; NOT CERTIFIED FOR PRODUCTION RELEASE | Repository owner |
