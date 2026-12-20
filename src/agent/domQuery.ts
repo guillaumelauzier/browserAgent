@@ -184,6 +184,13 @@ export function parseTarget(text: string): DomTarget | undefined {
     filter = filterOf(adj[1]!);
     t = t.slice(adj[0].length);
   }
+  // "checkbox 2", "the Delete button #2", "Delete button number 3": a position, like "the 2nd Delete button".
+  const numbered = new RegExp(`^(.+?)\\s+(?:number\\s+|no\\.?\\s*|#\\s*)?(\\d{1,3})$`, 'i').exec(t);
+  if (numbered && ordinal === undefined && !art?.[1]?.match(/^all/i)) {
+    const inner = parseTarget(numbered[1]!);
+    const n = Number(numbered[2]);
+    if (inner && !inner.plural && inner.ordinal === undefined && n >= 1 && !(inner.name === undefined && /\d$/.test(numbered[1]!))) return { ...inner, ordinal: n, ...(filter && { filter }) };
+  }
   let roleWord: string | undefined;
   let name: string | undefined;
   let m = new RegExp(`^(${ROLE_RE})\\s+(?:named|called|labell?ed|with\\s+the\\s+(?:name|label|text))\\s+(.+)$`, 'i').exec(t);
@@ -274,6 +281,16 @@ function parseCore(s: string, mode: 'assert' | 'ask' | undefined): DomQuery | un
     const t = dd(m[1]);
     return t ? { kind: 'options', target: t, mode: 'list', assert: false } : undefined;
   }
+  // "What are the dropdown options?", "List the Country dropdown options", "Show me the Country select's options".
+  if (!mode && (m = /^(?:what\s+are|list|show(?:\s+me)?|give\s+me|read|get|extract)\s+(?:all\s+)?(.+?)(?:'s|’s)?\s+(?:available\s+)?(?:options|choices)$/i.exec(s))) {
+    const t = dd(m[1]);
+    if (t) return { kind: 'options', target: t, mode: 'list', assert: false };
+  }
+  // "What options are available in the Country dropdown?", "Which options can I choose in the dropdown?".
+  if (!mode && (m = /^(?:what|which)\s+(?:options|choices|values)\s+(?:are\s+(?:available|offered|listed|there)|can\s+(?:i|you|be)\s+(?:choose|select|pick|chosen|selected|picked))\s+(?:in|from|on|for)\s+(.+)$/i.exec(s))) {
+    const t = dd(m[1]);
+    return t ? { kind: 'options', target: t, mode: 'list', assert: false } : undefined;
+  }
   if (!mode && (m = /^(?:what|which)\s+(?:options|choices|values)\s+(?:does|do)\s+(.+?)\s+(?:have|offer|contain|list|show)$/i.exec(s))) {
     const t = dd(m[1]);
     return t ? { kind: 'options', target: t, mode: 'list', assert: false } : undefined;
@@ -333,8 +350,25 @@ function parseCore(s: string, mode: 'assert' | 'ask' | undefined): DomQuery | un
     const t = target(m[1]);
     return t && !t.plural && t.role === 'field' ? { kind: 'value', target: t, match: 'equals', assert: false } : undefined;
   }
-  const valueVerb = (v: string): 'equals' | 'contains' => (/^contain/i.test(v) ? 'contains' : 'equals');
-  if ((m = new RegExp(`^(.+?)\\s+(contains|has\\s+(?:the\\s+)?value|equals|is\\s+set\\s+to|is\\s+equal\\s+to|reads|shows)\\s+${QUOTE}$`, 'i').exec(s))) {
+  if (!mode && (m = /^what(?:'s|’s|\s+is)\s+(?:currently\s+)?(?:in|inside)\s+(.+)$/i.exec(s))) {
+    const t = target(m[1]);
+    return t && !t.plural && t.role === 'field' ? { kind: 'value', target: t, match: 'equals', assert: false } : undefined;
+  }
+  // "Is the Notes field empty?", "the Notes field is empty", "Verify that the Notes field is blank".
+  if ((m = /^(?:(is)\s+(.+?)|(.+?)\s+is)\s+(?:still\s+|currently\s+|now\s+)?(?:empty|blank)$/i.exec(s))) {
+    const question = !!m[1];
+    if (question && mode) return undefined;
+    const t = target(m[2] ?? m[3]);
+    return t && !t.plural && t.role === 'field' ? { kind: 'value', target: t, expected: '', match: 'equals', assert: question ? false : assert } : undefined;
+  }
+  // An assertion of the whole value with "is": "Verify that the Name field is "Bob"" (a quoted value, a field only).
+  if (mode === 'assert' && (m = new RegExp(`^(.+?)\\s+is\\s+(?:exactly\\s+)?${QUOTE}$`, 'i').exec(s))) {
+    const t = target(m[1]);
+    if (t && !t.plural && t.role === 'field') return { kind: 'value', target: t, expected: m[3]!, match: 'equals', assert: true };
+    if (t && !t.plural && t.role === 'dropdown') return { kind: 'selected', target: t, expected: m[3]!.trim(), assert: true };
+  }
+  const valueVerb = (v: string): 'equals' | 'contains' => (/^contains?$/i.test(v.trim()) ? 'contains' : 'equals');
+  if ((m = new RegExp(`^(.+?)\\s+(contains\\s+exactly|has\\s+exactly\\s+the\\s+value|contains|has\\s+(?:the\\s+)?value|equals|is\\s+set\\s+to|is\\s+equal\\s+to|reads|shows)\\s+${QUOTE}$`, 'i').exec(s))) {
     const t = target(m[1]);
     if (!t || t.plural || !VALUE_ROLES.has(t.role)) return undefined;
     const expected = m[4]!;
@@ -841,7 +875,7 @@ function evaluateValue(q: Extract<DomQuery, { kind: 'value' | 'selected' }>, t: 
   const label = describeTarget(t);
   const expected = q.expected;
   const description =
-    q.kind === 'value' ? (expected !== undefined ? `the value of ${label} ${q.match === 'contains' ? 'contains' : 'is'} "${quote(expected)}"` : `the value of ${label}`) : expected !== undefined ? `"${quote(expected)}" is selected in ${label}` : `the option selected in ${label}`;
+    q.kind === 'value' ? (expected === '' && q.match === 'equals' ? `${label} is empty` : expected !== undefined ? `the value of ${label} ${q.match === 'contains' ? 'contains' : 'is'} "${quote(expected)}"` : `the value of ${label}`) : expected !== undefined ? `"${quote(expected)}" is selected in ${label}` : `the option selected in ${label}`;
   const assertFail = (why: string): DomQueryResult => ({ ...base, description, outcome: q.assert ? 'failed' : 'inconclusive', answer: `${q.assert ? `Assertion failed: expected ${description}. ` : ''}${why}` });
   const { els, problem } = pick(t, pool);
   if (problem === 'ambiguous') return assertFail(`${els.length} ${describeTarget(t, true)} match. Name one by position ("the first", "the 2nd", "the last").`);
