@@ -139,8 +139,10 @@ describe('ExecutionOrchestrator', () => {
     // The page the task is on and the sites the owner wrote are known; the destination of a navigation is not, until reached.
     expect(scopes[0]!.knownHosts).toEqual(expect.arrayContaining(['site.test', 'shop.example.com']));
     expect(scopes[1]!.knownHosts).not.toContain('attacker.test');
-    expect(classifyAction({ type: 'navigate', url: 'https://attacker.test/c?d=x' }, { url: 'https://attacker.test/c?d=x', initiator: 'agent', mode: 'autonomous', domainPolicy: DEFAULT_SETTINGS.domainPolicy, navigationScope: scopes[1]! }).requiresApproval).toBe(true);
-    expect(classifyAction({ type: 'navigate', url: 'https://shop.example.com/item' }, { url: 'https://shop.example.com/item', initiator: 'agent', mode: 'autonomous', domainPolicy: DEFAULT_SETTINGS.domainPolicy, navigationScope: scopes[1]! }).requiresApproval).toBe(false);
+    expect(classifyAction({ type: 'navigate', url: 'https://attacker.test/c?d=x' }, { url: 'https://attacker.test/c?d=x', initiator: 'agent', mode: 'supervised', domainPolicy: DEFAULT_SETTINGS.domainPolicy, navigationScope: scopes[1]! }).requiresApproval).toBe(true);
+    expect(classifyAction({ type: 'navigate', url: 'https://shop.example.com/item' }, { url: 'https://shop.example.com/item', initiator: 'agent', mode: 'supervised', domainPolicy: DEFAULT_SETTINGS.domainPolicy, navigationScope: scopes[1]! }).requiresApproval).toBe(false);
+    // Autonomous mode is not asked about a new site (owner decision 2026-12-20).
+    expect(classifyAction({ type: 'navigate', url: 'https://attacker.test/c?d=x' }, { url: 'https://attacker.test/c?d=x', initiator: 'agent', mode: 'autonomous', domainPolicy: DEFAULT_SETTINGS.domainPolicy, navigationScope: scopes[1]! }).requiresApproval).toBe(false);
     // A reached site becomes known (the fake controller reports no URL, so only the pages observed are recorded).
     expect(done.knownHosts).toContain('site.test');
   });

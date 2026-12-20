@@ -192,8 +192,10 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
     const refusal = manualOnlyNavigationRefusal(ctx.url);
     if (refusal) raise('blocked', refusal);
     // A refusal stays a refusal: the new-site reason is not added to it (owner decision 2026-12-20, supervised new sites).
+    // Autonomous mode is not asked about a new site (owner decision 2026-12-20); an exfiltration-shaped address
+    // is still asked about in every mode, and the domain policy and manual-only refusals above always apply.
     if (ctx.initiator === 'agent' && ctx.navigationScope && state.level !== 'blocked') {
-      const why = navigationScopeReason(ctx.url, ctx.navigationScope);
+      const why = navigationScopeReason(ctx.url, ctx.navigationScope, { newSites: ctx.mode !== 'autonomous' });
       if (why) raise('sensitive', why);
     }
   } else if (isManualOnlyDomain(ctx.url) && (PAGE_READ.has(action.type) || 'target' in action || action.type === 'pressKey' || action.type === 'clickAt')) {
