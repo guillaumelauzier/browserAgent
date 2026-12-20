@@ -11,6 +11,13 @@ export const PRIVATE_PATTERNS = [
   { kind: 'chatgpt-project', re: new RegExp(`(?:chatgpt\\.com|chat\\.openai\\.com)/g/(g-p-${ID})`, 'g') },
   { kind: 'perplexity-conversation', re: new RegExp(`perplexity\\.ai/search/(${ID})`, 'g') },
   { kind: 'gemini-conversation', re: new RegExp(`gemini\\.google\\.com/(?:u/\\d{1,2}/)?(?:app|gem/${ID})/(${ID})`, 'g') },
+  // Share links and the other research platforms (#44/#46 audit): every provider in src/research/platforms.ts.
+  { kind: 'chatgpt-share', re: new RegExp(`(?:chatgpt\\.com|chat\\.openai\\.com)/share/(${ID})`, 'g') },
+  { kind: 'gemini-share', re: new RegExp(`(?:gemini\\.google\\.com/share|g\\.co/gemini/share)/(${ID})`, 'g') },
+  { kind: 'perplexity-page', re: new RegExp(`perplexity\\.ai/page/(${ID})`, 'g') },
+  { kind: 'grok-conversation', re: new RegExp(`(?:grok\\.com/(?:c|chat|share)/|x\\.com/i/grok(?:/share/|\\?(?:[^\\s"'&]*&)?conversation=))(${ID})`, 'g') },
+  { kind: 'deepseek-conversation', re: new RegExp(`chat\\.deepseek\\.com/(?:a/)?(?:chat/)?(?:s|share)/(${ID})`, 'g') },
+  { kind: 'claude-conversation', re: new RegExp(`claude\\.ai/(?:chat|share|project)/(${ID})`, 'g') },
   { kind: 'drive-folder', re: new RegExp(`drive\\.google\\.com/drive/(?:u/\\d{1,2}/)?folders/(${DRIVE_ID})`, 'g') },
   { kind: 'drive-file', re: new RegExp(`drive\\.google\\.com/(?:file/d/|open\\?id=)(${DRIVE_ID})`, 'g') },
   { kind: 'google-doc', re: new RegExp(`docs\\.google\\.com/(?:document|spreadsheets|presentation)/(?:u/\\d{1,2}/)?d/(${DRIVE_ID})`, 'g') },

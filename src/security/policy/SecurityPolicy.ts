@@ -217,6 +217,17 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
       }
       break;
     }
+    case 'check':
+    case 'select': {
+      // #46 audit PI-2: a checkbox or option can be as consequential as a button ("Delete my data",
+      // "Enable auto-pay", "Make profile public"). Labels only: an unlabeled box is not assumed risky.
+      const desc = [t ? describeTarget(t) : '', action.type === 'select' ? action.value : ''].filter(Boolean).join(' ');
+      const en = desc ? englishSensitiveWord(desc) : undefined;
+      const word = en ? undefined : desc ? (matchSensitiveLabel(desc) ?? matchSensitiveEmoji(desc)) : undefined;
+      if (en) raise('sensitive', `Control label suggests a consequential action ("${en}").`);
+      else if (word) raise('sensitive', `Control label suggests a consequential action ("${word.word}", ${word.category}).`);
+      break;
+    }
     case 'type':
       if (action.pressEnter) raise('sensitive', 'Pressing Enter may submit a form.');
       break;
