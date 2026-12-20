@@ -18,7 +18,7 @@ Accepted entries below summarize existing architecture and M6 report; proposals 
 | 012 | Separate vs existing recovery | Extend existing orchestrator | Requires interface review | Proposed |
 | 013 | Implicit record shapes vs versioned protocol documents | JSON Schema 2020-12 files plus a dependency-free runtime validator; explicit `schemaVersion`, closed objects, forward-only migration table | Unknown versions rejected; new fields need a version bump | Accepted (contract); runtime adoption proposed |
 | 014 | One engine with a delegation tree vs a second multi-agent engine vs no delegation | Delegation tree of existing orchestrator tasks; grants only narrow; reserved budgets; fenced leases; write-ahead log ([design](MULTI-AGENT-ORCHESTRATION.md)) | Owner accepted D1–D6 defaults on 2026-12-19; runtime wiring follows the design's rollout gates 2–6 | Accepted |
-| 015 | Local OCR language data: English only vs a Latin pack vs per-language opt-in vs runtime download | English only stays bundled; other languages through the DOM path; no runtime download ([calibration](OCR-CALIBRATION.md)) | Text drawn in other scripts is refused, not misread; any extra language must pass the corpus with no wrong target | Proposed |
+| 015 | Local OCR language data: English only vs a Latin pack vs per-language opt-in vs runtime download | English only stays bundled; other languages through the DOM path; no runtime download ([calibration](OCR-CALIBRATION.md)) | Text drawn in other scripts is refused, not misread; any extra language must pass the corpus with no wrong target | Accepted |
 
 Evidence: [architecture](ARCHITECTURE.md), [security](SECURITY.md), [M6 report](MILESTONE-6-REPORT.md). New ADRs must record context, alternatives, decision, rationale, consequences, status and evidence commit.
 
@@ -164,7 +164,7 @@ Evidence: [architecture](ARCHITECTURE.md), [security](SECURITY.md), [M6 report](
 
 ### ADR-015 — Local OCR language data
 
-- Status: **Proposed** (#136, 2026-12-20). It keeps current behaviour (English only, accepted with #3), so nothing changes until the owner decides otherwise.
+- Status: **Accepted** on 2026-12-20 by the repository owner: English only, as decided below (recorded in #136 and its PR). It keeps current behaviour (English only, accepted with #3). Adding a language needs a new decision and must pass the corpus with no wrong target.
 - Context:
   - #3 bundled Tesseract.js with English data only (`@tesseract.js-data/eng` 1.0.0, `4.0.0_best_int`, 2.9 MB). #136 asks whether to bundle more.
   - Constraints from #3, unchanged: nothing is fetched at runtime (no CDN), the image never leaves the browser, and local OCR has its own consent (`privacy.allowLocalOcr`, off by default).

@@ -274,7 +274,7 @@ CHROME-WEB-STORE.md. See [VISION.md §9](VISION.md#9-local-ocr-with-tesseractjs-
 Calibrated (#136): OCR thresholds, label matching and low-density enlargement
 measured on a fixed synthetic corpus checked into tests, with no wrong target
 through the resolver ([OCR-CALIBRATION.md](OCR-CALIBRATION.md)); languages
-other than English stay unbundled ([ADR-015](ARCHITECTURE-DECISIONS.md#adr-015--local-ocr-language-data), proposed).
+other than English stay unbundled ([ADR-015](ARCHITECTURE-DECISIONS.md#adr-015--local-ocr-language-data), accepted).
 Open: validation on real sites (not live-certified).
 
 ## Milestone 5 — Advanced workflows ✅
