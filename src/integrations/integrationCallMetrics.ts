@@ -13,8 +13,8 @@
  * (`recentIntegrationCalls`); nothing is persisted or sent anywhere. This
  * module is separate from callMetrics.ts: model-call fields are not reused.
  */
-import { AgentError } from '../../shared/types/results';
-import type { IntegrationApi, IntegrationCallRecord, IntegrationOp, IntegrationStatusClass } from '../types';
+import { AgentError } from '../shared/types/results';
+import type { IntegrationApi, IntegrationCallRecord, IntegrationOp, IntegrationStatusClass } from '../agent/types';
 
 export type IntegrationCallSink = (record: IntegrationCallRecord) => void;
 
