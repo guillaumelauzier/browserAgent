@@ -12,11 +12,30 @@ export interface LoopRepository {
   getAssignment(id: string): Promise<LoopAssignment | undefined>;
   putAssignment(a: LoopAssignment): Promise<void>;
   getTurn(id: string): Promise<ChatTurn | undefined>;
+  /**
+   * Compare-and-set (#174 D1): stores the turn only when the stored `version`
+   * equals `t.version` (absent = 0), then sets `t.version` to the stored
+   * revision. Otherwise throws `TurnConflictError` and stores nothing.
+   */
   putTurn(t: ChatTurn): Promise<void>;
   /** Turns in a state, across projects (recovery after a restart). */
   listTurnsByState(state: TurnState): Promise<ChatTurn[]>;
   addEvent(e: LoopEvent): Promise<void>;
   detail(projectId: string, eventLimit?: number): Promise<LoopProjectDetail | undefined>;
+}
+
+/** Another worker (or step) changed the turn since it was read: nothing was stored. Transient: read it again. */
+export class TurnConflictError extends Error {
+  constructor(readonly turnId: string) {
+    super('The message record was changed elsewhere; it is read again at the next step.');
+    this.name = 'TurnConflictError';
+  }
+}
+
+/** The revision to store for `t` over `cur`, or a conflict. */
+function nextTurnVersion(cur: ChatTurn | undefined, t: ChatTurn): number {
+  if ((cur?.version ?? 0) !== (t.version ?? 0)) throw new TurnConflictError(t.id);
+  return (t.version ?? 0) + 1;
 }
 
 const CHILD = [STORES.loopRounds, STORES.loopAssignments, STORES.loopTurns, STORES.loopEvents] as const;
@@ -88,8 +107,22 @@ export class IndexedDbLoopRepository implements LoopRepository {
   getTurn(id: string) {
     return this.get<ChatTurn>(STORES.loopTurns, id);
   }
-  putTurn(t: ChatTurn) {
-    return this.put(STORES.loopTurns, t);
+  async putTurn(t: ChatTurn) {
+    const db = await this.getDb();
+    const tx = db.transaction(STORES.loopTurns, 'readwrite');
+    const store = tx.objectStore(STORES.loopTurns);
+    const cur = (await requestToPromise(store.get(t.id))) as ChatTurn | undefined;
+    let version: number;
+    try {
+      version = nextTurnVersion(cur, t);
+    } catch (e) {
+      tx.abort();
+      await transactionDone(tx).catch(() => undefined);
+      throw e;
+    }
+    store.put(structuredClone({ ...t, version }));
+    await transactionDone(tx);
+    t.version = version;
   }
   async listTurnsByState(state: TurnState) {
     return (await this.all<ChatTurn>(STORES.loopTurns)).filter((t) => t.state === state);
@@ -170,8 +203,11 @@ export class MemoryLoopRepository implements LoopRepository {
   getTurn(id: string) {
     return MemoryLoopRepository.get(this.turns, id);
   }
-  putTurn(t: ChatTurn) {
-    return MemoryLoopRepository.put(this.turns, t);
+  async putTurn(t: ChatTurn) {
+    // No await between read and write: concurrent callers are serialised by the event loop.
+    const version = nextTurnVersion(this.turns.get(t.id), t);
+    this.turns.set(t.id, structuredClone({ ...t, version }));
+    t.version = version;
   }
   async listTurnsByState(state: TurnState) {
     return [...this.turns.values()].filter((t) => t.state === state).map((t) => structuredClone(t));

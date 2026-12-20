@@ -10,15 +10,14 @@
  *
  * This module only resolves values. Runtime consumers today (ExecutionOrchestrator,
  * resolved once per run): `reasoningBudgetChars` (PERF-03, per request),
- * `maxElementsPerDecision` (PERF-07 rankElements limit), `pruneTools` (PERF-05)
- * and `summaryFromLog` (PERF-24). Read per request by the Ollama native
- * transport (providerFactory `runtime`): `numCtx` (PERF-25) and
+ * `maxElementsPerDecision` (PERF-07 rankElements limit), `pruneTools` (PERF-05),
+ * `summaryFromLog` (PERF-24), `skipPlannerForSingleStep` (PERF-10, planning
+ * route) and `completeVerifiedSteps` (PERF-09, runStep). Read per request by the
+ * Ollama native transport (providerFactory `runtime`): `numCtx` (PERF-25) and
  * `keepAliveMinutes` (PERF-16); read on panel open: `warmUpOnPanelOpen`
  * (PERF-16, providers/warmUp.ts). Read per request by the routed provider
  * (providerFactory `routing`, PERF-04): `routeModels` with the imported
- * `qualification` record (`routingSettings`). Not consumed yet, because their features do
- * not exist: `skipPlannerForSingleStep` (PERF-10), `completeVerifiedSteps`
- * (PERF-09).
+ * `qualification` record (`routingSettings`).
  */
 import { validateQualification, type RoutingSettings } from '../providers/routing';
 import { DEFAULT_PERFORMANCE, type PerformanceProfile, type PerformanceSettings, type ProfileParameters, type Settings } from '../../shared/types/settings';

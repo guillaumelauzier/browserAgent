@@ -40,7 +40,7 @@ An **independent oracle** is evidence produced outside the code under test: a fa
 |---|---|
 | Prompt injection | SEC-001, SEC-002, SEC-003 (gap: SEC-007) |
 | Ambiguous target | DOM-001 |
-| Restart during external write | NAV-002, DRV-004, REC-001, REC-002, REC-003, REC-004 (gap: REC-005, REC-006) |
+| Restart during external write | NAV-002, DRV-004, REC-001, REC-002, REC-003, REC-004, REC-007, REC-008 (gap: REC-005, REC-006) |
 | Spreadsheet header drift | DRV-005 |
 | Stale research artifact | DRV-001, DRV-003 |
 | Vision consent denied | SEC-006 |
@@ -82,6 +82,8 @@ An **independent oracle** is evidence produced outside the code under test: a fa
 | REC-004 | recovery | M6 orchestrator recovers without resending | `tests/integration/research-orchestrator.test.ts` — “recovers after a restart without re-sending what may have been sent” | Adapter call count unchanged after recover() | Duplicate API request | integration | executed (e4aa2bf, npm test) |
 | REC-005 | recovery | MV3 service-worker suspension mid-step in real Chromium | — (gap; #42, #59) | Mock chat server log: one submission per turn after the worker restarts | Duplicate or lost turn after suspension | e2e | proposed |
 | REC-006 | recovery | Concurrent IndexedDB writes from two extension contexts | — (gap; #42) | Final records equal one of the serial orders; no lost update | Lost update or torn record | integration | proposed |
+| REC-007 | recovery | MV3 worker killed at every step boundary of a two-wave pool run; a new engine recovers over the same stores (Node, fake stores) | `tests/integration/research-loop-mv3-durability.test.ts` — “a new worker recovers; nothing is sent twice or lost” | Fake pages: each prompt, Next and receipts message once per conversation; all assignments completed; no live lease; a person asked only about sends the page does not show | Duplicate or lost submission after termination; blind resend | integration | executed (e177f0e, npm test) |
+| REC-008 | recovery | Two live engine instances stepping the same project concurrently never both send (per-project step lease) | `tests/integration/research-loop-concurrency.test.ts` — “stepping the same project at the same moment never sends a message twice” (defect D1 in [research loop performance](RESEARCH-LOOP-PERFORMANCE.md#defects-found-reproductions-and-fixes)) | Fake pages: one copy of each message per conversation | Same Next or prompt typed by both instances; lost update of the turn record | integration | executed (c2799cc, npm test) |
 | PRO-001 | protocol | Versioned protocol documents: unknown versions rejected | `tests/unit/research-protocol-schemas.test.ts` — “rejects negative fixture %s with the documented reason” | Fixture expectError substring in validator errors; schema files structurally agree | Unknown version read best-effort | unit | executed (c827e95, npm test) |
 | QLT-001 | quality | Duplicate, unsupported, stale, conflicting and unresolved claims | `tests/unit/research-quality.test.ts` — “covers duplicate, unsupported, stale, conflicting and unresolved scenarios” | Expected statuses in fixture files | Delivery treated as accuracy; unresolved shown as supported | unit | executed (0d2e591, npm test) |
 | QLT-002 | quality | Independent re-reading of cited quotes in sources | — (gap; #7, #62) | Quote found or not found in the served page text | Fabricated quote counted as support | e2e | proposed |
@@ -94,6 +96,9 @@ An **independent oracle** is evidence produced outside the code under test: a fa
 | PRF-007 | performance | Inference pipeline: model calls, prompt tokens, prefix reuse and redundant work per scenario (synthetic, modelled latency) | `tests/perf/inference-pipeline.perf.test.ts` — “complex workflow: search, open a result, read and remember a price, condition” | Recorded requests: calls per kind, reasoning on/off per phase, bounded prompt tokens, identical tool sequence across table rows, dispatch caps | Extra model calls, reasoning where the policy turns it off, or prompts that grow with the page | perf | executed (1e7dcd3, npm run bench:inference) |
 | PRF-008 | performance | Security checks on every routed path: deterministic read, read-only via model, approval with 8B and 0.6B, domain and LinkedIn, prepared plan | `tests/perf/inference-pipeline.perf.test.ts` — “security: every routed path keeps its checks (fails if one is bypassed)” | No perform for refused actions, APPROVAL_REJECTED and POLICY_BLOCKED results, audit 'blocked', page URL unchanged | A fast or routed path skips read-only, approval, domain or manual-only checks | perf | executed (1e7dcd3, npm run bench:inference) |
 | PRF-009 | performance | Google integrations: Drive verification, register gate, CRM sync and multi-project polling request counts within budget (synthetic, fake fetch, modelled latency) | `tests/perf/google-integrations.perf.test.ts` — “request counts and rows read stay within tests/perf/budgets/google-integrations.json” | Fake fetch request log per kind, grid and values rows returned, cells written; ceilings in `tests/perf/budgets/google-integrations.json` | More Google requests or rows read per verification, gate, CRM sync or poll tick than the budget | perf | executed (4f5c927, npm run bench:google) |
+| PRF-012 | performance | Multi-project simulation: 1/4/8/16 projects, 9–144 tabs, 10+10 pools, max active 3 vs unlimited, shared cap 4/8/16, dispatch and wake modes (seeded, modelled) | `tests/perf/research-multiproject.perf.test.ts` — “C1. projects 1/4/8/16 at the owner defaults” | Simulator log: each prompt once, caps and active limit held, no overlapping dispatch, wave gates per mode | Cap exceeded, starvation, or a next-wave prompt before its gate | perf | executed (e177f0e, npm run bench:research) |
+| PRF-013 | performance | Engine-level multi-project run at 1/4/8/16 projects × (1+4+4): tick time, writes, events, Drive/Sheets reads, model calls | `tests/perf/research-multiproject.perf.test.ts` — “D. engine:” | Fake pages: submits equal 3 Next + 2 receipts + 16 prompts per project; fetch stub never called | Extra sends or a model/network call on the dispatch path | perf | executed (e177f0e, npm run bench:research) |
+| PRF-014 | performance | Dispatch and monitoring load no model client (runtime import graph) | `tests/unit/research-dispatch-no-model.test.ts` — “no research-loop, scheduler, lease, adapter or chat-page module can reach a model provider” | No reachable module under src/agent/providers, src/agent/llm.ts, src/agent/orchestrator or the API adapter | A local model call on prompt distribution or monitoring | unit | executed (e177f0e, npm test) |
 | PRV-006 | providers | Authorized live provider smoke (ChatGPT, Perplexity, Gemini) | — (gap; #5, #42, #55) | Owner-reviewed observed vs expected outcome per capability | Selector drift or provider restriction | live | proposed |
 | DRV-006 | drive | Real OAuth scopes and Drive content verification | — (gap; #5, #37) | Drive API read-back by the owner | Scope or content mismatch on the real API | live | proposed |
 
@@ -127,7 +132,17 @@ None of these numbers is a live, Google or Apple silicon measurement.
 | (d) same tick, all 48 delivered | 144 | list 48, export 48, meta 48 | — | 23.0 s serial, ≈ 8.0 s wall | projects in parallel, researchers in sequence |
 | (d) all 48 delivered, one unbounded `Promise.all` | 144 | same | — | ≈ 0.7 s wall | 144 requests in flight; no concurrency limit exists yet |
 
-Token fetches (`getToken`, one session-storage read each) equal the request count in every scenario above. They are reported but not gated.
+Token fetches (`getToken`) equal the request count in every scenario above. On this baseline each one read `chrome.storage.session` once.
+
+**Google perf PR-1 (integration call metrics, token single-flight, in-flight GET dedup).** Tokens are now served by the real `GoogleAuth` with counting storage areas, and the bench reports `tokenReads`: the `chrome.storage` reads made to serve them. `GoogleAuth` keeps the grant in memory and renews it single-flight, so `tokenReads` fell from the request count to 1 per scenario (0 for a CRM run that follows its preview). HTTP request counts are unchanged in every existing scenario. One scenario was added, (a) 20 reported deliveries verified concurrently in one tree: identical folder-metadata reads in flight at the same time share one request. Requests fell from 100 to 62 and Drive meta from 80 to 42, while the export of each file is still its own request (20). Before is the same bench run on the PR's base source.
+
+| Scenario | tokenReads before → after | Requests before → after |
+|---|---|---|
+| (a) verify 20, reported file id | 100 → 1 | 100 → 100 |
+| (a) verify 20, reported file id, concurrent (new) | 100 → 1 | 100 → 62 |
+| (b) register gate, 500 rows | 161 → 1 | 161 → 161 |
+| (c) CRM sync 500 rows: preview / run | 4 / 14 → 1 / 0 | 4 / 14 → unchanged |
+| (d) 3 × 16 poll tick, all delivered | 144 → 1 | 144 → 144 |
 
 **After #213** (register gate filter, merged): scenario (b) with library folders is 61 requests (Sheets values 1, Drive meta 60, 501 value rows), the same as with no library folders. Its ceiling in `tests/perf/budgets/google-integrations.json` is lowered from 161 to 61. Synthetic, Linux container, fake fetch; not live.
 
@@ -144,7 +159,7 @@ Storage p95 values vary between runs on a shared container. Compare them only be
 
 ### Budgets and the CI gate
 
-[`tests/perf/budgets/google-integrations.json`](../tests/perf/budgets/google-integrations.json) holds an inclusive ceiling for each Google scenario. The ceilings cover total `requests`, requests per kind (`byKind.*`) and rows read (`gridRowsRead`, `valueRowsRead`). They equal the baseline above, so the gate passes on `main` and fails on any regression.
+[`tests/perf/budgets/google-integrations.json`](../tests/perf/budgets/google-integrations.json) holds an inclusive ceiling for each Google scenario. The ceilings cover total `requests`, requests per kind (`byKind.*`), rows read (`gridRowsRead`, `valueRowsRead`) and token-storage reads (`tokenReads`). They equal the latest measured counts above, so the gate passes on `main` and fails on any regression.
 
 The owner decided that CI blocks on request counts and rows read only. The `checks` job in `.github/workflows/ci.yml` runs `npm run bench:google`. That step fails only when:
 - a count goes over its ceiling;
@@ -161,4 +176,4 @@ How to lower a budget:
 
 ## Gaps (proposed work)
 
-ROL-003 is executed on fakes and mock pages; live successor capture stays uncertified. The expanded roster (PRF-003) is executed through the engine; the 1 + 8 + 8 pool and the combined certification scenarios are in [M7 certification](M7-CERTIFICATION.md). The MV3 suspension and concurrent-write scenarios (REC-005/006) need new harnesses; PRF-004 simulates the restart in Node over fake-indexeddb, which does not replace REC-005 in real Chromium. Live provider and Drive scenarios (PRV-006, DRV-006) require owner authorization under [real-service certification](REAL-SERVICE-CERTIFICATION.md) and stay proposed until that evidence is recorded.
+ROL-003 is executed on fakes and mock pages; live successor capture stays uncertified. The expanded roster (PRF-003) is executed through the engine; the 1 + 8 + 8 pool and the combined certification scenarios are in [M7 certification](M7-CERTIFICATION.md). The MV3 suspension and concurrent-write scenarios (REC-005/006) need new harnesses; PRF-004 and REC-007 simulate the restart in Node (REC-007 at every step boundary of a wave), which does not replace REC-005 in real Chromium. REC-008 (two live engine instances on one project) is executed since the per-project step lease and compare-and-set turn records (defect D1) landed; it runs on fakes in Node, not in two real extension contexts. Live provider and Drive scenarios (PRV-006, DRV-006) require owner authorization under [real-service certification](REAL-SERVICE-CERTIFICATION.md) and stay proposed until that evidence is recorded.

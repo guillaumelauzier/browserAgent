@@ -923,6 +923,125 @@
       ]
     },
     {
+      "id": "REC-007",
+      "component": "recovery",
+      "title": "MV3 worker killed at every step boundary of a two-wave pool run; a new engine recovers over the same stores (Node, fake stores)",
+      "fixture": "tests/integration/portProbe.ts kill switch over tests/integration/poolHarness.ts (v2 pool path)",
+      "oracle": "Fake pages: each prompt, Next and receipts message once per conversation; all assignments completed; scheduler queue/running empty; no live lease; a person asked only about sends the page does not show",
+      "expectedFailureMode": "Duplicate or lost submission after termination, blind resend, or a person asked about a send the page shows",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/research-loop-mv3-durability.test.ts",
+        "name": "a new worker recovers; nothing is sent twice or lost"
+      },
+      "executedAt": {
+        "sha": "e177f0e3f82817f54dce363c90f7c184260fbf56",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "issues": [
+        174,
+        42
+      ],
+      "risk": "restart"
+    },
+    {
+      "id": "REC-008",
+      "component": "recovery",
+      "title": "Two live engine instances stepping the same project concurrently never both send (per-project step lease)",
+      "fixture": "Two ResearchLoopEngine instances over one set of stores (tests/integration/poolHarness.ts), advanced concurrently; defect D1 in docs/RESEARCH-LOOP-PERFORMANCE.md",
+      "oracle": "Fake pages: one copy of each message per conversation",
+      "expectedFailureMode": "Same Next or prompt typed by both instances; lost update of the turn record",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/research-loop-concurrency.test.ts",
+        "name": "stepping the same project at the same moment never sends a message twice"
+      },
+      "executedAt": {
+        "sha": "c2799cc41c844f4ebb67ed9da9ef2174f9020c0a",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "issues": [
+        174,
+        42
+      ],
+      "risk": "restart"
+    },
+    {
+      "id": "PRF-012",
+      "component": "performance",
+      "title": "Multi-project simulation: 1/4/8/16 projects, 9–144 tabs, 10+10 pools, max active 3 vs unlimited, shared cap 4/8/16, dispatch and wake modes (seeded, modelled)",
+      "fixture": "tests/perf/research-multiproject.perf.test.ts discrete-event model of the owner's settings",
+      "oracle": "Simulator log: each prompt dispatched and verified once, cap and active-project limits never exceeded, no overlapping dispatch in a project, wave gates hold per mode",
+      "expectedFailureMode": "Cap exceeded, starved project, overlapping dispatch, or a next-wave prompt sent before its gate",
+      "coverage": "perf",
+      "status": "executed",
+      "test": {
+        "path": "tests/perf/research-multiproject.perf.test.ts",
+        "name": "C1. projects 1/4/8/16 at the owner defaults"
+      },
+      "executedAt": {
+        "sha": "e177f0e3f82817f54dce363c90f7c184260fbf56",
+        "date": "2026-12-19",
+        "command": "npm run bench:research",
+        "result": "pass"
+      },
+      "issues": [
+        174
+      ]
+    },
+    {
+      "id": "PRF-013",
+      "component": "performance",
+      "title": "Engine-level multi-project run at 1/4/8/16 projects × (1+4+4): tick time, durable writes, events, Drive and Sheets reads, model calls",
+      "fixture": "tests/perf/research-multiproject.perf.test.ts over tests/integration/poolHarness.ts with per-project registers",
+      "oracle": "Fake pages: submits equal 3 Next + 2 receipts + 16 prompts per project; fetch stub never called",
+      "expectedFailureMode": "Extra sends, a model or network call on the dispatch path, unbounded writes per tick",
+      "coverage": "perf",
+      "status": "executed",
+      "test": {
+        "path": "tests/perf/research-multiproject.perf.test.ts",
+        "name": "D. engine:"
+      },
+      "executedAt": {
+        "sha": "e177f0e3f82817f54dce363c90f7c184260fbf56",
+        "date": "2026-12-19",
+        "command": "npm run bench:research",
+        "result": "pass"
+      },
+      "issues": [
+        174
+      ]
+    },
+    {
+      "id": "PRF-014",
+      "component": "performance",
+      "title": "Dispatch and monitoring load no model client (runtime import graph of loop, scheduler, leases, adapters, chat page)",
+      "fixture": "tests/unit/research-dispatch-no-model.test.ts import walker (type-only imports excluded)",
+      "oracle": "No reachable module under src/agent/providers, src/agent/llm.ts, src/agent/orchestrator or the API research adapter",
+      "expectedFailureMode": "A local model call creeps into prompt distribution or page monitoring",
+      "coverage": "unit",
+      "status": "executed",
+      "test": {
+        "path": "tests/unit/research-dispatch-no-model.test.ts",
+        "name": "no research-loop, scheduler, lease, adapter or chat-page module can reach a model provider"
+      },
+      "executedAt": {
+        "sha": "e177f0e3f82817f54dce363c90f7c184260fbf56",
+        "date": "2026-12-19",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "issues": [
+        174
+      ]
+    },
+    {
       "id": "PRF-009",
       "component": "performance",
       "title": "Google integrations: Drive verification, register gate, CRM sync and multi-project polling request counts within budget (synthetic, fake fetch, modelled latency)",

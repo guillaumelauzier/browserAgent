@@ -156,6 +156,7 @@ export async function pool(o: PoolOptions = {}) {
   return {
     shared,
     deps,
+    legacyDrive,
     intents,
     coordinatorScript,
     clock,

@@ -7,6 +7,8 @@
  * document in Drive itself, and only then sends "Next" to the coordinator.
  */
 
+import type { ConfirmationPolicy } from './confirmationPolicy';
+import type { ConfirmationLedgerEntry } from './dispatch';
 import type { OpsView } from './opsView';
 import type { DeliveryReportV2, RequiredDeliverable } from '../orchestration/assignmentProtocol';
 import type { DeliveryHold, PackagePart, Reconciliation } from '../orchestration/deliveryHolds';
@@ -167,11 +169,24 @@ export interface LoopProject {
    */
   attentionHold?: { at: number; reason: string; sessions: AttentionSession[] };
   /**
+   * Sessions the owner paused from the tab control centre, by planner session
+   * ID (`coordinator`, `perplexity`, `gemini`, or a pool researcher's stable ID).
+   * Nothing new is typed into a paused session; replies already on their way
+   * are still read. Local only; cleared by the owner's per-session resume.
+   */
+  sessionPauses?: Record<string, { at: number }>;
+  /**
    * Unlinked loops (#35): when the coordinator first answered a protocol v2
    * "Next" (it has had the v2 briefing). Cleared when the loop is initialised
    * again or linked/unlinked, so the next "Next" briefs it again.
    */
   protocolV2BriefedAt?: number;
+  /**
+   * Milestone 03 (#33): the owner's local policy for provider confirmation
+   * requests (see ./confirmationPolicy.ts). Absent: `ask`, every confirmation
+   * pauses for the owner. `auto_exact` is an explicit opt-in.
+   */
+  providerConfirmations?: ConfirmationPolicy;
   createdAt: number;
   updatedAt: number;
 }
@@ -295,11 +310,25 @@ export interface ChatTurn {
   ack?: { at: number; via: DispatchAckVia };
   /** Every typing attempt and reconciliation, oldest first (capped). */
   attemptLog?: DispatchAttempt[];
+  /**
+   * Provider confirmations answered under the owner's `auto_exact` policy
+   * (Milestone 03, #33, see ./dispatch.ts), written before the answer button
+   * is pressed. Any entry on any turn of an assignment blocks further
+   * automatic answers for that assignment.
+   */
+  confirmations?: ConfirmationLedgerEntry[];
   createdAt: number;
   submittedAt?: number;
   repliedAt?: number;
   deadline?: number;
   updatedAt: number;
+  /**
+   * Compare-and-set revision (#174 D1): `putTurn` stores the turn only when
+   * the stored revision equals this one, then increments it. A worker that
+   * read the turn before another worker changed it cannot write it back.
+   * Absent on turns stored before this field existed (read as 0).
+   */
+  version?: number;
 }
 
 /**
