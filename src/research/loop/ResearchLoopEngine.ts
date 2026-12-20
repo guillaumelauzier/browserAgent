@@ -26,7 +26,8 @@ import { StepLeases, acquireOrTakeOver, claimRecordedLease, findOrphanedDispatch
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage } from '../orchestration/assignmentProtocol';
 import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
-import { blockerHold, duplicateHold, type DeliveryHold } from '../orchestration/deliveryHolds';
+import { hubAccountCheck, hubRegisterProblems, hubVerifyDelivery, withScopeHolds, withdrawReceipt, type HubDeliveryResult, type LoopVerificationHook } from './hubGate';
+import { blockerHold, duplicateHold, scopeHold, type DeliveryHold } from '../orchestration/deliveryHolds';
 import { afterVerified, misplacedPointer, readDeliveryPointer, replyDriveLinks } from './deliveryFlow';
 import { conversationKeyOf, legacyRegistryProjectId, snapshotRoster, type RegistryProject } from '../orchestration/registry';
 import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, activeCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, recordQuotaCooldown, workItemId, type SchedulerState } from '../orchestration/scheduler';
@@ -46,7 +47,6 @@ import {
   schedulerConfigOf,
   type LoopOrchestrationDeps,
 } from './orchestrationLink';
-import type { VerifyResult } from './DriveVerifier';
 import { COORDINATOR_IN_FLIGHT, neverTyped, rolloverCarry, rolloverTrigger, rolloverView, ROLLOVER_STATE_LABEL, type RolloverView } from './rolloverFlow';
 import { RolloverError, TERMINAL_ROLLOVER, type RolloverIntent, type RolloverState } from '../orchestration/rollover';
 import {
@@ -152,6 +152,12 @@ export interface LoopEngineDeps {
    * to a registry project use it; without it no loop can be linked.
    */
   orchestration?: LoopOrchestrationDeps;
+  /**
+   * Project-scoped verification (#201, see ./hubGate.ts), for linked loops
+   * only. It can only add holds to the delivery and register gates; without
+   * it the loop behaves as before.
+   */
+  verification?: LoopVerificationHook;
   /**
    * Exact mode (./exactLoop.ts): per-researcher submission folders from the
    * project's verification profile (Session 03, `projectScope.ts`), by
@@ -1523,14 +1529,34 @@ export class ResearchLoopEngine {
       if (!force && a.verification.nextAt && a.verification.nextAt > this.now()) continue;
       const turn = detail.turns.find((t) => t.id === a.turnIds[0]);
       const notBefore = a.submittedAt ?? turn?.submittedAt ?? a.createdAt;
-      const res: VerifyResult & { receipt?: PoolReceipt } = a.v2 ? await this.checkReceipt(p, a, detail, notBefore, claimed) : await this.d.verifier.verify({ assignment: a, ...(a.report && { report: a.report }), notBefore, settings: p.config.verification, claimed });
+      const res: HubDeliveryResult = a.v2 ? await this.checkReceipt(p, a, detail, notBefore, claimed) : await this.d.verifier.verify({ assignment: a, ...(a.report && { report: a.report }), notBefore, settings: p.config.verification, claimed });
+      if (res.status === 'busy') {
+        // Nothing was checked (the hub's queue is full): a transient wait like a failed read ('retry'), never "not found".
+        // The publication timeout does not run on it: the time spent waiting is added back to the check's start.
+        const waitedFrom = a.verification.lastAt ?? this.now();
+        if (a.verification.startedAt !== undefined) a.verification.startedAt += Math.max(0, this.now() - waitedFrom);
+        a.verification.lastAt = this.now();
+        a.verification.lastMessage = res.message;
+        a.verification.nextAt = this.now() + this.t.verifyMaxIntervalMs;
+        await this.d.repo.putAssignment(a);
+        continue;
+      }
       a.verification.attempts += 1;
       a.verification.lastAt = this.now();
       const who = `${SESSION_LABEL[a.agent]} (${a.researchId})`;
       // M03: duplicates, package parts and misplaced files hold the assignment for the owner.
       const prevHold = a.deliveryHold;
       delete a.deliveryHold;
-      const hold = await this.deliveryHoldFor(a, res, detail, notBefore, claimed, a.v2 ? `${a.v2.agentId} (${a.v2.assignmentId})` : who);
+      let hold: Awaited<ReturnType<typeof this.deliveryHoldFor>>;
+      try {
+        hold = await this.deliveryHoldFor(a, res, detail, notBefore, claimed, a.v2 ? `${a.v2.agentId} (${a.v2.assignmentId})` : who);
+      } catch (e) {
+        // A failed M03 check (package parts, pointer) never leaves the hub's receipt behind as evidence.
+        await this.dropReceipt(p, a, res.status === 'verified' ? res.receipt : undefined);
+        throw e;
+      }
+      // Linked loops: a receipt the hub recorded but the loop does not accept (held, retried, not verified) leaves the ledger and the assignment.
+      if (hold || res.status !== 'verified') await this.dropReceipt(p, a, res.status === 'verified' ? res.receipt : undefined);
       if (hold === 'retry') {
         a.verification.nextAt = this.now() + this.t.verifyMaxIntervalMs;
         await this.d.repo.putAssignment(a);
@@ -1592,7 +1618,9 @@ export class ResearchLoopEngine {
    * success); a rejected pointer to a file outside the authorized folder is a
    * reconciliation hold (never accepted in place, never moved).
    */
-  private async deliveryHoldFor(a: LoopAssignment, res: VerifyResult & { receipt?: PoolReceipt }, detail: LoopProjectDetail, notBefore: number, claimed: string[], who: string): Promise<DeliveryHold | 'retry' | undefined> {
+  private async deliveryHoldFor(a: LoopAssignment, res: Exclude<HubDeliveryResult, { status: 'busy' }>, detail: LoopProjectDetail, notBefore: number, claimed: string[], who: string): Promise<DeliveryHold | 'retry' | undefined> {
+    // Project-scoped verification (linked loops): its own reason, never a duplicate-deliverable hold.
+    if (res.scopeHold && res.status === 'ambiguous') return scopeHold(who, res.scopeHold, res.message, this.now());
     if (res.status === 'verified' && a.v2 && res.receipt && this.d.orchestration) {
       const turn = detail.turns.find((t) => t.id === a.turnIds.at(-1));
       const r = await afterVerified(this.orch().drive, {
@@ -1619,6 +1647,21 @@ export class ResearchLoopEngine {
     }
     if (res.status === 'rejected') return misplacedPointer(a.v2 ? this.orch().drive : this.recheckPort(), a, who, this.now());
     return undefined;
+  }
+
+  /**
+   * Linked loops: withdraws from the hub's ledger the receipt it recorded for
+   * a delivery the loop did not accept, and any receipt still stored on the
+   * assignment (which would otherwise be re-seeded after a restart). Local
+   * only, idempotent; no Google request. Unlinked loops have no ledger.
+   */
+  private async dropReceipt(p: LoopProject, a: LoopAssignment, recorded: PoolReceipt | undefined): Promise<void> {
+    const hook = p.orchestration ? this.d.verification : undefined;
+    await withdrawReceipt(hook, recorded);
+    if (a.v2?.receipt) {
+      await withdrawReceipt(hook, a.v2.receipt);
+      delete a.v2.receipt;
+    }
   }
 
   private async holdDelivery(p: LoopProject, a: LoopAssignment, hold: DeliveryHold): Promise<void> {
@@ -2631,6 +2674,10 @@ export class ResearchLoopEngine {
     }
     // Drive before dispatch (#37): a document that already existed never counts as delivered.
     if (!wave.baseline) {
+      // Linked loops: the project's account binding is checked first, so nothing is read under another account.
+      const held = await this.accountHold(p, rp.id);
+      if (held === 'busy') return; // the hub's queue is full: the reply is read again on the next step
+      if (held) return this.block(p, `Google Drive: ${held} Nothing was dispatched.`);
       const b = await baselineFolder(o.drive, [rp.drive.folderId!], this.now());
       if (!b.ok) return this.block(p, `Google Drive: ${b.message} Nothing was dispatched.`);
       wave.baseline = b.baseline;
@@ -2893,23 +2940,30 @@ export class ResearchLoopEngine {
   }
 
   /** The receipt check for one pool assignment, in the verifier's result shape. */
-  private async checkReceipt(p: LoopProject, a: LoopAssignment, detail: LoopProjectDetail, dispatchedAt: number, claimed: string[]): Promise<VerifyResult & { receipt?: PoolReceipt }> {
+  private async checkReceipt(p: LoopProject, a: LoopAssignment, detail: LoopProjectDetail, dispatchedAt: number, claimed: string[]): Promise<HubDeliveryResult> {
     const rp = await this.pool(p);
     const baseline = detail.rounds.find((r) => r.id === a.roundId)?.wave?.baseline;
     if (!baseline || !rp.drive.folderId) return { status: 'error', message: 'The wave has no Drive baseline; nothing can be verified.', auth: false };
     const v2 = a.v2!;
-    const check = await verifyDelivery(this.orch().drive, {
-      projectId: rp.id,
+    const base = {
       waveId: v2.waveId,
       assignment: { assignmentId: v2.assignmentId, agentId: v2.agentId, expectedFile: a.expectedFile, driveFolderId: a.driveFolderId, evidenceIds: v2.evidenceIds },
       ...(v2.report && { report: v2.report }),
       dispatchedAt,
       baseline,
-      authorizedFolderIds: [rp.drive.folderId],
       minChars: p.config.verification.minChars,
+      now: this.now,
+    };
+    // Linked loops: the hub runs Session 02's check itself, with the same claimed files and minChars, then adds its scope holds.
+    // It is the only Drive read path for the delivery (no second direct call); it records a verified, in-scope receipt.
+    const hook = p.orchestration ? this.d.verification : undefined;
+    if (hook) return hubVerifyDelivery(hook, rp.id, { ...base, claimedFileIds: claimed });
+    const check = await verifyDelivery(this.orch().drive, {
+      ...base,
+      projectId: rp.id,
+      authorizedFolderIds: [rp.drive.folderId],
       // Files already proving other assignments, here or in another loop (#43), never count again.
       receipts: claimed.map((fileId) => ({ fileId, assignmentId: '' })),
-      now: this.now,
     });
     return asVerifyResult(check);
   }
@@ -2948,6 +3002,19 @@ export class ResearchLoopEngine {
     await this.runGate(p, round);
   }
 
+  /**
+   * Linked loops: the hub's account check for the registry project, with no
+   * Google request. A message when the project must not be read now (bound to
+   * another or an unknown account, or its scope cannot be loaded), `'busy'`
+   * while the hub's queue is full, undefined when reads may go ahead.
+   */
+  private async accountHold(p: LoopProject, registryProjectId: string): Promise<string | 'busy' | undefined> {
+    const hook = p.orchestration ? this.d.verification : undefined;
+    if (!hook) return undefined;
+    const c = await hubAccountCheck(hook, registryProjectId);
+    return c.status === 'ok' ? undefined : c.status === 'busy' ? 'busy' : c.message;
+  }
+
   /** The master register gate (#38), read-only. Open: the round is complete. Closed: "Next" waits for the owner. */
   private async runGate(p: LoopProject, round: LoopRound): Promise<void> {
     const o = this.orch();
@@ -2955,6 +3022,10 @@ export class ResearchLoopEngine {
     const wave = round.wave!;
     const detail = (await this.d.repo.detail(p.id))!;
     const mine = detail.assignments.filter((a) => a.roundId === round.id && a.v2);
+    // Linked loops: the account binding before any read (the direct gate reads Sheets and Drive, the hub's gate Sheets).
+    const held = await this.accountHold(p, rp.id);
+    if (held === 'busy') return; // the hub's queue is full: the gate runs again on the next step
+    if (held) return this.block(p, `The master register was not checked for wave ${wave.waveId}: ${held} "${NEXT_MESSAGE}" stays blocked; resume once the bound account is connected.`);
     // The unified wave gate (#8): roster, frozen assignments, binding, staleness, folder and duplicates (file and text) across waves and projects.
     const others = await Promise.all((await this.d.repo.listProjects()).filter((x) => x.id !== p.id).map((x) => this.d.repo.detail(x.id, 0)));
     const waveCheck = evaluateWaveDeliveries({
@@ -2978,7 +3049,9 @@ export class ResearchLoopEngine {
       sheets: o.sheets,
       drivePort: o.drive,
     });
-    const g: GateResult = waveCheck.ok ? register : { open: false, problems: [...waveCheck.gaps.map((x) => ({ kind: 'unverified_receipt' as const, message: x.message, ...(x.assignmentId && { assignmentId: x.assignmentId }) })), ...register.problems], snapshot: register.snapshot };
+    const hook = this.d.verification;
+    const scoped = hook ? await hubRegisterProblems(hook, rp.id, { waveId: wave.waveId!, receipts: mine.filter((a) => a.v2!.receipt).map((a) => a.v2!.receipt!), requiredAssignmentIds: mine.filter((a) => a.v2!.required).map((a) => a.v2!.assignmentId), ...(p.orchestration!.registerSnapshot && { previousSnapshot: p.orchestration!.registerSnapshot }), requireContentVerification: true }) : [];
+    const g: GateResult = withScopeHolds(waveCheck.ok ? register : { open: false, problems: [...waveCheck.gaps.map((x) => ({ kind: 'unverified_receipt' as const, message: x.message, ...(x.assignmentId && { assignmentId: x.assignmentId }) })), ...register.problems], snapshot: register.snapshot }, scoped);
     wave.gate = { open: g.open, at: this.now(), problems: g.problems.map((x) => x.message) };
     if (!g.open) {
       await this.d.repo.putRound(round);

@@ -7,7 +7,7 @@ import { createLogger } from '../../shared/logging/logger';
 import { newId } from '../../shared/util/id';
 import { summarize as summarizeAction } from '../../browser/BrowserController';
 import { ActionSelector, freshViewAfter } from '../selector/ActionSelector';
-import { RecoverySupervisor, providerEscalation, type ElementLookup } from '../recovery/RecoverySupervisor';
+import { RecoverySupervisor, providerEscalation, type ElementLookup, type UncertainAction } from '../recovery/RecoverySupervisor';
 import { detectLocalProvider } from '../providers/localProviders';
 import { isReasoningBudget } from '../providers/requestPolicy';
 import { routeRecordFields, type RouteChoice } from '../providers/routing';
@@ -27,7 +27,7 @@ import { READ_ONLY_ACTION_TYPES, isIdempotent, stepNeeds } from '../tools/browse
 import { compactReadOnlyPlan, formatFastPathAnswer, isReadOnlyPageInstruction, renderInspection } from '../readOnly';
 import { decideScope, hostOf, isReadScope, sameDocument } from '../scope';
 import { classifyByRules, taskComplexity, type NativeRouteOutcome } from '../complexity';
-import { FIND_TEXT_READ, NATIVE_RATIONALES, NATIVE_SNAPSHOT_MAX, decideNativeRoute, formatFindText, isActRoute, nativePlan, nativeSpec, resolveNamed, routeAction, type ActRoute, type NativeRationale } from '../nativeRoute';
+import { FIND_TEXT_READ, NATIVE_RATIONALES, NATIVE_SNAPSHOT_MAX, decideNativeRoute, formatFindText, isActRoute, nativePlan, nativeSpec, resolveNamed, routeAction, typeAlreadyDone, type ActRoute, type NativeRationale } from '../nativeRoute';
 import { describeDomQuery, diffDomQuery, domQueryEvidence, domQueryRead, domQueryScope, evaluateDomQuery, formatDomQueryAnswer, parseDomQuery, postconditionQuery, type DomQuery, type DomQueryResult } from '../domQuery';
 import { computeReport, formatPageRead, mentionsRef, pageReadPlan, pageReadSpec, tabInfoOnly, userFacingText } from '../pageRead';
 import { BUILD_INFO } from '../../shared/buildInfo';
@@ -457,6 +457,20 @@ export class ExecutionOrchestrator {
     return task;
   }
 
+  /**
+   * Exactly-once after a restart (#239): a non-idempotent action that was in flight when the worker died may have
+   * happened. The deterministic engine does not run that step again on its own (it would repeat the action: its own
+   * counters were not updated), and the action is recorded as uncertain, so the model path refuses to repeat the same
+   * effect and asks the owner (RecoverySupervisor.vet).
+   */
+  private markInterrupted(task: TaskRecord, f: NonNullable<TaskRecord['inFlight']>): void {
+    const u: UncertainAction = { stepKey: f.stepKey, action: f.action, summary: f.summary, code: 'INTERRUPTED', at: this.now() };
+    const t = (f.action as { target?: { role?: string; name?: string } }).target;
+    if (t?.role && t.name) u.target = { role: t.role, name: t.name };
+    (task.recovery ??= { replans: 0 }).uncertain = u;
+    ((task.interaction ??= {}).handedOff ??= {})[f.stepKey] = 'INTERRUPTED';
+  }
+
   /** Answer a question, or confirm continuing after an uncertain interruption ("continue"). */
   async answer(id: string, text: string): Promise<TaskRecord> {
     const task = await this.load(id);
@@ -468,9 +482,12 @@ export class ExecutionOrchestrator {
     if (!answer) throw new AgentError('INVALID_ACTION', 'Answer is empty.');
     if (pending.kind === 'question' && pending.uncertainSeq !== undefined) return this.delegation.answerUncertain(task, pending.uncertainSeq, answer);
     await this.delegation.delegationResume(task);
+    let interrupted: TaskRecord['inFlight'];
     if (pending.kind === 'uncertain_resume') {
-      if (task.inFlight) this.addLog(task, 'user', `Confirmed: continue after "${task.inFlight.summary}" (outcome unknown). ${answer}`);
+      const f = task.inFlight;
+      if (f) this.addLog(task, 'user', `Confirmed: continue after "${f.summary}" (outcome unknown). ${answer}`);
       this.addLog(task, 'info', 'The outcome of the interrupted action is unknown. Check the page before repeating anything.', task.currentStepKey);
+      if (f && !f.idempotent) interrupted = f;
       delete task.inFlight;
     } else {
       this.addLog(task, 'user', `Q: ${pending.question}\nA: ${answer}`, pending.stepKey ?? task.currentStepKey);
@@ -486,6 +503,8 @@ export class ExecutionOrchestrator {
     }
     // The user has decided: an action with an unknown outcome may be repeated if they said so, and the replan count restarts.
     if (task.recovery) task.recovery = { replans: 0 };
+    // ...except an action interrupted by a restart: "continue" is not "repeat it" (#239).
+    if (interrupted) this.markInterrupted(task, interrupted);
     delete task.pending;
     delete task.error;
     task.status = 'running';
@@ -839,6 +858,10 @@ export class ExecutionOrchestrator {
           h.purpose = { kind: 'summary', label: 'answering from the page read' };
           task.summary = await this.answerFromPage(task, provider, h.abort.signal);
         }
+      } else if (task.complexity?.native?.rationale === NATIVE_RATIONALES.alreadyDone && task.stats.actions === 0) {
+        // #239: the one native type step was already satisfied on the page; the report says so, with no model call.
+        task.summary = 'Nothing to do: the field already held exactly the requested text when it was read on the page, so nothing was typed. Written by code from the page read.';
+        task.summarySource = 'already_done';
       } else if (deterministicReport(task)) {
         // Every step was carried out and verified by the browser (Live Test 04): the report is those results, with no model call.
         task.summary = deterministicReport(task)!;
@@ -1806,6 +1829,13 @@ export class ExecutionOrchestrator {
       if (!snap) return toModel(NATIVE_RATIONALES.snapshotFailed);
       const r = resolveNamed(route, snap);
       if (!r.ok) return toModel(r.rationale);
+      if (typeAlreadyDone(route, r.element)) {
+        // Idempotent retry or resume (#239): the field already holds exactly the requested text, so nothing is typed.
+        this.noteNative(task, 'executed', NATIVE_RATIONALES.alreadyDone);
+        this.addLog(task, 'thought', 'Step done: the field already holds exactly the requested text (read on the page); nothing was typed (no model call).', key);
+        await this.save(task);
+        return;
+      }
       action = routeAction(route, r.element);
       elements = snap.elements;
     } else action = routeAction(route);
