@@ -70,7 +70,7 @@ export async function scanLog(lines, opts = {}) {
     // The #44 patterns overlap the rules above; report only what they add.
     for (const f of scanPrivate(text, { allow })) {
       const rule = `private:${f.kind}`;
-      const twin = { 'google-doc': 'google-doc', 'drive-folder': 'google-drive', 'drive-file': 'google-drive', 'openai-key': 'openai-key', 'anthropic-key': 'anthropic-key', 'google-api-key': 'google-api-key', 'github-token': 'github-token', 'github-pat': 'github-token', 'private-key': 'private-key', 'chatgpt-conversation': 'chatgpt-conversation', 'perplexity-conversation': 'perplexity-thread', 'gemini-conversation': 'gemini-conversation' }[f.kind];
+      const twin = { 'google-doc': 'google-doc', 'drive-folder': 'google-drive', 'drive-file': 'google-drive', 'openai-key': 'openai-key', 'anthropic-key': 'anthropic-key', 'google-api-key': 'google-api-key', 'github-token': 'github-token', 'github-pat': 'github-token', 'private-key': 'private-key', 'chatgpt-conversation': 'chatgpt-conversation', 'perplexity-conversation': 'perplexity-thread', 'gemini-conversation': 'gemini-conversation', 'chatgpt-share': 'chatgpt-conversation', 'gemini-share': 'gemini-conversation', 'perplexity-page': 'perplexity-thread', 'grok-conversation': 'grok-conversation', 'deepseek-conversation': 'deepseek-conversation', 'claude-conversation': 'claude-conversation' }[f.kind];
       if (twin && rules.has(twin)) continue;
       findings.push({ commit, path, rule });
     }

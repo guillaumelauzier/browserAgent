@@ -92,7 +92,14 @@ const TOKEN_PATTERNS: RegExp[] = [
   /\baws_secret_access_key\s*[=:]\s*["']?[A-Za-z0-9/+=]{30,}["']?/gi, // AWS secret keys in config text
   // A PEM private key block; without an END line everything after the header is removed.
   /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g,
-  /([?&#](?:access_token|api_key|apikey|key|token)=)[^&\s#]+/gi,
+  /\bgsk_[A-Za-z0-9]{20,}/g, // Groq keys (#46 audit G1)
+  /\bhf_[A-Za-z0-9]{20,}/g, // Hugging Face tokens
+  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g, // Slack tokens
+  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g, // JWTs (OAuth id_token, signed assertions)
+  /\b1\/\/0[A-Za-z0-9_-]{20,}/g, // Google OAuth refresh tokens
+  // Header lines and JSON/config fields that name a secret: `x-api-key: …`, `"api_key": "…"`, `client_secret=…`.
+  /(\b(?:x-api-key|x-goog-api-key|api[-_]?key|client[-_]?secret|refresh[-_]?token|access[-_]?token|id[-_]?token|secret[-_]?key|password)["']?\s*[:=]\s*["']?)[A-Za-z0-9._~+/=-]{8,}["']?/gi,
+  /([?&#](?:access_token|api_key|apikey|key|token|refresh_token|id_token|client_secret|code)=)[^&\s#]+/gi,
 ];
 
 /**
@@ -103,6 +110,6 @@ const TOKEN_PATTERNS: RegExp[] = [
 export function scrubSecrets(text: string, secrets: readonly (string | undefined)[] = []): string {
   let out = text;
   for (const s of secrets) if (s && s.length >= 4) out = out.split(s).join('[redacted]');
-  for (const re of TOKEN_PATTERNS) out = out.replace(re, (_m: string, p1: unknown) => (typeof p1 === 'string' && /[?&#]/.test(p1) ? `${p1}[redacted]` : '[redacted]'));
+  for (const re of TOKEN_PATTERNS) out = out.replace(re, (_m: string, p1: unknown) => (typeof p1 === 'string' && /[?&#:=]/.test(p1) ? `${p1}[redacted]` : '[redacted]'));
   return out;
 }

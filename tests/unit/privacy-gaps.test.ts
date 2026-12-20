@@ -189,9 +189,20 @@ describe('extension boundary (#44 G9)', () => {
 
   it('the background accepts messages only from its own pages and ignores content-script traffic', () => {
     const bg = read('extension/background/index.ts');
-    expect(bg).toMatch(/sender\.id\s*!==?\s*chrome\.runtime\.id|sender\.id\s*===?\s*chrome\.runtime\.id/);
-    expect(bg).toMatch(/chrome\.runtime\.getURL\(''\)/);
-    expect(bg).toMatch(/channel\s*===\s*'bia'/);
+    // #46 audit M1: the onMessage listener itself must run the tested sender check before routing.
+    // A file-wide regex passed even when the URL half of the check was deleted from this listener.
+    const start = bg.indexOf('chrome.runtime.onMessage.addListener(');
+    expect(start).toBeGreaterThan(-1);
+    expect(bg.indexOf('chrome.runtime.onMessage.addListener(', start + 1), 'a single onMessage listener').toBe(-1);
+    const body = bg.slice(start, bg.indexOf('\n});', start));
+    const gate = body.search(/if \(!isExtensionPageSender\(sender, chrome\.runtime\.id, chrome\.runtime\.getURL\(''\)\)\) return undefined;/);
+    const route = body.indexOf('routeRequest(');
+    expect(gate, 'sender gate present').toBeGreaterThan(-1);
+    expect(route, 'router call present').toBeGreaterThan(gate);
+    // Before the gate only the dataless settle wake may run.
+    const beforeGate = body.slice(0, gate).replace(/\/\/.*$/gm, '');
+    expect(beforeGate.match(/\b[A-Za-z_$][\w$.]*\(/g)?.filter((c) => !/^(?:chrome\.runtime\.onMessage\.addListener|if)\($/.test(c))).toEqual(['loopSettleWake.handle(']);
+    expect(body).toMatch(/channel\s*===\s*'bia'/);
   });
 
   it('the built bundle never uses chrome.storage.sync', () => {

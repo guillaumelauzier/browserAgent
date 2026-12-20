@@ -26,6 +26,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Ownership and coordination](OWNERSHIP.md) | Contributors, agents | Policy; CODEOWNERS is Proposed | Repository owner |
 | [Issue/PR examples](examples/ISSUE-EXAMPLE.md), [PR example](examples/PR-EXAMPLE.md) | Contributors | Synthetic examples | Repository owner |
 | [Governance audit](AUDIT.md) | Reviewers | Historical (2026-12-18) | Repository owner |
+| [Security and release-readiness audit](SECURITY-AUDIT-2026-12.md) | Reviewers, owner | Audit of #44/#46 on main e665826 (2026-12-20); NOT CERTIFIED | Repository owner |
 | [Component inventory](COMPONENT-INVENTORY.md) | Reviewers, agents | Commit-pinned status of every component, checked by `npm run check:inventory` | Repository owner |
 | [Backlog reconciliation](BACKLOG-RECONCILIATION.md) | Owner, agents | Historical (2026-12-19): issues, PRs, labels, milestones; proposed changes for the owner | Repository owner |
 

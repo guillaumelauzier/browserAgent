@@ -29,7 +29,15 @@ import type { SheetsReadPort } from './registerGate';
 
 export const SHEET_MIME = 'application/vnd.google-apps.spreadsheet';
 
-export type DeliveryHoldKind = 'blocker' | 'duplicate' | 'incomplete' | 'misplaced';
+export type DeliveryHoldKind = 'blocker' | 'duplicate' | 'incomplete' | 'misplaced' | 'scope';
+
+/**
+ * Why project-scoped verification (linked loops, #201) holds a delivery:
+ * the file or folder is another project's, the project folders overlap, the
+ * same evidence is delivered in another project, or the file is in this
+ * project but not in the researcher's submission folder.
+ */
+export type ScopeHoldReason = 'cross_project' | 'project_overlap' | 'duplicate_across_projects' | 'researcher_folder' | 'subfolder' | 'outside_project';
 
 /** A file found outside the authorized folder. IDs are local only (never in messages). */
 export interface MisplacedFile {
@@ -54,6 +62,8 @@ export interface DeliveryHold {
   instructions: string;
   at: number;
   misplaced?: MisplacedFile;
+  /** `kind: 'scope'` only: the project-scope reason. */
+  scopeReason?: ScopeHoldReason;
 }
 
 /** Recorded when a misplaced file passes the check after the owner moved it (never moved by the extension). */
@@ -128,6 +138,26 @@ export function blockerHold(label: string, message: string, now: number): Delive
 
 export function duplicateHold(label: string, message: string, now: number): DeliveryHold {
   return { kind: 'duplicate', message: `${label}: ${message}`, instructions: `Keep exactly one deliverable for this assignment: move or rename the extra file(s) out of the assignment folder in Google Drive, ${RECHECK}.`, at: now };
+}
+
+const SCOPE_TITLE: Record<ScopeHoldReason, string> = {
+  cross_project: "Project scope hold (another project's folder)",
+  project_overlap: 'Project scope hold (overlapping project folders)',
+  duplicate_across_projects: 'Project scope hold (duplicate across projects)',
+  researcher_folder: "Project scope hold (not the researcher's submission folder)",
+  subfolder: 'Project scope hold (subfolder not allowed)',
+  outside_project: 'Project scope hold (outside the project)',
+};
+
+/** A project-scope hold (linked loops): its own reason, never labelled as a duplicate deliverable. */
+export function scopeHold(label: string, reason: ScopeHoldReason, message: string, now: number): DeliveryHold {
+  return {
+    kind: 'scope',
+    scopeReason: reason,
+    message: `${label}: ${SCOPE_TITLE[reason]}: ${message}`,
+    instructions: `Fix the project boundaries or the file's location in Google Drive (the extension never moves files), ${RECHECK}; the project-scoped check runs again.`,
+    at: now,
+  };
 }
 
 export function incompleteHold(label: string, message: string, now: number): DeliveryHold {
