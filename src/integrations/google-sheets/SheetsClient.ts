@@ -7,7 +7,8 @@ import { columnLetter, quoteSheet, rowRange } from '../table/a1';
 import { MAX_TABLE_COLS, pad, type CellWrite, type TableSource, type TableSourceRef } from '../table/types';
 import { InFlightReads } from './inFlightReads';
 import { integrationStatusClass, recordIntegrationCall, startIntegrationCall, statusFromError, type IntegrationCallSink, type IntegrationCallTracker } from '../integrationCallMetrics';
-import type { IntegrationApi, IntegrationOp } from '../../agent/types';
+import type { IntegrationApi, IntegrationCallRecord, IntegrationLane, IntegrationOp } from '../../agent/types';
+import { GoogleRequestScheduler, abortedRequestError, attemptController, googleFetch, googleRequestScheduler, isRateLimited403, parseRetryAfter as parseRetryAfterHeader, rateLimitCooldownMs, type GoogleApiLane } from '../googleRequestScheduler';
 
 const log = createLogger('sheets');
 
@@ -50,6 +51,17 @@ export interface GridCell {
   formula?: boolean;
 }
 
+/** Result of `SheetsClient.getGridRanges`: the worksheet the ranges resolved to, and each range's rows. */
+export interface GridRangesResult {
+  /** sheetId of the worksheet Google read (absent when the reply named none). */
+  sheetId?: number;
+  title?: string;
+  rowCount: number;
+  columnCount: number;
+  /** One entry per requested range, in request order. `startRow` is 0-based, as Google sends it. */
+  ranges: { startRow?: number; rows: GridCell[][] }[];
+}
+
 export interface DriveFile {
   id: string;
   name: string;
@@ -64,17 +76,26 @@ const MAX_RETRY_WAIT_MS = 30_000;
 
 export interface SheetsClientOptions {
   timeoutMs?: number;
-  /** Retries of idempotent reads (GET) on network errors, 429 and 5xx. Default 3. */
+  /** Retries of idempotent reads (GET: values.get, values:batchGet, metadata) on network errors, rate limits and 5xx. Default 3. */
   retries?: number;
   /**
-   * Retries of writes (POST). Defaults to `retries`. The CRM sets 0: an
-   * uncertain write is reconciled by reading back, never resent (#76).
+   * Retries of writes (POST). Default 0 (#174 Google perf PR-2): a write is
+   * never resent blindly; an uncertain write is reconciled by reading back
+   * (#76). A caller may opt in explicitly; no production caller does.
    */
   writeRetries?: number;
   sleep?: (ms: number) => Promise<void>;
   now?: () => number;
   /** Receives one numbers-only record per call (default: the in-memory integration call ring). */
   metrics?: IntegrationCallSink;
+  /** Lane slots and cooldowns (#174 Google perf PR-2). Default: the worker's scheduler with the real fetch, a private one otherwise. */
+  scheduler?: GoogleRequestScheduler;
+  /** Priority class of this client's requests (see `withLane`). */
+  lane?: IntegrationLane;
+  /** Cancels this client's waiting and in-flight requests (see `withLane`). */
+  signal?: AbortSignal;
+  /** Jitter source for rate-limit backoff (tests). */
+  random?: () => number;
 }
 
 /**
@@ -86,15 +107,37 @@ export interface SheetsClientOptions {
  * Google's free text never reaches the message (#76).
  */
 export class SheetsClient {
-  /** Identical reads in flight share one request; writes never do (#174 Google perf PR-1). */
-  private readonly inFlight = new InFlightReads();
+  /** Identical reads in flight share one request; writes never do (#174 Google perf PR-1). Shared with `withLane` views. */
+  private inFlight = new InFlightReads();
+  /** Slots, priority and rate-limit cooldown of the Sheets (and Drive, for listings) lanes (#174 Google perf PR-2). */
+  readonly scheduler: GoogleRequestScheduler;
 
   constructor(
     private readonly auth: TokenSource,
-    private readonly fetchFn: FetchFn = (i, init) => fetch(i, init),
+    private readonly fetchFn: FetchFn = googleFetch,
     private readonly endpoints = GOOGLE_ENDPOINTS,
     private readonly opts: SheetsClientOptions = {},
-  ) {}
+  ) {
+    // The real fetch shares the worker's scheduler (4 Sheets requests in flight across every client); an injected fetch gets its own.
+    this.scheduler = opts.scheduler ?? (fetchFn === googleFetch ? googleRequestScheduler : new GoogleRequestScheduler(opts.sleep ? { sleep: opts.sleep } : {}));
+  }
+
+  /**
+   * The same client (token, scheduler, in-flight reads) whose requests run in
+   * `lane`: verification starts before default work, CRM work last. `signal`
+   * cancels this view's waiting and in-flight requests.
+   */
+  withLane(lane: IntegrationLane, signal?: AbortSignal): SheetsClient {
+    const view = new SheetsClient(this.auth, this.fetchFn, this.endpoints, { ...this.opts, scheduler: this.scheduler, lane, ...(signal ? { signal } : {}) });
+    view.inFlight = this.inFlight;
+    return view;
+  }
+
+  private get sink(): IntegrationCallSink {
+    const base = this.opts.metrics ?? recordIntegrationCall;
+    const lane = this.opts.lane ?? 'default';
+    return lane === 'default' ? base : (r: IntegrationCallRecord) => base({ ...r, lane });
+  }
 
   private async token(scopes: string[]): Promise<string> {
     try {
@@ -113,10 +156,10 @@ export class SheetsClient {
    */
   private async request<T>(url: string, init: { method?: string; body?: unknown } = {}, scopes: string[] = [SCOPES.sheets], op: IntegrationOp = 'values', api: IntegrationApi = 'sheets'): Promise<T> {
     const method = init.method ?? 'GET';
-    const sink = this.opts.metrics ?? recordIntegrationCall;
+    const sink = this.sink;
     if (method !== 'GET') {
       this.inFlight.writeStarted();
-      return this.tracked<T>(url, init, scopes, startIntegrationCall(api, op, sink));
+      return this.tracked<T>(url, init, scopes, startIntegrationCall(api, op, sink), undefined, api);
     }
     const generation = this.inFlight.generation;
     let token: string;
@@ -129,7 +172,7 @@ export class SheetsClient {
     const joined = startIntegrationCall(api, op, sink);
     const info = { shared: false };
     try {
-      const value = await this.inFlight.run('GET', url, token, () => this.tracked<T>(url, init, scopes, startIntegrationCall(api, op, sink), token), info, generation);
+      const value = await this.inFlight.run('GET', url, token, () => this.tracked<T>(url, init, scopes, startIntegrationCall(api, op, sink), token, api), info, generation);
       if (info.shared) joined.end('ok', { shared: true });
       return value;
     } catch (e) {
@@ -138,9 +181,9 @@ export class SheetsClient {
     }
   }
 
-  private async tracked<T>(url: string, init: { method?: string; body?: unknown }, scopes: string[], call: IntegrationCallTracker, firstToken?: string): Promise<T> {
+  private async tracked<T>(url: string, init: { method?: string; body?: unknown }, scopes: string[], call: IntegrationCallTracker, firstToken?: string, api: IntegrationApi = 'sheets'): Promise<T> {
     try {
-      const value = await this.attempts<T>(url, init, scopes, call, firstToken);
+      const value = await this.attempts<T>(url, init, scopes, call, firstToken, api === 'drive' ? 'drive' : 'sheets');
       call.end('ok');
       return value;
     } catch (e) {
@@ -149,64 +192,107 @@ export class SheetsClient {
     }
   }
 
-  private async attempts<T>(url: string, init: { method?: string; body?: unknown }, scopes: string[], call: IntegrationCallTracker, firstToken?: string): Promise<T> {
+  private async attempts<T>(url: string, init: { method?: string; body?: unknown }, scopes: string[], call: IntegrationCallTracker, firstToken: string | undefined, lane: GoogleApiLane): Promise<T> {
     const method = init.method ?? 'GET';
     const readRetries = this.opts.retries ?? 3;
-    const retries = method === 'GET' ? readRetries : (this.opts.writeRetries ?? readRetries);
+    // Writes are never retried unless a caller opts in (#174 Google perf PR-2; #76 reconciles uncertain writes by reading back).
+    const retries = method === 'GET' ? readRetries : (this.opts.writeRetries ?? 0);
     const sleep = this.opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    const signal = this.opts.signal;
     let authRetried = false;
+    let rateLimits = 0;
+    let waitedUntil: number | undefined;
     for (let attempt = 0; ; attempt++) {
       if (attempt > 0) call.retry();
-      const token = attempt === 0 && firstToken !== undefined ? firstToken : await this.token(scopes);
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), this.opts.timeoutMs ?? 20_000);
-      let res: Response;
+      // One slot of the lane per attempt; it waits out a cooldown another request set (#174 Google perf PR-2).
+      const slot = await this.scheduler.acquire(lane, { priority: this.opts.lane ?? 'default', ...(signal && { signal }), ...(waitedUntil !== undefined && { waitedUntil }) });
+      call.waited(slot.cooldownWaitedMs);
+      let step: { value: T } | { waitMs?: number };
       try {
-        res = await this.fetchFn(url, {
-          method,
-          headers: { authorization: `Bearer ${token}`, ...(init.body !== undefined && { 'content-type': 'application/json' }) },
-          ...(init.body !== undefined && { body: JSON.stringify(init.body) }),
-          signal: ctrl.signal,
-          // The token is for Google's API host only: never follow a redirect with it (#26).
-          redirect: 'manual',
+        step = await this.attempt<T>(url, init, method, scopes, call, attempt < retries, attempt, attempt === 0 ? firstToken : undefined, () => {
+          if (authRetried) return false;
+          authRetried = true;
+          return true;
+        }, (retryAfterMs) => {
+          const ms = rateLimitCooldownMs(retryAfterMs, rateLimits++, this.opts.random);
+          // The whole lane pauses (Retry-After, else full jitter), for writes and the last attempt too.
+          waitedUntil = this.scheduler.cooldown(lane, ms);
+          return ms;
         });
-      } catch (e) {
-        if (attempt < retries) {
-          await call.wait(sleep, backoff(attempt));
-          continue;
-        }
-        const kind: SheetsDiagnosticKind = 'unavailable';
-        throw new AgentError(ctrl.signal.aborted ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', ctrl.signal.aborted ? 'Google Sheets did not respond in time.' : 'Cannot reach Google. Check the connection and try again.', true, { kind });
       } finally {
-        clearTimeout(timer);
+        // The slot is never held while waiting between attempts.
+        slot.release();
       }
-      if (isRedirect(res)) {
-        call.end('redirect');
-        throw new AgentError('DATA_SOURCE_ERROR', 'Google answered with a redirect; it was not followed and the sign-in was not sent elsewhere.', false);
-      }
-      if (res.ok) return (await res.json()) as T;
-      if (res.status === 401 && !authRetried) {
-        authRetried = true;
-        await this.auth.invalidate(token);
-        continue;
-      }
-      if (res.status === 429) call.rateLimited();
-      const retryAfterMs = parseRetryAfter(res.headers.get('retry-after'), (this.opts.now ?? Date.now)());
-      if (RETRY.has(res.status) && attempt < retries && (retryAfterMs === undefined || retryAfterMs <= MAX_RETRY_WAIT_MS)) {
-        await call.wait(sleep, retryAfterMs ?? backoff(attempt));
-        continue;
-      }
-      const retryAfterSec = retryAfterMs === undefined ? undefined : Math.ceil(retryAfterMs / 1000);
-      const diag = diagnoseSheetsError(res.status, await errorBody(res), retryAfterSec);
-      log.warn('google api error', { status: res.status, kind: diag.kind });
-      if (diag.kind === 'rate_limit' || diag.kind === 'quota') call.rateLimited();
-      call.end(diag.kind === 'rate_limit' || diag.kind === 'quota' ? 'rate_limited' : integrationStatusClass(res.status));
-      const details = { status: res.status, kind: diag.kind, ...(diag.reason && { reason: diag.reason }), ...(retryAfterSec !== undefined && { retryAfterSec }) };
-      if (diag.kind === 'auth_revoked' || diag.kind === 'scope_insufficient') throw new AgentError('AUTH_REQUIRED', diag.message, true, details);
-      if (diag.kind === 'not_found') throw new AgentError('NOT_FOUND', diag.message, false, details);
-      const transient = RETRY.has(res.status) || diag.kind === 'rate_limit' || diag.kind === 'quota';
-      throw new AgentError('DATA_SOURCE_ERROR', diag.message, transient, details);
+      if ('value' in step) return step.value;
+      if (step.waitMs !== undefined) await call.wait(sleep, step.waitMs);
     }
+  }
+
+  /** One HTTP attempt: the value, or how long to wait before the next attempt; throws the final error. */
+  private async attempt<T>(
+    url: string,
+    init: { method?: string; body?: unknown },
+    method: string,
+    scopes: string[],
+    call: IntegrationCallTracker,
+    mayRetry: boolean,
+    attempt: number,
+    firstToken: string | undefined,
+    takeAuthRetry: () => boolean,
+    onRateLimit: (retryAfterMs: number | undefined) => number,
+  ): Promise<{ value: T } | { waitMs?: number }> {
+    const token = firstToken !== undefined ? firstToken : await this.token(scopes);
+    const a = attemptController(this.opts.timeoutMs ?? 20_000, this.opts.signal);
+    let res: Response;
+    try {
+      res = await this.fetchFn(url, {
+        method,
+        headers: { authorization: `Bearer ${token}`, ...(init.body !== undefined && { 'content-type': 'application/json' }) },
+        ...(init.body !== undefined && { body: JSON.stringify(init.body) }),
+        signal: a.ctrl.signal,
+        // The token is for Google's API host only: never follow a redirect with it (#26).
+        redirect: 'manual',
+      });
+    } catch {
+      // Cancelled by the caller: never retried, never a pass.
+      if (a.outerAborted()) throw abortedRequestError();
+      if (mayRetry) return { waitMs: backoff(attempt) };
+      const kind: SheetsDiagnosticKind = 'unavailable';
+      throw new AgentError(a.ctrl.signal.aborted ? 'TIMEOUT' : 'DATA_SOURCE_ERROR', a.ctrl.signal.aborted ? 'Google Sheets did not respond in time.' : 'Cannot reach Google. Check the connection and try again.', true, { kind });
+    } finally {
+      a.done();
+    }
+    if (isRedirect(res)) {
+      call.end('redirect');
+      throw new AgentError('DATA_SOURCE_ERROR', 'Google answered with a redirect; it was not followed and the sign-in was not sent elsewhere.', false);
+    }
+    if (res.ok) return { value: (await res.json()) as T };
+    if (res.status === 401 && takeAuthRetry()) {
+      await this.auth.invalidate(token);
+      return {};
+    }
+    const now = (this.opts.now ?? Date.now)();
+    const retryAfterMs = parseRetryAfterHeader(res.headers.get('retry-after'), now);
+    // 429, or a 403 naming a rate limit: the lane cools down for everyone (#174 Google perf PR-2).
+    const limited = res.status === 429 || (await isRateLimited403(res));
+    let cooldownMs: number | undefined;
+    if (limited) {
+      call.rateLimited();
+      cooldownMs = onRateLimit(retryAfterMs);
+    }
+    if ((RETRY.has(res.status) || limited) && mayRetry && (retryAfterMs === undefined || retryAfterMs <= MAX_RETRY_WAIT_MS)) {
+      return { waitMs: cooldownMs ?? retryAfterMs ?? backoff(attempt) };
+    }
+    const retryAfterSec = retryAfterMs === undefined ? undefined : Math.ceil(retryAfterMs / 1000);
+    const diag = diagnoseSheetsError(res.status, await errorBody(res), retryAfterSec);
+    log.warn('google api error', { status: res.status, kind: diag.kind });
+    if (diag.kind === 'rate_limit' || diag.kind === 'quota') call.rateLimited();
+    call.end(diag.kind === 'rate_limit' || diag.kind === 'quota' ? 'rate_limited' : integrationStatusClass(res.status));
+    const details = { status: res.status, kind: diag.kind, ...(diag.reason && { reason: diag.reason }), ...(retryAfterSec !== undefined && { retryAfterSec }) };
+    if (diag.kind === 'auth_revoked' || diag.kind === 'scope_insufficient') throw new AgentError('AUTH_REQUIRED', diag.message, true, details);
+    if (diag.kind === 'not_found') throw new AgentError('NOT_FOUND', diag.message, false, details);
+    const transient = RETRY.has(res.status) || diag.kind === 'rate_limit' || diag.kind === 'quota';
+    throw new AgentError('DATA_SOURCE_ERROR', diag.message, transient, details);
   }
 
   /** Spreadsheet metadata. `gid` (from a pasted link) sets `linkedSheetId` when that worksheet exists. */
@@ -233,6 +319,23 @@ export class SheetsClient {
       'values',
     );
     return (r.values ?? []).map((row) => row.map((v) => (v === null || v === undefined ? '' : String(v))));
+  }
+
+  /**
+   * Several ranges of one spreadsheet in one `values:batchGet` request
+   * (#174 Google perf PR-2): the same rows and render option as `getValues`,
+   * in the order asked. An idempotent read: retried and shared like `getValues`.
+   * Fails (never a partial answer) when Google returns a different number of ranges.
+   */
+  async batchGetValues(spreadsheetId: string, ranges: readonly string[]): Promise<string[][][]> {
+    if (ranges.length === 0) return [];
+    if (ranges.length > 100) throw new AgentError('INVALID_ACTION', 'At most 100 ranges can be read at a time.');
+    const p = new URLSearchParams({ majorDimension: 'ROWS', valueRenderOption: 'FORMATTED_VALUE', fields: 'valueRanges(values)' });
+    for (const r of ranges) p.append('ranges', r);
+    const r = await this.request<{ valueRanges?: { values?: unknown[][] }[] }>(`${this.endpoints.sheets}/spreadsheets/${encodeURIComponent(spreadsheetId)}/values:batchGet?${p.toString()}`, {}, undefined, 'values');
+    const got = Array.isArray(r.valueRanges) ? r.valueRanges : [];
+    if (got.length !== ranges.length) throw new AgentError('DATA_SOURCE_ERROR', 'Google Sheets did not return every range that was asked for.', true, { kind: 'unavailable' });
+    return got.map((vr) => (Array.isArray(vr?.values) ? vr.values : []).map((row) => (Array.isArray(row) ? row : []).map((v) => (v === null || v === undefined ? '' : String(v)))));
   }
 
   async batchUpdate(spreadsheetId: string, data: { range: string; values: string[][] }[]): Promise<{ updatedCells: number }> {
@@ -294,6 +397,38 @@ export class SheetsClient {
     );
   }
 
+  /**
+   * Several ranges of ONE worksheet in a single read-only request (CRM
+   * row-level reads, #76/#5): the header row and only the target rows, or
+   * only the rows just written. The response also carries the worksheet's
+   * sheetId, title and grid size, so the caller can check that the title it
+   * addressed still names the worksheet it is bound to (a deleted tab
+   * replaced by another with the same title has a different sheetId).
+   * `ranges[i]` of the result holds the rows of `ranges[i]`, relative to its
+   * first row; rows Google omits (trailing empties) are absent.
+   */
+  async getGridRanges(spreadsheetId: string, ranges: readonly string[]): Promise<GridRangesResult> {
+    const fields = `sheets(properties(sheetId,title,gridProperties(rowCount,columnCount)),data(startRow,rowData.values(${GRID_CELL_FIELDS})))`;
+    const p = new URLSearchParams({ includeGridData: 'true', fields });
+    for (const range of ranges) p.append('ranges', range);
+    type Raw = { sheets?: { properties?: { sheetId?: number; title?: string; gridProperties?: { rowCount?: number; columnCount?: number } }; data?: { startRow?: number; rowData?: { values?: RawGridCell[] }[] }[] }[] };
+    const r = await this.request<Raw>(`${this.endpoints.sheets}/spreadsheets/${encodeURIComponent(spreadsheetId)}?${p.toString()}`, {}, undefined, 'grid');
+    const sheets = r.sheets ?? [];
+    // Every range names the same worksheet, so Google answers with one sheet; more than one means the ranges did not.
+    const sheet = sheets.length === 1 ? sheets[0] : undefined;
+    const props = sheet?.properties;
+    return {
+      ...(props?.sheetId !== undefined && { sheetId: props.sheetId }),
+      ...(props?.title !== undefined && { title: props.title }),
+      rowCount: props?.gridProperties?.rowCount ?? 0,
+      columnCount: props?.gridProperties?.columnCount ?? 0,
+      ranges: ranges.map((_, i) => {
+        const d = sheet?.data?.[i];
+        return { ...(d?.startRow !== undefined && { startRow: d.startRow }), rows: (d?.rowData ?? []).map((row) => (row.values ?? []).map(parseGridCell)) };
+      }),
+    };
+  }
+
   /** spreadsheets:batchUpdate with structural/format requests (CRM background formatting, #76). */
   async batchUpdateSpreadsheet(spreadsheetId: string, requests: object[]): Promise<void> {
     if (!requests.length) return;
@@ -311,6 +446,45 @@ export class SheetsClient {
   }
 }
 
+/** Cell fields of `getGridRanges` (the same as `getGridData`: text, links, chips, background, formula marker). */
+const GRID_CELL_FIELDS =
+  'formattedValue,hyperlink,textFormatRuns.format.link.uri,chipRuns.chip.richLinkProperties.uri,userEnteredFormat.backgroundColor,userEnteredFormat.backgroundColorStyle.rgbColor,userEnteredFormat.textFormat.link.uri,userEnteredValue.formulaValue';
+
+type RawRgb = { red?: number; green?: number; blue?: number };
+interface RawGridCell {
+  formattedValue?: string;
+  hyperlink?: string;
+  userEnteredValue?: { formulaValue?: string };
+  textFormatRuns?: { format?: { link?: { uri?: string } } }[];
+  chipRuns?: { chip?: { richLinkProperties?: { uri?: string } } }[];
+  userEnteredFormat?: { backgroundColor?: RawRgb; backgroundColorStyle?: { rgbColor?: RawRgb }; textFormat?: { link?: { uri?: string } } };
+}
+
+/** One grid cell of `getGridRanges`, parsed exactly as `getGridData` parses it (tested to agree). */
+function parseGridCell(c: RawGridCell): GridCell {
+  const links = [
+    ...new Set(
+      [
+        c.hyperlink,
+        ...(c.textFormatRuns ?? []).map((t) => t.format?.link?.uri),
+        ...(c.chipRuns ?? []).map((t) => t.chip?.richLinkProperties?.uri),
+        c.userEnteredFormat?.textFormat?.link?.uri,
+        // Last resort: the API left `hyperlink` empty for a =HYPERLINK("url", "label") formula.
+        c.hyperlink ? undefined : hyperlinkFormulaUrl(c.userEnteredValue?.formulaValue),
+      ].filter((u): u is string => typeof u === 'string' && u.length > 0),
+    ),
+  ];
+  // backgroundColorStyle supersedes the deprecated backgroundColor when both are set.
+  const bg = c.userEnteredFormat?.backgroundColorStyle?.rgbColor ?? c.userEnteredFormat?.backgroundColor;
+  return {
+    value: c.formattedValue ?? '',
+    ...(links.length > 0 && { link: links[0] }),
+    ...(links.length > 1 && { links }),
+    ...(bg && { background: { red: bg.red ?? 0, green: bg.green ?? 0, blue: bg.blue ?? 0 } }),
+    ...(c.userEnteredValue?.formulaValue !== undefined && { formula: true }),
+  };
+}
+
 function backoff(attempt: number): number {
   return Math.min(500 * 2 ** attempt, 8_000);
 }
@@ -326,13 +500,7 @@ async function errorBody(res: Response): Promise<unknown> {
 }
 
 /** Retry-After as milliseconds: delay-seconds or an HTTP date. Undefined when absent or unparsable. */
-export function parseRetryAfter(header: string | null, now: number): number | undefined {
-  const h = header?.trim();
-  if (!h) return undefined;
-  if (/^\d+$/.test(h)) return Number(h) * 1000;
-  const at = Date.parse(h);
-  return Number.isFinite(at) ? Math.max(0, at - now) : undefined;
-}
+export const parseRetryAfter = parseRetryAfterHeader;
 
 /** A worksheet as a TableSource. Re-resolves the sheet title by id if the sheet was renamed. */
 export class GoogleSheetTable implements TableSource {

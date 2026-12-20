@@ -90,12 +90,20 @@ describe('local OCR mapping (#3)', () => {
   });
 
   it('counts one target once: a line containing a matching word is not a second candidate', () => {
+    // The line "Synthetic Pay Cancel 0000" is two labels (a wide gap between "Pay" and "Cancel").
     const c = localOcrCandidates(result(), 'pay');
     expect(c).toHaveLength(1);
-    expect(c[0]).toMatchObject({ label: 'Pay', source: 'ocr' });
-    expect(c[0]!.confidence).toBeCloseTo(0.94);
-    // A multi-word query matches the line only.
-    expect(localOcrCandidates(result(), 'Synthetic Pay')).toEqual([expect.objectContaining({ label: 'Synthetic Pay Cancel 0000' })]);
+    expect(c[0]).toMatchObject({ label: 'Synthetic Pay', source: 'ocr', box: { x: 372 / 2000, y: 104 / 1000, width: 94 / 2000, height: 48 / 1000 } });
+    // Part of a longer label: discounted.
+    expect(c[0]!.confidence).toBeCloseTo(0.94 * 0.85);
+    // A whole label keeps its least confident word's confidence, boxed around its words.
+    const both = localOcrCandidates(result(), 'Synthetic Pay');
+    expect(both).toHaveLength(1);
+    expect(both[0]).toMatchObject({ label: 'Synthetic Pay', confidence: 0.94 });
+    expect(both[0]!.box.x).toBeCloseTo(0.05);
+    expect(both[0]!.box.width).toBeCloseTo((466 - 100) / 2000);
+    // Words of two labels are not one match.
+    expect(localOcrCandidates(result(), 'Pay Cancel')).toEqual([]);
     // Remote engines give no candidates here.
     expect(localOcrCandidates({ ...result(), engine: { ...TESSERACT_ENGINE, local: false } }, 'pay')).toEqual([]);
   });

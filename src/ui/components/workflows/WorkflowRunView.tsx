@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { UiRequest } from '../../../shared/types/messages';
 import type { WorkflowDefinition } from '../../../workflows/types';
 import type { RunView } from '../../../workflows/WorkflowRunner';
+import { stepAtPath } from '../../../workflows/steps';
 import { request } from '../../api/client';
 import { Badge, Button, Card } from '../primitives';
 import { ExportWarning } from '../ExportWarning';
@@ -61,6 +62,9 @@ export function WorkflowRunView({ runId, rev, onDeleted }: { runId: string; rev:
   const stats = run.stats ?? { steps: 0, actions: 0, agentTasks: 0 };
   const usage = run.usage;
   const budget = def?.budget;
+  // PERF-12: an uncertain step with postconditions can be settled by reading the page instead of repeating it.
+  const pendingStep = run.pending?.kind === 'uncertain_step' && def ? stepAtPath(def.steps, run.pending.stepPath) : undefined;
+  const canVerify = pendingStep?.type === 'action' && !!pendingStep.expect?.length;
   return (
     <Card title={`${def?.name ?? run.workflowId} · v${run.workflowVersion ?? '?'}`} actions={<Badge tone={RUN_TONE[run.status]}>{RUN_LABEL[run.status]}</Badge>}>
       <div className="stack" data-testid="wf-run">
@@ -92,7 +96,12 @@ export function WorkflowRunView({ runId, rev, onDeleted }: { runId: string; rev:
             <div className="banner-actions">
               {run.pending.kind === 'uncertain_step' ? (
                 <>
-                  <Button size="sm" variant="primary" disabled={busy} onClick={() => void act({ type: 'wfRunResolve', runId, decision: 'mark_done' })} title="It happened: never repeat it, and continue.">
+                  {canVerify && (
+                    <Button size="sm" variant="primary" disabled={busy} onClick={() => void act({ type: 'wfRunResolve', runId, decision: 'verify' })} title="Read the page for this step's expected result. Nothing is clicked or typed; if the result is there, the step counts as done.">
+                      Check the page
+                    </Button>
+                  )}
+                  <Button size="sm" variant={canVerify ? undefined : 'primary'} disabled={busy} onClick={() => void act({ type: 'wfRunResolve', runId, decision: 'mark_done' })} title="It happened: never repeat it, and continue.">
                     Mark done
                   </Button>
                   <Button size="sm" disabled={busy} onClick={() => void act({ type: 'wfRunResolve', runId, decision: 'repeat' }, 'Run this step once more? Only do this if you checked it did not happen.')}>

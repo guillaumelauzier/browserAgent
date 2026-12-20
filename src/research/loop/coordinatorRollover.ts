@@ -240,6 +240,9 @@ export function waveCountersOf(detail: Pick<LoopProjectDetail, 'rounds'>): Rollo
 /** Why the owner cannot start a rollover for this loop now, or undefined. */
 export function rolloverStartProblem(detail: Pick<LoopProjectDetail, 'project' | 'turns'>, rp: RegistryProject | undefined, inProgress: boolean): string | undefined {
   const p = detail.project;
+  // Exact mode: this flow types a BrowserAgent-authored handoff, which exact mode never types. The loop's own rollover
+  // (ResearchLoopEngine.rolloverBegin) pastes the owner's saved master prompt verbatim instead (owner decision 2026-12-19).
+  if (p.config.protocol === 'exact') return 'Exact mode: this rollover types a handoff written by the extension, which exact mode never sends. Use the loop\'s coordinator rollover, which pastes your saved master prompt exactly as written.';
   if (!p.orchestration) {
     if (!p.initializedAt) return 'Initialize the loop first: the new coordinator takes over a configuration that is already in force.';
   } else {

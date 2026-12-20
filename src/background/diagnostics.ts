@@ -15,6 +15,7 @@
  */
 import type { ProviderStatusView } from '../agent/providers/ProviderHealth';
 import type { TaskRecord } from '../agent/types';
+import { checkPerfConsistency, summarizePerformance } from '../agent/perf/performanceSummary';
 import type { BrowserAction } from '../shared/types/actions';
 import type { ActionResult, PageInspection, PageSnapshot } from '../shared/types/results';
 import type { Settings } from '../shared/types/settings';
@@ -66,6 +67,8 @@ export interface DiagnosticsDeps {
   recentLogs: () => readonly LogRecord[];
   userAgent?: string;
   lastSelfTest?: () => SelfTestResult | undefined;
+  /** Research capacity (items 62, 63, 69): slot counts, permits, resource sample and wave timings; no IDs, names or links. */
+  researchCapacity?: () => Promise<Record<string, unknown>>;
 }
 
 const errorParts = (e: unknown): { code: string; message: string } => {
@@ -256,7 +259,24 @@ export function actionTypeOf(text: string): string {
 
 const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
 
-function taskView(t: TaskRecord) {
+const PHASES: ReadonlySet<string> = new Set(['planning', 'inference', 'answer']);
+const OUTCOMES: ReadonlySet<string> = new Set(['ok', 'retry', 'timeout', 'error', 'aborted', 'in_flight']);
+const RETRY_KINDS: ReadonlySet<string> = new Set(['correction', 'reasoning_budget']);
+/** The finish reasons providers normalise to (CompletionResponse.finishReason); anything else is left out. */
+const FINISH_REASONS: ReadonlySet<string> = new Set(['stop', 'tool_calls', 'length', 'content_filter', 'unknown']);
+
+/**
+ * #245: the task's timing and request counts as the Performance section shows
+ * them, with the codes of any broken invariant. Numbers and fixed codes only
+ * (no label text, model name, purpose, URL or page content).
+ */
+function perfView(t: TaskRecord, now: number) {
+  const s = summarizePerformance(t, now);
+  const round = (o: object) => Object.fromEntries(Object.entries(o).filter(([, v]) => typeof v === 'number' && Number.isFinite(v)).map(([k, v]) => [k, Math.round((v as number) * 100) / 100]));
+  return { timing: round(s.timing), attempts: round(s.attempts), retries: s.retries, timeouts: s.timeouts, violations: checkPerfConsistency(s).map((v) => v.code) };
+}
+
+function taskView(t: TaskRecord, now: number) {
   const out: Record<string, unknown> = {
     id: t.id,
     status: t.status,
@@ -286,8 +306,18 @@ function taskView(t: TaskRecord) {
       idleDecisions: m.idleDecisions,
       ...(num(m.truncatedPrompts) !== undefined && { truncatedPrompts: m.truncatedPrompts }),
       ...(num(m.firstActionMs) !== undefined && { firstActionMs: m.firstActionMs }),
-      recent: m.recent.map((r) => ({ at: r.at, ms: r.ms, ...(r.promptTokens !== undefined && { promptTokens: r.promptTokens }), ...(r.completionTokens !== undefined && { completionTokens: r.completionTokens }), ...(r.finish && { finish: r.finish }), ...(r.error && { error: r.error }) })),
+      recent: m.recent.map((r) => ({
+        at: r.at,
+        ms: r.ms,
+        ...(num(r.call) !== undefined && { call: r.call }),
+        ...(r.phase && PHASES.has(r.phase) && { phase: r.phase }),
+        ...(r.outcome && OUTCOMES.has(r.outcome) && { outcome: r.outcome }),
+        ...(r.retryOf && RETRY_KINDS.has(r.retryOf) && { retryOf: r.retryOf }),
+        ...(num(r.resends) !== undefined && { resends: r.resends }),
+        ...(r.promptTokens !== undefined && { promptTokens: r.promptTokens }), ...(r.completionTokens !== undefined && { completionTokens: r.completionTokens }), ...(r.finish && FINISH_REASONS.has(r.finish) && { finish: r.finish }), ...(r.error && { error: r.error }),
+      })),
     };
+    out.perf = perfView(t, now);
   }
   if (t.report) {
     const r = t.report;
@@ -303,6 +333,12 @@ function taskView(t: TaskRecord) {
   if (t.safety?.length) out.safety = t.safety.map((s) => ({ at: s.at, kind: s.kind, detail: withoutRefsAndPaths(s.detail) }));
   if (t.evidence?.length) out.evidence = t.evidence.map((e) => ({ at: e.at, kind: e.kind, parts: [...e.parts], sameDocument: e.sameDocument }));
   if (t.plan) out.plan = { steps: t.plan.steps.length, revision: t.plan.revision, completed: t.completed.length };
+  // #238: a DOM query's evidence as counts and timings only: element names, option text and input values are page
+  // content and never leave in an export.
+  if (t.domQuery) {
+    const q = t.domQuery;
+    out.domQuery = { kind: q.kind, outcome: q.outcome, total: q.total, hidden: q.hidden, matches: q.matches.length, ...(q.options && { options: q.options.length }), ...(q.optionsTruncated && { optionsTruncated: true }), complete: q.complete, readMs: q.readMs, evalMs: q.evalMs, modelCalls: q.modelCalls };
+  }
   out.log = t.log.map((e) => ({
     at: e.at,
     kind: e.kind,
@@ -327,10 +363,11 @@ export function userAgentMajor(ua: string | undefined): string | undefined {
 /** The diagnostics export: allow-listed fields only, then redacted again. */
 export async function buildDiagnostics(d: DiagnosticsDeps): Promise<DiagnosticsFile> {
   const now = (d.now ?? Date.now)();
-  const [settings, provider, tasks] = await Promise.all([
+  const [settings, provider, tasks, capacity] = await Promise.all([
     d.getSettings().catch(() => undefined),
     d.providerStatus().catch(() => undefined),
     d.listTasks(10).catch(() => [] as TaskRecord[]),
+    d.researchCapacity?.().catch(() => undefined),
   ]);
   const ua = userAgentMajor(d.userAgent);
   const last = d.lastSelfTest?.();
@@ -353,7 +390,8 @@ export async function buildDiagnostics(d: DiagnosticsDeps): Promise<DiagnosticsF
         }
       : null,
     ...(last && { lastSelfTest: { at: last.at, build: last.build.commit, checks: last.checks.map((c) => ({ id: c.id, ok: c.ok, ...(c.skipped && { skipped: true }), ...(c.code && { code: c.code }), detail: withoutRefsAndPaths(c.detail), ms: c.ms })) } }),
-    tasks: tasks.slice(0, 10).map(taskView),
+    tasks: tasks.slice(0, 10).map((t) => taskView(t, now)),
+    ...(capacity && { researchCapacity: capacity }),
     recentLogs: d.recentLogs().slice(-100).map((r) => ({ level: r.level, scope: r.scope, msg: withoutRefsAndPaths(r.msg) })),
   };
   const safe = redactValue(data);

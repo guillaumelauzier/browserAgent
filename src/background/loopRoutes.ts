@@ -2,12 +2,14 @@ import { SCOPES, type GoogleAuth } from '../integrations/google-sheets/GoogleAut
 import { deriveOverview, type LoopOverview, type ProjectOverviewInput } from '../research/loop/overview';
 import type { OwnerAlertPrefsStore } from '../research/loop/ownerAlerts';
 import type { ResearchLoopEngine } from '../research/loop/ResearchLoopEngine';
+import type { LoopCapacity } from '../research/loop/capacity';
 import { setConfirmationPolicy } from '../research/loop/confirmationAnswer';
 import type { LeaseStore } from '../research/orchestration/leases';
 import type { RegistryStore } from '../research/orchestration/RegistryStore';
 import type { SchedulerStateStore } from '../research/orchestration/scheduler';
 import { authorizedStartGate, loopSessionTabProjects, sessionTabRows, type SessionTabService } from '../research/loop/sessionTabs';
 import type { OpenSessionsPlan, SessionTabScope } from '../research/loop/SessionTabPlan';
+import type { ExactOwnerAction } from '../research/loop/exactLoop';
 import { AgentError } from '../shared/types/results';
 import type { LoopDriveStatus, SessionTabPreview, UiRequest, UiResponseMap } from '../shared/types/messages';
 import { isTabCentreRequest, routeTabCentre } from './loopTabCentreRoutes';
@@ -17,6 +19,8 @@ export interface LoopDeps {
   google: Pick<GoogleAuth, 'status' | 'getToken'>;
   /** Session tabs (#66). Requests reach it only from the extension's own pages (see the background message listener). */
   sessionTabs?: SessionTabService;
+  /** Capacity view (items 62, 63, 69): read-only. */
+  capacity?: Pick<LoopCapacity, 'view'>;
   /** Researcher pools, for assigning tabs from the tab control centre (compare-and-set saves). */
   registry?: Pick<RegistryStore, 'get' | 'list' | 'save'>;
   /** Control centre (read-only): pool names, live leases and scheduler cooldowns. Absent: durable records only. */
@@ -53,6 +57,18 @@ function scopeOf(raw: unknown): SessionTabScope {
   const sessionId = id(r.sessionId);
   if (r.kind === 'session' && projectId && sessionId) return { kind: 'session', projectId, sessionId };
   throw new AgentError('INVALID_ACTION', 'Unknown session tab scope.');
+}
+
+/** Exact mode owner actions, checked before use (extension pages only, but still validated). */
+function exactActionOf(raw: unknown): ExactOwnerAction {
+  const r = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
+  const id = (v: unknown) => (typeof v === 'string' && ID.test(v) ? v : undefined);
+  if (r.kind === 'skip' || r.kind === 'accept_submitted' || r.kind === 'confirm_sent' || r.kind === 'confirm_not_sent') return { kind: r.kind };
+  const researcherId = id(r.researcherId);
+  if (r.kind === 'assign' && researcherId) return { kind: 'assign', researcherId };
+  const fileId = id(r.fileId);
+  if (r.kind === 'pick' && fileId) return { kind: 'pick', fileId };
+  throw new AgentError('INVALID_ACTION', 'Unknown exact-mode action.');
 }
 
 /** The UI never receives the plan's URLs. */
@@ -129,6 +145,8 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
       return e.verifyNow(req.id);
     case 'loopAttest':
       return e.attestPublication(req.assignmentId, req.url);
+    case 'loopExactResolve':
+      return e.exactResolve(req.assignmentId, exactActionOf(req.action));
     case 'loopOpenSession':
       await e.openSession(req.id, req.session);
       return true as const;
@@ -150,6 +168,11 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
       if (typeof req.projectId !== 'string' || !ID.test(req.projectId)) throw new AgentError('INVALID_ACTION', 'Unknown research loop.');
       await e.view(req.projectId);
       return d.alerts.prefs.setNotifyWithName(req.projectId, req.notifyWithName === true);
+    case 'loopCapacity': {
+      if (!d.capacity) throw new AgentError('INVALID_STATE', 'The capacity view is not available.');
+      if (req.projectId !== undefined && (typeof req.projectId !== 'string' || !ID.test(req.projectId))) throw new AgentError('INVALID_ACTION', 'Unknown project.');
+      return d.capacity.view(req.projectId);
+    }
     case 'loopConfirmationPolicy':
       return setConfirmationPolicy(e, req);
     case 'loopTabsPrefs':

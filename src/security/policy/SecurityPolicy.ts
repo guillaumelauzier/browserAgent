@@ -6,6 +6,7 @@ import type { Initiator } from '../../shared/types/messages';
 import { domainMatches, hostnameOf, isRestrictedUrl } from '../../shared/util/url';
 import type { DomainProfile, DomainProfileMode, RiskAssessment, RiskLevel } from './types';
 import { scrubSecrets } from '../credentials';
+import { navigationScopeReason, type NavigationScope } from './navigationScope';
 import { classifyIcon, confusableSkeleton, matchSensitiveEmoji, matchSensitiveLabel, normalizeLabel } from './sensitiveVocabulary';
 
 /**
@@ -50,6 +51,12 @@ export interface PolicyContext {
    * frame; the strictest match applies. They only add restrictions.
    */
   domainProfiles?: readonly DomainProfile[];
+  /**
+   * The sites an agent task may open without approval (#46 audit PI-1). When set, an agent
+   * navigation outside it, or with an exfiltration-shaped address, is sensitive. Unset
+   * (user actions, callers that track no task): the rule does not apply.
+   */
+  navigationScope?: NavigationScope;
 }
 
 export interface PolicyDecision extends RiskAssessment {
@@ -184,6 +191,10 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
   if (action.type === 'navigate' || action.type === 'openTab') {
     const refusal = manualOnlyNavigationRefusal(ctx.url);
     if (refusal) raise('blocked', refusal);
+    if (ctx.initiator === 'agent' && ctx.navigationScope) {
+      const why = navigationScopeReason(ctx.url, ctx.navigationScope);
+      if (why) raise('sensitive', why);
+    }
   } else if (isManualOnlyDomain(ctx.url) && (PAGE_READ.has(action.type) || 'target' in action || action.type === 'pressKey' || action.type === 'clickAt')) {
     raise('blocked', 'This site is manual-only: the agent does not read or interact with it. Please review it yourself.');
   }
@@ -217,6 +228,17 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
         const m = englishSensitiveWord(describeTarget(t));
         if (m) raise('sensitive', `Control label suggests a consequential action ("${m}").`);
       }
+      break;
+    }
+    case 'check':
+    case 'select': {
+      // #46 audit PI-2: a checkbox or option can be as consequential as a button ("Delete my data",
+      // "Enable auto-pay", "Make profile public"). Labels only: an unlabeled box is not assumed risky.
+      const desc = [t ? describeTarget(t) : '', action.type === 'select' ? action.value : ''].filter(Boolean).join(' ');
+      const en = desc ? englishSensitiveWord(desc) : undefined;
+      const word = en ? undefined : desc ? (matchSensitiveLabel(desc) ?? matchSensitiveEmoji(desc)) : undefined;
+      if (en) raise('sensitive', `Control label suggests a consequential action ("${en}").`);
+      else if (word) raise('sensitive', `Control label suggests a consequential action ("${word.word}", ${word.category}).`);
       break;
     }
     case 'type':

@@ -58,11 +58,17 @@ import { IndexedDbLeaseStore } from '../../src/research/orchestration/leases';
 import { IndexedDbPromptStore, PromptLibrary } from '../../src/research/orchestration/promptLibrary';
 import { IndexedDbRolloverStore, RolloverManager } from '../../src/research/orchestration/rollover';
 import { LoopRollover } from '../../src/research/loop/coordinatorRollover';
-import { IndexedDbSchedulerStateStore } from '../../src/research/orchestration/scheduler';
+import { IndexedDbSchedulerStateStore, type SchedulerConfig } from '../../src/research/orchestration/scheduler';
+import { SchedulerSettingsStore } from '../../src/research/orchestration/schedulerSettings';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import { OwnerAlertPrefsStore, OwnerAlerts, isOwnerAlertId } from '../../src/research/loop/ownerAlerts';
 import type { LoopProject } from '../../src/research/loop/types';
 import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
+import { DEFAULT_MAX_BROWSER_ACTIONS, DEFAULT_MAX_INSPECTIONS, LimitedChatDriver } from '../../src/research/loop/chatActionLimiter';
+import { DEFAULT_MAX_ACTIVE_PROJECTS, ProjectAdmission } from '../../src/research/loop/projectAdmission';
+import { ResourceMonitor, type HeapFacts } from '../../src/research/loop/resourceMonitor';
+import { WaveMetricsStore, admissionSample } from '../../src/research/loop/waveMetrics';
+import { LoopCapacity } from '../../src/research/loop/capacity';
 import { SessionTabService, type TabGroupProps, type TabGroupsPort } from '../../src/research/loop/sessionTabs';
 import { isTabGroupColor, type LiveTabGroup } from '../../src/research/loop/projectTabGroups';
 import { sessionGroupTitle } from '../../src/research/loop/SessionTabPlan';
@@ -330,7 +336,8 @@ const sheets = new SheetsClient(google, undefined, E2E ? { sheets: 'http://127.0
 // bounded number of times; writes never are, so an uncertain write is reconciled by
 // reading back instead of being resent (#76).
 const crmEndpoints = E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS;
-const crmSheets = new SheetsClient(google, undefined, crmEndpoints, { retries: 2, writeRetries: 0 });
+// CRM work yields to verification in the shared Google request scheduler (#174 Google perf PR-2).
+const crmSheets = new SheetsClient(google, undefined, crmEndpoints, { retries: 2, writeRetries: 0, lane: 'crm' });
 const crm = new CrmService({ store: new CrmStore(chromeLocalArea()), transport: (ref) => sheetsClientTransport(crmSheets, ref), workbook: (id) => sheetsClientWorkbook(crmSheets, id), newId: () => newId('crm-'), audit: (e) => audit.append(e), sheetsEndpoint: crmEndpoints.sheets, ...(E2E && { extraApiHosts: ['127.0.0.1'] }), account: async (signIn) => (signIn ? google.currentAccountId() : (await google.account())?.accountId) });
 
 // Research reports to Google Drive (6.8): drive.file scope, confirmed and audited.
@@ -355,10 +362,39 @@ const registryStore = new IndexedDbRegistryStore(getDb);
 const rolloverIntents = new IndexedDbRolloverStore(getDb);
 const rolloverManager = new RolloverManager({ intents: rolloverIntents, registry: registryStore, now: () => Date.now() });
 /** Versioned master prompts (#30): one library for the engine's briefings, the rollover handoff and the side-panel editor. */
-const promptLibrary = new PromptLibrary(new IndexedDbPromptStore(getDb));
+const promptStore = new IndexedDbPromptStore(getDb);
+const promptLibrary = new PromptLibrary(promptStore);
+/**
+ * Owner-editable research scheduling (#36): read at start-up and after every
+ * change into the scheduler deps the engine reads on each plan. Usage-limit
+ * cooldowns stay in the scheduler state and hold whatever these say.
+ */
+const schedulerSettings = new SchedulerSettingsStore(chromeLocalArea());
+const schedulerDeps: { store: IndexedDbSchedulerStateStore; config?: SchedulerConfig } = { store: new IndexedDbSchedulerStateStore(getDb) };
+void schedulerSettings
+  .get()
+  .then((c) => (schedulerDeps.config = c))
+  .catch((e: unknown) => log.warn('scheduling settings not loaded; defaults used', { error: String(e) }));
+schedulerSettings.onChange((c) => (schedulerDeps.config = c));
 let loopTimer: ReturnType<typeof setTimeout> | undefined;
 let stopKeepAlive: (() => void) | undefined;
-const loopChat = new BrowserChatDriver({ tabs, navigation, content, getDomainPolicy: async () => (await settings.get()).domainPolicy });
+/**
+ * Research-loop page actions (item 63): at most `maxConcurrentBrowserActions`
+ * typing/Send actions and `maxConcurrentInspections` read-only inspections at
+ * once across every project. Always on the tab given (never the focused one).
+ */
+const loopChat = new LimitedChatDriver(new BrowserChatDriver({ tabs, navigation, content, getDomainPolicy: async () => (await settings.get()).domainPolicy }), {
+  actions: () => schedulerDeps.config?.maxConcurrentBrowserActions ?? DEFAULT_MAX_BROWSER_ACTIONS,
+  inspections: () => schedulerDeps.config?.maxConcurrentInspections ?? DEFAULT_MAX_INSPECTIONS,
+});
+/** Wave metrics and queue latency per project (bounded, local only). */
+const waveMetrics = new WaveMetricsStore(chromeLocalArea());
+/** Project admission (item 62): at most `maxActiveProjects` running loops step at once; the rest queue (persisted). */
+const loopAdmission = new ProjectAdmission({
+  area: chromeLocalArea(),
+  maxActive: () => schedulerDeps.config?.maxActiveProjects ?? DEFAULT_MAX_ACTIVE_PROJECTS,
+  onAdmit: (projectId, waitedMs) => void waveMetrics.record(projectId, [admissionSample(waitedMs, Date.now())], Date.now()).catch(() => undefined),
+});
 /**
  * Tab grouping (#66): chrome.tabs.group needs no extra permission. Titles,
  * colours, collapsing, group look-ups and the group events use
@@ -414,7 +450,7 @@ const sessionTabs = new SessionTabService({
   onAttention: (projectId, sessionId, attention) => void loopEngine.sessionNeedsAttention(projectId, sessionId, attention).catch((e: unknown) => log.warn('session attention not applied', { error: String(e) })),
 });
 /** Shared with the control centre's read-only overview (live leases and cooldowns). */
-const loopSchedulerStore = new IndexedDbSchedulerStateStore(getDb);
+const loopSchedulerStore = schedulerDeps.store;
 const loopLeases = new IndexedDbLeaseStore(getDb);
 /**
  * Owner alerts (item 72, owner decision 2026-12-19): generic desktop
@@ -450,13 +486,14 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   // E2E builds poll the local mock chat pages faster; production keeps the defaults.
   ...(E2E && { timing: { replyQuietMs: 1_000, pollIntervalMs: 500, verifyIntervalMs: 1_000, verifyMaxIntervalMs: 3_000 } }),
   chat: loopChat,
+  admission: loopAdmission,
   sessionTabs: { afterSave: (id, choice) => sessionTabs.afterSave(id, choice), reconcile: () => sessionTabs.reconcile() },
   // Read-only Drive access: metadata to find and check documents, text only if content checks are on.
   verifier: new DrivePublicationVerifier(new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveMetadata] }), new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] })),
   // Researcher pools, only for loops the owner links to a registry project. Drive and the register are read-only here.
   orchestration: {
     registry: registryStore,
-    scheduler: { store: loopSchedulerStore },
+    scheduler: schedulerDeps,
     leases: loopLeases,
     drive: new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] }),
     sheets,
@@ -490,9 +527,32 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
     }),
   schedule: (ms) => {
     clearTimeout(loopTimer);
-    loopTimer = setTimeout(() => void loopEngine.tick(), ms);
+    loopTimer = setTimeout(() => void tickLoops(), ms);
   },
 });
+/**
+ * Read-only resource monitor (item 69): no new permission. Tab counts, storage
+ * estimate, heap where Chrome exposes it, worker event-loop lag; at most once a minute.
+ */
+const loopResources = new ResourceMonitor({
+  listTabs: async () => (await chrome.tabs.query({})).flatMap((t) => (t.id === undefined ? [] : [{ id: t.id, ...(t.status && { status: t.status }), discarded: t.discarded === true }])),
+  loopTabIds: async () => new Set((await loopRepo.listProjects()).flatMap((p) => [...Object.values(p.tabs), ...Object.values(p.researcherTabs ?? {})]).filter((n): n is number => typeof n === 'number')),
+  storageEstimate: () => navigator.storage.estimate(),
+  heap: () => (performance as Performance & { memory?: HeapFacts }).memory,
+  admission: async () => {
+    const v = await loopAdmission.view();
+    return { active: v.active.length, queued: v.queue.length, max: v.max };
+  },
+  browserActions: () => loopChat.stats(),
+});
+const loopCapacity = new LoopCapacity({ admission: loopAdmission, monitor: loopResources, metrics: waveMetrics, repo: loopRepo, chat: loopChat });
+/** One engine tick, then wave metrics and a (rate-limited) resource sample. */
+function tickLoops(): Promise<void> {
+  return loopEngine
+    .tick()
+    .then(() => loopCapacity.afterTick())
+    .catch((e: unknown) => log.warn('research loop tick failed', { error: String(e) }));
+}
 /** Keeps the worker alive while a loop runs, and shows "!" on the toolbar icon when a loop needs the user. */
 async function updateLoopBadge(): Promise<void> {
   const loops = await loopRepo.listProjects().catch(() => []);
@@ -510,13 +570,13 @@ const loopSettleWake = createSettleWake({
   runtimeId: chrome.runtime.id,
   wake: () => {
     clearTimeout(loopTimer);
-    loopTimer = setTimeout(() => void loopEngine.tick().then(updateLoopBadge), 0);
+    loopTimer = setTimeout(() => void tickLoops().then(updateLoopBadge), 0);
   },
 });
 // Long research outlives the worker: an alarm wakes it every minute to continue running loops.
 chrome.alarms?.create('bia-research-loop', { periodInMinutes: 1 });
 chrome.alarms?.onAlarm.addListener((a) => {
-  if (a.name === 'bia-research-loop') void loopEngine.tick().then(updateLoopBadge);
+  if (a.name === 'bia-research-loop') void tickLoops().then(updateLoopBadge);
 });
 /**
  * Coordinator rollover of loops, linked or not (#31): by hand, or automatic
@@ -587,6 +647,7 @@ const diagnostics = new Diagnostics({
   listTasks: (limit) => orchestrator.list(limit),
   recentLogs,
   userAgent: navigator.userAgent,
+  researchCapacity: () => loopCapacity.diagnostics(),
 });
 
 approvals.onChange((e) => {
@@ -664,10 +725,11 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (loopSettleWake.handle(msg, sender)) return undefined;
   // Only accept requests from our own extension pages (side panel), never from content scripts,
   // which run inside web pages and could be influenced by them.
-  if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
+  // The same pure check as the event port (#44/#46 audit M1), so the gate is unit-tested in one place.
+  if (!isExtensionPageSender(sender, chrome.runtime.id, chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: 'http://127.0.0.1:4173/mock-google/oauth2/tokeninfo' }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets: crmSheets }, memory: { store: memoryStore }, diagnostics, verification, build: BUILD_INFO }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: 'http://127.0.0.1:4173/mock-google/oauth2/tokeninfo' }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets: crmSheets }, memory: { store: memoryStore }, diagnostics, verification, build: BUILD_INFO }).then(sendResponse);
   return true;
 });
 

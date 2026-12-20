@@ -1,4 +1,5 @@
 import type { ModelProviderConfig } from '../types';
+import { nativeFallbackFor } from './nativeFallbacks';
 
 /**
  * Local model servers (Milestone 8). Ollama and the llama.cpp server both expose
@@ -158,6 +159,12 @@ export interface ProbeOptions {
    * browser blocks the request before it leaves (it looks like a CORS error).
    */
   hostAccess?: boolean;
+  /**
+   * Whether the extension's requests to this Ollama go over its native `/api/chat` (#174 PERF-02/25), which sends the
+   * profile's context window with every request. Default: yes for an Ollama on this machine, unless a fallback to
+   * `/v1` was recorded for its origin (the same choice as providerFactory.buildProvider).
+   */
+  nativeTransport?: boolean;
 }
 
 /** The OLLAMA_ORIGINS advice for a 403 from Ollama: it refuses requests from origins it does not allow. */
@@ -256,8 +263,13 @@ export async function probeProvider(config: Pick<ModelProviderConfig, 'baseUrl' 
       if (isObj(running) && typeof running.context_length === 'number' && running.context_length > 0) probe.runtimeContext = running.context_length;
     }
     if (probe.runtimeContext !== undefined && probe.runtimeContext < SMALL_RUNTIME_CONTEXT) {
+      const loaded = `Ollama runs this model with a ${probe.runtimeContext}-token context${probe.contextLength ? ` (the model supports ${probe.contextLength})` : ''}.`;
+      const native = o.nativeTransport ?? !nativeFallbackFor(local.origin);
       probe.notes = [
-        `Ollama runs this model with a ${probe.runtimeContext}-token context${probe.contextLength ? ` (the model supports ${probe.contextLength})` : ''}. Agent prompts with a page take about 2,500–6,000 tokens; a longer prompt is cut without an error. For more room, set OLLAMA_CONTEXT_LENGTH=16384 (Ollama app settings, or launchctl setenv OLLAMA_CONTEXT_LENGTH 16384) and restart Ollama.`,
+        native
+          ? // Native /api/chat sends num_ctx per request: the server's default (OLLAMA_CONTEXT_LENGTH) does not decide it.
+            `${loaded} The extension sets the context with each request; agent prompts with a page take about 2,500–6,000 tokens, and a prompt that does not fit is compressed or refused, never cut silently. For more room, raise Settings → Performance → Context window (for example 16384).`
+          : `${loaded} Agent prompts with a page take about 2,500–6,000 tokens; a longer prompt is cut without an error. For more room, set OLLAMA_CONTEXT_LENGTH=16384 (Ollama app settings, or launchctl setenv OLLAMA_CONTEXT_LENGTH 16384) and restart Ollama.`,
       ];
     }
     if (probe.supportsTools === false) problems.push(`Model "${config.model}" does not support tool calling, which the agent requires. Choose a model with the "tools" capability (for example qwen3:8b).`);

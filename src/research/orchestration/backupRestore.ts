@@ -17,11 +17,14 @@
  * must still be valid (no conversation used by two active projects), or
  * nothing is written. Nothing is ever deleted by a restore.
  *
- * The backup holds registry projects only. It never holds API keys, OAuth
- * client IDs or tokens: those live in other stores, and any key that looks
- * like a secret is stripped on export and refused on import.
+ * Version 2 (item 10, ./fullBackup.ts) adds the master prompt library,
+ * unlinked loop configurations, session-tab preferences and the scheduling
+ * settings; version 1 files (projects only) are still restored. The backup
+ * never holds API keys, OAuth client IDs or tokens: those live in other
+ * stores, and any key that looks like a secret is stripped on export and
+ * refused on import, in every section. It never holds runtime history.
  */
-import { BACKUP_FORMAT, BACKUP_VERSION, exportRegistryBackup, importRegistryBackup } from './privacy';
+import { BACKUP_FORMAT, READABLE_BACKUP_VERSIONS, exportRegistryBackup, importRegistryBackup, type BackupSections } from './privacy';
 import type { RegistryProject } from './registry';
 
 /** Largest backup file accepted for a restore (5 MB). */
@@ -38,6 +41,7 @@ export type RestoreErrorCode =
   | 'unsupported_version'
   | 'secret_fields'
   | 'invalid_projects'
+  | 'invalid_sections'
   | 'conflicts'
   | 'changed'
   | 'not_confirmed';
@@ -51,7 +55,8 @@ export const RESTORE_ERROR_TEXT: Record<RestoreErrorCode, string> = {
   unsupported_version: 'The backup was made by a different version of BrowserAgent and cannot be restored here.',
   secret_fields: 'The file contains credential fields (such as API keys or tokens). A registry backup never does, so it was refused.',
   invalid_projects: 'Some projects in the backup are not valid. Nothing was restored.',
-  conflicts: 'The backup uses conversations that a project kept on this device already uses. Nothing was restored.',
+  invalid_sections: 'Some master prompts, loop configurations or settings in the backup are not valid. Nothing was restored.',
+  conflicts: 'The backup uses conversations that a project kept on this device already uses, or a master prompt version that differs from the one stored here. Nothing was restored.',
   changed: 'The researcher pools changed since the preview. Preview the file again.',
   not_confirmed: 'Confirm the restore first.',
 };
@@ -69,6 +74,22 @@ export interface RestoreCounts {
   researchers: number;
   /** Archived coordinator generations across the backup's projects. */
   archivedCoordinators: number;
+  /** Version 2 sections (absent for a version 1 file). */
+  sections?: BackupSectionCounts;
+}
+
+/** What a version 2 restore does with each section besides the projects. */
+export interface BackupSectionCounts {
+  /** Master prompt versions: added, or already on this device with the same text (versions are immutable). */
+  promptVersions: { inBackup: number; added: number; alreadyPresent: number };
+  /** Active-version records: restored only for scopes with no active version on this device. */
+  promptActivations: { inBackup: number; restored: number; kept: number };
+  /** Unlinked loop configurations: added as new draft loops; a loop with the same ID on this device is kept unchanged. */
+  loops: { inBackup: number; added: number; kept: number };
+  /** Session-tab preferences in the backup replace this device's. */
+  sessionTabPreferences: boolean;
+  /** Scheduling settings in the backup replace this device's. */
+  schedulerSettings: boolean;
 }
 
 export interface RestorePlanOk {
@@ -93,6 +114,9 @@ export interface RegistryBackupFile {
   json: string;
   warning: string;
   projectCount: number;
+  /** Version 2 contents, for the panel's confirmation line. */
+  promptVersionCount?: number;
+  loopCount?: number;
 }
 
 const fail = (code: RestoreErrorCode, problemCount = 1): RestoreFailure => ({ ok: false, code, problemCount });
@@ -132,10 +156,18 @@ export function registryStateToken(projects: readonly RegistryProject[]): string
 }
 
 /** Owner-confirmed export of the whole registry. Credential-like keys never leave. */
-export function buildRegistryBackup(projects: readonly RegistryProject[], ownerConfirmed: boolean, now?: number): RegistryBackupFile {
+export function buildRegistryBackup(projects: readonly RegistryProject[], ownerConfirmed: boolean, now?: number, sections?: BackupSections): RegistryBackupFile {
   const clean = projects.map((p) => stripSecrets(structuredClone(p)));
-  const out = exportRegistryBackup(clean, { ownerConfirmed, ...(now !== undefined && { now }) });
-  return { fileName: out.fileName, json: out.json, warning: out.warning, projectCount: clean.length };
+  const cleanSections = sections && stripSecrets(structuredClone(sections));
+  const out = exportRegistryBackup(clean, { ownerConfirmed, ...(now !== undefined && { now }), ...(cleanSections && { sections: cleanSections }) });
+  return {
+    fileName: out.fileName,
+    json: out.json,
+    warning: out.warning,
+    projectCount: clean.length,
+    ...(cleanSections?.promptLibrary && { promptVersionCount: cleanSections.promptLibrary.versions.length }),
+    ...(cleanSections?.loops && { loopCount: cleanSections.loops.length }),
+  };
 }
 
 const byteLength = (s: string) => new TextEncoder().encode(s).length;
@@ -159,9 +191,10 @@ export function planRegistryRestore(json: unknown, existing: readonly RegistryPr
     return fail('not_json');
   }
   if (!isObj(parsed) || parsed.format !== BACKUP_FORMAT) return fail('not_backup');
-  if (parsed.version !== BACKUP_VERSION) return fail('unsupported_version');
+  if (!READABLE_BACKUP_VERSIONS.includes(parsed.version as number)) return fail('unsupported_version');
   if (!Array.isArray(parsed.projects)) return fail('not_backup');
-  const secrets = secretKeyPaths(parsed.projects);
+  // Every section, not only the projects: a credential-shaped key anywhere refuses the file.
+  const secrets = secretKeyPaths({ projects: parsed.projects, promptLibrary: parsed.promptLibrary, loops: parsed.loops, sessionTabPreferences: parsed.sessionTabPreferences, schedulerConfig: parsed.schedulerConfig });
   if (secrets.length) return fail('secret_fields', secrets.length);
 
   const alone = importRegistryBackup(trimmed, []);

@@ -10,7 +10,7 @@
  * screen; it is never shown to the model as instructions or sent anywhere.
  */
 import { sanitizeUntrusted } from '../agent/context/ContextManager';
-import { DEFAULT_OCR_LIMITS, ocrCandidates, OCR_SCHEMA, type CaptureIdentity, type NormalizedBox, type OcrEngineInfo, type OcrLimits, type OcrResult, type OcrToken, type VisualCandidate } from './ocr';
+import { DEFAULT_OCR_LIMITS, normalizedWords, normalizeWord, OCR_SCHEMA, wordRunMatches, type CaptureIdentity, type NormalizedBox, type OcrEngineInfo, type OcrLimits, type OcrResult, type OcrToken, type VisualCandidate } from './ocr';
 import type { Rect, ScreenshotFrame } from './screenshotFrame';
 import { asList, rawItem } from './ocrProtocol';
 
@@ -70,26 +70,119 @@ export function rawToOcrResult(raw: unknown, capture: CaptureIdentity, completed
 /** Local OCR validation limits: the #16 defaults with this engine's token cap. */
 export const LOCAL_VALIDATION_LIMITS: OcrLimits = { ...DEFAULT_OCR_LIMITS, maxTokens: DEFAULT_LOCAL_OCR_LIMITS.maxTokens, maxTextLength: LABEL_MAX };
 
-const containsBox = (outer: NormalizedBox, inner: NormalizedBox) =>
-  outer.x <= inner.x + 1e-9 && outer.y <= inner.y + 1e-9 && outer.x + outer.width >= inner.x + inner.width - 1e-9 && outer.y + outer.height >= inner.y + inner.height - 1e-9;
+/**
+ * Two words on one row further apart than this share of the taller word's
+ * height belong to different labels: table columns and neighbouring buttons
+ * are often read as one line ("Invoice 1043 Due", "| Save | | Save draft |").
+ * Calibrated on the corpus (#136; OCR boxes are ink boxes, smaller than the
+ * text's line box): word spaces measure up to about 0.65 of the ink height
+ * ("Zoom in", "Series B"), the narrowest column or button gap about 1.4.
+ */
+export const LABEL_GAP = 0.9;
+
+const centreInside = (outer: NormalizedBox, inner: NormalizedBox) => {
+  const cx = inner.x + inner.width / 2;
+  const cy = inner.y + inner.height / 2;
+  return cx >= outer.x && cx <= outer.x + outer.width && cy >= outer.y && cy <= outer.y + outer.height;
+};
+
+const union = (boxes: readonly NormalizedBox[]): NormalizedBox => {
+  if (boxes.length === 1) return { ...boxes[0]! };
+  const x = Math.min(...boxes.map((b) => b.x));
+  const y = Math.min(...boxes.map((b) => b.y));
+  return { x, y, width: Math.max(...boxes.map((b) => b.x + b.width)) - x, height: Math.max(...boxes.map((b) => b.y + b.height)) - y };
+};
+
+export interface OcrLabel {
+  /** The label's words, left to right (empty for a line kept without its words). */
+  words: OcrToken[];
+  text: string;
+  box: NormalizedBox;
+  /** Its least confident word's confidence. */
+  confidence: number;
+}
 
 /**
- * OCR candidates for `query` (#16 `ocrCandidates`), with one target counted
- * once: a line candidate that contains a matching word candidate is the same
- * place read twice, so the line is dropped. A local engine is required:
- * results from a remote engine give no candidates here.
+ * The labels on the screen as OCR read them, by geometry rather than by the
+ * engine's line structure (which sometimes splits one label, "Zoom" | "in",
+ * and often joins several): word tokens sharing a row (vertical overlap of at
+ * least half the shorter word) are split into runs where a word is only
+ * punctuation (a button border read as "|") or where the gap exceeds
+ * `LABEL_GAP` times the taller neighbour's height. A line none of whose words
+ * were kept (token cap) is one label of its own text. Pure.
  */
-export function localOcrCandidates(result: OcrResult, query: string): VisualCandidate[] {
-  if (!result.engine.local) return [];
-  const byLevel = new Map<VisualCandidate, OcrToken['level']>();
-  const all = ocrCandidates(result, query);
-  // ocrCandidates keeps token order; map candidates back to their level by box and label.
-  for (const c of all) {
-    const t = result.tokens.find((tok) => tok.box === c.box && tok.text === c.label);
-    byLevel.set(c, t?.level ?? 'word');
+export function ocrLabels(result: OcrResult, gap = LABEL_GAP): OcrLabel[] {
+  const W = result.capture.imageWidth;
+  const H = result.capture.imageHeight;
+  const words = result.tokens.filter((t) => t.level === 'word').sort((a, b) => a.box.y + a.box.height / 2 - (b.box.y + b.box.height / 2));
+  const rows: OcrToken[][] = [];
+  for (const w of words) {
+    const row = rows.find((r) =>
+      r.some((o) => {
+        const overlap = Math.min(o.box.y + o.box.height, w.box.y + w.box.height) - Math.max(o.box.y, w.box.y);
+        return overlap >= 0.5 * Math.min(o.box.height, w.box.height);
+      }),
+    );
+    if (row) row.push(w);
+    else rows.push([w]);
   }
-  const words = all.filter((c) => byLevel.get(c) === 'word');
-  return all.filter((c) => byLevel.get(c) === 'word' || !words.some((w) => containsBox(c.box, w.box)));
+  const out: OcrLabel[] = [];
+  const emit = (run: OcrToken[]) => {
+    if (run.length) out.push({ words: run, text: run.map((w) => w.text).join(' '), box: union(run.map((w) => w.box)), confidence: Math.min(...run.map((w) => w.confidence)) });
+  };
+  for (const row of rows) {
+    let run: OcrToken[] = [];
+    for (const w of row.sort((a, b) => a.box.x - b.box.x)) {
+      const prev = run[run.length - 1];
+      if (!normalizeWord(w.text)) {
+        emit(run);
+        run = [];
+        continue;
+      }
+      if (prev && (w.box.x - (prev.box.x + prev.box.width)) * W > gap * Math.max(prev.box.height, w.box.height) * H) {
+        emit(run);
+        run = [];
+      }
+      run.push(w);
+    }
+    emit(run);
+  }
+  for (const line of result.tokens.filter((t) => t.level === 'line')) {
+    if (!words.some((w) => centreInside(line.box, w.box))) out.push({ words: [], text: line.text, box: line.box, confidence: line.confidence });
+  }
+  return out;
+}
+
+/**
+ * OCR candidates for `query` from a local engine's result, one per place:
+ * the words of one label that are the query, as whole words. A label that is
+ * exactly the query keeps its confidence (its least confident word's); a
+ * label that only contains it ("Save" in "Save draft", "Pay" in "Synthetic
+ * Pay") is discounted by `containsWeight`, so an exact label elsewhere wins
+ * and two partial ones tie. Part of a word never matches ("Pay" is not in
+ * "Payment"). A remote engine's result gives no candidates here.
+ */
+export function localOcrCandidates(result: OcrResult, query: string, containsWeight = 0.85): VisualCandidate[] {
+  if (!result.engine.local) return [];
+  const q = normalizedWords(query);
+  if (!q.length) return [];
+  const out: VisualCandidate[] = [];
+  for (const label of ocrLabels(result)) {
+    if (!label.words.length) {
+      // A line without its words: only its box is known.
+      const n = normalizedWords(label.text);
+      if (!wordRunMatches(n, q).length) continue;
+      out.push({ label: label.text, box: label.box, confidence: label.confidence * (n.length === q.length ? 1 : containsWeight), source: 'ocr' });
+      continue;
+    }
+    const n = label.words.map((w) => normalizeWord(w.text));
+    for (const i of wordRunMatches(n, q)) {
+      const hit = label.words.slice(i, i + q.length);
+      const confidence = Math.min(...hit.map((w) => w.confidence)) * (hit.length === label.words.length ? 1 : containsWeight);
+      out.push({ label: label.text, box: union(hit.map((w) => w.box)), confidence, source: 'ocr' });
+    }
+  }
+  return out;
 }
 
 /** A token's box in viewport CSS pixels of the frame it was read from. */

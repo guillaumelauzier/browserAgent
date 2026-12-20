@@ -188,3 +188,61 @@ Opening costs about 130 ms per tab and grows linearly, because tabs are opened o
 - **Token memo and single-flight renewal.** `GoogleAuth` keeps the session-stored grant in memory. Serving a live token reads no storage, and concurrent calls that need a new token share one acquisition. The memo is cleared on disconnect, on a client ID change and when the API rejects its token (401). A new grant, including a sign-in as another account, replaces it whole. A token is never served within 60 s of its expiry. `chrome.storage.session` stays the source of truth when the service worker restarts.
 - **In-flight GET dedup.** A Drive metadata or listing read, or a Sheets read, that is identical to one in flight shares its request. "Identical" means the same URL and the same token, so the same account. Nothing is cached after the request settles. File content (Drive `export` and `alt=media`), id reservations and writes are never shared. A read begun after a write never joins a read begun before it. A read of a file issued after a content read of that file ended never joins a read begun before or during it, so verification's "changed while it was read" metadata check always gets a fresh answer. Folder (ancestry) metadata still shares. Each caller gets its own copy, and an error reaches every caller that shared the request.
 - Counts are in [BENCHMARKS.md](BENCHMARKS.md#google-integrations-benchgoogle). All of them are synthetic: fake fetch, Linux container. Nothing here is live-certified.
+
+## 9. Questions and checks about the current page, without the model (#238)
+
+A query or assertion about the current page ("How many visible Delete buttons are there?", "Is the Save button enabled?", "What are the options in the Country dropdown?") is answered in code from **one** page read, with **0 model calls**. The owner's live test took 6 model calls, 8,029 prompt tokens, 29 s of planning and 13 s of inference for the same count, while the browser read took 5 ms.
+
+**Why it reached the planner.** The words of the request decide its scope. "Delete" is the button's name, but it is also a write verb (`WRITE_WORDS` in `src/agent/scope.ts`). So "count the visible Delete buttons" was scoped `act` ("asks for a change"). The complexity rules then found it `unclear`, and it took the full pipeline: interpret and plan, model decisions, model summary. A wording without a write word, such as "What are the options in the Country dropdown?", fared no better. It is read-only, but it does not say "this page", so it was scoped "reads, but not only the current page" and planned by the model. Neither the snapshot nor `inspect_page` exposes a `<select>`'s options to the model.
+
+`npm run bench:domquery` asserts 0 model calls, 0 retries, 0 prompt tokens, one browser read and p95 < 1 s for every supported kind. This includes a ~500-element page and a 200-option dropdown. Median 0.8–2.6 ms, p95 ≤ 25.6 ms (the first run includes warm-up), evaluation in code 0.02–0.27 ms. These numbers are synthetic, measured in the Linux container with a simulated content script, and not live-certified. The per-kind table, the supported phrasings and the fallbacks are in [DOM-QUERIES.md](DOM-QUERIES.md#measured-synthetic).
+
+## 10. Task performance figures (#245)
+
+The task card's **Performance** section, the copied performance report and the diagnostics export (`tasks[].perf`) show the same figures, computed by `summarizePerformance` ([`src/agent/perf/performanceSummary.ts`](../src/agent/perf/performanceSummary.ts)) from the task's model call records ([`src/agent/perf/callLedger.ts`](../src/agent/perf/callLedger.ts)).
+
+### Definitions
+
+| Figure | Definition |
+| --- | --- |
+| Wall-clock time | Task created to task finished (to now while unfinished). Includes waits for the owner (plan approval, questions). |
+| Running time | The agent's runs summed, the current run included. Excludes waits between runs. |
+| Model requests | One call of the orchestrator's instrumented provider. Each request has exactly one record from the moment it is counted: `in_flight` until it settles, then `ok`, `timeout`, `error` or `aborted`. Completed + failed + aborted + in flight = requests. |
+| Retry requests | Requests that retry the previous one: a correction round (the model called no tool or a bad one) or the reasoning-budget retry. Each has its own record (`retryOf`) and is also counted as completed, failed or aborted. |
+| Provider resends | Requests resent inside the provider (timeout on a cloud server, network error, HTTP 429/5xx). They have no record of their own; the record of their request counts them (`resends`) and its duration includes them. HTTP attempts sent = requests + resends. |
+| Model time (cumulative request duration) | Sum of request durations (in-flight requests up to now). |
+| Model in flight | Union of request intervals: time at least one request was pending. |
+| Peak / mean concurrency | Most requests pending at once; model time ÷ time in flight. Model time can exceed wall-clock time only with a mean concurrency above 1. |
+| Planning / inference model time | Model time of planning-phase requests; of decision and answer requests. |
+| Prompt processing, generation, model loading | The server's own durations (Ollama `prompt_eval_duration`, `eval_duration`, `load_duration`; llama.cpp `timings`) summed over requests. Inside the request durations. Generation falls back to first token → end of stream measured by the client, labelled so. |
+| Browser execution | Browser actions the agent ran, summed (`stages.browserMs`). Page observations before a decision are not actions. |
+| Other running time | Running time − model in flight − browser execution (0 when negative). |
+
+Every count comes from the records. `recent` keeps the latest 20 records for display; an older settled record is folded into `TaskMetrics.evicted` before it is dropped, so totals stay exact. The task's own counters (`model.calls`, `model.retries`, `model.failures`, `model.totalMs`, `stages`) are kept for older code, and `checkPerfConsistency` compares them with the records.
+
+### Invariants (`checkPerfConsistency`)
+
+`calls_vs_records`, `attempt_split`, `retries_vs_records`, `failures_vs_records`, `model_time_vs_records`, `phase_time_vs_records`: counters equal what the records give. `window_math`: model in flight ≤ model time ≤ model in flight × peak concurrency. `concurrency_unexplained`: model time above running time needs a peak concurrency above 1. `model_window_exceeds_running_time`, `browser_exceeds_running_time`, `running_exceeds_wall_time`, `server_time_exceeds_request_time`: each part fits inside what contains it. Timing tolerance: 50 ms + 1 %. A broken invariant shows as a warning in the Performance section and is listed, with its numbers, in the copied report.
+
+### The owner's report (live, Qwen3:8b; not reproduced here)
+
+Reported: 22.53 s task time, 38.30 s model time, 30.95 s generation, 4 model calls next to 3 call records, 2 retries. Before #245:
+
+- **Task time without the current run.** `summarizePerformance` used `task.activeMs` as the task time, and the orchestrator adds a run's time to `activeMs` only when the run ends (`ExecutionOrchestrator.run`, `finally`). Model time (`model.totalMs`) grows per request. Read while a run was going (or after the worker died mid-run), the task time lacked the whole current run, here the execution run after plan approval, while model and generation time included it. With one request at a time, 38.30 s of model time cannot fit in 22.53 s of running time.
+- **A counted request without a record.** The instrumented provider counted a request (`model.calls++`) before sending it, but wrote its record only when it settled. Read while a request was pending, or after the worker died mid-request, the counts showed one more call than records.
+- **Retries mixed two kinds.** "Retries" added correction rounds and reasoning-budget retries (each its own request and record) to provider resends (inside one request, no record), and a record's outcome `retry` stood for either.
+
+Now a request has its record from the moment it is counted, the running time includes the current run (`TaskRecord.runningSince`), recovery after a worker restart settles a lost request as aborted and counts the lost run up to the last save, and the two kinds of retry are reported apart.
+
+### Regression benchmark (synthetic)
+
+`npm run bench:telemetry` ([`tests/perf/telemetry-consistency.perf.test.ts`](../tests/perf/telemetry-consistency.perf.test.ts)): fake providers with controlled durations on a virtual clock, fake browser, Linux container. **Synthetic, not live.**
+
+| Scenario | Wall s | Running s | Model time s | In flight s | Peak / mean concurrency | Requests (completed / failed / retried / resends) | Browser s | Violations |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| A. Owner shape: overlap, 1 failed and retried | 25.00 | 25.00 | 28.00 | 24.00 | 2 / 1.17 | 4 (3 / 1 / 1 / 1) | 0.50 | none |
+| A′. Owner report replayed as records (before #245) | 22.53 | 22.53 | 38.30 | 38.30 | 1 / 1.00 | 3 recorded, 4 counted | 0 | `calls_vs_records`, `retries_vs_records`, `concurrency_unexplained`, `model_window_exceeds_running_time` |
+| B. Sequential via the orchestrator (budget retry, correction round, plan approval wait 7 s) | 27.04 | 20.04 | 20.00 | 20.00 | 1 / 1.00 | 5 (4 / 1 / 2 / 0) | 0 | none |
+| B′. Same task, read during the summary request | 25.04 | 18.04 | 18.00 | 18.00 | 1 / 1.00 | 5, 1 in flight | 0 | none (before #245: task time 6 s, model time 16 s, 5 calls, 4 records) |
+| C. Deterministic task, no model | 0.24 | 0.24 | 0 | 0 | 0 / – | 0 | 0.12 | none |
+

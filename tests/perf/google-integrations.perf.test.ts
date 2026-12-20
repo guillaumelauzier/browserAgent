@@ -36,13 +36,15 @@ import { DEFAULT_SCHEMA } from '../../src/crm/schema';
 import { openDatabase } from '../../src/storage/indexeddb/db';
 import { IndexedDbAuditLog } from '../../src/security/audit/AuditLog';
 import { IndexedDbLoopRepository } from '../../src/research/loop/LoopRepository';
-import { createDriveReadPort, createSheetsReadPort } from '../../src/research/verification/drivePorts';
+import { createDriveReadPort, createSheetsReadPort, createVerificationRun, type VerificationRun } from '../../src/research/verification/drivePorts';
+import { baselineFolder } from '../../src/research/orchestration/deliveryReceipt';
+import { ChangeTokenStore, planChangeCheck, type WatchedAssignment } from '../../src/research/verification/changeHints';
 import { checkBudgets, formatBudgetReport, parseBudgets, type BenchRow } from './googleBudgets';
 
 export const MODE = 'synthetic, Linux container, fake fetch, modelled latency';
 
 /** Modelled latency per request kind (ms). Fixed so that runs compare; not measured on Google. */
-const LATENCY = { driveMeta: 80, driveList: 150, driveExport: 250, sheetsMeta: 100, sheetsValues: 150, sheetsGrid: 200, sheetsWrite: 250, sheetsFormat: 250 } as const;
+const LATENCY = { driveMeta: 80, driveList: 150, driveExport: 250, driveChanges: 150, sheetsMeta: 100, sheetsValues: 150, sheetsGrid: 200, sheetsWrite: 250, sheetsFormat: 250 } as const;
 /** Extra modelled ms per row returned by a values or grid read. */
 const PER_ROW_MS = { sheetsValues: 0.1, sheetsGrid: 0.4 } as const;
 /** Real sleep = modelled ms × SLEEP_SCALE; only scenario (d) sleeps, to measure concurrency. */
@@ -147,16 +149,44 @@ const meta = ({ text: _t, ...f }: FakeFile) => f;
 
 class FakeDrive {
   readonly files = new Map<string, FakeFile>();
+  /** Requests in flight now / at most (#174 Google perf PR-2: the Drive lane allows 6). */
+  inFlight = 0;
+  maxInFlight = 0;
+  /** The user-wide changes feed (#174 hint): one entry per add; tokens are positions. */
+  readonly changeLog: string[] = [];
   add(f: FakeFile) {
     this.files.set(f.id, f);
+    this.changeLog.push(f.id);
   }
   fetch(c: Counter, realSleep = false) {
     return async (url: string): Promise<Response> => {
+      this.inFlight++;
+      this.maxInFlight = Math.max(this.maxInFlight, this.inFlight);
+      try {
+        return await this.answer(c, url, realSleep);
+      } finally {
+        this.inFlight--;
+      }
+    };
+  }
+  private async answer(c: Counter, url: string, realSleep: boolean): Promise<Response> {
+    {
       const u = new URL(url);
       const path = u.pathname;
       let kind: Kind;
       let res: Response;
-      if (path.endsWith('/export') || u.searchParams.get('alt') === 'media') {
+      if (path.endsWith('/changes/startPageToken') || path.endsWith('/changes')) {
+        // changes.getStartPageToken / changes.list (one page of up to pageSize changes).
+        kind = 'driveChanges';
+        const from = Number(/^SyntheticToken-(\d+)$/.exec(u.searchParams.get('pageToken') ?? '')?.[1] ?? this.changeLog.length);
+        const size = Number(u.searchParams.get('pageSize') ?? 100);
+        const ids = path.endsWith('/startPageToken') ? [] : this.changeLog.slice(from, from + size);
+        const end = from + ids.length;
+        const changes = ids.map((id) => ({ changeType: 'file', fileId: id, removed: false, file: meta(this.files.get(id)!) }));
+        res = path.endsWith('/startPageToken')
+          ? json({ startPageToken: `SyntheticToken-${this.changeLog.length}` })
+          : json({ changes, ...(end < this.changeLog.length ? { nextPageToken: `SyntheticToken-${end}` } : { newStartPageToken: `SyntheticToken-${end}` }) });
+      } else if (path.endsWith('/export') || u.searchParams.get('alt') === 'media') {
         kind = 'driveExport';
         res = new Response(this.files.get(decodeURIComponent(path.split('/')[4] ?? ''))?.text ?? '', { status: 200 });
       } else if (/\/files\/[^/]+$/.test(path)) {
@@ -169,17 +199,24 @@ class FakeDrive {
         const parent = /'([^']+)' in parents/.exec(q)?.[1];
         const after = /modifiedTime > '([^']+)'/.exec(q)?.[1];
         const out = [...this.files.values()].filter((f) => parent && f.parents.includes(parent) && !f.trashed && (!after || f.modifiedTime > after)).map(meta);
-        res = json({ files: out });
+        // Pages as Drive does: pageSize files per page (default 100, at most 1,000), then nextPageToken.
+        const size = Math.min(1000, Number(u.searchParams.get('pageSize') ?? 100) || 100);
+        const from = Number(u.searchParams.get('pageToken') ?? 0);
+        const page = out.slice(from, from + size);
+        res = json({ files: page, ...(from + size < out.length && { nextPageToken: String(from + size) }) });
       }
       count(c, kind);
       if (realSleep) await sleep(LATENCY[kind] * SLEEP_SCALE);
       return res;
-    };
+    }
   }
 }
-/** The production read port (#199 drivePorts) over the real DriveClient, as the loop engine wires it. */
-const driveClient = (d: FakeDrive, c: Counter, realSleep = false) =>
-  createDriveReadPort(new DriveClient(tokenSource(c), d.fetch(c, realSleep), { drive: 'https://drive.example.test/drive/v3', upload: 'https://drive.example.test/upload' }, { sleep: async () => undefined }));
+/**
+ * The production read port (#199 drivePorts) over the real DriveClient, as the loop engine wires it.
+ * `run`: one verification pass (#174 Google perf PR-2): parent-folder metadata reused within it, never the verified file.
+ */
+const driveClient = (d: FakeDrive, c: Counter, realSleep = false, run?: VerificationRun) =>
+  createDriveReadPort(new DriveClient(tokenSource(c), d.fetch(c, realSleep), { drive: 'https://drive.example.test/drive/v3', upload: 'https://drive.example.test/upload' }, { sleep: async () => undefined }), run ? { run } : {});
 
 /* ------------------------------------------------------------------ */
 /* Fake Sheets v4 (values.get, spreadsheets.get, batchUpdate)          */
@@ -224,16 +261,21 @@ class FakeSheet {
         return json({ values: vals });
       }
       if (u.searchParams.get('includeGridData') === 'true') {
-        const m = A1.exec(u.searchParams.get('ranges') ?? '');
-        if (!m) throw new Error('fake sheet: unexpected grid range');
-        const from = Number(m[2]) - 1;
-        const to = Number(m[4]);
-        const lastCol = colNum(m[3] ?? 'A');
-        c.gridRowsRead += to - from;
-        c.gridSpans.push(to - from);
-        count(c, 'sheetsGrid', (to - from) * PER_ROW_MS.sheetsGrid);
-        const rowData = this.rows.slice(from, to).map((r) => ({ values: Array.from({ length: lastCol }, (_, i) => ({ formattedValue: r[i] ?? '' })) }));
-        return json({ sheets: [{ data: [{ rowData }] }] });
+        // One or more `ranges` of this worksheet (CRM row-level reads send several): one `data` entry each.
+        let rowsRead = 0;
+        const data = u.searchParams.getAll('ranges').map((range) => {
+          const m = A1.exec(range);
+          if (!m) throw new Error('fake sheet: unexpected grid range');
+          const from = Number(m[2]) - 1;
+          const to = Number(m[4]);
+          const lastCol = colNum(m[3] ?? 'A');
+          rowsRead += to - from;
+          c.gridSpans.push(to - from);
+          return { startRow: from, rowData: this.rows.slice(from, to).map((r) => ({ values: Array.from({ length: lastCol }, (_, i) => ({ formattedValue: r[i] ?? '' })) })) };
+        });
+        c.gridRowsRead += rowsRead;
+        count(c, 'sheetsGrid', rowsRead * PER_ROW_MS.sheetsGrid);
+        return json({ sheets: [{ properties: { sheetId: this.sheetId, title: this.title, gridProperties: { rowCount: Math.max(1000, this.rows.length + 10), columnCount: 26 } }, data }] });
       }
       count(c, 'sheetsMeta');
       return json({
@@ -332,6 +374,21 @@ describe(`Google integrations benchmark (${MODE})`, () => {
     }
   });
 
+  it('(a3) 20 reported deliveries verified in one verification run (per-run parent-folder memo, #174 Google perf PR-2)', async () => {
+    const d = new FakeDrive();
+    const deliveries = buildTree(d, 'a3', 20);
+    const c = newCounter();
+    const run = createVerificationRun();
+    const dc = driveClient(d, c, false, run);
+    let verified = 0;
+    for (const x of deliveries) if ((await verifyDelivery(dc, verifyInput('a3', x, ids('a3').root, true))).status === 'verified') verified++;
+    expect(verified).toBe(20);
+    // Owner rule: the verified file is never cached. Its metadata is read twice (before and after the content) and its content once, every time.
+    expect(c.byKind.driveExport).toBe(20);
+    expect(run.folders.size).toBe(2);
+    googleRow('a.verify.20.reportedId.runMemo', c, { deliveries: 20, verified, requestsPerDelivery: total(c) / 20, memoHits: run.stats.hits });
+  });
+
   it('(a2) 20 reported deliveries in one tree verified concurrently (identical folder reads in flight are shared)', async () => {
     const d = new FakeDrive();
     const deliveries = buildTree(d, 'a2', 20);
@@ -343,6 +400,15 @@ describe(`Google integrations benchmark (${MODE})`, () => {
     // The content of every file is still read by its own request (owner rule: never shared).
     expect(c.byKind.driveExport).toBe(20);
     googleRow('a.verify.20.reportedId.concurrent', c, { deliveries: 20, verified: all.length, requestsPerDelivery: total(c) / 20 });
+
+    // The same 20 checks as one verification run (#174 Google perf PR-2): folder metadata is also reused once it has arrived.
+    const c2 = newCounter();
+    const run = createVerificationRun();
+    const dc2 = driveClient(d, c2, false, run);
+    const all2 = await Promise.all(deliveries.map((x) => verifyDelivery(dc2, verifyInput('a2', x, ids('a2').root, true))));
+    expect(all2.every((r) => r.status === 'verified')).toBe(true);
+    expect(c2.byKind.driveExport).toBe(20);
+    googleRow('a.verify.20.reportedId.concurrent.runMemo', c2, { deliveries: 20, verified: all2.length, requestsPerDelivery: total(c2) / 20, memoHits: run.stats.hits });
   });
 
   it('(b) Master Register gate on a 500-row register (20 receipts, 100 library rows)', async () => {
@@ -366,19 +432,19 @@ describe(`Google integrations benchmark (${MODE})`, () => {
       register.push([`EV-old-${k}`, `ASG-old-${k}`, 'W0', fileId, isLibrary ? 'library' : 'integrated', iso(T0 - 1e8), 'P-b']);
     }
     const sheet = new FakeSheet(register, 'Register');
-    for (const libraryFolderIds of [[library], []]) {
+    for (const [libraryFolderIds, withRun] of [[[library], false], [[], false], [[library], true]] as const) {
       const c = newCounter();
       const gate = await runRegisterGate({
         projectId: 'P-b',
         waveId: 'W1',
         receipts,
         requireContentVerification: true,
-        drive: { registerSpreadsheetId: 'SyntheticRegister0000', registerRange: 'Register!A1:G501', libraryFolderIds },
+        drive: { registerSpreadsheetId: 'SyntheticRegister0000', registerRange: 'Register!A1:G501', libraryFolderIds: [...libraryFolderIds] },
         sheets: createSheetsReadPort(sheetsClient(sheet, c)),
-        drivePort: driveClient(d, c),
+        drivePort: driveClient(d, c, false, withRun ? createVerificationRun() : undefined),
       });
       expect(gate.open).toBe(true);
-      googleRow(`b.registerGate.500rows${libraryFolderIds.length ? '' : '.noLibraryFolders'}`, c, { registerRows: 500, receipts: receipts.length, libraryRowsInRegister: 100, valueRowsRead: c.valueRowsRead });
+      googleRow(`b.registerGate.500rows${libraryFolderIds.length ? '' : '.noLibraryFolders'}${withRun ? '.runMemo' : ''}`, c, { registerRows: 500, receipts: receipts.length, libraryRowsInRegister: 100, valueRowsRead: c.valueRowsRead });
     }
   });
 
@@ -475,12 +541,102 @@ describe(`Google integrations benchmark (${MODE})`, () => {
     for (const x of plan) d.add({ id: x.a.fileId, name: `${x.a.assignmentId}.md`, mimeType: DOC_MIME, parents: [x.folderId], modifiedTime: iso(T0 + 60_000), version: '3', text: docText(x.a.assignmentId, x.a.evidenceIds) });
     await tick('d.poll.allDelivered', 'verified');
     // The same 48 checks in one unbounded Promise.all: no concurrency limit exists today.
+    // #174 Google perf PR-2: the Drive lane of the request scheduler keeps at most 6 of them in flight (owner decision).
     const c = newCounter();
     const dc = driveClient(d, c, true);
+    d.maxInFlight = 0;
     const t = performance.now();
     const all = await Promise.all(plan.map((x) => verifyDelivery(dc, verifyInput(x.p, x.a, x.folderId, false))));
     expect(all.every((r) => r.status === 'verified')).toBe(true);
-    googleRow('d.poll.allDelivered.unboundedParallel', c, { researchers: PROJECTS * RESEARCHERS, modelledWallMs: Math.round((performance.now() - t) / SLEEP_SCALE), maxInFlight: PROJECTS * RESEARCHERS });
+    expect(d.maxInFlight).toBeLessThanOrEqual(6);
+    googleRow('d.poll.allDelivered.unboundedParallel', c, { researchers: PROJECTS * RESEARCHERS, modelledWallMs: Math.round((performance.now() - t) / SLEEP_SCALE), checksStartedAtOnce: PROJECTS * RESEARCHERS, maxInFlight: d.maxInFlight });
+  });
+
+  it('(f) Drive discovery: baseline listing of a folder holding 900 files (#174 Google perf PR-2)', async () => {
+    const d = new FakeDrive();
+    const folderId = 'SyntheticCrowded-f-0000';
+    d.add(folder(folderId, 'SyntheticTop0000'));
+    for (let k = 0; k < 900; k++) d.add({ id: `SyntheticOld-f-${k}-0000`, name: `old ${k}`, mimeType: DOC_MIME, parents: [folderId], modifiedTime: iso(T0 - 1e8), version: '1' });
+    // Production port: DRIVE_DISCOVERY_PAGE_SIZE (1,000). The pageSize100 row is the same listing at the previous page size (base of this PR).
+    for (const pageSize of [undefined, 100]) {
+      const c = newCounter();
+      const port = pageSize ? createDriveReadPort(new DriveClient(tokenSource(c), d.fetch(c), { drive: 'https://drive.example.test/drive/v3', upload: 'https://drive.example.test/upload' }, { sleep: async () => undefined }), { listLimits: { pageSize } }) : driveClient(d, c);
+      const b = await baselineFolder(port, [folderId], T0);
+      expect(b.ok).toBe(true);
+      if (b.ok) {
+        expect(Object.keys(b.baseline.files)).toHaveLength(900);
+        expect(b.baseline.truncated).toBe(false);
+      }
+      googleRow(`f.discovery.baseline.900files${pageSize ? `.pageSize${pageSize}` : ''}`, c, { filesListed: 900 });
+    }
+  });
+
+  it('(d2) the same 3 × 16 poll with the Drive changes feed as a hint (full listing every 5th check)', async () => {
+    const d = new FakeDrive();
+    const PROJECTS = 3;
+    const RESEARCHERS = 16;
+    const plan: { p: string; folderId: string; a: Delivery }[] = [];
+    const watched = new Map<string, WatchedAssignment[]>();
+    for (let p = 0; p < PROJECTS; p++) {
+      const root = `SyntheticRoot-e${p}-0000`;
+      d.add(folder(root, 'SyntheticTop0000'));
+      for (let r = 0; r < RESEARCHERS; r++) {
+        const folderId = `SyntheticSub-e${p}-r${r}-0000`;
+        d.add(folder(folderId, root));
+        for (let k = 0; k < 30; k++) d.add({ id: `SyntheticOld-e${p}-${r}-${k}-0000`, name: `old ${k}`, mimeType: DOC_MIME, parents: [folderId], modifiedTime: iso(T0 - 1e8), version: '1' });
+        const assignmentId = `ASG-e${p}-${r}`;
+        plan.push({ p: `e${p}`, folderId, a: { assignmentId, fileId: `SyntheticFile-e${p}-${r}-0000`, evidenceIds: [`EV-e${p}-${r}`] } });
+        watched.set(`e${p}`, [...(watched.get(`e${p}`) ?? []), { assignmentId, folderIds: [folderId] }]);
+      }
+    }
+    // One port and one token store for the whole run, as the background keeps them; tokens are per project.
+    const store = new ChangeTokenStore(memoryArea());
+    const c = newCounter();
+    const dc = driveClient(d, c);
+    const tick = async (): Promise<{ modes: string[]; statuses: Record<string, number> }> => {
+      const modes: string[] = [];
+      const statuses: Record<string, number> = {};
+      // Projects one after another here, so that DriveClient's in-flight GET sharing (identical feed reads of
+      // projects checked at the same moment) does not lower the count: these are the hint's own numbers.
+      for (let p = 0; p < PROJECTS; p++) {
+        const pid = `e${p}`;
+        const hint = await planChangeCheck({ projectId: pid, accountId: 'SyntheticAccount0000', assignments: watched.get(pid)! }, { port: dc, store });
+        modes.push(hint.mode);
+        // The hint only chooses what to check: each named assignment still goes through the unchanged verifyDelivery.
+        for (const x of plan.filter((y) => y.p === pid && hint.assignmentIds.includes(y.a.assignmentId))) {
+          const r = await verifyDelivery(dc, verifyInput(x.p, x.a, x.folderId, false));
+          statuses[r.status] = (statuses[r.status] ?? 0) + 1;
+        }
+        await hint.commit();
+      }
+      return { modes, statuses };
+    };
+    const measure = async (scenario: string, expectMode: string, expectStatuses: Record<string, number>, extra: Record<string, unknown> = {}) => {
+      const before = snapshot(c);
+      const r = await tick();
+      expect(new Set(r.modes)).toEqual(new Set([expectMode]));
+      expect(r.statuses).toEqual(expectStatuses);
+      return googleRow(scenario, since(before, c), { researchers: PROJECTS * RESEARCHERS, statuses: r.statuses, ...extra });
+    };
+    // Check 1: no token yet, full listing (3 start tokens + 48 listings), all missing.
+    const full = await measure('d2.changes.firstFullTick', 'full', { missing: PROJECTS * RESEARCHERS });
+    // Checks 2-5: hint ticks. Idle: one changes.list per project and nothing else.
+    const idle = await measure('d2.changes.idleHintTick', 'hint', {});
+    // One researcher delivers: only that assignment is verified (list, meta, export) in a hint tick.
+    const x = plan[5]!;
+    d.add({ id: x.a.fileId, name: `${x.a.assignmentId}.md`, mimeType: DOC_MIME, parents: [x.folderId], modifiedTime: iso(T0 + 60_000), version: '3', text: docText(x.a.assignmentId, x.a.evidenceIds) });
+    await measure('d2.changes.oneDeliveryHintTick', 'hint', { verified: 1 });
+    await measure('d2.changes.idleHintTick.2', 'hint', {});
+    // Check 5 is still a hint; check 6 is the owner's full listing (every 5th check).
+    await measure('d2.changes.idleHintTick.3', 'hint', {});
+    await measure('d2.changes.everyFifthFullTick', 'full', { missing: PROJECTS * RESEARCHERS - 1, verified: 1 });
+    // Steady state over a 5-check cycle while idle: 1 full + 4 hint ticks, versus 5 × 48 listings without the feed.
+    expect(full.requests).toBe(PROJECTS * (1 + RESEARCHERS));
+    expect(idle.requests).toBe(PROJECTS);
+    const kinds = (r: BenchRow) => r.byKind as Partial<Record<Kind, number>>;
+    const cycleKinds: Partial<Record<Kind, number>> = {};
+    for (const [k, v] of [...Object.entries(kinds(full)), ...Object.entries(kinds(idle)).map(([k2, v2]) => [k2, 4 * (v2 ?? 0)] as const)]) cycleKinds[k as Kind] = (cycleKinds[k as Kind] ?? 0) + (v ?? 0);
+    rows.push({ scenario: 'd2.changes.idleFiveCheckCycle', requests: Number(full.requests) + 4 * Number(idle.requests), byKind: cycleKinds, withoutFeedRequests: 5 * PROJECTS * RESEARCHERS });
   });
 
   it('(e) storage: audit recent(100) at 10k, CRM putJob at 10k captures, loop addEvent at 2k events', async () => {
@@ -540,8 +696,8 @@ afterAll(() => {
   const env = { mode: MODE, node: process.version, platform: `${process.platform} ${process.arch}`, cpu: cpus()[0]?.model ?? 'unknown', cpus: cpus().length, sha: process.env.BENCH_SHA ?? 'unset', at: new Date().toISOString() };
   // perf:compare directions for metrics its defaults do not classify.
   const directions = {
-    '(^|\\.)(statuses\\..+|verified|cellsWritten|deliveries|researchers|receipts|registerRows|sheetRows|changedRows|libraryRowsInRegister|samples|blobBytes|maxInFlight|readbackSpans)$': 'none',
-    '(^|\\.)(byKind\\..+|tokenFetches|tokenReads|gridRowsRead|valueRowsRead|storeSaves.*|requestsPerDelivery|requestsPerMinuteAt5sPoll)$': 'lower',
+    '(^|\\.)(statuses\\..+|verified|cellsWritten|deliveries|researchers|receipts|registerRows|sheetRows|changedRows|libraryRowsInRegister|samples|blobBytes|checksStartedAtOnce|filesListed|memoHits|readbackSpans)$': 'none',
+    '(^|\\.)(byKind\\..+|tokenFetches|tokenReads|gridRowsRead|valueRowsRead|storeSaves.*|requestsPerDelivery|requestsPerMinuteAt5sPoll|maxInFlight)$': 'lower',
   };
   const out = { mode: MODE, env, assumptions: { latencyMs: LATENCY, perRowMs: PER_ROW_MS, sleepScale: SLEEP_SCALE }, directions, rows };
   if (process.env.BENCH_OUT) writeFileSync(process.env.BENCH_OUT, `${JSON.stringify(out, null, 2)}\n`);

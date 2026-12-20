@@ -2,7 +2,7 @@
  * Private-data redaction (#44). Pure, dependency-free helpers shared by the
  * logger (every record), diagnostics and the orchestration privacy module.
  *
- * Private: conversation URLs on ChatGPT, Perplexity and Gemini, Google Drive
+ * Private: conversation URLs on ChatGPT, Perplexity, Gemini, Grok, DeepSeek and Claude, Google Drive
  * and Docs/Sheets URLs, Sheets and Drive REST API URLs that name a document,
  * LinkedIn profile links, Drive-like ids next to a folder/file/spreadsheet key,
  * and prompt or configuration values under private-looking keys. Contact data
@@ -19,6 +19,12 @@ export type PrivateKind =
   | 'perplexity-url'
   | 'gemini-conversation'
   | 'gemini-url'
+  | 'grok-conversation'
+  | 'grok-url'
+  | 'deepseek-conversation'
+  | 'deepseek-url'
+  | 'claude-conversation'
+  | 'claude-url'
   | 'drive-folder'
   | 'drive-file'
   | 'google-document'
@@ -30,7 +36,7 @@ export type PrivateKind =
   | 'sheets-api'
   | 'drive-api';
 
-const HOST_RE = String.raw`(?:chatgpt\.com|chat\.openai\.com|perplexity\.ai|gemini\.google\.com|drive\.google\.com|docs\.google\.com|linkedin\.com|sheets\.googleapis\.com|googleapis\.com)`;
+const HOST_RE = String.raw`(?:chatgpt\.com|chat\.openai\.com|perplexity\.ai|gemini\.google\.com|grok\.com|x\.com|deepseek\.com|claude\.ai|drive\.google\.com|docs\.google\.com|linkedin\.com|sheets\.googleapis\.com|googleapis\.com)`;
 /** A private-host URL, with or without scheme/subdomain; the path is optional (a bare origin is not private). */
 const PRIVATE_URL_RE = new RegExp(String.raw`(?:https?:\/\/)?(?:[a-z0-9-]+\.)*${HOST_RE}(?::\d+)?(\/[^\s"'<>\`)\]]*)?`, 'gi');
 /** A Drive-like id after a folder/file/spreadsheet key: `folderId=1AbC…`, `"registerSpreadsheetId": "…"`. */
@@ -54,6 +60,18 @@ export function classifyPrivateUrl(url: string): PrivateKind | undefined {
   }
   if (host.endsWith('perplexity.ai')) return has(/^\/search\/[A-Za-z0-9_-]/) ? 'perplexity-conversation' : 'perplexity-url';
   if (host.endsWith('gemini.google.com')) return has(/\/(?:app|gem)\/[A-Za-z0-9_-]/) ? 'gemini-conversation' : 'gemini-url';
+  // Grok and DeepSeek are research platforms too (src/research/platforms.ts); Claude chats are provider conversations (#44 audit).
+  if (host === 'grok.com' || host.endsWith('.grok.com')) return has(/^\/(?:c|chat|share)\/[A-Za-z0-9_-]/) ? 'grok-conversation' : 'grok-url';
+  // On x.com only the Grok pages are private; the conversation id is a query parameter.
+  if (host === 'x.com' || host === 'www.x.com') {
+    if (!/^\/i\/grok(?:[/?#]|$)/.test(path)) return undefined;
+    return /[?&]conversation=[A-Za-z0-9_-]/.test(path) || has(/^\/i\/grok\/share\//) ? 'grok-conversation' : 'grok-url';
+  }
+  if (host === 'deepseek.com' || host.endsWith('.deepseek.com')) {
+    if (host !== 'chat.deepseek.com') return undefined;
+    return has(/\/(?:chat\/)?s\/[A-Za-z0-9_-]|^\/share\/[A-Za-z0-9_-]/) ? 'deepseek-conversation' : 'deepseek-url';
+  }
+  if (host === 'claude.ai' || host.endsWith('.claude.ai')) return has(/^\/(?:chat|share|project)\/[A-Za-z0-9_-]/) ? 'claude-conversation' : 'claude-url';
   if (host.endsWith('drive.google.com')) return has(/\/folders\//) ? 'drive-folder' : 'drive-file';
   if (host.endsWith('docs.google.com')) {
     if (has(/^\/(?:u\/\d+\/)?document\//)) return 'google-document';

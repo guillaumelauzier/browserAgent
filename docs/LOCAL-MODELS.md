@@ -351,26 +351,34 @@ you share it.
 ### Performance diagnostics (#174)
 
 Every task card has a **Performance** section (click to expand). It shows the
-figures below for the task, a table of its recent model calls (phase, model,
-milliseconds, time to first token, tokens in and out, tokens per second,
-cached tokens) and a **Copy performance report** button.
+figures below for the task, a table of its recent model requests (number,
+phase, model, milliseconds, time to first token, tokens in and out, tokens per
+second, cached tokens, outcome) and a **Copy performance report** button. The
+exact definitions, and how they relate, are in
+[PERFORMANCE.md §10](PERFORMANCE.md#10-task-performance-figures-245).
 
 | Metric | Definition | Source |
 | --- | --- | --- |
-| Total task time | Running time summed over the task's runs (waiting for you is not counted). | Client |
+| Wall-clock time | From the task's creation to its end (to now while it is unfinished), waits for your approval included. | Client |
+| Running time | The task's runs summed, the current run included (waiting for you between runs is not counted). | Client |
 | Time to first token (TTFT) | From sending a request to the first streamed chunk. First call and median of all streamed calls. "not measured" when no answer was streamed. | Client, streamed answers only |
-| Prompt evaluation | Time the server spent reading prompts. | Server (Ollama native, llama.cpp) |
-| Inference (generation) | Time spent generating answers: the server's figure when it reports one, else first token to end of stream measured here (labelled client-measured). | Server, else client |
-| Model time (requests) | Sum of the request times seen by the extension. | Client |
+| Prompt processing | Time the server spent reading prompts, summed over requests. | Server (Ollama native, llama.cpp) |
+| Generation | Time spent generating answers, summed: the server's eval time when it reports one, else first token to end of stream measured here (labelled client-measured). | Server, else client |
+| Model time (sum of requests) | Sum of the request durations seen by the extension. It may exceed wall-clock time when requests overlap; then the concurrency line says by how much. | Client |
+| Model in flight | Time at least one model request was pending (the union of request intervals). | Client |
+| Model concurrency | Peak: most requests pending at once. Mean: model time ÷ time in flight (1.00 when requests never overlap). | Client |
+| Planning / inference model time | Model time of planning requests, and of decision and answer requests. | Client |
+| Other running time | Running time in neither a model request nor a browser action: the agent's own work, page observations before a decision, saves. | Derived |
 | Input / output tokens | The server's counts. Calls whose server reported none are counted as characters ÷ 4 and labelled **estimated** (`~` in the table). | Server, else estimate |
 | Tokens per second | Output tokens ÷ generation seconds. Shown only when a real generation time exists; estimated counts are labelled. | Derived |
 | Model loading | Time the server spent loading the model. | Ollama native only |
-| Browser execution | Time spent in browser actions and direct reads, with the action count. | Client |
-| Model calls | Requests sent to the model by the task. | Client |
+| Browser execution | Time spent in browser actions and direct reads, summed, with the action count. An approval asked during an action is inside it. | Client |
+| Model requests | Requests sent to the model by the task, each with one record: completed, failed, aborted (paused, stopped, or lost with the background worker) and in flight. | Client |
 | Context compression | Characters kept ÷ characters before compression (#144 `compress.ts`), summed over the page answers and extracted texts that were compressed. "none" when nothing was compressed. | Client |
 | Cache hit rate | Cached prompt tokens ÷ prompt tokens, over calls whose server reports a cache figure. "not reported by this server" otherwise. | Server (llama.cpp `cache_n`, OpenAI `cached_tokens`) |
 | Selected model and routing rationale | The model that served the task and why: `deterministic read: no model`, `page question: one model call without tools (configured model)` or `configured model (single model; no router)`. A future router fills its own rationale. | Client |
-| Timeouts and retries | Request limits that fired (including ones resent inside the provider), and retries: correction rounds, reasoning-budget retries and requests the provider resent. | Client |
+| Timeouts and retries | Request limits that fired (including ones resent inside the provider), and retries: retry requests with their own record (correction rounds, reasoning-budget retries) plus requests the provider resent inside one request (no record of their own; their time is in that request's). | Client |
+| Consistency | `consistent`, or a warning naming the broken invariants (`checkPerfConsistency`): counts that differ from the records, or times that do not add up. | Derived |
 
 **What each server reports.** The extension parses whichever of these the
 answer carries (`src/agent/providers/callMetrics.ts`, one pure function per
@@ -404,12 +412,33 @@ the extension uses the same origin's `/api/chat`.
   only it takes `options.num_ctx`, `keep_alive` and `think` per request; the
   OpenAI-compatible `/v1` has none of them (research note §2.2,
   `docs/PERFORMANCE-RESEARCH.md`, PR #206).
-- **Fallback.** If `/api/chat` answers 404 (not "model not found") or 405, or
-  the answer is not an Ollama one, the extension uses `/v1` for the rest of
-  the browser session. Each call's diagnostics record the transport
-  (`ollama_native` or `openai_compatible`) and the fallback reason
-  (`http_404`, `http_405`, `not_native`). A missing model is reported with
-  `ollama pull`, never a fallback.
+- **Fallback.** Only a server that does not speak `/api/chat` makes the
+  extension use `/v1` for the rest of the browser session: a 404 (not "model
+  not found"), 405 or 501; an error naming an unknown endpoint or route; an
+  HTML page; a content type that is neither NDJSON nor JSON (plain text, an
+  event stream); or JSON that is not an Ollama answer. Each call's diagnostics
+  record the transport (`ollama_native` or `openai_compatible`) and the
+  fallback reason (`http_404`, `http_405`, `not_native`). A missing model is
+  reported with `ollama pull`, never a fallback.
+- **A cut answer is not a fallback.** When `/api/chat` answered but the answer
+  was cut (a stream that ends before its first or final line, a JSON body cut
+  in the middle or empty, an answer without `done`, or an Ollama error in the
+  answer), the call fails as a provider error with the same retry policy as
+  `/v1`: a broken stream is retried on `/api/chat` up to the retry limit and
+  recorded in the call's attempts; invalid JSON is reported (retryable, not
+  resent by the client). It is never resent to `/v1` and native is never
+  turned off by one cut answer, so `num_ctx` and `keep_alive` are not dropped.
+- **Pause, time limits and errors.** A Pause is seen from the first step of a
+  request (also while the profile is read): nothing is sent, and the request
+  ends with the same "cancelled" error as `/v1`, never a resend. A time limit
+  is never resent, because a local server keeps generating. A refused
+  connection is retried, then reported as offline. A 403 gives the
+  `OLLAMA_ORIGINS` advice. A 5xx (408, 409, 425, 429, 500, 502, 503, 504) is
+  retried up to the retry limit, as on `/v1`; in the rare case that a local
+  server fails after it has generated, a retry generates again (unchanged
+  policy, the same as `/v1`). A prompt that does not fit the context window is
+  classed `provider_context_overflow` in the failure taxonomy (escalated, not
+  retried).
 - **Reasoning.** Off sends `think: false` (no `/no_think` in the prompt). On,
   when the profile asks for it (Advanced, or a Balanced decision after two
   failed or idle decisions), sends `think: true` for Qwen3; other models keep
@@ -434,6 +463,9 @@ the extension uses the same origin's `/api/chat`.
   memory, and a different `num_ctx` makes Ollama reload the model, so the
   value is fixed per profile. This also means `OLLAMA_CONTEXT_LENGTH` no
   longer decides the context for the extension's requests: the profile does.
+  "Test connection" advises accordingly: on the native transport a small
+  loaded context points to **Settings → Performance → Context window**; after
+  a fallback to `/v1` it keeps the `OLLAMA_CONTEXT_LENGTH` advice.
 - **Keep model loaded (`keep_alive`).** The profile's value (Fast 30, Balanced
   10, Advanced 5 minutes) goes with every native request; 0 unloads the model
   after each answer.
@@ -448,7 +480,8 @@ the extension uses the same origin's `/api/chat`.
   starts while the model is cold is not warmed separately: its first call
   loads the model, as before.
 - **Not live-certified.** All of this is tested against mock servers on a
-  Linux container (unit tests, `tests/e2e/local-model.spec.ts`, and
+  Linux container (unit tests, including
+  `tests/unit/ollama-native-robustness.test.ts`, `tests/e2e/local-model.spec.ts`, and
   `bench:inference` rows with modelled latency). It has not been run against a
   real Ollama or on Apple Silicon. The owner-run live mode
   (`BENCH_LIVE=1 BENCH_BASE_URL=http://127.0.0.1:11434 BENCH_MODELS=qwen3:0.6b npm run bench:inference`)

@@ -299,6 +299,27 @@ describe('project-scoped verification: simultaneous requests across three projec
     expect(w.sheets.a.calls).toEqual([]);
   });
 
+  it('accountOk() reports the account binding without any read, and deliveryPolicy() returns a copy', async () => {
+    const w = await world({ profiles: { a: { deliveryPolicy: { minChars: 50_000 } } } });
+    const [va, vb, vc] = await Promise.all(TAGS.map((t) => w.hub.verifier(`prj-${t}`)));
+    expect(await va!.accountOk()).toEqual({ ok: true });
+    w.account.a = 'synthetic-account-b';
+    w.account.b = undefined;
+    const [ra, rb] = [await va!.accountOk(), await vb!.accountOk()];
+    for (const r of [ra, rb]) {
+      expect(r).toEqual({ ok: false, code: 'account_mismatch', message: expect.any(String) });
+      expect(JSON.stringify(r)).not.toMatch(/synthetic-account/);
+    }
+    expect(await vc!.accountOk()).toEqual({ ok: true });
+    expect([...w.ports.a.calls, ...w.ports.b.calls, ...w.sheets.a.calls, ...w.sheets.b.calls]).toEqual([]);
+
+    const policy = va!.deliveryPolicy();
+    expect(policy.minChars).toBe(50_000);
+    policy.minChars = 1;
+    expect(va!.deliveryPolicy().minChars).toBe(50_000);
+    expect(vb!.deliveryPolicy().minChars).toBe(w.profiles.b.deliveryPolicy.minChars);
+  });
+
   it('never rechecks or admits a receipt of another project', async () => {
     const w = await world();
     const a1 = deliver(w, 'a', 1);
