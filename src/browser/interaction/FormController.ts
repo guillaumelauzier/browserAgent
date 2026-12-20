@@ -8,7 +8,7 @@ import type { ClickController } from './ClickController';
 export class FormController {
   constructor(private readonly clicker: ClickController) {}
 
-  select(el: Element, value: string): { value: string; label: string } {
+  select(el: Element, value: string): { value: string; label: string; changed: boolean } {
     if (el.tagName.toLowerCase() !== 'select') {
       throw new AgentError(
         'TARGET_NOT_INTERACTABLE',
@@ -27,6 +27,8 @@ export class FormController {
       throw new AgentError('TARGET_NOT_FOUND', `No option "${value}" in select. Options: ${options.slice(0, 20).map((o) => collapse(o.text)).join(', ')}`, false);
     }
     if (opt.disabled) throw new AgentError('TARGET_NOT_INTERACTABLE', `Option "${collapse(opt.text)}" is disabled.`);
+    // Idempotent (Live Test 08): an option already selected is left as it is; no input or change event is fired.
+    if (opt.selected && sel.value === opt.value) return { value: sel.value, label: collapse(opt.text), changed: false };
     sel.focus({ preventScroll: true });
     const proto = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
     if (proto) proto.call(sel, opt.value);
@@ -34,7 +36,7 @@ export class FormController {
     opt.selected = true;
     sel.dispatchEvent(new Event('input', { bubbles: true }));
     sel.dispatchEvent(new Event('change', { bubbles: true }));
-    return { value: sel.value, label: collapse(sel.selectedOptions[0]?.text ?? '') };
+    return { value: sel.value, label: collapse(sel.selectedOptions[0]?.text ?? ''), changed: true };
   }
 
   /** Sets a checkbox/radio/switch to the desired state by clicking it if needed. */

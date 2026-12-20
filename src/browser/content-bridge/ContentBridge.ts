@@ -78,6 +78,14 @@ export function isChannelClosedError(err: unknown): boolean {
 export class ContentBridge implements ContentPort, FramePort {
   constructor(private readonly api: ChromeForBridge = chromeBridgeApi) {}
 
+  /**
+   * The build the content script file on disk reports, learned from this worker's own injection when it differs
+   * from the worker's (the extension was rebuilt without being reloaded). A frame running it already has the
+   * newest script there is: re-injecting it again would only replace the page's element registry on every
+   * request, so a ref from the snapshot would be unknown by the time it is clicked (Live Test 05 regression).
+   */
+  private diskBuild?: { build: string | undefined };
+
   async injectAllFrames(tabId: number): Promise<number[]> {
     if (!this.api.probeAllFrames) return [];
     const frames = (await this.api.probeAllFrames(tabId)).filter((f) => f.frameId !== 0);
@@ -109,7 +117,7 @@ export class ContentBridge implements ContentPort, FramePort {
     const { frameId } = frame;
     let probe = await this.probe(tabId, frameId);
     if (probe.state === 'timeout') probe = await this.probe(tabId, frameId, TIMEOUTS.contentPing * 3);
-    if (probe.state === 'ok' && probe.build === BUILD_INFO.commit) return;
+    if (probe.state === 'ok' && (probe.build === BUILD_INFO.commit || (this.diskBuild && probe.build === this.diskBuild.build))) return;
     if (probe.state === 'ok') log.info('content script from another build; re-injecting', { frameId, build: probe.build ?? 'none', expected: BUILD_INFO.commit });
     const url = frameId === 0 ? await this.api.getTabUrl(tabId).catch(() => undefined) : frame.urlHint;
     if (url !== undefined && isRestrictedUrl(url)) {
@@ -126,7 +134,10 @@ export class ContentBridge implements ContentPort, FramePort {
     }
     // The file on disk is what this worker will inject from now on; a different build here means the
     // extension was rebuilt without being reloaded. Work with it, but say so in the log.
-    if (after.build !== BUILD_INFO.commit) log.warn('injected content script reports another build: reload the extension', { frameId, build: after.build ?? 'none', expected: BUILD_INFO.commit });
+    if (after.build !== BUILD_INFO.commit) {
+      log.warn('injected content script reports another build: reload the extension', { frameId, build: after.build ?? 'none', expected: BUILD_INFO.commit });
+      this.diskBuild = { build: after.build };
+    } else this.diskBuild = undefined;
   }
 
   /**

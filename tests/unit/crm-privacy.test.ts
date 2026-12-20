@@ -84,9 +84,11 @@ describe('LinkedIn manual-only guard (#75)', () => {
     // A navigate/openTab action built with a URL value, or a direct tab/window opening call.
     const NAVIGATES = /type:\s*'(?:navigate|openTab)',\s*url[,: }]|\btabs\s*\.\s*(?:create|update|duplicate)\s*\(|\bwindow\.open\s*\(|\blocation\s*\.\s*(?:assign|replace)\s*\(|\blocation(?:\.href)?\s*=(?!=)/;
     const REVIEWED: Record<string, string> = {
+      'src/agent/orchestrator/ExecutionOrchestrator.ts': 'direct navigation to the address an approved plan step names (Live Test 04); dispatched through executeAction, where BrowserController refuses manual-only URLs',
       'src/jobs/TableJobRunner.ts': 'Data-tab table jobs: LinkedIn rows are never navigated (guard asserted below and in tests/integration/table-jobs.test.ts)',
       'src/browser/navigation/NavigationController.ts': 'browser layer executing an action BrowserController already refused for manual-only URLs (asserted below)',
       'src/browser/tabs/TabManager.ts': 'browser layer executing an action BrowserController already refused for manual-only URLs (asserted below)',
+      'src/agent/nativeRoute.ts': 'PERF-13 native navigate route: pre-checked with the manual-only policy, then dispatched through BrowserController, which refuses manual-only URLs before any tab call (tests/integration/native-route.test.ts)',
       'src/agent/tools/browserTools.ts': 'agent navigate/open_tab tool call: refused for manual-only URLs by BrowserController before any tab call (tests/integration/linkedin-manual-navigation.test.ts)',
       'src/research/SourceVerifier.ts': 'research source check: never opens a manual-only citation and refuses a redirect there (asserted below)',
       'src/ui/pages/ControlPage.tsx': 'the user types the URL and clicks Go / Open; a manual-only URL is still refused by BrowserController',

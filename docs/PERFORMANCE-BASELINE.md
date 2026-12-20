@@ -4,6 +4,8 @@
 
 Status: baseline recorded on `main` @ `ec19776` (`ec197768972563a6044dde604bb94b1f3a28b7e9`) on 2026-12-19. It is the "before" column for every PERF item in the [backlog](PERFORMANCE-BACKLOG.md). The design is in the [architecture spec](PERFORMANCE-ARCHITECTURE.md).
 
+The before-and-after comparison against `main` is in the [before-and-after report](PERFORMANCE-REPORT.md) (#174 deliverable 6; same synthetic method, not live).
+
 ## How to reproduce
 
 ```sh
@@ -170,6 +172,8 @@ Modelled browser time (ms): reads 0–80; simple interaction 330; complex workfl
 | `auto` (default) | 8 of 11 (all decisions and the condition) | 2 400 | 156.1 | 43.8 |
 | `default` | 11 of 11 | 3 400 | 193.1 | 54.9 |
 | `off` | 0 of 11 | 0 | 67.3 | 17.1 |
+
+This is the baseline (before PERF-03). Since PERF-03, `auto` follows the performance profile: Fast and Balanced 0 of 11 (0 tokens), Advanced 10 of 11 (3 050 tokens); see [PERF-03](PERFORMANCE-BACKLOG.md#perf-03--reasoning-control).
 
 ### Context window (page answer on a 40 000-character page, measured)
 

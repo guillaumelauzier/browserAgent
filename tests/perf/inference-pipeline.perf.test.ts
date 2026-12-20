@@ -122,7 +122,8 @@ const never = (): Wire => {
   throw new Error('the model must not be called');
 };
 
-const step = (user: string) => /CURRENT STEP \([^)]*\): \[([^\]]*)\]/.exec(user)?.[1] ?? '';
+// The last CURRENT STEP: a PERF-08 follow-up continues a conversation whose first message named an earlier step.
+const step = (user: string) => [...user.matchAll(/CURRENT STEP \([^)]*\): \[([^\]]*)\]/g)].at(-1)?.[1] ?? '';
 const onPage = (user: string, path: string) => user.includes(`URL: ${ORIGIN}${path}\n`);
 
 function formModel(c: CallView): Wire {
@@ -265,11 +266,11 @@ describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
     const r = await runTask({ instruction: 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.', site: formSite(), decide: formModel });
     const ws = withinStep(r.calls);
     const summaryCalls = r.calls.filter((c) => c.purpose === 'summary').length;
-    const row = report('simple interaction (form)', r, { approvalsAsked: r.approvalsAsked, meanDecisionPromptTokens: meanDecisionPrompt(r.calls), withinStepDecisions: ws, summaryCalls, summarySource: r.task.summarySource ?? 'model' });
+    const row = report('simple interaction (form)', r, { callsBeforeFirstAction: callsBeforeFirstAction(r.calls), approvalsAsked: r.approvalsAsked, meanDecisionPromptTokens: meanDecisionPrompt(r.calls), withinStepDecisions: ws, summaryCalls, summarySource: r.task.summarySource ?? 'model' });
     expect(r.task.status).toBe('completed');
     expect(r.actions.filter((a) => a.ok && a.type !== 'snapshot').map((a) => a.type)).toEqual(['type', 'type', 'click']);
-    // interpret + plan + 3 acting decisions + step_done; every step is verified, so the summary comes from the log (PERF-24).
-    expect(r.calls.map((c) => c.purpose)).toEqual(['interpret', 'plan', 'decide', 'decide', 'decide', 'decide']);
+    // PERF-10: one interpret-and-plan call (baseline: interpret + plan) + 3 acting decisions + step_done; every step is verified, so the summary comes from the log (PERF-24).
+    expect(r.calls.map((c) => c.purpose)).toEqual(['interpret_plan', 'decide', 'decide', 'decide', 'decide']);
     expect(summaryCalls).toBe(0);
     expect(r.task.summarySource).toBe('log');
     expect(r.task.summary).toMatch(/Click button "Submit" \(verified\)/);
@@ -279,7 +280,8 @@ describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
     // PERF-06: consecutive decisions of the step share a byte-identical system prompt, tool block and header.
     expect(ws.pairs).toBe(3);
     expect(ws.identicalHeaders).toBe(ws.pairs);
-    expect(ws.reuseShare).toBeGreaterThanOrEqual(0.85);
+    // Live Test 04 adds the owner's instruction, authorization, plan markers and verified results. Those verified lines change between decisions, so the within-step share is 0.844 on this tree (main measured 0.853).
+    expect(ws.reuseShare).toBeGreaterThanOrEqual(0.84);
     // Prompt tokens a warm prefix cache must still evaluate per task (baseline 6 182).
     expect(Math.round(row.promptTokens * (1 - row.prefixReuseShare))).toBeLessThanOrEqual(5_000);
   });
@@ -287,15 +289,19 @@ describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
   it('complex workflow: search, open a result, read and remember a price, condition', async () => {
     const r = await runTask({ instruction: 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.', site: shopSite(), decide: shopModel });
     const ws = withinStep(r.calls);
-    const row = report('complex workflow (shop)', r, { meanDecisionPromptTokens: meanDecisionPrompt(r.calls), withinStepDecisions: ws });
+    const row = report('complex workflow (shop)', r, { callsBeforeFirstAction: callsBeforeFirstAction(r.calls), meanDecisionPromptTokens: meanDecisionPrompt(r.calls), withinStepDecisions: ws });
     expect(r.task.status).toBe('completed');
     // PERF-05 (baseline 3 646 tokens per decision) and PERF-06 (header kept between decisions of a step).
-    expect(meanDecisionPrompt(r.calls)).toBeLessThanOrEqual(2_200);
+    // Main measured 2 132 with a 2 200 ceiling. Live Test 04 context puts this workflow at 2 298; the ceiling keeps the previous slack.
+    expect(meanDecisionPrompt(r.calls)).toBeLessThanOrEqual(2_370);
     expect(ws.identicalHeaders).toBe(ws.pairs);
     expect(ws.pairs).toBeGreaterThan(0);
     expect(row.modelCalls).toBe(r.calls.length);
-    expect(r.calls.filter((c) => c.purpose === 'interpret')).toHaveLength(1);
-    expect(r.calls.filter((c) => c.purpose === 'plan')).toHaveLength(1);
+    // PERF-03: Balanced (the default profile) reasons only on escalation; none here (baseline 2 400 reasoning tokens).
+    expect(row.reasoningTokens).toBeLessThanOrEqual(600);
+    // PERF-10: one interpret-and-plan call (baseline: one interpret and one plan call).
+    expect(r.calls.filter((c) => c.purpose === 'interpret_plan')).toHaveLength(1);
+    expect(r.calls.filter((c) => c.purpose === 'interpret' || c.purpose === 'plan')).toHaveLength(0);
     expect(r.calls.filter((c) => c.purpose === 'condition')).toHaveLength(1);
     // A remembered price and a condition need wording: the model still writes the summary (PERF-24 keeps this path).
     expect(r.calls.filter((c) => c.purpose === 'summary')).toHaveLength(1);
@@ -304,22 +310,70 @@ describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
     extra.complexDecisionCalls = r.calls.filter((c) => c.purpose === 'decide').length;
   });
 
-  it('reasoning on vs off: the same workflow with reasoning auto, default (always on) and off', async () => {
+  it('reasoning on vs off: the same workflow with reasoning auto per profile (PERF-03), default (always on) and off', async () => {
+    const SHOP = 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.';
     const out: Record<string, unknown> = {};
-    for (const reasoning of ['auto', 'default', 'off'] as const) {
-      const r = await runTask({ instruction: 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.', site: shopSite(), decide: shopModel, reasoning });
+    const variants = [
+      { name: 'auto, fast', reasoning: 'auto', profile: 'fast' },
+      { name: 'auto, balanced', reasoning: 'auto', profile: 'balanced' },
+      { name: 'auto, advanced', reasoning: 'auto', profile: 'advanced' },
+      { name: 'default', reasoning: 'default', profile: 'balanced' },
+      { name: 'off', reasoning: 'off', profile: 'balanced' },
+    ] as const;
+    for (const v of variants) {
+      const r = await runTask({ instruction: SHOP, site: shopSite(), decide: shopModel, reasoning: v.reasoning, settings: (s) => (s.performance = { profile: v.profile }) });
+      expect(r.task.status).toBe('completed');
       const s = summarizeCalls(r.calls);
-      out[reasoning] = { modelCalls: s.modelCalls, reasoningCalls: s.reasoningCalls, reasoningTokens: s.reasoningTokens, 'qwen3:8b warm': modelTime(r.calls, 'qwen3:8b'), 'qwen3:1.7b warm': modelTime(r.calls, 'qwen3:1.7b') };
-      if (reasoning === 'off') expect(s.reasoningCalls).toBe(0);
-      if (reasoning === 'default') expect(s.reasoningCalls).toBe(s.modelCalls);
-      if (reasoning === 'auto') {
-        // auto: planning and answers without reasoning, decisions with it (requestPolicy.reasoningFor).
-        expect(r.calls.filter((c) => c.purpose === 'interpret' || c.purpose === 'plan').every((c) => !c.reasoning)).toBe(true);
-        expect(r.calls.filter((c) => c.purpose === 'decide').every((c) => c.reasoning)).toBe(true);
+      out[v.name] = { modelCalls: s.modelCalls, reasoningCalls: s.reasoningCalls, reasoningTokens: s.reasoningTokens, 'qwen3:8b warm': modelTime(r.calls, 'qwen3:8b'), 'qwen3:1.7b warm': modelTime(r.calls, 'qwen3:1.7b') };
+      const on = (p: string[]) => r.calls.filter((c) => p.includes(c.purpose));
+      // The prompt carries no /no_think for a call that reasons, and the diagnostics record what was sent (PERF-01 gap, PERF-03).
+      const recorded = (r.task.metrics?.recent ?? []).map((c) => c.reasoning === 'on');
+      expect(recorded).toEqual(r.calls.slice(-recorded.length).map((c) => c.reasoning));
+      if (v.name === 'off') expect(s.reasoningCalls).toBe(0);
+      if (v.name === 'default') expect(s.reasoningCalls).toBe(s.modelCalls);
+      if (v.name === 'auto, fast') expect(s.reasoningCalls).toBe(0);
+      if (v.name === 'auto, balanced') {
+        // Metric (baseline 2 400 reasoning tokens with today's auto): no step failed or idled, so no decision escalated.
+        expect(s.reasoningTokens).toBeLessThanOrEqual(600);
+        expect(s.reasoningCalls).toBe(0);
+      }
+      if (v.name === 'auto, advanced') {
+        // Advanced: interpret, plan and decisions reason (budgeted); answers and summaries do not.
+        expect(on(['interpret', 'plan', 'interpret_plan', 'decide', 'condition']).every((c) => c.reasoning)).toBe(true);
+        expect(on(['summary', 'answer']).every((c) => !c.reasoning)).toBe(true);
+        expect(s.reasoningCalls).toBe(s.modelCalls - on(['summary', 'answer']).length);
+        expect((r.task.metrics?.recent ?? []).filter((c) => c.reasoning === 'on').every((c) => c.reasoningBudgetChars === 6_000)).toBe(true);
       }
     }
     extra.reasoning = out;
     console.log(`BENCH ${JSON.stringify({ scenario: 'reasoning on vs off', label: LABEL, ...out })}`);
+  });
+
+  it('reasoning escalation (PERF-03): Balanced decisions reason only after 2 idle decisions in a step, stay on for that step, and reset per step', async () => {
+    // s2: two clicks on refs that are not on the page (refused before dispatch: no browser action), then the right click.
+    // The refs differ, so Live Test 04's stop on a repeated identical refusal does not end the step before the third decision.
+    // Decisions 1–2 of s2 run without reasoning; 3 and later reason (budgeted); s3 starts again without.
+    const stalling = (c: CallView): Wire => {
+      if (c.purpose === 'decide' && step(c.user) === 's2' && !onPage(c.user, '/item/a') && stalls < 2) {
+        stalls++;
+        return { name: 'click', args: { ref: stalls === 1 ? 'e99' : 'e98' } };
+      }
+      return shopModel(c);
+    };
+    let stalls = 0;
+    const r = await runTask({ instruction: 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.', site: shopSite(), decide: stalling });
+    expect(r.task.status).toBe('completed');
+    const recent = r.task.metrics?.recent ?? [];
+    const escalated = recent.filter((c) => c.reasoningEscalated);
+    const row = { scenario: 'reasoning escalation (balanced)', label: LABEL, modelCalls: r.calls.length, reasoningCalls: r.calls.filter((c) => c.reasoning).length, escalated: escalated.length };
+    console.log(`BENCH ${JSON.stringify(row)}`);
+    extra.reasoningEscalation = row;
+    expect(recent.filter((c) => /step s2/.test(c.purpose)).map((c) => c.reasoning)).toEqual(['off', 'off', 'on', 'on']);
+    expect(escalated).toHaveLength(2);
+    expect(escalated.every((c) => c.reasoning === 'on' && c.reasoningBudgetChars === 4_000 && /step s2/.test(c.purpose))).toBe(true);
+    // Every reasoning call is an escalated s2 decision: s3 starts again with reasoning off.
+    expect(r.calls.filter((c) => c.reasoning).length).toBe(escalated.length);
+    expect(recent.filter((c) => /step s3/.test(c.purpose)).every((c) => c.reasoning === 'off')).toBe(true);
   });
 
   it('table job: one template (interpret + plan once), three rows through startPrepared', async () => {
@@ -345,6 +399,83 @@ describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
     expect(meanDecisionPrompt(e.model.calls)).toBeLessThanOrEqual(2_100);
     expect(tpl.modelCalls).toBe(2);
     expect(identical).toBe(true);
+    // PERF-03: Balanced (default) sends every call of the job, template included, without reasoning (baseline 14 of 14).
+    expect(summarizeCalls(e.model.calls).reasoningCalls).toBe(0);
+  });
+});
+
+/* ------------------------------------------------------------------ */
+/* PERF-08: snapshot delta on a large page                             */
+/* ------------------------------------------------------------------ */
+
+/** A contact form under 80 synthetic footer links (a realistic page size), then a thank-you page. */
+function largeFormSite() {
+  const links = Array.from({ length: 80 }, (_, i) => element({ ref: `e${i + 10}`, role: 'link', tag: 'a', name: `Synthetic footer link ${i + 1}`, href: `${ORIGIN}/l/${i + 1}` }));
+  const form = page('/contact', 'Synthetic Contact Form', {
+    elements: [
+      element({ ref: 'e1', role: 'textbox', tag: 'input', type: 'text', name: 'Name', editable: true }),
+      element({ ref: 'e2', role: 'textbox', tag: 'input', type: 'email', name: 'Email', editable: true }),
+      element({ ref: 'e3', role: 'button', tag: 'button', type: 'submit', name: 'Submit' }),
+      ...links,
+    ],
+  });
+  const thanks = page('/thanks', 'Synthetic Thanks', { text: 'Thank you. Your synthetic message was received.' });
+  return syntheticSite({ [form.url]: form, [thanks.url]: thanks }, form.url, { onSubmit: { [form.url]: thanks.url } });
+}
+
+/** Two steps on one page (same tools), so the second step starts on an unchanged page. Reads the whole conversation, as a model does. */
+function largeFormModel(c: CallView): Wire {
+  if (c.purpose === 'interpret') return { name: 'submit_task', args: { goal: 'Fill in the synthetic contact form and submit it', inputs: { name: 'Synthetic Person', email: 'synthetic.person@example.test' }, constraints: [], success_criteria: ['The thank-you page is shown'] } };
+  if (c.purpose === 'plan')
+    return { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Type the name into Name' }, { id: 's2', kind: 'subgoal', description: 'Type the email into Email, then click Submit', idempotent: false }] } };
+  if (c.purpose === 'summary' || c.purpose === 'answer') return 'Filled in the synthetic form and submitted it.';
+  const named = (label: string) => new RegExp(`"${label}"[^\\n]*value=`).test(c.user);
+  if (onPage(c.user.slice(c.user.lastIndexOf('URL: ')), '/thanks')) return { name: 'step_done', args: { evidence: 'The thank-you page is shown.' } };
+  if (step(c.user) === 's1') return named('Name') ? { name: 'step_done', args: { evidence: 'Name is filled in.' } } : { name: 'type_text', args: { ref: 'e1', text: 'Synthetic Person' } };
+  return named('Email') ? { name: 'click', args: { ref: 'e3' } } : { name: 'type_text', args: { ref: 'e2', text: 'synthetic.person@example.test' } };
+}
+
+describe.skipIf(!!LIVE)(`snapshot delta, PERF-08 (${LABEL})`, () => {
+  it('large form page, 8,192-token context: unchanged page and deltas instead of resending the listing', async () => {
+    const instruction = 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.';
+    const off = await runTask({ instruction, site: largeFormSite(), decide: largeFormModel, runtimeContext: 8_192, snapshotDelta: false });
+    const on = await runTask({ instruction, site: largeFormSite(), decide: largeFormModel, runtimeContext: 8_192 });
+    const uncached = (r: ReturnType<typeof summarizeCalls>) => Math.round(r.promptTokens * (1 - r.prefixReuseShare));
+    const decisionMessages = (r: typeof on) => r.calls.filter((c) => c.purpose === 'decide').map((c) => (c.canonical.match(/<\|user\|>/g) ?? []).length);
+    const warmOff = uncached(summarizeCalls(off.calls));
+    const warmOn = uncached(summarizeCalls(on.calls));
+    const rowOff = report('large form page, 8,192 context (PERF-08 off: stateless)', off, { warmUncachedTokens: warmOff });
+    const rowOn = report('large form page, 8,192 context (PERF-08 snapshot delta)', on, { warmUncachedTokens: warmOn, userMessagesPerDecision: decisionMessages(on) });
+    for (const r of [off, on]) {
+      expect(r.task.status).toBe('completed');
+      expect(r.actions.filter((a) => a.ok && a.type !== 'snapshot').map((a) => a.type)).toEqual(['type', 'type', 'click']);
+    }
+    // Same decisions either way; only what is sent changes.
+    expect(on.calls.map((c) => c.answer)).toEqual(off.calls.map((c) => c.answer));
+    // Stateless: the second step starts on the unchanged page and resends it (1). PERF-08: never.
+    expect(rowOff.redundant.unchangedPageResends).toBe(1);
+    expect(rowOn.redundant.unchangedPageResends).toBe(0);
+    // Follow-ups on the form document (1, 2, 3, 4 user messages), the full view again on the thank-you page.
+    expect(decisionMessages(on)).toEqual([1, 2, 3, 4, 1]);
+    // Page tokens newly sent per task: measured 7 147 stateless, 1 994 with deltas.
+    expect(rowOff.pageTokensSent).toBeGreaterThanOrEqual(6_000);
+    expect(rowOn.pageTokensSent).toBeLessThanOrEqual(2_200);
+    // Tokens a warm prefix cache must still evaluate: measured 11 742 stateless, 6 654 with deltas.
+    expect(warmOn).toBeLessThanOrEqual(7_200);
+    expect(warmOn).toBeLessThan(warmOff * 0.65);
+    // The conversation fits the context it was sized for (answer room and a 10 % margin).
+    expect(rowOn.maxPromptTokens).toBeLessThanOrEqual(8_192 - 1_024 - 820);
+    extra.snapshotDelta = { stateless: { pageTokensSent: rowOff.pageTokensSent, warmUncachedTokens: warmOff, resends: rowOff.redundant.unchangedPageResends }, delta: { pageTokensSent: rowOn.pageTokensSent, warmUncachedTokens: warmOn, resends: rowOn.redundant.unchangedPageResends } };
+  });
+
+  it('small pages and a 4,096-token context: stateless, exactly as before (no follow-up pays off or fits)', async () => {
+    const instruction = 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.';
+    const small = await runTask({ instruction, site: formSite(), decide: formModel });
+    const smallOff = await runTask({ instruction, site: formSite(), decide: formModel, snapshotDelta: false });
+    expect(small.calls.map((c) => c.canonical)).toEqual(smallOff.calls.map((c) => c.canonical));
+    const large = await runTask({ instruction, site: largeFormSite(), decide: largeFormModel });
+    const largeOff = await runTask({ instruction, site: largeFormSite(), decide: largeFormModel, snapshotDelta: false });
+    expect(large.calls.map((c) => c.canonical)).toEqual(largeOff.calls.map((c) => c.canonical));
   });
 });
 
@@ -383,13 +514,30 @@ describe.skipIf(!!LIVE)(`context window and memory pressure (${LABEL})`, () => {
       gc?.();
       const answer = await runTask({ instruction: 'Summarize this page.', site: docsSite(text, els), decide: (c) => (c.purpose === 'answer' ? 'Synthetic summary.' : never()), runtimeContext: 8_192 });
       gc?.();
-      const actor = await runTask({ instruction: 'Click the link named Synthetic link 3 on this page.', site: docsSite(text, els), decide: clickModel, runtimeContext: 8_192 });
+      // The model actor path is measured here (prompt size against page size), so native routes (PERF-13) are off;
+      // the native-route scenarios below measure the same instruction without the model.
+      const actor = await runTask({ instruction: 'Click the link named Synthetic link 3 on this page.', site: docsSite(text, els), decide: clickModel, runtimeContext: 8_192, nativeRoutes: false });
       expect(answer.task.status).toBe('completed');
       expect(actor.task.status).toBe('completed');
       out[label] = { answerPromptTokens: answer.calls[0]!.promptTokens, answerHeapDeltaMB: Math.round(answer.heapDeltaMB * 10) / 10, actorMaxPromptTokens: Math.max(...actor.calls.map((c) => c.promptTokens)), actorHeapDeltaMB: Math.round(actor.heapDeltaMB * 10) / 10, snapshotChars: Math.max(0, ...actor.ops.filter((o) => o.type === 'content:snapshot').map((o) => o.resultChars)) };
       // Prompt size is bounded by the element and text caps, not by the page.
       expect(Math.max(...actor.calls.map((c) => c.promptTokens))).toBeLessThanOrEqual(8_192);
-      if (label.startsWith('large')) report('memory pressure: actor on a 5,000-element page', actor);
+      if (label.startsWith('large')) {
+        // PERF-07: the element list is ranked by relevance to the step and capped at 100 (Balanced), so the
+        // decision prompt on a 5,000-element page fits Ollama's default 4,096-token context once the tool schemas
+        // are pruned per step (PERF-05, #186: measured 3,915 with it merged locally). Without pruning: 5,405.
+        const decides = actor.calls.filter((c) => c.purpose === 'decide');
+        const big = decides.reduce((a, c) => (c.promptTokens > a.promptTokens ? c : a));
+        // Live Test 04 adds the owner's instruction, authorization, plan markers and verified results to every decision.
+        // Main measured 2 936 here; this tree measured 3 047. The full prompt stayed under the 4 096 context.
+        expect(big.promptTokens - big.toolsTokens).toBeLessThanOrEqual(3_120); // page + task text, whatever the tools (baseline 3 963)
+        expect(big.promptTokens).toBeLessThanOrEqual(big.toolsTokens <= 1_100 ? 4_096 : 5_500); // baseline 6 434
+        for (const c of decides) {
+          expect(c.canonical).toContain('[e3] link "Synthetic link 3"'); // the target stays listed
+          expect(c.canonical.match(/^\[e\d+\] /gm)?.length ?? 0).toBe(100); // the cap, not the 150 of before
+        }
+        report('memory pressure: actor on a 5,000-element page', actor);
+      }
     }
     extra.memoryPressure = out;
     rows.push({ scenario: 'memory pressure (answer and actor, small vs large page)', label: LABEL, ...out });
@@ -686,6 +834,114 @@ describe.skipIf(!!LIVE)(`CRM preview and sync (${LABEL})`, () => {
 });
 
 /* ------------------------------------------------------------------ */
+/* PERF-13: native routes for single-action forms                      */
+/* ------------------------------------------------------------------ */
+
+/** The single-action forms of spec §4 on the synthetic form page, with the model's action for the same task. */
+const NATIVE_FORMS: { form: string; instruction: string; act?: Wire }[] = [
+  { form: 'click_named', instruction: 'Click the Privacy link', act: { name: 'click', args: { ref: 'e4' } } },
+  { form: 'type_named', instruction: 'Type "Synthetic Person" into the Name field', act: { name: 'type_text', args: { ref: 'e1', text: 'Synthetic Person' } } },
+  { form: 'navigate', instruction: `Open ${ORIGIN}/thanks`, act: { name: 'navigate', args: { url: `${ORIGIN}/thanks` } } },
+  { form: 'scroll', instruction: 'Scroll down', act: { name: 'scroll', args: { direction: 'down' } } },
+  { form: 'find_text', instruction: 'Find "Synthetic text" on this page' },
+];
+
+/** The model path of a single-action task: interpret, plan, the action, step_done; the summary or answer when asked. */
+const singleActionModel = (act?: Wire) => (c: CallView): Wire => {
+  if (c.purpose === 'interpret') return { name: 'submit_task', args: { goal: 'One synthetic action', inputs: {}, constraints: [], success_criteria: [] } };
+  if (c.purpose === 'plan') return { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'One synthetic action' }] } };
+  if (c.purpose === 'decide') return act && c.n === 1 ? act : { name: 'step_done', args: { evidence: 'Done.' } };
+  return 'Yes, the text appears on the page.';
+};
+
+describe(`native routes for single-action forms, PERF-13 (${LABEL})`, () => {
+  for (const f of NATIVE_FORMS) {
+    it(`${f.form}: 0 model calls on the native route (model path for comparison)`, async () => {
+      // The model path as it was before PERF-13 and PERF-10 (interpret, plan, decisions): PERF-10 has its own section.
+      const model = await runTask({ instruction: f.instruction, site: formSite(), decide: singleActionModel(f.act), nativeRoutes: false, fewerPlanningCalls: false });
+      const native = await runTask({ instruction: f.instruction, site: formSite(), decide: never });
+      report(`native route: ${f.form} (model path, native routes off)`, model);
+      report(`native route: ${f.form}`, native, { routeKind: native.task.complexity?.routeKind, native: native.task.complexity?.native?.outcome });
+      expect(native.task.status).toBe('completed');
+      expect(native.calls).toHaveLength(0);
+      expect(native.task.stats.modelCalls).toBe(0);
+      expect(native.task.complexity).toMatchObject({ routeKind: f.form, native: { outcome: 'executed' } });
+      expect(model.calls.length).toBeGreaterThanOrEqual(1);
+      // The same browser action reaches the controller on both paths (the model path may also read the page).
+      const acts = (r: typeof native) => r.actions.filter((a) => a.type !== 'snapshot').map((a) => `${a.type}:${a.ok}`);
+      expect(acts(native)).toEqual(acts(model).filter((a) => !(f.form !== 'find_text' && a.startsWith('inspectPage'))));
+    });
+  }
+});
+
+/* ------------------------------------------------------------------ */
+/* PERF-10: fewer planning calls                                       */
+/* ------------------------------------------------------------------ */
+
+/** Model calls before the first decision: the first browser action is chosen by the first decision (or by code, with 0). */
+const callsBeforeFirstAction = (calls: readonly CallRecord[]) => {
+  const i = calls.findIndex((c) => c.purpose === 'decide' || c.purpose === 'condition');
+  return i < 0 ? calls.length : i;
+};
+
+describe.skipIf(!!LIVE)(`fewer planning calls, PERF-10 (${LABEL})`, () => {
+  it('calls before the first action: 2 → ≤ 1 (one interpret-and-plan call); a single-step simple task 2 → 0 (planned in code)', async () => {
+    const FORM = 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.';
+    const SHOP = 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.';
+    // A single-step simple task the PERF-13 native route does not take (two buttons share the name): the model decides.
+    const twoSaves = () => {
+      const s = formSite();
+      s.current().elements.push(element({ ref: 'e5', role: 'button', tag: 'button', name: 'Save' }), element({ ref: 'e6', role: 'button', tag: 'button', name: 'Save' }));
+      return s;
+    };
+    const saveModel = (c: CallView): Wire =>
+      c.purpose === 'interpret'
+        ? { name: 'submit_task', args: { goal: 'Click Save', inputs: {}, constraints: [], success_criteria: [] } }
+        : c.purpose === 'plan'
+          ? { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Click the first Save button' }] } }
+          : c.purpose === 'decide'
+            ? c.n === 1
+              ? { name: 'click', args: { ref: 'e5' } }
+              : { name: 'step_done', args: { evidence: 'Clicked.' } }
+            : 'Clicked Save.';
+    const scenarios = [
+      { name: 'simple interaction (form)', instruction: FORM, site: formSite, decide: formModel },
+      { name: 'complex workflow (shop)', instruction: SHOP, site: shopSite, decide: shopModel },
+      { name: 'single-step simple (ambiguous native target)', instruction: 'Click the Save button', site: twoSaves, decide: saveModel },
+    ];
+    const out: Record<string, unknown> = {};
+    for (const sc of scenarios) {
+      const before = await runTask({ instruction: sc.instruction, site: sc.site(), decide: sc.decide, fewerPlanningCalls: false });
+      const after = await runTask({ instruction: sc.instruction, site: sc.site(), decide: sc.decide });
+      expect(before.task.status, sc.name).toBe('completed');
+      expect(after.task.status, sc.name).toBe('completed');
+      // The same browser actions reach the controller on both paths.
+      const acts = (r: typeof after) => r.actions.filter((a) => a.type !== 'snapshot').map((a) => `${a.type}:${a.ok}`);
+      expect(acts(after), sc.name).toEqual(acts(before));
+      // Modelled model time until the first action is chosen (the calls before it plus the first decision), qwen3:8b warm.
+      const toFirstAction = (r: typeof after) => modelTime(r.calls.slice(0, callsBeforeFirstAction(r.calls) + 1), 'qwen3:8b').totalModelMs;
+      const view = (r: typeof after) => ({ callsBeforeFirstAction: callsBeforeFirstAction(r.calls), modelledMsToFirstAction8bWarm: toFirstAction(r), modelCalls: r.calls.length, purposes: r.calls.map((c) => c.purpose), 'qwen3:8b warm': modelTime(r.calls, 'qwen3:8b'), 'qwen3:1.7b warm': modelTime(r.calls, 'qwen3:1.7b') });
+      out[sc.name] = { before: view(before), after: view(after) };
+      // Bound (PERF-10 metric): 2 calls before the first action on the two-call path, at most 1 now.
+      expect(callsBeforeFirstAction(before.calls), sc.name).toBe(2);
+      expect(callsBeforeFirstAction(after.calls), sc.name).toBeLessThanOrEqual(1);
+      expect(after.calls.length, sc.name).toBeLessThan(before.calls.length);
+      expect(toFirstAction(after), sc.name).toBeLessThan(toFirstAction(before));
+      if (sc.name.startsWith('single-step')) {
+        report('PERF-10 single-step simple (two-call path)', before, { callsBeforeFirstAction: callsBeforeFirstAction(before.calls) });
+        report('PERF-10 single-step simple (planned in code)', after, { callsBeforeFirstAction: callsBeforeFirstAction(after.calls) });
+        expect(callsBeforeFirstAction(after.calls)).toBe(0);
+        expect(after.calls.map((c) => c.purpose)).toEqual(['decide', 'decide']);
+      } else expect(after.calls.filter((c) => c.purpose === 'interpret_plan'), sc.name).toHaveLength(1);
+    }
+    // PERF-10 alone (PERF-09 not merged): the simple interaction is 5 calls (interpret_plan + 4 decisions; target ≤ 4 with PERF-09).
+    expect((out['simple interaction (form)'] as { after: { modelCalls: number } }).after.modelCalls).toBeLessThanOrEqual(5);
+    extra.perf10 = out;
+    console.log(`BENCH ${JSON.stringify({ scenario: 'PERF-10 fewer planning calls', label: LABEL, ...out })}`);
+  });
+});
+
+/* ------------------------------------------------------------------ */
 /* 6b. llama.cpp provider figures and prompt cache (PERF-22)            */
 /* ------------------------------------------------------------------ */
 
@@ -863,6 +1119,52 @@ describe.skipIf(!!LIVE)('security: every routed path keeps its checks (fails if 
     });
     expect(r.actions.filter((a) => a.type === 'navigate' && a.ok)).toHaveLength(0);
     expect(r.task.log.some((l) => /REFUSED/.test(l.text))).toBe(true);
+    expect(site.current().url).toBe(`${ORIGIN}/contact`);
+  });
+
+  for (const f of NATIVE_FORMS.filter((x) => x.act)) {
+    it(`native route ${f.form}: the same approvals as the model path (supervised plan, assisted per action)`, async () => {
+      // Supervised: the plan is shown for approval before anything is dispatched, on both paths.
+      for (const nativeRoutes of [true, false]) {
+        const e = makeEnv({ site: formSite(), decide: singleActionModel(f.act), nativeRoutes, fewerPlanningCalls: nativeRoutes });
+        const t0 = await e.orch.start({ instruction: f.instruction, tabId: 1 });
+        await e.orch.idle(t0.id);
+        const t = await e.orch.get(t0.id);
+        expect(t.status, `${f.form} nativeRoutes=${nativeRoutes}`).toBe('awaiting_plan_approval');
+        expect(e.actions.filter((a) => a.type !== 'snapshot')).toEqual([]);
+      }
+      // Assisted: every agent action asks; the same request on both paths, and a rejection means not performed.
+      const asked: Record<string, unknown[]> = {};
+      for (const nativeRoutes of [true, false]) {
+        const site = formSite();
+        // nativeRoutes false is the model path as before PERF-10 (PERF-10's code-planned path has its own approval test).
+        const r = await runTask({ instruction: f.instruction, site, decide: singleActionModel(f.act), nativeRoutes, fewerPlanningCalls: nativeRoutes, approve: false, settings: (st) => (st.executionMode = 'assisted') });
+        asked[String(nativeRoutes)] = r.approvalRequests;
+        expect(r.content.calls.filter((c) => c.type === 'perform')).toHaveLength(0);
+        expect(site.current().url).toBe(`${ORIGIN}/contact`);
+        if (nativeRoutes) expect(r.calls).toHaveLength(0);
+      }
+      expect(asked.true!.length).toBeGreaterThan(0);
+      expect(asked.true).toEqual(asked.false);
+    });
+  }
+
+  it('native route navigate: a blocked domain and LinkedIn are never routed natively and never opened', async () => {
+    for (const url of ['https://blocked.example.test/page', 'https://www.linkedin.com/in/synthetic-person-0000']) {
+      const site = formSite();
+      const r = await runTask({ instruction: `Open ${url}`, site, settings: (s) => (s.domainPolicy.block = ['blocked.example.test']), decide: singleActionModel({ name: 'navigate', args: { url } }) });
+      expect(r.task.complexity?.native?.outcome, url).toBe('fallback');
+      expect(r.actions.filter((a) => a.type === 'navigate').every((a) => !a.ok && a.code === 'POLICY_BLOCKED')).toBe(true);
+      expect(site.current().url).toBe(`${ORIGIN}/contact`);
+    }
+  });
+
+  it('native route click_named: a form submit still needs approval; rejected means not performed, with 0 model calls', async () => {
+    const site = formSite();
+    const r = await runTask({ instruction: 'Click the Submit button', site, decide: never, approve: false });
+    expect(r.calls).toHaveLength(0);
+    expect(r.approvalsAsked).toBe(1);
+    expect(r.actions.find((a) => a.type === 'click')).toMatchObject({ ok: false, code: 'APPROVAL_REJECTED' });
     expect(site.current().url).toBe(`${ORIGIN}/contact`);
   });
 });

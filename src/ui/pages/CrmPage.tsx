@@ -49,6 +49,36 @@ const POLL_MS = 500;
  * link you click; you read the page and type what you are authorized to keep.
  * The extension never opens, reads or clicks LinkedIn itself.
  */
+/**
+ * Account isolation (#5 item 9): when the connected Google account is not
+ * the one this CRM is set up for, or a configuration from before account
+ * binding was never confirmed, CRM sync is paused until the owner decides.
+ * No e-mail address is shown here (Settings shows the connected one).
+ */
+function AccountHoldNotice({ view, busy, run, onView }: { view: CrmView; busy: boolean; run: <T>(fn: () => Promise<T>) => Promise<T | undefined>; onView: (v: CrmView) => void }) {
+  const status = view.account?.status;
+  if (status !== 'mismatch' && status !== 'unbound') return null;
+  const mismatch = status === 'mismatch';
+  const confirmText = mismatch
+    ? 'Use the connected Google account for this CRM? Sync jobs prepared with the other account are discarded; your review queue and captures are kept.'
+    : 'Use the connected Google account for this CRM configuration?';
+  return (
+    <div className="result-error small" role="alert" data-testid="crm-account-hold" data-status={status}>
+      <p>
+        {mismatch
+          ? 'CRM sync is paused: the connected Google account is not the one this CRM is set up for. Nothing is read from or written to the sheet until you decide.'
+          : 'CRM sync is paused: this CRM configuration was saved before Google accounts were recorded. Confirm that the connected account may use it.'}{' '}
+        To keep using the other account, reconnect it (Settings → Google account).
+      </p>
+      <div className="row end">
+        <Button size="sm" variant="primary" disabled={busy} onClick={() => { if (confirm(confirmText)) void run(async () => onView(await request({ type: 'crmBindAccount' }))); }}>
+          Use the connected account for the CRM
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function CrmPage() {
   const [view, setView] = useState<CrmView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -128,6 +158,7 @@ export function CrmPage() {
           LinkedIn is manual-only: open each profile yourself, then record what you saw and type the professional details you are authorized to keep. Nothing is read from LinkedIn and nothing is written to your sheet without your approval.
         </p>
         <GoogleStatusNotice />
+        <AccountHoldNotice view={view} busy={busy} run={run} onView={setView} />
         {error && <p className="result-error small" role="alert">{error}</p>}
         {notice && <p className="muted small" role="status">{notice}</p>}
       </Card>

@@ -225,13 +225,23 @@ A slow model is not handled by one long timeout. Settings → Model provider:
   streamed. The stage line shows what has arrived, for example
   `reasoning, 1,200 characters so far`. A stalled answer is stopped by the
   idle limit instead of waiting for the whole timeout.
-- **Reasoning: Auto** (the default). Qwen3 gets its `/no_think` switch for
-  understanding the instruction, planning and writing answers, where
-  reasoning only adds time. Decisions keep reasoning, with a budget of 6,000
-  characters (about 1,500 tokens). A decision that passes the budget without
-  starting its answer is stopped and asked once more with reasoning off; the
-  second answer is used, or its failure reported. "Model default" keeps
-  reasoning everywhere, with the same budget; "Off" turns it off everywhere.
+- **Reasoning: Auto** (the default). Reasoning follows the performance
+  profile (Settings → Performance; PERF-03). Qwen3 gets its `/no_think`
+  switch wherever the profile turns reasoning off:
+  - **Fast:** off everywhere.
+  - **Balanced** (default): off everywhere, except decisions in a step that
+    already had 2 failed decisions or 2 decisions in a row with no browser
+    action; those reason for the rest of the step. The next step starts off.
+  - **Advanced:** understanding the instruction, planning and decisions
+    reason; writing answers and summaries does not.
+
+  Reasoning is bounded by the profile's reasoning budget (2,000 / 4,000 /
+  6,000 characters). A request that passes the budget without starting its
+  answer is stopped and asked once more with reasoning off; the second
+  answer is used, or its failure reported. "Model default" keeps reasoning
+  everywhere, with the provider's budget (6,000 characters by default); "Off"
+  turns it off everywhere. Both ignore the profile. The task diagnostics
+  record, per call, the reasoning that was actually sent.
 - **Context.** Page text sent to the model is compressed to the context the
   server allocated (Ollama's default is 4,096 tokens): repeated lines and
   menu-like runs go first, then the middle of the text, with a marker that
@@ -420,10 +430,22 @@ load as Balanced. The values come from
 - Profiles change models, prompts and timing only. They never change approvals,
   execution mode, site rules, read-only enforcement or privacy settings, and a
   test checks that those fields stay identical under every profile.
-- **Today the choice is stored, not yet used.** The agent starts reading these
-  values in later #174 items: reasoning control (PERF-03), model routing
-  (PERF-04), the element cap (PERF-07), `keep_alive` and warm-up (PERF-16) and
-  `num_ctx` (PERF-25).
+- **Which values the agent uses today.** The profile is read once when a task
+  run starts (the reasoning budget per model request).
+  - **Live:** reasoning budget (PERF-03); page elements per decision, the
+    relevance-ranked list of PERF-07 (a value above 200 also reads that many
+    elements from the page); "Send only the tools a step can use" (PERF-05; off
+    offers the step every tool it could be offered, the same set a pruned offer
+    falls back to); "Summarize from the verified log" (PERF-24; off asks the
+    model for every summary, except a native route's, which is always written
+    from its verified log).
+  - **Stored, not used yet** (their features do not exist): keep model loaded
+    and warm-up (PERF-16), context window (PERF-25), skip the planner for
+    single-step tasks (PERF-10), complete verified steps without a model call
+    (PERF-09). Model routing (PERF-04) is not a profile value yet.
+  - Balanced behaves exactly as before these values were wired; tested with a
+    mock model on a Linux container (`tests/integration/orchestrator-profile-wiring.test.ts`),
+    not on a live Ollama.
 
 ## 8. Tests
 
@@ -471,6 +493,12 @@ All of these use synthetic servers and synthetic wire fixtures.
 - `tests/integration/content-bridge-build.test.ts` (#144): a content script of
   another build is replaced; a busy page is pinged again first; a build
   without `content.js` names the fix; refs of an earlier script stay unknown.
+  Live Test 05 regression: when the worker and `content.js` on disk report
+  different builds (rebuilt without reloading the extension), the script is
+  injected once, not before every request; re-injecting it each time replaced
+  the page's element registry, so every clicked ref was "stale"
+  (`tests/e2e/stale-ref-rebuild.spec.ts`, `npm run bench:bridge`). Reload the
+  extension after every rebuild all the same.
 - `tests/unit/task-integrity.test.tsx` (#144): error codes in Activity, the
   last-failure line and hints, build warnings, the report, Settings →
   Diagnostics.
