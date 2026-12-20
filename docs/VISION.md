@@ -542,17 +542,26 @@ run, and again when the target is resolved.
    document** (`extension/offscreen/ocr.html`; a Manifest V3 service worker
    cannot host the Web Worker and WebAssembly Tesseract.js needs). It is
    created lazily on the first OCR request, runs one job at a time and closes
-   after a minute idle.
+   after a minute idle. A capture with fewer than 1.5 image pixels per CSS
+   pixel (page zoom below 100 %, standard-density display) is read twice
+   there, as captured and enlarged to about 1.5× (`ocrUpscaleFactor`,
+   `resizeRgba`), keeping the more confident read of each place
+   (`mergeRawPages`, #136); boxes are in the capture's pixels.
 4. Words and lines (text, image-pixel box, confidence) come back,
    are cleaned (`sanitizeUntrusted`, ≤ 200 chars), normalised to the #16
    contract and validated against the capture (`validateOcrResult`).
-5. Tokens matching the text become `ocr` candidates (a line containing a
-   matching word is the same place, counted once). `resolveVisualTarget`
+5. Words are grouped into labels by geometry (`ocrLabels`: one row, split at
+   border glyphs and wide gaps), and the query matches whole words of one
+   label (#136): a label that is exactly the text keeps its confidence, a
+   label that contains it is discounted, part of a word never matches.
+   Each match is one `ocr` candidate. `resolveVisualTarget`
    then decides against a snapshot taken now, with
    `consent: { screenshots: false, localOcr, pointFallback: true }`:
    DOM element by name, freshness, ambiguity, masks, DOM element under the
    text (clicked by ref), and only otherwise a `clickAt` that the user
-   approves with a preview.
+   approves with a preview. For OCR text the resolver also refuses when the
+   DOM names several elements exactly like the text, and when the element
+   under the text has a name or text that does not contain it (#136).
 
 **Bounds.** Image ≤ 16 MB as a data URL and ≤ 4096×4096 px; 20 s per run, after
 which the engine worker is terminated (`TIMEOUT`, retryable); ≤ 2,000 tokens.
@@ -578,9 +587,17 @@ CSP adds exactly `'wasm-unsafe-eval'` for the WASM core (justified in
 rejects anything else). The `offscreen` permission is justified there too.
 Package size grows by about 7 MB (WASM core 3.9 MB, model 2.9 MB).
 
-**Engine settings.** English only, LSTM only, page segmentation "sparse text"
+**Engine settings.** English only ([ADR-015](ARCHITECTURE-DECISIONS.md#adr-015--local-ocr-language-data)), LSTM only, page segmentation "sparse text"
 (PSM 11): a screenshot is scattered labels, and Tesseract.js's default
 single-block mode missed text inside drawn button boxes in the e2e page.
+
+**Calibration (#136).** Thresholds, matching and enlargement were measured
+on a fixed synthetic corpus of 28 screens (zoom and display density 0.8–2×,
+light, dark and low-contrast themes, small, large and bold text, confusable
+labels, accented and non-Latin scripts, canvas text). At the shipped options
+OCR alone found 190 of 247 targets and the DOM-first resolver 242, with **no
+wrong target** for either; `minConfidence` 0.8 and tie margin 0.1 are confirmed.
+Method, results and latency: [OCR-CALIBRATION.md](OCR-CALIBRATION.md).
 
 **Tests.** Unit: mapping, candidates, viewport boxes, packaged paths, runner
 laziness and termination, offscreen message handler, engine bounds, timeout,
@@ -588,18 +605,24 @@ cancellation, idle close, tool gating (`tests/unit/vision-local-ocr.test.ts`).
 Integration with a mocked engine: capture, redaction before OCR, policy,
 resolver consent and staleness, agent flow with consent on/off
 (`tests/integration/local-ocr.test.ts`). Real engine in Node on a synthetic
-PNG with known text (`tests/integration/tesseract-real.test.ts`). E2E in
+PNG with known text (`tests/integration/tesseract-real.test.ts`) and on the
+calibration corpus (`tests/integration/ocr-corpus.test.ts`; label matching,
+enlargement and metrics in `tests/unit/vision-ocr-calibration.test.ts`). E2E in
 Chromium with the packaged engine: consent off → no tool, no offscreen
 document; consent on → "Pay" drawn on a canvas found, approved, clicked
 (`tests/e2e/local-ocr.spec.ts`).
 
 **Limitations.**
 
-* English only; thresholds (`minConfidence` 0.8, tie margin 0.1) are not yet
-  calibrated on real sites. Small, low-contrast or stylised text may be missed
-  or refused as low confidence; the agent then asks the user.
-* The query is matched exactly (after normalisation) or as a substring of a
-  token; no fuzzy matching.
+* English only (ADR-015): text drawn in other scripts is refused, and accented
+  Latin text is often misread (then refused); named elements in any language
+  are still found through the DOM.
+* Thresholds are calibrated on a synthetic corpus, not on real sites. Small
+  (11 px at 1×) or stylised text may be missed or refused as low confidence;
+  the agent then asks the user.
+* The query matches whole words of one label (after normalisation); no fuzzy
+  matching. In a canvas there is no DOM to cross-check a duplicated label
+  that OCR read only once; such point clicks are still approved by the user.
 * Only one offscreen document may exist per extension: a future feature that
   needs another must share this one.
 * OCR runs on the visible viewport only, and the 15 s freshness window includes

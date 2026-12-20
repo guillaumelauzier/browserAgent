@@ -1,7 +1,7 @@
 import { INTERPRET_AND_PLAN_SYSTEM, PLANNER_SYSTEM } from '../prompts';
 import { requestToolCall } from '../llm';
 import { ToolArgumentError } from '../tools/browserTools';
-import { SUBMIT_TASK_TOOL, parseTaskSpec } from '../interpreter/TaskInterpreter';
+import { SUBMIT_TASK_TOOL, describeActivePage, parseTaskSpec } from '../interpreter/TaskInterpreter';
 import type { ModelProvider, Plan, PlanStep, TaskSpec, ToolCall, ToolDefinition } from '../types';
 
 const STEP_SCHEMA = {
@@ -162,7 +162,7 @@ export async function interpretAndPlan(
   signal?: AbortSignal,
   onCall?: (round: number) => void,
 ): Promise<{ spec: TaskSpec; plan: Plan }> {
-  const where = context.activeUrl ? `\nThe user is currently on: ${context.activeUrl}${context.activeTitle ? ` (${context.activeTitle})` : ''}` : '';
+  const where = describeActivePage(context);
   const { value } = await requestToolCall({
     provider,
     messages: [

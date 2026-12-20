@@ -143,6 +143,9 @@ export function computeReport(task: TaskRecord, now: number): TaskReport {
     } else if (scope.answer === 'format') objective = { status: 'met', detail: `Read from the ${tabInfoOnly(scope) ? "browser's tab record" : 'page'} the task started on.` };
     else if (task.complexity?.routeKind === 'find_text' && task.complexity.native?.outcome === 'executed') objective = { status: 'met', detail: 'The visible text read from the page the task started on was searched for the quoted text in code (no model).' };
     else objective = { status: 'unverified', detail: 'The page was read (verified); the answer was written by the model from that read.' };
+  } else if (task.summarySource === 'already_done' && task.stats.actions === 0) {
+    // #239: the one native type step found its field already holding exactly the requested text on the page.
+    objective = { status: 'met', detail: 'The field already held exactly the requested text when read on the page; nothing was typed. Checked in code (no model).' };
   } else {
     objective = {
       status: 'unverified',

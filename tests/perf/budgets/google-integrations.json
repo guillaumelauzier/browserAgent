@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "note": "Ceilings (inclusive) for npm run bench:google: Google request counts and rows read only, never times (owner decision, #174/#5). Synthetic, Linux container, fake fetch, modelled latency. Set to the numbers measured on main @ 6f04c30; a PR that lowers a count lowers its ceiling in the same PR. Raising a ceiling needs a reason in the PR. tokenReads (chrome.storage reads made by GoogleAuth to serve tokens) is a count too; Google perf PR-1 set it to the memoised value.",
+  "note": "Ceilings (inclusive) for npm run bench:google: Google request counts and rows read only, never times (owner decision, #174/#5). Synthetic, Linux container, fake fetch, modelled latency. Set to the numbers measured on main @ 6f04c30; a PR that lowers a count lowers its ceiling in the same PR. Raising a ceiling needs a reason in the PR. tokenReads (chrome.storage reads made by GoogleAuth to serve tokens) is a count too; Google perf PR-1 set it to the memoised value. Google perf PR-2 (#174/#5): the request scheduler caps Drive at 6 requests in flight (owner decision), so in a.verify.20.reportedId.concurrent fewer identical folder reads overlap and in-flight sharing saves 2 fewer: its ceiling is raised 62 -> 64 (driveMeta 42 -> 44) for that reason only; with the 1000-in-flight limit the same code measures 62. The production path for a verification pass is the per-run folder memo (.runMemo rows, 62 concurrent, 23 for the register gate). maxInFlight is the most Drive requests the fake saw at once.",
   "budgets": {
     "a.verify.1.reportedId": {
       "requests": 5,
@@ -21,7 +21,19 @@
       "byKind.driveExport": 20,
       "tokenReads": 1
     },
+    "a.verify.20.reportedId.runMemo": {
+      "requests": 62,
+      "byKind.driveMeta": 42,
+      "byKind.driveExport": 20,
+      "tokenReads": 1
+    },
     "a.verify.20.reportedId.concurrent": {
+      "requests": 64,
+      "byKind.driveMeta": 44,
+      "byKind.driveExport": 20,
+      "tokenReads": 1
+    },
+    "a.verify.20.reportedId.concurrent.runMemo": {
       "requests": 62,
       "byKind.driveMeta": 42,
       "byKind.driveExport": 20,
@@ -45,6 +57,13 @@
       "requests": 61,
       "byKind.sheetsValues": 1,
       "byKind.driveMeta": 60,
+      "valueRowsRead": 501,
+      "tokenReads": 1
+    },
+    "b.registerGate.500rows.runMemo": {
+      "requests": 23,
+      "byKind.sheetsValues": 1,
+      "byKind.driveMeta": 22,
       "valueRowsRead": 501,
       "tokenReads": 1
     },
@@ -93,6 +112,17 @@
       "byKind.driveList": 48,
       "byKind.driveExport": 48,
       "byKind.driveMeta": 48,
+      "tokenReads": 1,
+      "maxInFlight": 6
+    },
+    "f.discovery.baseline.900files": {
+      "requests": 1,
+      "byKind.driveList": 1,
+      "tokenReads": 1
+    },
+    "f.discovery.baseline.900files.pageSize100": {
+      "requests": 9,
+      "byKind.driveList": 9,
       "tokenReads": 1
     },
     "d2.changes.firstFullTick": {
