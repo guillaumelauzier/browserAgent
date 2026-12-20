@@ -22,6 +22,7 @@ import type { LoopCapacityView } from '../../research/loop/capacity';
 import type { PromptActivation, PromptCreateResult, PromptLibraryView } from '../../research/orchestration/promptLibrary';
 import type { LoopAgent, LoopCommand, LoopCommandAck, LoopConfigInput, LoopProject, LoopProjectView, LoopSessionKey, LoopStatus } from '../../research/loop/types';
 import type { RolloverView } from '../../research/loop/rolloverFlow';
+import type { ExactOwnerAction } from '../../research/loop/exactLoop';
 import type { LoopOverview } from '../../research/loop/overview';
 import type { OwnerAlertPrefs } from '../../research/loop/ownerAlerts';
 import type { OpenSessionsPlan, SessionTabLimits, SessionTabPreferences, SessionTabScope } from '../../research/loop/SessionTabPlan';
@@ -196,6 +197,8 @@ export type UiRequest =
   | { type: 'loopRequestPublication'; assignmentId: string }
   | { type: 'loopVerifyDrive'; id: string }
   | { type: 'loopAttest'; assignmentId: string; url: string }
+  /** Exact mode: the owner settles one held assignment (see research/loop/exactLoop.ts ExactOwnerAction). */
+  | { type: 'loopExactResolve'; assignmentId: string; action: ExactOwnerAction }
   | { type: 'loopOpenSession'; id: string; session: LoopSessionKey }
   | { type: 'loopDriveStatus' }
   | { type: 'loopDriveConnect'; content?: boolean }
@@ -423,6 +426,7 @@ export interface UiResponseMap extends MemoryResponseMap {
   loopRequestPublication: LoopProject;
   loopVerifyDrive: LoopProject;
   loopAttest: LoopProject;
+  loopExactResolve: LoopProject;
   loopOpenSession: true;
   loopDriveStatus: LoopDriveStatus;
   loopDriveConnect: LoopDriveStatus;
@@ -746,6 +750,17 @@ export interface ChatInspection {
    * cards), same rules and bounds as `links`.
    */
   sources?: { href: string; title: string }[];
+  /**
+   * Code blocks of the latest reply (exact mode, P0 "Exact Continuous Research
+   * Loop"), in document order: `text` is the `<code>` element's text, i.e.
+   * exactly what the page's Copy button copies; `lang` comes from a
+   * `language-…` class; `before` is the text written between the previous
+   * block (or the reply start) and this one, one line per paragraph, heading
+   * or list item, bounded. At most CHAT_SIGNAL_BOUNDS.codeBlocks blocks of at
+   * most CHAT_SIGNAL_BOUNDS.codeBlockChars characters; `before` keeps its last
+   * CHAT_SIGNAL_BOUNDS.codeBlockBeforeChars characters. Untrusted.
+   */
+  codeBlocks?: { text: string; lang?: string; before?: string }[];
 }
 
 

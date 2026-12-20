@@ -23,6 +23,17 @@ const fresh = (scenario = {}) => ({
 });
 let state = fresh();
 
+/** Exact mode (P0): the coordinator writes the prompts itself, one labelled copyable block per researcher. */
+export const exactPrompt = (n, platform) => `EXACT-E2E wave ${n} for ${platform}: survey the synthetic topic ${n}.\n    Keep this indented line.\n\nDeliver one document.`;
+const exactWave = (n) => `Prompts for wave ${n}.\n\n### Perplexity 01\n\`\`\`text\n${exactPrompt(n, 'perplexity')}\n\`\`\`\n\n### Gemini 01\n\`\`\`text\n${exactPrompt(n, 'gemini')}\n\`\`\`\n\nReply Next when both documents are in Drive.`;
+
+/** Exact-mode scenario: the coordinator conversation already holds the owner's request and its first reply. */
+function seedExact() {
+  if (!state.scenario.exact) return;
+  state.round = 1;
+  conv('chatgpt', 'coord-e2e-0001').messages.push({ role: 'user', text: 'Owner master prompt (synthetic).', at: Date.now() }, { role: 'assistant', text: exactWave(1), at: Date.now() });
+}
+
 const conv = (platform, id) => (state.convs[`${platform}/${id}`] ??= { platform, id, messages: [], due: null });
 
 /** Finishes a reply whose time has come (called on every read, so no timers). */
@@ -78,6 +89,11 @@ function coordinatorReply(text) {
         completion: false,
       });
   }
+  if (text.trim() === 'Next' && state.scenario.exact) {
+    state.round += 1;
+    const n = state.round;
+    return () => (n > state.scenario.rounds ? 'The research is complete. There are no further prompts.' : exactWave(n));
+  }
   if (text.trim() === 'Next') {
     state.round += 1;
     const n = state.round;
@@ -103,6 +119,16 @@ function coordinatorReply(text) {
 }
 
 function agentReply(platform, text) {
+  const exact = text.match(/^EXACT-E2E wave (\d+) for (\w+)/);
+  if (exact) {
+    // Exact mode: the researcher got the coordinator's prompt only; it publishes a document and says so in plain text.
+    return () => {
+      const id = `1E2eDoc${String(state.files.length + 1).padStart(6, '0')}AbCd`;
+      const now = new Date().toISOString();
+      state.files.push({ id, name: `Exact ${platform} wave ${exact[1]}`, mimeType: 'application/vnd.google-apps.document', parents: [LOOP_FOLDER], trashed: false, modifiedTime: now, createdTime: now, webViewLink: `https://docs.google.com/document/d/${id}/edit`, text: `Synthetic findings for ${platform}. `.repeat(30), platform, researchId: `X-${exact[1]}` });
+      return `Research for wave ${exact[1]} is finished; the document is in Drive.`;
+    };
+  }
   const researchId = text.match(/\[Research task ([^\s·]+)/)?.[1];
   const assignmentId = text.match(/^\[Research task [^\s·]+ · assignment ([^\s·]+)/)?.[1];
   const file = text.match(/named exactly "([^"]+)"/)?.[1];
@@ -236,6 +262,7 @@ export function handleMockChat(req, res, url, readJson) {
   if (p === '/mock-chat-ctl/reset') {
     void readJson(req).then((scenario) => {
       state = fresh(scenario);
+      seedExact();
       send(200, {});
     });
     return true;
