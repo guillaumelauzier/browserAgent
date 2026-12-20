@@ -71,6 +71,7 @@ export const NATIVE_RATIONALES = {
   sensitive: 'Native route not used: the field is sensitive (password, one-time code or payment); it is never typed into automatically.',
   frame: 'Native route not used: the element is inside an embedded frame.',
   findText: 'Native route: the quoted text was searched for in one read of the page, in code; no model call.',
+  alreadyDone: 'Native route: the field already holds exactly the requested text, read on the page; nothing was typed and no model call was made.',
   domQuery: 'Native route: the query was evaluated in code on one read of the page (read-only); no model call.',
 } as const;
 
@@ -79,7 +80,7 @@ export type NativeRationale = (typeof NATIVE_RATIONALES)[keyof typeof NATIVE_RAT
 /** Roles a click_named route may target when the user named no role. */
 const CLICKABLE_ROLES: ReadonlySet<string> = new Set(['button', 'link', 'menuitem', 'tab']);
 /** Roles of a text field a type_named route may target. */
-const FIELD_ROLES: ReadonlySet<string> = new Set(['textbox', 'searchbox', 'combobox']);
+const FIELD_ROLES: ReadonlySet<string> = new Set(['textbox', 'searchbox', 'combobox', 'spinbutton']);
 
 /** A negation in the instruction ("do not", "never", "without"…), outside quoted text: the model reads such limits. */
 const PROHIBITION = /\b(?:do\s+not|don'?t|never|must\s*not|mustn'?t|should\s*not|shouldn'?t|without|not|no|ne\s+pas|nicht|nunca|jamais|sans|ohne|sin)\b/i;
@@ -132,6 +133,15 @@ export function navigationRefusal(url: string, settings: Pick<Settings, 'domainP
   if (!target || !/^https?:\/\//i.test(url.trim())) return NATIVE_RATIONALES.invalidUrl;
   const d = classifyAction({ type: 'navigate', url: target }, { url: target, initiator: 'agent', mode: settings.executionMode, domainPolicy: settings.domainPolicy });
   return d.level === 'blocked' ? NATIVE_RATIONALES.policy : undefined;
+}
+
+/**
+ * Whether a type_named route is already satisfied on this element: its current value equals the requested text
+ * exactly. A retried or resumed "Type X into Y" then performs nothing (idempotent). Sensitive fields never get here
+ * (`resolveNamed` refuses them), and an element whose value was not read is never treated as satisfied.
+ */
+export function typeAlreadyDone(route: ActRoute, element: ResolvedElement | undefined): boolean {
+  return route.kind === 'type_named' && !!element && !element.sensitiveField && typeof element.value === 'string' && element.value === route.text;
 }
 
 /** The browser action of a route; a named route needs its resolved element (it is clicked or typed into by ref). */

@@ -722,10 +722,11 @@ export interface TaskRecord {
   /** Final report computed from the records, not from the model (#144). */
   report?: TaskReport;
   /**
-   * PERF-24 (#174): `log` when the summary was written by code from the verified action log (no model call);
-   * `deterministic` (#238) when it is the deterministic engine's own step report (no model call).
+   * Who wrote the summary when no model did: `log`, from the verified action log (PERF-24, #174); `deterministic`
+   * (#238), the deterministic engine's own step report; `already_done`, a native type step whose field already held
+   * exactly the requested text (#239), so nothing was typed.
    */
-  summarySource?: 'log' | 'deterministic';
+  summarySource?: 'log' | 'deterministic' | 'already_done';
   /** #238: the evidence of a deterministic DOM query (matches, outcome, timing; no element references). */
   domQuery?: import('./domQuery').DomQueryEvidence;
 }
