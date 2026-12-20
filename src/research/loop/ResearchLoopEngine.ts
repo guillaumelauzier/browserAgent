@@ -26,7 +26,8 @@ import { StepLeases, acquireOrTakeOver, claimRecordedLease, findOrphanedDispatch
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage } from '../orchestration/assignmentProtocol';
 import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
-import { hubAccountCheck, hubRegisterProblems, hubVerifyDelivery, withScopeHolds, withdrawReceipt, type HubDeliveryResult, type LoopVerificationHook } from './hubGate';
+import { hubAccountCheck, hubRegisterProblems, hubVerifyDelivery, withScopeHolds, withdrawReceipt, type HubDeliveryResult, type LoopVerificationHook, type VerificationPass } from './hubGate';
+import type { ChangeCheckPlan } from '../verification/changeHints';
 import { blockerHold, duplicateHold, scopeHold, type DeliveryHold } from '../orchestration/deliveryHolds';
 import { afterVerified, misplacedPointer, readDeliveryPointer, replyDriveLinks } from './deliveryFlow';
 import { conversationKeyOf, legacyRegistryProjectId, snapshotRoster, type RegistryProject } from '../orchestration/registry';
@@ -1524,9 +1525,69 @@ export class ResearchLoopEngine {
     // One file proves one assignment in one project (#43): other projects' documents never count here.
     const others = await Promise.all((await this.d.repo.listProjects()).filter((o) => o.id !== p.id).map((o) => this.d.repo.detail(o.id, 0)));
     const claimed = claimedFiles([detail, ...others.filter((x): x is LoopProjectDetail => !!x)]);
+    const isOpen = (a: LoopAssignment) => !a.artifact && (a.status === 'waiting_for_publication' || a.status === 'publication_reported');
+    const isDue = (a: LoopAssignment) => force || !a.verification.nextAt || a.verification.nextAt <= this.now();
+    // Linked loops (#174, #244): one verification pass (folder metadata read once), and the Drive changes feed as a
+    // HINT of which assignments to check. The hint never verifies and never marks anything missing: an assignment it
+    // does not name is not checked on this pass, which is not counted as a check (no attempt, no publication timeout).
+    // The owner's "check now" (force) checks every open assignment and does not consume the feed.
+    const hook = p.orchestration ? this.d.verification : undefined;
+    let pass: VerificationPass | undefined;
+    let plan: ChangeCheckPlan | undefined;
+    if (hook && detail.assignments.some((a) => a.v2 && isOpen(a) && isDue(a))) {
+      const rp = await this.pool(p);
+      pass = hook.beginPass?.(rp.id);
+      if (!force && hook.planCheck) {
+        try {
+          plan = await hook.planCheck(rp.id, detail.assignments.filter((a) => a.v2 && isOpen(a)).map((a) => ({ assignmentId: a.v2!.assignmentId, researcherId: a.v2!.agentId })));
+        } catch {
+          plan = undefined; // no plan: a full check, as before
+        }
+      }
+    }
+    const named = plan?.mode === 'hint' ? new Set(plan.assignmentIds) : undefined;
+    const counts = { checked: 0, skipped: 0 };
+    let finished = false;
+    try {
+      // False: the pass stopped early (Drive unreachable or not authorised) and the loop is blocked.
+      finished = await this.verifyAssignments(p, detail, claimed, { isOpen, isDue, named, counts });
+    } finally {
+      const folderReads = pass?.stats?.();
+      pass?.end();
+      if (pass && p.orchestration) {
+        p.orchestration.driveCheck = {
+          at: this.now(),
+          mode: plan?.mode ?? 'full',
+          ...((plan?.reason ?? (force ? 'forced' : plan ? undefined : 'not_planned')) && { reason: plan?.reason ?? (force ? 'forced' : 'not_planned') }),
+          checked: counts.checked,
+          skipped: counts.skipped,
+          changesRead: plan?.changesRead ?? 0,
+          changesMatched: plan?.changesMatched ?? 0,
+          ...(folderReads && { folderReads }),
+        };
+      }
+    }
+    // The next token is kept only once every planned check ran (a pass that stopped early reads the same changes again).
+    if (finished && plan) await plan.commit().catch(() => false);
+    if (pass) await this.save(p);
+  }
+
+  /** The delivery checks of one pass (`verifyPending`). False when it stopped early (the loop is blocked). */
+  private async verifyAssignments(p: LoopProject, detail: LoopProjectDetail, claimed: string[], o: { isOpen: (a: LoopAssignment) => boolean; isDue: (a: LoopAssignment) => boolean; named: Set<string> | undefined; counts: { checked: number; skipped: number } }): Promise<boolean> {
     for (const a of detail.assignments) {
-      if (a.artifact || (a.status !== 'waiting_for_publication' && a.status !== 'publication_reported')) continue;
-      if (!force && a.verification.nextAt && a.verification.nextAt > this.now()) continue;
+      if (!o.isOpen(a)) continue;
+      const hinted = !!o.named && !!a.v2 && o.named.has(a.v2.assignmentId);
+      // A change the feed reported is checked now, whatever the backoff.
+      if (!o.isDue(a) && !hinted) continue;
+      if (o.named && a.v2 && !hinted) {
+        // Not named by the hint: not checked now, and not counted as a check (no attempt; the timeout is only decided
+        // by a check that looked). A full check (at the latest every 5th) looks at it again.
+        o.counts.skipped++;
+        a.verification.nextAt = this.now() + Math.min(this.t.verifyMaxIntervalMs, this.t.verifyIntervalMs * 2 ** Math.min(6, Math.max(0, a.verification.attempts - 1)));
+        await this.d.repo.putAssignment(a);
+        continue;
+      }
+      if (a.v2) o.counts.checked++;
       const turn = detail.turns.find((t) => t.id === a.turnIds[0]);
       const notBefore = a.submittedAt ?? turn?.submittedAt ?? a.createdAt;
       const res: HubDeliveryResult = a.v2 ? await this.checkReceipt(p, a, detail, notBefore, claimed) : await this.d.verifier.verify({ assignment: a, ...(a.report && { report: a.report }), notBefore, settings: p.config.verification, claimed });
@@ -1589,7 +1650,7 @@ export class ResearchLoopEngine {
         await this.d.repo.putAssignment(a);
         // F: Drive itself is unreachable or not authorised: stop advancing and ask the user.
         await this.block(p, `Google Drive: ${res.message}`);
-        return;
+        return false;
       }
       const startedAt = a.verification.startedAt ?? this.now();
       const backoff = Math.min(this.t.verifyMaxIntervalMs, this.t.verifyIntervalMs * 2 ** Math.min(6, a.verification.attempts - 1));
@@ -1609,6 +1670,7 @@ export class ResearchLoopEngine {
         await this.event(p, res.status === 'rejected' ? 'warning' : 'info', `${who}: ${res.message} Checking again in ${Math.round(backoff / 1000)} s.`, { session: a.agent, assignmentId: a.id });
       }
     }
+    return true;
   }
 
   /**
@@ -3017,8 +3079,18 @@ export class ResearchLoopEngine {
 
   /** The master register gate (#38), read-only. Open: the round is complete. Closed: "Next" waits for the owner. */
   private async runGate(p: LoopProject, round: LoopRound): Promise<void> {
-    const o = this.orch();
     const rp = await this.pool(p);
+    // Linked loops: the gate's reads share one verification pass (#174), dropped when the gate ends.
+    const pass = p.orchestration ? this.d.verification?.beginPass?.(rp.id) : undefined;
+    try {
+      await this.runGateIn(p, round, rp);
+    } finally {
+      pass?.end();
+    }
+  }
+
+  private async runGateIn(p: LoopProject, round: LoopRound, rp: Awaited<ReturnType<ResearchLoopEngine['pool']>>): Promise<void> {
+    const o = this.orch();
     const wave = round.wave!;
     const detail = (await this.d.repo.detail(p.id))!;
     const mine = detail.assignments.filter((a) => a.roundId === round.id && a.v2);

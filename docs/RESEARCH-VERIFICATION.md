@@ -113,7 +113,7 @@ Session 02 will wire `createProjectVerifier` / `createVerificationHub` into the 
 
 ## Drive changes feed (hint)
 
-Status: **implemented and tested with a fake feed and fake fetch only. Not wired into the engine, and not live-certified.** Session 03, part of #174 and #5. Code: `src/research/verification/changeHints.ts`, `src/integrations/google-drive/changesFeed.ts` and `DriveClient.changesFeed`. Tests: `tests/unit/verification-change-hints.test.ts` and scenario (d2) of `npm run bench:google`.
+Status: **implemented and wired into the loop for linked pools (Session 02); tested with a fake feed, a scripted plan and fake fetch only. Not live-certified.** Session 03, part of #174 and #5. Code: `src/research/verification/changeHints.ts`, `src/integrations/google-drive/changesFeed.ts` and `DriveClient.changesFeed`; loop wiring in `src/background/verificationComposition.ts` (`planCheck`, `beginPass`) and `verifyPending` in `src/research/loop/ResearchLoopEngine.ts`. Tests: `tests/unit/verification-change-hints.test.ts`, `tests/unit/background-verification-composition.test.ts`, `tests/integration/research-loop-change-hints.test.ts` and scenario (d2) of `npm run bench:google`.
 
 ### Decision
 
@@ -155,6 +155,17 @@ Verification itself is unchanged: the caller runs Session 02's `verifyDelivery` 
 3. The caller verifies what the plan names, then calls `plan.commit()`. Only then are the new token and the check counter stored. Without a commit (failed verification, worker stopped), the same changes are read again next time. A commit is dropped when the project's token changed meanwhile.
 4. In full mode, a fresh start token is taken **before** the caller lists, so a file added during the listing is seen on the next check. If that request fails, the stored token is removed and the next check is a full listing again.
 
+### In the research loop (linked pools)
+
+- Each delivery check of a linked loop (`verifyPending`) and each register gate is **one verification pass**: the hub reads the project through ports bound to a new `VerificationRun`, so a parent folder's metadata is read once per pass. The memo is dropped when the pass ends; nothing is kept between passes or shared with another project.
+- A delivery check with at least one due pool assignment first asks `planCheck`. The plan covers every open pool assignment of the project (watched folder: the researcher's submission folder, else the project root).
+  - **Full**: every due assignment is checked, as before.
+  - **Hint**: an assignment the plan names is checked now, even inside its backoff. A due assignment it does not name is **not checked on this pass**. That is not counted as a check: no attempt is added and the publication timeout is not decided on it (only a check that read Drive can time out). It is looked at again by the next full check, at the latest every 5th check.
+- No plan (no token store, an unknown or invalid project, a full queue, a feed error, or an account this project may not use): every due assignment is checked, as before. The account check is the verifier's own `accountOk()`, so the feed is never read under the wrong account.
+- The owner's **Verify Drive** (`verifyNow`) checks every open assignment and neither reads nor advances the feed.
+- `plan.commit()` runs only when the pass finished. A pass that stopped early (Drive not reachable or not authorised) keeps the old token, so the same changes are read again.
+- The pool card shows the last check's plan as counts only: `full` with its reason, or `hint` with checked / left for later and how many changes touched the project, plus folder reads saved by the pass memo.
+
 ### Storage and isolation
 
 - Tokens are kept per project in `chrome.storage.local` under `verificationChangeTokens` (schema 1, at most 500 projects), next to `verificationFileIndex`. Each entry holds the token, the opaque account ID it was taken with, the hint-check counter and a time. It holds no file, folder or e-mail data.
@@ -181,7 +192,7 @@ When projects check at the same moment, `DriveClient`'s in-flight GET sharing ca
 
 ### Limits and open questions
 
-- Not wired: Session 02 owns the loop (`src/research/loop/**`) and decides when to call `planChangeCheck`. The production port (`createDriveReadPort`) exposes `changesFeed` when `DriveClient` has it; the method is optional, so the `DriveReadPort` contract and every fake are unchanged.
+- Unlinked loops and exact mode do not use the feed: they keep their own checks.
 - Subfolders: only direct parents are matched. With `allowSubfolders`, a delivery inside a nested subfolder is found by the next full listing (at most 4 checks later), or earlier when its file is indexed.
 - A file moved out of a watched folder is matched only through the file index (Drive does not report the old parent).
 - The feed is per user, so every project reads the same user-wide changes. Busy accounts with more than 10,000 changes between checks fall back to a full listing.

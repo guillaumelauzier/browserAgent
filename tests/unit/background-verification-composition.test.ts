@@ -18,6 +18,10 @@ import type { LoopAssignment, LoopProject, LoopProjectDetail } from '../../src/r
 import { normalizeProfile } from '../../src/research/verification/projectProfile';
 import { createReceiptLedger, ProjectScopeError, type FileIndexEntry } from '../../src/research/verification/projectScope';
 import { AgentError } from '../../src/shared/types/results';
+import { ChangeTokenStore } from '../../src/research/verification/changeHints';
+import { createVerificationRun } from '../../src/research/verification/drivePorts';
+import type { DriveChangesPage } from '../../src/integrations/google-drive/changesFeed';
+import type { KeyValueArea } from '../../src/storage/settings/SettingsStore';
 import { fixtureProject, T0 } from '../orchestrationFixtures';
 
 const ROOT = join(__dirname, '../..');
@@ -227,10 +231,139 @@ describe('background verification hub (#201)', () => {
 describe('extension/background/index.ts composition', () => {
   const src = readFileSync(join(ROOT, 'extension/background/index.ts'), 'utf8');
   it('the loop and the hub share read-only ports built over a drive.readonly DriveClient', () => {
-    expect(src).toMatch(/const loopReadPorts = createLoopReadPorts\(new DriveClient\(google, undefined, driveEndpoints, \{ scopes: \[SCOPES\.driveReadonly\] \}\), sheets\);/);
+    expect(src).toMatch(/const loopDriveSource = new DriveClient\(google, undefined, driveEndpoints, \{ scopes: \[SCOPES\.driveReadonly\] \}\);\s*const loopReadPorts = createLoopReadPorts\(loopDriveSource, sheets\);/);
     expect(src).toMatch(/drive: loopReadPorts\.drive,\s*sheets: loopReadPorts\.sheets,/);
-    expect(src).toMatch(/createBackgroundVerificationHub\(\s*(\/\/[^\n]*\n\s*)?\{ registry: registryStore, profiles: new VerificationProfileStore\(chromeLocalArea\(\)\), ports: loopReadPorts, loops: loopRepo, fileIndex: new FileIndexStore\(chromeLocalArea\(\)\), currentAccountId: \(\) => google\.currentAccountId\(\[SCOPES\.driveReadonly\]\) \}/);
+    expect(src).toMatch(/createBackgroundVerificationHub\(\s*(\/\/[^\n]*\n\s*)?\{ registry: registryStore, profiles: new VerificationProfileStore\(chromeLocalArea\(\)\), ports: loopReadPorts, sources: \{ drive: loopDriveSource, sheets \}, changeTokens: new ChangeTokenStore\(chromeLocalArea\(\)\), loops: loopRepo, fileIndex: new FileIndexStore\(chromeLocalArea\(\)\), currentAccountId: \(\) => google\.currentAccountId\(\[SCOPES\.driveReadonly\]\) \}/);
     // The engine's hook carries the seeding state (fail closed); minChars comes from the verifier's deliveryPolicy().
     expect(src).toMatch(/verification: loopVerificationHook\(verification\),/);
+  });
+});
+
+const memoryArea = (): KeyValueArea => {
+  const m = new Map<string, unknown>();
+  return { get: async (k) => (m.has(k) ? { [k]: structuredClone(m.get(k)) } : {}), set: async (o) => void Object.entries(o).forEach(([k, v]) => m.set(k, structuredClone(v))) };
+};
+
+describe('one verification pass per check (#174) and the Drive changes feed as a hint (#244)', () => {
+  const AGENT_A = project('a').researchers[0]!.id;
+  const FOLDER = 'SyntheticFolder0000';
+  const googleFolder = () => {
+    const requests: string[] = [];
+    const auth = { getToken: async () => 'synthetic-token', invalidate: async () => undefined };
+    const fetchFn = async (url: string): Promise<Response> => {
+      requests.push(url);
+      return json(200, { id: FOLDER, name: 'Synthetic folder', mimeType: 'application/vnd.google-apps.folder', parents: [], modifiedTime: new Date(T0).toISOString(), trashed: false });
+    };
+    return { requests, client: new DriveClient(auth, fetchFn, { drive: DRIVE, upload: 'https://drive.fixture.test/upload' }, { scopes: [SCOPES.driveReadonly], retries: 0 }) };
+  };
+
+  it('ports bound to a run read a folder\'s metadata once per pass (and again in the next pass)', async () => {
+    const g = googleFolder();
+    const sheets = new SheetsClient({ getToken: async () => 't', invalidate: async () => undefined }, async () => json(200, {}), { sheets: SHEETS, drive: DRIVE });
+    const run = createVerificationRun();
+    const inRun = createLoopReadPorts(g.client, sheets, run);
+    await inRun.drive.fileMeta(FOLDER);
+    await inRun.drive.fileMeta(FOLDER);
+    expect(g.requests.length).toBe(1);
+    expect(run.stats).toEqual({ hits: 1, misses: 1 });
+    // A new pass has a new memo: nothing is kept across passes.
+    await createLoopReadPorts(g.client, sheets, createVerificationRun()).drive.fileMeta(FOLDER);
+    expect(g.requests.length).toBe(2);
+  });
+
+  it('during a pass the hub reads the project through the pass\'s own ports; after it, through the shared ports', async () => {
+    const g = googleFolder();
+    const shared: string[] = [];
+    const v = createBackgroundVerificationHub({
+      registry: { list: async () => [project('a')] },
+      profiles: { all: async () => [] },
+      ports: { drive: { fileMeta: async (id: string) => (shared.push(id), Promise.reject(new AgentError('NOT_FOUND', 'synthetic'))), listFolder: async () => [], readText: async () => '' }, sheets: { getValues: async () => [] } },
+      sources: { drive: g.client, sheets: new SheetsClient({ getToken: async () => 't', invalidate: async () => undefined }, async () => json(200, {}), { sheets: SHEETS, drive: DRIVE }) },
+      loops: fakeLoops([{ id: 'loop-a', registryProjectId: 'prj-a', receipts: [receipt('prj-a', 'A-001', FOLDER, T0)] }]),
+    });
+    await v.ready;
+    const r = v.hub.ledger.receipts('prj-a')[0]!;
+    const pass = v.beginPass('prj-a');
+    const nested = v.beginPass('prj-a');
+    await (await v.hub.verifier('prj-a')).recheckReceipt(r);
+    nested.end();
+    await (await v.hub.verifier('prj-a')).recheckReceipt(r);
+    expect(shared).toEqual([]);
+    expect(g.requests.length).toBeGreaterThan(0);
+    expect(pass.stats?.().hits).toBeGreaterThan(0);
+    pass.end();
+    pass.end(); // idempotent
+    await (await v.hub.verifier('prj-a')).recheckReceipt(r);
+    expect(shared).toEqual([FOLDER]);
+  });
+
+  const feedHub = (opts: { tokens?: boolean; account?: string; boundTo?: string; pages?: DriveChangesPage[] }) => {
+    const feed: (string | undefined)[] = [];
+    const pages = [...(opts.pages ?? [])];
+    const drive = {
+      fileMeta: async () => Promise.reject(new Error('not used')),
+      listFolder: async () => [],
+      readText: async () => '',
+      changesFeed: async (token?: string): Promise<DriveChangesPage> => (feed.push(token), token ? pages.shift() ?? { changes: [], newStartPageToken: 'tok-next' } : { changes: [], newStartPageToken: 'tok-1' }),
+    };
+    const v = createBackgroundVerificationHub({
+      registry: { list: async () => [project('a')] },
+      profiles: { all: async () => [normalizeProfile({ projectId: 'prj-a', ...(opts.boundTo && { accountId: opts.boundTo }), submissionFolders: { [AGENT_A]: 'SyntheticAgentFolderA' } }, T0)] },
+      ports: { drive, sheets: { getValues: async () => [] } },
+      loops: fakeLoops([]),
+      ...(opts.tokens !== false && { changeTokens: new ChangeTokenStore(memoryArea()) }),
+      currentAccountId: async () => opts.account,
+    });
+    return { v, feed };
+  };
+  const open = [
+    { assignmentId: 'W-001-A1', researcherId: AGENT_A },
+    { assignmentId: 'W-001-A2', researcherId: 'agent-b' },
+  ];
+
+  it('without a token store there is no plan: every due assignment is checked, as before', async () => {
+    const { v, feed } = feedHub({ tokens: false });
+    expect(await v.planCheck('prj-a', open)).toBeUndefined();
+    expect(feed).toEqual([]);
+  });
+
+  it('an account-bound project under another account gets no plan and the feed is never asked', async () => {
+    const { v, feed } = feedHub({ boundTo: 'synthetic-account-a', account: 'synthetic-account-b' });
+    expect(await v.planCheck('prj-a', open)).toBeUndefined();
+    expect(feed).toEqual([]);
+  });
+
+  it('first check is full; after commit, the feed names only the assignment whose folder changed', async () => {
+    const { v, feed } = feedHub({ account: 'synthetic-account-a', pages: [{ changes: [{ fileId: 'SyntheticNewDoc', removed: false, file: { id: 'SyntheticNewDoc', parents: ['SyntheticAgentFolderA'] } } as never, { fileId: 'SyntheticOther', removed: false, file: { id: 'SyntheticOther', parents: ['SyntheticElsewhere'] } } as never], newStartPageToken: 'tok-2' }] });
+    const first = (await v.planCheck('prj-a', open))!;
+    expect(first).toMatchObject({ mode: 'full', reason: 'first_run', assignmentIds: ['W-001-A1', 'W-001-A2'] });
+    // Not committed: the next check is a full one again.
+    expect((await v.planCheck('prj-a', open))!.mode).toBe('full');
+    expect(await (await v.planCheck('prj-a', open))!.commit()).toBe(true);
+    const hint = (await v.planCheck('prj-a', open))!;
+    expect(hint).toMatchObject({ mode: 'hint', assignmentIds: ['W-001-A1'], changesRead: 2, changesMatched: 1 });
+    expect(feed.filter((t) => t === 'tok-1')).toHaveLength(1);
+  });
+
+  it('a project whose profile is not valid gets no plan (no throw, no feed request)', async () => {
+    const { v, feed } = feedHub({ account: 'synthetic-account-a' });
+    const badDrive = { fileMeta: async () => Promise.reject(new Error('not used')), listFolder: async () => [], readText: async () => '', changesFeed: async (): Promise<DriveChangesPage> => (feed.push('bad'), { changes: [] }) };
+    const bad = createBackgroundVerificationHub({
+      registry: { list: async () => [project('a')] },
+      profiles: { all: async () => [normalizeProfile({ projectId: 'prj-a', submissionFolders: { 'agent-not-in-project': 'SyntheticAgentFolderA' } }, T0)] },
+      ports: { drive: badDrive, sheets: { getValues: async () => [] } },
+      loops: fakeLoops([]),
+      changeTokens: new ChangeTokenStore(memoryArea()),
+    });
+    expect(await bad.planCheck('prj-a', open)).toBeUndefined();
+    expect(await bad.planCheck('prj-unknown', open)).toBeUndefined();
+    expect(feed).toEqual([]);
+    void v;
+  });
+
+  it('no open assignment: no plan and no feed request', async () => {
+    const { v, feed } = feedHub({ account: 'synthetic-account-a' });
+    expect(await v.planCheck('prj-a', [])).toBeUndefined();
+    expect(feed).toEqual([]);
   });
 });

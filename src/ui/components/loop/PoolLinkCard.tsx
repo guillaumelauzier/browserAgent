@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { sameConversation } from '../../../research/loop/identity';
 import { linkProblem } from '../../../research/loop/orchestrationLink';
 import type { ResearcherOverview } from '../../../research/loop/overview';
-import { ASSIGNMENT_STATUS_LABEL, type LoopAssignment, type LoopProject, type LoopRound } from '../../../research/loop/types';
+import { ASSIGNMENT_STATUS_LABEL, type DriveCheckSummary, type LoopAssignment, type LoopProject, type LoopRound } from '../../../research/loop/types';
 import type { RegistryProject } from '../../../research/orchestration/registry';
 import type { UiRequest } from '../../../shared/types/messages';
 import { request } from '../../api/client';
@@ -77,6 +77,28 @@ export interface PoolLinkViewProps {
   onRecheck?: () => void;
 }
 
+const FULL_REASONS: Record<string, string> = {
+  first_run: 'first check',
+  every_nth: 'every 5th check',
+  account_changed: 'the Google account changed',
+  token_rejected: 'the changes feed restarted',
+  feed_error: 'the changes feed could not be read',
+  too_many_pages: 'too many changes',
+  no_feed: 'no changes feed',
+  forced: 'you pressed Verify Drive',
+  not_planned: 'no changes feed',
+};
+
+/**
+ * One line for the last delivery check (#244): the changes feed is a hint that only chooses which deliveries to
+ * read now; it never verifies or marks a delivery missing. Counts only.
+ */
+export function driveCheckSummary(c: DriveCheckSummary): string {
+  const reads = c.folderReads && c.folderReads.hits + c.folderReads.misses > 0 ? ` · folder reads ${c.folderReads.misses} (${c.folderReads.hits} reused)` : '';
+  if (c.mode === 'hint') return `hint from Drive changes · ${c.checked} checked, ${c.skipped} not changed (checked later) · ${c.changesMatched} of ${c.changesRead} changes in this project${reads}`;
+  return `full · ${c.checked} checked${c.reason ? ` (${FULL_REASONS[c.reason] ?? c.reason})` : ''}${reads}`;
+}
+
 /** Pure view: link state, pool choice, and the current wave per researcher. Never shows conversation URLs. */
 export function PoolLinkView({ project: p, choices, round, current, locked, researchers: status, selected, busy, onSelect, onLink, onUnlink, onRecheck }: PoolLinkViewProps) {
   const linked = p.orchestration ? choices.find((c) => c.pool.id === p.orchestration!.registryProjectId)?.pool : undefined;
@@ -94,6 +116,12 @@ export function PoolLinkView({ project: p, choices, round, current, locked, rese
             <>
               <dt>Session check</dt>
               <dd data-testid="loop-pool-check">{checkSummary(researchers, p.orchestration.researcherChecks)}</dd>
+            </>
+          )}
+          {p.orchestration.driveCheck && (
+            <>
+              <dt>Drive check</dt>
+              <dd data-testid="loop-pool-drive-check">{driveCheckSummary(p.orchestration.driveCheck)}</dd>
             </>
           )}
           <dt>Protocol</dt>
