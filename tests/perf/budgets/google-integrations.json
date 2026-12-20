@@ -56,11 +56,10 @@
       "tokenReads": 1
     },
     "c.crmSync.50rows.run": {
-      "requests": 7,
-      "byKind.sheetsMeta": 3,
-      "byKind.sheetsGrid": 3,
+      "requests": 3,
+      "byKind.sheetsGrid": 2,
       "byKind.sheetsWrite": 1,
-      "gridRowsRead": 83,
+      "gridRowsRead": 11,
       "tokenReads": 0
     },
     "c.crmSync.500rows.preview": {
@@ -71,11 +70,10 @@
       "tokenReads": 1
     },
     "c.crmSync.500rows.run": {
-      "requests": 14,
-      "byKind.sheetsMeta": 6,
-      "byKind.sheetsGrid": 6,
+      "requests": 6,
+      "byKind.sheetsGrid": 4,
       "byKind.sheetsWrite": 2,
-      "gridRowsRead": 966,
+      "gridRowsRead": 102,
       "tokenReads": 0
     },
     "d.poll.nothingDelivered": {
