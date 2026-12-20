@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { CANARIES, CANARY_ID as ID, CANARY_LONG as LONG, j } from '../privacyCanaries';
-import { RULES, fingerprint, formatFinding, isSyntheticPlaceholder, parseAllowlist, scanRepository, scanText } from '../../scripts/privacy-scan.mjs';
+import { RULES, fingerprint, formatFinding, isReservedEmail, isSyntheticPlaceholder, parseAllowlist, scanRepository, scanText } from '../../scripts/privacy-scan.mjs';
 
 /** The part of `value` a rule matches (URL rules start at the host). */
 const matched = (rule: string, value: string) => {
@@ -34,7 +34,7 @@ describe('privacy scanner rules', () => {
     expect(Object.keys(CANARIES).sort()).toEqual(RULES.map((r) => r.id).sort());
     for (const [rule, value] of Object.entries(CANARIES)) {
       const findings = scanText(`const x = "${value}";\n`, 'src/leak.ts');
-      expect(findings, rule).toEqual([{ path: 'src/leak.ts', line: 1, rule, fingerprint: fingerprint(matched(rule, value)) }]);
+      expect(findings, rule).toEqual([{ path: 'src/leak.ts', line: 1, rule, fingerprint: fingerprint(matched(rule, value), rule) }]);
     }
   });
 
@@ -84,9 +84,93 @@ describe('privacy scanner rules', () => {
     const raw = JSON.parse(readFileSync(resolve(import.meta.dirname, '../../scripts/privacy-allowlist.json'), 'utf8')) as unknown;
     const entries = parseAllowlist(raw);
     for (const e of entries) {
+      if (e.rule === 'email') {
+        // Emails: only third-party license texts and the notices built from them (#44).
+        expect(e.fingerprint, e.path).toMatch(/^\*\*\*@[a-z0-9.-]+#[0-9a-f]{12}$/);
+        expect(e.path.startsWith('tests/') || e.path.startsWith('scripts/license-texts/') || e.path === 'dist/THIRD_PARTY_NOTICES.txt', e.path).toBe(true);
+        continue;
+      }
       expect(e.fingerprint, e.path).toMatch(/^.{4}…#[0-9a-f]{12}$/);
       expect(e.path.startsWith('tests/'), e.path).toBe(true);
     }
+  });
+});
+
+describe('privacy scanner email rule (#44, owner decision 2026-12-20)', () => {
+  // Non-reserved addresses are assembled at runtime so this file has no literal one.
+  const local = j('jane', '.roe');
+  const real = (domain: string, who = local) => j(who, '@', domain);
+  const emails = (text: string) => scanText(text, 'docs/a.md').filter((f) => f.rule === 'email');
+
+  it('flags addresses in prose, code, markup and mailto links', () => {
+    const lines = [
+      `Contact ${real(j('northwind', '-mail.com'))} today.`,
+      `const to = "${real(j('Acme', '.CO.uk'), j('Ops+', 'alerts'))}";`,
+      `<${real(j('mail.', 'acme', 'corp.io'), 'a_b-c')}>`,
+      `[mail](mailto:${real(j('acme', 'corp.com'))})`,
+      `{"owner":"${real(j('example', '-corp.com'))}"}`,
+      `${real(j('example.com', '.attacker.io'))}`,
+    ];
+    const found = emails(lines.join('\n'));
+    expect(found.map((f) => f.line)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
+  it('does not match npm scopes, versions, at-rules, decorators, JSDoc tags or mentions', () => {
+    const text = [
+      "import type { Plugin } from '@types/node';",
+      'node_modules/@vitejs/plugin-react/dist/index.js',
+      '"@playwright/test": "^1.49.0", "pkg@1.2.3", "lib@latest", "@scope/pkg@2.0.0"',
+      '@media (max-width: 600px) { a { color: red } } @import url(x.css);',
+      '@Component({ selector: "x" }) class A { @Input() name = ""; }',
+      '/** @param value input @returns {string} @see https://example.com */',
+      'thanks @reviewer and @owner-bot',
+    ].join('\n');
+    expect(emails(text)).toEqual([]);
+  });
+
+  it('does not match URL userinfo, scp-style git remotes or file names with an @ suffix', () => {
+    const text = [
+      j('https://user:pw', '@', 'docs.', 'acmecorp.com/x'),
+      j('ssh://git', '@', 'github.com/owner/repo.git'),
+      j('git', '@', 'github.com', ':owner/repo.git'),
+      'icons/logo@2x.png scripts/license-texts/lib-b@0.1.0.txt',
+    ].join('\n');
+    expect(emails(text)).toEqual([]);
+  });
+
+  it('allows reserved example domains (RFC 2606/6761) without an allowlist entry', () => {
+    const ok = ['a@example.com', 'a.b+c@mail.example.net', 'x@example.org', 'x@acme.example', 'x@crm.test', 'x@nobody.invalid', 'x@dev.localhost'];
+    expect(emails(ok.join('\n'))).toEqual([]);
+    for (const v of ok) expect(isReservedEmail(v), v).toBe(true);
+    expect(isReservedEmail(real(j('not', 'example.com')))).toBe(false);
+    expect(isReservedEmail(real(j('example', '.co')))).toBe(false);
+  });
+
+  it('does not treat placeholder words as synthetic for emails', () => {
+    for (const who of ['synthetic', 'fake.person', 'placeholder', 'test0000']) {
+      expect(emails(real(j('north', 'wind.io'), who)), who).toHaveLength(1);
+    }
+  });
+
+  it('never prints the local part: the fingerprint shows only the domain', () => {
+    const value = real(j('northwind', '-mail.com'), j('very', 'private', '.person'));
+    const [f] = emails(`x ${value} y`);
+    expect(f!.fingerprint).toMatch(/^\*\*\*@northwind-mail\.com#[0-9a-f]{12}$/);
+    const printed = formatFinding(f!);
+    expect(printed).not.toContain(value);
+    expect(printed).not.toContain('private');
+    expect(printed).toBe(`docs/a.md:1 email ${f!.fingerprint}`);
+    expect(fingerprint(value, 'email')).toBe(f!.fingerprint);
+  });
+
+  it('allowlists an email only per path and value, and requires a fingerprint', () => {
+    const value = real(j('gzip', '-like.org'), 'author');
+    const pin = { path: 'scripts/license-texts/x.txt', rule: 'email', fingerprint: fingerprint(value, 'email'), rationale: 'Third-party license text keeps the author address.' };
+    expect(scanText(value, pin.path, { allowlist: [pin] })).toEqual([]);
+    expect(scanText(value, 'docs/other.md', { allowlist: [pin] })).toHaveLength(1);
+    expect(scanText(real(j('gzip', '-like.org'), 'someone'), pin.path, { allowlist: [pin] })).toHaveLength(1);
+    expect(() => parseAllowlist({ entries: [{ path: pin.path, rule: 'email', rationale: pin.rationale }] })).toThrow(/fingerprint/);
+    expect(parseAllowlist({ entries: [pin] })).toHaveLength(1);
   });
 });
 
@@ -125,6 +209,23 @@ describe('privacy scanner on a repository', () => {
     expect(withDist.stdout).toContain('dist/assets/app.js:1 openai-key');
     expect(withDist.stdout).not.toContain(CANARIES['openai-key']!);
     expect(spawnSync(process.execPath, [script, '--root', d, '--dist', 'missing'], { encoding: 'utf8' }).status).toBe(2);
+  });
+
+  it('fails on an email in a tracked file or in build output without printing the local part', () => {
+    const value = CANARIES.email!;
+    const d = repo({ 'docs/team.md': `Owner: ${value}\nDocs: someone@example.com\n` });
+    const r = spawnSync(process.execPath, [script, '--root', d], { encoding: 'utf8' });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toMatch(/docs\/team\.md:1 email \*\*\*@northwind-mail\.com#[0-9a-f]{12}/);
+    expect(r.stdout).not.toContain('docs/team.md:2');
+    expect(r.stdout + r.stderr).not.toContain(value.split('@')[0]!);
+    const clean = repo({ 'docs/team.md': 'Docs: someone@example.com\n' });
+    mkdirSync(join(clean, 'dist'), { recursive: true });
+    writeFileSync(join(clean, 'dist/app.js'), `var o="${value}";`);
+    const withDist = spawnSync(process.execPath, [script, '--root', clean, '--dist', 'dist'], { encoding: 'utf8' });
+    expect(withDist.status).toBe(1);
+    expect(withDist.stdout).toContain('dist/app.js:1 email ***@northwind-mail.com#');
+    expect(withDist.stdout).not.toContain(value.split('@')[0]!);
   });
 
   it('scanRepository skips binary files', () => {

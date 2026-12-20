@@ -256,7 +256,7 @@ In the same review card, under **Professional contact details**, type only what 
 
 Validation (the value is refused with `<field>: Invalid <field>.` and nothing is saved):
 
-- **Business email**: `name@domain.tld`, with a top-level domain of at least two letters. `mailto:` is removed and the domain is lowercased.
+- **Business email**: `name@example.com`, with a top-level domain of at least two letters. `mailto:` is removed and the domain is lowercased.
 - **Business phone**: 7 to 15 digits, an optional leading `+`, spaces, `( ) . -`, and an optional extension (`ext. 12`, `x12`, `#12`). Your formatting is kept as typed.
 - **Website**: http or https only, no user name or password in the link, and a host with a dot. `example.com` becomes `https://example.com/`.
 - **Other fields**: up to 200 characters. Control characters are removed and repeated spaces collapsed.

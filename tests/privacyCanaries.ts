@@ -35,4 +35,6 @@ export const CANARIES: Record<string, string> = {
   'google-oauth-client-id': j('48213', '9757-', LONG.slice(0, 32).toLowerCase(), '.apps.google', 'usercontent.com'),
   'sheets-api-url': j('https://sheets.', 'googleapis.com/v4/spreadsheets/', LONG.slice(0, 40)),
   'chrome-extension-id': j('chrome-', 'extension://', 'mbcdhgkjlnpaobji', 'kmepfhgkdlonbacd'),
+  // Owner decision 2026-12-20 (#44): any address outside a reserved example domain.
+  email: j('jane.', 'roe', '@', 'northwind-', 'mail', '.com'),
 };
