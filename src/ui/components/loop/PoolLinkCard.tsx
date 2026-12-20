@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { sameConversation } from '../../../research/loop/identity';
 import { linkProblem } from '../../../research/loop/orchestrationLink';
+import type { ResearcherOverview } from '../../../research/loop/overview';
 import { ASSIGNMENT_STATUS_LABEL, type LoopAssignment, type LoopProject, type LoopRound } from '../../../research/loop/types';
 import type { RegistryProject } from '../../../research/orchestration/registry';
 import type { UiRequest } from '../../../shared/types/messages';
@@ -65,6 +66,8 @@ export interface PoolLinkViewProps {
   /** Assignments of the current round. */
   current: LoopAssignment[];
   locked?: string;
+  /** Per-researcher status, cooldown and lease from the control centre overview (labels from the pool). */
+  researchers?: ResearcherOverview[];
   selected: string;
   busy: boolean;
   onSelect: (id: string) => void;
@@ -75,7 +78,7 @@ export interface PoolLinkViewProps {
 }
 
 /** Pure view: link state, pool choice, and the current wave per researcher. Never shows conversation URLs. */
-export function PoolLinkView({ project: p, choices, round, current, locked, selected, busy, onSelect, onLink, onUnlink, onRecheck }: PoolLinkViewProps) {
+export function PoolLinkView({ project: p, choices, round, current, locked, researchers: status, selected, busy, onSelect, onLink, onUnlink, onRecheck }: PoolLinkViewProps) {
   const linked = p.orchestration ? choices.find((c) => c.pool.id === p.orchestration!.registryProjectId)?.pool : undefined;
   if (p.orchestration) {
     const gate = round?.wave?.gate;
@@ -126,6 +129,34 @@ export function PoolLinkView({ project: p, choices, round, current, locked, sele
               <li key={i}>{m}</li>
             ))}
           </ul>
+        )}
+        {status && status.length > 0 && (
+          <table className="table small" data-testid="loop-pool-researchers">
+            <thead>
+              <tr>
+                <th>Researcher</th>
+                <th>Status</th>
+                <th>Cooldown</th>
+                <th>Lease</th>
+              </tr>
+            </thead>
+            <tbody>
+              {status.map((r) => (
+                <tr key={r.id} data-testid={`loop-pool-researcher-${r.id}`}>
+                  <td>
+                    {r.label}
+                    {!r.required && <span className="muted"> (optional)</span>}
+                  </td>
+                  <td>
+                    {r.status}
+                    {r.problem ? <span className="muted"> · {r.problem}</span> : null}
+                  </td>
+                  <td>{r.cooldownUntil ? `until ${new Date(r.cooldownUntil).toLocaleTimeString()}${r.cooldownScope ? ` (${r.cooldownScope})` : ''}` : '—'}</td>
+                  <td>{r.leaseExpiresAt ? `held until ${new Date(r.leaseExpiresAt).toLocaleTimeString()}` : '—'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
         )}
         {current.some((a) => a.v2) && (
           <table className="table small" data-testid="loop-pool-assignments">
@@ -213,6 +244,16 @@ export function PoolLinkCard(props: { project: LoopProject; round?: LoopRound; c
   const [loops, setLoops] = useState<LoopProject[]>([]);
   const [selected, setSelected] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [researchers, setResearchers] = useState<ResearcherOverview[] | undefined>(undefined);
+  const linkedPool = p.orchestration?.registryProjectId;
+  const statusKey = `${p.updatedAt}:${round?.id ?? ''}:${current.map((a) => `${a.id}:${a.status}`).join(',')}`;
+  useEffect(() => {
+    if (!linkedPool) return setResearchers(undefined);
+    // Read-only: researcher status with live leases and scheduler cooldowns. A failure only hides the table.
+    request({ type: 'loopOverview', projectId: p.id })
+      .then((o) => setResearchers(o.projects[0]?.researchers))
+      .catch(() => setResearchers(undefined));
+  }, [p.id, linkedPool, statusKey]);
   useEffect(() => {
     Promise.all([request({ type: 'orchList' }), request({ type: 'loopList' })])
       .then(([pl, ll]) => {
@@ -230,6 +271,7 @@ export function PoolLinkCard(props: { project: LoopProject; round?: LoopRound; c
         choices={choices}
         {...(round && { round })}
         current={current}
+        {...(researchers && { researchers })}
         {...(linkLocked(p, round, assignments) && { locked: linkLocked(p, round, assignments)! })}
         selected={selected}
         busy={busy}

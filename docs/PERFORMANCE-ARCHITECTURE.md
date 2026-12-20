@@ -596,7 +596,7 @@ interface OllamaChatFinal {
 
 `Settings.performance.profile`. The default is `balanced` (owner decision 3). The table gives the exact defaults. Every value is editable in Settings → Model provider → Performance.
 
-**Runtime status.** Applied today: reasoning budget, elements per decision, tool pruning and summary from the verified log. Stored only until their items land: `keep_alive` and warm-up (PERF-16), `num_ctx` (PERF-25), planner skip (PERF-10), code-completed steps (PERF-09); model routing (PERF-04) is not a profile value yet. Details: [LOCAL-MODELS.md](LOCAL-MODELS.md#performance-profiles-174-perf-15).
+**Runtime status.** Applied today: reasoning budget, elements per decision, tool pruning and summary from the verified log. Stored only until their items land: `keep_alive` and warm-up (PERF-16), `num_ctx` (PERF-25), planner skip (PERF-10), code-completed steps (PERF-09). Model routing (PERF-04) is the profile value `routeModels`, off in every profile; turned on, a role uses its model only with a passing live BrowserAgent qualification imported (`npm run bench:routing`), otherwise the configured model. Details: [LOCAL-MODELS.md](LOCAL-MODELS.md#performance-profiles-174-perf-15).
 
 | Parameter | Fast | Balanced (default) | Advanced |
 |---|---|---|---|
@@ -674,7 +674,7 @@ Durations are reported in ms. Values that come from an estimate carry `estimated
 
 ## 18. Live measurement protocol (Ollama, llama.cpp, MLX)
 
-The owner runs this on the M3 Pro. Session 01 writes it up as `docs/PERF-M3-RUNBOOK.md`, executed by the owner only. Synthetic results here never stand in for it.
+The owner runs this on the M3 Pro. The step-by-step procedure is the [M3 Pro live runbook](PERF-M3-RUNBOOK.md) (PERF-21, Session 03), executed by the owner only; it uses the PERF-23 names (`BENCH_LIVE`, `BENCH_BASE_URL`, `BENCH_MODELS`) rather than the `BIA_BENCH_*` names below. Synthetic results here never stand in for it.
 
 **1. Environment record.**
 - macOS version, chip and memory, power source (plugged in), Low Power Mode off, Chrome version, extension build commit.

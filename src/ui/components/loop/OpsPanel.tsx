@@ -3,6 +3,7 @@ import type { OpsView, SessionOpsState } from '../../../research/loop/opsView';
 import type { LoopCommandAction, LoopStatus } from '../../../research/loop/types';
 import type { UiRequest } from '../../../shared/types/messages';
 import { Badge, Button, Card, Input, type Tone } from '../primitives';
+import { ResearcherChip } from './ControlCentre';
 
 const SESSION_TONE: Record<SessionOpsState, Tone> = {
   disabled: 'neutral',
@@ -86,6 +87,14 @@ export function OpsPanel({ id, ops, status, busy, act }: { id: string; ops: OpsV
             ))}
           </tbody>
         </table>
+        {ops.researchers.length > 0 && (
+          <div className="row wrap" data-testid="loop-ops-researchers">
+            <span>Researchers:</span>
+            {ops.researchers.map((r) => (
+              <ResearcherChip key={r.id} r={r} />
+            ))}
+          </div>
+        )}
         {w && (
           <div data-testid="loop-ops-wave">
             Wave {w.seq}

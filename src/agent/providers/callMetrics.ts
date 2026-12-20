@@ -48,6 +48,11 @@ export function parseOllamaNative(body: unknown): ServerCallMetrics | undefined 
   if (evalMs !== undefined) out.evalMs = evalMs;
   if (loadMs !== undefined) out.loadMs = loadMs;
   if (totalMs !== undefined) out.serverTotalMs = totalMs;
+  // PERF-02: `prompt_eval_cached_count` ("number of prompt tokens read from the cache"; documented for /api/generate,
+  // read when /api/chat sends it too). `prompt_eval_count` counts every prompt token, so the hit rate is cached / count.
+  // Absent: the cache is "not reported", never derived from durations.
+  const cached = num(body.prompt_eval_cached_count);
+  if (cached !== undefined) out.cachedTokens = cached;
   return out;
 }
 
