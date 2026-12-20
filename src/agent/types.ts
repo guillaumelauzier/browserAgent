@@ -604,6 +604,10 @@ export interface TaskRecord {
     handedOff?: Record<string, string>;
     /** Live Test 08: elements the owner said to leave unchanged, with their state before the task. */
     protected?: { ref: string; label: string; state: string; was: string }[];
+    /** #239: the step whose value the owner was asked to correct (the field cannot hold it), and the value asked about. */
+    askedValue?: { stepKey: string; from: string };
+    /** #239: values the owner gave in place of one a field could not hold, by step key; checks expect the corrected value. */
+    corrected?: Record<string, { from: string; to: string }>;
   };
   log: AgentLogEntry[];
   stats: TaskStats;
