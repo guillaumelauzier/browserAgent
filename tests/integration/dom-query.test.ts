@@ -184,6 +184,26 @@ describe('#238 DOM queries through the orchestrator: 0 model calls, read-only', 
   });
 });
 
+describe('#238 dropdown options without changing the selection (live gap on 051d18d)', () => {
+  it('"List Country dropdown options without changing its selected value": read-only scope, one snapshot, no model, nothing selected', async () => {
+    const instruction = 'List Country dropdown options without changing its selected value';
+    const r = await runTask({ instruction, site: site(), decide: never });
+    expect(r.task.status).toBe('completed');
+    expect(r.calls).toHaveLength(0);
+    expect(r.task.stats.modelCalls).toBe(0);
+    // Read-only page read, not a general action task.
+    expect(r.task.scope).toMatchObject({ mode: 'page_read', query: 'dom', answer: 'format' });
+    expect(r.task.spec?.readOnly).toBe(true);
+    expect(r.task.complexity).toMatchObject({ taskClass: 'deterministic_read', routeKind: 'dom_query', readOnly: true });
+    // One read; no select, click or type was ever dispatched.
+    expect(r.actions).toEqual([{ type: 'snapshot', ok: true }]);
+    expect(performed(r)).toHaveLength(0);
+    expect(r.task.summary).toMatch(/^The "Country" dropdown has 3 options:\n1\. "Canada" — value "ca"\n2\. "France" — value "fr", selected\n3\. "Spain" — value "es"\nThe selection was not changed \(read-only: nothing was selected\); "France" is selected\.\n/);
+    expect(r.task.domQuery).toMatchObject({ kind: 'options', outcome: 'answered', total: 3, selectionKept: { selected: 'France' }, modelCalls: 0 });
+    expect(r.task.report?.objective.status).toBe('met');
+  });
+});
+
 describe('#238 completion and verification never contradict each other on the deterministic path', () => {
   it('a step report built by code is not attributed to the model, and read-only checks are not "0 verified"', async () => {
     // A mixed plan step that the Milestone 02 engine compiles into a count (a read): the summary is the engine's own.

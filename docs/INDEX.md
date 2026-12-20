@@ -69,6 +69,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 |---|---|---|---|
 | [Research (M6)](RESEARCH.md) | Developers, researchers | Implemented (mock-tested) | Repository owner |
 | [Research architecture](RESEARCH-ARCHITECTURE.md) | Developers | Implemented | Repository owner |
+| [Multi-project live certification checklist](LIVE-CERTIFICATION-CHECKLIST.md) | Owner | NOT EXECUTED: incremental owner checklist (tabs only, then 1, 3 and 5 target projects, fault drills) with a requirement trace | Repository owner |
 | [Research owner guide](RESEARCH-OWNER-GUIDE.md) | Owner | Configuration, tab preferences, rollover, troubleshooting and the step-by-step authorized live pilot; live NOT EXECUTED | Repository owner |
 | [Research tab control centre](RESEARCH-TAB-CONTROL-CENTRE.md) | Owner | Implemented (fixtures and mock pages): every browser tab, selection, open/import, assignment, per-session pause, restart re-binding; live NOT executed | Repository owner |
 | [Research loop (M7)](RESEARCH-LOOP.md) | Researchers, developers | Implemented: two-agent loops and linked researcher pools of any size (fixtures and mock pages); not live-validated | Repository owner |

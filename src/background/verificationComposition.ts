@@ -86,6 +86,16 @@ export interface BackgroundVerificationDeps {
    */
   sources?: { drive: DriveReadSource; sheets: SheetsReadSource };
   /**
+   * Read sources whose every token comes from one Google account
+   * (`accountBoundTokens(google, () => accountId)`, #253). A project whose
+   * profile is bound to an account (`accountId`) is then read only through
+   * them, the changes feed included: a token of another account is never
+   * used, even if the connected account changes between the account check
+   * and a request. Made once per account. Without it, bound projects use
+   * `sources` / `ports` (still held by the account check first).
+   */
+  sourcesFor?: (accountId: string) => { drive: DriveReadSource; sheets: SheetsReadSource };
+  /**
    * Per-project Drive changes tokens (#244, ./changeHints.ts). With them the
    * loop plans which assignments to recheck from the changes feed (a hint
    * only); without them every check is a full check, as before.
@@ -128,18 +138,48 @@ export interface BackgroundVerification {
  * from the cross-project duplicate checks.
  */
 export function createBackgroundVerificationHub(deps: BackgroundVerificationDeps, onSeedError?: (e: unknown) => void): BackgroundVerification {
+  // The account each project's profile is bound to, as of the last `entries()` read (the hub reads entries before ports).
+  const bound = new Map<string, string>();
   const entries = async (): Promise<ScopeEntry[]> => {
     const [projects, profiles] = await Promise.all([deps.registry.list(), deps.profiles.all()]);
     const byId = new Map(profiles.map((p) => [p.projectId, p]));
+    bound.clear();
+    for (const p of profiles) if (p.accountId) bound.set(p.projectId, p.accountId);
     return projects.map((project) => {
       const profile = byId.get(project.id);
       return profile ? { project, profile } : { project };
     });
   };
   const currentAccountId = deps.currentAccountId;
-  // A project's ports during a pass; outside one, the shared ports.
-  const passes = new Map<string, { ports: ProjectPorts; depth: number; run: VerificationRun }>();
-  const portsFor = (projectId: string): ProjectPorts => passes.get(projectId)?.ports ?? deps.ports;
+  // Account-bound sources and their pass-free ports, one per account.
+  const perAccount = new Map<string, { sources: { drive: DriveReadSource; sheets: SheetsReadSource }; ports: ProjectPorts }>();
+  const accountOf = (projectId: string) => (deps.sourcesFor ? bound.get(projectId) : undefined);
+  const forAccount = (accountId: string) => {
+    let a = perAccount.get(accountId);
+    if (!a) {
+      const sources = deps.sourcesFor!(accountId);
+      perAccount.set(accountId, (a = { sources, ports: createLoopReadPorts(sources.drive, sources.sheets) }));
+    }
+    return a;
+  };
+  // A project's ports: during a pass, ports over the pass's run (made on first use, for the account bound then);
+  // outside one, its account's ports or the shared ports.
+  const passes = new Map<string, { depth: number; run: VerificationRun; ports?: { key: string; ports: ProjectPorts } }>();
+  const portsFor = (projectId: string): ProjectPorts => {
+    const accountId = accountOf(projectId);
+    const pass = passes.get(projectId);
+    const sources = accountId ? forAccount(accountId).sources : deps.sources;
+    if (pass && sources) {
+      const key = accountId ?? '';
+      if (pass.ports?.key !== key) {
+        // The bound account changed during the pass: a new run, so folder metadata read as one account never serves another.
+        if (pass.ports) pass.run = createVerificationRun();
+        pass.ports = { key, ports: createLoopReadPorts(sources.drive, sources.sheets, pass.run) };
+      }
+      return pass.ports.ports;
+    }
+    return accountId ? forAccount(accountId).ports : deps.ports;
+  };
   const hub = createVerificationHub({ entries, portsFor, ...(deps.fileIndex && { fileIndex: deps.fileIndex }), ...(currentAccountId && { currentAccountId: () => currentAccountId() }) });
   let failed = false;
   const ready = seedReceiptLedger(hub.ledger, deps.loops).then(
@@ -154,14 +194,10 @@ export function createBackgroundVerificationHub(deps: BackgroundVerificationDeps
     },
   );
   const beginPass = (projectId: string): VerificationPass => {
-    const sources = deps.sources;
-    if (!sources) return { end: () => undefined };
+    if (!deps.sources && !deps.sourcesFor) return { end: () => undefined };
     let pass = passes.get(projectId);
     if (pass) pass.depth++;
-    else {
-      const run = createVerificationRun();
-      passes.set(projectId, (pass = { ports: createLoopReadPorts(sources.drive, sources.sheets, run), depth: 1, run }));
-    }
+    else passes.set(projectId, (pass = { depth: 1, run: createVerificationRun() }));
     const mine = pass;
     let ended = false;
     return {
@@ -182,6 +218,7 @@ export function createBackgroundVerificationHub(deps: BackgroundVerificationDeps
     const entry = (await entries()).find((e) => e.project.id === projectId);
     if (!entry) return undefined;
     // The feed is a Google request: never under an account this project may not use (no request is made to find out).
+    // A bound project's feed is also read only with its own account's token (`sourcesFor`).
     // A project the hub cannot load (invalid profile) or a full queue: no plan; the checks report that themselves.
     try {
       if (!(await (await hub.verifier(projectId)).accountOk()).ok) return undefined;

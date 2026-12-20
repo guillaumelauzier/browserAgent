@@ -86,6 +86,19 @@ describe('reconcileProjectGroup (restart: ids changed)', () => {
     const { storedId: _s, ...noStored } = base;
     expect(reconcileProjectGroup({ ...noStored, candidates: [] })).toEqual({ kind: 'none' });
   });
+  it('adopts an untitled group that holds only the project’s mapped tabs (QA-BUG-196-A/B: id never stored, or title refused)', () => {
+    expect(reconcileProjectGroup({ ...base, candidates: [group(77, '', [11, 12])] })).toEqual({ kind: 'adopt', groupId: 77, mappedTabs: 2 });
+    const { storedId: _s, ...noStored } = base;
+    expect(reconcileProjectGroup({ ...noStored, candidates: [group(77, '', [13])] })).toMatchObject({ kind: 'adopt', groupId: 77 });
+  });
+  it('never adopts an untitled group that also holds a tab of the owner’s, is empty, is claimed, or holds none of the project’s tabs', () => {
+    expect(reconcileProjectGroup({ ...base, candidates: [group(77, '', [11, 98])] })).toEqual({ kind: 'drop' });
+    expect(reconcileProjectGroup({ ...base, candidates: [group(77, '', [])] })).toEqual({ kind: 'drop' });
+    expect(reconcileProjectGroup({ ...base, candidates: [group(77, '', [11])], claimed: new Set([77]) })).toEqual({ kind: 'drop' });
+    expect(reconcileProjectGroup({ ...base, candidates: [group(77, '', [98])] })).toEqual({ kind: 'drop' });
+    // Another project's title is never adopted, untitled or not.
+    expect(reconcileProjectGroup({ ...base, candidates: [group(77, 'Owner reading list', [11, 12])] })).toEqual({ kind: 'drop' });
+  });
   it('prefers the group holding more of the project’s tabs', () => {
     expect(reconcileProjectGroup({ ...base, candidates: [group(77, 'Project A', [11]), group(78, 'Project A', [12, 13])] })).toMatchObject({ kind: 'adopt', groupId: 78 });
   });
