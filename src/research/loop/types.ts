@@ -177,6 +177,12 @@ export interface LoopProject {
   corrections: number;
   /** Why the loop waits for the user, when it is not an assignment's own state. */
   blockedReason?: string;
+  /**
+   * When the owner's stop was requested (#265). Written with the next save
+   * after the request, even by a step that was already running, so a restart
+   * before the stop completed still finishes it and sends nothing.
+   */
+  stopRequestedAt?: number;
   /** Rounds keep going automatically after verification (the loop); off: one round per "Start". */
   autoContinue: boolean;
   /** Bounded continuous mode (#40): rounds started automatically before the loop waits for the owner. Absent: unbounded (legacy). */
@@ -404,6 +410,8 @@ export interface DispatchAttempt {
   outcome:
     /** Typing failed or Send was refused before the click: nothing went out. */
     | 'not_sent'
+    /** The owner stopped the loop before Send was pressed (#265): nothing went out. */
+    | 'cancelled'
     | 'sent'
     /** Send was clicked but the page did not confirm it. */
     | 'unclear'

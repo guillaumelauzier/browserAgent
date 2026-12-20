@@ -431,7 +431,8 @@ export interface UiResponseMap extends MemoryResponseMap {
   loopDriveStatus: LoopDriveStatus;
   loopDriveConnect: LoopDriveStatus;
   loopCommand: LoopCommandAck;
-  loopEmergencyStop: { stopped: string[]; failed: { id: string; error: string }[] };
+  /** `stopping` (#265): stop recorded, nothing more is sent; the stored stop completes once a busy step ends. */
+  loopEmergencyStop: { stopped: string[]; stopping: string[]; failed: { id: string; error: string }[] };
   loopCapacity: LoopCapacityView;
   loopConfirmationPolicy: LoopProject;
   loopPauseAll: { paused: string[]; failed: { id: string; error: string }[] };

@@ -103,6 +103,11 @@ export interface LoopIo {
   event(p: LoopProject, level: LoopEventLevel, message: string): Promise<void>;
   /** Re-points session tab associations (a rollover changed the coordinator). */
   reconcileTabs(): Promise<void>;
+  /**
+   * Whether the owner stopped the loop (#265), read right before each side
+   * effect of the automatic replacement. Optional: without it nothing is gated here.
+   */
+  stopped?(): Promise<boolean>;
 }
 
 export interface LoopLockPort {
@@ -548,6 +553,8 @@ export class LoopRollover {
     }
     const chat = this.d.chat;
     if (!chat) return hold('The browser is not available to the automatic replacement.');
+    // The owner stopped the loop (#265): nothing is opened, typed or sent; the record is kept as it is.
+    if (await io.stopped?.()) return undefined;
 
     switch (a.step) {
       case 'approved':
@@ -603,6 +610,11 @@ export class LoopRollover {
         };
         const typed = await chat.insert(tabId, 'chatgpt', text).catch(() => ({ verified: false, length: 0, expected: text.length }));
         if (!typed.verified) return notSent(`it could not be typed completely (${typed.length} of ${typed.expected} characters)`);
+        // Checkpoint (#265), right before Send: a stop requested while typing sends nothing.
+        if (await io.stopped?.()) {
+          await set({ ...a, step: 'checked' }, 'auto: stopped by the owner before Send; nothing was sent');
+          return undefined;
+        }
         try {
           const sent = await chat.submit(tabId, 'chatgpt', text);
           const seen = sent.sent === 'verified' || ((await this.look(tabId))?.markers.includes(i.marker) ?? false);
