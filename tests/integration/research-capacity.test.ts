@@ -202,7 +202,8 @@ describe('no model code in the research loop (item 64)', () => {
     }
     const rel = [...seen].map((f) => f.slice(root.length + 1));
     expect(rel.length).toBeGreaterThan(20);
-    const forbidden = rel.filter((f) => /^src\/(agent\/providers|vision|inference)\/|Provider\.ts$|localProviders|llama|ollama/i.test(f));
+    // Google call metrics sit under providers/ and are not a model client; Drive verification records them.
+    const forbidden = rel.filter((f) => f !== 'src/agent/providers/integrationCallMetrics.ts' && /^src\/(agent\/providers|vision|inference)\/|Provider\.ts$|localProviders|llama|ollama/i.test(f));
     expect(forbidden).toEqual([]);
   });
 });
