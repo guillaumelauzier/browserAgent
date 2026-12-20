@@ -171,7 +171,11 @@ export function createBackgroundVerificationHub(deps: BackgroundVerificationDeps
     const sources = accountId ? forAccount(accountId).sources : deps.sources;
     if (pass && sources) {
       const key = accountId ?? '';
-      if (pass.ports?.key !== key) pass.ports = { key, ports: createLoopReadPorts(sources.drive, sources.sheets, pass.run) };
+      if (pass.ports?.key !== key) {
+        // The bound account changed during the pass: a new run, so folder metadata read as one account never serves another.
+        if (pass.ports) pass.run = createVerificationRun();
+        pass.ports = { key, ports: createLoopReadPorts(sources.drive, sources.sheets, pass.run) };
+      }
       return pass.ports.ports;
     }
     return accountId ? forAccount(accountId).ports : deps.ports;

@@ -12,7 +12,7 @@ import { HUB_UNAVAILABLE, hubAccountCheck, hubVerifyDelivery } from '../../src/r
 import { DOC_MIME, DriveClient } from '../../src/integrations/google-drive/DriveClient';
 import { SCOPES } from '../../src/integrations/google-sheets/GoogleAuth';
 import { SheetsClient } from '../../src/integrations/google-sheets/SheetsClient';
-import type { DeliveryReceipt } from '../../src/research/orchestration/deliveryReceipt';
+import { walkAncestry, type DeliveryReceipt } from '../../src/research/orchestration/deliveryReceipt';
 import type { RegistryProject } from '../../src/research/orchestration/registry';
 import type { LoopAssignment, LoopProject, LoopProjectDetail } from '../../src/research/loop/types';
 import { normalizeProfile } from '../../src/research/verification/projectProfile';
@@ -389,6 +389,9 @@ describe('account-bound read ports per project (#253)', () => {
     const fetchFn = async (url: string, init: RequestInit): Promise<Response> => {
       sent.push(new Headers(init.headers).get('authorization') ?? '');
       if (url.includes('/changes/startPageToken')) return json(200, { startPageToken: 'tok-start' });
+      // A document in a subfolder of project A's root: the ancestry walk reads the subfolder's metadata (memoised per pass).
+      if (url.includes('/files/SyntheticDoc0001')) return json(200, { id: 'SyntheticDoc0001', name: 'Synthetic report', mimeType: DOC_MIME, parents: ['SyntheticSubFolder01'], modifiedTime: new Date(T0).toISOString(), version: '1', trashed: false });
+      if (url.includes('/files/SyntheticSubFolder01')) return json(200, { id: 'SyntheticSubFolder01', name: 'Synthetic subfolder', mimeType: 'application/vnd.google-apps.folder', parents: ['SyntheticRootA0000'], modifiedTime: new Date(T0).toISOString(), trashed: false });
       return json(200, { id: FOLDER, name: 'Synthetic folder', mimeType: 'application/vnd.google-apps.folder', parents: [], modifiedTime: new Date(T0).toISOString(), trashed: false });
     };
     const made: string[] = [];
@@ -446,6 +449,43 @@ describe('account-bound read ports per project (#253)', () => {
     expect(await v.planCheck('prj-a', [{ assignmentId: 'A-002', researcherId: project('a').researchers[0]!.id }])).toBeUndefined();
     expect(conn.sent).toEqual([]);
     expect(conn.tokens).toEqual([]);
+  });
+
+  it('a project rebound to another account during a pass gets a fresh folder memo: nothing read as one account serves the other', async () => {
+    const conn = connection('synthetic-account-a');
+    const profiles = [normalizeProfile({ projectId: 'prj-a', accountId: 'synthetic-account-a' }, T0)];
+    const v = createBackgroundVerificationHub({
+      registry: { list: async () => [project('a')] },
+      profiles: { all: async () => profiles },
+      ports: { drive: { fileMeta: async () => Promise.reject(new Error('not used')), listFolder: async () => [], readText: async () => '' }, sheets: { getValues: async () => [] } },
+      sourcesFor: conn.sourcesFor,
+      loops: fakeLoops([{ id: 'loop-a', registryProjectId: 'prj-a', receipts: [receipt('prj-a', 'A-001', 'SyntheticDoc0001', T0)] }]),
+      currentAccountId: async () => conn.connected,
+    });
+    await v.ready;
+    const r = v.hub.ledger.receipts('prj-a')[0]!;
+    const sentAs = (id: string) => conn.sent.filter((h) => h === `Bearer tok-${id}`).length;
+    const pass = v.beginPass('prj-a');
+    await (await v.hub.verifier('prj-a')).recheckReceipt(r);
+    await (await v.hub.verifier('prj-a')).recheckReceipt(r);
+    const asA = sentAs('synthetic-account-a');
+    // The owner rebinds the project (and connects that account) while the pass is open.
+    profiles[0] = normalizeProfile({ projectId: 'prj-a', accountId: 'synthetic-account-b' }, T0 + 1);
+    conn.connected = 'synthetic-account-b';
+    await (await v.hub.verifier('prj-a')).recheckReceipt(r);
+    await (await v.hub.verifier('prj-a')).recheckReceipt(r);
+    pass.end();
+    // Account B repeats exactly A's requests: none was answered from A's memo.
+    expect(asA).toBeGreaterThan(0);
+    expect(sentAs('synthetic-account-b')).toBe(asA);
+  });
+
+  it('a wrong-account read keeps its "reconnect the original account" message (classified as auth, #278)', async () => {
+    const mismatch = new AgentError('AUTH_REQUIRED', accountMismatchError().message, false, { kind: 'account_mismatch' });
+    const a = await walkAncestry({ fileMeta: async () => Promise.reject(mismatch) }, { parents: ['SyntheticParent0001'] }, new Set(['SyntheticRoot0001']), 5);
+    expect(a).toMatchObject({ ok: false, inaccessible: { reason: 'auth', message: accountMismatchError().message } });
+    const plain = await walkAncestry({ fileMeta: async () => Promise.reject(new AgentError('AUTH_REQUIRED', 'sign in')) }, { parents: ['SyntheticParent0001'] }, new Set(['SyntheticRoot0001']), 5);
+    expect(plain).toMatchObject({ ok: false, inaccessible: { reason: 'auth', message: 'Connect Google Drive so deliveries can be checked.' } });
   });
 
   it('even past the account check (a switch in between), the bound port never gets a token of another account', async () => {
