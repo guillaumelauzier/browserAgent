@@ -438,6 +438,23 @@ describe('research loop with a researcher pool (opt-in)', () => {
       expect(s.world.submissions(newCoord)).toHaveLength(1);
     });
 
+    it('checks the persisted rollover again before Send when the owner cancels during typing', async () => {
+      const s = await pool();
+      await s.engine.linkRegistry(s.id, s.rp.id);
+      await s.engine.rolloverBegin(s.id);
+      successor(s);
+      const prepared = await s.engine.rolloverCapture(s.id, newCoord);
+      const insert = s.world.insert.bind(s.world);
+      s.world.insert = async (id, platform, text) => {
+        const result = await insert(id, platform, text);
+        await s.deps.orchestration!.rollover!.rollback(prepared.id, 'Cancelled by the owner.');
+        return result;
+      };
+      await expect(s.engine.rolloverSend(s.id)).rejects.toThrow(/rollover changed before Send/);
+      expect(s.world.submissions(newCoord)).toHaveLength(0);
+      expect((await s.registry.get(s.rp.id))?.coordinator.active.conversationUrl).toBe(s.coord);
+    });
+
     it('rolls back after three replies that are not the confirmation; the old coordinator stays active', async () => {
       const s = await pool();
       await s.engine.linkRegistry(s.id, s.rp.id);

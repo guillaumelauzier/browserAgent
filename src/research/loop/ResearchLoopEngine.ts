@@ -2560,6 +2560,10 @@ export class ResearchLoopEngine {
       await rolloverCall(() => r.recordSubmit(i.id, 'not_sent'));
       throw new AgentError('INVALID_STATE', 'The loop was stopped before Send, so the handoff was not sent.');
     }
+    // Other owner controls may have cancelled or confirmed this intent while the tab was typing.
+    if ((await r.get(i.id))?.state !== 'submit_uncertain') {
+      throw new AgentError('INVALID_STATE', 'The rollover changed before Send, so the handoff was not sent.');
+    }
     let shownAfterSend: boolean;
     try {
       const sent = await this.d.chat.submit(tabId, 'chatgpt', text);
