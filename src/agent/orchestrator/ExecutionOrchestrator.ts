@@ -1812,15 +1812,34 @@ export class ExecutionOrchestrator {
       await fallback(`${what}: ${found.length ? `${found.length} matching controls` : 'no visible, enabled match'} on the page`);
       return undefined;
     };
+    let lastCode: string | undefined;
+    const only = <T,>(xs: readonly T[]): T | undefined => (xs.length === 1 ? xs[0] : undefined);
     const act = async (action: BrowserAction, note: string, elements?: readonly ResolvedElement[]): Promise<ActionResult | undefined> => {
+      lastCode = undefined;
       if (await this.preflight(task, key, action, elements)) return undefined;
       this.addLog(task, 'thought', `${note} (no model decision).`, key);
       const result = await this.perform(task, key, action);
+      lastCode = result.error?.code;
       if (!result.success) {
         (((task.interaction ??= {}).failed ??= {})[key] ??= []).push(engineActionKey(action));
         await this.settleEngineFailure(task, key, action, result);
       }
       return result.success ? result : undefined;
+    };
+    /**
+     * #239: an idempotent state-setting action (type with clear, select, check) refused as STALE_REF was not run: the
+     * control was re-rendered between resolve and dispatch. It is dispatched once more on the control found again by
+     * role and name on a fresh snapshot (exactly one match), never more.
+     */
+    const actFresh = async (action: BrowserAction, note: string, el: ResolvedElement, find: (els: readonly ResolvedElement[]) => ResolvedElement[], elements?: readonly ResolvedElement[]): Promise<{ result: ActionResult | undefined; el: ResolvedElement }> => {
+      const result = await act(action, note, elements);
+      if (result || lastCode !== 'STALE_REF') return { result, el };
+      const snap = await this.domSnapshot(task);
+      const found = snap ? find(snap.elements) : [];
+      if (found.length !== 1) return { result: undefined, el };
+      const fresh = found[0]!;
+      const again = await act({ ...action, target: { ref: fresh.ref, role: fresh.role, name: fresh.name } } as BrowserAction, `${note}, on the control found again after a re-render`, snap!.elements);
+      return { result: again, el: fresh };
     };
     switch (p.kind) {
       case 'navigate':
@@ -1879,10 +1898,10 @@ export class ExecutionOrchestrator {
           (task.interaction ??= {}).lastField = { ref: el.ref, label: fieldLabel(p.field), value: p.value };
           return done(`${cap(fieldLabel(p.field))} already had the value "${el.value}"; nothing changed (verified on the page).`, `${fieldLabel(p.field)} value is "${el.value}" (read from the page)`);
         }
-        const result = await act(this.bindTab(task, { type: 'type', target: { ref: el.ref, role: el.role, name: el.name }, text: p.value, clear: true, pressEnter: false }), `Typing "${p.value}" into ${fieldLabel(p.field)}`);
-        if (!result) return fallback(`Typing into ${fieldLabel(p.field)} did not run`);
-        const after = await this.readField(task, el.ref, p.field);
-        (task.interaction ??= {}).lastField = { ref: el.ref, label: fieldLabel(p.field), value: p.value };
+        const typed = await actFresh(this.bindTab(task, { type: 'type', target: { ref: el.ref, role: el.role, name: el.name }, text: p.value, clear: true, pressEnter: false }), `Typing "${p.value}" into ${fieldLabel(p.field)}`, el, (els) => resolveField(els, p.field));
+        if (!typed.result) return fallback(`Typing into ${fieldLabel(p.field)} did not run`);
+        const after = await this.readField(task, typed.el.ref, p.field);
+        (task.interaction ??= {}).lastField = { ref: typed.el.ref, label: fieldLabel(p.field), value: p.value };
         if (!after || !valueMatches(after, p.value)) return fallback(`After typing, ${fieldLabel(p.field)} reads "${after?.value ?? '(unreadable)'}", not "${p.value}"`);
         return done(`Entered "${p.value}" into ${fieldLabel(p.field)} (verified: the field's value is "${after.value}").`, `${fieldLabel(p.field)} value is "${after.value}" (read from the page)`);
       }
@@ -1891,11 +1910,14 @@ export class ExecutionOrchestrator {
         if (!snap) return fallback('The page could not be read completely');
         const el = await one(resolveDropdown(snap.elements, p.field), fieldLabel(p.field, 'dropdown'));
         if (!el) return false;
-        const result = await act(this.bindTab(task, { type: 'select', target: { ref: el.ref, role: el.role, name: el.name }, value: p.option }), `Selecting "${p.option}" in ${fieldLabel(p.field, 'dropdown')}`);
+        const chosen = await actFresh(this.bindTab(task, { type: 'select', target: { ref: el.ref, role: el.role, name: el.name }, value: p.option }), `Selecting "${p.option}" in ${fieldLabel(p.field, 'dropdown')}`, el, (els) => resolveDropdown(els, p.field));
+        const result = chosen.result;
         if (!result) return fallback(`Selecting "${p.option}" did not run`);
-        const after = (await this.domSnapshot(task))?.elements.find((e) => e.ref === el.ref);
+        const now = await this.domSnapshot(task);
+        // By ref, else (a re-rendered control) the one dropdown with this name.
+        const after = now?.elements.find((e) => e.ref === chosen.el.ref) ?? only(now ? resolveDropdown(now.elements, p.field) : []);
         const verified = result.verification.status === 'verified';
-        (task.interaction ??= {}).lastSelect = { ref: el.ref, label: fieldLabel(p.field, 'dropdown'), option: p.option, value: after?.value ?? '', verified };
+        (task.interaction ??= {}).lastSelect = { ref: after?.ref ?? chosen.el.ref, label: fieldLabel(p.field, 'dropdown'), option: p.option, value: after?.value ?? '', verified };
         if (!verified) return fallback(`The browser could not confirm that "${p.option}" is selected`);
         return done(`Selected "${p.option}" in ${fieldLabel(p.field, 'dropdown')} (verified by the browser: ${result.verification.evidence.join('; ') || 'the selection changed'}).`, `"${p.option}" selected`);
       }
@@ -1911,9 +1933,11 @@ export class ExecutionOrchestrator {
         // Idempotent (Live Test 08): the checked property is read first; a control already in the asked state is not touched.
         if (el.checked === p.checked) return done(`${cap(label)} was already ${state}; nothing changed (verified on the page).`, `${label} is ${state}`);
         if (el.checked === undefined) return fallback(`${cap(label)} has no readable checked state`);
-        const result = await act(this.bindTab(task, { type: 'check', target: { ref: el.ref, role: el.role, name: el.name }, checked: p.checked }), `Setting ${label} to ${state}`, snap.elements);
-        if (!result) return fallback(`Setting ${label} to ${state} did not run`);
-        const after = (await this.domSnapshot(task))?.elements.find((e) => e.ref === el.ref);
+        const set = await actFresh(this.bindTab(task, { type: 'check', target: { ref: el.ref, role: el.role, name: el.name }, checked: p.checked }), `Setting ${label} to ${state}`, el, (els) => resolveToggle(els, p.target), snap.elements);
+        if (!set.result) return fallback(`Setting ${label} to ${state} did not run`);
+        const now = await this.domSnapshot(task);
+        // By ref, else (a keyed re-render replaced the control) the one control with this role and name.
+        const after = now?.elements.find((e) => e.ref === set.el.ref) ?? only(now ? resolveToggle(now.elements, p.target, true) : []);
         if (after?.checked !== p.checked) return fallback(`After the change, ${label} reads ${after?.checked ? on : off}`);
         return done(`${p.checked ? (el.role === 'switch' ? 'Turned on' : 'Checked') : el.role === 'switch' ? 'Turned off' : 'Unchecked'} ${label} once (verified on the page: it is ${state}).`, `${label} is ${state}`);
       }
