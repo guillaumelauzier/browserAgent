@@ -108,7 +108,7 @@ An **independent oracle** is evidence produced outside the code under test: a fa
 
 **Every number below is synthetic, from a Linux container, fake fetch and modelled latency.**
 - In-memory fakes answer every request. Nothing reaches Google, and all ids are synthetic.
-- "Modelled" times are the request mix multiplied by a fixed table: Drive metadata 80 ms, list 150, export 250; Sheets metadata 100, values 150 + 0.1 ms/row, grid 200 + 0.4 ms/row, write 250, format 250.
+- "Modelled" times are the request mix multiplied by a fixed table: Drive metadata 80 ms, list 150, export 250, changes 150; Sheets metadata 100, values 150 + 0.1 ms/row, grid 200 + 0.4 ms/row, write 250, format 250.
 - "Wall" (d) is measured with real sleeps scaled 1/20.
 - Storage times (e) come from fake-indexeddb and an in-memory `chrome.storage` in Node. They are relative only.
 
@@ -145,6 +145,8 @@ Token fetches (`getToken`) equal the request count in every scenario above. On t
 | (d) 3 × 16 poll tick, all delivered | 144 → 1 | 144 → 144 |
 
 **After #213** (register gate filter, merged): scenario (b) with library folders is 61 requests (Sheets values 1, Drive meta 60, 501 value rows), the same as with no library folders. Its ceiling in `tests/perf/budgets/google-integrations.json` is lowered from 161 to 61. Synthetic, Linux container, fake fetch; not live.
+
+**Drive changes feed as a hint (scenario d2, new).** The same 3 projects × 16 researchers, with `planChangeCheck` (`src/research/verification/changeHints.ts`) choosing what to verify and a full listing every 5th check (owner decision). An idle hint check is 3 requests (one `changes.list` page per project) instead of 48 listings. The first check is 51 (3 start tokens + 48 listings); a hint check with one delivery is 6; the 6th check (full) with one delivery is 53. An idle 5-check cycle is 63 requests instead of 240. Projects are checked in sequence in this scenario, so the in-flight GET sharing does not lower the count. Budgets added for every (d2) row. Synthetic, Linux container, fake fetch; not live. Details: [research verification, Drive changes feed](RESEARCH-VERIFICATION.md#drive-changes-feed-hint).
 
 | Storage scenario (e), Node, relative only | p50 | p95 | Notes |
 |---|---|---|---|

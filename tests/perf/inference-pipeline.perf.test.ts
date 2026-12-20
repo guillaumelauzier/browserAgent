@@ -317,6 +317,14 @@ describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
     // PERF-09 (Balanced): s1 (search) and s2 (open a result) end in code after their verified actions (main: 5 and 11).
     expect(row.redundant.nonActingDecisions).toBeLessThanOrEqual(3);
     expect(row.modelCalls).toBeLessThanOrEqual(9);
+    // PERF-08 (#174): unchanged-page resends 4 at the PERF-08 merge → 2 on main (PERF-09 removed the two step_done decisions
+    // at step boundaries). The 2 left are the condition c1 and the c1a decision after it, on the unchanged item page: each
+    // follows a request of the other kind (other system prompt and tool set), so a one-slot prompt cache holds a prompt that
+    // shares nothing with them and a follow-up would cost more to evaluate than the stateless message. Kept on purpose.
+    expect(row.redundant.unchangedPageResends).toBe(2);
+    expect(row.redundant.unchangedPageResendCauses).toEqual({ kind: 2 });
+    const resent = r.calls.filter((c, i) => i > 0 && (c.purpose === 'decide' || c.purpose === 'condition') && c.pageBlock === r.calls[i - 1]!.pageBlock && c.purpose !== r.calls[i - 1]!.purpose);
+    expect(resent.map((c) => `${c.purpose}:${step(c.canonical)}`)).toEqual(['condition:c1', 'decide:c1/c1a']);
   });
 
   it('PERF-09: code completes verified steps (Balanced on, off as before; conditions and action-less steps keep the model)', async () => {
@@ -351,6 +359,10 @@ describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
     expect(row.on.modelCalls).toBeLessThanOrEqual(8);
     expect(answers(on, 's3')).toEqual(['step_done']);
     expect(answers(on, 'c1/c1a')).toEqual(['step_done']);
+    // PERF-08: with step_done decisions (Advanced semantics) the first decision of s2 and of s3 also resends the unchanged
+    // page after a tool-set change (PERF-05 prunes per step): 4 resends, the figure measured at the PERF-08 merge. Balanced: 2.
+    expect(redundancy(off.calls, off.ops).unchangedPageResendCauses).toEqual({ tools: 2, kind: 2 });
+    expect(redundancy(on.calls, on.ops).unchangedPageResendCauses).toEqual({ kind: 2 });
   });
 
   it('reasoning on vs off: the same workflow with reasoning auto per profile (PERF-03), default (always on) and off', async () => {
@@ -500,6 +512,8 @@ describe.skipIf(!!LIVE)(`snapshot delta, PERF-08 (${LABEL})`, () => {
     // Stateless: the second step starts on the unchanged page and resends it (1). PERF-08: never.
     expect(rowOff.redundant.unchangedPageResends).toBe(1);
     expect(rowOn.redundant.unchangedPageResends).toBe(0);
+    // The stateless resend is one a warm prefix cache must evaluate again (the plan progress changed above the page).
+    expect(rowOff.redundant.unchangedPageResendCauses).toEqual({ uncached: 1 });
     // Follow-ups on the form document (1, 2, 3, 4 user messages), the full view again on the thank-you page.
     expect(decisionMessages(on)).toEqual([1, 2, 3, 4, 1]);
     // Page tokens newly sent per task: measured 7 147 stateless, 1 994 with deltas.
@@ -581,7 +595,10 @@ describe.skipIf(!!LIVE)(`context window and memory pressure (${LABEL})`, () => {
           expect(c.canonical).toContain('[e3] link "Synthetic link 3"'); // the target stays listed
           expect(c.canonical.match(/^\[e\d+\] /gm)?.length ?? 0).toBe(100); // the cap, not the 150 of before
         }
-        report('memory pressure: actor on a 5,000-element page', actor);
+        const row = report('memory pressure: actor on a 5,000-element page', actor);
+        // PERF-08: the step_done decision after the click repeats the page as the prefix of the decision before it
+        // (only the tail changed), so a warm prefix cache evaluates none of it again; a follow-up would not be cheaper.
+        expect(row.redundant.unchangedPageResendCauses).toEqual({ prefix_cached: 1 });
       }
     }
     extra.memoryPressure = out;
@@ -1547,6 +1564,25 @@ describe.runIf(!!LIVE)('live mode: synthetic scenarios against a loopback model 
     liveDoc = await runLive(LIVE!, scenarios, { fetchImpl: (u, i) => fetch(u, i), sha: process.env.BENCH_SHA ?? 'unset', log: (l) => console.log(l) });
     expect(liveDoc.mode).toBe('live');
   }, 3_600_000);
+});
+
+/* ------------------------------------------------------------------ */
+/* PERF-08: every unchanged-page resend is explained                   */
+/* ------------------------------------------------------------------ */
+
+describe.skipIf(!!LIVE)(`PERF-08: unchanged-page resends by cause, all scenarios above (${LABEL})`, () => {
+  it('each resend has a cause, and none a warm prefix cache must evaluate again (except PERF-08 off)', () => {
+    const out: Record<string, unknown> = {};
+    for (const r of rows as { scenario: string; redundant?: ReturnType<typeof redundancy> }[]) {
+      if (!r.redundant?.unchangedPageResends) continue;
+      const causes = r.redundant.unchangedPageResendCauses;
+      out[r.scenario] = causes;
+      expect(Object.values(causes).reduce((a, b) => a + (b ?? 0), 0), r.scenario).toBe(r.redundant.unchangedPageResends);
+      if (!/PERF-08 off/.test(r.scenario)) expect(causes.uncached ?? 0, r.scenario).toBe(0);
+    }
+    extra.unchangedPageResendCauses = out;
+    console.log(`BENCH ${JSON.stringify({ scenario: 'PERF-08 resend causes', label: LABEL, causes: out })}`);
+  });
 });
 
 afterAll(() => {

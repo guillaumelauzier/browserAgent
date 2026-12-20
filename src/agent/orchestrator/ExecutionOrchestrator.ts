@@ -5,7 +5,7 @@ import type { DomainProfile } from '../../security/policy/types';
 import { createLogger } from '../../shared/logging/logger';
 import { newId } from '../../shared/util/id';
 import { summarize as summarizeAction } from '../../browser/BrowserController';
-import { ActionSelector } from '../selector/ActionSelector';
+import { ActionSelector, freshViewAfter } from '../selector/ActionSelector';
 import { RecoverySupervisor, providerEscalation, type ElementLookup } from '../recovery/RecoverySupervisor';
 import { detectLocalProvider } from '../providers/localProviders';
 import { isReasoningBudget } from '../providers/requestPolicy';
@@ -1277,6 +1277,9 @@ export class ExecutionOrchestrator {
             if (!result.success && !stale && ELEMENT_ACTIONS.has(action.type)) failedHere.add(actionKey(action));
             if (result.target?.reboundFrom) this.addLog(task, 'info', `The page re-rendered ${result.target.role} "${clip(result.target.name, 60)}"; it was found again by its role and name and used.`, key);
             stepResults.push(result);
+            // PERF-08: after a navigation, a failed or uncertain action, or an approval, the next decision gets the full view.
+            const fresh = freshViewAfter(action, result);
+            if (fresh) rt.selector.restart(fresh);
             actionsSinceReject++;
             consecutiveFailures = result.success ? 0 : stale ? consecutiveFailures : consecutiveFailures + 1;
             if (result.success && action.type === 'click') {
@@ -2564,6 +2567,7 @@ export class ExecutionOrchestrator {
       stepKey: key,
       text: describeResult(result),
       outcome: { success: result.success, verification: result.verification.status, ...(result.error && { errorCode: result.error.code }) },
+      actionType: action.type,
     };
     const recorded = recordAction(action, result, pageUrl);
     if (recorded) entry.recorded = recorded;

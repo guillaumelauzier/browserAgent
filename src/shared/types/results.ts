@@ -90,6 +90,8 @@ export interface ActionResult<T = unknown> {
   result?: T;
   verification: Verification;
   error?: ActionError;
+  /** The owner approved this action before it ran (set by the controller; PERF-08 sends the next decision the full view). */
+  approved?: true;
   timestamp: number;
   durationMs: number;
 }

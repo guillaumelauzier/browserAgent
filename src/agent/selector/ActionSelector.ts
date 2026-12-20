@@ -4,6 +4,8 @@ import { contextSections, renderContext, renderFollowUp, sentContext, sentFrom, 
 import { DEFAULT_CONTEXT_TOKENS, estimateTokens } from '../context/compress';
 import { parseDecision, toolsFor } from '../tools/browserTools';
 import type { AgentContext, AgentDecision, ChatMessage, ModelProvider, ToolCall, ToolDefinition } from '../types';
+import type { BrowserAction } from '../../shared/types/actions';
+import type { ActionResult } from '../../shared/types/results';
 
 /**
  * PERF-08 (#174): consecutive decisions on one document continue one conversation, so the page
@@ -29,6 +31,30 @@ export const MAX_FOLLOW_UPS = 8;
 
 /** What a PERF-08 follow-up sent (diagnostics and tests). */
 export type DecisionTurn = { kind: 'stateless'; reason: string } | { kind: 'follow_up'; page: 'unchanged' | 'delta' | 'full' | 'none' };
+
+/**
+ * PERF-08 safety points: after one of these, the next decision starts a new conversation with the full view,
+ * whatever the page looks like (never `unchanged` or a delta).
+ * - `navigation`: a page load or a tab change, even when the document id and address look the same;
+ * - `failure`: an action that ran and failed (a stale ref, a timeout, a refused approval, an error);
+ * - `uncertain`: an action that ran without the expected change (`no_observable_change`) or with a contradicted one;
+ * - `approval`: an action the owner approved (time passed, and the page may have changed in other ways).
+ * A refusal before dispatch is not one of them: nothing ran, the refused ref is no longer listed, and the
+ * reason is in the next message.
+ */
+export type FreshViewReason = 'navigation' | 'failure' | 'uncertain' | 'approval';
+
+/** Actions after which the page is another page, or another tab's. */
+const NAVIGATION_ACTIONS: ReadonlySet<BrowserAction['type']> = new Set(['navigate', 'back', 'forward', 'reload', 'openTab', 'switchTab', 'closeTab']);
+
+/** PERF-08: whether the decision after this action result must see the full view (see FreshViewReason). */
+export function freshViewAfter(action: Pick<BrowserAction, 'type'>, result: Pick<ActionResult, 'success' | 'verification' | 'approved'>): FreshViewReason | undefined {
+  if (!result.success) return 'failure';
+  if (result.approved) return 'approval';
+  if (NAVIGATION_ACTIONS.has(action.type)) return 'navigation';
+  if (result.verification.status === 'no_observable_change' || result.verification.status === 'failed') return 'uncertain';
+  return undefined;
+}
 
 interface Thread {
   kind: AgentContext['stepKind'];
@@ -68,6 +94,8 @@ export class ActionSelector {
 
   /** PERF-08: the conversation the next decision may continue (absent: the next decision is stateless). */
   private thread: Thread | undefined;
+  /** PERF-08: why the next decision must start again with the full view (set by `restart`). */
+  private fresh: FreshViewReason | undefined;
   /** What the last decision sent (PERF-08 diagnostics and tests). */
   lastTurn: DecisionTurn | undefined;
 
@@ -76,6 +104,16 @@ export class ActionSelector {
     private readonly provider: ModelProvider,
     private readonly threads?: DecisionThreadOptions,
   ) {}
+
+  /**
+   * PERF-08: the next decision starts a new conversation with the full view (a stateless message), whatever
+   * the page. The orchestrator calls this after a navigation, a failed or uncertain action, or an approval
+   * (freshViewAfter). Without `threads` it changes nothing: every decision is stateless already.
+   */
+  restart(reason: FreshViewReason): void {
+    this.thread = undefined;
+    this.fresh = reason;
+  }
 
   /**
    * PERF-08: the messages for this decision. A follow-up continues the last conversation only when
@@ -94,9 +132,11 @@ export class ActionSelector {
       return { messages: [{ role: 'system', content: system }, { role: 'user', content }] as ChatMessage[], ...(sections && { sent: sentFrom(ctx, sections) }) };
     };
     const t = this.thread;
+    const fresh = this.fresh;
     this.thread = undefined;
+    this.fresh = undefined;
     if (!this.threads) return stateless('off');
-    if (!t) return stateless('first');
+    if (!t) return stateless(fresh ?? 'first');
     if (ctx.screenshot) return stateless('screenshot');
     if (t.kind !== ctx.stepKind) return stateless('kind');
     if (t.tools !== tools.map((x) => x.name).join(',')) return stateless('tools');
