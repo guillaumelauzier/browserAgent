@@ -370,6 +370,17 @@ const registryStore = new IndexedDbRegistryStore(getDb);
 const loopDriveSource = new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] });
 const loopReadPorts = createLoopReadPorts(loopDriveSource, sheets);
 /**
+ * A project bound to a Google account (verification profile `accountId`, #253) is read only with tokens of that account,
+ * the changes feed included (`accountBoundTokens`: never interactive; another connected account gets no token).
+ */
+const loopSourcesFor = (accountId: string) => {
+  const tokens = accountBoundTokens(google, () => accountId);
+  return {
+    drive: new DriveClient(tokens, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] }),
+    sheets: new SheetsClient(tokens, undefined, E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS),
+  };
+};
+/**
  * Project-scoped verification (#201): one hub over the registry and the local verification profiles,
  * on the same read-only ports, its ledger seeded from the receipts the loop stored. The file index is a hint only.
  * Each delivery check or register gate is one pass with its own folder memo (#174, `sources`); the Drive changes
@@ -377,7 +388,7 @@ const loopReadPorts = createLoopReadPorts(loopDriveSource, sheets);
  */
 const verification = createBackgroundVerificationHub(
   // currentAccountId: the account the read ports act as (silent sign-in only, never a window); a project bound to another account reads nothing.
-  { registry: registryStore, profiles: new VerificationProfileStore(chromeLocalArea()), ports: loopReadPorts, sources: { drive: loopDriveSource, sheets }, changeTokens: new ChangeTokenStore(chromeLocalArea()), loops: loopRepo, fileIndex: new FileIndexStore(chromeLocalArea()), currentAccountId: () => google.currentAccountId([SCOPES.driveReadonly]) },
+  { registry: registryStore, profiles: new VerificationProfileStore(chromeLocalArea()), ports: loopReadPorts, sources: { drive: loopDriveSource, sheets }, sourcesFor: loopSourcesFor, changeTokens: new ChangeTokenStore(chromeLocalArea()), loops: loopRepo, fileIndex: new FileIndexStore(chromeLocalArea()), currentAccountId: () => google.currentAccountId([SCOPES.driveReadonly]) },
   (e) => log.warn('verification receipts not loaded', { error: String(e) }),
 );
 // Start-up configuration check only (counts, never project or folder IDs). Consumers take the hub from `verification.hub` after `ready`.
