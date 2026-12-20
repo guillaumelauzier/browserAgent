@@ -63,6 +63,7 @@ import { LoopRollover } from '../../src/research/loop/coordinatorRollover';
 import { IndexedDbSchedulerStateStore, type SchedulerConfig } from '../../src/research/orchestration/scheduler';
 import { SchedulerSettingsStore } from '../../src/research/orchestration/schedulerSettings';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
+import { openTabsAfterPoolSave } from '../../src/research/loop/poolSaveTabs';
 import { OwnerAlertPrefsStore, OwnerAlerts, isOwnerAlertId } from '../../src/research/loop/ownerAlerts';
 import type { LoopProject } from '../../src/research/loop/types';
 import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
@@ -691,11 +692,13 @@ void restoreSessionTabsOnce().catch(() => undefined);
 void sessionTabs.reconcile().catch(() => undefined);
 
 /** A saved researcher pool (#66): the loops linked to it open their session tabs when the owner chose so. */
-async function sessionTabsAfterPoolSave(registryProjectId: string): Promise<void> {
-  for (const lp of await loopRepo.listProjects()) {
-    if (lp.orchestration?.registryProjectId !== registryProjectId) continue;
-    await sessionTabs.afterSave(lp.id, lp.autoOpenOnSave, { recordNotice: true });
-  }
+function sessionTabsAfterPoolSave(registryProjectId: string): Promise<void> {
+  return openTabsAfterPoolSave(registryProjectId, {
+    listProjects: () => loopRepo.listProjects(),
+    getProject: (id) => loopRepo.getProject(id),
+    afterSave: (id, choice) => sessionTabs.afterSave(id, choice, { recordNotice: true }),
+    emit: (project) => hub.emit({ type: 'loop', project }),
+  });
 }
 
 chrome.runtime.onConnect.addListener((port) => {
