@@ -124,7 +124,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `src/ui/pages` | COMPLETE | 11 | 1603 | 0 | - | Side-panel pages (including Diagnostics); no unit test file imports them, each page has an E2E spec. | no open issue |
 | `src/vision` | COMPLETE | 17 | 2128 | 12 | 180 | M4 vision (#3, #15-#17 closed): screenshot boundary, marks, points, visual targets, bundled local OCR; unit, integration, tesseract-real and vision/local-ocr E2E. Model-side visual judgement depends on a live vision model (#5); OCR thresholds not calibrated on real sites. | no open issue |
 | `src/vite-env.d.ts` | COMPLETE | 1 | 1 | 0 | - | Vite type reference. | no open issue |
-| `src/workflows` | COMPLETE | 10 | 2748 | 13 | 126 | M5 engine, schema, checkpoints, budgets, authoring and form (#4, #18, #19 closed); unit, integration and workflows.spec.ts E2E. Agent steps call a model (mock in tests). | no open issue |
+| `src/workflows` | COMPLETE | 10 | 2748 | 13 | 126 | M5 engine, schema, checkpoints, budgets, authoring and form (#4, #18, #19 closed); unit, integration and workflows.spec.ts E2E. Agent steps call a model (mock in tests). PERF-12 (#174): compiling verified tasks (`compile.ts`) and typed step checks (`checks.ts`, format 2). | no open issue |
 | `tests/adapterFixtures.ts` | COMPLETE | 1 | 32 | 0 | - | Synthetic adapter fixtures. | no open issue |
 | `tests/agent` | COMPLETE | 1 | 24 | 0 | - | Shared agent test helpers. | no open issue |
 | `tests/benchmarks` | COMPLETE | 1 | 850 | 0 | - | Research benchmark catalog (#58), data only. | no open issue |

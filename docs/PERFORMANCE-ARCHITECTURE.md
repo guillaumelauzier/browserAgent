@@ -512,6 +512,8 @@ export async function replay(plan: CompiledPlan, vars: Record<string, string>, d
 
 **Measured by:** model calls per row after compilation (target 0), the fallback rate, and approvals asked per row (must equal the agent path).
 
+**As built (PERF-12, Session 01).** The compiled plan is a workflow definition (format 2) rather than a separate `CompiledPlan`, and replay is the existing `WorkflowRunner` rather than a new `replay()`: one engine, with its exactly-once checkpoints, budgets, allowed sites and domain profiles. The expected verification is a typed postcondition read from the page (`require` / `expect`, [WORKFLOWS.md](WORKFLOWS.md#typed-step-checks-format-2-perf-12)).
+
 ## 13. Asynchronous parallel research orchestration
 
 **Current state.**
