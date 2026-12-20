@@ -1,5 +1,5 @@
 import { AgentError } from '../../../shared/types/results';
-import type { ChatInsertResult, ChatInspection, ChatSubmitResult } from '../../../shared/types/messages';
+import type { ChatConfirmResult, ChatInsertResult, ChatInspection, ChatSubmitResult } from '../../../shared/types/messages';
 import { sleep } from '../../../shared/util/timeout';
 import { accessibleName, collapse } from '../../dom/accessibility';
 import { isDisabled, isVisible } from '../../dom/DOMInspector';
@@ -55,6 +55,8 @@ export class ChatPage {
   private readonly clicker = new ClickController();
   private lastMutation = Date.now();
   private observer: MutationObserver | null = null;
+  /** The confirmation container the last inspection reported (Milestone 03, #33); only `confirm` uses it. */
+  private confirmBox: Element | null = null;
   private settle: { platform: ChatPlatform; quietMs: number; until: number; timer?: ReturnType<typeof setTimeout> } | null = null;
 
   constructor(
@@ -221,6 +223,7 @@ export class ChatPage {
 
   inspect(platform: ChatPlatform, settleMs?: number): ChatInspection {
     this.watch();
+    this.confirmBox = null;
     if (settleMs) this.armSettle(platform, settleMs);
     const p = CHAT_PROFILES[platform];
     const composer = this.composer(p);
@@ -355,14 +358,64 @@ export class ChatPage {
       });
       const options = [...new Set(buttons.filter((b) => isVisible(b)).map((b) => accessibleName(b).slice(0, BOUNDS.optionChars)).filter((n) => CONFIRM_OPTION_RE.test(n)))].slice(0, BOUNDS.confirmationOptions);
       if (!options.length) continue;
-      out.confirmation = { text: collapse(box.textContent).slice(0, BOUNDS.confirmationChars), options };
+      out.confirmation = { text: collapse(box.textContent).slice(0, BOUNDS.confirmationChars), options, via: 'buttons' };
+      this.confirmBox = box;
       return;
     }
     // Text-level: only a finished reply whose last paragraph asks for a yes/no decision.
     if (!out.generating && !interrupted) {
       const asked = findConfirmationRequest(lastText);
-      if (asked) out.confirmation = asked;
+      if (asked) out.confirmation = { ...asked, via: 'text' };
     }
+  }
+
+  /**
+   * Presses the single affirmative answer button of the latest response's
+   * confirmation container (Milestone 03, #33), only when a fresh inspection
+   * still reports a button-level confirmation whose text is exactly
+   * `expectedText`. Only an element inside that container is pressed (by
+   * element, never by coordinates); never a suggestion, never a negative or
+   * ambiguous answer, never in a user message. Then watches for the request to
+   * go away: `answered`, else `unclear`. `refused` means nothing was pressed.
+   */
+  async confirm(platform: ChatPlatform, expectedText: string): Promise<ChatConfirmResult> {
+    const p = CHAT_PROFILES[platform];
+    const ins = this.inspect(platform);
+    const box = this.confirmBox;
+    if (!ins.confirmation || ins.confirmation.via !== 'buttons' || !box) return { outcome: 'refused', reason: 'The page no longer shows a confirmation with answer buttons.' };
+    if (norm(ins.confirmation.text) !== norm(expectedText)) return { outcome: 'refused', reason: 'The confirmation on the page is not the one that was checked.' };
+    if (ins.generating) return { outcome: 'refused', reason: 'A reply is being written.' };
+    const buttons = (p.confirmation?.buttons ?? ['button', '[role="button"]']).flatMap((s) => {
+      try {
+        return Array.from(box.querySelectorAll(s));
+      } catch {
+        return [];
+      }
+    });
+    const yes = [...new Set(buttons)].filter((b) => isVisible(b) && box.contains(b) && !this.inMessageUser(b, p) && AFFIRMATIVE_RE.test(accessibleName(b)));
+    if (yes.length !== 1) return { outcome: 'refused', reason: yes.length ? 'Several affirmative buttons: the answer is ambiguous.' : 'No affirmative answer button inside the confirmation.' };
+    const button = yes[0] as HTMLElement;
+    if (isDisabled(button)) return { outcome: 'refused', reason: 'The answer button is disabled.' };
+    const option = accessibleName(button).slice(0, BOUNDS.optionChars);
+    this.clicker.click(button);
+    const until = Date.now() + (this.opts.submitConfirmMs ?? 8_000);
+    for (;;) {
+      const now = this.inspect(platform);
+      if (!box.isConnected || !isVisible(box) || !now.confirmation || norm(now.confirmation.text) !== norm(expectedText)) return { outcome: 'answered', option };
+      if (Date.now() >= until) return { outcome: 'unclear', option, reason: 'The button was pressed but the confirmation is still shown.' };
+      await sleep(100);
+    }
+  }
+
+  /** Whether an element sits inside a user message (never pressed). */
+  private inMessageUser(el: Element, p: ChatProfile): boolean {
+    return p.userMessages.some((s) => {
+      try {
+        return !!el.closest(s);
+      } catch {
+        return false;
+      }
+    });
   }
 
   /** Puts the whole text in the composer and reads it back. Nothing is sent. */
@@ -458,6 +511,9 @@ export function codeBlocksOf(root: Element): NonNullable<ChatInspection['codeBlo
   }
   return out;
 }
+
+/** Affirmative answer labels `confirm` may press: the whole label, short (EN/FR/DE/ES). Mirrors AFFIRMATIVE_OPTION_RE in research/loop/confirmationPolicy.ts. */
+const AFFIRMATIVE_RE = /^\s*(?:yes|yes,? (?:create|continue|proceed)(?: it)?|ok|okay|confirm|create|continue|proceed|approve|allow|go ahead|oui|confirmer|créer|continuer|ja|bestätigen|erstellen|fortfahren|sí|si|confirmar|crear|continuar)\s*[.!]?\s*$/iu;
 
 /** `https:` links only (never javascript:, data: or http:), deduplicated by address and bounded. */
 function httpsLinks(els: Element[], labelOf: (a: Element) => string, maxLabel: number): { href: string; label: string }[] {

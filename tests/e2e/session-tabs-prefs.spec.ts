@@ -105,11 +105,12 @@ test.describe('session tabs with every owner preference on', () => {
     expect(tabsOn(after, ids.perplexity)[0]!.id).toBe(before.find((t) => t.url.includes(ids.perplexity))!.id);
     expect(tabsOn(after, ids.coordinator)).toHaveLength(1);
     expect(tabsOn(after, ids.gemini)).toHaveLength(1);
-    // 3. Grouping: the tabs the extension opened share one group; the owner's own tab was not moved.
+    // 3. Grouping: the tabs the extension opened share one group, and the owner's own tab on a session's
+    // conversation (mapped to the project) joins it too (owner decision 2026-12-19, item 12). It stays the owner's.
     const opened = [...tabsOn(after, ids.coordinator), ...tabsOn(after, ids.gemini)];
     expect(opened[0]!.groupId).toBeGreaterThan(-1);
     expect(opened[1]!.groupId).toBe(opened[0]!.groupId);
-    expect(tabsOn(after, ids.perplexity)[0]!.groupId).toBe(-1);
+    expect(tabsOn(after, ids.perplexity)[0]!.groupId).toBe(opened[0]!.groupId);
     // The group is named after the project (the "tabGroups" permission, owner decision 2026-12-19).
     await expect.poll(() => groupTitle(panel, opened[0]!.groupId)).toBe('E2E Prefs Alpha');
     // 4. Background: the extension page the owner was using is still the active tab.

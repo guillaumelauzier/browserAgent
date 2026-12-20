@@ -7,13 +7,14 @@ import { LoopDashboard } from '../components/loop/LoopDashboard';
 import { ProjectRegistryEditor } from '../components/loop/ProjectRegistryEditor';
 import { PromptLibraryEditor } from '../components/loop/PromptLibraryEditor';
 import { SetupWizard } from '../components/loop/SetupWizard';
+import { TabControlCentre } from '../components/loop/TabControlCentre';
 import { PROJECT_LABEL, PROJECT_TONE } from '../components/research/labels';
 
 /** The continuous research loop (Milestone 7): ChatGPT coordinates, Perplexity and Gemini research and publish to Drive. */
 export function LoopPage() {
   const { loops, refreshLoops } = useBackground();
   const [selected, setSelected] = useState<string | null>(null);
-  const [mode, setMode] = useState<'view' | 'create' | 'edit' | 'registry' | 'prompts' | 'wizard'>('view');
+  const [mode, setMode] = useState<'view' | 'create' | 'edit' | 'registry' | 'prompts' | 'wizard' | 'tabs'>('view');
 
   useEffect(refreshLoops, [refreshLoops]);
   useEffect(() => {
@@ -44,6 +45,13 @@ export function LoopPage() {
           onDone={(loopId) => {
             setMode('view');
             if (loopId) setSelected(loopId);
+            refreshLoops();
+          }}
+        />
+      ) : mode === 'tabs' ? (
+        <TabControlCentre
+          onClose={() => {
+            setMode('view');
             refreshLoops();
           }}
         />
@@ -83,6 +91,9 @@ export function LoopPage() {
             <>
               <Button size="sm" variant="primary" onClick={() => setMode('wizard')}>
                 Set up a project
+              </Button>
+              <Button size="sm" onClick={() => setMode('tabs')} data-testid="tab-centre-open">
+                Tab control centre
               </Button>
               <Button size="sm" onClick={() => setMode('registry')}>
                 Researcher pools
