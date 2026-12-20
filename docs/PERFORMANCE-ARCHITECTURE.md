@@ -409,7 +409,7 @@ export function rankElements(els: readonly ResolvedElement[], step: string, opts
 
 **Measured by:** page tokens per decision, unchanged-page resends (target 0), max prompt tokens on the 5 000-element page (target ≤ 4 096 for Balanced), and the compression ratio.
 
-**As implemented (PERF-08).** Decisions are stateless calls, so `unchanged` and a delta are sent as a follow-up message in the previous decision's conversation (`ActionSelector`), only while a one-slot prompt cache still holds it and the follow-up saves ≥ 25 % and ≥ 128 tokens: same decision kind, same tool set, same document and address, no screenshot, no other model request in between, at most 8 follow-ups, within the runtime context. Otherwise the stateless message, unchanged. The diff (`domDelta.ts`, `diffView`) is over the rendered PERF-07 listing; the result and its limits are in the [backlog](PERFORMANCE-BACKLOG.md#perf-08--snapshot-delta).
+**As implemented (PERF-08).** Decisions are stateless calls, so `unchanged` and a delta are sent as a follow-up message in the previous decision's conversation (`ActionSelector`), only while a one-slot prompt cache still holds it and the follow-up saves ≥ 25 % and ≥ 128 tokens: same decision kind, same tool set, same document and address, no screenshot, no other model request in between, at most 8 follow-ups, within the runtime context. Otherwise the stateless message, unchanged. After a navigation or tab change, a failed or uncertain action, or an approved one, the next decision always starts again with the full view (`freshViewAfter`). The diff (`domDelta.ts`, `diffView`) is over the rendered PERF-07 listing; the result and its limits are in the [backlog](PERFORMANCE-BACKLOG.md#perf-08--snapshot-delta).
 
 ## 9. Prompt prefix caching
 
@@ -720,7 +720,7 @@ This is a live mode of the harness (PERF-23). Each task is run 5 times; record t
 |---|---|
 | A smaller model makes worse decisions, causing more calls or wrong actions | Escalation after 2 failures. Measured per role in the live protocol. Dispatch checks and approvals unchanged. |
 | Tool pruning hides the tool a step needs | Unknown needs → all tools. The refusal note lists the tools. Control tools are always present. Covered by `bench:inference` scenarios. |
-| A snapshot delta hides a change the model needed | Full view on a new document or > 40 % change. Refs are validated at dispatch. Deltas only within one generation. |
+| A snapshot delta hides a change the model needed | Full view on a new document or > 40 % change, and after a navigation, a failed or uncertain action or an approval. Refs are validated at dispatch. Deltas only within one generation. |
 | Code completing steps falsely | Only verified results, only `act` steps with checkable criteria. Advanced turns it off. |
 | Compiled-plan drift (the page changed) | Identity resolution with ambiguity refusal. Fallback to the agent per row. Approvals asked every time. |
 | `num_ctx` changes force model reloads | Fixed per profile and role, not per request. |
