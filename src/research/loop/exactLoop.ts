@@ -325,8 +325,10 @@ export class ExactLoop {
       const hold = await this.h.coordinatorHold(p);
       if (hold) return this.h.block(p, hold);
       const previous = detail.rounds.filter((r) => r.exact && r.seq < round.seq).sort((a, b) => b.seq - a.seq)[0];
-      if (previous) {
+      if (previous?.exact) {
         const problems = await this.deliveryProblems(p, detail, previous);
+        previous.exact.register = { at: this.h.now(), ok: !problems.length, problems };
+        await this.h.repo.putRound(previous);
         if (problems.length) return this.h.block(p, this.gateMessage(previous, problems));
       }
     }
@@ -875,9 +877,12 @@ export class ExactLoop {
     const claimed = await this.h.claimed(p, round.id);
     const registered = new Set(history.map((a) => a.artifact!.fileId));
     const problems = [];
-    const scope = await this.scope(p);
+    const scope = await this.scope(p).catch((error: unknown) => {
+      problems.push(error instanceof Error ? error.message : 'The project verification scope could not be checked.');
+      return undefined;
+    });
     const port = this.h.drive(p);
-    if (!scope || !port) return ['Read-only Google Drive access is required to check the wave.'];
+    if (!scope || !port) return problems.length ? problems : ['Read-only Google Drive access is required to check the wave.'];
     for (const a of current) {
       const file = a.artifact;
       if (!file || file.method !== 'drive_api' || !a.submittedAt || !a.exact?.researcherId) {

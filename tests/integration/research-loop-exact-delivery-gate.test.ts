@@ -88,6 +88,9 @@ describe('exact mode advances only on independently checked deliveries', () => {
     h.drive.edit(file, report + 'A different revision.', h.clock.t);
     const stale = await h.until((p) => p.status === 'awaiting_user');
     expect(stale.blockedReason).toMatch(/changed after verification/);
+    expect((await h.engine.view(h.id)).rounds.find((r) => r.seq === 1)?.exact?.register).toMatchObject({
+      ok: false, problems: [expect.stringMatching(/changed after verification/)],
+    });
     expect(nexts(h)).toEqual([]);
 
     h.drive.edit(file, original, h.clock.t);
