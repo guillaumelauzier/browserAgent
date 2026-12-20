@@ -4,6 +4,22 @@ import { request } from '../api/client';
 import { useBackground } from '../hooks/useBackground';
 import { Button, Card, Field, Input } from './primitives';
 
+/**
+ * Which Google account is connected (#5 item 2). The address is shown here
+ * and in the setup wizard only; it is kept on this device and never logged.
+ */
+export function ConnectedAccount({ account }: { account: GoogleAuthStatus['account'] }) {
+  return account?.email ? (
+    <div className="small" data-testid="google-account">
+      Connected as <b>{account.email}</b>
+    </div>
+  ) : (
+    <div className="small" data-testid="google-account" data-account="unknown">
+      Connected; account unknown (the e-mail address was not shared). Reconnect and allow it on Google’s consent screen to see which account is used.
+    </div>
+  );
+}
+
 /** Google sign-in setup: built-in Chrome client, or a user-supplied OAuth web client ID. */
 export function GoogleSettings() {
   const { setPage } = useBackground();
@@ -39,7 +55,12 @@ export function GoogleSettings() {
         </Button>
       }
     >
-      {st.method === 'chrome' && <div className="small">This build signs in with Chrome’s Google account integration. Connect from the Data tab.</div>}
+      {st.method === 'chrome' && (
+        <div className="small">
+          This build signs in with Chrome’s Google account integration, which always uses the Google account of this Chrome profile. To use another Google account, open
+          a Chrome profile signed in to it. Connect from the Data tab.
+        </div>
+      )}
       {st.method === 'test' && <div className="small">Test build: a mock Google API is used.</div>}
       {st.method !== 'chrome' && st.method !== 'test' && (
         <>
@@ -59,8 +80,10 @@ export function GoogleSettings() {
           </div>
         </>
       )}
+      {st.connected && <ConnectedAccount account={st.account} />}
       <div className="muted small">
-        Access requested: your spreadsheets (read and write), and file names in Drive only when you browse. {st.connected ? 'Connected.' : 'Not connected.'}
+        Access requested: your spreadsheets (read and write), your Google account’s e-mail address (to show which account is connected), and file names in Drive only
+        when you browse. {st.connected ? 'Connected.' : 'Not connected.'}
       </div>
     </Card>
   );

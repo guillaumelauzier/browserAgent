@@ -7,6 +7,7 @@
  */
 import { isRedirect } from '../../security/credentials';
 import { AgentError } from '../../shared/types/results';
+import { EMAIL_SCOPES } from './googleAccount';
 import { diagnoseSheetsError, parseTokenInfo, sheetsDiagnosticMessage, verifyScopes, FEATURE_SCOPES, KNOWN_SCOPES, type GoogleFeature, type SheetsDiagnosticKind } from './oauthVerification';
 
 export const TOKENINFO_ENDPOINT = 'https://oauth2.googleapis.com/tokeninfo';
@@ -25,6 +26,12 @@ export interface GoogleVerification {
   /** Granted scopes the extension never requests (least-privilege warning); never named. */
   excessCount: number;
   expiresInSec?: number;
+  /**
+   * Whether the e-mail identity scope (owner-approved `openid` + `email`) is
+   * granted. Never blocking and never part of `ok`/`missing`: without it the
+   * connected account is shown as unknown and nothing else changes.
+   */
+  identity?: 'granted' | 'missing';
 }
 
 const IDENTITY = new Set(['openid', 'email', 'profile', 'https://www.googleapis.com/auth/userinfo.email', 'https://www.googleapis.com/auth/userinfo.profile']);
@@ -68,6 +75,7 @@ export async function verifyGrant(token: string, features: readonly GoogleFeatur
     required,
     missing: v.missing,
     excessCount: v.excess.length,
+    identity: info.scopes.some((s) => EMAIL_SCOPES.has(s)) ? 'granted' : 'missing',
     ...(info.expiresInSec !== undefined && { expiresInSec: info.expiresInSec }),
   };
 }

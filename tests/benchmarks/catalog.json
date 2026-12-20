@@ -1040,6 +1040,30 @@
       "issues": [
         174
       ]
+    },
+    {
+      "id": "PRF-009",
+      "component": "performance",
+      "title": "Google integrations: Drive verification, register gate, CRM sync and multi-project polling request counts within budget (synthetic, fake fetch, modelled latency)",
+      "fixture": "tests/perf/google-integrations.perf.test.ts: in-memory fake Drive v3 and Sheets v4 behind the real DriveClient and SheetsClient; synthetic ids",
+      "oracle": "Fake fetch request log per kind, grid and values rows returned, cells written; ceilings in tests/perf/budgets/google-integrations.json",
+      "expectedFailureMode": "More Google requests or rows read per verification, gate, CRM sync or poll tick than the budget",
+      "coverage": "perf",
+      "status": "executed",
+      "test": {
+        "path": "tests/perf/google-integrations.perf.test.ts",
+        "name": "request counts and rows read stay within tests/perf/budgets/google-integrations.json"
+      },
+      "executedAt": {
+        "sha": "4f5c927495739ffb560b5ab90ce0cf2c978ea33f",
+        "date": "2026-12-19",
+        "command": "npm run bench:google",
+        "result": "pass"
+      },
+      "issues": [
+        174,
+        5
+      ]
     }
   ]
 }

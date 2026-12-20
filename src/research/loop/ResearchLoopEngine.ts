@@ -3,6 +3,7 @@ import { createLogger } from '../../shared/logging/logger';
 import type { ChatInspection } from '../../shared/types/messages';
 import { DEFAULT_SESSION_TAB_PREFERENCES, planOpenSessions } from './SessionTabPlan';
 import { loopSessionTabProjects } from './sessionTabs';
+import { driftWarning, observeLabels } from './labelDrift';
 import { ATTENTION_TEXT, blockKindOf, holdSession, pageAttention, replyHold, tabAttentionKind, type AttentionSession, type SessionAttention } from './sessionAttention';
 import type { SessionTabAttention } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
@@ -19,9 +20,11 @@ import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, 
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
 import type { LoopRepository } from './LoopRepository';
 import { StepLeases, acquireOrTakeOver, claimRecordedLease, findOrphanedDispatch, instanceHolder, isEngineHolder, mutateSchedulerState, newDurabilityStats, refreshInPlace, transientStepError, withSchedulerLock, type DurabilityStats } from './durability';
-import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage, parseDeliveryReport } from '../orchestration/assignmentProtocol';
+import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage } from '../orchestration/assignmentProtocol';
 import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
+import { blockerHold, duplicateHold, type DeliveryHold } from '../orchestration/deliveryHolds';
+import { afterVerified, misplacedPointer, readDeliveryPointer, replyDriveLinks } from './deliveryFlow';
 import { conversationKeyOf, legacyRegistryProjectId, snapshotRoster, type RegistryProject } from '../orchestration/registry';
 import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, activeCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, recordQuotaCooldown, workItemId, type SchedulerState } from '../orchestration/scheduler';
 import {
@@ -631,6 +634,7 @@ export class ResearchLoopEngine {
       });
       a.turnIds.push(turn.id);
       a.status = 'prompt_prepared';
+      delete a.deliveryHold;
       a.updatedAt = this.now();
       await this.d.repo.putAssignment(a);
       if (p.status === 'awaiting_user') p.status = 'running';
@@ -645,9 +649,11 @@ export class ResearchLoopEngine {
     return this.locked(id, async () => {
       const p = await this.project(id);
       for (const a of await this.unresolved(p)) {
-        if (a.status === 'waiting_for_publication' || a.status === 'publication_reported' || (a.status === 'timed_out' && a.researchDoneAt)) {
+        // M03: "Recheck Drive" also re-runs a delivery held for the owner (misplaced file moved, duplicate removed, package completed).
+        const held = a.status === 'manual_intervention' && !!a.deliveryHold && a.deliveryHold.kind !== 'blocker' && !!a.researchDoneAt;
+        if (a.status === 'waiting_for_publication' || a.status === 'publication_reported' || (a.status === 'timed_out' && a.researchDoneAt) || held) {
           a.verification.nextAt = this.now();
-          if (a.status === 'timed_out') {
+          if (a.status === 'timed_out' || held) {
             a.status = a.report ? 'publication_reported' : 'waiting_for_publication';
             a.verification.startedAt = this.now();
           }
@@ -1409,17 +1415,23 @@ export class ResearchLoopEngine {
         // v2 assignments (pools, and unlinked waves since #35) read the v2 delivery report; v1 ones the v1 report.
         const v2 = a.v2 ?? a.envelope;
         let report = v2 ? undefined : parsePublicationReport(turn.reply ?? '');
-        if (v2) {
-          const r2 = parseDeliveryReport(turn.reply ?? '', v2.assignmentId);
-          if (r2) {
-            v2.report = r2;
-            report = legacyReport(r2);
-          }
-        }
+        // M03: a JSON receipt, else a Drive link in prose (a pointer only), else a stated blocker.
+        const ptr = readDeliveryPointer(turn, v2?.assignmentId ?? a.researchId, { v2: !!v2, hasJsonReport: !!report });
+        delete a.deliveryHold;
+        if (v2 && ptr.report) {
+          v2.report = ptr.report;
+          report = legacyReport(ptr.report);
+        } else if (!v2 && !report && ptr.report) report = legacyReport(ptr.report);
         if (report) a.report = report;
         if (report?.status === 'failed') return set('failed', 'The agent reported that it could not publish the document.', 'error', `${who} reported that it could not publish. Ask it to publish, or retry.`);
+        if (ptr.blocker) {
+          a.deliveryHold = blockerHold(who, ptr.blocker.message, this.now());
+          this.d.notify?.(p, `${who}: delivery blocker reported.`);
+          return set('manual_intervention', `${a.deliveryHold.message} ${a.deliveryHold.instructions}`, 'warning', `${a.deliveryHold.message} ${a.deliveryHold.instructions}`);
+        }
         a.verification.startedAt = this.now();
         a.verification.nextAt = this.now();
+        if (ptr.freeText) return set('publication_reported', undefined, 'info', `${who} finished without a delivery receipt; its reply has ${ptr.described}. A link is only a pointer: checking Google Drive…`);
         return set(report ? 'publication_reported' : 'waiting_for_publication', undefined, 'info', report ? `${who} finished and reported its document${report.url ? ` (${report.url})` : ''}. Checking Google Drive…` : `${who} finished but did not report a document. Checking Google Drive…`);
       }
     }
@@ -1440,6 +1452,23 @@ export class ResearchLoopEngine {
       a.verification.attempts += 1;
       a.verification.lastAt = this.now();
       const who = `${SESSION_LABEL[a.agent]} (${a.researchId})`;
+      // M03: duplicates, package parts and misplaced files hold the assignment for the owner.
+      const prevHold = a.deliveryHold;
+      delete a.deliveryHold;
+      const hold = await this.deliveryHoldFor(a, res, detail, notBefore, claimed, a.v2 ? `${a.v2.agentId} (${a.v2.assignmentId})` : who);
+      if (hold === 'retry') {
+        a.verification.nextAt = this.now() + this.t.verifyMaxIntervalMs;
+        await this.d.repo.putAssignment(a);
+        continue;
+      }
+      if (hold) {
+        await this.holdDelivery(p, a, hold);
+        continue;
+      }
+      if (res.status === 'verified' && prevHold?.kind === 'misplaced' && prevHold.misplaced) {
+        a.reconciled = { at: this.now(), by: 'owner', fileName: prevHold.misplaced.fileName, expectedFolderName: prevHold.misplaced.expectedFolderName };
+        await this.event(p, 'success', `${a.v2 ? `${a.v2.agentId} (${a.v2.assignmentId})` : who}: '${prevHold.misplaced.fileName}' is now in '${prevHold.misplaced.expectedFolderName}' (moved by you) and passed the Drive check.`, { session: a.agent, assignmentId: a.id });
+      }
       if (res.status === 'verified') {
         if (res.artifact.method === 'drive_api' && observePublication(p, a.agent, { kind: 'verified', fileName: res.artifact.name }, this.now())) await this.save(p);
         a.artifact = res.artifact;
@@ -1468,6 +1497,7 @@ export class ResearchLoopEngine {
         if (res.status !== 'ambiguous' && observePublication(p, a.agent, { kind: 'not_found', reported: !!a.report, message: res.message }, this.now())) await this.save(p);
         a.status = res.status === 'ambiguous' ? 'manual_intervention' : 'timed_out';
         a.error = res.status === 'ambiguous' ? res.message : `No verified document after ${Math.round(p.config.verification.publicationTimeoutMs / 60_000)} min: ${res.message}`;
+        if (res.status === 'ambiguous') a.deliveryHold = duplicateHold(who, res.message, this.now());
         await this.d.repo.putAssignment(a);
         await this.event(p, 'error', `${who}: ${a.error} The round does not advance. Ask the agent to publish, check Drive again, or confirm the document yourself.`, { session: a.agent, assignmentId: a.id });
         this.d.notify?.(p, `${who}: document not verified.`);
@@ -1478,6 +1508,53 @@ export class ResearchLoopEngine {
         await this.event(p, res.status === 'rejected' ? 'warning' : 'info', `${who}: ${res.message} Checking again in ${Math.round(backoff / 1000)} s.`, { session: a.agent, assignmentId: a.id });
       }
     }
+  }
+
+  /**
+   * M03: the owner hold a Drive result calls for, `'retry'` when a read failed
+   * and the check runs again later, or undefined. Verified pool deliveries
+   * are checked for duplicates and declared package parts (recorded on
+   * success); a rejected pointer to a file outside the authorized folder is a
+   * reconciliation hold (never accepted in place, never moved).
+   */
+  private async deliveryHoldFor(a: LoopAssignment, res: VerifyResult & { receipt?: PoolReceipt }, detail: LoopProjectDetail, notBefore: number, claimed: string[], who: string): Promise<DeliveryHold | 'retry' | undefined> {
+    if (res.status === 'verified' && a.v2 && res.receipt && this.d.orchestration) {
+      const turn = detail.turns.find((t) => t.id === a.turnIds.at(-1));
+      const r = await afterVerified(this.orch().drive, {
+        a,
+        receipt: res.receipt,
+        label: who,
+        dispatchedAt: notBefore,
+        ...(detail.rounds.find((x) => x.id === a.roundId)?.wave?.baseline && { baseline: detail.rounds.find((x) => x.id === a.roundId)!.wave!.baseline! }),
+        // Package parts of this project's other assignments count as claimed too (one file proves one assignment).
+        claimed: [...claimed, ...detail.assignments.filter((x) => x.id !== a.id).flatMap((x) => x.v2?.package?.parts.map((y) => y.fileId) ?? [])],
+        references: turn ? readDeliveryPointer(turn, a.v2.assignmentId, { v2: true }).references : [],
+        sheets: this.orch().sheets,
+        now: this.now(),
+      });
+      if (r.ok) {
+        if (r.parts) a.v2.package = { parts: r.parts, checkedAt: this.now() };
+        return undefined;
+      }
+      if ('retry' in r) {
+        a.verification.lastMessage = r.retry;
+        return 'retry';
+      }
+      return r.hold;
+    }
+    if (res.status === 'rejected') return misplacedPointer(a.v2 ? this.orch().drive : this.recheckPort(), a, who, this.now());
+    return undefined;
+  }
+
+  private async holdDelivery(p: LoopProject, a: LoopAssignment, hold: DeliveryHold): Promise<void> {
+    a.deliveryHold = hold;
+    a.status = 'manual_intervention';
+    a.error = `${hold.message} ${hold.instructions}`;
+    a.verification.lastMessage = hold.message;
+    a.updatedAt = this.now();
+    await this.d.repo.putAssignment(a);
+    await this.event(p, 'warning', `${hold.message} ${hold.instructions} "${NEXT_MESSAGE}" is held until this passes.`, { session: a.agent, assignmentId: a.id });
+    this.d.notify?.(p, hold.message);
   }
 
   private complete(a: LoopAssignment): void {
@@ -1726,12 +1803,19 @@ export class ResearchLoopEngine {
       if (turn.poll.hash === hash && this.now() - turn.poll.since >= this.t.replyQuietMs && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
         // The ChatGPT adapter's view of the page, kept to read the reply as a wave (#32).
         if (turn.session === 'coordinator') turn.replyPage = noteReplyPage(ins, turn.url, base, turn.poll.since, this.now(), this.t.replyQuietMs);
+        // Model/mode labels are evidence; a drift from the first-seen label warns and never blocks (Milestone 03).
+        const labels = observeLabels((p.labelBaselines ??= {}), turn.researcherId ?? turn.session, ins, this.now());
+        if (labels.labels) turn.pageLabels = labels.labels;
         turn.state = 'replied';
         turn.reply = text;
+        const links = replyDriveLinks(ins);
+        if (links.length) turn.replyLinks = links;
         turn.repliedAt = this.now();
         delete turn.poll;
         await save();
+        if (labels.changed) await this.save(p);
         await this.event(p, 'info', `${SESSION_LABEL[turn.session]} finished its reply (${text.length} characters).`, { session: turn.session, ...(turn.roundId && { roundId: turn.roundId }) });
+        for (const d of labels.warnings) await this.event(p, 'warning', driftWarning(turn.researcherId ?? SESSION_LABEL[turn.session], d), { session: turn.session, ...(turn.assignmentId && { assignmentId: turn.assignmentId }) });
         return;
       }
     } else if (!turn.poll || turn.poll.hash !== 'waiting') {
@@ -2349,7 +2433,7 @@ export class ResearchLoopEngine {
         status: 'prompt_prepared',
         turnIds: [],
         verification: { attempts: 0 },
-        v2: { assignmentId: a2.assignmentId, agentId: a2.agentId, waveId: env.waveId, required: a2.required, evidenceIds: a2.evidenceIds, conversationKey: roster.get(a2.agentId)!.conversationKey, workItemId: workItemId(rp.id, env.waveId, a2.assignmentId) },
+        v2: { assignmentId: a2.assignmentId, agentId: a2.agentId, waveId: env.waveId, required: a2.required, evidenceIds: a2.evidenceIds, conversationKey: roster.get(a2.agentId)!.conversationKey, workItemId: workItemId(rp.id, env.waveId, a2.assignmentId), ...(a2.requiredDeliverables && { requiredDeliverables: a2.requiredDeliverables }) },
         createdAt: this.now(),
         updatedAt: this.now(),
       };

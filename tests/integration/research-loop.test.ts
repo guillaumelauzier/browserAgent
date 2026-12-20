@@ -302,8 +302,11 @@ describe('research loop: rounds (7.2–7.6)', () => {
     await until(s, p0.id, async () => (await s.engine.view(p0.id)).assignments.some((a) => a.agent === 'gemini' && a.verification.attempts > 0));
     const v = await s.engine.view(p0.id);
     const gem = v.assignments.find((a) => a.agent === 'gemini')!;
-    expect(gem.status).toBe('publication_reported');
-    expect(gem.verification.lastMessage).toMatch(/is not in the configured Drive folder/);
+    // M03: a reported file outside the folder is never accepted in place: the owner gets a reconciliation hold.
+    expect(gem.status).toBe('manual_intervention');
+    expect(gem.artifact).toBeUndefined();
+    expect(gem.deliveryHold).toMatchObject({ kind: 'misplaced', misplaced: { fileName: 'DFS-001-Gemini-Research' } });
+    expect(gem.deliveryHold!.instructions).toMatch(/^Move file 'DFS-001-Gemini-Research' into folder '.+' in Google Drive/);
   });
 
   it('stops dispatching when the coordinator declares completion, and preserves history (16)', async () => {

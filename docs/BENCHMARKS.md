@@ -95,11 +95,72 @@ An **independent oracle** is evidence produced outside the code under test: a fa
 | PRF-006 | performance | Session tabs open and reuse N projects × 3 mock conversations in Chromium (opt-in) | `tests/e2e/perf-session-tabs.spec.ts` — “session tabs: time to open N projects × 3 mock conversation tabs” | loopTabsOpen counts (opened 3N, then reused 3N); open mock tabs in the browser context; empty mock server log | Tab not opened or duplicated, or a message sent while opening | e2e | executed (02f0d2a, BENCH_E2E=1 npm run bench:tabs) |
 | PRF-007 | performance | Inference pipeline: model calls, prompt tokens, prefix reuse and redundant work per scenario (synthetic, modelled latency) | `tests/perf/inference-pipeline.perf.test.ts` — “complex workflow: search, open a result, read and remember a price, condition” | Recorded requests: calls per kind, reasoning on/off per phase, bounded prompt tokens, identical tool sequence across table rows, dispatch caps | Extra model calls, reasoning where the policy turns it off, or prompts that grow with the page | perf | executed (1e7dcd3, npm run bench:inference) |
 | PRF-008 | performance | Security checks on every routed path: deterministic read, read-only via model, approval with 8B and 0.6B, domain and LinkedIn, prepared plan | `tests/perf/inference-pipeline.perf.test.ts` — “security: every routed path keeps its checks (fails if one is bypassed)” | No perform for refused actions, APPROVAL_REJECTED and POLICY_BLOCKED results, audit 'blocked', page URL unchanged | A fast or routed path skips read-only, approval, domain or manual-only checks | perf | executed (1e7dcd3, npm run bench:inference) |
+| PRF-009 | performance | Google integrations: Drive verification, register gate, CRM sync and multi-project polling request counts within budget (synthetic, fake fetch, modelled latency) | `tests/perf/google-integrations.perf.test.ts` — “request counts and rows read stay within tests/perf/budgets/google-integrations.json” | Fake fetch request log per kind, grid and values rows returned, cells written; ceilings in `tests/perf/budgets/google-integrations.json` | More Google requests or rows read per verification, gate, CRM sync or poll tick than the budget | perf | executed (4f5c927, npm run bench:google) |
 | PRF-012 | performance | Multi-project simulation: 1/4/8/16 projects, 9–144 tabs, 10+10 pools, max active 3 vs unlimited, shared cap 4/8/16, dispatch and wake modes (seeded, modelled) | `tests/perf/research-multiproject.perf.test.ts` — “C1. projects 1/4/8/16 at the owner defaults” | Simulator log: each prompt once, caps and active limit held, no overlapping dispatch, wave gates per mode | Cap exceeded, starvation, or a next-wave prompt before its gate | perf | executed (e177f0e, npm run bench:research) |
 | PRF-013 | performance | Engine-level multi-project run at 1/4/8/16 projects × (1+4+4): tick time, writes, events, Drive/Sheets reads, model calls | `tests/perf/research-multiproject.perf.test.ts` — “D. engine:” | Fake pages: submits equal 3 Next + 2 receipts + 16 prompts per project; fetch stub never called | Extra sends or a model/network call on the dispatch path | perf | executed (e177f0e, npm run bench:research) |
 | PRF-014 | performance | Dispatch and monitoring load no model client (runtime import graph) | `tests/unit/research-dispatch-no-model.test.ts` — “no research-loop, scheduler, lease, adapter or chat-page module can reach a model provider” | No reachable module under src/agent/providers, src/agent/llm.ts, src/agent/orchestrator or the API adapter | A local model call on prompt distribution or monitoring | unit | executed (e177f0e, npm test) |
 | PRV-006 | providers | Authorized live provider smoke (ChatGPT, Perplexity, Gemini) | — (gap; #5, #42, #55) | Owner-reviewed observed vs expected outcome per capability | Selector drift or provider restriction | live | proposed |
 | DRV-006 | drive | Real OAuth scopes and Drive content verification | — (gap; #5, #37) | Drive API read-back by the owner | Scope or content mismatch on the real API | live | proposed |
+
+## Google integrations (bench:google)
+
+`npm run bench:google` ([`tests/perf/google-integrations.perf.test.ts`](../tests/perf/google-integrations.perf.test.ts)) counts the Google Drive and Google Sheets requests made by the real `DriveClient`, `SheetsClient`, delivery verification, Master Register gate and CRM sync code. It also times local storage at scale. Part of the #174 performance programme (Session 03, #5).
+
+**Every number below is synthetic, from a Linux container, fake fetch and modelled latency.**
+- In-memory fakes answer every request. Nothing reaches Google, and all ids are synthetic.
+- "Modelled" times are the request mix multiplied by a fixed table: Drive metadata 80 ms, list 150, export 250; Sheets metadata 100, values 150 + 0.1 ms/row, grid 200 + 0.4 ms/row, write 250, format 250.
+- "Wall" (d) is measured with real sleeps scaled 1/20.
+- Storage times (e) come from fake-indexeddb and an in-memory `chrome.storage` in Node. They are relative only.
+
+None of these numbers is a live, Google or Apple silicon measurement.
+
+**Baseline on `main` @ `6f04c30`.** The counts are unchanged after merging `6a2186e` (#199 read ports, #200), and identical to the read-only audit on `3adb1c6`. Research reads go through the production `createDriveReadPort` / `createSheetsReadPort` from #199:
+
+| Scenario | Requests | By kind | Rows read | Modelled | Notes |
+|---|---|---|---|---|---|
+| (a) verify 1 delivery, reported file id, 3-level tree | 5 | Drive meta 4, export 1 | — | 570 ms serial | 2 of 5 re-read parent folders |
+| (a) verify 1 delivery, folder search | 3 | list 1, export 1, meta 1 | — | 480 ms serial | |
+| (a) verify 20 deliveries, reported file id | 100 | meta 80, export 20 | — | 11.4 s serial | 40 re-read the same 2 folders |
+| (a) verify 20 deliveries, folder search | 60 | list 20, export 20, meta 20 | — | 9.6 s serial | |
+| (b) register gate, 500 rows, 20 receipts, 100 library rows | 161 | Sheets values 1, Drive meta 160 | 501 values | 13.0 s serial | 100 requests walk library rows the verdict does not use |
+| (b) same, no library folders configured | 61 | values 1, meta 60 | 501 values | 5.0 s serial | |
+| (c) CRM sync 50 rows, 10 % changed: preview | 4 | Sheets meta 2, grid 2 | 1,000 grid | 1.0 s serial | preview reads up to the grid size |
+| (c) CRM sync 50 rows: run | 7 | meta 3, grid 3, write 1 | 83 grid | 1.18 s serial | 5 cells written; readback spans 1, 41, 41 |
+| (c) CRM sync 500 rows, 10 % changed: preview | 4 | meta 2, grid 2 | 1,000 grid | 1.0 s serial | |
+| (c) CRM sync 500 rows: run | 14 | meta 6, grid 6, write 2 | 966 grid | 2.69 s serial | 50 cells written; 966 grid rows read to verify 50 |
+| (d) 3 projects × 16 researchers, poll tick, nothing delivered | 48 | Drive list 48 | — | 7.2 s serial, ≈ 2.5 s wall | 576 requests/min at a 5 s poll |
+| (d) same tick, all 48 delivered | 144 | list 48, export 48, meta 48 | — | 23.0 s serial, ≈ 8.0 s wall | projects in parallel, researchers in sequence |
+| (d) all 48 delivered, one unbounded `Promise.all` | 144 | same | — | ≈ 0.7 s wall | 144 requests in flight; no concurrency limit exists yet |
+
+Token fetches (`getToken`, one session-storage read each) equal the request count in every scenario above. They are reported but not gated.
+
+| Storage scenario (e), Node, relative only | p50 | p95 | Notes |
+|---|---|---|---|
+| Audit `recent(100)` of 10,000 entries | ≈ 1.3 ms | ≈ 3–6 ms | reverse cursor |
+| Audit append at the cap | ≈ 0.05 ms | ≈ 0.5–1.7 ms | |
+| Loop `addEvent` at 2,000 events | ≈ 8.5 ms | ≈ 10–18 ms | reads every event of the project per append |
+| CRM `putJob` with 10,000 captures | ≈ 14 ms | ≈ 22–58 ms | rewrites one ≈ 1.56 MB blob |
+| CRM cold load with 10,000 captures | ≈ 17 ms | ≈ 20 ms | |
+| CRM lookup by contact id, warm | ≈ 0.08 ms | ≈ 0.13 ms | |
+
+Storage p95 values vary between runs on a shared container. Compare them only between runs on the same machine.
+
+### Budgets and the CI gate
+
+[`tests/perf/budgets/google-integrations.json`](../tests/perf/budgets/google-integrations.json) holds an inclusive ceiling for each Google scenario. The ceilings cover total `requests`, requests per kind (`byKind.*`) and rows read (`gridRowsRead`, `valueRowsRead`). They equal the baseline above, so the gate passes on `main` and fails on any regression.
+
+The owner decided that CI blocks on request counts and rows read only. The `checks` job in `.github/workflows/ci.yml` runs `npm run bench:google`. That step fails only when:
+- a count goes over its ceiling;
+- a budgeted metric disappears;
+- a new scenario with request counts has no budget entry.
+
+The budget parser refuses any time-based metric. Modelled and measured times are printed in the log (`BENCH … modelledSerialMs=…`) and written to `BENCH_OUT`, but never asserted. The step takes about 2 s on a container. [`tests/unit/google-bench-budgets.test.ts`](../tests/unit/google-bench-budgets.test.ts) covers the checker.
+
+How to lower a budget:
+- A PR that reduces a count must lower that ceiling in the same PR. The bench prints `budget slack <scenario> <metric>: <actual> < ceiling <n>` for each count that is now below its ceiling.
+- The PR body must show before and after counts: `BENCH_OUT=before.json npm run bench:google` on the base, `BENCH_OUT=after.json npm run bench:google` on the branch, then `npm run perf:compare -- before.json after.json`. Both files are labelled `synthetic, …`. `perf:compare` refuses to compare them with a live file.
+- Raising a ceiling needs a stated reason in the PR, for example a new verification read that the owner asked for. Never raise a ceiling to make a regression pass.
+- A count may only go down when verification stays independent. The file being verified is always read fresh, a "missing" verdict needs a real listing, and CRM readback still covers every written row.
 
 ## Gaps (proposed work)
 

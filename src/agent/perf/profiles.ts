@@ -8,9 +8,13 @@
  * privacy, agent limits or memory: `validatePerformance` keeps only the
  * fields below, so nothing else can ride along in `Settings.performance`.
  *
- * This module only resolves values. Runtime consumers arrive in later items
- * (PERF-03 reasoning, PERF-04 routing, PERF-07 element cap, PERF-16
- * keep_alive and warm-up, PERF-25 num_ctx).
+ * This module only resolves values. Runtime consumers today (ExecutionOrchestrator,
+ * resolved once per run): `reasoningBudgetChars` (PERF-03, per request),
+ * `maxElementsPerDecision` (PERF-07 rankElements limit), `pruneTools` (PERF-05)
+ * and `summaryFromLog` (PERF-24). Not consumed yet, because their features do
+ * not exist: `keepAliveMinutes` and `warmUpOnPanelOpen` (PERF-16), `numCtx`
+ * (PERF-25), `skipPlannerForSingleStep` (PERF-10), `completeVerifiedSteps`
+ * (PERF-09).
  */
 import { DEFAULT_PERFORMANCE, type PerformanceProfile, type PerformanceSettings, type ProfileParameters, type Settings } from '../../shared/types/settings';
 

@@ -146,11 +146,13 @@ async function projects(n: number, tag: string): Promise<S[]> {
   for (let i = 1; i < n; i++) {
     const sheet = new FakeSheet();
     sheet.values = [[...REGISTER_COLUMNS]];
-    const s = await pool({ waves: 1, tag: `${tag}-${i}`, shared: { ...first.shared, sheet } });
+    const folderId = `fixtureFolderC${String(i).padStart(4, '0')}`;
+    const s = await pool({ waves: 1, tag: `${tag}-${i}`, folderId, shared: { ...first.shared, sheet } });
     const id = `fixtureSheetC${String(i).padStart(4, '0')}`;
     const rp = (await first.registry.get(s.rp.id))!;
     await first.registry.save({ ...rp, revision: rp.revision + 1, drive: { ...rp.drive, registerSpreadsheetId: id } }, rp.revision);
     sheets.set(id, sheet);
+    first.legacyDrive.folders.set(folderId, 'Fixture pool folder');
     all.push(s);
   }
   let nonce = 11;

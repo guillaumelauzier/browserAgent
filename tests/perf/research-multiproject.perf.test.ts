@@ -506,11 +506,13 @@ async function engineRun(projects: number) {
     for (let i = 1; i < projects; i++) {
       const sheet = new FakeSheet();
       sheet.values = [[...REGISTER_COLUMNS]];
-      const s = await pool({ waves: ENGINE_WAVES, perplexity: 4, gemini: 4, tag: `mp${projects}-${i}`, shared: { ...first.shared, sheet } });
+      const folderId = `fixtureFolderP${String(i).padStart(4, '0')}`;
+      const s = await pool({ waves: ENGINE_WAVES, perplexity: 4, gemini: 4, tag: `mp${projects}-${i}`, folderId, shared: { ...first.shared, sheet } });
       const id = `fixtureSheetP${String(i).padStart(4, "0")}`;
       const rp = (await first.registry.get(s.rp.id))!;
       await first.registry.save({ ...rp, revision: rp.revision + 1, drive: { ...rp.drive, registerSpreadsheetId: id } }, rp.revision);
       sheets.set(id, sheet);
+      first.legacyDrive.folders.set(folderId, 'Fixture pool folder');
       all.push(s);
     }
     const router = { getValues: (id: string, range: string) => sheets.get(id)!.getValues(id, range) };

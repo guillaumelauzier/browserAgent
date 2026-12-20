@@ -21,7 +21,7 @@ import type { ResolvedElement } from '../../shared/types/results';
 export const DEFAULT_ELEMENT_LIMIT = 100;
 
 export interface RankOptions {
-  /** At most this many elements are returned (PERF-15's `maxElementsPerDecision` feeds it later). */
+  /** At most this many elements are returned (PERF-15's `maxElementsPerDecision` sets it per task). */
   limit: number;
   /** Refs acted on in this step: kept, with their document-order neighbours, unless hidden. */
   keepRefs?: ReadonlySet<string>;

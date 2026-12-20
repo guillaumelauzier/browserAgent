@@ -9,6 +9,7 @@ import { Badge, Button, Card, Input, type Tone } from '../primitives';
 import { PROJECT_LABEL, PROJECT_TONE, errText } from '../research/labels';
 import { OpsPanel } from './OpsPanel';
 import { CoordinatorRolloverCard } from './CoordinatorRolloverCard';
+import { DeliveryHoldNotice } from './DeliveryHoldNotice';
 import { PoolLinkCard } from './PoolLinkCard';
 import { SessionTabsPanel } from './SessionTabsPanel';
 
@@ -443,7 +444,8 @@ function AgentCard({ agent, view, assignments, busy, act }: { agent: LoopAgent; 
                 <dt>Expected file</dt>
                 <dd className="mono">{a.expectedFile}</dd>
               </dl>
-              {a.error && <div className="tl-error">{a.error}</div>}
+              {a.deliveryHold ? <DeliveryHoldNotice a={a} busy={busy} onRecheck={() => void act({ type: 'loopVerifyDrive', id: view.project.id })} /> : a.error && <div className="tl-error">{a.error}</div>}
+              {!a.deliveryHold && a.reconciled && <DeliveryHoldNotice a={a} busy={busy} />}
               <details>
                 <summary>Submitted prompt</summary>
                 <pre className="answer">{view.turns.find((x) => x.id === a.turnIds[0])?.text}</pre>
