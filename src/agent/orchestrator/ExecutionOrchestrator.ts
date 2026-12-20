@@ -28,7 +28,7 @@ import { compactReadOnlyPlan, formatFastPathAnswer, isReadOnlyPageInstruction, r
 import { decideScope, hostOf, isReadScope, sameDocument } from '../scope';
 import { classifyByRules, taskComplexity, type NativeRouteOutcome } from '../complexity';
 import { FIND_TEXT_READ, NATIVE_RATIONALES, NATIVE_SNAPSHOT_MAX, decideNativeRoute, formatFindText, isActRoute, nativePlan, nativeSpec, resolveNamed, routeAction, typeAlreadyDone, type ActRoute, type NativeRationale } from '../nativeRoute';
-import { describeDomQuery, diffDomQuery, domQueryEvidence, domQueryRead, domQueryScope, evaluateDomQuery, formatDomQueryAnswer, parseDomQuery, postconditionQuery, type DomQuery, type DomQueryResult } from '../domQuery';
+import { describeDomQuery, describeTarget, diffDomQuery, domQueryEvidence, domQueryRead, domQueryScope, evaluateDomQuery, formatDomQueryAnswer, parseDomQuery, postconditionQuery, type DomQuery, type DomQueryResult } from '../domQuery';
 import { computeReport, formatPageRead, mentionsRef, pageReadPlan, pageReadSpec, tabInfoOnly, userFacingText } from '../pageRead';
 import { BUILD_INFO } from '../../shared/buildInfo';
 import { startKeepAlive } from './keepAlive';
@@ -42,6 +42,7 @@ import type { TaskRepository } from './TaskRepository';
 import { memoryProjectChoice, type TaskMemoryPort } from '../context/taskMemory';
 import { checkAllowedDomains, checkRunBudget, checkTabAccess, checkWorkflowLimits, PAGE_LOAD_ACTIONS, recordTabResult, tabHolder, visibleTabs } from './taskGuards';
 import { recordAction } from './actionRecord';
+import { compileControlFlow, describeControlFlow, evaluateCondition, type ControlFlow } from '../deterministic/controlFlow';
 import { DelegationStorageError, classifyHelperError, reportedFailure, type DelegationService } from '../multi/DelegationService';
 import { DelegationRuntime } from './delegationRuntime';
 import { recoveryTierOf, type FailureClassification } from '../recovery/failureTaxonomy';
@@ -256,7 +257,8 @@ export class ExecutionOrchestrator {
     if (scope.mode !== 'page_read' && delegating) scope = decideScope({ instruction, ...tabFacts, embedded: true });
     // Formatted page reads never reach the model (#144): they need neither the consent to send page content nor a provider.
     const usesModel = !(scope.mode === 'page_read' && scope.answer === 'format');
-    if (usesModel) {
+    const control = !delegating && tabFacts.tab && scope.mode === 'act' ? compileControlFlow(instruction) : undefined;
+    if (usesModel && !control) {
       if (!settings.privacy.allowExternalModelText) {
         throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy) to use the agent.');
       }
@@ -296,8 +298,18 @@ export class ExecutionOrchestrator {
     if (memoryProjectId) task.memoryProjectId = memoryProjectId;
     // M10 gate 4: with delegation on, a new task is a coordinator (ADR-014 D1).
     if (delegating && scope.mode !== 'page_read') task.delegation = { treeId: task.id, role: 'coordinator' };
+    if (control) {
+      task.spec = { goal: instruction, inputs: {}, constraints: ['Use only the starting tab and the named action.'], successCriteria: ['Check the condition on the page and respect the action bound.'] };
+      task.plan = { steps: [{ id: 's1', kind: 'subgoal', control, description: describeControlFlow(control) }], revision: 1 };
+      task.fastPath = { intent: 'interaction', needsModel: false };
+      this.addLog(task, 'plan', outlinePlan(task.plan.steps));
+      if (task.mode !== 'autonomous') {
+        task.status = 'awaiting_plan_approval';
+        task.pending = { kind: 'plan_approval' };
+      }
+    }
     await this.save(task);
-    this.launch(task.id);
+    if (task.status !== 'awaiting_plan_approval') this.launch(task.id);
     return task;
   }
 
@@ -434,7 +446,7 @@ export class ExecutionOrchestrator {
     if (task.status !== 'paused') throw new AgentError('INVALID_STATE', `Cannot resume a task that is ${task.status}.`);
     if (this.handles.size && !this.handles.has(id)) throw new AgentError('INVALID_STATE', 'Another task is running.');
     // The usual reason to resume is a fixed provider: check it first, so a still-broken one keeps the task paused with advice.
-    if (!this.handles.has(id)) await this.d.preflight?.({ fresh: true });
+    if (!this.handles.has(id) && !controlStep(task)) await this.d.preflight?.({ fresh: true });
     await this.delegation.delegationResume(task);
     if (task.inFlight) {
       if (!task.inFlight.idempotent) {
@@ -892,7 +904,9 @@ export class ExecutionOrchestrator {
       }
       // Postcondition gate (Live Test 06): what the owner asked to be on the page is checked on the page itself; a
       // model's claim ("the input contains 12345") never completes a task the DOM contradicts.
-      await this.completionGate(task);
+      // A code-only branch verifies the action it actually took. The general
+      // gate must not require the effect of a branch that was skipped.
+      if (!controlStep(task)) await this.completionGate(task);
       // Completion gate (#144): a page read completes only on evidence that covers what was asked, from the same document.
       task.report = computeReport(task, this.now());
       if (task.report.authorization.status === 'violation') throw new SafetyViolation(task.report.authorization.detail);
@@ -1043,6 +1057,10 @@ export class ExecutionOrchestrator {
 
       switch (step.kind) {
         case 'subgoal': {
+          if (step.control) {
+            await this.runControlFlow(task, key, step.control, rt.h);
+            break;
+          }
           // A step that only reads the tab's title or address needs no model decision (Live Test 04).
           const metadata = step.direct ? undefined : await this.metadataStep(task, step.description);
           // A step that opens an explicit address is carried out without a model decision (hybrid plan); the model
@@ -1100,6 +1118,86 @@ export class ExecutionOrchestrator {
       }
       task.completed.push(key);
       await this.save(task);
+    }
+  }
+
+  private async runControlFlow(task: TaskRecord, key: string, control: ControlFlow, h: RunHandle): Promise<void> {
+    if (!this.fastPathAllowed(task) || task.spec?.readOnly || task.forceReadOnly || task.scope?.mode !== 'act' ||
+        task.tabId === undefined || task.tabId !== task.scope.tabId) {
+      throw new AgentError('POLICY_BLOCKED', 'Deterministic control flow requires the task’s authorized starting tab.');
+    }
+    const previous = task.variables.__control_progress as ControlProgress | undefined;
+    if (previous?.pending) {
+      throw new AgentError('INVALID_STATE', 'The previous iteration was interrupted before its result was checked. Inspect the page and start a new task to avoid repeating a possible effect.');
+    }
+    const read = async (): Promise<PageSnapshot> => {
+      this.checkSignals(task, h);
+      const snap = await this.domSnapshot(task);
+      this.checkSignals(task, h);
+      if (!snap) throw new AgentError('INVALID_STATE', 'A complete page snapshot is required to evaluate the condition.');
+      return snap;
+    };
+    let snap = await read();
+    const progress: ControlProgress = previous ?? { documentId: snap.documentId, url: snap.url, iterations: 0, pending: false };
+    task.variables.__control_progress = progress;
+    const act = async (beforeCount?: number): Promise<boolean> => {
+      await this.checkBudgets(task, h, key);
+      this.checkSignals(task, h);
+      progress.pending = true;
+      progress.dispatched = false;
+      progress.beforeCount = beforeCount;
+      await this.save(task);
+      this.checkSignals(task, h);
+      return this.runPrimitive(task, `${key}[${progress.iterations}]`, control.effect);
+    };
+    const finish = (message: string) => {
+      (task.deterministic ??= {})[key] = message;
+      this.addLog(task, 'result', `VERIFIED: ${message}`, key);
+    };
+    if (control.kind === 'if') {
+      const condition = evaluateCondition(control.condition, snap);
+      if (condition.outcome !== 'passed' && condition.outcome !== 'failed') {
+        throw new AgentError('INVALID_STATE', `The page condition could not be resolved. ${condition.answer}`);
+      }
+      if (condition.outcome === 'failed') {
+        finish(`The condition was false. No action was taken. ${condition.answer}`);
+        return;
+      }
+      if (!(await act())) throw new AgentError('INVALID_STATE', 'The conditional action did not complete. No alternate action was attempted.');
+      await read();
+      progress.pending = false;
+      finish(task.deterministic![`${key}[0]`]!);
+      return;
+    }
+    const expected = control.condition.expected;
+    const measurement = (page: PageSnapshot) => evaluateDomQuery(control.condition, { snapshot: page }).total;
+    let count = measurement(snap);
+    for (;;) {
+      if (count === expected || (control.kind === 'while' && count >= expected)) {
+        const target = control.condition.target;
+        const description = describeTarget({ ...target, filter: target.filter === 'visible' ? undefined : target.filter }, count !== 1).replace(/^the /, '');
+        finish(`After ${progress.iterations} click(s), found ${count} visible ${description}. The count condition was met.`);
+        return;
+      }
+      if (count > expected) throw new AgentError('INVALID_STATE', `Expected exactly ${expected} visible matches, but found ${count}. The loop cannot safely reach the requested count.`);
+      if (progress.iterations >= control.limit) throw new AgentError('BUDGET_EXCEEDED', `The loop reached its ${control.limit}-iteration limit with ${count} of ${expected} required visible matches.`);
+      const acted = await act(count);
+      snap = await read();
+      let next = measurement(snap);
+      // Some pages render the result asynchronously. Observe briefly, with
+      // no additional effect, before declaring that the count did not move.
+      for (let attempt = 1; acted && next === count && attempt < POSTCONDITION_ATTEMPTS; attempt++) {
+        await this.sleep(POSTCONDITION_WAIT_MS);
+        snap = await read();
+        next = measurement(snap);
+      }
+      if (!acted) throw new AgentError('INVALID_STATE', `The loop action did not complete. The fresh count was ${next}.`);
+      if (next <= count) throw new AgentError('INVALID_STATE', `The loop made no progress toward ${expected}: the visible count went from ${count} to ${next}.`);
+      progress.iterations++;
+      progress.pending = false;
+      count = next;
+      await this.save(task);
+      this.checkSignals(task, h);
     }
   }
 
@@ -2075,7 +2173,7 @@ export class ExecutionOrchestrator {
       return true;
     };
     const fallback = async (why: string): Promise<false> => {
-      this.addLog(task, 'info', `${why}; the model continues this step.`, key);
+      this.addLog(task, 'info', controlStep(task) ? why : `${why}; the model continues this step.`, key);
       await this.save(task);
       return false;
     };
@@ -2112,7 +2210,7 @@ export class ExecutionOrchestrator {
      */
     const actFresh = async (action: BrowserAction, note: string, el: ResolvedElement, find: (els: readonly ResolvedElement[]) => ResolvedElement[], elements?: readonly ResolvedElement[]): Promise<{ result: ActionResult | undefined; el: ResolvedElement }> => {
       const result = await act(action, note, elements);
-      if (result || lastCode !== 'STALE_REF') return { result, el };
+      if (result || lastCode !== 'STALE_REF' || controlStep(task)) return { result, el };
       const snap = await this.domSnapshot(task);
       const found = snap ? find(snap.elements) : [];
       if (found.length !== 1) return { result: undefined, el };
@@ -2485,9 +2583,30 @@ export class ExecutionOrchestrator {
 
   /** A full DOM snapshot of the task's tab, or undefined when it failed or was truncated (counts would be unreliable). */
   private async domSnapshot(task: TaskRecord): Promise<PageSnapshot | undefined> {
-    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: 500 }));
+    const control = controlStep(task);
+    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: control ? 2000 : 500, ...(control && { includeHidden: true }) }));
     if (!snap.success) return undefined;
     const p = snap.result as PageSnapshot;
+    if (control) {
+      const progress = task.variables.__control_progress as ControlProgress | undefined;
+      if (!p.documentId || p.url !== task.scope?.origin?.url || (progress && (progress.documentId !== p.documentId || progress.url !== p.url))) {
+        throw new AgentError('INVALID_STATE', 'The page changed during deterministic control flow.');
+      }
+      for (const record of task.interaction?.protected ?? []) {
+        const match = p.elements.find((e) => e.ref === record.ref && e.visible);
+        if (!match || stateOf(match) !== record.state) throw new AgentError('INVALID_STATE', `Could not verify that ${record.label} stayed unchanged.`);
+      }
+      if (!p.truncated && progress?.pending && !progress.dispatched) {
+        const condition = evaluateCondition(control.condition, p);
+        if (control.kind === 'if' ? condition.outcome !== 'passed' : condition.total !== progress.beforeCount) {
+          throw new AgentError('INVALID_STATE', 'The condition changed before the action could run.');
+        }
+        if (control.effect.kind === 'click' && matchingControls(p.elements, control.effect.target.name, control.effect.target.role)
+          .some((target) => target.inForm && target.type === 'submit')) {
+          throw new AgentError('POLICY_BLOCKED', 'The named button submits a form. This control flow does not authorize submission.');
+        }
+      }
+    }
     task.currentUrl = p.url;
     return p.truncated ? undefined : p;
   }
@@ -2693,6 +2812,7 @@ export class ExecutionOrchestrator {
    */
   private async adoptCurrentBuild(task: TaskRecord): Promise<void> {
     if (task.build === BUILD_INFO.commit) return;
+    if (controlStep(task)) throw new AgentError('INVALID_STATE', 'This control-flow task was planned on another build. Check the page before starting a new task.');
     const embedded = !!task.jobId || !!task.workflowRunId || !!task.delegation;
     const from = task.build ? `build ${task.build.slice(0, 12)}` : 'an earlier build';
     if (!task.scope && !embedded) {
@@ -2891,6 +3011,8 @@ export class ExecutionOrchestrator {
     const m = metricsOf(task);
     const t0 = this.now();
     task.stage = { kind: 'browser', label: `Running browser action: ${summary}`, since: t0, stepKey: key };
+    const progress = task.variables.__control_progress as ControlProgress | undefined;
+    if (controlStep(task) && progress) progress.dispatched = true;
     await this.save(task);
 
     // #46 audit PI-1: the page the task is on is a known site; a navigation elsewhere is judged against the task's scope.
@@ -2899,6 +3021,11 @@ export class ExecutionOrchestrator {
       ...(task.domainProfiles?.length && { domainProfiles: task.domainProfiles }),
       ...((action.type === 'navigate' || action.type === 'openTab') && { navigationScope: navigationScopeOf(task) }),
     };
+    const handle = controlStep(task) && this.handles.get(task.id);
+    if (handle) {
+      if (handle.stop || handle.pause) delete task.inFlight;
+      this.checkSignals(task, handle);
+    }
     const result = Object.keys(opts).length ? await this.d.executeAction(action, opts) : await this.d.executeAction(action);
 
     const ms = Math.max(0, this.now() - t0);
@@ -2934,6 +3061,7 @@ export class ExecutionOrchestrator {
     if (recorded) entry.recorded = recorded;
     task.log.push(entry);
     await this.save(task);
+    if (handle) this.checkSignals(task, handle);
     // A page load or a failed action may have led to a challenge (#157): wait for the owner rather than retry.
     if ((PAGE_LOAD_ACTIONS.has(action.type) || !result.success) && action.type !== 'listTabs') await this.guardChallenge(task);
     return result;
@@ -3047,6 +3175,20 @@ export class ExecutionOrchestrator {
       }
     }
   }
+}
+
+interface ControlProgress {
+  documentId: string;
+  url: string;
+  iterations: number;
+  pending: boolean;
+  dispatched?: boolean;
+  beforeCount?: number;
+}
+
+function controlStep(task: TaskRecord): ControlFlow | undefined {
+  const [step] = task.plan?.steps ?? [];
+  return step?.kind === 'subgoal' ? step.control : undefined;
 }
 
 interface Runtime {

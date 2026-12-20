@@ -4,6 +4,21 @@ Status: **Implemented on main for the cases marked supported; engine gaps listed
 
 Read-only DOM queries (counts, state checks) are [#238](https://github.com/guillaumelauzier/browserAgent/issues/238); this page covers typing, selecting and checking.
 
+## Conditional actions and bounded loops
+
+These standalone instructions use the same action approvals and page checks as the other deterministic form actions.
+
+| Request | Behavior |
+|---|---|
+| `Click the Add Element button until exactly five Delete buttons are visible.` | Check the visible count before each click and after the click. Stop when it equals five. A count above five fails the exact-count goal. |
+| `While there are fewer than five visible Delete buttons, click the Add Element button.` | Repeat while the count is below five. Stop when it reaches or exceeds five. |
+| `If the Terms checkbox is unchecked, check the Terms checkbox.` | Read the condition and run the named action once when it holds. A false condition is a verified no-op. |
+| `If the Country dropdown contains "Canada", select "Canada" from the Country dropdown.` | Select only when the named option is available. |
+
+Loops support one named button click per iteration and at most 20 iterations. Conditions can use supported DOM counts, element existence or state, and option membership. The runtime stops on an incomplete read, a document change, an unmet protected-control constraint, or a count that fails to increase after a short read-only wait. It never switches to a substitute target. Supported instructions make no model calls.
+
+Stopping prevents later effects after the current action finishes or is cancelled. If a pause or restart interrupts an action before its result was checked, continuing stops with an explicit error to prevent repeating a possible effect. Inspect the page before starting a new task. Fixture tests check the action count, the final visible count, the absence of Delete clicks, and execution under five seconds.
+
 ## What runs without the model
 
 An instruction whose every sentence the compiler understands (`compileInstruction` in [`primitives.ts`](../src/agent/deterministic/primitives.ts)) is planned in code and carried out by `ExecutionOrchestrator.execPrimitive`. A bare single action ("Type … into the X field") takes the PERF-13 native route ([`nativeRoute.ts`](../src/agent/nativeRoute.ts)). Both make **zero model calls**. Anything else goes to the existing model path, unchanged.
