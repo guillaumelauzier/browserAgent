@@ -190,7 +190,7 @@ describe('multi-project waves at the target roster (1 coordinator + 4 Perplexity
     const swapped = ps[2]!.rp.researchers[5]!;
     ps[1]!.convs.get(captcha.id)!.blocker = { kind: 'captcha', message: 'Verify you are human.' };
     // Before its prompt is typed, the Gemini tab now shows another conversation than the configured one.
-    ps[2]!.world.conv(swapped.conversationUrl!).redirectTo = 'https://gemini.google.com/app/someoneelseconversation';
+    ps[2]!.world.conv(swapped.conversationUrl!).redirectTo = 'https://gemini.google.com/app/fakeotherconversation';
 
     for (const s of ps) await ps[0]!.engine.start(s.id);
     const unaffected = [ps[0]!, ps[3]!];

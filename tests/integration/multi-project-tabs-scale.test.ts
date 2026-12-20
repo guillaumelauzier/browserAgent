@@ -35,9 +35,9 @@ const sess = (projectId: string, sessionId: string, platform: ConfiguredSessionT
   enabled: true,
   role: sessionId === 'coordinator' ? 'coordinator' : 'researcher',
 });
-const coordinator = (id: string) => sess(id, 'coordinator', 'chatgpt', `https://chatgpt.com/c/scale-${id}-coord`);
-const perplexity = (id: string, i: number) => sess(id, `perplexity-${i}`, 'perplexity', `https://www.perplexity.ai/search/scale-${id}-p-${i}`);
-const gemini = (id: string, i: number) => sess(id, `gemini-${i}`, 'gemini', `https://gemini.google.com/app/scale${id}g${i}`);
+const coordinator = (id: string) => sess(id, 'coordinator', 'chatgpt', `https://chatgpt.com/c/fixture-scale-${id}-coord`);
+const perplexity = (id: string, i: number) => sess(id, `perplexity-${i}`, 'perplexity', `https://www.perplexity.ai/search/fixture-scale-${id}-p-${i}`);
+const gemini = (id: string, i: number) => sess(id, `gemini-${i}`, 'gemini', `https://gemini.google.com/app/fixturescale${id}g${i}`);
 
 /** The owner's target project: 1 coordinator + 4 Perplexity + 4 Gemini. */
 function target(id: string): SessionTabProject {
