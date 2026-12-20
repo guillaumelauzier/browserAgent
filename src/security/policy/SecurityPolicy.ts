@@ -217,6 +217,11 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
       }
       break;
     }
+    case 'check':
+      // #239: setting a state clicks the control. An in-form <button> without a type (a toggle written as a plain
+      // button) is a submit button, so the "check" submits its form: the same implicit submit a click would be.
+      if (t && submitsForm(t)) raise('sensitive', 'Control submits a form.');
+      break;
     case 'type':
       if (action.pressEnter) raise('sensitive', 'Pressing Enter may submit a form.');
       break;

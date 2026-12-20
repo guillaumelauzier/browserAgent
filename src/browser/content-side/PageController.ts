@@ -152,8 +152,10 @@ export class PageController {
       }
       case 'type': {
         const { element, description } = this.locator.locate(action.target);
+        const watch = this.watchSubmits();
         const outcome = this.typer.type(element, action.text, { clear: action.clear !== false });
-        let verification = verifyTyping(action.text, outcome.value, outcome.mode);
+        const implicit = watch.stop();
+        let verification = withImplicitSubmit(verifyTyping(action.text, outcome.value, outcome.mode), implicit, 'typing');
         let changes: PageChangeSummary | undefined;
         if (action.pressEnter) {
           const obs = this.observer.start(outcome.element);
@@ -163,7 +165,7 @@ export class PageController {
           const after = verifyClick(changes, { navigating: this.unloading });
           verification = { status: verification.status, evidence: [...verification.evidence, ...after.evidence.map((e) => `after Enter: ${e}`)] };
         }
-        const result: PerformResult = { target: description, result: { valueLength: outcome.value.length }, verification };
+        const result: PerformResult = { target: description, result: { valueLength: outcome.value.length, ...(implicit && { formSubmitted: true }) }, verification };
         if (changes) result.changes = changes;
         return result;
       }
@@ -195,9 +197,12 @@ export class PageController {
       }
       case 'select': {
         const { element, description } = this.locator.locate(action.target);
+        const watch = this.watchSubmits();
         const out = this.forms.select(element, action.value);
+        const implicit = watch.stop();
         const matched = out.value === action.value || out.label.toLowerCase() === collapse(action.value).toLowerCase();
-        return { target: description, result: out, verification: matched ? { status: 'verified', evidence: [out.changed ? `selected "${out.label}"` : `"${out.label}" was already selected (nothing changed)`] } : { status: 'failed', evidence: [`selection is "${out.label}"`] } };
+        const verification: PerformResult['verification'] = matched ? { status: 'verified', evidence: [out.changed ? `selected "${out.label}"` : `"${out.label}" was already selected (nothing changed)`] } : { status: 'failed', evidence: [`selection is "${out.label}"`] };
+        return { target: description, result: implicit ? { ...out, formSubmitted: true } : out, verification: withImplicitSubmit(verification, implicit, 'the change') };
       }
       case 'clickAt': {
         const hit = this.hitAt(action.x, action.y, action.expect);
@@ -209,9 +214,11 @@ export class PageController {
       }
       case 'check': {
         const { element, description } = this.locator.locate(action.target);
+        const watch = this.watchSubmits();
         const out = this.forms.setChecked(element, action.checked);
         if (out.clicked) await sleep(50);
-        return { target: description, result: out, verification: verifyState('checked', action.checked, out.checked) };
+        const implicit = watch.stop();
+        return { target: description, result: implicit ? { ...out, formSubmitted: true } : out, verification: withImplicitSubmit(verifyState('checked', action.checked, out.checked), implicit, 'the change') };
       }
     }
   }
@@ -240,6 +247,25 @@ export class PageController {
     const tag = el.tagName.toLowerCase();
     if (tag === 'iframe' || tag === 'frame') throw new AgentError('TARGET_NOT_INTERACTABLE', 'The point is inside an embedded frame. Act on its elements by their refs (f…:e…) from the snapshot; point clicks inside frames are not supported.', false);
     return el;
+  }
+
+  /**
+   * #239: notes whether the page submitted a form while a state-setting action ran (a select whose change handler
+   * calls requestSubmit, a toggle that is really a submit button, a change handler that submits). The submit itself is
+   * the page's: it is reported, never hidden, so the agent does not present the step as a plain field change.
+   */
+  private watchSubmits(): { stop(): boolean } {
+    let submitted = false;
+    const onSubmit = () => {
+      submitted = true;
+    };
+    this.doc.addEventListener('submit', onSubmit, true);
+    return {
+      stop: () => {
+        this.doc.removeEventListener('submit', onSubmit, true);
+        return submitted;
+      },
+    };
   }
 
   private pressKey(el: Element, key: string): void {
@@ -314,4 +340,9 @@ export class PageController {
     }
     return { satisfied: true, elapsedMs: Date.now() - start };
   }
+}
+
+/** Adds the evidence that the page submitted a form during the action (#239); the status is left to the caller. */
+function withImplicitSubmit(v: PerformResult['verification'], submitted: boolean, during: string): PerformResult['verification'] {
+  return submitted ? { status: v.status, evidence: [...v.evidence, `the page submitted a form during ${during} (implicit submit)`] } : v;
 }
