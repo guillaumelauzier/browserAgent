@@ -2,6 +2,7 @@ import { SCOPES, type GoogleAuth } from '../integrations/google-sheets/GoogleAut
 import { deriveOverview, type LoopOverview, type ProjectOverviewInput } from '../research/loop/overview';
 import type { OwnerAlertPrefsStore } from '../research/loop/ownerAlerts';
 import type { ResearchLoopEngine } from '../research/loop/ResearchLoopEngine';
+import { setConfirmationPolicy } from '../research/loop/confirmationAnswer';
 import type { LeaseStore } from '../research/orchestration/leases';
 import type { RegistryStore } from '../research/orchestration/RegistryStore';
 import type { SchedulerStateStore } from '../research/orchestration/scheduler';
@@ -149,6 +150,8 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
       if (typeof req.projectId !== 'string' || !ID.test(req.projectId)) throw new AgentError('INVALID_ACTION', 'Unknown research loop.');
       await e.view(req.projectId);
       return d.alerts.prefs.setNotifyWithName(req.projectId, req.notifyWithName === true);
+    case 'loopConfirmationPolicy':
+      return setConfirmationPolicy(e, req);
     case 'loopTabsPrefs':
       return tabsOf(d).preferences();
     case 'loopTabsSetPrefs':

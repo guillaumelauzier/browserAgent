@@ -118,6 +118,8 @@ export class PageController {
         return this.chat().insert(req.platform, req.text);
       case 'chatSubmit':
         return this.chat().submit(req.platform, req.expected);
+      case 'chatConfirm':
+        return this.chat().confirm(req.platform, req.expectedText);
     }
   }
 

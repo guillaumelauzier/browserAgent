@@ -199,6 +199,8 @@ export type UiRequest =
   | { type: 'loopDriveConnect'; content?: boolean }
   | { type: 'loopCommand'; command: LoopCommand }
   | { type: 'loopEmergencyStop' }
+  /** Milestone 03 (#33): the project's provider-confirmation policy; `expectedMode` is the mode the owner saw (compare-and-set). */
+  | { type: 'loopConfirmationPolicy'; id: string; mode: 'ask' | 'auto_exact'; folderName?: string; expectedMode: 'ask' | 'auto_exact' }
   /** Pauses every running loop (resumable, one by one). */
   | { type: 'loopPauseAll' }
   /** Control centre (read-only): every loop and project, or one. Never carries URLs, conversation keys or Drive IDs. */
@@ -418,6 +420,7 @@ export interface UiResponseMap extends MemoryResponseMap {
   loopDriveConnect: LoopDriveStatus;
   loopCommand: LoopCommandAck;
   loopEmergencyStop: { stopped: string[]; failed: { id: string; error: string }[] };
+  loopConfirmationPolicy: LoopProject;
   loopPauseAll: { paused: string[]; failed: { id: string; error: string }[] };
   loopOverview: LoopOverview;
   loopAlertPrefs: OwnerAlertPrefs;
@@ -623,7 +626,13 @@ export type ContentRequest =
   /** `settleMs` (#174): also report once (`CHAT_SETTLED_MESSAGE`) when no reply is being written and the page has been quiet that long. */
   | { channel: 'bia'; type: 'chatInspect'; platform: ChatPlatformId; settleMs?: number }
   | { channel: 'bia'; type: 'chatInsert'; platform: ChatPlatformId; text: string }
-  | { channel: 'bia'; type: 'chatSubmit'; platform: ChatPlatformId; expected: string };
+  | { channel: 'bia'; type: 'chatSubmit'; platform: ChatPlatformId; expected: string }
+  /**
+   * Milestone 03 (#33): press the single affirmative answer button inside the
+   * latest response's confirmation container, only if the page still shows
+   * exactly `expectedText`. Only the owner's `auto_exact` policy sends it.
+   */
+  | { channel: 'bia'; type: 'chatConfirm'; platform: ChatPlatformId; expectedText: string };
 
 /**
  * Sent by the content script of a research chat page (#174) when the page
@@ -691,7 +700,16 @@ export interface ChatInspection {
    * CHAT_SIGNAL_BOUNDS.optionChars) are the button labels or offered answers.
    * Never answered automatically unless an explicit owner policy allows it.
    */
-  confirmation?: { text: string; options: string[] };
+  confirmation?: {
+    text: string;
+    options: string[];
+    /**
+     * Where it was read (#33, optional): `buttons` inside a confirmation
+     * container or open dialog, or `text` (the reply's final paragraph, no
+     * button). A text request is never answered automatically.
+     */
+    via?: 'buttons' | 'text';
+  };
   /**
    * The latest reply was stopped or cut off ("You stopped this response",
    * "Response stopped"): the notice text, at most
@@ -726,6 +744,14 @@ export interface ChatInsertResult {
   expected: number;
 }
 
+/** Outcome of `chatConfirm` (#33): `refused` pressed nothing; `unclear` pressed but the request did not go away. */
+export interface ChatConfirmResult {
+  outcome: 'answered' | 'unclear' | 'refused';
+  /** The label of the button pressed. */
+  option?: string;
+  reason?: string;
+}
+
 export interface ChatSubmitResult {
   sent: 'verified' | 'unclear';
   evidence: string[];
@@ -746,6 +772,7 @@ export interface ContentResponseMap {
   chatInspect: ChatInspection;
   chatInsert: ChatInsertResult;
   chatSubmit: ChatSubmitResult;
+  chatConfirm: ChatConfirmResult;
 }
 
 /** Distributive helper so callers can omit `channel`. */

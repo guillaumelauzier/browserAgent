@@ -170,6 +170,12 @@ The loop **holds** and waits for you, with the reason on the dashboard and a "!"
 
 **Pause**, **Stop** and **Emergency stop** (every loop) are always available. Stopping gives leases and scheduler slots back. Work already running on a site continues there.
 
+#### Provider confirmations (Perplexity, Milestone 03)
+
+Perplexity often asks before it creates a Google Doc or Sheet. By default the loop **always pauses** on such a request: the "Provider confirmations" card shows what was asked (the parsed operation: Doc or Sheet, filename, folder, research ID) and how it compares with the approved assignment. Answer it yourself in the conversation, then resume.
+
+Opt-in, per project, stored only on this device: **Answer "yes" automatically to exact matches**. With it on, the extension presses the provider's own "Yes" button **once per assignment**, and only when Perplexity asks to create exactly one Google Doc or Sheet whose type, filename, folder and research ID all match the approved assignment. A missing field (on either side), a different name, folder or type, several deliverables, any mention of delete, overwrite, share, publish, move, rename, payment or permissions, a plain-text question with no button, or a second request for the same assignment still pauses for you. If Perplexity names the folder by name rather than link, type that name into the card; otherwise only a folder link or ID can match. The opt-in is off by default; turning it on asks you to confirm. Fixture-certified only; see the [Perplexity live checklist](PERPLEXITY-LIVE-CERTIFICATION.md).
+
 #### Delivery holds and reconciling misplaced files (M03; fixture-certified, live NOT executed)
 
 A researcher's reply is never proof of delivery. A JSON `delivery_receipt`, or a Google Docs/Sheets/Drive link in a prose reply, only tells the loop *where to look*: the document must still pass the independent, read-only Drive check (section 7). "I created the document" with no link and no file in the folder is never accepted: the assignment keeps waiting, then times out.

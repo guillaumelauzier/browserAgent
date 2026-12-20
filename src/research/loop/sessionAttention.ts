@@ -20,6 +20,7 @@
  */
 import type { ChatInspection } from '../../shared/types/messages';
 import { checkGeminiAccount } from '../orchestration/adapters/gemini';
+import { decideConfirmation, reviewMessage, type ConfirmationInput, type ConfirmationReview } from './confirmationPolicy';
 import { sameConversation } from './identity';
 import type { SessionTabAttention } from './SessionTabPlan';
 import { blockerFromUrl } from './sessionTabs';
@@ -39,6 +40,8 @@ export interface SessionAttention {
   kind: AttentionKind;
   /** Owner-facing; may name the page address the tab shows (local only, like every turn error). */
   message: string;
+  /** provider_confirmation (#33): the parsed operation and its checks against the approved assignment. */
+  review?: ConfirmationReview;
 }
 
 /** A session the loop holds for (stored on the project until the owner resumes and the check passes). */
@@ -47,6 +50,8 @@ export interface AttentionSession {
   /** Researcher pools: the stable researcher ID. */
   researcherId?: string;
   kind: AttentionKind;
+  /** provider_confirmation (#33): what was asked and how it compares with the assignment (shown to the owner). */
+  review?: ConfirmationReview;
 }
 
 /**
@@ -111,6 +116,12 @@ export interface ReplyHoldContext {
   session: LoopSessionKey;
   researcherId?: string;
   assignmentId?: string;
+  /**
+   * Provider confirmations (#33): the platform, the project's policy, the
+   * approved assignment and its confirmation ledger. Absent (resume checks,
+   * turns without an assignment): every confirmation holds.
+   */
+  confirmation?: Omit<ConfirmationInput, 'confirmation'>;
 }
 
 /**
@@ -122,7 +133,15 @@ export interface ReplyHoldContext {
  * A later owner policy (Perplexity, opt-in `auto_exact`) adds its own
  * variant here; until then every confirmation is held.
  */
-export type ReplyHoldDecision = { action: 'proceed' } | { action: 'hold'; attention: SessionAttention };
+export type ReplyHoldDecision =
+  | { action: 'proceed' }
+  | { action: 'hold'; attention: SessionAttention }
+  /**
+   * Perplexity, owner policy `auto_exact` only (#33): the request matches the
+   * approved assignment exactly and was never answered: press `answer` once
+   * (dispatch ledger first). `attention` is the hold to use if that fails.
+   */
+  | { action: 'confirm'; answer: string; review: ConfirmationReview; attention: SessionAttention };
 
 /**
  * The single "hold for owner" decision for provider confirmations and
@@ -134,6 +153,12 @@ export function replyHold(ins: Pick<ChatInspection, 'confirmation' | 'interrupte
   if (ins.confirmation) {
     const options = ins.confirmation.options.length ? ` (answers offered: ${ins.confirmation.options.join(' / ')})` : '';
     const text = ins.confirmation.text.length > 300 ? `${ins.confirmation.text.slice(0, 300)}…` : ins.confirmation.text;
+    if (ctx.confirmation) {
+      // Milestone 03 (#33): parsed and compared with the approved assignment; answered only under auto_exact, exactly once.
+      const d = decideConfirmation({ ...ctx.confirmation, confirmation: ins.confirmation });
+      const attention: SessionAttention = { kind: 'provider_confirmation', message: reviewMessage(ctx.label, d.review, ins.confirmation.text, ins.confirmation.options), review: d.review };
+      return d.action === 'answer' ? { action: 'confirm', answer: d.answer, review: d.review, attention } : { action: 'hold', attention };
+    }
     return {
       action: 'hold',
       attention: {
