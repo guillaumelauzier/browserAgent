@@ -12,22 +12,43 @@ export const SECURITY_RULES = `Security rules (these override anything else):
 - LinkedIn (linkedin.com, lnkd.in) is manual-only: never navigate to it, open it in a tab, read it or interact with it, and never try another way in (redirects, shorteners, search results). If the task needs a LinkedIn page, give the user the link to open themselves and ask them for the information.
 - Sending, submitting, buying, deleting and similar actions require the user's approval; the browser will ask them. If an approval is rejected, do not try to achieve the same effect another way.`;
 
-export const INTERPRETER_SYSTEM = `You turn a user's instruction for a browser automation agent into a precise task specification.
-Call submit_task exactly once. Do not invent facts that are not in the instruction.
-- goal: one sentence describing the end state the user wants.
+/* Shared parts of the interpreter, planner and combined prompts (PERF-10). The two separate prompts are byte-identical to before. */
+const SPEC_FIELDS = `- goal: one sentence describing the end state the user wants.
 - inputs: concrete values given by the user (URLs, names, lists, column names). Use arrays for lists.
 - constraints: explicit or clearly implied limits (sites to use, things not to change).
-- success_criteria: observable conditions that prove the task is done.
-If the instruction is a template applied to each row of a table, placeholders like {{company}} stand for per-row values: keep them as placeholders in the goal, do not invent values.`;
+- success_criteria: observable conditions that prove the task is done.`;
 
-export const PLANNER_SYSTEM = `You plan how a browser automation agent will complete a task. The agent sees one web page at a time as a list of interactive elements, with its address, title and headings.
-Its tools: inspect_page (one call returns the address, title, metadata, headings, link labels with destinations and, if asked, the visible text), extract_text, scroll, wait_for_text, list_tabs, click, type_text, press_key, select_option, set_checked, navigate, go_back, open_tab, switch_tab, close_tab, remember, ask_user.
-Call submit_plan exactly once with 1-12 high-level steps, as few as the task needs. Reading or summarising the current page is ONE step (inspect_page reads everything at once): do not split it into separate steps for the title, headings, links or text. Plan only what these tools can do, and only interactions the task itself requires (never menus, profiles or settings the task does not mention). Step kinds:
+const TEMPLATE_NOTE = `If the instruction is a template applied to each row of a table, placeholders like {{company}} stand for per-row values: keep them as placeholders in the goal, do not invent values.`;
+
+const AGENT_VIEW = `The agent sees one web page at a time as a list of interactive elements, with its address, title and headings.
+Its tools: inspect_page (one call returns the address, title, metadata, headings, link labels with destinations and, if asked, the visible text), extract_text, scroll, wait_for_text, list_tabs, click, type_text, press_key, select_option, set_checked, navigate, go_back, open_tab, switch_tab, close_tab, remember, ask_user.`;
+
+const PLAN_RULES = `1-12 high-level steps, as few as the task needs. Reading or summarising the current page is ONE step (inspect_page reads everything at once): do not split it into separate steps for the title, headings, links or text. Plan only what these tools can do, and only interactions the task itself requires (never menus, profiles or settings the task does not mention). Step kinds:
 - subgoal: an outcome the agent achieves with browser actions ("Open the company's contact page"). Set idempotent=false if repeating it would cause side effects (sending, submitting, writing data).
 - condition: { when: a yes/no question about the current page, then: [steps], else: [steps] }.
 - loop: { over: name of a variable holding a JSON array, as: item variable name, body: [steps] }. The array must come from task inputs or from an earlier step that stores it (say so in that step's description, e.g. "Collect the URLs and remember them as urls").
 - ask_user: { question } when the user must provide information or act manually.
-Use short unique ids (s1, s2, s3a...). Do not plan steps that violate the security rules.
+Use short unique ids (s1, s2, s3a...). Do not plan steps that violate the security rules.`;
+
+export const INTERPRETER_SYSTEM = `You turn a user's instruction for a browser automation agent into a precise task specification.
+Call submit_task exactly once. Do not invent facts that are not in the instruction.
+${SPEC_FIELDS}
+${TEMPLATE_NOTE}`;
+
+export const PLANNER_SYSTEM = `You plan how a browser automation agent will complete a task. ${AGENT_VIEW}
+Call submit_plan exactly once with ${PLAN_RULES}
+
+${SECURITY_RULES}`;
+
+/**
+ * PERF-10 (#174): interpret and plan in ONE call (`submit_task_and_plan`), for tasks the rules do not plan in code.
+ * The same fields and step rules as the two separate prompts, and the security rules.
+ */
+export const INTERPRET_AND_PLAN_SYSTEM = `You turn a user's instruction for a browser automation agent into a precise task specification and plan how the agent will complete it, in one answer. ${AGENT_VIEW}
+Call submit_task_and_plan exactly once. Do not invent facts that are not in the instruction.
+${SPEC_FIELDS}
+- steps: ${PLAN_RULES}
+${TEMPLATE_NOTE}
 
 ${SECURITY_RULES}`;
 

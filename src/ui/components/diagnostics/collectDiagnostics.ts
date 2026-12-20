@@ -7,7 +7,7 @@
 import { assertCrmApiUrl, assertNotAutomatedOnManualOnly } from '../../../crm/guard';
 import { buildInfo } from '../../../shared/buildInfo';
 import { validateSchema } from '../../../crm/schema';
-import { GOOGLE_API_ORIGINS, SCOPES } from '../../../integrations/google-sheets/GoogleAuth';
+import { GOOGLE_API_ORIGINS, SCOPES, type GoogleAuthStatus } from '../../../integrations/google-sheets/GoogleAuth';
 import { hostPermissions } from '../../../security/permissions/HostPermissionManager';
 import { request } from '../../api/client';
 import { hasGooglePermissions } from '../../api/googlePermissions';
@@ -40,6 +40,14 @@ export function buildFacts(): BuildFacts {
   const version = buildInfo.version !== 'unknown' ? buildInfo.version : chrome.runtime.getManifest().version;
   if (buildInfo.commit === 'unknown') return { version, placeholder: true };
   return { version, commit: buildInfo.commit, ...(buildInfo.buildDate !== 'unknown' && { builtAt: buildInfo.buildDate }) };
+}
+
+/**
+ * The Google facts kept for diagnostics: an allow-list. The connected
+ * account's e-mail is never copied, only whether the account is known.
+ */
+export function googleFacts(status: GoogleAuthStatus): Exclude<DiagnosticFacts['google'], { error: true }> {
+  return { method: status.method, configured: status.configured, connected: status.connected, grantedScopeCount: status.scopes.length, ...(status.account && { accountKnown: status.account.known }) };
 }
 
 const settle = async <T, E>(p: Promise<T>, onError: E): Promise<T | E> => {
@@ -78,10 +86,10 @@ export async function collectDiagnostics(verifyGoogle: boolean): Promise<Diagnos
   const google = new Set(GOOGLE_API_ORIGINS);
   return {
     build: buildFacts(),
-    google: status ? { method: status.method, configured: status.configured, connected: status.connected, grantedScopeCount: status.scopes.length } : err,
+    google: status ? googleFacts(status) : err,
     ...(verification && { verification }),
     permissions: perms && googleAccess !== null ? { google: googleAccess, allSites: origins.includes('<all_urls>'), siteCount: origins.filter((o) => o !== '<all_urls>' && !google.has(o)).length } : err,
-    crm: crm ? { sheetConfigured: !!crm.config.sheet, ...(crm.config.sheet && { sheetTitle: crm.config.sheet.sheetTitle }), mappingProblems: validateSchema(crm.config.schema).length, jobs: crm.jobs.map((j) => j.status) } : err,
+    crm: crm ? { sheetConfigured: !!crm.config.sheet, ...(crm.config.sheet && { sheetTitle: crm.config.sheet.sheetTitle }), mappingProblems: validateSchema(crm.config.schema).length, jobs: crm.jobs.map((j) => j.status), ...(crm.account && { accountBinding: crm.account.status }) } : err,
     provider: provider ? { configured: provider.configured, hasApiKey: provider.hasApiKey, localOnly: provider.localOnly === true } : err,
     storage: {
       ...(typeof localBytes === 'number' && { localBytes }),

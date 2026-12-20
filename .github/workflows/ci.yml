@@ -40,6 +40,11 @@ jobs:
       - name: Unit and integration tests
         run: npm test
         timeout-minutes: 10
+      # Fake fetch, synthetic ids, no network. Fails only when a Google request count or rows-read
+      # number exceeds tests/perf/budgets/google-integrations.json; modelled times are printed, not gated.
+      - name: Google integration request-count budgets (bench:google, #174)
+        run: npm run bench:google
+        timeout-minutes: 2
       - name: Production build
         run: npm run build
         timeout-minutes: 5

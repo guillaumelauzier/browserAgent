@@ -86,4 +86,25 @@ describe('researcher pool link control', () => {
     expect(html).not.toContain('Old failure.');
     for (const r of pool.researchers) expect(html).not.toContain(r.conversationUrl!);
   });
+
+  it('M03: shows a delivery hold with exact owner instructions and a Recheck button, names only', () => {
+    const p = loop({ orchestration: { registryProjectId: pool.id, linkedAt: T0 } });
+    const hold = {
+      kind: 'misplaced',
+      message: "rs-1 (W-001-A1): the main document 'W-001-A1-Report' exists but is in folder 'Scratch', not in the authorized folder 'Research'. It is not accepted where it is.",
+      instructions: "Move file 'W-001-A1-Report' into folder 'Research' in Google Drive, then click \"Recheck Drive\" (Verify Drive).",
+      at: T0,
+      misplaced: { fileId: 'fixtureDocHidden0001', fileName: 'W-001-A1-Report', currentParentId: 'fixtureScratch000001', currentParentName: 'Scratch', expectedFolderId: 'fixtureFolder0001', expectedFolderName: 'Research', part: 'main document', foundAt: T0 },
+    };
+    const a = { id: 'a1', status: 'manual_intervention', deliveryHold: hold, v2: { assignmentId: 'W-001-A1', agentId: pool.researchers[0]!.id, waveId: 'W-001', required: true, evidenceIds: [], conversationKey: 'k', workItemId: 'w' } } as unknown as LoopAssignment;
+    const html = view({ project: p, choices: poolChoices([pool], p), current: [a], onRecheck: () => undefined });
+    expect(html).toContain('File outside the authorized folder');
+    expect(html).toContain('Move file &#x27;W-001-A1-Report&#x27; into folder &#x27;Research&#x27;');
+    expect(html).toContain('Recheck Drive');
+    expect(html).not.toContain('fixtureDocHidden0001');
+    expect(html).not.toContain('fixtureScratch000001');
+    const done = { ...a, status: 'completed', reconciled: { at: T0, by: 'owner', fileName: 'W-001-A1-Report', expectedFolderName: 'Research' } } as unknown as LoopAssignment;
+    delete (done as { deliveryHold?: unknown }).deliveryHold;
+    expect(view({ project: p, choices: poolChoices([pool], p), current: [done] })).toContain('Reconciled: you moved');
+  });
 });

@@ -163,6 +163,7 @@ The loop **holds** and waits for you, with the reason on the dashboard and a "!"
 - **a usage limit** appears on a conversation: that conversation cools down until the time the page gives (30 minutes by default). Its message waits; the other conversations keep working. A second limit on the same account makes the cooldown account-wide, in every project. The loop never switches accounts to get around a limit;
 - **a send is uncertain** (the click may or may not have reached the site): the message is never retyped by itself. Look in the conversation and choose **It was sent** or **It was not sent — send it** (decision tree in [operations](OPERATIONS.md#6-recovery-decision-tree-for-uncertain-submissions));
 - **a document cannot be verified**, or **the register does not record the wave**: fix the cause (ask the researcher to publish, or fix the register), then **Resume**. The gate is checked again;
+- **a delivery is held for you** (M03, see "Delivery holds" below): a researcher reported it could not deliver, two files compete for one assignment, the research package is incomplete, or the file is outside the authorized folder;
 - **Gemini shows a deep-research plan**: approve it yourself in the tab. The loop never clicks it;
 - **the coordinator's conversation is full**: the loop proposes a rollover (section 10).
 
@@ -173,6 +174,28 @@ The loop **holds** and waits for you, with the reason on the dashboard and a "!"
 Perplexity often asks before it creates a Google Doc or Sheet. By default the loop **always pauses** on such a request: the "Provider confirmations" card shows what was asked (the parsed operation: Doc or Sheet, filename, folder, research ID) and how it compares with the approved assignment. Answer it yourself in the conversation, then resume.
 
 Opt-in, per project, stored only on this device: **Answer "yes" automatically to exact matches**. With it on, the extension presses the provider's own "Yes" button **once per assignment**, and only when Perplexity asks to create exactly one Google Doc or Sheet whose type, filename, folder and research ID all match the approved assignment. A missing field (on either side), a different name, folder or type, several deliverables, any mention of delete, overwrite, share, publish, move, rename, payment or permissions, a plain-text question with no button, or a second request for the same assignment still pauses for you. If Perplexity names the folder by name rather than link, type that name into the card; otherwise only a folder link or ID can match. The opt-in is off by default; turning it on asks you to confirm. Fixture-certified only; see the [Perplexity live checklist](PERPLEXITY-LIVE-CERTIFICATION.md).
+
+#### Delivery holds and reconciling misplaced files (M03; fixture-certified, live NOT executed)
+
+A researcher's reply is never proof of delivery. A JSON `delivery_receipt`, or a Google Docs/Sheets/Drive link in a prose reply, only tells the loop *where to look*: the document must still pass the independent, read-only Drive check (section 7). "I created the document" with no link and no file in the folder is never accepted: the assignment keeps waiting, then times out.
+
+The researcher's card (and the **Researcher pool** card) shows the hold, what to do, and a **Recheck Drive** button. "Next" stays blocked until every hold is cleared.
+
+| Hold | What it means | What you do |
+|---|---|---|
+| **Delivery blocker reported** | The reply says it could not create, save or export the file, or has no access to Drive (EN/FR/DE/ES), and names no file | Fix the researcher's Drive access and use **Ask … to publish**, or publish it yourself in the folder and **Recheck Drive**, or stop the round. Nothing is re-sent by itself |
+| **Duplicate deliverables** | Another file in the folder has the assignment's expected name, a linked file already counts for another assignment, or two files qualify as the same package part | Keep exactly one: move or rename the extra file(s) out of the folder, then **Recheck Drive** |
+| **Incomplete research package** | The assignment declared extra parts (for example an evidence-log Sheet with at least N data rows) and one is missing, too short, or does not name the assignment | **Ask … to publish** to complete it, or add the missing part yourself, then **Recheck Drive** |
+| **File outside the authorized folder** | The linked file exists, but in another folder | See below |
+
+**Reconciling a misplaced file.** The extension has read-only Drive access: it never moves a file and never accepts one where it is. The hold names the file, the folder it is in now, and the folder it must be in, for example *Move file 'W-001-A1-Report' into folder 'Research' in Google Drive, then click "Recheck Drive"*.
+
+1. Open Google Drive yourself and find the file named in the hold.
+2. Move it into the named folder (or a subfolder of it). Do not copy it: a copy is a different file.
+3. Click **Recheck Drive** (or **Verify Drive** on the Google Drive card). The full check runs again.
+4. When it passes, the hold clears and the card notes *Reconciled: you moved '…' into '…'*. The assignment completes and the wave continues to the register gate.
+
+The hold keeps the file and folder IDs on this device only. The dashboard, timeline and notifications show names only.
 
 ### 10. Coordinator rollover
 
@@ -223,6 +246,8 @@ The session tab of the coordinator is held during a rollover. Afterwards it foll
 | "The pool's active coordinator is not this loop's coordinator" | The loop and the pool use different coordinator links | Use the same conversation in both, or replace the coordinator by rollover |
 | Linking refused: "no master register" | The pool has no spreadsheet or range | Fill **Register spreadsheet ID** and **Register range** |
 | Saving the pool refused: conversation used by another project | Each conversation belongs to one project | Use another conversation, or archive the other project |
+| "File outside the authorized folder" | The researcher saved the document elsewhere (for example in My Drive) | Move it into the named folder yourself, then **Recheck Drive** (section 9) |
+| "Incomplete research package" or "Duplicate deliverables" | A declared part is missing or short, or two files compete | Section 9, "Delivery holds" |
 | Wave stuck on one researcher | No document, wrong name or folder, or still researching (Gemini plan waiting for approval) | Open that researcher's tab. **Ask … to publish**, or approve the plan yourself |
 | Phase *reconciling*, "master register does not record wave W-00n" | The coordinator did not write the rows, or wrote them wrong | Fix the register (section 7), then **Resume** |
 | "Unknown whether it was sent" | An unclear click or a restart during a send | Look in the conversation; choose **It was sent** or **It was not sent — send it** |
@@ -283,6 +308,21 @@ Only after stage A passed.
 | B5 | **Rollover during a wave**: start a coordinator rollover while researchers are working (manual, or **Replace automatically**). | Researcher conversations and open assignments unchanged. Their documents are still verified. Generation 2 active, generation 1 archived. The receipts go to the new coordinator once. |
 | B6 (optional) | A usage limit, a sign-in page or a Gemini deep-research plan, if one appears naturally. Never provoke one against the provider's terms. | The loop holds that conversation only and tells you; it never bypasses or switches accounts. |
 | B7 (optional) | A second project at the same time, with its own conversations, folder and register. | No conversation used by both projects. Each project's receipts and register rows are its own. |
+
+### Stage C: delivery holds (M03, owner-supervised; NOT executed yet)
+
+Use a throwaway Drive folder and synthetic topics. Record pass or fail for each, with no links or IDs in the report.
+
+- [ ] A researcher answers with a Doc link in prose (no JSON): it is accepted only after the Drive check, and the timeline says "A link is only a pointer".
+- [ ] A link to a deleted file: the assignment waits and times out. It is never accepted.
+- [ ] "I created the document" with no link and no file: never accepted.
+- [ ] The researcher saves into another folder: a "File outside the authorized folder" hold with the exact move instruction. Move the file yourself, click **Recheck Drive**, and see "Reconciled".
+- [ ] Two files with the expected name in the folder: a "Duplicate deliverables" hold. Remove one, then **Recheck Drive**.
+- [ ] An assignment with `evidence_log` and `min_rows`: a missing or short Sheet holds the assignment. Rows are read only (check that the Sheet is unchanged).
+- [ ] A researcher says it has no Drive access (in your language): a "Delivery blocker reported" hold, and nothing is re-sent.
+- [ ] In every case above, "Next" is not sent until the hold is cleared and the register gate opens.
+
+Open blockers before these can count as live-certified: the `links` field of the page inspection comes with the M03 foundation PR (until it lands, only links written out in the reply text are read). Selectors and reply shapes are not verified against the live Gemini or Perplexity pages.
 
 ### What evidence to capture
 

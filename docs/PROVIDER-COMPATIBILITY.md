@@ -125,6 +125,23 @@ Status: **fixture-certified, live NOT executed.** Selectors and wording are synt
 
 **Not live-verified:** how Perplexity renders confirmations (card, dialog or text), its wording, the sources and mode markup, and whether the composer's accessible name matches.
 
+## Gemini researcher session (Milestone 03, #34)
+
+Status: **fixture-certified, live NOT executed.** Selectors are synthetic, approximating the public UI ([`profiles.ts`](../src/browser/content-side/chat/profiles.ts), fixtures in [`tests/fixtures/geminiUi.ts`](../tests/fixtures/geminiUi.ts)). Owner checklist: [Gemini live certification](GEMINI-LIVE-CERTIFICATION.md).
+
+- **Composer:** `rich-textarea [contenteditable][role="textbox"]` first, then the label "Enter a prompt here" or "Ask Gemini" (aria-label or placeholder), then the old Quill classes. **Send/Stop** by aria-label ("Send message", "Stop response"); a Stop shown in the Send slot (`.send-button.stop`) is never taken for Send.
+- **Reply text** from `message-content` inside the latest `model-response` only: never the toolbar (icon ligatures), "Show drafts", the drafts or the "Show thinking" panel. A code block's header ("JSON", copy icon) stays in the text; receipt extraction still finds the JSON after it.
+- **Exchange wrapper** `.conversation-container`; **suggestion chips** of the latest reply are reported and never clicked; "You stopped this response" → `interrupted` (held for the owner); an error toast (`role="alert"` with error wording) → `error`, a benign toast → nothing; a Google sign-in link → `login_required`.
+- **Labels (evidence only):** conversation title (display only, never put in evidence), model pill (label text without the arrow ligature), selected toolbox tool ("Deep Research", "Canvas") as the mode. The loop records the model and mode labels on each replied turn (`ChatTurn.pageLabels`). When a label differs from the one first seen in that session (`LoopProject.labelBaselines`, see [`labelDrift.ts`](../src/research/loop/labelDrift.ts)), it emits one warning per distinct label and keeps going. The Gemini adapter compares against configured labels (`GeminiExpectation.model`/`mode`) when a caller supplies them. The extension never opens or changes the picker. A per-researcher configuration field for the expected labels is not added yet (shared registry schema).
+- **Hazards:**
+  - Gemini may create a Drive file outside the assignment's folder. The independent delivery check reports it (`deliveryReceipt.ts`), and the extension cannot move it (read-only Drive access).
+  - Gemini extensions ("@Google Drive") are the researcher's own business and are never operated by the extension.
+- **Not live-verified:**
+  - every selector above;
+  - whether chips, the stop notice and toasts render as in the fixtures;
+  - the model pill's inner structure;
+  - how the selected tool is marked.
+
 ## Certification record
 For each capability record provider, interface/version/date, commit, fixture or authorized live test, expected/observed result, limitations and evidence. Use synthetic data and dedicated test folders; no paid live research without approval. A changed interface invalidates affected certification until retested. See #5, #32–#34, #41–#42.
 

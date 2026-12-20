@@ -3,6 +3,7 @@ import type { GoogleAuthStatus } from '../../../integrations/google-sheets/Googl
 import { request } from '../../api/client';
 import { hasGooglePermissions, requestGooglePermissions } from '../../api/googlePermissions';
 import { useBackground } from '../../hooks/useBackground';
+import { ConnectedAccount } from '../GoogleSettings';
 import { Badge, Button, Card, Field, Input } from '../primitives';
 import {
   REVOKE_TEXT,
@@ -149,6 +150,10 @@ export function GoogleSetupWizard() {
               <li>
                 <b>{scopeLabel('https://www.googleapis.com/auth/drive.metadata.readonly')}</b>: only when you click “Browse my sheets”.
               </li>
+              <li>
+                <b>{scopeLabel('email')}</b>: shown in Settings so you can see which account is connected, and used to keep each account’s CRM settings separate.
+                Optional; kept on this computer only.
+              </li>
             </ul>
             <p className="small">
               The access token stays in Chrome’s in-memory session storage: it is never written to disk, never shown here and is forgotten when Chrome closes. Nothing is
@@ -215,7 +220,10 @@ export function GoogleSetupWizard() {
 
         {s.step === 'connect' && (
           <div className="stack" data-testid="wizard-connect">
-            <p className="small">A Google window opens: choose your account and allow spreadsheet access.</p>
+            <p className="small">
+              A Google window opens with Google’s account chooser: pick the account to use and allow spreadsheet access.
+              {f.method === 'chrome' && ' This build uses the Google account of this Chrome profile; to use another account, open a Chrome profile signed in to it.'}
+            </p>
             <div className="row end">
               <Button size="sm" variant="primary" disabled={busy} onClick={() => void run('connect', async () => applyStatus(await request({ type: 'googleConnect' })))}>
                 Connect Google
@@ -290,6 +298,7 @@ export function GoogleSetupWizard() {
             <p className="small">
               <Badge tone="success">Connected</Badge> Google is connected and spreadsheet access is verified.
             </p>
+            {status.connected && <ConnectedAccount account={status.account} />}
             {s.testSheets && (
               <p className="small" data-testid="wizard-test-result">
                 Test spreadsheet <b>{s.testSheets.title}</b>: {s.testSheets.worksheets.length} worksheet(s): {s.testSheets.worksheets.join(', ')}.

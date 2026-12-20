@@ -77,6 +77,7 @@ async function startInBackground(s: CrmService, jobId: string, work: () => Promi
 /** Reads the header row of a worksheet (display values, trailing blanks kept). */
 async function readHeaders(service: CrmService, sheets: CrmDeps['sheets'], url: string, sheetId: number, headerRow: number) {
   service.assertNetworkAllowed();
+  await service.assertAccountAllowed();
   const parsed = parseSpreadsheetUrl(url);
   if (!parsed) throw new AgentError('INVALID_ACTION', 'Paste a Google Sheets link (docs.google.com/spreadsheets/d/…).');
   if (!Number.isInteger(headerRow) || headerRow < 1 || headerRow > 100) throw new AgentError('INVALID_ACTION', 'The header row must be between 1 and 100.', false);
@@ -126,6 +127,7 @@ export async function routeCrm(req: CrmRequest, d: CrmDeps): Promise<UiResponseM
       const parsed = parseSpreadsheetUrl(req.url);
       if (!parsed) throw new AgentError('INVALID_ACTION', 'Paste a Google Sheets link (docs.google.com/spreadsheets/d/…).');
       s.assertNetworkAllowed();
+      await s.assertAccountAllowed();
       const info = await d.sheets.getSpreadsheet(parsed.spreadsheetId);
       return s.createWorksheet({ title: req.title, spreadsheetId: info.spreadsheetId, spreadsheetTitle: info.title });
     }
@@ -163,6 +165,9 @@ export async function routeCrm(req: CrmRequest, d: CrmDeps): Promise<UiResponseM
       return s.purgeExpired();
     case 'crmWipe':
       return s.wipe();
+    case 'crmBindAccount':
+      // The owner confirmed the connected Google account for this CRM (#5 item 9).
+      return s.bindAccount();
     case 'crmExport':
       return { name: 'crm-captures.csv', csv: await s.exportCsv() };
   }

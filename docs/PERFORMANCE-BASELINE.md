@@ -4,6 +4,8 @@
 
 Status: baseline recorded on `main` @ `ec19776` (`ec197768972563a6044dde604bb94b1f3a28b7e9`) on 2026-12-19. It is the "before" column for every PERF item in the [backlog](PERFORMANCE-BACKLOG.md). The design is in the [architecture spec](PERFORMANCE-ARCHITECTURE.md).
 
+The before-and-after comparison against `main` is in the [before-and-after report](PERFORMANCE-REPORT.md) (#174 deliverable 6; same synthetic method, not live).
+
 ## How to reproduce
 
 ```sh

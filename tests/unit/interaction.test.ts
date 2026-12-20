@@ -111,7 +111,7 @@ describe('FormController', () => {
     const s = document.getElementById('s') as HTMLSelectElement;
     const onChange = vi.fn();
     s.addEventListener('change', onChange);
-    expect(forms().select(s, 'France')).toEqual({ value: 'fr', label: 'France' });
+    expect(forms().select(s, 'France')).toEqual({ value: 'fr', label: 'France', changed: true });
     expect(forms().select(s, 'ca').label).toBe('Canada');
     expect(onChange).toHaveBeenCalledTimes(2);
     expect(() => forms().select(s, 'Spain')).toThrowError(/No option/);
@@ -123,6 +123,28 @@ describe('FormController', () => {
     expect(forms().setChecked(c, true)).toEqual({ checked: true, clicked: true });
     expect(forms().setChecked(c, true)).toEqual({ checked: true, clicked: false });
     expect(forms().setChecked(c, false).checked).toBe(false);
+  });
+
+  it('does not re-select an option that is already selected (no input or change event; Live Test 08)', () => {
+    document.body.innerHTML = '<select id="s"><option value="1">Option 1</option><option value="2">Option 2</option></select>';
+    const s = document.getElementById('s') as HTMLSelectElement;
+    const events = vi.fn();
+    s.addEventListener('change', events);
+    s.addEventListener('input', events);
+    expect(forms().select(s, 'Option 2')).toEqual({ value: '2', label: 'Option 2', changed: true });
+    expect(forms().select(s, 'Option 2')).toEqual({ value: '2', label: 'Option 2', changed: false });
+    expect(forms().select(s, '2').changed).toBe(false);
+    expect(events).toHaveBeenCalledTimes(2);
+  });
+
+  it('switches (aria-checked) are set idempotently too', () => {
+    document.body.innerHTML = '<button id="sw" role="switch" aria-checked="true">Dark mode</button>';
+    const sw = document.getElementById('sw')!;
+    const click = vi.fn(() => sw.setAttribute('aria-checked', sw.getAttribute('aria-checked') === 'true' ? 'false' : 'true'));
+    sw.addEventListener('click', click);
+    expect(forms().setChecked(sw, true)).toEqual({ checked: true, clicked: false });
+    expect(forms().setChecked(sw, false)).toEqual({ checked: false, clicked: true });
+    expect(click).toHaveBeenCalledTimes(1);
   });
 
   it('refuses to uncheck a radio directly', () => {
