@@ -140,7 +140,7 @@ export interface CompletionResponse {
    * estimate. Numbers only, never prompt or answer text.
    */
   serverMetrics?: ServerCallMetrics;
-  /** Client-side timing of the request (#174). */
+  /** Client-side timing through the answering stream, including earlier sends of the same request (#174). */
   timing?: { streamed: boolean; firstTokenMs?: number };
   /** Limits that fired and attempts resent inside the provider before this answer (#174). */
   attempts?: { timeouts: number; retries: number };

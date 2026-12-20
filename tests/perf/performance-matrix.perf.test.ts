@@ -20,6 +20,9 @@ const REPEATS = 5;
 const APPROVAL_DELAY_MS = 20;
 const FIRST_CHUNK_DELAY_MS = 12;
 const CONTENT_DELAY_MS = 4;
+const RESEND_DELAY_MS = 40;
+const MODEL = 'synthetic-matrix';
+const BASE_URL = 'http://localhost:11434/v1';
 const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 const modes = ['supervised', 'autonomous'] as const;
 
@@ -122,18 +125,18 @@ function fixture(mode: Mode, scenario: Scenario) {
   const requests: { stream: boolean; at: number; status: number }[] = [];
   let firstChunkAt = 0;
   const provider = new OpenAICompatibleProvider(
-    { baseUrl: 'http://localhost:11434/v1', model: 'synthetic-matrix', supportsVision: false, timeoutMs: 2_000 },
+    { baseUrl: BASE_URL, model: MODEL, supportsVision: false, timeoutMs: 2_000 },
     undefined,
     async (url, init) => {
       const body = JSON.parse(String(init.body)) as { stream?: boolean; tools?: unknown[] };
       const request = { stream: body.stream === true, at: performance.now(), status: 200 };
       requests.push(request);
       if (scenario !== 'recovery') throw new Error('Unexpected model request on deterministic row');
-      if (requests.length === 1) {
-        request.status = 503;
-        return new Response('Fixture unavailable', { status: 503, headers: { 'Retry-After': '0.001' } });
-      }
       if (body.tools?.length) return mock.fetchFn(url, init);
+      if (!requests.some(({ status }) => status === 503)) {
+        request.status = 503;
+        return new Response('Fixture unavailable', { status: 503, headers: { 'Retry-After': String(RESEND_DELAY_MS / 1000) } });
+      }
       const encoder = new TextEncoder();
       const stream = new ReadableStream<Uint8Array>({
         async start(controller) {
@@ -165,6 +168,7 @@ function fixture(mode: Mode, scenario: Scenario) {
       return result;
     },
     getProvider: async () => provider, getSettings: async () => settings,
+    describeProvider: async () => ({ baseUrl: BASE_URL, model: MODEL }),
     getTab: async (id) => site.tabs.get(id).catch(() => undefined),
     cancelApprovals: () => approvals.cancelAll(), emit: () => undefined, keepAlive: () => () => undefined,
     summaryFromLog: scenario !== 'recovery', snapshotDelta: true, nativeRoutes: true, fewerPlanningCalls: true,
@@ -220,7 +224,7 @@ describe.each(modes)('#174/#245 synthetic performance matrix (%s)', (mode) => {
       expect(checkPerfConsistency(summary)).toEqual([]);
       expect(Math.abs(sample.observedWall - report.wallMs)).toBeLessThan(30);
       expect(report.activeMs).toBeLessThanOrEqual(report.wallMs);
-      expect(sample.observedWall).toBeLessThan(scenario === 'recovery' ? 2_000 : 1_000);
+      expect(sample.observedWall).toBeLessThan(scenario === 'recovery' ? 1_000 : 500);
       const usedDispatches = dispatches.filter(({ action }) => action.type !== 'snapshot' || scenario === 'negative');
       const actionEntries = task.log.filter((entry) => entry.actionType && entry.outcome);
       expect(summary.browserActions).toBe(task.stats.actions);
@@ -238,9 +242,10 @@ describe.each(modes)('#174/#245 synthetic performance matrix (%s)', (mode) => {
       if (scenario === 'negative') totals.verified++;
       expect(task.stats).toMatchObject(totals);
       expect(displayed['browser-execution']?.value).toContain(`${usedDispatches.length} action(s)`);
-      expect(displayed['browser-execution']?.label).toContain('approval excluded');
+      expect(displayed['browser-execution']?.label).toContain('recorded approval waits excluded');
       expect(displayed['routing-rationale']?.value).toBe(summary.routing?.rationale);
       expect(sample.actionWaits).toHaveLength(scenario === 'compound' ? 1 : 0);
+      expect(sample.observedPlanWait > 0).toBe(mode === 'supervised');
       const actionWaitMs = sample.actionWaits.reduce((sum, duration) => sum + duration, 0);
       expect(Math.abs((report.actionApprovalMs ?? 0) - actionWaitMs)).toBeLessThan(8);
       expect(Math.abs((report.planApprovalMs ?? 0) - sample.observedPlanWait)).toBeLessThan(8);
@@ -264,15 +269,14 @@ describe.each(modes)('#174/#245 synthetic performance matrix (%s)', (mode) => {
       if (scenario === 'recovery') {
         expect(sample.recovered).toBe(true);
         expect(totals).toEqual({ verified: 1, unverified: 1, failed: 2 });
-        expect(sample.observedPlanWait > 0).toBe(mode === 'supervised');
-        expect(requests.map(({ status }) => status)).toEqual([503, 200, 200, 200, 200, 200, 200, 200]);
+        expect(requests.map(({ status }) => status)).toEqual([200, 200, 200, 200, 200, 200, 503, 200]);
         expect(summary.attempts).toMatchObject({ requests: 7, completed: 7, retried: 0, providerResends: 1 });
         expect(summary.retries).toBe(1);
-        expect(summary.routing).toEqual({ kind: 'configured', rationale: 'configured model (single model; no router)' });
+        expect(summary.routing).toEqual({ kind: 'configured', model: MODEL, rationale: 'configured model (single model; no router)' });
         expect(requests.at(-1)!.stream).toBe(true);
         expect(summary.ttft.samples).toBe(1);
-        expect(Math.abs(summary.ttft.firstMs! - (sample.firstChunkAt - requests.at(-1)!.at))).toBeLessThan(12);
-        expect(summary.ttft.firstMs!).toBeGreaterThanOrEqual(FIRST_CHUNK_DELAY_MS - 2);
+        expect(Math.abs(summary.ttft.firstMs! - (sample.firstChunkAt - requests.at(-2)!.at))).toBeLessThan(12);
+        expect(summary.ttft.firstMs!).toBeGreaterThanOrEqual(RESEND_DELAY_MS + FIRST_CHUNK_DELAY_MS - 3);
         const cachedTokens = phase === 'warm' ? 60 : 0;
         expect(summary.cache).toEqual({ status: 'reported', cachedTokens, promptTokens: 120, rate: cachedTokens / 120 });
       } else {

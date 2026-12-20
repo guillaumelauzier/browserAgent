@@ -59,7 +59,7 @@ export function performanceLines(s: PerformanceSummary): [label: string, value: 
     ['Output tokens', `${fmtInt(s.tokensOut)}${est(s.tokensEstimated)}`, 'output-tokens'],
     ['Tokens per second (output tokens ÷ generation time)', s.tokensPerSecond ? `${fmtTps(s.tokensPerSecond.value)} (${s.tokensPerSecond.basis === 'server' ? 'server-reported' : 'client-measured'})${est(s.tokensPerSecond.estimated)}` : s.modelCalls ? 'not measured' : 'no model call', 'tokens-per-second'],
     ['Model loading (server, sum)', s.loadMs !== undefined ? fmtMs(s.loadMs) : 'not reported by this server', 'model-loading'],
-    [t.actionApprovalMs === undefined ? 'Recorded browser time (approval split unavailable)' : 'Browser execution (recorded actions, approval excluded)', `${fmtMs(s.browserMs)} (${s.browserActions} action(s))`, 'browser-execution'],
+    [t.actionApprovalMs === undefined ? 'Recorded browser time (approval split unavailable)' : 'Browser execution (recorded approval waits excluded)', `${fmtMs(s.browserMs)} (${s.browserActions} action(s))`, 'browser-execution'],
     ['Other running time (observations, agent work and saves)', fmtMs(t.unattributedMs), 'other-running-time'],
     ['Context compression', s.compression ? `${fmtPct(s.compression.ratio)} kept (${fmtInt(s.compression.keptChars)} of ${fmtInt(s.compression.originalChars)} chars, ${s.compression.events} time(s))` : 'none', 'context-compression'],
     ['Cache hit rate', s.cache.status === 'reported' ? `${fmtPct(s.cache.rate)} (${fmtInt(s.cache.cachedTokens)} of ${fmtInt(s.cache.promptTokens)} prompt tokens)` : none, 'cache-hit-rate'],
