@@ -80,20 +80,20 @@ describe('QA #157 detector: look-alike pages must not pause anything', () => {
     expect(detectChallenge(page('<div class="captcha-help-article">FAQ</div>'), 'https://example.test/help')).toBeUndefined();
   });
 
-  // QA-BUG-157-FP1 (open): URL_RE treats any path ending in /captcha as an interstitial, so an article page is blocking.
-  it.fails('a long article whose address ends in /captcha', () => {
+  // QA-BUG-157-FP1 (fixed in #250: title and address alone count only on a short page): URL_RE treats any path ending in /captcha as an interstitial, so an article page is blocking.
+  it('a long article whose address ends in /captcha', () => {
     const para = '<p>' + 'An explainer about how CAPTCHA systems evolved over the years and why. '.repeat(60) + '</p>';
     expect(detectChallenge(page(`<h1>The history of CAPTCHA</h1>${para}`, 'The history of CAPTCHA'), 'https://example.test/blog/captcha')).toBeUndefined();
   });
 
-  // QA-BUG-157-FP2 (open): an article titled "Security check: …" matches EXTRA_TITLE_RE on the title alone, whatever the page holds.
-  it.fails('an article titled "Security check: ten tips for small teams"', () => {
+  // QA-BUG-157-FP2 (fixed in #250): an article titled "Security check: …" matches EXTRA_TITLE_RE on the title alone, whatever the page holds.
+  it('an article titled "Security check: ten tips for small teams"', () => {
     const para = '<p>' + 'Rotate keys, enable two-factor sign-in and review access every quarter. '.repeat(60) + '</p>';
     expect(detectChallenge(page(`<h1>Security check: ten tips</h1>${para}`, 'Security check: ten tips for small teams'), 'https://example.test/blog/tips')).toBeUndefined();
   });
 
-  // QA-BUG-157-FP3 (open): CHALLENGE_TITLE_RE matches any title starting "Just a moment" (or "Un momento"), e.g. a song or article.
-  it.fails('a page titled "Just a moment of silence" with ordinary content', () => {
+  // QA-BUG-157-FP3 (fixed in #250): CHALLENGE_TITLE_RE matches any title starting "Just a moment" (or "Un momento"), e.g. a song or article.
+  it('a page titled "Just a moment of silence" with ordinary content', () => {
     const para = '<p>' + 'Lyrics and notes about the song and its recording history. '.repeat(60) + '</p>';
     expect(detectChallenge(page(`<h1>Just a moment of silence</h1>${para}`, 'Just a moment of silence – lyrics'), 'https://example.test/songs/42')).toBeUndefined();
   });
@@ -103,8 +103,8 @@ describe('QA #157 integration on main (gap pinned, see docs/QA-RELEASE-BLOCKERS.
   const SRC = resolve(import.meta.dirname, '../../../src');
   const files = (dir: string): string[] => readdirSync(dir).flatMap((f) => (statSync(join(dir, f)).isDirectory() ? files(join(dir, f)) : /\.(ts|tsx)$/.test(f) ? [join(dir, f)] : []));
 
-  // When #157's integration lands, the detector is imported by the agent path and this assertion flips: remove `.fails` then.
-  it.fails('the detector is used by at least one production module besides itself', () => {
+  // #157's integration (#250) imports the detector on the agent path: `.fails` removed.
+  it('the detector is used by at least one production module besides itself', () => {
     const users = files(SRC).filter((f) => !f.endsWith('challenge.ts') && /from ['"][./]*(?:browser\/)?dom\/challenge['"]|from ['"]\.\/challenge['"]/.test(readFileSync(f, 'utf8')));
     expect(users.length).toBeGreaterThan(0);
   });

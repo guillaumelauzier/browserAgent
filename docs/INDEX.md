@@ -89,6 +89,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [SECURITY.md](../SECURITY.md) | All | Policy (private reporting) | Repository owner |
 | [Security architecture and threat model](SECURITY.md) | Developers, reviewers | Implemented controls; acceptance gates Proposed | Repository owner |
 | [Incident response](INCIDENT-RESPONSE.md) | Owner, contributors | Procedure; tabletop only, not exercised live | Repository owner |
+| [Human verification (CAPTCHA) handling](HUMAN-VERIFICATION.md) | Owner, users, developers | Implemented (synthetic challenge pages); not live-certified | Repository owner |
 
 ## Certification
 

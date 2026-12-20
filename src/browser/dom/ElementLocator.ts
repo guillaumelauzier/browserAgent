@@ -2,6 +2,7 @@ import type { ElementTarget } from '../../shared/types/actions';
 import { AgentError, type ResolvedElement } from '../../shared/types/results';
 import { accessibleName, collapse, contentText, getRole, labelText } from './accessibility';
 import { type DOMInspector, type RefFingerprint, fingerprintOf, isInteractive, isVisible, pageKey, walkElements } from './DOMInspector';
+import { inChallengeWidget } from './challenge';
 
 /** Why a ref could not be used (STALE_REF details.reason). */
 export type StaleReason = 'unknown' | 'navigated' | 'detached' | 'changed';
@@ -112,6 +113,15 @@ export class ElementLocator {
   ) {}
 
   locate(target: ElementTarget): LocateResult {
+    const found = this.find(target);
+    // Human-verification challenges (#157) are the person's to complete: nothing inside one is ever clicked, typed into or read as a target.
+    if (inChallengeWidget(found.element)) {
+      throw new AgentError('POLICY_BLOCKED', 'That element is part of a human-verification challenge. BrowserAgent never interacts with one: the owner completes it.', false, { challenge: true });
+    }
+    return found;
+  }
+
+  private find(target: ElementTarget): LocateResult {
     if (!target || !hasCriteria(target)) {
       throw new AgentError('INVALID_ACTION', 'Target must specify at least one of ref, role, name, text, label, placeholder or selector.');
     }
