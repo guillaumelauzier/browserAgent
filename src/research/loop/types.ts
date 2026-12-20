@@ -8,7 +8,8 @@
  */
 
 import type { OpsView } from './opsView';
-import type { DeliveryReportV2 } from '../orchestration/assignmentProtocol';
+import type { DeliveryReportV2, RequiredDeliverable } from '../orchestration/assignmentProtocol';
+import type { DeliveryHold, PackagePart, Reconciliation } from '../orchestration/deliveryHolds';
 import type { DeliveryReceipt as PoolReceipt, FolderBaseline } from '../orchestration/deliveryReceipt';
 import type { RegisterRow } from '../orchestration/registerGate';
 import type { CoordinatorGeneration, RosterSnapshot } from '../orchestration/registry';
@@ -261,6 +262,11 @@ export interface ChatTurn {
   poll?: { hash: string; since: number; length: number };
   reply?: string;
   /**
+   * M03: Google Docs/Drive anchors of the latest response, when the page
+   * reports them (bounded; Drive hosts only). Pointers for the Drive check.
+   */
+  replyLinks?: { href: string; text: string }[];
+  /**
    * Coordinator turns (#32): the page the reply was read from, as the adapter
    * needs it (address, and the last user message as ChatPage reports it: at
    * most 500 whitespace-collapsed characters). Absent on turns replied before
@@ -497,6 +503,15 @@ export interface LoopAssignment {
    * assignments dispatched under v1, whose v1 publication report is read.
    */
   envelope?: LoopEnvelopeAssignment;
+  /**
+   * M03: why the delivery waits for the owner (reported blocker, duplicate,
+   * incomplete package or misplaced file). Holds the assignment (and so
+   * "Next") until a recheck passes or the researcher replies again. IDs in
+   * it are local only; its messages carry names.
+   */
+  deliveryHold?: DeliveryHold;
+  /** M03: the owner moved a misplaced file into the authorized folder and the recheck passed. */
+  reconciled?: Reconciliation;
   /** Drive checks made so far and when the next one is due. */
   verification: { attempts: number; lastAt?: number; nextAt?: number; lastMessage?: string; startedAt?: number };
   error?: string;
@@ -530,6 +545,10 @@ export interface LoopAssignmentV2 {
   lease?: { fencingToken: number; expiresAt: number };
   report?: DeliveryReportV2;
   receipt?: PoolReceipt;
+  /** M03: declared extra package parts (from the envelope's `required_deliverables` / `evidence_log`). */
+  requiredDeliverables?: RequiredDeliverable[];
+  /** M03: the package parts verified with the main document. */
+  package?: { parts: PackagePart[]; checkedAt: number };
   /** Lease released and scheduler slot freed. */
   finished?: boolean;
 }
