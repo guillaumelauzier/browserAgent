@@ -54,8 +54,8 @@ describe('captureFields: what "Save details" sends', () => {
 });
 
 describe('needsOverwriteApproval', () => {
-  it('a formula needs it in every column, including the status and date columns', () => {
-    for (const key of ['reviewStatus', 'lastVerified', 'email'] as const) expect(needsOverwriteApproval({ key, kind: 'overwrite', formula: true })).toBe(true);
+  it('a formula is never offered for replacement, in any column (#76: formulas are kept)', () => {
+    for (const key of ['reviewStatus', 'lastVerified', 'email'] as const) expect(needsOverwriteApproval({ key, kind: 'overwrite', formula: true })).toBe(false);
   });
 
   it('an owner value needs it; the extension-owned columns and fills do not', () => {
@@ -67,12 +67,16 @@ describe('needsOverwriteApproval', () => {
 });
 
 describe('SyncPanel', () => {
-  it('marks formula cells and offers "replace existing value" for a formula in Review status', () => {
+  it('shows a formula cell as kept (conflict) with nothing to tick; other changes keep their checkboxes', () => {
     const html = render(job('awaiting_approval', [
       { key: 'reviewStatus', column: 4, before: '', after: 'Reviewed: no contact info available', kind: 'overwrite', formula: true },
       { key: 'lastVerified', column: 5, before: '2026-01-01', after: '2026-02-01', kind: 'overwrite' },
+      { key: 'email', column: 6, before: 'kept@example.test', after: 'new@example.test', kind: 'overwrite' },
     ]));
     expect(html.match(/data-testid="crm-formula-cell"/g)).toHaveLength(1);
+    expect(html).toContain('reviewStatus: formula kept (conflict)');
+    // Two checkboxes (lastVerified, email) and one "replace existing value" (email): none for the formula.
+    expect(html.match(/type="checkbox"/g)?.length).toBe(2 + 1 + 1); // + the formatting toggle
     expect(html.match(/replace existing value/g)).toHaveLength(1);
   });
 

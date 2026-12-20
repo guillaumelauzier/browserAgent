@@ -7,7 +7,7 @@ import { COLORS } from '../../src/crm/formatting';
 import type { FieldApproval } from '../../src/crm/plan';
 import { CrmService } from '../../src/crm/service';
 import { CrmStore, memoryArea } from '../../src/crm/store';
-import { CrmSyncEngine, type CrmAuditEvent } from '../../src/crm/sync';
+import { CrmSyncEngine, FORMULA_KEPT, type CrmAuditEvent } from '../../src/crm/sync';
 import type { AuditEntry } from '../../src/shared/types/messages';
 import { FakeSheet, HEADERS, syntheticCrm } from './crmFakes';
 
@@ -511,7 +511,7 @@ describe('sync engine correctness (#76 hardening)', () => {
     expect(a.cell(4, col('LinkedIn')).background).toBeUndefined();
   });
 
-  it('a formula showing blank is never overwritten without overwrite approval (BUG-G)', async () => {
+  it('a formula showing blank is never overwritten, even with the overwrite approval (BUG-G, #76 preservation)', async () => {
     const { svc, sheet, init } = setup();
     Object.assign(sheet.cell(2, col('Business email')), { value: '', formula: true });
     await init();
@@ -524,10 +524,15 @@ describe('sync engine correctness (#76 hardening)', () => {
     expect(sheet.cell(2, col('Business email'))).toMatchObject({ value: '', formula: true });
     expect(sheet.cell(2, col('Business phone')).value).toBe('+33 1 23 45 67 89');
 
+    // Even "replace existing value" never replaces a formula: the row reports the kept formula as a conflict.
     const again = await svc.preview();
+    expect(again.plans.find((p) => p.contactId === 'crm:c-001')!.changes.filter((c) => c.kind !== 'unchanged').map((c) => [c.key, c.formula === true])).toEqual([['email', true]]);
+    sheet.log = [];
     await svc.approve(again.id, approveAll(again, true), false);
-    await svc.run(again.id);
-    expect(sheet.cell(2, col('Business email')).value).toBe('ada@example.test');
+    const done = await svc.run(again.id);
+    expect(sheet.cell(2, col('Business email'))).toMatchObject({ value: '', formula: true });
+    expect(done.results.find((r) => r.contactId === 'crm:c-001')).toEqual({ contactId: 'crm:c-001', result: 'conflict', detail: FORMULA_KEPT });
+    expect(sheet.log.some((l) => l.startsWith('write'))).toBe(false);
   });
 
   it('a formula showing blank is not greyed as missing contact info (BUG-G)', async () => {

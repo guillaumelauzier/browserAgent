@@ -519,32 +519,37 @@ function mockGoogle(req, res, url, body) {
   if (!book) return send(404, { error: { message: 'Requested entity was not found.' } });
   if (!m[2] && url.searchParams.get('includeGridData') === 'true') {
     // CRM (#71): grid data with hyperlinks (`links` map "row,col" → url) and backgrounds.
-    const r = parseRange(url.searchParams.get('ranges') ?? '');
-    const sheet = r && book.sheets.find((s) => s.title === r.sheet);
-    if (!sheet) return send(400, { error: { code: 400, message: 'Unable to parse range', status: 'INVALID_ARGUMENT' } });
+    // Several `ranges` of one worksheet (#76 row-level reads) give one `data` entry each, in order,
+    // and the worksheet's properties, like the real API.
+    const ranges = url.searchParams.getAll('ranges').map(parseRange);
+    const sheet = ranges.length && ranges.every(Boolean) && book.sheets.find((s) => s.title === ranges[0].sheet);
+    if (!sheet || ranges.some((r) => r.sheet !== sheet.title)) return send(400, { error: { code: 400, message: 'Unable to parse range', status: 'INVALID_ARGUMENT' } });
     // Like the real API (#76 RISK-I): a range past the grid is refused.
     const grid = gridSize(sheet);
-    if (r.r2 > grid.rowCount || r.c2 > grid.columnCount) {
+    if (ranges.some((r) => r.r2 > grid.rowCount || r.c2 > grid.columnCount)) {
       return send(400, { error: { code: 400, message: `Range exceeds grid limits. Max rows: ${grid.rowCount}, max columns: ${grid.columnCount}`, status: 'INVALID_ARGUMENT' } });
     }
-    const rowData = [];
-    for (let row = r.r1; row <= Math.min(r.r2, sheet.values.length); row++) {
-      const values = [];
-      for (let col = r.c1; col <= r.c2; col++) {
-        const key = `${row},${col}`;
-        const v = sheet.values[row - 1]?.[col - 1] ?? '';
-        // `richLinks` map "row,col" → [url, …]: a multi-link cell, whose `hyperlink` Google leaves empty.
-        const rich = sheet.richLinks?.[key];
-        values.push({
-          ...(v !== '' && { formattedValue: v }),
-          ...(sheet.links?.[key] && { hyperlink: sheet.links[key] }),
-          ...(rich && { textFormatRuns: rich.map((uri, i) => ({ ...(i > 0 && { startIndex: i }), format: { link: { uri } } })) }),
-          ...(sheet.formats?.[key] && { userEnteredFormat: { backgroundColor: sheet.formats[key], backgroundColorStyle: { rgbColor: sheet.formats[key] } } }),
-        });
+    const data = ranges.map((r) => {
+      const rowData = [];
+      for (let row = r.r1; row <= Math.min(r.r2, sheet.values.length); row++) {
+        const values = [];
+        for (let col = r.c1; col <= r.c2; col++) {
+          const key = `${row},${col}`;
+          const v = sheet.values[row - 1]?.[col - 1] ?? '';
+          // `richLinks` map "row,col" → [url, …]: a multi-link cell, whose `hyperlink` Google leaves empty.
+          const rich = sheet.richLinks?.[key];
+          values.push({
+            ...(v !== '' && { formattedValue: v }),
+            ...(sheet.links?.[key] && { hyperlink: sheet.links[key] }),
+            ...(rich && { textFormatRuns: rich.map((uri, i) => ({ ...(i > 0 && { startIndex: i }), format: { link: { uri } } })) }),
+            ...(sheet.formats?.[key] && { userEnteredFormat: { backgroundColor: sheet.formats[key], backgroundColorStyle: { rgbColor: sheet.formats[key] } } }),
+          });
+        }
+        rowData.push({ values });
       }
-      rowData.push({ values });
-    }
-    return send(200, { sheets: [{ data: [{ rowData }] }] });
+      return { startRow: r.r1 - 1, rowData };
+    });
+    return send(200, { sheets: [{ properties: { sheetId: sheet.sheetId, title: sheet.title, gridProperties: grid }, data }] });
   }
   if (!m[2]) {
     return send(200, {

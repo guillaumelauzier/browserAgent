@@ -411,7 +411,9 @@ describe('M7 fixture certification: coordinator replacement mid-wave (#42 scenar
     expect(rp.coordinator.archived.map((g) => g.generation)).toEqual([1]);
     expect(rp.researchers.map((r) => [r.id, r.conversationUrl])).toEqual(s.rp.researchers.map((r) => [r.id, r.conversationUrl]));
 
-    if ((await s.repo.getProject(s.id))!.status !== 'running') await s.engine.resume(s.id);
+    // With the default of 8 researchers at once (owner decision 2026-12-19) the wave can already be complete here.
+    const cur = (await s.repo.getProject(s.id))!;
+    if (cur.status !== 'running' && !(cur.status === 'awaiting_user' && cur.phase === 'ready')) await s.engine.resume(s.id);
     await s.until((x) => x.status === 'awaiting_user' && x.phase === 'ready', 200);
     const v = await s.engine.view(s.id);
     // The same assignments, none re-dispatched: one prompt per researcher across the rollover.

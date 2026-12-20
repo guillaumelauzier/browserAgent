@@ -2,6 +2,7 @@ import { SCOPES, type GoogleAuth } from '../integrations/google-sheets/GoogleAut
 import { deriveOverview, type LoopOverview, type ProjectOverviewInput } from '../research/loop/overview';
 import type { OwnerAlertPrefsStore } from '../research/loop/ownerAlerts';
 import type { ResearchLoopEngine } from '../research/loop/ResearchLoopEngine';
+import type { LoopCapacity } from '../research/loop/capacity';
 import { setConfirmationPolicy } from '../research/loop/confirmationAnswer';
 import type { LeaseStore } from '../research/orchestration/leases';
 import type { RegistryStore } from '../research/orchestration/RegistryStore';
@@ -18,6 +19,8 @@ export interface LoopDeps {
   google: Pick<GoogleAuth, 'status' | 'getToken'>;
   /** Session tabs (#66). Requests reach it only from the extension's own pages (see the background message listener). */
   sessionTabs?: SessionTabService;
+  /** Capacity view (items 62, 63, 69): read-only. */
+  capacity?: Pick<LoopCapacity, 'view'>;
   /** Researcher pools, for assigning tabs from the tab control centre (compare-and-set saves). */
   registry?: Pick<RegistryStore, 'get' | 'list' | 'save'>;
   /** Control centre (read-only): pool names, live leases and scheduler cooldowns. Absent: durable records only. */
@@ -165,6 +168,11 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
       if (typeof req.projectId !== 'string' || !ID.test(req.projectId)) throw new AgentError('INVALID_ACTION', 'Unknown research loop.');
       await e.view(req.projectId);
       return d.alerts.prefs.setNotifyWithName(req.projectId, req.notifyWithName === true);
+    case 'loopCapacity': {
+      if (!d.capacity) throw new AgentError('INVALID_STATE', 'The capacity view is not available.');
+      if (req.projectId !== undefined && (typeof req.projectId !== 'string' || !ID.test(req.projectId))) throw new AgentError('INVALID_ACTION', 'Unknown project.');
+      return d.capacity.view(req.projectId);
+    }
     case 'loopConfirmationPolicy':
       return setConfirmationPolicy(e, req);
     case 'loopTabsPrefs':

@@ -37,6 +37,19 @@ export const REGISTRY_LIMITS = {
   maxDescriptionChars: 10_000,
 };
 
+/**
+ * Archives `old` and keeps the newest REGISTRY_LIMITS.maxArchivedGenerations
+ * archived generations: the oldest are dropped and counted in
+ * `prunedArchived`, so a coordinator rollover never fails because the history
+ * is full. Pure.
+ */
+export function archiveGeneration(c: RegistryProject['coordinator'], old: CoordinatorGeneration): Pick<RegistryProject['coordinator'], 'archived' | 'prunedArchived'> {
+  const all = [...c.archived, old];
+  const drop = Math.max(0, all.length - REGISTRY_LIMITS.maxArchivedGenerations);
+  const pruned = (c.prunedArchived ?? 0) + drop;
+  return { archived: all.slice(drop), ...(pruned > 0 && { prunedArchived: pruned }) };
+}
+
 /** Opaque IDs: lowercase letters, digits and dashes, starting with a letter. */
 export const STABLE_ID_RE = /^[a-z][a-z0-9-]{1,63}$/;
 
@@ -105,7 +118,12 @@ export interface RegistryProject {
   archived: boolean;
   /** Incremented on every save; the store compares it before writing. */
   revision: number;
-  coordinator: { active: CoordinatorGeneration; archived: CoordinatorGeneration[] };
+  /**
+   * `archived` keeps at most REGISTRY_LIMITS.maxArchivedGenerations, oldest
+   * first; `prunedArchived` counts older generations dropped to stay under
+   * that cap (a tombstone count: their conversation links are gone).
+   */
+  coordinator: { active: CoordinatorGeneration; archived: CoordinatorGeneration[]; prunedArchived?: number };
   researchers: ResearcherAgent[];
   /** IDs of removed researchers: never handed out again. */
   retiredAgentIds: string[];
@@ -195,6 +213,7 @@ export function validateProject(p: RegistryProject): string[] {
   if (new Set(gens.map((g) => g.generation)).size !== gens.length) out.push('Two coordinator generations share a number.');
   if (p.coordinator.archived.some((g) => g.generation >= p.coordinator.active.generation)) out.push('An archived coordinator generation is newer than the active one.');
   if (p.coordinator.archived.length > REGISTRY_LIMITS.maxArchivedGenerations) out.push('Too many archived coordinator generations.');
+  if (p.coordinator.prunedArchived !== undefined && (!Number.isInteger(p.coordinator.prunedArchived) || p.coordinator.prunedArchived < 0)) out.push('The count of pruned coordinator generations is not valid.');
   for (const g of gens) if (g.promptDigest !== undefined && (!g.promptVersionId || !/^[0-9a-f]{64}$/.test(g.promptDigest))) out.push(`Coordinator generation ${g.generation} has a master prompt digest that is not valid.`);
   const coordKey = conversationKeyOf(p.coordinator.active.conversationUrl);
   if (!coordKey?.startsWith('chatgpt:')) out.push('The coordinator must be an existing ChatGPT conversation.');

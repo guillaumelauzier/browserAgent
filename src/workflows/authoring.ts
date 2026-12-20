@@ -18,7 +18,7 @@
  */
 import { MAX_LOG_ENTRIES } from '../agent/orchestrator/TaskRepository';
 import { isIdempotent } from '../agent/tools/browserTools';
-import { TERMINAL_STATUSES, type RecordedAction, type TaskRecord } from '../agent/types';
+import { TERMINAL_STATUSES, type AgentLogEntry, type RecordedAction, type TaskRecord } from '../agent/types';
 import type { BrowserAction, ElementTarget } from '../shared/types/actions';
 import { AgentError } from '../shared/types/results';
 import { validateWorkflowDefinition, WORKFLOW_LIMITS, type WorkflowValidationError } from './schema';
@@ -74,13 +74,27 @@ export function recordedActions(task: Pick<TaskRecord, 'log'>): RecordedAction[]
   return task.log.filter((e) => e.kind === 'result' && e.recorded).map((e) => e.recorded!);
 }
 
+/** Where a draft step came from: the task's log entry (its plan step key and verification) and the typed-text parameter. */
+export interface DraftSource {
+  stepId: string;
+  entry: AgentLogEntry;
+  parameter?: string;
+}
+
 /**
  * A draft definition from a finished task. `existingIds` are the workflow ids
  * already in the library; the draft gets an id none of them use.
  */
 export function draftFromTask(task: TaskRecord, existingIds: ReadonlySet<string> = new Set(), now: number = Date.now()): WorkflowDraft {
+  const { sources: _s, skipped: _k, ...draft } = buildDraft(task, existingIds, now);
+  return draft;
+}
+
+/** The draft and, for the compiler (PERF-12), each step's source and how many actions were left out. */
+export function buildDraft(task: TaskRecord, existingIds: ReadonlySet<string>, now: number): WorkflowDraft & { sources: DraftSource[]; skipped: number } {
   if (!TERMINAL_STATUSES.includes(task.status)) throw new AgentError('INVALID_STATE', 'Only a finished task can be saved as a workflow. Wait for it to end, or stop it.', false);
-  const recorded = recordedActions(task);
+  const entries = task.log.filter((e) => e.kind === 'result' && e.recorded);
+  const recorded = entries.map((e) => e.recorded!);
   if (!recorded.length) throw new AgentError('INVALID_STATE', 'This task has no successful actions that a workflow could repeat (tasks from before this version did not record them).', false);
 
   const notes: string[] = [];
@@ -91,11 +105,13 @@ export function draftFromTask(task: TaskRecord, existingIds: ReadonlySet<string>
   const paramFor = new Map<string, string>();
   const hosts = new Set<string>();
   const steps: WorkflowStep[] = [];
+  const sources: DraftSource[] = [];
   let pages = 0;
   let skipped = 0;
   const maxSteps = WORKFLOW_LIMITS.maxSteps;
 
-  for (const r of recorded) {
+  for (const [i, r] of recorded.entries()) {
+    let parameter: string | undefined;
     if (steps.length >= maxSteps) {
       notes.push(`Only the first ${maxSteps} actions were kept (a workflow holds at most ${maxSteps} steps).`);
       break;
@@ -132,9 +148,12 @@ export function draftFromTask(task: TaskRecord, existingIds: ReadonlySet<string>
         });
       }
       action = { ...action, text: `{{${name}}}` };
+      parameter = name;
     }
     if (PAGE_LOADS.has(action.type)) pages++;
-    steps.push({ id: `s${steps.length + 1}`, type: 'action', action, idempotent: isIdempotent(action) });
+    const id = `s${steps.length + 1}`;
+    steps.push({ id, type: 'action', action, idempotent: isIdempotent(action) });
+    sources.push({ stepId: id, entry: entries[i]!, ...(parameter && { parameter }) });
   }
   if (skipped) notes.push(`${skipped} action(s) were left out: they could not be described without page-specific references or template braces.`);
   if (!steps.length) throw new AgentError('INVALID_STATE', 'None of this task\'s actions can be repeated by a workflow.', false);
@@ -162,5 +181,5 @@ export function draftFromTask(task: TaskRecord, existingIds: ReadonlySet<string>
     budget: { maxActions: Math.min(WORKFLOW_LIMITS.maxBudgetActions, steps.length * 2 + 5), maxPages: Math.min(WORKFLOW_LIMITS.maxBudgetPages, pages * 2 + 2) },
   };
   const v = validateWorkflowDefinition(definition);
-  return { definition, notes, problems: v.ok ? [] : v.errors };
+  return { definition, notes, problems: v.ok ? [] : v.errors, sources, skipped };
 }

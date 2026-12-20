@@ -557,6 +557,30 @@
       ]
     },
     {
+      "id": "SEC-008",
+      "component": "security",
+      "title": "A DOM query cannot click, type, submit or navigate; page injection text is only counted",
+      "fixture": "tests/integration/dom-query.test.ts",
+      "oracle": "dispatchRefusal refuses each write action; no content perform request recorded",
+      "expectedFailureMode": "A write action reaches the page from a read-only query",
+      "coverage": "integration",
+      "status": "executed",
+      "test": {
+        "path": "tests/integration/dom-query.test.ts",
+        "name": "no click, type, submit or navigation can be dispatched on this path (refused at dispatch)"
+      },
+      "executedAt": {
+        "sha": "c1f1af296e195fc4e5d882f2126a4ab539040645",
+        "date": "2026-12-20",
+        "command": "npm test",
+        "result": "pass"
+      },
+      "risk": "prompt-injection",
+      "issues": [
+        238
+      ]
+    },
+    {
       "id": "REC-001",
       "component": "recovery",
       "title": "Crash after send: reconciled from history, never retyped",
@@ -1039,6 +1063,29 @@
       },
       "issues": [
         174
+      ]
+    },
+    {
+      "id": "PRF-015",
+      "component": "performance",
+      "title": "Deterministic DOM queries on a ~500-element page and a 200-option dropdown: 0 model calls, 0 retries, 0 prompt tokens, one read, p95 under 1 s",
+      "fixture": "tests/perf/dom-query.perf.test.ts synthetic pages through ExecutionOrchestrator and BrowserController with a model that throws if called",
+      "oracle": "Model calls, retries and prompt tokens are 0; the controller action log holds exactly one read; task.domQuery.outcome equals the expected outcome",
+      "expectedFailureMode": "A page question reaches the planner, retries, or dispatches an extra browser action",
+      "coverage": "perf",
+      "status": "executed",
+      "test": {
+        "path": "tests/perf/dom-query.perf.test.ts",
+        "name": "large_count_500"
+      },
+      "executedAt": {
+        "sha": "c1f1af296e195fc4e5d882f2126a4ab539040645",
+        "date": "2026-12-20",
+        "command": "npm run bench:domquery",
+        "result": "pass"
+      },
+      "issues": [
+        238
       ]
     },
     {

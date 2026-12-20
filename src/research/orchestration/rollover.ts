@@ -31,7 +31,7 @@ import { isRecord, jsonCandidates } from '../delegation';
 import { promptFingerprint } from '../loop/dispatch';
 import { markerFor } from '../loop/protocol';
 import { ASSIGNMENT_PROTOCOL } from './assignmentProtocol';
-import { RegistryError, conversationKeyOf, projectConversationUrls, type CoordinatorGeneration, type RegistryProject } from './registry';
+import { RegistryError, archiveGeneration, conversationKeyOf, projectConversationUrls, type CoordinatorGeneration, type RegistryProject } from './registry';
 import type { RegistryStore } from './RegistryStore';
 
 export type RolloverTrigger = 'context_exhausted' | 'owner_request';
@@ -246,7 +246,8 @@ export function activatedProject(p: RegistryProject, i: RolloverIntent, now: num
   const old: CoordinatorGeneration = { ...next.coordinator.active, state: 'archived', archivedAt: now, archiveReason: 'rollover' };
   next.coordinator = {
     active: { generation: i.oldGeneration + 1, conversationUrl: i.newUrl, state: 'active', activatedAt: now, ...(i.promptVersionId && { promptVersionId: i.promptVersionId, ...(i.promptDigest && { promptDigest: i.promptDigest }) }) },
-    archived: [...next.coordinator.archived, old],
+    // At the cap the oldest archived generations are pruned (tombstone count kept), so rollover never blocks on history.
+    ...archiveGeneration(next.coordinator, old),
   };
   next.updatedAt = now;
   return next;

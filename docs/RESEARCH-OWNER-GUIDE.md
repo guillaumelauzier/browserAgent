@@ -325,7 +325,7 @@ The session tab of the coordinator is held during a rollover. Afterwards it foll
 - Conversation links, Drive and spreadsheet IDs, master prompts, project configurations, tab associations and research history stay in this browser (IndexedDB and `chrome.storage.local`). The extension has no server.
 - The dashboard, notices, logs and audit entries show IDs and short labels, never conversation links.
 - Never paste a link, an ID, a prompt, a reply or a screenshot of a conversation into a GitHub issue or pull request. Use the sanitized evidence format below.
-- A JSON export contains private links: keep it local.
+- A JSON export or a full backup (section 16) contains private links and your master prompts: keep it local.
 
 ### 13. Troubleshooting
 
@@ -346,6 +346,57 @@ The session tab of the coordinator is held during a rollover. Afterwards it foll
 | "message box not found" | Not signed in, or the site changed its page layout | Sign in. If the layout changed, stop and report it without links (the selectors are not live-certified) |
 | Coordinator held, "rollover is in progress" | A rollover was started and not finished | Finish it or **Cancel rollover** |
 | The agent's Ollama status is red | Ollama not running, origin not allowed, or model missing | [Local models](LOCAL-MODELS.md). It does not affect the research loop |
+| Coordinator held, "The coordinator's reply was cut off" | ChatGPT stopped part-way through its reply (an open code block or assignment list, or a **Continue generating** button) | In the coordinator conversation, press ChatGPT's **Continue generating** yourself (the extension never does), wait for the reply to finish, then **Resume**. If ChatGPT answered in a new message instead, use **Ask coordinator again** |
+
+About "Next": your latest decision is that BrowserAgent sends the coordinator exactly `Next`, with no nonce line and no briefing of its own. That is the new `exact` loop mode, the default for new projects once it lands in its own update; it is not in this build yet. Until then, and afterwards only in the explicit legacy protocol-v2 mode, "Next" carries a nonce line (`[bia nonce …]`) and the first one carries the briefing. See [the specification](RESEARCH-ORCHESTRATION.md#next-exact-mode-owner-decision-and-the-legacy-protocol-v2-nonce-line).
+
+### 14. Research scheduling
+
+**Settings → Research scheduling** sets how much researcher-pool work runs at once. Values are checked before they are saved (out-of-range values are refused with a reason) and apply to the next start without restarting anything; work already running is not stopped.
+
+| Setting | Default | Allowed |
+|---|---|---|
+| Researchers per project at once | 8 (a full wave of 4 Perplexity + 4 Gemini) | 1–32 |
+| Projects active at once | 3; other started projects queue ("Queued — waiting for a free project slot"), never refused | 1–20 |
+| Browser actions at once (typing a prompt, clicking Send), all projects | 4 | 1–16 |
+| Page inspections at once (read-only), all projects | 8 | 1–32, not below browser actions |
+| Local model calls at once (research layer) | 1 | 1–4 |
+| Perplexity / Gemini: running at once, all projects together | 8 each; extra work queues | 1–16 |
+| Perplexity / Gemini: starts per hour, all projects together | 20 each | 1–200 |
+| Perplexity / Gemini: running at once per signed-in account | none (optional) | 1–16, not above the provider value |
+
+**Projects active at once.** Only that many running projects take research steps (read pages, type, send, check Drive) at once. A project you start beyond the limit is not refused: it shows **Queued — waiting for a free project slot** with its position in the **Capacity** card of the loop page, and starts as soon as a slot frees. Slots are handed out first come, first served; a project keeps its slot for the whole wave, and when it finishes a wave while others wait it gives its slot to the next one and queues again behind them (round robin between waves, never mid-wave). Pausing, a hold that needs you, stopping or completing a project frees its slot; resuming queues it again. The queue order survives a browser or worker restart. **Emergency stop** clears every slot and the queue. A coordinator rollover you approved is followed whatever the slots say. Lowering the number never interrupts a wave: the extra projects leave at their next wave boundary.
+
+**Browser actions and inspections.** At most 4 typing/Send actions and 8 read-only page checks run at once across every research conversation, so many projects do not flood Chrome. They apply only to the research loop's own conversations (not to the agent's tasks), always on the conversation's own tab, never on the tab you are looking at.
+
+**Local model calls.** The research loop makes no model calls for dispatch, monitoring, delivery checks or scheduling (tested). The setting bounds any research-layer local inference to 1 at a time by default; the agent's own model calls are configured separately.
+
+**Reset to defaults** restores the table's defaults. A provider usage limit always wins: a conversation, account or provider that showed a limit stays paused until it resets, whatever these numbers say, and the extension never switches accounts.
+
+### 15. Capacity: tested and maximum numbers
+
+| What | Tested (synthetic) | Maximum or recommendation |
+|---|---|---|
+| Researcher-pool projects | Engine scale suite: 1, 4, 16 and 64 projects, each through setup, two rounds and completion ([performance](PERFORMANCE.md), `tests/perf/loop-scale.perf.test.ts`); one engine step: 1 / 4 / 8 projects ([loop performance](RESEARCH-LOOP-PERFORMANCE.md)); cross-project scheduling with 2–3 projects | No hard cap. **Recommended: up to 20 projects.** The setup wizard warns, without refusing, when a new project goes above 20. Every project adds work to each engine step, and per-step latency grows with the number of projects (p95 ≈ 13 ms at 64 projects in memory, more with real tabs). Archive finished projects |
+| Researchers per project | 1, 4 and 10 per provider in the engine (`research-loop-pool-scale.test.ts`); 4 + 4 certified mid-wave | 50 per provider (`REGISTRY_LIMITS.maxPerProvider`); 8 run at once by default (section 14) |
+| Researchers running at once, all projects | 4 + 4 wave at once (default) and 4 at once (owner setting) | 8 per provider by default, at most 16 per provider (section 14) |
+| Tabs | Opening and reusing 3, 12 and 24 session tabs (1, 4 and 8 projects × 3, `perf-session-tabs.spec.ts`) | At most 30 tabs per open batch; a batch above 12 waits for your confirmation |
+| Queue | Scheduler unit and multi-project tests | At most 5,000 queued assignments and 2,000 remembered waves (`SCHEDULER_LIMITS`); a usage-limit cooldown lasts at most 7 days |
+| Coordinator history | Rollover at the 200-generation cap | 200 archived coordinator generations per project; older ones are pruned and counted |
+| Backup file | Round trip and version 1 import | 5 MB |
+
+| Projects active at once | 6 projects with 3 slots (at most 3 touch a page in any step, the others queue and are admitted in start order, all complete, `research-capacity.test.ts`); 16 projects with 3 slots, served round robin (`project-admission.test.ts`) | 3 by default, at most 20 (section 14) |
+| Browser actions | 10 typing and 12 inspections requested at once: 4 and 8 run (`research-browser-limits.test.ts`) | 4 typing/Send and 8 inspections by default, at most 16 and 32 |
+
+These numbers are what the fixtures exercise; they are not permission to exceed a provider's own limits.
+
+**Capacity card.** The loop page shows, for the selected project, its slot (active or queued and its position), browser actions in use, a resource sample and wave timings: prompt ready → typed → submitted → reply complete, Drive verification time, wave verified → "Next", and time spent waiting for a slot (the last 200 per project, kept on this device). The resource sample is read-only and uses no extra permission: open, loading and discarded tabs (and how many are research tabs), extension storage use, memory where Chrome reports it, and how quickly the background responds. It is taken after loop steps at most once a minute and never pauses, opens or closes anything. **Settings → Diagnostics → Export** includes these counts and timings, numbered "project 1", "project 2"… with no names, IDs or links.
+
+### 16. Full local backup
+
+**Loop → Researcher pools → Backup and restore → Export registry backup** saves one local JSON file (backup version 2) after you confirm the warning. It holds your researcher pools, every master prompt version and which one is active, your unlinked loop configurations (without their history: no replies, rounds, turns or tab IDs), your session-tab preferences and your research scheduling settings. It never holds API keys, Google sign-in or other credentials, and it is never uploaded: the file stays where you save it.
+
+**Restore** previews the counts first and writes only after you press **Restore**. Pools in the file replace pools with the same ID; master prompt versions are added (a version stored here with different text refuses the restore), and an active prompt is restored only where none is active here; loop configurations are added as new draft loops, never started, and a loop with the same ID here is kept; preferences and scheduling settings are replaced. Files from before version 2 (pools only) still restore.
 
 ## Part 2: authorized live pilot
 

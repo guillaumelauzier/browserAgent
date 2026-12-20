@@ -24,7 +24,10 @@
  *     (`withdraw`, local only) is never evidence again in any project.
  *  5. Duplicates: within a project, Session 02's checks report them (the
  *     project's own receipts are passed in). Across projects, the same file,
- *     evidence ID or text in two projects is reported to both.
+ *     evidence ID or text in two projects is found by
+ *     `crossProjectDuplicates()`: the later delivery is held for the owner
+ *     (a linked research loop withdraws its receipt) and the earlier one
+ *     stands.
  *  6. Concurrency: requests run serially within a project and in parallel
  *     across projects. Retries and quota backoff belong to the ports, never
  *     to this queue, so one project's backoff does not stall the others.
@@ -38,7 +41,7 @@ import { AgentError } from '../../shared/types/results';
 import { recheckReceipt, verifyDelivery, walkAncestry, RECEIPT_LIMITS, type DeliveryCheck, type DeliveryReceipt, type DriveReadPort, type RecheckResult, type VerifyDeliveryInput, type WaveDeliveryPolicy } from '../orchestration/deliveryReceipt';
 import { parseRegister, runRegisterGate, type GateProblem, type GateResult, type RunRegisterGateInput, type SheetsReadPort } from '../orchestration/registerGate';
 import type { RegistryProject } from '../orchestration/registry';
-import { checkProjectIsolation, defaultProfile, effectiveRegisterRange, ownedFolders, validateProfile, verificationFolders, type IsolationProblem, type ProjectVerificationProfile, type ScopeEntry } from './projectProfile';
+import { checkProjectIsolation, defaultProfile, effectiveRegisterRange, ownedFolders, validateProfile, verificationFolders, type DeliveryVerificationPolicy, type IsolationProblem, type ProjectVerificationProfile, type ScopeEntry } from './projectProfile';
 
 /* ------------------------------------------------------------------ */
 /* Errors, messages, redaction                                         */
@@ -368,8 +371,19 @@ export interface WaveScopeContext {
   policy: WaveDeliveryPolicy;
 }
 
+/** Whether the connected Google account may act for this project; no Drive or Sheets read. */
+export type AccountCheck = { ok: true } | { ok: false; code: 'account_mismatch'; message: string };
+
 export interface ProjectVerifier {
   readonly projectId: string;
+  /**
+   * The account binding alone, with no Drive or Sheets read: the same check
+   * every verify, recheck and gate call runs first. Callers may run it before
+   * any read of their own; it does not replace the check inside those calls.
+   */
+  accountOk(): Promise<AccountCheck>;
+  /** A copy of the profile's delivery policy (e.g. `minChars`); changing it changes nothing here. */
+  deliveryPolicy(): DeliveryVerificationPolicy;
   verifyDelivery(input: ProjectDeliveryInput): Promise<ProjectDeliveryResult>;
   recheckReceipt(receipt: DeliveryReceipt): Promise<ProjectRecheckResult>;
   runRegisterGate(input: ProjectGateInput): Promise<ProjectGateResult>;
@@ -508,6 +522,10 @@ export function createProjectVerifier(project: Pick<RegistryProject, 'id' | 'dri
         return done(check, { status: 'unclassified' });
       }),
 
+    accountOk: async () => ((await accountOk()) ? { ok: true } : { ok: false, code: 'account_mismatch', message: SCOPE_MESSAGES.account }),
+
+    deliveryPolicy: () => structuredClone(policy),
+
     recheckReceipt: (receipt) =>
       queue.run(async () => {
         const otherList = await others();
@@ -548,14 +566,32 @@ export function createProjectVerifier(project: Pick<RegistryProject, 'id' | 'dri
           },
         };
         const { recheckInDrive, ...rest } = input;
+        // A receipt of another project, or one whose authorized folder is not
+        // this project's (relabelled), is never evidence here and its file is
+        // never read with this project's port (gate fault matrix, #38): the
+        // Drive port refuses its file IDs, unless one of this project's own
+        // receipts names the same file.
+        const mine = new Set(verificationFolders(self));
+        const outOfScope = input.receipts.filter((r) => r.projectId !== projectId || !mine.has(r.authorizedFolderId));
+        const ownFiles = new Set(input.receipts.filter((r) => !outOfScope.includes(r)).map((r) => r.fileId));
+        const blocked = new Set(outOfScope.map((r) => r.fileId).filter((f) => !ownFiles.has(f)));
+        const refuse = () => new AgentError('POLICY_BLOCKED', SCOPE_MESSAGES.receiptOutside, false, { status: 403 });
+        const drivePort: DriveReadPort = blocked.size
+          ? {
+              fileMeta: (id) => (blocked.has(id) ? Promise.reject(refuse()) : ports.drive.fileMeta(id)),
+              listFolder: (id, after) => ports.drive.listFolder(id, after),
+              readText: (f) => (blocked.has(f.id) ? Promise.reject(refuse()) : ports.drive.readText(f)),
+            }
+          : ports.drive;
         const gate = await runRegisterGate({
           ...rest,
           projectId,
           drive: { ...(spreadsheetId && { registerSpreadsheetId: spreadsheetId }), ...(range && { registerRange: range }), libraryFolderIds: project.drive.libraryFolderIds },
           sheets: scopedSheets,
-          ...(recheckInDrive !== false && { drivePort: ports.drive }),
+          ...(recheckInDrive !== false && { drivePort }),
         });
         const problems = gate.problems.map((p) => ({ ...p, message: redactIds(p.message, ids) }));
+        for (const r of outOfScope) problems.push({ kind: 'unverified_receipt', message: `The receipt for ${r.assignmentId}: ${r.projectId !== projectId ? SCOPE_MESSAGES.receiptOtherProject : SCOPE_MESSAGES.receiptOutside}`, assignmentId: r.assignmentId });
         // A withdrawn receipt is never evidence: the gate stays closed while it is passed in.
         for (const r of input.receipts) if (ctx.ledger.isWithdrawn(receiptId(r))) problems.push({ kind: 'unverified_receipt', message: `The receipt for ${r.assignmentId} was withdrawn; it does not count.`, assignmentId: r.assignmentId });
         // A register shared through project_id: every row must name its project.
