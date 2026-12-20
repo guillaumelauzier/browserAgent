@@ -304,7 +304,8 @@ const sheets = new SheetsClient(google, undefined, E2E ? { sheets: 'http://127.0
 // bounded number of times; writes never are, so an uncertain write is reconciled by
 // reading back instead of being resent (#76).
 const crmEndpoints = E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS;
-const crmSheets = new SheetsClient(google, undefined, crmEndpoints, { retries: 2, writeRetries: 0 });
+// CRM work yields to verification in the shared Google request scheduler (#174 Google perf PR-2).
+const crmSheets = new SheetsClient(google, undefined, crmEndpoints, { retries: 2, writeRetries: 0, lane: 'crm' });
 const crm = new CrmService({ store: new CrmStore(chromeLocalArea()), transport: (ref) => sheetsClientTransport(crmSheets, ref), workbook: (id) => sheetsClientWorkbook(crmSheets, id), newId: () => newId('crm-'), audit: (e) => audit.append(e), sheetsEndpoint: crmEndpoints.sheets, ...(E2E && { extraApiHosts: ['127.0.0.1'] }), account: async (signIn) => (signIn ? google.currentAccountId() : (await google.account())?.accountId) });
 
 // Research reports to Google Drive (6.8): drive.file scope, confirmed and audited.
@@ -716,7 +717,8 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (loopSettleWake.handle(msg, sender)) return undefined;
   // Only accept requests from our own extension pages (side panel), never from content scripts,
   // which run inside web pages and could be influenced by them.
-  if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(chrome.runtime.getURL(''))) return undefined;
+  // The same pure check as the event port (#44/#46 audit M1), so the gate is unit-tested in one place.
+  if (!isExtensionPageSender(sender, chrome.runtime.id, chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
   routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: 'http://127.0.0.1:4173/mock-google/oauth2/tokeninfo' }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets: crmSheets }, memory: { store: memoryStore }, diagnostics, build: BUILD_INFO }).then(sendResponse);

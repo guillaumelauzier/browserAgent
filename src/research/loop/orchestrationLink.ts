@@ -19,7 +19,7 @@ import type { DeliveryReportV2, RequiredDeliverable } from '../orchestration/ass
 import { ASSIGNMENT_PROTOCOL } from '../orchestration/assignmentProtocol';
 import type { DeliveryCheck, DeliveryReceipt, DriveReadPort } from '../orchestration/deliveryReceipt';
 import type { LeaseStore } from '../orchestration/leases';
-import { DEFAULT_MASTER_TEMPLATE, renderMasterPrompt, type PromptLibrary, type PromptVersion } from '../orchestration/promptLibrary';
+import { DEFAULT_MASTER_TEMPLATE, projectScope, renderMasterPrompt, type PromptLibrary, type PromptVersion } from '../orchestration/promptLibrary';
 import type { SheetsReadPort } from '../orchestration/registerGate';
 import { RegistryError, type RegistryProject, type ResearcherAgent, type RosterSnapshot } from '../orchestration/registry';
 import type { RegistryStore } from '../orchestration/RegistryStore';
@@ -86,7 +86,14 @@ export function promptPin(v: PromptVersion): { promptVersionId?: string; promptD
  * pin, or a library that can read pins, the active version.
  */
 export async function pinnedPromptVersion(d: Pick<LoopOrchestrationDeps, 'prompts'>, projectId: string, versionId: string | undefined, now: number): Promise<PromptVersion> {
-  if (versionId && d.prompts?.pinned) return d.prompts.pinned(versionId);
+  if (versionId && d.prompts?.pinned) {
+    const v = await d.prompts.pinned(versionId);
+    // Cross-project isolation (#44/#46 audit ISO-1): a pin may name only this project's own
+    // prompt or the global one, never another project's private master prompt (an edited
+    // backup or a guessed `project:<other>#N` id). Fails closed like a missing version.
+    if (v.scope !== 'global' && v.scope !== projectScope(projectId)) throw new Error(`The pinned master prompt version ${versionId} belongs to another project.`);
+    return v;
+  }
   return masterPromptVersion(d, projectId, now);
 }
 

@@ -103,7 +103,8 @@ describe('OcrLocator: the look_at_page capture, read on this device (#3)', () =>
     expect((t.engine as ReturnType<typeof mockEngine>).seen).toEqual([REDACTED]);
     expect(loc.capture).toMatchObject({ tabId: 3, url: 'https://site.test/', documentId: 'd1', capturedAt: 5_000, imageWidth: 2000, imageHeight: 1600 });
     expect(loc.frame).toMatchObject({ scale: 2, view: { width: 1000, height: 800, scrollX: 0, scrollY: 0 } });
-    expect(loc.candidates).toEqual([{ label: 'Pay', source: 'ocr', confidence: 0.95, box: { x: 0.29, y: 0.25, width: 0.04, height: 0.0375 } }]);
+    // "Pay" is part of the drawn label "Synthetic Pay": the word's box, discounted as a partial label match (#136).
+    expect(loc.candidates).toEqual([{ label: 'Synthetic Pay', source: 'ocr', confidence: expect.closeTo(0.95 * 0.85, 9), box: { x: 0.29, y: 0.25, width: 0.04, height: 0.0375 } }]);
     expect(loc).toMatchObject({ tokens: 3, redacted: 1, engine: { local: true } });
   });
 

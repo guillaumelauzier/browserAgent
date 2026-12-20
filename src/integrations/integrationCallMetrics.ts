@@ -14,12 +14,13 @@
  * module is separate from callMetrics.ts: model-call fields are not reused.
  */
 import { AgentError } from '../shared/types/results';
-import type { IntegrationApi, IntegrationCallRecord, IntegrationOp, IntegrationStatusClass } from '../agent/types';
+import type { IntegrationApi, IntegrationCallRecord, IntegrationLane, IntegrationOp, IntegrationStatusClass } from '../agent/types';
 
 export type IntegrationCallSink = (record: IntegrationCallRecord) => void;
 
 const APIS: ReadonlySet<IntegrationApi> = new Set(['drive', 'sheets', 'oauth']);
 const OPS: ReadonlySet<IntegrationOp> = new Set(['meta', 'list', 'export', 'values', 'grid', 'write', 'format', 'token']);
+const LANES: ReadonlySet<IntegrationLane> = new Set(['default', 'verification', 'crm']);
 const STATUSES: ReadonlySet<IntegrationStatusClass> = new Set(['ok', 'auth', 'denied', 'not_found', 'rate_limited', 'client_error', 'server_error', 'network', 'timeout', 'redirect', 'error']);
 
 /** Records kept in the ring; the oldest are dropped first. */
@@ -41,7 +42,7 @@ export function sanitizeIntegrationCall(raw: unknown): IntegrationCallRecord | u
     at: count(r.at),
     api: r.api as IntegrationApi,
     op: r.op as IntegrationOp,
-    lane: 'default',
+    lane: LANES.has(r.lane as IntegrationLane) ? (r.lane as IntegrationLane) : 'default',
     status: STATUSES.has(r.status as IntegrationStatusClass) ? (r.status as IntegrationStatusClass) : 'error',
     ms: count(r.ms),
     retries: count(r.retries),
@@ -112,6 +113,8 @@ export interface IntegrationCallTracker {
   retry(): void;
   /** Sleeps `ms` with `sleep` and counts it as waiting. */
   wait(sleep: (ms: number) => Promise<void>, ms: number): Promise<void>;
+  /** Counts `ms` already waited elsewhere (a lane cooldown set by another request, #174 Google perf PR-2). */
+  waited(ms: number): void;
   /** Google rate-limited an attempt. */
   rateLimited(): void;
   end(status: IntegrationStatusClass, opts?: { shared?: boolean }): void;
@@ -130,6 +133,7 @@ export function startIntegrationCall(api: IntegrationApi, op: IntegrationOp, sin
       waitedMs += Math.max(0, ms);
       await sleep(ms);
     },
+    waited: (ms) => void (waitedMs += Math.max(0, Number.isFinite(ms) ? ms : 0)),
     rateLimited: () => void (limited = true),
     end: (status, opts) => {
       if (ended) return;

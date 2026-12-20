@@ -84,7 +84,8 @@ describe('background read ports (#199)', () => {
     // The ports expose reads only.
     // `changesFeed` (#244) is a Drive GET too (changes.getStartPageToken / changes.list), a hint only.
     expect(Object.keys(ports.drive).sort()).toEqual(['changesFeed', 'fileMeta', 'listFolder', 'listFolderPaged', 'readText']);
-    expect(Object.keys(ports.sheets).sort()).toEqual(['getSheetMetadata', 'getValues']);
+    // `getValuesBatch` (#174) is a Sheets values:batchGet, read-only.
+    expect(Object.keys(ports.sheets).sort()).toEqual(['getSheetMetadata', 'getValues', 'getValuesBatch']);
   });
 
   it('a Drive 403 rate limit that persists is "try again", never "denied"', async () => {

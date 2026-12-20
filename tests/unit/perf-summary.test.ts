@@ -85,14 +85,20 @@ describe('recordCallPerf + summarizePerformance', () => {
     expect(summarizePerformance(task(m)).compression).toEqual({ ratio: 0.4, originalChars: 10_000, keptChars: 4_000, events: 2 });
   });
 
-  it('timeouts and retries: provider attempts plus agent retries', () => {
+  it('timeouts and retries: retry requests (own records) plus provider resends (inside a request), from the records (#245)', () => {
     const m = metrics();
     m.model.retries = 2;
     recordCallPerf(m, res({ serverMetrics: { source: 'openai_usage', promptTokens: 1, outputTokens: 1 }, attempts: { timeouts: 1, retries: 1 } }), 10);
     perfOf(m).timeouts += 1;
+    m.recent = [
+      { at: 0, call: 1, purpose: 'p', ms: 10, outcome: 'ok', resends: 1 },
+      { at: 10, call: 2, purpose: 'p', ms: 10, outcome: 'ok', retryOf: 'correction' },
+      { at: 20, call: 3, purpose: 'p', ms: 10, outcome: 'ok', retryOf: 'reasoning_budget' },
+    ];
     const s = summarizePerformance(task(m));
     expect(s.timeouts).toBe(2);
     expect(s.retries).toBe(3);
+    expect(s.attempts).toMatchObject({ requests: 3, retried: 2, providerResends: 1, sent: 4 });
   });
 
   it('keeps a bounded number of TTFT samples', () => {
