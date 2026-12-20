@@ -374,6 +374,74 @@ describe('#238 dropdown options (native <select>; ARIA lists are never opened)',
   });
 });
 
+describe('#238 dropdown options "without changing its selected value" (live gap on 051d18d)', () => {
+  const COUNTRY = el({
+    ref: 'e40',
+    role: 'combobox',
+    tag: 'select',
+    name: 'Country',
+    value: 'fr',
+    selectedText: 'France',
+    optionCount: 3,
+    options: [
+      { text: 'Canada', value: 'ca', selected: false, disabled: false },
+      { text: 'France', value: 'fr', selected: true, disabled: false },
+      { text: 'Spain', value: 'es', selected: false, disabled: false },
+    ],
+  });
+
+  const keeps: [string, Record<string, unknown>][] = [
+    // The owner's exact instruction.
+    ['List Country dropdown options without changing its selected value', { kind: 'options', mode: 'list', target: { role: 'dropdown', name: 'Country' }, keepSelection: true }],
+    ['List the Country dropdown options without changing its selected value.', { kind: 'options', mode: 'list', keepSelection: true }],
+    ['List the options in the Country dropdown without changing the selected option', { kind: 'options', mode: 'list', keepSelection: true }],
+    ["Show the Country dropdown's options, but don't change the selection", { kind: 'options', mode: 'list', keepSelection: true }],
+    ['List the options of the Country dropdown without selecting anything', { kind: 'options', mode: 'list', keepSelection: true }],
+    ['How many options does the Country dropdown have, without changing its current selection?', { kind: 'options', mode: 'count', keepSelection: true }],
+    ['Which option is selected in the Country dropdown without changing it?', { kind: 'selected', keepSelection: true }],
+  ];
+  for (const [instruction, want] of keeps) it(instruction, () => expect(parseDomQuery(instruction)).toMatchObject(want));
+
+  it('the noun-first wording without the clause is an ordinary options list', () => {
+    expect(parseDomQuery('List Country dropdown options')).toEqual({ kind: 'options', target: { role: 'dropdown', name: 'Country', plural: false }, mode: 'list', assert: false });
+    expect(parseDomQuery('What are the Country dropdown options?')).toMatchObject({ kind: 'options', mode: 'list' });
+    expect(parseDomQuery('List Country dropdown options')).not.toHaveProperty('keepSelection');
+  });
+
+  it('only that exact trailing clause is set aside: other prohibitions, objects or extra clauses still fall back', () => {
+    for (const instruction of [
+      'List Country dropdown options without changing',
+      'List Country dropdown options without changing its selected value and click Save',
+      'List Country dropdown options without changing its selected value to France',
+      'List Country dropdown options without changing the Name field',
+      'List Country dropdown options without changing its selected value. Then select Spain',
+      'Do not list Country dropdown options without changing its selected value',
+      'Select France in the Country dropdown without changing its selected value',
+      'What is the value of the Email field without changing its value',
+      'Count the Delete buttons without changing its selected value',
+      'Is there a Save button without changing the selection',
+      'List the Delete button options',
+    ]) expect(parseDomQuery(instruction), instruction).toBeUndefined();
+  });
+
+  it('lists the options and states, from the same read, that the selection was kept', () => {
+    const r = ask('List Country dropdown options without changing its selected value', [COUNTRY]);
+    expect(r).toMatchObject({ kind: 'options', outcome: 'answered', total: 3, modelCalls: 0, selectionKept: { selected: 'France' } });
+    expect(r.answer.split('\n')).toEqual([
+      'The "Country" dropdown has 3 options:',
+      '1. "Canada" — value "ca"',
+      '2. "France" — value "fr", selected',
+      '3. "Spain" — value "es"',
+      'The selection was not changed (read-only: nothing was selected); "France" is selected.',
+    ]);
+    expect(domQueryRead(parseDomQuery('List Country dropdown options without changing its selected value')!)).toEqual({ type: 'snapshot', maxElements: 2000, includeHidden: true });
+    // Without the clause, no such line or field.
+    const plain = ask('List Country dropdown options', [COUNTRY]);
+    expect(plain.selectionKept).toBeUndefined();
+    expect(plain.answer).not.toMatch(/selection was not changed/);
+  });
+});
+
 describe('#238 sensitive values never appear in evidence', () => {
   const SECRET = 'canary-secret-value-9182';
   const page = [
