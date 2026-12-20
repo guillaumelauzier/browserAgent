@@ -15,7 +15,7 @@ import { DiagnosticsSettings } from '../components/DiagnosticsSettings';
 
 const MODES: { id: ExecutionMode; title: string; desc: string }[] = [
   { id: 'assisted', title: 'Assisted', desc: 'The agent proposes every action and waits for your approval.' },
-  { id: 'supervised', title: 'Supervised', desc: 'Routine actions run automatically; sensitive ones need approval.' },
+  { id: 'supervised', title: 'Supervised', desc: 'Routine actions run automatically; sensitive ones, and opening a site the task has not been on, need approval.' },
   { id: 'autonomous', title: 'Autonomous', desc: 'Runs permitted workflows within your domain rules. Sensitive actions still need approval.' },
 ];
 

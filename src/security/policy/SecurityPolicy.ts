@@ -189,7 +189,8 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
   if (action.type === 'navigate' || action.type === 'openTab') {
     const refusal = manualOnlyNavigationRefusal(ctx.url);
     if (refusal) raise('blocked', refusal);
-    if (ctx.initiator === 'agent' && ctx.navigationScope) {
+    // A refusal stays a refusal: the new-site reason is not added to it (owner decision 2026-12-20, supervised new sites).
+    if (ctx.initiator === 'agent' && ctx.navigationScope && state.level !== 'blocked') {
       const why = navigationScopeReason(ctx.url, ctx.navigationScope);
       if (why) raise('sensitive', why);
     }
