@@ -52,8 +52,12 @@ export interface TesseractRunner {
 
 type CreateWorker = typeof createWorker;
 
-/** A lazily created, terminable Tesseract.js engine for English, LSTM only. */
-export function createTesseractRunner(paths: TesseractPaths, create: CreateWorker = createWorker): TesseractRunner {
+/**
+ * A lazily created, terminable Tesseract.js engine, LSTM only. The extension
+ * bundles English only (ADR-015); `langs` exists for the calibration
+ * experiments in docs/OCR-CALIBRATION.md, with data in `paths.langPath`.
+ */
+export function createTesseractRunner(paths: TesseractPaths, create: CreateWorker = createWorker, langs: readonly string[] = ['eng']): TesseractRunner {
   let worker: Promise<TesseractWorker> | undefined;
   let queue: Promise<unknown> = Promise.resolve();
   const options = {
@@ -66,7 +70,7 @@ export function createTesseractRunner(paths: TesseractPaths, create: CreateWorke
   // Sparse text: a page screenshot is scattered labels and buttons, not one block of prose
   // (Tesseract.js defaults to a single block, which misses text inside drawn boxes).
   const setup = async () => {
-    const w = await create('eng', OEM.LSTM_ONLY, options);
+    const w = await create(langs.length === 1 ? langs[0]! : [...langs], OEM.LSTM_ONLY, options);
     await w.setParameters({ tessedit_pageseg_mode: PSM.SPARSE_TEXT });
     return w;
   };

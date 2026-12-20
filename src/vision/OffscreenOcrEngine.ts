@@ -8,6 +8,8 @@
  * - creates that document lazily, on the first recognition only;
  * - bounds each run: image bytes and pixels, and a timeout after which the
  *   engine is terminated;
+ * - asks the document to enlarge low-density screenshots first
+ *   (`ocrUpscaleFactor`, #136), within the same pixel bound;
  * - is cancellable with an AbortSignal (the engine is terminated too);
  * - closes the document after an idle period, releasing the engine's memory.
  *
@@ -20,6 +22,7 @@ import type { CaptureIdentity } from './ocr';
 import type { OcrProvider, Screenshot } from './types';
 import { DEFAULT_LOCAL_OCR_LIMITS, rawToOcrResult, TESSERACT_ENGINE, type LocalOcrLimits } from './localOcr';
 import { OCR_CHANNEL, OFFSCREEN_OCR_PATH, type OcrRequestMessage, type OcrResponseMessage } from './ocrProtocol';
+import { ocrUpscaleFactor } from './ocrPreprocess';
 
 /** The offscreen document, as the engine needs it. */
 export interface OffscreenHost {
@@ -76,7 +79,8 @@ export class OffscreenOcrEngine implements OcrProvider {
     this.runs++;
     try {
       await this.host.ensure();
-      const resp = await this.bounded(this.host.send({ channel: OCR_CHANNEL, cmd: 'recognize', id: `ocr_${++seq}`, image: shot.dataUrl }), signal);
+      const upscale = ocrUpscaleFactor(shot.devicePixelRatio, capture.imageWidth, capture.imageHeight, this.limits.maxImagePixels);
+      const resp = await this.bounded(this.host.send({ channel: OCR_CHANNEL, cmd: 'recognize', id: `ocr_${++seq}`, image: shot.dataUrl, ...(upscale !== 1 && { upscale }) }), signal);
       const r = resp as Partial<OcrResponseMessage> | undefined;
       if (!r || typeof r !== 'object' || r.ok !== true || !('raw' in r)) {
         const why = r && r.ok === false && typeof r.error === 'string' ? r.error.slice(0, 200) : 'no answer from the OCR engine';
