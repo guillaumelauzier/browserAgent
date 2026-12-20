@@ -128,8 +128,9 @@ function fixture(mode: Mode, scenario: Scenario) {
     { baseUrl: BASE_URL, model: MODEL, supportsVision: false, timeoutMs: 2_000 },
     undefined,
     async (url, init) => {
+      const at = performance.now();
       const body = JSON.parse(String(init.body)) as { stream?: boolean; tools?: unknown[] };
-      const request = { stream: body.stream === true, at: performance.now(), status: 200 };
+      const request = { stream: body.stream === true, at, status: 200 };
       requests.push(request);
       if (scenario !== 'recovery') throw new Error('Unexpected model request on deterministic row');
       if (body.tools?.length) return mock.fetchFn(url, init);
@@ -222,7 +223,9 @@ describe.each(modes)('#174/#245 synthetic performance matrix (%s)', (mode) => {
       expect(task.status, task.error ?? task.summary).toBe('completed');
       expect(sample.writes).toEqual(scenarios[scenario].mutations);
       expect(checkPerfConsistency(summary)).toEqual([]);
-      expect(Math.abs(sample.observedWall - report.wallMs)).toBeLessThan(30);
+      expect(report.wallMs).toBe(task.updatedAt - task.createdAt);
+      // Our external timer also includes start-up before the task is created and the final read of its result.
+      expect(report.wallMs).toBeLessThanOrEqual(sample.observedWall + 2);
       expect(report.activeMs).toBeLessThanOrEqual(report.wallMs);
       expect(sample.observedWall).toBeLessThan(scenario === 'recovery' ? 1_000 : 500);
       const usedDispatches = dispatches.filter(({ action }) => action.type !== 'snapshot' || scenario === 'negative');
@@ -248,8 +251,12 @@ describe.each(modes)('#174/#245 synthetic performance matrix (%s)', (mode) => {
       expect(sample.observedPlanWait > 0).toBe(mode === 'supervised');
       const actionWaitMs = sample.actionWaits.reduce((sum, duration) => sum + duration, 0);
       expect(Math.abs((report.actionApprovalMs ?? 0) - actionWaitMs)).toBeLessThan(8);
-      expect(Math.abs((report.planApprovalMs ?? 0) - sample.observedPlanWait)).toBeLessThan(8);
-      if (sample.observedPlanWait > 0) expect(report.wallMs - report.activeMs).toBeGreaterThanOrEqual(APPROVAL_DELAY_MS - 2);
+      if (mode === 'supervised') {
+        expect(report.planApprovalMs).toBeGreaterThanOrEqual(sample.observedPlanWait - 2);
+        expect(report.planApprovalMs).toBeLessThanOrEqual(report.wallMs - report.activeMs + 2);
+      } else {
+        expect(report.planApprovalMs ?? 0).toBe(0);
+      }
       expect(report.activeMs).toBe(report.browserMs + (report.actionApprovalMs ?? 0) + report.modelWindowMs + report.unattributedMs);
       expect(report.browserMs).toBe(usedDispatches.reduce((sum, { result }) => sum + result.durationMs - (result.approvalWaitMs ?? 0), 0));
       expect(report.browserMs).toBeGreaterThanOrEqual(sample.writes.length * (CONTENT_DELAY_MS - 2));
@@ -294,7 +301,7 @@ describe.each(modes)('#174/#245 synthetic performance matrix (%s)', (mode) => {
         });
       }
 
-      return { wall: sample.observedWall, inclusiveDispatch: task.metrics!.tools.totalMs, active: report.activeMs, model: report.modelWindowMs, browser: report.browserMs, planWait: report.planApprovalMs ?? 0, actionWait: report.actionApprovalMs ?? 0, ttft: summary.ttft.firstMs, cache: summary.cache, route: summary.routing, actions: summary.browserActions, attempts: summary.attempts, ...totals };
+      return { wall: sample.observedWall, inclusiveDispatch: task.metrics!.tools.totalMs, active: report.activeMs, model: report.modelWindowMs, browser: report.browserMs, planWait: report.planApprovalMs ?? 0, actionWait: report.actionApprovalMs ?? 0, ttft: summary.ttft.firstMs, cache: summary.cache, route: summary.routing, actions: summary.browserActions, attempts: summary.attempts, objective: task.report?.objective.status, ...totals };
     }
 
     for (let repeat = 0; repeat < REPEATS; repeat++) {
