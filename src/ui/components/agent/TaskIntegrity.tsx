@@ -79,7 +79,7 @@ export function TaskBuildNotice({ task, build }: { task: Pick<TaskRecord, 'build
   );
 }
 
-const OBJECTIVE: Record<NonNullable<TaskRecord['report']>['objective']['status'], string> = { met: 'met', not_met: 'not met', unverified: 'unverified' };
+const OBJECTIVE: Record<NonNullable<TaskRecord['report']>['objective']['status'], string> = { met: 'met', not_met: 'not met', unverified: 'unverified', assertion_failed: 'assertion failed' };
 
 /** The report computed from the task's records (not the model's claim), and a safety violation notice. */
 export function TaskReportView({ task }: { task: Pick<TaskRecord, 'report' | 'status' | 'safety'> }) {

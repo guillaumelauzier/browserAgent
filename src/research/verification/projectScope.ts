@@ -24,7 +24,10 @@
  *     (`withdraw`, local only) is never evidence again in any project.
  *  5. Duplicates: within a project, Session 02's checks report them (the
  *     project's own receipts are passed in). Across projects, the same file,
- *     evidence ID or text in two projects is reported to both.
+ *     evidence ID or text in two projects is found by
+ *     `crossProjectDuplicates()`: the later delivery is held for the owner
+ *     (a linked research loop withdraws its receipt) and the earlier one
+ *     stands.
  *  6. Concurrency: requests run serially within a project and in parallel
  *     across projects. Retries and quota backoff belong to the ports, never
  *     to this queue, so one project's backoff does not stall the others.
@@ -38,7 +41,7 @@ import { AgentError } from '../../shared/types/results';
 import { recheckReceipt, verifyDelivery, walkAncestry, RECEIPT_LIMITS, type DeliveryCheck, type DeliveryReceipt, type DriveReadPort, type RecheckResult, type VerifyDeliveryInput, type WaveDeliveryPolicy } from '../orchestration/deliveryReceipt';
 import { parseRegister, runRegisterGate, type GateProblem, type GateResult, type RunRegisterGateInput, type SheetsReadPort } from '../orchestration/registerGate';
 import type { RegistryProject } from '../orchestration/registry';
-import { checkProjectIsolation, defaultProfile, effectiveRegisterRange, ownedFolders, validateProfile, verificationFolders, type IsolationProblem, type ProjectVerificationProfile, type ScopeEntry } from './projectProfile';
+import { checkProjectIsolation, defaultProfile, effectiveRegisterRange, ownedFolders, validateProfile, verificationFolders, type DeliveryVerificationPolicy, type IsolationProblem, type ProjectVerificationProfile, type ScopeEntry } from './projectProfile';
 
 /* ------------------------------------------------------------------ */
 /* Errors, messages, redaction                                         */
@@ -368,8 +371,19 @@ export interface WaveScopeContext {
   policy: WaveDeliveryPolicy;
 }
 
+/** Whether the connected Google account may act for this project; no Drive or Sheets read. */
+export type AccountCheck = { ok: true } | { ok: false; code: 'account_mismatch'; message: string };
+
 export interface ProjectVerifier {
   readonly projectId: string;
+  /**
+   * The account binding alone, with no Drive or Sheets read: the same check
+   * every verify, recheck and gate call runs first. Callers may run it before
+   * any read of their own; it does not replace the check inside those calls.
+   */
+  accountOk(): Promise<AccountCheck>;
+  /** A copy of the profile's delivery policy (e.g. `minChars`); changing it changes nothing here. */
+  deliveryPolicy(): DeliveryVerificationPolicy;
   verifyDelivery(input: ProjectDeliveryInput): Promise<ProjectDeliveryResult>;
   recheckReceipt(receipt: DeliveryReceipt): Promise<ProjectRecheckResult>;
   runRegisterGate(input: ProjectGateInput): Promise<ProjectGateResult>;
@@ -507,6 +521,10 @@ export function createProjectVerifier(project: Pick<RegistryProject, 'id' | 'dri
         if (check.status === 'rejected' && check.reason === 'wrong_folder' && check.fileId) return done(check, await classifyFile(check.fileId, otherList));
         return done(check, { status: 'unclassified' });
       }),
+
+    accountOk: async () => ((await accountOk()) ? { ok: true } : { ok: false, code: 'account_mismatch', message: SCOPE_MESSAGES.account }),
+
+    deliveryPolicy: () => structuredClone(policy),
 
     recheckReceipt: (receipt) =>
       queue.run(async () => {

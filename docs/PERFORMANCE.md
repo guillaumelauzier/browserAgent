@@ -189,7 +189,15 @@ Opening costs about 130 ms per tab and grows linearly, because tabs are opened o
 - **In-flight GET dedup.** A Drive metadata or listing read, or a Sheets read, that is identical to one in flight shares its request. "Identical" means the same URL and the same token, so the same account. Nothing is cached after the request settles. File content (Drive `export` and `alt=media`), id reservations and writes are never shared. A read begun after a write never joins a read begun before it. A read of a file issued after a content read of that file ended never joins a read begun before or during it, so verification's "changed while it was read" metadata check always gets a fresh answer. Folder (ancestry) metadata still shares. Each caller gets its own copy, and an error reaches every caller that shared the request.
 - Counts are in [BENCHMARKS.md](BENCHMARKS.md#google-integrations-benchgoogle). All of them are synthetic: fake fetch, Linux container. Nothing here is live-certified.
 
-## 9. Task performance figures (#245)
+## 9. Questions and checks about the current page, without the model (#238)
+
+A query or assertion about the current page ("How many visible Delete buttons are there?", "Is the Save button enabled?", "What are the options in the Country dropdown?") is answered in code from **one** page read, with **0 model calls**. The owner's live test took 6 model calls, 8,029 prompt tokens, 29 s of planning and 13 s of inference for the same count, while the browser read took 5 ms.
+
+**Why it reached the planner.** The words of the request decide its scope. "Delete" is the button's name, but it is also a write verb (`WRITE_WORDS` in `src/agent/scope.ts`). So "count the visible Delete buttons" was scoped `act` ("asks for a change"). The complexity rules then found it `unclear`, and it took the full pipeline: interpret and plan, model decisions, model summary. A wording without a write word, such as "What are the options in the Country dropdown?", fared no better. It is read-only, but it does not say "this page", so it was scoped "reads, but not only the current page" and planned by the model. Neither the snapshot nor `inspect_page` exposes a `<select>`'s options to the model.
+
+`npm run bench:domquery` asserts 0 model calls, 0 retries, 0 prompt tokens, one browser read and p95 < 1 s for every supported kind. This includes a ~500-element page and a 200-option dropdown. Median 0.8–2.6 ms, p95 ≤ 25.6 ms (the first run includes warm-up), evaluation in code 0.02–0.27 ms. These numbers are synthetic, measured in the Linux container with a simulated content script, and not live-certified. The per-kind table, the supported phrasings and the fallbacks are in [DOM-QUERIES.md](DOM-QUERIES.md#measured-synthetic).
+
+## 10. Task performance figures (#245)
 
 The task card's **Performance** section, the copied performance report and the diagnostics export (`tasks[].perf`) show the same figures, computed by `summarizePerformance` ([`src/agent/perf/performanceSummary.ts`](../src/agent/perf/performanceSummary.ts)) from the task's model call records ([`src/agent/perf/callLedger.ts`](../src/agent/perf/callLedger.ts)).
 

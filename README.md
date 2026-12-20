@@ -35,6 +35,12 @@ Terminal without losing settings, follow [docs/UPDATING.md](docs/UPDATING.md);
   what was verified. Tasks can be paused, resumed (also after a browser
   restart) and stopped. The agent asks you instead of guessing.
 
+* **Page questions without the model**: "How many visible Delete buttons are
+  there?", "Is the Save button enabled?", "What are the options in the Country
+  dropdown?", "Verify that the page shows "Order saved"". These are answered in
+  code from one read of the page, with the evidence and no model call. See
+  [supported phrasings](docs/DOM-QUERIES.md).
+
 * **Browser control**: navigate, back/forward, reload, open/switch/close tabs,
   and wait for loads, all with completion detection.
 * **DOM intelligence**: snapshots of interactive elements with ARIA roles,

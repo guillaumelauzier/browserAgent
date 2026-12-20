@@ -180,6 +180,13 @@ export interface WorkflowCheckpoint {
   at: number;
   /** Who settled an uncertain step. */
   resolvedBy?: 'restart' | 'user';
+  /**
+   * PERF-12: counts of the elements a postcondition compares with, read just before the action (intent checkpoints
+   * only), so "1 new Delete button" can still be checked after a restart.
+   */
+  baseline?: Record<string, number>;
+  /** PERF-12: the person chose to check the page instead of repeating the step; the step's next attempt only reads. */
+  verifyOnly?: true;
   error?: { code: string; message: string };
   /** Small JSON-safe result (e.g. extracted text) needed by later steps. */
   output?: unknown;

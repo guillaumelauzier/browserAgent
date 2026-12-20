@@ -333,6 +333,12 @@ function taskView(t: TaskRecord, now: number) {
   if (t.safety?.length) out.safety = t.safety.map((s) => ({ at: s.at, kind: s.kind, detail: withoutRefsAndPaths(s.detail) }));
   if (t.evidence?.length) out.evidence = t.evidence.map((e) => ({ at: e.at, kind: e.kind, parts: [...e.parts], sameDocument: e.sameDocument }));
   if (t.plan) out.plan = { steps: t.plan.steps.length, revision: t.plan.revision, completed: t.completed.length };
+  // #238: a DOM query's evidence as counts and timings only: element names, option text and input values are page
+  // content and never leave in an export.
+  if (t.domQuery) {
+    const q = t.domQuery;
+    out.domQuery = { kind: q.kind, outcome: q.outcome, total: q.total, hidden: q.hidden, matches: q.matches.length, ...(q.options && { options: q.options.length }), ...(q.optionsTruncated && { optionsTruncated: true }), complete: q.complete, readMs: q.readMs, evalMs: q.evalMs, modelCalls: q.modelCalls };
+  }
   out.log = t.log.map((e) => ({
     at: e.at,
     kind: e.kind,

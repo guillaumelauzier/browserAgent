@@ -8,19 +8,18 @@ import { describe, expect, it } from 'vitest';
 import { ExecutionOrchestrator } from '../../src/agent/orchestrator/ExecutionOrchestrator';
 import { MemoryTaskRepository } from '../../src/agent/orchestrator/TaskRepository';
 import type { CompletionRequest, CompletionResponse, ModelProvider, TaskRecord } from '../../src/agent/types';
-import type { BrowserAction, ElementTarget } from '../../src/shared/types/actions';
-import type { ActionResult, PageSnapshot, ResolvedElement, TabInfo } from '../../src/shared/types/results';
+import type { BrowserAction } from '../../src/shared/types/actions';
+import type { ActionResult, TabInfo } from '../../src/shared/types/results';
 import { DEFAULT_SETTINGS, mergeSettings } from '../../src/shared/types/settings';
 import { compileRefusals, compileTask } from '../../src/workflows/compile';
-import { matchesTarget } from '../../src/workflows/checks';
 import { validateWorkflowDefinition } from '../../src/workflows/schema';
 import { MemoryWorkflowDefinitionRepository } from '../../src/workflows/WorkflowDefinitionRepository';
 import { MemoryWorkflowRunRepository } from '../../src/workflows/WorkflowRunRepository';
 import { WorkflowRunner, type WorkflowTaskPort } from '../../src/workflows/WorkflowRunner';
 import type { WorkflowDefinition } from '../../src/workflows/types';
-import { el, fail, ok } from '../agent/helpers';
+import { fail } from '../agent/helpers';
+import { page } from '../agent/rerenderPage';
 
-const URL = 'https://forms.example.test/';
 
 class CountingModel implements ModelProvider {
   calls = 0;
@@ -28,81 +27,6 @@ class CountingModel implements ModelProvider {
     this.calls++;
     return { finishReason: 'stop', message: { role: 'assistant', content: 'Not expected.' } };
   }
-}
-
-interface PageOpts {
-  /** The Add Element button no longer adds anything (the site changed). */
-  addsNothing?: boolean;
-  /** Two "Add Element" buttons: the description is ambiguous. */
-  twoAdds?: boolean;
-  /** The field silently drops what is typed. */
-  dropsTyping?: boolean;
-  /** Each action's result is decided here first (approval rejected, timeout, …). */
-  intercept?: (a: BrowserAction) => ActionResult | undefined;
-}
-
-/**
- * A synthetic page that re-renders: refs are stable between renders (as the content script's ref registry keeps them
- * for the same node), and every render (each Add Element click, or `rerender()`) hands out new ones; refs from an
- * earlier render are stale.
- */
-function page(o: PageOpts = {}) {
-  const state = { deletes: 0, quantity: '', terms: false, url: URL };
-  let gen = 0;
-  const actions: BrowserAction[] = [];
-  const base = (): Omit<ResolvedElement, 'ref'>[] => [
-    { ...el({ ref: '', role: 'heading', name: 'Synthetic form', tag: 'h1' }) },
-    { ...el({ ref: '', role: 'button', name: 'Add Element', tag: 'button', type: 'button' }) },
-    ...(o.twoAdds ? [el({ ref: '', role: 'button', name: 'Add Element', tag: 'button', type: 'button' })] : []),
-    { ...el({ ref: '', role: 'spinbutton', name: 'Quantity', tag: 'input', type: 'number', editable: true, value: state.quantity, inForm: true }) },
-    { ...el({ ref: '', role: 'checkbox', name: 'Accept terms', tag: 'input', type: 'checkbox', checked: state.terms }) },
-    ...Array.from({ length: state.deletes }, () => el({ ref: '', role: 'button', name: 'Delete', tag: 'button', type: 'button' })),
-  ];
-  let current: ResolvedElement[] = [];
-  const rerender = () => gen++;
-  const snapshot = (): PageSnapshot => {
-    current = base().map((e, i) => ({ ...e, ref: `g${gen}e${i}` }) as ResolvedElement);
-    return { url: state.url, title: 'Synthetic form', documentId: `doc${gen}`, viewport: { width: 1, height: 1, scrollX: 0, scrollY: 0, scrollHeight: 1, scrollWidth: 1 }, elements: current, truncated: 0, frames: [], headings: [] };
-  };
-  /** Resolves like the controller: a ref of the current render, or a description matching exactly one element. */
-  const resolve = (a: BrowserAction, t: ElementTarget): ResolvedElement | ActionResult => {
-    if (t.ref) {
-      const hit = current.find((e) => e.ref === t.ref);
-      return hit ?? fail(a, 'STALE_REF');
-    }
-    const live = snapshot().elements.filter((e) => matchesTarget(e, t));
-    if (live.length > 1) return fail(a, 'AMBIGUOUS_TARGET');
-    return live[0] ?? fail(a, 'TARGET_NOT_FOUND');
-  };
-  const execute = async (a: BrowserAction): Promise<ActionResult> => {
-    if (a.type === 'snapshot') return ok(a, 'not_applicable', snapshot());
-    actions.push(a);
-    const pre = o.intercept?.(a);
-    if (pre) return pre;
-    if (a.type === 'navigate') {
-      state.url = a.url;
-      return ok(a, 'verified', { url: a.url });
-    }
-    if (!('target' in a) || !a.target) return ok(a);
-    const target = resolve(a, a.target);
-    if ('success' in target) return target;
-    const done = (status: ActionResult['verification']['status'] = 'verified'): ActionResult => ({ ...ok(a, status), target });
-    switch (a.type) {
-      case 'click':
-        if (target.name === 'Add Element' && !o.addsNothing) state.deletes++;
-        rerender();
-        return done();
-      case 'type':
-        if (target.name === 'Quantity' && !o.dropsTyping) state.quantity = a.text;
-        return done(o.dropsTyping ? 'failed' : 'verified');
-      case 'check':
-        if (target.name === 'Accept terms') state.terms = a.checked;
-        return done();
-      default:
-        return done();
-    }
-  };
-  return { execute, actions, state, rerender, effects: () => actions.filter((a) => a.type !== 'snapshot') };
 }
 
 /** Runs the agent task on the page (as the owner would, autonomous mode). */
@@ -315,5 +239,117 @@ describe('PERF-12: only fully verified tasks are compiled', () => {
     expect(compileRefusals(asked)[0]).toMatch(/asked the owner/);
     expect(compileRefusals({ ...a.task, status: 'failed' })[0]).toMatch(/ended as failed/);
     expect(compileTask({ ...a.task, status: 'stopped' }).ok).toBe(false);
+  });
+});
+
+describe('PERF-12: an uncertain step is settled from the page, never by repeating it (restarts and timeouts)', () => {
+  function runnerOn(p: ReturnType<typeof page>, definitions: MemoryWorkflowDefinitionRepository, runs: MemoryWorkflowRunRepository, execute = (a: BrowserAction) => p.execute(a)) {
+    return new WorkflowRunner({
+      definitions,
+      runs,
+      tasks: noTasks,
+      executeAction: execute,
+      getSettings: async () => mergeSettings(DEFAULT_SETTINGS, { privacy: { allowExternalModelText: true } }),
+      getTab: async (id) => ({ id, url: p.state.url, title: 'Synthetic form', active: true, windowId: 1 }) as TabInfo,
+      emit: () => undefined,
+      sleep: async () => undefined,
+    });
+  }
+
+  /** The worker dies while the compiled click is in flight; `takes` says whether the page got the click. Returns a restarted runner. */
+  async function interrupted(takes: boolean) {
+    const def = compiled((await agentTask(LT05)).task);
+    const p = page();
+    p.rerender();
+    const definitions = new MemoryWorkflowDefinitionRepository();
+    await definitions.publish(def);
+    const runs = new MemoryWorkflowRunRepository();
+    const dying = runnerOn(p, definitions, runs, async (a) => {
+      if (a.type !== 'click') return p.execute(a);
+      if (takes) await p.execute(a);
+      else p.actions.push(a);
+      return new Promise<ActionResult>(() => undefined);
+    });
+    const { id } = await dying.start({ workflowId: def.id, inputs: {}, tabId: 1 });
+    for (let i = 0; i < 200 && !(await runs.checkpoints(id)).some((c) => c.state === 'intent'); i++) await new Promise((r) => setTimeout(r, 5));
+    const runner = runnerOn(p, definitions, runs);
+    expect(await runner.recover()).toEqual([id]);
+    return { runner, id, p, runs };
+  }
+
+  it('restart after the click took effect: "Check the page" finds 1 new Delete button and completes, with no second click and 0 model calls', async () => {
+    const { runner, id, p, runs } = await interrupted(true);
+    let view = await runner.get(id);
+    expect(view.run.pending).toMatchObject({ kind: 'uncertain_step' });
+    // The count before the click was saved with its intent, so "1 new" can be checked after the restart.
+    expect((await runs.checkpoints(id)).find((c) => c.state === 'intent')?.baseline).toEqual({ [JSON.stringify({ role: 'button', name: 'Delete' })]: 0 });
+    await runner.resolve(id, 'verify');
+    await runner.idle(id);
+    view = await runner.get(id);
+    expect(view.run.status).toBe('completed');
+    expect(p.state.deletes).toBe(1);
+    expect(p.effects().filter((a) => a.type === 'click')).toHaveLength(1);
+    expect(view.run.log.some((l) => /Verified on the page after the uncertain attempt: 1 new visible button "Delete"\. The step was not performed again\./.test(l.message))).toBe(true);
+    expect(view.run.stats?.actions).toBe(0);
+  });
+
+  it('restart before the click reached the page: still uncertain after the check, nothing clicked; "repeat" (the owner\'s choice) clicks once', async () => {
+    const { runner, id, p } = await interrupted(false);
+    await runner.resolve(id, 'verify');
+    await runner.idle(id);
+    let view = await runner.get(id);
+    expect(view.run.status).toBe('paused');
+    expect(view.run.pending?.message).toMatch(/expected result is still not on the page \(expected 1 new visible button "Delete", but 0 appeared .*\)\. It was not performed again\./);
+    expect(p.state.deletes).toBe(0);
+    expect(p.effects().filter((a) => a.type === 'click')).toHaveLength(1); // only the lost attempt
+    await runner.resolve(id, 'repeat');
+    await runner.idle(id);
+    view = await runner.get(id);
+    expect(view.run.status).toBe('completed');
+    expect(p.state.deletes).toBe(1);
+  });
+
+  it('a timeout after the page took the click: the check settles it as done; the click is never repeated', async () => {
+    const def = compiled((await agentTask(LT05)).task);
+    let first = true;
+    const p = page();
+    const timedOut = page({
+      intercept: (x) => {
+        if (x.type !== 'click' || !first) return undefined;
+        first = false;
+        void p.execute(x);
+        return fail(x, 'TIMEOUT');
+      },
+    });
+    // The intercepting page reports TIMEOUT; the effect lands on `p`, which the runner reads.
+    const definitions = new MemoryWorkflowDefinitionRepository();
+    await definitions.publish(def);
+    const runner = runnerOn(p, definitions, new MemoryWorkflowRunRepository(), (a) => (a.type === 'snapshot' ? p.execute(a) : timedOut.execute(a)));
+    const { id } = await runner.start({ workflowId: def.id, inputs: {}, tabId: 1 });
+    await runner.idle(id);
+    expect((await runner.get(id)).run.pending).toMatchObject({ kind: 'uncertain_step' });
+    await runner.resolve(id, 'verify');
+    await runner.idle(id);
+    expect((await runner.get(id)).run.status).toBe('completed');
+    expect(p.state.deletes).toBe(1);
+    expect(p.effects().filter((a) => a.type === 'click')).toHaveLength(1);
+  });
+
+  it('a step without postconditions cannot be "checked": the owner is told to decide, and nothing changes', async () => {
+    const def: WorkflowDefinition = {
+      id: 'unchecked',
+      name: 'Add without a check',
+      description: '',
+      version: 1,
+      parameters: [],
+      steps: [{ id: 'add', type: 'action', action: { type: 'click', target: { role: 'button', name: 'Add Element' } }, idempotent: false }],
+      completionCriteria: [],
+    } as unknown as WorkflowDefinition;
+    const p = page({ intercept: (x) => (x.type === 'click' ? fail(x, 'TIMEOUT') : undefined) });
+    const r = await replay(def, p);
+    expect(r.run.pending).toMatchObject({ kind: 'uncertain_step' });
+    await expect(r.runner.resolve(r.id, 'verify')).rejects.toMatchObject({ code: 'INVALID_ACTION', message: expect.stringContaining('has no expected result to check') });
+    expect((await r.runner.get(r.id)).run.pending).toMatchObject({ kind: 'uncertain_step' });
+    expect(p.effects()).toHaveLength(1);
   });
 });

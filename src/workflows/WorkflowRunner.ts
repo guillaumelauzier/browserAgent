@@ -28,6 +28,7 @@ import type { Settings } from '../shared/types/settings';
 import { newId } from '../shared/util/id';
 import { awaitUser, beginStep, continueAfterUser, finishStep, finishUncertain, isTerminal, latestByStep, MAX_RUN_LOG_ENTRIES, settledSteps, stepKey, type RunUpdate, type StepRef, type UncertainDecision } from './checkpoints';
 import { baselineTargets, describeCheck, evaluateChecks, matching, needsSnapshot, type CheckOutcome, type PageView } from './checks';
+import { stepAtPath } from './steps';
 import { checkInputs, clipOutput, itemsOf, renderAction, renderChecks, renderText, RUN_LIMITS, withinDomains } from './inputs';
 import type { WorkflowDefinitionRepository } from './WorkflowDefinitionRepository';
 import { WorkflowRunLedger, type WorkflowRunRepository } from './WorkflowRunRepository';
@@ -213,9 +214,22 @@ export class WorkflowRunner {
   /** A person's decision about an uncertain step. "mark_done" and "repeat" continue the run. */
   async resolve(runId: string, decision: UncertainDecision): Promise<WorkflowRun> {
     if (this.handles.has(runId)) throw new AgentError('INVALID_STATE', 'This run is running.', false);
+    if (decision === 'verify') await this.assertVerifiable(runId);
     const run = await this.ledger.resolve(runId, decision);
     this.d.emit(run);
     return decision === 'stop' ? run : this.resume(runId);
+  }
+
+  /** "Check the page" needs something to check: the uncertain step must be an action step with postconditions. */
+  private async assertVerifiable(runId: string): Promise<void> {
+    const run = await this.mustGet(runId);
+    const p = run.pending;
+    if (p?.kind !== 'uncertain_step') return; // the ledger refuses it with the usual message
+    const def = await this.d.definitions.get(run.workflowId, run.workflowVersion);
+    const step = def && stepAtPath(def.steps, p.stepPath);
+    if (step?.type !== 'action' || !step.expect?.length) {
+      throw new AgentError('INVALID_ACTION', `Step "${lastId(p.stepPath)}" has no expected result to check on the page. Check it yourself, then mark it done, repeat it, or stop the run.`, false);
+    }
   }
 
   /** The person finished a pauseForUser step. */
@@ -491,6 +505,8 @@ export class WorkflowRunner {
 
     const pageLoad = PAGE_LOADS.has(action.type);
     const profiles = st.def.domainProfiles?.length ? { domainProfiles: st.def.domainProfiles } : undefined;
+    // The person chose "check the page" for an uncertain attempt (PERF-12): read only, never act again.
+    if (latestByStep(st.cps).get(stepKey(ref))?.verifyOnly) return this.verifyInstead(st, step, ref, expect);
     // Preconditions (PERF-12): read from the page before the intent is saved, so a failure performs nothing.
     if (require) {
       const pre = await this.awaitChecks(st, require, new Map(), true);
@@ -502,7 +518,7 @@ export class WorkflowRunner {
       // Counts that a postcondition compares with ("1 new Delete button") are taken just before the action.
       const before = await this.baseline(st, expect);
       await this.countStep(st);
-      await this.commit(st, beginStep(st.run, st.cps, { ...ref, idempotent: step.idempotent }, this.now()));
+      await this.commit(st, beginStep(st.run, st.cps, { ...ref, idempotent: step.idempotent, baseline: Object.fromEntries(before) }, this.now()));
       const result = profiles ? await this.d.executeAction(action, profiles) : await this.d.executeAction(action);
       const usage = usageOf(st.run);
       st.run = { ...st.run, stats: { ...st.run.stats!, actions: st.run.stats!.actions + 1 }, usage: { ...usage, pages: usage.pages + (pageLoad ? 1 : 0) } };
@@ -553,6 +569,29 @@ export class WorkflowRunner {
       const hint = code === 'APPROVAL_REJECTED' ? ' You rejected it; resume to be asked again, or stop the run.' : ' Nothing was changed by it; fix the cause, then resume to try the step again.';
       await this.pauseWith(st, ref.stepPath, `Step "${step.id}" failed: ${why}.${notPerformed ? hint : ' The step is idempotent, so resuming runs it again.'}`);
     }
+  }
+
+  /**
+   * Settles an uncertain step from the page instead of repeating it (PERF-12, exactly-once): its postconditions are
+   * read, compared with the counts saved before the uncertain attempt. Met: the step is done and is not performed
+   * again. Not met: it stays the person's decision. No browser action is dispatched either way.
+   */
+  private async verifyInstead(st: RunState, step: Extract<WorkflowStep, { type: 'action' }>, ref: StepRef, expect: StepCheck[] | undefined): Promise<void> {
+    const key = stepKey(ref);
+    const saved = [...st.cps].reverse().find((c) => stepKey(c) === key && c.state === 'intent' && c.baseline)?.baseline ?? {};
+    // A read: the intent is idempotent, so an interruption here is simply read again on resume.
+    await this.commit(st, beginStep(st.run, st.cps, { ...ref, idempotent: true }, this.now()));
+    const post = expect?.length ? await this.awaitChecks(st, expect, new Map(Object.entries(saved)), false) : { ok: false as const, failed: 'the step has no expected result to check' };
+    if (post.ok) {
+      this.addLog(st.run, step.id, 'info', `Verified on the page after the uncertain attempt: ${expect!.map(describeCheck).join('; ')}. The step was not performed again.`);
+      await this.commit(st, finishStep(st.run, st.cps, ref, { ok: true }, this.now()));
+      return;
+    }
+    await this.commit(
+      st,
+      finishUncertain(st.run, st.cps, ref, { code: 'UNVERIFIED', message: post.failed }, `Step "${step.id}": its expected result is still not on the page (${post.failed}). It was not performed again. Mark it done, repeat it, or stop the run.`, this.now()),
+    );
+    throw new Interrupt();
   }
 
   /** The run's page: the tab record, and a DOM snapshot when the checks read elements or the title. Reads only. */
@@ -768,3 +807,4 @@ function clip(s: string, n: number): string {
 
 /** Workflow-wide limits the panel shows. */
 export const WORKFLOW_RUN_LIMITS = RUN_LIMITS;
+

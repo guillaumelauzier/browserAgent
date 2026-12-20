@@ -355,7 +355,7 @@ figures below for the task, a table of its recent model requests (number,
 phase, model, milliseconds, time to first token, tokens in and out, tokens per
 second, cached tokens, outcome) and a **Copy performance report** button. The
 exact definitions, and how they relate, are in
-[PERFORMANCE.md §9](PERFORMANCE.md#9-task-performance-figures-245).
+[PERFORMANCE.md §10](PERFORMANCE.md#10-task-performance-figures-245).
 
 | Metric | Definition | Source |
 | --- | --- | --- |

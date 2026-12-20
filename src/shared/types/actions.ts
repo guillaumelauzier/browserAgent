@@ -60,6 +60,11 @@ export interface SnapshotAction extends ActionBase {
   /** Only include elements intersecting the viewport. */
   viewportOnly?: boolean;
   maxElements?: number;
+  /**
+   * Every interactive element in document order, hidden ones included (marked `visible: false`), for deterministic
+   * read-only DOM queries (#238). Default: visible elements only, those in the viewport first.
+   */
+  includeHidden?: boolean;
 }
 export interface ClickAction extends ActionBase { type: 'click'; target: ElementTarget }
 export interface TypeAction extends ActionBase {

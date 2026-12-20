@@ -14,7 +14,7 @@ import type { IcpTaxonomy } from '../../src/crm/icp';
 import { DEFAULT_SCHEMA, resolveSchema, suggestMapping } from '../../src/crm/schema';
 import { CrmService } from '../../src/crm/service';
 import { CrmStore, memoryArea } from '../../src/crm/store';
-import type { SyncJob } from '../../src/crm/sync';
+import { FORMULA_KEPT, type SyncJob } from '../../src/crm/sync';
 import { AgentError } from '../../src/shared/types/results';
 import { FakeSheet, type FakeCell } from './crmFakes';
 
@@ -198,27 +198,26 @@ describe('live Sheets test runbook rehearsal (fake worksheet; not live certifica
     expect(changes(job)).toEqual({ 3: ['email overwrite'], 8: ['website overwrite (formula)'] });
     await svc.cancel(job.id);
 
-    // S15: a cell of row 3 edited between preview and approval.
+    // S15: a cell of row 3 edited between preview and approval. Row 8's formula is kept and reported as a conflict.
     const conflict = await replaceOne(svc, 'crm:c-0002', 'email', () => (sheet.cell(3, 4).value = 'Example Robotics Group'));
-    expect([conflict.status, results(conflict)]).toEqual(['completed', { 'crm:c-0002': 'conflict', 'crm:c-0007': 'skipped' }]);
+    expect([conflict.status, results(conflict)]).toEqual(['completed', { 'crm:c-0002': 'conflict', 'crm:c-0007': 'conflict' }]);
+    expect(conflict.results.find((r) => r.contactId === 'crm:c-0007')?.detail).toBe(FORMULA_KEPT);
     expect(rowValues(sheet, 3)['Business email']).toBe('ben@example.org');
-    const fixed = await replaceOne(svc, 'crm:c-0002', 'email');
-    expect([fixed.status, results(fixed)]).toEqual(['completed', { 'crm:c-0002': 'verified', 'crm:c-0007': 'skipped' }]);
-    expect(rowValues(sheet, 3)).toMatchObject({ Company: 'Example Robotics Group', 'Business email': 'ben.new@example.org' });
 
     // S16: a header renamed between preview and approval.
-    const blocked = await replaceOne(svc, 'crm:c-0007', 'website', () => (sheet.cell(1, 15).value = 'Source (renamed)'));
+    const blocked = await replaceOne(svc, 'crm:c-0002', 'email', () => (sheet.cell(1, 15).value = 'Source (renamed)'));
     expect(blocked.status).toBe('blocked');
     expect(blocked.blockedReason).toBe('The CRM worksheet\'s columns changed since this preview: "Source" in column 15 is now "Source (renamed)". Nothing was written. Check the column mapping, then Preview again.');
-    expect(rowValues(sheet, 8).Website).toBe('Gus Example site');
+    expect(rowValues(sheet, 3)['Business email']).toBe('ben@example.org');
     expect((await svc.resume(blocked.id)).status).toBe('blocked');
     sheet.cell(1, 15).value = 'Source';
     expect((await svc.cancel(blocked.id)).status).toBe('cancelled');
 
     // S17: Google unreachable when the write starts; Resume once back online.
     job = await svc.preview();
-    expect(changes(job)).toEqual({ 8: ['website overwrite (formula)'] });
-    await svc.approve(job.id, [{ contactId: 'crm:c-0007', key: 'website', approved: true, allowOverwrite: true }], false);
+    expect(changes(job)).toEqual({ 3: ['email overwrite'], 8: ['website overwrite (formula)'] });
+    // Ticking the formula change too changes nothing: it is never written.
+    await svc.approve(job.id, [{ contactId: 'crm:c-0002', key: 'email', approved: true, allowOverwrite: true }, { contactId: 'crm:c-0007', key: 'website', approved: true, allowOverwrite: true }], false);
     sheet.log = [];
     const read = sheet.readRows.bind(sheet);
     sheet.readRows = async () => {
@@ -229,22 +228,23 @@ describe('live Sheets test runbook rehearsal (fake worksheet; not live certifica
     expect(sheet.log.some((l) => l.startsWith('write'))).toBe(false);
     sheet.readRows = read;
     const resumed = await svc.resume(job.id);
-    expect([resumed.status, results(resumed)]).toEqual(['completed', { 'crm:c-0007': 'verified' }]);
-    expect(rowValues(sheet, 8).Website).toBe('https://example.org/gus-studio');
-    expect(sheet.cells[7]![8]!.formula).toBeUndefined();
+    expect([resumed.status, results(resumed)]).toEqual(['completed', { 'crm:c-0002': 'verified', 'crm:c-0007': 'conflict' }]);
+    expect(rowValues(sheet, 3)).toMatchObject({ Company: 'Example Robotics Group', 'Business email': 'ben.new@example.org' });
+    expect(rowValues(sheet, 8).Website).toBe('Gus Example site');
+    expect(sheet.cells[7]![8]!.formula).toBe(true);
 
     // S18 (optional): row 7 deleted from the sheet; the contact is offered as a new row.
-    expect(changes(await svc.preview().then(async (j) => (await svc.cancel(j.id), j)))).toEqual({});
+    expect(changes(await svc.preview().then(async (j) => (await svc.cancel(j.id), j)))).toEqual({ 8: ['website overwrite (formula)'] });
     sheet.cells.splice(6, 1);
     const add = await svc.preview();
-    expect(changes(add)).toEqual({});
+    expect(changes(add)).toEqual({ 7: ['website overwrite (formula)'] });
     expect(add.issues).toEqual([{ contactId: 'crm:c-0006', problem: 'missing_row' }]);
     expect((add.appends ?? []).map((p) => p.changes.map((c) => `${c.key}: ${c.after}`))).toEqual([
       ['crmId: C-0006', 'profileUrl: https://www.linkedin.com/in/bia-synthetic-fay-0006', 'name: Fay Example', 'reviewStatus: Not verified: login wall'],
     ]);
     await svc.approve(add.id, ['name', 'reviewStatus'].map((key) => ({ contactId: 'crm:c-0006', key: key as FieldApproval['key'], approved: true })), true, ['crm:c-0006']);
     const appended = await svc.run(add.id);
-    expect([appended.status, results(appended)]).toEqual(['completed', { 'crm:c-0006': 'verified' }]);
+    expect([appended.status, results(appended)]).toEqual(['completed', { 'crm:c-0006': 'verified', 'crm:c-0007': 'conflict' }]);
     expect(sheet.cells.length).toBe(9);
     expect(rowValues(sheet, 9)).toEqual({ 'CRM ID': 'C-0006', LinkedIn: 'https://www.linkedin.com/in/bia-synthetic-fay-0006', Name: 'Fay Example', 'Review status': 'Not verified: login wall' });
     const after = await svc.importQueue();
@@ -252,8 +252,8 @@ describe('live Sheets test runbook rehearsal (fake worksheet; not live certifica
     const last = await svc.preview();
     // No second row; only the ICP rationale, now that the new row has no role or industry.
     expect(last.appends ?? []).toEqual([]);
-    expect(changes(last)).toEqual({ 9: ['icpRationale fill'] });
-    expect(last.plans[0]!.changes.find((c) => c.key === 'icpRationale')?.after).toBe('Climate investors: unknown — missing industry, investment focus; Data leaders: unknown — missing role, company size');
+    expect(changes(last)).toEqual({ 7: ['website overwrite (formula)'], 9: ['icpRationale fill'] });
+    expect(last.plans.find((p) => p.row === 9)!.changes.find((c) => c.key === 'icpRationale')?.after).toBe('Climate investors: unknown — missing industry, investment focus; Data leaders: unknown — missing role, company size');
   });
 
   it('S19: the captures export guards values that a spreadsheet would run as formulas', async () => {
@@ -265,36 +265,34 @@ describe('live Sheets test runbook rehearsal (fake worksheet; not live certifica
     expect(csv.split(/\r?\n/).filter(Boolean)).toHaveLength(6);
   });
 
-  it('S15: a cell edited between preview and approval makes that row a conflict; a new preview then writes it', async () => {
+  it('S15: a cell edited between preview and approval makes that row a conflict; the formula in row 8 is reported as a conflict too', async () => {
     const { svc, sheet } = await firstSync();
     const conflict = await replaceOne(svc, 'crm:c-0002', 'email', () => (sheet.cell(3, 4).value = 'Example Robotics Group'));
-    // The other declined replacement (row 8) is shown as skipped.
-    expect(results(conflict)).toEqual({ 'crm:c-0002': 'conflict', 'crm:c-0007': 'skipped' });
+    // "2 conflict": row 3 was edited; row 8's only change is to a formula, which is never written.
+    expect(results(conflict)).toEqual({ 'crm:c-0002': 'conflict', 'crm:c-0007': 'conflict' });
     expect(rowValues(sheet, 3)['Business email']).toBe('ben@example.org');
-    const ok = await replaceOne(svc, 'crm:c-0002', 'email');
-    expect([ok.status, results(ok)]).toEqual(['completed', { 'crm:c-0002': 'verified', 'crm:c-0007': 'skipped' }]);
-    expect(rowValues(sheet, 3)['Business email']).toBe('ben.new@example.org');
+    expect(sheet.cells[7]![8]!.formula).toBe(true);
   });
 
   it('S16: a renamed header blocks the sync with the documented reason; Resume blocks again; a new preview after the fix writes', async () => {
     const { svc, sheet } = await firstSync();
-    const blocked = await replaceOne(svc, 'crm:c-0007', 'website', () => (sheet.cell(1, 15).value = 'Source (renamed)'));
+    const blocked = await replaceOne(svc, 'crm:c-0002', 'email', () => (sheet.cell(1, 15).value = 'Source (renamed)'));
     expect(blocked.status).toBe('blocked');
     expect(blocked.blockedReason).toBe('The CRM worksheet\'s columns changed since this preview: "Source" in column 15 is now "Source (renamed)". Nothing was written. Check the column mapping, then Preview again.');
-    expect(rowValues(sheet, 8).Website).toBe('Gus Example site');
+    expect(rowValues(sheet, 3)['Business email']).toBe('ben@example.org');
     expect((await svc.resume(blocked.id)).status).toBe('blocked');
     sheet.cell(1, 15).value = 'Source';
     await svc.cancel(blocked.id);
-    const ok = await replaceOne(svc, 'crm:c-0007', 'website');
-    expect([ok.status, results(ok)]).toEqual(['completed', { 'crm:c-0002': 'skipped', 'crm:c-0007': 'verified' }]);
-    expect(rowValues(sheet, 8).Website).toBe('https://example.org/gus-studio');
-    expect(sheet.cells[7]![8]!.formula).toBeUndefined();
+    const ok = await replaceOne(svc, 'crm:c-0002', 'email');
+    expect([ok.status, results(ok)]).toEqual(['completed', { 'crm:c-0002': 'verified', 'crm:c-0007': 'conflict' }]);
+    expect(rowValues(sheet, 3)['Business email']).toBe('ben.new@example.org');
+    expect(sheet.cells[7]![8]!.formula).toBe(true);
   });
 
-  it('S17: with Google unreachable the sync is blocked before any write; Resume completes it', async () => {
+  it('S17: with Google unreachable the sync is blocked before any write; Resume completes it; the formula is still kept', async () => {
     const { svc, sheet } = await firstSync();
     const job = await svc.preview();
-    await svc.approve(job.id, [{ contactId: 'crm:c-0007', key: 'website', approved: true, allowOverwrite: true }], false);
+    await svc.approve(job.id, [{ contactId: 'crm:c-0002', key: 'email', approved: true, allowOverwrite: true }, { contactId: 'crm:c-0007', key: 'website', approved: true, allowOverwrite: true }], false);
     sheet.log = [];
     const read = sheet.readRows.bind(sheet);
     sheet.readRows = async () => {
@@ -305,7 +303,42 @@ describe('live Sheets test runbook rehearsal (fake worksheet; not live certifica
     expect(sheet.log.some((l) => l.startsWith('write'))).toBe(false);
     sheet.readRows = read;
     const done = await svc.resume(job.id);
-    expect([done.status, results(done)]).toEqual(['completed', { 'crm:c-0002': 'skipped', 'crm:c-0007': 'verified' }]);
-    expect(rowValues(sheet, 8).Website).toBe('https://example.org/gus-studio');
+    expect([done.status, results(done)]).toEqual(['completed', { 'crm:c-0002': 'verified', 'crm:c-0007': 'conflict' }]);
+    expect(rowValues(sheet, 3)['Business email']).toBe('ben.new@example.org');
+    expect(rowValues(sheet, 8).Website).toBe('Gus Example site');
+    expect(sheet.cells[7]![8]!.formula).toBe(true);
+  });
+});
+
+describe('S18A rehearsal: grey, red and an inconclusive outcome on Hal (fake worksheet; the tab identity steps are covered in crm-identity-preservation.test.ts)', () => {
+  it('no contact info greys only the empty website; confirmed unavailable turns profile and status red and clears the grey; a login wall changes nothing', async () => {
+    const { svc, sheet } = await firstSync();
+    const hal = 9;
+    sheet.cell(hal, 11).background = { red: 1, green: 1, blue: 0 }; // owner's yellow on K9 (Company size here; any unmapped-to-us colour)
+    await svc.review('crm:c-0008', 'no_contact_info');
+    let job = await svc.preview();
+    const halPlan = () => job.plans.find((p) => p.contactId === 'crm:c-0008')!;
+    expect(halPlan().formatPreview.map((f) => `${f.key} ${f.color}`)).toEqual(['website grey']);
+    expect(changes(job)[hal]).toEqual(['reviewStatus overwrite']);
+    await svc.approve(job.id, [{ contactId: 'crm:c-0008', key: 'reviewStatus', approved: true }], true);
+    let done = await svc.run(job.id);
+    expect(results(done)).toEqual({ 'crm:c-0002': 'skipped', 'crm:c-0007': 'conflict', 'crm:c-0008': 'verified' });
+    expect(bg(sheet, hal, 'Website')).toEqual(COLORS.grey);
+    expect(rowValues(sheet, hal)['Review status']).toBe('Reviewed: no contact info available');
+
+    await svc.review('crm:c-0008', 'profile_unavailable');
+    job = await svc.preview();
+    expect(halPlan().formatPreview.map((f) => `${f.key} ${f.action === 'apply' ? f.color : 'clear'}`)).toEqual(['profileUrl red', 'reviewStatus red', 'website clear']);
+    await svc.approve(job.id, [{ contactId: 'crm:c-0008', key: 'reviewStatus', approved: true }], true);
+    done = await svc.run(job.id);
+    expect(results(done)['crm:c-0008']).toBe('verified');
+    expect([bg(sheet, hal, 'LinkedIn'), bg(sheet, hal, 'Review status'), bg(sheet, hal, 'Website')]).toEqual([COLORS.red, COLORS.red, undefined]);
+
+    await svc.review('crm:c-0008', 'login_wall');
+    job = await svc.preview();
+    // Hal is not listed at all: no colour, no clear, and the confirmed status is kept.
+    expect(job.plans.find((p) => p.contactId === 'crm:c-0008')).toBeUndefined();
+    expect([bg(sheet, hal, 'LinkedIn'), bg(sheet, hal, 'Review status')]).toEqual([COLORS.red, COLORS.red]);
+    expect(sheet.cell(hal, 11).background).toEqual({ red: 1, green: 1, blue: 0 });
   });
 });
