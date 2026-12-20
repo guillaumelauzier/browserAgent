@@ -404,14 +404,16 @@ export function fieldLabel(f: FieldRef, noun = 'field'): string {
 /* ----------------------------- resolution and checks ----------------------------- */
 
 const norm = (s: string | undefined) => (s ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+/** A label as the owner names it (#239): without a trailing required marker or colon ("Email *", "Phone:", "Name (required)"). */
+const label = (s: string | undefined) => norm(s).replace(/(?:\s*(?:[*:]|\(required\)))+$/u, '').trim();
 const usable = (e: ResolvedElement) => e.visible && !e.disabled;
 
 /** Editable text-like fields (never sensitive ones: passwords, codes and cards are the owner's to fill). */
 export function resolveField(elements: readonly ResolvedElement[], f: FieldRef): ResolvedElement[] {
   const fields = elements.filter((e) => usable(e) && e.editable && !e.sensitiveField && e.role !== 'combobox' && e.role !== 'listbox' && e.type !== 'checkbox' && e.type !== 'radio');
   if (!f.name && !f.inputType) return fields;
-  const want = f.name ? norm(f.name) : undefined;
-  const byName = want ? fields.filter((e) => norm(e.name) === want || norm(e.placeholder) === want) : [];
+  const want = f.name ? label(f.name) : undefined;
+  const byName = want ? fields.filter((e) => label(e.name) === want || label(e.placeholder) === want) : [];
   if (byName.length) return byName;
   return f.inputType ? fields.filter((e) => (e.type ?? 'text') === f.inputType) : [];
 }
@@ -419,8 +421,8 @@ export function resolveField(elements: readonly ResolvedElement[], f: FieldRef):
 export function resolveDropdown(elements: readonly ResolvedElement[], f: FieldRef): ResolvedElement[] {
   const lists = elements.filter((e) => usable(e) && (e.role === 'combobox' || e.role === 'listbox') && e.tag === 'select');
   if (!f.name) return lists;
-  const want = norm(f.name);
-  return lists.filter((e) => norm(e.name) === want);
+  const want = label(f.name);
+  return lists.filter((e) => label(e.name) === want);
 }
 
 /** The nth (1-based, -1 last) of the visible elements, as a one- or zero-element list. */
@@ -434,8 +436,8 @@ export function resolveToggle(elements: readonly ResolvedElement[], t: ControlRe
   const roles = t.role === 'any' ? ['checkbox', 'radio', 'switch'] : t.role === 'checkbox' && !t.ordinal ? ['checkbox', 'switch'] : [t.role];
   const ok = (e: ResolvedElement) => (includeDisabled ? e.visible : usable(e));
   if (t.ordinal) return nth(elements.filter((e) => e.visible && roles.includes(e.role)), t.ordinal).filter(ok);
-  const want = norm(t.name);
-  return elements.filter((e) => ok(e) && roles.includes(e.role) && (norm(e.name) === want || norm(e.text) === want));
+  const want = label(t.name);
+  return elements.filter((e) => ok(e) && roles.includes(e.role) && (label(e.name) === want || label(e.text) === want));
 }
 
 /** Expandable sections: controls with an expanded state (aria-expanded, a <details> summary), by label or position. */
