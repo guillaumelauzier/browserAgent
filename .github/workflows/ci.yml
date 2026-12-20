@@ -45,6 +45,15 @@ jobs:
       - name: Google integration request-count budgets (bench:google, #174)
         run: npm run bench:google
         timeout-minutes: 2
+      # Mock model, modelled latency, no network (BENCH_LIVE unset). Gates model-call, token and
+      # modelled-latency counts; separately green PRs broke these on main three times while they ran
+      # only locally (owner decision 2026-12-20: run them in CI).
+      - name: Local inference pipeline budgets (bench:inference, #174)
+        run: npm run bench:inference
+        timeout-minutes: 3
+      - name: Routing qualification (bench:routing, #174)
+        run: npm run bench:routing
+        timeout-minutes: 2
       - name: Production build
         run: npm run build
         timeout-minutes: 5
