@@ -6,7 +6,7 @@ import { diagnoseSheetsError, type SheetsDiagnosticKind } from './oauthVerificat
 import { columnLetter, quoteSheet, rowRange } from '../table/a1';
 import { MAX_TABLE_COLS, pad, type CellWrite, type TableSource, type TableSourceRef } from '../table/types';
 import { InFlightReads } from './inFlightReads';
-import { integrationStatusClass, recordIntegrationCall, startIntegrationCall, statusFromError, type IntegrationCallSink, type IntegrationCallTracker } from '../../agent/providers/integrationCallMetrics';
+import { integrationStatusClass, recordIntegrationCall, startIntegrationCall, statusFromError, type IntegrationCallSink, type IntegrationCallTracker } from '../integrationCallMetrics';
 import type { IntegrationApi, IntegrationOp } from '../../agent/types';
 
 const log = createLogger('sheets');

@@ -16,7 +16,7 @@ import {
   recentIntegrationCalls,
   sanitizeIntegrationCall,
   summarizeIntegrationCalls,
-} from '../../src/agent/providers/integrationCallMetrics';
+} from '../../src/integrations/integrationCallMetrics';
 import type { IntegrationCallRecord } from '../../src/agent/types';
 import type { GoogleAccount } from '../../src/integrations/google-sheets/googleAccount';
 import { AgentError } from '../../src/shared/types/results';
