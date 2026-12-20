@@ -330,18 +330,19 @@ describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
       expect(r.actions.filter((a) => a.ok && a.type !== 'snapshot').map((a) => a.type)).toEqual(['type', 'click', 'click']);
       expect(r.calls.filter((c) => c.purpose === 'condition')).toHaveLength(1);
     }
-    // Off (Advanced semantics): a step_done decision after each step's last action, as on main.
+    // Off (Advanced semantics): a step_done decision after each step's last action, as on main
+    // (10 calls since PERF-10 (#223) combined the interpret and plan calls; 11 before).
     expect(answers(off, 's1')).toEqual(['type_text', 'click', 'step_done']);
     expect(answers(off, 's2')).toEqual(['click', 'step_done']);
-    expect(row.off).toEqual({ modelCalls: 11, nonActingDecisions: 5 });
+    expect(row.off).toEqual({ modelCalls: 10, nonActingDecisions: 5 });
     // On (Balanced default): the search and the opened result are checked in code; no step_done decision for them.
     expect(answers(on, 's1')).toEqual(['type_text', 'click']);
     expect(answers(on, 's2')).toEqual(['click']);
     expect(on.task.log.filter((e) => e.kind === 'thought' && /^Step done in code: /.test(e.text)).map((e) => e.stepKey)).toEqual(['s1', 's2']);
-    // Bound: non-acting decisions 5 → ≤ 3 and model calls 11 → ≤ 9. The rest are the condition (never in code) and
+    // Bound: non-acting decisions 5 → ≤ 3 and model calls 10 → ≤ 8 (with PERF-10). The rest are the condition (never in code) and
     // s3 / c1a, which end with no browser action: their step_done is a model claim code cannot check, so it stays.
     expect(row.on.nonActingDecisions).toBeLessThanOrEqual(3);
-    expect(row.on.modelCalls).toBeLessThanOrEqual(9);
+    expect(row.on.modelCalls).toBeLessThanOrEqual(8);
     expect(answers(on, 's3')).toEqual(['step_done']);
     expect(answers(on, 'c1/c1a')).toEqual(['step_done']);
   });
