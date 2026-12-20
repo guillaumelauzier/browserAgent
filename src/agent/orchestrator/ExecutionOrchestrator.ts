@@ -1424,6 +1424,7 @@ export class ExecutionOrchestrator {
             notes.push(refused.message);
             await this.save(task);
             if (overBudget) throw new AgentError('BUDGET_EXCEEDED', overBudget.message, false);
+            if (refused.code === 'TAB_NOT_OWNED') throw new AgentError(refused.code, refused.message);
             // A refused element ref is invalid for the rest of this step on this page: it is no longer shown.
             const ref = 'target' in action && action.target && 'ref' in action.target ? action.target.ref : undefined;
             if (ref && shownUrl) rejectedRefs.add(`${shownUrl}#${ref}`);
@@ -1450,6 +1451,7 @@ export class ExecutionOrchestrator {
             task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `REFUSED (${delegated.code}): ${delegated.message}`, outcome: { success: false, verification: 'not_applicable', errorCode: delegated.code } });
             notes.push(delegated.message);
             await this.save(task);
+            if (delegated.code === 'TAB_NOT_OWNED') throw new AgentError(delegated.code, delegated.message);
             continue;
           }
           // Unsafe recovery: the same action again after an attempt whose outcome is unknown. The user decides.
@@ -1485,7 +1487,7 @@ export class ExecutionOrchestrator {
             if (result.success && (action.type === 'inspectPage' || action.type === 'extractText') && lastExtract !== undefined) task.variables.__last_read = { url: task.currentUrl, text: lastExtract };
             // Anything that may have changed the page makes an earlier read stale, even on the same address.
             else if (!READ_ONLY_ACTION_TYPES.has(action.type)) delete task.variables.__last_read;
-            if (result.success && action.type === 'listTabs') lastExtract = JSON.stringify(visibleTabs(task, result.result as TabInfo[]).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active })));
+            if (result.success && action.type === 'listTabs') lastExtract = formatFastPathAnswer('tabs', result.result);
             // A navigation-only step is done once the navigation is verified at the planned destination (Live Test 04):
             // the plan moves on without another model decision, and without asking the owner what is next.
             if (kind === 'act' && result.success && result.verification.status === 'verified' && (action.type === 'navigate' || action.type === 'openTab')) {
@@ -2505,6 +2507,7 @@ export class ExecutionOrchestrator {
     task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `REFUSED (${refused.code}): ${refused.message}`, outcome: { success: false, verification: 'not_applicable', errorCode: refused.code } });
     await this.save(task);
     if (budget) throw new AgentError('BUDGET_EXCEEDED', budget.message, false);
+    if (refused.code === 'TAB_NOT_OWNED') throw new AgentError(refused.code, refused.message);
     return refused;
   }
 
@@ -2590,12 +2593,10 @@ export class ExecutionOrchestrator {
               : `Reading the page on ${host} failed (${code ?? 'error'}). Make sure the page is loaded, then answer "retry", or stop the task.`;
       await this.waitForUser(task, why);
     }
-    const value = action.type === 'listTabs' ? visibleTabs(task, result.result as TabInfo[]) : result.result;
+    const value = result.result;
     if (scope && action.type === 'listTabs') {
-      // The tab list comes from the browser's records (#144). Formatted for the user with no model, it lists every tab;
-      // when the model writes the answer it only sees the tabs this task may use.
       this.addEvidence(task, 'tab_list', ['tabs'], scope.tabId, true);
-      task.variables.__tabs = scope.answer === 'format' ? (result.result as TabInfo[]) : value;
+      task.variables.__tabs = value;
       this.addLog(task, 'thought', 'Listed the tabs directly (no model call).', key);
       return;
     }
@@ -2900,6 +2901,9 @@ export class ExecutionOrchestrator {
       ...((action.type === 'navigate' || action.type === 'openTab') && { navigationScope: navigationScopeOf(task) }),
     };
     const result = Object.keys(opts).length ? await this.d.executeAction(action, opts) : await this.d.executeAction(action);
+    if (action.type === 'listTabs' && result.success) {
+      result.result = visibleTabs(task, result.result as TabInfo[], action.tabId);
+    }
 
     const ms = Math.max(0, this.now() - t0);
     m.tools.count++;
@@ -2934,6 +2938,7 @@ export class ExecutionOrchestrator {
     if (recorded) entry.recorded = recorded;
     task.log.push(entry);
     await this.save(task);
+    if (!result.success && result.error?.code === 'TAB_NOT_OWNED') throw new AgentError(result.error.code, result.error.message);
     // A page load or a failed action may have led to a challenge (#157): wait for the owner rather than retry.
     if ((PAGE_LOAD_ACTIONS.has(action.type) || !result.success) && action.type !== 'listTabs') await this.guardChallenge(task);
     return result;

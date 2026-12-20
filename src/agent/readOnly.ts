@@ -100,8 +100,11 @@ const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n -
 export function formatFastPathAnswer(intent: FastPathIntent, result: unknown): string {
   if (intent === 'tabs') {
     const tabs = (result as TabInfo[] | undefined) ?? [];
-    if (!tabs.length) return 'No tabs are available to this task.';
-    return [`${tabs.length} tab(s) this task may use:`, ...tabs.map((t) => `- ${clip(t.title || '(untitled)', 120)} — ${clip(redactUrl(t.url), 200)}${t.active ? ' (active)' : ''}`)].join('\n');
+    if (!tabs.length) return 'No matching tabs are available to this task.';
+    return [
+      `Open tabs (${tabs.length}):`,
+      ...tabs.map((t) => `- Tab ${t.id} (window ${t.windowId}): ${clip(t.title || '(untitled)', 120)} — ${clip(redactUrl(t.url), 200)}${t.active ? ' (active in window)' : ''}`),
+    ].join('\n');
   }
   const p = (result as PageInspection | undefined) ?? { url: '', title: '' };
   const head = `Page: ${clip(p.title || '(untitled)', 200)}\nAddress: ${clip(p.url, 300)}`;

@@ -180,6 +180,16 @@ describe('BrowserController pipeline', () => {
     expect(r.success).toBe(true);
   });
 
+  it('keeps the unfiltered tab inventory out of activity events and audit entries', async () => {
+    const r = await controller.executeAction({ type: 'listTabs' }, { initiator: 'agent' });
+    expect(r.success).toBe(true);
+    expect(r.result).toMatchObject([{ id: 1 }]);
+    const completed = timeline.find((event) => event.phase === 'completed');
+    expect(completed?.result).toMatchObject({ success: true, action: { type: 'listTabs' } });
+    expect(completed?.result?.result).toBeUndefined();
+    expect(audit.entries).toMatchObject([{ actionType: 'listTabs', action: { type: 'listTabs' } }]);
+  });
+
   it("keeps the agent's raw screenshots out of the timeline, but returns them to the caller", async () => {
     const agent = await controller.executeAction({ type: 'screenshot' }, { initiator: 'agent' });
     expect(agent.result).toMatchObject({ dataUrl: 'data:image/png;base64,AAAA' });
