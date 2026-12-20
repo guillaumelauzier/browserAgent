@@ -596,7 +596,7 @@ interface OllamaChatFinal {
 
 `Settings.performance.profile`. The default is `balanced` (owner decision 3). The table gives the exact defaults. Every value is editable in Settings → Model provider → Performance.
 
-**Runtime status.** Applied today: reasoning budget, elements per decision, tool pruning and summary from the verified log. Stored only until their items land: `keep_alive` and warm-up (PERF-16), `num_ctx` (PERF-25), planner skip (PERF-10), code-completed steps (PERF-09). Model routing (PERF-04) is the profile value `routeModels`, off in every profile; turned on, a role uses its model only with a passing live BrowserAgent qualification imported (`npm run bench:routing`), otherwise the configured model. Details: [LOCAL-MODELS.md](LOCAL-MODELS.md#performance-profiles-174-perf-15).
+**Runtime status.** Applied today: reasoning budget, elements per decision, tool pruning, summary from the verified log, planner skip (PERF-10) and code-completed steps (PERF-09). With Ollama's native transport: `keep_alive` and warm-up (PERF-16) and `num_ctx` (PERF-25). Model routing (PERF-04) is the profile value `routeModels`, off in every profile; turned on, a role uses its model only with a passing live BrowserAgent qualification imported (`npm run bench:routing`), otherwise the configured model. Details: [LOCAL-MODELS.md](LOCAL-MODELS.md#performance-profiles-174-perf-15).
 
 | Parameter | Fast | Balanced (default) | Advanced |
 |---|---|---|---|

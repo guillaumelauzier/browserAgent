@@ -504,14 +504,15 @@ load as Balanced. The values come from
     offers the step every tool it could be offered, the same set a pruned offer
     falls back to); "Summarize from the verified log" (PERF-24; off asks the
     model for every summary, except a native route's, which is always written
-    from its verified log).
+    from its verified log); "Complete verified steps without a model call"
+    (PERF-09; on in Fast and Balanced: a search or open-a-result step ends in
+    code after its verified actions, see the backlog entry; off asks the model
+    for `step_done` after every step); "Skip the planner for single-step tasks"
+    (PERF-10; on in Fast and Balanced).
   - **Live with Ollama's native transport** (read per request, not once per
     run): keep model loaded and context window (PERF-16, PERF-25), and the
     warm-up when the panel opens (PERF-16). See "Ollama native transport"
     above. Other servers ignore them.
-  - **Stored, not used yet** (their features do not exist): skip the planner
-    for single-step tasks (PERF-10), complete verified steps without a model
-    call (PERF-09).
   - **Model routing** (PERF-04) is off in every profile. Turned on, it is read
     per request and still uses only models with a passing live qualification;
     see "Model routing by role" below.
