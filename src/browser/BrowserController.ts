@@ -9,6 +9,7 @@ import { withTimeout } from '../shared/util/timeout';
 import { hostnameOf, normalizeNavigableUrl, originOf } from '../shared/util/url';
 import { classifyAction, framePolicy, manualOnlyLandingRefusal, manualOnlyNavigationRefusal, type PolicyDecision } from '../security/policy/SecurityPolicy';
 import type { DomainProfile, RiskLevel } from '../security/policy/types';
+import type { NavigationScope } from '../security/policy/navigationScope';
 import type { ApprovalManager } from '../security/approval/ApprovalManager';
 import { staleReason, type ApprovedContext, type CurrentContext } from '../security/approval/revalidation';
 import { redactAction, redactActionForDisplay, redactNavigationUrl, redactUrlsInText, type AuditLog } from '../security/audit/AuditLog';
@@ -55,6 +56,8 @@ export interface ExecuteOptions {
   initiator: Initiator;
   /** Per-domain permission profiles of the calling work (a workflow run, M5 phase 5.4); they only tighten the policy. */
   domainProfiles?: readonly DomainProfile[];
+  /** The calling agent task's navigation scope (#46 audit PI-1): new sites and exfiltration-shaped addresses need approval. */
+  navigationScope?: NavigationScope;
 }
 
 /**
@@ -133,7 +136,7 @@ export class BrowserController {
 
       // 2. Policy check without page access (domain, restricted pages, manual-only sites).
       const policyUrl = action.type === 'navigate' || action.type === 'openTab' ? normalizeNavigableUrl(action.url) ?? action.url : tab?.url;
-      const ctx = { url: policyUrl, initiator: opts.initiator, mode: settings.executionMode, domainPolicy: settings.domainPolicy, ...(opts.domainProfiles?.length && { domainProfiles: opts.domainProfiles }) };
+      const ctx = { url: policyUrl, initiator: opts.initiator, mode: settings.executionMode, domainPolicy: settings.domainPolicy, ...(opts.domainProfiles?.length && { domainProfiles: opts.domainProfiles }), ...(opts.navigationScope && { navigationScope: opts.navigationScope }) };
       let decision = classifyAction(action, ctx);
       risk = decision.level;
       if (decision.level === 'blocked') {
@@ -205,7 +208,7 @@ export class BrowserController {
         risk = 'blocked';
         return await fail(new AgentError('POLICY_BLOCKED', landing, false, { reasons: [landing], manualOnly: true }), 'blocked');
       }
-      return await finish({ success: true, verification: out.verification, ...(out.result !== undefined && { result: out.result }), ...(out.target && { target: out.target }) }, 'success');
+      return await finish({ success: true, verification: out.verification, ...(out.result !== undefined && { result: out.result }), ...(out.target && { target: out.target }), ...(decision.requiresApproval && { approved: true as const }) }, 'success');
     } catch (err) {
       log.warn('action failed', { type: action.type, error: toActionError(err).message });
       return fail(err);
@@ -323,7 +326,7 @@ export class BrowserController {
       }
       case 'snapshot':
       {
-        const options = { ...(action.viewportOnly !== undefined && { viewportOnly: action.viewportOnly }), ...(action.maxElements !== undefined && { maxElements: action.maxElements }) };
+        const options = { ...(action.viewportOnly !== undefined && { viewportOnly: action.viewportOnly }), ...(action.maxElements !== undefined && { maxElements: action.maxElements }), ...(action.includeHidden === true && { includeHidden: true }) };
         const snap = await this.frames.snapshot(tab!.id, () => content.request(tab!.id, { type: 'snapshot', options }, timeoutMs), options, framePolicy(settings.domainPolicy));
         this.deps.onFrames?.(tab!.id, snap.frames);
         return { verification: NOT_APPLICABLE, result: snap };

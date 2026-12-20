@@ -45,12 +45,12 @@ What each row exercises:
 | Row | Contact | Exercises |
 |---|---|---|
 | 2 | Ada | Fills of empty email and phone; a phone written RAW with a leading `+`; ICP tag from the sheet's role and size |
-| 3 | Ben | Profile link without `https://`; an owner value that is **not** replaced without "replace existing value"; later a conflict |
+| 3 | Ben | Profile link without `https://`; an owner value that is **not** replaced without "replace existing value"; later a conflict, header drift, an offline block and Resume |
 | 4 | Cleo | **Grey** on the empty email, phone and website cells |
 | 5 | Dev | **Red** on the LinkedIn and Review status cells; an ICP rationale that says "unknown" instead of guessing |
 | 6 | Eli | **No CRM ID**: identity from the profile link; later a CRM ID is added and the contact keeps its data |
 | 7 | Fay | A `=HYPERLINK()` profile cell: identity from the link target, not the label; a login wall (no colour); later a deleted row offered as a new row |
-| 8 | Gus | A `=HYPERLINK()` website cell: a formula is never replaced without explicit approval; header drift; offline block and resume |
+| 8 | Gus | A `=HYPERLINK()` website cell: a formula in a mapped column is **never** replaced, even with "replace existing value"; it is shown and reported as a conflict |
 | 9 | Hal | ICP tag; a captured value starting with `=` written as literal text (RAW) and guarded in the CSV export |
 
 ### The ICP segments for this test
@@ -214,7 +214,7 @@ Validation checks, on Ada before the real save:
 | 5 | `profileUrl red, reviewStatus red` | `reviewStatus: "—" → "Profile unavailable (confirmed)"`, `lastVerified`, `icpRationale: "—" → "Climate investors: unknown — matched industry contains "private equity" — missing investment focus"` |
 | 6 | none | `email: "—" → "eli@example.org"`, `source`, `reviewStatus`, `lastVerified`, `icpTags: "—" → "Climate investors"`, `icpRationale: "—" → "Climate investors (100%) — matched industry contains "venture capital", investment focus contains "climate""` |
 | 7 | none | `reviewStatus: "—" → "Not verified: login wall"` (no `lastVerified`: a login wall is not a verification) |
-| 8 | none | `website: "Gus Example site" → "https://example.org/gus-studio"` marked **(formula)** **with "replace existing value"**, `source`, `reviewStatus`, `lastVerified` |
+| 8 | none | `website: formula kept (conflict) — proposed "https://example.org/gus-studio" is not written` (no checkbox: a formula is never replaced), then `source`, `reviewStatus`, `lastVerified` |
 | 9 | none | `location: "—" → "=1+2 RAW check"`, `email: "—" → "hal@example.com"`, `source`, `reviewStatus`, `lastVerified`, `icpTags: "—" → "Climate investors"`, `icpRationale: "—" → "Climate investors (100%) — matched industry contains "venture capital", investment focus contains "energy""` |
 
 No "New row" block and no "contact(s) not written" line. The spreadsheet's version history still shows no edit by the extension: a preview only reads.
@@ -225,7 +225,7 @@ No "New row" block and no "contact(s) not written" line. The spreadsheet's versi
 
 - **Do:**
   - Tick **every** change checkbox.
-  - Leave **both** "replace existing value" boxes (rows 3 and 8) **unticked**.
+  - Leave the "replace existing value" box of row 3 **unticked**. Row 8's website has no box: its formula is kept.
   - Turn on **Apply review colours**.
   - Click **Approve & write**.
 - **Expected:** the status goes from *running* to **completed** within a few seconds, and the results line reads **8 verified**.
@@ -257,7 +257,7 @@ Also check:
 ### S13. Idempotence
 
 1. **Import from sheet.** **Expected:** "0 new, 8 kept."
-2. **Preview changes.** **Expected:** only Row 3 (`email` overwrite, with "replace existing value") and Row 8 (`website` overwrite, **(formula)**), the two replacements you declined. No formatting line, no new row.
+2. **Preview changes.** **Expected:** only Row 3 (`email` overwrite, with "replace existing value"), the replacement you declined, and Row 8 (`website: formula kept (conflict)`, nothing to tick). No formatting line, no new row.
 3. **Discard.** **Expected:** the status reads *cancelled*, and the sheet is unchanged: no duplicate rows, nothing re-coloured.
 
 - **Record:** both texts and "no duplicate rows: yes/no".
@@ -272,18 +272,17 @@ Also check:
 
 ### S15. A cell edited after the preview (conflict)
 
-1. **Preview changes.** On Row 3, tick `email` **and** "replace existing value". Leave Row 8 unticked.
+1. **Preview changes.** On Row 3, tick `email` **and** "replace existing value".
 2. **Before approving**, change **D3** in the sheet to `Example Robotics Group`, and press Enter.
-3. **Approve & write.** **Expected:** *completed*, with the results line **1 conflict · 1 skipped**. G3 is still `ben@example.org`.
-4. **Preview changes** again. Tick Row 3 `email` and "replace existing value", then **Approve & write**. **Expected:** **1 verified · 1 skipped**. G3 is now `ben.new@example.org`, and D3 keeps your edit.
+3. **Approve & write.** **Expected:** *completed*, with the results line **2 conflict**: row 3 changed after the preview, and row 8's only change is to a formula, which is never written. G3 is still `ben@example.org`; I8 is still the formula.
 
-- **Record:** both results lines and the G3 values.
+- **Record:** the results line and the G3 value.
 
 ### S16. A header renamed after the preview (drift)
 
-1. **Preview changes.** Only Row 8 is left. Tick `website` and "replace existing value".
+1. **Preview changes.** Tick Row 3 `email` and "replace existing value".
 2. **Before approving**, rename header **O1** from `Source` to `Source (renamed)`.
-3. **Approve & write.** **Expected:** status **blocked**, with the reason: *The CRM worksheet's columns changed since this preview: "Source" in column 15 is now "Source (renamed)". Nothing was written. Check the column mapping, then Preview again.* I8 is still the formula.
+3. **Approve & write.** **Expected:** status **blocked**, with the reason: *The CRM worksheet's columns changed since this preview: "Source" in column 15 is now "Source (renamed)". Nothing was written. Check the column mapping, then Preview again.* G3 is still `ben@example.org`.
 4. **Resume.** **Expected:** blocked again with the same reason. Resume cannot get past a column change.
 5. Rename O1 back to `Source`, then click **Discard** (status *cancelled*).
 
@@ -291,27 +290,42 @@ Also check:
 
 ### S17. Google unreachable at write time, then Resume
 
-1. **Preview changes.** Tick Row 8 `website` and "replace existing value".
+1. **Preview changes.** Tick Row 3 `email` and "replace existing value".
 2. Turn Wi-Fi off (Control Center → Wi-Fi), and unplug Ethernet if you use it.
 3. **Approve & write.** **Expected:** after a few seconds (reads are retried), status **blocked**: *Could not read the sheet before writing. Nothing was written.* Diagnostics → **CRM sync jobs** reads *Needs action*.
-4. Turn Wi-Fi on, wait until pages load again, then **Resume**. **Expected:** **completed**, **1 verified**. I8 now holds the plain text `https://example.org/gus-studio` (no longer a formula), with no fill.
+4. Turn Wi-Fi on, wait until pages load again, then **Resume**. **Expected:** **completed**, **1 verified · 1 conflict**. G3 now reads `ben.new@example.org` and D3 keeps your edit `Example Robotics Group`. I8 is **still** the `HYPERLINK` formula showing *Gus Example site*.
 
 If the status reads **needs reconciliation** instead (the network dropped during the write itself), click **Check the sheet (reconcile)**. Record which path you saw: both are valid, and the reconcile path is the rarer, more valuable evidence. If you get a sign-in error instead, the token expired: connect again, then Resume.
 
-- **Record:** the blocked (or reconcile) text, the results line and the I8 value.
+- **Record:** the blocked (or reconcile) text, the results line, the G3 value and "I8 still a formula: yes/no".
 
 ### S18. A deleted row offered as a new row (append)
 
 1. In the sheet, right-click row number **7** (Fay) → **Delete row**. Do **not** import.
-2. **Preview changes.** **Expected:** "1 contact(s) not written: missing row." and one block, **New row (not in the sheet) — add it**, with these lines:
+2. **Preview changes.** **Expected:** "1 contact(s) not written: missing row.", Row 7 (Gus, moved up one row) with `website: formula kept (conflict)`, and one block, **New row (not in the sheet) — add it**, with these lines:
    - `crmId: "C-0006" (identifies the row; always written)`
    - `profileUrl: "https://www.linkedin.com/in/bia-synthetic-fay-0006" (identifies the row; always written)`
    - `name: "Fay Example"`
    - `reviewStatus: "Not verified: login wall"`
-3. Tick **add it**, `name` and `reviewStatus`, then **Approve & write**. **Expected:** **completed**, **1 verified**. A new **row 9** reads `C-0006`, the profile link as plain text, `Fay Example`, and `Not verified: login wall` in Q9; every other cell is empty and has no fill.
-4. **Import from sheet**, then **Preview changes**. **Expected:** "0 new, 8 kept."; no new-row block, so no second Fay row. Row 9 offers only `icpRationale` (`Climate investors: unknown — missing industry, investment focus; Data leaders: unknown — missing role, company size`), because the new row has no role or industry. **Discard**.
+3. Tick **add it**, `name` and `reviewStatus`, then **Approve & write**. **Expected:** **completed**, **1 verified · 1 conflict** (the conflict is Gus's kept formula). A new **row 9** reads `C-0006`, the profile link as plain text, `Fay Example`, and `Not verified: login wall` in Q9; every other cell is empty and has no fill.
+4. **Import from sheet**, then **Preview changes**. **Expected:** "0 new, 8 kept."; no new-row block, so no second Fay row. Row 9 offers only `icpRationale` (`Climate investors: unknown — missing industry, investment focus; Data leaders: unknown — missing role, company size`), because the new row has no role or industry, and Row 7 still shows Gus's kept formula. **Discard**.
 
 - **Record:** the new row's values and "no duplicate after re-preview: yes/no".
+
+### S18A. Worksheet identity and owner formatting
+
+The CRM is bound to the worksheet's numeric ID (the `gid` in the link), not to its title. These checks show that a renamed tab still works, that a new tab given the old title is refused, and that the CRM leaves your own formatting alone. Use only the test spreadsheet. "Hal's row" is row 8 if you ran S18 (row 7 was deleted), row 9 if you skipped it.
+
+1. **Owner formatting first.** On Hal's row, make the **Name** cell **bold** and give the **Company size** cell a yellow fill. Add a conditional-format rule on column **K** (for example, *Text contains* `employees` → green). These are yours; the CRM must not touch them.
+2. **Renamed tab.** Rename the tab from `Contacts` to `Contacts renamed`. Do **not** choose the worksheet again in the CRM tab.
+3. **Grey.** In the CRM tab, set Hal's outcome to **No contact info available**. **Preview changes.** **Expected:** Hal's row with `reviewStatus: "Reviewed: contact info recorded" → "Reviewed: no contact info available"` and the formatting line `website grey` (Hal's email and phone cells are not empty, so only the website cell is grey). Tick `reviewStatus`, turn on **Apply review colours**, then **Approve & write**. **Expected:** **completed**; Hal **verified**, Ben skipped and Gus a conflict (his kept formula). The status is written in the renamed tab, the website cell is grey `#E0E0E0`, and your bold, yellow fill and column K rule are unchanged.
+4. **Red.** Set Hal's outcome to **Profile unavailable (confirmed)**. **Preview changes.** **Expected:** the formatting line `profileUrl red, reviewStatus red, website clear`. Tick `reviewStatus` and the colours, then **Approve & write**. **Expected:** Hal's **LinkedIn** and **Review status** cells are red `#F4CCCC`, and the grey on the website cell is removed (no fill). Your formatting is unchanged.
+5. **Inconclusive never colours.** Set Hal's outcome to **Login wall**, then **Preview changes**. **Expected:** Hal's row is not listed: no colour is set or cleared, and the red stays. **Discard**.
+6. **Replaced tab.** Duplicate the tab (right-click → *Duplicate*), delete the original `Contacts renamed`, and rename the copy to `Contacts renamed`. It looks identical but has a new `gid`. **Preview changes**. **Expected:** the preview is refused because the CRM worksheet no longer exists (choose the worksheet again). If a sync was already waiting, **Approve & write** blocks with *Could not read the sheet before writing. Nothing was written.* Nothing is written to the copy (check **File → Version history**).
+
+Steps 3–5 are rehearsed against the fake worksheet in [`crm-live-test-fixture.test.ts`](../tests/integration/crm-live-test-fixture.test.ts); steps 2 and 6 (tab identity) and the request shapes behind step 1 are covered only with a fake Sheets API in [`crm-identity-preservation.test.ts`](../tests/integration/crm-identity-preservation.test.ts). Neither is live evidence.
+
+- **Record:** for each step "as expected: yes/no"; the two fill colours as hex values; "owner bold, fill and rule kept: yes/no"; "copy refused, nothing written: yes/no". No titles other than the synthetic ones above.
 
 ### S19. Export captures (CSV)
 
@@ -359,7 +373,7 @@ With 8 contacts and 25 rows per batch, every sync is a single batch, finished in
 
 ## What counts as a pass
 
-**Pass:** S1–S17 and S19–S21 are each `PASS` for one candidate SHA, with the two redacted Diagnostics reports attached. S18 is strongly recommended; record `NOT RUN` with a reason if skipped.
+**Pass:** S1–S17 and S19–S21 are each `PASS` for one candidate SHA, with the two redacted Diagnostics reports attached. S18 and S18A are strongly recommended; record `NOT RUN` with a reason if skipped.
 
 Such a pass would show that, against the live Google Sheets API, on this Mac and Chrome:
 
@@ -368,7 +382,8 @@ Such a pass would show that, against the live Google Sheets API, on this Mac and
 - previews write nothing;
 - approved values are written RAW and verified by read-back;
 - grey and red fills are written and read back through Google's colour fields;
-- owner values and formulas are kept without explicit approval;
+- owner values are kept without explicit approval, and formulas in mapped columns are never replaced (reported as conflicts);
+- the CRM follows a renamed tab by its ID, refuses a look-alike tab with the old title, and leaves the owner's own formatting untouched (S18A);
 - idempotence holds, and a CRM ID added later keeps the contact's data;
 - conflicts, header drift and network loss stop the write safely, and Resume recovers;
 - appended rows are found by their identity rather than written twice;

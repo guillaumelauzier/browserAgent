@@ -26,6 +26,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Ownership and coordination](OWNERSHIP.md) | Contributors, agents | Policy; CODEOWNERS is Proposed | Repository owner |
 | [Issue/PR examples](examples/ISSUE-EXAMPLE.md), [PR example](examples/PR-EXAMPLE.md) | Contributors | Synthetic examples | Repository owner |
 | [Governance audit](AUDIT.md) | Reviewers | Historical (2026-12-18) | Repository owner |
+| [Security and release-readiness audit](SECURITY-AUDIT-2026-12.md) | Reviewers, owner | Audit of #44/#46 on main e665826 (2026-12-20); NOT CERTIFIED | Repository owner |
 | [Component inventory](COMPONENT-INVENTORY.md) | Reviewers, agents | Commit-pinned status of every component, checked by `npm run check:inventory` | Repository owner |
 | [Backlog reconciliation](BACKLOG-RECONCILIATION.md) | Owner, agents | Historical (2026-12-19): issues, PRs, labels, milestones; proposed changes for the owner | Repository owner |
 
@@ -38,7 +39,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Architecture decisions](ARCHITECTURE-DECISIONS.md) | Developers | Accepted ADRs and Proposed entries | Repository owner |
 | [AI architecture](AI-ARCHITECTURE.md) | Developers | Implemented; routing/learning Proposed | Repository owner |
 | [Data architecture](DATA-ARCHITECTURE.md) | Developers | Implemented (IndexedDB v1–v4) | Repository owner |
-| [Vision (M4)](VISION.md), [vision contracts](VISION-CONTRACTS.md) | Developers | Implemented (#3 closed): screenshots, point clicks, frames, visual checks, bundled local OCR; not live-certified | Repository owner |
+| [Vision (M4)](VISION.md), [vision contracts](VISION-CONTRACTS.md), [OCR calibration](OCR-CALIBRATION.md) | Developers | Implemented (#3 closed): screenshots, point clicks, frames, visual checks, bundled local OCR; OCR calibrated on a synthetic corpus (#136); not live-certified | Repository owner |
 | [Workflows (M5)](WORKFLOWS.md) | Developers | Implemented (#4 closed): engine, budgets, profiles, Workflows page, authoring and form editor | Repository owner |
 | [Roadmap](ROADMAP.md) | All | Plan | Repository owner |
 
@@ -51,6 +52,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Updating a local install](UPDATING.md) | Owner | Procedure; Chromium e2e and Linux transcript verified, macOS Chrome UI steps owner-run | Repository owner |
 | [Testing](TESTING.md) | Developers, reviewers | Policy; synthetic performance suite implemented | Repository owner |
 | [Benchmark scenario catalog](BENCHMARKS.md) | Developers, reviewers | Implemented catalog (executed vs proposed scenarios); no live scenarios executed | Repository owner |
+| [Questions and checks about the page without the model (#238)](DOM-QUERIES.md) | Owner, developers | Implemented: supported phrasings, fallbacks, safety, synthetic benchmark (`npm run bench:domquery`); not live-certified | Repository owner |
 | [Performance and scalability](PERFORMANCE.md) | Developers | Implemented synthetic benchmark with measured results; budgets partly Proposed | Repository owner |
 | [Performance architecture (#174)](PERFORMANCE-ARCHITECTURE.md) | Developers, owner | Specification (proposed): classifier, routing, reasoning, prompts, DOM delta, caching, warm-up, compilation, profiles, diagnostics metrics, live protocol | Repository owner |
 | [Inference baseline (#174)](PERFORMANCE-BASELINE.md) | Developers, reviewers | Implemented `bench:inference`; synthetic, Linux container, modelled latency; not live | Repository owner |
@@ -99,4 +101,5 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Live evidence template (Google OAuth, CRM Sheets test)](templates/live-evidence-template.md) | Owner | Fill-in template; no evidence recorded | Repository owner |
 | [Live Google Sheets test runbook (CRM, #76)](LIVE-SHEETS-TEST.md), [synthetic test sheet](templates/crm-live-test-sheet.tsv) | Owner | NOT EXECUTED: owner-authorized, owner-run on a dedicated synthetic spreadsheet; rehearsed against the fake worksheet only | Repository owner |
 | [Release certification](RELEASE-CERTIFICATION.md) | Owner, reviewers | NOT CERTIFIED | Repository owner |
+| [Independent QA release-blocker register](QA-RELEASE-BLOCKERS.md) | Owner, reviewers | NOT CERTIFIED: fixture and E2E verification at main `e665826`; open blockers QA-RB-01 to 03 | Repository owner |
 | [Production certification report](PRODUCTION-CERTIFICATION.md) | Owner, reviewers | Historical (2026-12-19, main `f58c35d`): gate results, capability matrix, open live gates, owner-only settings; NOT CERTIFIED FOR PRODUCTION RELEASE | Repository owner |

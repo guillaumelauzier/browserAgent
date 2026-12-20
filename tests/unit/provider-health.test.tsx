@@ -61,7 +61,12 @@ describe('Ollama probe: running, origin, model, capabilities', () => {
     const p = await probeProvider({ baseUrl: OLLAMA, model: 'qwen3:8b' }, s.fetchFn);
     expect(p).toMatchObject({ status: 'ready', contextLength: 40960, runtimeContext: 4096, loaded: true, problems: [] });
     expect(p.notes![0]).toContain('4096-token context (the model supports 40960)');
-    expect(p.notes![0]).toContain('OLLAMA_CONTEXT_LENGTH');
+    // Native /api/chat (the default for Ollama on this machine, #174 PERF-25) sends num_ctx per request: Settings advice.
+    expect(p.notes![0]).toContain('Settings → Performance → Context window');
+    // The OpenAI-compatible /v1 (after a fallback) cannot set num_ctx: the server-side advice.
+    const v1 = await probeProvider({ baseUrl: OLLAMA, model: 'qwen3:8b' }, s.fetchFn, { nativeTransport: false });
+    expect(v1.notes![0]).toContain('4096-token context (the model supports 40960)');
+    expect(v1.notes![0]).toContain('OLLAMA_CONTEXT_LENGTH');
     // Not loaded yet: num_ctx from the model's parameters, no note above the threshold.
     const idle = await probeProvider({ baseUrl: OLLAMA, model: 'qwen3:8b' }, server({ ...healthy, 'GET /api/ps': { body: { models: [] } } }).fetchFn);
     expect(idle).toMatchObject({ runtimeContext: 8192, loaded: false });

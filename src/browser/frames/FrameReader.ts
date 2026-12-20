@@ -203,7 +203,8 @@ export class FrameReader {
 
     // Visible first, then document order; frames' elements follow their page's.
     const max = Math.max(1, Math.min(opts.maxElements ?? LIMITS.snapshotMaxElements, 2000));
-    const ordered = [...elements.filter((e) => e.inViewport), ...elements.filter((e) => !e.inViewport)];
+    // #238: a query snapshot keeps document order (its positions are "first", "2nd", "last").
+    const ordered = opts.includeHidden ? elements : [...elements.filter((e) => e.inViewport), ...elements.filter((e) => !e.inViewport)];
     return {
       ...top,
       elements: ordered.slice(0, max),

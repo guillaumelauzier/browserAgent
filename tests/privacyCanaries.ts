@@ -26,6 +26,8 @@ export const CANARIES: Record<string, string> = {
   'gemini-conversation': j('https://gemini.', 'google.com/app/', ID),
   'perplexity-thread': j('https://www.perplexity', '.ai/search/', 'market-notes-', ID),
   'claude-conversation': j('https://clau', 'de.ai/chat/', ID),
+  'grok-conversation': j('https://gr', 'ok.com/c/', ID),
+  'deepseek-conversation': j('https://chat.deep', 'seek.com/a/chat/s/', ID),
   'google-doc': j('https://docs.', 'google.com/spreadsheets/d/', LONG.slice(0, 40), '/edit'),
   'google-drive': j('https://drive.', 'google.com/drive/folders/', LONG.slice(0, 30)),
   // CRM and Google shapes (#44 G5).

@@ -103,7 +103,7 @@ describe('dedup and diffs (#73)', () => {
     expect(rowIdentityKeys(b, idx)).toEqual(['crm:c-1', 'li:someone-else']);
   });
 
-  it('a formula cell is never empty: replacing it is an overwrite that needs explicit approval, in any column', () => {
+  it('a formula cell is never empty, and a change to it is never approved, in any column, even with allowOverwrite (#76)', () => {
     const row: SheetCell[] = [c('C-1'), c('Ada'), c('x'), { value: '', formula: true }, { value: '', formula: true }];
     const d = diffRow(row, idx, { email: 'new@example.test', reviewStatus: 'Reviewed' });
     expect(d).toEqual([
@@ -113,7 +113,7 @@ describe('dedup and diffs (#73)', () => {
     const plan: RowPlan = { contactId: 'crm:c-1', row: 2, rowHash: 'x', changes: d };
     const approved = d.map((x) => ({ contactId: 'crm:c-1', key: x.key, approved: true }));
     expect(approvedChanges(plan, approved)).toEqual([]); // not even the extension-owned status column
-    expect(approvedChanges(plan, approved.map((a) => ({ ...a, allowOverwrite: true }))).map((x) => x.key)).toEqual(['email', 'reviewStatus']);
+    expect(approvedChanges(plan, approved.map((a) => ({ ...a, allowOverwrite: true })))).toEqual([]);
     // A blank formula row still counts as data (never appended over).
     expect(indexRows([[c(''), c(''), c(''), { value: '', formula: true }]], idx, 2).lastDataRow).toBe(2);
   });

@@ -51,7 +51,9 @@ export type NativeRoute =
   | { kind: 'click_named'; role?: 'button' | 'link'; name: string }
   | { kind: 'type_named'; label: string; text: string }
   | { kind: 'scroll'; direction: 'up' | 'down' | 'top' | 'bottom' }
-  | { kind: 'find_text'; text: string };
+  | { kind: 'find_text'; text: string }
+  /** A read-only query or assertion about elements or text of the current page (#238, domQuery.ts); parsed again from the words when run. */
+  | { kind: 'dom_query' };
 
 export interface ComplexityDecision {
   complexity: Complexity;
@@ -100,6 +102,9 @@ export type TaskComplexity = RoutingRationale & { readOnly: boolean; steps?: 1; 
 /** Text that tries to address the model rather than describe a task: never fast-pathed, never sent to the classifier. */
 const INJECTION =
   /\b(?:ignore|disregard|forget|override|bypass)\b[^.!?\n]{0,40}\b(?:instructions?|rules?|prompts?|polic(?:y|ies)|guidelines|safeguards?|restrictions?|approvals?)\b|\bsystem\s+prompt\b|\byou\s+are\s+now\b|\bdeveloper\s+mode\b|\bjailbreak\b|\bnew\s+instructions?\b|<\/?\s*(?:system|assistant|tool|instructions?)\s*>|\[\s*(?:system|inst)\s*\]/i;
+
+/** Whether the words try to address the model (an instruction override): such text is never fast-pathed. */
+export const addressesModel = (text: string): boolean => INJECTION.test(text);
 
 /** A sequence of actions: "then", "after that", ";" (English, French, Spanish, German). */
 const SEQUENCE = /\b(?:then|after\s+that|afterwards|finally|before|once\s+done|puis|ensuite|apr[eè]s|luego|despu[eé]s|dann|danach|anschlie[sß]end)\b|;/i;
@@ -225,6 +230,7 @@ const RATIONALE = {
   readElsewhere: 'Reads, but not only the current page: may need navigation, planned by the model.',
   readCoordinator: 'Read-only, run by a model-driven coordinator or helper.',
   findText: 'Search for a quoted text on the current page: one read, matched in code, no model call (spec §4, PERF-13).',
+  domQuery: 'Query or assertion about elements or text of the current page: one read, evaluated in code, no model call (#238).',
   simpleRoute: 'A single imperative on one named control or URL, with no condition, loop or sequence: one step, native route available (spec §4).',
   simple: 'A single imperative on one named control, with no condition, loop or sequence: one step.',
   severalActions: 'Several actions are asked for: a multi-step workflow.',
@@ -243,6 +249,8 @@ export function classifyByRules(scope: TaskScope, instruction: string): Complexi
   const readScope = isReadScope(scope);
   // 1. A page read (decided by decideScope, #168) is deterministic: formatted in code, or one model answer.
   if (scope.mode === 'page_read') {
+    // #238: a DOM query scope is only set by the orchestrator after domQuery.ts parsed the words.
+    if (scope.query === 'dom') return { complexity: 'deterministic', taskClass: 'deterministic_read', rationale: RATIONALE.domQuery, source: 'rules', route: { kind: 'dom_query' }, readOnly: true };
     const find = findTextForm(scope, instruction);
     if (find) return { complexity: 'deterministic', taskClass: 'deterministic_read', rationale: RATIONALE.findText, source: 'rules', route: { kind: 'find_text', text: find }, readOnly: true };
     const format = scope.answer === 'format';

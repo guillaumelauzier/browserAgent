@@ -48,7 +48,7 @@ describe('registry backup export route (#44 G6)', () => {
     expect(file.warning).toBe(BACKUP_WARNING);
     expect(file.fileName).toBe('bia-registry-backup-2026-12-01.json');
     expect(file.projectCount).toBe(2);
-    expect(JSON.parse(file.json)).toMatchObject({ format: 'bia-registry-backup', version: 1, warning: BACKUP_WARNING });
+    expect(JSON.parse(file.json)).toMatchObject({ format: 'bia-registry-backup', version: 2, warning: BACKUP_WARNING });
   });
 
   it('never includes credential fields, even when a stored project carries one', async () => {
@@ -134,7 +134,7 @@ describe('registry restore routes (#44 G6)', () => {
       ['Fixture project a', 'not_json'],
       [JSON.stringify({ format: 'other', projects: valid.projects }), 'not_backup'],
       [JSON.stringify({ ...valid, projects: 'none' }), 'not_backup'],
-      [JSON.stringify({ ...valid, version: 2 }), 'unsupported_version'],
+      [JSON.stringify({ ...valid, version: 3 }), 'unsupported_version'],
       [JSON.stringify({ ...valid, version: '1' }), 'unsupported_version'],
     ];
     for (const [json, code] of cases) {
@@ -147,7 +147,7 @@ describe('registry restore routes (#44 G6)', () => {
     expect((await dst.call<RegistryProject[]>({ type: 'orchList' })).map((p) => p.id)).toEqual(['prj-c']);
     // A non-string payload is refused without throwing.
     expect(await dst.preview(42 as unknown as string)).toMatchObject({ ok: false, code: 'not_json' });
-    expect(Object.keys(RESTORE_ERROR_TEXT).sort()).toEqual(['changed', 'conflicts', 'empty', 'invalid_projects', 'not_backup', 'not_confirmed', 'not_json', 'secret_fields', 'too_large', 'unsupported_version']);
+    expect(Object.keys(RESTORE_ERROR_TEXT).sort()).toEqual(['changed', 'conflicts', 'empty', 'invalid_projects', 'invalid_sections', 'not_backup', 'not_confirmed', 'not_json', 'secret_fields', 'too_large', 'unsupported_version']);
   });
 
   it('rejects invalid projects, conflicts and credential fields as a whole', async () => {

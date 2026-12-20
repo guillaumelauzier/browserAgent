@@ -73,6 +73,44 @@ These were measured with the same benchmark on the same machine. "Poll" means th
 
 Live numbers depend on the providers' real pages and must come from an owner-run session. These synthetic results are not a live certification.
 
+## Capacity limits and monitoring (audit items 62, 63, 64, 69, 30)
+
+Owner decisions 2026-12-19: at most 3 projects active (editable), extra started projects queue and are never refused, fair admission, a shared 8 + 8 provider cap, local inference concurrency 1, no new Chrome permission, and benchmark capacity is never permission to exceed a provider limit.
+
+| Limit | Where | Default (bounds) | What it bounds |
+|---|---|---|---|
+| Projects active at once | `projectAdmission.ts`, called from `ResearchLoopEngine.tick()` (`sync`) and `step()` (`mayStep`); setting `maxActiveProjects` | 3 (1–20) | Running loops that take research steps. Others wait in a persisted FIFO queue (`chrome.storage.local` key `research.projectAdmission`, project IDs and times only). Ties: least recently served, then creation time. Rotation only at a wave boundary (the loop's current round changes) while others wait. Non-running loops release at the next tick; emergency stop clears. Coordinator rollover steps are not gated. |
+| Browser actions at once | `chatActionLimiter.ts` (`LimitedChatDriver`) around the loop's chat driver; setting `maxConcurrentBrowserActions` | 4 (1–16) | `insert` and `submit` (typing, Send) of the engine, the coordinator rollover and nothing else. Session 01's agent task paths do not go through it. |
+| Inspections at once | same; `maxConcurrentInspections` | 8 (1–32, ≥ actions) | Read-only `inspect` (engine, rollover, session-tab sign-in check). Separate and higher, so watching replies never waits behind typing. `open`/`show` (navigation in background tabs) are not limited here. |
+| Local model calls at once | `localInferenceLimit.ts`; `maxLocalInference` | 1 (1–4) | Research-layer callers only. The loop has none: `research-capacity.test.ts` counts zero `fetch` calls over a full six-project run and checks that the runtime import graph of the engine and capacity modules reaches no provider, inference or vision module. |
+| Provider cap | `scheduler.ts` (unchanged, #214) | 8 + 8 shared (1–16) | Researchers running at once on a provider, across projects. |
+
+All limits are read on every use: a settings change applies without a restart, and lowering a limit never interrupts work in progress (the surplus drains). Every page action names its tab explicitly (`ChatDriver.open(url, knownTabId)` then `inspect/insert/submit(tabId, …)`); the driver never asks Chrome for the active or working tab, and `research-browser-limits.test.ts` focuses another tab during typing and checks that typing and Send stay on the bound tab.
+
+### Wave metrics and queue latency
+
+`waveMetrics.ts` derives, per project, from durable turn and assignment times plus the limiter's per-tab typing times (memory only):
+
+| Metric | From → to |
+|---|---|
+| `readyToTyped` | message recorded (prompt ready) → text confirmed in the box (after the permit wait) |
+| `typedToSubmitted` | typed → Send confirmed |
+| `readyToSubmitted` | prompt ready → Send confirmed (always available, also after a restart) |
+| `submittedToReply` | Send confirmed → finished reply read |
+| `deliveryVerify` | research finished → document verified by the Drive API |
+| `nextLatency` | last document of the previous wave verified → "Next" sent |
+| `admissionWait` | started waiting for a project slot → admitted |
+
+The background records them after each engine tick (at most every 5 s per project) into a ring buffer: 200 samples per project, 50 projects (`chrome.storage.local` key `research.waveMetrics`, numbers, kinds, session names and record IDs only). The Capacity card shows count, median, p95 and last; the redacted diagnostics export carries the same summaries numbered "project 1…" with no IDs.
+
+### Resource monitor
+
+`resourceMonitor.ts` is read-only and diagnostic. It uses only signals already available: `chrome.tabs.query` (open, loading and discarded tabs; how many are bound to loops), `navigator.storage.estimate`, `performance.memory` where Chrome exposes it (usually not in the service worker: then omitted), event-loop lag in the worker (worst of three zero-delay timers), project slots and browser-action permits. No `system.memory` or other new permission. Sampling is event-driven (after ticks, when the Capacity card asks) and at most once a minute; in between the last sample is returned. Samples hold counts and sizes only; notes are generic ("research tab(s) discarded by Chrome", "background responding slowly"). It never acts on what it sees.
+
+### Synthetic results
+
+Fake clock, in-memory chat pages and Drive (`tests/integration/research-capacity.test.ts`): six projects, `maxActiveProjects` 3. Every project is started; three hold slots and three show "Queued — waiting for a free project slot" with positions 1–3. Across the whole run at most three projects touch a page in any tick (peak 3), typing/Send permits never exceed 4, the first six admissions follow start order (A–F), all six projects complete with exactly one prompt per assignment, wave metrics are recorded for every kind, and no network call is made. The 16-project admission simulation (`project-admission.test.ts`) keeps at most 3 active and serves all 16 round robin (each served within one of the others). These are invariants, not timings, and not a live certification.
+
 ## Multi-project programme: benchmark, durability and design note
 
 This part covers many projects running at once. It records:
@@ -111,7 +149,7 @@ The model follows the owner's settings:
 - **Runs.** Each row is 3 waves per project, averaged over 5 seeds.
 
 The two other owner settings are **modelled as parameters only**:
-- The dispatch modes (`sequential`, `prefetch`, `rolling`) are being built on a separate branch. They are not merged, and this code does not use them. The engine-level benchmark of these modes follows once that PR merges.
+- The dispatch modes (`sequential`, `prefetch`, `rolling`) are implemented in the exact loop (`src/research/loop/exactLoop.ts`) and covered by `tests/integration/research-loop-exact-modes.test.ts` and `research-loop-exact-concurrent.test.ts` (3 projects × 4 Perplexity + 4 Gemini, synthetic). This benchmark does not run them; it models them as parameters. Prefetch sends "Next" once all of a wave's prompts are submitted and holds the reply locally until the wave is verified.
 - The cap and max-active-projects settings are also on a separate branch. They are modelled here, not read from the extension.
 
 Invariants are asserted on every run, never timing thresholds:

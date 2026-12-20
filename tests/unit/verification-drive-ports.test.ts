@@ -141,14 +141,18 @@ describe('DriveClient Drive rate limits (item 21)', () => {
     expect(sleeps).toEqual([2000]);
   });
 
-  it('retries a 403 userRateLimitExceeded with the existing backoff and caps a long Retry-After at 30 s', async () => {
+  it('retries a 403 userRateLimitExceeded with full-jitter backoff (#174 Google perf PR-2) and caps a long Retry-After at 30 s', async () => {
     const g = new FakeGoogle();
     const id = g.doc('Synthetic note', FOLDER, 'text');
     g.script.push({ match: /SyntheticDoc0001/, status: 403, body: googleError(403, 'userRateLimitExceeded') });
     g.script.push({ match: /SyntheticDoc0001/, status: 403, body: googleError(403, 'userRateLimitExceeded'), headers: { 'retry-after': '600' } });
     const sleeps: number[] = [];
     await driveClient(g, sleeps).fileMeta(id);
-    expect(sleeps).toEqual([500, 30_000]);
+    // No Retry-After: full jitter, a wait in [0, 1 s) on the first rate limit (exact values: google-request-scheduler.test.ts).
+    expect(sleeps).toHaveLength(2);
+    expect(sleeps[0]).toBeGreaterThanOrEqual(0);
+    expect(sleeps[0]).toBeLessThan(1_000);
+    expect(sleeps[1]).toBe(30_000);
   });
 
   it('an exhausted 403 rate limit is a typed, retryable rate_limit error and maps to "error", not "denied"', async () => {

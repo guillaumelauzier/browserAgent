@@ -14,7 +14,8 @@ describe('validateWorkflowDefinition — positive', () => {
     const r = validateWorkflowDefinition(sampleWorkflow({ allowedDomains: ['Example.TEST'] }));
     expect(r.ok).toBe(true);
     if (!r.ok) return;
-    expect(r.definition.schemaVersion).toBe(1);
+    // Stored in the format this build writes (PERF-12: format 2); a format 1 definition is valid format 2.
+    expect(r.definition.schemaVersion).toBe(2);
     expect(r.definition.allowedDomains).toEqual(['example.test']);
     expect([...walkSteps(r.definition.steps)].map((s) => s.path.join('/'))).toEqual(['open', 'each', 'each/search', 'each/check', 'each/check/read', 'each/check/ask']);
   });
@@ -53,7 +54,9 @@ describe('validateWorkflowDefinition — negative', () => {
   it('rejects non-objects and unsupported formats', () => {
     expect(paths(null)).toEqual(['']);
     expect(paths([])).toEqual(['']);
-    expect(paths({ ...sampleWorkflow(), schemaVersion: 2 })).toEqual(['schemaVersion']);
+    expect(paths({ ...sampleWorkflow(), schemaVersion: 3 })).toEqual(['schemaVersion']);
+    expect(paths({ ...sampleWorkflow(), schemaVersion: 1 })).toEqual([]);
+    expect(paths({ ...sampleWorkflow(), schemaVersion: 2 })).toEqual([]);
   });
 
   it('rejects bad header fields and unknown keys', () => {

@@ -3,7 +3,7 @@
  * extension uses the existing authorized SheetsClient (RAW value writes,
  * redirect-free, timeouts). No other network access.
  */
-import type { GridCell, SheetInfo, SheetsClient } from '../integrations/google-sheets/SheetsClient';
+import type { GridCell, GridRangesResult, SheetInfo, SheetsClient } from '../integrations/google-sheets/SheetsClient';
 import { columnLetter, quoteSheet } from '../integrations/table/a1';
 import { AgentError } from '../shared/types/results';
 import { pickProfileLink } from './profileUrl';
@@ -13,6 +13,12 @@ export interface CrmSheetRef {
   spreadsheetId: string;
   sheetId: number;
   sheetTitle: string;
+}
+
+/** A run of rows, 1-based and inclusive. */
+export interface RowSpan {
+  from: number;
+  to: number;
 }
 
 export interface CellValueWrite {
@@ -25,6 +31,14 @@ export interface CrmSheetsTransport {
   readonly sheetId: number;
   /** Rows `fromRow..toRow` (1-based, inclusive), each padded to `lastCol` cells. */
   readRows(fromRow: number, toRow: number, lastCol: number): Promise<SheetCell[][]>;
+  /**
+   * Several row spans of the bound worksheet in one read (#76/#5 row-level
+   * reads): `result[i]` holds the rows of `spans[i]`, each padded to
+   * `lastCol` cells. Optional: without it the engine calls `readRows` once
+   * per span. An implementation must refuse (NOT_FOUND) when the worksheet it
+   * read is not the bound sheetId.
+   */
+  readRowSets?(spans: readonly RowSpan[], lastCol: number): Promise<SheetCell[][][]>;
   /** Literal (RAW) values; never interpreted as formulas. */
   writeValues(cells: readonly CellValueWrite[]): Promise<void>;
   /** spreadsheets:batchUpdate requests (background colour only). */
@@ -93,9 +107,10 @@ function toSheetCell(g: GridCell): SheetCell {
  */
 export function sheetsClientTransport(client: SheetsClient, ref: CrmSheetRef): CrmSheetsTransport {
   let known: SheetInfo | undefined;
+  const gone = () => new AgentError('NOT_FOUND', 'The CRM worksheet no longer exists in this spreadsheet. Choose the worksheet again.', false, { status: 404, kind: 'not_found' });
   const resolve = async (): Promise<SheetInfo> => {
     const sheet = (await client.getSpreadsheet(ref.spreadsheetId)).sheets.find((s) => s.sheetId === ref.sheetId);
-    if (!sheet) throw new AgentError('NOT_FOUND', 'The CRM worksheet no longer exists in this spreadsheet. Choose the worksheet again.', false, { status: 404, kind: 'not_found' });
+    if (!sheet) throw gone();
     known = sheet;
     return sheet;
   };
@@ -104,8 +119,55 @@ export function sheetsClientTransport(client: SheetsClient, ref: CrmSheetRef): C
       ref.spreadsheetId,
       cells.map((c) => ({ range: `${quoteSheet(title)}!${columnLetter(c.col)}${c.row}`, values: [[c.value]] })),
     );
+  /**
+   * One getGridRanges call for the spans, addressed by `title`. Spans past a
+   * known grid size are not requested (they read empty). Returns undefined
+   * when Google answered for another worksheet than the bound sheetId.
+   */
+  const readSets = async (title: string, spans: readonly RowSpan[], lastCol: number, grid: { rowCount: number; columnCount: number } | undefined): Promise<SheetCell[][][] | undefined> => {
+    const maxRow = grid && grid.rowCount > 0 ? grid.rowCount : Infinity;
+    const maxCol = grid && grid.columnCount > 0 ? Math.min(lastCol, grid.columnCount) : lastCol;
+    const asked = spans.map((s) => ({ s, to: Math.min(s.to, maxRow) })).filter((x) => x.s.from <= x.to && maxCol >= 1);
+    let res: GridRangesResult | undefined;
+    if (asked.length) {
+      res = await client.getGridRanges(ref.spreadsheetId, asked.map((x) => `${quoteSheet(title)}!A${x.s.from}:${columnLetter(maxCol)}${x.to}`));
+      if (res.sheetId !== ref.sheetId) return undefined;
+      known = { sheetId: ref.sheetId, title: res.title ?? title, index: known?.index ?? 0, rowCount: res.rowCount, columnCount: res.columnCount };
+    }
+    return spans.map((s) => {
+      const i = asked.findIndex((x) => x.s === s);
+      const got = i >= 0 ? res?.ranges[i] : undefined;
+      const offset = got?.startRow !== undefined ? got.startRow - (s.from - 1) : 0;
+      return Array.from({ length: Math.max(0, s.to - s.from + 1) }, (_, r) => padCells(got?.rows[r - offset]?.map(toSheetCell), lastCol));
+    });
+  };
   return {
     sheetId: ref.sheetId,
+    /**
+     * Row-level reads (#76/#5): one request for every span, addressed by the
+     * last known title (the configured one at first, so no metadata call is
+     * needed). The reply names the worksheet it read: anything but the bound
+     * sheetId (a deleted tab replaced by one with the same title), or a
+     * refused range (renamed tab, rows or columns deleted since the
+     * preview), is followed by one metadata lookup by sheetId and one retry
+     * clamped to the grid; a missing sheetId is refused as not found.
+     */
+    async readRowSets(spans, lastCol) {
+      if (!spans.length) return [];
+      const stale = known && spans.some((s) => s.to > known!.rowCount);
+      if (!stale) {
+        try {
+          const first = await readSets(known?.title ?? ref.sheetTitle, spans, lastCol, known);
+          if (first) return first;
+        } catch (e) {
+          if (!(e instanceof AgentError) || e.details?.status !== 400) throw e;
+        }
+      }
+      const sheet = await resolve();
+      const again = await readSets(sheet.title, spans, lastCol, sheet);
+      if (!again) throw gone();
+      return again;
+    },
     async readRows(fromRow, toRow, lastCol) {
       const n = toRow - fromRow + 1;
       const sheet = await resolve();

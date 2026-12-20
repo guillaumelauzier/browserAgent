@@ -76,6 +76,7 @@ An **independent oracle** is evidence produced outside the code under test: a fa
 | SEC-005 | security | Audit log carries no private URL or message text | `tests/integration/research-loop-security.test.ts` — “audit entries carry no private conversation URL and no message text” | Audit entries searched for the fixture URL and prompt text | Private data in logs | integration | executed (e4aa2bf, npm test) |
 | SEC-006 | security | Vision consent required before screenshot transfer | `tests/integration/vision.test.ts` — “is not offered without screenshot consent or a vision-capable model” | Tool list lacks the look tool without consent | Screenshot sent without consent | integration | executed (e4aa2bf, npm test) |
 | SEC-007 | security | Adversarial multilingual prompt injection inside research replies | — (gap; #43) | Parsed assignments and receipts unchanged by injected text | Injected instruction changes destination or dispatch | unit | proposed |
+| SEC-008 | security | A DOM query cannot click, type, submit or navigate; page injection text is only counted; sensitive values are redacted | `tests/integration/dom-query.test.ts` — “no click, type, submit or navigation can be dispatched”, “injection text on the page is data” | `dispatchRefusal` refuses each write action; no content `perform` request recorded | A write action reached the page from a read-only query | integration | executed (c1f1af2, npm test) |
 | REC-001 | recovery | Crash after send: reconciled from history, never retyped | `tests/integration/research-loop-dispatch.test.ts` — “crash after a marked prompt was sent, before it was acknowledged: reconciled from history, never typed again” | Fake conversation has exactly one copy of the prompt | Duplicate send after restart | integration | executed (e4aa2bf, npm test) |
 | REC-002 | recovery | Crash with no trace: uncertain until a person decides | `tests/integration/research-loop-dispatch.test.ts` — “crash with no trace of the message: uncertain; only a person can release it, and that is logged” | Turn state uncertain; submit count unchanged | Blind resend | integration | executed (e4aa2bf, npm test) |
 | REC-003 | recovery | Workflow run survives restart; interrupted side effect needs a person | `tests/integration/workflow-runs.test.ts` — “survives a restart: completed steps stay settled, the interrupted side effect needs a person” | Checkpoint store contents after simulated restart | Side effect repeated | integration | executed (e4aa2bf, npm test) |
@@ -99,6 +100,7 @@ An **independent oracle** is evidence produced outside the code under test: a fa
 | PRF-012 | performance | Multi-project simulation: 1/4/8/16 projects, 9–144 tabs, 10+10 pools, max active 3 vs unlimited, shared cap 4/8/16, dispatch and wake modes (seeded, modelled) | `tests/perf/research-multiproject.perf.test.ts` — “C1. projects 1/4/8/16 at the owner defaults” | Simulator log: each prompt once, caps and active limit held, no overlapping dispatch, wave gates per mode | Cap exceeded, starvation, or a next-wave prompt before its gate | perf | executed (e177f0e, npm run bench:research) |
 | PRF-013 | performance | Engine-level multi-project run at 1/4/8/16 projects × (1+4+4): tick time, writes, events, Drive/Sheets reads, model calls | `tests/perf/research-multiproject.perf.test.ts` — “D. engine:” | Fake pages: submits equal 3 Next + 2 receipts + 16 prompts per project; fetch stub never called | Extra sends or a model/network call on the dispatch path | perf | executed (e177f0e, npm run bench:research) |
 | PRF-014 | performance | Dispatch and monitoring load no model client (runtime import graph) | `tests/unit/research-dispatch-no-model.test.ts` — “no research-loop, scheduler, lease, adapter or chat-page module can reach a model provider” | No reachable module under src/agent/providers, src/agent/llm.ts, src/agent/orchestrator or the API adapter | A local model call on prompt distribution or monitoring | unit | executed (e177f0e, npm test) |
+| PRF-015 | performance | Deterministic DOM queries (count, exact count, existence, states, nth, values, selected option, dropdown options, text; ~500-element page; 200-option dropdown): 0 model calls, 0 retries, 0 prompt tokens, one read, p95 < 1 s | `tests/perf/dom-query.perf.test.ts` — every kind | Scripted model throws if called; BrowserController action log holds exactly one read; `task.domQuery.outcome` equals the expected outcome | A model call, a retry or an extra browser action on a page question | perf | executed (c1f1af2, npm run bench:domquery) |
 | PRV-006 | providers | Authorized live provider smoke (ChatGPT, Perplexity, Gemini) | — (gap; #5, #42, #55) | Owner-reviewed observed vs expected outcome per capability | Selector drift or provider restriction | live | proposed |
 | DRV-006 | drive | Real OAuth scopes and Drive content verification | — (gap; #5, #37) | Drive API read-back by the owner | Scope or content mismatch on the real API | live | proposed |
 
@@ -108,7 +110,7 @@ An **independent oracle** is evidence produced outside the code under test: a fa
 
 **Every number below is synthetic, from a Linux container, fake fetch and modelled latency.**
 - In-memory fakes answer every request. Nothing reaches Google, and all ids are synthetic.
-- "Modelled" times are the request mix multiplied by a fixed table: Drive metadata 80 ms, list 150, export 250; Sheets metadata 100, values 150 + 0.1 ms/row, grid 200 + 0.4 ms/row, write 250, format 250.
+- "Modelled" times are the request mix multiplied by a fixed table: Drive metadata 80 ms, list 150, export 250, changes 150; Sheets metadata 100, values 150 + 0.1 ms/row, grid 200 + 0.4 ms/row, write 250, format 250.
 - "Wall" (d) is measured with real sleeps scaled 1/20.
 - Storage times (e) come from fake-indexeddb and an in-memory `chrome.storage` in Node. They are relative only.
 
@@ -146,6 +148,21 @@ Token fetches (`getToken`) equal the request count in every scenario above. On t
 
 **After #213** (register gate filter, merged): scenario (b) with library folders is 61 requests (Sheets values 1, Drive meta 60, 501 value rows), the same as with no library folders. Its ceiling in `tests/perf/budgets/google-integrations.json` is lowered from 161 to 61. Synthetic, Linux container, fake fetch; not live.
 
+**Google perf PR-2 (request scheduler, shared rate-limit cooldown, per-run folder memo, discovery page size).** Synthetic, Linux container, fake fetch; not live. Before is `main` @ `e665826` (same bench; the new rows did not exist there, so their before is the same scenario without the change, measured in the same run):
+
+| Scenario | Requests before → after | By kind after | Why |
+|---|---|---|---|
+| (a) verify 20, reported file id, one verification run (new, `.runMemo`) | 100 → 62 | Drive meta 42, export 20 | parent folders read once per run; each verified file still read twice (meta) and once (content) |
+| (a) verify 20, reported file id, concurrent | 62 → **64** (ceiling raised) | meta 44, export 20 | at most 6 Drive requests in flight (owner decision), so fewer identical folder reads overlap; with a limit of 1,000 the same code measures 62 |
+| (a) verify 20, concurrent, one verification run (new) | 62 → 62 | meta 42, export 20 | the run memo is single-flight per id, so the cap costs nothing |
+| (b) register gate, 500 rows, one verification run (new) | 61 → 23 | Sheets values 1, Drive meta 22 | 20 receipt files read fresh, 2 folders once |
+| (d) all 48 delivered, one `Promise.all` | 144 → 144 | unchanged | most requests in flight at once: 48 → **6** (`maxInFlight`, gated); modelled wall ≈ 0.77 s → ≈ 4.4 s, the price of the cap |
+| (f) baseline listing of a folder holding 900 files (new) | 9 → 1 | Drive list 1 | research listings ask for 1,000 files per page (`DRIVE_DISCOVERY_PAGE_SIZE`); the `.pageSize100` row keeps the old page size for comparison |
+
+Every other scenario is unchanged. The plain `a.verify.20.reportedId` and `b.registerGate.500rows` rows still show the port without a run (today's wiring); the per-run memo takes effect once the verification hub (#228) creates one `VerificationRun` per pass. The memo keeps folders only, so the verified file is never served from it. `maxInFlight` is a gated count; no time is gated.
+
+**Drive changes feed as a hint (scenario d2, new).** The same 3 projects × 16 researchers, with `planChangeCheck` (`src/research/verification/changeHints.ts`) choosing what to verify and a full listing every 5th check (owner decision). An idle hint check is 3 requests (one `changes.list` page per project) instead of 48 listings. The first check is 51 (3 start tokens + 48 listings); a hint check with one delivery is 6; the 6th check (full) with one delivery is 53. An idle 5-check cycle is 63 requests instead of 240. Projects are checked in sequence in this scenario, so the in-flight GET sharing does not lower the count. Budgets added for every (d2) row. Synthetic, Linux container, fake fetch; not live. Details: [research verification, Drive changes feed](RESEARCH-VERIFICATION.md#drive-changes-feed-hint).
+
 | Storage scenario (e), Node, relative only | p50 | p95 | Notes |
 |---|---|---|---|
 | Audit `recent(100)` of 10,000 entries | ≈ 1.3 ms | ≈ 3–6 ms | reverse cursor |
@@ -159,7 +176,7 @@ Storage p95 values vary between runs on a shared container. Compare them only be
 
 ### Budgets and the CI gate
 
-[`tests/perf/budgets/google-integrations.json`](../tests/perf/budgets/google-integrations.json) holds an inclusive ceiling for each Google scenario. The ceilings cover total `requests`, requests per kind (`byKind.*`), rows read (`gridRowsRead`, `valueRowsRead`) and token-storage reads (`tokenReads`). They equal the latest measured counts above, so the gate passes on `main` and fails on any regression.
+[`tests/perf/budgets/google-integrations.json`](../tests/perf/budgets/google-integrations.json) holds an inclusive ceiling for each Google scenario. The ceilings cover total `requests`, requests per kind (`byKind.*`), rows read (`gridRowsRead`, `valueRowsRead`), token-storage reads (`tokenReads`) and the most Drive requests in flight at once (`maxInFlight`, Google perf PR-2). They equal the latest measured counts above, so the gate passes on `main` and fails on any regression.
 
 The owner decided that CI blocks on request counts and rows read only. The `checks` job in `.github/workflows/ci.yml` runs `npm run bench:google`. That step fails only when:
 - a count goes over its ceiling;
