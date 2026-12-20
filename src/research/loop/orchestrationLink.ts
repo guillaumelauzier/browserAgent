@@ -38,7 +38,7 @@ export interface LoopOrchestrationDeps {
   /** Read-only Sheets access for the master register gate. */
   sheets: SheetsReadPort;
   /** Without it, "Next" is never held for a rollover (tests, or no rollover support). */
-  rollover?: Pick<RolloverManager, 'isFrozen' | 'get' | 'begin' | 'captureConversation' | 'prepareHandoff' | 'handoffText' | 'recordSubmit' | 'reconcileSubmit' | 'verify' | 'activate' | 'rollback'>;
+  rollover?: Pick<RolloverManager, 'isFrozen' | 'get' | 'begin' | 'captureConversation' | 'prepareHandoff' | 'handoffText' | 'recordSubmit' | 'reconcileSubmit' | 'reconcileVerbatim' | 'verify' | 'acceptVerbatim' | 'activate' | 'rollback'>;
   /**
    * Master prompt versions (#30); the built-in template is used when absent or
    * unset. `pinned` reads a generation's pinned version (digest-checked).

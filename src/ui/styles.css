@@ -177,6 +177,7 @@ button { font: inherit; }
 .tl-summary { font-weight: 500; word-break: break-word; }
 .tl-meta { display: flex; gap: 8px; color: var(--text-3); font-size: 11px; margin-top: 2px; align-items: center; }
 .tl-error { color: var(--danger); font-size: 12px; margin-top: 3px; }
+.prompt-text { white-space: pre-wrap; word-break: break-word; max-height: 240px; overflow: auto; font-size: 12px; background: var(--surface-2, rgba(127,127,127,0.08)); padding: 6px; border-radius: 4px; }
 .tl-evidence { color: var(--text-2); font-size: 12px; margin-top: 3px; }
 
 /* Approval */

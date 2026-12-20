@@ -254,7 +254,11 @@ export class ChatPage {
     this.pageLabels(p, out);
     // A user message after the last reply means the latest response is not there yet: nothing older is reported.
     const latest = lastAssistant && !users.some((u) => lastAssistant.compareDocumentPosition(u) & Node.DOCUMENT_POSITION_FOLLOWING) ? lastAssistant : undefined;
-    if (latest) this.latestSignals(p, latest, assistants, lastText, out);
+    if (latest) {
+      this.latestSignals(p, latest, assistants, lastText, out);
+      const blocks = codeBlocksOf(latest);
+      if (blocks.length) out.codeBlocks = blocks;
+    }
     return out;
   }
 
@@ -475,6 +479,37 @@ export class ChatPage {
       await sleep(100);
     }
   }
+}
+
+const LABEL_BLOCKS = 'h1,h2,h3,h4,h5,h6,p,li,dt,dd,blockquote';
+const precedes = (a: Node, b: Node) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
+
+/**
+ * Exact mode: the code blocks of the latest reply, outermost `<pre>` only, in
+ * page order. `text` is the `<code>` element's textContent (what Copy copies:
+ * no language header, no button labels, newlines kept). `before` is the text
+ * of the paragraphs, headings and list items between the previous block and
+ * this one, one per line, so the researcher label the coordinator wrote next
+ * to each block can be read. Bounded (CHAT_SIGNAL_BOUNDS).
+ */
+export function codeBlocksOf(root: Element): NonNullable<ChatInspection['codeBlocks']> {
+  const pres = Array.from(root.querySelectorAll('pre')).filter((pre) => !pre.parentElement?.closest('pre'));
+  const labels = Array.from(root.querySelectorAll(LABEL_BLOCKS)).filter((el) => !el.closest('pre') && !el.querySelector('pre') && !el.querySelector(LABEL_BLOCKS));
+  const out: NonNullable<ChatInspection['codeBlocks']> = [];
+  let prev: Element | undefined;
+  for (const pre of pres.slice(0, BOUNDS.codeBlocks)) {
+    const code = pre.querySelector('code') ?? pre;
+    const lang = /(?:^|\s)(?:language|lang)-([\w+#.-]{1,40})/.exec(code.getAttribute('class') ?? '')?.[1];
+    const before = labels
+      .filter((el) => precedes(el, pre) && (!prev || precedes(prev, el)))
+      .map((el) => collapse(el.textContent))
+      .filter(Boolean)
+      .join('\n')
+      .slice(-BOUNDS.codeBlockBeforeChars);
+    out.push({ text: (code.textContent ?? '').slice(0, BOUNDS.codeBlockChars), ...(lang && { lang }), ...(before && { before }) });
+    prev = pre;
+  }
+  return out;
 }
 
 /** Affirmative answer labels `confirm` may press: the whole label, short (EN/FR/DE/ES). Mirrors AFFIRMATIVE_OPTION_RE in research/loop/confirmationPolicy.ts. */

@@ -14,6 +14,7 @@ import { CoordinatorRolloverCard } from './CoordinatorRolloverCard';
 import { DeliveryHoldNotice } from './DeliveryHoldNotice';
 import { PoolLinkCard } from './PoolLinkCard';
 import { SessionTabsPanel } from './SessionTabsPanel';
+import { ExactWaveCard } from './ExactWaveCard';
 
 const E2E = import.meta.env.MODE === 'e2e';
 
@@ -122,6 +123,8 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
         <dl className="facts">
           <dt>Project</dt>
           <dd data-testid="loop-project">{p.config.projectName}</dd>
+          <dt>Protocol</dt>
+          <dd data-testid="loop-protocol">{p.config.protocol === 'exact' ? `Exact (coordinator prompts verbatim, ${p.config.dispatchMode ?? 'sequential'})` : 'Structured (extension protocol)'}</dd>
           <dt>Coordinator</dt>
           <dd data-testid="loop-coordinator">
             ChatGPT — {p.sessionChecks.coordinator?.ok ? 'Connected' : p.sessionChecks.coordinator ? 'Not reachable' : 'Not checked'}
@@ -277,6 +280,7 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
         </div>
       </Card>
 
+      {p.config.protocol === 'exact' && <ExactWaveCard view={view} busy={busy} act={act} />}
       <PoolLinkCard project={p} {...(round && { round })} current={current} assignments={assignments} busy={busy} act={act} />
       {(p.orchestration || p.initializedAt) && <CoordinatorRolloverCard loopId={p.id} refreshKey={p.updatedAt} onChanged={load} />}
 
@@ -372,7 +376,7 @@ function TurnLine({ turn }: { turn: ChatTurn }) {
     failed: 'Failed',
     blocked: 'Needs you',
   };
-  const kind: Record<ChatTurn['kind'], string> = { init: 'Setup message', next: '"Next"', correction: 'Correction request', research: 'Research prompt', publication_followup: 'Publication request', check: 'Check', receipts: 'Verified receipts' };
+  const kind: Record<ChatTurn['kind'], string> = { init: 'Setup message', next: '"Next"', correction: 'Correction request', research: 'Research prompt', publication_followup: 'Publication request', check: 'Check', receipts: 'Verified receipts', adopt: 'Latest reply read (nothing typed)' };
   return (
     <div>
       <span className="strong">{kind[turn.kind]}</span>: {label[turn.state]}

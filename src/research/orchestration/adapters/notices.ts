@@ -240,6 +240,10 @@ export const CHAT_SIGNAL_BOUNDS = {
   links: 100,
   hrefChars: 2_048,
   linkTextChars: 300,
+  /** Exact mode: code blocks read from the latest reply, their characters each, and the label text kept before each. */
+  codeBlocks: 60,
+  codeBlockChars: 200_000,
+  codeBlockBeforeChars: 2_000,
 } as const;
 
 /**

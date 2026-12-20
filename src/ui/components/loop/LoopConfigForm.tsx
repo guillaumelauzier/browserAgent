@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import type { LoopConfigInput, LoopProject } from '../../../research/loop/types';
+import { MAX_EXACT_MASTER_PROMPT, type ExactDispatchMode, type LoopConfigInput, type LoopProject, type LoopProtocolMode } from '../../../research/loop/types';
 import { request } from '../../api/client';
 import { Button, Card, Field, Input, Select, TextArea, Toggle } from '../primitives';
 import { errText } from '../research/labels';
@@ -30,6 +30,10 @@ export function LoopConfigForm({ project, onDone, onCancel }: { project?: LoopPr
       .catch(() => undefined);
   }, []);
   const [auto, setAuto] = useState(project?.autoContinue ?? true);
+  // Exact mode is the default for new projects; a saved loop keeps its protocol (absent: structured).
+  const [protocol, setProtocol] = useState<LoopProtocolMode>(project ? (c?.protocol ?? 'structured') : 'exact');
+  const [dispatchMode, setDispatchMode] = useState<ExactDispatchMode>(c?.dispatchMode ?? 'sequential');
+  const [masterPrompt, setMasterPrompt] = useState(c?.exactMasterPrompt ?? '');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -46,6 +50,8 @@ export function LoopConfigForm({ project, onDone, onCancel }: { project?: LoopPr
       verification: { mode, minChars: Number(minChars) || 200, publicationTimeoutMs: (Number(pubWait) || 30) * 60_000 },
       researchTimeoutMinutes: Number(researchWait) || 90,
       autoContinue: auto,
+      protocol,
+      ...(protocol === 'exact' && { dispatchMode, exactMasterPrompt: masterPrompt.trim() ? masterPrompt : null }),
       ...(autoOpen !== undefined && { autoOpenOnSave: autoOpen }),
     };
     try {
@@ -67,6 +73,33 @@ export function LoopConfigForm({ project, onDone, onCancel }: { project?: LoopPr
           <TextArea rows={2} value={description} onChange={(e) => setDescription(e.target.value)} aria-label="Description" />
         </Field>
         <h3 className="section-title">ChatGPT coordinator</h3>
+        <Field
+          label="Coordinator protocol"
+          hint={
+            protocol === 'exact'
+              ? 'Exact: ChatGPT writes the research prompts. Each prompt is typed into its researcher conversation exactly as written, and the coordinator only ever receives "Next".'
+              : "Structured: the extension's own protocol (setup message, briefing, wrapped prompts and receipts)."
+          }
+        >
+          <Select value={protocol} onChange={(e) => setProtocol(e.target.value as LoopProtocolMode)} aria-label="Coordinator protocol">
+            <option value="exact">Exact (coordinator prompts verbatim)</option>
+            <option value="structured">Structured (extension protocol)</option>
+          </Select>
+        </Field>
+        {protocol === 'exact' && (
+          <>
+            <Field label="Dispatch mode" hint={DISPATCH_HINT[dispatchMode]}>
+              <Select value={dispatchMode} onChange={(e) => setDispatchMode(e.target.value as ExactDispatchMode)} aria-label="Dispatch mode">
+                <option value="sequential">Strict sequential (default)</option>
+                <option value="prefetch">Prompt prefetch</option>
+                <option value="rolling">Rolling per researcher</option>
+              </Select>
+            </Field>
+            <Field label="Master prompt for a coordinator rollover (optional)" hint="Stored only on this computer. When you approve a coordinator rollover, this text is pasted into the new ChatGPT conversation exactly as written, and nothing else. Without it, a rollover pauses and asks you for it.">
+              <TextArea rows={4} maxLength={MAX_EXACT_MASTER_PROMPT} value={masterPrompt} onChange={(e) => setMasterPrompt(e.target.value)} aria-label="Exact master prompt" />
+            </Field>
+          </>
+        )}
         <Field label="Coordinator conversation URL" hint="An existing conversation (https://chatgpt.com/c/… or a project conversation). A new chat is never created.">
           <Input value={coordinatorUrl} onChange={(e) => setCoordinatorUrl(e.target.value)} aria-label="Coordinator URL" placeholder="https://chatgpt.com/c/…" />
         </Field>
@@ -132,3 +165,10 @@ export function LoopConfigForm({ project, onDone, onCancel }: { project?: LoopPr
     </Card>
   );
 }
+
+/** What each exact-mode dispatch mode does (shown under the selector). */
+const DISPATCH_HINT: Record<ExactDispatchMode, string> = {
+  sequential: 'Prompts are typed one after another, in order; "Next" is sent only after every document of the wave is verified in Drive (and the register checked).',
+  prefetch: 'Opt-in. As strict sequential, but "Next" is sent to the coordinator early, once every prompt of the wave is typed and confirmed (still exactly "Next", once per wave). The next prompts are held locally: nothing from them is dispatched until the current wave is verified in Drive (and the register checked), and "Next" is not typed again.',
+  rolling: 'Each researcher conversation moves on its own: one that cannot take its prompt yet (paused, busy) does not hold the others, and a researcher gets its next prompt once its own previous document is verified. Still one Send at a time, and "Next" only after the whole wave is verified.',
+};
