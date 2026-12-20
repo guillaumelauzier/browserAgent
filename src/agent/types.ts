@@ -533,6 +533,11 @@ export type IntegrationOp = 'meta' | 'list' | 'export' | 'values' | 'grid' | 'wr
  * How the call ended, as a class. `rate_limited` covers 429 and Drive's 403
  * `rateLimitExceeded`: a quota wait is never counted as `denied` or `not_found`.
  */
+/**
+ * Scheduling lane (priority class) of an integration call (#174 Google perf
+ * PR-2): verification requests start before default ones, CRM requests last.
+ */
+export type IntegrationLane = 'default' | 'verification' | 'crm';
 export type IntegrationStatusClass = 'ok' | 'auth' | 'denied' | 'not_found' | 'rate_limited' | 'client_error' | 'server_error' | 'network' | 'timeout' | 'redirect' | 'error';
 
 /**
@@ -545,8 +550,8 @@ export interface IntegrationCallRecord {
   at: number;
   api: IntegrationApi;
   op: IntegrationOp;
-  /** Scheduling lane; always 'default' until request lanes exist. */
-  lane: 'default';
+  /** Scheduling lane (priority class) the call ran in; 'default' unless the client was given one. */
+  lane: IntegrationLane;
   status: IntegrationStatusClass;
   /** Wall time of the whole call, retries and waits included. */
   ms: number;

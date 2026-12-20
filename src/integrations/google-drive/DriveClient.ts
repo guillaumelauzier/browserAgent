@@ -6,7 +6,8 @@ import { classifyGoogleError } from '../google-sheets/oauthVerification';
 import type { FetchFn, TokenSource } from '../google-sheets/SheetsClient';
 import { InFlightReads } from '../google-sheets/inFlightReads';
 import { integrationStatusClass, recordIntegrationCall, startIntegrationCall, statusFromError, type IntegrationCallSink, type IntegrationCallTracker } from '../integrationCallMetrics';
-import type { IntegrationOp } from '../../agent/types';
+import type { IntegrationCallRecord, IntegrationLane, IntegrationOp } from '../../agent/types';
+import { GOOGLE_RATE_LIMIT_REASONS, GoogleRequestScheduler, abortedRequestError, attemptController, googleErrorReasons, googleFetch, googleRequestScheduler, isRateLimited403, parseRetryAfter, rateLimitCooldownMs } from '../googleRequestScheduler';
 import { changesFeedUrl, parseChangesPage, type DriveChangesPage } from './changesFeed';
 
 const log = createLogger('drive');
@@ -74,6 +75,13 @@ export interface DriveListLimits {
   maxFiles: number;
 }
 export const DRIVE_LIST_LIMITS: Readonly<DriveListLimits> = { pageSize: 100, maxPages: 10, maxFiles: 1_000 };
+/**
+ * Page size for research discovery listings (#174 Google perf PR-2): Drive
+ * accepts up to 1,000 for `files.list`, so a folder of up to 1,000 files is
+ * one read instead of ten. The bounds (`maxPages`, `maxFiles`) are unchanged
+ * and a cut-off listing still fails closed.
+ */
+export const DRIVE_DISCOVERY_PAGE_SIZE = 1_000;
 
 const RETRY_READ = new Set([429, 500, 502, 503, 504]);
 
@@ -81,32 +89,31 @@ const RETRY_READ = new Set([429, 500, 502, 503, 504]);
  * Google answers a Drive rate limit either with 429 or with 403 and the reason
  * `rateLimitExceeded` / `userRateLimitExceeded` (items 21, 33). Such a 403 is a
  * rate limit, not a refusal: reads are retried like a 429, and the final error
- * carries `details.kind: 'rate_limit'`.
+ * carries `details.kind: 'rate_limit'`. (Shared with Sheets: googleRequestScheduler.ts.)
  */
-export const DRIVE_RATE_LIMIT_REASONS: ReadonlySet<string> = new Set(['rateLimitExceeded', 'userRateLimitExceeded', 'RATE_LIMIT_EXCEEDED']);
+export const DRIVE_RATE_LIMIT_REASONS: ReadonlySet<string> = GOOGLE_RATE_LIMIT_REASONS;
 
 /** Google's machine reasons from an error body (`error.errors[].reason`, `error.status`), never its free text. */
-export function driveErrorReasons(body: unknown): string[] {
-  const err = body && typeof body === 'object' ? (body as { error?: unknown }).error : undefined;
-  if (!err || typeof err !== 'object') return typeof err === 'string' ? [err] : [];
-  const e = err as { status?: unknown; errors?: unknown; details?: unknown };
-  const out: string[] = [];
-  for (const list of [e.errors, e.details]) {
-    if (Array.isArray(list)) for (const x of list) if (x && typeof x === 'object' && typeof (x as { reason?: unknown }).reason === 'string') out.push((x as { reason: string }).reason);
-  }
-  if (typeof e.status === 'string') out.push(e.status);
-  return out;
+export const driveErrorReasons = googleErrorReasons;
+
+/** Options of a DriveClient. */
+export interface DriveClientOptions {
+  timeoutMs?: number;
+  retries?: number;
+  sleep?: (ms: number) => Promise<void>;
+  scopes?: string[];
+  metrics?: IntegrationCallSink;
+  /** Lane slots and cooldowns (#174 Google perf PR-2). Default: the worker's scheduler with the real fetch, a private one otherwise. */
+  scheduler?: GoogleRequestScheduler;
+  /** Priority class of this client's requests (see `withLane`). */
+  lane?: IntegrationLane;
+  /** Cancels this client's waiting and in-flight requests (see `withLane`). */
+  signal?: AbortSignal;
+  /** Jitter source for rate-limit backoff (tests). */
+  random?: () => number;
 }
 
-/** A 403 whose body names a rate limit (read from a clone, so the body stays readable). */
-async function isRateLimited403(res: Response): Promise<boolean> {
-  if (res.status !== 403) return false;
-  try {
-    return driveErrorReasons(await res.clone().json()).some((r) => DRIVE_RATE_LIMIT_REASONS.has(r));
-  } catch {
-    return false;
-  }
-}
+type DriveSendResult = { res?: Response; error?: string; timedOut?: boolean; redirected?: boolean };
 
 /**
  * Google Drive v3 with the drive.file scope: the extension sees only files
@@ -115,15 +122,37 @@ async function isRateLimited403(res: Response): Promise<boolean> {
  * check for it with `findByAppProperty` instead.
  */
 export class DriveClient {
-  /** Identical metadata and listing reads in flight share one request (never content, never writes). */
-  private readonly inFlight = new InFlightReads();
+  /** Identical metadata and listing reads in flight share one request (never content, never writes). Shared with `withLane` views. */
+  private inFlight = new InFlightReads();
+  /** Slots, priority and rate-limit cooldown of the Drive lane (#174 Google perf PR-2). */
+  readonly scheduler: GoogleRequestScheduler;
 
   constructor(
     private readonly auth: TokenSource,
-    private readonly fetchFn: FetchFn = (i, init) => fetch(i, init),
+    private readonly fetchFn: FetchFn = googleFetch,
     private readonly endpoints = DRIVE_ENDPOINTS,
-    private readonly opts: { timeoutMs?: number; retries?: number; sleep?: (ms: number) => Promise<void>; scopes?: string[]; metrics?: IntegrationCallSink } = {},
-  ) {}
+    private readonly opts: DriveClientOptions = {},
+  ) {
+    // The real fetch shares the worker's scheduler (6 Drive requests in flight across every client); an injected fetch gets its own.
+    this.scheduler = opts.scheduler ?? (fetchFn === googleFetch ? googleRequestScheduler : new GoogleRequestScheduler(opts.sleep ? { sleep: opts.sleep } : {}));
+  }
+
+  /**
+   * The same client (token, scheduler, in-flight reads) whose requests run in
+   * `lane`: verification starts before default work, CRM work last. `signal`
+   * cancels this view's waiting and in-flight requests (a cancelled read fails; it never passes).
+   */
+  withLane(lane: IntegrationLane, signal?: AbortSignal): DriveClient {
+    const view = new DriveClient(this.auth, this.fetchFn, this.endpoints, { ...this.opts, scheduler: this.scheduler, lane, ...(signal ? { signal } : {}) });
+    view.inFlight = this.inFlight;
+    return view;
+  }
+
+  private get sink(): IntegrationCallSink {
+    const base = this.opts.metrics ?? recordIntegrationCall;
+    const lane = this.opts.lane ?? 'default';
+    return lane === 'default' ? base : (r: IntegrationCallRecord) => base({ ...r, lane });
+  }
 
   private get scopes(): string[] {
     return this.opts.scopes ?? [SCOPES.driveFile];
@@ -133,8 +162,8 @@ export class DriveClient {
    * One logical request, retries included, reported as one IntegrationCallRecord
    * (numbers and enums only). `firstToken`: the token for the first attempt, when the caller already has it.
    */
-  private async send(url: string, init: { method?: string; headers?: Record<string, string>; body?: string }, read: boolean, op: IntegrationOp, firstToken?: string): Promise<{ res?: Response; error?: string; timedOut?: boolean; redirected?: boolean }> {
-    const call = startIntegrationCall('drive', op, this.opts.metrics ?? recordIntegrationCall);
+  private async send(url: string, init: { method?: string; headers?: Record<string, string>; body?: string }, read: boolean, op: IntegrationOp, firstToken?: string): Promise<DriveSendResult> {
+    const call = startIntegrationCall('drive', op, this.sink);
     try {
       const out = await this.attempts(url, init, read, call, firstToken);
       if (out.res) call.end(integrationStatusClass(out.res.status, await isRateLimited403(out.res)));
@@ -146,45 +175,80 @@ export class DriveClient {
     }
   }
 
-  private async attempts(url: string, init: { method?: string; headers?: Record<string, string>; body?: string }, read: boolean, call: IntegrationCallTracker, firstToken?: string): Promise<{ res?: Response; error?: string; timedOut?: boolean; redirected?: boolean }> {
+  private async attempts(url: string, init: { method?: string; headers?: Record<string, string>; body?: string }, read: boolean, call: IntegrationCallTracker, firstToken?: string): Promise<DriveSendResult> {
     const retries = read ? (this.opts.retries ?? 2) : 0;
     const sleep = this.opts.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
+    const signal = this.opts.signal;
     let authRetried = false;
+    let rateLimits = 0;
+    let waitedUntil: number | undefined;
     for (let attempt = 0; ; attempt++) {
       if (attempt > 0) call.retry();
-      const token = attempt === 0 && firstToken !== undefined ? firstToken : await this.auth.getToken(this.scopes, false);
-      const ctrl = new AbortController();
-      const timer = setTimeout(() => ctrl.abort(), this.opts.timeoutMs ?? 30_000);
-      let res: Response;
+      // One slot of the Drive lane per attempt; it waits out a cooldown another request set (#174 Google perf PR-2).
+      const slot = await this.scheduler.acquire('drive', { priority: this.opts.lane ?? 'default', ...(signal && { signal }), ...(waitedUntil !== undefined && { waitedUntil }) });
+      call.waited(slot.cooldownWaitedMs);
+      let step: { out: DriveSendResult } | { waitMs?: number };
       try {
-        res = await this.fetchFn(url, { method: init.method ?? 'GET', headers: { authorization: `Bearer ${token}`, ...init.headers }, ...(init.body !== undefined && { body: init.body }), signal: ctrl.signal, redirect: 'manual' });
-      } catch (e) {
-        if (attempt < retries) {
-          await call.wait(sleep, 500 * 2 ** attempt);
-          continue;
-        }
-        return { error: ctrl.signal.aborted ? 'Google Drive did not respond in time.' : `Cannot reach Google Drive: ${e instanceof Error ? e.message : String(e)}`, timedOut: ctrl.signal.aborted };
+        step = await this.attempt(url, init, read, call, attempt < retries, attempt, attempt === 0 ? firstToken : undefined, () => {
+          if (authRetried) return false;
+          authRetried = true;
+          return true;
+        }, (retryAfterMs) => {
+          const ms = rateLimitCooldownMs(retryAfterMs, rateLimits++, this.opts.random);
+          // The whole Drive lane pauses (Retry-After, else full jitter), for writes and the last attempt too.
+          waitedUntil = this.scheduler.cooldown('drive', ms);
+          return ms;
+        });
       } finally {
-        clearTimeout(timer);
+        // The slot is never held while waiting between attempts.
+        slot.release();
       }
-      // The token is for Google's API host only: a redirect is never followed with it (#26).
-      if (isRedirect(res)) return { error: 'Google Drive answered with a redirect; it was not followed and the sign-in was not sent elsewhere.', redirected: true };
-      // A 401 is answered before anything is created, so asking again is safe for writes too.
-      if (res.status === 401 && !authRetried) {
-        authRetried = true;
-        await this.auth.invalidate(token);
-        continue;
-      }
-      const limited = res.status === 429 || (await isRateLimited403(res));
-      if (limited) call.rateLimited();
-      // Writes are never retried (a lost reply may hide a created file); a 403 rate limit is retried for reads only.
-      if (read && attempt < retries && (RETRY_READ.has(res.status) || limited)) {
-        const ra = Number(res.headers.get('retry-after'));
-        await call.wait(sleep, Number.isFinite(ra) && ra > 0 ? Math.min(ra * 1000, 30_000) : 500 * 2 ** attempt);
-        continue;
-      }
-      return { res };
+      if ('out' in step) return step.out;
+      if (step.waitMs !== undefined) await call.wait(sleep, step.waitMs);
     }
+  }
+
+  /** One HTTP attempt: its result, or how long to wait before the next one. */
+  private async attempt(
+    url: string,
+    init: { method?: string; headers?: Record<string, string>; body?: string },
+    read: boolean,
+    call: IntegrationCallTracker,
+    mayRetry: boolean,
+    attempt: number,
+    firstToken: string | undefined,
+    takeAuthRetry: () => boolean,
+    onRateLimit: (retryAfterMs: number | undefined) => number,
+  ): Promise<{ out: DriveSendResult } | { waitMs?: number }> {
+    const token = firstToken !== undefined ? firstToken : await this.auth.getToken(this.scopes, false);
+    const a = attemptController(this.opts.timeoutMs ?? 30_000, this.opts.signal);
+    let res: Response;
+    try {
+      res = await this.fetchFn(url, { method: init.method ?? 'GET', headers: { authorization: `Bearer ${token}`, ...init.headers }, ...(init.body !== undefined && { body: init.body }), signal: a.ctrl.signal, redirect: 'manual' });
+    } catch (e) {
+      // Cancelled by the caller: never retried, never a pass.
+      if (a.outerAborted()) throw abortedRequestError();
+      if (read && mayRetry) return { waitMs: 500 * 2 ** attempt };
+      return { out: { error: a.ctrl.signal.aborted ? 'Google Drive did not respond in time.' : `Cannot reach Google Drive: ${e instanceof Error ? e.message : String(e)}`, timedOut: a.ctrl.signal.aborted } };
+    } finally {
+      a.done();
+    }
+    // The token is for Google's API host only: a redirect is never followed with it (#26).
+    if (isRedirect(res)) return { out: { error: 'Google Drive answered with a redirect; it was not followed and the sign-in was not sent elsewhere.', redirected: true } };
+    // A 401 is answered before anything is created, so asking again is safe for writes too.
+    if (res.status === 401 && takeAuthRetry()) {
+      await this.auth.invalidate(token);
+      return {};
+    }
+    const limited = res.status === 429 || (await isRateLimited403(res));
+    let cooldownMs: number | undefined;
+    if (limited) {
+      call.rateLimited();
+      cooldownMs = onRateLimit(parseRetryAfter(res.headers.get('retry-after'), Date.now()));
+    }
+    // Writes are never retried (a lost reply may hide a created file); a 403 rate limit is retried for reads only.
+    if (read && mayRetry && (RETRY_READ.has(res.status) || limited)) return { waitMs: cooldownMs ?? 500 * 2 ** attempt };
+    return { out: { res } };
   }
 
   /**
@@ -204,11 +268,11 @@ export class DriveClient {
     try {
       token = await this.auth.getToken(this.scopes, false);
     } catch (e) {
-      startIntegrationCall('drive', op, this.opts.metrics ?? recordIntegrationCall).end(statusFromError(e));
+      startIntegrationCall('drive', op, this.sink).end(statusFromError(e));
       throw e;
     }
     // A caller that joins a read in flight sends nothing: it gets its own record, marked shared.
-    const joined = startIntegrationCall('drive', op, this.opts.metrics ?? recordIntegrationCall);
+    const joined = startIntegrationCall('drive', op, this.sink);
     const info = { shared: false };
     try {
       const value = await this.inFlight.run('GET', url, token, () => once(token), info, generation, fileId);
