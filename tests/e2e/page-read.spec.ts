@@ -94,10 +94,14 @@ test.describe('#144 deterministic page reads (owner workflow, synthetic page)', 
     const ids = await panel.evaluate(async ({ tabId, address }) => {
       const original = await chrome.tabs.get(tabId);
       const other = await chrome.windows.create({ url: address, focused: false });
-      return { windowId: original.windowId, duplicateId: other?.tabs?.[0]?.id };
+      if (other?.id === undefined) throw new Error('The second test window was not created');
+      const [duplicate] = await chrome.tabs.query({ windowId: other.id });
+      if (duplicate?.id === undefined) throw new Error('The second test tab was not created');
+      return { windowId: original.windowId, duplicateId: duplicate.id };
     }, { tabId, address });
-    expect(ids.duplicateId).toBeDefined();
     expect(ids.duplicateId).not.toBe(tabId);
+    const duplicateUrl = () => panel.evaluate(async (id) => (await chrome.tabs.get(id)).url, ids.duplicateId);
+    await expect.poll(duplicateUrl).toBe(address);
     await panel.getByRole('tab', { name: 'Agent' }).click();
     const started = await send<TaskRecord>({
       type: 'startTask',
@@ -114,7 +118,7 @@ test.describe('#144 deterministic page reads (owner workflow, synthetic page)', 
     expect(task.data.summary).not.toContain(`Tab ${ids.duplicateId} (`);
     expect(task.data.ownedTabs).toEqual([tabId]);
     expect(page.url()).toBe(address);
-    expect(await panel.evaluate(async (id) => (await chrome.tabs.get(id!)).url, ids.duplicateId)).toBe(address);
+    expect(await duplicateUrl()).toBe(address);
     expect(modelRequests).toBe(0);
   });
 });

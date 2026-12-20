@@ -108,7 +108,9 @@ describe('read-only tasks', () => {
     expect(formatFastPathAnswer('headings', r)).toContain('- H1 Example Docs');
     expect(formatFastPathAnswer('links', r)).toContain('Partner → https://other.example.test/page?ref=1#x (external)');
     expect(formatFastPathAnswer('meta', r)).toContain('Description: Synthetic description.');
-    expect(formatFastPathAnswer('tabs', [{ id: 1, url: 'https://example.test/', title: 'Home', active: true }])).toContain('Home — https://example.test/ (active)');
+    expect(formatFastPathAnswer('tabs', [{
+      id: 43, windowId: 17, url: 'https://example.test/', title: 'Home', active: true, status: 'complete', agentControlled: false,
+    }])).toContain('Tab 43 (window 17): Home — https://example.test/ (active in window)');
     expect(renderInspection(r)).toContain('H2 Getting started');
   });
 
