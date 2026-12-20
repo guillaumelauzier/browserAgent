@@ -197,6 +197,8 @@ const orchestrator = new ExecutionOrchestrator({
   // PERF-13 (#174): one rule-parsed action with an unambiguous named target (or a quoted-text search) runs with no model call,
   // through the same dispatch checks and approvals; anything ambiguous falls back to the model.
   nativeRoutes: true,
+  // PERF-10 (#174): one interpret-and-plan call; a single-step simple task is planned in code (profile skipPlannerForSingleStep).
+  fewerPlanningCalls: true,
   describeProvider: async () => {
     const c = await providers.getConfig();
     return { baseUrl: c.baseUrl, model: c.model };

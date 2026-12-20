@@ -39,7 +39,7 @@ The items within one wave are independent and can be separate PRs in parallel. A
 | PERF-07 | Element relevance ranking and a per-profile element cap | unclaimed | — | M | max decision prompt on the 5 000-element page (6 434 → ≤ 4 096) |
 | PERF-08 | Snapshot delta (incremental DOM context) | Session 03 PERF-08 agent | PERF-06 | M | unchanged-page resends (4 → 0); page tokens (↓) |
 | PERF-09 | Code completes verified steps (no `step_done` call) | unclaimed | — | M | non-acting decisions (5 → ≤ 1, complex workflow) |
-| PERF-10 | One call for interpret + plan; no planner for single-step tasks | unclaimed | PERF-11 | M | calls before the first action (2 → ≤ 1) |
+| PERF-10 | One call for interpret + plan; no planner for single-step tasks | Session 03 (PERF-10 agent) | PERF-11 | M | calls before the first action (2 → ≤ 1) |
 | PERF-11 | Task complexity classifier (rules, optional 0.6b) | unclaimed | — | M | rule agreement on the labelled set (≥ 95 %) |
 | PERF-12 | Compile a verified row into a deterministic plan; replay with re-validation | unclaimed | PERF-09 | L | model calls per table row (5 → 0) |
 | PERF-13 | Native routes for simple act forms | unclaimed | PERF-11 | M | calls for the "click / type / open" forms (→ 0) |
@@ -189,6 +189,12 @@ The items within one wave are independent and can be separate PRs in parallel. A
 - **Metric:** calls before the first action (2 → ≤ 1). Simple interaction calls (7 → ≤ 4, with PERF-09 and PERF-24).
 - **Security:** the scope floor (`isReadScope`, `forceReadOnly`) is applied to the merged result, as today.
 - **Size:** M.
+- **Result:** (synthetic, Linux container, modelled latency; not Apple Silicon, not live.)
+  - **Implemented:** `OrchestratorDeps.fewerPlanningCalls` (on in `extension/background/index.ts`). A new task that the page-read fast path, the Milestone 02 compiler and the PERF-13 native route did not plan is either planned in code or interpreted and planned in one `submit_task_and_plan` call (`interpretAndPlan`, `INTERPRET_AND_PLAN_SYSTEM`; the two separate prompts are byte-identical to before). Planned in code (`singleStepSpecAndPlan`): a `simple_interaction` act task with `steps: 1` by the PERF-11 rules, when the profile's `skipPlannerForSingleStep` is on (Fast, Balanced; Advanced keeps the combined call). The step is the user's own instruction; only the decision loop uses the model. Table jobs, workflows and delegated tasks keep two calls.
+  - **Unchanged:** plan approval in supervised mode (0 calls before approval when planned in code, 1 when combined); the scope floor and `compactReadOnlyPlan` on the merged result; every dispatch check and approval.
+  - **`bench:inference`** (`npm run perf:compare` before/after on main `54b080e`): calls before the first action 2 → 1 for the simple interaction (form) and the complex workflow (shop), and 2 → 0 for a single-step task whose native target is ambiguous. Model calls: simple interaction 6 → 5 (PERF-10 alone; ≤ 4 needs PERF-09), complex workflow 11 → 10, single-step 4 → 2. Modelled qwen3:8b warm model time to the first action: 21 716 → 21 377 ms (form), 21 868 → 21 544 ms (shop), 25 316 → 11 867 ms (single step). The combined call saves one request but not its output tokens, so the modelled saving is small; per-request overhead is not modelled. The first call's TTFT rises (the first prompt is now the larger combined one).
+  - **Bound:** the "fewer planning calls, PERF-10" block fails if a scenario needs more than 1 call before its first action.
+  - **Tests:** `tests/integration/planning-calls.test.ts` (combined call, code-planned step, profile gate, approvals, read-only floor, LinkedIn). `tests/integration/native-route.test.ts` pins PERF-13 to the two-call path so its assertions stay unchanged.
 
 ### PERF-11 — Task complexity classifier
 - **Goal:** `classifyComplexity`: rules after `decideScope`, with an optional classifier-role model ([spec §3](PERFORMANCE-ARCHITECTURE.md#3-task-complexity-classifier)).

@@ -52,12 +52,12 @@ export const QUANT_ASSUMPTIONS: Record<Quant, { prompt: number; gen: number; wei
   Q8_0: { prompt: 0.9, gen: 0.6, weights: 1.8, load: 1.7 },
 };
 
-export type Purpose = 'interpret' | 'plan' | 'decide' | 'condition' | 'answer' | 'summary';
+export type Purpose = 'interpret' | 'plan' | 'interpret_plan' | 'decide' | 'condition' | 'answer' | 'summary';
 
 /** ASSUMPTIONS — answer tokens per request kind (tool call JSON or text). */
-export const OUTPUT_TOKENS: Record<Purpose, number> = { interpret: 80, plan: 160, decide: 50, condition: 50, answer: 150, summary: 150 };
+export const OUTPUT_TOKENS: Record<Purpose, number> = { interpret: 80, plan: 160, interpret_plan: 240, decide: 50, condition: 50, answer: 150, summary: 150 };
 /** ASSUMPTIONS — Qwen3 reasoning tokens before the answer when reasoning is on (0 with /no_think or think:false). */
-export const REASONING_TOKENS: Record<Purpose, number> = { interpret: 250, plan: 400, decide: 300, condition: 300, answer: 350, summary: 350 };
+export const REASONING_TOKENS: Record<Purpose, number> = { interpret: 250, plan: 400, interpret_plan: 650, decide: 300, condition: 300, answer: 350, summary: 350 };
 
 /** ASSUMPTIONS — browser time per operation in a real tab (Chrome, content script round trip). Not measured here. */
 export const BROWSER_OP_MS: Record<string, number> = {
@@ -118,6 +118,7 @@ export interface CallRecord {
 const BROWSER_TOOLS = new Set(['click', 'type_text', 'press_key', 'select_option', 'set_checked', 'navigate', 'go_back', 'open_tab', 'switch_tab', 'close_tab', 'scroll', 'wait_for_text', 'inspect_page', 'extract_text', 'list_tabs', 'look_at_page', 'click_at', 'click_text']);
 
 export function purposeOf(tools: string[], system: string): Purpose {
+  if (tools.includes('submit_task_and_plan')) return 'interpret_plan';
   if (tools.includes('submit_task')) return 'interpret';
   if (tools.includes('submit_plan')) return 'plan';
   if (tools.includes('evaluate_condition')) return 'condition';
@@ -162,6 +163,17 @@ function canonicalPrompt(messages: { role: string; content: unknown }[], tools: 
   return out.join('\n');
 }
 
+/**
+ * PERF-10: a scenario's script answers `interpret` and `plan` separately; the combined call merges both answers
+ * (the spec fields and `steps`), so every scenario runs unchanged with one call instead of two.
+ */
+function combinedAnswer(decide: (c: CallView) => Wire, tools: string[], user: string, n: number): Wire {
+  const spec = decide({ purpose: 'interpret', tools, user, n });
+  const plan = decide({ purpose: 'plan', tools, user, n });
+  if (typeof spec === 'string' || typeof plan === 'string') return typeof spec === 'string' ? spec : plan;
+  return { name: 'submit_task_and_plan', args: { ...spec.args, steps: plan.args.steps } };
+}
+
 /** An OpenAI-compatible server whose answers come from `decide`; Qwen3-style <think> unless /no_think. */
 export function scriptedModel(decide: (c: CallView) => Wire) {
   const calls: CallRecord[] = [];
@@ -179,7 +191,7 @@ export function scriptedModel(decide: (c: CallView) => Wire) {
     const canonical = canonicalPrompt(body.messages, tools);
     const prev = calls.at(-1);
     const reasoning = !/\/no_think\s*$/.test(user);
-    const d = decide({ purpose, tools: names, user, n });
+    const d = purpose === 'interpret_plan' ? combinedAnswer(decide, names, user, n) : decide({ purpose, tools: names, user, n });
     const rec: CallRecord = {
       purpose,
       tools: names,
@@ -362,6 +374,10 @@ export interface RunOptions {
   summaryFromLog?: boolean;
   /** PERF-13: native routes for single-action forms (on in production, extension/background/index.ts). Default true. */
   nativeRoutes?: boolean;
+  /** PERF-10: one interpret-and-plan call; single-step simple tasks planned in code (on in production). Default true. */
+  fewerPlanningCalls?: boolean;
+  /** A task repository the test can seed (default: a fresh in-memory one). */
+  repo?: MemoryTaskRepository;
   settings?: (s: Settings) => void;
   /** Approve (true) or reject (false) every approval the controller asks for. */
   approve?: boolean;
@@ -391,7 +407,7 @@ export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
   const cfg: ModelProviderConfig = { baseUrl: o.baseUrl ?? 'http://localhost:11434/v1', model: o.model ?? 'qwen3:8b', supportsVision: false, timeoutMs: o.timeoutMs ?? 60_000, ...(o.reasoning && { reasoning: o.reasoning }) };
   const fetchFn = o.fetchFn ?? model.fetchFn;
   const orch = new ExecutionOrchestrator({
-    repo: new MemoryTaskRepository(),
+    repo: o.repo ?? new MemoryTaskRepository(),
     executeAction: async (a, opts) => {
       const r: ActionResult = await controller.executeAction(a, { initiator: 'agent', ...opts });
       actions.push({ type: a.type, ok: r.success, ...(r.error && { code: r.error.code }) });
@@ -410,6 +426,7 @@ export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
     summaryFromLog: o.summaryFromLog ?? true,
     snapshotDelta: o.snapshotDelta ?? true,
     nativeRoutes: o.nativeRoutes ?? true,
+    fewerPlanningCalls: o.fewerPlanningCalls ?? true,
   });
   return { orch, model, audit, actions, env, settings };
 }
