@@ -9,7 +9,9 @@ const COORD = `${FIXTURE}/mock-chat/chatgpt/c/coord-e2e-0001`;
 const SECOND = `${FIXTURE}/mock-chat/chatgpt/c/coord-e2e-cc02`;
 
 const reset = (scenario: Record<string, unknown> = {}) => fetch(`${FIXTURE}/mock-chat-ctl/reset`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(scenario) });
-const mockLog = async () => ((await (await fetch(`${FIXTURE}/mock-chat-ctl/state`)).json()) as { log: unknown[] }).log.length;
+/** Messages typed into this test's three conversations (the mock server may be shared with other runs). */
+const MINE = new Set(['chatgpt/coord-e2e-0001', 'chatgpt/coord-e2e-cc02', 'perplexity/pplx-e2e-0001', 'gemini/gem-e2e-0001']);
+const mockLog = async () => ((await (await fetch(`${FIXTURE}/mock-chat-ctl/state`)).json()) as { log: { platform: string; id: string }[] }).log.filter((m) => MINE.has(`${m.platform}/${m.id}`)).length;
 
 test.describe('research control centre (real extension, mock chat sites)', () => {
   test.setTimeout(150_000);

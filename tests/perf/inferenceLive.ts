@@ -3,6 +3,10 @@
  *
  *   BENCH_LIVE=1 BENCH_BASE_URL=http://127.0.0.1:11434 BENCH_MODELS=qwen3:0.6b,qwen3:1.7b npm run bench:inference
  *
+ * The tasks go through production provider selection (PERF-02): an Ollama on
+ * port 11434 is driven over its native `/api/chat` (server timings, num_ctx,
+ * keep_alive), falling back to `/v1` if the server has no native endpoint.
+ *
  * Runs a small subset of the synthetic scenarios (deterministic read, simple
  * interaction cold and warm, complex workflow, reasoning on/off, plus a native
  * Ollama probe) against a REAL model server on this machine, through the same
@@ -104,6 +108,18 @@ export interface LiveCall {
 
 async function metricsOf(res: Response): Promise<ServerCallMetrics | undefined> {
   const text = await res.text();
+  // PERF-02: Ollama's native /api/chat streams NDJSON; the final line carries the timings.
+  if (/ndjson/i.test(res.headers.get('content-type') ?? '')) {
+    let m: ServerCallMetrics | undefined;
+    for (const line of text.split('\n')) {
+      try {
+        if (line.trim()) m = mergeServerMetrics(m, parseServerMetrics(JSON.parse(line)));
+      } catch {
+        /* not JSON: ignored */
+      }
+    }
+    return m;
+  }
   if (/text\/event-stream/i.test(res.headers.get('content-type') ?? '')) {
     let m: ServerCallMetrics | undefined;
     for (const line of text.split('\n')) {
@@ -128,12 +144,13 @@ async function metricsOf(res: Response): Promise<ServerCallMetrics | undefined> 
 export function liveRecorder(fetchImpl: FetchLike, now: () => number = () => performance.now()) {
   const calls: LiveCall[] = [];
   const fetchFn: FetchLike = async (url, init) => {
-    const body = JSON.parse(String(init.body)) as { messages?: { role: string; content: unknown }[]; tools?: { function: { name: string } }[] };
+    const body = JSON.parse(String(init.body)) as { messages?: { role: string; content: unknown }[]; tools?: { function: { name: string } }[]; think?: unknown };
     const msgs = body.messages ?? [];
     const system = msgs.filter((m) => m.role === 'system').map((m) => String(m.content)).join('\n');
     const user = msgs.filter((m) => m.role === 'user').map((m) => (typeof m.content === 'string' ? m.content : JSON.stringify(m.content))).join('\n');
     const purpose = purposeOf((body.tools ?? []).map((t) => t.function.name), system);
-    const reasoning = !/\/no_think\s*$/.test(user);
+    // PERF-02: the native transport says it with `think`; the /v1 path with Qwen3's /no_think switch.
+    const reasoning = typeof body.think === 'boolean' ? body.think : !/\/no_think\s*$/.test(user);
     const t0 = now();
     let res: Response;
     try {

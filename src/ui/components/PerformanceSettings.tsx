@@ -6,8 +6,10 @@
  * Runtime consumers of these values arrive in later PERF items; today the
  * card stores the choice.
  */
-import type { PerformanceProfile, PerformanceSettings as PerfSettings, ProfileParameters } from '../../shared/types/settings';
+import { useState } from 'react';
+import type { PerformanceProfile, PerformanceSettings as PerfSettings, ProfileParameters, RoutingQualification } from '../../shared/types/settings';
 import { PARAMETER_BOUNDS, PERFORMANCE_PROFILES, PROFILE_DEFAULTS, isValidNumber, resolveProfile, validatePerformance } from '../../agent/perf/profiles';
+import { ROLE_MODELS, validateQualification } from '../../agent/providers/routing';
 import { useBackground } from '../hooks/useBackground';
 import { Button, Card, Field, Input, Select, Toggle } from './primitives';
 
@@ -33,10 +35,12 @@ const BOOLEAN_FIELDS: { key: BoolKey; label: string }[] = [
   { key: 'completeVerifiedSteps', label: 'Complete verified steps without a model call' },
   { key: 'summaryFromLog', label: 'Summarize from the verified log when possible' },
   { key: 'warmUpOnPanelOpen', label: 'Warm up the model when the panel opens (local servers only)' },
+  { key: 'routeModels', label: 'Route requests to role models that passed qualification (Ollama on this computer)' },
 ];
 
 export function PerformanceSettings() {
   const { settings, updateSettings } = useBackground();
+  const [importNote, setImportNote] = useState<string>();
   if (!settings) return null;
   const perf = validatePerformance(settings.performance);
   const active = resolveProfile(settings);
@@ -59,6 +63,22 @@ export function PerformanceSettings() {
   };
 
   const customized = Object.keys(perf.overrides?.[perf.profile] ?? {}).length > 0;
+
+  // PERF-04: the qualification record written by `npm run bench:routing` (BENCH_LIVE=1), imported as a file.
+  const setQualification = (q: RoutingQualification | null) => void updateSettings({ performance: { profile: perf.profile, overrides: perf.overrides ?? {}, qualification: q } });
+  const importQualification = async (file: File | undefined) => {
+    if (!file) return;
+    let raw: unknown;
+    try {
+      raw = JSON.parse(await file.text());
+    } catch {
+      raw = undefined;
+    }
+    const q = validateQualification(raw);
+    if (!q) return setImportNote('Not a qualification record (expected the JSON file written by npm run bench:routing).');
+    setQualification(q);
+    setImportNote(q.source === 'live' ? `Imported: ${q.results.filter((r) => r.passed).length} passing model and role result(s).` : 'Imported a mock record: mock results never enable routing.');
+  };
 
   return (
     <Card title="Performance">
@@ -96,6 +116,22 @@ export function PerformanceSettings() {
         {BOOLEAN_FIELDS.map((f) => (
           <Toggle key={f.key} checked={active[f.key]} onChange={(v) => setOverride(f.key, v)} label={f.label} />
         ))}
+        <div data-testid="routing-qualification" className="muted small">
+          {active.routeModels ? `Roles for ${PROFILE_INFO[perf.profile].title}: decisions ${ROLE_MODELS[perf.profile].browser_decision}, complex plans and escalations ${ROLE_MODELS[perf.profile].reasoning}. ` : 'Routing is off: every request uses the configured model. '}
+          {perf.qualification
+            ? `Qualification (${perf.qualification.source}, ${perf.qualification.recordedAt}): ${perf.qualification.results.map((r) => `${r.model} ${r.role} ${r.passed ? 'passed' : 'failed'}`).join('; ') || 'no results'}.`
+            : 'No qualification imported: routing keeps the configured model.'}
+        </div>
+        <div className="row">
+          <label className="btn btn-ghost btn-sm">
+            Import qualification…
+            <input type="file" accept="application/json,.json" aria-label="Import qualification record" hidden onChange={(e) => void importQualification(e.target.files?.[0])} />
+          </label>
+          <Button size="sm" variant="ghost" disabled={!perf.qualification} onClick={() => setQualification(null)}>
+            Clear qualification
+          </Button>
+          {importNote && <span className="muted small">{importNote}</span>}
+        </div>
         <div className="row end">
           {customized && <span className="muted small">Edited for {PROFILE_INFO[perf.profile].title}</span>}
           <Button size="sm" variant="ghost" disabled={!customized} onClick={reset}>

@@ -10,13 +10,13 @@ const log = createLogger('provider');
 
 export type FetchFn = (input: string, init: RequestInit) => Promise<Response>;
 
-interface WireToolCall {
+export interface WireToolCall {
   id?: string;
   type?: string;
   function?: { name?: string; arguments?: string | Record<string, unknown> };
 }
 
-interface WireMessage {
+export interface WireMessage {
   role?: string;
   content?: string | null;
   tool_calls?: WireToolCall[];
@@ -40,7 +40,7 @@ function toWire(m: ChatMessage): Record<string, unknown> {
  * tools were offered and the server returned none, calls written as text are
  * recovered (see ./modelOutput.ts).
  */
-function fromWire(m: WireMessage | undefined, offeredTools: readonly string[]): { message: ChatMessage; recovered: boolean; cutOffInReasoning: boolean } {
+export function fromWire(m: WireMessage | undefined, offeredTools: readonly string[]): { message: ChatMessage; recovered: boolean; cutOffInReasoning: boolean } {
   let toolCalls: ToolCall[] = (m?.tool_calls ?? [])
     .filter((c) => c.function?.name)
     .map((c, i) => ({
@@ -80,7 +80,7 @@ export function withNoThink(messages: ChatMessage[]): ChatMessage[] {
   return messages.map((x, k) => (k === i ? { ...m, content } : x));
 }
 
-const RETRY_STATUSES = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
+export const RETRY_STATUSES = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
 
 /**
  * Client for any OpenAI-compatible `/chat/completions` endpoint (OpenAI,
@@ -156,7 +156,12 @@ export class OpenAICompatibleProvider implements ModelProvider {
     }
     // PERF-22 (#174): ask llama-server to reuse the slot's KV prefix. Sent only to a llama.cpp server:
     // other servers (Ollama, LM Studio, remote APIs) may reject a field they do not know.
-    if (detectLocalProvider(this.config.baseUrl)?.kind === 'llamacpp') body.cache_prompt = true;
+    const localKind = detectLocalProvider(this.config.baseUrl)?.kind;
+    if (localKind === 'llamacpp') body.cache_prompt = true;
+    // PERF-02 (#174): Ollama's /v1 documents `reasoning_effort: "none"` as its off switch (it maps to think=false for
+    // boolean thinking models). Sent only to a local Ollama, only with Qwen3's /no_think (kept for older Ollama
+    // versions), so no other server or model gets a field it may not know.
+    if (localKind === 'ollama' && noThink) body.reasoning_effort = 'none';
     const headers: Record<string, string> = { 'content-type': 'application/json' };
     const cred = this.credential();
     const decision = credentialFor(cred, url);
@@ -300,7 +305,7 @@ interface WireAnswer {
 }
 
 /** Rejects when the request is aborted, so a body read never outlives its limits. */
-function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
+export function untilAborted<T>(p: Promise<T>, signal: AbortSignal): Promise<T> {
   if (signal.aborted) return Promise.reject(new DOMException('aborted', 'AbortError'));
   return new Promise<T>((resolve, reject) => {
     const onAbort = () => reject(new DOMException('aborted', 'AbortError'));
@@ -437,7 +442,7 @@ async function readStream(res: Response, watch: RequestWatch, signal: AbortSigna
   return acc.answer();
 }
 
-interface StreamCounts {
+export interface StreamCounts {
   reasoningChars: number;
   contentChars: number;
   toolCallChars: number;
@@ -447,7 +452,7 @@ interface StreamCounts {
  * Counts reasoning inside a leading `<think>` block of streamed content (Qwen
  * through Ollama) without rescanning the whole text on every delta.
  */
-class ThinkCounter {
+export class ThinkCounter {
   raw = '';
   private state: 'start' | 'think' | 'answer' = 'start';
   private thinkStart = 0;
@@ -570,7 +575,7 @@ const PROGRESS_INTERVAL_MS = 250;
  * reasoning budget. The first to fire aborts the request and is reported with
  * what had arrived by then, so the error says which part was slow.
  */
-class RequestWatch {
+export class RequestWatch {
   fired?: TimeoutDetails['limit'];
   private readonly startedAt = Date.now();
   private firstTokenAt?: number;
@@ -718,7 +723,7 @@ const secs = (ms: number) => {
 };
 
 /** A cancelled request: never retried, never resent. */
-const cancelled = () => new AgentError('MODEL_ERROR', 'Model request cancelled.', false, { cancelled: true, reason: 'cancelled' });
+export const cancelled = () => new AgentError('MODEL_ERROR', 'Model request cancelled.', false, { cancelled: true, reason: 'cancelled' });
 
 /** The error message inside a provider error body, if any. Callers scrub it before showing it. */
 export function providerMessage(text: string): string {
@@ -732,11 +737,11 @@ export function providerMessage(text: string): string {
   return text;
 }
 
-const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
-const truncate = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
+export const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));
+export const truncate = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s);
 
 /** Waits before a retry; a cancel during the wait ends it at once (nothing is sent after a cancel). */
-function backoff(attempt: number, override?: number, signal?: AbortSignal): Promise<void> {
+export function backoff(attempt: number, override?: number, signal?: AbortSignal): Promise<void> {
   const ms = Math.min(override ?? 500 * 2 ** attempt, 10_000);
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(cancelled());
