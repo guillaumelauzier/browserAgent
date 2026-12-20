@@ -42,7 +42,7 @@ import { recordAction } from './actionRecord';
 import { DelegationStorageError, classifyHelperError, reportedFailure, type DelegationService } from '../multi/DelegationService';
 import { DelegationRuntime } from './delegationRuntime';
 import type { FailureClassification } from '../recovery/failureTaxonomy';
-import { compileInstruction, compileSentence, compileStep, constraintsOf, describePrimitive, describeState, fieldLabel, protectedLabel, resolveControl, resolveDropdown, resolveField, resolveProtected, resolveSection, resolveToggle, sentences, stateOf, targetLabel, valueMatches, valueRefusal, type DomCheck, type Primitive } from '../deterministic/primitives';
+import { compileInstruction, compileSentence, compileStep, constraintsOf, describePrimitive, describeState, fieldLabel, protectedLabel, resolveControl, resolveDropdown, resolveField, resolveProtected, resolveSection, resolveToggle, sanitizedValue, sentences, stateOf, targetLabel, valueMatches, valueRefusal, type DomCheck, type Primitive } from '../deterministic/primitives';
 import { countControls, describePostcondition, isCompletionStep, isVerifyOnlyStep, matchingControls, parseClickIntent, parsePostcondition, postconditionHolds, type Postcondition } from './clickVerify';
 import { asksAboutElementRef, isWhatNextQuestion, metadataReadOf, navigationCompletesStep, navigationStepRefusal, navigationTarget, sameDestination } from './planAdvance';
 import { ACTIVE_STATUSES, TERMINAL_STATUSES, type AgentContext, type AgentDecision, type AgentLogEntry, type ModelProvider, type Plan, type PagePart, type PlanStep, type SafetyEvent, type TaskMetrics, type CompletionRequest, type CompletionResponse, type InferenceProgress, type RequestPhase, type TimeoutDetails, type TaskRecord, type TaskSpec, type TaskStage, type WorkflowTaskLimits } from '../types';
@@ -439,7 +439,13 @@ export class ExecutionOrchestrator {
       delete task.inFlight;
     } else {
       this.addLog(task, 'user', `Q: ${pending.question}\nA: ${answer}`, pending.stepKey ?? task.currentStepKey);
-      if (pending.listFor) {
+      const asked = task.interaction?.askedValue;
+      if (asked && !pending.listFor && !pending.stepKey) {
+        // #239: the owner's reply is the value for the field that could not hold the one asked for; the step runs
+        // again with it (and is checked again), and later checks of that value expect the corrected one.
+        ((task.interaction ??= {}).corrected ??= {})[asked.stepKey] = { from: asked.from, to: answer };
+        delete task.interaction.askedValue;
+      } else if (pending.listFor) {
         if (/^\s*skip\s*$/i.test(answer)) task.completed.push(pending.listFor.loopKey);
         else task.variables[pending.listFor.variable] = answer.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
       } else if (pending.stepKey) {
@@ -1897,20 +1903,28 @@ export class ExecutionOrchestrator {
         if (!snap) return fallback('The page could not be read completely');
         const el = await one(resolveField(snap.elements, p.field), fieldLabel(p.field));
         if (!el) return false;
-        const invalid = valueRefusal(el, p.value);
-        // A value the field cannot hold is the owner's to correct, not the model's to guess.
-        if (invalid) await this.waitForUser(task, `${invalid} Nothing was typed. Reply with another value, or stop the task.`);
+        // #239: a value the owner gave in place of one the field could not hold.
+        const value = task.interaction?.corrected?.[key]?.to ?? p.value;
+        const invalid = valueRefusal(el, value);
+        // A value the field cannot hold is the owner's to correct, not the model's to guess: their reply is the value.
+        if (invalid) {
+          (task.interaction ??= {}).askedValue = { stepKey: key, from: p.value };
+          await this.waitForUser(task, `${invalid} Nothing was typed. Reply with another value, or stop the task.`);
+        }
         // Idempotent (Live Test 08): a field that already holds the value is not retyped.
-        if (valueMatches(el, p.value)) {
-          (task.interaction ??= {}).lastField = { ref: el.ref, label: fieldLabel(p.field), value: p.value };
+        if (valueMatches(el, value)) {
+          (task.interaction ??= {}).lastField = { ref: el.ref, label: fieldLabel(p.field), value: value };
           return done(`${cap(fieldLabel(p.field))} already had the value "${el.value}"; nothing changed (verified on the page).`, `${fieldLabel(p.field)} value is "${el.value}" (read from the page)`);
         }
-        const typed = await actFresh(this.bindTab(task, { type: 'type', target: { ref: el.ref, role: el.role, name: el.name }, text: p.value, clear: true, pressEnter: false }), `Typing "${p.value}" into ${fieldLabel(p.field)}`, el, (els) => resolveField(els, p.field));
+        // #239: what the field will hold (an email field drops surrounding spaces, a line drops its breaks), so the
+        // browser's own read-back compares like with like.
+        const text = sanitizedValue(el, value);
+        const typed = await actFresh(this.bindTab(task, { type: 'type', target: { ref: el.ref, role: el.role, name: el.name }, text, clear: true, pressEnter: false }), `Typing "${value}" into ${fieldLabel(p.field)}`, el, (els) => resolveField(els, p.field));
         if (!typed.result) return fallback(`Typing into ${fieldLabel(p.field)} did not run`);
         const after = await this.readField(task, typed.el.ref, p.field);
-        (task.interaction ??= {}).lastField = { ref: typed.el.ref, label: fieldLabel(p.field), value: p.value };
-        if (!after || !valueMatches(after, p.value)) return fallback(`After typing, ${fieldLabel(p.field)} reads "${after?.value ?? '(unreadable)'}", not "${p.value}"`);
-        return done(`Entered "${p.value}" into ${fieldLabel(p.field)} (verified: the field's value is "${after.value}").`, `${fieldLabel(p.field)} value is "${after.value}" (read from the page)`);
+        (task.interaction ??= {}).lastField = { ref: typed.el.ref, label: fieldLabel(p.field), value: value };
+        if (!after || !valueMatches(after, value)) return fallback(`After typing, ${fieldLabel(p.field)} reads "${after?.value ?? '(unreadable)'}", not "${value}"`);
+        return done(`Entered "${value}" into ${fieldLabel(p.field)} (verified: the field's value is "${after.value}").`, `${fieldLabel(p.field)} value is "${after.value}" (read from the page)`);
       }
       case 'select': {
         const snap = await this.domSnapshot(task);
@@ -2005,7 +2019,9 @@ export class ExecutionOrchestrator {
       }
       case 'value': {
         const last = task.interaction?.lastField;
-        const expected = c.value ?? last?.value;
+        const asked = c.value ?? last?.value;
+        // #239: the value the owner gave in place of one the field could not hold.
+        const expected = asked === undefined ? undefined : (Object.values(task.interaction?.corrected ?? {}).find((v) => v.from === asked)?.to ?? asked);
         if (expected === undefined) return { status: 'unknown', detail: 'no expected value' };
         const label = c.field ? fieldLabel(c.field) : last?.label ?? 'the field';
         let el: ResolvedElement | undefined;

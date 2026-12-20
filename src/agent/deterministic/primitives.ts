@@ -487,10 +487,24 @@ export function valueRefusal(field: ResolvedElement, value: string): string | un
   return undefined;
 }
 
-/** Whether a field's DOM value is the expected value (numbers compared as the browser normalises them). */
+/**
+ * A value as the browser stores it in this kind of field (#239): the HTML value sanitisation algorithm drops line
+ * breaks from single-line fields, and also surrounding whitespace from email and URL fields. Nothing else changes:
+ * letter case and inner characters are compared as typed.
+ */
+export function sanitizedValue(field: Pick<ResolvedElement, 'tag' | 'type'>, value: string): string {
+  if (field.tag === 'textarea') return value.replace(/\r\n?/g, '\n');
+  const type = field.type ?? 'text';
+  const noBreaks = value.replace(/[\r\n]/g, '');
+  if (type === 'email' || type === 'url') return noBreaks.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
+  if (type === 'text' || type === 'search' || type === 'tel' || type === 'password') return noBreaks;
+  return value;
+}
+
+/** Whether a field's DOM value is the expected value (sanitised as the browser does; numbers compared as it normalises them). */
 export function valueMatches(field: ResolvedElement, expected: string): boolean {
   const actual = field.value ?? '';
-  if (actual === expected) return true;
+  if (actual === expected || actual === sanitizedValue(field, expected)) return true;
   if ((field.type === 'number' || field.type === 'range') && actual !== '' && Number(actual) === Number(expected)) return true;
   return false;
 }
