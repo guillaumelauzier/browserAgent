@@ -10,6 +10,7 @@ import type { DomainProfile } from '../../src/security/policy/types';
 import type { BrowserAction } from '../../src/shared/types/actions';
 import { AgentError, type ActionResult } from '../../src/shared/types/results';
 import { DEFAULT_SETTINGS, mergeSettings } from '../../src/shared/types/settings';
+import { performanceLines } from '../../src/ui/components/agent/performanceReport';
 import { element, fakeScreenshots } from '../integration/fakes';
 import { scriptedModel, syntheticSite, type CallView, type SitePage, type Wire } from './inferenceHarness';
 
@@ -213,6 +214,7 @@ describe.each(modes)('#174/#245 synthetic performance matrix (%s)', (mode) => {
       const { task, dispatches, requests } = sample;
       const summary = summarizePerformance(task);
       const report = summary.timing;
+      const displayed = Object.fromEntries(performanceLines(summary).map(([label, value, id]) => [id, { label, value }]));
       expect(task.status, task.error ?? task.summary).toBe('completed');
       expect(sample.writes).toEqual(scenarios[scenario].mutations);
       expect(checkPerfConsistency(summary)).toEqual([]);
@@ -231,8 +233,13 @@ describe.each(modes)('#174/#245 synthetic performance matrix (%s)', (mode) => {
         else if (result.verification.status === 'verified') totals.verified++;
         else if (result.verification.status !== 'not_applicable') totals.unverified++;
       }
-      expect(task.stats).toMatchObject(totals);
       expect(actionEntries.map(({ outcome }) => outcome?.verification)).toEqual(usedDispatches.map(({ result }) => result.verification.status));
+      // Evaluating a DOM query verifies the read evidence independently of the assertion's truth.
+      if (scenario === 'negative') totals.verified++;
+      expect(task.stats).toMatchObject(totals);
+      expect(displayed['browser-execution']?.value).toContain(`${usedDispatches.length} action(s)`);
+      expect(displayed['browser-execution']?.label).toContain('approval excluded');
+      expect(displayed['routing-rationale']?.value).toBe(summary.routing?.rationale);
       expect(sample.actionWaits).toHaveLength(scenario === 'compound' ? 1 : 0);
       const actionWaitMs = sample.actionWaits.reduce((sum, duration) => sum + duration, 0);
       expect(Math.abs((report.actionApprovalMs ?? 0) - actionWaitMs)).toBeLessThan(8);
@@ -248,6 +255,7 @@ describe.each(modes)('#174/#245 synthetic performance matrix (%s)', (mode) => {
       if (scenario === 'compound') {
         expect(task.variables.count_delete).toBe(1);
         expect(task.metrics!.tools.totalMs - report.browserMs).toBeGreaterThanOrEqual(APPROVAL_DELAY_MS - 2);
+        expect(displayed['action-approval-time']?.value).toBe(`${report.actionApprovalMs} ms`);
       }
       if (scenario === 'negative') {
         expect(task.report?.objective.status).toBe('assertion_failed');
