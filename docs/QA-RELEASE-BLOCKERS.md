@@ -70,6 +70,11 @@ The existing coverage passes and is not repeated here: `tests/unit/snapshot-life
 
 - **Pass:** 8 projects mid-wave. Every loop stops; nothing more is submitted over 100 ticks and a worker restart; leases and scheduler slots are released.
 - **Defects:** QA-RB-02 (a prompt submitted after the stop) and QA-RB-03 (the stop is serialised behind in-flight steps).
+- **Fix status (#265, branch `claude/practical-allen-q46brw`, session `session_01Dzfwa3YhBcEXMvzFefMWHS`): fix proposed, awaiting independent QA re-verification and owner review.** Not live-certified.
+  - The stop intent is recorded before the project's step lock is taken. A checkpoint precedes every external side effect of a step: typing, Send, a provider-confirmation answer, and the manual and automatic rollover handoffs. The checkpoint before Send also reads the stored project, so a stop stored by another worker, or before a restart, is honoured.
+  - Browser operations of a stopped project that are already in flight stop being awaited. A typing in flight ends as `cancelled` (nothing sent). A Send in flight ends as `uncertain`: it is reconciled on the page and never resent blindly. A completed Send stays `submitted`.
+  - `emergencyStopAll` records every intent first and then stores the stops concurrently. A project still busy after `stopAckMs` (2 s by default) is reported as `stopping`: it sends nothing more and finishes its stop when its step ends. A restart finishes it from `stopRequestedAt`.
+  - On the fix branch, QA-BUG-STOP-1 and QA-BUG-STOP-2 pass with their `.fails` markers removed. New regressions are in `tests/integration/research-loop-emergency-stop.test.ts`, `tests/unit/research-loop-stop-signals.test.ts` and `research-loop-rollover-auto.test.ts` (automatic handoff).
 
 ### Duplicate submission prevention
 
@@ -124,6 +129,8 @@ npx vitest run tests/integration/qa/
    2. While it is held, it calls `emergencyStopAll()` and then releases the page.
    3. Observed: one `submit` after the stop request, and the status is `stopped`.
 3. **QA-RB-03:** the case "a step stuck on a hung page". With project 0's page held, `emergencyStopAll()` does not return within 2 s, and projects 1 to 3 are not yet stopped.
+
+   For QA-RB-02 and QA-RB-03, the fix branch for #265 turns both cases into ordinary passing tests: `npx vitest run tests/integration/qa/research-stress.qa.test.ts -t "emergency"`.
 4. **QA-BUG-157-FP1..3:** `detectChallenge` on a 3,000+ character article returns `{ kind: 'interstitial', evidence: ['challenge_url'], blocking: true }` at `https://example.test/blog/captcha`. It returns `['challenge_title']` for the titles "Security check: ten tips for small teams" and "Just a moment of silence – lyrics".
 5. **QA-BUG-196-A:**
    1. `ChromeGroupsModel` with `store.set` failing once on the first write that carries a group id.
