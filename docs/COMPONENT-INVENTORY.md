@@ -130,6 +130,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `tests/benchmarks` | COMPLETE | 1 | 850 | 0 | - | Research benchmark catalog (#58), data only. | no open issue |
 | `tests/e2e` | COMPLETE | 34 | 3632 | 19 | - | Playwright specs and local fixture server (port 4173); run in CI job e2e. Counts per spec are not in the Vitest report. | no open issue |
 | `tests/fixtures` | COMPLETE | 38 | 1967 | 0 | - | Synthetic fixtures: injection corpus, OCR images, research protocol and quality samples. | no open issue |
+| `tests/gateFaultFixtures.ts` | COMPLETE | 1 | 222 | 0 | - | Synthetic fault fixtures for the delivery-receipt and register-gate fault matrix (#37, #38); fixtures only, not live. | no open issue |
 | `tests/integration` | COMPLETE | 46 | 13109 | 39 | 511 | Vitest integration suites (jsdom, fake IndexedDB, fake services). | no open issue |
 | `tests/live` | BLOCKED | 1 | 44 | 1 | - | Opt-in live smoke test (npm run test:smoke:live); skipped without BIA_REAL_SERVICE_SMOKE=1. Needs owner test accounts and spend authorization; owner runs it locally. | #5 |
 | `tests/orchestrationDriveFakes.ts` | COMPLETE | 1 | 116 | 0 | - | Fake Drive for orchestration tests. | no open issue |
