@@ -39,7 +39,8 @@ export function extractReceipt(reply: string, expect: ReceiptExpectation): Recei
   return { kind: 'receipt', report };
 }
 
-const NO_DRIVE_RE =
+/** "Cannot access Drive" in a researcher reply (also read by ../deliveryBlockers.ts). */
+export const NO_DRIVE_RE =
   /\b(?:(?:can(?:no|'|’)t|cannot|unable to|not able to|don(?:'|’)t have (?:the ability|access) to)\s+(?:access|save (?:files )?to|write to|upload to|create (?:files|documents) in|publish (?:to|in))\s+(?:your\s+)?(?:Google\s+)?Drive|(?:Google\s+)?(?:Drive|Workspace)\s+(?:extension|app|connector|integration)\s+is\s+(?:not (?:enabled|connected|available)|disabled|turned off))/i;
 
 export type DriveSignal =

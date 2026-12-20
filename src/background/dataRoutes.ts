@@ -16,6 +16,8 @@ export interface DataDeps {
   jobs: TableJobRunner;
   /** Google's tokeninfo endpoint (the e2e build points it at the local mock). */
   tokeninfoEndpoint?: string;
+  /** Runs after an interactive connect (CRM account check: pauses CRM sync on another account). Never throws. */
+  afterConnect?: () => Promise<unknown>;
 }
 
 type DataRequest = Extract<UiRequest, { type: `google${string}` | `sheets${string}` | `table${string}` | `source${string}` | `job${string}` }>;
@@ -35,7 +37,10 @@ export async function routeData(req: DataRequest, d: DataDeps): Promise<UiRespon
       return d.google.setClientId(req.clientId);
     case 'googleConnect':
       // Interactive: may open Google's consent window. Drive listing is requested only when browsing.
-      await d.google.getToken(req.browse ? [SCOPES.sheets, SCOPES.driveMetadata] : [SCOPES.sheets], true);
+      // Connect always signs in again, so Google's account chooser is shown (#5 item 2). "Browse my
+      // sheets" only adds Drive listing to a held sign-in (any new sign-in still shows the chooser).
+      await d.google.getToken(req.browse ? [SCOPES.sheets, SCOPES.driveMetadata] : [SCOPES.sheets], true, !req.browse);
+      await d.afterConnect?.().catch(() => undefined);
       return d.google.status();
     case 'googleDisconnect': {
       const revoke = await d.google.disconnect();

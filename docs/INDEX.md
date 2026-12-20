@@ -56,6 +56,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Inference baseline (#174)](PERFORMANCE-BASELINE.md) | Developers, reviewers | Implemented `bench:inference`; synthetic, Linux container, modelled latency; not live | Repository owner |
 | [Performance backlog (#174)](PERFORMANCE-BACKLOG.md) | Developers | Plan (PERF-01…PERF-25, owners and waves) | Repository owner |
 | [Performance research (#174)](PERFORMANCE-RESEARCH.md) | Developers, owner | Research note: Ollama, llama.cpp, MLX, Drive changes feed and Sheets API facts from official docs (retrieved 2026-12-19), with implications and live open questions; nothing measured, not live-certified | Repository owner |
+| [Performance before-and-after report (#174)](PERFORMANCE-REPORT.md) | Owner, developers, reviewers | Historical (2026-12-19): `bench:inference` on `24232be` vs `6f04c30`, per-item attribution, targets met and missed, security evidence; synthetic, Linux container, modelled latency; not live | Repository owner |
 
 ## Research
 
@@ -67,6 +68,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Research loop (M7)](RESEARCH-LOOP.md) | Researchers, developers | Implemented: two-agent loops and linked researcher pools of any size (fixtures and mock pages); not live-validated | Repository owner |
 | [Research loop performance](RESEARCH-LOOP-PERFORMANCE.md) | Developers | Implemented: synthetic benchmark (`npm run bench:research`), page-quiet completion, settle notification and concurrent projects with before-and-after numbers (#174); not live-measured | Repository owner |
 | [Research orchestration spec](RESEARCH-ORCHESTRATION.md) | Developers | Specification; marked parts implemented and fixture-certified | Repository owner |
+| [Project-scoped research verification](RESEARCH-VERIFICATION.md) | Developers, Session 02 | Implemented (fake ports); per-project Drive/register boundaries, profiles, receipts and isolation check; not wired into the engine; not live-certified | Repository owner |
 | [M7 integration contract](M7-INTEGRATION-CONTRACT.md) | Developers | Integration sequence and implementation status (engine wired for linked pools) | Repository owner |
 | [Provider compatibility](PROVIDER-COMPATIBILITY.md) | All | Not certified; machine-checked fixture matrix | Repository owner |
 | [Local models (Ollama, Qwen3)](LOCAL-MODELS.md) | Owner, users, developers | Implemented (synthetic servers); install and troubleshooting; not live-certified | Repository owner |
@@ -90,6 +92,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 |---|---|---|---|
 | [Real-service certification](REAL-SERVICE-CERTIFICATION.md) | Owner, reviewers | NOT EXECUTED | Repository owner |
 | [M7 research orchestration certification](M7-CERTIFICATION.md) | Owner, reviewers | NOT CERTIFIED: fixture matrix FIXTURE-CERTIFIED; live NOT EXECUTED | Repository owner |
+| [Gemini live certification checklist](GEMINI-LIVE-CERTIFICATION.md) | Owner, reviewers | NOT CERTIFIED: FIXTURE-CERTIFIED; live NOT EXECUTED (owner-supervised checklist) | Repository owner |
 | [Live evidence template (Google OAuth, CRM Sheets test)](templates/live-evidence-template.md) | Owner | Fill-in template; no evidence recorded | Repository owner |
 | [Live Google Sheets test runbook (CRM, #76)](LIVE-SHEETS-TEST.md), [synthetic test sheet](templates/crm-live-test-sheet.tsv) | Owner | NOT EXECUTED: owner-authorized, owner-run on a dedicated synthetic spreadsheet; rehearsed against the fake worksheet only | Repository owner |
 | [Release certification](RELEASE-CERTIFICATION.md) | Owner, reviewers | NOT CERTIFIED | Repository owner |

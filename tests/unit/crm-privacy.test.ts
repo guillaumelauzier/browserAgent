@@ -84,6 +84,7 @@ describe('LinkedIn manual-only guard (#75)', () => {
     // A navigate/openTab action built with a URL value, or a direct tab/window opening call.
     const NAVIGATES = /type:\s*'(?:navigate|openTab)',\s*url[,: }]|\btabs\s*\.\s*(?:create|update|duplicate)\s*\(|\bwindow\.open\s*\(|\blocation\s*\.\s*(?:assign|replace)\s*\(|\blocation(?:\.href)?\s*=(?!=)/;
     const REVIEWED: Record<string, string> = {
+      'src/agent/orchestrator/ExecutionOrchestrator.ts': 'direct navigation to the address an approved plan step names (Live Test 04); dispatched through executeAction, where BrowserController refuses manual-only URLs',
       'src/jobs/TableJobRunner.ts': 'Data-tab table jobs: LinkedIn rows are never navigated (guard asserted below and in tests/integration/table-jobs.test.ts)',
       'src/browser/navigation/NavigationController.ts': 'browser layer executing an action BrowserController already refused for manual-only URLs (asserted below)',
       'src/browser/tabs/TabManager.ts': 'browser layer executing an action BrowserController already refused for manual-only URLs (asserted below)',

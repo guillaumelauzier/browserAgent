@@ -343,6 +343,8 @@ export class DOMInspector {
     if (checked !== undefined) d.checked = checked;
     const expanded = el.getAttribute('aria-expanded');
     if (expanded !== null) d.expanded = expanded === 'true';
+    // A native disclosure: the <summary> of a <details> is expanded when the <details> is open (Live Test 08).
+    else if (tag === 'summary' && el.parentElement?.tagName.toLowerCase() === 'details') d.expanded = (el.parentElement as HTMLDetailsElement).open;
     if (el.closest('form')) d.inForm = true;
     return d;
   }

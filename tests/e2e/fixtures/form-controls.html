@@ -1,0 +1,18 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fixture: Form controls</title></head>
+<body>
+  <h3>Form controls (synthetic)</h3>
+  <form id="f" onsubmit="event.preventDefault(); window.submits = (window.submits || 0) + 1;">
+    <input type="number" id="num">
+    <label for="qty">Quantity</label> <input type="text" id="qty">
+    <select id="dropdown" aria-label="Dropdown"><option value="">Please select an option</option><option value="1">Option 1</option><option value="2">Option 2</option></select>
+    <button type="submit">Submit</button>
+  </form>
+  <form id="checkboxes">
+    <input type="checkbox"> checkbox 1<br>
+    <input type="checkbox" checked> checkbox 2
+  </form>
+  <button id="dark" role="switch" aria-checked="true" onclick="this.setAttribute('aria-checked', this.getAttribute('aria-checked') === 'true' ? 'false' : 'true')">Dark mode</button>
+  <details id="faq"><summary>FAQ</summary><p>Synthetic answer.</p></details>
+  <script>window.submits = 0;</script>
+</body></html>
