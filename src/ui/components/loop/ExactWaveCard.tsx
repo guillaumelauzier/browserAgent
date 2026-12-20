@@ -16,14 +16,17 @@ export function ExactWaveCard({ view, busy, act }: { view: LoopProjectView; busy
     <Card title="Exact mode — coordinator prompts">
       <div data-testid="loop-exact">
       <p className="muted">
-        Mode: exact · dispatch: {p.config.dispatchMode ?? 'sequential'}. Each prompt is typed exactly as ChatGPT wrote it; the coordinator only receives &quot;Next&quot;, after every document is verified in Drive.
+        Mode: exact · dispatch: {p.config.dispatchMode ?? 'sequential'}. Each prompt is typed exactly as ChatGPT wrote it; the coordinator only receives &quot;Next&quot;, {p.config.dispatchMode === 'prefetch' ? 'early, once every prompt of the wave is submitted; the next prompts are held and dispatched only after every document is verified in Drive' : 'after every document is verified in Drive'}.
       </p>
       {round?.exact && (
         <p className="muted" data-testid="loop-exact-source">
           Wave {round.seq}: {SOURCE_LABEL[round.exact.source]}
           {round.exact.format && ` · ${round.exact.format.replace('_', ' ')}`}
           {round.exact.allSubmittedAt && ' · all prompts submitted and verified'}
-          {round.exact.prefetch && !round.exact.prefetch.usedByRoundId && ` · next reply read early (${round.exact.prefetch.prompts} prompt(s)), dispatched after this wave is verified`}
+          {round.exact.prefetchNext && !round.exact.prefetchNext.usedByRoundId && !round.exact.prefetch && !round.exact.prefetchDiscarded && ' · "Next" sent early (prefetch); its reply is held until this wave is verified'}
+          {round.exact.prefetch && !round.exact.prefetch.usedByRoundId && ` · next prompts held locally (${round.exact.prefetch.prompts} prompt(s)), dispatched only after this wave is verified`}
+          {round.exact.prefetchUnusable && ` · the reply to the early "Next" has no usable prompts (${round.exact.prefetchUnusable.reason}); handled after this wave`}
+          {round.exact.prefetchDiscarded && ` · prefetch discarded: ${round.exact.prefetchDiscarded.reason}`}
         </p>
       )}
       {!list.length && <p className="muted">No prompts recorded for this wave yet.</p>}
@@ -121,6 +124,6 @@ function ExactRow({ a, view, busy, act }: { a: LoopAssignment; view: LoopProject
 const SOURCE_LABEL: Record<NonNullable<LoopProjectView['rounds'][number]['exact']>['source'], string> = {
   latest: "read from the coordinator's latest reply",
   next: 'reply to "Next"',
-  prefetch: 'reply read early during the previous wave (prefetch; "Next" not typed)',
+  prefetch: 'reply to the "Next" sent early during the previous wave, held until that wave was verified (prefetch)',
   rollover: "the new coordinator's reply after the rollover",
 };

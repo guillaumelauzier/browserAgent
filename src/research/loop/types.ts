@@ -107,11 +107,12 @@ export type LoopProtocolMode = (typeof LOOP_PROTOCOL_MODES)[number];
  *  - `sequential` (default, "Strict sequential"): prompts are typed in
  *    dispatch order (Perplexity 01…N, then Gemini 01…N); a prompt that cannot
  *    be typed yet holds every prompt after it.
- *  - `prefetch` ("Prompt prefetch"): as `sequential`, and while the wave runs
- *    the coordinator conversation is read (never typed into) for a further
- *    finished reply the coordinator wrote on its own. Such a reply is
- *    extracted and kept locally; it is dispatched only after the wave is
- *    verified (and the register checked), in place of typing "Next".
+ *  - `prefetch` ("Prompt prefetch", opt-in): as `sequential`, and "Next" is
+ *    sent to the coordinator early, once every prompt of the wave is typed
+ *    and checked in its conversation (exactly "Next", once per wave). Its
+ *    reply is extracted and held in the local queue; nothing from it is
+ *    dispatched until the current wave is verified in Drive (and the register
+ *    checked), and "Next" is then not typed again.
  *  - `rolling` ("Rolling per researcher"): each researcher conversation is a
  *    lane: a prompt that cannot be typed yet holds only its own lane, and a
  *    researcher's next prompt goes out once its own previous assignment is
@@ -479,8 +480,9 @@ export interface LoopRound {
 export interface LoopExactRound {
   /**
    * `latest`: the coordinator's latest finished reply was read (first wave);
-   * `next`: "Next" was sent; `prefetch`: a reply read early during the
-   * previous wave (prefetch mode), nothing typed; `rollover`: the new
+   * `next`: "Next" was sent; `prefetch`: the reply to the "Next" typed
+   * early during the previous wave (prefetch mode), held locally until that
+   * wave was verified; nothing typed for this wave; `rollover`: the new
    * coordinator's reply to the master prompt, after a rollover.
    */
   source: 'latest' | 'next' | 'prefetch' | 'rollover';
@@ -496,10 +498,20 @@ export interface LoopExactRound {
   allSubmittedAt?: number;
   /** Last Master Register check, when one is configured. */
   register?: { at: number; ok: boolean; problems: string[] };
-  /** Prefetch mode: the coordinator's next finished reply, read (never typed for) while this wave ran. Dispatched only after this wave is verified. */
+  /**
+   * Prefetch mode, write-ahead of the early "Next" for the following wave:
+   * recorded before it is handed to the typing step, so a restart never types
+   * it twice for this wave. `turnId` is the coordinator message ("Next",
+   * exactly). `usedByRoundId`: the wave that read its reply (it is never
+   * typed again).
+   */
+  prefetchNext?: { turnId: string; at: number; usedByRoundId?: string };
+  /** Prefetch mode: the reply to the early "Next", extracted and held locally. Dispatched only after this wave is verified. */
   prefetch?: ExactPrefetch;
-  /** Prefetch mode: the candidate reply being watched until it is stable. */
-  prefetchPoll?: { hash: string; since: number; checkedAt: number; ignored?: boolean };
+  /** Prefetch mode: the reply to the early "Next" was finished but held no usable prompts (it is read again as the next wave, and paused on as usual). */
+  prefetchUnusable?: { at: number; reason: string };
+  /** Prefetch mode: a held (or requested) prefetch was discarded, and why (e.g. a coordinator rollover). */
+  prefetchDiscarded?: { at: number; reason: string; fingerprint?: string };
 }
 
 export interface ExactPrefetch {
@@ -515,6 +527,8 @@ export interface ExactPrefetch {
   at: number;
   /** The wave it became (it is used once). */
   usedByRoundId?: string;
+  /** The early "Next" message it answers (prefetch mode). */
+  turnId?: string;
 }
 
 /** An unlinked loop's wave in the pool model: roster snapshot of the derived registry, and the assignments it was dispatched with. */

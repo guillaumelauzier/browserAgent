@@ -169,6 +169,6 @@ export function LoopConfigForm({ project, onDone, onCancel }: { project?: LoopPr
 /** What each exact-mode dispatch mode does (shown under the selector). */
 const DISPATCH_HINT: Record<ExactDispatchMode, string> = {
   sequential: 'Prompts are typed one after another, in order; "Next" is sent only after every document of the wave is verified in Drive (and the register checked).',
-  prefetch: 'As strict sequential. While the wave runs, the coordinator conversation is also read (never typed into): a reply with prompts that ChatGPT writes on its own is kept and dispatched right after the wave is verified, instead of typing "Next". "Next" is never sent early.',
+  prefetch: 'Opt-in. As strict sequential, but "Next" is sent to the coordinator early, once every prompt of the wave is typed and confirmed (still exactly "Next", once per wave). The next prompts are held locally: nothing from them is dispatched until the current wave is verified in Drive (and the register checked), and "Next" is not typed again.',
   rolling: 'Each researcher conversation moves on its own: one that cannot take its prompt yet (paused, busy) does not hold the others, and a researcher gets its next prompt once its own previous document is verified. Still one Send at a time, and "Next" only after the whole wave is verified.',
 };

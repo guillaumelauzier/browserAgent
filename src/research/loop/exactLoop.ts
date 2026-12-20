@@ -31,10 +31,13 @@
  * `sequential` (default), `prefetch` and `rolling`. They change only WHEN a
  * recorded prompt is handed to the typing step, never what is typed and never
  * a gate: one Send at a time, each checked in its conversation after Send;
- * "Next" (or a prefetched reply) only after every assignment of the wave is
- * verified in Drive and the register check passes; a paused researcher's
+ * nothing of the next wave is dispatched before every assignment of the wave
+ * is verified in Drive and the register check passes; a paused researcher's
  * prompt waits (and so does its wave); an unmappable prompt holds only its
- * own assignment.
+ * own assignment. Prefetch (opt-in) only moves the REQUEST earlier: exactly
+ * "Next" is typed once every prompt of the wave is submitted and checked
+ * (once per wave, write-ahead on the round), and its reply is held in the
+ * local queue until the wave is verified (`stepPrefetch`, `newRound`).
  *
  * Duplicate-submission safety (exact assignments do not use the v2 scheduler
  * leases or fencing): before a prompt is handed to the typing step, a
@@ -56,8 +59,6 @@ import type { ChatDriver } from './ChatDriver';
 import type { LoopRepository } from './LoopRepository';
 import { acknowledge, promptFingerprint, recordAttempt } from './dispatch';
 import { sameConversation } from './identity';
-import { noteReplyPage } from './coordinatorReply';
-import { replyHold } from './sessionAttention';
 import { NEXT_MESSAGE } from './protocol';
 import { dispatchOrder, extractExactPrompts, type ExactRosterEntry } from './exactExtract';
 import { attributeDeliveries, checkOwnerPick, type ExactDeliveryScope, type ExactOutstanding } from './exactDelivery';
@@ -188,9 +189,10 @@ export class ExactLoop {
    * Starts a wave. The project's first exact wave reads the coordinator's
    * latest finished reply (nothing typed); so does the first wave after a
    * coordinator rollover (the new coordinator's reply to the master prompt).
-   * In prefetch mode, a reply the coordinator wrote on its own during the
-   * previous wave (read and kept locally) becomes this wave, nothing typed.
-   * Otherwise exactly "Next" is typed.
+   * Prefetch mode: "Next" was already typed during the previous wave; its
+   * reply, held locally, becomes this wave (or, not held yet, that message is
+   * read as this wave's), and "Next" is not typed again. Otherwise exactly
+   * "Next" is typed.
    */
   async newRound(p: LoopProject): Promise<void> {
     const detail = (await this.h.repo.detail(p.id))!;
@@ -201,21 +203,29 @@ export class ExactLoop {
     }
     const last = detail.rounds.filter((r) => r.exact).sort((a, b) => a.seq - b.seq).at(-1);
     const lastTurn = last ? detail.turns.find((t) => t.id === last.turnIds.at(-1)) : undefined;
-    const pf = last?.exact?.prefetch;
-    const prefetch = pf && !pf.usedByRoundId && dispatchModeOf(p) === 'prefetch' && sameConversation(pf.url, p.config.coordinatorUrl) ? pf : undefined;
     // EXACT ROLLOVER: the last wave was read from another coordinator conversation.
     const rolled = !!lastTurn && !sameConversation(lastTurn.url, p.config.coordinatorUrl);
-    const source: NonNullable<LoopRound['exact']>['source'] = !last ? 'latest' : prefetch ? 'prefetch' : rolled ? 'rollover' : 'next';
+    // Prefetch: whatever the mode is now, a "Next" typed early for the last wave is never typed again.
+    if (last && rolled) await this.discardPrefetch(p, last, 'the coordinator conversation changed before it was used');
+    const lx = last?.exact;
+    const pf = lx?.prefetch && !lx.prefetch.usedByRoundId && sameConversation(lx.prefetch.url, p.config.coordinatorUrl) ? lx.prefetch : undefined;
+    const early = lx?.prefetchNext && !lx.prefetchNext.usedByRoundId && !lx.prefetchDiscarded ? lx.prefetchNext : undefined;
+    const earlyTurn = early && !pf ? await this.h.repo.getTurn(early.turnId) : undefined;
+    const reuse = earlyTurn && sameConversation(earlyTurn.url, p.config.coordinatorUrl) ? earlyTurn : undefined;
+    const source: NonNullable<LoopRound['exact']>['source'] = !last ? 'latest' : pf ? 'prefetch' : rolled ? 'rollover' : 'next';
     const round: LoopRound = { id: this.h.newId(), projectId: p.id, seq: detail.rounds.length + 1, state: 'requesting', turnIds: [], warnings: [], startedAt: this.h.now(), exact: { source } };
     const turn =
       source === 'prefetch'
-        ? await this.prefetchedTurn(p, round.id, prefetch!)
-        : source === 'next'
-          ? await this.h.newTurn(p, 'coordinator', 'next', NEXT_MESSAGE, { roundId: round.id, noMarker: true })
-          : await this.adoptTurn(p, round.id);
+        ? await this.prefetchedTurn(p, round.id, pf!)
+        : source === 'next' && reuse
+          ? await this.adoptEarlyNext(reuse, round.id)
+          : source === 'next' && !early
+            ? await this.h.newTurn(p, 'coordinator', 'next', NEXT_MESSAGE, { roundId: round.id, noMarker: true })
+            : await this.adoptTurn(p, round.id);
     if (!turn) return;
-    if (prefetch && last?.exact?.prefetch) {
-      last.exact.prefetch.usedByRoundId = round.id;
+    if (last?.exact && (pf || early)) {
+      if (pf) pf.usedByRoundId = round.id;
+      if (early) early.usedByRoundId = round.id;
       await this.h.repo.putRound(last);
     }
     round.turnIds.push(turn.id);
@@ -226,13 +236,25 @@ export class ExactLoop {
     const said = {
       latest: 'Reading the coordinator\'s latest finished reply (nothing is typed).',
       rollover: 'Reading the new coordinator\'s latest finished reply after the rollover (nothing is typed).',
-      prefetch: `Using the coordinator reply read early during wave ${last?.seq ?? '?'} (prefetch): "${NEXT_MESSAGE}" is not typed, because the coordinator already wrote this wave.`,
-      next: `Requesting the next prompts from ChatGPT ("${NEXT_MESSAGE}").`,
+      prefetch: `Wave ${last?.seq ?? '?'} is verified: dispatching the coordinator's reply to the "${NEXT_MESSAGE}" sent early (prefetch), held locally until now. "${NEXT_MESSAGE}" is not typed again.`,
+      next: reuse
+        ? `Wave ${last?.seq ?? '?'} is verified: reading the coordinator's reply to the "${NEXT_MESSAGE}" sent early (prefetch). "${NEXT_MESSAGE}" is not typed again.`
+        : early
+          ? `The "${NEXT_MESSAGE}" sent early (prefetch) for this wave cannot be read; the coordinator's latest finished reply is read instead. "${NEXT_MESSAGE}" is not typed again.`
+          : `Requesting the next prompts from ChatGPT ("${NEXT_MESSAGE}").`,
     }[source];
     await this.h.event(p, 'info', said, { session: 'coordinator', roundId: round.id });
   }
 
-  /** Prefetch mode: a coordinator turn that types nothing and already holds the reply read during the previous wave. */
+  /** Prefetch mode: the "Next" typed early, not answered (or not extracted) yet, becomes this wave's coordinator message. Nothing is typed. */
+  private async adoptEarlyNext(turn: ChatTurn, roundId: string): Promise<ChatTurn> {
+    turn.roundId = roundId;
+    turn.updatedAt = this.h.now();
+    await this.h.repo.putTurn(turn);
+    return turn;
+  }
+
+  /** Prefetch mode: a coordinator turn that types nothing and already holds the reply to the early "Next", held locally. */
   private async prefetchedTurn(p: LoopProject, roundId: string, pf: ExactPrefetch): Promise<ChatTurn> {
     const turn = await this.h.newTurn(p, 'coordinator', 'adopt', '', { roundId, noMarker: true });
     const now = this.h.now();
@@ -242,7 +264,7 @@ export class ExactLoop {
     turn.repliedAt = now;
     turn.reply = pf.reply;
     if (pf.blocks?.length) turn.replyBlocks = pf.blocks;
-    turn.replyPage = { url: pf.url, lastUserText: '', state: 'complete', evidence: `read early (prefetch) as a finished, stable reply at ${new Date(pf.at).toISOString()}` };
+    turn.replyPage = { url: pf.url, lastUserText: '', state: 'complete', evidence: `reply to the early "${NEXT_MESSAGE}" (prefetch), read as a finished, stable reply at ${new Date(pf.at).toISOString()}` };
     turn.updatedAt = now;
     await this.h.repo.putTurn(turn);
     return turn;
@@ -504,9 +526,9 @@ export class ExactLoop {
       await this.h.repo.putRound(round);
       await this.h.event(p, 'success', `All ${live.length} prompt(s) of wave ${round.seq} were submitted exactly once and verified in their conversations.`, { roundId: round.id });
     }
+    // Prefetch mode: "Next" early, once every prompt is submitted; its reply is held until this wave's gates pass.
+    if (mode === 'prefetch' || round.exact?.prefetchNext) await this.stepPrefetch(p, round);
     await this.verify(p, false);
-    // Prefetch mode: read (never type) a further reply the coordinator wrote on its own; it waits for this wave's gates.
-    if (mode === 'prefetch') await this.watchPrefetch(p, round);
     // The barrier: every assignment of the wave resolved (verified in Drive, or skipped by the owner).
     const after = (await this.h.repo.detail(p.id))!.assignments.filter((a) => a.roundId === round.id);
     if (!after.length || after.some((a) => !resolved(a))) return;
@@ -706,56 +728,96 @@ export class ExactLoop {
   }
 
   /**
-   * Prefetch mode: while the wave runs, the coordinator conversation is READ
-   * for a further finished reply the coordinator wrote on its own (nothing is
-   * typed, "Next" is never sent early). A stable reply with prompts is kept
-   * locally on the round; it becomes the next wave only once this wave is
-   * verified and the register checked (`newRound`).
+   * Prefetch mode (owner definition, opt-in): once every prompt of the wave
+   * is typed and checked in its conversation (`allSubmittedAt`), exactly
+   * "Next" is typed into the coordinator, once per wave. The write-ahead
+   * record (`prefetchNext`) is persisted before the message is handed to the
+   * typing step (the engine's dispatch ledger), so a restart reconciles it
+   * from the page and never types it twice. Its finished, stable reply is
+   * extracted and held locally (`prefetch`); nothing from it is dispatched
+   * until this wave is verified and the register checked (`newRound`).
+   * A message that could not be confirmed, or a reply without usable prompts,
+   * is left for the next wave, which reads it with the usual rules (and
+   * pauses for the owner as usual); "Next" is never typed a second time.
    */
-  private async watchPrefetch(p: LoopProject, round: LoopRound): Promise<void> {
+  private async stepPrefetch(p: LoopProject, round: LoopRound): Promise<void> {
     const x = round.exact;
-    if (!x?.recordedAt || x.prefetch || p.status !== 'running') return;
+    if (!x?.recordedAt || !x.allSubmittedAt || x.prefetch || x.prefetchUnusable || x.prefetchDiscarded || x.prefetchNext?.usedByRoundId) return;
+    if (round.state === 'completed' || round.state === 'stopped' || p.status !== 'running') return;
     const now = this.h.now();
-    if (x.prefetchPoll && now - x.prefetchPoll.checkedAt < this.h.replyQuietMs) return;
-    if (await this.h.coordinatorHold(p)) return;
-    const detail = (await this.h.repo.detail(p.id))!;
-    const from = detail.turns.find((t) => t.id === round.turnIds.at(-1));
-    if (!from?.baseline || !sameConversation(from.url, p.config.coordinatorUrl)) return;
-    const ref = from.baseline.assistantCount + 1;
-    let ins;
-    try {
-      const tabId = await this.h.chat.open(p.config.coordinatorUrl, p.tabs.coordinator);
-      p.tabs.coordinator = tabId;
-      ins = await this.h.chat.inspect(tabId, 'chatgpt');
-    } catch {
+    let turn: ChatTurn | undefined;
+    if (!x.prefetchNext) {
+      if (dispatchModeOf(p) !== 'prefetch') return;
+      // The same gates as "Next" after the wave, except the wave's own verification: earlier waves resolved, nothing holds the coordinator.
+      const detail = (await this.h.repo.detail(p.id))!;
+      if (detail.assignments.some((a) => a.roundId !== round.id && !resolved(a))) return;
+      if (await this.h.coordinatorHold(p)) return;
+      turn = await this.h.newTurn(p, 'coordinator', 'next', NEXT_MESSAGE, { roundId: round.id, noMarker: true });
+      x.prefetchNext = { turnId: turn.id, at: now };
+      await this.h.repo.putRound(round);
+      await this.h.event(p, 'info', `Prefetch: every prompt of wave ${round.seq} is submitted; "${NEXT_MESSAGE}" is sent to the coordinator early. Its reply is held locally; nothing from it is dispatched until wave ${round.seq} is verified.`, { session: 'coordinator', roundId: round.id });
+    } else turn = await this.h.repo.getTurn(x.prefetchNext.turnId);
+    if (!turn || !sameConversation(turn.url, p.config.coordinatorUrl)) return;
+    if (turn.state === 'pending' && (await this.h.coordinatorHold(p))) return;
+    const before = turn.state;
+    await this.h.stepTurn(p, turn);
+    if (turn.state === 'blocked') return this.h.coordinatorProblem(p, turn);
+    if (turn.state === 'uncertain' || turn.state === 'failed' || turn.state === 'timed_out') {
+      if (before !== turn.state) await this.h.event(p, 'warning', `Prefetch: the early "${NEXT_MESSAGE}" is ${turn.state}${turn.error ? ` (${turn.error})` : ''}. It is not typed again; it is dealt with after wave ${round.seq} is verified, as the next wave's coordinator message.`, { session: 'coordinator', roundId: round.id });
       return;
     }
-    const save = async () => this.h.repo.putRound(round);
-    const text = ins.lastAssistantText;
-    const hash = promptFingerprint(text);
-    if (!sameConversation(ins.url, p.config.coordinatorUrl) || ins.generating || ins.blocker || ins.assistantCount <= ref || !text.trim() || hash === x.replyFingerprint) {
-      x.prefetchPoll = { hash: '', since: now, checkedAt: now };
-      return save();
+    if (turn.state !== 'replied' || turn.error) return;
+    const reply = turn.reply ?? '';
+    const fp = promptFingerprint(reply);
+    const detail = (await this.h.repo.detail(p.id))!;
+    let reason: string | undefined;
+    let prompts = 0;
+    if (turn.replyPage && turn.replyPage.state !== 'complete') reason = `the coordinator page was not showing a finished reply (${turn.replyPage.evidence})`;
+    else if (detail.rounds.some((r) => r.exact?.replyFingerprint === fp)) reason = 'this coordinator reply was already dispatched in an earlier wave';
+    else {
+      const ex = extractExactPrompts({ text: reply, ...(turn.replyBlocks?.length && { blocks: turn.replyBlocks }) }, await this.roster(p));
+      if (ex.error || !ex.prompts.length) reason = ex.error ?? 'no research prompt was found';
+      prompts = ex.prompts.length;
     }
-    // A confirmation question or a stopped reply is never read as finished.
-    if (replyHold(ins, { label: 'ChatGPT', session: 'coordinator' }).action === 'hold') return;
-    if (x.prefetchPoll?.hash !== hash) {
-      x.prefetchPoll = { hash, since: now, checkedAt: now };
-      return save();
+    if (reason) {
+      x.prefetchUnusable = { at: now, reason };
+      await this.h.repo.putRound(round);
+      await this.h.event(p, 'warning', `Prefetch: the coordinator's reply to the early "${NEXT_MESSAGE}" holds no usable prompts (${reason}). Nothing is dispatched; once wave ${round.seq} is verified it is read as the next wave and handled as usual.`, { session: 'coordinator', roundId: round.id });
+      return;
     }
-    x.prefetchPoll.checkedAt = now;
-    if (x.prefetchPoll.ignored || now - x.prefetchPoll.since < this.h.replyQuietMs || ins.quietMs < Math.min(this.h.replyQuietMs, 2_000)) return save();
-    const page = noteReplyPage(ins, p.config.coordinatorUrl, { userCount: ins.userCount, assistantCount: ref - 1 }, x.prefetchPoll.since, now, this.h.replyQuietMs);
-    const ex = page.state === 'complete' && !detail.rounds.some((r) => r.exact?.replyFingerprint === hash) ? extractExactPrompts({ text, ...(ins.codeBlocks?.length && { blocks: ins.codeBlocks }) }, await this.roster(p)) : undefined;
-    if (!ex || ex.error || !ex.prompts.length) {
-      // Not a set of prompts (or not finished): ignored; "Next" is typed as usual after the wave.
-      x.prefetchPoll.ignored = true;
-      return save();
+    const base = turn.baseline ?? { userCount: 0, assistantCount: 0 };
+    x.prefetch = { reply, ...(turn.replyBlocks?.length && { blocks: turn.replyBlocks }), fingerprint: fp, prompts, url: turn.url, counts: { userCount: base.userCount + 1, assistantCount: base.assistantCount + 1 }, at: now, turnId: turn.id };
+    await this.h.repo.putRound(round);
+    await this.h.event(p, 'info', `Prefetch: the coordinator's reply to the early "${NEXT_MESSAGE}" (${prompts} prompt(s)) is extracted and held locally. Nothing from it is dispatched until wave ${round.seq} is verified and the register checked.`, { session: 'coordinator', roundId: round.id });
+  }
+
+  /**
+   * Prefetch mode: a held prefetch (or an early "Next" not used yet) is
+   * discarded, with the reason recorded, when the coordinator it came from is
+   * no longer the active one (a rollover). Nothing from it was dispatched; the
+   * wave, its assignments and wave IDs are unchanged, and the next wave reads
+   * the active coordinator's reply.
+   */
+  private async discardPrefetch(p: LoopProject, round: LoopRound, reason: string): Promise<void> {
+    const x = round.exact;
+    if (!x || x.prefetchDiscarded) return;
+    const pf = x.prefetch && !x.prefetch.usedByRoundId ? x.prefetch : undefined;
+    const early = x.prefetchNext && !x.prefetchNext.usedByRoundId ? x.prefetchNext : undefined;
+    if (!pf && !early) return;
+    const now = this.h.now();
+    const turn = early ? await this.h.repo.getTurn(early.turnId) : undefined;
+    if (turn && turn.state !== 'replied' && turn.state !== 'failed') {
+      // Never typed anywhere else: a message not yet typed stays untyped; one that went to the old coordinator is not read.
+      if (turn.state === 'pending' || (turn.state === 'blocked' && !turn.submittedAt)) recordAttempt(turn, 'not_sent', now, 'prefetch discarded: the coordinator was replaced');
+      turn.state = 'failed';
+      turn.error = `Prefetch discarded: ${reason}.`;
+      turn.updatedAt = now;
+      await this.h.repo.putTurn(turn);
     }
-    x.prefetch = { reply: text, ...(ins.codeBlocks?.length && { blocks: ins.codeBlocks }), fingerprint: hash, prompts: ex.prompts.length, url: p.config.coordinatorUrl, counts: { userCount: ins.userCount, assistantCount: ins.assistantCount }, at: now };
-    delete x.prefetchPoll;
-    await save();
-    await this.h.event(p, 'info', `Prefetch: the coordinator wrote its next reply (${ex.prompts.length} prompt(s)) on its own; it was read and kept locally. Nothing was typed; it is dispatched only after wave ${round.seq} is verified.`, { session: 'coordinator', roundId: round.id });
+    delete x.prefetch;
+    x.prefetchDiscarded = { at: now, reason, ...(pf && { fingerprint: pf.fingerprint }) };
+    await this.h.repo.putRound(round);
+    await this.h.event(p, 'warning', `Prefetch discarded for wave ${round.seq}: ${reason}. Nothing from it was dispatched; wave ${round.seq} and its IDs are unchanged, and the next wave reads the active coordinator's reply ("${NEXT_MESSAGE}" is not typed again for this wave).`, { session: 'coordinator', roundId: round.id });
   }
 
   /**
@@ -766,6 +828,8 @@ export class ExactLoop {
    */
   async afterRollover(p: LoopProject): Promise<void> {
     const round = p.currentRoundId ? await this.h.repo.getRound(p.currentRoundId) : undefined;
+    // Prefetch: a reply held from (or an early "Next" sent to) the old coordinator is discarded, with the reason.
+    if (round?.exact?.recordedAt) await this.discardPrefetch(p, round, 'the coordinator was replaced by a rollover while the next prompts were held');
     if (!round?.exact || round.exact.recordedAt || round.state === 'completed' || round.state === 'stopped') return;
     const turn = await this.h.repo.getTurn(round.turnIds.at(-1)!);
     if (!turn || sameConversation(turn.url, p.config.coordinatorUrl)) return;
