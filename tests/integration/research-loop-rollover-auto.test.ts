@@ -431,3 +431,30 @@ describe('automatic coordinator replacement of an unlinked loop (#31)', () => {
     expect(await intents.list()).toEqual([]);
   });
 });
+
+describe('automatic replacement and the owner stop (#265)', () => {
+  it('a stop requested while the handoff is typed: Send is not pressed, and nothing is sent afterwards', async () => {
+    const t = await approved();
+    const realInsert = t.browser.insert.bind(t.browser);
+    let stopping: Promise<unknown> = Promise.resolve();
+    t.browser.insert = async (tabId, platform, text) => {
+      const out = await realInsert(tabId, platform, text);
+      // The owner stops the loop while the handoff is in the box. The flow holds the loop's lock: not awaited here.
+      if (text.includes('coordinator handoff')) {
+        stopping = t.s.engine.stop(t.s.id);
+        await new Promise((r) => setTimeout(r, 0));
+      }
+      return out;
+    };
+    const f = t.flow();
+    for (let k = 0; k < 20; k++) {
+      t.s.clock.tick(1_000);
+      await f.advance(t.s.id);
+    }
+    await stopping;
+    expect((await t.s.repo.getProject(t.s.id))!.status).toBe('stopped');
+    expect(t.browser.handoffs()).toEqual([]);
+    expect((await t.intent()).auto?.step).toBe('checked');
+    expect(t.typed()).toBe(t.before);
+  });
+});
