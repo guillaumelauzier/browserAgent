@@ -299,7 +299,11 @@ export class DOMInspector {
     return token;
   }
 
-  describe(el: Element): ResolvedElement {
+  /**
+   * `details` (#238, query snapshots only): a native <select>'s options (at most SELECT_OPTIONS_MAX) and the length of
+   * a sensitive field's value (never the value).
+   */
+  describe(el: Element, details = false): ResolvedElement {
     const box = rectOf(el);
     const tag = el.tagName.toLowerCase();
     const visible = isVisible(el);
@@ -319,7 +323,10 @@ export class DOMInspector {
     if (text && text !== d.name) d.text = text;
     if (tag === 'input' || tag === 'textarea' || tag === 'select') {
       const sens = sensitiveFieldKind(el);
-      if (sens) d.sensitiveField = sens;
+      if (sens) {
+        d.sensitiveField = sens;
+        if (details) d.valueLength = String((el as HTMLInputElement).value ?? '').length;
+      }
       // Never expose the value of sensitive fields; checkbox/radio values are not user content.
       else if (!/^(checkbox|radio)$/i.test(el.getAttribute('type') ?? '')) d.value = String((el as HTMLInputElement).value ?? '').slice(0, LIMITS.elementTextLength);
       const type = el.getAttribute('type');
@@ -327,6 +334,14 @@ export class DOMInspector {
       if (tag === 'select') {
         const chosen = [...(el as HTMLSelectElement).selectedOptions].map((o) => collapse(o.text)).filter(Boolean);
         if (chosen.length) d.selectedText = chosen.join(', ').slice(0, LIMITS.elementTextLength);
+        if (details) {
+          const all = [...(el as HTMLSelectElement).options];
+          d.optionCount = all.length;
+          d.options = all.slice(0, SELECT_OPTIONS_MAX).map((o) => {
+            const group = o.parentElement?.tagName.toLowerCase() === 'optgroup' ? (o.parentElement as HTMLOptGroupElement).label : undefined;
+            return { text: collapse(o.text).slice(0, LIMITS.elementTextLength), value: o.value.slice(0, LIMITS.elementTextLength), selected: o.selected, disabled: o.disabled || !!(o.parentElement as HTMLOptGroupElement | null)?.disabled, ...(group && { group: collapse(group).slice(0, LIMITS.elementTextLength) }) };
+          });
+        }
       }
       const ph = el.getAttribute('placeholder');
       if (ph) d.placeholder = collapse(ph);
@@ -367,7 +382,7 @@ export class DOMInspector {
     const max = Math.max(1, Math.min(options.maxElements ?? LIMITS.snapshotMaxElements, 2000));
     const win = this.doc.defaultView ?? window;
     const all = this.interactiveElements()
-      .map((el) => this.describe(el))
+      .map((el) => this.describe(el, options.includeHidden === true))
       .filter((d) => (d.visible || options.includeHidden === true) && (!options.viewportOnly || d.inViewport));
     // Prefer what the user can see: viewport elements first, then document order. A query snapshot (#238) keeps
     // document order, hidden elements included (marked visible: false), so "first", "2nd" and "last" are positions.
@@ -424,6 +439,9 @@ export class DOMInspector {
     };
   }
 }
+
+/** Options of one native <select> listed in a query snapshot (#238); the rest are counted in `optionCount`. */
+export const SELECT_OPTIONS_MAX = 200;
 
 export function checkedState(el: Element): boolean | undefined {
   const tag = el.tagName.toLowerCase();

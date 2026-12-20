@@ -1,5 +1,5 @@
 import type { InspectPageAction, SnapshotAction } from '../shared/types/actions';
-import type { PageInspection, PageSnapshot, ResolvedElement } from '../shared/types/results';
+import type { PageInspection, PageSnapshot, ResolvedElement, SelectOption } from '../shared/types/results';
 import { addressesModel } from './complexity';
 import { valueMatches } from './deterministic/primitives';
 import { countText, statesProhibition } from './nativeRoute';
@@ -79,7 +79,12 @@ export type DomQuery =
   /** "Which option is selected in the Country dropdown?"; with an expected option: "Is "France" selected in the Country dropdown?" */
   | { kind: 'selected'; target: DomTarget; expected?: string; assert: boolean }
   /** "Verify that the page shows "Order saved"", "Is "Order saved" displayed?" */
-  | { kind: 'text'; text: string; assert: boolean };
+  | { kind: 'text'; text: string; assert: boolean }
+  /**
+   * A dropdown's options: "what are the options in the Country dropdown" (list), "how many options does the Country
+   * dropdown have" (count), "is 'Canada' an option in the Country dropdown" (has).
+   */
+  | { kind: 'options'; target: DomTarget; mode: 'list' | 'count' | 'has'; expected?: string; assert: boolean };
 
 export type DomQueryKind = DomQuery['kind'];
 
@@ -254,6 +259,49 @@ function parseCore(s: string, mode: 'assert' | 'ask' | undefined): DomQuery | un
   let m: RegExpExecArray | null;
   const target = (np: string | undefined) => (np === undefined ? undefined : parseTarget(np));
 
+  // Options of a dropdown: "what are the options in the Country dropdown", "how many options does it have",
+  // "is 'Canada' an option in the Country dropdown". Single quotes are accepted for the option only.
+  const dd = (np: string | undefined) => {
+    const t = target(np);
+    return t && t.role === 'dropdown' && !t.plural ? t : undefined;
+  };
+  const OPT = `(?:the\\s+)?(?:available\\s+|possible\\s+)?(?:options|choices|values|entries|items)`;
+  if (!mode && (m = new RegExp(`^(?:what|which)\\s+(?:are\\s+)?${OPT}\\s+(?:are\\s+)?(?:in|of|for|on)\\s+(.+)$`, 'i').exec(s))) {
+    const t = dd(m[1]);
+    return t ? { kind: 'options', target: t, mode: 'list', assert: false } : undefined;
+  }
+  if (!mode && (m = new RegExp(`^(?:list|show(?:\\s+me)?|give\\s+me|read|get|extract)\\s+(?:all\\s+)?${OPT}\\s+(?:in|of|for|from|on)\\s+(.+)$`, 'i').exec(s))) {
+    const t = dd(m[1]);
+    return t ? { kind: 'options', target: t, mode: 'list', assert: false } : undefined;
+  }
+  if (!mode && (m = /^(?:what|which)\s+(?:options|choices|values)\s+(?:does|do)\s+(.+?)\s+(?:have|offer|contain|list|show)$/i.exec(s))) {
+    const t = dd(m[1]);
+    return t ? { kind: 'options', target: t, mode: 'list', assert: false } : undefined;
+  }
+  if (!mode && (m = /^how\s+many\s+(?:options|choices|values|entries|items)\s+(?:does|do)\s+(.+?)\s+(?:have|offer|contain|list|show)$/i.exec(s))) {
+    const t = dd(m[1]);
+    return t ? { kind: 'options', target: t, mode: 'count', assert: false } : undefined;
+  }
+  if (!mode && (m = new RegExp(`^(?:how\\s+many|count(?:\\s+the)?(?:\\s+number\\s+of)?|(?:what\\s+is\\s+)?the\\s+number\\s+of)\\s+(?:options|choices|values|entries|items)\\s+(?:are\\s+)?(?:in|of|for|on)\\s+(.+?)(?:\\s+(?:are\\s+there|are|is))?$`, 'i').exec(s))) {
+    const t = dd(m[1]);
+    return t ? { kind: 'options', target: t, mode: 'count', assert: false } : undefined;
+  }
+  const QV = `(?:["“«]([^"”»]{1,200})["”»]|['‘]([^'’]{1,200})['’])`;
+  if ((m = new RegExp(`^(?:is\\s+)?${QV}\\s+(?:is\\s+)?(?:an?\\s+(?:available\\s+)?(?:option|choice|value|entry)|one\\s+of\\s+the\\s+(?:options|choices|values|entries))\\s+(?:in|of|for|on)\\s+(.+)$`, 'i').exec(s))) {
+    const question = /^is\s/i.test(s);
+    if (question && mode) return undefined;
+    if (!question && !/\sis\s+(?:an?\s|one\s)/i.test(s)) return undefined;
+    const t = dd(m[3]);
+    return t ? { kind: 'options', target: t, mode: 'has', expected: (m[1] ?? m[2])!.trim(), assert: question ? false : assert } : undefined;
+  }
+  if ((m = new RegExp(`^(?:(does|do)\\s+)?(.+?)\\s+(?:has|have|offers?|includes?|lists?)\\s+(?:an?\\s+|the\\s+)?(?:option|choice|value|entry)\\s+${QV}$`, 'i').exec(s))) {
+    const question = !!m[1];
+    if (question && mode) return undefined;
+    const t = dd(m[2]);
+    // Not a dropdown ("the Quantity field has the value "5""): a value check, read below.
+    if (t) return { kind: 'options', target: t, mode: 'has', expected: (m[3] ?? m[4])!.trim(), assert: question ? false : assert };
+  }
+
   // Displayed text: "the page shows "Order saved"", ""Order saved" is displayed", "is "Order saved" shown?".
   if ((m = new RegExp(`^(?:the|this)\\s+page\\s+(?:shows|displays|contains|says|mentions|includes)\\s+(?:the\\s+(?:text|message|words?)\\s+)?${QUOTE}$`, 'i').exec(s))) return { kind: 'text', text: m[2]!.trim(), assert };
   if ((m = new RegExp(`^(?:the\\s+(?:text|message|words?)\\s+)?${QUOTE}\\s+(?:is|are)\\s+(?:shown|displayed|visible|present)$`, 'i').exec(s))) return { kind: 'text', text: m[2]!.trim(), assert };
@@ -290,12 +338,15 @@ function parseCore(s: string, mode: 'assert' | 'ask' | undefined): DomQuery | un
     const t = target(m[1]);
     if (!t || t.plural || !VALUE_ROLES.has(t.role)) return undefined;
     const expected = m[4]!;
+    // "The Country dropdown contains "France"": an option it offers, not the one selected.
+    if (t.role === 'dropdown' && /^contain/i.test(m[2]!)) return { kind: 'options', target: t, mode: 'has', expected: expected.trim(), assert };
     return t.role === 'dropdown' ? { kind: 'selected', target: t, expected: expected.trim(), assert } : { kind: 'value', target: t, expected, match: valueVerb(m[2]!), assert };
   }
   if (!mode && (m = new RegExp(`^(?:does|do|is)\\s+(.+?)\\s+(contain|have\\s+(?:the\\s+)?value|equal|show|read|set\\s+to|equal\\s+to)\\s+${QUOTE}$`, 'i').exec(s))) {
     const t = target(m[1]);
     if (!t || t.plural || !VALUE_ROLES.has(t.role)) return undefined;
     const expected = m[4]!;
+    if (t.role === 'dropdown' && /^contain/i.test(m[2]!)) return { kind: 'options', target: t, mode: 'has', expected: expected.trim(), assert: false };
     return t.role === 'dropdown' ? { kind: 'selected', target: t, expected: expected.trim(), assert: false } : { kind: 'value', target: t, expected, match: valueVerb(m[2]!), assert: false };
   }
 
@@ -430,13 +481,25 @@ export interface DomQueryMatch {
   visible: boolean;
   enabled: boolean;
   checked?: boolean;
-  /** A field's value (never for a sensitive field). */
+  /** A field's value; "[redacted]" for a sensitive field (password, code, payment, or a name that looks sensitive). */
   value?: string;
+  /** A sensitive field: the length of its value only. */
+  valueLength?: number;
   /** A dropdown's selected option. */
   selected?: string;
   sensitive?: boolean;
   /** Element reference, for comparing two reads of the same document (`diffDomQuery`); never shown to the user. */
   ref: string;
+}
+
+/** One option of a dropdown, as evidence. */
+export interface OptionEvidence {
+  ordinal: number;
+  text: string;
+  value?: string;
+  selected: boolean;
+  disabled: boolean;
+  group?: string;
 }
 
 export type DomQueryOutcome =
@@ -462,6 +525,10 @@ export interface DomQueryResult {
   hidden: number;
   /** Every match, hidden ones included, in document order (at most MAX_EVIDENCE). */
   matches: DomQueryMatch[];
+  /** An options query: the dropdown's options (at most 200; untrusted page text). */
+  options?: OptionEvidence[];
+  /** An options query: the dropdown has more options than were listed. */
+  optionsTruncated?: boolean;
   /** False when the read did not cover the whole page (too many elements, or the visible text was cut). */
   complete: boolean;
   modelCalls: 0;
@@ -526,6 +593,8 @@ export function describeDomQuery(q: DomQuery): string {
       return `Read the elements of the current page and check, in code, whether ${describeTarget(q.target)} ${q.target.plural ? 'are' : 'is'} ${q.state} (read-only)`;
     case 'value':
       return `Read the elements of the current page and ${q.expected !== undefined ? `check, in code, whether the value of ${describeTarget(q.target)} ${q.match === 'contains' ? 'contains' : 'is'} "${quote(q.expected)}"` : `read the value of ${describeTarget(q.target)}`} (read-only)`;
+    case 'options':
+      return `Read the elements of the current page and ${q.mode === 'has' ? `check, in code, whether "${quote(q.expected)}" is an option of ${describeTarget(q.target)}` : q.mode === 'count' ? `count the options of ${describeTarget(q.target)}` : `list the options of ${describeTarget(q.target)}`} (read-only)`;
     case 'selected':
       return `Read the elements of the current page and ${q.expected !== undefined ? `check, in code, whether "${quote(q.expected)}" is selected in ${describeTarget(q.target)}` : `read the option selected in ${describeTarget(q.target)}`} (read-only)`;
   }
@@ -548,6 +617,18 @@ function hasState(e: ResolvedElement, s: DomState): boolean | undefined {
   }
 }
 
+/** What a sensitive value is shown as, in answers, evidence and exports. */
+export const REDACTED = '[redacted]';
+/** Names of fields whose value is treated as sensitive even when the page does not mark them (defence in depth). */
+const SENSITIVE_NAME = /pass(?:word|code|phrase)?|\bpin\b|one[-\s]?time|\botp\b|verification\s+code|security\s+code|\bcvc\b|\bcvv\b|card\s*(?:number|no)|\biban\b|\bssn\b|social\s+security|secret|api\s*key|access\s*token|\btoken\b/i;
+
+/** A field whose value must never appear in evidence: marked sensitive by the content script, a password input, or a sensitive-looking name. */
+export function isSensitive(e: Pick<ResolvedElement, 'sensitiveField' | 'type' | 'name' | 'placeholder' | 'tag' | 'role'>): boolean {
+  if (e.sensitiveField || e.type === 'password') return true;
+  const field = e.tag === 'input' || e.tag === 'textarea' || e.role === 'textbox' || e.role === 'searchbox' || e.role === 'spinbutton';
+  return field && (SENSITIVE_NAME.test(e.name ?? '') || SENSITIVE_NAME.test(e.placeholder ?? ''));
+}
+
 function toMatch(e: ResolvedElement, ordinal: number): DomQueryMatch {
   return {
     ordinal,
@@ -556,7 +637,11 @@ function toMatch(e: ResolvedElement, ordinal: number): DomQueryMatch {
     visible: e.visible,
     enabled: !e.disabled,
     ...(e.checked !== undefined && { checked: e.checked }),
-    ...(e.sensitiveField ? { sensitive: true } : e.value !== undefined && e.tag !== 'select' ? { value: quote(e.value, 200) } : {}),
+    ...(isSensitive(e)
+      ? { sensitive: true, value: REDACTED, ...((e.valueLength ?? (e.sensitiveField ? undefined : e.value?.length)) !== undefined && { valueLength: e.valueLength ?? e.value!.length }) }
+      : e.value !== undefined && e.tag !== 'select'
+        ? { value: quote(e.value, 200) }
+        : {}),
     ...(e.tag === 'select' || e.role === 'listbox' || e.role === 'combobox' ? (e.selectedText ?? e.value) !== undefined && { selected: quote(e.selectedText ?? e.value, 200) } : {}),
     ref: e.ref,
   };
@@ -575,7 +660,7 @@ export function matchElements(t: DomTarget, elements: readonly ResolvedElement[]
 function describeMatch(m: DomQueryMatch): string {
   const states = [m.visible ? 'visible' : 'hidden', m.enabled ? 'enabled' : 'disabled'];
   if (m.checked !== undefined) states.push(m.role === 'switch' ? (m.checked ? 'on' : 'off') : m.checked ? 'checked' : 'unchecked');
-  if (m.sensitive) states.push('value not read (sensitive field)');
+  if (m.sensitive) states.push(`value ${REDACTED}${m.valueLength !== undefined ? ` (${m.valueLength} characters)` : ''}`);
   else if (m.selected !== undefined) states.push(`selected "${m.selected}"`);
   else if (m.value !== undefined) states.push(`value "${m.value}"`);
   return `${m.ordinal}. ${m.role} "${m.name}" — ${states.join(', ')}`;
@@ -649,7 +734,54 @@ export function evaluateDomQuery(q: DomQuery, read: Read): DomQueryResult {
     case 'value':
     case 'selected':
       return evaluateValue(q, t, filtered, base, cut);
+    case 'options':
+      return evaluateOptions(q, t, filtered, base, cut);
   }
+}
+
+const optionEvidence = (o: SelectOption, i: number): OptionEvidence => ({
+  ordinal: i + 1,
+  text: quote(o.text, 120),
+  ...(o.value !== undefined && o.value !== o.text && { value: quote(o.value, 120) }),
+  selected: o.selected,
+  disabled: o.disabled,
+  ...(o.group && { group: quote(o.group, 80) }),
+});
+
+function optionLine(o: OptionEvidence): string {
+  const notes = [o.value !== undefined ? `value "${o.value}"` : '', o.group ? `group "${o.group}"` : '', o.selected ? 'selected' : '', o.disabled ? 'disabled' : ''].filter(Boolean);
+  return `${o.ordinal}. "${o.text}"${notes.length ? ` — ${notes.join(', ')}` : ''}`;
+}
+
+function evaluateOptions(q: Extract<DomQuery, { kind: 'options' }>, t: DomTarget, filtered: ResolvedElement[], base: Base, cut: string): DomQueryResult {
+  const pool = filtered.filter((e) => e.visible);
+  const label = describeTarget(t);
+  const description = q.mode === 'has' ? `"${quote(q.expected)}" is an option of ${label}` : q.mode === 'count' ? `the number of options of ${label}` : `the options of ${label}`;
+  const notCertain = (why: string): DomQueryResult => ({ ...base, description, outcome: q.assert ? 'failed' : 'inconclusive', answer: `${q.assert ? `Assertion failed: expected ${description}. ` : ''}${why}` });
+  const { els, problem } = pick(t, pool);
+  if (problem === 'ambiguous') return notCertain(`${els.length} ${describeTarget(t, true)} match. Name one by position ("the first", "the 2nd", "the last").`);
+  if (problem) return notCertain(`${problem}${cut}`);
+  const el = els[0]!;
+  if (!el.options) {
+    // An ARIA combobox or listbox renders its options only when opened, and opening it is an action: nothing is opened.
+    return { ...base, description, outcome: 'inconclusive', answer: `The options of ${label} are not on the page until it is opened (it is not a native list), and opening it would be an action, so nothing was opened. Ask the agent to open it and list its options instead.` };
+  }
+  const options = el.options.map(optionEvidence);
+  const count = el.optionCount ?? options.length;
+  const truncated = count > options.length;
+  const withOptions = { ...base, total: count, options, ...(truncated && { optionsTruncated: true }) };
+  if (q.mode === 'count') return { ...withOptions, description, outcome: 'answered', answer: `${cap(label)} has ${plural(count, 'option', 'options')}.` };
+  if (q.mode === 'list') {
+    const head = `${cap(label)} has ${plural(count, 'option', 'options')}${truncated ? ` (the first ${options.length} are listed)` : ''}${count ? ':' : '.'}`;
+    return { ...withOptions, description, outcome: 'answered', answer: [head, ...options.map(optionLine)].join('\n') };
+  }
+  const want = norm(q.expected);
+  const hit = el.options.findIndex((o) => norm(o.text) === want || (!!o.value && norm(o.value) === want));
+  if (hit < 0 && truncated) return { ...withOptions, description, outcome: 'inconclusive', answer: `"${quote(q.expected)}" is not among the first ${options.length} of the ${count} options of ${label} (the rest were not read).` };
+  const found = hit >= 0;
+  const detail = found ? `It is option ${hit + 1} of ${count}${el.options[hit]!.disabled ? ' (disabled)' : ''}${el.options[hit]!.selected ? ' (selected)' : ''}.` : `It is not among the ${plural(count, 'option', 'options')} of ${label}.`;
+  if (q.assert) return { ...withOptions, description, outcome: found ? 'passed' : 'failed', answer: `Assertion ${found ? 'passed' : 'failed'}: expected ${description}. ${detail}` };
+  return { ...withOptions, description, outcome: 'answered', answer: `${yesNo(found)}: ${detail}` };
 }
 
 type Base = Omit<DomQueryResult, 'description' | 'outcome' | 'answer'>;
@@ -715,7 +847,10 @@ function evaluateValue(q: Extract<DomQuery, { kind: 'value' | 'selected' }>, t: 
   if (problem === 'ambiguous') return assertFail(`${els.length} ${describeTarget(t, true)} match. Name one by position ("the first", "the 2nd", "the last").`);
   if (problem) return assertFail(`${problem}${cut}`);
   const el = els[0]!;
-  if (el.sensitiveField) return assertFail(`${cap(label)} is a sensitive field (password, one-time code or payment); its value is never read.`);
+  if (isSensitive(el)) {
+    const len = el.valueLength ?? (el.sensitiveField ? undefined : el.value?.length);
+    return assertFail(`${cap(label)} is a sensitive field (password, code, payment or similar): its value is ${REDACTED}${len !== undefined ? ` (${len} characters)` : ''} and is never read or compared.`);
+  }
   if (q.kind === 'value') {
     const actual = el.value ?? '';
     if (expected === undefined) return { ...base, description, outcome: 'answered', answer: actual ? `${cap(label)} contains "${quote(actual, 200)}".` : `${cap(label)} is empty.` };
@@ -772,6 +907,8 @@ export interface DomQueryEvidence {
   total: number;
   hidden: number;
   matches: Omit<DomQueryMatch, 'ref'>[];
+  options?: OptionEvidence[];
+  optionsTruncated?: boolean;
   complete: boolean;
   readMs: number;
   evalMs: number;
@@ -786,6 +923,8 @@ export function domQueryEvidence(r: DomQueryResult, timing: DomQueryTiming): Dom
     total: r.total,
     hidden: r.hidden,
     matches: r.matches.map(({ ref: _ref, ...m }) => m),
+    ...(r.options && { options: r.options }),
+    ...(r.optionsTruncated && { optionsTruncated: true }),
     complete: r.complete,
     readMs: timing.readMs,
     evalMs: timing.evalMs,
