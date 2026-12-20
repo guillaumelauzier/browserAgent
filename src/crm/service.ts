@@ -17,7 +17,7 @@ import { importReviewQueue, queueCounts, recordOutcome, reopenItem, skipItem, st
 import { describeSchemaProblem, lastColumn, resolveSchema, validateSchema, type CrmSchema } from './schema';
 import { expireJobs, hasOpenIntent, scrubJobs, type CrmConfig, type CrmState, type CrmStore } from './store';
 import { CrmSyncEngine, type ContactProposal, type CrmAuditEvent, type SyncJob } from './sync';
-import type { CrmSheetRef, CrmSheetsTransport, CrmWorkbook } from './transport';
+import type { CrmSheetRef, CrmSheetsTransport, CrmWorkbook, RowSpan } from './transport';
 import { createWorksheet, reconcileWorksheet, type WorksheetDeps, type WorksheetIntent } from './worksheet';
 import { CONTACT_FIELDS, REVIEW_OUTCOMES, type CrmColumnKey, type ReviewOutcome, type ReviewStatus } from './types';
 
@@ -186,6 +186,7 @@ export class CrmService {
     return {
       sheetId: t.sheetId,
       readRows: async (from, to, last) => (await check(), t.readRows(from, to, last)),
+      ...(t.readRowSets && { readRowSets: async (spans: readonly RowSpan[], last: number) => (await check(), t.readRowSets!(spans, last)) }),
       writeValues: async (cells) => (await check(), t.writeValues(cells)),
       format: async (requests) => (await check(), t.format(requests)),
       ...(t.ensureRows && { ensureRows: async (lastRow: number) => (await check(), t.ensureRows!(lastRow)) }),

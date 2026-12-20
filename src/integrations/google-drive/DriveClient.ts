@@ -7,6 +7,7 @@ import type { FetchFn, TokenSource } from '../google-sheets/SheetsClient';
 import { InFlightReads } from '../google-sheets/inFlightReads';
 import { integrationStatusClass, recordIntegrationCall, startIntegrationCall, statusFromError, type IntegrationCallSink, type IntegrationCallTracker } from '../integrationCallMetrics';
 import type { IntegrationOp } from '../../agent/types';
+import { changesFeedUrl, parseChangesPage, type DriveChangesPage } from './changesFeed';
 
 const log = createLogger('drive');
 
@@ -365,6 +366,15 @@ export class DriveClient {
     const metadata = { ...(meta.id && { id: meta.id }), name: meta.name, ...(meta.parents && { parents: meta.parents }), mimeType: meta.asDoc ? DOC_MIME : 'text/markdown', appProperties: meta.appProperties };
     const body = `--${boundary}\r\ncontent-type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\ncontent-type: text/markdown; charset=UTF-8\r\n\r\n${markdown}\r\n--${boundary}--`;
     return this.write(`${this.endpoints.upload}/files?uploadType=multipart&fields=${FILE_FIELDS}`, { headers: { 'content-type': `multipart/related; boundary=${boundary}` }, body });
+  }
+
+  /**
+   * Drive changes feed, a HINT only (#174): without `pageToken`,
+   * `changes.getStartPageToken` (the reply's `newStartPageToken`); with it, one
+   * `changes.list` page. A read (retried like other reads); never evidence.
+   */
+  async changesFeed(pageToken?: string): Promise<DriveChangesPage> {
+    return parseChangesPage(await this.read<unknown>(changesFeedUrl(this.endpoints.drive, pageToken), 'list'), pageToken === undefined);
   }
 }
 

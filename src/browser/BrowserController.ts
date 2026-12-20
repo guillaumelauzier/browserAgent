@@ -205,7 +205,7 @@ export class BrowserController {
         risk = 'blocked';
         return await fail(new AgentError('POLICY_BLOCKED', landing, false, { reasons: [landing], manualOnly: true }), 'blocked');
       }
-      return await finish({ success: true, verification: out.verification, ...(out.result !== undefined && { result: out.result }), ...(out.target && { target: out.target }) }, 'success');
+      return await finish({ success: true, verification: out.verification, ...(out.result !== undefined && { result: out.result }), ...(out.target && { target: out.target }), ...(decision.requiresApproval && { approved: true as const }) }, 'success');
     } catch (err) {
       log.warn('action failed', { type: action.type, error: toActionError(err).message });
       return fail(err);
@@ -323,7 +323,7 @@ export class BrowserController {
       }
       case 'snapshot':
       {
-        const options = { ...(action.viewportOnly !== undefined && { viewportOnly: action.viewportOnly }), ...(action.maxElements !== undefined && { maxElements: action.maxElements }) };
+        const options = { ...(action.viewportOnly !== undefined && { viewportOnly: action.viewportOnly }), ...(action.maxElements !== undefined && { maxElements: action.maxElements }), ...(action.includeHidden === true && { includeHidden: true }) };
         const snap = await this.frames.snapshot(tab!.id, () => content.request(tab!.id, { type: 'snapshot', options }, timeoutMs), options, framePolicy(settings.domainPolicy));
         this.deps.onFrames?.(tab!.id, snap.frames);
         return { verification: NOT_APPLICABLE, result: snap };

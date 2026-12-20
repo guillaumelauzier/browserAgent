@@ -8,8 +8,9 @@ import { driftWarning, observeLabels } from './labelDrift';
 import { ATTENTION_TEXT, blockKindOf, holdSession, pageAttention, replyHold, tabAttentionKind, type AttentionSession, type SessionAttention } from './sessionAttention';
 import type { SessionTabAttention } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
+import type { ProjectAdmission } from './projectAdmission';
 import { exhaustionProposal, localRolloverHolds, rolloverHolds, type LoopIo } from './coordinatorRollover';
-import { noteReplyPage, readWaveReply } from './coordinatorReply';
+import { coordinatorReplyCutOff, noteReplyPage, readWaveReply } from './coordinatorReply';
 import { captureConversationUrl } from '../orchestration/adapters/chatgpt';
 import type { PublicationVerifier } from './DriveVerifier';
 import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, fromEnvelope, lastFrozenWave, legacyEnvelopeContext, legacyReceipt, legacyRegistry, legacyRoster, legacyWaveInput, receiptOf, requiredLegacyAgents, waveBinding, type LegacyCoordinatorReply } from './legacyPool';
@@ -96,6 +97,8 @@ export interface LoopTiming {
   maxTypingAttempts: number;
   /** Automatic correction requests to the coordinator before asking the user. */
   maxCorrections: number;
+  /** How long a coordinator reply that looks cut off may stay unchanged before the turn is held for the owner (item 25). */
+  cutOffWaitMs: number;
 }
 
 export const DEFAULT_TIMING: LoopTiming = {
@@ -105,6 +108,7 @@ export const DEFAULT_TIMING: LoopTiming = {
   verifyMaxIntervalMs: 5 * 60_000,
   maxTypingAttempts: 3,
   maxCorrections: 1,
+  cutOffWaitMs: 2 * 60_000,
 };
 
 export interface LoopEngineDeps {
@@ -143,6 +147,12 @@ export interface LoopEngineDeps {
    * to a registry project use it; without it no loop can be linked.
    */
   orchestration?: LoopOrchestrationDeps;
+  /**
+   * Project admission (audit item 62, see ./projectAdmission.ts): at most
+   * `maxActiveProjects` running loops take research steps at once; the others
+   * wait in a persisted queue. Absent: every running loop steps.
+   */
+  admission?: Pick<ProjectAdmission, 'sync' | 'mayStep' | 'clear'>;
 }
 
 export const DEFAULT_VERIFICATION = { mode: 'metadata' as const, minChars: 200, publicationTimeoutMs: 30 * 60_000 };
@@ -830,6 +840,7 @@ export class ResearchLoopEngine {
         failed.push({ id: p.id, error: toActionError(e).message });
       }
     }
+    await this.d.admission?.clear();
     return { stopped, failed };
   }
 
@@ -844,6 +855,7 @@ export class ResearchLoopEngine {
    */
   async tick(): Promise<void> {
     const projects = await this.d.repo.listProjects();
+    await this.d.admission?.sync(projects, this.now());
     await Promise.all(
       projects.map(async (p) => {
         // A coordinator rollover (#31) is followed whatever the loop's status: the owner may have paused it.
@@ -887,6 +899,11 @@ export class ResearchLoopEngine {
 
   private async stepHeld(p: LoopProject): Promise<LoopProject> {
     if (p.status !== 'running') return p;
+    // Project admission (item 62): a queued loop takes no research step until a slot frees.
+    if (this.d.admission && !(await this.d.admission.mayStep(p, this.now()))) {
+      this.d.schedule?.(this.t.pollIntervalMs);
+      return p;
+    }
     try {
       switch (p.phase) {
         case 'initializing':
@@ -1825,6 +1842,10 @@ export class ResearchLoopEngine {
         await save();
       }
       if (turn.poll.hash === hash && this.now() - turn.poll.since >= this.t.replyQuietMs && ins.quietMs >= Math.min(this.t.replyQuietMs, 2_000)) {
+        // A cut-off coordinator reply (item 25): wait a bounded time for it to go on, then hold for the owner.
+        // No correction is typed, nothing partial is read; resume reads the page again.
+        const cut = turn.session === 'coordinator' ? coordinatorReplyCutOff(ins) : undefined;
+        if (cut) return this.now() - turn.poll.since < this.t.cutOffWaitMs ? undefined : this.blockTurn(p, turn, cut, 'other');
         // The ChatGPT adapter's view of the page, kept to read the reply as a wave (#32).
         if (turn.session === 'coordinator') turn.replyPage = noteReplyPage(ins, turn.url, base, turn.poll.since, this.now(), this.t.replyQuietMs);
         // Model/mode labels are evidence; a drift from the first-seen label warns and never blocks (Milestone 03).

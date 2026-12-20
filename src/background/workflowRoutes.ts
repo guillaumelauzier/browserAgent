@@ -3,6 +3,7 @@ import { AgentError } from '../shared/types/results';
 import type { WorkflowDefinitionRepository } from '../workflows/WorkflowDefinitionRepository';
 import type { WorkflowRunner } from '../workflows/WorkflowRunner';
 import { draftFromTask } from '../workflows/authoring';
+import { compileTask } from '../workflows/compile';
 import type { TaskRecord } from '../agent/types';
 
 export interface WorkflowDeps {
@@ -20,7 +21,7 @@ export function isWorkflowRequest(req: UiRequest): req is WorkflowRequest {
   return req.type.startsWith('wf');
 }
 
-const DECISIONS = ['mark_done', 'repeat', 'stop'] as const;
+const DECISIONS = ['mark_done', 'repeat', 'stop', 'verify'] as const;
 
 /** Reusable workflows (Milestone 5). Pure dispatch: behaviour lives in the runner and the repository. */
 export async function routeWorkflow(req: WorkflowRequest, d: WorkflowDeps): Promise<UiResponseMap[WorkflowRequest['type']]> {
@@ -67,7 +68,12 @@ export async function routeWorkflow(req: WorkflowRequest, d: WorkflowDeps): Prom
       if (!d.getTask) throw new AgentError('INVALID_STATE', 'Saving a task as a workflow is not available here.', false);
       const task = await d.getTask(req.taskId);
       const existing = new Set((await d.definitions.list()).map((w) => w.workflowId));
-      return draftFromTask(task, existing);
+      // PERF-12: a fully verified task is compiled, with typed page checks on its steps; any other task gives the
+      // plain draft, with the reasons it was not compiled.
+      const compiled = compileTask(task, existing);
+      if (compiled.ok) return compiled.compiled;
+      const draft = draftFromTask(task, existing);
+      return { ...draft, notes: [`Not compiled with page checks: ${compiled.refused.join(' ')}`, ...draft.notes] };
     }
   }
 }

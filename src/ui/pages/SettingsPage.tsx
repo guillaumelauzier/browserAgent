@@ -7,6 +7,7 @@ import { ProviderSettings } from '../components/ProviderSettings';
 import { PerformanceSettings } from '../components/PerformanceSettings';
 import { GoogleSettings } from '../components/GoogleSettings';
 import { ResearchSessions } from '../components/ResearchSessions';
+import { ResearchSchedulingSettings } from '../components/ResearchSchedulingSettings';
 import { MemorySettings } from '../components/MemorySettings';
 import { DiagnosticsLink } from '../components/diagnostics/DiagnosticsLink';
 import { BuildInfoCard } from '../components/BuildInfoCard';
@@ -133,6 +134,7 @@ export function SettingsPage() {
 
       <GoogleSettings />
       <ResearchSessions />
+      <ResearchSchedulingSettings />
       <DiagnosticsLink />
 
       <Card title="Agent limits">
