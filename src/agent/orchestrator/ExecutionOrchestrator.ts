@@ -2536,6 +2536,7 @@ export class ExecutionOrchestrator {
       stepKey: key,
       text: describeResult(result),
       outcome: { success: result.success, verification: result.verification.status, ...(result.error && { errorCode: result.error.code }) },
+      actionType: action.type,
     };
     const recorded = recordAction(action, result, pageUrl);
     if (recorded) entry.recorded = recorded;

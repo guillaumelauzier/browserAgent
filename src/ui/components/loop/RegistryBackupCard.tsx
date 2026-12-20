@@ -14,7 +14,9 @@ const RESTORE_FAILED = 'The restore failed. Nothing was restored.';
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /**
- * Backup and restore of the researcher pools (#44 G6). Export is an
+ * Backup and restore of the researcher pools (#44 G6) and, since backup
+ * version 2 (item 10), the master prompt library, unlinked loop
+ * configurations, session-tab preferences and scheduling settings. Export is an
  * owner-confirmed local download with the private-backup warning. Restore
  * reads a picked file, shows what would change (counts by kind) and writes
  * only after Restore is pressed; Cancel writes nothing.
@@ -47,7 +49,8 @@ export function RegistryBackupCard({ onRestored }: { onRestored: () => void }) {
     try {
       const file = await request({ type: 'orchBackupExport', confirmed: true });
       download(file.fileName, file.json, 'application/json');
-      setNote(`Backup of ${plural(file.projectCount, 'project')} saved as ${file.fileName}.`);
+      const extra = [file.promptVersionCount !== undefined && plural(file.promptVersionCount, 'master prompt version'), file.loopCount !== undefined && plural(file.loopCount, 'loop configuration')].filter(Boolean);
+      setNote(`Backup of ${plural(file.projectCount, 'project')} saved as ${file.fileName}.${extra.length ? ` It also holds ${extra.join(', ')} and your research settings.` : ''}`);
     } catch {
       setError(EXPORT_FAILED);
     }
@@ -92,7 +95,11 @@ export function RegistryBackupCard({ onRestored }: { onRestored: () => void }) {
       const r = await request({ type: 'orchBackupRestore', json, confirmed: true, stateToken: plan.stateToken });
       if (!r.ok) return failWith(r.code);
       reset();
-      setNote(`Restored ${plural(r.counts.inBackup, 'project')}: ${r.counts.added} added, ${r.counts.replaced} replaced, ${r.counts.kept} kept unchanged.`);
+      const sec = r.counts.sections;
+      setNote(
+        `Restored ${plural(r.counts.inBackup, 'project')}: ${r.counts.added} added, ${r.counts.replaced} replaced, ${r.counts.kept} kept unchanged.` +
+          (sec ? ` ${plural(sec.promptVersions.added, 'master prompt version')} and ${plural(sec.loops.added, 'loop configuration')} added.` : ''),
+      );
       onRestored();
     } catch {
       reset();
@@ -109,7 +116,7 @@ export function RegistryBackupCard({ onRestored }: { onRestored: () => void }) {
         {BACKUP_WARNING}
       </p>
       <p className="muted small">
-        Back up before updating or rolling back the extension: the local database has no downgrade path. API keys, Google sign-in and other credentials are never in the backup.
+        Back up before updating or rolling back the extension: the local database has no downgrade path. The backup holds your researcher pools, master prompts, loop configurations (without their history) and research settings. API keys, Google sign-in and other credentials are never in the backup. The file stays on this device unless you move it.
       </p>
       <div className="row gap">
         <ConfirmedExportButton onExport={() => void exportBackup()}>Export registry backup</ConfirmedExportButton>
@@ -137,6 +144,18 @@ export function RegistryBackupCard({ onRestored }: { onRestored: () => void }) {
             <li>{plan.counts.replaced} replaced</li>
             <li>{plan.counts.kept} kept unchanged</li>
           </ul>
+          {plan.counts.sections && (
+            <ul className="small" data-testid="restore-sections">
+              <li>
+                Master prompts: {plural(plan.counts.sections.promptVersions.added, 'version')} added, {plan.counts.sections.promptVersions.alreadyPresent} already here; {plan.counts.sections.promptActivations.restored} active choice(s) restored, {plan.counts.sections.promptActivations.kept} kept as they are on this device
+              </li>
+              <li>
+                Loop configurations: {plan.counts.sections.loops.added} added as new drafts (not started), {plan.counts.sections.loops.kept} kept unchanged
+              </li>
+              {plan.counts.sections.sessionTabPreferences && <li>Session-tab preferences replaced</li>}
+              {plan.counts.sections.schedulerSettings && <li>Research scheduling settings replaced</li>}
+            </ul>
+          )}
           {plan.replacedNames.length > 0 && (
             <div className="warning-text small" data-testid="restore-replaced">
               These projects on this device will be overwritten by the backup copy: {plan.replacedNames.join(', ')}.

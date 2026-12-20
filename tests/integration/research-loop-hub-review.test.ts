@@ -7,7 +7,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createBackgroundVerificationHub, loopVerificationHook } from '../../src/background/verificationComposition';
 import * as deliveryFlow from '../../src/research/loop/deliveryFlow';
-import { hubVerifyDelivery, type LoopVerificationHook } from '../../src/research/loop/hubGate';
+import { HUB_UNAVAILABLE, hubVerifyDelivery, type LoopVerificationHook } from '../../src/research/loop/hubGate';
+import { ProjectAdmission } from '../../src/research/loop/projectAdmission';
 import { normalizeProfile, type ProjectVerificationProfile } from '../../src/research/verification/projectProfile';
 import { createVerificationHub, ProjectScopeError, receiptId } from '../../src/research/verification/projectScope';
 import { pool, type PoolShared } from './poolHarness';
@@ -71,6 +72,37 @@ describe('linked research loop through the verification hub (PR #228 review)', (
     await b.until((x) => x.status === 'awaiting_user' && /bound to a different Google account/.test(x.blockedReason ?? ''));
     expect(b.drive.calls.slice(before)).toEqual([]);
   });
+
+  // Project admission (#214) x account pre-check (#228): a loop held for the owner releases its slot like any other hold.
+  for (const [name, setup] of [
+    ['an account mismatch', (a: Awaited<ReturnType<typeof pool>>) => hubOver(a.shared, [normalizeProfile({ projectId: a.rp.id, accountId: 'acct-synthetic-0001' }, a.clock.t)]).hook],
+    ['an unavailable hub (HUB_UNAVAILABLE)', (): LoopVerificationHook => ({ verifierFor: () => Promise.reject(new ProjectScopeError('invalid_profile', 'invalid (synthetic)')), withdraw: async () => false })],
+  ] as const) {
+    it(`a linked loop held for ${name} releases its admission slot to the next queued loop`, async () => {
+      const a = await pool({ tag: `rv-adm-${name.length}`, folderId: FOLDER_A, registerRange: 'RegisterA!A1:H' });
+      const admission = new ProjectAdmission({ maxActive: () => 1 });
+      a.deps.verification = setup(a);
+      a.deps.admission = admission;
+      a.restart();
+      await a.engine.linkRegistry(a.id, a.rp.id);
+      await a.engine.start(a.id);
+      // The loop holds the single slot inside its wave (a new round is a wave boundary, where it would yield).
+      await a.until((x) => !!x.currentRoundId);
+      await a.engine.tick(); // nobody waits yet: admission records the loop's current round
+      expect((await a.repo.getProject(a.id))!.status).toBe('running');
+      // A second running loop (between rounds, so a step does nothing) waits for the slot.
+      const other = { ...(await a.repo.getProject(a.id))!, id: 'loop-synthetic-queued', status: 'running' as const, phase: 'ready' as const, orchestration: undefined, createdAt: a.clock.t + 1 };
+      await a.repo.putProject(other);
+      await a.engine.tick();
+      expect(await admission.view()).toMatchObject({ active: [{ projectId: a.id }], queue: [{ projectId: other.id }] });
+      const held = await a.until((x) => x.status === 'awaiting_user');
+      expect(held.blockedReason).toMatch(name.startsWith('an account') ? /bound to a different Google account/ : new RegExp(HUB_UNAVAILABLE.slice(0, 40)));
+      await a.engine.tick();
+      const v = await admission.view();
+      expect(v.active.map((e) => e.projectId)).toEqual([other.id]);
+      expect(v.queue).toEqual([]);
+    });
+  }
 
   it('F2: a failed ledger seed fails closed (no verifier until the stored receipts are loaded)', async () => {
     const errors: unknown[] = [];

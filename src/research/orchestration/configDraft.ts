@@ -127,7 +127,16 @@ export interface DraftPreview {
   diff: RosterDiff;
   /** Changes that need explicit confirmation before saving. */
   destructive: string[];
+  /** Non-blocking notes for the owner (for example above the tested project count); never stop a save. */
+  warnings?: string[];
 }
+
+/**
+ * Recommended soft limit on researcher-pool projects (item 2). Not a cap: a
+ * new project above it saves, with a warning. The scale suites cover up to 64
+ * projects in the engine (docs/RESEARCH-OWNER-GUIDE.md, "Capacity").
+ */
+export const SOFT_PROJECT_LIMIT = 20;
 
 export type PreviewResult = { ok: true; preview: DraftPreview } | { ok: false; problems: string[] };
 
@@ -224,7 +233,9 @@ export function previewDraft(draft: ProjectDraft, current: RegistryProject | und
   }
   if (current && current.drive.folderId && current.drive.folderId !== project.drive.folderId) destructive.push('Change the Drive folder documents are verified in.');
   if (current && current.drive.registerSpreadsheetId !== project.drive.registerSpreadsheetId) destructive.push('Change the authoritative register.');
-  return { ok: true, preview: { project, diff, destructive } };
+  const active = others.filter((o) => !o.archived && o.id !== project.id).length + 1;
+  const warnings = !current && active > SOFT_PROJECT_LIMIT ? [`This will be researcher-pool project ${active}. Up to ${SOFT_PROJECT_LIMIT} are recommended: every project adds work to each engine step. Archive finished projects to stay under it.`] : [];
+  return { ok: true, preview: { project, diff, destructive, ...(warnings.length && { warnings }) } };
 }
 
 /** Throws unless destructive changes were confirmed. Call right before the store's compare-and-set save. */
