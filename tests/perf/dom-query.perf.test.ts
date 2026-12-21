@@ -9,6 +9,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import type { ResolvedElement, SelectOption } from '../../src/shared/types/results';
+import { parseDomQueryJson } from '../../src/agent/domQueryJson';
 import { element, runTask, syntheticSite, type CallView, type SitePage, type Wire } from './inferenceHarness';
 
 const ORIGIN = 'https://bench.example.test';
@@ -72,6 +73,9 @@ const KINDS: [string, string, string][] = [
   ['options_count', 'How many options does the Country dropdown have?', 'answered'],
   ['options_has', "Is 'Synthetic option 3' an option in the Country dropdown?", 'answered'],
   ['text', 'Verify that the page shows "Order saved"', 'passed'],
+  ['text_absent_pass', 'Verify the page does not show "Order pending"', 'passed'],
+  ['text_absent_fail', 'Verify the page does not show "Order saved"', 'failed'],
+  ['options_json', 'List Country dropdown options as JSON', 'answered'],
 ];
 
 /** Larger pages: ~500 elements, and a 200-option dropdown (350 in all, the list capped). */
@@ -94,6 +98,7 @@ async function bench(name: string, instruction: string, outcome: string, element
     wall.push(performance.now() - t0);
     expect(r.task.status, name).toBe('completed');
     expect(r.task.domQuery?.outcome, name).toBe(outcome);
+    if (name === 'options_json') expect(parseDomQueryJson(r.task.summary ?? '')?.options).toHaveLength(12);
     modelCalls += r.calls.length + r.task.stats.modelCalls;
     promptTokens += r.calls.reduce((a, c) => a + c.promptTokens, 0) + (r.task.metrics?.model.promptTokens ?? 0);
     retries += r.task.metrics?.model.retries ?? 0;

@@ -34,13 +34,11 @@
  * nothing of the next wave is dispatched before every assignment of the wave
  * is verified in Drive and the register check passes; a paused researcher's
  * prompt waits (and so does its wave); an unmappable prompt holds only its
- * own assignment. Prefetch (opt-in) only moves the REQUEST earlier: exactly
- * "Next" is typed once every prompt of the wave is submitted and checked
- * (once per wave, write-ahead on the round), and its reply is held in the
- * local queue until the wave is verified (`stepPrefetch`, `newRound`).
+ * own assignment. Saved prefetch settings use sequential dispatch. Previously
+ * recorded prefetch turns or replies remain recoverable after the gates pass.
  *
- * Duplicate-submission safety (exact assignments do not use the v2 scheduler
- * leases or fencing): before a prompt is handed to the typing step, a
+ * Duplicate-submission safety: once shared capacity and the conversation
+ * lease are available, before the prompt is handed to the typing step, a
  * write-ahead record (`LoopExactAssignment.send`) is persisted on its
  * assignment. A record that says the prompt may already have been sent stops
  * it from being typed again: the page is read, and unless it shows the prompt
@@ -58,12 +56,12 @@
 import type { ChatDriver } from './ChatDriver';
 import type { LoopRepository } from './LoopRepository';
 import { acknowledge, promptFingerprint, recordAttempt } from './dispatch';
-import { sameConversation } from './identity';
+import { parseDriveFileId, sameConversation } from './identity';
 import { NEXT_MESSAGE } from './protocol';
 import { dispatchOrder, extractExactPrompts, type ExactRosterEntry } from './exactExtract';
 import { attributeDeliveries, checkOwnerPick, type ExactDeliveryScope, type ExactOutstanding } from './exactDelivery';
 import { baselineFolder, type DriveReadPort } from '../orchestration/deliveryReceipt';
-import type { SheetsReadPort } from '../orchestration/registerGate';
+import { INTEGRATED_STATUSES, REGISTER_MAX_ROWS, type SheetsReadPort } from '../orchestration/registerGate';
 import type { RegistryProject } from '../orchestration/registry';
 import { AgentError } from '../../shared/types/results';
 import {
@@ -76,6 +74,7 @@ import {
   type LoopAssignment,
   type LoopEventLevel,
   type LoopProject,
+  type LoopProjectDetail,
   type LoopRound,
   type LoopSessionKey,
   type TurnKind,
@@ -93,7 +92,8 @@ export interface ExactHost {
   verifyIntervalMs: number;
   verifyMaxIntervalMs: number;
   newTurn(p: LoopProject, session: LoopSessionKey, kind: TurnKind, text: string, o: { roundId?: string; assignmentId?: string; noMarker?: boolean; researcherId?: string }): Promise<ChatTurn>;
-  stepTurn(p: LoopProject, turn: ChatTurn): Promise<void>;
+  stepTurn(p: LoopProject, turn: ChatTurn, beforeTyping?: () => Promise<boolean>): Promise<void>;
+  finishDispatch?(p: LoopProject, turns: readonly ChatTurn[]): Promise<void>;
   syncAssignment(turn: ChatTurn, a: LoopAssignment): Promise<void>;
   coordinatorProblem(p: LoopProject, turn: ChatTurn): Promise<void>;
   afterRound(p: LoopProject): Promise<void>;
@@ -106,10 +106,10 @@ export interface ExactHost {
   /** Read-only Drive for the loop (the pool's port for linked loops). */
   drive(p: LoopProject): DriveReadPort | undefined;
   sheets(p: LoopProject): SheetsReadPort | undefined;
-  /** Per-researcher submission folders from the project's verification profile (Session 03), when one exists. */
-  submissionFolders(p: LoopProject): Promise<Readonly<Record<string, string>> | undefined>;
+  /** The project's local verification profile after checking its account binding. */
+  deliveryScope(p: LoopProject): Promise<Omit<ExactDeliveryScope, 'rootFolderId'>>;
   /** Drive files already counted for an assignment, in this and every other loop. */
-  claimed(p: LoopProject): Promise<Set<string>>;
+  claimed(p: LoopProject, exceptRoundId?: string): Promise<Set<string>>;
   /** Why nothing may go to the coordinator now (rollover in progress), or undefined. */
   coordinatorHold(p: LoopProject): Promise<string | undefined>;
 }
@@ -179,8 +179,7 @@ export class ExactLoop {
   async scope(p: LoopProject): Promise<ExactDeliveryScope | undefined> {
     const root = p.orchestration ? (await this.h.pool(p))?.drive.folderId : p.config.driveFolderId;
     if (!root) return undefined;
-    const folders = await this.h.submissionFolders(p);
-    return { rootFolderId: root, ...(folders && Object.keys(folders).length && { submissionFolders: folders }) };
+    return { rootFolderId: root, ...(await this.h.deliveryScope(p)) };
   }
 
   /* ---------------------------- steps 3 and 21: the coordinator ---------------------------- */
@@ -326,6 +325,13 @@ export class ExactLoop {
       if (open.length) return this.h.block(p, `"${NEXT_MESSAGE}" was not sent: ${open.length} earlier assignment(s) are not finished and verified.`);
       const hold = await this.h.coordinatorHold(p);
       if (hold) return this.h.block(p, hold);
+      const previous = detail.rounds.filter((r) => r.exact && r.seq < round.seq).sort((a, b) => b.seq - a.seq)[0];
+      if (previous?.exact) {
+        const problems = await this.deliveryProblems(p, detail, previous);
+        previous.exact.register = { at: this.h.now(), ok: !problems.length, problems };
+        await this.h.repo.putRound(previous);
+        if (problems.length) return this.h.block(p, this.gateMessage(previous, problems));
+      }
     }
     await this.h.stepTurn(p, turn);
     if (turn.state === 'blocked' || turn.state === 'uncertain' || turn.state === 'failed' || turn.state === 'timed_out') return this.h.coordinatorProblem(p, turn);
@@ -362,6 +368,7 @@ export class ExactLoop {
     if (!ex0.baseline) {
       const b = await baselineFolder(port, [scope.rootFolderId, ...Object.values(scope.submissionFolders ?? {})], this.h.now());
       if (!b.ok) return this.h.block(p, `Google Drive: ${b.message} Nothing was dispatched.`);
+      if (b.baseline.truncated) return this.h.block(p, 'Google Drive: the pre-dispatch folder listing is incomplete. Nothing was dispatched.');
       ex0.baseline = b.baseline;
     }
     round.exact = { ...ex0, replyFingerprint: fp, format: ex.format, warnings: ex.warnings };
@@ -479,15 +486,12 @@ export class ExactLoop {
             if (mode !== 'rolling') cursor = false;
             continue;
           }
-          const go = await this.writeAhead(p, a, turn);
-          if (go === 'hold') {
-            if (mode !== 'rolling') cursor = false;
-            continue;
-          }
-          if (go === 'go') {
-            await this.h.stepTurn(p, turn);
-            await this.recordOutcome(p, a, turn);
-          }
+          let wroteIntent = false;
+          await this.h.stepTurn(p, turn, async () => {
+            wroteIntent = (await this.writeAhead(p, a, turn)) === 'go';
+            return wroteIntent;
+          });
+          if (wroteIntent) await this.recordOutcome(p, a, turn);
         } else {
           // `submitting`: interrupted mid-send. The engine reconciles it from the page and never types it again.
           await this.h.stepTurn(p, turn);
@@ -519,6 +523,7 @@ export class ExactLoop {
       }
     }
     detail = (await this.h.repo.detail(p.id))!;
+    await this.h.finishDispatch?.(p, detail.turns.filter((t) => t.roundId === round.id && t.kind === 'research' && t.state !== 'submitted' && t.state !== 'submitting'));
     const now = detail.assignments.filter((a) => a.roundId === round.id && a.exact);
     const live = now.filter((a) => !a.exact!.skipped && !(a.exact!.hold?.kind === 'mapping'));
     if (round.exact && !round.exact.allSubmittedAt && live.length && now.every((a) => !!a.exact!.skipped || !!a.exact!.submitVerified)) {
@@ -526,18 +531,16 @@ export class ExactLoop {
       await this.h.repo.putRound(round);
       await this.h.event(p, 'success', `All ${live.length} prompt(s) of wave ${round.seq} were submitted exactly once and verified in their conversations.`, { roundId: round.id });
     }
-    // Prefetch mode: "Next" early, once every prompt is submitted; its reply is held until this wave's gates pass.
-    if (mode === 'prefetch' || round.exact?.prefetchNext) await this.stepPrefetch(p, round);
     await this.verify(p, false);
     // The barrier: every assignment of the wave resolved (verified in Drive, or skipped by the owner).
-    const after = (await this.h.repo.detail(p.id))!.assignments.filter((a) => a.roundId === round.id);
+    const latest = (await this.h.repo.detail(p.id))!;
+    const after = latest.assignments.filter((a) => a.roundId === round.id);
     if (!after.length || after.some((a) => !resolved(a))) return;
-    // Step 19: the Master Register, when one is configured.
-    const problems = await this.registerProblems(p, after);
+    const problems = await this.deliveryProblems(p, latest, round);
     round.exact = { ...round.exact!, register: { at: this.h.now(), ok: !problems.length, problems } };
     if (problems.length) {
       await this.h.repo.putRound(round);
-      return this.h.block(p, `"${NEXT_MESSAGE}" was not sent: the Master Register does not record wave ${round.seq} yet. ${problems.slice(0, 3).join(' ')}${problems.length > 3 ? ` (+${problems.length - 3} more)` : ''} Resume to check again.`);
+      return this.h.block(p, this.gateMessage(round, problems));
     }
     round.state = 'completed';
     round.finishedAt = this.h.now();
@@ -728,70 +731,6 @@ export class ExactLoop {
   }
 
   /**
-   * Prefetch mode (owner definition, opt-in): once every prompt of the wave
-   * is typed and checked in its conversation (`allSubmittedAt`), exactly
-   * "Next" is typed into the coordinator, once per wave. The write-ahead
-   * record (`prefetchNext`) is persisted before the message is handed to the
-   * typing step (the engine's dispatch ledger), so a restart reconciles it
-   * from the page and never types it twice. Its finished, stable reply is
-   * extracted and held locally (`prefetch`); nothing from it is dispatched
-   * until this wave is verified and the register checked (`newRound`).
-   * A message that could not be confirmed, or a reply without usable prompts,
-   * is left for the next wave, which reads it with the usual rules (and
-   * pauses for the owner as usual); "Next" is never typed a second time.
-   */
-  private async stepPrefetch(p: LoopProject, round: LoopRound): Promise<void> {
-    const x = round.exact;
-    if (!x?.recordedAt || !x.allSubmittedAt || x.prefetch || x.prefetchUnusable || x.prefetchDiscarded || x.prefetchNext?.usedByRoundId) return;
-    if (round.state === 'completed' || round.state === 'stopped' || p.status !== 'running') return;
-    const now = this.h.now();
-    let turn: ChatTurn | undefined;
-    if (!x.prefetchNext) {
-      if (dispatchModeOf(p) !== 'prefetch') return;
-      // The same gates as "Next" after the wave, except the wave's own verification: earlier waves resolved, nothing holds the coordinator.
-      const detail = (await this.h.repo.detail(p.id))!;
-      if (detail.assignments.some((a) => a.roundId !== round.id && !resolved(a))) return;
-      if (await this.h.coordinatorHold(p)) return;
-      turn = await this.h.newTurn(p, 'coordinator', 'next', NEXT_MESSAGE, { roundId: round.id, noMarker: true });
-      x.prefetchNext = { turnId: turn.id, at: now };
-      await this.h.repo.putRound(round);
-      await this.h.event(p, 'info', `Prefetch: every prompt of wave ${round.seq} is submitted; "${NEXT_MESSAGE}" is sent to the coordinator early. Its reply is held locally; nothing from it is dispatched until wave ${round.seq} is verified.`, { session: 'coordinator', roundId: round.id });
-    } else turn = await this.h.repo.getTurn(x.prefetchNext.turnId);
-    if (!turn || !sameConversation(turn.url, p.config.coordinatorUrl)) return;
-    if (turn.state === 'pending' && (await this.h.coordinatorHold(p))) return;
-    const before = turn.state;
-    await this.h.stepTurn(p, turn);
-    if (turn.state === 'blocked') return this.h.coordinatorProblem(p, turn);
-    if (turn.state === 'uncertain' || turn.state === 'failed' || turn.state === 'timed_out') {
-      if (before !== turn.state) await this.h.event(p, 'warning', `Prefetch: the early "${NEXT_MESSAGE}" is ${turn.state}${turn.error ? ` (${turn.error})` : ''}. It is not typed again; it is dealt with after wave ${round.seq} is verified, as the next wave's coordinator message.`, { session: 'coordinator', roundId: round.id });
-      return;
-    }
-    if (turn.state !== 'replied' || turn.error) return;
-    const reply = turn.reply ?? '';
-    const fp = promptFingerprint(reply);
-    const detail = (await this.h.repo.detail(p.id))!;
-    let reason: string | undefined;
-    let prompts = 0;
-    if (turn.replyPage && turn.replyPage.state !== 'complete') reason = `the coordinator page was not showing a finished reply (${turn.replyPage.evidence})`;
-    else if (detail.rounds.some((r) => r.exact?.replyFingerprint === fp)) reason = 'this coordinator reply was already dispatched in an earlier wave';
-    else {
-      const ex = extractExactPrompts({ text: reply, ...(turn.replyBlocks?.length && { blocks: turn.replyBlocks }) }, await this.roster(p));
-      if (ex.error || !ex.prompts.length) reason = ex.error ?? 'no research prompt was found';
-      prompts = ex.prompts.length;
-    }
-    if (reason) {
-      x.prefetchUnusable = { at: now, reason };
-      await this.h.repo.putRound(round);
-      await this.h.event(p, 'warning', `Prefetch: the coordinator's reply to the early "${NEXT_MESSAGE}" holds no usable prompts (${reason}). Nothing is dispatched; once wave ${round.seq} is verified it is read as the next wave and handled as usual.`, { session: 'coordinator', roundId: round.id });
-      return;
-    }
-    const base = turn.baseline ?? { userCount: 0, assistantCount: 0 };
-    x.prefetch = { reply, ...(turn.replyBlocks?.length && { blocks: turn.replyBlocks }), fingerprint: fp, prompts, url: turn.url, counts: { userCount: base.userCount + 1, assistantCount: base.assistantCount + 1 }, at: now, turnId: turn.id };
-    await this.h.repo.putRound(round);
-    await this.h.event(p, 'info', `Prefetch: the coordinator's reply to the early "${NEXT_MESSAGE}" (${prompts} prompt(s)) is extracted and held locally. Nothing from it is dispatched until wave ${round.seq} is verified and the register checked.`, { session: 'coordinator', roundId: round.id });
-  }
-
-  /**
    * Prefetch mode: a held prefetch (or an early "Next" not used yet) is
    * discarded, with the reason recorded, when the coordinator it came from is
    * no longer the active one (a rollover). Nothing from it was dispatched; the
@@ -868,7 +807,7 @@ export class ExactLoop {
         ...(round?.exact?.baseline && { baseline: round.exact.baseline }),
         claimed: await this.h.claimed(p),
         now,
-        ...(p.config.verification.mode === 'content' && { content: { minChars: p.config.verification.minChars } }),
+        content: { minChars: p.config.verification.minChars },
       });
       for (const a of due.filter((x) => x.roundId === roundId)) {
         const res = results.get(a.id);
@@ -881,6 +820,7 @@ export class ExactLoop {
           const f = res.file;
           a.artifact = { fileId: f.id, name: f.name, mimeType: f.mimeType ?? '', webViewLink: f.webViewLink ?? `https://drive.google.com/file/d/${f.id}/view`, modifiedTime: f.modifiedTime ?? '', method: 'drive_api', content: res.contentChars !== undefined ? 'checked' : 'metadata_only', ...(res.contentChars !== undefined && { contentChars: res.contentChars }), verifiedAt: now, ...(f.parents && { parents: f.parents }) };
           a.exact!.attribution = res.via;
+          a.exact!.deliveryFingerprint = res.contentFingerprint;
           this.complete(a);
           await this.h.repo.putAssignment(a);
           await this.h.event(p, 'success', `${who}: document "${f.name}" found and verified in Google Drive (${res.via === 'researcher_folder' ? 'its submission folder' : 'the research folder, by time window'}).`, { session: a.agent, assignmentId: a.id, roundId: a.roundId });
@@ -926,24 +866,80 @@ export class ExactLoop {
     a.updatedAt = this.h.now();
   }
 
-  /**
-   * Step 19, read-only: when a Master Register is configured (the pool's
-   * register, or the loop's delivery gate register), every verified document
-   * of the wave must appear in it (its Drive file ID, alone or inside a link).
-   */
-  private async registerProblems(p: LoopProject, list: LoopAssignment[]): Promise<string[]> {
+  private gateMessage(round: LoopRound, problems: string[]): string {
+    return `"${NEXT_MESSAGE}" was not sent: wave ${round.seq} did not pass delivery verification. ${problems.slice(0, 3).join(' ')}${problems.length > 3 ? ` (+${problems.length - 3} more)` : ''} Resume to check again.`;
+  }
+
+  private async deliveryProblems(p: LoopProject, detail: LoopProjectDetail, round: LoopRound): Promise<string[]> {
+    const current = detail.assignments.filter((a) => a.roundId === round.id && !a.exact?.skipped);
+    const history = detail.assignments.filter((a) => a.exact && a.roundId !== round.id && a.artifact && detail.rounds.some((r) => r.id === a.roundId && r.seq < round.seq && r.state === 'completed'));
+    const claimed = await this.h.claimed(p, round.id);
+    const registered = new Set(history.map((a) => a.artifact!.fileId));
+    const problems: string[] = [];
+    const scope = await this.scope(p).catch((error: unknown) => {
+      problems.push(error instanceof Error ? error.message : 'The project verification scope could not be checked.');
+      return undefined;
+    });
+    const port = this.h.drive(p);
+    if (!scope || !port) return problems.length ? problems : ['Read-only Google Drive access is required to check the wave.'];
+    for (const a of current) {
+      const file = a.artifact;
+      if (!file || file.method !== 'drive_api' || !a.submittedAt || !a.exact?.researcherId) {
+        problems.push(`Assignment ${a.id} has no independently verified Drive document.`);
+        continue;
+      }
+      const c = await checkOwnerPick(port, file.fileId, { scope, researcherId: a.exact.researcherId, dispatchedAt: a.submittedAt, claimed, baseline: round.exact?.baseline, minChars: p.config.verification.minChars });
+      claimed.add(file.fileId);
+      registered.add(file.fileId);
+      if (!c.ok) problems.push(c.message);
+      else if (a.exact.deliveryFingerprint && c.contentFingerprint !== a.exact.deliveryFingerprint) problems.push(`"${file.name}" changed after verification. Restore the verified content before continuing.`);
+    }
+    if (problems.length) return problems;
+    return this.registerProblems(p, registered);
+  }
+
+  /** Verify current and historical file IDs in the configured read-only register range. */
+  private async registerProblems(p: LoopProject, expected: ReadonlySet<string>): Promise<string[]> {
     const rp = p.orchestration ? await this.h.pool(p) : undefined;
     const reg = rp?.drive.registerSpreadsheetId && rp.drive.registerRange ? { spreadsheetId: rp.drive.registerSpreadsheetId, range: rp.drive.registerRange } : p.config.deliveryGate?.register;
     if (!reg) return [];
     const sheets = this.h.sheets(p);
     if (!sheets) return ['The Master Register is configured but Google Sheets read access is not set up.'];
-    let cells: string;
+    let rows: string[][];
     try {
-      cells = (await sheets.getValues(reg.spreadsheetId, reg.range)).flat().join('\n');
+      rows = await sheets.getValues(reg.spreadsheetId, reg.range);
     } catch (e) {
       return [`The Master Register could not be read: ${e instanceof Error ? e.message : String(e)}`];
     }
-    return list.filter((a) => a.artifact && !cells.includes(a.artifact.fileId)).map((a) => `"${a.artifact!.name}" (${a.exact?.researcherLabel ?? SESSION_LABEL[a.agent]}) is not in the register.`);
+    const [header = [], ...records] = rows.filter((row) => row.some((cell) => cell.trim()));
+    if (records.length > REGISTER_MAX_ROWS) return ['The Master Register range exceeds its row limit.'];
+    const names = header.map((cell) => cell.trim().toLowerCase().replace(/[\s-]+/g, '_'));
+    const column = names.indexOf('file_id');
+    if (column < 0 || names.lastIndexOf('file_id') !== column) return ['The Master Register must have exactly one file_id column.'];
+    const status = names.indexOf('status');
+    const project = names.indexOf('project_id');
+    if (names.lastIndexOf('status') !== status || names.lastIndexOf('project_id') !== project) return ['The Master Register has duplicate status or project_id columns.'];
+    const projectId = rp?.id ?? p.id;
+    const integrated = new Set<string>(INTEGRATED_STATUSES);
+    const matches = new Map<string, string[][]>();
+    for (const row of records) {
+      if (project >= 0 && row[project]?.trim() !== projectId) continue;
+      const value = row[column]?.trim();
+      if (!value) continue;
+      const id = parseDriveFileId(value);
+      if (!id || !expected.has(id)) continue;
+      const list = matches.get(id) ?? [];
+      list.push(row);
+      matches.set(id, list);
+    }
+    const problems: string[] = [];
+    for (const id of expected) {
+      const list = matches.get(id) ?? [];
+      if (!list.length) problems.push(`Drive file ${id} is missing from the Master Register file_id column.`);
+      else if (list.length > 1) problems.push(`Drive file ${id} is recorded more than once in the Master Register.`);
+      else if (status >= 0 && !integrated.has(list[0]![status]?.trim().toLowerCase() ?? '')) problems.push(`Drive file ${id} has no integrated status in the Master Register.`);
+    }
+    return problems;
   }
 
   /* ---------------------------- owner actions ---------------------------- */
@@ -1003,11 +999,12 @@ export class ExactLoop {
         const scope = await this.scope(p);
         const port = this.h.drive(p);
         if (!scope || !port) throw new AgentError('INVALID_STATE', 'Google Drive is not available to check the document.');
-        const c = await checkOwnerPick(port, action.fileId, { scope, researcherId: x.researcherId, dispatchedAt: a.submittedAt, claimed: await this.h.claimed(p) });
+        const c = await checkOwnerPick(port, action.fileId, { scope, researcherId: x.researcherId, dispatchedAt: a.submittedAt, claimed: await this.h.claimed(p), baseline: round.exact?.baseline, minChars: p.config.verification.minChars });
         if (!c.ok) throw new AgentError('INVALID_ACTION', c.message);
         const f = c.file;
-        a.artifact = { fileId: f.id, name: f.name, mimeType: f.mimeType ?? '', webViewLink: f.webViewLink ?? `https://drive.google.com/file/d/${f.id}/view`, modifiedTime: f.modifiedTime ?? '', method: 'drive_api', content: 'metadata_only', verifiedAt: now, ...(f.parents && { parents: f.parents }) };
+        a.artifact = { fileId: f.id, name: f.name, mimeType: f.mimeType ?? '', webViewLink: f.webViewLink ?? `https://drive.google.com/file/d/${f.id}/view`, modifiedTime: f.modifiedTime ?? '', method: 'drive_api', content: 'checked', contentChars: c.contentChars, verifiedAt: now, ...(f.parents && { parents: f.parents }) };
         x.attribution = 'owner_pick';
+        x.deliveryFingerprint = c.contentFingerprint;
         delete x.hold;
         this.complete(a);
         await this.h.repo.putAssignment(a);

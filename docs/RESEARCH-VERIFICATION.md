@@ -293,3 +293,11 @@ The fix is in `projectScope.ts` and affects only out-of-scope receipts:
 - each such receipt adds an `unverified_receipt` hold.
 
 The gate result for in-scope receipts is unchanged, and `tests/unit/verification-hub-api.test.ts` still passes.
+
+## Exact-mode wave gate (#37, #38)
+
+The exact loop reads the delivered document through the Drive port and checks its file ID, freshness, destination and minimum content length. For a linked project it also checks the configured account, researcher folder and required text sections. Picking a document by hand uses the same checks. Before issuing `Next`, the loop repeats the Drive checks and compares the current text with the verified content fingerprint, when one is recorded.
+
+An exact-mode register uses a `file_id` column containing a literal Drive file ID or an accepted Drive document link. Each current and previously verified document must have exactly one matching row. If the register includes a `status` column, the row must be integrated. The extension reads the register and leaves existing rows intact. The structured loop additionally validates its evidence, assignment, wave and timestamp columns using its existing receipt schema.
+
+All dispatch modes wait for the gates before sending `Next`. Existing prefetch turns and replies remain eligible for recovery after the gate opens, using their saved send state. Coverage uses synthetic Drive, Sheets and conversation state. Live Google and provider behavior still require the owner’s live checks.

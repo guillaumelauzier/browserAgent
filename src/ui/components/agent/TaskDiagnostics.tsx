@@ -34,7 +34,7 @@ export function TaskMetricsLine({ metrics: m }: { metrics: TaskMetrics }) {
     m.model.promptTokens ? `${m.model.promptTokens.toLocaleString('en')} prompt / ${m.model.completionTokens.toLocaleString('en')} completion tokens` : '',
     m.model.retries ? `${m.model.retries} correction(s)` : '',
     m.model.failures ? `${m.model.failures} failed request(s)` : '',
-    m.tools.count ? `browser ${m.tools.count} action(s), avg ${Math.round(m.tools.totalMs / m.tools.count)} ms` : '',
+    m.tools.count ? `browser ${m.tools.count} action(s), avg dispatch ${Math.round(m.tools.totalMs / m.tools.count)} ms (includes waits)` : '',
     m.firstActionMs !== undefined ? `first action after ${secs(m.firstActionMs)}` : '',
     m.idleDecisions ? `${m.idleDecisions} decision(s) without an action` : '',
     m.truncatedPrompts ? `${m.truncatedPrompts} prompt(s) filled the model's context` : '',
@@ -52,7 +52,7 @@ export function TaskMetricsLine({ metrics: m }: { metrics: TaskMetrics }) {
 export function TaskComplexityLine({ complexity }: { complexity: TaskComplexity }) {
   return (
     <div className="muted small" data-testid="task-complexity" data-complexity={complexity.complexity} data-task-class={complexity.taskClass}>
-      Routing: {routingRationaleText(complexity)}
+      Classification: {routingRationaleText(complexity)}
     </div>
   );
 }

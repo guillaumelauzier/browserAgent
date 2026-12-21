@@ -111,6 +111,8 @@ export interface ActionResult<T = unknown> {
   /** The owner approved this action before it ran (set by the controller; PERF-08 sends the next decision the full view). */
   approved?: true;
   timestamp: number;
+  /** Elapsed time waiting for the action's approval, included in durationMs. */
+  approvalWaitMs?: number;
   durationMs: number;
 }
 

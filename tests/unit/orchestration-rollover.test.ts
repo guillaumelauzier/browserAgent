@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { MemoryRegistryStore } from '../../src/research/orchestration/RegistryStore';
+import { IndexedDbRegistryStore, MemoryRegistryStore } from '../../src/research/orchestration/RegistryStore';
 import { validateProject } from '../../src/research/orchestration/registry';
 import {
   IndexedDbRolloverStore,
@@ -125,8 +125,7 @@ describe('coordinator rollover (#31)', () => {
     i = await m.recordSubmit(i.id, 'unclear');
     expect(i.state).toBe('submit_uncertain');
     await expect(m.handoffText(i.id)).rejects.toThrow(/expected handoff_prepared/);
-    expect((await m.reconcileSubmit(i.id, ['bia-000000000000'])).state).toBe('handoff_prepared');
-    await m.recordSubmit(i.id, 'unclear');
+    expect((await m.reconcileSubmit(i.id, ['bia-000000000000'])).state).toBe('submit_uncertain');
     expect((await m.reconcileSubmit(i.id, [i.marker])).state).toBe('handoff_submitted');
   });
 
@@ -230,4 +229,50 @@ describe('coordinator rollover (#31)', () => {
     expect(checkReady(ready({ projectId: 'prj-p', nonce: 'n-1' }).repeat(2), 'prj-p', 'n-1').ok).toBe(false);
     expect(checkReady('', 'prj-p', 'n-1').ok).toBe(false);
   });
+});
+
+it('retains three independent 4+4 project configs across reopened IndexedDB connections and rejects a stale edit after activation', async () => {
+  const dbName = 'rollover-persistent-project-config';
+  let setupDb = await openDatabase(dbName);
+  const first = new IndexedDbRegistryStore(async () => setupDb);
+  const configs = await Promise.all(['a', 'b', 'c'].map((tag) => first.save(fixtureProject({ tag, perplexity: 4, gemini: 4 }), null)));
+  setupDb.close();
+
+  const editorDb = await openDatabase(dbName);
+  const workerDb = await openDatabase(dbName);
+  try {
+    const editor = new IndexedDbRegistryStore(async () => editorDb);
+    const registry = new IndexedDbRegistryStore(async () => workerDb);
+    const intents = new IndexedDbRolloverStore(async () => workerDb);
+    expect(await editor.list()).toEqual(configs);
+    for (const p of configs) {
+      expect(p.researchers.filter((r) => r.provider === 'gemini')).toHaveLength(4);
+      expect(p.researchers.filter((r) => r.provider === 'perplexity')).toHaveLength(4);
+    }
+    const chosen = configs[0]!;
+    const draft = (await editor.get(chosen.id))!;
+    const manager = new RolloverManager({ registry, intents, now: () => T0, random: seqRandom('persist') });
+    const intent = await manager.begin(chosen.id, 'owner_request', { pending: PENDING, waves: WAVES });
+    await manager.captureConversation(intent.id, NEW);
+    await manager.prepareHandoff(intent.id, 'Synthetic master prompt');
+    await manager.recordSubmit(intent.id, 'sent');
+    await manager.verify(intent.id, ready(intent));
+    expect((await manager.activate(intent.id)).state).toBe('activated');
+    await expect(editor.save({ ...draft, name: 'Stale synthetic edit' }, draft.revision)).rejects.toMatchObject({ code: 'conflict' });
+  } finally {
+    editorDb.close();
+    workerDb.close();
+  }
+
+  setupDb = await openDatabase(dbName);
+  try {
+    const reopened = new IndexedDbRegistryStore(async () => setupDb);
+    const chosen = await reopened.get(configs[0]!.id);
+    expect(chosen).toMatchObject({ revision: 1, researchers: configs[0]!.researchers, drive: configs[0]!.drive });
+    expect(chosen?.coordinator.active).toMatchObject({ generation: 2, conversationUrl: NEW });
+    expect(chosen?.coordinator.archived).toEqual([expect.objectContaining({ conversationUrl: configs[0]!.coordinator.active.conversationUrl, state: 'archived' })]);
+    for (const other of configs.slice(1)) expect(await reopened.get(other.id)).toEqual(other);
+  } finally {
+    setupDb.close();
+  }
 });

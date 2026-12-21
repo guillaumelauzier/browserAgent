@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { NATIVE_RATIONALES } from '../../src/agent/nativeRoute';
 import { NATIVE_ROUTING } from '../../src/agent/perf/taskPerf';
 import { dispatchRefusal } from '../../src/agent/orchestrator/ExecutionOrchestrator';
+import { parseDomQueryJson } from '../../src/agent/domQueryJson';
 import type { ResolvedElement } from '../../src/shared/types/results';
 import { drive, element, makeEnv, runTask, syntheticSite, type CallView, type SitePage, type Wire } from '../perf/inferenceHarness';
 
@@ -80,6 +81,8 @@ describe('#238 DOM queries through the orchestrator: 0 model calls, read-only', 
     expect(r.task.summary).toMatch(/^Assertion failed: expected exactly 3 visible "Delete" buttons; found 2\./);
     expect(r.task.report?.objective.status).toBe('assertion_failed');
     expect(r.task.domQuery?.outcome).toBe('failed');
+    expect(r.task.stats).toMatchObject({ failed: 1, verified: 0 });
+    expect(r.task.log.some((e) => e.text.startsWith('ASSERTION FAILED') && e.outcome?.success === false)).toBe(true);
     const passed = await runTask({ instruction: 'There are exactly 2 Delete buttons', site: site(), decide: never });
     expect(passed.task.report?.objective.status).toBe('met');
     expect(passed.task.summary).toMatch(/^Assertion passed/);
@@ -181,6 +184,47 @@ describe('#238 DOM queries through the orchestrator: 0 model calls, read-only', 
     const r = await runTask({ instruction: 'How many visible Delete buttons are there?', site: site(), decide: (c) => (c.purpose === 'interpret' ? { name: 'submit_task', args: { goal: 'g', inputs: {}, constraints: [], success_criteria: [] } } : c.purpose === 'plan' ? { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Count' }] } } : c.purpose === 'decide' ? { name: 'give_up', args: { reason: 'x' } } : 'x'), nativeRoutes: false, fewerPlanningCalls: false });
     expect(r.task.scope?.query).toBeUndefined();
     expect(r.calls.length).toBeGreaterThan(0);
+  });
+});
+
+describe('deterministic JSON query results', () => {
+  it.each([
+    ['Verify the page shows "Order saved" as JSON', 'text', 'passed', 'met'],
+    ['Verify the page does not show "Still pending" as JSON', 'text', 'passed', 'met'],
+    ['Verify the page does not show "Order saved" as JSON', 'text', 'failed', 'assertion_failed'],
+    ['Verify there are exactly 2 Delete buttons as JSON', 'count_assert', 'passed', 'met'],
+    ['Verify the Terms checkbox is unchecked as JSON', 'state', 'failed', 'assertion_failed'],
+    ['What is the value of the Email field as JSON', 'value', 'answered', 'met'],
+    ['List Country dropdown options as JSON', 'options', 'answered', 'met'],
+  ])('%s returns a schema-validated JSON document from one read', async (instruction, kind, outcome, objective) => {
+    const r = await runTask({ instruction, site: site(), decide: never });
+    const artifact = parseDomQueryJson(r.task.summary ?? '');
+    expect(artifact).toMatchObject({ schemaVersion: 1, kind, outcome, modelCalls: 0 });
+    expect(r.task.scope).toMatchObject({ mode: 'page_read', query: 'dom' });
+    expect(r.task.spec?.readOnly).toBe(true);
+    expect(r.task.report?.objective.status).toBe(objective);
+    expect(r.calls).toHaveLength(0);
+    expect(performed(r)).toHaveLength(0);
+    expect(r.actions).toEqual([{ type: kind === 'text' ? 'inspectPage' : 'snapshot', ok: true }]);
+    if (kind === 'count_assert') expect(artifact?.matches).toHaveLength(2);
+    if (kind === 'state') expect(artifact?.matches[0]?.checked).toBe(true);
+    if (kind === 'value') expect(artifact?.matches[0]?.value).toBe('person@example.test');
+    if (kind === 'options') expect(artifact?.options?.find((o) => o.selected)?.value).toBe('fr');
+  });
+
+  it('redacts sensitive values and omits hidden field contents from the answer and task evidence', async () => {
+    const fields = [
+      element({ ref: 'e10', tag: 'input', role: 'combobox', editable: true, name: 'Access token', value: 'synthetic visible canary', selectedText: 'synthetic visible canary' }),
+      element({ ref: 'e11', tag: 'input', role: 'textbox', editable: true, visible: false, name: 'Access token', value: 'synthetic hidden canary' }),
+    ];
+    const r = await runTask({ instruction: 'What is the value of the "Access token" field as JSON', site: site(fields), decide: never });
+    expect(parseDomQueryJson(r.task.summary ?? '')).toMatchObject({
+      outcome: 'inconclusive', hidden: 1, matches: [{ value: '[redacted]', sensitive: true }],
+    });
+    expect(JSON.stringify(r.task.domQuery)).not.toContain('canary');
+    expect(r.task.summary).not.toContain('canary');
+    expect(r.calls).toHaveLength(0);
+    expect(performed(r)).toHaveLength(0);
   });
 });
 

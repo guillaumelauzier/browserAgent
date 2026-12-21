@@ -11,13 +11,13 @@ import { DEFAULT_SETTINGS, mergeSettings, type SettingsPatch } from '../../src/s
 const waiting = (id = 't1'): TaskRecord =>
   ({ id, status: 'awaiting_user', pending: { kind: 'verification', tabId: 7, origin: 'https://shop.example.test', challenge: 'hcaptcha', detectedAt: 0, checks: 0 } }) as unknown as TaskRecord;
 
-function harness(patch: SettingsPatch = {}, o: { permitted?: boolean } = {}) {
+function harness(patch: SettingsPatch = {}, o: { permitted?: boolean; tab?: { url: string; pendingUrl?: string } } = {}) {
   const calls: string[] = [];
   const notes: { id: string; opts: { title: string; message: string; silent?: boolean } }[] = [];
   let ids: string[] = ['t1'];
   const checked: string[] = [];
   const svc = new VerificationService({
-    tabs: { get: async () => ({ windowId: 3 }), update: async (id) => void calls.push(`tab:${id}`) },
+    tabs: { get: async () => ({ windowId: 3, ...o.tab }), update: async (id) => void calls.push(`tab:${id}`) },
     windows: { update: async (id) => void calls.push(`window:${id}`) },
     notifications: async () =>
       o.permitted === false
@@ -50,6 +50,23 @@ describe('#157 verification alerts', () => {
     const h = harness({ humanVerification: { focusTab: false } });
     await h.svc.onVerification(waiting(), 'required');
     expect(h.calls.filter((c) => c.startsWith('tab:') || c.startsWith('window:'))).toEqual([]);
+  });
+
+  it('checks the focus preference and the exact research tab address immediately before foregrounding it', async () => {
+    const url = 'https://provider.example.test/synthetic-challenge';
+    const moved = 'https://unrelated.example.test/';
+    const valid = harness({}, { tab: { url } });
+    await valid.svc.focusResearchTab(19, url);
+    expect(valid.calls).toEqual(['tab:19', 'window:3']);
+
+    for (const h of [
+      harness({ humanVerification: { focusTab: false } }, { tab: { url } }),
+      harness({}, { tab: { url: moved } }),
+      harness({}, { tab: { url, pendingUrl: moved } }),
+    ]) {
+      await h.svc.focusResearchTab(19, url);
+      expect(h.calls).toEqual([]);
+    }
   });
 
   it('system notification: host only, sound per setting, nothing without the permission', async () => {

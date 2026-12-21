@@ -16,7 +16,7 @@ export function ExactWaveCard({ view, busy, act }: { view: LoopProjectView; busy
     <Card title="Exact mode — coordinator prompts">
       <div data-testid="loop-exact">
       <p className="muted">
-        Mode: exact · dispatch: {p.config.dispatchMode ?? 'sequential'}. Each prompt is typed exactly as ChatGPT wrote it; the coordinator only receives &quot;Next&quot;, {p.config.dispatchMode === 'prefetch' ? 'early, once every prompt of the wave is submitted; the next prompts are held and dispatched only after every document is verified in Drive' : 'after every document is verified in Drive'}.
+        Mode: exact · dispatch: {p.config.dispatchMode === 'rolling' ? 'rolling' : 'sequential'}. Each prompt is typed exactly as ChatGPT wrote it. The coordinator receives &quot;Next&quot; after Drive verification and the configured register check.
       </p>
       {round?.exact && (
         <p className="muted" data-testid="loop-exact-source">

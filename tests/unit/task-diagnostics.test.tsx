@@ -19,7 +19,7 @@ describe('task diagnostics', () => {
     expect(html).toContain('model 2 call(s), avg 14 s, max 16 s');
     expect(html).toContain('4,703 prompt / 555 completion tokens');
     expect(html).toContain('1 correction(s)');
-    expect(html).toContain('browser 1 action(s), avg 40 ms');
+    expect(html).toContain('browser 1 action(s), avg dispatch 40 ms (includes waits)');
     expect(html).toContain('first action after 1.2 s');
     expect(html).toContain('4 decision(s) without an action');
   });

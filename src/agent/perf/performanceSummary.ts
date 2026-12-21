@@ -7,6 +7,8 @@ import { TERMINAL_STATUSES, type ModelCallRecord, type RequestPhase, type Routin
 import { callTotals, durationOf, isRetry } from './callLedger';
 import { DETERMINISTIC_ROUTING } from './taskPerf';
 
+export const COMPILED_INTERACTION_RATIONALE = 'compiled routine: deterministic primitives, no model (Milestone 02)';
+
 export interface PerfCallRow {
   /** The request's number in the task (absent on records made before #245). */
   call?: number;
@@ -51,9 +53,13 @@ export interface PerfTiming {
   planningMs: number;
   inferenceMs: number;
   answerMs: number;
-  /** Browser execution: time in browser actions the agent ran (clicks, reads, …), summed. Page observations before a decision are not actions. */
+  /** Recorded action handling. Current controllers exclude approval waits. Background observations are separate. */
   browserMs: number;
-  /** Running time in neither a model request nor a browser action (agent work, page observations, saves); 0 when they overlap. */
+  /** Time within active runs spent waiting for recorded action approvals. */
+  actionApprovalMs?: number;
+  /** Time between runs spent waiting for plan approval. */
+  planApprovalMs?: number;
+  /** Active time outside requests, recorded browser handling and action approvals (observations, saves, agent work). */
   unattributedMs: number;
 }
 
@@ -170,7 +176,7 @@ export function runningTime(task: SummaryInput, now: number): number {
   const live = task.runningSince !== undefined ? Math.max(0, now - task.runningSince) : 0;
   const active = (task.activeMs ?? 0) + live;
   // Records without running time (made before #144): creation to last update.
-  return Math.max(0, active || task.updatedAt - task.createdAt);
+  return Math.max(0, task.activeMs !== undefined || task.runningSince !== undefined ? active : task.updatedAt - task.createdAt);
 }
 
 /** Wall-clock time: created to finished (to now while unfinished). */
@@ -194,6 +200,8 @@ export function summarizePerformance(task: SummaryInput, now: number = Date.now(
   const medianTtft = median(ttftSamples);
   const activeMs = runningTime(task, now);
   const browserMs = m?.stages?.browserMs ?? m?.tools.totalMs ?? 0;
+  const planWaiting = task.status === 'awaiting_plan_approval' ? Math.max(0, now - task.updatedAt) : undefined;
+  const planApprovalMs = planWaiting === undefined ? m?.planApprovalMs : (m?.planApprovalMs ?? 0) + planWaiting;
   const timing: PerfTiming = {
     wallMs: wallTime(task, now),
     activeMs,
@@ -206,7 +214,9 @@ export function summarizePerformance(task: SummaryInput, now: number = Date.now(
     inferenceMs: calls.inferenceMs,
     answerMs: calls.answerMs,
     browserMs,
-    unattributedMs: Math.max(0, activeMs - calls.windowMs - browserMs),
+    ...(m?.actionApprovalMs !== undefined && { actionApprovalMs: m.actionApprovalMs }),
+    ...(planApprovalMs !== undefined && { planApprovalMs }),
+    unattributedMs: Math.max(0, activeMs - calls.windowMs - browserMs - (m?.actionApprovalMs ?? 0)),
   };
   const out: PerformanceSummary = {
     totalMs: activeMs,
@@ -261,7 +271,12 @@ export function summarizePerformance(task: SummaryInput, now: number = Date.now(
       if (ratio !== undefined) out.compression = { ratio, ...p.compression };
     }
   }
-  const routing = m?.routing ?? (modelCalls === 0 && task.fastPath && !task.fastPath.needsModel ? DETERMINISTIC_ROUTING : undefined);
+  const inferred: RoutingDecision | undefined = modelCalls === 0 && task.fastPath && !task.fastPath.needsModel
+    ? task.fastPath.intent === 'interaction'
+      ? { kind: 'deterministic', rationale: COMPILED_INTERACTION_RATIONALE }
+      : DETERMINISTIC_ROUTING
+    : undefined;
+  const routing = m?.routing ?? inferred;
   if (routing) out.routing = routing;
   return out;
 }
@@ -315,7 +330,7 @@ export function checkPerfConsistency(s: PerformanceSummary): PerfViolation[] {
   if (over(t.modelCumulativeMs, t.activeMs) && t.peakConcurrency <= 1)
     add('concurrency_unexplained', 'Model time exceeds running time, but no two requests overlapped.', { cumulative: t.modelCumulativeMs, running: t.activeMs, peak: t.peakConcurrency });
   if (over(t.modelWindowMs, t.activeMs)) add('model_window_exceeds_running_time', 'Model requests were in flight longer than the task ran.', { window: t.modelWindowMs, running: t.activeMs });
-  if (over(t.browserMs, t.activeMs)) add('browser_exceeds_running_time', 'Browser actions took longer than the task ran.', { browser: t.browserMs, running: t.activeMs });
+  if (over(t.browserMs + (t.actionApprovalMs ?? 0), t.activeMs)) add('browser_exceeds_running_time', 'Browser actions and their approval waits exceeded running time.', { browser: t.browserMs, approval: t.actionApprovalMs ?? 0, running: t.activeMs });
   const server = (s.generation?.basis === 'server' ? s.generation.ms : 0) + (s.promptEvalMs ?? 0);
   if (over(server, t.modelCumulativeMs)) add('server_time_exceeds_request_time', 'Server prompt processing and generation exceed the requests they belong to.', { server, cumulative: t.modelCumulativeMs });
   if (over(t.activeMs, t.wallMs)) add('running_exceeds_wall_time', 'Running time exceeds wall-clock time.', { running: t.activeMs, wall: t.wallMs });
