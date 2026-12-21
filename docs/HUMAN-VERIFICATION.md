@@ -49,7 +49,7 @@ Delegated helpers never ask the owner. A helper that meets a challenge ends, and
 
 A session on a challenge is held by the existing attention hold (#66). The dashboard says it *needs human verification (CAPTCHA)*, and other research projects keep running.
 
-Within one loop, a held coordinator or required researcher holds that loop. Automatic completion detection, per-session focus and notification for research sessions are not implemented yet: press **Resume** on the dashboard after completing the check.
+Within one loop, a held coordinator or required researcher pauses that loop. With tab focus enabled, the extension brings the affected session's bound tab and window forward for CAPTCHA or sign-in. It checks the tab's current address again before focusing and recognizes only trusted verification redirects. Complete the check yourself, then press **Resume** on the dashboard. The loop reads the page again before proceeding.
 
 ## Settings
 
@@ -87,5 +87,5 @@ All results come from synthetic pages with no real challenge script. No live thi
 ## Known limitations
 
 - Detection covers known widgets and interstitial markers only. An unknown challenge relies on the model's prompt rule (ask the user) and on the approval gate.
-- Research-loop sessions: no automatic completion detection, per-session tab focus or notification yet (see above).
+- Research-loop sessions require manual **Resume** and use the existing loop dashboard and badge alerts. Provider challenge detection, tab focus across real windows and live sign-in recovery still require owner testing.
 - The once-a-minute alarm is Chrome's minimum for the supported versions. A check that passes without a page load is noticed within a minute, or at once with Continue.

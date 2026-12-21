@@ -5,7 +5,7 @@ import { DEFAULT_SESSION_TAB_PREFERENCES, planOpenSessions } from './SessionTabP
 import { loopSessionTabProjects } from './sessionTabs';
 import { answerConfirmation, attachReview, confirmationContext } from './confirmationAnswer';
 import { driftWarning, observeLabels } from './labelDrift';
-import { ATTENTION_TEXT, blockKindOf, holdSession, pageAttention, replyHold, tabAttentionKind, type AttentionSession, type SessionAttention } from './sessionAttention';
+import { ATTENTION_TEXT, blockKindOf, canFocusHumanAttention, holdSession, pageAttention, replyHold, tabAttentionKind, type AttentionSession, type AttentionTab, type SessionAttention } from './sessionAttention';
 import type { SessionTabAttention } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
 import type { ProjectAdmission } from './projectAdmission';
@@ -132,6 +132,8 @@ export interface LoopEngineDeps {
   emit?: (project: LoopProject) => void;
   /** Something needs the user (badge, notification). */
   notify?: (project: LoopProject, message: string) => void;
+  /** Foregrounds the held session's observed tab when the owner has enabled it. */
+  focusAttention?: (tab: AttentionTab) => Promise<void>;
   /** Audit trail of every message typed into a conversation (text not recorded; `url` is redacted to origin + reference). */
   audit?: (entry: { projectId: string; session: LoopSessionKey; kind: TurnKind; url: string; outcome: 'success' | 'failure'; chars: number }) => Promise<void>;
   now?: () => number;
@@ -1199,7 +1201,7 @@ export class ResearchLoopEngine {
     for (const r of researchers) {
       const url = r.conversationUrl!;
       const tabs = (p.researcherTabs ??= {});
-      const res = await this.probe(p, r.provider, url, { get: () => tabs[r.id], set: (id) => (tabs[r.id] = id) }, true);
+      const res = await this.probe(p, r.provider, url, { get: () => tabs[r.id], set: (id) => (tabs[r.id] = id) }, { quotaUsable: true, focusAttention: r.required });
       const message = res.problem ?? (res.inspection?.blocker?.kind === 'rate_limit' ? 'Connected; at its usage limit, so its work waits for the cooldown.' : 'Connected.');
       checks[r.id] = { ok: !res.problem, at: this.now(), message, url };
       if (!res.problem) continue;
@@ -1230,23 +1232,30 @@ export class ResearchLoopEngine {
     key: LoopSessionKey,
     url: string,
     tab: { get: () => number | undefined; set: (id: number) => void } = { get: () => p.tabs[key], set: (id) => (p.tabs[key] = id) },
-    quotaUsable = false,
+    options: { quotaUsable?: boolean; focusAttention?: boolean } = {},
   ): Promise<{ problem?: string; inspection?: ChatInspection; tabId?: number }> {
     try {
       const chat = this.chatOf(p.id);
       const tabId = await chat.open(url, tab.get());
       tab.set(tabId);
       const ins = await chat.inspect(tabId, SESSION_PLATFORM[key]);
+      const attention = pageAttention(ins, url, SESSION_LABEL[key]);
+      if (attention && options.focusAttention !== false) await this.focusHumanAttention(attention.kind, url, { tabId, url: ins.url });
       if (!sameConversation(ins.url, url)) {
-        const a = pageAttention(ins, url, SESSION_LABEL[key]);
-        return { problem: a && a.kind !== 'wrong_conversation' ? a.message : `The tab shows ${ins.url}, not the configured conversation.` };
+        return { problem: attention && attention.kind !== 'wrong_conversation' ? attention.message : `The tab shows ${ins.url}, not the configured conversation.` };
       }
-      if (ins.blocker && !(quotaUsable && ins.blocker.kind === 'rate_limit')) return { problem: ins.blocker.message };
+      if (ins.blocker && !(options.quotaUsable && ins.blocker.kind === 'rate_limit')) return { problem: ins.blocker.message };
       if (!ins.composer.found) return { problem: 'The message box was not found (is the page fully loaded and signed in?).' };
       return { inspection: ins, tabId };
     } catch (e) {
       // A stop is not a session problem (#265): it ends the step, and the stop records the outcome.
       if (isStopRequested(e)) throw e;
+      const redirect = this.redirectAttention(e, url, key);
+      if (redirect) {
+        if (redirect.observed) tab.set(redirect.observed.tabId);
+        if (options.focusAttention !== false) await this.focusHumanAttention(redirect.attention.kind, url, redirect.observed);
+        return { problem: redirect.attention.message };
+      }
       return { problem: describeBrowserError(e) };
     }
   }
@@ -1870,7 +1879,17 @@ export class ResearchLoopEngine {
     } catch (e) {
       // The page could not be reached: nothing was typed, so the turn keeps its state unless the user must act.
       const err = toActionError(e);
-      if (err.code === 'INVALID_STATE' && err.details?.conversationChanged) return this.blockTurn(p, turn, describeBrowserError(e), 'conversation');
+      if (err.code === 'INVALID_STATE' && err.details?.conversationChanged) {
+        const redirect = this.redirectAttention(e, turn.url, turn.session);
+        if (redirect) {
+          if (redirect.observed) {
+            if (turn.researcherId) (p.researcherTabs ??= {})[turn.researcherId] = redirect.observed.tabId;
+            else p.tabs[turn.session] = redirect.observed.tabId;
+          }
+          return this.needsObservedAttention(p, turn, redirect.attention, redirect.observed);
+        }
+        return this.blockTurn(p, turn, describeBrowserError(e), 'conversation');
+      }
       if (err.code === 'PERMISSION_REQUIRED') return this.blockTurn(p, turn, describeBrowserError(e), 'auth');
       if (err.code === 'POLICY_BLOCKED' || err.code === 'RESTRICTED_PAGE') return this.blockTurn(p, turn, describeBrowserError(e), 'other');
       if (turn.state === 'submitted' && turn.deadline && this.now() > turn.deadline) {
@@ -1882,13 +1901,15 @@ export class ResearchLoopEngine {
     }
     // Needs the owner (#66): another page, conversation or account stops the turn before anything else is read.
     const attention = pageAttention(ins, turn.url, SESSION_LABEL[turn.session]);
-    if (attention && (attention.kind === 'wrong_account' || !sameConversation(ins.url, turn.url))) return this.needsAttention(p, turn, attention);
+    if (attention && (attention.kind === 'wrong_account' || !sameConversation(ins.url, turn.url))) {
+      return this.needsObservedAttention(p, turn, attention, { tabId, url: ins.url });
+    }
     // Pool researchers' usage limits are kept per conversation in the shared scheduler (below), not per provider,
     // and a sign-in or CAPTCHA on one pool conversation is that researcher's (#66), not the whole provider's.
     const pooled = !!turn.researcherId && !!p.orchestration;
     const seen = pooled && (ins.blocker?.kind === 'rate_limit' || attention) ? { composer: ins.composer } : ins;
     if (observeInspection(p, turn.session, seen, this.now())) await this.save(p);
-    if (attention) return this.needsAttention(p, turn, attention);
+    if (attention) return this.needsObservedAttention(p, turn, attention, { tabId, url: ins.url });
     // A full coordinator conversation (#31) only proposes a rollover to the owner; it never starts one.
     const full = exhaustionProposal(p, turn, ins, this.now());
     if (full) {
@@ -2181,6 +2202,29 @@ export class ResearchLoopEngine {
     return this.block(p, reason);
   }
 
+  private async needsObservedAttention(p: LoopProject, turn: ChatTurn, attention: SessionAttention, observed?: AttentionTab): Promise<void> {
+    await this.needsAttention(p, turn, attention);
+    const held = p.attentionHold?.sessions.some((s) => s.session === turn.session && s.researcherId === turn.researcherId && s.kind === attention.kind);
+    if (held) await this.focusHumanAttention(attention.kind, turn.url, observed);
+  }
+
+  private async focusHumanAttention(kind: SessionAttention['kind'], expectedUrl: string, observed?: AttentionTab): Promise<void> {
+    if (observed && canFocusHumanAttention(expectedUrl, observed.url, kind)) {
+      await this.d.focusAttention?.(observed).catch(() => undefined);
+    }
+  }
+
+  private redirectAttention(error: unknown, expectedUrl: string, session: LoopSessionKey): { attention: SessionAttention; observed?: AttentionTab } | undefined {
+    const err = toActionError(error);
+    if (err.code !== 'INVALID_STATE' || !err.details?.conversationChanged) return undefined;
+    const { tabId, url } = err.details;
+    if (typeof url !== 'string') return undefined;
+    const attention = pageAttention({ url }, expectedUrl, SESSION_LABEL[session]);
+    if (attention?.kind !== 'captcha' && attention?.kind !== 'signed_out') return undefined;
+    const observed = typeof tabId === 'number' && canFocusHumanAttention(expectedUrl, url, attention.kind) ? { tabId, url } : undefined;
+    return { attention, observed };
+  }
+
   /** Whether the turn is for a pool researcher the wave does not wait for. */
   private async optionalResearcher(p: LoopProject, turn: ChatTurn): Promise<boolean> {
     if (!p.orchestration || !turn.researcherId || !turn.assignmentId) return false;
@@ -2195,16 +2239,18 @@ export class ResearchLoopEngine {
    * required researchers hold the loop, an optional researcher is a warning.
    * The page is checked again before any message is typed in all cases.
    */
-  sessionNeedsAttention(projectId: string, sessionId: string, attention: SessionTabAttention): Promise<LoopProject> {
+  sessionNeedsAttention(projectId: string, sessionId: string, attention: SessionTabAttention, observed?: AttentionTab): Promise<LoopProject> {
     return this.locked(projectId, async () => {
       const p = await this.project(projectId);
       const kind = tabAttentionKind(attention);
       if (p.status !== 'running' || !kind) return p;
       let held: AttentionSession;
       let who: string;
+      let expectedUrl: string | undefined;
       if (sessionId === 'coordinator') {
         held = { session: 'coordinator', kind };
         who = SESSION_LABEL.coordinator;
+        expectedUrl = p.config.coordinatorUrl;
       } else if (p.orchestration) {
         const r = (await this.pool(p).catch(() => undefined))?.researchers.find((x) => x.id === sessionId);
         if (!r?.enabled || !r.conversationUrl) return p;
@@ -2214,13 +2260,16 @@ export class ResearchLoopEngine {
         }
         held = { session: r.provider, researcherId: r.id, kind };
         who = `Researcher ${r.label} (${r.id})`;
+        expectedUrl = r.conversationUrl;
       } else if ((LOOP_AGENTS as readonly string[]).includes(sessionId) && p.config.agents[sessionId as LoopAgent].enabled) {
         held = { session: sessionId as LoopAgent, kind };
         who = SESSION_LABEL[sessionId as LoopAgent];
+        expectedUrl = p.config.agents[sessionId as LoopAgent].url;
       } else return p;
       const reason = `${who} ${ATTENTION_TEXT[kind]} (noticed in its tab). The loop waits; nothing more is typed into that conversation. Fix it, then resume: it is checked again first.`;
       p.attentionHold = { at: this.now(), reason, sessions: holdSession(p.attentionHold?.sessions, held) };
       await this.block(p, reason);
+      if (expectedUrl) await this.focusHumanAttention(kind, expectedUrl, observed);
       return p;
     });
   }
@@ -2280,7 +2329,7 @@ export class ResearchLoopEngine {
       }
       const tabs = (p.researcherTabs ??= {});
       const tab = h.researcherId ? { get: () => tabs[h.researcherId!], set: (id: number) => (tabs[h.researcherId!] = id) } : undefined;
-      const r = await this.probe(p, h.session, url, tab, !!h.researcherId);
+      const r = await this.probe(p, h.session, url, tab, { quotaUsable: !!h.researcherId });
       // A provider confirmation or stopped reply (Milestone 03) holds until the page no longer shows it.
       const still = !r.problem && r.inspection && (h.kind === 'provider_confirmation' || h.kind === 'interrupted') ? replyHold(r.inspection, { label: who, session: h.session, ...(h.researcherId && { researcherId: h.researcherId }) }) : undefined;
       const problem = r.problem ?? (still?.action === 'hold' ? still.attention.message : undefined);

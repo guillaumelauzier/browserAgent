@@ -6,6 +6,7 @@ import type { ChatConfirmResult, ChatInsertResult, ChatInspection, ChatPlatformI
 import type { DomainPolicySettings } from '../../shared/types/settings';
 import { AgentError } from '../../shared/types/results';
 import { sameConversation } from './identity';
+import { canFocusHumanAttention, pageAttention } from './sessionAttention';
 
 /** The browser operations the research loop needs, one conversation at a time. */
 export interface ChatDriver {
@@ -66,15 +67,21 @@ export class BrowserChatDriver implements ChatDriver, NewChatOpener {
     if (knownTabId !== undefined) {
       const t = await this.d.tabs.get(knownTabId).catch(() => undefined);
       if (t && sameConversation(t.url, url)) return t.id;
+      if (t?.url) {
+        const attention = pageAttention({ url: t.url }, url, 'session');
+        if (attention && canFocusHumanAttention(url, t.url, attention.kind)) throw this.redirectError(t.id, t.url, url);
+      }
     }
     const existing = (await this.d.tabs.list()).find((t) => sameConversation(t.url, url));
     if (existing) return existing.id;
     const opened = await this.d.tabs.open(url, false, { makeWorking: false });
     const loaded = await this.d.navigation.waitForLoad(opened.id, this.d.loadTimeoutMs ?? 45_000);
-    if (!sameConversation(loaded.url, url)) {
-      throw new AgentError('INVALID_STATE', `The conversation did not open: the page went to ${loaded.url || 'another address'} instead of ${url}.`, false, { url: loaded.url, expected: url, conversationChanged: true });
-    }
+    if (!sameConversation(loaded.url, url)) throw this.redirectError(opened.id, loaded.url, url);
     return opened.id;
+  }
+
+  private redirectError(tabId: number, url: string, expected: string): AgentError {
+    return new AgentError('INVALID_STATE', `The conversation did not open: the page went to ${url || 'another address'} instead of ${expected}.`, false, { tabId, url, expected, conversationChanged: true });
   }
 
   async openNewChat(url: string): Promise<number> {

@@ -489,7 +489,7 @@ const sessionTabs = new SessionTabService({
   // Linked loops read their researcher pool (active coordinator generation, every researcher) from the registry on every plan.
   listProjects: async () => sessionTabProjectsFor(await loopRepo.listProjects(), { registry: registryStore, rollover: rolloverManager }),
   // A session tab that leaves its conversation or shows a sign-in/CAPTCHA holds a running loop before it types into it (#66).
-  onAttention: (projectId, sessionId, attention) => void loopEngine.sessionNeedsAttention(projectId, sessionId, attention).catch((e: unknown) => log.warn('session attention not applied', { error: String(e) })),
+  onAttention: (projectId, sessionId, attention, observed) => void loopEngine.sessionNeedsAttention(projectId, sessionId, attention, observed).catch((e: unknown) => log.warn('session attention not applied', { error: String(e) })),
 });
 /** Shared with the control centre's read-only overview (live leases and cooldowns). */
 const loopSchedulerStore = schedulerDeps.store;
@@ -528,6 +528,7 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   // E2E builds poll the local mock chat pages faster; production keeps the defaults.
   ...(E2E && { timing: { replyQuietMs: 1_000, pollIntervalMs: 500, verifyIntervalMs: 1_000, verifyMaxIntervalMs: 3_000 } }),
   chat: loopChat,
+  focusAttention: async ({ tabId, url }) => { await humanVerification?.focusResearchTab(tabId, url); },
   admission: loopAdmission,
   sessionTabs: { afterSave: (id, choice) => sessionTabs.afterSave(id, choice), reconcile: () => sessionTabs.reconcile() },
   // Read-only Drive access: metadata to find and check documents, text only if content checks are on.

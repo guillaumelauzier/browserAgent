@@ -190,6 +190,29 @@ describe('#157 an agent task meets a challenge', () => {
     expect((await s.settle(t.id)).status).toBe('completed');
   });
 
+  it('keeps the checkpoint on both automatic and manual checks after the tab leaves the challenge site', async () => {
+    const s = setup();
+    s.page.challenge = TURNSTILE;
+    s.model.actor = [{ name: 'click', args: { ref: 'e1' } }, { name: 'step_done', args: { evidence: 'clicked' } }];
+    const started = await s.orch.start({ instruction: 'Press Continue on the synthetic checkout', tabId: 1 });
+    const waiting = await s.settle(started.id);
+    expect(waiting.pending).toMatchObject({ kind: 'verification' });
+    const actorCalls = s.model.actorCalls;
+
+    s.page.challenge = undefined;
+    s.page.url = 'https://unrelated.example.test/';
+    expect((await s.orch.checkVerification(started.id)).status).toBe('awaiting_user');
+    const stillWaiting = await s.orch.answer(started.id, 'continue');
+    expect(stillWaiting.pending).toMatchObject({ kind: 'verification', note: expect.stringMatching(/Return to the site/) });
+    expect(s.model.actorCalls).toBe(actorCalls);
+    expect(pageChanging(s.actions)).toEqual([]);
+
+    s.page.url = URL0;
+    await s.orch.answer(started.id, 'continue');
+    expect((await s.settle(started.id)).status).toBe('completed');
+    expect(pageChanging(s.actions).filter((a) => a.type === 'click')).toHaveLength(1);
+  });
+
   it('repeat prevention: the same site asking again soon after a verification waits for the owner', async () => {
     let clock = 1_000_000;
     const s = setup({ now: () => clock });
