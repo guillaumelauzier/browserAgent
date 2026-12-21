@@ -373,16 +373,14 @@ export class RolloverManager {
   /**
    * Exact mode: reconciles an unclear send of a verbatim handoff by what the
    * page shows (it carries no marker). `shown`: the newest user message is the
-   * master prompt; `absent`: no new user message since the write-ahead (safe to
-   * send again on the owner's request); `unclear`: something else is there, so
-   * it stays uncertain for the owner.
+   * master prompt; `unclear`: the page has not shown it yet. A delayed page
+   * may omit an accepted send, so missing evidence keeps the rollover frozen.
    */
-  async reconcileVerbatim(id: string, seen: 'shown' | 'absent' | 'unclear'): Promise<RolloverIntent> {
+  async reconcileVerbatim(id: string, seen: 'shown' | 'unclear'): Promise<RolloverIntent> {
     const i = await this.load(id);
     this.expect(i, 'submit_uncertain');
     if (!i.handoff?.verbatim) throw new RolloverError('This handoff is reconciled by its marker.');
     if (seen === 'shown') return this.save(i, 'handoff_submitted', 'master prompt found on the page');
-    if (seen === 'absent') return this.save(i, 'handoff_prepared', 'no new message on the page: safe to send');
     return i; // unchanged: the owner checks the conversation (or rolls back)
   }
 
@@ -418,7 +416,7 @@ export class RolloverManager {
   async reconcileSubmit(id: string, markersInConversation: readonly string[]): Promise<RolloverIntent> {
     const i = await this.load(id);
     this.expect(i, 'submit_uncertain');
-    return markersInConversation.includes(i.marker) ? this.save(i, 'handoff_submitted', 'found marker') : this.save(i, 'handoff_prepared', 'marker not found: safe to send');
+    return markersInConversation.includes(i.marker) ? this.save(i, 'handoff_submitted', 'found marker') : i;
   }
 
   /** Checks the new coordinator's confirmation. Too many bad replies roll back. */

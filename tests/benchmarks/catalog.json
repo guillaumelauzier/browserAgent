@@ -1089,6 +1089,31 @@
       ]
     },
     {
+      "id": "PRF-016",
+      "component": "performance",
+      "title": "Owner routine baseline (replace, clear, append, count, value assertion, dropdown options and selection, removal by position, bounded repetition, combined routines): 0 model calls, 0 retries, 0 prompt tokens, exact mutation count, p95 within the per-kind budget",
+      "fixture": "tests/perf/routine-actions.perf.test.ts synthetic routine page (tests/agent/routineFixture.ts) through ExecutionOrchestrator and the real BrowserController with a model that throws if called",
+      "oracle": "Model calls, retries and prompt tokens are 0; mutating browser actions per run equal the expected count; page state checked after every run; p95 under 1 s (query, single action), 3 s (click and verify), 5 s (multi-step)",
+      "expectedFailureMode": "A routine action reaches the planner, retries, mutates the page more or less than asked, or exceeds its budget",
+      "coverage": "perf",
+      "status": "executed",
+      "test": {
+        "path": "tests/perf/routine-actions.perf.test.ts",
+        "name": "combined_routine_5_steps"
+      },
+      "executedAt": {
+        "sha": "051d18d0963e7b6465393bf973c02f05ec5586b5",
+        "date": "2026-12-20",
+        "command": "npm run bench:routine",
+        "result": "pass"
+      },
+      "issues": [
+        174,
+        238,
+        239
+      ]
+    },
+    {
       "id": "PRF-009",
       "component": "performance",
       "title": "Google integrations: Drive verification, register gate, CRM sync and multi-project polling request counts within budget (synthetic, fake fetch, modelled latency)",

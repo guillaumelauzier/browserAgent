@@ -23,7 +23,7 @@ These apply at every stage:
 
 ### Known blockers on main, to respect while testing
 
-- **Emergency stop** (#265, being fixed by Session 01): a prompt that is *already being typed* when you press Emergency stop can still be submitted, and stopping waits for busy projects one after another. Until #265 is merged, do not rely on Emergency stop to stop a prompt that is mid-typing. Prefer **Pause** between waves, and keep the budget small.
+- **Emergency stop** (#265, fixed by #271, fixture-tested; not yet live-certified): Emergency stop now pre-empts a prompt that is being typed and no longer waits for busy projects one after another. Check it live before relying on it, and still prefer **Pause** between waves and a small budget.
 - **Human verification for generic agent tasks** (#157, QA-RB-01): research loops hold on a CAPTCHA and type nothing into it (fixture-certified). Generic agent tasks are not part of this checklist.
 
 ### Preconditions

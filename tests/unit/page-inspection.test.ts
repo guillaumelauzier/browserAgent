@@ -43,6 +43,13 @@ afterEach(() => {
 });
 
 describe('inspectDocument', () => {
+  it('does not expose fallback text from a hidden main content root', () => {
+    document.body.innerHTML = '<section style="display:none"><main>Synthetic hidden text</main></section>';
+    const r = inspectDocument(document, { include: ['text'], maxLinks: 10, maxTextLength: 100, mainOnly: true });
+    expect(r.text).toBe('');
+    expect(r.textTruncated).toBe(false);
+  });
+
   it('reads metadata, visible headings and safe links without changing the page', () => {
     setPage();
     const before = document.documentElement.outerHTML;
@@ -108,7 +115,9 @@ describe('read-only tasks', () => {
     expect(formatFastPathAnswer('headings', r)).toContain('- H1 Example Docs');
     expect(formatFastPathAnswer('links', r)).toContain('Partner → https://other.example.test/page?ref=1#x (external)');
     expect(formatFastPathAnswer('meta', r)).toContain('Description: Synthetic description.');
-    expect(formatFastPathAnswer('tabs', [{ id: 1, url: 'https://example.test/', title: 'Home', active: true }])).toContain('Home — https://example.test/ (active)');
+    expect(formatFastPathAnswer('tabs', [{
+      id: 43, windowId: 17, url: 'https://example.test/', title: 'Home', active: true, status: 'complete', agentControlled: false,
+    }])).toContain('Tab 43 (window 17): Home — https://example.test/ (active in window)');
     expect(renderInspection(r)).toContain('H2 Getting started');
   });
 

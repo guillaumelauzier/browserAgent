@@ -13,7 +13,7 @@ import { isReasoningBudget } from '../providers/requestPolicy';
 import { routeRecordFields, type RouteChoice } from '../providers/routing';
 import { DEFAULT_CONTEXT_TOKENS, compressText, fitInspection, promptBudget } from '../context/compress';
 import { abortLostCalls, appendCallRecord, settleCallRecord } from '../perf/callLedger';
-import { perfOf, recordCallPerf, recordCompression, routingFor, routerRouting, DETERMINISTIC_ROUTING, NATIVE_ROUTING } from '../perf/taskPerf';
+import { perfOf, recordCallPerf, recordCompression, routingFor, routerRouting, COMPILED_ROUTING, DETERMINISTIC_ROUTING, NATIVE_ROUTING } from '../perf/taskPerf';
 import { resolveProfile, type ResolvedProfile } from '../perf/profiles';
 import { isEscalated, reasoningFor as profileReasoning, type ReasoningContext, type ReasoningPhase } from '../perf/reasoning';
 import { ResultVerifier } from '../verification/ResultVerifier';
@@ -26,9 +26,11 @@ import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, renderContext, sanitizeUntrusted } fro
 import { READ_ONLY_ACTION_TYPES, isIdempotent, stepNeeds } from '../tools/browserTools';
 import { compactReadOnlyPlan, formatFastPathAnswer, isReadOnlyPageInstruction, renderInspection } from '../readOnly';
 import { decideScope, hostOf, isReadScope, sameDocument } from '../scope';
-import { classifyByRules, taskComplexity, type NativeRouteOutcome } from '../complexity';
+import { classifyByRules, compiledDecision, taskComplexity, type NativeRouteOutcome } from '../complexity';
 import { FIND_TEXT_READ, NATIVE_RATIONALES, NATIVE_SNAPSHOT_MAX, decideNativeRoute, formatFindText, isActRoute, nativePlan, nativeSpec, resolveNamed, routeAction, typeAlreadyDone, type ActRoute, type NativeRationale } from '../nativeRoute';
-import { describeDomQuery, describeTarget, diffDomQuery, domQueryEvidence, domQueryRead, domQueryScope, evaluateDomQuery, formatDomQueryAnswer, parseDomQuery, postconditionQuery, type DomQuery, type DomQueryResult } from '../domQuery';
+import { describeDomQuery, describeTarget, diffDomQuery, domQueryEvidence, domQueryRead, domQueryScope, evaluateDomQuery, formatDomQueryAnswer, postconditionQuery, type DomQuery, type DomQueryResult } from '../domQuery';
+import { formatDomQueryJson } from '../domQueryJson';
+import { parseDomQueryRequest, type DomQueryRequest } from '../domQueryRequest';
 import { computeReport, formatPageRead, mentionsRef, pageReadPlan, pageReadSpec, tabInfoOnly, userFacingText } from '../pageRead';
 import { BUILD_INFO } from '../../shared/buildInfo';
 import { startKeepAlive } from './keepAlive';
@@ -46,7 +48,7 @@ import { compileControlFlow, describeControlFlow, evaluateCondition, type Contro
 import { DelegationStorageError, classifyHelperError, reportedFailure, type DelegationService } from '../multi/DelegationService';
 import { DelegationRuntime } from './delegationRuntime';
 import { recoveryTierOf, type FailureClassification } from '../recovery/failureTaxonomy';
-import { compileInstruction, compileSentence, compileStep, constraintsOf, describePrimitive, describeState, fieldLabel, protectedLabel, resolveControl, resolveDropdown, resolveField, resolveProtected, resolveSection, resolveToggle, sanitizedValue, sentences, stateOf, targetLabel, valueMatches, valueRefusal, type DomCheck, type Primitive } from '../deterministic/primitives';
+import { clickLabel, compileInstruction, compileSentence, compileStep, instructionPrimitives, constraintsOf, describePrimitive, describeState, fieldLabel, protectedLabel, resolveControl, resolveDropdown, resolveField, resolveProtected, resolveSection, resolveToggle, sanitizedValue, sentences, stateOf, targetLabel, valueMatches, valueRefusal, type DomCheck, type Primitive } from '../deterministic/primitives';
 import { countControls, describePostcondition, isCompletionStep, isVerifyOnlyStep, matchingControls, parseClickIntent, parsePostcondition, postconditionHolds, type Postcondition } from './clickVerify';
 import { asksAboutElementRef, isWhatNextQuestion, metadataReadOf, navigationCompletesStep, navigationStepRefusal, navigationTarget, sameDestination } from './planAdvance';
 import { CHALLENGE_LABEL } from '../../shared/util/challengeHosts';
@@ -253,7 +255,11 @@ export class ExecutionOrchestrator {
     let scope = decideScope({ instruction, ...tabFacts });
     // #238: a query or assertion about elements or text of the current page ("how many visible Delete buttons?") is a
     // page read answered in code. Only narrows: the scope becomes read-only, whatever word the element's name is.
-    if (this.d.nativeRoutes === true && tabFacts.tab && !(scope.mode === 'page_read' && classifyByRules(scope, instruction).route?.kind === 'find_text') && parseDomQuery(instruction)) scope = domQueryScope(tabFacts.tab);
+    if (this.d.nativeRoutes === true && tabFacts.tab) {
+      const query = parseDomQueryRequest(instruction);
+      const findText = scope.mode === 'page_read' && classifyByRules(scope, instruction).route?.kind === 'find_text';
+      if (query && (!findText || query.output === 'json' || (query.kind === 'text' && query.absent))) scope = domQueryScope(tabFacts.tab);
+    }
     if (scope.mode !== 'page_read' && delegating) scope = decideScope({ instruction, ...tabFacts, embedded: true });
     // Formatted page reads never reach the model (#144): they need neither the consent to send page content nor a provider.
     const usesModel = !(scope.mode === 'page_read' && scope.answer === 'format');
@@ -263,7 +269,11 @@ export class ExecutionOrchestrator {
         throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy) to use the agent.');
       }
       await this.d.getProvider(); // throws PROVIDER_NOT_CONFIGURED early
-      await this.d.preflight?.(); // a local server that cannot serve the task: advice now, not halfway through
+      // A local server that cannot serve the task: advice now, not halfway through. Not for a routine the primitive
+      // compiler takes whole (#174): it is planned and run in code, so the server probe is not on its path (the model
+      // is only reached if a step cannot be settled on the page, and that request reports its own failure).
+      const compiledWhole = this.d.nativeRoutes === true && scope.mode === 'act' && !!tabFacts.tab && !!compileInstruction(instruction);
+      if (!compiledWhole) await this.d.preflight?.();
     }
     if (this.handles.size) throw new AgentError('INVALID_STATE', 'Another task is running. Pause or stop it first.');
     const busy = this.d.browserBusy?.();
@@ -409,6 +419,7 @@ export class ExecutionOrchestrator {
   async approvePlan(id: string, approved: boolean): Promise<TaskRecord> {
     const task = await this.load(id);
     if (task.status !== 'awaiting_plan_approval') throw new AgentError('INVALID_STATE', 'This task is not waiting for plan approval.');
+    this.recordPlanApprovalWait(task);
     delete task.pending;
     if (!approved) {
       task.status = 'stopped';
@@ -423,6 +434,11 @@ export class ExecutionOrchestrator {
     await this.save(task);
     this.launch(id);
     return task;
+  }
+
+  private recordPlanApprovalWait(task: TaskRecord): void {
+    const metrics = metricsOf(task);
+    metrics.planApprovalMs = (metrics.planApprovalMs ?? 0) + Math.max(0, this.now() - task.updatedAt);
   }
 
   async pause(id: string): Promise<TaskRecord> {
@@ -544,6 +560,7 @@ export class ExecutionOrchestrator {
     }
     const task = await this.load(id);
     if (TERMINAL_STATUSES.includes(task.status)) return task;
+    if (task.status === 'awaiting_plan_approval') this.recordPlanApprovalWait(task);
     const verifying = task.pending?.kind === 'verification';
     if (verifying) this.endVerification(task, 'stopped');
     task.status = 'stopped';
@@ -574,6 +591,11 @@ export class ExecutionOrchestrator {
     const tab = p.tabId !== undefined ? await this.d.getTab(p.tabId).catch(() => undefined) : undefined;
     if (p.tabId !== undefined && !tab) {
       p.note = 'The tab with the challenge was closed. Stop the task, or start it again on that page.';
+      await this.save(task);
+      return task;
+    }
+    if (tab && p.origin !== 'this site' && originOf(tab.url) !== p.origin) {
+      p.note = 'Return to the site that requested verification, then continue.';
       await this.save(task);
       return task;
     }
@@ -764,12 +786,18 @@ export class ExecutionOrchestrator {
         // belongs to PERF-13's native route, which resolves its target at planning time (or, without that dependency,
         // to the model as before): one parser per form. Anything with a postcondition or several steps is compiled here.
         const candidate = compileInstruction(task.instruction);
-        const bare = candidate && candidate.steps.length === 1 && !candidate.constraints.protect.length;
+        // A click by position ("the 2nd Delete button") is the compiler's: the native route resolves names only.
+        const positional = candidate?.steps[0]?.kind === 'click' && candidate.steps[0].target.ordinal !== undefined;
+        const bare = candidate && candidate.steps.length === 1 && !candidate.constraints.protect.length && !positional;
         const compiled = bare && isActRoute(classifyByRules(task.scope, task.instruction).route) ? undefined : candidate;
         if (compiled) {
           task.spec = { goal: task.instruction.trim(), inputs: {}, constraints: [...(compiled.constraints.noSubmit ? ['Nothing is submitted.'] : []), ...(compiled.constraints.noNavigate ? ['No navigation away from the page.'] : []), ...compiled.constraints.protect.map((x) => `${protectedLabel(x)} is left unchanged.`)], successCriteria: ['Every step is verified on the page.'] };
           task.plan = { steps: compiled.steps.map((p, i) => ({ id: `s${i + 1}`, kind: 'subgoal' as const, description: describePrimitive(p), primitive: p })), revision: 1 };
           task.fastPath = { intent: 'interaction', needsModel: false };
+          // The routing line says what runs: compiled primitives, not the classifier's "multi-step workflow" (#174).
+          task.complexity = taskComplexity(compiledDecision());
+          this.noteNative(task, 'planned', NATIVE_RATIONALES.compiledPlanned);
+          metricsOf(task).routing = { ...COMPILED_ROUTING };
           this.addLog(task, 'thought', 'Unambiguous interaction: planned without the model. Each step is carried out and verified on the page; approvals and site rules apply as usual.');
           this.addLog(task, 'plan', outlinePlan(task.plan.steps));
           if (task.mode !== 'autonomous') {
@@ -849,6 +877,8 @@ export class ExecutionOrchestrator {
       // PERF-15: the performance profile, resolved once for this run (elements per decision, tool pruning, log summary).
       const profile = await this.d.getSettings().then(resolveProfile, () => resolveProfile(undefined));
       await this.execSteps(task, task.plan.steps, '', { provider, selector, h, onCall, profile });
+      // A compiled routine reports what happened: all in code, or a step the model continued (never both).
+      if (task.complexity?.taskClass === 'deterministic_interaction') this.noteNative(task, task.stats.modelCalls ? 'fallback' : 'executed', task.stats.modelCalls ? NATIVE_RATIONALES.compiledFallback : NATIVE_RATIONALES.compiled);
 
       delete task.currentStepKey;
       delete task.currentStepDescription;
@@ -1522,6 +1552,7 @@ export class ExecutionOrchestrator {
             notes.push(refused.message);
             await this.save(task);
             if (overBudget) throw new AgentError('BUDGET_EXCEEDED', overBudget.message, false);
+            if (refused.code === 'TAB_NOT_OWNED') throw new AgentError(refused.code, refused.message);
             // A refused element ref is invalid for the rest of this step on this page: it is no longer shown.
             const ref = 'target' in action && action.target && 'ref' in action.target ? action.target.ref : undefined;
             if (ref && shownUrl) rejectedRefs.add(`${shownUrl}#${ref}`);
@@ -1548,6 +1579,7 @@ export class ExecutionOrchestrator {
             task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `REFUSED (${delegated.code}): ${delegated.message}`, outcome: { success: false, verification: 'not_applicable', errorCode: delegated.code } });
             notes.push(delegated.message);
             await this.save(task);
+            if (delegated.code === 'TAB_NOT_OWNED') throw new AgentError(delegated.code, delegated.message);
             continue;
           }
           // Unsafe recovery: the same action again after an attempt whose outcome is unknown. The user decides.
@@ -1583,7 +1615,7 @@ export class ExecutionOrchestrator {
             if (result.success && (action.type === 'inspectPage' || action.type === 'extractText') && lastExtract !== undefined) task.variables.__last_read = { url: task.currentUrl, text: lastExtract };
             // Anything that may have changed the page makes an earlier read stale, even on the same address.
             else if (!READ_ONLY_ACTION_TYPES.has(action.type)) delete task.variables.__last_read;
-            if (result.success && action.type === 'listTabs') lastExtract = JSON.stringify(visibleTabs(task, result.result as TabInfo[]).map((t) => ({ id: t.id, url: t.url, title: t.title, active: t.active })));
+            if (result.success && action.type === 'listTabs') lastExtract = formatFastPathAnswer('tabs', result.result);
             // A navigation-only step is done once the navigation is verified at the planned destination (Live Test 04):
             // the plan moves on without another model decision, and without asking the owner what is next.
             if (kind === 'act' && result.success && result.verification.status === 'verified' && (action.type === 'navigate' || action.type === 'openTab')) {
@@ -1821,9 +1853,9 @@ export class ExecutionOrchestrator {
   }
 
   /** #238: the DOM query of a page-read task given a query scope at start, parsed again from the owner's words. */
-  private domQueryOf(task: TaskRecord): DomQuery | undefined {
+  private domQueryOf(task: TaskRecord): DomQueryRequest | undefined {
     if (task.scope?.mode !== 'page_read' || task.scope.query !== 'dom') return undefined;
-    const q = parseDomQuery(task.instruction);
+    const q = parseDomQueryRequest(task.instruction);
     if (!q) throw new AgentError('INVALID_STATE', 'This query can no longer be read without the model. Start the task again.');
     return q;
   }
@@ -1839,13 +1871,22 @@ export class ExecutionOrchestrator {
     const timing = { readMs: Math.max(0, readMs), evalMs };
     task.variables.__dom_query = { result, timing };
     task.domQuery = domQueryEvidence(result, timing);
-    const verdict = result.outcome === 'passed' ? 'assertion passed' : result.outcome === 'failed' ? 'assertion failed' : result.outcome === 'inconclusive' ? 'not certain' : 'answered';
+    if (result.outcome === 'failed') {
+      task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: 'ASSERTION FAILED: the requested condition did not hold on the page (evaluated in code; no model).', outcome: { success: false, verification: 'failed' } });
+      task.stats.failed++;
+      return;
+    }
+    const verdict = result.outcome === 'passed' ? 'assertion passed' : result.outcome === 'inconclusive' ? 'not certain' : 'answered';
     task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `VERIFIED: read from the page the task started on and evaluated in code (${verdict}; ${result.total} visible match${result.total === 1 ? '' : 'es'}; no model)`, outcome: { success: true, verification: 'verified' } });
     task.stats.verified++;
   }
 
   /** #238: the answer of a DOM query task, from the evaluation recorded at the read (templates only). */
-  private answerDomQuery(task: TaskRecord, query: DomQuery): string {
+  private answerDomQuery(task: TaskRecord, query: DomQueryRequest): string {
+    if (query.output === 'json') {
+      if (!task.domQuery) throw new AgentError('INVALID_STATE', 'No evaluated result is available for the JSON artifact.');
+      return formatDomQueryJson(task.domQuery);
+    }
     const stored = task.variables.__dom_query as { result: DomQueryResult; timing: { readMs: number; evalMs: number } } | undefined;
     if (stored) return formatDomQueryAnswer(stored.result, stored.timing);
     // A text query read before this build's evaluation was recorded: evaluate the stored read now.
@@ -2249,18 +2290,76 @@ export class ExecutionOrchestrator {
         return done(`Counted ${n} visible "${p.target.name}" ${p.target.role}(s) on the page.`, `${n} visible "${p.target.name}" ${p.target.role}(s)`);
       }
       case 'click': {
-        const record = ((task.clicks ??= {})[key] ??= { name: p.target.name, role: p.target.role, times: p.times, clicked: 0 });
+        const t = p.target;
+        const label = clickLabel(t);
+        // The click record keeps a concrete role for the resume path; 'control' (no kind named) is recorded as a button.
+        const record = ((task.clicks ??= {})[key] ??= { name: t.name, role: t.role === 'control' ? 'button' : t.role, times: p.times, clicked: 0 });
         while (record.clicked < p.times) {
           const snap = await this.domSnapshot(task);
           if (!snap) return fallback('The page could not be read completely');
-          const el = await one(matchingControls(snap.elements, p.target.name, p.target.role), `"${p.target.name}" ${p.target.role}`);
+          // No kind named: a button or a link with exactly that name. A position: the nth visible, enabled match, read
+          // again before every click (a removed row shifts the others).
+          const named = t.role === 'control' ? [...matchingControls(snap.elements, t.name, 'button'), ...matchingControls(snap.elements, t.name, 'link')].sort((a, b) => snap.elements.indexOf(a) - snap.elements.indexOf(b)) : matchingControls(snap.elements, t.name, t.role);
+          const at = t.ordinal === undefined ? named : t.ordinal === -1 ? named.slice(-1) : named.slice(t.ordinal - 1, t.ordinal);
+          // A position past the matches is the owner's to correct: the model must not pick another control.
+          if (t.ordinal !== undefined && !at.length) {
+            const made = record.clicked ? ` ${record.clicked} of ${p.times} click${record.clicked === 1 ? ' was' : 's were'} already made and will not be repeated.` : ' Nothing was clicked.';
+            await this.waitForUser(task, `There ${named.length === 1 ? 'is' : 'are'} only ${named.length} visible, enabled match${named.length === 1 ? '' : 'es'} for "${t.name}" on the page, so ${label} cannot be clicked.${made} Reply with another position, or stop the task.`);
+          }
+          const el = await one(at, label);
           if (!el) return false;
-          const result = await act(this.bindTab(task, { type: 'click', target: { ref: el.ref, role: el.role, name: el.name } }), `Clicking the "${el.name}" ${el.role} (click ${record.clicked + 1} of ${p.times})`);
+          const result = await act(this.bindTab(task, { type: 'click', target: { ref: el.ref, role: el.role, name: el.name } }), `Clicking ${label} (click ${record.clicked + 1} of ${p.times})`);
           if (!result) return fallback(`The click on "${el.name}" did not run`);
           record.clicked++;
           await this.save(task);
         }
-        return done(`Clicked the "${p.target.name}" ${p.target.role} ${p.times === 1 ? 'once' : `${p.times} times`} (verified).`);
+        return done(`Clicked ${label} ${p.times === 1 ? 'once' : `${p.times} times`} (verified).`);
+      }
+      case 'edit': {
+        const snap = await this.domSnapshot(task);
+        if (!snap) return fallback('The page could not be read completely');
+        const label = fieldLabel(p.field);
+        const el = await one(resolveField(snap.elements, p.field), label);
+        if (!el) return false;
+        if (typeof el.value !== 'string') return fallback(`${cap(label)} has no readable value`);
+        const current = el.value;
+        // A retried or resumed edit: the result recorded before the first attempt is already on the page.
+        const recorded = task.interaction?.edits?.[key];
+        if (recorded !== undefined && valueMatches(el, recorded)) {
+          (task.interaction ??= {}).lastField = { ref: el.ref, label, value: recorded };
+          return done(`${cap(label)} already holds the edited value "${el.value}"; the edit was not applied again (verified on the page).`, `${label} value is "${el.value}" (read from the page)`);
+        }
+        let target: string;
+        if (p.op === 'clear') target = '';
+        else if (p.op === 'append') target = current + p.text;
+        else {
+          // Exactly one occurrence, compared as written: none or several is not decided by code.
+          const find = p.find ?? '';
+          const at = find ? current.indexOf(find) : -1;
+          // The text to replace is the owner's: absent or repeated, they decide (the model would guess). Nothing is typed.
+          if (at < 0) await this.waitForUser(task, `${cap(label)} does not contain "${find}" (it reads "${current}"), so nothing was replaced. Reply with the exact text to replace, or stop the task.`);
+          if (current.indexOf(find, at + find.length) >= 0) await this.waitForUser(task, `${cap(label)} contains "${find}" more than once, so it is not clear which to replace. Nothing was changed. Reply with more of the text, or stop the task.`);
+          target = current.slice(0, at) + p.text + current.slice(at + find.length);
+        }
+        const what = p.op === 'clear' ? `Cleared ${label}` : p.op === 'append' ? `Appended "${p.text}" to ${label}` : `Replaced "${p.find}" with "${p.text}" in ${label}`;
+        // Idempotent: an empty field is not cleared again.
+        if (p.op === 'clear' && valueMatches(el, '')) {
+          (task.interaction ??= {}).lastField = { ref: el.ref, label, value: '' };
+          return done(`${cap(label)} was already empty; nothing changed (verified on the page).`, `${label} is empty (read from the page)`);
+        }
+        const invalid = target ? valueRefusal(el, target) : undefined;
+        if (invalid) return fallback(`${invalid} Nothing was typed`);
+        // The intended result is persisted before the side effect, so a retry never appends twice.
+        ((task.interaction ??= {}).edits ??= {})[key] = target;
+        await this.save(task);
+        // Append types only the added text at the end; clear and replace write the whole resulting value.
+        const action: BrowserAction = p.op === 'append' && current ? { type: 'type', target: { ref: el.ref, role: el.role, name: el.name }, text: p.text, clear: false, pressEnter: false } : { type: 'type', target: { ref: el.ref, role: el.role, name: el.name }, text: target, clear: true, pressEnter: false };
+        const result = await act(this.bindTab(task, action), `${p.op === 'clear' ? 'Clearing' : p.op === 'append' ? `Appending "${p.text}" to` : `Replacing "${p.find}" with "${p.text}" in`} ${label}`);
+        if (!result) return fallback(`Editing ${label} did not run`);
+        const after = await this.readField(task, el.ref, p.field);
+        (task.interaction ??= {}).lastField = { ref: el.ref, label, value: target };
+        if (!after || !valueMatches(after, target)) return fallback(`After the edit, ${label} reads "${after?.value ?? '(unreadable)'}", not "${target}"`);
+        return done(`${what} (verified: the field's value is "${after.value}").`, `${label} value is "${after.value}" (read from the page)`);
       }
       case 'type': {
         const snap = await this.domSnapshot(task);
@@ -2407,6 +2506,11 @@ export class ExecutionOrchestrator {
           el = found[0];
         } else if (last) el = await this.readField(task, last.ref);
         if (!el) return { status: 'unknown', detail: `${label} is not on the page` };
+        if (c.match === 'contains') {
+          const holds = (el.value ?? '').includes(expected);
+          return holds ? { status: 'met', detail: `${label} value "${el.value}" contains "${expected}"` } : { status: 'not_met', detail: `${label} value is "${el.value ?? ''}", expected it to contain "${expected}"` };
+        }
+        if (expected === '') return valueMatches(el, '') ? { status: 'met', detail: `${label} is empty` } : { status: 'not_met', detail: `${label} value is "${el.value ?? ''}", expected it to be empty` };
         return valueMatches(el, expected) ? { status: 'met', detail: `${label} value is "${el.value}"` } : { status: 'not_met', detail: `${label} value is "${el.value ?? ''}", expected "${expected}"` };
       }
       case 'checked': {
@@ -2485,7 +2589,7 @@ export class ExecutionOrchestrator {
     const owner = normName(task.instruction);
     const named = (x: string | undefined) => !x || owner.includes(normName(x));
     const allowed = prims.every((p) =>
-      p.kind === 'type' ? named(p.value) && named(p.field.name) : p.kind === 'select' ? named(p.option) && named(p.field.name) : p.kind === 'check' || p.kind === 'expand' ? (p.target.ordinal ? owner.includes(normName(targetLabel(p.target).replace(/^the /, ''))) : !!p.target.name && named(p.target.name)) : p.kind === 'openTab' ? named(p.url) : true,
+      p.kind === 'type' ? named(p.value) && named(p.field.name) : p.kind === 'edit' ? named(p.text) && named(p.find) && named(p.field.name) : p.kind === 'select' ? named(p.option) && named(p.field.name) : p.kind === 'check' || p.kind === 'expand' ? (p.target.ordinal ? owner.includes(normName(targetLabel(p.target).replace(/^the /, ''))) : !!p.target.name && named(p.target.name)) : p.kind === 'openTab' ? named(p.url) : true,
     );
     if (!allowed) return false;
     const lines: string[] = [];
@@ -2532,11 +2636,11 @@ export class ExecutionOrchestrator {
   private async completionGate(task: TaskRecord): Promise<void> {
     if (task.spec?.readOnly || task.scope?.mode === 'page_read' || task.tabId === undefined) return;
     const checks: DomCheck[] = [];
-    for (const s of sentences(task.instruction)) {
-      const c = compileSentence(s);
-      if (!Array.isArray(c)) continue;
-      for (const p of c) {
+    {
+      // Clause by clause too: "Type Alice into the Name field and check the Terms checkbox" states two checks.
+      for (const p of instructionPrimitives(task.instruction)) {
         if (p.kind === 'type') checks.push({ kind: 'value', field: p.field, value: p.value });
+        else if (p.kind === 'edit' && p.op === 'clear') checks.push({ kind: 'value', field: p.field, value: '' });
         else if (p.kind === 'check') checks.push({ kind: 'checked', target: p.target, checked: p.checked });
         else if (p.kind === 'expand') checks.push({ kind: 'expanded', target: p.target, expanded: p.expanded });
         // #239: a selection is checked again at the end too (a later change can reset a dependent dropdown).
@@ -2601,9 +2705,15 @@ export class ExecutionOrchestrator {
         if (control.kind === 'if' ? condition.outcome !== 'passed' : condition.total !== progress.beforeCount) {
           throw new AgentError('INVALID_STATE', 'The condition changed before the action could run.');
         }
-        if (control.effect.kind === 'click' && matchingControls(p.elements, control.effect.target.name, control.effect.target.role)
-          .some((target) => target.inForm && target.type === 'submit')) {
-          throw new AgentError('POLICY_BLOCKED', 'The named button submits a form. This control flow does not authorize submission.');
+        if (control.effect.kind === 'click') {
+          // #272: a click target may name a control without a kind. The submit check still covers buttons and links.
+          const role = control.effect.target.role;
+          const named = role === 'control'
+            ? [...matchingControls(p.elements, control.effect.target.name, 'button'), ...matchingControls(p.elements, control.effect.target.name, 'link')]
+            : matchingControls(p.elements, control.effect.target.name, role);
+          if (named.some((target) => target.inForm && target.type === 'submit')) {
+            throw new AgentError('POLICY_BLOCKED', 'The named button submits a form. This control flow does not authorize submission.');
+          }
         }
       }
     }
@@ -2624,6 +2734,7 @@ export class ExecutionOrchestrator {
     task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `REFUSED (${refused.code}): ${refused.message}`, outcome: { success: false, verification: 'not_applicable', errorCode: refused.code } });
     await this.save(task);
     if (budget) throw new AgentError('BUDGET_EXCEEDED', budget.message, false);
+    if (refused.code === 'TAB_NOT_OWNED') throw new AgentError(refused.code, refused.message);
     return refused;
   }
 
@@ -2709,12 +2820,10 @@ export class ExecutionOrchestrator {
               : `Reading the page on ${host} failed (${code ?? 'error'}). Make sure the page is loaded, then answer "retry", or stop the task.`;
       await this.waitForUser(task, why);
     }
-    const value = action.type === 'listTabs' ? visibleTabs(task, result.result as TabInfo[]) : result.result;
+    const value = result.result;
     if (scope && action.type === 'listTabs') {
-      // The tab list comes from the browser's records (#144). Formatted for the user with no model, it lists every tab;
-      // when the model writes the answer it only sees the tabs this task may use.
       this.addEvidence(task, 'tab_list', ['tabs'], scope.tabId, true);
-      task.variables.__tabs = scope.answer === 'format' ? (result.result as TabInfo[]) : value;
+      task.variables.__tabs = value;
       this.addLog(task, 'thought', 'Listed the tabs directly (no model call).', key);
       return;
     }
@@ -3027,11 +3136,19 @@ export class ExecutionOrchestrator {
       this.checkSignals(task, handle);
     }
     const result = Object.keys(opts).length ? await this.d.executeAction(action, opts) : await this.d.executeAction(action);
+    if (action.type === 'listTabs' && result.success) {
+      result.result = visibleTabs(task, result.result as TabInfo[], action.tabId);
+    }
 
     const ms = Math.max(0, this.now() - t0);
     m.tools.count++;
     m.tools.totalMs += ms;
-    (m.stages ??= { planningMs: 0, inferenceMs: 0, browserMs: 0 }).browserMs += ms;
+    // The controller can distinguish the approval interval from its own
+    // action handling. The dispatch interval above also includes task saves.
+    const approvalMs = result.approvalWaitMs;
+    if (approvalMs !== undefined) m.actionApprovalMs = (m.actionApprovalMs ?? 0) + approvalMs;
+    const browserMs = approvalMs === undefined ? ms : Math.max(0, result.durationMs - approvalMs);
+    (m.stages ??= { planningMs: 0, inferenceMs: 0, browserMs: 0 }).browserMs += browserMs;
     m.tools.maxMs = Math.max(m.tools.maxMs, ms);
     if (!result.success) m.tools.failures++;
     if (m.firstActionMs === undefined && m.runStartedAt !== undefined) m.firstActionMs = Math.max(0, t0 - m.runStartedAt);
@@ -3039,7 +3156,7 @@ export class ExecutionOrchestrator {
     delete task.inFlight;
     task.stats.actions++;
     if (PAGE_LOAD_ACTIONS.has(action.type)) task.pageLoads = (task.pageLoads ?? 0) + 1;
-    if (!result.success) task.stats.failed++;
+    if (!result.success || result.verification.status === 'failed') task.stats.failed++;
     else if (result.verification.status === 'verified') task.stats.verified++;
     else if (result.verification.status !== 'not_applicable') task.stats.unverified++;
     if (result.success) recordTabResult(task, action, result.result);
@@ -3061,6 +3178,7 @@ export class ExecutionOrchestrator {
     if (recorded) entry.recorded = recorded;
     task.log.push(entry);
     await this.save(task);
+    if (!result.success && result.error?.code === 'TAB_NOT_OWNED') throw new AgentError(result.error.code, result.error.message);
     if (handle) this.checkSignals(task, handle);
     // A page load or a failed action may have led to a challenge (#157): wait for the owner rather than retry.
     if ((PAGE_LOAD_ACTIONS.has(action.type) || !result.success) && action.type !== 'listTabs') await this.guardChallenge(task);

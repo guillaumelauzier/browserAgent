@@ -86,7 +86,7 @@ These results come from fixture tests with two synthetic accounts (`synthetic-a@
 
 Known limits (not changed here):
 
-- Clients other than the CRM (Data tab, research publication, verification read ports) use the plain token source: a request retried during a disconnect-and-reconnect as another account could be sent as the new account. The research verification read ports should use `accountBoundTokens` with the project's bound account when they are wired into the background (#228).
+- The Data tab and research publication use the plain token source: a request retried during a disconnect-and-reconnect as another account could be sent as the new account. (Since #276, the research verification read ports of a project bound to an account, including the Drive changes feed, use `accountBoundTokens` with that account; since #278, a read refused for the bound account is a sign-in hold (`auth`, "reconnect the original account"), not a generic error. Fixture-tested only.)
 - The account a renewal returns is remembered in memory and in Chrome's session storage only. After Chrome closes, the next sign-in starts fresh, and the CRM and project bindings catch a different account.
 
 The access token lives only in Chrome's session memory. It is forgotten when Chrome closes and when the extension is reloaded or updated, so connect again after a restart (step 4; the earlier steps stay done).

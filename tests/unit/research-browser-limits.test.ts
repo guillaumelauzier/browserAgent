@@ -180,7 +180,7 @@ describe('tab binding (item 30): actions stay on the bound tab, never the focuse
       }) as ContentPort['request'],
     };
     const navigation = { waitForLoad: vi.fn() } as unknown as NavigationPort;
-    return { port, content, navigation, requests };
+    return { port, content, navigation, requests, tabs };
   }
 
   it('focusing another tab mid-wave does not redirect typing or Send', async () => {
@@ -200,5 +200,22 @@ describe('tab binding (item 30): actions stay on the bound tab, never the focuse
     expect(b.port.getWorkingTabId).not.toHaveBeenCalled();
     expect(b.port.activate).not.toHaveBeenCalled();
     expect(b.port.setWorkingTab).not.toHaveBeenCalled();
+  });
+
+  it('keeps an already-bound tab on a legitimate sign-in redirect for the owner', async () => {
+    const b = browser();
+    const chat = new BrowserChatDriver({ tabs: b.port, navigation: b.navigation, content: b.content, getDomainPolicy: async () => DEFAULT_SETTINGS.domainPolicy });
+    const login = 'https://www.perplexity.ai/login';
+    b.tabs[42]!.url = login;
+    b.tabs[63] = { id: 63, url: PPLX };
+    await expect(chat.open(PPLX, 42)).rejects.toMatchObject({
+      code: 'INVALID_STATE',
+      details: { conversationChanged: true, tabId: 42, url: login, expected: PPLX },
+    });
+    expect(b.port.list).not.toHaveBeenCalled();
+    expect(b.port.open).not.toHaveBeenCalled();
+    expect(b.requests).toEqual([]);
+    b.tabs[42]!.url = PPLX;
+    expect(await chat.open(PPLX, 42)).toBe(42);
   });
 });

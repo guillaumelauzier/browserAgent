@@ -1,6 +1,6 @@
 # Live evidence: Google OAuth validation (#5) and CRM live Sheets test (#76)
 
-Fill-in template for the owner. Copy it **outside the repository** (for example into your evidence folder, `~/bia-smoke-evidence/`), fill it in, review it, then paste the filled copy as a comment: the G rows on issue #5, the S rows ([CRM live Google Sheets test](#crm-live-google-sheets-test-76), procedure in [LIVE-SHEETS-TEST.md](../LIVE-SHEETS-TEST.md)) on issue #76. Both share the **Run** table. Mock, fake and CI results do not count: this records a real sign-in by the owner with a dedicated test account.
+Fill-in template for the owner. Copy it **outside the repository** (for example into your evidence folder, `~/bia-smoke-evidence/`), fill it in, review it, then paste the filled copy as a comment: the G rows (and the V rows) on issue #5, the S rows ([CRM live Google Sheets test](#crm-live-google-sheets-test-76), procedure in [LIVE-SHEETS-TEST.md](../LIVE-SHEETS-TEST.md)) on issue #76. Both share the **Run** table. Mock, fake and CI results do not count: this records a real sign-in by the owner with a dedicated test account.
 
 **Never write here:** access or refresh tokens, API keys, client secrets, OAuth client IDs, the extension ID, e-mail addresses, account names, spreadsheet or Drive IDs, sheet URLs, cell contents, screenshots of consent screens that show the account, or local paths. Use the placeholders below. If a field would need any of these, write `withheld`. Exception for the #76 rows: values of the synthetic test table ([`crm-live-test-sheet.tsv`](crm-live-test-sheet.tsv)), such as `ada@example.com` or `C-0003`, are already public and may be quoted.
 
@@ -63,9 +63,23 @@ Procedure, expected values and evidence rules: [LIVE-SHEETS-TEST.md](../LIVE-SHE
 | S19 | Export captures (CSV) | 6 lines; `'=1+2 RAW check` and `'+1 212 555 0101`; file deleted | | |
 | S20 | Diagnostics after the syncs | CRM items *Ready*; report holds no link, ID, e-mail or title | paste report (artifact 2) | |
 | S21 | Disconnect; CRM import; Google Account permissions | Revoke confirmed (or "not confirmed", then removed by hand); CRM asks to connect; app gone from Google Account | | |
+| S22.1 | Optional: Connect while connected, pick the second test account | Chooser shown although connected; Connected as shows the second account | chooser shown while connected: yes/no | |
+| S22.2 | CRM tab with the second account connected | "CRM sync is paused: the connected Google account is not the one this CRM is set up for."; Import, Preview and Resume refused; no new edit in version history | CRM paused: yes/no; no edit while paused: yes/no | |
+| S22.3 | Connect the first account again, Import from sheet | Import works; nothing discarded | works again on first account: yes/no | |
+| S22.4 | Disconnect; Import and Preview; quit Chrome (⌘Q), reopen, repeat; then Connect | Each refused with "Disconnected: press Connect to use Google again."; Connected as empty; no silent sign-in before or after the restart; no edit; works after Connect | no sign-in after Disconnect, before and after restart: yes/no | |
 | S-Pause | Pause between batches | `NOT RUN (single batch)`: not feasible with 8 rows | | NOT RUN |
 
 Cleanup done (Delete all CRM data, spreadsheet deleted and removed from Trash, permissions checked, exports deleted): yes / no
+
+## Research verification (#5, #37, #38): account-bound reads and Drive checks
+
+Procedure: [REAL-SERVICE-CERTIFICATION V1–V3](../REAL-SERVICE-CERTIFICATION.md#account-bound-verification-and-drive-checks-live-steps). Test project, test Drive folder and test register only. Status words, counts, seconds and yes/no only.
+
+| # | Step | Expected (short) | Observed (no secrets) | Result |
+|---|---|---|---|---|
+| V1 | One pass per check (Stage A on the test project) | Each delivery verified with text; Drive check line `full` on the first check | | |
+| V2 | Changes feed as a hint (4 idle checks, then one new document; then Verify Drive) | `hint` on idle checks, `full` at the latest on the 5th; the new document verified only after its content is read; never marked missing or timed out by a hint | modes per check; seconds upload → verified | |
+| V3 | Wrong-account hold (project bound to test account A, connect B; then A, Recheck) | Sign-in hold with the "reconnect the original account" message; nothing verified, missing or timed out; verifies after reconnecting A | hold shown: yes/no; reconnect message: yes/no; verifies after reconnect: yes/no | |
 
 ## Notes
 

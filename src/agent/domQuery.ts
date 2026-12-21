@@ -79,7 +79,7 @@ export type DomQuery =
   /** "Which option is selected in the Country dropdown?"; with an expected option: "Is "France" selected in the Country dropdown?" */
   | { kind: 'selected'; target: DomTarget; expected?: string; assert: boolean; keepSelection?: true }
   /** "Verify that the page shows "Order saved"", "Is "Order saved" displayed?" */
-  | { kind: 'text'; text: string; assert: boolean }
+  | { kind: 'text'; text: string; assert: boolean; absent?: true }
   /**
    * A dropdown's options: "what are the options in the Country dropdown" (list), "how many options does the Country
    * dropdown have" (count), "is 'Canada' an option in the Country dropdown" (has).
@@ -184,6 +184,13 @@ export function parseTarget(text: string): DomTarget | undefined {
     filter = filterOf(adj[1]!);
     t = t.slice(adj[0].length);
   }
+  // "checkbox 2", "the Delete button #2", "Delete button number 3": a position, like "the 2nd Delete button".
+  const numbered = new RegExp(`^(.+?)\\s+(?:number\\s+|no\\.?\\s*|#\\s*)?(\\d{1,3})$`, 'i').exec(t);
+  if (numbered && ordinal === undefined && !art?.[1]?.match(/^all/i)) {
+    const inner = parseTarget(numbered[1]!);
+    const n = Number(numbered[2]);
+    if (inner && !inner.plural && inner.ordinal === undefined && n >= 1 && !(inner.name === undefined && /\d$/.test(numbered[1]!))) return { ...inner, ordinal: n, ...(filter && { filter }) };
+  }
   let roleWord: string | undefined;
   let name: string | undefined;
   let m = new RegExp(`^(${ROLE_RE})\\s+(?:named|called|labell?ed|with\\s+the\\s+(?:name|label|text))\\s+(.+)$`, 'i').exec(t);
@@ -275,9 +282,15 @@ function parseCore(s: string, mode: 'assert' | 'ask' | undefined): DomQuery | un
     return t ? { kind: 'options', target: t, mode: 'list', assert: false } : undefined;
   }
   // Noun first: "list Country dropdown options", "show the Country dropdown's options", "what are the Country dropdown options".
+  // Also the unnamed form "What are the dropdown options?".
   if (!mode && (m = /^(?:list|show(?:\s+me)?|give\s+me|read|get|extract|(?:what|which)\s+are)\s+(?:all\s+)?(.+?)(?:'s|’s)?\s+(?:available\s+|possible\s+)?(?:options|choices)$/i.exec(s))) {
     const t = dd(m[1]);
     if (t) return { kind: 'options', target: t, mode: 'list', assert: false };
+  }
+  // "What options are available in the Country dropdown?", "Which options can I choose in the dropdown?".
+  if (!mode && (m = /^(?:what|which)\s+(?:options|choices|values)\s+(?:are\s+(?:available|offered|listed|there)|can\s+(?:i|you|be)\s+(?:choose|select|pick|chosen|selected|picked))\s+(?:in|from|on|for)\s+(.+)$/i.exec(s))) {
+    const t = dd(m[1]);
+    return t ? { kind: 'options', target: t, mode: 'list', assert: false } : undefined;
   }
   if (!mode && (m = /^(?:what|which)\s+(?:options|choices|values)\s+(?:does|do)\s+(.+?)\s+(?:have|offer|contain|list|show)$/i.exec(s))) {
     const t = dd(m[1]);
@@ -338,8 +351,25 @@ function parseCore(s: string, mode: 'assert' | 'ask' | undefined): DomQuery | un
     const t = target(m[1]);
     return t && !t.plural && t.role === 'field' ? { kind: 'value', target: t, match: 'equals', assert: false } : undefined;
   }
-  const valueVerb = (v: string): 'equals' | 'contains' => (/^contain/i.test(v) ? 'contains' : 'equals');
-  if ((m = new RegExp(`^(.+?)\\s+(contains|has\\s+(?:the\\s+)?value|equals|is\\s+set\\s+to|is\\s+equal\\s+to|reads|shows)\\s+${QUOTE}$`, 'i').exec(s))) {
+  if (!mode && (m = /^what(?:'s|’s|\s+is)\s+(?:currently\s+)?(?:in|inside)\s+(.+)$/i.exec(s))) {
+    const t = target(m[1]);
+    return t && !t.plural && t.role === 'field' ? { kind: 'value', target: t, match: 'equals', assert: false } : undefined;
+  }
+  // "Is the Notes field empty?", "the Notes field is empty", "Verify that the Notes field is blank".
+  if ((m = /^(?:(is)\s+(.+?)|(.+?)\s+is)\s+(?:still\s+|currently\s+|now\s+)?(?:empty|blank)$/i.exec(s))) {
+    const question = !!m[1];
+    if (question && mode) return undefined;
+    const t = target(m[2] ?? m[3]);
+    return t && !t.plural && t.role === 'field' ? { kind: 'value', target: t, expected: '', match: 'equals', assert: question ? false : assert } : undefined;
+  }
+  // An assertion of the whole value with "is": "Verify that the Name field is "Bob"" (a quoted value, a field only).
+  if (mode === 'assert' && (m = new RegExp(`^(.+?)\\s+is\\s+(?:exactly\\s+)?${QUOTE}$`, 'i').exec(s))) {
+    const t = target(m[1]);
+    if (t && !t.plural && t.role === 'field') return { kind: 'value', target: t, expected: m[3]!, match: 'equals', assert: true };
+    if (t && !t.plural && t.role === 'dropdown') return { kind: 'selected', target: t, expected: m[3]!.trim(), assert: true };
+  }
+  const valueVerb = (v: string): 'equals' | 'contains' => (/^contains?$/i.test(v.trim()) ? 'contains' : 'equals');
+  if ((m = new RegExp(`^(.+?)\\s+(contains\\s+exactly|has\\s+exactly\\s+the\\s+value|contains|has\\s+(?:the\\s+)?value|equals|is\\s+set\\s+to|is\\s+equal\\s+to|reads|shows)\\s+${QUOTE}$`, 'i').exec(s))) {
     const t = target(m[1]);
     if (!t || t.plural || !VALUE_ROLES.has(t.role)) return undefined;
     const expected = m[4]!;
@@ -577,7 +607,7 @@ const ROLE_MATCH: Record<DomRole, (e: ResolvedElement) => boolean> = {
   radio: (e) => e.role === 'radio' || e.role === 'menuitemradio',
   switch: (e) => e.role === 'switch',
   field: (e) => (e.role === 'textbox' || e.role === 'searchbox' || e.role === 'spinbutton' || (e.role === 'combobox' && e.tag !== 'select') || e.tag === 'textarea' || (e.tag === 'input' && !!e.editable)) && e.type !== 'checkbox' && e.type !== 'radio',
-  dropdown: (e) => e.tag === 'select' || e.role === 'listbox' || (e.role === 'combobox' && !e.editable),
+  dropdown: (e) => e.tag === 'select' || e.role === 'listbox' || e.role === 'combobox',
   menuitem: (e) => e.role === 'menuitem',
 };
 
@@ -608,7 +638,7 @@ export function describeTarget(t: DomTarget, plural = t.plural): string {
 export function describeDomQuery(q: DomQuery): string {
   switch (q.kind) {
     case 'text':
-      return `Read the visible text of the current page and check, in code, whether it shows "${quote(q.text)}" (read-only)`;
+      return `Read the visible text of the current page and check, in code, whether it ${q.absent ? 'does not show' : 'shows'} "${quote(q.text)}" (read-only)`;
     case 'count':
       return `Read the elements of the current page and count the visible ${describeTarget(q.target, true)} in code (read-only)`;
     case 'count_assert':
@@ -651,24 +681,25 @@ const SENSITIVE_NAME = /pass(?:word|code|phrase)?|\bpin\b|one[-\s]?time|\botp\b|
 /** A field whose value must never appear in evidence: marked sensitive by the content script, a password input, or a sensitive-looking name. */
 export function isSensitive(e: Pick<ResolvedElement, 'sensitiveField' | 'type' | 'name' | 'placeholder' | 'tag' | 'role'>): boolean {
   if (e.sensitiveField || e.type === 'password') return true;
-  const field = e.tag === 'input' || e.tag === 'textarea' || e.role === 'textbox' || e.role === 'searchbox' || e.role === 'spinbutton';
+  const field = e.tag === 'input' || e.tag === 'textarea' || e.tag === 'select' || e.role === 'textbox' || e.role === 'searchbox' || e.role === 'spinbutton' || e.role === 'combobox' || e.role === 'listbox';
   return field && (SENSITIVE_NAME.test(e.name ?? '') || SENSITIVE_NAME.test(e.placeholder ?? ''));
 }
 
 function toMatch(e: ResolvedElement, ordinal: number): DomQueryMatch {
+  const sensitive = isSensitive(e);
   return {
     ordinal,
     role: e.role,
-    name: quote(e.name || e.text || e.placeholder || '', 120),
+    name: quote(e.name || e.placeholder || (!sensitive ? e.text : '') || '', 120),
     visible: e.visible,
     enabled: !e.disabled,
     ...(e.checked !== undefined && { checked: e.checked }),
-    ...(isSensitive(e)
+    ...(e.visible && (sensitive
       ? { sensitive: true, value: REDACTED, ...((e.valueLength ?? (e.sensitiveField ? undefined : e.value?.length)) !== undefined && { valueLength: e.valueLength ?? e.value!.length }) }
       : e.value !== undefined && e.tag !== 'select'
         ? { value: quote(e.value, 200) }
-        : {}),
-    ...(e.tag === 'select' || e.role === 'listbox' || e.role === 'combobox' ? (e.selectedText ?? e.value) !== undefined && { selected: quote(e.selectedText ?? e.value, 200) } : {}),
+        : {})),
+    ...(e.visible && !sensitive && selectedOption(e) !== undefined && { selected: quote(selectedOption(e), 200) }),
     ref: e.ref,
   };
 }
@@ -788,6 +819,7 @@ function evaluateOptions(q: Extract<DomQuery, { kind: 'options' }>, t: DomTarget
   if (problem === 'ambiguous') return notCertain(`${els.length} ${describeTarget(t, true)} match. Name one by position ("the first", "the 2nd", "the last").`);
   if (problem) return notCertain(`${problem}${cut}`);
   const el = els[0]!;
+  if (isSensitive(el)) return notCertain(`The options of ${label} are redacted because it is sensitive.`);
   const done = (r: DomQueryResult): DomQueryResult => keptSelection(q, el, r);
   if (!el.options) {
     // An ARIA combobox or listbox renders its options only when opened, and opening it is an action: nothing is opened.
@@ -817,9 +849,15 @@ function evaluateOptions(q: Extract<DomQuery, { kind: 'options' }>, t: DomTarget
  */
 function keptSelection(q: DomQuery, el: ResolvedElement, r: DomQueryResult): DomQueryResult {
   if (!('keepSelection' in q) || !q.keepSelection) return r;
-  const shown = quote(el.selectedText ?? el.value ?? '', 200);
+  const selected = selectedOption(el);
+  if (selected === undefined && el.options === undefined) return r;
+  const shown = quote(selected, 200);
   const line = `The selection was not changed (read-only: nothing was selected)${shown ? `; "${shown}" is selected.` : '; nothing is selected.'}`;
   return { ...r, answer: `${r.answer}\n${line}`, selectionKept: { selected: shown } };
+}
+
+function selectedOption(el: ResolvedElement): string | undefined {
+  return el.selectedText ?? (el.tag === 'select' ? el.value : undefined);
 }
 
 type Base = Omit<DomQueryResult, 'description' | 'outcome' | 'answer'>;
@@ -879,7 +917,7 @@ function evaluateValue(q: Extract<DomQuery, { kind: 'value' | 'selected' }>, t: 
   const label = describeTarget(t);
   const expected = q.expected;
   const description =
-    q.kind === 'value' ? (expected !== undefined ? `the value of ${label} ${q.match === 'contains' ? 'contains' : 'is'} "${quote(expected)}"` : `the value of ${label}`) : expected !== undefined ? `"${quote(expected)}" is selected in ${label}` : `the option selected in ${label}`;
+    q.kind === 'value' ? (expected === '' && q.match === 'equals' ? `${label} is empty` : expected !== undefined ? `the value of ${label} ${q.match === 'contains' ? 'contains' : 'is'} "${quote(expected)}"` : `the value of ${label}`) : expected !== undefined ? `"${quote(expected)}" is selected in ${label}` : `the option selected in ${label}`;
   const assertFail = (why: string): DomQueryResult => ({ ...base, description, outcome: q.assert ? 'failed' : 'inconclusive', answer: `${q.assert ? `Assertion failed: expected ${description}. ` : ''}${why}` });
   const { els, problem } = pick(t, pool);
   if (problem === 'ambiguous') return assertFail(`${els.length} ${describeTarget(t, true)} match. Name one by position ("the first", "the 2nd", "the last").`);
@@ -897,10 +935,14 @@ function evaluateValue(q: Extract<DomQuery, { kind: 'value' | 'selected' }>, t: 
     if (q.assert) return { ...base, description, outcome: holds ? 'passed' : 'failed', answer: `Assertion ${holds ? 'passed' : 'failed'}: expected ${description}. ${detail}` };
     return { ...base, description, outcome: 'answered', answer: `${yesNo(holds)}: ${detail}` };
   }
-  const shown = el.selectedText ?? el.value ?? '';
+  const selected = selectedOption(el);
+  if (selected === undefined && el.tag !== 'select' && el.options === undefined) {
+    return { ...base, description, outcome: 'inconclusive', answer: `The selected option of ${label} is not rendered.` };
+  }
+  const shown = selected ?? '';
   const done = (r: DomQueryResult): DomQueryResult => keptSelection(q, el, r);
   if (expected === undefined) return done({ ...base, description, outcome: 'answered', answer: shown ? `"${quote(shown, 200)}" is selected in ${label}.` : `Nothing is selected in ${label}.` });
-  const holds = norm(shown) === norm(expected) || (!!el.value && norm(el.value) === norm(expected));
+  const holds = norm(shown) === norm(expected) || (el.tag === 'select' && !!el.value && norm(el.value) === norm(expected));
   const detail = shown ? `The selected option is "${quote(shown, 200)}".` : 'Nothing is selected.';
   if (q.assert) return done({ ...base, description, outcome: holds ? 'passed' : 'failed', answer: `Assertion ${holds ? 'passed' : 'failed'}: expected ${description}. ${detail}` });
   return done({ ...base, description, outcome: 'answered', answer: `${yesNo(holds)}: ${detail}` });
@@ -908,15 +950,19 @@ function evaluateValue(q: Extract<DomQuery, { kind: 'value' | 'selected' }>, t: 
 
 function evaluateText(q: Extract<DomQuery, { kind: 'text' }>, page: Read['page']): DomQueryResult {
   const n = countText(page?.text ?? '', q.text);
-  const complete = !page?.textTruncated;
-  const description = `the page shows "${quote(q.text)}"`;
+  const complete = page?.text !== undefined && !page.textTruncated;
+  const description = `the page ${q.absent ? 'does not show' : 'shows'} "${quote(q.text)}"`;
   const base = { kind: q.kind, total: n, hidden: 0, matches: [], complete, modelCalls: 0 as const };
   const where = n > 1 ? ` (${n} times)` : '';
+  if (page?.text === undefined) return { ...base, description, outcome: 'inconclusive', answer: 'The page did not provide a visible text reading.' };
   if (!n && !complete) {
     return { ...base, description, outcome: 'inconclusive', answer: `"${quote(q.text)}" was not found in the first ${VISIBLE_TEXT_CHARS.toLocaleString('en')} characters of the page's visible text (the rest was not read).` };
   }
   const detail = n ? `"${quote(q.text)}" appears in the page's visible text${where}.` : `"${quote(q.text)}" does not appear in the page's visible text.`;
-  if (q.assert) return { ...base, description, outcome: n ? 'passed' : 'failed', answer: `Assertion ${n ? 'passed' : 'failed'}: expected ${description}. ${detail}` };
+  if (q.assert) {
+    const holds = q.absent ? n === 0 : n > 0;
+    return { ...base, description, outcome: holds ? 'passed' : 'failed', answer: `Assertion ${holds ? 'passed' : 'failed'}: expected ${description}. ${detail}` };
+  }
   return { ...base, description, outcome: 'answered', answer: `${yesNo(n > 0)}: ${detail}` };
 }
 

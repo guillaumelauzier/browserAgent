@@ -98,7 +98,7 @@ export function namedParts(instruction: string): PagePart[] {
 
 /** The open tabs as a list ("list my open tabs", "which tabs are open?"), read from the browser's tab records. */
 const TABS =
-  /\b(?:all|my|open|the|which|what|other|browser|chrome|current|these)\s+(?:open\s+)?tabs\b|\b(?:every|each)\s+(?:open\s+|browser\s+)?tab\b|\btabs\s+(?:are\s+)?(?:open|listed)\b|\b(?:list|show|enumerate|count)\s+(?:me\s+)?(?:the\s+|all\s+|of\s+)?tabs\b|\b(?:list|number)\s+of\s+(?:open\s+)?tabs\b|\btab\s+list\b|\bhow\s+many\s+tabs\b/i;
+  /\b(?:all|my|open|the|which|what|other|browser|chrome|current|these)\s+(?:open\s+)?tabs\b|\b(?:every|each)\s+(?:open\s+|browser\s+)?tab\b|\btabs\s+(?:are\s+)?(?:open|listed)\b|\b(?:list|show|enumerate|count)\s+(?:me\s+)?(?:only\s+)?(?:the\s+|all\s+|of\s+)?tabs\b|\b(?:list|show)\s+(?:only\s+)?tab\s+(?:id\s+)?#?\d+\b|\b(?:list|number)\s+of\s+(?:open\s+)?tabs\b|\btab\s+list\b|\bhow\s+many\s+tabs\b/i;
 
 /** The current page named on its own ("this page", "the current tab"), as opposed to every tab. */
 const THIS_PAGE_ONLY = /\b(?:this|current|active)\s+(?:web\s*)?(?:page|tab|site|webpage)\b/i;

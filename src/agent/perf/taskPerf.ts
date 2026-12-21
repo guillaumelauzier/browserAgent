@@ -19,6 +19,7 @@ export const ROUTING_RATIONALES = [
   'configured model (single model; no router)',
   'native route: one rule-parsed action, no model (PERF-13)',
   'model router: role models qualified by BrowserAgent tests (PERF-04)',
+  'compiled routine: deterministic primitives, no model (Milestone 02)',
 ] as const;
 
 /** PERF-04: the task's routing once a request went to a role model other than the configured one (per call: ModelCallRecord.role, routeRationale). */
@@ -29,6 +30,9 @@ export const DETERMINISTIC_ROUTING: RoutingDecision = { kind: 'deterministic', r
 
 /** The routing of a native route (#174 PERF-13): the action was parsed by rules and dispatched without a model call. */
 export const NATIVE_ROUTING: RoutingDecision = { kind: 'deterministic', rationale: ROUTING_RATIONALES[3] };
+
+/** The routing of a routine instruction compiled into deterministic primitives (Milestone 02): no model planning or decisions. */
+export const COMPILED_ROUTING: RoutingDecision = { kind: 'deterministic', rationale: ROUTING_RATIONALES[5] };
 
 /** The task's cumulative performance totals, created on first use. */
 export function perfOf(m: TaskMetrics): TaskPerfTotals {

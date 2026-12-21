@@ -16,13 +16,13 @@ import { ok } from '../agent/helpers';
 const URL0 = 'https://synthetic.example.test/';
 const snapshot = (): PageSnapshot => ({ url: URL0, title: 'Synthetic', documentId: 'd', viewport: { width: 1, height: 1, scrollX: 0, scrollY: 0, scrollHeight: 1, scrollWidth: 1 }, elements: [], truncated: 0, frames: [], headings: [] });
 
-function orchestrator(repo: MemoryTaskRepository, model: ModelProvider, now: () => number) {
+function orchestrator(repo: MemoryTaskRepository, model: ModelProvider, now: () => number, executionMode: 'supervised' | 'autonomous' = 'autonomous') {
   return new ExecutionOrchestrator({
     repo,
     now,
     executeAction: async (a): Promise<ActionResult> => (a.type === 'snapshot' ? ok(a, 'not_applicable', snapshot()) : ok(a, 'verified', { url: URL0 })),
     getProvider: async () => model,
-    getSettings: async () => mergeSettings(DEFAULT_SETTINGS, { privacy: { allowExternalModelText: true }, executionMode: 'autonomous' }),
+    getSettings: async () => mergeSettings(DEFAULT_SETTINGS, { privacy: { allowExternalModelText: true }, executionMode }),
     getTab: async (id) => ({ id, windowId: 1, url: URL0, title: 'Synthetic', active: true, status: 'complete', agentControlled: false }) as never,
     cancelApprovals: () => undefined,
     emit: () => undefined,
@@ -32,6 +32,21 @@ function orchestrator(repo: MemoryTaskRepository, model: ModelProvider, now: () 
 }
 
 describe('#245 call records through the orchestrator', () => {
+  it.each(['reject', 'stop'] as const)('preserves zero active time when a plan waits and the user chooses %s', async (decision) => {
+    let now = 10_000;
+    const repo = new MemoryTaskRepository();
+    const orch = orchestrator(repo, { complete: async () => Promise.reject(new Error('unused')) }, () => now, 'supervised');
+    const { id } = await orch.start({ instruction: 'List the headings on this page', tabId: 1 });
+    await orch.idle(id);
+    const waiting = await orch.get(id);
+    expect(waiting.status).toBe('awaiting_plan_approval');
+    now += 7_000;
+    expect(summarizePerformance(waiting, now).timing).toMatchObject({ activeMs: 0, wallMs: 7_000, planApprovalMs: 7_000 });
+    const stopped = decision === 'reject' ? await orch.approvePlan(id, false) : await orch.stop(id);
+    expect(stopped.status).toBe('stopped');
+    expect(summarizePerformance(stopped, now).timing).toMatchObject({ activeMs: 0, wallMs: 7_000, planApprovalMs: 7_000 });
+  });
+
   it('the pending request has its record (in flight) and the running time includes the current run; a pause aborts it', async () => {
     let now = 10_000;
     const repo = new MemoryTaskRepository();

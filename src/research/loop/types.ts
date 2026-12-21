@@ -739,6 +739,8 @@ export interface LoopExactAssignment {
   submitVerified?: { at: number; via: 'page' | 'owner' };
   /** How the Drive document was attributed. */
   attribution?: 'researcher_folder' | 'root_time_window' | 'owner_pick';
+  /** Content fingerprint from the independent Drive read, rechecked before the coordinator advances. */
+  deliveryFingerprint?: string;
   /**
    * Never set in exact mode: the researcher gets no file name or folder, so
    * both are unknown. Kept explicit for provider-confirmation policies
