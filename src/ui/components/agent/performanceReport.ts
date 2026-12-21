@@ -5,7 +5,7 @@
  * model name must match a strict pattern and also passes the Diagnostics
  * scrubber; the routing rationale must be one of ROUTING_RATIONALES.
  */
-import { checkPerfConsistency, type PerformanceSummary, type PerfViolation } from '../../../agent/perf/performanceSummary';
+import { checkPerfConsistency, COMPILED_INTERACTION_RATIONALE, type PerformanceSummary, type PerfViolation } from '../../../agent/perf/performanceSummary';
 import { ROUTING_RATIONALES } from '../../../agent/perf/taskPerf';
 import { scrubReport } from '../diagnostics/diagnosticsModel';
 
@@ -21,7 +21,7 @@ export function safeModelName(name: string | undefined): string {
 /** The routing rationale: one of the fixed rationales code records; anything else is withheld. */
 export function safeRationale(text: string | undefined): string {
   if (!text) return 'not recorded';
-  return (ROUTING_RATIONALES as readonly string[]).includes(text) ? text : '[withheld]';
+  return text === COMPILED_INTERACTION_RATIONALE || (ROUTING_RATIONALES as readonly string[]).includes(text) ? text : '[withheld]';
 }
 
 export const fmtMs = (ms: number | undefined): string => (ms === undefined ? 'not reported' : ms < 1000 ? `${Math.round(ms)} ms` : `${(ms / 1000).toFixed(2)} s`);
@@ -42,7 +42,9 @@ export function performanceLines(s: PerformanceSummary): [label: string, value: 
   const none = s.modelCalls ? 'not reported by this server' : 'no model call';
   return [
     ['Wall-clock time (created to finished, waits included)', fmtMs(t.wallMs), 'wall-clock-time'],
-    ['Running time (agent runs, waits for you excluded)', fmtMs(t.activeMs), 'total-task-time'],
+    ['Running time (between-run waits excluded)', fmtMs(t.activeMs), 'total-task-time'],
+    ['Plan approval wait (between runs)', fmtMs(t.planApprovalMs), 'plan-approval-time'],
+    ['Action approval wait (within runs)', fmtMs(t.actionApprovalMs), 'action-approval-time'],
     ['Model requests (one record each)', `${a.requests}: ${a.completed} completed, ${a.failed} failed, ${a.aborted} aborted${a.inFlight ? `, ${a.inFlight} in flight` : ''}`, 'model-calls'],
     ['Retries', `${s.retries}: ${a.retried} retry request(s) (own record), ${a.providerResends} provider resend(s) (inside a request, no record)`, 'retries'],
     ['Model time (sum of requests, may exceed wall time when requests overlap)', `${fmtMs(t.modelCumulativeMs)} over ${a.requests} request(s)`, 'model-time-requests'],
@@ -57,8 +59,8 @@ export function performanceLines(s: PerformanceSummary): [label: string, value: 
     ['Output tokens', `${fmtInt(s.tokensOut)}${est(s.tokensEstimated)}`, 'output-tokens'],
     ['Tokens per second (output tokens ÷ generation time)', s.tokensPerSecond ? `${fmtTps(s.tokensPerSecond.value)} (${s.tokensPerSecond.basis === 'server' ? 'server-reported' : 'client-measured'})${est(s.tokensPerSecond.estimated)}` : s.modelCalls ? 'not measured' : 'no model call', 'tokens-per-second'],
     ['Model loading (server, sum)', s.loadMs !== undefined ? fmtMs(s.loadMs) : 'not reported by this server', 'model-loading'],
-    ['Browser execution (browser actions, sum)', `${fmtMs(s.browserMs)} (${s.browserActions} action(s))`, 'browser-execution'],
-    ['Other running time (neither a model request nor a browser action)', fmtMs(t.unattributedMs), 'other-running-time'],
+    [t.actionApprovalMs === undefined ? 'Recorded browser time (approval split unavailable)' : 'Browser execution (recorded approval waits excluded)', `${fmtMs(s.browserMs)} (${s.browserActions} action(s))`, 'browser-execution'],
+    ['Other running time (observations, agent work and saves)', fmtMs(t.unattributedMs), 'other-running-time'],
     ['Context compression', s.compression ? `${fmtPct(s.compression.ratio)} kept (${fmtInt(s.compression.keptChars)} of ${fmtInt(s.compression.originalChars)} chars, ${s.compression.events} time(s))` : 'none', 'context-compression'],
     ['Cache hit rate', s.cache.status === 'reported' ? `${fmtPct(s.cache.rate)} (${fmtInt(s.cache.cachedTokens)} of ${fmtInt(s.cache.promptTokens)} prompt tokens)` : none, 'cache-hit-rate'],
     ['Selected model', safeModelName(s.routing?.model), 'selected-model'],

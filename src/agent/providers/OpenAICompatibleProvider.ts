@@ -171,6 +171,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
     const promptChars = JSON.stringify(body.messages).length + (body.tools ? JSON.stringify(body.tools).length : 0);
     const offeredTools = (req.tools ?? []).map((t) => t.name);
 
+    const firstSendAt = Date.now();
     for (let attempt = 0; ; attempt++) {
       const ctrl = new AbortController();
       const onAbort = () => ctrl.abort();
@@ -269,7 +270,7 @@ export class OpenAICompatibleProvider implements ModelProvider {
         const metrics = answer.metrics ?? estimateCallMetrics(promptChars, outputChars(answer.message));
         out.serverMetrics = metrics;
         if (!out.usage && !metrics.estimated) out.usage = { inputTokens: metrics.promptTokens, outputTokens: metrics.outputTokens };
-        const firstTokenMs = watch.firstTokenMs;
+        const firstTokenMs = watch.firstTokenSince(firstSendAt);
         out.timing = { streamed: isStream, ...(isStream && firstTokenMs !== undefined && { firstTokenMs }) };
         if (attempts.timeouts || attempts.retries) out.attempts = { ...attempts };
         return out;
@@ -599,8 +600,8 @@ export class RequestWatch {
   }
 
   /** Time to the first streamed token, once one arrived (#174). */
-  get firstTokenMs(): number | undefined {
-    return this.firstTokenAt === undefined ? undefined : this.firstTokenAt - this.startedAt;
+  firstTokenSince(startedAt: number): number | undefined {
+    return this.firstTokenAt === undefined ? undefined : this.firstTokenAt - startedAt;
   }
 
   /** Response headers arrived. A plain JSON answer is complete once its body is read: no first-token or idle limit. */

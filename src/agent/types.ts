@@ -140,7 +140,7 @@ export interface CompletionResponse {
    * estimate. Numbers only, never prompt or answer text.
    */
   serverMetrics?: ServerCallMetrics;
-  /** Client-side timing of the request (#174). */
+  /** Client-side timing through the answering stream, including earlier sends of the same request (#174). */
   timing?: { streamed: boolean; firstTokenMs?: number };
   /** Limits that fired and attempts resent inside the provider before this answer (#174). */
   attempts?: { timeouts: number; retries: number };
@@ -419,6 +419,10 @@ export interface TaskStage {
 export interface TaskMetrics {
   model: { calls: number; retries: number; totalMs: number; maxMs: number; lastMs?: number; promptTokens: number; completionTokens: number; failures: number };
   tools: { count: number; totalMs: number; maxMs: number; failures: number };
+  /** Settled time waiting on action approval within the task's active runs. */
+  actionApprovalMs?: number;
+  /** Settled time between the task entering plan approval and the user's decision. */
+  planApprovalMs?: number;
   /** Decisions that led to no browser action, and the longest such streak. */
   idleDecisions: number;
   /** A prompt filled the server's runtime context window (it was probably cut). */

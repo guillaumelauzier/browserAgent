@@ -54,6 +54,9 @@ jobs:
       - name: Routing qualification (bench:routing, #174)
         run: npm run bench:routing
         timeout-minutes: 2
+      - name: Performance telemetry and mode matrix (#174, #245)
+        run: npx vitest run -c vitest.perf.config.ts --silent=false tests/perf/telemetry-consistency.perf.test.ts tests/perf/performance-matrix.perf.test.ts
+        timeout-minutes: 2
       - name: Production build
         run: npm run build
         timeout-minutes: 5

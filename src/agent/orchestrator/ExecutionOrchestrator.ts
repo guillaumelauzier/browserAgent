@@ -401,6 +401,7 @@ export class ExecutionOrchestrator {
   async approvePlan(id: string, approved: boolean): Promise<TaskRecord> {
     const task = await this.load(id);
     if (task.status !== 'awaiting_plan_approval') throw new AgentError('INVALID_STATE', 'This task is not waiting for plan approval.');
+    this.recordPlanApprovalWait(task);
     delete task.pending;
     if (!approved) {
       task.status = 'stopped';
@@ -415,6 +416,11 @@ export class ExecutionOrchestrator {
     await this.save(task);
     this.launch(id);
     return task;
+  }
+
+  private recordPlanApprovalWait(task: TaskRecord): void {
+    const metrics = metricsOf(task);
+    metrics.planApprovalMs = (metrics.planApprovalMs ?? 0) + Math.max(0, this.now() - task.updatedAt);
   }
 
   async pause(id: string): Promise<TaskRecord> {
@@ -536,6 +542,7 @@ export class ExecutionOrchestrator {
     }
     const task = await this.load(id);
     if (TERMINAL_STATUSES.includes(task.status)) return task;
+    if (task.status === 'awaiting_plan_approval') this.recordPlanApprovalWait(task);
     const verifying = task.pending?.kind === 'verification';
     if (verifying) this.endVerification(task, 'stopped');
     task.status = 'stopped';
@@ -2988,7 +2995,12 @@ export class ExecutionOrchestrator {
     const ms = Math.max(0, this.now() - t0);
     m.tools.count++;
     m.tools.totalMs += ms;
-    (m.stages ??= { planningMs: 0, inferenceMs: 0, browserMs: 0 }).browserMs += ms;
+    // The controller can distinguish the approval interval from its own
+    // action handling. The dispatch interval above also includes task saves.
+    const approvalMs = result.approvalWaitMs;
+    if (approvalMs !== undefined) m.actionApprovalMs = (m.actionApprovalMs ?? 0) + approvalMs;
+    const browserMs = approvalMs === undefined ? ms : Math.max(0, result.durationMs - approvalMs);
+    (m.stages ??= { planningMs: 0, inferenceMs: 0, browserMs: 0 }).browserMs += browserMs;
     m.tools.maxMs = Math.max(m.tools.maxMs, ms);
     if (!result.success) m.tools.failures++;
     if (m.firstActionMs === undefined && m.runStartedAt !== undefined) m.firstActionMs = Math.max(0, t0 - m.runStartedAt);
@@ -2996,7 +3008,7 @@ export class ExecutionOrchestrator {
     delete task.inFlight;
     task.stats.actions++;
     if (PAGE_LOAD_ACTIONS.has(action.type)) task.pageLoads = (task.pageLoads ?? 0) + 1;
-    if (!result.success) task.stats.failed++;
+    if (!result.success || result.verification.status === 'failed') task.stats.failed++;
     else if (result.verification.status === 'verified') task.stats.verified++;
     else if (result.verification.status !== 'not_applicable') task.stats.unverified++;
     if (result.success) recordTabResult(task, action, result.result);
