@@ -34,7 +34,7 @@ A status register, not a re-run of the gate table below: it records where each p
 | R14 | Repository admin protections (#46) | — | read-only audit only | — | owner admin action ([below](#remaining-blockers)) |
 | R15 | Release: changelog date, independent review and rebuild, publish approval | — | `release:dry-run` (publication BLOCKED) | — | **owner approval** in a release issue |
 
-Known gap found while preparing this register (docs only, not fixed): `npm run bench:idb` fails on `84cb433` (4 of 5 tests, `TurnConflictError` in the fake-IndexedDB loop-store round trip). It is not in CI and not a release gate today; it needs an engineering fix by the loop-store owner.
+Resolved since this register was prepared: `npm run bench:idb` failed on `84cb433` (4 of 5 tests, `TurnConflictError`, a stale bench after the loop store's turn check). #284 fixed the bench only (the check is unchanged); it passes 5 of 5 on `36f04d7`. It is not in CI and not a release gate.
 
 ## Re-run after Session 03 round 2
 
