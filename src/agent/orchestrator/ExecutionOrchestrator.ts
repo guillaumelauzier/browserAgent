@@ -28,7 +28,9 @@ import { compactReadOnlyPlan, formatFastPathAnswer, isReadOnlyPageInstruction, r
 import { decideScope, hostOf, isReadScope, sameDocument } from '../scope';
 import { classifyByRules, compiledDecision, taskComplexity, type NativeRouteOutcome } from '../complexity';
 import { FIND_TEXT_READ, NATIVE_RATIONALES, NATIVE_SNAPSHOT_MAX, decideNativeRoute, formatFindText, isActRoute, nativePlan, nativeSpec, resolveNamed, routeAction, typeAlreadyDone, type ActRoute, type NativeRationale } from '../nativeRoute';
-import { describeDomQuery, diffDomQuery, domQueryEvidence, domQueryRead, domQueryScope, evaluateDomQuery, formatDomQueryAnswer, parseDomQuery, postconditionQuery, type DomQuery, type DomQueryResult } from '../domQuery';
+import { describeDomQuery, diffDomQuery, domQueryEvidence, domQueryRead, domQueryScope, evaluateDomQuery, formatDomQueryAnswer, postconditionQuery, type DomQuery, type DomQueryResult } from '../domQuery';
+import { formatDomQueryJson } from '../domQueryJson';
+import { parseDomQueryRequest, type DomQueryRequest } from '../domQueryRequest';
 import { computeReport, formatPageRead, mentionsRef, pageReadPlan, pageReadSpec, tabInfoOnly, userFacingText } from '../pageRead';
 import { BUILD_INFO } from '../../shared/buildInfo';
 import { startKeepAlive } from './keepAlive';
@@ -252,7 +254,11 @@ export class ExecutionOrchestrator {
     let scope = decideScope({ instruction, ...tabFacts });
     // #238: a query or assertion about elements or text of the current page ("how many visible Delete buttons?") is a
     // page read answered in code. Only narrows: the scope becomes read-only, whatever word the element's name is.
-    if (this.d.nativeRoutes === true && tabFacts.tab && !(scope.mode === 'page_read' && classifyByRules(scope, instruction).route?.kind === 'find_text') && parseDomQuery(instruction)) scope = domQueryScope(tabFacts.tab);
+    if (this.d.nativeRoutes === true && tabFacts.tab) {
+      const query = parseDomQueryRequest(instruction);
+      const findText = scope.mode === 'page_read' && classifyByRules(scope, instruction).route?.kind === 'find_text';
+      if (query && (!findText || query.output === 'json' || (query.kind === 'text' && query.absent))) scope = domQueryScope(tabFacts.tab);
+    }
     if (scope.mode !== 'page_read' && delegating) scope = decideScope({ instruction, ...tabFacts, embedded: true });
     // Formatted page reads never reach the model (#144): they need neither the consent to send page content nor a provider.
     const usesModel = !(scope.mode === 'page_read' && scope.answer === 'format');
@@ -1749,9 +1755,9 @@ export class ExecutionOrchestrator {
   }
 
   /** #238: the DOM query of a page-read task given a query scope at start, parsed again from the owner's words. */
-  private domQueryOf(task: TaskRecord): DomQuery | undefined {
+  private domQueryOf(task: TaskRecord): DomQueryRequest | undefined {
     if (task.scope?.mode !== 'page_read' || task.scope.query !== 'dom') return undefined;
-    const q = parseDomQuery(task.instruction);
+    const q = parseDomQueryRequest(task.instruction);
     if (!q) throw new AgentError('INVALID_STATE', 'This query can no longer be read without the model. Start the task again.');
     return q;
   }
@@ -1767,13 +1773,22 @@ export class ExecutionOrchestrator {
     const timing = { readMs: Math.max(0, readMs), evalMs };
     task.variables.__dom_query = { result, timing };
     task.domQuery = domQueryEvidence(result, timing);
-    const verdict = result.outcome === 'passed' ? 'assertion passed' : result.outcome === 'failed' ? 'assertion failed' : result.outcome === 'inconclusive' ? 'not certain' : 'answered';
+    if (result.outcome === 'failed') {
+      task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: 'ASSERTION FAILED: the requested condition did not hold on the page (evaluated in code; no model).', outcome: { success: false, verification: 'failed' } });
+      task.stats.failed++;
+      return;
+    }
+    const verdict = result.outcome === 'passed' ? 'assertion passed' : result.outcome === 'inconclusive' ? 'not certain' : 'answered';
     task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `VERIFIED: read from the page the task started on and evaluated in code (${verdict}; ${result.total} visible match${result.total === 1 ? '' : 'es'}; no model)`, outcome: { success: true, verification: 'verified' } });
     task.stats.verified++;
   }
 
   /** #238: the answer of a DOM query task, from the evaluation recorded at the read (templates only). */
-  private answerDomQuery(task: TaskRecord, query: DomQuery): string {
+  private answerDomQuery(task: TaskRecord, query: DomQueryRequest): string {
+    if (query.output === 'json') {
+      if (!task.domQuery) throw new AgentError('INVALID_STATE', 'No evaluated result is available for the JSON artifact.');
+      return formatDomQueryJson(task.domQuery);
+    }
     const stored = task.variables.__dom_query as { result: DomQueryResult; timing: { readMs: number; evalMs: number } } | undefined;
     if (stored) return formatDomQueryAnswer(stored.result, stored.timing);
     // A text query read before this build's evaluation was recorded: evaluate the stored read now.

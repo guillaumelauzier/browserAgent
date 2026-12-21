@@ -1,5 +1,7 @@
+import { readFile } from 'node:fs/promises';
 import { expect, FIXTURE, test } from './fixtures';
 import type { TaskRecord } from '../../src/agent/types';
+import { parseDomQueryJson } from '../../src/agent/domQueryJson';
 
 /**
  * #238: deterministic DOM queries in the real extension, against the mock
@@ -93,6 +95,50 @@ test.describe('#238 DOM queries (mock model request counter)', () => {
     await expect(page.locator('#changes')).toHaveAttribute('data-count', '0');
     expect(page.url()).toBe(`${FIXTURE}/country-select.html`);
     // Zero requests reached the (mock) model provider.
+    expect(await chatRequests()).toBe(0);
+  });
+
+  test('visible text assertions and a downloadable ARIA options artifact are read-only and model-free', async ({ send, openFixture, panel }) => {
+    const { page, tabId } = await openFixture('/country-select.html');
+    await panel.getByRole('tab', { name: 'Agent' }).click();
+    const original = await page.locator('body').innerHTML();
+    const run = async (instruction: string) => {
+      const started = await send<TaskRecord>({ type: 'startTask', instruction, tabId });
+      if (!started.ok) throw new Error(started.error.message);
+      expect(started.data.scope).toMatchObject({ mode: 'page_read', query: 'dom' });
+      await panel.getByRole('button', { name: 'Approve plan & start' }).click();
+      await expect(panel.getByTestId('task-status')).toHaveText('Completed');
+      const task = await send<TaskRecord>({ type: 'getTask', id: started.data.id });
+      if (!task.ok) throw new Error(task.error.message);
+      expect(task.data.spec?.readOnly).toBe(true);
+      expect(task.data.stats.modelCalls).toBe(0);
+      return task.data;
+    };
+
+    const hidden = await run('Verify the page does not show "Shipping delayed"');
+    expect(hidden.report?.objective.status).toBe('met');
+    const visible = await run('Verify the page does not show "Shipping ready"');
+    expect(visible.report?.objective.status).toBe('assertion_failed');
+    expect(visible.summary).toMatch(/^Assertion failed/);
+
+    const options = await run('Extract the options of the Delivery dropdown as JSON');
+    expect(parseDomQueryJson(options.summary ?? '')).toMatchObject({
+      kind: 'options', total: 2, options: [
+        { text: 'Standard', selected: true, disabled: false },
+        { text: 'Express', selected: false, disabled: true },
+      ],
+    });
+    await panel.getByRole('button', { name: 'Download JSON' }).click();
+    const [file] = await Promise.all([
+      panel.waitForEvent('download'),
+      panel.getByTestId('export-warning').getByRole('button', { name: 'Download', exact: true }).click(),
+    ]);
+    expect(file.suggestedFilename()).toBe('dom-query.json');
+    const saved = await readFile(await file.path(), 'utf8');
+    expect(saved).toBe(options.summary);
+    expect(parseDomQueryJson(saved)).toBeDefined();
+    expect(await page.locator('body').innerHTML()).toBe(original);
+    expect(page.url()).toBe(`${FIXTURE}/country-select.html`);
     expect(await chatRequests()).toBe(0);
   });
 });
