@@ -241,8 +241,8 @@ describe.each(modes)('#174/#245 synthetic performance matrix (%s)', (mode) => {
         else if (result.verification.status !== 'not_applicable') totals.unverified++;
       }
       expect(actionEntries.map(({ outcome }) => outcome?.verification)).toEqual(usedDispatches.map(({ result }) => result.verification.status));
-      // Evaluating a DOM query verifies the read evidence independently of the assertion's truth.
-      if (scenario === 'negative') totals.verified++;
+      // A failed DOM assertion records the evaluation as failed (#286); the task still completes as assertion_failed.
+      if (scenario === 'negative') totals.failed++;
       expect(task.stats).toMatchObject(totals);
       expect(displayed['browser-execution']?.value).toContain(`${usedDispatches.length} action(s)`);
       expect(displayed['browser-execution']?.label).toContain('recorded approval waits excluded');
