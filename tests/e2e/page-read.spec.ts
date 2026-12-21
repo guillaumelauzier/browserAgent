@@ -87,4 +87,38 @@ test.describe('#144 deterministic page reads (owner workflow, synthetic page)', 
     expect(byId.visible_text!.detail).toMatch(/characters of visible text/);
     expect(modelRequests).toBe(0);
   });
+
+  test('a scoped listing returns the real Chrome IDs and ignores an identical tab in another window', async ({ send, openFixture, panel }) => {
+    const { page, tabId } = await openFixture('/chat.html');
+    const address = page.url();
+    const ids = await panel.evaluate(async ({ tabId, address }) => {
+      const original = await chrome.tabs.get(tabId);
+      const other = await chrome.windows.create({ url: address, focused: false });
+      if (other?.id === undefined) throw new Error('The second test window was not created');
+      const [duplicate] = await chrome.tabs.query({ windowId: other.id });
+      if (duplicate?.id === undefined) throw new Error('The second test tab was not created');
+      return { windowId: original.windowId, duplicateId: duplicate.id };
+    }, { tabId, address });
+    expect(ids.duplicateId).not.toBe(tabId);
+    const duplicateUrl = () => panel.evaluate(async (id) => (await chrome.tabs.get(id)).url, ids.duplicateId);
+    await expect.poll(duplicateUrl).toBe(address);
+    await panel.getByRole('tab', { name: 'Agent' }).click();
+    const started = await send<TaskRecord>({
+      type: 'startTask',
+      instruction: `List only tabs ${tabId} and ${ids.duplicateId} in this window. Do not switch tabs.`,
+      tabId,
+    });
+    if (!started.ok) throw new Error(started.error.message);
+    await panel.getByRole('button', { name: 'Approve plan & start' }).click();
+    await expect(panel.getByTestId('task-status')).toHaveText('Completed');
+    const task = await send<TaskRecord>({ type: 'getTask', id: started.data.id });
+    if (!task.ok) throw new Error(task.error.message);
+    expect(task.data.summary).toContain('Open tabs (1):');
+    expect(task.data.summary).toContain(`Tab ${tabId} (window ${ids.windowId}):`);
+    expect(task.data.summary).not.toContain(`Tab ${ids.duplicateId} (`);
+    expect(task.data.ownedTabs).toEqual([tabId]);
+    expect(page.url()).toBe(address);
+    expect(await duplicateUrl()).toBe(address);
+    expect(modelRequests).toBe(0);
+  });
 });

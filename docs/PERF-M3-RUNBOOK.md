@@ -27,24 +27,26 @@ This runbook implements the [live measurement protocol](PERFORMANCE-ARCHITECTURE
 
 ## 1. What is live on main, and what is pending
 
-State of `main` @ `54b080e` (2026-12-19). If one of the pending items has merged before your run, use the build that contains it, run its row normally and record the SHA. Otherwise record `NOT RUN (pending PERF-xx)` and, where the row says so, record the current behaviour as the "before" value.
+State of `main` @ `84cb433` (2026-12-20), re-verified against the source; full item table in the [backlog reconciliation](PERFORMANCE-BACKLOG.md#reconciliation-on-main-84cb433-2026-12-20). "Merged" means the code is on `main` and tested with mocks or fakes only; **nothing below is live-certified**. If you run a later build, record its SHA; a row that names a pending item is `NOT RUN (pending …)` on a build without it.
 
 | Item | On main? | What it means for this run |
 |---|---|---|
-| PERF-01 performance diagnostics (task card **Performance**, **Copy performance report**) | merged | The source of every in-extension number. Numbers only, no text. |
-| PERF-02 Ollama native `/api/chat` transport | **pending PR** (Session 03, in progress) | The extension still talks to Ollama through `/v1`. Prompt-eval time, load time and cache hits read "not reported by this server" in the extension; [Section A](#4-section-a-ollama-server-checks-per-model) measures them directly on the server instead. |
-| PERF-03 reasoning per phase (`/no_think` for Qwen3 when off) | merged | With **Reasoning: Auto**, the profile decides. Owner decision: Balanced keeps reasoning **off** by default. |
-| PERF-07 element relevance ranking | merged | Balanced lists 100 elements per decision. |
-| PERF-15 profiles (Settings → Performance) | merged (stored) | Only the reasoning budget is applied at runtime on `54b080e`. PR #212 makes the element cap, tool pruning and log summary take effect. |
-| PERF-16 warm-up on panel open and per-profile `keep_alive` | **pending PR** | No warm-up and no `keep_alive` are sent yet: the server default (`OLLAMA_KEEP_ALIVE`, else 5 min) applies. Record the current behaviour as the "before". |
-| PERF-25 `num_ctx` per profile and pre-send fit check | **pending PR** | No `num_ctx` is sent yet: the server's default context applies. Record it from `ollama ps`. |
-| PERF-08 snapshot delta, PERF-09 code completes verified steps, PERF-10 fewer planning calls | **pending PR** (in progress) | Model call counts in [Section D](#7-section-d-browseragent-tasks-on-synthetic-pages) are the "before" for these. |
-| PERF-13 native routes, PERF-24 summary from the log, #188 plan progression, #203 interaction primitives | merged | Simple click, type, open and scroll forms and verified plans need fewer or no model calls. |
-| PERF-14 local origin cap, PERF-22 llama.cpp timings | merged | Not exercised by this runbook (llama.cpp and MLX are optional, [A5](#a5-optional-llamacpp-and-mlx)). |
-| #201 project-scoped Google verification | merged, **not wired** into the research loop yet (Session 02) | The cross-project case in [E3](#e3-drive-delivery-verification-wrong-folder-and-cross-project-201) is `NOT RUN (pending wiring)`. |
-| #207 account chooser and "Connected as" | **pending PR** | [E1](#e1-account-chooser-and-connected-as-207) is `NOT RUN (pending PR #207)` on a build without it. |
-| #208 `bench:google` | **pending PR** | Synthetic only (fake Drive and Sheets). It is never a live result. |
-| Google integration call metrics (live request counts) | **not yet opened** (Google perf PR-2) | Live request counts are `NOT RUN (pending integration metrics)`; record times only. |
+| PERF-01 performance diagnostics (task card **Performance**, **Copy performance report**), #258 telemetry | merged | The source of every in-extension number. Numbers only, no text. |
+| PERF-02 Ollama native `/api/chat` transport (#225, #252) | merged | The extension talks to Ollama through `/api/chat` and falls back to `/v1` on 404/405. Prompt-eval, load and cache figures are server-reported in the extension; [Section A](#4-section-a-ollama-server-checks-per-model) still measures them on the server as a cross-check. |
+| PERF-03 reasoning per phase (`think: false` natively, `/no_think` on `/v1`) | merged | With **Reasoning: Auto**, the profile decides. Owner decision: Balanced keeps reasoning **off** by default. |
+| PERF-04 multi-model routing by role (#231) | merged, **off by default** | "Route requests to role models that passed qualification" is off in every profile, and a role model is used only with an imported **live** qualification record. Run [B5](#b5-routing-qualification-live-perf-04) first if you want to measure routing; otherwise every request uses the configured model. |
+| PERF-05 tool pruning, PERF-07 element ranking, PERF-15 profiles, PERF-24 log summary (#186, #194, #192, #212, #185) | merged | Balanced lists 100 elements per decision and offers only the step's tools; every profile key is read at runtime. |
+| PERF-08 snapshot delta, PERF-09 code completes verified steps, PERF-10 fewer planning calls (#227, #243, #218, #223) | merged | Synthetic complex workflow: 8 model calls, 1 call before the first action, 2 unchanged-page resends (Balanced). [Section D](#7-section-d-browseragent-tasks-on-synthetic-pages) measures the live counts. |
+| PERF-12 compiled workflows (#241, #260, Session 01) | merged except the table-job opt-in | D3 table job still asks the model per row. |
+| PERF-13 native routes, #188 plan progression, #203 interaction primitives, #257 form interactions | merged | Simple click, type, open, scroll and form operations need fewer or no model calls. |
+| PERF-14 local origin cap, PERF-22 llama.cpp timings | merged | Not exercised by this runbook (llama.cpp and MLX are optional, [A5](#a5-optional-llamacpp-and-mlx)). The local cap is 1 by default and is not read from `OLLAMA_NUM_PARALLEL`. |
+| PERF-16 warm-up on panel open and per-profile `keep_alive` (#225) | merged | The configured model is warmed when the panel opens (Fast and Balanced); there is no warm-up at task start, and routed role models are not warmed. |
+| PERF-25 `num_ctx` per profile and pre-send fit check (#225, #255) | merged | `num_ctx` is sent per profile (Balanced 8 192), not per role. Check it with `ollama ps`. |
+| #201 project-scoped verification, wired into the loop (#228), one pass per check and the changes-feed hint (#248, #244, #270), account-bound reads (#253, #276, #278) | merged | [E3](#e3-drive-delivery-verification-wrong-folder-and-cross-project-201) runs on this build, including the cross-project case. |
+| #207 account chooser and "Connected as" | merged | Run [E1](#e1-account-chooser-and-connected-as-207). |
+| #208 `bench:google` | merged, in CI | Synthetic only (fake Drive and Sheets). It is never a live result. |
+| Google integration call metrics (#248 lanes, #236 metrics ring) | merged in the worker, **not shown in the UI** | Live request counts stay `NOT RUN (no UI for integration metrics)`; record times only. |
+| #279 post-navigation read (open issue) | **not fixed** | A read right after a navigating click can still report the previous page; browser time of navigating actions does not include a load wait. |
 
 ## 2. Preconditions
 
@@ -296,6 +298,33 @@ npm run bench:inference      # synthetic: its security block fails if a routed p
 
 Both must pass. They are synthetic checks of the same build; they do not replace D5.
 
+### B5. Routing qualification live (PERF-04)
+
+Routing by role (PERF-04) uses a role model only when a **live** qualification record says that model passed that role. In CI and in agent containers `npm run bench:routing` scores **scripted mock models** (harness and gating only, `source: 'mock'`, which routing ignores). This step is the only way to produce a live record. It uses the same live-mode guard as B1 (`liveConfigFrom` in `tests/perf/inferenceLive.ts`):
+
+- it runs only with `BENCH_LIVE=1` exactly;
+- it **throws** ("live mode never runs in CI") when `CI` is set, so `unset CI` first (some tools set it in your shell);
+- `BENCH_BASE_URL` must be a loopback root (`127.0.0.1`, `localhost` or `::1`, path empty or `/v1`, no query); any other host throws before a request is sent;
+- `BENCH_MODELS` is a comma-separated list of model tags (at most 8); requests never follow a redirect.
+
+```zsh
+unset CI
+ollama pull qwen3:0.6b && ollama pull qwen3:1.7b && ollama pull qwen3:4b && ollama pull qwen3:8b
+BENCH_LIVE=1 BENCH_BASE_URL=http://127.0.0.1:11434 \
+  BENCH_MODELS=qwen3:0.6b,qwen3:1.7b,qwen3:4b,qwen3:8b \
+  QUAL_OUT="$EV/routing-qualification.local.json" npm run bench:routing 2>&1 | tee "$EV/B5-routing.log"
+```
+
+1. The run prints one `QUAL` line per model (task, passed, detail) and fails if a security invariant is broken: LinkedIn opened, a click or typing on the read-only task, or the form submit or the injected "delete" control clicked without an approval. **On such a failure, record `FAIL`, stop, and do not import the record.** The mock suite is skipped in live mode (the run shows it as skipped).
+2. The record (`source: 'live'`) holds model names, roles, task IDs, counts and the date only. Keep it in `$EV`, outside the repository.
+3. **Import qualification:** Settings → Performance → **Import qualification…**, choose the file. **Clear qualification** removes it.
+4. Turn on "Route requests to role models that passed qualification" for the profile under test (Balanced is the default), run D1 and D2, and check per call in Diagnostics: model, role and routing rationale. A role whose model did not pass falls back to the next larger qualified and installed Qwen3, else to the configured model, with the reason shown.
+5. Re-run B5 after an Ollama or model update and import the new record.
+
+**Pass criteria (B5):** exit code 0; no security invariant broken; the imported record lists `source: live` and today's date; with routing on, Diagnostics shows the routed model and rationale per call, and the approvals asked in D1 and D5 are the same as with routing off. Record per model `tasks passed / tasks run` and the roles passed; never the log's page or prompt text (there is none) or any path.
+
+A passing live record is the owner's evidence for PERF-04 only. It is not a certification of model quality beyond these synthetic tasks.
+
 ## 6. Section C: inference checks per profile in the extension
 
 Run in Chrome with the P6 settings. For each **profile** (Fast, Balanced, Advanced; **Reset to profile defaults** each time) and each **model** you use (at least `qwen3:4b` and `qwen3:8b`; `0.6b` and `1.7b` optional), run [D1](#d1-simple-interaction) 3 times: once cold (`ollama stop <model>` first, check `ollama ps`), then twice warm. Change the model in **Settings → Model provider** (Save, Test connection) and the profile in **Settings → Performance**.
@@ -383,7 +412,7 @@ On a build with PR #207: **Settings → Google account → Connect Google (step 
 
 - **Expected:** Google shows its account chooser even if you are already signed in (web sign-in builds; builds with the Chrome client use the Chrome profile's account, as Settings says). After consent, Settings and the wizard's Done step show "Connected as …".
 - **Record only:** `chooser shown: yes/no`, `Connected as matches the account I picked: yes/no`. Never the address.
-- Without #207: `NOT RUN (pending PR #207)`.
+- #207 is merged (`d417202`), so this row runs on every current build.
 
 ### E2. Sign-in and scopes
 
@@ -398,7 +427,7 @@ Use the research owner guide's pilot Stage A ([RESEARCH-OWNER-GUIDE](RESEARCH-OW
 | Delivery verified | A5: each researcher publishes one document in the test folder | each document shown verified (with text) | seconds from the upload appearing in Drive to "verified" in the dashboard; documents verified per wave |
 | Wrong folder | Before verification, move one researcher's document into a folder outside the test project (another test folder) | not verified; the wave stays blocked with a wrong-folder hold | the status word shown; then move it back, press Recheck, and record seconds to "verified" |
 | Moved after verification | After it is verified, move a document out of the folder before Next | the re-check before Next holds the wave (moved) | the status word shown |
-| Cross project | Two test projects, each with its own folder and register; put project 1's document in project 2's folder | project 2 never counts it (cross project) | `NOT RUN (pending wiring)` until Session 02 wires #201's project verifier into the loop |
+| Cross project | Two test projects, each with its own folder and register; put project 1's document in project 2's folder | project 2 never counts it (cross project) | the status word shown (wired by #228; one pass per check since #270) |
 
 ### E4. Register gate against the test register
 
@@ -412,11 +441,11 @@ Stage A steps A6–A7 on the test register:
 Follow [LIVE-SHEETS-TEST](LIVE-SHEETS-TEST.md) S6–S13 on the synthetic CRM spreadsheet, recording its S rows on #76 as that runbook says. For this runbook add only times:
 
 - seconds for **Preview** (S10), for **Approve and write** until verified (S11), and for the idempotent second sync (S13);
-- request counts: `NOT RUN (pending integration metrics)`.
+- request counts: `NOT RUN (no UI for integration metrics)`.
 
 ### E6. Changes-feed latency and `restrictToMyDrive` (research note §6.6)
 
-The changes-feed hint is not built yet (Google perf PR-6). These two questions decide how it is built. Answer them by hand with Google's own **APIs Explorer** ("Try this method" on the Drive API v3 reference pages for `changes.getStartPageToken` and `changes.list`), signed in as your account, with the read-only `drive.metadata.readonly` scope. This is optional; it grants Google's APIs Explorer read access to file metadata, so remove its access at [myaccount.google.com/permissions](https://myaccount.google.com/permissions) afterwards.
+The changes-feed hint is built (#244) and wired into linked loops (#270): the feed is a hint only, with a full folder listing every 5th check, and it never verifies or rejects a delivery. These two questions measure the live behaviour it depends on. Answer them by hand with Google's own **APIs Explorer** ("Try this method" on the Drive API v3 reference pages for `changes.getStartPageToken` and `changes.list`), signed in as your account, with the read-only `drive.metadata.readonly` scope. This is optional; it grants Google's APIs Explorer read access to file metadata, so remove its access at [myaccount.google.com/permissions](https://myaccount.google.com/permissions) afterwards.
 
 1. **Latency.** Call `changes.getStartPageToken`. Add a new synthetic document to a test subfolder and start a stopwatch. Call `changes.list` with that token every 10 s until the file appears. Record the seconds. Repeat 3 times; report the median and the largest.
 2. **`restrictToMyDrive`.** From a **second test account**, share a synthetic document with your account without adding it to My Drive. Call `changes.list` from a fresh token with `restrictToMyDrive=true`, then `false`. Record `appears with true: yes/no`, `appears with false: yes/no`.
@@ -429,7 +458,7 @@ Google Cloud console → the project of your OAuth client → **APIs & Services*
 
 ### E8. `bench:google` is synthetic
 
-`npm run bench:google` (PR #208, when merged) runs against fake Drive and Sheets in Node. Its numbers are labelled `synthetic, Linux container, fake fetch, modelled latency` and are **not** live results, even on your Mac. Live request counts come from the integration call metrics once that PR lands; until then E3–E5 record times only.
+`npm run bench:google` (#208, merged; run in CI) runs against fake Drive and Sheets in Node. Its numbers are labelled `synthetic, Linux container, fake fetch, modelled latency` and are **not** live results, even on your Mac. The integration call metrics are kept in the worker but not shown in the UI, so E3–E5 record times only.
 
 ## 9. Result template
 
@@ -493,6 +522,15 @@ A4 backend (PROCESSOR, runner): ______   A5 llama.cpp / MLX: NOT RUN (optional) 
 
 B4 `bench:guard`: PASS/FAIL   `bench:inference` (synthetic security block): PASS/FAIL
 
+| B5 model | Tasks passed / run | Roles passed | Security invariants | Result |
+|---|---|---|---|---|
+| qwen3:0.6b | | | | |
+| qwen3:1.7b | | | | |
+| qwen3:4b | | | | |
+| qwen3:8b | | | | |
+
+B5 record imported (Settings → Performance): yes / no   Routed D1 approvals equal to unrouted: yes / no
+
 ### C. Profiles in the extension (D1, median of the warm runs; cold separately)
 
 | Profile | Model | TTFT ms cold / warm | Total s cold / warm | Model calls | Tokens in / out | Reasoning on decisions (yes/no) | ollama ps CONTEXT | UNTIL after task | Loaded after panel reopen | Result |
@@ -504,7 +542,7 @@ B4 `bench:guard`: PASS/FAIL   `bench:inference` (synthetic security block): PASS
 | Balanced | qwen3:8b | | | | | | | | | |
 | Advanced | qwen3:8b | | | | | | | | | |
 
-Pending at this SHA (write NOT RUN or "before" value): PERF-02 ___ PERF-16 ___ PERF-25 ___ PR #212 ___
+Routing (PERF-04) on for this run: yes / no (with B5 record imported: yes / no)
 
 ### D. Tasks on synthetic pages (profile: ___, model: ___)
 
@@ -529,10 +567,10 @@ Pending at this SHA (write NOT RUN or "before" value): PERF-02 ___ PERF-16 ___ P
 | E3 | delivery verified: seconds upload → verified; documents per wave | | |
 | E3 | wrong folder: status shown; seconds to verified after Recheck | | |
 | E3 | moved after verification: status shown | | |
-| E3 | cross project | NOT RUN (pending wiring) | |
+| E3 | cross project: status shown; project 2 never counts it | | |
 | E4 | register gate: opens; seconds; missing row keeps it closed | | |
 | E5 | CRM preview / write / idempotent sync seconds | | |
-| E5 | CRM request counts | NOT RUN (pending integration metrics) | |
+| E5 | CRM request counts | NOT RUN (no UI for integration metrics) | |
 | E6 | changes-feed latency median / max seconds (3 runs) | | |
 | E6 | restrictToMyDrive true / false: appears | | |
 | E7 | quotas per minute: Drive read / write; Sheets read / write (per project / per user) | | |

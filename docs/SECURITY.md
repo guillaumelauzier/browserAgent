@@ -98,9 +98,13 @@ optional permission (M4).
     revalidation; a rejection navigates nothing and the step is not marked
     done. Blocked domains, the allowlist, browser-internal pages and
     manual-only sites are refused first; a refusal is never turned into a
-    prompt and does not carry the new-site reason. Applies in supervised and
-    autonomous mode (assisted mode already asks for every non-read action);
-    the owner's own actions and saved workflow steps are not asked.
+    prompt and does not carry the new-site reason. Applies in supervised mode
+    (assisted mode already asks for every non-read action). Autonomous mode
+    is never asked about a new site (owner decision 2026-12-20 "Autonomous
+    never asks"): the domain policy, allowlist and manual-only refusals still
+    apply to it, and an address with a long query or fragment is still asked
+    about in every mode. The owner's own actions and saved workflow steps are
+    not asked.
     Source: [navigationScope.ts](../src/security/policy/navigationScope.ts).
     Tests: [security-policy-new-site](../tests/unit/security-policy-new-site.test.ts),
     [supervised-new-site](../tests/integration/supervised-new-site.test.ts),
@@ -311,10 +315,14 @@ Source: [`taskGuards.ts`](../src/agent/orchestrator/taskGuards.ts), enforced in
 * A task owns the tab it was started in and the tabs it opened. Switching to,
   closing or acting on any other tab is refused before the browser layer is
   called (`TAB_NOT_OWNED`, logged as `REFUSED`), so a model steered by page
-  text cannot operate the user's other tabs. Nothing runs, so nothing becomes
-  an uncertain operation.
-* `list_tabs` shows the model only owned tabs (URLs and titles of other tabs
-  are not sent to the provider).
+  text cannot operate the user's other tabs. The task ends on an ownership
+  refusal before trying another action or choosing a substitute destination.
+* Agent tab lists intersect task-owned tabs with the requested Chrome tab IDs
+  and window. “This window” refers to the task's starting tab when it has one.
+  The report includes Chrome tab and window IDs, so identical addresses in
+  separate tabs remain distinct. Another task's tabs and research project tabs
+  get no listing permission from their address or their agent-controlled flag.
+  The browser activity feed omits the inventory payload.
 * A tab owned by an unfinished task (including paused, awaiting approval or
   awaiting an answer) cannot be granted to a new task.
 * `close_tab` is available to the agent for its own tabs; closing a tab is

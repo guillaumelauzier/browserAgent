@@ -671,6 +671,12 @@ export interface TaskRecord {
   /** State of the deterministic interaction primitives (Milestone 02): the last field typed into, the last selection, count baselines. */
   interaction?: {
     lastField?: { ref: string; label: string; value: string };
+    /**
+     * The value each `edit` step (append, replace, clear) computed from the field before acting, recorded before the
+     * edit is dispatched: a retried or resumed step whose field already holds it is not edited again (an append is
+     * never applied twice).
+     */
+    edits?: Record<string, string>;
     lastSelect?: { ref: string; label: string; option: string; value: string; verified: boolean };
     /** Count of visible controls before the first page change, by "role:name". */
     baselines?: Record<string, number>;
@@ -682,6 +688,10 @@ export interface TaskRecord {
     handedOff?: Record<string, string>;
     /** Live Test 08: elements the owner said to leave unchanged, with their state before the task. */
     protected?: { ref: string; label: string; state: string; was: string }[];
+    /** #239: the step whose value the owner was asked to correct (the field cannot hold it), and the value asked about. */
+    askedValue?: { stepKey: string; from: string };
+    /** #239: values the owner gave in place of one a field could not hold, by step key; checks expect the corrected value. */
+    corrected?: Record<string, { from: string; to: string }>;
   };
   /**
    * #279: the document the task's tab shows after the last navigation an action started, once settled (tab, address,

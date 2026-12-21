@@ -118,9 +118,8 @@ describe('QA #196: one Chrome tab group per project', () => {
     expect(groupsOfProject(r, urlsOf(p)).size).toBe(1);
   });
 
-  // QA-BUG-196-A (open): the orphan group is untitled, so restart reconciliation treats it as the owner's own group
-  // and creates a second one. it.fails pins the current behaviour; remove `.fails` once fixed.
-  it.fails('the worker dies after chrome.tabs.group but before the group id is stored: after restart, no second group', async () => {
+  // QA-BUG-196-A (fixed): the orphan group is untitled; reconciliation adopts an untitled group that holds only the project's mapped tabs.
+  it('the worker dies after chrome.tabs.group but before the group id is stored: after restart, no second group', async () => {
     const p = roster('eps');
     const r = rig([p]);
     await r.svc.setPreferences({ groupByProject: true });
@@ -144,8 +143,8 @@ describe('QA #196: one Chrome tab group per project', () => {
     expect(groupsOfProject(r, urlsOf(p)).size).toBe(1);
   });
 
-  // QA-BUG-196-B (open): same root cause as 196-A, reached through a refused chrome.tabGroups.update.
-  it.fails('a refused title update on a new group, then a browser restart: the untitled group is not mistaken for the owner\'s own', async () => {
+  // QA-BUG-196-B (fixed): same root cause as 196-A, reached through a refused chrome.tabGroups.update.
+  it('a refused title update on a new group, then a browser restart: the untitled group is not mistaken for the owner\'s own', async () => {
     const p = roster('zeta');
     const r = rig([p]);
     await r.svc.setPreferences({ groupByProject: true, restoreMissingTabs: true, reuseExistingTabs: true });

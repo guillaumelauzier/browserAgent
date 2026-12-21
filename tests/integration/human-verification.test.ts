@@ -140,8 +140,10 @@ describe('#157 an agent task meets a challenge', () => {
     expect(s.actions.map((a) => a.type)).toEqual(['click']);
     expect(s.alerts.map((a) => a[1])).toEqual(['required', 'cleared']);
     expect(t.verifications).toEqual([expect.objectContaining({ origin: 'https://shop.example.test', challenge: 'turnstile', outcome: 'passed' })]);
-    // Planned once: the checkpoint was resumed, not restarted.
-    expect(s.model.requests.filter((r) => (r.tools ?? []).some((x) => x.name === 'submit_plan'))).toHaveLength(1);
+    // Planned once: the checkpoint was resumed, not restarted. "Press Continue …" is now a compiled
+    // click (#272), so the plan is made in code and the model only continues the unmatched step.
+    expect(t.plan?.revision).toBe(1);
+    expect(s.model.requests.filter((r) => (r.tools ?? []).some((x) => x.name === 'submit_plan'))).toHaveLength(0);
   });
 
   it('a challenge that appears after an action stops further actions; Continue is checked, never taken on trust', async () => {

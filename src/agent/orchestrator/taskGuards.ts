@@ -17,6 +17,7 @@ import type { BrowserAction } from '../../shared/types/actions';
 import { domainMatches } from '../../shared/util/url';
 import type { TabInfo } from '../../shared/types/results';
 import type { AgentLimits } from '../../shared/types/settings';
+import { redactUrl, redactUrlsInText } from '../../security/audit/AuditLog';
 import { TERMINAL_STATUSES, type TaskRecord } from '../types';
 
 export interface GuardRefusal {
@@ -110,11 +111,27 @@ export function recordTabResult(task: TaskRecord, action: BrowserAction, result:
   task.ownedTabs = [...owned];
 }
 
-/** What a listTabs result may show the model: owned tabs only. */
-export function visibleTabs(task: Pick<TaskRecord, 'ownedTabs' | 'tabId'>, tabs: TabInfo[]): TabInfo[] {
-  const owned = ownedTabs(task);
-  if (!owned.length) return tabs.filter((t) => t.agentControlled);
-  return tabs.filter((t) => owned.includes(t.id));
+/** Filter the inventory before it reaches task state, the user, or a model. */
+export function visibleTabs(
+  task: Pick<TaskRecord, 'ownedTabs' | 'tabId' | 'scope' | 'instruction'>,
+  tabs: readonly TabInfo[],
+  requestedTabId?: number,
+): TabInfo[] {
+  const owned = new Set(ownedTabs(task));
+  const requestedIds = /\btabs?\s+(?:ids?\s+)?(#?\d+(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)#?\d+)*)\b/i.exec(task.instruction)?.[1];
+  const ids = requestedIds?.match(/\d+/g)?.map(Number);
+  const requestedWindow = /\b(?:in|from)\s+(?:the\s+)?window\s+(?:id\s+)?#?(\d+)\b/i.exec(task.instruction)?.[1];
+  const currentWindow = /\b(?:this|current|active)\s+window\b/i.test(task.instruction);
+  const anchor = tabs.find((t) => t.id === (task.scope?.tabId ?? task.tabId));
+  const windowId = requestedWindow === undefined ? undefined : Number(requestedWindow);
+  if (currentWindow && anchor?.windowId === undefined) return [];
+  return tabs.filter((t) =>
+    owned.has(t.id) &&
+    (requestedTabId === undefined || t.id === requestedTabId) &&
+    (!ids || ids.includes(t.id)) &&
+    (windowId === undefined || t.windowId === windowId) &&
+    (!currentWindow || t.windowId === anchor?.windowId),
+  ).map((t) => ({ ...t, url: redactUrl(t.url), title: redactUrlsInText(t.title) }));
 }
 
 /** An unfinished task (other than `exceptId`) that owns `tabId`. */

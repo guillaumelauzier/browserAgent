@@ -418,7 +418,13 @@ export class BrowserController {
   private timeline(executionId: string, phase: TimelinePhase, summary: string, initiator: Initiator, risk: RiskLevel, result?: ActionResult): void {
     if (!this.deps.emit) return;
     const entry: TimelineEntry = { id: newId('tl_'), executionId, timestamp: this.now(), phase, summary, initiator, risk };
-    if (result) entry.result = forDisplay(withoutAgentImage(result, initiator));
+    if (result) {
+      const display = forDisplay(withoutAgentImage(result, initiator));
+      // The task filters the inventory for its own answer. The activity feed
+      // must never receive the unfiltered inventory first.
+      if (result.action.type === 'listTabs') delete display.result;
+      entry.result = display;
+    }
     try {
       this.deps.emit(entry);
     } catch (err) {
