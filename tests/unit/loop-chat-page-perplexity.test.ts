@@ -83,6 +83,18 @@ describe('ChatPage: synthetic Perplexity thread', () => {
   });
 
   it.each([
+    ['<div class="h-captcha">Synthetic verification</div>', /Human verification/],
+    ['<button data-testid="login-button">Log in</button>', /signed out/],
+  ])('leaves a provider confirmation untouched if human attention is now required', async (markup, reason) => {
+    document.body.innerHTML = pplxAnswerPage({ latest: confirmationCard() });
+    const text = page.inspect('perplexity').confirmation!.text;
+    document.body.insertAdjacentHTML('beforeend', markup);
+    const result = await page.confirm('perplexity', text);
+    expect(result).toMatchObject({ outcome: 'refused', reason: expect.stringMatching(reason) });
+    expect(clicks).toEqual([]);
+  });
+
+  it.each([
     ['two affirmative buttons', '<button>Yes</button><button>Create</button><button>No</button>', /Several affirmative/],
     ['no affirmative button', '<button>Cancel</button><button>Not now</button>', /page no longer shows|No affirmative/],
     ['a disabled Yes', '<button disabled>Yes</button><button>No</button>', /disabled|page no longer shows/],

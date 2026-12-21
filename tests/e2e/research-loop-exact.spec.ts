@@ -9,7 +9,6 @@ const PPLX = `${FIXTURE}/mock-chat/perplexity/c/pplx-e2e-0001`;
 const GEM = `${FIXTURE}/mock-chat/gemini/c/gem-e2e-0001`;
 const FOLDER = '1E2eLoopFolder0001';
 const prompt = (n: number, platform: string) => `EXACT-E2E wave ${n} for ${platform}: survey the synthetic topic ${n}.\n    Keep this indented line.\n\nDeliver one document.`;
-const collapse = (s: string) => s.replace(/\s+/g, ' ').trim();
 
 interface MockState {
   log: { platform: string; id: string; text: string; at: number }[];
@@ -60,7 +59,7 @@ test.describe('research loop, exact mode (real extension, mock chat sites and Dr
     const gem = s.log.filter((m) => m.platform === 'gemini').map((m) => m.text);
     // A textarea keeps the text byte-for-byte; the rich editor re-flows line breaks (compared whitespace-collapsed).
     expect(pplx).toEqual([prompt(1, 'perplexity')]);
-    expect(gem.map(collapse)).toEqual([collapse(prompt(1, 'gemini'))]);
+    expect(gem).toEqual([prompt(1, 'gemini')]);
     for (const t of [...coord, ...pplx, ...gem]) expect(t).not.toMatch(/bia-|nonce|Research task|Browser Agent/);
     // "Next" went out only after both documents existed.
     const next = s.log.find((m) => m.platform === 'chatgpt')!;
@@ -98,7 +97,7 @@ test.describe('research loop, exact mode (real extension, mock chat sites and Dr
     const s = await mockState();
     expect(s.log.filter((m) => m.platform === 'chatgpt').map((m) => m.text)).toEqual(['Next']);
     expect(s.log.filter((m) => m.platform === 'perplexity').map((m) => m.text)).toEqual([prompt(1, 'perplexity')]);
-    expect(s.log.filter((m) => m.platform === 'gemini').map((m) => collapse(m.text))).toEqual([collapse(prompt(1, 'gemini'))]);
+    expect(s.log.filter((m) => m.platform === 'gemini').map((m) => m.text)).toEqual([prompt(1, 'gemini')]);
     // The master prompt is only for a rollover the owner approves: it was never typed here.
     for (const m of s.log) expect(m.text).not.toContain('Synthetic master prompt');
     const next = s.log.find((m) => m.platform === 'chatgpt')!;
