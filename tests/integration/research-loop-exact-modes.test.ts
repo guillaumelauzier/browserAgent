@@ -5,7 +5,8 @@
  * live NOT executed.
  */
 import { describe, expect, it } from 'vitest';
-import type { ExactDispatchMode, LoopProject } from '../../src/research/loop/types';
+import type { ChatTurn, ExactDispatchMode, LoopProject } from '../../src/research/loop/types';
+import { promptFingerprint } from '../../src/research/loop/dispatch';
 import { chatgptUrl } from '../orchestrationFixtures';
 import type { Scripted } from './loopFakes';
 import { LABELS, exactLoop, promptOf, waveReply } from './exactHarness';
@@ -60,11 +61,8 @@ describe.each(MODES)('exact dispatch mode "%s"', (mode) => {
     expect(first.map((s) => s.url)).toEqual(LABELS.map((_, i) => urlOf(h, i)));
     expect(first.map((s) => s.text)).toEqual(LABELS.map((_, i) => promptOf(1, i)));
     const next = h.sends.find((s) => s.text === 'Next')!;
-    // Prefetch sends "Next" early (after every prompt is submitted); the others only after the wave is verified.
-    if (mode === 'prefetch') for (const s of first) expect(s.at).toBeLessThanOrEqual(next.at);
     await h.until(() => researcherSends(h).length >= 16, 300);
-    // The gate: wave 2's first prompt (and, outside prefetch, "Next") only after the whole wave is verified and registered.
-    const gate = mode === 'prefetch' ? researcherSends(h)[8]!.at : next.at;
+    const gate = next.at;
     for (const a of await wave(h, 1)) {
       expect(a.status).toBe('completed');
       expect(a.completedAt!).toBeLessThanOrEqual(gate);
@@ -74,7 +72,6 @@ describe.each(MODES)('exact dispatch mode "%s"', (mode) => {
     const r1 = (await h.engine.view(h.id)).rounds.find((r) => r.seq === 1)!;
     expect(r1.exact!.register!.ok).toBe(true);
     expect(r1.exact!.register!.at).toBeLessThanOrEqual(gate);
-    // One "Next" for wave 2 (prefetch may already have sent wave 3's once wave 2 is submitted).
     expect(nextsBefore(h, 8)).toBe(1);
     // Wave 2 follows "Next"; nothing typed is anything but a prompt or "Next".
     const allowed = new Set(['Next', ...[1, 2].flatMap((w) => LABELS.map((_, i) => promptOf(w, i)))]);
@@ -174,95 +171,66 @@ describe.each(MODES)('exact dispatch mode "%s"', (mode) => {
   });
 });
 
-describe('prefetch mode', () => {
-  const nexts = (h: H) => h.sends.filter((s) => s.url === h.world.conv(h.coord).url && s.text === 'Next');
-  const round = async (h: H, seq: number) => (await h.engine.view(h.id)).rounds.find((r) => r.seq === seq)!;
+/** Restore a prior version's durable prefetch record and synthetic page history. */
+async function seedLegacyPrefetch(h: H, cached: boolean) {
+  const round = (await h.engine.view(h.id)).rounds.find((r) => r.seq === 1)!;
+  const at = h.clock.t;
+  const tab = await h.world.open(h.coord);
+  await h.world.insert(tab, 'chatgpt', 'Next');
+  await h.world.submit(tab, 'chatgpt', 'Next');
+  const turn: ChatTurn = {
+    id: 'fixture-legacy-next', projectId: h.id, roundId: round.id, session: 'coordinator', kind: 'next',
+    text: 'Next', url: h.coord, state: cached ? 'replied' : 'submitting', attempts: 1, baseline: { userCount: 1, assistantCount: 1 },
+    ...(cached && { reply: waveReply(2), repliedAt: at }),
+    createdAt: at, updatedAt: at,
+  };
+  await h.repo.putTurn(turn);
+  round.exact!.prefetchNext = { turnId: turn.id, at };
+  if (cached) {
+    const reply = waveReply(2);
+    round.exact!.prefetch = { reply, fingerprint: promptFingerprint(reply), prompts: 8, url: h.coord, counts: { userCount: 2, assistantCount: 2 }, at, turnId: turn.id };
+  }
+  await h.repo.putRound(round);
+  return turn.id;
+}
 
-  it('types "Next" right after every prompt is submitted, before Drive verification; holds the reply; dispatches nothing of wave 2 before wave 1 is verified and registered', async () => {
-    // Gemini 04's document is withheld for a while, so wave 1 is still being verified when the reply arrives.
-    const withhold = new Set([7]);
-    const h = await exactLoop({ waves: 3, dispatchMode: 'prefetch', register: false, withhold });
-    await h.engine.start(h.id);
-    await h.until(() => nexts(h).length >= 1, 300);
-    const next = nexts(h)[0]!;
-    const submittedAt = (await round(h, 1)).exact!.allSubmittedAt!;
-    expect(submittedAt).toBeLessThanOrEqual(next.at);
-    // Before verification completes: the wave is not yet verified when "Next" goes out.
-    const w1 = await wave(h, 1);
-    expect(w1.some((a) => a.status !== 'completed')).toBe(true);
-    expect(researcherSends(h)).toHaveLength(8);
-    for (const s of researcherSends(h)) expect(s.at).toBeLessThanOrEqual(next.at);
-    // Exactly "Next", nothing else, into the coordinator.
-    expect(h.world.userTexts(h.coord)).toEqual([OWNER_LINE, 'Next']);
-    // The reply is extracted and held locally; nothing of wave 2 is typed while wave 1 waits for the register.
-    await h.until(async () => !!(await round(h, 1)).exact?.prefetch);
-    expect((await round(h, 1)).exact!.prefetch!.prompts).toBe(8);
-    for (let i = 0; i < 10; i++) await h.step();
-    expect(researcherSends(h)).toHaveLength(8);
-    withhold.clear();
-    h.publishWithheld(7);
-    const p = await h.until((x: LoopProject) => x.status === 'awaiting_user', 300);
-    expect(p.blockedReason).toMatch(/Master Register/);
-    for (let i = 0; i < 10; i++) await h.step();
-    expect(researcherSends(h)).toHaveLength(8);
-    expect(nexts(h)).toHaveLength(1);
-    await registerAll(h);
-    const gate = h.clock.t;
-    await h.engine.resume(h.id);
-    await h.until(() => researcherSends(h).length >= 16, 300);
-    const second = researcherSends(h).slice(8, 16);
-    expect(second.map((s) => s.text)).toEqual(LABELS.map((_, i) => promptOf(2, i)));
-    for (const s of second) expect(s.at).toBeGreaterThanOrEqual(gate);
-    for (const a of await wave(h, 1)) for (const s of second) expect(a.completedAt!).toBeLessThanOrEqual(s.at);
-    // "Next" was not typed again for wave 2: its prompts came from the held reply.
-    const r2 = await round(h, 2);
-    expect(r2.exact!.source).toBe('prefetch');
-    expect((await round(h, 1)).exact!.prefetch!.usedByRoundId).toBe(r2.id);
-    // Wave 2: "Next" early again (once), wave 3 only after wave 2 is verified and registered.
-    await h.until(() => nexts(h).length >= 2, 300);
-    expect(nexts(h)[1]!.at).toBeGreaterThanOrEqual(second.at(-1)!.at);
-    await h.until((x: LoopProject) => x.status === 'awaiting_user', 300);
-    expect(researcherSends(h)).toHaveLength(16);
-    await registerAll(h);
-    const gate2 = h.clock.t;
-    await h.engine.resume(h.id);
-    await h.until(() => researcherSends(h).length >= 24, 300);
-    const third = researcherSends(h).slice(16);
-    expect(third.map((s) => s.text)).toEqual(LABELS.map((_, i) => promptOf(3, i)));
-    for (const s of third) expect(s.at).toBeGreaterThanOrEqual(gate2);
-    expect(nextsBefore(h, 16)).toBe(2);
-    // Once wave 3 is submitted, its own early "Next" (the third) may go out; never more, and only "Next".
-    expect(nexts(h).length).toBeLessThanOrEqual(3);
-    expect(h.world.userTexts(h.coord).slice(1).every((t) => t === 'Next')).toBe(true);
-    for (const n of countBy(researcherSends(h)).values()) expect(n).toBe(1);
-  });
+describe('saved prefetch settings and records', () => {
+  const nexts = (h: H) => h.sends.filter((s) => s.url === h.coord && s.text === 'Next');
 
-  it('types "Next" exactly once per wave, also after a restart between "Next" and verification', async () => {
-    const withhold = new Set([7]);
-    const h = await exactLoop({ waves: 2, dispatchMode: 'prefetch', withhold });
+  it('waits for the missing delivery and partial register before sending exactly one Next', async () => {
+    const h = await exactLoop({ waves: 2, dispatchMode: 'prefetch', register: false, withhold: new Set([7]) });
     await h.engine.start(h.id);
-    await h.until(() => nexts(h).length >= 1, 300);
-    // Restart while "Next" is answered and wave 1 is not yet verified (Gemini 04's document is withheld).
-    await crashed(h);
-    for (let i = 0; i < 20; i++) await h.step();
-    expect((await wave(h, 1)).find((a) => a.exact!.researcherLabel === h.rp.researchers[7]!.label)!.status).not.toBe('completed');
-    expect(nexts(h)).toHaveLength(1);
-    expect(researcherSends(h)).toHaveLength(8);
-    h.restart();
-    await h.engine.recover();
-    withhold.clear();
+    await h.until(async () => (await wave(h, 1)).filter((a) => a.researchDoneAt).length === 8, 300);
+    expect(nexts(h)).toEqual([]);
     h.publishWithheld(7);
-    await h.until(() => researcherSends(h).length >= 16, 300);
+    await h.until((p) => p.status === 'awaiting_user', 300);
+    expect(nexts(h)).toEqual([]);
+    await registerAll(h);
+    await h.engine.resume(h.id);
+    await h.until(() => researcherSends(h).length === 16, 300);
+    expect(nexts(h)).toHaveLength(1);
     expect(nextsBefore(h, 8)).toBe(1);
-    // Wave 2's early "Next" gets the reply without prompts; after wave 2 the loop pauses as for any reply without prompts.
-    const p = await h.until((x: LoopProject) => x.status === 'awaiting_user', 300);
-    expect(p.blockedReason).toMatch(/no research prompt/i);
-    expect(nexts(h)).toHaveLength(2);
-    expect(h.world.userTexts(h.coord)).toEqual([OWNER_LINE, 'Next', 'Next']);
+  });
+
+  it.each([false, true])('reuses a recorded legacy Next after verification on restart (cached reply %s)', async (cached) => {
+    const h = await exactLoop({ waves: 2, dispatchMode: 'prefetch', withhold: new Set([7]) });
+    await h.engine.start(h.id);
+    await h.until(async () => (await wave(h, 1)).filter((a) => a.researchDoneAt).length === 8, 300);
+    const oldTurn = await seedLegacyPrefetch(h, cached);
+    await crashed(h);
+    for (let i = 0; i < 15; i++) await h.step();
+    expect(nexts(h)).toHaveLength(1);
+    expect(researcherSends(h)).toHaveLength(8);
+    h.publishWithheld(7);
+    await h.until(() => researcherSends(h).length === 16, 300);
+    expect(nextsBefore(h, 8)).toBe(1);
+    const second = (await h.engine.view(h.id)).rounds.find((r) => r.seq === 2)!;
+    if (cached) expect(second.exact?.source).toBe('prefetch');
+    else expect(second.turnIds).toEqual([oldTurn]);
     for (const n of countBy(researcherSends(h)).values()) expect(n).toBe(1);
   });
 
-  it('a restart while "Next" is being sent reconciles it from the page: never typed twice', async () => {
+  it('reconciles a crash after the gated Next without sending it twice', async () => {
     const h = await exactLoop({ waves: 2, dispatchMode: 'prefetch' });
     const putTurn = h.repo.putTurn.bind(h.repo);
     let crash = true;
@@ -275,56 +243,19 @@ describe('prefetch mode', () => {
     };
     await h.engine.start(h.id);
     await h.until(() => !crash, 300);
-    const r1 = await round(h, 1);
-    expect(r1.exact!.prefetchNext).toBeDefined();
-    expect((await h.repo.getTurn(r1.exact!.prefetchNext!.turnId))!.state).toBe('submitting');
+    const view = await h.engine.view(h.id);
+    const first = view.rounds.find((r) => r.seq === 1)!;
+    const second = view.rounds.find((r) => r.seq === 2)!;
+    expect(first.exact!.register!.ok).toBe(true);
+    expect(first.exact!.prefetchNext).toBeUndefined();
+    expect((await h.repo.getTurn(second.turnIds[0]!))!.state).toBe('submitting');
     await crashed(h);
-    await h.until(() => researcherSends(h).length >= 16, 300);
+    await h.until(() => researcherSends(h).length === 16, 300);
     expect(nextsBefore(h, 8)).toBe(1);
-    expect((await round(h, 2)).exact!.source).toMatch(/prefetch|next/);
-    expect((await round(h, 2)).turnIds).toHaveLength(1);
     for (const n of countBy(researcherSends(h)).values()) expect(n).toBe(1);
   });
-
-  it('a held (unfinished) verification keeps the prefetch held: nothing dispatched, no second "Next"', async () => {
-    const withhold = new Set([2]);
-    const h = await exactLoop({ waves: 2, dispatchMode: 'prefetch', withhold });
-    await h.engine.start(h.id);
-    await h.until(async () => !!(await round(h, 1)).exact?.prefetch, 300);
-    for (let i = 0; i < 60; i++) await h.step();
-    expect(researcherSends(h)).toHaveLength(8);
-    expect(nexts(h)).toHaveLength(1);
-    expect((await round(h, 1)).exact!.prefetch!.usedByRoundId).toBeUndefined();
-    expect((await h.engine.view(h.id)).rounds).toHaveLength(1);
-    const p3 = (await wave(h, 1)).find((a) => a.exact!.researcherLabel === h.rp.researchers[2]!.label)!;
-    expect(p3.status).not.toBe('completed');
-    // The document appears: the wave is verified, then the held prompts go out (no "Next" typed again).
-    withhold.clear();
-    h.publishWithheld(2);
-    await h.until(() => researcherSends(h).length >= 16, 300);
-    expect(researcherSends(h).slice(8).map((s) => s.text)).toEqual(LABELS.map((_, i) => promptOf(2, i)));
-    expect(nextsBefore(h, 8)).toBe(1);
-  });
-
-  it('a reply without prompts is held unusable; after the wave it is handled as any reply without prompts (pause, nothing typed)', async () => {
-    const withhold = new Set([7]);
-    const h = await exactLoop({ waves: 2, dispatchMode: 'prefetch', withhold, reply: (w) => (w === 1 ? waveReply(1) : 'A short answer with no research prompt.') });
-    await h.engine.start(h.id);
-    await h.until(async () => !!(await round(h, 1)).exact?.prefetchUnusable, 300);
-    expect((await round(h, 1)).exact!.prefetch).toBeUndefined();
-    withhold.clear();
-    h.publishWithheld(7);
-    const p = await h.until((x: LoopProject) => x.status === 'awaiting_user', 300);
-    expect(p.blockedReason).toMatch(/no research prompt/i);
-    for (const a of await wave(h, 1)) expect(a.status).toBe('completed');
-    expect(researcherSends(h)).toHaveLength(8);
-    expect(nexts(h)).toHaveLength(1);
-    // The reply to the early "Next" is read as wave 2 (not typed again).
-    const r2 = await round(h, 2);
-    expect(r2.exact!.source).toBe('next');
-    expect(r2.turnIds).toEqual([(await round(h, 1)).exact!.prefetchNext!.turnId]);
-  });
 });
+
 
 describe('rolling mode', () => {
   it("gives a researcher its next prompt only once its own previous document is verified; \"Next\" waits for the whole wave", async () => {
@@ -390,7 +321,8 @@ describe('exact coordinator rollover', () => {
     const h = await exactLoop({ waves: 2, masterPrompt: MASTER, dispatchMode: 'prefetch', withhold });
     const url = await newCoordinator(h);
     await h.engine.start(h.id);
-    await h.until(async () => !!(await h.engine.view(h.id)).rounds.find((r) => r.seq === 1)?.exact?.prefetch, 300);
+    await h.until(async () => (await wave(h, 1)).filter((a) => a.researchDoneAt).length === 8, 300);
+    await seedLegacyPrefetch(h, true);
     expect(h.world.userTexts(h.coord)).toEqual([OWNER_LINE, 'Next']);
     await h.engine.rolloverBegin(h.id);
     await h.engine.rolloverCapture(h.id, url);
