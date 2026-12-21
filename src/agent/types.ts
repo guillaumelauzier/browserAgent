@@ -671,6 +671,12 @@ export interface TaskRecord {
   /** State of the deterministic interaction primitives (Milestone 02): the last field typed into, the last selection, count baselines. */
   interaction?: {
     lastField?: { ref: string; label: string; value: string };
+    /**
+     * The value each `edit` step (append, replace, clear) computed from the field before acting, recorded before the
+     * edit is dispatched: a retried or resumed step whose field already holds it is not edited again (an append is
+     * never applied twice).
+     */
+    edits?: Record<string, string>;
     lastSelect?: { ref: string; label: string; option: string; value: string; verified: boolean };
     /** Count of visible controls before the first page change, by "role:name". */
     baselines?: Record<string, number>;

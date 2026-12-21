@@ -13,7 +13,7 @@ import { isReasoningBudget } from '../providers/requestPolicy';
 import { routeRecordFields, type RouteChoice } from '../providers/routing';
 import { DEFAULT_CONTEXT_TOKENS, compressText, fitInspection, promptBudget } from '../context/compress';
 import { abortLostCalls, appendCallRecord, settleCallRecord } from '../perf/callLedger';
-import { perfOf, recordCallPerf, recordCompression, routingFor, routerRouting, DETERMINISTIC_ROUTING, NATIVE_ROUTING } from '../perf/taskPerf';
+import { perfOf, recordCallPerf, recordCompression, routingFor, routerRouting, COMPILED_ROUTING, DETERMINISTIC_ROUTING, NATIVE_ROUTING } from '../perf/taskPerf';
 import { resolveProfile, type ResolvedProfile } from '../perf/profiles';
 import { isEscalated, reasoningFor as profileReasoning, type ReasoningContext, type ReasoningPhase } from '../perf/reasoning';
 import { ResultVerifier } from '../verification/ResultVerifier';
@@ -26,7 +26,7 @@ import { UNTRUSTED_CLOSE, UNTRUSTED_OPEN, renderContext, sanitizeUntrusted } fro
 import { READ_ONLY_ACTION_TYPES, isIdempotent, stepNeeds } from '../tools/browserTools';
 import { compactReadOnlyPlan, formatFastPathAnswer, isReadOnlyPageInstruction, renderInspection } from '../readOnly';
 import { decideScope, hostOf, isReadScope, sameDocument } from '../scope';
-import { classifyByRules, taskComplexity, type NativeRouteOutcome } from '../complexity';
+import { classifyByRules, compiledDecision, taskComplexity, type NativeRouteOutcome } from '../complexity';
 import { FIND_TEXT_READ, NATIVE_RATIONALES, NATIVE_SNAPSHOT_MAX, decideNativeRoute, formatFindText, isActRoute, nativePlan, nativeSpec, resolveNamed, routeAction, typeAlreadyDone, type ActRoute, type NativeRationale } from '../nativeRoute';
 import { describeDomQuery, diffDomQuery, domQueryEvidence, domQueryRead, domQueryScope, evaluateDomQuery, formatDomQueryAnswer, parseDomQuery, postconditionQuery, type DomQuery, type DomQueryResult } from '../domQuery';
 import { computeReport, formatPageRead, mentionsRef, pageReadPlan, pageReadSpec, tabInfoOnly, userFacingText } from '../pageRead';
@@ -45,7 +45,7 @@ import { recordAction } from './actionRecord';
 import { DelegationStorageError, classifyHelperError, reportedFailure, type DelegationService } from '../multi/DelegationService';
 import { DelegationRuntime } from './delegationRuntime';
 import { recoveryTierOf, type FailureClassification } from '../recovery/failureTaxonomy';
-import { compileInstruction, compileSentence, compileStep, constraintsOf, describePrimitive, describeState, fieldLabel, protectedLabel, resolveControl, resolveDropdown, resolveField, resolveProtected, resolveSection, resolveToggle, sanitizedValue, sentences, stateOf, targetLabel, valueMatches, valueRefusal, type DomCheck, type Primitive } from '../deterministic/primitives';
+import { clickLabel, compileInstruction, compileSentence, compileStep, instructionPrimitives, constraintsOf, describePrimitive, describeState, fieldLabel, protectedLabel, resolveControl, resolveDropdown, resolveField, resolveProtected, resolveSection, resolveToggle, sanitizedValue, sentences, stateOf, targetLabel, valueMatches, valueRefusal, type DomCheck, type Primitive } from '../deterministic/primitives';
 import { countControls, describePostcondition, isCompletionStep, isVerifyOnlyStep, matchingControls, parseClickIntent, parsePostcondition, postconditionHolds, type Postcondition } from './clickVerify';
 import { asksAboutElementRef, isWhatNextQuestion, metadataReadOf, navigationCompletesStep, navigationStepRefusal, navigationTarget, sameDestination } from './planAdvance';
 import { CHALLENGE_LABEL } from '../../shared/util/challengeHosts';
@@ -261,7 +261,11 @@ export class ExecutionOrchestrator {
         throw new AgentError('CONSENT_REQUIRED', 'Allow sending page content to your model provider (Settings → Privacy) to use the agent.');
       }
       await this.d.getProvider(); // throws PROVIDER_NOT_CONFIGURED early
-      await this.d.preflight?.(); // a local server that cannot serve the task: advice now, not halfway through
+      // A local server that cannot serve the task: advice now, not halfway through. Not for a routine the primitive
+      // compiler takes whole (#174): it is planned and run in code, so the server probe is not on its path (the model
+      // is only reached if a step cannot be settled on the page, and that request reports its own failure).
+      const compiledWhole = this.d.nativeRoutes === true && scope.mode === 'act' && !!tabFacts.tab && !!compileInstruction(instruction);
+      if (!compiledWhole) await this.d.preflight?.();
     }
     if (this.handles.size) throw new AgentError('INVALID_STATE', 'Another task is running. Pause or stop it first.');
     const busy = this.d.browserBusy?.();
@@ -752,12 +756,18 @@ export class ExecutionOrchestrator {
         // belongs to PERF-13's native route, which resolves its target at planning time (or, without that dependency,
         // to the model as before): one parser per form. Anything with a postcondition or several steps is compiled here.
         const candidate = compileInstruction(task.instruction);
-        const bare = candidate && candidate.steps.length === 1 && !candidate.constraints.protect.length;
+        // A click by position ("the 2nd Delete button") is the compiler's: the native route resolves names only.
+        const positional = candidate?.steps[0]?.kind === 'click' && candidate.steps[0].target.ordinal !== undefined;
+        const bare = candidate && candidate.steps.length === 1 && !candidate.constraints.protect.length && !positional;
         const compiled = bare && isActRoute(classifyByRules(task.scope, task.instruction).route) ? undefined : candidate;
         if (compiled) {
           task.spec = { goal: task.instruction.trim(), inputs: {}, constraints: [...(compiled.constraints.noSubmit ? ['Nothing is submitted.'] : []), ...(compiled.constraints.noNavigate ? ['No navigation away from the page.'] : []), ...compiled.constraints.protect.map((x) => `${protectedLabel(x)} is left unchanged.`)], successCriteria: ['Every step is verified on the page.'] };
           task.plan = { steps: compiled.steps.map((p, i) => ({ id: `s${i + 1}`, kind: 'subgoal' as const, description: describePrimitive(p), primitive: p })), revision: 1 };
           task.fastPath = { intent: 'interaction', needsModel: false };
+          // The routing line says what runs: compiled primitives, not the classifier's "multi-step workflow" (#174).
+          task.complexity = taskComplexity(compiledDecision());
+          this.noteNative(task, 'planned', NATIVE_RATIONALES.compiledPlanned);
+          metricsOf(task).routing = { ...COMPILED_ROUTING };
           this.addLog(task, 'thought', 'Unambiguous interaction: planned without the model. Each step is carried out and verified on the page; approvals and site rules apply as usual.');
           this.addLog(task, 'plan', outlinePlan(task.plan.steps));
           if (task.mode !== 'autonomous') {
@@ -837,6 +847,8 @@ export class ExecutionOrchestrator {
       // PERF-15: the performance profile, resolved once for this run (elements per decision, tool pruning, log summary).
       const profile = await this.d.getSettings().then(resolveProfile, () => resolveProfile(undefined));
       await this.execSteps(task, task.plan.steps, '', { provider, selector, h, onCall, profile });
+      // A compiled routine reports what happened: all in code, or a step the model continued (never both).
+      if (task.complexity?.taskClass === 'deterministic_interaction') this.noteNative(task, task.stats.modelCalls ? 'fallback' : 'executed', task.stats.modelCalls ? NATIVE_RATIONALES.compiledFallback : NATIVE_RATIONALES.compiled);
 
       delete task.currentStepKey;
       delete task.currentStepDescription;
@@ -2151,18 +2163,76 @@ export class ExecutionOrchestrator {
         return done(`Counted ${n} visible "${p.target.name}" ${p.target.role}(s) on the page.`, `${n} visible "${p.target.name}" ${p.target.role}(s)`);
       }
       case 'click': {
-        const record = ((task.clicks ??= {})[key] ??= { name: p.target.name, role: p.target.role, times: p.times, clicked: 0 });
+        const t = p.target;
+        const label = clickLabel(t);
+        // The click record keeps a concrete role for the resume path; 'control' (no kind named) is recorded as a button.
+        const record = ((task.clicks ??= {})[key] ??= { name: t.name, role: t.role === 'control' ? 'button' : t.role, times: p.times, clicked: 0 });
         while (record.clicked < p.times) {
           const snap = await this.domSnapshot(task);
           if (!snap) return fallback('The page could not be read completely');
-          const el = await one(matchingControls(snap.elements, p.target.name, p.target.role), `"${p.target.name}" ${p.target.role}`);
+          // No kind named: a button or a link with exactly that name. A position: the nth visible, enabled match, read
+          // again before every click (a removed row shifts the others).
+          const named = t.role === 'control' ? [...matchingControls(snap.elements, t.name, 'button'), ...matchingControls(snap.elements, t.name, 'link')].sort((a, b) => snap.elements.indexOf(a) - snap.elements.indexOf(b)) : matchingControls(snap.elements, t.name, t.role);
+          const at = t.ordinal === undefined ? named : t.ordinal === -1 ? named.slice(-1) : named.slice(t.ordinal - 1, t.ordinal);
+          // A position past the matches is the owner's to correct: the model must not pick another control.
+          if (t.ordinal !== undefined && !at.length) {
+            const made = record.clicked ? ` ${record.clicked} of ${p.times} click${record.clicked === 1 ? ' was' : 's were'} already made and will not be repeated.` : ' Nothing was clicked.';
+            await this.waitForUser(task, `There ${named.length === 1 ? 'is' : 'are'} only ${named.length} visible, enabled match${named.length === 1 ? '' : 'es'} for "${t.name}" on the page, so ${label} cannot be clicked.${made} Reply with another position, or stop the task.`);
+          }
+          const el = await one(at, label);
           if (!el) return false;
-          const result = await act(this.bindTab(task, { type: 'click', target: { ref: el.ref, role: el.role, name: el.name } }), `Clicking the "${el.name}" ${el.role} (click ${record.clicked + 1} of ${p.times})`);
+          const result = await act(this.bindTab(task, { type: 'click', target: { ref: el.ref, role: el.role, name: el.name } }), `Clicking ${label} (click ${record.clicked + 1} of ${p.times})`);
           if (!result) return fallback(`The click on "${el.name}" did not run`);
           record.clicked++;
           await this.save(task);
         }
-        return done(`Clicked the "${p.target.name}" ${p.target.role} ${p.times === 1 ? 'once' : `${p.times} times`} (verified).`);
+        return done(`Clicked ${label} ${p.times === 1 ? 'once' : `${p.times} times`} (verified).`);
+      }
+      case 'edit': {
+        const snap = await this.domSnapshot(task);
+        if (!snap) return fallback('The page could not be read completely');
+        const label = fieldLabel(p.field);
+        const el = await one(resolveField(snap.elements, p.field), label);
+        if (!el) return false;
+        if (typeof el.value !== 'string') return fallback(`${cap(label)} has no readable value`);
+        const current = el.value;
+        // A retried or resumed edit: the result recorded before the first attempt is already on the page.
+        const recorded = task.interaction?.edits?.[key];
+        if (recorded !== undefined && valueMatches(el, recorded)) {
+          (task.interaction ??= {}).lastField = { ref: el.ref, label, value: recorded };
+          return done(`${cap(label)} already holds the edited value "${el.value}"; the edit was not applied again (verified on the page).`, `${label} value is "${el.value}" (read from the page)`);
+        }
+        let target: string;
+        if (p.op === 'clear') target = '';
+        else if (p.op === 'append') target = current + p.text;
+        else {
+          // Exactly one occurrence, compared as written: none or several is not decided by code.
+          const find = p.find ?? '';
+          const at = find ? current.indexOf(find) : -1;
+          // The text to replace is the owner's: absent or repeated, they decide (the model would guess). Nothing is typed.
+          if (at < 0) await this.waitForUser(task, `${cap(label)} does not contain "${find}" (it reads "${current}"), so nothing was replaced. Reply with the exact text to replace, or stop the task.`);
+          if (current.indexOf(find, at + find.length) >= 0) await this.waitForUser(task, `${cap(label)} contains "${find}" more than once, so it is not clear which to replace. Nothing was changed. Reply with more of the text, or stop the task.`);
+          target = current.slice(0, at) + p.text + current.slice(at + find.length);
+        }
+        const what = p.op === 'clear' ? `Cleared ${label}` : p.op === 'append' ? `Appended "${p.text}" to ${label}` : `Replaced "${p.find}" with "${p.text}" in ${label}`;
+        // Idempotent: an empty field is not cleared again.
+        if (p.op === 'clear' && valueMatches(el, '')) {
+          (task.interaction ??= {}).lastField = { ref: el.ref, label, value: '' };
+          return done(`${cap(label)} was already empty; nothing changed (verified on the page).`, `${label} is empty (read from the page)`);
+        }
+        const invalid = target ? valueRefusal(el, target) : undefined;
+        if (invalid) return fallback(`${invalid} Nothing was typed`);
+        // The intended result is persisted before the side effect, so a retry never appends twice.
+        ((task.interaction ??= {}).edits ??= {})[key] = target;
+        await this.save(task);
+        // Append types only the added text at the end; clear and replace write the whole resulting value.
+        const action: BrowserAction = p.op === 'append' && current ? { type: 'type', target: { ref: el.ref, role: el.role, name: el.name }, text: p.text, clear: false, pressEnter: false } : { type: 'type', target: { ref: el.ref, role: el.role, name: el.name }, text: target, clear: true, pressEnter: false };
+        const result = await act(this.bindTab(task, action), `${p.op === 'clear' ? 'Clearing' : p.op === 'append' ? `Appending "${p.text}" to` : `Replacing "${p.find}" with "${p.text}" in`} ${label}`);
+        if (!result) return fallback(`Editing ${label} did not run`);
+        const after = await this.readField(task, el.ref, p.field);
+        (task.interaction ??= {}).lastField = { ref: el.ref, label, value: target };
+        if (!after || !valueMatches(after, target)) return fallback(`After the edit, ${label} reads "${after?.value ?? '(unreadable)'}", not "${target}"`);
+        return done(`${what} (verified: the field's value is "${after.value}").`, `${label} value is "${after.value}" (read from the page)`);
       }
       case 'type': {
         const snap = await this.domSnapshot(task);
@@ -2309,6 +2379,11 @@ export class ExecutionOrchestrator {
           el = found[0];
         } else if (last) el = await this.readField(task, last.ref);
         if (!el) return { status: 'unknown', detail: `${label} is not on the page` };
+        if (c.match === 'contains') {
+          const holds = (el.value ?? '').includes(expected);
+          return holds ? { status: 'met', detail: `${label} value "${el.value}" contains "${expected}"` } : { status: 'not_met', detail: `${label} value is "${el.value ?? ''}", expected it to contain "${expected}"` };
+        }
+        if (expected === '') return valueMatches(el, '') ? { status: 'met', detail: `${label} is empty` } : { status: 'not_met', detail: `${label} value is "${el.value ?? ''}", expected it to be empty` };
         return valueMatches(el, expected) ? { status: 'met', detail: `${label} value is "${el.value}"` } : { status: 'not_met', detail: `${label} value is "${el.value ?? ''}", expected "${expected}"` };
       }
       case 'checked': {
@@ -2387,7 +2462,7 @@ export class ExecutionOrchestrator {
     const owner = normName(task.instruction);
     const named = (x: string | undefined) => !x || owner.includes(normName(x));
     const allowed = prims.every((p) =>
-      p.kind === 'type' ? named(p.value) && named(p.field.name) : p.kind === 'select' ? named(p.option) && named(p.field.name) : p.kind === 'check' || p.kind === 'expand' ? (p.target.ordinal ? owner.includes(normName(targetLabel(p.target).replace(/^the /, ''))) : !!p.target.name && named(p.target.name)) : p.kind === 'openTab' ? named(p.url) : true,
+      p.kind === 'type' ? named(p.value) && named(p.field.name) : p.kind === 'edit' ? named(p.text) && named(p.find) && named(p.field.name) : p.kind === 'select' ? named(p.option) && named(p.field.name) : p.kind === 'check' || p.kind === 'expand' ? (p.target.ordinal ? owner.includes(normName(targetLabel(p.target).replace(/^the /, ''))) : !!p.target.name && named(p.target.name)) : p.kind === 'openTab' ? named(p.url) : true,
     );
     if (!allowed) return false;
     const lines: string[] = [];
@@ -2434,11 +2509,11 @@ export class ExecutionOrchestrator {
   private async completionGate(task: TaskRecord): Promise<void> {
     if (task.spec?.readOnly || task.scope?.mode === 'page_read' || task.tabId === undefined) return;
     const checks: DomCheck[] = [];
-    for (const s of sentences(task.instruction)) {
-      const c = compileSentence(s);
-      if (!Array.isArray(c)) continue;
-      for (const p of c) {
+    {
+      // Clause by clause too: "Type Alice into the Name field and check the Terms checkbox" states two checks.
+      for (const p of instructionPrimitives(task.instruction)) {
         if (p.kind === 'type') checks.push({ kind: 'value', field: p.field, value: p.value });
+        else if (p.kind === 'edit' && p.op === 'clear') checks.push({ kind: 'value', field: p.field, value: '' });
         else if (p.kind === 'check') checks.push({ kind: 'checked', target: p.target, checked: p.checked });
         else if (p.kind === 'expand') checks.push({ kind: 'expanded', target: p.target, expanded: p.expanded });
         // #239: a selection is checked again at the end too (a later change can reset a dependent dropdown).

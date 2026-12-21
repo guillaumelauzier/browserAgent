@@ -16,11 +16,11 @@ Write one sentence about the page you are on. Put names and values in quotes whe
 | Exact count (passes or fails) | "There are exactly 2 Delete buttons" · "Verify that there are exactly two Delete buttons" · "Are there exactly 3 Delete buttons?" · "Verify there are at least 1 Save buttons" |
 | Existence | "Is there a Save button?" · "Does the page have a "Log out" link?" · "Verify that there is a Save button" |
 | Visible, hidden, enabled, disabled | "Is the Save button visible?" · "Is the Submit button disabled?" · "The Delete button is enabled" |
-| First, last, nth match | "Is the 2nd Delete button enabled?" · "Verify that the last Delete button is enabled" · "Is the first checkbox checked?" |
+| First, last, nth match | "Is the 2nd Delete button enabled?" · "Verify that the last Delete button is enabled" · "Is the first checkbox checked?" · "Is checkbox 2 checked?" · "Is the Delete button #3 enabled?" |
 | Checkbox, radio button, switch | "Is the Terms checkbox checked?" · "Is the Express radio button selected?" · "Is the Dark mode switch on?" |
-| Field value (by label or placeholder) | "What is the value of the Email field?" · "Does the Email field contain "example.test"?" · "Verify that the Quantity field has the value "5"" |
+| Field value (by label or placeholder) | "What is the value of the Email field?" · "What is in the Notes field?" · "Does the Email field contain "example.test"?" · "Verify that the Quantity field has the value "5"" · "Verify that the Name field is "Bob"" · "Is the Notes field empty?" |
 | Selected option | "Which option is selected in the Country dropdown?" · "Is "France" selected in the Country dropdown?" · "Verify that the Country dropdown is set to "France"" |
-| Dropdown options | "What are the options in the Country dropdown?" · "List the options of the Country dropdown" · "List Country dropdown options" · "How many options does the Country dropdown have?" · "Is 'Canada' an option in the Country dropdown?" |
+| Dropdown options | "What are the options in the Country dropdown?" · "List the options of the Country dropdown" · "List Country dropdown options" · "What are the dropdown options?" · "Which options can I choose in the Country dropdown?" · "How many options does the Country dropdown have?" · "Is 'Canada' an option in the Country dropdown?" |
 | Dropdown options or selection, keeping the selection | "List Country dropdown options without changing its selected value" · "Show the Country dropdown's options, but don't change the selection" · "List the options of the Country dropdown without selecting anything" |
 | Text on the page | "Verify that the page shows "Order saved"" · ""Order saved" is displayed" · "Is "Order saved" shown?" |
 
@@ -45,6 +45,8 @@ The answer starts with the result. Under it come the matching elements, in page 
 | An assertion that holds | completed | met |
 | An assertion that does not hold | completed | **assertion failed** (never "met" or "verified") |
 | The page cannot settle it (several elements differ, the element has no such state, the page has more than 2,000 controls, a closed custom dropdown) | completed | unverified, with the reason |
+
+Actions (replace, clear, append, positions, combined routines) are in [ROUTINE-ACTIONS.md](ROUTINE-ACTIONS.md).
 
 ## What falls back to the normal agent
 
