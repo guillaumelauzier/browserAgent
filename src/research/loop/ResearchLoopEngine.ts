@@ -2608,76 +2608,87 @@ export class ResearchLoopEngine {
    * unclear send is checked on the page, never re-sent blindly.
    */
   rolloverSend(id: string): Promise<RolloverView> {
-    return this.locked(id, async () => {
-      const { p, run, r, i } = await this.rolloverRun(id, 'handoff_prepared');
-      // Nothing is sent for a stopped loop (#265).
-      if (p.status === 'stopped' || this.stopping(p)) throw new AgentError('INVALID_STATE', 'The loop was stopped, so the handoff was not sent.');
-      const url = i.newUrl!;
-      const tabId = await this.d.chat.open(url, run.tabId);
-      run.tabId = tabId;
-      const ins = await this.d.chat.inspect(tabId, 'chatgpt');
-      if (!sameConversation(ins.url, url)) throw new AgentError('INVALID_STATE', 'The tab does not show the captured conversation, so nothing was sent.');
-      let out: RolloverIntent;
-      // EXACT MODE HOOK: a verbatim master prompt carries no marker; the page's newest user message (after the write-ahead counts) shows it.
-      const verbatim = !!i.handoff?.verbatim;
-      const shown = (x: ChatInspection) => (verbatim ? !!run.baseline && x.userCount > run.baseline.userCount && submittedMatches(x.lastUserText, i.handoff!.text) : x.markers.includes(i.marker));
-      if (shown(ins)) {
-        out = await rolloverCall(() => r.recordSubmit(i.id, 'sent'));
-        run.baseline = { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
-        delete run.poll;
-        await this.save(p);
-        await this.event(p, 'warning', 'The handoff was already in the new conversation, so it was not sent again. Waiting for the confirmation.', { session: 'coordinator' });
-        this.d.schedule?.(this.t.pollIntervalMs);
-        return rolloverView(out);
-      }
-      if (ins.blocker) throw new AgentError('INVALID_STATE', `The new conversation shows a problem, so nothing was sent: ${ins.blocker.message}`);
-      if (ins.generating) throw new AgentError('INVALID_STATE', 'The new conversation is still writing a reply; send the handoff once it has finished.');
-      if (!ins.composer.found) throw new AgentError('INVALID_STATE', 'The message box of the new conversation was not found, so nothing was sent.');
-      const text = await rolloverCall(() => r.handoffText(i.id));
-      // Write-ahead: the counts before typing, so the reply is recognised.
-      run.baseline = { userCount: ins.userCount, assistantCount: ins.assistantCount };
+    return this.locked(id, async () => (await this.fenced(id, () => this.sendRollover(id), () => {
+      throw new AgentError('INVALID_STATE', 'Another worker is checking this rollover. Try again once it finishes.');
+    }))!);
+  }
+
+  private async sendRollover(id: string): Promise<RolloverView> {
+    const { p, run, r, i } = await this.rolloverRun(id, 'handoff_prepared');
+    // Nothing is sent for a stopped loop (#265).
+    if (p.status === 'stopped' || this.stopping(p)) throw new AgentError('INVALID_STATE', 'The loop was stopped, so the handoff was not sent.');
+    const url = i.newUrl!;
+    const tabId = await this.d.chat.open(url, run.tabId);
+    run.tabId = tabId;
+    const ins = await this.d.chat.inspect(tabId, 'chatgpt');
+    if (!sameConversation(ins.url, url)) throw new AgentError('INVALID_STATE', 'The tab does not show the captured conversation, so nothing was sent.');
+    let out: RolloverIntent;
+    // EXACT MODE HOOK: a verbatim master prompt carries no marker; the page's newest user message (after the write-ahead counts) shows it.
+    const verbatim = !!i.handoff?.verbatim;
+    const shown = (x: ChatInspection) => (verbatim ? !!run.baseline && x.userCount > run.baseline.userCount && submittedMatches(x.lastUserText, i.handoff!.text) : x.markers.includes(i.marker));
+    if (shown(ins)) {
+      out = await rolloverCall(() => r.recordSubmit(i.id, 'sent'));
+      run.baseline = { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
       delete run.poll;
       await this.save(p);
-      const typed = await this.d.chat.insert(tabId, 'chatgpt', text).catch((e: unknown) => ({ verified: false, length: 0, expected: text.length, error: toActionError(e).message }));
-      if (!typed.verified) {
-        await rolloverCall(() => r.recordSubmit(i.id, 'not_sent'));
-        throw new AgentError('INVALID_STATE', `The handoff could not be typed completely (${typed.length} of ${typed.expected} characters). Nothing was sent.`);
-      }
-      // Checkpoint (#265), right before Send: a stop requested while the handoff was typed sends nothing.
-      try {
-        await this.checkpoint(p.id);
-      } catch (e) {
-        if (!isStopRequested(e)) throw e;
-        await rolloverCall(() => r.recordSubmit(i.id, 'not_sent'));
-        throw new AgentError('INVALID_STATE', 'The loop was stopped before Send, so the handoff was not sent.');
-      }
-      try {
-        const sent = await this.d.chat.submit(tabId, 'chatgpt', text);
-        const again = sent.sent === 'verified' ? undefined : await this.d.chat.inspect(tabId, 'chatgpt').catch(() => undefined);
-        const seen = sent.sent === 'verified' || (!!again && shown(again));
-        out = await rolloverCall(() => r.recordSubmit(i.id, seen ? 'sent' : 'unclear'));
-      } catch (e) {
-        const err = toActionError(e);
-        const beforeClick = err.code === 'INVALID_STATE' || err.code === 'TARGET_NOT_FOUND' || err.code === 'TARGET_NOT_INTERACTABLE';
-        out = await rolloverCall(() => r.recordSubmit(i.id, beforeClick ? 'not_sent' : 'unclear'));
-        if (beforeClick) throw new AgentError('INVALID_STATE', `${err.message} Nothing was sent.`);
-      }
-      await this.save(p);
-      if (out.state === 'handoff_submitted') await this.event(p, 'info', 'Handoff sent to the new coordinator. Waiting for its confirmation (project ID and nonce).', { session: 'coordinator' });
-      else await this.event(p, 'warning', 'Send was clicked, but the new conversation did not show the handoff. It is checked on the page before anything is sent again.', { session: 'coordinator' });
+      await this.event(p, 'warning', 'The handoff was already in the new conversation, so it was not sent again. Waiting for the confirmation.', { session: 'coordinator' });
       this.d.schedule?.(this.t.pollIntervalMs);
       return rolloverView(out);
-    });
+    }
+    if (ins.blocker) throw new AgentError('INVALID_STATE', `The new conversation shows a problem, so nothing was sent: ${ins.blocker.message}`);
+    if (ins.generating) throw new AgentError('INVALID_STATE', 'The new conversation is still writing a reply; send the handoff once it has finished.');
+    if (!ins.composer.found) throw new AgentError('INVALID_STATE', 'The message box of the new conversation was not found, so nothing was sent.');
+    const text = await rolloverCall(() => r.handoffText(i.id));
+    // Persist both the evidence baseline and the possible send before touching the composer.
+    run.baseline = { userCount: ins.userCount, assistantCount: ins.assistantCount };
+    delete run.poll;
+    await this.save(p);
+    await rolloverCall(() => r.recordSubmit(i.id, 'unclear'));
+    const typed = await this.d.chat.insert(tabId, 'chatgpt', text).catch((e: unknown) => ({ verified: false, length: 0, expected: text.length, error: toActionError(e).message }));
+    if (!typed.verified) {
+      await rolloverCall(() => r.recordSubmit(i.id, 'not_sent'));
+      throw new AgentError('INVALID_STATE', `The handoff could not be typed completely (${typed.length} of ${typed.expected} characters). Nothing was sent.`);
+    }
+    // Checkpoint (#265), right before Send: a stop requested while the handoff was typed sends nothing.
+    try {
+      await this.steps?.assertHeld(p.id);
+      await this.checkpoint(p.id);
+    } catch (e) {
+      if (!isStopRequested(e)) throw e;
+      await rolloverCall(() => r.recordSubmit(i.id, 'not_sent'));
+      throw new AgentError('INVALID_STATE', 'The loop was stopped before Send, so the handoff was not sent.');
+    }
+    // Other owner controls may have cancelled or confirmed this intent while the tab was typing.
+    if ((await r.get(i.id))?.state !== 'submit_uncertain') {
+      throw new AgentError('INVALID_STATE', 'The rollover changed before Send, so the handoff was not sent.');
+    }
+    let shownAfterSend: boolean;
+    try {
+      const sent = await this.d.chat.submit(tabId, 'chatgpt', text);
+      const again = sent.sent === 'verified' ? undefined : await this.d.chat.inspect(tabId, 'chatgpt').catch(() => undefined);
+      shownAfterSend = sent.sent === 'verified' || (!!again && shown(again));
+    } catch (e) {
+      const err = toActionError(e);
+      const beforeClick = err.code === 'INVALID_STATE' || err.code === 'TARGET_NOT_FOUND' || err.code === 'TARGET_NOT_INTERACTABLE';
+      if (beforeClick) {
+        await rolloverCall(() => r.recordSubmit(i.id, 'not_sent'));
+        throw new AgentError('INVALID_STATE', `${err.message} Nothing was sent.`);
+      }
+      shownAfterSend = false;
+    }
+    out = await rolloverCall(() => r.recordSubmit(i.id, shownAfterSend ? 'sent' : 'unclear'));
+    await this.save(p);
+    if (out.state === 'handoff_submitted') await this.event(p, 'info', 'Handoff sent to the new coordinator. Waiting for its confirmation (project ID and nonce).', { session: 'coordinator' });
+    else await this.event(p, 'warning', 'Send was clicked, but the new conversation did not show the handoff. It is checked on the page before anything is sent again.', { session: 'coordinator' });
+    this.d.schedule?.(this.t.pollIntervalMs);
+    return rolloverView(out);
   }
 
   /** Checks the new conversation now (the background also does, about every minute). */
   rolloverCheck(id: string): Promise<RolloverView | null> {
     return this.locked(id, async () => {
-      const p = await this.project(id);
-      await this.stepRollover(p, true);
-      const run = p.orchestration?.rollover;
-      const i = run && (await this.rollover().get(run.intentId));
-      return i ? rolloverView(i) : null;
+      await this.fenced(id, async () => this.stepRollover(await this.project(id), true));
+      return this.rolloverStatus(id);
     });
   }
 
@@ -2732,21 +2743,20 @@ export class ResearchLoopEngine {
       if (i.state === 'submit_uncertain') {
         // EXACT MODE HOOK: a verbatim master prompt is reconciled by the page's newest user message, never re-sent blindly.
         const base = run.baseline;
-        const verbatimSeen = !i.handoff?.verbatim ? undefined : base && ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text) ? 'shown' : base && ins.userCount <= base.userCount ? 'absent' : 'unclear';
+        const verbatimSeen = !i.handoff?.verbatim ? undefined : base && ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text) ? 'shown' : 'unclear';
         i = await rolloverCall(() => (verbatimSeen ? r.reconcileVerbatim(i!.id, verbatimSeen) : r.reconcileSubmit(i!.id, ins.markers)));
         if (i.state === 'submit_uncertain') {
-          if (owner) throw new AgentError('INVALID_STATE', 'The new conversation shows another message, not your master prompt: check it there, or roll back. Nothing is sent again automatically.');
+          this.d.schedule?.(this.t.pollIntervalMs);
           return;
         }
-        if (i.state === 'handoff_submitted') {
-          run.baseline = { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
-          await this.event(p, 'info', 'The handoff is in the new conversation. Waiting for its confirmation.', { session: 'coordinator' });
-        } else await this.event(p, 'warning', 'The handoff is not in the new conversation: nothing was sent. Send it again when you are ready.', { session: 'coordinator' });
+        run.baseline ??= { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
+        await this.event(p, 'info', 'The handoff is in the new conversation. Waiting for its confirmation.', { session: 'coordinator' });
         await this.save(p);
       } else {
         const base = run.baseline ?? { userCount: 0, assistantCount: 0 };
         const text = ins.lastAssistantText;
-        if (ins.assistantCount > base.assistantCount && text.trim() && !ins.generating) {
+        const masterPresent = !i.handoff?.verbatim || (ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text));
+        if (masterPresent && ins.assistantCount > base.assistantCount && text.trim() && !ins.generating) {
           const hash = fnv(text);
           if (run.poll?.hash === hash && this.now() - run.poll.since >= this.t.replyQuietMs) {
             // EXACT MODE HOOK: the new coordinator's finished reply to the verbatim master prompt confirms it (no coordinator_ready object is asked for).

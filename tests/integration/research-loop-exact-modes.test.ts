@@ -285,6 +285,49 @@ describe('exact coordinator rollover', () => {
     return url;
   }
 
+  it('reconciles an interrupted master-prompt send after a restart and closed tab without sending twice', async () => {
+    const h = await exactLoop({ waves: 1, masterPrompt: MASTER });
+    const url = await newCoordinator(h);
+    await h.engine.start(h.id);
+    await h.until(() => researcherSends(h).length === 8);
+    await h.engine.rolloverBegin(h.id);
+    await h.engine.rolloverCapture(h.id, url);
+
+    const manager = h.deps.orchestration!.rollover!;
+    const record = manager.recordSubmit.bind(manager);
+    manager.recordSubmit = async (id, outcome) => {
+      if (outcome === 'sent') throw new Error('Synthetic worker interrupted before recording the send outcome');
+      return record(id, outcome);
+    };
+    await expect(h.engine.rolloverSend(h.id)).rejects.toThrow(/interrupted/);
+    manager.recordSubmit = record;
+    expect(h.world.userTexts(url)).toEqual([MASTER]);
+    const closed = [...h.world.tabs].find(([, address]) => address === url)![0];
+    h.world.tabs.delete(closed);
+    h.restart();
+    const inspect = h.world.inspect.bind(h.world);
+    h.world.inspect = async (id) => {
+      const page = await inspect(id);
+      return page.url === url ? { ...page, userCount: 0, lastUserText: '', assistantCount: 0, lastAssistantText: '' } : page;
+    };
+    await h.engine.recover();
+    expect((await h.engine.rolloverCheck(h.id))?.state).toBe('submit_uncertain');
+    await expect(h.engine.rolloverSend(h.id)).rejects.toThrow(/Not now/);
+    expect((await h.registry.get(h.rp.id))?.coordinator.active.generation).toBe(1);
+
+    h.world.inspect = inspect;
+    for (let i = 0; i < 10 && (await h.engine.rolloverStatus(h.id))?.state !== 'activated'; i++) {
+      h.clock.tick(1_000);
+      await h.engine.rolloverCheck(h.id);
+    }
+    const saved = (await h.registry.get(h.rp.id))!;
+    expect(saved.coordinator.active).toMatchObject({ generation: 2, conversationUrl: url });
+    expect(saved.coordinator.archived.map((g) => g.conversationUrl)).toEqual([h.coord]);
+    expect(saved.researchers).toEqual(h.rp.researchers);
+    expect([...h.world.tabs].find(([, address]) => address === url)?.[0]).not.toBe(closed);
+    expect(h.world.submissions(url).map((call) => call.text)).toEqual([MASTER]);
+  });
+
   it('after the owner approves, pastes the saved master prompt verbatim into the new conversation; the next wave reads its reply', async () => {
     const h = await exactLoop({ waves: 1, masterPrompt: MASTER, dispatchMode: 'sequential' });
     const url = await newCoordinator(h);
