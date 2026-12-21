@@ -3,7 +3,6 @@ import type { PageInspection, TabInfo } from '../shared/types/results';
 import type { PagePart, Plan, TaskEvidence, TaskRecord, TaskReport, TaskScope, TaskSpec } from './types';
 import { formatFastPathAnswer } from './readOnly';
 import { hostOf } from './scope';
-import { redactUrl } from '../security/audit/AuditLog';
 
 /**
  * Page-read tasks (#144): the current tab is read directly and the answer is
@@ -77,15 +76,9 @@ export function partsCovered(evidence: readonly TaskEvidence[]): Set<PagePart> {
 }
 
 /** The open tabs, as the browser reports them (#144): title, address (credentials and tokens removed), and the active one. */
-export function formatTabList(tabs: readonly TabInfo[]): string {
-  if (!tabs.length) return 'No open tabs were reported.';
-  const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
-  return [`Open tabs (${tabs.length}):`, ...tabs.map((t, i) => `${i + 1}. ${clip(t.title || '(untitled)', 120)} — ${clip(redactUrl(t.url), 200)}${t.active ? ' (active)' : ''}`)].join('\n');
-}
-
 /** The answer of a page read that names its parts, formatted from the read (no model). */
 export function formatPageRead(scope: TaskScope, p: PageInspection | undefined, tabs?: TabInfo[]): string {
-  const tabList = wantsTabs(scope) ? formatTabList(tabs ?? []) : '';
+  const tabList = wantsTabs(scope) ? formatFastPathAnswer('tabs', tabs) : '';
   if (!p) return tabList;
   const parts = pageParts(scope);
   const lines: string[] = [];

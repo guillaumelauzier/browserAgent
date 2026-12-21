@@ -59,10 +59,23 @@ describe('tab ownership', () => {
     expect(t.ownedTabs).toEqual([]);
   });
 
-  it('lists only owned tabs (or agent-opened tabs for tab-less tasks)', () => {
-    const tabs = [tab(1), tab(2), tab(7, true)];
-    expect(visibleTabs(task({ tabId: 1, ownedTabs: [1, 7] }), tabs).map((t) => t.id)).toEqual([1, 7]);
-    expect(visibleTabs(task(), tabs).map((t) => t.id)).toEqual([7]);
+  it('intersects requested tab and window IDs with ownership, even when URLs are identical', () => {
+    const url = 'https://research.example.test/conversation/synthetic';
+    const tabs = [
+      { ...tab(103, true), url, windowId: 90, title: 'Other project' },
+      { ...tab(41), url, windowId: 90, title: 'Project A' },
+      { ...tab(72, true), url, windowId: 92, title: 'Project A in another window' },
+    ];
+    const owner = task({ tabId: 41, ownedTabs: [41, 72] });
+    expect(visibleTabs(owner, tabs).map((t) => t.id)).toEqual([41, 72]);
+    expect(visibleTabs(owner, tabs, 103)).toEqual([]);
+    expect(visibleTabs(owner, tabs, 72).map((t) => t.id)).toEqual([72]);
+    expect(visibleTabs({ ...owner, instruction: 'List only tabs 41, 72 and 103 in this window' }, tabs).map((t) => t.id)).toEqual([41]);
+    expect(visibleTabs({ ...owner, instruction: 'List tabs in window 92' }, tabs).map((t) => t.id)).toEqual([72]);
+    expect(visibleTabs({ ...owner, instruction: 'List tab 1' }, tabs)).toEqual([]);
+    expect(visibleTabs({ ...owner, instruction: 'List tabs in this window' }, tabs.slice(2))).toEqual([]);
+    expect(visibleTabs(task(), tabs)).toEqual([]);
+    expect(visibleTabs(task({ ownedTabs: [] }), tabs)).toEqual([]);
   });
 
   it('finds the unfinished task holding a tab', () => {
