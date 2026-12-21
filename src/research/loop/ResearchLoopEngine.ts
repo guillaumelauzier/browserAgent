@@ -20,6 +20,8 @@ import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, obs
 import { detectQuota, quietSince } from '../orchestration/adapters/common';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
 import { ExactLoop, resolved as exactResolved, submittedMatches, type ExactOwnerAction } from './exactLoop';
+import { ExactScheduling } from './exactScheduling';
+import type { ConversationLease } from '../orchestration/leases';
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
 import type { LoopRepository } from './LoopRepository';
 import { StepLeases, acquireOrTakeOver, claimRecordedLease, findOrphanedDispatch, instanceHolder, isEngineHolder, mutateSchedulerState, newDurabilityStats, refreshInPlace, transientStepError, withSchedulerLock, type DurabilityStats } from './durability';
@@ -241,6 +243,7 @@ export class ResearchLoopEngine {
   private readonly t: LoopTiming;
   /** This instance's lease holder (one per worker generation, see ./durability.ts). */
   private readonly holderId: string;
+  private readonly exactScheduling?: ExactScheduling;
   /** Durable per-project step leases (#174 D1); absent without a lease store. */
   private readonly steps?: StepLeases;
   /** Durability counters for diagnostics and benchmarks. */
@@ -251,7 +254,10 @@ export class ResearchLoopEngine {
     this.newId = d.newId ?? (() => crypto.randomUUID());
     this.t = { ...DEFAULT_TIMING, ...d.timing };
     this.holderId = instanceHolder(d.orchestration?.holder ?? 'research-loop');
-    if (d.orchestration) this.steps = new StepLeases(d.orchestration.leases, this.holderId, this.now, this.durability);
+    if (d.orchestration) {
+      this.steps = new StepLeases(d.orchestration.leases, this.holderId, this.now, this.durability);
+      this.exactScheduling = new ExactScheduling(d.orchestration, this.holderId, this.now, this.durability);
+    }
   }
 
   /* ================================ configuration ================================ */
@@ -507,6 +513,7 @@ export class ResearchLoopEngine {
       const open = await this.unresolved(p);
       // Researcher pools: the stopped loop gives its conversations and scheduler slots back.
       if (p.orchestration) await this.finishWave(open, { drop: true }).catch((e: unknown) => log.warn('releasing pool work failed', { project: p.id, error: toActionError(e).message }));
+      if (isExactMode(p.config)) await this.cleanStoppedExactWork(p);
       await this.event(p, 'warning', `Stopped by you.${open.length ? ` ${open.length} assignment(s) were not finished; their history is kept.` : ''}`);
       return p;
     });
@@ -977,7 +984,18 @@ export class ResearchLoopEngine {
   async recover(): Promise<void> {
     const stuck = await this.d.repo.listTurnsByState('submitting');
     if (stuck.length) log.info('loop recovery: messages interrupted while sending', { count: stuck.length });
+    if (this.exactScheduling) {
+      for (const p of await this.d.repo.listProjects()) {
+        if (p.status === 'stopped' && isExactMode(p.config)) await this.cleanStoppedExactWork(p);
+      }
+    }
     await this.tick();
+  }
+
+  private async cleanStoppedExactWork(p: LoopProject): Promise<void> {
+    await this.exactScheduling?.finish(p).catch((e: unknown) =>
+      log.warn('releasing exact pool work failed', { project: p.id, error: toActionError(e).message }),
+    );
   }
 
   advance(id: string): Promise<LoopProject> {
@@ -1842,7 +1860,7 @@ export class ResearchLoopEngine {
    * A crash during `submitting` is resolved by looking for the message's
    * marker in the conversation, never by sending it again.
    */
-  private async stepTurn(p: LoopProject, turn: ChatTurn): Promise<void> {
+  private async stepTurn(p: LoopProject, turn: ChatTurn, beforeTyping?: () => Promise<boolean>): Promise<void> {
     const platform = SESSION_PLATFORM[turn.session];
     // Stopped with the loop (#265): no page operation of this step is awaited past the owner's stop.
     const chat = this.chatOf(p.id);
@@ -2000,97 +2018,15 @@ export class ResearchLoopEngine {
         }
         return;
       }
-      // Checkpoint (#265): nothing is typed once the owner's stop was requested.
-      await this.checkpoint(p.id);
-      // Write-ahead: recorded before anything is typed.
-      turn.baseline = { userCount: ins.userCount, assistantCount: ins.assistantCount };
-      turn.state = 'submitting';
-      turn.attempts += 1;
-      delete turn.error;
-      await save();
-      // The owner stopped the loop before Send (#265): the text may be in the box, but nothing went out.
-      const cancelled = async () => {
-        recordAttempt(turn, 'cancelled', this.now(), 'stopped by the owner before Send');
-        turn.state = 'pending';
-        turn.error = 'Stopped by you before Send was pressed. Nothing was sent.';
-        await save();
-        await this.audit(p, turn, 'failure');
-      };
-      let typed;
+      const scheduler = p.orchestration && isExactMode(p.config) ? this.exactScheduling : undefined;
+      const lease = await scheduler?.beforeTyping(p, turn);
+      if (scheduler && !lease) return;
       try {
-        typed = await chat.insert(tabId, platform, turn.text);
-      } catch (e) {
-        if (isStopRequested(e)) return cancelled();
-        typed = { verified: false, length: 0, expected: turn.text.length, error: toActionError(e).message };
+        if (beforeTyping && !(await beforeTyping())) return;
+        await this.sendPendingTurn(p, turn, { chat, ins, tabId, save, ...(lease && { lease }) });
+      } finally {
+        if (lease && turn.session === 'coordinator') await scheduler?.release(lease);
       }
-      if (!typed.verified) {
-        // Nothing was sent: Send is clicked only after the whole text is confirmed in the box.
-        recordAttempt(turn, 'not_sent', this.now(), 'typing not verified');
-        turn.state = turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending';
-        turn.error = `The prompt could not be typed completely (${typed.length} of ${typed.expected} characters${'error' in typed ? `: ${typed.error}` : ''}). Nothing was sent.`;
-        await save();
-        await this.audit(p, turn, 'failure');
-        return;
-      }
-      // The step lease (#174 D1) is checked again right before Send: a worker that lost it sends nothing.
-      const lost = await this.steps?.lost(p.id);
-      if (lost) {
-        recordAttempt(turn, 'not_sent', this.now(), lost);
-        turn.state = 'pending';
-        turn.error = `${lost} Nothing was sent.`;
-        await save();
-        return;
-      }
-      // Checkpoint (#265), the last one before Send: a stop requested while the text was typed sends nothing.
-      try {
-        await this.checkpoint(p.id);
-      } catch (e) {
-        if (isStopRequested(e)) return cancelled();
-        throw e;
-      }
-      try {
-        const sent = await chat.submit(tabId, platform, turn.text);
-        if (sent.sent === 'verified') {
-          turn.state = 'submitted';
-          recordAttempt(turn, 'sent', this.now());
-          acknowledge(turn, 'send_verified', this.now());
-        } else {
-          // A read only, so it is not stopped: it can still show that the message went out.
-          const again = await this.d.chat.inspect(tabId, platform).catch(() => undefined);
-          const seen = again && (turn.marker ? again.markers.includes(turn.marker) : again.userCount > turn.baseline.userCount);
-          turn.state = seen ? 'submitted' : 'uncertain';
-          recordAttempt(turn, seen ? 'sent' : 'unclear', this.now());
-          if (seen) acknowledge(turn, 'page_confirmed', this.now());
-          if (!seen) turn.error = 'Send was clicked, but the conversation did not show the message. It may or may not have been sent: check the conversation before sending again.';
-        }
-      } catch (e) {
-        // Stopped while Send was being pressed (#265): it may or may not have gone out, so it is reconciled, never resent.
-        if (stoppedInFlight(e)) {
-          turn.state = 'uncertain';
-          recordAttempt(turn, 'unclear', this.now(), 'stopped by the owner while Send was being pressed');
-          turn.error = 'You stopped the loop while Send was being pressed. It may or may not have been sent: check the conversation before sending again.';
-          await save();
-          await this.audit(p, turn, 'failure');
-          await this.event(p, 'warning', `${SESSION_LABEL[turn.session]}: ${turn.error}`, { session: turn.session });
-          return;
-        }
-        if (isStopRequested(e)) return cancelled();
-        const err = toActionError(e);
-        // Refusals before the click (box changed, button disabled or missing) sent nothing.
-        const beforeClick = err.code === 'INVALID_STATE' || err.code === 'TARGET_NOT_FOUND' || err.code === 'TARGET_NOT_INTERACTABLE';
-        turn.state = beforeClick ? (turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending') : 'uncertain';
-        recordAttempt(turn, beforeClick ? 'not_sent' : 'unclear', this.now(), err.message);
-        turn.error = beforeClick ? `${err.message} Nothing was sent.` : `Sending was interrupted (${err.message}). It may or may not have been sent: check the conversation before sending again.`;
-      }
-      if (turn.state === 'submitted') {
-        turn.submittedAt = this.now();
-        turn.deadline = this.now() + this.timeoutFor(p, turn);
-        delete turn.poll;
-      }
-      await save();
-      await this.audit(p, turn, turn.state === 'submitted' ? 'success' : 'failure');
-      if (turn.state === 'submitted') await this.event(p, 'info', `Message submitted to ${SESSION_LABEL[turn.session]}${turn.kind === 'next' ? ` ("${NEXT_MESSAGE}")` : ''}.`, { session: turn.session, ...(turn.roundId && { roundId: turn.roundId }) });
-      else if (turn.state === 'uncertain') await this.event(p, 'warning', `${SESSION_LABEL[turn.session]}: ${turn.error}`, { session: turn.session });
       return;
     }
 
@@ -2182,6 +2118,107 @@ export class ResearchLoopEngine {
    *  - an optional pool researcher is only a warning (#120): its assignment is
    *    set aside so the wave barrier does not wait for it.
    */
+  private async sendPendingTurn(
+    p: LoopProject,
+    turn: ChatTurn,
+    page: { chat: ChatDriver; ins: ChatInspection; tabId: number; save: () => Promise<void>; lease?: ConversationLease },
+  ): Promise<void> {
+    const { chat, ins, tabId, save, lease } = page;
+    const platform = SESSION_PLATFORM[turn.session];
+    // Checkpoint (#265): nothing is typed once the owner's stop was requested.
+    await this.checkpoint(p.id);
+    // Write-ahead: recorded before anything is typed.
+    turn.baseline = { userCount: ins.userCount, assistantCount: ins.assistantCount };
+    turn.state = 'submitting';
+    turn.attempts += 1;
+    delete turn.error;
+    await save();
+    // The owner stopped the loop before Send (#265): the text may be in the box, but nothing went out.
+    const cancelled = async () => {
+      recordAttempt(turn, 'cancelled', this.now(), 'stopped by the owner before Send');
+      turn.state = 'pending';
+      turn.error = 'Stopped by you before Send was pressed. Nothing was sent.';
+      await save();
+      await this.audit(p, turn, 'failure');
+    };
+    let typed;
+    try {
+      typed = await chat.insert(tabId, platform, turn.text);
+    } catch (e) {
+      if (isStopRequested(e)) return cancelled();
+      typed = { verified: false, length: 0, expected: turn.text.length, error: toActionError(e).message };
+    }
+    if (!typed.verified) {
+      // Nothing was sent: Send is clicked only after the whole text is confirmed in the box.
+      recordAttempt(turn, 'not_sent', this.now(), 'typing not verified');
+      turn.state = turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending';
+      turn.error = `The prompt could not be typed completely (${typed.length} of ${typed.expected} characters${'error' in typed ? `: ${typed.error}` : ''}). Nothing was sent.`;
+      await save();
+      await this.audit(p, turn, 'failure');
+      return;
+    }
+    // The step lease (#174 D1) is checked again right before Send: a worker that lost it sends nothing.
+    const lost = (await this.steps?.lost(p.id)) ?? (lease && !(await this.exactScheduling!.valid(lease))
+      ? 'The conversation lease expired or changed while the message was being prepared.' : undefined);
+    if (lost) {
+      recordAttempt(turn, 'not_sent', this.now(), lost);
+      turn.state = 'pending';
+      turn.error = `${lost} Nothing was sent.`;
+      await save();
+      return;
+    }
+    // Checkpoint (#265), the last one before Send: a stop requested while the text was typed sends nothing.
+    try {
+      await this.checkpoint(p.id);
+    } catch (e) {
+      if (isStopRequested(e)) return cancelled();
+      throw e;
+    }
+    try {
+      const sent = await chat.submit(tabId, platform, turn.text);
+      if (sent.sent === 'verified') {
+        turn.state = 'submitted';
+        recordAttempt(turn, 'sent', this.now());
+        acknowledge(turn, 'send_verified', this.now());
+      } else {
+        // A read only, so it is not stopped: it can still show that the message went out.
+        const again = await this.d.chat.inspect(tabId, platform).catch(() => undefined);
+        const seen = again && (turn.marker ? again.markers.includes(turn.marker) : again.userCount > turn.baseline.userCount);
+        turn.state = seen ? 'submitted' : 'uncertain';
+        recordAttempt(turn, seen ? 'sent' : 'unclear', this.now());
+        if (seen) acknowledge(turn, 'page_confirmed', this.now());
+        if (!seen) turn.error = 'Send was clicked, but the conversation did not show the message. It may or may not have been sent: check the conversation before sending again.';
+      }
+    } catch (e) {
+      // Stopped while Send was being pressed (#265): it may or may not have gone out, so it is reconciled, never resent.
+      if (stoppedInFlight(e)) {
+        turn.state = 'uncertain';
+        recordAttempt(turn, 'unclear', this.now(), 'stopped by the owner while Send was being pressed');
+        turn.error = 'You stopped the loop while Send was being pressed. It may or may not have been sent: check the conversation before sending again.';
+        await save();
+        await this.audit(p, turn, 'failure');
+        await this.event(p, 'warning', `${SESSION_LABEL[turn.session]}: ${turn.error}`, { session: turn.session });
+        return;
+      }
+      if (isStopRequested(e)) return cancelled();
+      const err = toActionError(e);
+      // Refusals before the click (box changed, button disabled or missing) sent nothing.
+      const beforeClick = err.code === 'INVALID_STATE' || err.code === 'TARGET_NOT_FOUND' || err.code === 'TARGET_NOT_INTERACTABLE';
+      turn.state = beforeClick ? (turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending') : 'uncertain';
+      recordAttempt(turn, beforeClick ? 'not_sent' : 'unclear', this.now(), err.message);
+      turn.error = beforeClick ? `${err.message} Nothing was sent.` : `Sending was interrupted (${err.message}). It may or may not have been sent: check the conversation before sending again.`;
+    }
+    if (turn.state === 'submitted') {
+      turn.submittedAt = this.now();
+      turn.deadline = this.now() + this.timeoutFor(p, turn);
+      delete turn.poll;
+    }
+    await save();
+    await this.audit(p, turn, turn.state === 'submitted' ? 'success' : 'failure');
+    if (turn.state === 'submitted') await this.event(p, 'info', `Message submitted to ${SESSION_LABEL[turn.session]}${turn.kind === 'next' ? ` ("${NEXT_MESSAGE}")` : ''}.`, { session: turn.session, ...(turn.roundId && { roundId: turn.roundId }) });
+    else if (turn.state === 'uncertain') await this.event(p, 'warning', `${SESSION_LABEL[turn.session]}: ${turn.error}`, { session: turn.session });
+  }
+
   private async needsAttention(p: LoopProject, turn: ChatTurn, a: SessionAttention): Promise<void> {
     const optional = await this.optionalResearcher(p, turn);
     if (optional && turn.state !== 'submitting') {
@@ -2413,7 +2450,8 @@ export class ResearchLoopEngine {
       verifyIntervalMs: this.t.verifyIntervalMs,
       verifyMaxIntervalMs: this.t.verifyMaxIntervalMs,
       newTurn: (p, session, kind, text, o) => this.newTurn(p, session, kind, text, o),
-      stepTurn: (p, turn) => this.stepTurn(p, turn),
+      stepTurn: (p, turn, beforeTyping) => this.stepTurn(p, turn, beforeTyping),
+      finishDispatch: async (p, turns) => this.exactScheduling?.finish(p, turns),
       syncAssignment: (turn, a) => this.syncAssignment(turn, a),
       coordinatorProblem: (p, turn) => this.coordinatorProblem(p, turn),
       afterRound: (p) => this.afterRound(p),

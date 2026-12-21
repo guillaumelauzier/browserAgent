@@ -37,8 +37,8 @@
  * own assignment. Saved prefetch settings use sequential dispatch. Previously
  * recorded prefetch turns or replies remain recoverable after the gates pass.
  *
- * Duplicate-submission safety (exact assignments do not use the v2 scheduler
- * leases or fencing): before a prompt is handed to the typing step, a
+ * Duplicate-submission safety: once shared capacity and the conversation
+ * lease are available, before the prompt is handed to the typing step, a
  * write-ahead record (`LoopExactAssignment.send`) is persisted on its
  * assignment. A record that says the prompt may already have been sent stops
  * it from being typed again: the page is read, and unless it shows the prompt
@@ -92,7 +92,8 @@ export interface ExactHost {
   verifyIntervalMs: number;
   verifyMaxIntervalMs: number;
   newTurn(p: LoopProject, session: LoopSessionKey, kind: TurnKind, text: string, o: { roundId?: string; assignmentId?: string; noMarker?: boolean; researcherId?: string }): Promise<ChatTurn>;
-  stepTurn(p: LoopProject, turn: ChatTurn): Promise<void>;
+  stepTurn(p: LoopProject, turn: ChatTurn, beforeTyping?: () => Promise<boolean>): Promise<void>;
+  finishDispatch?(p: LoopProject, turns: readonly ChatTurn[]): Promise<void>;
   syncAssignment(turn: ChatTurn, a: LoopAssignment): Promise<void>;
   coordinatorProblem(p: LoopProject, turn: ChatTurn): Promise<void>;
   afterRound(p: LoopProject): Promise<void>;
@@ -485,15 +486,12 @@ export class ExactLoop {
             if (mode !== 'rolling') cursor = false;
             continue;
           }
-          const go = await this.writeAhead(p, a, turn);
-          if (go === 'hold') {
-            if (mode !== 'rolling') cursor = false;
-            continue;
-          }
-          if (go === 'go') {
-            await this.h.stepTurn(p, turn);
-            await this.recordOutcome(p, a, turn);
-          }
+          let wroteIntent = false;
+          await this.h.stepTurn(p, turn, async () => {
+            wroteIntent = (await this.writeAhead(p, a, turn)) === 'go';
+            return wroteIntent;
+          });
+          if (wroteIntent) await this.recordOutcome(p, a, turn);
         } else {
           // `submitting`: interrupted mid-send. The engine reconciles it from the page and never types it again.
           await this.h.stepTurn(p, turn);
@@ -525,6 +523,7 @@ export class ExactLoop {
       }
     }
     detail = (await this.h.repo.detail(p.id))!;
+    await this.h.finishDispatch?.(p, detail.turns.filter((t) => t.roundId === round.id && t.kind === 'research' && t.state !== 'submitted' && t.state !== 'submitting'));
     const now = detail.assignments.filter((a) => a.roundId === round.id && a.exact);
     const live = now.filter((a) => !a.exact!.skipped && !(a.exact!.hold?.kind === 'mapping'));
     if (round.exact && !round.exact.allSubmittedAt && live.length && now.every((a) => !!a.exact!.skipped || !!a.exact!.submitVerified)) {
