@@ -1,6 +1,7 @@
 import type { KeyValueArea } from '../storage/settings/SettingsStore';
 import { AgentError } from '../shared/types/results';
 import { readStoredCredential, type BoundCredential } from '../security/credentials';
+import { rememberConfiguredUrl } from '../shared/privacy/redaction';
 import { PLATFORMS, checkApiBaseUrl, checkConversationUrl } from './platforms';
 import { checkContextBudget, checkTokenBudget, DEFAULT_RESEARCH_TIMEOUT_MS, normalizeRequestTimeout } from './limits';
 import {
@@ -100,6 +101,7 @@ export class SessionRegistry {
       const t = this.now();
       const draft = build({ id: this.newId(), createdAt: t, updatedAt: t, enabled: true } as ResearchSession, input, t);
       validateAgainst(draft, sessions);
+      if (draft.platform === 'custom') rememberConfiguredUrl(draft.conversationUrl);
       const keys = await this.loadKeys();
       applyKey(keys, undefined, draft, input.apiKey);
       await this.area.set({ [SESSIONS_KEY]: [...sessions, draft], [KEYS_KEY]: keys });
@@ -116,6 +118,7 @@ export class SessionRegistry {
       const next = build(sessions[i]!, patch, t);
       next.updatedAt = t;
       validateAgainst(next, sessions);
+      if (next.platform === 'custom') rememberConfiguredUrl(next.conversationUrl);
       const keys = await this.loadKeys();
       applyKey(keys, sessions[i]!, next, patch.apiKey);
       const all = sessions.slice();
@@ -155,7 +158,10 @@ export class SessionRegistry {
 
   private async load(): Promise<ResearchSession[]> {
     const raw = (await this.area.get(SESSIONS_KEY))[SESSIONS_KEY];
-    return Array.isArray(raw) ? (structuredClone(raw) as ResearchSession[]) : [];
+    const sessions = Array.isArray(raw) ? (structuredClone(raw) as ResearchSession[]) : [];
+    // #44 C1: a custom platform's address has no pattern; it is masked by value from the first read on.
+    for (const s of sessions) if (s.platform === 'custom') rememberConfiguredUrl(s.conversationUrl);
+    return sessions;
   }
 
   private async loadKeys(): Promise<Record<string, unknown>> {

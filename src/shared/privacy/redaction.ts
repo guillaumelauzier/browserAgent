@@ -5,7 +5,9 @@
  * Private: conversation URLs on ChatGPT, Perplexity, Gemini, Grok, DeepSeek and Claude, Google Drive
  * and Docs/Sheets URLs, Sheets and Drive REST API URLs that name a document,
  * LinkedIn profile links, Drive-like ids next to a folder/file/spreadsheet key,
- * and prompt or configuration values under private-looking keys. Contact data
+ * and prompt or configuration values under private-looking keys. Conversation
+ * URLs configured on a `custom` platform are masked by value
+ * ({@link rememberConfiguredUrl}). Contact data
  * (emails, phone numbers) is masked by {@link redactContactData} where asked. A redacted
  * value names only the kind of data (`[private:chatgpt-conversation]`), never
  * a hash or a part of the identifier.
@@ -34,13 +36,48 @@ export type PrivateKind =
   | 'drive-id'
   | 'linkedin-profile'
   | 'sheets-api'
-  | 'drive-api';
+  | 'drive-api'
+  | 'configured-url';
 
 const HOST_RE = String.raw`(?:chatgpt\.com|chat\.openai\.com|perplexity\.ai|gemini\.google\.com|grok\.com|x\.com|deepseek\.com|claude\.ai|drive\.google\.com|docs\.google\.com|linkedin\.com|sheets\.googleapis\.com|googleapis\.com)`;
 /** A private-host URL, with or without scheme/subdomain; the path is optional (a bare origin is not private). */
 const PRIVATE_URL_RE = new RegExp(String.raw`(?:https?:\/\/)?(?:[a-z0-9-]+\.)*${HOST_RE}(?::\d+)?(\/[^\s"'<>\`)\]]*)?`, 'gi');
 /** A Drive-like id after a folder/file/spreadsheet key: `folderId=1AbC…`, `"registerSpreadsheetId": "…"`. */
 const DRIVE_ID_RE = /\b((?:drive[_-]?)?(?:folder|file|spreadsheet|sheet|document|doc|register[_-]?spreadsheet|library[_-]?folder)[_-]?ids?)("?\s*[:=]\s*["']?)([A-Za-z0-9_-]{10,200})/gi;
+
+/**
+ * Conversation addresses the owner configured on a `custom` platform (#44 C1).
+ * Any https host is allowed there, so no pattern can recognise them; they are
+ * masked by value instead. Held in this process's memory only, filled by
+ * SessionRegistry whenever it reads or saves sessions. Addresses are only
+ * added: a replaced or deleted one is still private.
+ */
+const configuredUrls = new Set<string>();
+let configuredRe: RegExp | undefined;
+
+/** Masks `url` in every redacted text from now on. A bare origin or an unparsable value is ignored. */
+export function rememberConfiguredUrl(url: string | undefined): void {
+  let u: URL;
+  try {
+    u = new URL(url ?? '');
+  } catch {
+    return;
+  }
+  const path = u.pathname.replace(/\/+$/, '');
+  // Without a path, the query or fragment is what names the conversation.
+  const rest = path || (u.search || u.hash ? `/${u.search}${u.hash}` : '');
+  if (!u.host || !rest || configuredUrls.has(u.host + rest)) return;
+  configuredUrls.add(u.host + rest);
+  const alternatives = [...configuredUrls].sort((a, b) => b.length - a.length).map((s) => s.replace(/[.*+?^${}()|[\]\\/]/g, '\\$&'));
+  // A whole address: not a longer host before it, nor a longer path segment after it.
+  configuredRe = new RegExp(String.raw`(?:https?:\/\/)?(?<![A-Za-z0-9.-])(?:${alternatives.join('|')})(?![A-Za-z0-9_~%-])(?:[/?#&][^\s"'<>\`)\]]*)?`, 'gi');
+}
+
+/** Forgets every configured address (tests). */
+export function forgetConfiguredUrls(): void {
+  configuredUrls.clear();
+  configuredRe = undefined;
+}
 
 function hostOf(match: string): string {
   const noScheme = match.replace(/^https?:\/\//i, '');
@@ -90,7 +127,8 @@ export function classifyPrivateUrl(url: string): PrivateKind | undefined {
 /** Replaces private URLs and Drive-like ids in free text with `[private:<kind>]`. Other text is kept. */
 export function redactPrivate(text: string): string {
   if (!text) return text;
-  const out = text.replace(PRIVATE_URL_RE, (match: string) => {
+  const known = configuredRe ? text.replace(configuredRe, (m) => `[private:configured-url]${/[.,;:!?]+$/.exec(m)?.[0] ?? ''}`) : text;
+  const out = known.replace(PRIVATE_URL_RE, (match: string) => {
     // Sentence punctuation after a link is not part of it.
     const tail = /[.,;:!?]+$/.exec(match)?.[0] ?? '';
     const url = match.slice(0, match.length - tail.length);
@@ -197,6 +235,7 @@ export function findPrivateLeaks(text: string, canaries: readonly string[] = [])
     const kind = classifyPrivateUrl(m[0].replace(/[.,;:!?]+$/, ''));
     if (kind) out.push({ kind, index: m.index ?? 0, preview: `[private:${kind}]` });
   }
+  if (configuredRe) for (const m of text.matchAll(configuredRe)) out.push({ kind: 'configured-url', index: m.index ?? 0, preview: '[private:configured-url]' });
   for (const m of text.matchAll(DRIVE_ID_RE)) out.push({ kind: 'drive-id', index: m.index ?? 0, preview: `${m[1]}=[private:drive-id]` });
   for (const c of canaries) {
     if (!c) continue;

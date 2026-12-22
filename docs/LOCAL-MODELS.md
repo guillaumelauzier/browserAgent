@@ -58,7 +58,9 @@ reads the server's own endpoints and never sends a prompt.
 ### llama.cpp server (`llama-server`)
 
 - **Base URL.** `http://localhost:8080/v1` (any loopback host on port 8080 is
-  recognised as llama.cpp). Start it with `--jinja` so tool calls work.
+  recognised as llama.cpp). Tool calls need `--jinja`, which current builds enable
+  by default. With `--no-jinja` the server still reports tool support but refuses
+  every tool call; the task then pauses and says to restart it with `--jinja` (#134).
 - **Prompt cache.** The extension sends `cache_prompt: true` with every chat
   request to a llama.cpp server, so the server reuses the slot's KV cache for
   the prompt prefix it has already read (the stable system prompt, tools and

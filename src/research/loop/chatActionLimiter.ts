@@ -3,7 +3,7 @@
  *
  * Wraps the loop's ChatDriver so that, across every project, at most
  * `maxConcurrentBrowserActions` page actions that change a conversation
- * (typing the prompt, clicking Send) run at once, and at most
+ * (typing the prompt, clicking Send, answering a provider confirmation) run at once, and at most
  * `maxConcurrentInspections` read-only inspections. Inspections have their own,
  * higher limit so that watching replies never waits behind typing.
  *
@@ -21,7 +21,7 @@
  * "ready → typed" and "typed → submitted". Memory only; nothing is stored, and
  * no text is kept (only lengths and times).
  */
-import type { ChatInsertResult, ChatInspection, ChatPlatformId, ChatSubmitResult } from '../../shared/types/messages';
+import type { ChatConfirmResult, ChatInsertResult, ChatInspection, ChatPlatformId, ChatSubmitResult } from '../../shared/types/messages';
 import type { ChatDriver, NewChatOpener } from './ChatDriver';
 import { Semaphore, type SemaphoreStats } from './semaphore';
 
@@ -67,6 +67,8 @@ export class LimitedChatDriver implements ChatDriver, NewChatOpener {
   private readonly now: () => number;
   private readonly timings = new Map<number, TabActionTiming[]>();
   private readonly waits: number[] = [];
+  /** Present only when the wrapped driver can answer (#33), so callers can still tell a driver that cannot. */
+  readonly confirm?: (tabId: number, platform: ChatPlatformId, expectedText: string) => Promise<ChatConfirmResult>;
 
   constructor(
     private readonly inner: ChatDriver & Partial<NewChatOpener>,
@@ -75,6 +77,8 @@ export class LimitedChatDriver implements ChatDriver, NewChatOpener {
     this.actionGate = new Semaphore(limits.actions);
     this.inspectGate = new Semaphore(limits.inspections);
     this.now = limits.now ?? Date.now;
+    // It presses a button on the page, so it takes an action permit like Send. The page checks the request again when it is pressed.
+    if (inner.confirm) this.confirm = (tabId, platform, expectedText) => this.actionGate.run(() => inner.confirm!(tabId, platform, expectedText));
   }
 
   open(url: string, knownTabId?: number): Promise<number> {
@@ -92,6 +96,11 @@ export class LimitedChatDriver implements ChatDriver, NewChatOpener {
 
   inspect(tabId: number, platform: ChatPlatformId, opts?: { settleMs?: number }): Promise<ChatInspection> {
     return this.inspectGate.run(() => this.inner.inspect(tabId, platform, opts));
+  }
+
+  /** Read-only, so it shares the inspections' limit (#157). */
+  peek(tabId: number, url: string, platform: ChatPlatformId): Promise<ChatInspection | undefined> {
+    return this.inspectGate.run(async () => this.inner.peek?.(tabId, url, platform));
   }
 
   async insert(tabId: number, platform: ChatPlatformId, text: string): Promise<ChatInsertResult> {

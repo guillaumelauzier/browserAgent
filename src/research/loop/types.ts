@@ -228,6 +228,12 @@ export interface LoopProject {
    */
   attentionHold?: { at: number; reason: string; sessions: AttentionSession[] };
   /**
+   * When each session's last human-verification check was found completed
+   * (#157), by session or researcher ID. A session that shows a check again
+   * soon after waits for the owner's Resume.
+   */
+  challengeClears?: Record<string, number>;
+  /**
    * Sessions the owner paused from the tab control centre, by planner session
    * ID (`coordinator`, `perplexity`, `gemini`, or a pool researcher's stable ID).
    * Nothing new is typed into a paused session; replies already on their way
@@ -741,6 +747,12 @@ export interface LoopExactAssignment {
   attribution?: 'researcher_folder' | 'root_time_window' | 'owner_pick';
   /** Content fingerprint from the independent Drive read, rechecked before the coordinator advances. */
   deliveryFingerprint?: string;
+  /**
+   * The verified document did not pass the check before "Next" (edited,
+   * trashed, moved…). "Next" waits; the owner restores it, accepts the current
+   * version (`changed`) or chooses a replacement, each checked in Drive again.
+   */
+  documentProblem?: { fileId: string; reason: string; at: number; changed?: true };
   /**
    * Never set in exact mode: the researcher gets no file name or folder, so
    * both are unknown. Kept explicit for provider-confirmation policies

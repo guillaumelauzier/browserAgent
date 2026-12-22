@@ -14,6 +14,11 @@
  * back of the queue, so slots rotate round-robin between waves and no running
  * wave is interrupted.
  *
+ * A running loop that can only wait for the owner (every unfinished assignment
+ * needs them, e.g. a misplaced document) does not keep a slot from a loop that
+ * can work: it yields and queues behind those. It still steps whenever a slot
+ * is free, and queues normally once the owner has acted.
+ *
  * A loop that is no longer running (paused, held for the owner, stopped,
  * completed, failed or deleted) releases its slot at the next engine tick and
  * leaves the queue; when it resumes it queues again. Emergency stop clears the
@@ -60,6 +65,8 @@ export interface AdmissionCandidate {
   status: LoopStatus;
   currentRoundId?: string;
   createdAt: number;
+  /** Every unfinished assignment of the current wave waits for the owner (see ResearchLoopEngine.waitsForOwner). */
+  waitsForOwner?: boolean;
 }
 
 export interface AdmissionView {
@@ -88,7 +95,8 @@ function admitFromQueue(s: AdmissionState, max: number, now: number, rounds: Rea
 /**
  * One admission pass over every loop (pure; returns a new state). Drops loops
  * that stopped running, queues newly running ones fairly, rotates loops that
- * reached a wave boundary while others wait, then fills free slots.
+ * reached a wave boundary while others wait, moves loops that only wait for
+ * the owner behind the ones that can work, then fills free slots.
  */
 export function planAdmission(prev: AdmissionState, projects: readonly AdmissionCandidate[], maxActive: number, now: number): { state: AdmissionState; admitted: { projectId: string; waitedMs: number }[]; yielded: string[] } {
   const s = structuredClone(prev);
@@ -117,6 +125,19 @@ export function planAdmission(prev: AdmissionState, projects: readonly Admission
       s.queue.push({ projectId: e.projectId, since: now, round: cur });
       yielded.push(e.projectId);
     } else e.round = cur;
+  }
+
+  const idle = (e: Entry) => running.get(e.projectId)?.waitsForOwner === true;
+  if ([...s.active, ...s.queue].some(idle)) {
+    // Only as many yield as there are loops able to work that would otherwise not get a slot.
+    let need = s.queue.filter((e) => !idle(e)).length - Math.max(0, max - s.active.length);
+    for (const e of s.active.filter(idle)) {
+      if (need-- <= 0) break;
+      s.active = s.active.filter((x) => x !== e);
+      s.queue.push({ ...e, since: now });
+      yielded.push(e.projectId);
+    }
+    s.queue = [...s.queue.filter((e) => !idle(e)), ...s.queue.filter(idle)];
   }
   const admitted = admitFromQueue(s, max, now, rounds);
   return { state: s, admitted, yielded };
@@ -184,10 +205,19 @@ export class ProjectAdmission {
     for (const a of admitted) this.d.onAdmit?.(a.projectId, a.waitedMs);
   }
 
-  /** Once per engine tick, with every loop. */
-  sync(projects: readonly AdmissionCandidate[], now: number): Promise<void> {
+  /**
+   * Once per engine tick, with every loop. `waitsForOwner` is asked only when
+   * more loops run than there are slots (it reads the loop's assignments).
+   */
+  sync<P extends AdmissionCandidate>(projects: readonly P[], now: number, waitsForOwner?: (p: P) => Promise<boolean>): Promise<void> {
     return this.serial(async () => {
-      const r = planAdmission(await this.load(), projects, this.d.maxActive(), now);
+      const max = this.d.maxActive();
+      const running = projects.filter((p) => p.status === 'running');
+      const waiting = new Set<string>();
+      if (waitsForOwner && running.length > capOf(max)) {
+        await Promise.all(running.map(async (p) => (await waitsForOwner(p).catch(() => false)) && waiting.add(p.id)));
+      }
+      const r = planAdmission(await this.load(), waiting.size ? projects.map((p) => ({ ...p, waitsForOwner: waiting.has(p.id) })) : projects, max, now);
       await this.commit(r.state, r.admitted);
     });
   }

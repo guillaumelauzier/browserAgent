@@ -11,6 +11,7 @@
  *    assignment, wave and file ID, an integrated status and a timestamp not
  *    older than the delivered revision;
  *  - has no row for this wave that no verified receipt backs;
+ *  - has no row whose `project_id` differs from this project's only by letter case;
  *  - preserves history: every row of the previous verified snapshot is still
  *    there with the same evidence/assignment/wave/file IDs (status and
  *    updated_at may progress; rows may only be appended);
@@ -220,6 +221,14 @@ export function evaluateRegisterGate(input: RegisterGateInput): GateResult {
     return { open: false, problems, snapshot: [] };
   }
   for (const e of parsed.rowErrors) close({ kind: 'schema', message: e });
+  // Project IDs are lower-case stable IDs, so a cell that differs from this
+  // project's only by letter case is a mistyped row of this project. Ignoring it
+  // as another project's could hide a duplicate or a conflict: it holds the gate.
+  for (const r of parsed.rows) {
+    if (r.projectId && r.projectId !== input.projectId && key(r.projectId) === key(input.projectId)) {
+      close({ kind: 'schema', message: `Register row ${r.row} has a project_id that differs from this project's only by letter case; correct the cell.`, row: r.row });
+    }
+  }
   // Rows naming another project belong to that project's gate.
   const rows = parsed.rows.filter((r) => !r.projectId || r.projectId === input.projectId);
 
@@ -356,6 +365,8 @@ export async function runRegisterGate(input: RunRegisterGateInput): Promise<Gate
   let library: RegisterGateInput['library'];
   if (drivePort) {
     for (const r of input.receipts) {
+      // Another project's receipt is refused by the evaluation; its file is not this project's to read.
+      if (r.projectId !== input.projectId) continue;
       const c = await recheckReceipt(r, drivePort, { libraryFolderIds: drive.libraryFolderIds });
       if (c.status !== 'valid') recheckProblems[r.fileId] = `The verified file for ${r.assignmentId} ${c.status === 'inaccessible' ? 'can no longer be read' : `was ${c.status}`}: ${c.message}`;
     }

@@ -12,9 +12,21 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 - Settings → About this build shows the manifest version, build commit (short SHA, `-dirty` for uncommitted changes, full SHA copyable) and a reproducible build date (`SOURCE_DATE_EPOCH` or commit time); `check:manifest` checks the manifest version against package.json; owner guide [docs/UPDATING.md](docs/UPDATING.md) and `scripts/update-local.sh` for updating a local install without losing data (part of #46, #76).
 - Local OCR calibration (#136): a fixed synthetic screenshot corpus (28 screens: zoom and display density, light/dark/low-contrast, text sizes, confusable labels, accented and non-Latin scripts, canvas text) with DOM-derived ground truth; word precision/recall and target outcomes for OCR alone, DOM only and the full resolver; `npm run eval:ocr`; [docs/OCR-CALIBRATION.md](docs/OCR-CALIBRATION.md) and ADR-015 (language data, accepted: English only).
 - Governance evidence (#2): a commit-pinned component inventory with a CI check (`npm run check:inventory`), a backlog reconciliation report, structural Mermaid edge and block checks in `check:docs`, and a history secret-hygiene scan (`npm run scan:history`) with a sanitized summary in docs/SECURITY.md.
+- Research certification (#42): end-to-end test of researcher-pool waves in the real extension (1 + 4 + 4 for two waves, and a register the coordinator only claims to have updated), against mock chat pages, Drive and Sheets.
+
+- `npm run test:live:recovery` (#134): an opt-in run of the local recovery checklist against real Ollama and llama.cpp servers, on synthetic pages; never in CI.
+
+### Fixed
+- "Collect the email address shown on this page" (or a postal, shipping or IP address) reported the page's own URL, with no model call. Only wording about the page's address does so now; any other address is answered from the page's content (#134).
+- `llama-server --no-jinja` reports tool support but refuses tool calls with HTTP 500: the request is no longer resent, and the task pauses with the advice to restart the server with `--jinja` (#134).
 
 ### Changed
 - Local OCR (#136): queries match whole words of one label (no substring matches such as "Pay" in "Payment"); labels are grouped by geometry; low-density screenshots are read twice in the offscreen document, as captured and enlarged to about 1.5×, keeping the more confident read of each place; the visual resolver refuses OCR text when several DOM elements carry that exact name or when the element under it says something else. Shipped thresholds (0.8, tie margin 0.1) confirmed by the corpus.
+- Master register gate (#38): another project's receipt is refused without re-reading its file, and a register row whose `project_id` differs only by letter case holds "Next" instead of being ignored.
+- Privacy (#44): a site's memory reaches the model only while the task is on that site (a project the owner picked still follows the task); conversation addresses of custom research platforms are masked in logs, the audit log, panel errors and diagnostics.
+
+### Fixed
+- CRM (#76): the preview and new-row check read as many rows as the import (5,000, was 2,000), so a contact further down is updated in place instead of being offered, and possibly added, as a new row, and duplicates there are reported. Reopening a contact withdraws its recorded result, so the old status, date and colour are no longer proposed.
 
 ## [0.1.0] - not released
 

@@ -147,7 +147,7 @@ export interface SyncDeps {
   audit?: (e: CrmAuditEvent) => Promise<void>;
   /** Rows per batch (bounded, default 25, max 100). */
   batchRows?: number;
-  /** Data rows read at preview (default 2000). */
+  /** Data rows read at preview and before new rows are added (default `MAX_DATA_ROWS`). */
   maxRows?: number;
   /**
    * The configured worksheet the transport points at. Jobs and formatting
@@ -158,6 +158,13 @@ export interface SyncDeps {
 }
 
 export const MAX_BATCH_ROWS = 100;
+
+/**
+ * Data rows the CRM reads below the header. The queue import, the preview and
+ * the append check must all use it: a contact imported from a row the
+ * preview does not read would look missing and be offered as a new row (#76).
+ */
+export const MAX_DATA_ROWS = 5_000;
 
 const values = (cells: readonly SheetCell[]) => cells.map((c) => c.value);
 const sameKeys = (a: readonly string[] | undefined, b: readonly string[]) => !!a && a.length === b.length && a.every((k) => b.includes(k));
@@ -294,7 +301,7 @@ export class CrmSyncEngine {
     const { indexes } = resolved;
     const lastCol = lastColumn(indexes);
     const first = schema.headerRow + 1;
-    const rows = await this.d.transport.readRows(first, schema.headerRow + (this.d.maxRows ?? 2_000), lastCol);
+    const rows = await this.d.transport.readRows(first, schema.headerRow + this.windowRows, lastCol);
     const index = indexRows(rows, indexes, first);
     const { mine: owned } = await this.ownedHere();
     const plans: JobPlan[] = [];
@@ -431,7 +438,7 @@ export class CrmSyncEngine {
   }
 
   private get windowRows(): number {
-    return this.d.maxRows ?? 2_000;
+    return this.d.maxRows ?? MAX_DATA_ROWS;
   }
 
   /** Re-reads the header row; returns true (job blocked) on drift or read failure. */

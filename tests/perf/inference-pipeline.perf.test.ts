@@ -950,10 +950,11 @@ describe.skipIf(!!LIVE)(`fewer planning calls, PERF-10 (${LABEL})`, () => {
   it('calls before the first action: 2 → ≤ 1 (one interpret-and-plan call); a single-step simple task 2 → 0 (planned in code)', async () => {
     const FORM = 'On this page, type "Synthetic Person" into Name and "synthetic.person@example.test" into Email, then click Submit.';
     const SHOP = 'Search this shop for "synthetic widget", open Synthetic Widget A, remember its price and tell me whether it is under 20 EUR.';
-    // A single-step simple task the PERF-13 native route does not take (two buttons share the name): the model decides.
-    const twoSaves = () => {
+    // A single-step simple task the PERF-13 native route does not take (the only "Save" is a link, not the button named): the model
+    // decides. (With two Save buttons the owner is asked which one, on every path.)
+    const saveLink = () => {
       const s = formSite();
-      s.current().elements.push(element({ ref: 'e5', role: 'button', tag: 'button', name: 'Save' }), element({ ref: 'e6', role: 'button', tag: 'button', name: 'Save' }));
+      s.current().elements.push(element({ ref: 'e5', role: 'link', tag: 'a', name: 'Save' }));
       return s;
     };
     const saveModel = (c: CallView): Wire =>
@@ -969,7 +970,7 @@ describe.skipIf(!!LIVE)(`fewer planning calls, PERF-10 (${LABEL})`, () => {
     const scenarios = [
       { name: 'simple interaction (form)', instruction: FORM, site: formSite, decide: formModel },
       { name: 'complex workflow (shop)', instruction: SHOP, site: shopSite, decide: shopModel },
-      { name: 'single-step simple (ambiguous native target)', instruction: 'Click the Save button', site: twoSaves, decide: saveModel },
+      { name: 'single-step simple (unresolved native target)', instruction: 'Click the Save button', site: saveLink, decide: saveModel },
     ];
     const out: Record<string, unknown> = {};
     for (const sc of scenarios) {

@@ -170,6 +170,8 @@ interface Stored {
   /** Project id → its group's colour and collapsed state (owner-editable, local only). */
   groupStyles?: Record<string, ProjectGroupStyle>;
   notices?: Record<string, SessionTabNotice>;
+  /** Project id → its tabs Chrome refused to group (QA-BUG-196-D), retried by {@link SessionTabService.retryGrouping}. */
+  ungrouped?: Record<string, number[]>;
 }
 
 type Loaded = Required<Omit<Stored, 'prefsVersion'>> & Pick<Stored, 'prefsVersion'>;
@@ -237,6 +239,7 @@ export class SessionTabService {
       groups: { ...raw.groups },
       groupStyles: normalizeGroupStyles(raw.groupStyles),
       notices: { ...raw.notices },
+      ungrouped: { ...raw.ungrouped },
     };
   }
 
@@ -462,10 +465,62 @@ export class SessionTabService {
       if (own !== undefined) await this.applyStyle(projectId, own, title, false);
       return { moved: 0, kept, ...(own !== undefined && { groupId: own }) };
     }
-    const joined = await this.groupForProject(projectId, move);
+    let joined: { groupId: number; created: boolean } | undefined;
+    try {
+      joined = await this.groupForProject(projectId, move);
+    } finally {
+      // Refused (or thrown): remembered for retryGrouping, across a worker restart. Grouped: no longer waiting.
+      await this.noteUngrouped(projectId, move, !joined);
+    }
     if (!joined) return { moved: 0, kept: kept + move.length };
     await this.applyStyle(projectId, joined.groupId, title, joined.created);
     return { moved: move.length, kept, groupId: joined.groupId };
+  }
+
+  /** Adds tabs to, or removes them from, the project's tabs waiting to be grouped. */
+  private async noteUngrouped(projectId: string, tabIds: readonly number[], waiting: boolean): Promise<void> {
+    const s = await this.load();
+    const before = s.ungrouped[projectId] ?? [];
+    const after = waiting ? [...new Set([...before, ...tabIds])] : before.filter((id) => !tabIds.includes(id));
+    if (after.length === before.length) return;
+    if (after.length) s.ungrouped[projectId] = after;
+    else delete s.ungrouped[projectId];
+    await this.write(s);
+  }
+
+  /**
+   * Tries again to group the tabs Chrome refused to group (QA-BUG-196-D: it
+   * refuses tab edits, e.g. during a drag, for longer than the attempts in
+   * groupForProject). Called every minute; without waiting tabs it only reads
+   * the stored state. Only tabs that were refused are retried, so a tab the
+   * owner took out of the group is not pulled back, and one they put into a
+   * group meanwhile stays there. Never opens, closes or activates a tab.
+   */
+  retryGrouping(): Promise<void> {
+    return this.serial(async () => {
+      if (!this.d.groups || !Object.keys((await this.load()).ungrouped).length) return;
+      await this.reconcileLocked();
+      const [s, projects] = await Promise.all([this.load(), this.d.listProjects()]);
+      const enabled = this.prefsOf(s).groupByProject;
+      for (const [projectId, waiting] of Object.entries(s.ungrouped)) {
+        const p = projects.find((x) => x.id === projectId);
+        const ready: number[] = [];
+        const drop: number[] = [];
+        for (const id of waiting) {
+          const a = Object.values(s.associations).find((x) => x.projectId === projectId && x.tabId === id);
+          const url = p?.sessions.find((x) => x.sessionId === a?.sessionId)?.url;
+          const tab = await this.d.tabs.get(id).catch(() => undefined);
+          // No longer this project's tab (closed, unmapped, project deleted), or grouping was turned off.
+          if (!enabled || !url || !tab) drop.push(id);
+          // Grouped meanwhile, by the owner or by a later open: nothing to do. Off its conversation (sign-in): wait.
+          else if (this.d.groups?.groupOf && (await this.d.groups.groupOf(id).catch(() => undefined)) !== undefined) drop.push(id);
+          else if (sameConversation(tab.url, url)) ready.push(id);
+        }
+        if (drop.length) await this.noteUngrouped(projectId, drop, false);
+        // Known to be ungrouped refused tabs, so they are moved like freshly opened ones. Still refused: they keep waiting.
+        if (ready.length) await this.groupTabsLocked(projectId, ready, [], sessionGroupTitle(p?.name)).catch(() => undefined);
+      }
+    });
   }
 
   /** Applies the project's title and colour (and, for a new or adopted group, its collapsed state). Assigns a colour on first use. */
@@ -1146,6 +1201,8 @@ export class SessionTabService {
         s.associations[key] = next;
       }
       if (!result.failed) delete s.groups[projectId];
+      // The owner closed the group: tabs still waiting to join it must not bring it back.
+      delete s.ungrouped[projectId];
       await this.write(s);
       return result;
     });
@@ -1169,6 +1226,8 @@ export class SessionTabService {
       for (const [id, gid] of Object.entries(s.groups)) {
         if (gid !== groupId) continue;
         delete s.groups[id];
+        // Possibly the owner's own "Ungroup": a retry must not recreate it. The next open does.
+        delete s.ungrouped[id];
         changed = true;
       }
       if (changed) await this.write(s);

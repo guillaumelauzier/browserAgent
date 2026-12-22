@@ -3,6 +3,7 @@
  * streamed answers), and `cache_prompt: true` is sent to a llama.cpp server
  * only. Fetch fakes with synthetic numbers; no live server, not certification.
  */
+import { providerEscalation } from '../../src/agent/recovery/RecoverySupervisor';
 import { describe, expect, it } from 'vitest';
 import { OpenAICompatibleProvider, type FetchFn } from '../../src/agent/providers/OpenAICompatibleProvider';
 import { tokensPerSecond } from '../../src/agent/perf/performanceSummary';
@@ -87,6 +88,28 @@ describe('llama.cpp timings reach the call record (PERF-22)', () => {
     const res = await new OpenAICompatibleProvider(cfg(LLAMACPP_URL), undefined, fetchFn, 0).complete({ messages: [{ role: 'user', content: 'Synthetic' }] });
     expect(res.serverMetrics?.estimated).toBe(true);
     expect(timingFields(res.serverMetrics)).toBe(0);
+  });
+});
+
+describe('llama-server without --jinja (#134)', () => {
+  // The answer of a real llama-server (build b13602) run with --no-jinja; its /props still says supports_tools: true.
+  const REFUSAL = { error: { code: 500, message: 'tools param requires --jinja flag', type: 'server_error' } };
+  const tools = [{ name: 'report_status', description: 'Synthetic', parameters: { type: 'object', properties: {} } }];
+  const refuse = () => new Response(JSON.stringify(REFUSAL), { status: 500, headers: { 'content-type': 'application/json' } });
+
+  it('is sent once, says to restart with --jinja, and is not classified as a passing server problem', async () => {
+    const { fetchFn, bodies } = recording(refuse);
+    const err = await new OpenAICompatibleProvider(cfg(LLAMACPP_URL), undefined, fetchFn, 2).complete({ messages: [{ role: 'user', content: 'Synthetic' }], tools }).catch((e: unknown) => e);
+    expect(bodies).toHaveLength(1);
+    const { classification, message } = providerEscalation(err, { kind: 'llamacpp', baseUrl: LLAMACPP_URL });
+    expect(classification).toMatchObject({ class: 'provider_not_configured', tier: 'escalate', effect: 'none', retrySafe: false });
+    expect(message).toContain('Restart llama-server with --jinja');
+  });
+
+  it('the same text from another server stays an ordinary HTTP 500', async () => {
+    const { fetchFn } = recording(refuse);
+    const err = await new OpenAICompatibleProvider(cfg('http://127.0.0.1:5000/v1'), undefined, fetchFn, 0).complete({ messages: [{ role: 'user', content: 'Synthetic' }], tools }).catch((e: unknown) => e);
+    expect(providerEscalation(err).classification.class).toBe('provider_unavailable');
   });
 });
 

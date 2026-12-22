@@ -73,8 +73,8 @@ const urlsOf = (p: SessionTabProject) => p.sessions.map((s) => s.url);
 /**
  * The browser-level oracle for every project. With `allowUngrouped`, a project's
  * tabs may still be outside any group (Chrome refused every join attempt: the
- * service leaves them ungrouped rather than create a second group, and the
- * next open regroups them), but never in a second group.
+ * service leaves them ungrouped rather than create a second group, and
+ * retryGrouping or the next open regroups them), but never in a second group.
  */
 function assertLayout(r: Rig, projects: SessionTabProject[], opts: { allowUngrouped?: boolean } = {}) {
   const open = [...r.tabs.tabs.values()];
@@ -138,8 +138,8 @@ describe('multi-project session tabs at the target configuration (1 + 4 + 4 per 
       expect(r.chrome.calls.filter((c) => c.outcome === 'refused').length).toBeGreaterThan(0);
       const strandedAfterBurst = projects.flatMap((p) => [...r.tabs.tabs].filter(([id, u]) => urlsOf(p).includes(u) && r.chrome.tabGroup.get(id) === undefined)).length;
 
-      // 2. The next save regroups anything Chrome refused, and opens nothing new.
-      await Promise.all(projects.map((p) => r.svc.afterSave(p.id, undefined)));
+      // 2. The minute alarm regroups anything Chrome refused, without a save, and opens nothing new.
+      await r.svc.retryGrouping();
       expect(r.tabs.opened).toHaveLength(n * 9);
       assertLayout(r, projects);
 
