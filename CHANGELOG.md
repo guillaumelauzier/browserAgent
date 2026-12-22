@@ -16,6 +16,9 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 ### Changed
 - Local OCR (#136): queries match whole words of one label (no substring matches such as "Pay" in "Payment"); labels are grouped by geometry; low-density screenshots are read twice in the offscreen document, as captured and enlarged to about 1.5×, keeping the more confident read of each place; the visual resolver refuses OCR text when several DOM elements carry that exact name or when the element under it says something else. Shipped thresholds (0.8, tie margin 0.1) confirmed by the corpus.
 
+### Fixed
+- CRM (#76): the preview and new-row check read as many rows as the import (5,000, was 2,000), so a contact further down is updated in place instead of being offered, and possibly added, as a new row, and duplicates there are reported. Reopening a contact withdraws its recorded result, so the old status, date and colour are no longer proposed.
+
 ## [0.1.0] - not released
 
 Development baseline. `package.json` has carried 0.1.0 since the first milestone commit; it was never tagged or published.

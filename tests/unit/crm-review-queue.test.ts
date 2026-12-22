@@ -162,6 +162,16 @@ describe('review outcomes (#71, #76)', () => {
     expect(queueCounts([item, s, recordOutcome(item, 'profile_unavailable', NOW)])).toEqual({ pending: 1, reviewed: 0, unavailable: 1, skipped: 1 });
   });
 
+  it('reopening withdraws the recorded result, also for an item reopened before the result was cleared', () => {
+    const reopened = reopenItem(recordOutcome(item, 'profile_unavailable', NOW), NOW + 1);
+    expect(reopened).toMatchObject({ status: 'pending', attempts: item.attempts + 1 });
+    for (const k of ['outcome', 'lastAttemptOutcome', 'verifiedOn']) expect(reopened).not.toHaveProperty(k);
+    expect(statusText(reopened)).toBe('Pending review');
+    expect(statusText({ status: 'pending', outcome: 'profile_unavailable' })).toBe('Pending review');
+    // An inconclusive visit keeps the contact pending and still says why.
+    expect(statusText(recordOutcome(reopened, 'login_wall', NOW + 2))).toBe('Not verified: login wall');
+  });
+
   it('persists the queue locally', async () => {
     const area = memoryArea();
     const store = new CrmStore(area);
