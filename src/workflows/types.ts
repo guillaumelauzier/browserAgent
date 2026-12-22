@@ -120,6 +120,9 @@ export interface WorkflowRun {
   workflowId: string;
   /** The published definition version this run executes; never changes during the run. */
   workflowVersion?: number;
+  /** A table job's row (PERF-12): the job, and the compiled steps this run repeats (they are not in the library). */
+  jobId?: string;
+  definition?: WorkflowDefinition;
   inputs: Record<string, unknown>;
   status: WorkflowRunStatus;
   /** Next step to consider. `iterations` holds the index of each enclosing forEach, outermost first. */

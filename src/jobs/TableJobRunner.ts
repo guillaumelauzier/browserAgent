@@ -10,6 +10,9 @@ import type { Plan, TaskRecord, TaskSpec } from '../agent/types';
 import { outlinePlan } from '../agent/planner/TaskPlanner';
 import { detectHeaderRow, variableNames } from '../integrations/table/header';
 import { MAX_TABLE_COLS, MAX_TABLE_ROWS, describeSource, pad, type CellWrite, type TableSource, type TableSourceRef } from '../integrations/table/types';
+import { compileRow } from '../workflows/compileRow';
+import { withinDomains } from '../workflows/inputs';
+import type { WorkflowCheckpoint, WorkflowDefinition, WorkflowRun } from '../workflows/types';
 import type { JobRepository } from './JobRepository';
 import { applyRemap, describeDrift, detectColumnDrift, jobBindings, type ColumnRemap } from './columns';
 import {
@@ -31,6 +34,16 @@ const log = createLogger('jobs');
 
 const VAR = /^[A-Za-z_][A-Za-z0-9_]{0,39}$/;
 const MAX_CONSECUTIVE_ERRORS = 3;
+/** Rows whose steps may be compiled per job: after that the agent does the remaining rows. */
+const MAX_COMPILE_ATTEMPTS = 3;
+/**
+ * Why a repeated step did not run that mean "the page is not the one the steps were made for": the agent may take the
+ * row. A refusal by the policy or by the owner is never one of them.
+ */
+const PAGE_MISMATCH: ReadonlySet<string> = new Set(['TARGET_NOT_FOUND', 'AMBIGUOUS_TARGET', 'TARGET_NOT_INTERACTABLE', 'TARGET_OCCLUDED', 'STALE_REF', 'UNVERIFIED']);
+
+/** A step that must not be repeated has run, or may have: the row can only be settled by the owner. */
+const actedOnce = (cps: readonly WorkflowCheckpoint[]): boolean => cps.some((c) => !c.idempotent && ['completed', 'uncertain', 'skipped', 'abandoned'].includes(c.state));
 
 /** The orchestrator surface the runner needs (kept narrow for tests). */
 export interface JobTaskPort {
@@ -43,11 +56,25 @@ export interface JobTaskPort {
   busy(): boolean;
 }
 
+/** The workflow runner surface that repeats a compiled row (PERF-12). */
+export interface JobRowPort {
+  startRow(input: { id: string; jobId: string; definition: WorkflowDefinition; inputs: Record<string, unknown>; tabId: number }): Promise<WorkflowRun>;
+  get(id: string): Promise<{ run: WorkflowRun; checkpoints: WorkflowCheckpoint[] }>;
+  pause(id: string): Promise<WorkflowRun>;
+  resume(id: string): Promise<WorkflowRun>;
+  stop(id: string): Promise<WorkflowRun>;
+  remove(id: string): Promise<void>;
+}
+
 export interface JobRunnerDeps {
   repo: JobRepository;
   openSource: (ref: TableSourceRef) => Promise<TableSource>;
   tasks: JobTaskPort;
   executeAction: (action: BrowserAction) => Promise<ActionResult>;
+  /** Repeats compiled rows (PERF-12). Absent: every row goes to the agent. */
+  rows?: JobRowPort;
+  /** Address of a tab, to check it is on the compiled steps' site before a row is repeated. */
+  tabUrl?: (tabId: number) => Promise<string | undefined>;
   getSettings: () => Promise<Settings>;
   audit: (entry: AuditEntry) => Promise<void>;
   emit: (job: JobRecord) => void;
@@ -72,8 +99,23 @@ export interface JobRunnerDeps {
  *   2026-12-19, docs/SECURITY.md): the runner does not navigate, open, focus
  *   or script a tab for them. The row waits with a link the user clicks
  *   themselves, then the user types the values;
- * - after an interruption the job is paused, never resumed by itself.
+ * - after an interruption the job is paused, never resumed by itself;
+ * - with `repeatSteps` (PERF-12, opt-in), a row the agent finished with every
+ *   action verified is compiled and the other rows repeat its steps through
+ *   the workflow runner: same policy and approvals per action, exactly-once
+ *   checkpoints, no model. A page that does not match goes back to the agent
+ *   only while nothing unrepeatable was done; otherwise the owner decides.
  */
+/** A step for the job log: the action and its target, with `{{variable}}` marks instead of values. */
+function describeStep(a: BrowserAction): string {
+  const t = 'target' in a ? a.target : undefined;
+  const on = t ? ` “${t.name ?? t.label ?? t.placeholder ?? t.text ?? t.role ?? ''}”` : '';
+  if (a.type === 'type') return `type ${a.text} into${on}${a.pressEnter ? ' and press Enter' : ''}`;
+  if (a.type === 'select') return `select ${a.value} in${on}`;
+  if (a.type === 'navigate') return `open ${a.url}`;
+  return `${a.type}${on}`;
+}
+
 export class TableJobRunner {
   private readonly now: () => number;
   private readonly locks = new Map<string, Promise<unknown>>();
@@ -185,6 +227,11 @@ export class TableJobRunner {
         const task = await this.d.tasks.get(taskId).catch(() => undefined);
         if (task && ['running', 'interpreting', 'planning'].includes(task.status)) await this.d.tasks.pause(taskId);
       }
+      const runId = job.current?.runId;
+      if (runId) {
+        const run = await this.rowRun(runId);
+        if (run?.run.status === 'running') await this.d.rows!.pause(runId).catch(() => undefined);
+      }
     });
   }
 
@@ -217,6 +264,19 @@ export class TableJobRunner {
         }
         job.status = 'awaiting_user';
         return;
+      }
+      if (cur?.runId) {
+        const view = await this.rowRun(cur.runId);
+        if (view) {
+          job.status = 'running';
+          // Paused with nothing for the owner to settle: continue at the same step.
+          if (view.run.status === 'paused' && !view.run.pending) await this.d.rows!.resume(cur.runId);
+          else if (view.run.status !== 'running') await this.settleRun(job, view);
+          if (job.status === 'running' && !job.current) await this.advance(job);
+          return;
+        }
+        // The run was never started (the id is saved first): nothing happened on the page, so start the row again.
+        delete job.current;
       }
       if (cur?.taskId) {
         const task = await this.d.tasks.get(cur.taskId).catch(() => undefined);
@@ -263,6 +323,7 @@ export class TableJobRunner {
           const task = await this.d.tasks.get(cur.taskId).catch(() => undefined);
           if (task && !['completed', 'failed', 'stopped', 'safety_violation'].includes(task.status)) await this.d.tasks.stop(cur.taskId);
         }
+        if (cur.runId) await this.d.rows?.stop(cur.runId).catch(() => undefined);
         job.rows[cur.row] = { outcome: 'pending', note: 'job stopped' };
         await this.writeStatus(job, cur.row, 'stopped').catch(() => undefined);
         delete job.current;
@@ -376,6 +437,20 @@ export class TableJobRunner {
         await this.settleTask(job, task);
         if (job.status === 'running' && !job.current) await this.advance(job);
       }).catch((e: unknown) => log.error('task update handling failed', { error: String(e) })),
+    );
+  }
+
+  /** Called when a workflow run stops running (see WorkflowRunner.onEnd). */
+  onRunEnd(run: WorkflowRun): void {
+    if (!run.jobId) return;
+    this.track(
+      this.withJob(run.jobId, async (job) => {
+        if (job.current?.runId !== run.id || job.status === 'stopped') return;
+        const view = await this.rowRun(run.id);
+        if (!view || view.run.status === 'running') return; // continued in the meantime
+        await this.settleRun(job, view);
+        if (job.status === 'running' && !job.current) await this.advance(job);
+      }).catch((e: unknown) => log.error('row run handling failed', { error: String(e) })),
     );
   }
 
@@ -503,7 +578,6 @@ export class TableJobRunner {
         continue;
       }
       const inputs = rowInputs(cfg.columns, values);
-      const label = `Row ${row}`;
       const linkedIn = this.linkedInUrl(cfg, values);
       try {
         await this.writeStatus(job, row, 'processing', source, true);
@@ -517,25 +591,34 @@ export class TableJobRunner {
         await this.openManual(job, row, values, inputs, linkedIn);
         return;
       }
-      try {
-        const task = await this.d.tasks.startPrepared({
-          instruction: `${fillTemplate(cfg.instruction, Object.fromEntries(Object.keys(inputs).map((k) => [k, `{{${k}}}`])))} (${label})`,
-          spec: job.spec!,
-          plan: job.plan!,
-          variables: { ...inputs, row_number: row },
-          ...(cfg.tabId !== undefined && { tabId: cfg.tabId }),
-          jobId: job.id,
-          rowLabel: label,
-        });
-        job.current = { row, taskId: task.id };
-        job.rows[row] = { outcome: 'running', taskId: task.id, at: this.now() };
-        this.addLog(job, 'Agent started.', row);
-      } catch (e) {
-        job.rows[row] = { outcome: 'pending' };
-        await this.writeStatus(job, row, '', source).catch(() => undefined);
-        this.pauseWithError(job, e);
-      }
+      if (await this.repeatRow(job, row, inputs)) return;
+      await this.startAgent(job, row, inputs);
       return;
+    }
+  }
+
+  /** Hands a row to the agent with the job's approved plan. */
+  private async startAgent(job: JobRecord, row: number, given?: Record<string, string>): Promise<void> {
+    const cfg = job.config;
+    const label = `Row ${row}`;
+    try {
+      const inputs = given ?? rowInputs(cfg.columns, await (await this.d.openSource(cfg.source)).readRow(row, job.lastCol));
+      const task = await this.d.tasks.startPrepared({
+        instruction: `${fillTemplate(cfg.instruction, Object.fromEntries(Object.keys(inputs).map((k) => [k, `{{${k}}}`])))} (${label})`,
+        spec: job.spec!,
+        plan: job.plan!,
+        variables: { ...inputs, row_number: row },
+        ...(cfg.tabId !== undefined && { tabId: cfg.tabId }),
+        jobId: job.id,
+        rowLabel: label,
+      });
+      job.current = { row, taskId: task.id };
+      job.rows[row] = { outcome: 'running', taskId: task.id, at: this.now() };
+      this.addLog(job, 'Agent started.', row);
+    } catch (e) {
+      job.rows[row] = { outcome: 'pending' };
+      await this.writeStatus(job, row, '').catch(() => undefined);
+      this.pauseWithError(job, e);
     }
   }
 
@@ -571,6 +654,7 @@ export class TableJobRunner {
     if (row === undefined) return;
     switch (task.status) {
       case 'completed':
+        this.compile(job, row, task);
         await this.finishRow(job, row, task.variables, false);
         break;
       case 'failed':
@@ -597,6 +681,109 @@ export class TableJobRunner {
       default:
         if (job.status === 'awaiting_user') job.status = 'running';
     }
+  }
+
+  /* ---------------- Repeating a compiled row (PERF-12) ---------------- */
+
+  private async rowRun(id: string): Promise<{ run: WorkflowRun; checkpoints: WorkflowCheckpoint[] } | undefined> {
+    return this.d.rows?.get(id).catch(() => undefined);
+  }
+
+  /** Compiles the row the agent just finished, when the owner opted in. Never fails the row. */
+  private compile(job: JobRecord, row: number, task: TaskRecord): void {
+    const cfg = job.config;
+    if (!cfg.repeatSteps || !this.d.rows || job.compiled || (job.compileAttempts ?? 0) >= MAX_COMPILE_ATTEMPTS) return;
+    job.compileAttempts = (job.compileAttempts ?? 0) + 1;
+    const refuse = (why: string) => {
+      const more = job.compileAttempts! < MAX_COMPILE_ATTEMPTS;
+      this.addLog(job, `Steps not repeated: ${why} ${more ? 'The agent does the next row.' : 'The agent does the remaining rows.'}`, row);
+    };
+    if (outputColumns(cfg.columns).length) {
+      job.compileAttempts = MAX_COMPILE_ATTEMPTS;
+      return refuse('output columns need the agent to read the page.');
+    }
+    if (cfg.tabId === undefined) return refuse('the job has no fixed tab.');
+    const inputs = Object.fromEntries(inputColumns(cfg.columns).map((c) => [c.variable, String(task.variables[c.variable] ?? '')]));
+    try {
+      const r = compileRow(task, { instruction: cfg.instruction, used: templateVariables(cfg.instruction), inputs }, this.now());
+      if (!r.ok) return refuse(r.refused);
+      job.compiled = r.compiled;
+      this.addLog(job, `The other rows repeat these ${r.compiled.definition.steps.length} step(s) without the AI: ${r.compiled.definition.steps.map((s) => (s.type === 'action' ? describeStep(s.action) : s.id)).join('; ')}. Approvals still apply.`, row);
+    } catch (e) {
+      refuse(e instanceof Error ? e.message : String(e));
+    }
+  }
+
+  /** Starts the compiled steps for a row. False: the agent takes the row. */
+  private async repeatRow(job: JobRecord, row: number, inputs: Record<string, string>): Promise<boolean> {
+    const c = job.compiled;
+    const tabId = job.config.tabId;
+    if (!c || !this.d.rows || tabId === undefined) return false;
+    if (c.variables.some((v) => !inputs[v]?.trim())) return false; // a blank value: what to do with it is not in the steps
+    if (!withinDomains(await this.d.tabUrl?.(tabId).catch(() => undefined), c.definition.allowedDomains)) return false;
+    const id = newId('wfr_');
+    // Saved before anything runs, so a restart finds the run (or its absence) and never does the row twice.
+    job.current = { row, runId: id };
+    await this.save(job);
+    try {
+      await this.d.rows.startRow({ id, jobId: job.id, definition: c.definition, inputs: Object.fromEntries(c.variables.map((v) => [v, inputs[v]!])), tabId });
+      this.addLog(job, 'Repeating the steps without the AI.', row);
+    } catch (e) {
+      delete job.current;
+      job.rows[row] = { outcome: 'pending' };
+      await this.writeStatus(job, row, '').catch(() => undefined);
+      this.pauseWithError(job, e);
+    }
+    return true;
+  }
+
+  private async settleRun(job: JobRecord, view: { run: WorkflowRun; checkpoints: WorkflowCheckpoint[] }): Promise<void> {
+    const { run, checkpoints } = view;
+    const row = job.current!.row;
+    if (run.status === 'completed') {
+      if (job.status === 'awaiting_user') job.status = 'running';
+      delete job.error;
+      await this.finishRow(job, row, {}, false);
+      if (!job.current) {
+        if (job.rows[row]) job.rows[row]!.repeated = true;
+        await this.d.rows!.remove(run.id).catch(() => undefined); // the row's values are not kept twice
+      }
+      return;
+    }
+    if (run.status === 'stopped') {
+      job.rows[row] = { outcome: 'pending', note: 'steps stopped by user' };
+      await this.writeStatus(job, row, 'stopped').catch(() => undefined);
+      this.addLog(job, 'The row’s steps were stopped. Resume the job to continue with the next row, or stop the job.', row);
+      this.nextRow(job);
+      job.status = 'paused';
+      return;
+    }
+    if (run.status === 'failed') {
+      delete job.compiled;
+      await this.failRow(job, row, run.error ?? 'The repeated steps failed.');
+      return;
+    }
+    if (run.pending) {
+      job.status = 'awaiting_user';
+      job.error = `Row ${row}: ${run.pending.message} Decide in the Workflows tab.`;
+      this.addLog(job, run.pending.message, row);
+      return;
+    }
+    if (job.status === 'paused') return; // paused by the owner
+    const last = checkpoints.at(-1);
+    const why = last?.state === 'failed' ? last.error?.code : undefined;
+    if (why && PAGE_MISMATCH.has(why) && !actedOnce(checkpoints)) {
+      this.addLog(job, `The page does not match the saved steps (${run.error ?? why}) Nothing that cannot be repeated was done, so the agent takes this row.`, row);
+      delete job.compiled;
+      delete job.current;
+      await this.d.rows!.stop(run.id).catch(() => undefined);
+      await this.d.rows!.remove(run.id).catch(() => undefined);
+      await this.startAgent(job, row);
+      return;
+    }
+    job.status = 'paused';
+    job.error = `Row ${row}: ${run.error ?? 'The repeated steps are paused.'}`;
+    this.addLog(job, job.error, row);
   }
 
   private async finishRow(job: JobRecord, row: number, values: Record<string, unknown>, manual: boolean): Promise<void> {

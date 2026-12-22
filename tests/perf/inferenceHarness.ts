@@ -24,6 +24,7 @@ import { BrowserController } from '../../src/browser/BrowserController';
 import { ApprovalManager } from '../../src/security/approval/ApprovalManager';
 import { MemoryAuditLog } from '../../src/security/audit/AuditLog';
 import type { BrowserAction } from '../../src/shared/types/actions';
+import { AgentError } from '../../src/shared/types/results';
 import type { ActionResult, PageInspection, PageSnapshot, ResolvedElement } from '../../src/shared/types/results';
 import { DEFAULT_SETTINGS, mergeSettings, type Settings } from '../../src/shared/types/settings';
 import { FakeContent, FakeNavigation, FakeTabs, element, fakeScreenshots, tab } from '../integration/fakes';
@@ -317,7 +318,7 @@ export interface BrowserOp {
  * button named "Submit" or "Next" moves to `onSubmit`. Every content request
  * is recorded. The tab is the FakeTabs tab 1.
  */
-export function syntheticSite(pages: Record<string, SitePage>, start: string, opts: { onSubmit?: Record<string, string> } = {}) {
+export function syntheticSite(pages: Record<string, SitePage>, start: string, opts: { onSubmit?: Record<string, string>; /** Report a navigation in the evidence, as the content script does. */ reportNavigation?: boolean; /** Every click, with the page's field values by name (an oracle independent of the code under test). */ onClick?: (name: string, fields: Record<string, string>) => void } = {}) {
   const tabs = new FakeTabs();
   tabs.tabs.set(1, tab({ id: 1, url: start, title: pages[start]!.title }));
   let docId = 1;
@@ -367,7 +368,7 @@ export function syntheticSite(pages: Record<string, SitePage>, start: string, op
     resolve: (body: { target: { ref?: string; name?: string } }) => {
       const t = body.target;
       const el = current().elements.find((e) => (t.ref ? e.ref === t.ref : e.name === t.name));
-      if (!el) throw Object.assign(new Error('not found'), { code: 'TARGET_NOT_FOUND' });
+      if (!el) throw new AgentError('TARGET_NOT_FOUND', 'not found', true);
       return el;
     },
     perform: (body: { action: BrowserAction }) => {
@@ -376,15 +377,18 @@ export function syntheticSite(pages: Record<string, SitePage>, start: string, op
       const ref = 'target' in a && a.target && 'ref' in a.target ? a.target.ref : undefined;
       const el = current().elements.find((e) => e.ref === ref);
       if (a.type === 'type' && el) values.set(`${current().url}#${el.ref}`, a.text);
+      let left: string | undefined;
       if (a.type === 'click' && el) {
+        opts.onClick?.(el.name, Object.fromEntries(current().elements.map((e) => [e.name, values.get(`${current().url}#${e.ref}`) ?? ''])));
         const to = el.href && pages[el.href] ? el.href : /^(submit|next|save|search)$/i.test(el.name) ? opts.onSubmit?.[current().url] : undefined;
         if (to) {
           tabs.tabs.get(1)!.url = to;
           tabs.tabs.get(1)!.title = pages[to]!.title;
           docId++;
+          if (opts.reportNavigation) left = to;
         }
       }
-      return { verification: { status: 'verified', evidence: ['synthetic page changed'] }, ...(el && { target: el }) };
+      return { verification: { status: 'verified', evidence: [left ? `page navigated to ${left}` : 'synthetic page changed'] }, ...(el && { target: el }) };
     },
     extractText: (body: { maxLength?: number }) => {
       const t = current().text;
@@ -406,6 +410,7 @@ export function syntheticSite(pages: Record<string, SitePage>, start: string, op
   const navigate = nav.navigate.bind(nav);
   nav.navigate = async (id: number, url: string) => {
     changed = true;
+    if (opts.reportNavigation) values.clear(); // a page load starts with empty fields
     docId++;
     const r = await navigate(id, url);
     tabs.tabs.get(1)!.title = pages[url]?.title ?? 'Synthetic';
@@ -444,7 +449,7 @@ export interface RunOptions {
   repo?: MemoryTaskRepository;
   settings?: (s: Settings) => void;
   /** Approve (true) or reject (false) every approval the controller asks for. */
-  approve?: boolean;
+  approve?: boolean | (() => boolean);
   prepared?: Parameters<ExecutionOrchestrator['startPrepared']>[0];
   /** PERF-23 live mode only (tests/perf/inferenceLive.ts): a real loopback server instead of the scripted model. */
   baseUrl?: string;
@@ -477,7 +482,7 @@ export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
     if (e.type === 'requested') {
       env.approvalsAsked++;
       env.approvalRequests.push({ summary: e.approval.summary, reasons: e.approval.reasons, action: e.approval.action, ...(e.approval.target && { target: e.approval.target }) });
-      queueMicrotask(() => approvals.resolve(e.approval.id, o.approve ?? true));
+      queueMicrotask(() => approvals.resolve(e.approval.id, typeof o.approve === 'function' ? o.approve() : (o.approve ?? true)));
     }
   });
   const audit = new MemoryAuditLog();
@@ -519,7 +524,7 @@ export function makeEnv(o: Omit<RunOptions, 'instruction' | 'prepared'>) {
     nativeRoutes: o.nativeRoutes ?? true,
     fewerPlanningCalls: o.fewerPlanningCalls ?? true,
   });
-  return { orch, model, audit, actions, env, settings };
+  return { orch, model, audit, actions, env, settings, controller };
 }
 
 /** Runs a started task to its end, approving every plan (as the owner does in supervised mode). */

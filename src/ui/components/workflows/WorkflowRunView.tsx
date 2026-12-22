@@ -26,10 +26,13 @@ export function WorkflowRunView({ runId, rev, onDeleted }: { runId: string; rev:
   useEffect(load, [load, rev]);
   const workflowId = view?.run.workflowId;
   const version = view?.run.workflowVersion;
+  // A table job's row carries its own steps (PERF-12): they are not in the library.
+  const own = view?.run.definition;
   useEffect(() => {
     if (!workflowId) return;
+    if (own) return setDef(own);
     request({ type: 'wfGet', workflowId, ...(version !== undefined && { version }) }).then(setDef).catch(() => setDef(null));
-  }, [workflowId, version]);
+  }, [workflowId, version, runId, !own]);
 
   const act = async (req: UiRequest, confirmText?: string) => {
     if (confirmText && !window.confirm(confirmText)) return;

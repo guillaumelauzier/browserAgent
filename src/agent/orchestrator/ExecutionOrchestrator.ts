@@ -46,7 +46,7 @@ import { memoryProjectChoice, type TaskMemoryPort } from '../context/taskMemory'
 import { clickThenRead } from '../deterministic/clickThenRead';
 import { NAVIGATING_ACTIONS, navigationSignalOf, sameAddress, settleNavigation, type NavigationOutcome } from './navigationSettle';
 import { checkAllowedDomains, checkRunBudget, checkTabAccess, checkWorkflowLimits, PAGE_LOAD_ACTIONS, recordTabResult, tabHolder, visibleTabs } from './taskGuards';
-import { recordAction } from './actionRecord';
+import { recordAction, withRowEvidence } from './actionRecord';
 import { compileControlFlow, describeControlFlow, evaluateCondition, type ControlFlow } from '../deterministic/controlFlow';
 import { DelegationStorageError, classifyHelperError, reportedFailure, type DelegationService } from '../multi/DelegationService';
 import { DelegationRuntime } from './delegationRuntime';
@@ -3414,7 +3414,7 @@ export class ExecutionOrchestrator {
       actionType: action.type,
     };
     const recorded = recordAction(action, result, pageUrl);
-    if (recorded) entry.recorded = recorded;
+    if (recorded) entry.recorded = task.jobId ? withRowEvidence(recorded, { action, variables: task.variables, page: pageUrl, landed: settled?.outcome?.verification === 'verified' ? task.currentUrl : undefined }) : recorded;
     task.log.push(entry);
     if (settled) task.log.push(settled);
     await this.save(task);

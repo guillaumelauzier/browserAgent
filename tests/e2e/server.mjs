@@ -118,6 +118,13 @@ function decide(body) {
     if (!/- title: remembered/.test(last)) return toolReply('remember', { key: 'title', value: title });
     return toolReply('step_done', { evidence: `Remembered the title of ${url}` });
   }
+  if (goal.includes('REPEATROW')) {
+    // PERF-12 table job: search for the row's value. Only the first row should ever ask.
+    const q = (last.split('VALUES')[1] ?? '').match(/"q":"([^"]+)"/)?.[1];
+    if (/^URL: .*\/results\.html/m.test(last)) return toolReply('step_done', { evidence: 'The results page is shown.' });
+    if (actions === 0) return toolReply('type_text', { ref: refOf(last, 'Search query'), text: q });
+    return toolReply('click', { ref: refOf(last, 'Search') });
+  }
   if (goal.includes('OCRTEXT')) {
     // Local OCR (#3): click text drawn on a canvas with click_text; no image ever reaches the model.
     if (image) return toolReply('give_up', { reason: 'an image was sent to the model' });

@@ -101,6 +101,41 @@ test.describe('tables and Google Sheets (real extension, mock Google API)', () =
     ]);
   });
 
+  test('PERF-12: rows after the first repeat its steps without the model, each with its own value', async ({ panel, send, openFixture }) => {
+    await send({ type: 'updateProvider', patch: { baseUrl: `${FIXTURE}/v1`, model: 'mock-model' } });
+    await send({ type: 'updateSettings', patch: { privacy: { allowExternalModelText: true }, executionMode: 'supervised' } });
+    const { page } = await openFixture('/index.html');
+    const searched: string[] = [];
+    page.on('framenavigated', (f) => {
+      const u = new URL(f.url());
+      if (f === page.mainFrame() && u.pathname === '/results.html') searched.push(u.searchParams.get('q') ?? '');
+    });
+    await page.bringToFront();
+    await panel.getByRole('tab', { name: 'Data' }).click();
+    await panel.getByRole('tab', { name: 'CSV file' }).click();
+    await panel.getByLabel('CSV file').setInputFiles({ name: 'topics.csv', mimeType: 'text/csv', buffer: Buffer.from('Topic\nalpha topic\nbeta topic\ngamma topic\n') });
+    await expect(panel.getByText('topics (local)')).toBeVisible();
+    await panel.getByLabel('Variable for Topic').fill('q');
+    await panel.getByLabel('Row instruction').fill('REPEATROW: search this page for {{q}}');
+    const toggle = panel.getByLabel(/Repeat the first row’s steps without AI/);
+    await expect(toggle).not.toBeChecked();
+    await panel.getByText('Repeat the first row’s steps without AI').click();
+    await expect(toggle).toBeChecked();
+    await panel.getByRole('button', { name: 'Start job' }).click();
+    await expect(panel.getByTestId('job-plan-approval')).toBeVisible({ timeout: 15_000 });
+    await panel.getByRole('button', { name: 'Approve & run rows' }).click();
+    // Submitting a form asks each time, also when the steps are repeated.
+    for (const n of [1, 2, 3]) {
+      await panel.getByRole('button', { name: 'Approve', exact: true }).click({ timeout: 20_000 });
+      await expect.poll(() => searched.length, { timeout: 15_000 }).toBe(n);
+    }
+    await expect(panel.getByTestId('job-status')).toHaveText('Completed', { timeout: 20_000 });
+    expect(searched).toEqual(['alpha topic', 'beta topic', 'gamma topic']);
+    const tasks = await send<{ id: string }[]>({ type: 'listTasks' });
+    if (!tasks.ok) throw new Error('listTasks failed');
+    expect(tasks.data).toHaveLength(1); // one agent task: the first row
+  });
+
   test('Google Sheets: agent fills a column row by row after plan approval, keeping existing values', async ({ panel, send, openFixture, request }) => {
     await request.post(`${FIXTURE}/mock-google/reset`, {
       data: {

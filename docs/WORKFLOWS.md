@@ -443,6 +443,40 @@ shows a dot while any run needs the person.
 | 5.3 | Authoring: save a finished agent task as a draft workflow (its actions with described targets instead of refs), a JSON editor with validation, built-in examples, a form editor | ✅ (§2d): save a task as a draft, a form editor and a JSON tab with live validation, four examples |
 | 5.4 | Budgets and profiles: per-workflow budgets (actions, pages, minutes) and per-domain permission profiles | ✅ (§2b) |
 
+## Table-job rows (PERF-12)
+
+A table job in agent mode can opt in to **Repeat the first row's steps without
+AI** (`JobConfig.repeatSteps`, off by default).
+
+1. The agent does a row. If every action was verified, `compileRow` turns the
+   row into a workflow definition. Typed and selected values become the row's
+   columns; the values themselves are not kept. The definition is saved on the
+   job, not in the workflow library.
+2. Each other row starts a run of that definition with its own values. Every
+   action goes through the same policy, domain and approval checks as an agent
+   action. An approval given for one row is never reused for another. No model
+   is called.
+3. The job settles the row from the run:
+
+| Run | Row |
+| --- | --- |
+| completed | done, marked "without AI"; the run is deleted |
+| page does not match, nothing unrepeatable done | the agent does the row, and that row may be compiled again (3 times per job at most) |
+| page does not match after an unrepeatable step | job paused; the agent does not take over |
+| outcome of a step unknown | job waits; decide in the Workflows tab |
+| approval rejected, or refused by policy | job paused; Resume asks again |
+| stopped | row left pending, job paused |
+
+The job is not compiled, and the agent does every row, when: it has output
+columns; the instruction depends on the row ("if…"); typed text is not exactly
+one column's value; a column the instruction names was not used; a field is
+sensitive; a step opens an address taken from the table; or the last unrepeatable step has no result that can be checked,
+such as the page it led to. The job log gives the reason. A row with a blank
+value, or a tab on another site, goes to the agent. LinkedIn rows stay manual.
+
+The steps are checked, but whether they are the *right* steps for every row is
+the owner's judgement: use it only when every row needs the same steps.
+
 ## 4. Limits
 
 * The form edits the fields the format defines. Unknown fields are shown

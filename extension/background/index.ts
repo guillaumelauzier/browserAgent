@@ -692,11 +692,23 @@ const jobs = new TableJobRunner({
   },
   tasks: orchestrator,
   executeAction: (action) => controller.executeAction(action, { initiator: 'workflow' }),
+  // PERF-12: a job that opted in repeats a compiled row through the workflow runner (policy and approvals per action).
+  rows: {
+    startRow: (i) => workflowRunner.startRow(i),
+    get: (id) => workflowRunner.get(id),
+    resume: (id) => workflowRunner.resume(id),
+    remove: (id) => workflowRunner.remove(id),
+    // As for an agent task: a step waiting for approval is not performed, instead of holding up Pause or Stop.
+    pause: (id) => (approvals.cancelAll(), workflowRunner.pause(id)),
+    stop: (id) => (approvals.cancelAll(), workflowRunner.stop(id)),
+  },
+  tabUrl: async (tabId) => (await tabs.get(tabId).catch(() => undefined))?.url,
   getSettings: () => settings.get(),
   audit: (entry) => audit.append(entry),
   emit: (job) => hub.emit({ type: 'job', job }),
 });
 orchestrator.onUpdate((task) => jobs.onTaskUpdate(task));
+workflowRunner.onEnd((run) => jobs.onRunEnd(run));
 void jobs.recover().catch((e: unknown) => log.error('job recovery failed', { error: String(e) }));
 
 /* ---------------- Diagnostics (#144) ---------------- */
