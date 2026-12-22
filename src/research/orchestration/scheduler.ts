@@ -468,7 +468,7 @@ function prune(s: SchedulerState, now: number, config: SchedulerConfig): Schedul
  * held elsewhere (another worker raced us) are returned in `lost` and stay
  * queued. Commit only `started`.
  */
-export async function acquireForPlan(plan: DispatchPlan, leases: LeaseStore, holder: string, now: number, ttlMs: number): Promise<{ started: { item: WorkItem; lease: ConversationLease }[]; lost: WorkItem[] }> {
+export async function acquireForPlan(plan: DispatchPlan, leases: Pick<LeaseStore, 'acquire'>, holder: string, now: number, ttlMs: number): Promise<{ started: { item: WorkItem; lease: ConversationLease }[]; lost: WorkItem[] }> {
   const started: { item: WorkItem; lease: ConversationLease }[] = [];
   const lost: WorkItem[] = [];
   for (const item of plan.start) {

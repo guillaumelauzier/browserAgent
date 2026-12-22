@@ -17,6 +17,14 @@ import type { ChatTurn, LoopProject } from './types';
 const ownerPrefix = (turnId: string) => `exact:${turnId}:`;
 const waveKey = (loopId: string) => `exact:${loopId}`;
 
+const IN_USE_TAIL = 'nothing was sent. It is tried again later.';
+const inUse = (agentId: string, why: string) => `The conversation of ${agentId} is in use elsewhere (${why}); ${IN_USE_TAIL}`;
+/** Whether a turn's message is a refused conversation lease (shown until the conversation is free). */
+export const isInUseMessage = (error: string | undefined): boolean => !!error?.endsWith(IN_USE_TAIL);
+
+/** A lease to type with; or none: `refused` says why when another holder has the conversation, absent for an ordinary wait (slots, limits, cooldowns). */
+export type ExactGrant = { lease: ConversationLease; refused?: undefined } | { lease?: undefined; refused?: string };
+
 /**
  * Exact mode keeps its pending order in the durable assignment and turn queue.
  * Only a turn ready to write to the page enters the shared dispatch planner.
@@ -45,23 +53,25 @@ export class ExactScheduling {
     };
   }
 
-  private async acquire(req: AcquireRequest, turn: ChatTurn): Promise<ConversationLease | undefined> {
+  private async acquire(req: AcquireRequest, turn: ChatTurn): Promise<ExactGrant> {
     const prior = await this.deps.leases.current(req.conversationKey, req.now);
     if (prior?.holder === req.holder) {
       const renewed = await claimRecordedLease(this.deps.leases, { ...req, fencingToken: prior.fencingToken }, this.stats);
-      return renewed.ok ? renewed.lease : undefined;
+      return renewed.ok ? { lease: renewed.lease } : { refused: inUse(req.agentId, renewed.reason) };
     }
-    const result = await acquireOrTakeOver(this.deps.leases, req, (holder) => holder.startsWith(ownerPrefix(turn.id)), this.stats);
-    return result.ok ? result.lease : undefined;
+    const result = await acquireOrTakeOver(this.deps.leases, req, (holder) => holder.startsWith(ownerPrefix(turn.id)), this.stats, this.deps.registry);
+    if (result.ok) return { lease: result.lease };
+    // An earlier turn of this project still finishing in the conversation is an ordinary wait.
+    return result.reason === 'held' && result.heldBy.startsWith('exact:') ? {} : { refused: inUse(req.agentId, result.reason) };
   }
 
   /** The coordinator takes a conversation lease but does not consume researcher slots. */
-  async beforeTyping(p: LoopProject, turn: ChatTurn): Promise<ConversationLease | undefined> {
+  async beforeTyping(p: LoopProject, turn: ChatTurn): Promise<ExactGrant> {
     const req = this.request(p, turn);
-    if (!req) return undefined;
+    if (!req) return {};
     const provider = turn.session;
     if (provider === 'coordinator') return this.acquire(req, turn);
-    if (!turn.researcherId || !turn.assignmentId) return undefined;
+    if (!turn.researcherId || !turn.assignmentId) return {};
     const { store, poolId } = this.deps.scheduler;
     const waveId = waveKey(p.id);
     const id = workItemId(req.projectId, waveId, turn.id);
@@ -70,7 +80,7 @@ export class ExactScheduling {
       if (state.running.some((r) => r.item.id === id && r.item.conversationKey === req.conversationKey)) {
         return this.acquire(req, turn);
       }
-      if (state.queue.length >= SCHEDULER_LIMITS.maxQueue) return undefined;
+      if (state.queue.length >= SCHEDULER_LIMITS.maxQueue) return {};
       const item: WorkItem = {
         id, projectId: req.projectId, waveId, assignmentId: turn.id, agentId: req.agentId,
         provider, conversationKey: req.conversationKey, priority: 50, enqueuedAt: turn.createdAt,
@@ -80,17 +90,19 @@ export class ExactScheduling {
       // scheduler commit, this same reservation may be acquired again.
       const live = (await this.deps.leases.live(req.now)).filter((l) => l.conversationKey !== req.conversationKey || l.projectId !== req.projectId || !l.holder.startsWith(ownerPrefix(turn.id)));
       const config = schedulerConfigOf(this.deps);
-      if (!planDispatch(queued, config, req.now, live).start.some((candidate) => candidate.id === id)) return undefined;
-      const lease = await this.acquire(req, turn);
-      if (!lease) return undefined;
+      if (!planDispatch(queued, config, req.now, live).start.some((candidate) => candidate.id === id)) {
+        return live.some((l) => l.conversationKey === req.conversationKey && (l.projectId !== req.projectId || !l.holder.startsWith('exact:'))) ? { refused: inUse(req.agentId, 'held') } : {};
+      }
+      const grant = await this.acquire(req, turn);
+      if (!grant.lease) return grant;
       try {
         await store.save(commitDispatch(queued, [item], req.now, config), poolId);
       } catch (error) {
-        await this.release(lease);
+        await this.release(grant.lease);
         if (!(error instanceof SchedulerError) || error.code !== 'conflict') throw error;
-        return undefined;
+        return {};
       }
-      return lease;
+      return grant;
     });
   }
 

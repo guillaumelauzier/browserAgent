@@ -72,20 +72,25 @@ const keyOf = (url: string) => {
   return id ? `${id.platform}:${id.key}` : undefined;
 };
 
+/** The conversations of the researcher pool a loop is linked to, by loop ID (#36). */
+export type LoopPools = ReadonlyMap<string, readonly { session: LoopSessionKey; url: string }[]>;
+
 /**
  * The first conversation in `config` that another unfinished project already
  * uses (in any role), or undefined. Finished projects keep their history and
- * release their conversations.
+ * release their conversations. `pools` adds the researchers of linked pools,
+ * on both sides: without them, an unlinked loop and a linked one could type
+ * into the same conversation.
  */
-export function conversationConflict(selfId: string, config: Pick<LoopConfig, 'coordinatorUrl' | 'agents'>, projects: readonly LoopProject[]): { session: LoopSessionKey; otherProject: string; message: string } | undefined {
+export function conversationConflict(selfId: string, config: Pick<LoopConfig, 'coordinatorUrl' | 'agents'>, projects: readonly LoopProject[], pools: LoopPools = new Map()): { session: LoopSessionKey; otherProject: string; message: string } | undefined {
   const mine = new Map<string, LoopSessionKey>();
-  for (const u of urls(config)) {
+  for (const u of [...(pools.get(selfId) ?? []), ...urls(config)]) {
     const k = keyOf(u.url);
     if (k) mine.set(k, u.session);
   }
   for (const other of projects) {
     if (other.id === selfId || FINISHED.includes(other.status)) continue;
-    for (const u of urls(other.config)) {
+    for (const u of [...urls(other.config), ...(pools.get(other.id) ?? [])]) {
       const k = keyOf(u.url);
       const session = k ? mine.get(k) : undefined;
       if (!session) continue;
