@@ -18,6 +18,7 @@ Source: [types](../src/storage/memory/types.ts), [policy and migration](../src/s
 | `evidence` | Every verification entry ever recorded: `kind` (`user_confirmation`, `task_outcome`, `test_run`, `source_citation`), `ref`, `summary`, `observedAt` and the `revision` it verified. |
 | `retention` | `{ kind: 'pinned' }` (kept until deleted) or `{ kind: 'ttl', expiresAt }`. |
 | `revision` | Starts at 1; any change to kind, title, content or tags increments it. |
+| `importedFrom` | Optional; imported records only: the record's `id` in the imported file. A trace for the user, never looked up and never given to the model. Records without it stay valid, so the schema version is unchanged (an older build ignores the field, and drops it if it rewrites the record). |
 
 ## Record kinds
 
@@ -89,7 +90,8 @@ Version 1 is the only shape ever stored, so `RECORD_MIGRATIONS` is empty; the me
 1. *Preview* (`memoryImportPreview`) writes nothing. The file must be at most 2,000,000 characters (also checked on the file size before reading), JSON, `format: "browser-agent-memory"`, `schemaVersion` not newer than this build, and hold at most 1,000 records; otherwise it is refused as a whole. Each record then goes through the stored-record path (`parseStoredRecord`: migration and strict validation) and the new-record validation (bounds, credential-shaped text refused, retention). Each is reported as **will import**, **duplicate**, **invalid** (with the reason) or **expired**.
 2. *Duplicates* are decided deterministically in file order: a record is a duplicate when its project already holds a record with the same kind, title and content, or an earlier record of the file has them. Ids and status do not count. Duplicates are skipped; nothing existing is overwritten, and re-importing the same file adds nothing.
 3. *Approval*: the preview returns the SHA-256 digest of the file text. **Import N record(s)** sends the file with that digest (`memoryImportApply`); a different file or digest is refused (`INVALID_STATE`, nothing written). Apply re-plans against the store as it is then, so a duplicate added since the preview is still skipped.
-4. *Written records* are new hypotheses with new ids: status, evidence, `verifiedAt` and `trusted` from the file are discarded; provenance keeps the original source, ref and capture time with actor `import`; the tag `imported` is added (when under the tag limit). They reach the model only after the user verifies them on this device.
+4. *Written records* are new hypotheses with new ids: status, evidence, `verifiedAt` and `trusted` from the file are discarded; provenance keeps the original source, ref and capture time with actor `import`; the tag `imported` is added (when under the tag limit), and `importedFrom` keeps the record's id in the file. They reach the model only after the user verifies them on this device.
+5. *All or nothing*: the records are written in one IndexedDB transaction (`MemoryStore.createAll`). If any write fails (for example storage full), none is kept, the error says nothing was imported, and the user can approve the same file again.
 
 Requests: `memoryProjects`, `memoryList`, `memoryVerify`, `memoryReject`, `memoryDelete`, `memoryDeleteProject`, `memoryExport`, `memoryCreate`, `memoryRevise`, `memoryImportPreview`, `memoryImportApply` ([types](../src/shared/types/memoryMessages.ts)); none of them sends anything to a model.
 
@@ -104,4 +106,3 @@ Requests: `memoryProjects`, `memoryList`, `memoryVerify`, `memoryReject`, `memor
 ## Not yet done
 
 * Automatic capture of procedures from workflow runs or research (records other than task outcomes are written by the user, or kept from helper results).
-* Import keeps no link between an imported record and its original id; a partially failed import (for example storage full) keeps the records written before the failure, reported by a refreshed list rather than rolled back.

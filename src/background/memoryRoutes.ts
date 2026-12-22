@@ -92,14 +92,13 @@ export async function routeMemory(req: MemoryRequest, d: MemoryDeps): Promise<Ui
         }
         // Re-planned against the store as it is now, so a duplicate added since the preview is still skipped.
         const plan = await planImport(req.json, d, now());
-        const projects = new Set<string>();
-        let added = 0;
-        for (const input of plan.candidates.values()) {
-          await d.store.create(input);
-          projects.add(input.projectId);
-          added++;
-        }
-        return { added, skipped: plan.items.length - added, projects: [...projects].sort() };
+        // One transaction: either every record is written or none is.
+        const added = await d.store.createAll([...plan.candidates.values()]).catch((e: unknown) => {
+          if (e instanceof MemoryError) throw e;
+          const cause = e instanceof Error && e.message ? ` (${e.message})` : '';
+          throw new AgentError('INTERNAL', `The records could not be saved, so nothing was imported${cause}.`, false);
+        });
+        return { added: added.length, skipped: plan.items.length - added.length, projects: [...new Set(added.map((r) => r.projectId))].sort() };
       }
     }
   } catch (e) {
