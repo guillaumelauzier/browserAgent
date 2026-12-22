@@ -3046,7 +3046,9 @@ export class ExecutionOrchestrator {
       result.result = visibleTabs(task, result.result as TabInfo[], action.tabId);
     }
     let settled: AgentLogEntry | undefined;
+    const settleStart = this.now();
     if (navTabId !== undefined) ({ result, entry: settled } = await this.settleAfter(task, key, action, result, navTabId, navBefore));
+    const settleMs = Math.max(0, this.now() - settleStart);
 
     const ms = Math.max(0, this.now() - t0);
     m.tools.count++;
@@ -3055,7 +3057,8 @@ export class ExecutionOrchestrator {
     // action handling. The dispatch interval above also includes task saves.
     const approvalMs = result.approvalWaitMs;
     if (approvalMs !== undefined) m.actionApprovalMs = (m.actionApprovalMs ?? 0) + approvalMs;
-    const browserMs = approvalMs === undefined ? ms : Math.max(0, result.durationMs - approvalMs);
+    // The controller's duration ends before the wait for the new page (#279), which is browser time too.
+    const browserMs = approvalMs === undefined ? ms : Math.max(0, result.durationMs - approvalMs) + settleMs;
     (m.stages ??= { planningMs: 0, inferenceMs: 0, browserMs: 0 }).browserMs += browserMs;
     m.tools.maxMs = Math.max(m.tools.maxMs, ms);
     if (!result.success) m.tools.failures++;
@@ -3107,7 +3110,6 @@ export class ExecutionOrchestrator {
     task.navigation = { tabId, ...(from && { from }), at: t0, state: 'pending' };
     await this.save(task);
     const outcome: NavigationOutcome = await settleNavigation(this.settleDeps(), tabId, { url: from, title: before?.title }, signal);
-    // The wait is part of the action's own browser time, measured around it by perform().
     if (outcome.kind === 'committed' || outcome.kind === 'spa') {
       const { url, title } = outcome.tab;
       task.currentUrl = url;

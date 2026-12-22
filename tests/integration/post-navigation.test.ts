@@ -25,6 +25,8 @@ interface Timing {
   stale: number;
   /** Tab reads that show the navigation loading (the old document still answers page reads meanwhile). */
   loading: number;
+  /** The browser layer reports its own duration and approval wait, as the real controller does. */
+  timed?: { durationMs: number; approvalWaitMs: number };
   /** The browser never starts the navigation the page announced (cancelled, a download). */
   cancelled?: boolean;
 }
@@ -59,7 +61,7 @@ function browser(t: Timing) {
       }
       case 'click':
         pending = { stale: t.stale, loading: t.loading };
-        return { ...ok(a), verification: { status: 'verified', evidence: ['page started navigating'] } };
+        return { ...ok(a), ...t.timed, verification: { status: 'verified', evidence: ['page started navigating'] } };
       case 'inspectPage':
         // Whatever document is loaded answers: the old one until the new one has committed.
         return ok(a, 'not_applicable', { url: doc.url, title: doc.title });
@@ -136,6 +138,16 @@ describe('#279: a read after a click-started navigation reports the new page', (
     expect(t.status).toBe('completed');
     expect(t.summary).toContain('Fixture: Contact');
     expect(text(t)).not.toContain('Fixture: Acme Corp');
+  });
+
+  it('the wait for the new page counts once as browser time, without the approval wait', async () => {
+    // 3 stale and 5 loading tab reads, 100 ms apart.
+    const plain = await setup(new Model(), { stale: 3, loading: 5 }).run(OWNER);
+    const waited = plain.metrics!.stages!.browserMs;
+    expect(waited).toBe(800);
+    const timed = await setup(new Model(), { stale: 3, loading: 5, timed: { durationMs: 250, approvalWaitMs: 200 } }).run(OWNER);
+    expect(timed.metrics!.stages!.browserMs).toBe(waited + 50);
+    expect(timed.metrics!.actionApprovalMs).toBe(200);
   });
 
   it('a navigation that never finishes is not reported as the new page: the click is unverified and the owner is asked', async () => {
