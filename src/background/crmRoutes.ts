@@ -9,6 +9,7 @@ import type { SyncJob } from '../crm/sync';
 
 export interface CrmDeps {
   service: CrmService;
+  readProfile?: import('../crm/selectedReview').ProfileReader;
   /** Resolves the worksheet the owner picked and reads its header row (read-only). */
   sheets: Pick<SheetsClient, 'getSpreadsheet' | 'getGridData'>;
   /** Waits between checks while a sync starts (tests pass a no-op). */
@@ -141,6 +142,8 @@ export async function routeCrm(req: CrmRequest, d: CrmDeps): Promise<UiResponseM
       return s.review(req.contactId, req.action);
     case 'crmCapture':
       return s.capture(req.input);
+    case 'crmSelectedPreview':
+      return s.previewSelected(req.selection, d.readProfile);
     case 'crmPreview':
       return s.preview();
     case 'crmApprove':

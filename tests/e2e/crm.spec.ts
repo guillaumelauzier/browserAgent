@@ -252,3 +252,87 @@ test.describe('CRM enrichment (real extension, mock Google API)', () => {
     expect(await written()).toBe(before);
   });
 });
+
+// Exercise the installed extension in a disposable context. Never contact
+// the provider. Only the existing loopback test permission is needed.
+test.describe('Selected CRM rows through the extension', () => {
+  test('the owner can preview and approve a bounded synthetic review', async ({ panel, send, request }) => {
+    const profiles = Array.from({ length: 17 }, (_, i) => ({
+      url: 'https://www.linkedin.com/in/synthetic-review-' + i,
+      email: [4, 7, 12].includes(i) ? '' : 'example' + i + '@example.test',
+      phone: [3, 7, 15].includes(i) ? '+1 202 555 0100' : '',
+    }));
+    await request.post(FIXTURE + '/mock-crm/reset');
+    const visits = async (): Promise<number[]> => (await request.get(FIXTURE + '/mock-crm/visits')).json();
+    const projects = [0, 1].map(offset => {
+      const prefix = offset ? [''] : [];
+      return { sheetId: 6 + offset, title: 'Project ' + offset, values: [
+        [...prefix, 'Source row', 'First Name', 'Last Name', 'URL', 'Company', 'Position', 'ICP fit', 'Evidence', 'Follow-up', 'Reviewed'],
+        ...profiles.map((p, i) => [...prefix, String(i + 2), '', '', p.url, '', '',
+          [6, 12, offset].includes(i) ? 'Strong candidate' : 'Review', '', '', 'Yes']),
+      ] };
+    });
+    const values = [['URL', 'Email Address', 'Phone'], ...profiles.map(p => [p.url, '', ''])];
+    await request.post(`${FIXTURE}/mock-google/reset`, {
+      data: { [SHEET_ID]: { title: 'Synthetic CRM', sheets: [{ sheetId: 5, title: 'Contacts', values }, ...projects] } },
+    });
+    expect((await send({ type: 'googleConnect' })).ok).toBe(true);
+    expect((await send({ type: 'crmConfigure', sheet: { url: `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit`, sheetId: 5 },
+      schema: { headerRow: 1, columns: { profileUrl: 'URL', email: 'Email Address', phone: 'Phone' } } })).ok).toBe(true);
+    await panel.getByRole('tab', { name: 'CRM' }).click();
+    await panel.getByRole('button', { name: 'Import from sheet' }).click();
+    await panel.getByLabel('Worksheet rows', { exact: true }).fill('2-18');
+    await panel.getByLabel('Project worksheets (optional)', { exact: true }).fill('Project 0, Project 1');
+    await panel.getByLabel('Processing basis for this review').selectOption('consent');
+    const preview = panel.getByRole('button', { name: 'Read and preview' });
+    await expect(preview).toBeDisabled();
+    expect(await visits()).toEqual([]);
+    await panel.getByLabel(/I authorize reading Contact info/).evaluate(el => (el as HTMLInputElement).click());
+    const started = Date.now();
+    await preview.click();
+    // Fail immediately on a rejected preview. Emit only bounded diagnostics
+    // from this intercepted synthetic run, never card contents or URLs.
+    const status = panel.getByTestId('crm-sync-status');
+    const alert = panel.getByTestId('crm-page').getByRole('alert');
+    try {
+      await expect(status.or(alert).first()).toBeVisible({ timeout: 35_000 });
+      await expect(status).toHaveText('awaiting approval', { timeout: 1000 });
+    } catch (error) {
+      const message = await alert.first().textContent({ timeout: 500 }).catch(() => '') ?? '';
+      const reason = ['Site access', 'authorization', 'Contact info', 'invalid contact', 'Selected rows',
+        'conflicting values', 'project names', 'permission', 'Background'].find(s => message.includes(s));
+      console.log('Synthetic CRM preview stopped', { visits: (await visits()).length, reason: reason ?? (message ? 'other' : 'timeout') });
+      throw error;
+    }
+    expect((await visits()).sort((a, b) => a - b)).toEqual(profiles.map((_, i) => i));
+    const read = async () => (await (await request.get(`${FIXTURE}/mock-google/state`)).json())[SHEET_ID].sheets[0];
+    expect((await read()).values).toEqual(values);
+    await panel.getByRole('button', { name: 'Select all empty field fills' }).click();
+    await panel.getByRole('button', { name: 'Approve & write' }).click();
+    await expect(panel.getByTestId('crm-sync-status')).toHaveText('completed', { timeout: 15_000 });
+    const sheet = await read();
+    const formats: Record<string, typeof GREY> = {};
+    profiles.forEach((p, i) => {
+      expect(sheet.values[i + 1]).toEqual([p.url, p.email, p.phone]);
+      if (!p.email) formats[`${i + 2},2`] = GREY;
+      if (!p.phone) formats[`${i + 2},3`] = GREY;
+    });
+    expect(sheet.formats).toEqual(formats);
+    const result = (await (await request.get(`${FIXTURE}/mock-google/state`)).json())[SHEET_ID].sheets;
+    for (const [offset, project] of projects.entries()) {
+      const out = result[offset + 1];
+      expect(out.values[0]).toEqual([...project.values[0]!, 'Email Address', 'Phone']);
+      expect(out.values).toHaveLength(18);
+      const grey: Record<string, typeof GREY> = {};
+      profiles.forEach((p, i) => {
+        const prior = project.values[i + 1]!;
+        const routed = [6, 12, offset].includes(i);
+        expect(out.values[i + 1]).toEqual(routed && p.email ? [...prior, p.email] : prior);
+        if (routed && !p.email) grey[`${i + 2},${11 + offset}`] = GREY;
+        if (routed && !p.phone) grey[`${i + 2},${12 + offset}`] = GREY;
+      });
+      expect(out.formats).toEqual(grey);
+    }
+    console.log('Synthetic CRM panel run, 17 profiles, source and project readback (ms)', Date.now() - started);
+  });
+});
