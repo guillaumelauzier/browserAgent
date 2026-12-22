@@ -50,6 +50,7 @@ import {
   schedulerConfigOf,
   type LoopOrchestrationDeps,
 } from './orchestrationLink';
+import { FAILED_ASSIGNMENT } from './overview';
 import { COORDINATOR_IN_FLIGHT, neverTyped, rolloverCarry, rolloverTrigger, rolloverView, ROLLOVER_STATE_LABEL, type RolloverView } from './rolloverFlow';
 import { RolloverError, TERMINAL_ROLLOVER, type RolloverIntent, type RolloverState } from '../orchestration/rollover';
 import {
@@ -970,7 +971,7 @@ export class ResearchLoopEngine {
    */
   async tick(): Promise<void> {
     const projects = await this.d.repo.listProjects();
-    await this.d.admission?.sync(projects, this.now());
+    await this.d.admission?.sync(projects, this.now(), (p) => this.waitsForOwner(p));
     await Promise.all(
       projects.map(async (p) => {
         // A stop requested before a restart (#265) is finished first; the loop takes no other step.
@@ -987,6 +988,18 @@ export class ResearchLoopEngine {
         await this.advance(p.id).catch((e: unknown) => log.warn('loop step failed', { project: p.id, error: redactConversationUrls(toActionError(e).message) }));
       }),
     );
+  }
+
+  /**
+   * Whether a running loop can only wait for the owner: it is in a wave and
+   * every unfinished assignment needs them (a misplaced document, a sign-in, a
+   * failed or timed-out turn). Such a loop does not keep a project slot from
+   * one that can work (./projectAdmission.ts). Reads stored state only.
+   */
+  private async waitsForOwner(p: LoopProject): Promise<boolean> {
+    if (p.phase !== 'researching' || !p.currentRoundId) return false;
+    const open = ((await this.d.repo.detail(p.id, 1))?.assignments ?? []).filter((a) => a.roundId === p.currentRoundId && !a.exact?.skipped && !resolvedForBarrier(a));
+    return open.length > 0 && open.every((a) => FAILED_ASSIGNMENT.includes(a.status));
   }
 
   /** After a restart: running loops continue from their stored state. Interrupted sends are checked on the page. */
