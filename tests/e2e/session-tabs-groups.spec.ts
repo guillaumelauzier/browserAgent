@@ -1,5 +1,5 @@
 import { chromium, type BrowserContext, type Page } from '@playwright/test';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import type { Envelope } from '../../src/shared/types/messages';
@@ -146,8 +146,18 @@ test('after a browser restart the project group is found again: one group, its t
     prefs.session = { ...prefs.session, restore_on_startup: 1 };
     writeFileSync(file, JSON.stringify(prefs));
   };
-  const launch = async (): Promise<{ ctx: BrowserContext; panel: Page; send: Send }> => {
-    const ctx = await chromium.launchPersistentContext(dir, { channel: 'chromium', args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`] });
+  let activeContext: BrowserContext | undefined;
+  const launch = async (restore = false): Promise<{ ctx: BrowserContext; panel: Page; send: Send }> => {
+    // On relaunch ask Chromium itself to restore the previous session. Do
+    // not let Playwright's implicit about:blank startup URL compete with
+    // native session restore (the macOS QA run timed out twice at this gate).
+    // Relaunch does not seed the expected project tabs; Chromium must restore them.
+    const ctx = await chromium.launchPersistentContext(dir, {
+      channel: 'chromium',
+      args: [`--disable-extensions-except=${ext}`, `--load-extension=${ext}`, ...(restore ? ['--restore-last-session'] : [])],
+      ...(restore ? { ignoreDefaultArgs: ['about:blank'] } : {}),
+    });
+    activeContext = ctx;
     let [sw] = ctx.serviceWorkers();
     sw ??= await ctx.waitForEvent('serviceworker');
     const panel = await ctx.newPage();
@@ -156,44 +166,57 @@ test('after a browser restart the project group is found again: one group, its t
   };
   const urls = [chat('chatgpt', 'coord-grst-0001'), chat('perplexity', 'pplx-grst-0001'), chat('gemini', 'gem-grst-0001')];
 
-  let { ctx, panel, send } = await launch();
-  const loop = ok(await send<{ id: string }>({ type: 'loopCreate', input: { projectName: 'Project R', coordinatorUrl: urls[0], perplexity: { url: urls[1] }, gemini: { url: urls[2] }, autoContinue: false } }));
-  expect(ok(await send<{ opened: number }>({ type: 'loopTabsOpen', scope: { kind: 'project', projectId: loop.id } })).opened).toBe(3);
-  ok(await send({ type: 'loopTabsGroupStyle', projectId: loop.id, color: 'orange' }));
-  const before = (await chromeTabs(panel)).filter((t) => urls.includes(t.url));
-  expect(new Set(before.map((t) => t.groupId)).size).toBe(1);
-  const oldGroup = before[0]!.groupId;
-  await expect.poll(async () => (await chromeGroup(panel, oldGroup)).color).toBe('orange');
-  await ctx.close();
+  try {
+    let { ctx, panel, send } = await launch();
+    const loop = ok(await send<{ id: string }>({ type: 'loopCreate', input: { projectName: 'Project R', coordinatorUrl: urls[0], perplexity: { url: urls[1] }, gemini: { url: urls[2] }, autoContinue: false } }));
+    expect(ok(await send<{ opened: number }>({ type: 'loopTabsOpen', scope: { kind: 'project', projectId: loop.id } })).opened).toBe(3);
+    ok(await send({ type: 'loopTabsGroupStyle', projectId: loop.id, color: 'orange' }));
+    // Ensure all real mock pages were committed and loaded before quitting:
+    // a tab whose URL is only pending may not be in Chrome's saved session.
+    await expect.poll(() => ctx.pages().filter((page) => urls.includes(page.url())).length, { timeout: 30_000 }).toBe(3);
+    await Promise.all(ctx.pages().filter((page) => urls.includes(page.url())).map((page) => page.waitForLoadState('load')));
+    const before = (await chromeTabs(panel)).filter((t) => urls.includes(t.url));
+    expect(before).toHaveLength(3);
+    expect(new Set(before.map((t) => t.groupId)).size).toBe(1);
+    const oldGroup = before[0]!.groupId;
+    expect(oldGroup).toBeGreaterThan(-1);
+    await expect.poll(async () => (await chromeGroup(panel, oldGroup)).color).toBe('orange');
+    await expect.poll(async () => (await chromeGroup(panel, oldGroup)).title).toBe('Project R');
+    await ctx.close();
+    activeContext = undefined;
 
-  restoreOnStartup();
-  ({ ctx, panel, send } = await launch());
-  await expect.poll(async () => (await chromeTabs(panel)).filter((t) => urls.includes(t.url)).length, { timeout: 30_000 }).toBe(3);
-  // Chrome's session restore brought the group back with a new id (observed in automated Chromium).
-  const restored = await groupsTitled(panel, 'Project R');
-  expect(restored).toHaveLength(1);
-  expect(restored[0]!.id).not.toBe(oldGroup);
-  // The restore runs a few seconds after start-up; then the group list reconciles too.
-  await expect
-    .poll(
-      async () => {
-        const g = ok(await send<GroupView[]>({ type: 'loopTabsGroups' })).find((x) => x.projectId === loop.id);
-        const tabs = (await chromeTabs(panel)).filter((t) => urls.includes(t.url));
-        return g?.groupId !== undefined && tabs.every((t) => t.groupId === g.groupId) ? g.tabs : -1;
-      },
-      { timeout: 30_000 },
-    )
-    .toBe(3);
-  const groups = await groupsTitled(panel, 'Project R');
-  // Exactly one group for the project, holding its three tabs, in the owner's colour.
-  expect(groups).toHaveLength(1);
-  expect(groups[0]!.color).toBe('orange');
-  const view = ok(await send<GroupView[]>({ type: 'loopTabsGroups' })).find((x) => x.projectId === loop.id)!;
-  expect(view.groupId).toBe(groups[0]!.id);
-  // Adopted, not re-created: it is the group Chrome restored.
-  expect(view.groupId).toBe(restored[0]!.id);
-  // No tab was reopened or duplicated, and nothing was sent.
-  expect((await chromeTabs(panel)).filter((t) => urls.includes(t.url))).toHaveLength(3);
-  expect(await sentTo(urls.map((u) => u.split('/c/')[1]!))).toEqual([]);
-  await ctx.close();
+    restoreOnStartup();
+    ({ ctx, panel, send } = await launch(true));
+    await expect.poll(async () => (await chromeTabs(panel)).filter((t) => urls.includes(t.url)).length, { timeout: 30_000 }).toBe(3);
+    // Chrome's session restore brought the group back with a new id (observed in automated Chromium).
+    const restored = await groupsTitled(panel, 'Project R');
+    expect(restored).toHaveLength(1);
+    expect(restored[0]!.id).not.toBe(oldGroup);
+    // The restore runs a few seconds after start-up; then the group list reconciles too.
+    await expect
+      .poll(
+        async () => {
+          const g = ok(await send<GroupView[]>({ type: 'loopTabsGroups' })).find((x) => x.projectId === loop.id);
+          const tabs = (await chromeTabs(panel)).filter((t) => urls.includes(t.url));
+          return g?.groupId !== undefined && tabs.every((t) => t.groupId === g.groupId) ? g.tabs : -1;
+        },
+        { timeout: 30_000 },
+      )
+      .toBe(3);
+    const groups = await groupsTitled(panel, 'Project R');
+    // Exactly one group for the project, holding its three tabs, in the owner's colour.
+    expect(groups).toHaveLength(1);
+    expect(groups[0]!.color).toBe('orange');
+    const view = ok(await send<GroupView[]>({ type: 'loopTabsGroups' })).find((x) => x.projectId === loop.id)!;
+    expect(view.groupId).toBe(groups[0]!.id);
+    // Adopted, not re-created: it is the group Chrome restored.
+    expect(view.groupId).toBe(restored[0]!.id);
+    // No tab was reopened or duplicated, and nothing was sent.
+    expect((await chromeTabs(panel)).filter((t) => urls.includes(t.url))).toHaveLength(3);
+    expect(await sentTo(urls.map((u) => u.split('/c/')[1]!))).toEqual([]);
+  } finally {
+    // A failed assertion must still close its isolated Chromium and profile.
+    await activeContext?.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
