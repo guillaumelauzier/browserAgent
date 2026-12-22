@@ -75,6 +75,33 @@ describe('a project that is not stepped does not stall another', () => {
   });
 });
 
+describe('finished research frees its slot at once', () => {
+  it('a project that stops right after a researcher finished does not keep that slot', async () => {
+    const a = await pool({ tag: 'pa' });
+    const b = await pool({ tag: 'pb', shared: a.shared, folderId: 'fixtureFolderB', registerRange: 'RegisterB!A1:H' });
+    for (const x of [a, b]) {
+      x.deps.orchestration!.scheduler.config = slots(1);
+      await x.engine.linkRegistry(x.id, x.rp.id);
+      await x.engine.start(x.id);
+    }
+    const done = async () => (await a.engine.view(a.id)).assignments.filter((x) => x.status === 'completed');
+    for (let i = 0; i < 200 && !(await done()).length; i++) await a.step();
+    const finished = await done();
+    expect(finished.length).toBeGreaterThan(0);
+    await a.engine.pause(a.id);
+    const running = (await a.schedulerStore.load())!.running.map((r) => r.item.id);
+    for (const x of finished) {
+      expect(running).not.toContain(x.v2!.workItemId);
+      expect(await a.leases.current(x.v2!.conversationKey, a.clock.now())).toBeUndefined();
+    }
+    // No lease has to run out first: the other project uses the freed provider now.
+    const provider = finished[0]!.agent;
+    const theirs = b.rp.researchers.filter((r) => r.provider === provider);
+    for (let i = 0; i < 40; i++) await b.step();
+    expect(theirs.some((r) => b.world.submissions(r.conversationUrl!).length === 1)).toBe(true);
+  });
+});
+
 describe('planningView', () => {
   const NOW = 1_000_000;
   const item = (p: string, n: number): WorkItem => ({ id: `${p}/w/${n}`, projectId: p, waveId: 'w', assignmentId: String(n), agentId: `px-${n}`, provider: 'perplexity', conversationKey: `perplexity:${p}-${n}`, priority: 50, enqueuedAt: n });

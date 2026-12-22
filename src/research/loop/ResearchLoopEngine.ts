@@ -1519,9 +1519,10 @@ export class ResearchLoopEngine {
     await this.verifyPending(p, false);
     // Synchronisation barrier: the round is over only when every document is verified.
     const after = (await this.d.repo.detail(p.id))!.assignments.filter((a) => a.roundId === round.id);
+    // Freed in the step that finished the work: a loop that stops here (paused, held for the owner) has no next step to do it.
+    if (p.orchestration && round.wave) await this.finishWave(after.filter((a) => resolvedForBarrier(a)));
     if (!after.length || after.some((a) => !resolvedForBarrier(a))) return;
     if (p.orchestration && round.wave) {
-      await this.finishWave(after);
       return this.beginReconcile(p, round, after);
     }
     round.state = 'completed';
