@@ -3,7 +3,7 @@
  * native <select> options (capped at 200), and a sensitive field's value length only. Synthetic DOM (jsdom).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { DOMInspector, RefRegistry, SELECT_OPTIONS_MAX } from '../../src/browser/dom/DOMInspector';
+import { DOMInspector, QUERY_VALUE_MAX, RefRegistry, SELECT_OPTIONS_MAX } from '../../src/browser/dom/DOMInspector';
 import { evaluateDomQuery, parseDomQuery } from '../../src/agent/domQuery';
 
 beforeEach(() => {
@@ -79,5 +79,59 @@ describe('#238 query snapshot', () => {
     const plain = inspect(html, false);
     expect(plain.elements.find((e) => e.type === 'password')).not.toHaveProperty('valueLength');
     expect(plain.elements.find((e) => e.tag === 'select')).not.toHaveProperty('options');
+  });
+
+  const answer = (instruction: string, html: string) => {
+    const q = parseDomQuery(instruction);
+    expect(q, instruction).toBeDefined();
+    return evaluateDomQuery(q!, { snapshot: inspect(html) });
+  };
+  const notes = (value: string) => `<label>Notes <textarea>${value}</textarea></label>`;
+
+  it('compares a field value past the 120 characters an ordinary snapshot keeps', () => {
+    const html = notes(`${'a'.repeat(400)} urgent`);
+    expect(answer('Verify that the Notes field contains "urgent"', html).outcome).toBe('passed');
+    expect(answer('Verify that the Notes field contains "routine"', html).outcome).toBe('failed');
+    expect(answer(`Verify that the Notes field is "${'a'.repeat(120)}"`, html).outcome).toBe('failed');
+    expect(answer(`Verify that the Notes field is "${'a'.repeat(160)}"`, notes('a'.repeat(160))).outcome).toBe('passed');
+    expect(inspect(html, false).elements[0]!.value).toHaveLength(120);
+    expect(inspect(html, false).elements[0]).not.toHaveProperty('valueTruncated');
+  });
+
+  it('a value longer than the read bound is marked, and what the unread rest could change is not certain', () => {
+    const html = notes(`start ${'a'.repeat(QUERY_VALUE_MAX)} urgent`);
+    expect(inspect(html).elements[0]).toMatchObject({ valueTruncated: true, valueLength: QUERY_VALUE_MAX + 13 });
+    expect(answer('Verify that the Notes field contains "start"', html).outcome).toBe('passed');
+    expect(answer('Verify that the Notes field contains "urgent"', html)).toMatchObject({ outcome: 'inconclusive', answer: expect.stringContaining('only the first 5,000 characters') });
+    expect(answer('Verify that the Notes field is "start"', html).outcome).toBe('failed');
+    expect(answer('Is the Notes field empty?', notes(`${' '.repeat(QUERY_VALUE_MAX)}x`)).outcome).toBe('inconclusive');
+  });
+
+  it('marks a cut rich-text value even when collapsing its spaces shortens it', () => {
+    const html = `<div contenteditable="true" role="textbox" aria-label="Notes">${`<p>${'a'.repeat(50)}</p>${' '.repeat(50)}`.repeat(120)}<p>urgent</p></div>`;
+    expect(inspect(html).elements[0]).toMatchObject({ valueTruncated: true });
+    expect(answer('Verify that the Notes field contains "urgent"', html).outcome).toBe('inconclusive');
+  });
+
+  it('each selected option of a multiple select counts as selected', () => {
+    const html = '<label>Tags <select multiple><option value="fr" selected>France</option><option value="es" selected>Spain</option><option value="pe">Peru</option></select></label>';
+    expect(answer('Verify that "France" is selected in the Tags dropdown', html).outcome).toBe('passed');
+    expect(answer('Is "Spain" selected in the Tags dropdown?', html).answer).toBe('Yes: The selected options are "France, Spain".');
+    expect(answer('Verify that "Peru" is selected in the Tags dropdown', html).outcome).toBe('failed');
+  });
+
+  it('an option selected past the listed ones is not certain in a multiple select, and still known in a single one', () => {
+    const list = (attr: string) => `<label>Item <select ${attr}>${Array.from({ length: 260 }, (_, i) => `<option${i === 230 || (attr && i === 1) ? ' selected' : ''}>Item ${i}</option>`).join('')}</select></label>`;
+    expect(answer('Verify that "Item 1" is selected in the Item dropdown', list('multiple')).outcome).toBe('passed');
+    expect(answer('Verify that "Item 230" is selected in the Item dropdown', list('multiple')).outcome).toBe('inconclusive');
+    expect(answer('Verify that "Item 230" is selected in the Item dropdown', list('')).outcome).toBe('passed');
+    expect(answer('Verify that "Item 240" is selected in the Item dropdown', list('')).outcome).toBe('failed');
+  });
+
+  it('compares option texts longer than 120 characters whole', () => {
+    const long = 'b'.repeat(150);
+    const html = `<label>Item <select><option selected>${long}</option></select></label>`;
+    expect(answer(`Verify that "${long}" is selected in the Item dropdown`, html).outcome).toBe('passed');
+    expect(answer(`Verify that "${'b'.repeat(120)}" is selected in the Item dropdown`, html).outcome).toBe('failed');
   });
 });
