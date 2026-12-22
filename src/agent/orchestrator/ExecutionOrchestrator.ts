@@ -52,7 +52,7 @@ import { DelegationStorageError, classifyHelperError, reportedFailure, type Dele
 import { DelegationRuntime } from './delegationRuntime';
 import { recoveryTierOf, type FailureClassification } from '../recovery/failureTaxonomy';
 import { couldMean, disambiguationQuestion, ordinalOfAnswer, ownerClickTargets, resolveOwnerTarget, targetKey, type OwnerTarget } from '../deterministic/targets';
-import { clickLabel, compileSentenceOrClauses, counterHolds, describeCounterExpectation, parseCounterCheck, readCounter, verificationClauses, type CounterRead, compileInstruction, compileSentence, compileStep, instructionPrimitives, constraintsOf, describePrimitive, describeState, fieldLabel, protectedLabel, resolveControl, resolveDropdown, resolveField, resolveProtected, resolveSection, resolveToggle, sanitizedValue, sentences, stateOf, targetLabel, valueMatches, valueRefusal, type DomCheck, type Primitive } from '../deterministic/primitives';
+import { clickLabel, compileSentenceOrClauses, counterHolds, describeCounterExpectation, parseCounterCheck, readCounter, verificationClauses, type CounterRead, compileInstruction, compileSentence, compileStep, instructionPrimitives, constraintsOf, describePrimitive, describeState, fieldLabel, needsOrderedRead, protectedLabel, resolveControl, resolveDropdown, resolveField, resolveProtected, resolveSection, resolveToggle, sameField, sameTarget, sanitizedValue, sentences, stateOf, targetLabel, valueMatches, valueRefusal, type DomCheck, type Primitive } from '../deterministic/primitives';
 import { countControls, describePostcondition, isCompletionStep, isVerifyOnlyStep, matchingControls, parseClickIntent, parsePostcondition, postconditionHolds, type Postcondition } from './clickVerify';
 import { asksAboutElementRef, isWhatNextQuestion, metadataReadOf, navigationCompletesStep, navigationStepRefusal, navigationTarget, sameDestination } from './planAdvance';
 import { CHALLENGE_LABEL } from '../../shared/util/challengeHosts';
@@ -807,13 +807,16 @@ export class ExecutionOrchestrator {
         // belongs to PERF-13's native route, which resolves its target at planning time (or, without that dependency,
         // to the model as before): one parser per form. Anything with a postcondition or several steps is compiled here.
         const candidate = compileInstruction(task.instruction);
-        // An explicit ordinal ("the second Save button") is resolved by the engine, which the native route's exact-name match cannot do.
-        const bare = candidate && candidate.steps.length === 1 && !candidate.constraints.protect.length && !(candidate.steps[0]!.kind === 'click' && candidate.steps[0]!.target.ordinal !== undefined);
+        // A click by position ("the 2nd Delete button") is the compiler's: the native route resolves names only.
+        // So is a field, dropdown or toggle by position or section (#239).
+        const first = candidate?.steps[0];
+        const positional = !!first && needsOrderedRead('target' in first ? first.target : 'field' in first ? first.field : undefined);
+        const bare = candidate && candidate.steps.length === 1 && !candidate.constraints.protect.length && !positional;
         const route = bare ? classifyByRules(task.scope, task.instruction).route : undefined;
         // The native route takes a bare action only when it reads the same target ("Click the Save button exactly once"
         // is parsed by the rules as a control named "Save button exactly once", which would never resolve).
-        const sameTarget = !route || route.kind !== 'click_named' || candidate!.steps[0]!.kind !== 'click' || sameName(route.name, candidate!.steps[0]!.target.name);
-        const compiled = bare && isActRoute(route) && sameTarget ? undefined : candidate;
+        const sameNamedTarget = !route || route.kind !== 'click_named' || candidate!.steps[0]!.kind !== 'click' || sameName(route.name, candidate!.steps[0]!.target.name);
+        const compiled = bare && isActRoute(route) && sameNamedTarget ? undefined : candidate;
         if (compiled) {
           task.spec = { goal: task.instruction.trim(), inputs: {}, constraints: [...(compiled.constraints.noSubmit ? ['Nothing is submitted.'] : []), ...(compiled.constraints.noNavigate ? ['No navigation away from the page.'] : []), ...compiled.constraints.protect.map((x) => `${protectedLabel(x)} is left unchanged.`)], successCriteria: ['Every step is verified on the page.'] };
           task.plan = { steps: compiled.steps.map((p, i) => ({ id: `s${i + 1}`, kind: 'subgoal' as const, description: describePrimitive(p), primitive: p })), revision: 1 };
@@ -1948,8 +1951,9 @@ export class ExecutionOrchestrator {
   }
 
   /** A snapshot of the task's tab to resolve a named target: an observation, like the one before every decision. */
-  private async nativeSnapshot(task: TaskRecord): Promise<PageSnapshot | undefined> {
-    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: NATIVE_SNAPSHOT_MAX }));
+  private async nativeSnapshot(task: TaskRecord, ordered = false): Promise<PageSnapshot | undefined> {
+    // `ordered`: document order (as domSnapshot), for a click whose duplicates the owner may settle by position.
+    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: ordered ? 2000 : NATIVE_SNAPSHOT_MAX, ...(ordered && { includeHidden: true }) }));
     if (!snap.success || !snap.result) return undefined;
     const page = snap.result as PageSnapshot;
     task.currentUrl = page.url;
@@ -2031,7 +2035,7 @@ export class ExecutionOrchestrator {
     let action: BrowserAction | undefined;
     let elements: readonly ResolvedElement[] | undefined;
     if (route.kind === 'click_named' || route.kind === 'type_named') {
-      const snap = await this.nativeSnapshot(task);
+      const snap = await this.nativeSnapshot(task, route.kind === 'click_named');
       if (!snap) return toModel(NATIVE_RATIONALES.snapshotFailed);
       let r = resolveNamed(route, snap);
       if (!r.ok && r.rationale === NATIVE_RATIONALES.ambiguous && route.kind === 'click_named') {
@@ -2188,7 +2192,7 @@ export class ExecutionOrchestrator {
     const baselineOf = post ?? laterCheck;
     const done = (task.clicks ??= {});
     const record = (done[key] ??= { name: intent.name, role: intent.role, times, clicked: 0 });
-    let snap = await this.domSnapshot(task);
+    let snap = await this.domSnapshot(task, true); // document order: the target can be a position
     if (!snap) return false;
     if (baselineOf && record.before === undefined && record.clicked === 0) record.before = countControls(snap.elements, baselineOf.name, baselineOf.role);
     let confirmed = true;
@@ -2209,7 +2213,7 @@ export class ExecutionOrchestrator {
       record.clicked++;
       await this.save(task);
       if (record.clicked < times) {
-        snap = await this.domSnapshot(task);
+        snap = await this.domSnapshot(task, true);
         if (!snap) return false;
       }
     }
@@ -2265,6 +2269,9 @@ export class ExecutionOrchestrator {
   }
 
   private async execPrimitive(task: TaskRecord, key: string, p: Primitive): Promise<boolean> {
+    // A position ("the 2nd Delete button") or a section is read in document order, never viewport first (#239).
+    // So is every click: the owner may answer "which one?" with a position.
+    const ordered = p.kind === 'click' || needsOrderedRead('target' in p ? p.target : 'field' in p ? p.field : undefined);
     const done = async (line: string, evidence?: string): Promise<true> => {
       if (evidence) task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `VERIFIED: ${evidence}`, outcome: { success: true, verification: 'verified' } });
       this.addLog(task, 'thought', `Step done: ${line}`, key);
@@ -2311,7 +2318,7 @@ export class ExecutionOrchestrator {
     const actFresh = async (action: BrowserAction, note: string, el: ResolvedElement, find: (els: readonly ResolvedElement[]) => ResolvedElement[], elements?: readonly ResolvedElement[]): Promise<{ result: ActionResult | undefined; el: ResolvedElement }> => {
       const result = await act(action, note, elements);
       if (result || lastCode !== 'STALE_REF' || controlStep(task)) return { result, el };
-      const snap = await this.domSnapshot(task);
+      const snap = await this.domSnapshot(task, ordered);
       const found = snap ? find(snap.elements) : [];
       if (found.length !== 1) return { result: undefined, el };
       const fresh = found[0]!;
@@ -2336,13 +2343,13 @@ export class ExecutionOrchestrator {
       case 'waitFor': {
         for (let i = 0; i < WAIT_ATTEMPTS; i++) {
           if (i) await this.sleep(POSTCONDITION_WAIT_MS);
-          const snap = await this.domSnapshot(task);
+          const snap = await this.domSnapshot(task, ordered);
           if (snap && resolveControl(snap.elements, p.target).length) return done(`The "${p.target.name}" ${p.target.role} is on the page (verified).`, `"${p.target.name}" ${p.target.role} visible`);
         }
         return fallback(`The "${p.target.name}" ${p.target.role} did not appear within ${(WAIT_ATTEMPTS * POSTCONDITION_WAIT_MS) / 1000} s`);
       }
       case 'count': {
-        const snap = await this.domSnapshot(task);
+        const snap = await this.domSnapshot(task, ordered);
         if (!snap) return fallback('The page could not be read completely');
         const n = resolveControl(snap.elements, p.target).length;
         task.variables[`count_${p.target.name.toLowerCase().replace(/\W+/g, '_')}`] = n;
@@ -2355,7 +2362,7 @@ export class ExecutionOrchestrator {
         const record = ((task.clicks ??= {})[key] ??= { name: t.name, role: t.role === 'control' ? 'button' : t.role, times: p.times, clicked: 0 });
         let confirmed = true;
         while (record.clicked < p.times) {
-          const snap = await this.domSnapshot(task);
+          const snap = await this.domSnapshot(task, ordered);
           if (!snap) return fallback('The page could not be read completely');
           // The nth visible, enabled match is read again before every click (a removed row shifts the others).
           const el = await this.ownerTargetOrAsk(task, key, t, snap.elements, record.clicked);
@@ -2370,7 +2377,7 @@ export class ExecutionOrchestrator {
         return done(`Clicked ${label} ${p.times === 1 ? 'once' : `${p.times} times`} (${confirmed ? 'verified' : 'no page change was observed'}).`);
       }
       case 'edit': {
-        const snap = await this.domSnapshot(task);
+        const snap = await this.domSnapshot(task, ordered);
         if (!snap) return fallback('The page could not be read completely');
         const label = fieldLabel(p.field);
         const el = await one(resolveField(snap.elements, p.field), label);
@@ -2416,7 +2423,7 @@ export class ExecutionOrchestrator {
         return done(`${what} (verified: the field's value is "${after.value}").`, `${label} value is "${after.value}" (read from the page)`);
       }
       case 'type': {
-        const snap = await this.domSnapshot(task);
+        const snap = await this.domSnapshot(task, ordered);
         if (!snap) return fallback('The page could not be read completely');
         const el = await one(resolveField(snap.elements, p.field), fieldLabel(p.field));
         if (!el) return false;
@@ -2444,14 +2451,14 @@ export class ExecutionOrchestrator {
         return done(`Entered "${value}" into ${fieldLabel(p.field)} (verified: the field's value is "${after.value}").`, `${fieldLabel(p.field)} value is "${after.value}" (read from the page)`);
       }
       case 'select': {
-        const snap = await this.domSnapshot(task);
+        const snap = await this.domSnapshot(task, ordered);
         if (!snap) return fallback('The page could not be read completely');
         const el = await one(resolveDropdown(snap.elements, p.field), fieldLabel(p.field, 'dropdown'));
         if (!el) return false;
         const chosen = await actFresh(this.bindTab(task, { type: 'select', target: { ref: el.ref, role: el.role, name: el.name }, value: p.option }), `Selecting "${p.option}" in ${fieldLabel(p.field, 'dropdown')}`, el, (els) => resolveDropdown(els, p.field));
         const result = chosen.result;
         if (!result) return fallback(`Selecting "${p.option}" did not run`);
-        const now = await this.domSnapshot(task);
+        const now = await this.domSnapshot(task, ordered);
         // By ref, else (a re-rendered control) the one dropdown with this name.
         const after = now?.elements.find((e) => e.ref === chosen.el.ref) ?? only(now ? resolveDropdown(now.elements, p.field) : []);
         const verified = result.verification.status === 'verified';
@@ -2460,7 +2467,7 @@ export class ExecutionOrchestrator {
         return done(`Selected "${p.option}" in ${fieldLabel(p.field, 'dropdown')} (verified by the browser: ${result.verification.evidence.join('; ') || 'the selection changed'}).`, `"${p.option}" selected`);
       }
       case 'check': {
-        const snap = await this.domSnapshot(task);
+        const snap = await this.domSnapshot(task, ordered);
         if (!snap) return fallback('The page could not be read completely');
         const label = p.target.ordinal || !p.target.name ? targetLabel(p.target) : `the "${p.target.name}" ${p.target.role === 'any' ? el0role(snap.elements, p.target) : p.target.role}`;
         const el = await one(resolveToggle(snap.elements, p.target), label);
@@ -2473,14 +2480,14 @@ export class ExecutionOrchestrator {
         if (el.checked === undefined) return fallback(`${cap(label)} has no readable checked state`);
         const set = await actFresh(this.bindTab(task, { type: 'check', target: { ref: el.ref, role: el.role, name: el.name }, checked: p.checked }), `Setting ${label} to ${state}`, el, (els) => resolveToggle(els, p.target), snap.elements);
         if (!set.result) return fallback(`Setting ${label} to ${state} did not run`);
-        const now = await this.domSnapshot(task);
+        const now = await this.domSnapshot(task, ordered);
         // By ref, else (a keyed re-render replaced the control) the one control with this role and name.
         const after = now?.elements.find((e) => e.ref === set.el.ref) ?? only(now ? resolveToggle(now.elements, p.target, true) : []);
         if (after?.checked !== p.checked) return fallback(`After the change, ${label} reads ${after?.checked ? on : off}`);
         return done(`${p.checked ? (el.role === 'switch' ? 'Turned on' : 'Checked') : el.role === 'switch' ? 'Turned off' : 'Unchecked'} ${label} once (verified on the page: it is ${state}).`, `${label} is ${state}`);
       }
       case 'expand': {
-        const snap = await this.domSnapshot(task);
+        const snap = await this.domSnapshot(task, ordered);
         if (!snap) return fallback('The page could not be read completely');
         const label = targetLabel(p.target);
         const el = await one(resolveSection(snap.elements, p.target), label);
@@ -2492,7 +2499,7 @@ export class ExecutionOrchestrator {
         let after: ResolvedElement | undefined;
         for (let i = 0; i < POSTCONDITION_ATTEMPTS && after?.expanded !== p.expanded; i++) {
           if (i) await this.sleep(POSTCONDITION_WAIT_MS);
-          after = (await this.domSnapshot(task))?.elements.find((e) => e.ref === el.ref);
+          after = (await this.domSnapshot(task, ordered))?.elements.find((e) => e.ref === el.ref);
         }
         if (after?.expanded !== p.expanded) return fallback(`After one click, ${label} reads ${after?.expanded ? 'expanded' : 'collapsed'}`);
         return done(`${p.expanded ? 'Expanded' : 'Collapsed'} ${label} once (verified on the page).`, `${label} is ${state}`);
@@ -2516,7 +2523,7 @@ export class ExecutionOrchestrator {
   private async readField(task: TaskRecord, ref: string, f?: import('../deterministic/primitives').FieldRef): Promise<ResolvedElement | undefined> {
     for (let i = 0; i < POSTCONDITION_ATTEMPTS; i++) {
       if (i) await this.sleep(POSTCONDITION_WAIT_MS);
-      const snap = await this.domSnapshot(task);
+      const snap = await this.domSnapshot(task, needsOrderedRead(f));
       if (!snap) continue;
       const byRef = snap.elements.find((e) => e.ref === ref);
       const found = byRef ?? (f ? resolveField(snap.elements, f) : []).at(0);
@@ -2561,7 +2568,7 @@ export class ExecutionOrchestrator {
         const label = c.field ? fieldLabel(c.field) : last?.label ?? 'the field';
         let el: ResolvedElement | undefined;
         if (c.field) {
-          const snap = await this.domSnapshot(task);
+          const snap = await this.domSnapshot(task, needsOrderedRead(c.field));
           const found = snap ? resolveField(snap.elements, c.field) : [];
           if (found.length !== 1) return { status: 'unknown', detail: `${label}: ${found.length} matching fields` };
           el = found[0];
@@ -2575,7 +2582,7 @@ export class ExecutionOrchestrator {
         return valueMatches(el, expected) ? { status: 'met', detail: `${label} value is "${el.value}"` } : { status: 'not_met', detail: `${label} value is "${el.value ?? ''}", expected "${expected}"` };
       }
       case 'checked': {
-        const snap = await this.domSnapshot(task);
+        const snap = await this.domSnapshot(task, needsOrderedRead(c.target));
         const found = snap ? resolveToggle(snap.elements, c.target, true) : [];
         const label = c.target.ordinal || !c.target.name ? targetLabel(c.target) : `"${c.target.name}"`;
         if (found.length !== 1) return { status: 'unknown', detail: `${label}: ${found.length} matching controls` };
@@ -2583,7 +2590,7 @@ export class ExecutionOrchestrator {
         return found[0]!.checked === c.checked ? { status: 'met', detail: `${label} is ${want}` } : { status: 'not_met', detail: `${label} is ${found[0]!.checked ? 'checked' : 'unchecked'}, expected ${want}` };
       }
       case 'expanded': {
-        const snap = await this.domSnapshot(task);
+        const snap = await this.domSnapshot(task, needsOrderedRead(c.target));
         const found = snap ? resolveSection(snap.elements, c.target, true) : [];
         const label = targetLabel(c.target);
         if (found.length !== 1) return { status: 'unknown', detail: `${label}: ${found.length} matching sections` };
@@ -2596,7 +2603,7 @@ export class ExecutionOrchestrator {
         const last = task.interaction?.lastSelect;
         const want = c.option ?? last?.option;
         if (want === undefined) return { status: 'unknown', detail: 'no selection was made by this task' };
-        const snap = await this.domSnapshot(task);
+        const snap = await this.domSnapshot(task, needsOrderedRead(c.field));
         let el: ResolvedElement | undefined;
         let label: string;
         if (c.field?.name) {
@@ -2717,7 +2724,7 @@ export class ExecutionOrchestrator {
     const targets = namedTargets(task.instruction);
     if (!targets.length) return undefined;
     const ref = action.target && 'ref' in action.target ? action.target.ref : undefined;
-    const page = elements ?? (await this.domSnapshot(task))?.elements;
+    const page = elements ?? (await this.domSnapshot(task, true))?.elements;
     const el = ref ? page?.find((e) => e.ref === ref) : undefined;
     const probe = el ?? (action.target?.name ? { role: action.target.role, name: action.target.name } : undefined);
     if (!probe) return undefined;
@@ -2779,6 +2786,14 @@ export class ExecutionOrchestrator {
       p.kind === 'type' ? named(p.value) && named(p.field.name) : p.kind === 'edit' ? named(p.text) && named(p.find) && named(p.field.name) : p.kind === 'select' ? named(p.option) && named(p.field.name) : p.kind === 'check' || p.kind === 'expand' ? (p.target.ordinal ? owner.includes(normName(targetLabel(p.target).replace(/^the /, ''))) : !!p.target.name && named(p.target.name)) : p.kind === 'openTab' ? named(p.url) : true,
     );
     if (!allowed) return false;
+    // #239: a position or section the planner added is a guess between duplicates; the owner must have named it.
+    const owned = instructionPrimitives(task.instruction);
+    const located = prims.every((p) => {
+      if ('field' in p && p.field && needsOrderedRead(p.field)) return owned.some((q) => 'field' in q && !!q.field && sameField(p.field, q.field));
+      if (p.kind === 'check' && p.target.section !== undefined) return owned.some((q) => q.kind === 'check' && sameTarget(p.target, q.target));
+      return true;
+    });
+    if (!located) return false;
     const lines: string[] = [];
     for (const p of prims) {
       if (!(await this.runPrimitive(task, key, p))) return false;
@@ -2796,7 +2811,7 @@ export class ExecutionOrchestrator {
     if (task.interaction?.protected || task.spec?.readOnly || task.scope?.mode !== 'act' || task.tabId === undefined) return;
     const wanted = constraintsOf(task.instruction).protect;
     if (!wanted.length) return;
-    const snap = await this.domSnapshot(task);
+    const snap = await this.domSnapshot(task, wanted.some((x) => needsOrderedRead('target' in x ? x.target : x.field)));
     const records: NonNullable<NonNullable<TaskRecord['interaction']>['protected']> = [];
     for (const x of wanted) {
       const found = snap ? resolveProtected(snap.elements, x) : [];
@@ -2884,10 +2899,15 @@ export class ExecutionOrchestrator {
     }
   }
 
-  /** A full DOM snapshot of the task's tab, or undefined when it failed or was truncated (counts would be unreliable). */
-  private async domSnapshot(task: TaskRecord): Promise<PageSnapshot | undefined> {
+  /**
+   * A full DOM snapshot of the task's tab, or undefined when it failed or was truncated (counts would be unreliable).
+   * `ordered`: the query snapshot, in document order with the sections of form controls (hidden elements included,
+   * marked not visible). The usual one lists what is in the viewport first, so a position in it is not one on the page.
+   */
+  private async domSnapshot(task: TaskRecord, ordered = false): Promise<PageSnapshot | undefined> {
     const control = controlStep(task);
-    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: control ? 2000 : 500, ...(control && { includeHidden: true }) }));
+    const query = control !== undefined || ordered;
+    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: query ? 2000 : 500, ...(query && { includeHidden: true }) }));
     if (!snap.success) return undefined;
     const p = snap.result as PageSnapshot;
     if (control) {

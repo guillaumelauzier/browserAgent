@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { cacheHitRate, compressionRatio, median, summarizePerformance, tokensPerSecond } from '../../src/agent/perf/performanceSummary';
 import { DETERMINISTIC_ROUTING, MAX_TTFT_SAMPLES, perfOf, recordCallPerf, recordCompression, routingFor } from '../../src/agent/perf/taskPerf';
+import { performanceLines } from '../../src/ui/components/agent/performanceReport';
 import type { CompletionResponse, TaskMetrics, TaskRecord } from '../../src/agent/types';
 
 const metrics = (): TaskMetrics => ({ model: { calls: 0, retries: 0, totalMs: 0, maxMs: 0, promptTokens: 0, completionTokens: 0, failures: 0 }, tools: { count: 0, totalMs: 0, maxMs: 0, failures: 0 }, idleDecisions: 0, recent: [] });
@@ -58,6 +59,18 @@ describe('recordCallPerf + summarizePerformance', () => {
     expect(s.tokensEstimated).toBe(true);
     expect(s.promptEvalMs).toBeUndefined();
     expect(s.loadMs).toBeUndefined();
+  });
+
+  it('server-timed and client-timed requests in one task: both count, labelled as mixed (#245)', () => {
+    const m = metrics();
+    recordCallPerf(m, res({ serverMetrics: { source: 'ollama', promptTokens: 100, outputTokens: 80, promptEvalMs: 100, evalMs: 2_000 }, timing: { streamed: true, firstTokenMs: 200 } }), 2_300);
+    recordCallPerf(m, res({ serverMetrics: { source: 'openai_usage', promptTokens: 100, outputTokens: 40 }, timing: { streamed: true, firstTokenMs: 500 } }), 1_500);
+    const s = summarizePerformance(task(m));
+    expect(s.generation).toEqual({ ms: 3_000, basis: 'mixed', serverMs: 2_000 });
+    expect(s.tokensPerSecond).toEqual({ value: 40, basis: 'mixed', estimated: false });
+    const line = Object.fromEntries(performanceLines(s).map(([label, value, id]) => [id, `${label}: ${value}`]));
+    expect(line['inference-generation']).toBe('Generation (sum of requests; source in brackets): 3.00 s (server-reported for some requests, client-measured for the others: first token to end of stream)');
+    expect(line['tokens-per-second']).toContain('40.0 tok/s (server-reported and client-measured requests)');
   });
 
   it('no tokens/s at all from a non-streamed answer without durations', () => {

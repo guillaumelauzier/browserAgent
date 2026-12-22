@@ -298,6 +298,27 @@ export function contextOf(el: Element): string {
   return [path.join('<'), formId, regionLabel].join('|');
 }
 
+/** Ancestors read for the sections of a control, and sections kept (#239). */
+const SECTION_DEPTH = 40;
+const SECTIONS_MAX = 4;
+
+/** The named groups around a form control, nearest first: a fieldset's legend, else the aria label of a group, region, section or form (#239). */
+function sectionsOf(el: Element): string[] {
+  const out: string[] = [];
+  let n: Element | null = el;
+  for (let i = 0; i < SECTION_DEPTH && out.length < SECTIONS_MAX; i++) {
+    const root: Node = n.getRootNode();
+    n = n.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+    if (!n) break;
+    const tag = n.tagName.toLowerCase();
+    const legend = tag === 'fieldset' ? [...n.children].find((c) => c.tagName === 'LEGEND') : undefined;
+    const labelled = (n.hasAttribute('aria-label') || n.hasAttribute('aria-labelledby')) && (/^(?:fieldset|section|form)$/.test(tag) || /^(?:group|radiogroup|region|form)$/.test(getRole(n)));
+    const name = collapse(legend ? legend.textContent : labelled ? accessibleName(n) : '').slice(0, LIMITS.elementTextLength);
+    if (name) out.push(name);
+  }
+  return out;
+}
+
 export class DOMInspector {
   readonly documentId: string;
 
@@ -412,6 +433,10 @@ export class DOMInspector {
     }
     const checked = checkedState(el);
     if (checked !== undefined) d.checked = checked;
+    if (details && (d.editable || tag === 'input' || tag === 'textarea' || tag === 'select' || checked !== undefined)) {
+      const sections = sectionsOf(el);
+      if (sections.length) d.sections = sections;
+    }
     const expanded = el.getAttribute('aria-expanded');
     if (expanded !== null) d.expanded = expanded === 'true';
     // A native disclosure: the <summary> of a <details> is expanded when the <details> is open (Live Test 08).

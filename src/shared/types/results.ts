@@ -68,6 +68,8 @@ export interface ResolvedElement {
   optionCount?: number;
   /** A sensitive field in a query snapshot (#238): the length of its value; the value itself is never read. Also set with `valueTruncated`. */
   valueLength?: number;
+  /** A form control in a query snapshot (#239): the fieldset legends and labelled groups around it, nearest first (untrusted page text). */
+  sections?: string[];
   type?: string;
   href?: string;
   placeholder?: string;

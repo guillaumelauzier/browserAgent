@@ -208,6 +208,7 @@ The task card's **Performance** section, the copied performance report and the d
 | Wall-clock time | Task created to task finished (to now while unfinished). Includes waits for the owner (plan approval, questions). |
 | Running time | The agent's runs summed, the current run included. Excludes waits between runs. |
 | Plan approval wait | Elapsed time between runs while the plan awaits approval. Included in wall-clock time. |
+| Other waits | Wall-clock time − running time − plan approval wait: paused, waiting for a reply, queued. Not reported for records without running time. |
 | Action approval wait | Time inside a run from the controller's approval request through its resolution, including a rejection or timeout. Recorded when the action settles and included in running time. |
 | Model requests | One call of the orchestrator's instrumented provider. Each request has exactly one record from the moment it is counted: `in_flight` until it settles, then `ok`, `timeout`, `error` or `aborted`. Completed + failed + aborted + in flight = requests. |
 | Retry requests | Requests that retry the previous one: a correction round (the model called no tool or a bad one) or the reasoning-budget retry. Each has its own record (`retryOf`) and is also counted as completed, failed or aborted. |
@@ -217,7 +218,7 @@ The task card's **Performance** section, the copied performance report and the d
 | Peak / mean concurrency | Most requests pending at once; model time ÷ time in flight. Model time can exceed wall-clock time only with a mean concurrency above 1. |
 | Planning / inference model time | Model time of planning-phase requests; of decision and answer requests. |
 | Time to first token | Client time from the initial send until the answering stream's first reasoning, content or tool-call delta, including earlier sends and backoff for the same request. Available for streamed responses. |
-| Prompt processing, generation, model loading | The server's own durations (Ollama `prompt_eval_duration`, `eval_duration`, `load_duration`; llama.cpp `timings`) summed over requests. Inside the request durations. Generation falls back to first token → end of stream measured by the client, labelled so. |
+| Prompt processing, generation, model loading | The server's own durations (Ollama `prompt_eval_duration`, `eval_duration`, `load_duration`; llama.cpp `timings`) summed over requests. Inside the request durations. A request whose server reports no generation time counts from first token to end of stream, measured by the client. When a task has both kinds, generation and tokens per second sum them and are labelled as such. |
 | Browser execution | Recorded browser action handling (`stages.browserMs`) including target resolution, checks and execution, with recorded approval waits excluded. Earlier records can contain inclusive dispatch time. Background observations before a model decision are outside this total. |
 | Other running time | Running time − model in flight − browser execution − recorded action approval waits (0 when negative). Includes agent work and checkpoint overhead. |
 
@@ -227,7 +228,7 @@ The [synthetic performance matrix](PERFORMANCE-MATRIX.md) exercises these figure
 
 ### Invariants (`checkPerfConsistency`)
 
-`calls_vs_records`, `attempt_split`, `retries_vs_records`, `failures_vs_records`, `model_time_vs_records`, `phase_time_vs_records`: counters equal what the records give. `window_math`: model in flight ≤ model time ≤ model in flight × peak concurrency. `concurrency_unexplained`: model time above running time needs a peak concurrency above 1. `model_window_exceeds_running_time`, `browser_exceeds_running_time`, `running_exceeds_wall_time`, `server_time_exceeds_request_time`: each part fits inside what contains it. Timing tolerance: 50 ms + 1 %. A broken invariant shows as a warning in the Performance section and is listed, with its numbers, in the copied report.
+`calls_vs_records`, `attempt_split`, `retries_vs_records`, `failures_vs_records`, `model_time_vs_records`, `phase_time_vs_records`: counters equal what the records give. `window_math`: model in flight ≤ model time ≤ model in flight × peak concurrency. `concurrency_unexplained`: model time above running time needs a peak concurrency above 1. `model_window_exceeds_running_time`, `browser_exceeds_running_time`, `running_exceeds_wall_time`, `waits_exceed_wall_time` (running time + plan approval wait), `server_time_exceeds_request_time`: each part fits inside what contains it. Timing tolerance: 50 ms + 1 %. A broken invariant shows as a warning in the Performance section and is listed, with its numbers, in the copied report.
 
 ### The owner's report (live, Qwen3:8b; not reproduced here)
 

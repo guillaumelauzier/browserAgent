@@ -19,6 +19,12 @@ import { clickClauseRest, isCompletionStep, parseClickIntent, parseWholePostcond
 export interface FieldRef {
   name?: string;
   inputType?: string;
+  /** 1-based position in document order among the visible fields with this label or type, -1 for the last (#239). */
+  ordinal?: number;
+  /** The words as written, position included ("last update"): a field with exactly this label comes before the position. */
+  whole?: string;
+  /** The fieldset legend or labelled group around the field ("in the Billing section"). */
+  section?: string;
 }
 
 export interface ControlRef {
@@ -27,6 +33,8 @@ export interface ControlRef {
   role: ControlRole | 'checkbox' | 'radio' | 'switch' | 'section' | 'heading' | 'any';
   /** 1-based position among the visible controls of this kind, -1 for the last one (Live Test 08). */
   ordinal?: number;
+  /** A toggle: the fieldset legend or labelled group around it (#239). */
+  section?: string;
 }
 
 /** An element the owner said to leave as it is ("Leave the second checkbox unchanged"), checked before completion. */
@@ -95,16 +103,22 @@ const INPUT_TYPES = new Set(['number', 'email', 'text', 'search', 'tel', 'url', 
 const FIELD_NOUN = '(?:input(?:\\s+(?:field|box))?|field|box|text\\s*box|textbox|text\\s+field|text\\s+area|textarea)';
 const DROPDOWN_NOUN = '(?:dropdown|drop-down|drop\\s+down|select(?:\\s+(?:box|list|menu))?|list|menu|combo\\s*box)';
 
-/** The sentences of an instruction ("…. …; … and then …"). */
+/** Text in double quotes that stands as its own word (an inch mark, 5", opens nothing). */
+const QUOTED = /(?<=^|[\s(,:])(?:"[^"\n]*"|“[^”\n]*”)(?=$|[\s.,;:!?)])/g;
+
+/** The sentences of an instruction ("…. …; … and then …"); text in double quotes is never split (#239). */
 export function sentences(text: string): string[] {
+  const quoted: string[] = [];
   return text
+    .replace(QUOTED, (q) => `\u0000${quoted.push(q) - 1}\u0000`)
     .split(/(?<=[.!?;])\s+|\n+|,?\s+(?:and\s+)?then\s+/i)
     .map((s) => s.trim().replace(/[.!?;]+$/, '').trim())
+    .map((s) => s.replace(/\u0000(\d+)\u0000/g, (_x, i: string) => quoted[Number(i)]!))
     .filter(Boolean);
 }
 
 /** "the number input" → {inputType: number}; "the Quantity field" → {name: Quantity}; "the input" → {}. */
-export function parseField(text: string): FieldRef | undefined {
+function baseField(text: string): FieldRef | undefined {
   const m = new RegExp(`^(?:the\\s+|a\\s+|an\\s+)?(?:${Q}\\s+)?${FIELD_NOUN}$`, 'i').exec(text.trim());
   if (!m) return undefined;
   const label = m[1]?.trim();
@@ -115,7 +129,7 @@ export function parseField(text: string): FieldRef | undefined {
   return { name: label };
 }
 
-function parseDropdown(text: string): FieldRef | undefined {
+function baseDropdown(text: string): FieldRef | undefined {
   const m = new RegExp(`^(?:the\\s+|a\\s+)?(?:${Q}\\s+)?${DROPDOWN_NOUN}$`, 'i').exec(text.trim());
   if (!m) return undefined;
   const label = m[1]?.trim();
@@ -140,16 +154,65 @@ const ORD = '(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|l
 const NUMBERED = '(?:number\\s+|#\\s*)?(\\d{1,2})';
 /** At most this many repetitions of one click are compiled; more goes to the model path (bounded repetition). */
 export const MAX_REPEAT = 20;
+/** "X in the Billing section" → X and Billing (#239). */
+const IN_SECTION = new RegExp(`^(.+?)\\s+(?:in|inside|within|under|of)\\s+the\\s+${Q}\\s+(?:section|group|fieldset)$`, 'i');
+/** Splits off the section; undefined when the section is not named ("the second section", "the same group"). */
+function splitSection(text: string): { rest: string; section?: string } | undefined {
+  const m = IN_SECTION.exec(text.trim());
+  if (!m) return { rest: text.trim() };
+  const section = m[2]!.trim();
+  if (/^(?:only|other|next|same|this|that|above|below)$/i.test(section) || new RegExp(`^${ORD}$`, 'i').test(section)) return undefined;
+  return { rest: m[1]!, section };
+}
+
+/**
+ * A field or dropdown with its position and section (#239): "the second Email field", "the Email field #2",
+ * "the Email field in the Billing section". "First name" and "Last name" are labels, never positions.
+ */
+function located(text: string, base: (t: string) => FieldRef | undefined): FieldRef | undefined {
+  const split = splitSection(text);
+  if (!split) return undefined;
+  const { rest, section } = split;
+  const at = section !== undefined && { section };
+  const lead = new RegExp(`^(?:the\\s+)?${ORD}\\s+(.+)$`, 'i').exec(rest);
+  const inner = lead && base(lead[2]!);
+  if (lead && inner && (inner.name || inner.inputType) && inner.name?.toLowerCase() !== 'name') {
+    const ordinal = ordinalOf(lead[1]!);
+    return ordinal ? { ...inner, ordinal, whole: `${lead[1]} ${inner.name ?? inner.inputType}`, ...at } : undefined;
+  }
+  const tail = new RegExp(`^(.+?)\\s+${NUMBERED}$`, 'i').exec(rest);
+  const numbered = tail && base(tail[1]!);
+  if (tail && numbered) {
+    const ordinal = Number(tail[2]);
+    return ordinal >= 1 && (numbered.name || numbered.inputType) ? { ...numbered, ordinal, ...at } : undefined;
+  }
+  const plain = base(rest);
+  return plain && { ...plain, ...at };
+}
+
+/** A text field by label, type, position or section; undefined when the words do not name one. */
+export const parseField = (text: string): FieldRef | undefined => located(text, baseField);
+const parseDropdown = (text: string): FieldRef | undefined => located(text, baseDropdown);
+
+/** Whether a target needs the document-order read (positions, sections), not the usual viewport-first one (#239). */
+export const needsOrderedRead = (t: { ordinal?: number; section?: string } | undefined): boolean => t?.ordinal !== undefined || t?.section !== undefined;
+
 const TOGGLE_NOUN = '(checkbox|check\\s*box|box|radio(?:\\s+button)?|switch|toggle(?:\\s+switch)?)';
+const CONTROL_IN_SECTION = new RegExp(`\\s(?:${FIELD_NOUN}|${DROPDOWN_NOUN}|${TOGGLE_NOUN})(?:\\s+${NUMBERED})?\\s+(?:in|inside|within|under|of)\\s+the\\s`, 'i');
 const SECTION_NOUN = '(section|panel|accordion(?:\\s+(?:section|item|panel))?|details|disclosure)';
 const ON = /^(?:checked|ticked|selected|on|enabled|turned\s+on|switched\s+on)$/i;
 const STATE = '(checked|ticked|selected|on|enabled|turned\\s+on|switched\\s+on|unchecked|unticked|not\\s+checked|not\\s+selected|off|disabled|cleared|turned\\s+off|switched\\s+off)';
 
 const toggleRole = (noun: string): ControlRef['role'] => (/^radio/i.test(noun) ? 'radio' : /^(?:switch|toggle)/i.test(noun) ? 'switch' : 'checkbox');
 
-/** "the first checkbox", "the Remember me checkbox", "the Dark mode switch" → a toggle; else undefined. */
+/** "the first checkbox", "the Remember me checkbox", "the Gift checkbox in the Shipping section" → a toggle; else undefined. */
 export function parseToggle(text: string): ControlRef | undefined {
-  const t = text.trim();
+  const split = splitSection(text);
+  const toggle = split && baseToggle(split.rest);
+  return toggle && { ...toggle, ...(split.section !== undefined && { section: split.section }) };
+}
+
+function baseToggle(t: string): ControlRef | undefined {
   let m = new RegExp(`^(?:the\\s+)?${ORD}\\s+${TOGGLE_NOUN}$`, 'i').exec(t);
   if (m) {
     const ordinal = ordinalOf(m[1]!);
@@ -169,6 +232,8 @@ export function parseToggle(text: string): ControlRef | undefined {
 /** "the Shipping section", "the first panel" → an expandable section; else undefined. */
 export function parseSection(text: string): ControlRef | undefined {
   const t = text.trim();
+  // "the Email field in the Shipping section" names a field, not a section (#239).
+  if (CONTROL_IN_SECTION.test(t)) return undefined;
   let m = new RegExp(`^(?:the\\s+)?${ORD}\\s+${SECTION_NOUN}$`, 'i').exec(t);
   if (m) {
     const ordinal = ordinalOf(m[1]!);
@@ -202,7 +267,7 @@ export function protectedOf(s: string): Protected | undefined {
   return m ? parseProtected(m[1]!) : undefined;
 }
 
-export const sameTarget = (a: ControlRef, b: ControlRef) => a.role === b.role && (a.ordinal ?? 0) === (b.ordinal ?? 0) && a.name.toLowerCase() === b.name.toLowerCase();
+export const sameTarget = (a: ControlRef, b: ControlRef) => a.role === b.role && (a.ordinal ?? 0) === (b.ordinal ?? 0) && norm(a.section) === norm(b.section) && a.name.toLowerCase() === b.name.toLowerCase();
 
 const NEGATION = /^(?:please\s+)?(?:do\s+not|don't|dont|never|must\s+not|without)\b/i;
 
@@ -342,12 +407,28 @@ function editSentence(s: string): Primitive[] | undefined {
   return undefined;
 }
 
+const APOSTROPHES = ["'", '‘', '’'];
+const maskApostrophes = (s: string) => s.replace(QUOTED, (q) => q.replace(/['‘’]/g, (c) => String.fromCharCode(0xe000 + APOSTROPHES.indexOf(c))));
+const restoreApostrophes = <T>(x: T): T =>
+  (typeof x === 'string'
+    ? x.replace(/[\ue000-\ue002]/g, (c) => APOSTROPHES[c.charCodeAt(0) - 0xe000]!)
+    : Array.isArray(x)
+      ? x.map(restoreApostrophes)
+      : x && typeof x === 'object'
+        ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, restoreApostrophes(v)]))
+        : x) as T;
+
 /**
  * One sentence: primitives, a constraint, a completion phrase (null), or undefined when not understood. Every clause
  * must compile: a verification the compiler cannot check makes the whole sentence undefined (the model plans it, and
  * the report says what code could not verify); it is never dropped.
  */
 export function compileSentence(s: string): Primitive[] | 'constraint' | null | undefined {
+  // An apostrophe inside double quotes is part of the text ("O'Brien"), not a closing quote (#239).
+  return restoreApostrophes(compileMasked(maskApostrophes(s)));
+}
+
+function compileMasked(s: string): Primitive[] | 'constraint' | null | undefined {
   const whole = compileClause(s);
   if (whole !== undefined) return whole;
   const parts = checkClauses(s);
@@ -683,8 +764,10 @@ export function compileInstruction(instruction: string): CompiledInstruction | u
   return { steps, constraints };
 }
 
+/** The same description of a field: label, type, position and section. */
+export const sameField = (a: FieldRef, b: FieldRef) => norm(a.name) === norm(b.name) && (a.inputType ?? '') === (b.inputType ?? '') && (a.ordinal ?? 0) === (b.ordinal ?? 0) && norm(a.section) === norm(b.section);
+
 function conflicts(p: Primitive, x: Protected): boolean {
-  const sameField = (a: FieldRef, b: FieldRef) => (a.name ?? '').toLowerCase() === (b.name ?? '').toLowerCase() && (a.inputType ?? '') === (b.inputType ?? '');
   if (p.kind === 'check') return x.kind === 'toggle' && sameTarget(p.target, x.target);
   if (p.kind === 'expand') return x.kind === 'section' && sameTarget(p.target, x.target);
   if (p.kind === 'type' || p.kind === 'edit') return x.kind === 'field' && sameField(p.field, x.field);
@@ -760,11 +843,13 @@ export function ordinalWord(n: number): string {
   const suffix = n % 100 >= 11 && n % 100 <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
   return `${n}${suffix}`;
 }
+const inSectionLabel = (section: string | undefined) => (section === undefined ? '' : ` in the "${section}" section`);
+
 /** "the first checkbox", "the "Dark mode" switch". */
 export function targetLabel(t: ControlRef): string {
   const noun = t.role === 'any' ? 'option' : t.role;
-  if (t.ordinal) return `the ${ordinalWord(t.ordinal)} ${noun}`;
-  return `the "${t.name}" ${noun}`;
+  if (t.ordinal) return `the ${ordinalWord(t.ordinal)} ${noun}${inSectionLabel(t.section)}`;
+  return `the "${t.name}" ${noun}${inSectionLabel(t.section)}`;
 }
 
 /** "the "Delete" button", "the 2nd "Delete" button", ""Save"" (no kind named). */
@@ -779,7 +864,8 @@ export function protectedLabel(x: Protected): string {
 }
 
 export function fieldLabel(f: FieldRef, noun = 'field'): string {
-  return f.name ? `the "${f.name}" ${noun}` : f.inputType ? `the ${f.inputType} input` : `the ${noun}`;
+  const nth = f.ordinal ? `${ordinalWord(f.ordinal)} ` : '';
+  return `the ${nth}${f.name ? `"${f.name}" ${noun}` : f.inputType ? `${f.inputType} input` : noun}${inSectionLabel(f.section)}`;
 }
 
 /* ----------------------------- resolution and checks ----------------------------- */
@@ -789,8 +875,32 @@ const norm = (s: string | undefined) => (s ?? '').normalize('NFKC').replace(/\s+
 const label = (s: string | undefined) => norm(s).replace(/(?:\s*(?:[*:]|\(required\)))+$/u, '').trim();
 const usable = (e: ResolvedElement) => e.visible && !e.disabled;
 
+/** Whether an element sits in the named section: a fieldset legend or labelled group around it (#239). */
+const inSection = (e: ResolvedElement, section: string | undefined) => section === undefined || (e.sections ?? []).some((s) => label(s) === label(section));
+
+/**
+ * The nth of the visible elements that carry the wanted label (#239), in document order. The owner counts what they
+ * see, so disabled ones count but are never returned. An element labelled with the whole phrase comes first; a
+ * position needs at least two candidates, so "First line" is never read as the first of a single "Line".
+ */
+function atPosition(visible: ResolvedElement[], f: FieldRef & { ordinal: number }, named: (e: ResolvedElement, want: string) => boolean, ok: (e: ResolvedElement) => boolean): ResolvedElement[] {
+  const whole = f.whole ? visible.filter((e) => named(e, label(f.whole))) : [];
+  if (whole.length) return whole.filter(ok);
+  const byName = f.name ? visible.filter((e) => named(e, label(f.name))) : [];
+  const list = byName.length || !f.inputType ? byName : visible.filter((e) => (e.type ?? 'text') === f.inputType);
+  return list.length > 1 ? nth(list, f.ordinal).filter(ok) : [];
+}
+
+const NOT_TEXT = new Set(['checkbox', 'radio']);
+const TEXT_ROLES = new Set(['textbox', 'searchbox', 'spinbutton']);
+
 /** Editable text-like fields (never sensitive ones: passwords, codes and cards are the owner's to fill). */
-export function resolveField(elements: readonly ResolvedElement[], f: FieldRef): ResolvedElement[] {
+export function resolveField(all: readonly ResolvedElement[], f: FieldRef): ResolvedElement[] {
+  const elements = all.filter((e) => inSection(e, f.section));
+  if (f.ordinal !== undefined) {
+    const visible = elements.filter((e) => e.visible && (e.editable || TEXT_ROLES.has(e.role)) && e.role !== 'combobox' && e.role !== 'listbox' && !NOT_TEXT.has(e.type ?? ''));
+    return atPosition(visible, { ...f, ordinal: f.ordinal }, (e, want) => label(e.name) === want || label(e.placeholder) === want, (e) => usable(e) && e.editable && !e.sensitiveField);
+  }
   const fields = elements.filter((e) => usable(e) && e.editable && !e.sensitiveField && e.role !== 'combobox' && e.role !== 'listbox' && e.type !== 'checkbox' && e.type !== 'radio');
   if (!f.name && !f.inputType) return fields;
   const want = f.name ? label(f.name) : undefined;
@@ -799,12 +909,16 @@ export function resolveField(elements: readonly ResolvedElement[], f: FieldRef):
   return f.inputType ? fields.filter((e) => (e.type ?? 'text') === f.inputType) : [];
 }
 
-export function resolveDropdown(elements: readonly ResolvedElement[], f: FieldRef): ResolvedElement[] {
+export function resolveDropdown(all: readonly ResolvedElement[], f: FieldRef): ResolvedElement[] {
+  const elements = all.filter((e) => inSection(e, f.section));
+  if (f.ordinal !== undefined) return atPosition(elements.filter(isSelect), { ...f, ordinal: f.ordinal }, (e, want) => label(e.name) === want, usable);
   const lists = elements.filter((e) => usable(e) && (e.role === 'combobox' || e.role === 'listbox') && e.tag === 'select');
   if (!f.name) return lists;
   const want = label(f.name);
   return lists.filter((e) => label(e.name) === want);
 }
+
+const isSelect = (e: ResolvedElement) => e.visible && (e.role === 'combobox' || e.role === 'listbox') && e.tag === 'select';
 
 /** The nth (1-based, -1 last) of the visible elements, as a one- or zero-element list. */
 function nth(list: ResolvedElement[], ordinal: number): ResolvedElement[] {
@@ -813,7 +927,8 @@ function nth(list: ResolvedElement[], ordinal: number): ResolvedElement[] {
 }
 
 /** Toggles by label or by position; with `includeDisabled`, also disabled ones (to read a protected state). */
-export function resolveToggle(elements: readonly ResolvedElement[], t: ControlRef, includeDisabled = false): ResolvedElement[] {
+export function resolveToggle(all: readonly ResolvedElement[], t: ControlRef, includeDisabled = false): ResolvedElement[] {
+  const elements = all.filter((e) => inSection(e, t.section));
   const roles = t.role === 'any' ? ['checkbox', 'radio', 'switch'] : t.role === 'checkbox' && !t.ordinal ? ['checkbox', 'switch'] : [t.role];
   const ok = (e: ResolvedElement) => (includeDisabled ? e.visible : usable(e));
   if (t.ordinal) return nth(elements.filter((e) => e.visible && roles.includes(e.role)), t.ordinal).filter(ok);
@@ -835,6 +950,7 @@ export function resolveSection(elements: readonly ResolvedElement[], t: ControlR
 export function resolveProtected(elements: readonly ResolvedElement[], x: Protected): ResolvedElement[] {
   if (x.kind === 'toggle') return resolveToggle(elements, x.target, true);
   if (x.kind === 'section') return resolveSection(elements, x.target, true);
+  if (x.kind === 'dropdown' && needsOrderedRead(x.field)) return resolveDropdown(elements, x.field);
   if (x.kind === 'dropdown') return elements.filter((e) => e.visible && (e.role === 'combobox' || e.role === 'listbox') && e.tag === 'select' && norm(e.name) === norm(x.field.name));
   return resolveField(elements, x.field);
 }

@@ -59,6 +59,8 @@ export interface PerfTiming {
   actionApprovalMs?: number;
   /** Time between runs spent waiting for plan approval. */
   planApprovalMs?: number;
+  /** Wall-clock time outside runs and plan approval: paused, waiting for a reply, queued. Undefined on records without running time. */
+  otherWaitMs?: number;
   /** Active time outside requests, recorded browser handling and action approvals (observations, saves, agent work). */
   unattributedMs: number;
 }
@@ -90,6 +92,8 @@ export interface PerfCounters {
   stages?: { planningMs: number; inferenceMs: number };
 }
 
+export type GenerationBasis = 'server' | 'client' | 'mixed';
+
 export interface PerformanceSummary {
   /** Running time so far (= timing.activeMs; creation to last update on records without running time). */
   totalMs: number;
@@ -106,12 +110,13 @@ export interface PerformanceSummary {
   tokensOut: number;
   /** Some token counts are estimates (the server reported none for those calls). */
   tokensEstimated: boolean;
-  /** server: the server's generation time; client: first token to end of stream, measured here. */
-  tokensPerSecond?: { value: number; basis: 'server' | 'client'; estimated: boolean };
+  /** server: the server's generation time; client: first token to end of stream, measured here; mixed: some requests each. */
+  tokensPerSecond?: { value: number; basis: GenerationBasis; estimated: boolean };
   ttft: { firstMs?: number; medianMs?: number; samples: number };
   /** Undefined: not reported by this server. */
   promptEvalMs?: number;
-  generation?: { ms: number; basis: 'server' | 'client' };
+  /** `serverMs`: the server-reported part of a mixed sum. */
+  generation?: { ms: number; basis: GenerationBasis; serverMs?: number };
   /** Undefined: not reported by this server (only Ollama's native fields carry it). */
   loadMs?: number;
   /** Kept characters / original characters (1 = nothing removed). Undefined when nothing was compressed. */
@@ -202,8 +207,9 @@ export function summarizePerformance(task: SummaryInput, now: number = Date.now(
   const browserMs = m?.stages?.browserMs ?? m?.tools.totalMs ?? 0;
   const planWaiting = task.status === 'awaiting_plan_approval' ? Math.max(0, now - task.updatedAt) : undefined;
   const planApprovalMs = planWaiting === undefined ? m?.planApprovalMs : (m?.planApprovalMs ?? 0) + planWaiting;
+  const wallMs = wallTime(task, now);
   const timing: PerfTiming = {
-    wallMs: wallTime(task, now),
+    wallMs,
     activeMs,
     modelCumulativeMs: calls.cumulativeMs,
     modelSettledMs: calls.settledMs,
@@ -216,6 +222,7 @@ export function summarizePerformance(task: SummaryInput, now: number = Date.now(
     browserMs,
     ...(m?.actionApprovalMs !== undefined && { actionApprovalMs: m.actionApprovalMs }),
     ...(planApprovalMs !== undefined && { planApprovalMs }),
+    ...((task.activeMs !== undefined || task.runningSince !== undefined) && { otherWaitMs: Math.max(0, wallMs - activeMs - (planApprovalMs ?? 0)) }),
     unattributedMs: Math.max(0, activeMs - calls.windowMs - browserMs - (m?.actionApprovalMs ?? 0)),
   };
   const out: PerformanceSummary = {
@@ -253,14 +260,13 @@ export function summarizePerformance(task: SummaryInput, now: number = Date.now(
     calls: (m?.recent ?? []).map((c) => callRow(c, now)),
   };
   if (p) {
-    if (p.evalMs > 0) {
-      const v = tokensPerSecond(p.evalTokens, p.evalMs);
-      if (v !== undefined) out.tokensPerSecond = { value: v, basis: 'server', estimated: false };
-      out.generation = { ms: p.evalMs, basis: 'server' };
-    } else if (p.clientGenMs > 0) {
-      const v = tokensPerSecond(p.clientGenTokens, p.clientGenMs);
-      if (v !== undefined) out.tokensPerSecond = { value: v, basis: 'client', estimated: !!p.clientGenEstimated };
-      out.generation = { ms: p.clientGenMs, basis: 'client' };
+    // Each request is timed by its server or, failing that, by the client; a task can hold both (a transport fallback, a routed model).
+    const genMs = p.evalMs + p.clientGenMs;
+    if (genMs > 0) {
+      const basis: GenerationBasis = p.clientGenMs <= 0 ? 'server' : p.evalMs <= 0 ? 'client' : 'mixed';
+      const v = tokensPerSecond((p.evalMs > 0 ? p.evalTokens : 0) + (p.clientGenMs > 0 ? p.clientGenTokens : 0), genMs);
+      if (v !== undefined) out.tokensPerSecond = { value: v, basis, estimated: basis !== 'server' && !!p.clientGenEstimated };
+      out.generation = { ms: genMs, basis, ...(basis === 'mixed' && { serverMs: p.evalMs }) };
     }
     if (p.promptEvalCalls > 0) out.promptEvalMs = p.promptEvalMs;
     if (p.loadCalls > 0) out.loadMs = p.loadMs;
@@ -295,6 +301,7 @@ export interface PerfViolation {
     | 'browser_exceeds_running_time'
     | 'server_time_exceeds_request_time'
     | 'running_exceeds_wall_time'
+    | 'waits_exceed_wall_time'
     | 'window_math';
   message: string;
   values: Record<string, number>;
@@ -331,8 +338,9 @@ export function checkPerfConsistency(s: PerformanceSummary): PerfViolation[] {
     add('concurrency_unexplained', 'Model time exceeds running time, but no two requests overlapped.', { cumulative: t.modelCumulativeMs, running: t.activeMs, peak: t.peakConcurrency });
   if (over(t.modelWindowMs, t.activeMs)) add('model_window_exceeds_running_time', 'Model requests were in flight longer than the task ran.', { window: t.modelWindowMs, running: t.activeMs });
   if (over(t.browserMs + (t.actionApprovalMs ?? 0), t.activeMs)) add('browser_exceeds_running_time', 'Browser actions and their approval waits exceeded running time.', { browser: t.browserMs, approval: t.actionApprovalMs ?? 0, running: t.activeMs });
-  const server = (s.generation?.basis === 'server' ? s.generation.ms : 0) + (s.promptEvalMs ?? 0);
+  const server = (s.generation?.basis === 'server' ? s.generation.ms : (s.generation?.serverMs ?? 0)) + (s.promptEvalMs ?? 0);
   if (over(server, t.modelCumulativeMs)) add('server_time_exceeds_request_time', 'Server prompt processing and generation exceed the requests they belong to.', { server, cumulative: t.modelCumulativeMs });
   if (over(t.activeMs, t.wallMs)) add('running_exceeds_wall_time', 'Running time exceeds wall-clock time.', { running: t.activeMs, wall: t.wallMs });
+  else if (over(t.activeMs + (t.planApprovalMs ?? 0), t.wallMs)) add('waits_exceed_wall_time', 'Running time and the plan approval wait exceed wall-clock time.', { running: t.activeMs, planApproval: t.planApprovalMs ?? 0, wall: t.wallMs });
   return out;
 }

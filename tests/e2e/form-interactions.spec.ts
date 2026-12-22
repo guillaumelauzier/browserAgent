@@ -131,6 +131,23 @@ test.describe('deterministic form interactions (#239, synthetic page, mock model
     expect(await chatRequests()).toBe(0);
   });
 
+  test('position and section pick the right duplicate on a scrolled page; zero model requests', async ({ send, openFixture, panel }) => {
+    const { page, tabId } = await openFixture('/form-interactions.html');
+    // The first Email field is above the viewport, the second one in it.
+    await page.evaluate(() => {
+      document.getElementById('shipping')!.style.marginTop = '3000px';
+      document.body.style.paddingBottom = '3000px';
+      document.getElementById('shipping-email')!.scrollIntoView();
+    });
+    expect(await page.locator('#billing-email').evaluate((e) => e.getBoundingClientRect().bottom < 0)).toBe(true);
+    const { task } = await runApproved(send, panel, 'Type "second@example.test" into the second Email field. Type "billing@example.test" into the Email field in the Billing section. Do not submit the form.', tabId);
+    expect(task.stats.modelCalls).toBe(0);
+    await expect(page.locator('#shipping-email')).toHaveValue('second@example.test');
+    await expect(page.locator('#billing-email')).toHaveValue('billing@example.test');
+    expect(await submits(page)).toBe(0);
+    expect(await chatRequests()).toBe(0);
+  });
+
   test('an in-form toggle that is a submit button asks for approval; rejecting it submits nothing', async ({ send, openFixture, panel }) => {
     const { page, tabId } = await openFixture('/form-interactions.html');
     await panel.getByRole('tab', { name: 'Agent' }).click();

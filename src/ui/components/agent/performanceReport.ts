@@ -5,7 +5,7 @@
  * model name must match a strict pattern and also passes the Diagnostics
  * scrubber; the routing rationale must be one of ROUTING_RATIONALES.
  */
-import { checkPerfConsistency, COMPILED_INTERACTION_RATIONALE, type PerformanceSummary, type PerfViolation } from '../../../agent/perf/performanceSummary';
+import { checkPerfConsistency, COMPILED_INTERACTION_RATIONALE, type GenerationBasis, type PerformanceSummary, type PerfViolation } from '../../../agent/perf/performanceSummary';
 import { ROUTING_RATIONALES } from '../../../agent/perf/taskPerf';
 import { scrubReport } from '../diagnostics/diagnosticsModel';
 
@@ -29,6 +29,13 @@ export const fmtInt = (n: number): string => Math.round(n).toLocaleString('en');
 export const fmtPct = (r: number): string => `${(r * 100).toFixed(1)}%`;
 export const fmtTps = (v: number): string => `${v.toFixed(1)} tok/s`;
 
+const RATE_SOURCE: Record<GenerationBasis, string> = { server: 'server-reported', client: 'client-measured', mixed: 'server-reported and client-measured requests' };
+const GENERATION_SOURCE: Record<GenerationBasis, string> = {
+  server: 'server-reported',
+  client: 'client-measured: first token to end of stream',
+  mixed: 'server-reported for some requests, client-measured for the others: first token to end of stream',
+};
+
 /**
  * Lines of the performance summary, shared by the panel and the report: label,
  * value and a stable id (the panel's test id). Each label says what is
@@ -44,6 +51,7 @@ export function performanceLines(s: PerformanceSummary): [label: string, value: 
     ['Wall-clock time (created to finished, waits included)', fmtMs(t.wallMs), 'wall-clock-time'],
     ['Running time (between-run waits excluded)', fmtMs(t.activeMs), 'total-task-time'],
     ['Plan approval wait (between runs)', fmtMs(t.planApprovalMs), 'plan-approval-time'],
+    ['Other waits (between runs: paused, waiting for a reply, queued)', fmtMs(t.otherWaitMs), 'other-wait-time'],
     ['Action approval wait (within runs)', fmtMs(t.actionApprovalMs), 'action-approval-time'],
     ['Model requests (one record each)', `${a.requests}: ${a.completed} completed, ${a.failed} failed, ${a.aborted} aborted${a.inFlight ? `, ${a.inFlight} in flight` : ''}`, 'model-calls'],
     ['Retries', `${s.retries}: ${a.retried} retry request(s) (own record), ${a.providerResends} provider resend(s) (inside a request, no record)`, 'retries'],
@@ -54,10 +62,10 @@ export function performanceLines(s: PerformanceSummary): [label: string, value: 
     ['Inference model time (sum of decision and answer requests)', fmtMs(t.inferenceMs + t.answerMs), 'inference-time'],
     ['Time to first token', s.ttft.samples ? `first ${fmtMs(s.ttft.firstMs)}, median ${fmtMs(s.ttft.medianMs)} (${s.ttft.samples} streamed call(s))` : s.modelCalls ? 'not measured (no streamed answer)' : 'no model call', 'time-to-first-token'],
     ['Prompt processing (server prompt evaluation, sum)', s.promptEvalMs !== undefined ? fmtMs(s.promptEvalMs) : none, 'prompt-evaluation'],
-    ['Generation (server eval time, sum)', s.generation ? `${fmtMs(s.generation.ms)} (${s.generation.basis === 'server' ? 'server-reported' : 'client-measured: first token to end of stream'})` : none, 'inference-generation'],
+    ['Generation (sum of requests; source in brackets)', s.generation ? `${fmtMs(s.generation.ms)} (${GENERATION_SOURCE[s.generation.basis]})` : none, 'inference-generation'],
     ['Input tokens', `${fmtInt(s.tokensIn)}${est(s.tokensEstimated)}`, 'input-tokens'],
     ['Output tokens', `${fmtInt(s.tokensOut)}${est(s.tokensEstimated)}`, 'output-tokens'],
-    ['Tokens per second (output tokens ÷ generation time)', s.tokensPerSecond ? `${fmtTps(s.tokensPerSecond.value)} (${s.tokensPerSecond.basis === 'server' ? 'server-reported' : 'client-measured'})${est(s.tokensPerSecond.estimated)}` : s.modelCalls ? 'not measured' : 'no model call', 'tokens-per-second'],
+    ['Tokens per second (output tokens ÷ generation time)', s.tokensPerSecond ? `${fmtTps(s.tokensPerSecond.value)} (${RATE_SOURCE[s.tokensPerSecond.basis]})${est(s.tokensPerSecond.estimated)}` : s.modelCalls ? 'not measured' : 'no model call', 'tokens-per-second'],
     ['Model loading (server, sum)', s.loadMs !== undefined ? fmtMs(s.loadMs) : 'not reported by this server', 'model-loading'],
     [t.actionApprovalMs === undefined ? 'Recorded browser time (approval split unavailable)' : 'Browser execution (recorded approval waits excluded)', `${fmtMs(s.browserMs)} (${s.browserActions} action(s))`, 'browser-execution'],
     ['Other running time (observations, agent work and saves)', fmtMs(t.unattributedMs), 'other-running-time'],
@@ -104,7 +112,7 @@ export function performanceReport(s: PerformanceSummary, generatedAt: Date): str
     ),
     '',
     '~ = estimated from characters (the server reported no token counts).',
-    'Times: wall-clock = created to finished; running = agent runs only; model time = sum of request durations, which exceeds the time requests were in flight when they overlap (concurrency); generation and prompt processing are the server\'s own durations inside those requests.',
+    'Times: wall-clock = created to finished; running = agent runs only; model time = sum of request durations, which exceeds the time requests were in flight when they overlap (concurrency); generation and prompt processing are durations inside those requests, the server\'s own unless marked client-measured.',
     'Only numbers, model names and fixed labels are included: no instruction, answer, page text, title or address.',
   ];
   return lines.join('\n');
