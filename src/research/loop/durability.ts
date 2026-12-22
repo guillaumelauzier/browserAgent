@@ -29,6 +29,8 @@
  * Nothing here relaxes a gate: fencing only ever refuses or defers a send.
  */
 import type { AcquireRequest, AcquireResult, ConversationLease, LeaseCheck, LeaseStore } from '../orchestration/leases';
+import { conversationKeyOf, projectConversationUrls } from '../orchestration/registry';
+import type { RegistryStore } from '../orchestration/RegistryStore';
 import { SchedulerError, emptySchedulerState, type SchedulerState, type SchedulerStateStore } from '../orchestration/scheduler';
 import { mayTypeWithoutConfirmation } from './dispatch';
 import { TurnConflictError } from './LoopRepository';
@@ -281,15 +283,49 @@ export async function claimRecordedLease(leases: LeaseStore, req: { conversation
 }
 
 /**
+ * Frees a conversation still bound to a project that no longer owns it, so
+ * `projectId` can lease it (#36). The lease store binds a conversation to the
+ * first project that leases it, even after release; without this, a
+ * conversation moved to another project could never be sent to again.
+ *
+ * The registry decides who owns it (one unarchived project per conversation):
+ * freed only when `projectId` is unarchived and uses the conversation, and the
+ * bound project is archived, deleted or no longer uses it. Never while a lease
+ * is live (`unbind` refuses). The fencing tokens keep counting, so an earlier
+ * holder stays fenced. Returns whether the conversation was freed.
+ */
+export async function freeStaleBinding(leases: LeaseStore, registry: Pick<RegistryStore, 'get'>, req: { conversationKey: string; projectId: string; boundTo: string; now: number }): Promise<boolean> {
+  if (!req.boundTo || req.boundTo === req.projectId) return false;
+  const owns = async (id: string) => {
+    const rp = await registry.get(id);
+    return !!rp && !rp.archived && projectConversationUrls(rp).some((u) => conversationKeyOf(u) === req.conversationKey);
+  };
+  if (!(await owns(req.projectId)) || (await owns(req.boundTo))) return false;
+  return leases.unbind(req.conversationKey, req.boundTo, req.now);
+}
+
+/** A lease store whose `acquire` first frees a binding its project no longer owns (`freeStaleBinding`). */
+export function acquiringOwned(leases: LeaseStore, registry: Pick<RegistryStore, 'get'>): Pick<LeaseStore, 'acquire'> {
+  return {
+    acquire: async (req) => {
+      const r = await leases.acquire(req);
+      if (r.ok || r.reason !== 'cross_project') return r;
+      return (await freeStaleBinding(leases, registry, { conversationKey: req.conversationKey, projectId: req.projectId, boundTo: r.projectId, now: req.now })) ? leases.acquire(req) : r;
+    },
+  };
+}
+
+/**
  * Acquires a conversation lease for a message that is about to be written
  * ahead (the caller checked it shows no sign of having been sent, and holds
  * the project's step lease). A live lease of this project held by an engine
  * worker generation is taken over with a higher token instead of waiting for
  * it to expire: that worker no longer steps the project, and its token is
- * fenced. Any other holder is refused as before.
+ * fenced. Any other holder is refused as before. With `registry`, a binding
+ * its project no longer owns is freed first (`freeStaleBinding`).
  */
-export async function acquireOrTakeOver(leases: LeaseStore, req: AcquireRequest, isEngine: (holder: string) => boolean, stats?: DurabilityStats): Promise<AcquireResult> {
-  const r = await leases.acquire(req);
+export async function acquireOrTakeOver(leases: LeaseStore, req: AcquireRequest, isEngine: (holder: string) => boolean, stats?: DurabilityStats, registry?: Pick<RegistryStore, 'get'>): Promise<AcquireResult> {
+  const r = await (registry ? acquiringOwned(leases, registry) : leases).acquire(req);
   if (r.ok || r.reason !== 'held' || !isEngine(r.heldBy)) return r;
   const cur = await leases.current(req.conversationKey, req.now);
   if (!cur || cur.projectId !== req.projectId) return r;
