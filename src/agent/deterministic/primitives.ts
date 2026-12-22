@@ -23,8 +23,10 @@ export interface FieldRef {
   ordinal?: number;
   /** The words as written, position included ("last update"): a field with exactly this label comes before the position. */
   whole?: string;
-  /** The fieldset legend or labelled group around the field ("in the Billing section"). */
+  /** The fieldset legend, labelled group or heading the field belongs to ("in the Billing section"). */
   section?: string;
+  /** The owner gave `ordinal` when asked (the control as they first named it): it is a position even with a single candidate. */
+  confirmed?: string;
 }
 
 export interface ControlRef {
@@ -33,8 +35,12 @@ export interface ControlRef {
   role: ControlRole | 'checkbox' | 'radio' | 'switch' | 'section' | 'heading' | 'any';
   /** 1-based position among the visible controls of this kind, -1 for the last one (Live Test 08). */
   ordinal?: number;
-  /** A toggle: the fieldset legend or labelled group around it (#239). */
+  /** A toggle named by label and position (#239): the words as written ("second Gift"); that exact label comes first. */
+  whole?: string;
+  /** A toggle: the fieldset legend, labelled group or heading it belongs to (#239). */
   section?: string;
+  /** The owner gave `ordinal` when asked (the control as they first named it): it is a position even with a single candidate. */
+  confirmed?: string;
 }
 
 /** An element the owner said to leave as it is ("Leave the second checkbox unchanged"), checked before completion. */
@@ -224,9 +230,29 @@ function baseToggle(t: string): ControlRef | undefined {
     const ordinal = Number(m[2]);
     return ordinal >= 1 ? { name: '', role: toggleRole(m[1]!), ordinal } : undefined;
   }
+  // 'the last "Gift" checkbox': the quotes say what the label is.
+  m = new RegExp(`^(?:the\\s+)?${ORD}\\s+["“]([^"”\\n]{1,80})["”]\\s+${TOGGLE_NOUN}$`, 'i').exec(t);
+  if (m) {
+    const ordinal = ordinalOf(m[1]!);
+    return ordinal ? { name: m[2]!.trim(), role: toggleRole(m[3]!), ordinal } : undefined;
+  }
   m = new RegExp(`^(?:the\\s+)?${Q}\\s+${TOGGLE_NOUN}$`, 'i').exec(t);
+  if (m) {
+    const name = m[1]!.trim();
+    if (/^(?:only|other|next|same|this|that|a|an)$/i.test(name)) return undefined;
+    const role = toggleRole(m[2]!);
+    // "the second Gift checkbox": a label and a position. "First name" and "Last name" are labels.
+    const lead = new RegExp(`^${ORD}\\s+(.+)$`, 'i').exec(name);
+    const ordinal = lead ? ordinalOf(lead[1]!) : undefined;
+    if (lead && !ordinal) return undefined;
+    if (lead && ordinal && lead[2]!.toLowerCase() !== 'name') return { name: lead[2]!, role, ordinal, whole: name };
+    return { name, role };
+  }
+  // "the Gift checkbox #2", "the Gift checkbox 2".
+  m = new RegExp(`^(?:the\\s+)?${Q}\\s+${TOGGLE_NOUN}\\s+${NUMBERED}$`, 'i').exec(t);
   if (!m || /^(?:only|other|next|same|this|that|a|an)$/i.test(m[1]!.trim())) return undefined;
-  return { name: m[1]!.trim(), role: toggleRole(m[2]!) };
+  const ordinal = Number(m[3]);
+  return ordinal >= 1 ? { name: m[1]!.trim(), role: toggleRole(m[2]!), ordinal } : undefined;
 }
 
 /** "the Shipping section", "the first panel" → an expandable section; else undefined. */
@@ -848,7 +874,7 @@ const inSectionLabel = (section: string | undefined) => (section === undefined ?
 /** "the first checkbox", "the "Dark mode" switch". */
 export function targetLabel(t: ControlRef): string {
   const noun = t.role === 'any' ? 'option' : t.role;
-  if (t.ordinal) return `the ${ordinalWord(t.ordinal)} ${noun}${inSectionLabel(t.section)}`;
+  if (t.ordinal) return `the ${ordinalWord(t.ordinal)} ${t.name ? `"${t.name}" ` : ''}${noun}${inSectionLabel(t.section)}`;
   return `the "${t.name}" ${noun}${inSectionLabel(t.section)}`;
 }
 
@@ -875,7 +901,7 @@ const norm = (s: string | undefined) => (s ?? '').normalize('NFKC').replace(/\s+
 const label = (s: string | undefined) => norm(s).replace(/(?:\s*(?:[*:]|\(required\)))+$/u, '').trim();
 const usable = (e: ResolvedElement) => e.visible && !e.disabled;
 
-/** Whether an element sits in the named section: a fieldset legend or labelled group around it (#239). */
+/** Whether an element sits in the named section: a fieldset legend, labelled group or heading (#239). */
 const inSection = (e: ResolvedElement, section: string | undefined) => section === undefined || (e.sections ?? []).some((s) => label(s) === label(section));
 
 /**
@@ -883,12 +909,104 @@ const inSection = (e: ResolvedElement, section: string | undefined) => section =
  * see, so disabled ones count but are never returned. An element labelled with the whole phrase comes first; a
  * position needs at least two candidates, so "First line" is never read as the first of a single "Line".
  */
-function atPosition(visible: ResolvedElement[], f: FieldRef & { ordinal: number }, named: (e: ResolvedElement, want: string) => boolean, ok: (e: ResolvedElement) => boolean): ResolvedElement[] {
-  const whole = f.whole ? visible.filter((e) => named(e, label(f.whole))) : [];
-  if (whole.length) return whole.filter(ok);
+function atPosition(c: Candidates, f: { ordinal: number; confirmed?: string }): ResolvedElement[] {
+  if (c.whole.length) return c.whole.filter(c.ok);
+  return c.list.length > 1 || f.confirmed ? nth(c.list, f.ordinal).filter(c.ok) : [];
+}
+
+/** What a position counts through: the elements with exactly the words as written, else those with the label (or input type). */
+interface Candidates {
+  whole: ResolvedElement[];
+  list: ResolvedElement[];
+  ok: (e: ResolvedElement) => boolean;
+}
+
+function candidates(visible: ResolvedElement[], f: FieldRef, named: (e: ResolvedElement, want: string) => boolean, ok: (e: ResolvedElement) => boolean): Candidates {
   const byName = f.name ? visible.filter((e) => named(e, label(f.name))) : [];
-  const list = byName.length || !f.inputType ? byName : visible.filter((e) => (e.type ?? 'text') === f.inputType);
-  return list.length > 1 ? nth(list, f.ordinal).filter(ok) : [];
+  return { whole: f.whole ? visible.filter((e) => named(e, label(f.whole))) : [], list: byName.length || !f.inputType ? byName : visible.filter((e) => (e.type ?? 'text') === f.inputType), ok };
+}
+
+function fieldCandidates(all: readonly ResolvedElement[], f: FieldRef): Candidates {
+  const visible = all.filter((e) => inSection(e, f.section) && e.visible && (e.editable || TEXT_ROLES.has(e.role)) && e.role !== 'combobox' && e.role !== 'listbox' && !NOT_TEXT.has(e.type ?? ''));
+  return candidates(visible, f, (e, want) => label(e.name) === want || label(e.placeholder) === want, (e) => usable(e) && e.editable && !e.sensitiveField);
+}
+
+const dropdownCandidates = (all: readonly ResolvedElement[], f: FieldRef): Candidates =>
+  candidates(all.filter((e) => inSection(e, f.section) && isSelect(e)), f, (e, want) => label(e.name) === want, usable);
+
+function toggleCandidates(all: readonly ResolvedElement[], t: ControlRef, includeDisabled = false): Candidates {
+  const roles = t.role === 'any' ? ['checkbox', 'radio', 'switch'] : [t.role];
+  const visible = all.filter((e) => inSection(e, t.section) && e.visible);
+  const named = (e: ResolvedElement, want: string) => label(e.name) === want || label(e.text) === want;
+  // A label alone may name a switch the owner calls a checkbox; a position counts the kind they named.
+  const wide = t.role === 'checkbox' ? ['checkbox', 'switch'] : roles;
+  return {
+    whole: t.whole ? visible.filter((e) => wide.includes(e.role) && named(e, label(t.whole))) : [],
+    list: visible.filter((e) => roles.includes(e.role) && (!t.name || named(e, label(t.name)))),
+    ok: (e) => includeDisabled || !e.disabled,
+  };
+}
+
+/** A control named by position: a text field, a dropdown or a toggle. */
+export type Positioned = { kind: 'field' | 'dropdown'; target: FieldRef } | { kind: 'toggle'; target: ControlRef };
+
+/** How the owner's position is named, in questions and as the key of their answer. */
+export const positionedLabel = (x: Positioned): string => (x.kind === 'toggle' ? targetLabel(x.target) : fieldLabel(x.target, x.kind));
+
+/**
+ * Why a position names no usable control although the page has candidates for it (#239): `past` the last one, or the
+ * one there is `unusable` (disabled, or a password or code). Undefined when it resolves, when the page has no
+ * candidate, and for "first" or "last" with a single candidate (that may be a label: "First line").
+ */
+export function positionGap(all: readonly ResolvedElement[], x: Positioned): { count: number; why: 'past' | 'unusable' } | undefined {
+  const { ordinal } = x.target;
+  if (ordinal === undefined) return undefined;
+  const c = x.kind === 'toggle' ? toggleCandidates(all, x.target) : x.kind === 'dropdown' ? dropdownCandidates(all, x.target) : fieldCandidates(all, x.target);
+  const count = c.list.length;
+  if (c.whole.length || !count) return undefined;
+  if (ordinal > count) return { count, why: 'past' };
+  if (count === 1 && !x.target.confirmed && (x.kind !== 'toggle' || x.target.name)) return undefined;
+  return nth(c.list, ordinal).some(c.ok) ? undefined : { count, why: 'unusable' };
+}
+
+/** The question when a position names no usable control; the owner's reply is the position. */
+export function positionQuestion(x: Positioned, gap: { count: number; why: 'past' | 'unusable' }): string {
+  const { ordinal: _, whole: _w, ...rest } = x.target;
+  const what = x.kind === 'toggle' && !x.target.name ? targetLabel({ ...x.target, name: '' }).replace(/^the \S+ /, '') : positionedLabel({ kind: x.kind, target: rest } as Positioned).replace(/^the /, '');
+  const why = gap.why === 'past' ? `The page has only ${gap.count} visible match${gap.count === 1 ? '' : 'es'} for ${what}, so ${positionedLabel(x)} does not exist.` : `${positionedLabel(x).replace(/^t/, 'T')} cannot be changed by me: it is disabled, or it holds a password or code.`;
+  return `${why} This step changed nothing. Reply with another position (for example "first", "2" or "last"), or stop the task.`;
+}
+
+/** A primitive with the positions the owner gave when asked, by `positionedLabel` (#239). */
+export function withPositions<P extends Primitive>(p: P, positions: Readonly<Record<string, number>> | undefined): P {
+  if (!positions) return p;
+  const at = <T extends FieldRef | ControlRef>(kind: Positioned['kind'], t: T): T => {
+    const name = positionedLabel({ kind, target: t } as Positioned);
+    const n = positions[name];
+    if (!n) return t;
+    const { whole: _, ...rest } = t;
+    return { ...rest, ordinal: n, confirmed: name } as T;
+  };
+  const q: Primitive = p;
+  switch (q.kind) {
+    case 'type':
+    case 'edit':
+      return { ...q, field: at('field', q.field) } as P;
+    case 'select':
+      return { ...q, field: at('dropdown', q.field) } as P;
+    case 'check':
+      return { ...q, target: at('toggle', q.target) } as P;
+    case 'verify':
+      return { ...q, check: checkWithPositions(q.check, at) } as P;
+    default:
+      return p;
+  }
+}
+
+function checkWithPositions(c: DomCheck, at: <T extends FieldRef | ControlRef>(kind: Positioned['kind'], t: T) => T): DomCheck {
+  if (c.kind === 'value') return c.field ? { ...c, field: at('field', c.field) } : c;
+  if (c.kind === 'selected') return c.field ? { ...c, field: at('dropdown', c.field) } : c;
+  return c.kind === 'checked' ? { ...c, target: at('toggle', c.target) } : c;
 }
 
 const NOT_TEXT = new Set(['checkbox', 'radio']);
@@ -896,11 +1014,8 @@ const TEXT_ROLES = new Set(['textbox', 'searchbox', 'spinbutton']);
 
 /** Editable text-like fields (never sensitive ones: passwords, codes and cards are the owner's to fill). */
 export function resolveField(all: readonly ResolvedElement[], f: FieldRef): ResolvedElement[] {
+  if (f.ordinal !== undefined) return atPosition(fieldCandidates(all, f), { ...f, ordinal: f.ordinal });
   const elements = all.filter((e) => inSection(e, f.section));
-  if (f.ordinal !== undefined) {
-    const visible = elements.filter((e) => e.visible && (e.editable || TEXT_ROLES.has(e.role)) && e.role !== 'combobox' && e.role !== 'listbox' && !NOT_TEXT.has(e.type ?? ''));
-    return atPosition(visible, { ...f, ordinal: f.ordinal }, (e, want) => label(e.name) === want || label(e.placeholder) === want, (e) => usable(e) && e.editable && !e.sensitiveField);
-  }
   const fields = elements.filter((e) => usable(e) && e.editable && !e.sensitiveField && e.role !== 'combobox' && e.role !== 'listbox' && e.type !== 'checkbox' && e.type !== 'radio');
   if (!f.name && !f.inputType) return fields;
   const want = f.name ? label(f.name) : undefined;
@@ -910,8 +1025,8 @@ export function resolveField(all: readonly ResolvedElement[], f: FieldRef): Reso
 }
 
 export function resolveDropdown(all: readonly ResolvedElement[], f: FieldRef): ResolvedElement[] {
+  if (f.ordinal !== undefined) return atPosition(dropdownCandidates(all, f), { ...f, ordinal: f.ordinal });
   const elements = all.filter((e) => inSection(e, f.section));
-  if (f.ordinal !== undefined) return atPosition(elements.filter(isSelect), { ...f, ordinal: f.ordinal }, (e, want) => label(e.name) === want, usable);
   const lists = elements.filter((e) => usable(e) && (e.role === 'combobox' || e.role === 'listbox') && e.tag === 'select');
   if (!f.name) return lists;
   const want = label(f.name);
@@ -928,10 +1043,14 @@ function nth(list: ResolvedElement[], ordinal: number): ResolvedElement[] {
 
 /** Toggles by label or by position; with `includeDisabled`, also disabled ones (to read a protected state). */
 export function resolveToggle(all: readonly ResolvedElement[], t: ControlRef, includeDisabled = false): ResolvedElement[] {
+  if (t.ordinal) {
+    const c = toggleCandidates(all, t, includeDisabled);
+    // Without a label ("the first checkbox") one candidate is enough; with one, it may be the label ("First class").
+    return t.name ? atPosition(c, { ...t, ordinal: t.ordinal }) : nth(c.list, t.ordinal).filter(c.ok);
+  }
   const elements = all.filter((e) => inSection(e, t.section));
-  const roles = t.role === 'any' ? ['checkbox', 'radio', 'switch'] : t.role === 'checkbox' && !t.ordinal ? ['checkbox', 'switch'] : [t.role];
+  const roles = t.role === 'any' ? ['checkbox', 'radio', 'switch'] : t.role === 'checkbox' ? ['checkbox', 'switch'] : [t.role];
   const ok = (e: ResolvedElement) => (includeDisabled ? e.visible : usable(e));
-  if (t.ordinal) return nth(elements.filter((e) => e.visible && roles.includes(e.role)), t.ordinal).filter(ok);
   const want = label(t.name);
   return elements.filter((e) => ok(e) && roles.includes(e.role) && (label(e.name) === want || label(e.text) === want));
 }

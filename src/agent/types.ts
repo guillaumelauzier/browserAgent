@@ -710,6 +710,10 @@ export interface TaskRecord {
     askedValue?: { stepKey: string; from: string };
     /** #239: values the owner gave in place of one a field could not hold, by step key; checks expect the corrected value. */
     corrected?: Record<string, { from: string; to: string }>;
+    /** #239: the control whose position the owner was asked for (the one they gave has no usable match), as they named it. */
+    askedPosition?: string;
+    /** #239: positions the owner gave when asked, by the control as they first named it: 1-based, -1 last, 0 when they answered in words. */
+    positions?: Record<string, number>;
   };
   /**
    * The owner's verification clauses as checked before completion: met, not met, unknown (the page did not settle

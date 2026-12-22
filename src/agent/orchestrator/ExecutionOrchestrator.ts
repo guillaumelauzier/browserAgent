@@ -52,7 +52,7 @@ import { DelegationStorageError, classifyHelperError, reportedFailure, type Dele
 import { DelegationRuntime } from './delegationRuntime';
 import { recoveryTierOf, type FailureClassification } from '../recovery/failureTaxonomy';
 import { couldMean, disambiguationQuestion, ordinalOfAnswer, ownerClickTargets, resolveOwnerTarget, targetKey, type OwnerTarget } from '../deterministic/targets';
-import { clickLabel, compileSentenceOrClauses, counterHolds, describeCounterExpectation, parseCounterCheck, readCounter, verificationClauses, type CounterRead, compileInstruction, compileSentence, compileStep, instructionPrimitives, constraintsOf, describePrimitive, describeState, fieldLabel, needsOrderedRead, protectedLabel, resolveControl, resolveDropdown, resolveField, resolveProtected, resolveSection, resolveToggle, sameField, sameTarget, sanitizedValue, sentences, stateOf, targetLabel, valueMatches, valueRefusal, type DomCheck, type Primitive } from '../deterministic/primitives';
+import { clickLabel, compileSentenceOrClauses, counterHolds, describeCounterExpectation, parseCounterCheck, positionGap, positionQuestion, positionedLabel, readCounter, verificationClauses, withPositions, type Positioned, type CounterRead, compileInstruction, compileSentence, compileStep, instructionPrimitives, constraintsOf, describePrimitive, describeState, fieldLabel, needsOrderedRead, protectedLabel, resolveControl, resolveDropdown, resolveField, resolveProtected, resolveSection, resolveToggle, sameField, sameTarget, sanitizedValue, sentences, stateOf, targetLabel, valueMatches, valueRefusal, type DomCheck, type Primitive } from '../deterministic/primitives';
 import { countControls, describePostcondition, isCompletionStep, isVerifyOnlyStep, matchingControls, parseClickIntent, parsePostcondition, postconditionHolds, type Postcondition } from './clickVerify';
 import { asksAboutElementRef, isWhatNextQuestion, metadataReadOf, navigationCompletesStep, navigationStepRefusal, navigationTarget, sameDestination } from './planAdvance';
 import { CHALLENGE_LABEL } from '../../shared/util/challengeHosts';
@@ -539,6 +539,12 @@ export class ExecutionOrchestrator {
         const ord = ordinalOfAnswer(answer);
         ((task.interaction ??= {}).choices ??= {})[amb.key] = ord !== undefined && (ord === -1 || ord <= amb.count) ? ord : 0;
         delete task.interaction.ambiguity;
+      }
+      const place = task.interaction?.askedPosition;
+      if (place !== undefined && !pending.listFor && !pending.stepKey) {
+        // #239: as for "which one?": a position is enforced; an answer in words lets the model pick from it (0).
+        ((task.interaction ??= {}).positions ??= {})[place] = ordinalOfAnswer(answer) ?? 0;
+        delete task.interaction.askedPosition;
       }
       const asked = task.interaction?.askedValue;
       if (asked && !pending.listFor && !pending.stepKey) {
@@ -1597,7 +1603,7 @@ export class ExecutionOrchestrator {
             checkAllowedDomains(task, action) ??
             stepScopeRefusal(kind, description, task.instruction, action.type) ??
             repeatClickRefusal(task, action, lookup) ??
-            constraintRefusal(task, action, elements) ??
+            constraintRefusal(task, action, elements, await this.orderedForToggles(task, action, elements)) ??
             // The same target-resolution rule as the engine and the native route: a fallback never bypasses it.
             (await this.targetGate(task, key, action));
           if (refused) {
@@ -2262,7 +2268,7 @@ export class ExecutionOrchestrator {
   private async runPrimitive(task: TaskRecord, key: string, p: Primitive): Promise<boolean> {
     const t0 = this.now();
     if (p.kind !== 'verify' && p.kind !== 'count' && p.kind !== 'waitFor') await this.captureBaselines(task, key);
-    const ok = await this.execPrimitive(task, key, p);
+    const ok = await this.execPrimitive(task, key, withPositions(p, task.interaction?.positions));
     (metricsOf(task).primitives ??= []).push({ kind: p.kind, ms: Math.max(0, this.now() - t0), ok });
     await this.save(task);
     return ok;
@@ -2288,6 +2294,16 @@ export class ExecutionOrchestrator {
       if (found.length === 1) return found[0];
       await fallback(`${what}: ${found.length ? `${found.length} matching controls` : 'no visible, enabled match'} on the page`);
       return undefined;
+    };
+    /** #239: a position with candidates but no usable control there is the owner's to correct. False: they answered in words, the model continues. */
+    const placed = async (x: Positioned, elements: readonly ResolvedElement[]): Promise<boolean> => {
+      const gap = positionGap(elements, x);
+      if (!gap) return true;
+      const name = x.target.confirmed ?? positionedLabel(x);
+      if (task.interaction?.positions?.[name] === 0) return fallback(`You described ${name} in words`);
+      (task.interaction ??= {}).askedPosition = name;
+      this.addLog(task, 'info', `${cap(name)} is not established: ${gap.count} visible match(es); the owner is asked.`, key);
+      return this.waitForUser(task, positionQuestion(x, gap));
     };
     let lastCode: string | undefined;
     const only = <T,>(xs: readonly T[]): T | undefined => (xs.length === 1 ? xs[0] : undefined);
@@ -2380,6 +2396,7 @@ export class ExecutionOrchestrator {
         const snap = await this.domSnapshot(task, ordered);
         if (!snap) return fallback('The page could not be read completely');
         const label = fieldLabel(p.field);
+        if (!(await placed({ kind: 'field', target: p.field }, snap.elements))) return false;
         const el = await one(resolveField(snap.elements, p.field), label);
         if (!el) return false;
         if (typeof el.value !== 'string') return fallback(`${cap(label)} has no readable value`);
@@ -2425,6 +2442,7 @@ export class ExecutionOrchestrator {
       case 'type': {
         const snap = await this.domSnapshot(task, ordered);
         if (!snap) return fallback('The page could not be read completely');
+        if (!(await placed({ kind: 'field', target: p.field }, snap.elements))) return false;
         const el = await one(resolveField(snap.elements, p.field), fieldLabel(p.field));
         if (!el) return false;
         // #239: a value the owner gave in place of one the field could not hold.
@@ -2453,6 +2471,7 @@ export class ExecutionOrchestrator {
       case 'select': {
         const snap = await this.domSnapshot(task, ordered);
         if (!snap) return fallback('The page could not be read completely');
+        if (!(await placed({ kind: 'dropdown', target: p.field }, snap.elements))) return false;
         const el = await one(resolveDropdown(snap.elements, p.field), fieldLabel(p.field, 'dropdown'));
         if (!el) return false;
         const chosen = await actFresh(this.bindTab(task, { type: 'select', target: { ref: el.ref, role: el.role, name: el.name }, value: p.option }), `Selecting "${p.option}" in ${fieldLabel(p.field, 'dropdown')}`, el, (els) => resolveDropdown(els, p.field));
@@ -2470,6 +2489,7 @@ export class ExecutionOrchestrator {
         const snap = await this.domSnapshot(task, ordered);
         if (!snap) return fallback('The page could not be read completely');
         const label = p.target.ordinal || !p.target.name ? targetLabel(p.target) : `the "${p.target.name}" ${p.target.role === 'any' ? el0role(snap.elements, p.target) : p.target.role}`;
+        if (!(await placed({ kind: 'toggle', target: p.target }, snap.elements))) return false;
         const el = await one(resolveToggle(snap.elements, p.target), label);
         if (!el) return false;
         const on = el.role === 'switch' ? 'on' : 'checked';
@@ -2745,6 +2765,18 @@ export class ExecutionOrchestrator {
     return { code: 'POLICY_BLOCKED', message: `That is not the "${meant[0]!.name}" control the owner chose; it was not clicked.` };
   }
 
+  /**
+   * The elements in document order for `constraintRefusal`, read only when the model acts on a toggle and the owner
+   * named one by position or section: the page the model saw lists what is in the viewport first and has no sections (#239).
+   */
+  private async orderedForToggles(task: TaskRecord, action: BrowserAction, elements: readonly ResolvedElement[] | undefined): Promise<readonly ResolvedElement[] | null | undefined> {
+    if (action.type !== 'click' && action.type !== 'check') return elements;
+    const ref = action.target && 'ref' in action.target ? action.target.ref : undefined;
+    if (!ref || elements?.find((e) => e.ref === ref)?.checked === undefined) return elements;
+    if (!instructionPrimitives(task.instruction).some((p) => p.kind === 'check' && needsOrderedRead(p.target))) return elements;
+    return (await this.domSnapshot(task, true))?.elements ?? null; // unreadable: no position is claimed
+  }
+
   /** Records the outcome of one of the owner's checks (the last outcome of a clause wins). */
   private recordPostcondition(task: TaskRecord, clause: string, status: NonNullable<TaskRecord['postconditions']>[number]['status'], detail: string): void {
     const list = (task.postconditions ??= []);
@@ -2783,14 +2815,14 @@ export class ExecutionOrchestrator {
     const owner = normName(task.instruction);
     const named = (x: string | undefined) => !x || owner.includes(normName(x));
     const allowed = prims.every((p) =>
-      p.kind === 'type' ? named(p.value) && named(p.field.name) : p.kind === 'edit' ? named(p.text) && named(p.find) && named(p.field.name) : p.kind === 'select' ? named(p.option) && named(p.field.name) : p.kind === 'check' || p.kind === 'expand' ? (p.target.ordinal ? owner.includes(normName(targetLabel(p.target).replace(/^the /, ''))) : !!p.target.name && named(p.target.name)) : p.kind === 'openTab' ? named(p.url) : true,
+      p.kind === 'type' ? named(p.value) && named(p.field.name) : p.kind === 'edit' ? named(p.text) && named(p.find) && named(p.field.name) : p.kind === 'select' ? named(p.option) && named(p.field.name) : p.kind === 'check' || p.kind === 'expand' ? (p.target.ordinal && !p.target.name ? owner.includes(normName(targetLabel(p.target).replace(/^the /, ''))) : !!p.target.name && named(p.target.name)) : p.kind === 'openTab' ? named(p.url) : true,
     );
     if (!allowed) return false;
     // #239: a position or section the planner added is a guess between duplicates; the owner must have named it.
     const owned = instructionPrimitives(task.instruction);
     const located = prims.every((p) => {
       if ('field' in p && p.field && needsOrderedRead(p.field)) return owned.some((q) => 'field' in q && !!q.field && sameField(p.field, q.field));
-      if (p.kind === 'check' && p.target.section !== undefined) return owned.some((q) => q.kind === 'check' && sameTarget(p.target, q.target));
+      if (p.kind === 'check' && (p.target.section !== undefined || (p.target.ordinal && p.target.name))) return owned.some((q) => q.kind === 'check' && sameTarget(p.target, q.target));
       return true;
     });
     if (!located) return false;
@@ -2840,7 +2872,8 @@ export class ExecutionOrchestrator {
     const checks: DomCheck[] = [];
     {
       // Clause by clause too: "Type Alice into the Name field and check the Terms checkbox" states two checks.
-      for (const p of instructionPrimitives(task.instruction)) {
+      for (const asked of instructionPrimitives(task.instruction)) {
+        const p = withPositions(asked, task.interaction?.positions);
         if (p.kind === 'type') checks.push({ kind: 'value', field: p.field, value: p.value });
         else if (p.kind === 'edit' && p.op === 'clear') checks.push({ kind: 'value', field: p.field, value: '' });
         else if (p.kind === 'check') checks.push({ kind: 'checked', target: p.target, checked: p.checked });
@@ -3830,7 +3863,7 @@ const sameName = (a: string, b: string) => a.normalize('NFKC').replace(/\s+/g, '
  * What the owner's instruction forbids ("Do not submit anything", "without navigating away"), refused before
  * execution whoever proposes it (Live Test 06): Enter in a field, a submit control, a navigation.
  */
-function constraintRefusal(task: TaskRecord, action: BrowserAction, elements: readonly ResolvedElement[] | undefined): { code: 'POLICY_BLOCKED'; message: string } | undefined {
+function constraintRefusal(task: TaskRecord, action: BrowserAction, elements: readonly ResolvedElement[] | undefined, ordered: readonly ResolvedElement[] | null | undefined = elements): { code: 'POLICY_BLOCKED'; message: string } | undefined {
   const c = constraintsOf(task.instruction);
   const ref = 'target' in action && action.target && 'ref' in action.target ? action.target.ref : undefined;
   const guarded = ref ? task.interaction?.protected?.find((p) => p.ref === ref) : undefined;
@@ -3843,8 +3876,11 @@ function constraintRefusal(task: TaskRecord, action: BrowserAction, elements: re
     for (const s of sentences(task.instruction)) {
       const steps = compileSentence(s);
       if (!Array.isArray(steps)) continue;
-      for (const p of steps) {
-        if (p.kind === 'check' && p.checked === el.checked && elements && resolveToggle(elements, p.target).some((x) => x.ref === el.ref)) {
+      for (const step of steps) {
+        const p = withPositions(step, task.interaction?.positions);
+        if (p.kind !== 'check' || p.checked !== el.checked) continue;
+        const read = needsOrderedRead(p.target) ? ordered : elements;
+        if (read && resolveToggle(read, p.target).some((x) => x.ref === el.ref)) {
           return { code: 'POLICY_BLOCKED', message: `${cap(targetLabel(p.target))} is already ${el.checked ? 'checked' : 'unchecked'}, as the owner asked; changing it again would undo that. The step is done: call step_done.` };
         }
       }
