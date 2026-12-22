@@ -50,6 +50,7 @@ function RecordRow({ r, onChange }: { r: MemoryRecordView; onChange: (msg?: stri
         From {r.provenance.source}
         {r.provenance.ref ? ` (${r.provenance.ref})` : ''}, {when(r.provenance.capturedAt)}. {r.retention.kind === 'ttl' ? `Deleted automatically after ${when(r.retention.expiresAt)}.` : 'Kept until you delete it.'}
       </div>
+      {r.importedFrom !== undefined && <div className="muted small memory-content">Imported. Id in the file: {r.importedFrom}</div>}
       {editing ? (
         <RecordEditor
           r={r}

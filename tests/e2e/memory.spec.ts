@@ -86,6 +86,7 @@ test.describe('Project memory (real extension, mock model)', () => {
 
     const record = panel.getByTestId('memory-record');
     await expect(record).toContainText('Synthetic preference');
+    await expect(record).not.toContainText('Id in the file');
     await expect(record).toContainText('Hypothesis');
     await record.getByRole('button', { name: 'Verify…' }).click();
     await record.getByLabel('Verification note').fill('Checked on the synthetic page');
@@ -107,7 +108,7 @@ test.describe('Project memory (real extension, mock model)', () => {
   test('an exported file is imported only after the preview is approved, as unverified records', async ({ send, panel }) => {
     const record = (title: string) => ({
       schemaVersion: 1,
-      id: `synthetic-${title.length}`,
+      id: title.toLowerCase().replaceAll(' ', '-'),
       projectId: 'site:synthetic-import.example',
       kind: 'fact',
       title,
@@ -137,6 +138,10 @@ test.describe('Project memory (real extension, mock model)', () => {
     await preview.getByRole('button', { name: 'Import 2 record(s)' }).click();
     await expect(panel.getByText('Imported 2 record(s) as hypotheses; skipped 2.')).toBeVisible();
     await expect(panel.getByTestId('memory-record')).toHaveCount(2);
+    // Each imported record shows the id it had in the file.
+    for (const n of ['one', 'two']) {
+      await expect(panel.getByTestId('memory-record').filter({ hasText: `Synthetic fact ${n}` })).toContainText(`Imported. Id in the file: synthetic-fact-${n}`);
+    }
     const list = await send<MemoryRecordView[]>({ type: 'memoryList', projectId: 'site:synthetic-import.example' });
     expect(list.ok && list.data.map((r) => [r.status, r.trusted, r.evidence.length, r.tags])).toEqual([
       ['hypothesis', false, 0, ['imported']],
