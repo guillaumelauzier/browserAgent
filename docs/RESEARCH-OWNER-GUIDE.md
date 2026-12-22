@@ -262,7 +262,9 @@ In the **Tab control centre**, **Project tab groups** lists one row per project:
 
 In exact mode ChatGPT is the coordinator and writes the research prompts; the extension types each prompt into its researcher conversation exactly as written and sends the coordinator nothing but `Next`. It sends no setup message, briefing, nonce, header, footer, correction or follow-up. Details: [specification, Exact mode](RESEARCH-ORCHESTRATION.md#exact-mode-p0-exact-continuous-research-loop).
 
-If an older project sends a research_config setup request instead of copying prompts, pause it, edit the configuration, and select **Exact (coordinator prompts verbatim)**. During the initial setup (before a wave), switching leaves the previous setup record intact but removes it from the active workflow. Ask ChatGPT for the labelled research prompts, then use Initialize project or Start. No legacy setup is repeated. Do not switch protocol midway through an unfinished wave.
+If an older project sends a research_config setup request instead of copying prompts, pause it and use **Switch to Exact mode** on the dashboard (available before the first wave), or edit the configuration and select **Exact (coordinator prompts verbatim)**. During the initial setup (before a wave), switching leaves the previous setup record intact but removes it from the active workflow. Ask ChatGPT for the labelled research prompts, then use Initialize project or Start. No legacy setup is repeated. Do not switch protocol midway through an unfinished wave.
+
+**Allow site access** requests permissions for the AI sites only. The dashboard checks the grant with Chrome and reports the result; granting access does not start or resume the loop. Google Drive uses its separate connection control. **Resume** reports whether the loop resumed or is still held, with the current hold reason when available. A permission grant does not resolve an unrelated composer or protocol error.
 
 **What the coordinator should output.** One prompt per researcher, each in its own code block (ChatGPT's copyable block), with a label line just above it naming the researcher session:
 
