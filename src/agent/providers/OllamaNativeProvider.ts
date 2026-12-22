@@ -333,6 +333,7 @@ export class OllamaNativeProvider implements ModelProvider {
     const known = nativeFallbackFor(this.origin);
     if (known) return this.viaFallback(req, known);
     const attempts = { timeouts: 0, retries: 0 };
+    const startedAt = Date.now();
     try {
       return await this.completeNative(req, attempts);
     } catch (e) {
@@ -341,16 +342,42 @@ export class OllamaNativeProvider implements ModelProvider {
         if (req.signal?.aborted) throw cancelled();
         recordNativeFallback(this.origin, e.reason);
         log.warn('Ollama native /api/chat unavailable; using the OpenAI-compatible endpoint', { reason: e.reason });
-        return this.viaFallback(req, e.reason);
+        return this.viaFallback(req, e.reason, { ...attempts, retries: attempts.retries + 1 }, Date.now() - startedAt);
       }
       if (e instanceof AgentError && (attempts.retries || attempts.timeouts > 1)) (e as { details?: Record<string, unknown> }).details = { ...e.details, attempts: { ...attempts } };
       throw e;
     }
   }
 
-  private async viaFallback(req: CompletionRequest, fallback: NonNullable<TransportInfo['fallback']>): Promise<CompletionResponse> {
-    const res = await this.fallback.complete(req);
-    return { ...res, transport: { kind: 'openai_compatible', fallback } };
+  private async viaFallback(
+    req: CompletionRequest,
+    fallback: NonNullable<TransportInfo['fallback']>,
+    prior?: NonNullable<CompletionResponse['attempts']>,
+    priorMs = 0,
+  ): Promise<CompletionResponse> {
+    const mergeAttempts = (after?: NonNullable<CompletionResponse['attempts']>) => ({
+      timeouts: (prior?.timeouts ?? 0) + (after?.timeouts ?? 0),
+      retries: (prior?.retries ?? 0) + (after?.retries ?? 0),
+    });
+    try {
+      const res = await this.fallback.complete(req);
+      const timing = res.timing;
+      return {
+        ...res,
+        ...(prior && { attempts: mergeAttempts(res.attempts) }),
+        ...(timing?.firstTokenMs !== undefined && { timing: { ...timing, firstTokenMs: priorMs + timing.firstTokenMs } }),
+        transport: { kind: 'openai_compatible', fallback },
+      };
+    } catch (err) {
+      if (prior && err instanceof AgentError) {
+        const after = err.details?.attempts as CompletionResponse['attempts'];
+        (err as { details?: Record<string, unknown> }).details = {
+          ...err.details,
+          attempts: mergeAttempts(after ?? { timeouts: err.details?.timeout ? 1 : 0, retries: 0 }),
+        };
+      }
+      throw err;
+    }
   }
 
   private credential(): BoundCredential | undefined {
@@ -411,6 +438,7 @@ export class OllamaNativeProvider implements ModelProvider {
     const offeredTools = tools.map((t) => t.name);
     const maxRetries = this.opts.maxRetries ?? 2;
 
+    const firstSendAt = Date.now();
     for (let attempt = 0; ; attempt++) {
       // Re-checked before every send (first attempt and each retry): nothing is sent after a Pause.
       if (req.signal?.aborted) throw cancelled();
@@ -504,7 +532,8 @@ export class OllamaNativeProvider implements ModelProvider {
         const metrics = answer.metrics ?? estimateCallMetrics(promptChars, outputChars(answer.message));
         out.serverMetrics = metrics;
         if (!metrics.estimated) out.usage = { inputTokens: metrics.promptTokens, outputTokens: metrics.outputTokens };
-        out.timing = { streamed: isStream, ...(isStream && watch.firstTokenMs !== undefined && { firstTokenMs: watch.firstTokenMs }) };
+        const firstTokenMs = watch.firstTokenSince(firstSendAt);
+        out.timing = { streamed: isStream, ...(isStream && firstTokenMs !== undefined && { firstTokenMs }) };
         if (attempts.timeouts || attempts.retries) out.attempts = { ...attempts };
         // think:false on a model that cannot disable thinking runs at its lowest level [O4]: report what happened.
         if (think === false && parsed.message.reasoning?.trim()) {

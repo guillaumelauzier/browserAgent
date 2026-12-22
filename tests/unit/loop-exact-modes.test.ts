@@ -65,8 +65,7 @@ describe('verbatim rollover handoff (exact mode)', () => {
     await m.prepareHandoff(i.id, MASTER, { verbatim: true });
     await m.recordSubmit(i.id, 'unclear');
     expect((await m.reconcileVerbatim(i.id, 'unclear')).state).toBe('submit_uncertain');
-    expect((await m.reconcileVerbatim(i.id, 'absent')).state).toBe('handoff_prepared');
-    await m.recordSubmit(i.id, 'unclear');
+    await expect(m.handoffText(i.id)).rejects.toThrow(/expected handoff_prepared/);
     expect((await m.reconcileVerbatim(i.id, 'shown')).state).toBe('handoff_submitted');
     expect((await m.acceptVerbatim(i.id)).state).toBe('verified');
     expect((await m.activate(i.id)).state).toBe('activated');

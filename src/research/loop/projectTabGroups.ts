@@ -100,17 +100,20 @@ export type GroupReconcileDecision =
 /**
  * Finds a project's group again (Chrome gives restored groups new ids). A
  * stored group that still exists is kept. Otherwise a live group is adopted
- * only if its title is the project's group title AND it holds at least one of
- * the project's mapped conversation tabs: a group with unrelated tabs only, a
- * group another project already claims, or a tie between two groups is never
- * adopted. Without a match the stored id is dropped and the next open creates
- * the group. Pure.
+ * only if it holds at least one of the project's mapped conversation tabs and
+ * either its title is the project's group title, or it is untitled and holds
+ * nothing but the project's mapped tabs (QA-BUG-196-A/B: the group was created
+ * but its id was never stored, or Chrome refused its title, so it looks like
+ * an owner's group; an untitled group with any other tab still is one). A
+ * group with unrelated tabs only, a group another project already claims, or
+ * a tie between two groups is never adopted. Without a match the stored id is
+ * dropped and the next open creates the group. Pure.
  */
 export function reconcileProjectGroup(input: GroupReconcileInput): GroupReconcileDecision {
   if (input.storedId !== undefined && input.storedAlive) return { kind: 'keep', groupId: input.storedId };
   const mapped = new Set(input.mappedTabIds);
   const scored = input.candidates
-    .filter((g) => g.title === input.title && !input.claimed.has(g.id))
+    .filter((g) => !input.claimed.has(g.id) && (g.title === input.title || (g.title === '' && g.tabIds.length > 0 && g.tabIds.every((t) => mapped.has(t)))))
     .map((g) => ({ id: g.id, hits: g.tabIds.filter((t) => mapped.has(t)).length }))
     .filter((g) => g.hits > 0)
     .sort((a, b) => b.hits - a.hits);

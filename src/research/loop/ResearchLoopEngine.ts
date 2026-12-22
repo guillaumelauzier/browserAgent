@@ -5,7 +5,7 @@ import { DEFAULT_SESSION_TAB_PREFERENCES, planOpenSessions } from './SessionTabP
 import { loopSessionTabProjects } from './sessionTabs';
 import { answerConfirmation, attachReview, confirmationContext } from './confirmationAnswer';
 import { driftWarning, observeLabels } from './labelDrift';
-import { ATTENTION_TEXT, blockKindOf, holdSession, pageAttention, replyHold, tabAttentionKind, type AttentionSession, type SessionAttention } from './sessionAttention';
+import { ATTENTION_TEXT, blockKindOf, canFocusHumanAttention, holdSession, pageAttention, replyHold, tabAttentionKind, type AttentionSession, type AttentionTab, type SessionAttention } from './sessionAttention';
 import type { SessionTabAttention } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
 import type { ProjectAdmission } from './projectAdmission';
@@ -20,6 +20,8 @@ import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, obs
 import { detectQuota, quietSince } from '../orchestration/adapters/common';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
 import { ExactLoop, resolved as exactResolved, submittedMatches, type ExactOwnerAction } from './exactLoop';
+import { ExactScheduling } from './exactScheduling';
+import type { ConversationLease } from '../orchestration/leases';
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
 import type { LoopRepository } from './LoopRepository';
 import { StepLeases, acquireOrTakeOver, claimRecordedLease, findOrphanedDispatch, instanceHolder, isEngineHolder, mutateSchedulerState, newDurabilityStats, refreshInPlace, transientStepError, withSchedulerLock, type DurabilityStats } from './durability';
@@ -132,6 +134,8 @@ export interface LoopEngineDeps {
   emit?: (project: LoopProject) => void;
   /** Something needs the user (badge, notification). */
   notify?: (project: LoopProject, message: string) => void;
+  /** Foregrounds the held session's observed tab when the owner has enabled it. */
+  focusAttention?: (tab: AttentionTab) => Promise<void>;
   /** Audit trail of every message typed into a conversation (text not recorded; `url` is redacted to origin + reference). */
   audit?: (entry: { projectId: string; session: LoopSessionKey; kind: TurnKind; url: string; outcome: 'success' | 'failure'; chars: number }) => Promise<void>;
   now?: () => number;
@@ -239,6 +243,7 @@ export class ResearchLoopEngine {
   private readonly t: LoopTiming;
   /** This instance's lease holder (one per worker generation, see ./durability.ts). */
   private readonly holderId: string;
+  private readonly exactScheduling?: ExactScheduling;
   /** Durable per-project step leases (#174 D1); absent without a lease store. */
   private readonly steps?: StepLeases;
   /** Durability counters for diagnostics and benchmarks. */
@@ -249,7 +254,10 @@ export class ResearchLoopEngine {
     this.newId = d.newId ?? (() => crypto.randomUUID());
     this.t = { ...DEFAULT_TIMING, ...d.timing };
     this.holderId = instanceHolder(d.orchestration?.holder ?? 'research-loop');
-    if (d.orchestration) this.steps = new StepLeases(d.orchestration.leases, this.holderId, this.now, this.durability);
+    if (d.orchestration) {
+      this.steps = new StepLeases(d.orchestration.leases, this.holderId, this.now, this.durability);
+      this.exactScheduling = new ExactScheduling(d.orchestration, this.holderId, this.now, this.durability);
+    }
   }
 
   /* ================================ configuration ================================ */
@@ -505,6 +513,7 @@ export class ResearchLoopEngine {
       const open = await this.unresolved(p);
       // Researcher pools: the stopped loop gives its conversations and scheduler slots back.
       if (p.orchestration) await this.finishWave(open, { drop: true }).catch((e: unknown) => log.warn('releasing pool work failed', { project: p.id, error: toActionError(e).message }));
+      if (isExactMode(p.config)) await this.cleanStoppedExactWork(p);
       await this.event(p, 'warning', `Stopped by you.${open.length ? ` ${open.length} assignment(s) were not finished; their history is kept.` : ''}`);
       return p;
     });
@@ -975,7 +984,18 @@ export class ResearchLoopEngine {
   async recover(): Promise<void> {
     const stuck = await this.d.repo.listTurnsByState('submitting');
     if (stuck.length) log.info('loop recovery: messages interrupted while sending', { count: stuck.length });
+    if (this.exactScheduling) {
+      for (const p of await this.d.repo.listProjects()) {
+        if (p.status === 'stopped' && isExactMode(p.config)) await this.cleanStoppedExactWork(p);
+      }
+    }
     await this.tick();
+  }
+
+  private async cleanStoppedExactWork(p: LoopProject): Promise<void> {
+    await this.exactScheduling?.finish(p).catch((e: unknown) =>
+      log.warn('releasing exact pool work failed', { project: p.id, error: toActionError(e).message }),
+    );
   }
 
   advance(id: string): Promise<LoopProject> {
@@ -1199,7 +1219,7 @@ export class ResearchLoopEngine {
     for (const r of researchers) {
       const url = r.conversationUrl!;
       const tabs = (p.researcherTabs ??= {});
-      const res = await this.probe(p, r.provider, url, { get: () => tabs[r.id], set: (id) => (tabs[r.id] = id) }, true);
+      const res = await this.probe(p, r.provider, url, { get: () => tabs[r.id], set: (id) => (tabs[r.id] = id) }, { quotaUsable: true, focusAttention: r.required });
       const message = res.problem ?? (res.inspection?.blocker?.kind === 'rate_limit' ? 'Connected; at its usage limit, so its work waits for the cooldown.' : 'Connected.');
       checks[r.id] = { ok: !res.problem, at: this.now(), message, url };
       if (!res.problem) continue;
@@ -1230,23 +1250,30 @@ export class ResearchLoopEngine {
     key: LoopSessionKey,
     url: string,
     tab: { get: () => number | undefined; set: (id: number) => void } = { get: () => p.tabs[key], set: (id) => (p.tabs[key] = id) },
-    quotaUsable = false,
+    options: { quotaUsable?: boolean; focusAttention?: boolean } = {},
   ): Promise<{ problem?: string; inspection?: ChatInspection; tabId?: number }> {
     try {
       const chat = this.chatOf(p.id);
       const tabId = await chat.open(url, tab.get());
       tab.set(tabId);
       const ins = await chat.inspect(tabId, SESSION_PLATFORM[key]);
+      const attention = pageAttention(ins, url, SESSION_LABEL[key]);
+      if (attention && options.focusAttention !== false) await this.focusHumanAttention(attention.kind, url, { tabId, url: ins.url });
       if (!sameConversation(ins.url, url)) {
-        const a = pageAttention(ins, url, SESSION_LABEL[key]);
-        return { problem: a && a.kind !== 'wrong_conversation' ? a.message : `The tab shows ${ins.url}, not the configured conversation.` };
+        return { problem: attention && attention.kind !== 'wrong_conversation' ? attention.message : `The tab shows ${ins.url}, not the configured conversation.` };
       }
-      if (ins.blocker && !(quotaUsable && ins.blocker.kind === 'rate_limit')) return { problem: ins.blocker.message };
+      if (ins.blocker && !(options.quotaUsable && ins.blocker.kind === 'rate_limit')) return { problem: ins.blocker.message };
       if (!ins.composer.found) return { problem: 'The message box was not found (is the page fully loaded and signed in?).' };
       return { inspection: ins, tabId };
     } catch (e) {
       // A stop is not a session problem (#265): it ends the step, and the stop records the outcome.
       if (isStopRequested(e)) throw e;
+      const redirect = this.redirectAttention(e, url, key);
+      if (redirect) {
+        if (redirect.observed) tab.set(redirect.observed.tabId);
+        if (options.focusAttention !== false) await this.focusHumanAttention(redirect.attention.kind, url, redirect.observed);
+        return { problem: redirect.attention.message };
+      }
       return { problem: describeBrowserError(e) };
     }
   }
@@ -1833,7 +1860,7 @@ export class ResearchLoopEngine {
    * A crash during `submitting` is resolved by looking for the message's
    * marker in the conversation, never by sending it again.
    */
-  private async stepTurn(p: LoopProject, turn: ChatTurn): Promise<void> {
+  private async stepTurn(p: LoopProject, turn: ChatTurn, beforeTyping?: () => Promise<boolean>): Promise<void> {
     const platform = SESSION_PLATFORM[turn.session];
     // Stopped with the loop (#265): no page operation of this step is awaited past the owner's stop.
     const chat = this.chatOf(p.id);
@@ -1870,7 +1897,17 @@ export class ResearchLoopEngine {
     } catch (e) {
       // The page could not be reached: nothing was typed, so the turn keeps its state unless the user must act.
       const err = toActionError(e);
-      if (err.code === 'INVALID_STATE' && err.details?.conversationChanged) return this.blockTurn(p, turn, describeBrowserError(e), 'conversation');
+      if (err.code === 'INVALID_STATE' && err.details?.conversationChanged) {
+        const redirect = this.redirectAttention(e, turn.url, turn.session);
+        if (redirect) {
+          if (redirect.observed) {
+            if (turn.researcherId) (p.researcherTabs ??= {})[turn.researcherId] = redirect.observed.tabId;
+            else p.tabs[turn.session] = redirect.observed.tabId;
+          }
+          return this.needsObservedAttention(p, turn, redirect.attention, redirect.observed);
+        }
+        return this.blockTurn(p, turn, describeBrowserError(e), 'conversation');
+      }
       if (err.code === 'PERMISSION_REQUIRED') return this.blockTurn(p, turn, describeBrowserError(e), 'auth');
       if (err.code === 'POLICY_BLOCKED' || err.code === 'RESTRICTED_PAGE') return this.blockTurn(p, turn, describeBrowserError(e), 'other');
       if (turn.state === 'submitted' && turn.deadline && this.now() > turn.deadline) {
@@ -1882,13 +1919,15 @@ export class ResearchLoopEngine {
     }
     // Needs the owner (#66): another page, conversation or account stops the turn before anything else is read.
     const attention = pageAttention(ins, turn.url, SESSION_LABEL[turn.session]);
-    if (attention && (attention.kind === 'wrong_account' || !sameConversation(ins.url, turn.url))) return this.needsAttention(p, turn, attention);
+    if (attention && (attention.kind === 'wrong_account' || !sameConversation(ins.url, turn.url))) {
+      return this.needsObservedAttention(p, turn, attention, { tabId, url: ins.url });
+    }
     // Pool researchers' usage limits are kept per conversation in the shared scheduler (below), not per provider,
     // and a sign-in or CAPTCHA on one pool conversation is that researcher's (#66), not the whole provider's.
     const pooled = !!turn.researcherId && !!p.orchestration;
     const seen = pooled && (ins.blocker?.kind === 'rate_limit' || attention) ? { composer: ins.composer } : ins;
     if (observeInspection(p, turn.session, seen, this.now())) await this.save(p);
-    if (attention) return this.needsAttention(p, turn, attention);
+    if (attention) return this.needsObservedAttention(p, turn, attention, { tabId, url: ins.url });
     // A full coordinator conversation (#31) only proposes a rollover to the owner; it never starts one.
     const full = exhaustionProposal(p, turn, ins, this.now());
     if (full) {
@@ -1979,97 +2018,15 @@ export class ResearchLoopEngine {
         }
         return;
       }
-      // Checkpoint (#265): nothing is typed once the owner's stop was requested.
-      await this.checkpoint(p.id);
-      // Write-ahead: recorded before anything is typed.
-      turn.baseline = { userCount: ins.userCount, assistantCount: ins.assistantCount };
-      turn.state = 'submitting';
-      turn.attempts += 1;
-      delete turn.error;
-      await save();
-      // The owner stopped the loop before Send (#265): the text may be in the box, but nothing went out.
-      const cancelled = async () => {
-        recordAttempt(turn, 'cancelled', this.now(), 'stopped by the owner before Send');
-        turn.state = 'pending';
-        turn.error = 'Stopped by you before Send was pressed. Nothing was sent.';
-        await save();
-        await this.audit(p, turn, 'failure');
-      };
-      let typed;
+      const scheduler = p.orchestration && isExactMode(p.config) ? this.exactScheduling : undefined;
+      const lease = await scheduler?.beforeTyping(p, turn);
+      if (scheduler && !lease) return;
       try {
-        typed = await chat.insert(tabId, platform, turn.text);
-      } catch (e) {
-        if (isStopRequested(e)) return cancelled();
-        typed = { verified: false, length: 0, expected: turn.text.length, error: toActionError(e).message };
+        if (beforeTyping && !(await beforeTyping())) return;
+        await this.sendPendingTurn(p, turn, { chat, ins, tabId, save, ...(lease && { lease }) });
+      } finally {
+        if (lease && turn.session === 'coordinator') await scheduler?.release(lease);
       }
-      if (!typed.verified) {
-        // Nothing was sent: Send is clicked only after the whole text is confirmed in the box.
-        recordAttempt(turn, 'not_sent', this.now(), 'typing not verified');
-        turn.state = turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending';
-        turn.error = `The prompt could not be typed completely (${typed.length} of ${typed.expected} characters${'error' in typed ? `: ${typed.error}` : ''}). Nothing was sent.`;
-        await save();
-        await this.audit(p, turn, 'failure');
-        return;
-      }
-      // The step lease (#174 D1) is checked again right before Send: a worker that lost it sends nothing.
-      const lost = await this.steps?.lost(p.id);
-      if (lost) {
-        recordAttempt(turn, 'not_sent', this.now(), lost);
-        turn.state = 'pending';
-        turn.error = `${lost} Nothing was sent.`;
-        await save();
-        return;
-      }
-      // Checkpoint (#265), the last one before Send: a stop requested while the text was typed sends nothing.
-      try {
-        await this.checkpoint(p.id);
-      } catch (e) {
-        if (isStopRequested(e)) return cancelled();
-        throw e;
-      }
-      try {
-        const sent = await chat.submit(tabId, platform, turn.text);
-        if (sent.sent === 'verified') {
-          turn.state = 'submitted';
-          recordAttempt(turn, 'sent', this.now());
-          acknowledge(turn, 'send_verified', this.now());
-        } else {
-          // A read only, so it is not stopped: it can still show that the message went out.
-          const again = await this.d.chat.inspect(tabId, platform).catch(() => undefined);
-          const seen = again && (turn.marker ? again.markers.includes(turn.marker) : again.userCount > turn.baseline.userCount);
-          turn.state = seen ? 'submitted' : 'uncertain';
-          recordAttempt(turn, seen ? 'sent' : 'unclear', this.now());
-          if (seen) acknowledge(turn, 'page_confirmed', this.now());
-          if (!seen) turn.error = 'Send was clicked, but the conversation did not show the message. It may or may not have been sent: check the conversation before sending again.';
-        }
-      } catch (e) {
-        // Stopped while Send was being pressed (#265): it may or may not have gone out, so it is reconciled, never resent.
-        if (stoppedInFlight(e)) {
-          turn.state = 'uncertain';
-          recordAttempt(turn, 'unclear', this.now(), 'stopped by the owner while Send was being pressed');
-          turn.error = 'You stopped the loop while Send was being pressed. It may or may not have been sent: check the conversation before sending again.';
-          await save();
-          await this.audit(p, turn, 'failure');
-          await this.event(p, 'warning', `${SESSION_LABEL[turn.session]}: ${turn.error}`, { session: turn.session });
-          return;
-        }
-        if (isStopRequested(e)) return cancelled();
-        const err = toActionError(e);
-        // Refusals before the click (box changed, button disabled or missing) sent nothing.
-        const beforeClick = err.code === 'INVALID_STATE' || err.code === 'TARGET_NOT_FOUND' || err.code === 'TARGET_NOT_INTERACTABLE';
-        turn.state = beforeClick ? (turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending') : 'uncertain';
-        recordAttempt(turn, beforeClick ? 'not_sent' : 'unclear', this.now(), err.message);
-        turn.error = beforeClick ? `${err.message} Nothing was sent.` : `Sending was interrupted (${err.message}). It may or may not have been sent: check the conversation before sending again.`;
-      }
-      if (turn.state === 'submitted') {
-        turn.submittedAt = this.now();
-        turn.deadline = this.now() + this.timeoutFor(p, turn);
-        delete turn.poll;
-      }
-      await save();
-      await this.audit(p, turn, turn.state === 'submitted' ? 'success' : 'failure');
-      if (turn.state === 'submitted') await this.event(p, 'info', `Message submitted to ${SESSION_LABEL[turn.session]}${turn.kind === 'next' ? ` ("${NEXT_MESSAGE}")` : ''}.`, { session: turn.session, ...(turn.roundId && { roundId: turn.roundId }) });
-      else if (turn.state === 'uncertain') await this.event(p, 'warning', `${SESSION_LABEL[turn.session]}: ${turn.error}`, { session: turn.session });
       return;
     }
 
@@ -2161,6 +2118,107 @@ export class ResearchLoopEngine {
    *  - an optional pool researcher is only a warning (#120): its assignment is
    *    set aside so the wave barrier does not wait for it.
    */
+  private async sendPendingTurn(
+    p: LoopProject,
+    turn: ChatTurn,
+    page: { chat: ChatDriver; ins: ChatInspection; tabId: number; save: () => Promise<void>; lease?: ConversationLease },
+  ): Promise<void> {
+    const { chat, ins, tabId, save, lease } = page;
+    const platform = SESSION_PLATFORM[turn.session];
+    // Checkpoint (#265): nothing is typed once the owner's stop was requested.
+    await this.checkpoint(p.id);
+    // Write-ahead: recorded before anything is typed.
+    turn.baseline = { userCount: ins.userCount, assistantCount: ins.assistantCount };
+    turn.state = 'submitting';
+    turn.attempts += 1;
+    delete turn.error;
+    await save();
+    // The owner stopped the loop before Send (#265): the text may be in the box, but nothing went out.
+    const cancelled = async () => {
+      recordAttempt(turn, 'cancelled', this.now(), 'stopped by the owner before Send');
+      turn.state = 'pending';
+      turn.error = 'Stopped by you before Send was pressed. Nothing was sent.';
+      await save();
+      await this.audit(p, turn, 'failure');
+    };
+    let typed;
+    try {
+      typed = await chat.insert(tabId, platform, turn.text);
+    } catch (e) {
+      if (isStopRequested(e)) return cancelled();
+      typed = { verified: false, length: 0, expected: turn.text.length, error: toActionError(e).message };
+    }
+    if (!typed.verified) {
+      // Nothing was sent: Send is clicked only after the whole text is confirmed in the box.
+      recordAttempt(turn, 'not_sent', this.now(), 'typing not verified');
+      turn.state = turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending';
+      turn.error = `The prompt could not be typed completely (${typed.length} of ${typed.expected} characters${'error' in typed ? `: ${typed.error}` : ''}). Nothing was sent.`;
+      await save();
+      await this.audit(p, turn, 'failure');
+      return;
+    }
+    // The step lease (#174 D1) is checked again right before Send: a worker that lost it sends nothing.
+    const lost = (await this.steps?.lost(p.id)) ?? (lease && !(await this.exactScheduling!.valid(lease))
+      ? 'The conversation lease expired or changed while the message was being prepared.' : undefined);
+    if (lost) {
+      recordAttempt(turn, 'not_sent', this.now(), lost);
+      turn.state = 'pending';
+      turn.error = `${lost} Nothing was sent.`;
+      await save();
+      return;
+    }
+    // Checkpoint (#265), the last one before Send: a stop requested while the text was typed sends nothing.
+    try {
+      await this.checkpoint(p.id);
+    } catch (e) {
+      if (isStopRequested(e)) return cancelled();
+      throw e;
+    }
+    try {
+      const sent = await chat.submit(tabId, platform, turn.text);
+      if (sent.sent === 'verified') {
+        turn.state = 'submitted';
+        recordAttempt(turn, 'sent', this.now());
+        acknowledge(turn, 'send_verified', this.now());
+      } else {
+        // A read only, so it is not stopped: it can still show that the message went out.
+        const again = await this.d.chat.inspect(tabId, platform).catch(() => undefined);
+        const seen = again && (turn.marker ? again.markers.includes(turn.marker) : again.userCount > turn.baseline.userCount);
+        turn.state = seen ? 'submitted' : 'uncertain';
+        recordAttempt(turn, seen ? 'sent' : 'unclear', this.now());
+        if (seen) acknowledge(turn, 'page_confirmed', this.now());
+        if (!seen) turn.error = 'Send was clicked, but the conversation did not show the message. It may or may not have been sent: check the conversation before sending again.';
+      }
+    } catch (e) {
+      // Stopped while Send was being pressed (#265): it may or may not have gone out, so it is reconciled, never resent.
+      if (stoppedInFlight(e)) {
+        turn.state = 'uncertain';
+        recordAttempt(turn, 'unclear', this.now(), 'stopped by the owner while Send was being pressed');
+        turn.error = 'You stopped the loop while Send was being pressed. It may or may not have been sent: check the conversation before sending again.';
+        await save();
+        await this.audit(p, turn, 'failure');
+        await this.event(p, 'warning', `${SESSION_LABEL[turn.session]}: ${turn.error}`, { session: turn.session });
+        return;
+      }
+      if (isStopRequested(e)) return cancelled();
+      const err = toActionError(e);
+      // Refusals before the click (box changed, button disabled or missing) sent nothing.
+      const beforeClick = err.code === 'INVALID_STATE' || err.code === 'TARGET_NOT_FOUND' || err.code === 'TARGET_NOT_INTERACTABLE';
+      turn.state = beforeClick ? (turn.attempts >= this.t.maxTypingAttempts ? 'failed' : 'pending') : 'uncertain';
+      recordAttempt(turn, beforeClick ? 'not_sent' : 'unclear', this.now(), err.message);
+      turn.error = beforeClick ? `${err.message} Nothing was sent.` : `Sending was interrupted (${err.message}). It may or may not have been sent: check the conversation before sending again.`;
+    }
+    if (turn.state === 'submitted') {
+      turn.submittedAt = this.now();
+      turn.deadline = this.now() + this.timeoutFor(p, turn);
+      delete turn.poll;
+    }
+    await save();
+    await this.audit(p, turn, turn.state === 'submitted' ? 'success' : 'failure');
+    if (turn.state === 'submitted') await this.event(p, 'info', `Message submitted to ${SESSION_LABEL[turn.session]}${turn.kind === 'next' ? ` ("${NEXT_MESSAGE}")` : ''}.`, { session: turn.session, ...(turn.roundId && { roundId: turn.roundId }) });
+    else if (turn.state === 'uncertain') await this.event(p, 'warning', `${SESSION_LABEL[turn.session]}: ${turn.error}`, { session: turn.session });
+  }
+
   private async needsAttention(p: LoopProject, turn: ChatTurn, a: SessionAttention): Promise<void> {
     const optional = await this.optionalResearcher(p, turn);
     if (optional && turn.state !== 'submitting') {
@@ -2181,6 +2239,29 @@ export class ResearchLoopEngine {
     return this.block(p, reason);
   }
 
+  private async needsObservedAttention(p: LoopProject, turn: ChatTurn, attention: SessionAttention, observed?: AttentionTab): Promise<void> {
+    await this.needsAttention(p, turn, attention);
+    const held = p.attentionHold?.sessions.some((s) => s.session === turn.session && s.researcherId === turn.researcherId && s.kind === attention.kind);
+    if (held) await this.focusHumanAttention(attention.kind, turn.url, observed);
+  }
+
+  private async focusHumanAttention(kind: SessionAttention['kind'], expectedUrl: string, observed?: AttentionTab): Promise<void> {
+    if (observed && canFocusHumanAttention(expectedUrl, observed.url, kind)) {
+      await this.d.focusAttention?.(observed).catch(() => undefined);
+    }
+  }
+
+  private redirectAttention(error: unknown, expectedUrl: string, session: LoopSessionKey): { attention: SessionAttention; observed?: AttentionTab } | undefined {
+    const err = toActionError(error);
+    if (err.code !== 'INVALID_STATE' || !err.details?.conversationChanged) return undefined;
+    const { tabId, url } = err.details;
+    if (typeof url !== 'string') return undefined;
+    const attention = pageAttention({ url }, expectedUrl, SESSION_LABEL[session]);
+    if (attention?.kind !== 'captcha' && attention?.kind !== 'signed_out') return undefined;
+    const observed = typeof tabId === 'number' && canFocusHumanAttention(expectedUrl, url, attention.kind) ? { tabId, url } : undefined;
+    return { attention, observed };
+  }
+
   /** Whether the turn is for a pool researcher the wave does not wait for. */
   private async optionalResearcher(p: LoopProject, turn: ChatTurn): Promise<boolean> {
     if (!p.orchestration || !turn.researcherId || !turn.assignmentId) return false;
@@ -2195,16 +2276,18 @@ export class ResearchLoopEngine {
    * required researchers hold the loop, an optional researcher is a warning.
    * The page is checked again before any message is typed in all cases.
    */
-  sessionNeedsAttention(projectId: string, sessionId: string, attention: SessionTabAttention): Promise<LoopProject> {
+  sessionNeedsAttention(projectId: string, sessionId: string, attention: SessionTabAttention, observed?: AttentionTab): Promise<LoopProject> {
     return this.locked(projectId, async () => {
       const p = await this.project(projectId);
       const kind = tabAttentionKind(attention);
       if (p.status !== 'running' || !kind) return p;
       let held: AttentionSession;
       let who: string;
+      let expectedUrl: string | undefined;
       if (sessionId === 'coordinator') {
         held = { session: 'coordinator', kind };
         who = SESSION_LABEL.coordinator;
+        expectedUrl = p.config.coordinatorUrl;
       } else if (p.orchestration) {
         const r = (await this.pool(p).catch(() => undefined))?.researchers.find((x) => x.id === sessionId);
         if (!r?.enabled || !r.conversationUrl) return p;
@@ -2214,13 +2297,16 @@ export class ResearchLoopEngine {
         }
         held = { session: r.provider, researcherId: r.id, kind };
         who = `Researcher ${r.label} (${r.id})`;
+        expectedUrl = r.conversationUrl;
       } else if ((LOOP_AGENTS as readonly string[]).includes(sessionId) && p.config.agents[sessionId as LoopAgent].enabled) {
         held = { session: sessionId as LoopAgent, kind };
         who = SESSION_LABEL[sessionId as LoopAgent];
+        expectedUrl = p.config.agents[sessionId as LoopAgent].url;
       } else return p;
       const reason = `${who} ${ATTENTION_TEXT[kind]} (noticed in its tab). The loop waits; nothing more is typed into that conversation. Fix it, then resume: it is checked again first.`;
       p.attentionHold = { at: this.now(), reason, sessions: holdSession(p.attentionHold?.sessions, held) };
       await this.block(p, reason);
+      if (expectedUrl) await this.focusHumanAttention(kind, expectedUrl, observed);
       return p;
     });
   }
@@ -2280,7 +2366,7 @@ export class ResearchLoopEngine {
       }
       const tabs = (p.researcherTabs ??= {});
       const tab = h.researcherId ? { get: () => tabs[h.researcherId!], set: (id: number) => (tabs[h.researcherId!] = id) } : undefined;
-      const r = await this.probe(p, h.session, url, tab, !!h.researcherId);
+      const r = await this.probe(p, h.session, url, tab, { quotaUsable: !!h.researcherId });
       // A provider confirmation or stopped reply (Milestone 03) holds until the page no longer shows it.
       const still = !r.problem && r.inspection && (h.kind === 'provider_confirmation' || h.kind === 'interrupted') ? replyHold(r.inspection, { label: who, session: h.session, ...(h.researcherId && { researcherId: h.researcherId }) }) : undefined;
       const problem = r.problem ?? (still?.action === 'hold' ? still.attention.message : undefined);
@@ -2364,7 +2450,8 @@ export class ResearchLoopEngine {
       verifyIntervalMs: this.t.verifyIntervalMs,
       verifyMaxIntervalMs: this.t.verifyMaxIntervalMs,
       newTurn: (p, session, kind, text, o) => this.newTurn(p, session, kind, text, o),
-      stepTurn: (p, turn) => this.stepTurn(p, turn),
+      stepTurn: (p, turn, beforeTyping) => this.stepTurn(p, turn, beforeTyping),
+      finishDispatch: async (p, turns) => this.exactScheduling?.finish(p, turns),
       syncAssignment: (turn, a) => this.syncAssignment(turn, a),
       coordinatorProblem: (p, turn) => this.coordinatorProblem(p, turn),
       afterRound: (p) => this.afterRound(p),
@@ -2375,10 +2462,21 @@ export class ResearchLoopEngine {
       pool: async (p) => (p.orchestration ? this.pool(p) : undefined),
       drive: (p) => (p.orchestration ? (this.d.orchestration?.drive ?? this.recheckPort()) : this.recheckPort()),
       sheets: (p) => (p.orchestration ? this.d.orchestration?.sheets : (this.d.sheets ?? this.d.orchestration?.sheets)),
-      submissionFolders: async (p) => this.d.exactScope?.(p),
-      claimed: async (p) => {
+      deliveryScope: async (p) => {
+        const suppliedFolders = await this.d.exactScope?.(p);
+        const projectId = p.orchestration?.registryProjectId;
+        if (!projectId || !this.d.verification) return { submissionFolders: suppliedFolders };
+        const verifier = await this.d.verification.verifierFor(projectId);
+        const account = await verifier.accountOk();
+        if (!account.ok) throw new AgentError('AUTH_REQUIRED', account.message);
+        return { submissionFolders: suppliedFolders ?? verifier.submissionFolders(), policy: verifier.deliveryPolicy() };
+      },
+      claimed: async (p, exceptRoundId) => {
         const all = await Promise.all((await this.d.repo.listProjects()).map((o) => this.d.repo.detail(o.id, o.id === p.id ? undefined : 0)));
-        return new Set(claimedFiles(all.filter((x): x is LoopProjectDetail => !!x)));
+        const details = all.filter((x): x is LoopProjectDetail => !!x);
+        return new Set(claimedFiles(details.map((d) => ({
+          assignments: exceptRoundId && d.project.id === p.id ? d.assignments.filter((a) => a.roundId !== exceptRoundId) : d.assignments,
+        }))));
       },
       coordinatorHold: async (p) => {
         if (p.orchestration ? await this.d.orchestration?.rollover?.isFrozen(p.orchestration.registryProjectId) : localRolloverHolds(p)) return `"${NEXT_MESSAGE}" was not sent: a coordinator rollover is in progress.`;
@@ -2510,76 +2608,87 @@ export class ResearchLoopEngine {
    * unclear send is checked on the page, never re-sent blindly.
    */
   rolloverSend(id: string): Promise<RolloverView> {
-    return this.locked(id, async () => {
-      const { p, run, r, i } = await this.rolloverRun(id, 'handoff_prepared');
-      // Nothing is sent for a stopped loop (#265).
-      if (p.status === 'stopped' || this.stopping(p)) throw new AgentError('INVALID_STATE', 'The loop was stopped, so the handoff was not sent.');
-      const url = i.newUrl!;
-      const tabId = await this.d.chat.open(url, run.tabId);
-      run.tabId = tabId;
-      const ins = await this.d.chat.inspect(tabId, 'chatgpt');
-      if (!sameConversation(ins.url, url)) throw new AgentError('INVALID_STATE', 'The tab does not show the captured conversation, so nothing was sent.');
-      let out: RolloverIntent;
-      // EXACT MODE HOOK: a verbatim master prompt carries no marker; the page's newest user message (after the write-ahead counts) shows it.
-      const verbatim = !!i.handoff?.verbatim;
-      const shown = (x: ChatInspection) => (verbatim ? !!run.baseline && x.userCount > run.baseline.userCount && submittedMatches(x.lastUserText, i.handoff!.text) : x.markers.includes(i.marker));
-      if (shown(ins)) {
-        out = await rolloverCall(() => r.recordSubmit(i.id, 'sent'));
-        run.baseline = { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
-        delete run.poll;
-        await this.save(p);
-        await this.event(p, 'warning', 'The handoff was already in the new conversation, so it was not sent again. Waiting for the confirmation.', { session: 'coordinator' });
-        this.d.schedule?.(this.t.pollIntervalMs);
-        return rolloverView(out);
-      }
-      if (ins.blocker) throw new AgentError('INVALID_STATE', `The new conversation shows a problem, so nothing was sent: ${ins.blocker.message}`);
-      if (ins.generating) throw new AgentError('INVALID_STATE', 'The new conversation is still writing a reply; send the handoff once it has finished.');
-      if (!ins.composer.found) throw new AgentError('INVALID_STATE', 'The message box of the new conversation was not found, so nothing was sent.');
-      const text = await rolloverCall(() => r.handoffText(i.id));
-      // Write-ahead: the counts before typing, so the reply is recognised.
-      run.baseline = { userCount: ins.userCount, assistantCount: ins.assistantCount };
+    return this.locked(id, async () => (await this.fenced(id, () => this.sendRollover(id), () => {
+      throw new AgentError('INVALID_STATE', 'Another worker is checking this rollover. Try again once it finishes.');
+    }))!);
+  }
+
+  private async sendRollover(id: string): Promise<RolloverView> {
+    const { p, run, r, i } = await this.rolloverRun(id, 'handoff_prepared');
+    // Nothing is sent for a stopped loop (#265).
+    if (p.status === 'stopped' || this.stopping(p)) throw new AgentError('INVALID_STATE', 'The loop was stopped, so the handoff was not sent.');
+    const url = i.newUrl!;
+    const tabId = await this.d.chat.open(url, run.tabId);
+    run.tabId = tabId;
+    const ins = await this.d.chat.inspect(tabId, 'chatgpt');
+    if (!sameConversation(ins.url, url)) throw new AgentError('INVALID_STATE', 'The tab does not show the captured conversation, so nothing was sent.');
+    let out: RolloverIntent;
+    // EXACT MODE HOOK: a verbatim master prompt carries no marker; the page's newest user message (after the write-ahead counts) shows it.
+    const verbatim = !!i.handoff?.verbatim;
+    const shown = (x: ChatInspection) => (verbatim ? !!run.baseline && x.userCount > run.baseline.userCount && submittedMatches(x.lastUserText, i.handoff!.text) : x.markers.includes(i.marker));
+    if (shown(ins)) {
+      out = await rolloverCall(() => r.recordSubmit(i.id, 'sent'));
+      run.baseline = { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
       delete run.poll;
       await this.save(p);
-      const typed = await this.d.chat.insert(tabId, 'chatgpt', text).catch((e: unknown) => ({ verified: false, length: 0, expected: text.length, error: toActionError(e).message }));
-      if (!typed.verified) {
-        await rolloverCall(() => r.recordSubmit(i.id, 'not_sent'));
-        throw new AgentError('INVALID_STATE', `The handoff could not be typed completely (${typed.length} of ${typed.expected} characters). Nothing was sent.`);
-      }
-      // Checkpoint (#265), right before Send: a stop requested while the handoff was typed sends nothing.
-      try {
-        await this.checkpoint(p.id);
-      } catch (e) {
-        if (!isStopRequested(e)) throw e;
-        await rolloverCall(() => r.recordSubmit(i.id, 'not_sent'));
-        throw new AgentError('INVALID_STATE', 'The loop was stopped before Send, so the handoff was not sent.');
-      }
-      try {
-        const sent = await this.d.chat.submit(tabId, 'chatgpt', text);
-        const again = sent.sent === 'verified' ? undefined : await this.d.chat.inspect(tabId, 'chatgpt').catch(() => undefined);
-        const seen = sent.sent === 'verified' || (!!again && shown(again));
-        out = await rolloverCall(() => r.recordSubmit(i.id, seen ? 'sent' : 'unclear'));
-      } catch (e) {
-        const err = toActionError(e);
-        const beforeClick = err.code === 'INVALID_STATE' || err.code === 'TARGET_NOT_FOUND' || err.code === 'TARGET_NOT_INTERACTABLE';
-        out = await rolloverCall(() => r.recordSubmit(i.id, beforeClick ? 'not_sent' : 'unclear'));
-        if (beforeClick) throw new AgentError('INVALID_STATE', `${err.message} Nothing was sent.`);
-      }
-      await this.save(p);
-      if (out.state === 'handoff_submitted') await this.event(p, 'info', 'Handoff sent to the new coordinator. Waiting for its confirmation (project ID and nonce).', { session: 'coordinator' });
-      else await this.event(p, 'warning', 'Send was clicked, but the new conversation did not show the handoff. It is checked on the page before anything is sent again.', { session: 'coordinator' });
+      await this.event(p, 'warning', 'The handoff was already in the new conversation, so it was not sent again. Waiting for the confirmation.', { session: 'coordinator' });
       this.d.schedule?.(this.t.pollIntervalMs);
       return rolloverView(out);
-    });
+    }
+    if (ins.blocker) throw new AgentError('INVALID_STATE', `The new conversation shows a problem, so nothing was sent: ${ins.blocker.message}`);
+    if (ins.generating) throw new AgentError('INVALID_STATE', 'The new conversation is still writing a reply; send the handoff once it has finished.');
+    if (!ins.composer.found) throw new AgentError('INVALID_STATE', 'The message box of the new conversation was not found, so nothing was sent.');
+    const text = await rolloverCall(() => r.handoffText(i.id));
+    // Persist both the evidence baseline and the possible send before touching the composer.
+    run.baseline = { userCount: ins.userCount, assistantCount: ins.assistantCount };
+    delete run.poll;
+    await this.save(p);
+    await rolloverCall(() => r.recordSubmit(i.id, 'unclear'));
+    const typed = await this.d.chat.insert(tabId, 'chatgpt', text).catch((e: unknown) => ({ verified: false, length: 0, expected: text.length, error: toActionError(e).message }));
+    if (!typed.verified) {
+      await rolloverCall(() => r.recordSubmit(i.id, 'not_sent'));
+      throw new AgentError('INVALID_STATE', `The handoff could not be typed completely (${typed.length} of ${typed.expected} characters). Nothing was sent.`);
+    }
+    // Checkpoint (#265), right before Send: a stop requested while the handoff was typed sends nothing.
+    try {
+      await this.steps?.assertHeld(p.id);
+      await this.checkpoint(p.id);
+    } catch (e) {
+      if (!isStopRequested(e)) throw e;
+      await rolloverCall(() => r.recordSubmit(i.id, 'not_sent'));
+      throw new AgentError('INVALID_STATE', 'The loop was stopped before Send, so the handoff was not sent.');
+    }
+    // Other owner controls may have cancelled or confirmed this intent while the tab was typing.
+    if ((await r.get(i.id))?.state !== 'submit_uncertain') {
+      throw new AgentError('INVALID_STATE', 'The rollover changed before Send, so the handoff was not sent.');
+    }
+    let shownAfterSend: boolean;
+    try {
+      const sent = await this.d.chat.submit(tabId, 'chatgpt', text);
+      const again = sent.sent === 'verified' ? undefined : await this.d.chat.inspect(tabId, 'chatgpt').catch(() => undefined);
+      shownAfterSend = sent.sent === 'verified' || (!!again && shown(again));
+    } catch (e) {
+      const err = toActionError(e);
+      const beforeClick = err.code === 'INVALID_STATE' || err.code === 'TARGET_NOT_FOUND' || err.code === 'TARGET_NOT_INTERACTABLE';
+      if (beforeClick) {
+        await rolloverCall(() => r.recordSubmit(i.id, 'not_sent'));
+        throw new AgentError('INVALID_STATE', `${err.message} Nothing was sent.`);
+      }
+      shownAfterSend = false;
+    }
+    out = await rolloverCall(() => r.recordSubmit(i.id, shownAfterSend ? 'sent' : 'unclear'));
+    await this.save(p);
+    if (out.state === 'handoff_submitted') await this.event(p, 'info', 'Handoff sent to the new coordinator. Waiting for its confirmation (project ID and nonce).', { session: 'coordinator' });
+    else await this.event(p, 'warning', 'Send was clicked, but the new conversation did not show the handoff. It is checked on the page before anything is sent again.', { session: 'coordinator' });
+    this.d.schedule?.(this.t.pollIntervalMs);
+    return rolloverView(out);
   }
 
   /** Checks the new conversation now (the background also does, about every minute). */
   rolloverCheck(id: string): Promise<RolloverView | null> {
     return this.locked(id, async () => {
-      const p = await this.project(id);
-      await this.stepRollover(p, true);
-      const run = p.orchestration?.rollover;
-      const i = run && (await this.rollover().get(run.intentId));
-      return i ? rolloverView(i) : null;
+      await this.fenced(id, async () => this.stepRollover(await this.project(id), true));
+      return this.rolloverStatus(id);
     });
   }
 
@@ -2634,21 +2743,20 @@ export class ResearchLoopEngine {
       if (i.state === 'submit_uncertain') {
         // EXACT MODE HOOK: a verbatim master prompt is reconciled by the page's newest user message, never re-sent blindly.
         const base = run.baseline;
-        const verbatimSeen = !i.handoff?.verbatim ? undefined : base && ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text) ? 'shown' : base && ins.userCount <= base.userCount ? 'absent' : 'unclear';
+        const verbatimSeen = !i.handoff?.verbatim ? undefined : base && ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text) ? 'shown' : 'unclear';
         i = await rolloverCall(() => (verbatimSeen ? r.reconcileVerbatim(i!.id, verbatimSeen) : r.reconcileSubmit(i!.id, ins.markers)));
         if (i.state === 'submit_uncertain') {
-          if (owner) throw new AgentError('INVALID_STATE', 'The new conversation shows another message, not your master prompt: check it there, or roll back. Nothing is sent again automatically.');
+          this.d.schedule?.(this.t.pollIntervalMs);
           return;
         }
-        if (i.state === 'handoff_submitted') {
-          run.baseline = { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
-          await this.event(p, 'info', 'The handoff is in the new conversation. Waiting for its confirmation.', { session: 'coordinator' });
-        } else await this.event(p, 'warning', 'The handoff is not in the new conversation: nothing was sent. Send it again when you are ready.', { session: 'coordinator' });
+        run.baseline ??= { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
+        await this.event(p, 'info', 'The handoff is in the new conversation. Waiting for its confirmation.', { session: 'coordinator' });
         await this.save(p);
       } else {
         const base = run.baseline ?? { userCount: 0, assistantCount: 0 };
         const text = ins.lastAssistantText;
-        if (ins.assistantCount > base.assistantCount && text.trim() && !ins.generating) {
+        const masterPresent = !i.handoff?.verbatim || (ins.userCount > base.userCount && submittedMatches(ins.lastUserText, i.handoff.text));
+        if (masterPresent && ins.assistantCount > base.assistantCount && text.trim() && !ins.generating) {
           const hash = fnv(text);
           if (run.poll?.hash === hash && this.now() - run.poll.since >= this.t.replyQuietMs) {
             // EXACT MODE HOOK: the new coordinator's finished reply to the verbatim master prompt confirms it (no coordinator_ready object is asked for).

@@ -34,8 +34,11 @@ export type Protected = { kind: 'toggle'; target: ControlRef } | { kind: 'sectio
 
 export type DomCheck =
   | { kind: 'count'; post: Postcondition }
-  /** The value of a field; `field` undefined means the field of the previous type step. */
-  | { kind: 'value'; field?: FieldRef; value?: string }
+  /**
+   * The value of a field; `field` undefined means the field of the previous type step. `match: 'contains'` checks a
+   * part of the value ("Verify that the Notes field contains "urgent""); otherwise the whole value must equal it.
+   */
+  | { kind: 'value'; field?: FieldRef; value?: string; match?: 'contains' }
   | { kind: 'checked'; target: ControlRef; checked: boolean }
   | { kind: 'expanded'; target: ControlRef; expanded: boolean }
   | { kind: 'selected'; field?: FieldRef; option?: string }
@@ -48,8 +51,18 @@ export type DomCheck =
 export type CounterOp = 'increase' | 'decrease' | 'equals' | 'changed' | 'unchanged';
 
 export type Primitive =
-  | { kind: 'click'; target: { name: string; role: ControlRole; ordinal?: number }; times: number }
+  /**
+   * `role: 'control'`: the owner named no kind ("then click Save"); a button or a link with exactly that name.
+   * `ordinal`: 1-based position among the visible, enabled matches, -1 for the last ("Click the 2nd Delete button"),
+   * resolved again before each click.
+   */
+  | { kind: 'click'; target: { name: string; role: ControlRole | 'control'; ordinal?: number }; times: number }
   | { kind: 'type'; field: FieldRef; value: string }
+  /**
+   * An edit of a field's current text, read on the page first: `clear` empties it, `append` adds `text` at its end,
+   * `replace` replaces the one occurrence of `find` with `text` (no occurrence or several: not done by code).
+   */
+  | { kind: 'edit'; field: FieldRef; op: 'clear' | 'append' | 'replace'; text: string; find?: string }
   | { kind: 'select'; field: FieldRef; option: string }
   /** Idempotent: a control already in the asked state is not touched (Live Test 08). */
   | { kind: 'check'; target: ControlRef; checked: boolean }
@@ -111,8 +124,22 @@ function parseDropdown(text: string): FieldRef | undefined {
   return { name: label };
 }
 
-const ORDINALS: Record<string, number> = { first: 1, '1st': 1, second: 2, '2nd': 2, third: 3, '3rd': 3, fourth: 4, '4th': 4, fifth: 5, '5th': 5, last: -1 };
-const ORD = '(first|1st|second|2nd|third|3rd|fourth|4th|fifth|5th|last)';
+const ORDINAL_WORD: Record<string, number> = { first: 1, second: 2, third: 3, fourth: 4, fifth: 5, sixth: 6, seventh: 7, eighth: 8, ninth: 9, tenth: 10, last: -1 };
+/** "first"…"tenth", "last", or "1st", "2nd", "23rd"… with the right suffix only; else undefined. */
+export function ordinalOf(w: string): number | undefined {
+  const t = w.trim().toLowerCase();
+  if (t in ORDINAL_WORD) return ORDINAL_WORD[t];
+  const m = /^(\d{1,2})(st|nd|rd|th)$/.exec(t);
+  if (!m) return undefined;
+  const n = Number(m[1]);
+  const suffix = n % 100 >= 11 && n % 100 <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
+  return n >= 1 && m[2] === suffix ? n : undefined;
+}
+const ORD = '(first|second|third|fourth|fifth|sixth|seventh|eighth|ninth|tenth|last|\\d{1,2}(?:st|nd|rd|th))';
+/** "number 2", "#2" after a noun ("checkbox 2", "the Delete button #2"). ("no. 2" would split the sentence.) */
+const NUMBERED = '(?:number\\s+|#\\s*)?(\\d{1,2})';
+/** At most this many repetitions of one click are compiled; more goes to the model path (bounded repetition). */
+export const MAX_REPEAT = 20;
 const TOGGLE_NOUN = '(checkbox|check\\s*box|box|radio(?:\\s+button)?|switch|toggle(?:\\s+switch)?)';
 const SECTION_NOUN = '(section|panel|accordion(?:\\s+(?:section|item|panel))?|details|disclosure)';
 const ON = /^(?:checked|ticked|selected|on|enabled|turned\s+on|switched\s+on)$/i;
@@ -124,7 +151,16 @@ const toggleRole = (noun: string): ControlRef['role'] => (/^radio/i.test(noun) ?
 export function parseToggle(text: string): ControlRef | undefined {
   const t = text.trim();
   let m = new RegExp(`^(?:the\\s+)?${ORD}\\s+${TOGGLE_NOUN}$`, 'i').exec(t);
-  if (m) return { name: '', role: toggleRole(m[2]!), ordinal: ORDINALS[m[1]!.toLowerCase()]! };
+  if (m) {
+    const ordinal = ordinalOf(m[1]!);
+    return ordinal ? { name: '', role: toggleRole(m[2]!), ordinal } : undefined;
+  }
+  // "checkbox 2", "the radio button number 3", "switch #1": a position among the visible controls of that kind.
+  m = new RegExp(`^(?:the\\s+)?${TOGGLE_NOUN}\\s+${NUMBERED}$`, 'i').exec(t);
+  if (m) {
+    const ordinal = Number(m[2]);
+    return ordinal >= 1 ? { name: '', role: toggleRole(m[1]!), ordinal } : undefined;
+  }
   m = new RegExp(`^(?:the\\s+)?${Q}\\s+${TOGGLE_NOUN}$`, 'i').exec(t);
   if (!m || /^(?:only|other|next|same|this|that|a|an)$/i.test(m[1]!.trim())) return undefined;
   return { name: m[1]!.trim(), role: toggleRole(m[2]!) };
@@ -134,7 +170,10 @@ export function parseToggle(text: string): ControlRef | undefined {
 export function parseSection(text: string): ControlRef | undefined {
   const t = text.trim();
   let m = new RegExp(`^(?:the\\s+)?${ORD}\\s+${SECTION_NOUN}$`, 'i').exec(t);
-  if (m) return { name: '', role: 'section', ordinal: ORDINALS[m[1]!.toLowerCase()]! };
+  if (m) {
+    const ordinal = ordinalOf(m[1]!);
+    return ordinal ? { name: '', role: 'section', ordinal } : undefined;
+  }
   m = new RegExp(`^(?:the\\s+)?${Q}\\s+${SECTION_NOUN}$`, 'i').exec(t);
   if (!m || /^(?:only|other|next|same|this|that|a|an)$/i.test(m[1]!.trim())) return undefined;
   return { name: m[1]!.trim(), role: 'section' };
@@ -172,7 +211,7 @@ const VERIFY_VERB = '(?:verify|check|confirm|ensure|make\\s+sure|assert|validate
 const CLAUSE_SPLIT = new RegExp(`\\s*,?\\s+and\\s+(?:then\\s+)?(?=${VERIFY_VERB})|\\s*,\\s*(?:then\\s+)?(?=${VERIFY_VERB})`, 'i');
 
 /** The clauses of one sentence: the action, then each verification it asks for ("Click X and verify Y" → 2). */
-export function clauses(sentence: string): string[] {
+export function checkClauses(sentence: string): string[] {
   return sentence
     .split(CLAUSE_SPLIT)
     .map((c) => c.trim())
@@ -182,13 +221,125 @@ export function clauses(sentence: string): string[] {
 /** The verification clauses of an instruction, in the owner's words ("verify that Count has increased by one"). */
 export function verificationClauses(instruction: string): string[] {
   return sentences(instruction)
-    .flatMap(clauses)
+    .flatMap(checkClauses)
     .filter((c) => {
       if (!new RegExp(`^(?:please\\s+)?${VERIFY_VERB}`, 'i').test(c)) return false;
+      // "Check the Newsletter option" ticks something: "check" asks for a verification only when a condition follows.
+      if (/^(?:please\s+)?check\b/i.test(c) && !/^(?:please\s+)?check\s+(?:that|whether|if|its)\b|\b(?:is|are|was|were|has|have|appears?|shows?|contains?|equals?|exists?|changed|increased|decreased)\b/i.test(c)) return false;
       // "Ensure the first checkbox is checked" is an action (it sets the state); "Verify … is unchanged" is a protection.
-      const compiled = compileClause(c);
+      const compiled = compileSentenceOrClauses(c);
       return compiled === undefined || (Array.isArray(compiled) && compiled.length > 0 && compiled.every((p) => p.kind === 'verify'));
     });
+}
+
+const NUM_WORD: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+/** "once", "twice", "3 times", "five times" → a count; undefined when no repetition is stated. */
+function timesOf(w: string | undefined): number | undefined {
+  if (!w) return undefined;
+  const t = w.trim().toLowerCase();
+  if (t === 'once') return 1;
+  if (t === 'twice') return 2;
+  if (t === 'thrice') return 3;
+  const n = /^(\d{1,4}|one|two|three|four|five|six|seven|eight|nine|ten)\s+times?$/.exec(t)?.[1];
+  return n === undefined ? undefined : /^\d+$/.test(n) ? Number(n) : NUM_WORD[n];
+}
+const TIMES = '(?:\\s+(?:exactly\\s+|only\\s+)?(once|twice|thrice|(?:\\d{1,4}|one|two|three|four|five|six|seven|eight|nine|ten)\\s+times?))?(?:\\s+(?:exactly|only))?';
+/** Words that never belong to an unquoted control name: they join clauses or state a purpose. */
+const JOINER = /\b(?:and|or|then|to|if|but|so|after|before|until|unless|while|when)\b/i;
+
+/**
+ * A click the Live Test 05 parser does not take: a position ("the 2nd Delete button", "the last Delete button",
+ * "the Delete button #2") or no kind of control ("click Save", "press "Log in""). The rest after "and" must be a
+ * postcondition. Undefined when the sentence is not such a click.
+ */
+function positionalClick(s: string): Primitive[] | undefined {
+  const tail = `${TIMES}(?:\\s+and\\s+(.+))?$`;
+  let m = new RegExp(`^(?:please\\s+)?(?:click|press|tap)\\s+(?:on\\s+)?(?:the\\s+)?${ORD}\\s+${Q}\\s+(button|link)s?${tail}`, 'i').exec(s);
+  let name: string | undefined;
+  let role: ControlRole | 'control' = 'control';
+  let ordinal: number | undefined;
+  let times: string | undefined;
+  let rest: string | undefined;
+  if (m) {
+    ordinal = ordinalOf(m[1]!);
+    // "the 0th", "the 2th": a mistyped position is never read as no position.
+    if (ordinal === undefined) return undefined;
+    [name, role, times, rest] = [m[2]!, m[3]!.toLowerCase() as ControlRole, m[4], m[5]];
+  } else if ((m = new RegExp(`^(?:please\\s+)?(?:click|press|tap)\\s+(?:on\\s+)?(?:the\\s+)?${Q}\\s+(button|link)\\s+${NUMBERED}${tail}`, 'i').exec(s))) {
+    ordinal = Number(m[3]);
+    [name, role, times, rest] = [m[1]!, m[2]!.toLowerCase() as ControlRole, m[4], m[5]];
+  } else if ((m = new RegExp(`^(?:please\\s+)?(?:click|press|tap)\\s+(?:on\\s+)?(?:the\\s+)?(["“'‘][^"”'’\\n]{1,80}["”'’]|[^"“”'‘’\\n]{1,60}?)${tail}`, 'i').exec(s))) {
+    const raw = m[1]!.trim();
+    const quoted = /^["“'‘]/.test(raw);
+    name = raw.replace(/^["“'‘]|["”'’]$/g, '').trim();
+    // "Click Save, verify the banner": the verification is its own clause, never part of a name.
+    if (!quoted && new RegExp(`,\\s*(?:then\\s+)?${VERIFY_VERB}`, 'i').test(name)) return undefined;
+    // An unquoted name is a few plain words; a kind of control, a position or a joining word is not one.
+    if (!quoted && (name.split(/\s+/).length > 5 || JOINER.test(name) || /\b(?:button|link|checkbox|box|field|input|dropdown|menu|tab|radio|switch|toggle)s?$/i.test(name))) return undefined;
+    if (!quoted && /^(?:it|this|that|here|there|him|her|them|first|second|last|next|previous|any|a|an|all|every|each)\b/i.test(name)) return undefined;
+    // "Press Enter", "press Ctrl+S", "tap the Escape key": a key press, never a click on a control with that name.
+    if (!quoted && (/\bkeys?$|[+]/i.test(name) || /^(?:enter|return|tab|escape|esc|space|spacebar|backspace|delete|del|home|end|page\s*up|page\s*down|(?:up|down|left|right)(?:\s+arrow)?|arrow\s+(?:up|down|left|right)|f\d{1,2})$/i.test(name))) return undefined;
+    [times, rest] = [m[2], m[3]];
+  } else return undefined;
+  if (!name) return undefined;
+  if (ordinal !== undefined && (!Number.isInteger(ordinal) || ordinal === 0 || ordinal > 50)) return undefined;
+  const n = times ? timesOf(times) : 1;
+  if (n === undefined || n < 1 || n > MAX_REPEAT) return undefined;
+  const post = rest ? parseWholePostcondition(rest) : undefined;
+  if (rest && !post) return undefined;
+  return [{ kind: 'click', target: { name, role, ...(ordinal !== undefined && { ordinal }) }, times: n }, ...(post ? [{ kind: 'verify', check: { kind: 'count', post } } as Primitive] : [])];
+}
+
+/** Text editing of one field: clear, append, replace a part, or replace the whole value; undefined otherwise. */
+function editSentence(s: string): Primitive[] | undefined {
+  let m: RegExpExecArray | null;
+  const of = '(?:the\\s+(?:text|contents?|value|input)\\s+(?:of|in|from)\\s+)?';
+  // "Clear the Name field", "Empty the Notes text area", "Erase the text in the Name field", "Delete the text in the Name field".
+  if ((m = new RegExp(`^(?:please\\s+)?(?:clear(?:\\s+out)?|empty|erase|wipe|blank(?:\\s+out)?|delete|remove)\\s+${of}(.+?)$`, 'i').exec(s))) {
+    const deleting = /^(?:please\s+)?(?:delete|remove)\b/i.test(s);
+    if (deleting && !/\b(?:text|contents?|value|input)\s+(?:of|in|from)\b/i.test(s)) return undefined;
+    const field = parseField(m[1]!);
+    if (field && (field.name || field.inputType)) return [{ kind: 'edit', field, op: 'clear', text: '' }];
+    return undefined;
+  }
+  // "Append " Jr" to the Name field", "Add "!" to the end of the Notes field".
+  if ((m = new RegExp(`^(?:please\\s+)?(?:append|add)\\s+${Q}\\s+(?:to\\s+the\\s+end\\s+of|at\\s+the\\s+end\\s+of|onto|to)\\s+(.+)$`, 'i').exec(s))) {
+    const field = parseField(m[2]!);
+    if (field && (field.name || field.inputType)) return [{ kind: 'edit', field, op: 'append', text: m[1]! }];
+    return undefined;
+  }
+  // "Replace "Alice" with "Bob" in the Name field", "In the Name field, replace "Alice" with "Bob"".
+  if ((m = new RegExp(`^(?:please\\s+)?replace\\s+(["“'‘])([^"”'’\\n]{1,80})["”'’]\\s+with\\s+${Q}\\s+(?:in|inside|within)\\s+(.+)$`, 'i').exec(s))) {
+    const field = parseField(m[4]!);
+    if (field && (field.name || field.inputType)) return [{ kind: 'edit', field, op: 'replace', find: m[2]!, text: m[3]! }];
+    return undefined;
+  }
+  if ((m = new RegExp(`^(?:please\\s+)?(?:in|inside)\\s+(.+?),?\\s+replace\\s+(["“'‘])([^"”'’\\n]{1,80})["”'’]\\s+with\\s+${Q}$`, 'i').exec(s))) {
+    const field = parseField(m[1]!);
+    if (field && (field.name || field.inputType)) return [{ kind: 'edit', field, op: 'replace', find: m[3]!, text: m[4]! }];
+    return undefined;
+  }
+  // The whole value: "Replace the text in the Name field with "Bob"", "Replace the Name field's value with Bob".
+  if ((m = new RegExp(`^(?:please\\s+)?(?:replace|overwrite)\\s+${of}(.+?)(?:'s|’s)?(?:\\s+(?:text|contents?|value))?\\s+with\\s+${Q}$`, 'i').exec(s))) {
+    const field = parseField(m[1]!);
+    if (field && (field.name || field.inputType)) return [{ kind: 'type', field, value: m[2]! }, { kind: 'verify', check: { kind: 'value', field, value: m[2]! } }];
+    return undefined;
+  }
+  // "Set the Name field to Bob", "Change the Country dropdown to France", "Update the Quantity field to 3", "Set the Dark mode switch to off".
+  if ((m = new RegExp(`^(?:please\\s+)?(?:set|change|update|switch)\\s+(?:the\\s+(?:value|text|selection)\\s+(?:of|in)\\s+)?(.+?)\\s+to\\s+${Q}$`, 'i').exec(s))) {
+    const toggle = parseToggle(m[1]!);
+    if (toggle) {
+      const st = new RegExp(`^${STATE}$`, 'i').exec(m[2]!.trim());
+      if (!st || (toggle.role === 'radio' && !ON.test(st[1]!))) return undefined;
+      return [{ kind: 'check', target: toggle, checked: ON.test(st[1]!) }];
+    }
+    const dropdown = parseDropdown(m[1]!);
+    if (dropdown) return [{ kind: 'select', field: dropdown, option: m[2]! }, { kind: 'verify', check: { kind: 'selected', option: m[2]! } }];
+    const field = parseField(m[1]!);
+    if (field && (field.name || field.inputType)) return [{ kind: 'type', field, value: m[2]! }, { kind: 'verify', check: { kind: 'value', field, value: m[2]! } }];
+    return undefined;
+  }
+  return undefined;
 }
 
 /**
@@ -199,7 +350,7 @@ export function verificationClauses(instruction: string): string[] {
 export function compileSentence(s: string): Primitive[] | 'constraint' | null | undefined {
   const whole = compileClause(s);
   if (whole !== undefined) return whole;
-  const parts = clauses(s);
+  const parts = checkClauses(s);
   if (parts.length < 2) return undefined;
   const out: Primitive[] = [];
   for (const part of parts) {
@@ -252,12 +403,25 @@ function compileClause(s: string): Primitive[] | 'constraint' | null | undefined
     if (field && (field.name || field.inputType)) return [{ kind: 'type', field, value: e[2]! }, { kind: 'verify', check: { kind: 'value', field, value: e[2]! } }];
   }
   // "Click X" (and "…, then verify …" handled by the sentence split).
-  // Only a clause the click phrase covers entirely: anything after it ("and verify …") is its own clause.
+  // A position or no kind of control: "Click the 2nd Delete button", "Click the Delete button #2", "then click Save".
+  if (/^(?:please\s+)?(?:click|press|tap)\b/i.test(s)) {
+    const positional = positionalClick(s);
+    // The Live Test 05 parser would read "the first Delete button" as a control named "first Delete".
+    if (positional?.[0]?.kind === 'click' && positional[0].target.ordinal !== undefined) return positional;
+    // A mistyped position ("the 0th", "the 2th") is not a name: not compiled.
+    if (!positional && /^(?:please\s+)?(?:click|press|tap)\s+(?:on\s+)?(?:the\s+)?\d+(?:st|nd|rd|th)\s/i.test(s)) return undefined;
+    if (!parseClickIntent(s)) return positional;
+  }
   const click = parseClickIntent(s);
   if (click && /^(?:please\s+)?(?:click|press|tap)\b/i.test(s)) {
+    if (click.times < 1 || click.times > MAX_REPEAT) return undefined;
+    // Only a clause the click phrase covers entirely: anything after it ("and verify …") is its own clause.
     if (clickClauseRest(s) !== '') return undefined;
     return [{ kind: 'click', target: { name: click.name, role: click.role, ...(click.ordinal !== undefined && { ordinal: click.ordinal }) }, times: click.times }];
   }
+  // Text editing and "set … to …": clear, append, replace a part, replace the whole value, set a dropdown or a switch.
+  const edit = editSentence(s);
+  if (edit) return edit;
   let m: RegExpExecArray | null;
   // "Enter 12345 into the number input (and verify its value)".
   if ((m = new RegExp(`^(?:please\\s+)?(?:enter|type|input|write|put)\\s+${Q}\\s+(?:into|in|in\\s+to|inside)\\s+(.+?)(?:\\s+and\\s+(verify|check|confirm)\\s+(?:its|the)\\s+value)?$`, 'i').exec(s))) {
@@ -316,9 +480,21 @@ function compileClause(s: string): Primitive[] | 'constraint' | null | undefined
     if ((m = /^(?:verify|check|confirm|ensure|make\s+sure)\s+(?:that\s+)?(?:its|the)\s+(?:input\s+|field\s+)?value(?:\s+(?:is|equals|reads|shows)\s+["“']?([^"”']+?)["”']?)?$/i.exec(s))) {
       return [{ kind: 'verify', check: { kind: 'value', ...(m[1] && { value: m[1] }) } }];
     }
-    if ((m = new RegExp(`^(?:verify|check|confirm|ensure|make\\s+sure)\\s+(?:that\\s+)?(.+?)\\s+(?:contains|shows|has\\s+the\\s+value|has\\s+value|equals|reads)\\s+${Q}$`, 'i').exec(s))) {
+    if ((m = new RegExp(`^(?:verify|check|confirm|ensure|make\\s+sure)\\s+(?:that\\s+)?(.+?)\\s+(contains\\s+exactly|contains|shows|has\\s+(?:exactly\\s+)?the\\s+value|has\\s+value|equals|is\\s+equal\\s+to|reads|is\\s+(?:now\\s+)?(?:set\\s+to\\s+)?(?:exactly\\s+)?)\\s*${Q}$`, 'i').exec(s))) {
       const field = parseField(m[1]!);
-      if (field) return [{ kind: 'verify', check: { kind: 'value', field, value: m[2]! } }];
+      // "contains" (alone) checks a part of the value; every other verb, and "contains exactly", the whole value.
+      const contains = /^contains$/i.test(m[2]!.trim());
+      // "is checked", "is expanded" are states, read below; "is "Bob"" is a value only for a field.
+      if (field && (field.name || field.inputType || !/^is\b/i.test(m[2]!))) {
+        if (!/^is\b/i.test(m[2]!) || !new RegExp(`^${STATE}$|^(?:expanded|open|collapsed|closed|empty|blank|unchanged|untouched)$`, 'i').test(m[3]!.trim())) {
+          return [{ kind: 'verify', check: { kind: 'value', field, value: m[3]!, ...(contains && { match: 'contains' as const }) } }];
+        }
+      }
+    }
+    // "Verify that the Notes field is empty" (or blank, or cleared).
+    if ((m = /^(?:verify|check|confirm)\s+(?:that\s+)?(.+?)\s+is\s+(?:now\s+)?(?:empty|blank|cleared)$/i.exec(s))) {
+      const field = parseField(m[1]!);
+      if (field && (field.name || field.inputType)) return [{ kind: 'verify', check: { kind: 'value', field, value: '' } }];
     }
     if ((m = new RegExp(`^(?:verify|check|confirm|ensure|make\\s+sure)\\s+(?:that\\s+)?(.+?)\\s+is\\s+(?:still\\s+)?${STATE}$`, 'i').exec(s))) {
       const target = parseToggle(m[1]!);
@@ -431,11 +607,56 @@ export function describeCounterExpectation(c: Extract<DomCheck, { kind: 'counter
   }
 }
 
+/** At most this many primitives in one compiled plan; a longer routine is planned by the model. */
+export const MAX_STEPS = 16;
+
+/**
+ * The clauses of one sentence joined by commas or "and" ("Type Alice into the Name field, check the Terms checkbox
+ * and select France from the Country dropdown"), outside quoted text. Undefined when there is only one.
+ */
+export function clauses(sentence: string): string[] | undefined {
+  const quoted: string[] = [];
+  const masked = sentence.replace(/["“][^"”]*["”]/g, (q) => `\u0000${quoted.push(q) - 1}\u0000`);
+  const parts = masked
+    .split(/\s*,\s*(?:and\s+)?|\s+and\s+/i)
+    .map((p) => p.replace(/\u0000(\d+)\u0000/g, (_x, i: string) => quoted[Number(i)]!).trim())
+    .filter(Boolean);
+  return parts.length > 1 && parts.length <= 8 ? parts : undefined;
+}
+
+/**
+ * One sentence as primitives (`compileSentence`); when the whole sentence is not understood, its clauses, each of
+ * which must be understood on its own (a primitive, a constraint or a completion phrase) with at least one primitive.
+ * The whole sentence is always tried first, so "Click the Save and Close button" stays one control.
+ */
+export function compileSentenceOrClauses(s: string): Primitive[] | 'constraint' | null | undefined {
+  const whole = compileSentence(s);
+  if (whole !== undefined) return whole;
+  const parts = clauses(s);
+  if (!parts) return undefined;
+  const out: Primitive[] = [];
+  for (const part of parts) {
+    const c = compileSentence(part);
+    if (c === undefined) return undefined;
+    if (Array.isArray(c)) out.push(...c);
+  }
+  return out.length ? out : undefined;
+}
+
+/** Every primitive an instruction states, sentence by sentence and clause by clause (for the completion gate). */
+export function instructionPrimitives(instruction: string): Primitive[] {
+  return sentences(instruction).flatMap((s) => {
+    const c = compileSentenceOrClauses(s);
+    return Array.isArray(c) ? c : [];
+  });
+}
+
 /** The constraints an instruction states ("Do not submit anything", "without navigating away"). */
 export function constraintsOf(instruction: string): Constraints {
   const t = instruction.toLowerCase();
   const neg = (verbs: string) => new RegExp(`\\b(?:do\\s+not|don't|dont|never|must\\s+not|without)\\s+(?:\\w+\\s+){0,3}?(?:${verbs})`, 'i').test(t);
-  const protect = sentences(instruction).flatMap((s) => protectedOf(s) ?? []);
+  // A protection can also be one clause of a sentence ("Type Alice into the Name field and leave the Terms checkbox unchanged").
+  const protect = sentences(instruction).flatMap((s) => protectedOf(s) ?? (compileSentence(s) === undefined ? (clauses(s) ?? []).flatMap((c) => protectedOf(c) ?? []) : []));
   return { noSubmit: neg('submit|send|press(?:ing)?\\s+enter|save'), noNavigate: neg('navigat|leav(?:e|ing)\\s+(?:the|this)\\s+page|go(?:ing)?\\s+(?:to|away)|open(?:ing)?\\s+(?:a|another|any)'), protect };
 }
 
@@ -448,10 +669,11 @@ export function compileInstruction(instruction: string): CompiledInstruction | u
   if (!parts.length || parts.length > 12 || instruction.length > 600) return undefined;
   const steps: Primitive[] = [];
   for (const s of parts) {
-    const c = compileSentence(s);
+    const c = compileSentenceOrClauses(s);
     if (c === undefined) return undefined;
     if (Array.isArray(c)) steps.push(...c);
   }
+  if (steps.length > MAX_STEPS) return undefined;
   // Only verification is not a task; a navigation inside a "do not navigate" instruction is contradictory.
   if (!steps.some((p) => p.kind !== 'verify' && p.kind !== 'count' && p.kind !== 'waitFor')) return undefined;
   const constraints = constraintsOf(instruction);
@@ -465,7 +687,7 @@ function conflicts(p: Primitive, x: Protected): boolean {
   const sameField = (a: FieldRef, b: FieldRef) => (a.name ?? '').toLowerCase() === (b.name ?? '').toLowerCase() && (a.inputType ?? '') === (b.inputType ?? '');
   if (p.kind === 'check') return x.kind === 'toggle' && sameTarget(p.target, x.target);
   if (p.kind === 'expand') return x.kind === 'section' && sameTarget(p.target, x.target);
-  if (p.kind === 'type') return x.kind === 'field' && sameField(p.field, x.field);
+  if (p.kind === 'type' || p.kind === 'edit') return x.kind === 'field' && sameField(p.field, x.field);
   if (p.kind === 'select') return x.kind === 'dropdown' && sameField(p.field, x.field);
   return false;
 }
@@ -487,9 +709,11 @@ export function compileStep(description: string): Primitive[] | undefined {
 export function describePrimitive(p: Primitive): string {
   switch (p.kind) {
     case 'click':
-      return `Click the ${p.target.ordinal ? `${p.target.ordinal === -1 ? 'last' : ORDINAL_WORDS[p.target.ordinal] ?? `#${p.target.ordinal}`} ` : ''}"${p.target.name}" ${p.target.role}${p.times === 1 ? ' once' : ` ${p.times} times`}`;
+      return `Click ${clickLabel(p.target)}${p.times === 1 ? ' once' : ` ${p.times} times`}`;
     case 'type':
       return `Enter "${p.value}" into ${fieldLabel(p.field)}`;
+    case 'edit':
+      return p.op === 'clear' ? `Clear ${fieldLabel(p.field)}` : p.op === 'append' ? `Append "${p.text}" to ${fieldLabel(p.field)}` : `Replace "${p.find}" with "${p.text}" in ${fieldLabel(p.field)}`;
     case 'select':
       return `Select "${p.option}" in ${fieldLabel(p.field, 'dropdown')}`;
     case 'check':
@@ -516,7 +740,7 @@ function describeCheck(c: DomCheck): string {
     case 'count':
       return c.post.total ? `Verify there ${c.post.count === 1 ? 'is' : 'are'} exactly ${c.post.count} "${c.post.name}" ${c.post.role}(s)` : `Verify that ${c.post.count} "${c.post.name}" ${c.post.role}(s) appear`;
     case 'value':
-      return `Verify the value of ${c.field ? fieldLabel(c.field) : 'the field'}${c.value !== undefined ? ` is "${c.value}"` : ''}`;
+      return `Verify the value of ${c.field ? fieldLabel(c.field) : 'the field'}${c.value === '' && !c.match ? ' is empty' : c.value !== undefined ? ` ${c.match === 'contains' ? 'contains' : 'is'} "${c.value}"` : ''}`;
     case 'checked':
       return `Verify ${targetLabel(c.target)} is ${c.checked ? 'checked' : 'unchecked'}`;
     case 'expanded':
@@ -528,12 +752,25 @@ function describeCheck(c: DomCheck): string {
   }
 }
 
-const ORDINAL_WORDS = ['', 'first', 'second', 'third', 'fourth', 'fifth'];
+const ORDINAL_WORDS = ['', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth'];
+/** "first", "2nd"… "last", for a 1-based position (-1 the last). */
+export function ordinalWord(n: number): string {
+  if (n === -1) return 'last';
+  if (ORDINAL_WORDS[n]) return ORDINAL_WORDS[n]!;
+  const suffix = n % 100 >= 11 && n % 100 <= 13 ? 'th' : (['th', 'st', 'nd', 'rd'][n % 10] ?? 'th');
+  return `${n}${suffix}`;
+}
 /** "the first checkbox", "the "Dark mode" switch". */
 export function targetLabel(t: ControlRef): string {
   const noun = t.role === 'any' ? 'option' : t.role;
-  if (t.ordinal) return `the ${t.ordinal === -1 ? 'last' : ORDINAL_WORDS[t.ordinal]} ${noun}`;
+  if (t.ordinal) return `the ${ordinalWord(t.ordinal)} ${noun}`;
   return `the "${t.name}" ${noun}`;
+}
+
+/** "the "Delete" button", "the 2nd "Delete" button", ""Save"" (no kind named). */
+export function clickLabel(t: Extract<Primitive, { kind: 'click' }>['target']): string {
+  if (t.role === 'control') return `${t.ordinal ? `the ${ordinalWord(t.ordinal)} ` : ''}"${t.name}"`;
+  return `the ${t.ordinal ? `${ordinalWord(t.ordinal)} ` : ''}"${t.name}" ${t.role}`;
 }
 
 /** A protected element, as the owner would name it. */
@@ -548,14 +785,16 @@ export function fieldLabel(f: FieldRef, noun = 'field'): string {
 /* ----------------------------- resolution and checks ----------------------------- */
 
 const norm = (s: string | undefined) => (s ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim().toLowerCase();
+/** A label as the owner names it (#239): without a trailing required marker or colon ("Email *", "Phone:", "Name (required)"). */
+const label = (s: string | undefined) => norm(s).replace(/(?:\s*(?:[*:]|\(required\)))+$/u, '').trim();
 const usable = (e: ResolvedElement) => e.visible && !e.disabled;
 
 /** Editable text-like fields (never sensitive ones: passwords, codes and cards are the owner's to fill). */
 export function resolveField(elements: readonly ResolvedElement[], f: FieldRef): ResolvedElement[] {
   const fields = elements.filter((e) => usable(e) && e.editable && !e.sensitiveField && e.role !== 'combobox' && e.role !== 'listbox' && e.type !== 'checkbox' && e.type !== 'radio');
   if (!f.name && !f.inputType) return fields;
-  const want = f.name ? norm(f.name) : undefined;
-  const byName = want ? fields.filter((e) => norm(e.name) === want || norm(e.placeholder) === want) : [];
+  const want = f.name ? label(f.name) : undefined;
+  const byName = want ? fields.filter((e) => label(e.name) === want || label(e.placeholder) === want) : [];
   if (byName.length) return byName;
   return f.inputType ? fields.filter((e) => (e.type ?? 'text') === f.inputType) : [];
 }
@@ -563,8 +802,8 @@ export function resolveField(elements: readonly ResolvedElement[], f: FieldRef):
 export function resolveDropdown(elements: readonly ResolvedElement[], f: FieldRef): ResolvedElement[] {
   const lists = elements.filter((e) => usable(e) && (e.role === 'combobox' || e.role === 'listbox') && e.tag === 'select');
   if (!f.name) return lists;
-  const want = norm(f.name);
-  return lists.filter((e) => norm(e.name) === want);
+  const want = label(f.name);
+  return lists.filter((e) => label(e.name) === want);
 }
 
 /** The nth (1-based, -1 last) of the visible elements, as a one- or zero-element list. */
@@ -578,8 +817,8 @@ export function resolveToggle(elements: readonly ResolvedElement[], t: ControlRe
   const roles = t.role === 'any' ? ['checkbox', 'radio', 'switch'] : t.role === 'checkbox' && !t.ordinal ? ['checkbox', 'switch'] : [t.role];
   const ok = (e: ResolvedElement) => (includeDisabled ? e.visible : usable(e));
   if (t.ordinal) return nth(elements.filter((e) => e.visible && roles.includes(e.role)), t.ordinal).filter(ok);
-  const want = norm(t.name);
-  return elements.filter((e) => ok(e) && roles.includes(e.role) && (norm(e.name) === want || norm(e.text) === want));
+  const want = label(t.name);
+  return elements.filter((e) => ok(e) && roles.includes(e.role) && (label(e.name) === want || label(e.text) === want));
 }
 
 /** Expandable sections: controls with an expanded state (aria-expanded, a <details> summary), by label or position. */
@@ -629,10 +868,24 @@ export function valueRefusal(field: ResolvedElement, value: string): string | un
   return undefined;
 }
 
-/** Whether a field's DOM value is the expected value (numbers compared as the browser normalises them). */
+/**
+ * A value as the browser stores it in this kind of field (#239): the HTML value sanitisation algorithm drops line
+ * breaks from single-line fields, and also surrounding whitespace from email and URL fields. Nothing else changes:
+ * letter case and inner characters are compared as typed.
+ */
+export function sanitizedValue(field: Pick<ResolvedElement, 'tag' | 'type'>, value: string): string {
+  if (field.tag === 'textarea') return value.replace(/\r\n?/g, '\n');
+  const type = field.type ?? 'text';
+  const noBreaks = value.replace(/[\r\n]/g, '');
+  if (type === 'email' || type === 'url') return noBreaks.replace(/^[\t\n\f\r ]+|[\t\n\f\r ]+$/g, '');
+  if (type === 'text' || type === 'search' || type === 'tel' || type === 'password') return noBreaks;
+  return value;
+}
+
+/** Whether a field's DOM value is the expected value (sanitised as the browser does; numbers compared as it normalises them). */
 export function valueMatches(field: ResolvedElement, expected: string): boolean {
   const actual = field.value ?? '';
-  if (actual === expected) return true;
+  if (actual === expected || actual === sanitizedValue(field, expected)) return true;
   if ((field.type === 'number' || field.type === 'range') && actual !== '' && Number(actual) === Number(expected)) return true;
   return false;
 }

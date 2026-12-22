@@ -140,7 +140,7 @@ export interface CompletionResponse {
    * estimate. Numbers only, never prompt or answer text.
    */
   serverMetrics?: ServerCallMetrics;
-  /** Client-side timing of the request (#174). */
+  /** Client-side timing through the answering stream, including earlier sends of the same request (#174). */
   timing?: { streamed: boolean; firstTokenMs?: number };
   /** Limits that fired and attempts resent inside the provider before this answer (#174). */
   attempts?: { timeouts: number; retries: number };
@@ -281,6 +281,8 @@ export type PlanStep =
       native?: import('./complexity').NativeRoute;
       /** A deterministic interaction primitive compiled from the owner's instruction (Milestone 02). */
       primitive?: import('./deterministic/primitives').Primitive;
+      /** Code-only control flow compiled from the owner's complete instruction. */
+      control?: import('./deterministic/controlFlow').ControlFlow;
     })
   | (StepBase & { kind: 'condition'; when: string; then: PlanStep[]; else?: PlanStep[] })
   | (StepBase & { kind: 'loop'; over: string; as: string; body: PlanStep[] })
@@ -419,6 +421,10 @@ export interface TaskStage {
 export interface TaskMetrics {
   model: { calls: number; retries: number; totalMs: number; maxMs: number; lastMs?: number; promptTokens: number; completionTokens: number; failures: number };
   tools: { count: number; totalMs: number; maxMs: number; failures: number };
+  /** Settled time waiting on action approval within the task's active runs. */
+  actionApprovalMs?: number;
+  /** Settled time between the task entering plan approval and the user's decision. */
+  planApprovalMs?: number;
   /** Decisions that led to no browser action, and the longest such streak. */
   idleDecisions: number;
   /** A prompt filled the server's runtime context window (it was probably cut). */
@@ -671,6 +677,12 @@ export interface TaskRecord {
   /** State of the deterministic interaction primitives (Milestone 02): the last field typed into, the last selection, count baselines. */
   interaction?: {
     lastField?: { ref: string; label: string; value: string };
+    /**
+     * The value each `edit` step (append, replace, clear) computed from the field before acting, recorded before the
+     * edit is dispatched: a retried or resumed step whose field already holds it is not edited again (an append is
+     * never applied twice).
+     */
+    edits?: Record<string, string>;
     lastSelect?: { ref: string; label: string; option: string; value: string; verified: boolean };
     /** Count of visible controls before the first page change, by "role:name". */
     baselines?: Record<string, number>;
@@ -684,16 +696,26 @@ export interface TaskRecord {
     protected?: { ref: string; label: string; state: string; was: string }[];
     /** Numbers the page showed for the owner's counter checks ("Count: 3") before the task changed anything, by label. */
     counters?: Record<string, number>;
-    /** The owner's answer to "which one?" for an ambiguous control, by "role:name": a position (1-based, -1 last), or 0 when they answered in words. */
+    /** The owner's answer to "which one?" for an ambiguous control, by "role:name" (and the position they first gave): a position (1-based, -1 last), or 0 when they answered in words. */
     choices?: Record<string, number>;
     /** The control the task is waiting for the owner to pick (several visible controls have the name they gave). */
-    ambiguity?: { key: string; name: string; role: 'button' | 'link'; count: number };
+    ambiguity?: { key: string; name: string; role: 'button' | 'link' | 'control'; count: number };
+    /** #239: the step whose value the owner was asked to correct (the field cannot hold it), and the value asked about. */
+    askedValue?: { stepKey: string; from: string };
+    /** #239: values the owner gave in place of one a field could not hold, by step key; checks expect the corrected value. */
+    corrected?: Record<string, { from: string; to: string }>;
   };
   /**
    * The owner's verification clauses as checked before completion: met, not met, unknown (the page did not settle
    * it) or unsupported (code cannot check it). Only `met` entries are ever reported as verified.
    */
   postconditions?: { clause: string; status: 'met' | 'not_met' | 'unknown' | 'unsupported'; detail: string }[];
+  /**
+   * #279: the document the task's tab shows after the last navigation an action started, once settled (tab, address,
+   * title), or `pending` while the navigation was not seen to finish: reads of "the resulting page" then wait for it
+   * again and never answer from the page the task left.
+   */
+  navigation?: { tabId: number; from?: string; url?: string; title?: string; at: number; state: 'settled' | 'pending' };
   /** Human-verification challenges met by this task (#157), oldest first; origins only. */
   verifications?: { origin: string; challenge: import('../shared/types/results').ChallengeKind; at: number; outcome?: 'passed' | 'stopped'; endedAt?: number }[];
   log: AgentLogEntry[];

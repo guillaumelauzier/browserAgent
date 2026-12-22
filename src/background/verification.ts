@@ -17,7 +17,7 @@ export const VERIFICATION_ALARM = 'bia-verification';
 const NOTIFICATION_PREFIX = 'bia-verify-';
 
 export interface VerificationChromePorts {
-  tabs: { get(tabId: number): Promise<{ windowId?: number }>; update(tabId: number, props: { active: true }): Promise<unknown> };
+  tabs: { get(tabId: number): Promise<{ windowId?: number; url?: string; pendingUrl?: string }>; update(tabId: number, props: { active: true }): Promise<unknown> };
   windows?: { update(windowId: number, props: { focused: true }): Promise<unknown> };
   /** The notifications API (absent where Chrome does not provide it). */
   notifications?: () => Promise<
@@ -85,10 +85,17 @@ export class VerificationService {
   }
 
   /** Brings a tab and its window to the front. */
-  async focus(tabId: number): Promise<void> {
+  async focus(tabId: number, expectedUrl?: string): Promise<void> {
     const tab = await this.d.tabs.get(tabId);
+    if (expectedUrl !== undefined && (tab.url !== expectedUrl || (tab.pendingUrl !== undefined && tab.pendingUrl !== expectedUrl))) return;
     await this.d.tabs.update(tabId, { active: true });
     if (tab.windowId !== undefined) await this.d.windows?.update(tab.windowId, { focused: true }).catch(() => undefined);
+  }
+
+  /** An owner-attention hold already identified this research tab. Recheck its address before focusing it. */
+  async focusResearchTab(tabId: number, observedUrl: string): Promise<void> {
+    const prefs = await this.d.getSettings();
+    if (prefs.humanVerification.focusTab) await this.focus(tabId, observedUrl);
   }
 
   /** Shows the tab of a task waiting for verification (the panel's "Show tab"; a notification click). */

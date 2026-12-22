@@ -9,7 +9,7 @@
  * owner's check gets it back (incomplete plan); and no summary claims what the page does not show.
  */
 import { describe, expect, it } from 'vitest';
-import { clauses, compileInstruction, compileSentence, counterHolds, parseCounterCheck, readCounter, verificationClauses } from '../../src/agent/deterministic/primitives';
+import { checkClauses, compileInstruction, compileSentence, counterHolds, parseCounterCheck, readCounter, verificationClauses } from '../../src/agent/deterministic/primitives';
 import { ExecutionOrchestrator } from '../../src/agent/orchestrator/ExecutionOrchestrator';
 import { MemoryTaskRepository } from '../../src/agent/orchestrator/TaskRepository';
 import type { CompletionRequest, CompletionResponse, ModelProvider, TaskRecord } from '../../src/agent/types';
@@ -136,7 +136,7 @@ describe('instruction coverage: no clause is dropped', () => {
   });
 
   it('splits clauses and finds the verification clauses in the owner\'s words', () => {
-    expect(clauses(OWNER.replace(/\.$/, ''))).toEqual(['Click the "Does nothing" button exactly once', 'verify that Count has increased by one']);
+    expect(checkClauses(OWNER.replace(/\.$/, ''))).toEqual(['Click the "Does nothing" button exactly once', 'verify that Count has increased by one']);
     expect(verificationClauses(OWNER)).toEqual(['verify that Count has increased by one']);
     // "Ensure X is checked" sets the state: an action, not a check.
     expect(verificationClauses('Ensure the first checkbox is checked.')).toEqual([]);

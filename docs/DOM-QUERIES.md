@@ -16,12 +16,15 @@ Write one sentence about the page you are on. Put names and values in quotes whe
 | Exact count (passes or fails) | "There are exactly 2 Delete buttons" · "Verify that there are exactly two Delete buttons" · "Are there exactly 3 Delete buttons?" · "Verify there are at least 1 Save buttons" |
 | Existence | "Is there a Save button?" · "Does the page have a "Log out" link?" · "Verify that there is a Save button" |
 | Visible, hidden, enabled, disabled | "Is the Save button visible?" · "Is the Submit button disabled?" · "The Delete button is enabled" |
-| First, last, nth match | "Is the 2nd Delete button enabled?" · "Verify that the last Delete button is enabled" · "Is the first checkbox checked?" |
+| First, last, nth match | "Is the 2nd Delete button enabled?" · "Verify that the last Delete button is enabled" · "Is the first checkbox checked?" · "Is checkbox 2 checked?" · "Is the Delete button #3 enabled?" |
 | Checkbox, radio button, switch | "Is the Terms checkbox checked?" · "Is the Express radio button selected?" · "Is the Dark mode switch on?" |
-| Field value (by label or placeholder) | "What is the value of the Email field?" · "Does the Email field contain "example.test"?" · "Verify that the Quantity field has the value "5"" |
+| Field value (by label or placeholder) | "What is the value of the Email field?" · "What is in the Notes field?" · "Does the Email field contain "example.test"?" · "Verify that the Quantity field has the value "5"" · "Verify that the Name field is "Bob"" · "Is the Notes field empty?" |
 | Selected option | "Which option is selected in the Country dropdown?" · "Is "France" selected in the Country dropdown?" · "Verify that the Country dropdown is set to "France"" |
-| Dropdown options | "What are the options in the Country dropdown?" · "List the options of the Country dropdown" · "How many options does the Country dropdown have?" · "Is 'Canada' an option in the Country dropdown?" |
+| Dropdown options | "What are the options in the Country dropdown?" · "List the options of the Country dropdown" · "List Country dropdown options" · "What are the dropdown options?" · "Which options can I choose in the Country dropdown?" · "How many options does the Country dropdown have?" · "Is 'Canada' an option in the Country dropdown?" |
+| Dropdown options or selection, keeping the selection | "List Country dropdown options without changing its selected value" · "Show the Country dropdown's options, but don't change the selection" · "List the options of the Country dropdown without selecting anything" |
 | Text on the page | "Verify that the page shows "Order saved"" · ""Order saved" is displayed" · "Is "Order saved" shown?" |
+| Text absent from the visible page | `Verify the page does not show "Order pending"` · `Confirm that "Order pending" is not visible` |
+| Exact visible text | `Verify that the page text is exactly "Order saved"` |
 
 Kinds of element: button, link, checkbox, radio button, switch or toggle, field (input, text box, text area), dropdown (select, combo box, list box) and menu item.
 
@@ -36,6 +39,12 @@ The answer starts with the result. Under it come the matching elements, in page 
 - **Names** are compared whole, ignoring case and spacing. "Delete" never matches "Delete all".
 - If several elements match a question about one element ("Is the Delete button enabled?"), the agent answers when they all agree. When they differ, it says so and asks you to name one by position.
 
+### JSON results
+
+Add `as JSON` or `in JSON` to a supported query, such as `List Country dropdown options as JSON` or `Verify there are exactly 2 Delete buttons as JSON`. The result panel returns a JSON document and offers **Download JSON** with the private export confirmation.
+
+The version 1 schema requires the query `kind`, `description`, `outcome`, `total`, `hidden`, `complete`, `modelCalls` and `matches`. A dropdown query can include `options`, `optionsTruncated` and `selectionKept`. The schema is checked before the result is returned and again before the download is offered. A failed assertion has `"outcome": "failed"`. Hidden matches contribute to the hidden count. Their content is excluded, and sensitive visible field values are redacted.
+
 ### How the task is reported
 
 | Result | Task status | Objective |
@@ -45,13 +54,15 @@ The answer starts with the result. Under it come the matching elements, in page 
 | An assertion that does not hold | completed | **assertion failed** (never "met" or "verified") |
 | The page cannot settle it (several elements differ, the element has no such state, the page has more than 2,000 controls, a closed custom dropdown) | completed | unverified, with the reason |
 
+Actions (replace, clear, append, positions, combined routines) are in [ROUTINE-ACTIONS.md](ROUTINE-ACTIONS.md).
+
 ## What falls back to the normal agent
 
 If the sentence is not exactly one supported question or check, nothing changes: the usual model path handles it, as before. This happens when:
 
 - the sentence also asks for an action, for example "Count the Delete buttons and click the first one", or "Is the Save button enabled? If so, click it";
 - it has more than one sentence, or a condition, a sequence or a loop;
-- it states a prohibition ("do not", "never", "without", "not", "no"): the model path reads such limits whole. "Is the Save button not disabled?" and "there are no Delete buttons" therefore fall back; write "0" or "zero" instead, as in "there are 0 Delete buttons";
+- it states a prohibition ("do not", "never", "without", "not", "no"): the model path reads such limits whole. "Is the Save button not disabled?" and "there are no Delete buttons" therefore fall back. Write "0" or "zero" instead, as in "there are 0 Delete buttons". The standalone negative text assertions in the examples are supported because they test visible content. A dropdown option or selection query may also end with an exact clause that keeps the selection, such as "without changing its selected value" or "without selecting anything". Requests that add actions or additional prohibitions still fall back;
 - it names no kind of element ("Is Delete enabled?"), or names an element vaguely ("the button near the top");
 - an unquoted name contains a joining word such as "and", "or", "then" or "if" (quote it: `"Save and close"`);
 - it is a find-text request ("Find "X" on this page", "Does this page contain "X"?"). That route already makes no model call (PERF-13) and is unchanged;
@@ -62,8 +73,8 @@ If the sentence is not exactly one supported question or check, nothing changes:
 Other limits:
 
 - Only the top page is read. Elements inside embedded frames are not counted.
-- Custom (ARIA) dropdowns only show their options once opened, and opening one is an action. The agent does not open it. It says the options are not rendered and changes nothing. Ask the agent to open the dropdown and list its options instead. Native `<select>` options are read directly, up to 200, and the answer says when there are more.
-- Text checks search the first 50,000 characters of the visible text. A text not found beyond that point is reported as "not certain".
+- A visible ARIA listbox or an open combobox linked to one can report its rendered options, selection, disabled state and group. Custom controls can virtualize options, so this inventory covers the rendered list. A closed or unlinked popup stays untouched. Native `<select>` options are read directly, up to 200, and the answer says when there are more.
+- Text checks search the first 50,000 characters of the visible text. A match proves presence. A truncated or missing read cannot prove absence.
 
 ## Safety
 
@@ -106,9 +117,21 @@ These requests are **read-only page reads**. The scope is fixed by code when the
 
 The first row's p95 includes the first run's warm-up (module loading).
 
+The residual checks also run 15 times each on local fixtures. Negative text verified absent, negative text proven false, and JSON dropdown extraction had median times of 0.94 ms, 0.93 ms, and 1.19 ms. Their p95 times were 1.70 ms, 1.49 ms, and 1.96 ms. Each used one read, zero model calls, zero prompt tokens and zero retries.
+
 ### Live owner measurements
 
-None recorded yet for this feature. The baseline is the owner's live test quoted at the top: 6 model calls, 8,029 prompt tokens, 29 s of planning and 13 s of inference. A second owner test asked about a dropdown and took 4 model calls, 2 retries, 4,563 input tokens, 752 output tokens and 30.95 s of generation on Qwen3:8b.
+The baseline is the owner's live test quoted at the top: 6 model calls, 8,029 prompt tokens, 29 s of planning and 13 s of inference. A second owner test asked about a dropdown and took 4 model calls, 2 retries, 4,563 input tokens, 752 output tokens and 30.95 s of generation on Qwen3:8b.
+
+Live regression on build `051d18d0963e` (owner, reported 2026-12-20):
+
+| Instruction | Result on that build |
+|---|---|
+| Count the visible elements | Passed in 14 ms, 0 model calls, consistent telemetry |
+| An exact-count assertion that does not hold | Assertion failed in 13 ms, 0 model calls, consistent telemetry |
+| "List Country dropdown options without changing its selected value" | **Gap:** sent to complex model planning with a general action scope; timed out after 30 s with no browser action |
+
+Two things caused the gap. The noun-first wording ("Country dropdown options") was not parsed, and "without" counted as a prohibition. Both are fixed, and a synthetic end-to-end test now covers this exact instruction (`tests/e2e/dom-query.spec.ts`). It checks the listed options, the unchanged selection (no `input` or `change` event), the read-only scope and zero provider requests. The owner should run the instruction again on a build with the fix, and record the result here.
 
 ## For developers
 

@@ -192,8 +192,10 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
     const refusal = manualOnlyNavigationRefusal(ctx.url);
     if (refusal) raise('blocked', refusal);
     // A refusal stays a refusal: the new-site reason is not added to it (owner decision 2026-12-20, supervised new sites).
+    // Autonomous mode is not asked about a new site (owner decision 2026-12-20); an exfiltration-shaped address
+    // is still asked about in every mode, and the domain policy and manual-only refusals above always apply.
     if (ctx.initiator === 'agent' && ctx.navigationScope && state.level !== 'blocked') {
-      const why = navigationScopeReason(ctx.url, ctx.navigationScope);
+      const why = navigationScopeReason(ctx.url, ctx.navigationScope, { newSites: ctx.mode !== 'autonomous' });
       if (why) raise('sensitive', why);
     }
   } else if (isManualOnlyDomain(ctx.url) && (PAGE_READ.has(action.type) || 'target' in action || action.type === 'pressKey' || action.type === 'clickAt')) {
@@ -233,6 +235,9 @@ export function classifyAction(action: BrowserAction, ctx: PolicyContext): Polic
     }
     case 'check':
     case 'select': {
+      // #239: setting a state clicks the control. An in-form <button> without a type (a toggle written as a plain
+      // button) is a submit button, so the "check" submits its form: the same implicit submit a click would be.
+      if (action.type === 'check' && t && submitsForm(t)) raise('sensitive', 'Control submits a form.');
       // #46 audit PI-2: a checkbox or option can be as consequential as a button ("Delete my data",
       // "Enable auto-pay", "Make profile public"). Labels only: an unlabeled box is not assumed risky.
       const desc = [t ? describeTarget(t) : '', action.type === 'select' ? action.value : ''].filter(Boolean).join(' ');

@@ -3,7 +3,7 @@
  * Synthetic NDJSON and JSON bodies from a fetch fake; no server, no model.
  * Mock results only: not a live Ollama, not Apple Silicon.
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   BALANCED_RUNTIME,
   DEFAULT_OUTPUT_RESERVE_TOKENS,
@@ -215,16 +215,50 @@ describe('fallback to the OpenAI-compatible endpoint (PERF-02)', () => {
       const r1 = await p.complete({ messages, reasoningControl: { think: 'off' } });
       expect(r1.message.content).toBe('Fallback answer.');
       expect(r1.transport).toEqual({ kind: 'openai_compatible', fallback: reason });
+      expect(r1.attempts).toEqual({ retries: 1, timeouts: 0 });
       expect(calls.map((c) => c.url)).toEqual(['http://localhost:11434/api/chat', 'http://localhost:11434/v1/chat/completions']);
       // The /v1 path turns Qwen3's reasoning off with the documented reasoning_effort "none" (plus /no_think).
       expect(calls[1]!.body.reasoning_effort).toBe('none');
       const r2 = await p.complete({ messages });
       expect(r2.transport?.fallback).toBe(reason);
+      expect(r2.attempts).toBeUndefined();
       expect(calls[2]!.url).toBe('http://localhost:11434/v1/chat/completions');
       const m = { model: {}, recent: [] } as unknown as TaskMetrics;
       expect(recordCallPerf(m, r2, 10)).toMatchObject({ transport: 'openai_compatible', transportFallback: reason });
     });
   }
+
+  it('includes the native wait in fallback TTFT and records a failed fallback send', async () => {
+    let now = 1_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      const { fetchFn, calls } = scripted([
+        () => {
+          now += 40;
+          return new Response(null, { status: 405 });
+        },
+        () => {
+          now += 12;
+          const event = { choices: [{ delta: { content: 'Fixture answer' }, finish_reason: 'stop' }] };
+          return new Response(`data: ${JSON.stringify(event)}\n\ndata: [DONE]\n\n`, { headers: { 'Content-Type': 'text/event-stream' } });
+        },
+      ]);
+      const provider = new OllamaNativeProvider(config, undefined, fetchFn);
+      const response = await provider.complete({ messages, onProgress: () => undefined });
+      expect(response.timing).toEqual({ streamed: true, firstTokenMs: 52 });
+      expect(response.attempts).toEqual({ retries: 1, timeouts: 0 });
+      expect(calls).toHaveLength(2);
+
+      resetNativeFallbacks();
+      const failed = scripted([new Response(null, { status: 405 }), json({ error: 'Fixture failure' }, 400)]);
+      await expect(new OllamaNativeProvider(config, undefined, failed.fetchFn).complete({ messages })).rejects.toMatchObject({
+        details: { status: 400, attempts: { retries: 1, timeouts: 0 } },
+      });
+      expect(failed.calls).toHaveLength(2);
+    } finally {
+      clock.mockRestore();
+    }
+  });
 
   it('the OpenAI-compatible client sends reasoning_effort only to a local Ollama, only with Qwen3 reasoning off', async () => {
     const bodies: Record<string, unknown>[] = [];

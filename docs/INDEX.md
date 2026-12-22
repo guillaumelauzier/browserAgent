@@ -41,6 +41,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Data architecture](DATA-ARCHITECTURE.md) | Developers | Implemented (IndexedDB v1–v4) | Repository owner |
 | [Vision (M4)](VISION.md), [vision contracts](VISION-CONTRACTS.md), [OCR calibration](OCR-CALIBRATION.md) | Developers | Implemented (#3 closed): screenshots, point clicks, frames, visual checks, bundled local OCR; OCR calibrated on a synthetic corpus (#136); not live-certified | Repository owner |
 | [Workflows (M5)](WORKFLOWS.md) | Developers | Implemented (#4 closed): engine, budgets, profiles, Workflows page, authoring and form editor | Repository owner |
+| [Deterministic form interactions (#239)](FORM-INTERACTIONS.md) | Developers, owner | Implemented for supported controls (synthetic fixture, jsdom and headless Chromium evidence, `npm run bench:forms`); engine gaps with patches awaiting Session 01; owner live check not run; not live-certified | Repository owner |
 | [Roadmap](ROADMAP.md) | All | Plan | Repository owner |
 
 ## Operations and development
@@ -53,6 +54,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Testing](TESTING.md) | Developers, reviewers | Policy; synthetic performance suite implemented | Repository owner |
 | [Benchmark scenario catalog](BENCHMARKS.md) | Developers, reviewers | Implemented catalog (executed vs proposed scenarios); no live scenarios executed | Repository owner |
 | [Questions and checks about the page without the model (#238)](DOM-QUERIES.md) | Owner, developers | Implemented: supported phrasings, fallbacks, safety, synthetic benchmark (`npm run bench:domquery`); not live-certified | Repository owner |
+| [Routine page actions without the model (#174, #238, #239)](ROUTINE-ACTIONS.md) | Owner, developers | Implemented: replace, clear, append, positions, dropdowns, combined routines; before/after benchmark against the owner's baseline (`npm run bench:routine`); not live-certified | Repository owner |
 | [Performance and scalability](PERFORMANCE.md) | Developers | Implemented synthetic benchmark with measured results; budgets partly Proposed | Repository owner |
 | [Performance architecture (#174)](PERFORMANCE-ARCHITECTURE.md) | Developers, owner | Specification (proposed): classifier, routing, reasoning, prompts, DOM delta, caching, warm-up, compilation, profiles, diagnostics metrics, live protocol | Repository owner |
 | [Inference baseline (#174)](PERFORMANCE-BASELINE.md) | Developers, reviewers | Implemented `bench:inference`; synthetic, Linux container, modelled latency; not live | Repository owner |
@@ -67,6 +69,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 |---|---|---|---|
 | [Research (M6)](RESEARCH.md) | Developers, researchers | Implemented (mock-tested) | Repository owner |
 | [Research architecture](RESEARCH-ARCHITECTURE.md) | Developers | Implemented | Repository owner |
+| [Multi-project live certification checklist](LIVE-CERTIFICATION-CHECKLIST.md) | Owner | NOT EXECUTED: incremental owner checklist (tabs only, then 1, 3 and 5 target projects, fault drills) with a requirement trace | Repository owner |
 | [Research owner guide](RESEARCH-OWNER-GUIDE.md) | Owner | Configuration, tab preferences, rollover, troubleshooting and the step-by-step authorized live pilot; live NOT EXECUTED | Repository owner |
 | [Research tab control centre](RESEARCH-TAB-CONTROL-CENTRE.md) | Owner | Implemented (fixtures and mock pages): every browser tab, selection, open/import, assignment, per-session pause, restart re-binding; live NOT executed | Repository owner |
 | [Research loop (M7)](RESEARCH-LOOP.md) | Researchers, developers | Implemented: two-agent loops and linked researcher pools of any size (fixtures and mock pages); not live-validated | Repository owner |

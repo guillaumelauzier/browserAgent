@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import { NATIVE_RATIONALES } from '../../src/agent/nativeRoute';
 import { NATIVE_ROUTING } from '../../src/agent/perf/taskPerf';
 import { dispatchRefusal } from '../../src/agent/orchestrator/ExecutionOrchestrator';
+import { parseDomQueryJson } from '../../src/agent/domQueryJson';
 import type { ResolvedElement } from '../../src/shared/types/results';
 import { drive, element, makeEnv, runTask, syntheticSite, type CallView, type SitePage, type Wire } from '../perf/inferenceHarness';
 
@@ -80,6 +81,8 @@ describe('#238 DOM queries through the orchestrator: 0 model calls, read-only', 
     expect(r.task.summary).toMatch(/^Assertion failed: expected exactly 3 visible "Delete" buttons; found 2\./);
     expect(r.task.report?.objective.status).toBe('assertion_failed');
     expect(r.task.domQuery?.outcome).toBe('failed');
+    expect(r.task.stats).toMatchObject({ failed: 1, verified: 0 });
+    expect(r.task.log.some((e) => e.text.startsWith('ASSERTION FAILED') && e.outcome?.success === false)).toBe(true);
     const passed = await runTask({ instruction: 'There are exactly 2 Delete buttons', site: site(), decide: never });
     expect(passed.task.report?.objective.status).toBe('met');
     expect(passed.task.summary).toMatch(/^Assertion passed/);
@@ -184,6 +187,67 @@ describe('#238 DOM queries through the orchestrator: 0 model calls, read-only', 
   });
 });
 
+describe('deterministic JSON query results', () => {
+  it.each([
+    ['Verify the page shows "Order saved" as JSON', 'text', 'passed', 'met'],
+    ['Verify the page does not show "Still pending" as JSON', 'text', 'passed', 'met'],
+    ['Verify the page does not show "Order saved" as JSON', 'text', 'failed', 'assertion_failed'],
+    ['Verify there are exactly 2 Delete buttons as JSON', 'count_assert', 'passed', 'met'],
+    ['Verify the Terms checkbox is unchecked as JSON', 'state', 'failed', 'assertion_failed'],
+    ['What is the value of the Email field as JSON', 'value', 'answered', 'met'],
+    ['List Country dropdown options as JSON', 'options', 'answered', 'met'],
+  ])('%s returns a schema-validated JSON document from one read', async (instruction, kind, outcome, objective) => {
+    const r = await runTask({ instruction, site: site(), decide: never });
+    const artifact = parseDomQueryJson(r.task.summary ?? '');
+    expect(artifact).toMatchObject({ schemaVersion: 1, kind, outcome, modelCalls: 0 });
+    expect(r.task.scope).toMatchObject({ mode: 'page_read', query: 'dom' });
+    expect(r.task.spec?.readOnly).toBe(true);
+    expect(r.task.report?.objective.status).toBe(objective);
+    expect(r.calls).toHaveLength(0);
+    expect(performed(r)).toHaveLength(0);
+    expect(r.actions).toEqual([{ type: kind === 'text' ? 'inspectPage' : 'snapshot', ok: true }]);
+    if (kind === 'count_assert') expect(artifact?.matches).toHaveLength(2);
+    if (kind === 'state') expect(artifact?.matches[0]?.checked).toBe(true);
+    if (kind === 'value') expect(artifact?.matches[0]?.value).toBe('person@example.test');
+    if (kind === 'options') expect(artifact?.options?.find((o) => o.selected)?.value).toBe('fr');
+  });
+
+  it('redacts sensitive values and omits hidden field contents from the answer and task evidence', async () => {
+    const fields = [
+      element({ ref: 'e10', tag: 'input', role: 'combobox', editable: true, name: 'Access token', value: 'synthetic visible canary', selectedText: 'synthetic visible canary' }),
+      element({ ref: 'e11', tag: 'input', role: 'textbox', editable: true, visible: false, name: 'Access token', value: 'synthetic hidden canary' }),
+    ];
+    const r = await runTask({ instruction: 'What is the value of the "Access token" field as JSON', site: site(fields), decide: never });
+    expect(parseDomQueryJson(r.task.summary ?? '')).toMatchObject({
+      outcome: 'inconclusive', hidden: 1, matches: [{ value: '[redacted]', sensitive: true }],
+    });
+    expect(JSON.stringify(r.task.domQuery)).not.toContain('canary');
+    expect(r.task.summary).not.toContain('canary');
+    expect(r.calls).toHaveLength(0);
+    expect(performed(r)).toHaveLength(0);
+  });
+});
+
+describe('#238 dropdown options without changing the selection (live gap on 051d18d)', () => {
+  it('"List Country dropdown options without changing its selected value": read-only scope, one snapshot, no model, nothing selected', async () => {
+    const instruction = 'List Country dropdown options without changing its selected value';
+    const r = await runTask({ instruction, site: site(), decide: never });
+    expect(r.task.status).toBe('completed');
+    expect(r.calls).toHaveLength(0);
+    expect(r.task.stats.modelCalls).toBe(0);
+    // Read-only page read, not a general action task.
+    expect(r.task.scope).toMatchObject({ mode: 'page_read', query: 'dom', answer: 'format' });
+    expect(r.task.spec?.readOnly).toBe(true);
+    expect(r.task.complexity).toMatchObject({ taskClass: 'deterministic_read', routeKind: 'dom_query', readOnly: true });
+    // One read; no select, click or type was ever dispatched.
+    expect(r.actions).toEqual([{ type: 'snapshot', ok: true }]);
+    expect(performed(r)).toHaveLength(0);
+    expect(r.task.summary).toMatch(/^The "Country" dropdown has 3 options:\n1\. "Canada" — value "ca"\n2\. "France" — value "fr", selected\n3\. "Spain" — value "es"\nThe selection was not changed \(read-only: nothing was selected\); "France" is selected\.\n/);
+    expect(r.task.domQuery).toMatchObject({ kind: 'options', outcome: 'answered', total: 3, selectionKept: { selected: 'France' }, modelCalls: 0 });
+    expect(r.task.report?.objective.status).toBe('met');
+  });
+});
+
 describe('#238 completion and verification never contradict each other on the deterministic path', () => {
   it('a step report built by code is not attributed to the model, and read-only checks are not "0 verified"', async () => {
     // A mixed plan step that the Milestone 02 engine compiles into a count (a read): the summary is the engine's own.
@@ -220,7 +284,7 @@ describe('#238 text predicates: evaluated before generic page reads, never met u
     expect(r.task.complexity?.routeKind).toBe('dom_query');
     expect(r.task.domQuery).toMatchObject({ kind: 'text', outcome: 'failed', total: 0 });
     expect(r.task.report?.objective.status).toBe('assertion_failed');
-    expect(r.task.summary).toMatch(/^Assertion failed: expected the page shows "Count: 999"\. Observed: "Count: 999" does not appear in the page's visible text; the page shows "Count: 3"\./);
+    expect(r.task.summary).toMatch(/^Assertion failed: expected the page shows "Count: 999"\. "Count: 999" does not appear in the page's visible text; the page shows "Count: 3"\./);
     expect(r.actions.map((a) => a.type)).toEqual(['inspectPage']);
     expect(performed(r)).toHaveLength(0);
   });
@@ -229,7 +293,7 @@ describe('#238 text predicates: evaluated before generic page reads, never met u
     const r = await runTask({ instruction: OWNER, site: counter('Synthetic counter\nCount: 999\nIncrement'), decide: never });
     expect(r.task.report?.objective.status).toBe('met');
     expect(r.task.domQuery?.outcome).toBe('passed');
-    expect(r.task.summary).toMatch(/^Assertion passed: expected the page shows "Count: 999"\. Observed: "Count: 999" appears in the page's visible text\./);
+    expect(r.task.summary).toMatch(/^Assertion passed: expected the page shows "Count: 999"\. "Count: 999" appears in the page's visible text\./);
   });
 
   const cases: [string, string, 'passed' | 'failed', 'met' | 'assertion_failed'][] = [
@@ -254,7 +318,7 @@ describe('#238 text predicates: evaluated before generic page reads, never met u
       expect(r.task.scope?.query).toBe('dom');
       expect(r.task.domQuery?.outcome).toBe(outcome);
       expect(r.task.report?.objective.status).toBe(status);
-      expect(r.task.summary).toMatch(/Observed: /);
+      expect(r.task.summary).toMatch(/visible text/);
     });
   }
 
@@ -266,6 +330,11 @@ describe('#238 text predicates: evaluated before generic page reads, never met u
     }
     const neg = await runTask({ instruction: 'Verify that the page does not contain "Count: 999"', site: counter('Count:\n999'), decide: never });
     expect(neg.task.domQuery?.outcome).toBe('failed');
+  });
+
+  it('only spacing next to punctuation is optional: "now here" is not found in "nowhere"', async () => {
+    const r = await runTask({ instruction: 'Verify that the page contains "now here"', site: counter('Synthetic nowhere'), decide: never });
+    expect(r.task.report?.objective.status).toBe('assertion_failed');
   });
 
   it('hidden text is not visible text: a hidden "Count: 999" does not satisfy "contains the visible text"', async () => {
@@ -281,7 +350,7 @@ describe('#238 text predicates: evaluated before generic page reads, never met u
     const r = await runTask({ instruction: OWNER, site: counter(long), decide: never });
     expect(r.task.domQuery?.outcome).toBe('inconclusive');
     expect(r.task.report?.objective.status).toBe('unverified');
-    expect(r.task.summary).toMatch(/^Not certain: expected the page shows "Count: 999"/);
+    expect(r.task.summary).toMatch(/^"Count: 999" was not found in the first .* it is not certain that the page shows "Count: 999"/);
   });
 
   it('post-navigation documents: the predicate is evaluated on the document the tab shows now, not an earlier one', async () => {

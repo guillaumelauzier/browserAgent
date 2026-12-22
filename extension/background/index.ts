@@ -64,6 +64,7 @@ import { LoopRollover } from '../../src/research/loop/coordinatorRollover';
 import { IndexedDbSchedulerStateStore, type SchedulerConfig } from '../../src/research/orchestration/scheduler';
 import { SchedulerSettingsStore } from '../../src/research/orchestration/schedulerSettings';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
+import { openTabsAfterPoolSave } from '../../src/research/loop/poolSaveTabs';
 import { OwnerAlertPrefsStore, OwnerAlerts, isOwnerAlertId } from '../../src/research/loop/ownerAlerts';
 import type { LoopProject } from '../../src/research/loop/types';
 import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
@@ -370,6 +371,17 @@ const registryStore = new IndexedDbRegistryStore(getDb);
 const loopDriveSource = new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] });
 const loopReadPorts = createLoopReadPorts(loopDriveSource, sheets);
 /**
+ * A project bound to a Google account (verification profile `accountId`, #253) is read only with tokens of that account,
+ * the changes feed included (`accountBoundTokens`: never interactive; another connected account gets no token).
+ */
+const loopSourcesFor = (accountId: string) => {
+  const tokens = accountBoundTokens(google, () => accountId);
+  return {
+    drive: new DriveClient(tokens, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] }),
+    sheets: new SheetsClient(tokens, undefined, E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS),
+  };
+};
+/**
  * Project-scoped verification (#201): one hub over the registry and the local verification profiles,
  * on the same read-only ports, its ledger seeded from the receipts the loop stored. The file index is a hint only.
  * Each delivery check or register gate is one pass with its own folder memo (#174, `sources`); the Drive changes
@@ -377,7 +389,7 @@ const loopReadPorts = createLoopReadPorts(loopDriveSource, sheets);
  */
 const verification = createBackgroundVerificationHub(
   // currentAccountId: the account the read ports act as (silent sign-in only, never a window); a project bound to another account reads nothing.
-  { registry: registryStore, profiles: new VerificationProfileStore(chromeLocalArea()), ports: loopReadPorts, sources: { drive: loopDriveSource, sheets }, changeTokens: new ChangeTokenStore(chromeLocalArea()), loops: loopRepo, fileIndex: new FileIndexStore(chromeLocalArea()), currentAccountId: () => google.currentAccountId([SCOPES.driveReadonly]) },
+  { registry: registryStore, profiles: new VerificationProfileStore(chromeLocalArea()), ports: loopReadPorts, sources: { drive: loopDriveSource, sheets }, sourcesFor: loopSourcesFor, changeTokens: new ChangeTokenStore(chromeLocalArea()), loops: loopRepo, fileIndex: new FileIndexStore(chromeLocalArea()), currentAccountId: () => google.currentAccountId([SCOPES.driveReadonly]) },
   (e) => log.warn('verification receipts not loaded', { error: String(e) }),
 );
 // Start-up configuration check only (counts, never project or folder IDs). Consumers take the hub from `verification.hub` after `ready`.
@@ -477,7 +489,7 @@ const sessionTabs = new SessionTabService({
   // Linked loops read their researcher pool (active coordinator generation, every researcher) from the registry on every plan.
   listProjects: async () => sessionTabProjectsFor(await loopRepo.listProjects(), { registry: registryStore, rollover: rolloverManager }),
   // A session tab that leaves its conversation or shows a sign-in/CAPTCHA holds a running loop before it types into it (#66).
-  onAttention: (projectId, sessionId, attention) => void loopEngine.sessionNeedsAttention(projectId, sessionId, attention).catch((e: unknown) => log.warn('session attention not applied', { error: String(e) })),
+  onAttention: (projectId, sessionId, attention, observed) => void loopEngine.sessionNeedsAttention(projectId, sessionId, attention, observed).catch((e: unknown) => log.warn('session attention not applied', { error: String(e) })),
 });
 /** Shared with the control centre's read-only overview (live leases and cooldowns). */
 const loopSchedulerStore = schedulerDeps.store;
@@ -516,6 +528,7 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   // E2E builds poll the local mock chat pages faster; production keeps the defaults.
   ...(E2E && { timing: { replyQuietMs: 1_000, pollIntervalMs: 500, verifyIntervalMs: 1_000, verifyMaxIntervalMs: 3_000 } }),
   chat: loopChat,
+  focusAttention: async ({ tabId, url }) => { await humanVerification?.focusResearchTab(tabId, url); },
   admission: loopAdmission,
   sessionTabs: { afterSave: (id, choice) => sessionTabs.afterSave(id, choice), reconcile: () => sessionTabs.reconcile() },
   // Read-only Drive access: metadata to find and check documents, text only if content checks are on.
@@ -731,11 +744,13 @@ void restoreSessionTabsOnce().catch(() => undefined);
 void sessionTabs.reconcile().catch(() => undefined);
 
 /** A saved researcher pool (#66): the loops linked to it open their session tabs when the owner chose so. */
-async function sessionTabsAfterPoolSave(registryProjectId: string): Promise<void> {
-  for (const lp of await loopRepo.listProjects()) {
-    if (lp.orchestration?.registryProjectId !== registryProjectId) continue;
-    await sessionTabs.afterSave(lp.id, lp.autoOpenOnSave, { recordNotice: true });
-  }
+function sessionTabsAfterPoolSave(registryProjectId: string): Promise<void> {
+  return openTabsAfterPoolSave(registryProjectId, {
+    listProjects: () => loopRepo.listProjects(),
+    getProject: (id) => loopRepo.getProject(id),
+    afterSave: (id, choice) => sessionTabs.afterSave(id, choice, { recordNotice: true }),
+    emit: (project) => hub.emit({ type: 'loop', project }),
+  });
 }
 
 chrome.runtime.onConnect.addListener((port) => {

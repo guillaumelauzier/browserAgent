@@ -5,12 +5,13 @@
  */
 import { MemoryLoopRepository } from '../../src/research/loop/LoopRepository';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
+import { ProjectAdmission } from '../../src/research/loop/projectAdmission';
 import type { ExactDispatchMode, LoopProject } from '../../src/research/loop/types';
-import { MemoryLeaseStore } from '../../src/research/orchestration/leases';
+import { IndexedDbLeaseStore, MemoryLeaseStore } from '../../src/research/orchestration/leases';
 import { createProject, type RegistryProject } from '../../src/research/orchestration/registry';
 import { MemoryRegistryStore } from '../../src/research/orchestration/RegistryStore';
 import { MemoryRolloverStore, RolloverManager } from '../../src/research/orchestration/rollover';
-import { MemorySchedulerStateStore } from '../../src/research/orchestration/scheduler';
+import { IndexedDbSchedulerStateStore, MemorySchedulerStateStore, type SchedulerConfig } from '../../src/research/orchestration/scheduler';
 import { FakeDrive, FakeSheet } from '../orchestrationDriveFakes';
 import { FOLDER_ID, SHEET_ID, T0, chatgptUrl, roster, seqRandom } from '../orchestrationFixtures';
 import { Clock, FakeChatWorld, FakeDrive as LegacyDrive, type Conversation, type Scripted } from './loopFakes';
@@ -172,16 +173,40 @@ export async function exactLoop(o: ExactOptions = {}) {
  * register and pool registry. `reply(project, wave)` gives each project's
  * coordinator reply. Synthetic only.
  */
-export async function exactLoops(names: readonly string[], o: Omit<ExactOptions, 'reply'> & { reply: (project: number, wave: number) => string }) {
+export async function exactLoops(
+  names: readonly string[],
+  o: Omit<ExactOptions, 'reply'> & { reply: (project: number, wave: number) => string },
+  runtime?: { config: SchedulerConfig; getDb?: () => Promise<IDBDatabase> },
+) {
   const env = exactEnv();
-  const engine = new ResearchLoopEngine(env.deps);
+  const stored: Record<string, unknown> = {};
+  const area = {
+    get: async (key: string) => ({ [key]: structuredClone(stored[key]) }),
+    set: async (values: Record<string, unknown>) => { Object.assign(stored, structuredClone(values)); },
+  };
+  let admission: ProjectAdmission | undefined;
+  const worker = () => {
+    if (runtime) {
+      env.deps.orchestration!.scheduler.config = runtime.config;
+      admission = new ProjectAdmission({ area, maxActive: () => runtime.config.maxActiveProjects ?? 3 });
+      env.deps.admission = admission;
+      if (runtime.getDb) {
+        env.deps.orchestration!.leases = new IndexedDbLeaseStore(runtime.getDb);
+        env.deps.orchestration!.scheduler.store = new IndexedDbSchedulerStateStore(runtime.getDb);
+      }
+    }
+    return new ResearchLoopEngine(env.deps);
+  };
+  let engine = worker();
+  const restart = () => (engine = worker());
   const projects: ({ name: string } & Awaited<ReturnType<typeof exactProject>>)[] = [];
   for (const [k, name] of names.entries()) projects.push({ name, ...(await exactProject(env, () => engine, { ...o, reply: (w) => o.reply(k, w), tag: `e${String.fromCharCode(97 + k)}`, name, folderId: `fixtureFolder${String.fromCharCode(65 + k)}` })) });
   const sends = recordSends(env);
   /** One tick of the clock, then one step of every project (interleaved, as the background scheduler does). */
   const stepAll = async () => {
     env.clock.tick(1_000);
-    for (const pr of projects) await engine.advance(pr.id);
+    if (runtime) await engine.tick();
+    else for (const pr of projects) await engine.advance(pr.id);
   };
   const untilAll = async (cond: () => boolean | Promise<boolean>, max = 600) => {
     for (let i = 0; i < max; i++) {
@@ -191,5 +216,5 @@ export async function exactLoops(names: readonly string[], o: Omit<ExactOptions,
     const vs = await Promise.all(projects.map((pr) => engine.view(pr.id)));
     throw new Error(`not reached: ${vs.map((v, k) => `${projects[k]!.name}: ${v.project.status}/${v.project.phase} ${v.project.blockedReason ?? ''}`).join(' || ')}`);
   };
-  return { ...env, engine, projects, sends, stepAll, untilAll };
+  return { ...env, get engine() { return engine; }, get admission() { return admission; }, projects, sends, stepAll, untilAll, restart };
 }

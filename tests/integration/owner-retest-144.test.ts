@@ -276,8 +276,8 @@ describe('#144 consolidated live tests 01–03: one deterministic pipeline, no m
       parts: ['tabs'],
       browserReads: 1,
       expect: (x) => {
-        expect(x).toContain('Open tabs (3):');
-        expect(x).toContain('Synthetic Guide — https://docs.example.test/guide');
+        expect(x).toContain('Open tabs (1):');
+        expect(x).toContain(`Tab 1 (window 12): ${CHAT_TITLE}`);
       },
     },
   ];
@@ -374,6 +374,7 @@ describe('Live Test 13: tab enumeration is a deterministic read of the browser t
     'What tabs are open right now?',
     'Which tabs do I have open?',
     'Enumerate the open tabs in this window without switching to them.',
+    'List only tabs 1, 38 and 92 in this window.',
     "Give me the titles and URLs of my open tabs; don't close or switch any.",
     'List the tabs open in Chrome.',
     'How many tabs are open?',
@@ -395,8 +396,9 @@ describe('Live Test 13: tab enumeration is a deterministic read of the browser t
         expect(questions(t)).toEqual([]);
         expect(t.safety ?? []).toEqual([]);
         expect(t.report).toMatchObject({ objective: { status: 'met' }, authorization: { status: 'within_scope' }, modelCalls: 0 });
-        expect(t.summary).toContain('Open tabs (3):');
-        expect(t.summary).toContain('Synthetic Guide — https://docs.example.test/guide');
+        expect(t.summary).toContain('Open tabs (1):');
+        expect(t.summary).toContain(`Tab 1 (window 12): ${CHAT_TITLE}`);
+        expect(t.summary).not.toMatch(/Synthetic Guide|Synthetic duplicate|Tab 92|Tab 38/);
         // The current page's own title and address are not added as a separate read: they are in the list.
         expect(t.summary).not.toMatch(/^Title: /m);
       }

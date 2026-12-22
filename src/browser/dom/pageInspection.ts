@@ -53,6 +53,17 @@ function linkLabel(a: HTMLAnchorElement): string {
   return clip(collapse(label), 160);
 }
 
+function renderedText(root: HTMLElement): string {
+  const view = root.ownerDocument.defaultView;
+  // For a display:none root Chromium's innerText falls back to textContent.
+  // A hidden read must never expose that unrendered subtree.
+  for (let node: HTMLElement | null = root; node; node = node.parentElement) {
+    const style = view?.getComputedStyle(node);
+    if (style?.display === 'none' || style?.contentVisibility === 'hidden' || style?.opacity === '0') return '';
+  }
+  return root.innerText ?? root.textContent ?? '';
+}
+
 export function inspectDocument(doc: Document, opts: { include: readonly InspectPart[]; maxLinks: number; maxTextLength: number; mainOnly?: boolean }): PageInspection {
   const include = new Set(opts.include);
   // mainOnly (#144): headings, links and text come from the page's main content when it marks one, so navigation
@@ -127,7 +138,7 @@ export function inspectDocument(doc: Document, opts: { include: readonly Inspect
   if (include.has('text')) {
     const limit = Math.max(1, Math.min(opts.maxTextLength, TEXT_CAP));
     const textRoot = main ?? doc.body;
-    const raw = textRoot ? ((textRoot as HTMLElement).innerText ?? textRoot.textContent ?? '') : '';
+    const raw = textRoot ? renderedText(textRoot) : '';
     const text = raw.replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
     out.text = text.slice(0, limit);
     out.textTruncated = text.length > limit;

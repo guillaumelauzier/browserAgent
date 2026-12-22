@@ -154,7 +154,7 @@ describe('duplicate controls: the owner is asked before anything is clicked', ()
     let t = await s.run(MODEL_DRIVEN);
     t = await s.answer(t, 'second');
     expect(p.clicks()).toEqual(['e11']);
-    expect(t.log.some((l) => /REFUSED \(POLICY_BLOCKED\): That is not the "Save" button the owner chose/.test(l.text))).toBe(true);
+    expect(t.log.some((l) => /REFUSED \(POLICY_BLOCKED\): That is not the "Save" control the owner chose/.test(l.text))).toBe(true);
   });
 });
 
@@ -215,6 +215,47 @@ describe('explicit ordinal selection', () => {
     const t = await setup(new Model(), p).run('Click the third Save button exactly once');
     expect(p.clicks()).toEqual([]);
     expect(t.status).toBe('awaiting_user');
+  });
+});
+
+describe('regressions found while merging with the routine actions of #272', () => {
+  it('an answer after an ordinal beyond the matches is honoured (no endless question)', async () => {
+    const p = page(dup('Save', 10));
+    const s = setup(new Model(), p);
+    let t = await s.run('Click the third Save button exactly once');
+    t = await s.answer(t, 'second');
+    expect(p.clicks()).toEqual(['e11']);
+    expect(t.status).toBe('completed');
+  });
+
+  it('two positions of the same name are two controls: both are clicked, neither is refused', async () => {
+    const p = page(dup('Save', 10));
+    const model = new Model();
+    const t = await setup(model, p).run('Click the first Save button, then click the second Save button');
+    expect(p.clicks()).toEqual(['e10', 'e11']);
+    expect(t.status).toBe('completed');
+    expect(model.calls).toBe(0);
+  });
+
+  it('a position the model wrote into its plan is not the owner\'s: the owner is asked, and their answer wins', async () => {
+    const p = page(dup('Save', 10));
+    const model = new Model([{ id: 's1', kind: 'subgoal', description: 'Click the first Save button' }]);
+    const s = setup(model, p, 'autonomous', false);
+    let t = await s.run('Click the Save button exactly once. Then summarize what changed.');
+    expect(p.clicks()).toEqual([]);
+    expect(t.pending).toMatchObject({ question: expect.stringContaining('There are 2 visible "Save" buttons') });
+    t = await s.answer(t, 'second');
+    expect(p.clicks()).toEqual(['e11']);
+  });
+
+  it('no kind named ("click Save"): the owner is asked, on the native, engine and model paths alike', async () => {
+    for (const [instruction, native] of [['Click Save', true], ['Click Save exactly once', true], ['Click Save. Then summarize what changed.', false]] as const) {
+      const p = page([el({ ref: 'e10', role: 'button', name: 'Save', tag: 'button' }), el({ ref: 'e11', role: 'link', name: 'Save', tag: 'a' })]);
+      const t = await setup(new Model([{ id: 's1', kind: 'subgoal', description: 'Save the form' }]), p, 'autonomous', native).run(instruction);
+      expect(p.clicks(), instruction).toEqual([]);
+      expect(t.status, instruction).toBe('awaiting_user');
+      expect(t.pending, instruction).toMatchObject({ question: expect.stringContaining('There are 2 visible "Save" controls') });
+    }
   });
 });
 

@@ -55,6 +55,8 @@ Maintenance: when a fixture, selector profile or adapter changes, update the ent
 
 ## Adapter hardening fixtures (#31–#34)
 
+The [browser adapter contract suite](../tests/unit/browser-adapter-contract.test.ts) runs independent synthetic DOMs through the content-side driver and response parsers. All three profiles cover prompt spacing and blank lines, stale and delayed replies, structured extraction, selector drift, and blocked writes. Only new matching user history acknowledges a submission. Owner live checks are still required for current selectors, editor behavior and provider response rendering.
+
 What the synthetic fixtures verify (Vitest, jsdom; no live calls). Fixture files: [`tests/unit/loop-chat-page.test.ts`](../tests/unit/loop-chat-page.test.ts) (DOM, content side), [`tests/unit/orchestration-adapter-hardening.test.ts`](../tests/unit/orchestration-adapter-hardening.test.ts) (page observations, all three adapters), [`tests/unit/orchestration-context-exhaustion.test.ts`](../tests/unit/orchestration-context-exhaustion.test.ts) with the corpus in [`tests/adapterFixtures.ts`](../tests/adapterFixtures.ts). Page wording lives in [`adapters/notices.ts`](../src/research/orchestration/adapters/notices.ts), shared by ChatPage and the adapters.
 
 | Page variant | Typed state | ChatGPT | Perplexity | Gemini |

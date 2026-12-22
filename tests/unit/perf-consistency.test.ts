@@ -101,7 +101,7 @@ describe('timing definitions', () => {
     const lines = performanceLines(summarizePerformance(taskOf(m), 10_000));
     const byId = Object.fromEntries(lines.map(([label, value, id]) => [id, `${label}: ${value}`]));
     expect(byId['wall-clock-time']).toBe('Wall-clock time (created to finished, waits included): 10.00 s');
-    expect(byId['total-task-time']).toBe('Running time (agent runs, waits for you excluded): 10.00 s');
+    expect(byId['total-task-time']).toBe('Running time (between-run waits excluded): 10.00 s');
     expect(byId['model-time-requests']).toBe('Model time (sum of requests, may exceed wall time when requests overlap): 1.00 s over 1 request(s)');
     expect(byId['model-calls']).toBe('Model requests (one record each): 1: 1 completed, 0 failed, 0 aborted');
     expect(byId.consistency).toMatch(/^Consistency: consistent/);

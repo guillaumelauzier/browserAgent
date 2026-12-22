@@ -162,6 +162,7 @@ Verification itself is unchanged: the caller runs Session 02's `verifyDelivery` 
   - **Full**: every due assignment is checked, as before.
   - **Hint**: an assignment the plan names is checked now, even inside its backoff. A due assignment it does not name is **not checked on this pass**. That is not counted as a check: no attempt is added and the publication timeout is not decided on it (only a check that read Drive can time out). It is looked at again by the next full check, at the latest every 5th check.
 - No plan (no token store, an unknown or invalid project, a full queue, a feed error, or an account this project may not use): every due assignment is checked, as before. The account check is the verifier's own `accountOk()`, so the feed is never read under the wrong account.
+- A project whose profile is bound to a Google account is read only through ports whose every token comes from that account (`accountBoundTokens`, #253; one Drive and one Sheets client per account). This covers delivery checks, register gates and the changes feed. If the connected account changes between the account check and a request, the request gets no token and nothing is sent. Projects without a bound account use the shared read-only ports.
 - The owner's **Verify Drive** (`verifyNow`) checks every open assignment and neither reads nor advances the feed.
 - `plan.commit()` runs only when the pass finished. A pass that stopped early (Drive not reachable or not authorised) keeps the old token, so the same changes are read again.
 - The pool card shows the last check's plan as counts only: `full` with its reason, or `hint` with checked / left for later and how many changes touched the project, plus folder reads saved by the pass memo.
@@ -292,3 +293,11 @@ The fix is in `projectScope.ts` and affects only out-of-scope receipts:
 - each such receipt adds an `unverified_receipt` hold.
 
 The gate result for in-scope receipts is unchanged, and `tests/unit/verification-hub-api.test.ts` still passes.
+
+## Exact-mode wave gate (#37, #38)
+
+The exact loop reads the delivered document through the Drive port and checks its file ID, freshness, destination and minimum content length. For a linked project it also checks the configured account, researcher folder and required text sections. Picking a document by hand uses the same checks. Before issuing `Next`, the loop repeats the Drive checks and compares the current text with the verified content fingerprint, when one is recorded.
+
+An exact-mode register uses a `file_id` column containing a literal Drive file ID or an accepted Drive document link. Each current and previously verified document must have exactly one matching row. If the register includes a `status` column, the row must be integrated. The extension reads the register and leaves existing rows intact. The structured loop additionally validates its evidence, assignment, wave and timestamp columns using its existing receipt schema.
+
+All dispatch modes wait for the gates before sending `Next`. Existing prefetch turns and replies remain eligible for recovery after the gate opens, using their saved send state. Coverage uses synthetic Drive, Sheets and conversation state. Live Google and provider behavior still require the owner’s live checks.

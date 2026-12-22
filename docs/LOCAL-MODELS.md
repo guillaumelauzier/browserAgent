@@ -376,7 +376,7 @@ exact definitions, and how they relate, are in
 | Model requests | Requests sent to the model by the task, each with one record: completed, failed, aborted (paused, stopped, or lost with the background worker) and in flight. | Client |
 | Context compression | Characters kept ÷ characters before compression (#144 `compress.ts`), summed over the page answers and extracted texts that were compressed. "none" when nothing was compressed. | Client |
 | Cache hit rate | Cached prompt tokens ÷ prompt tokens, over calls whose server reports a cache figure. "not reported by this server" otherwise. | Server (llama.cpp `cache_n`, OpenAI `cached_tokens`) |
-| Selected model and routing rationale | The model that served the task and why: `deterministic read: no model`, `page question: one model call without tools (configured model)` or `configured model (single model; no router)`. A future router fills its own rationale. | Client |
+| Selected model and routing rationale | The model that served the task and why: `deterministic read: no model`, `page question: one model call without tools (configured model)`, `configured model (single model; no router)`, `native route: one rule-parsed action, no model (PERF-13)` or, once a request was routed to a role model, `model router: role models qualified by BrowserAgent tests (PERF-04)` (routing is off by default; see [Model routing by role](#model-routing-by-role-174-perf-04)). | Client |
 | Timeouts and retries | Request limits that fired (including ones resent inside the provider), and retries: retry requests with their own record (correction rounds, reasoning-budget retries) plus requests the provider resent inside one request (no record of their own; their time is in that request's). | Client |
 | Consistency | `consistent`, or a warning naming the broken invariants (`checkPerfConsistency`): counts that differ from the records, or times that do not add up. | Derived |
 
@@ -519,9 +519,13 @@ load as Balanced. The values come from
 | Warm up the model when the panel opens | on | on | off |
 | Route requests to role models that passed qualification (PERF-04) | off | off | off |
 
-- Fast favours speed: smaller models, short reasoning, models kept loaded
-  longest. Advanced favours thoroughness: larger models, more reasoning and page
-  context, and models unloaded sooner.
+- Fast favours speed: no reasoning, fewer elements per decision, models kept
+  loaded longest. Advanced favours thoroughness: more reasoning and page
+  context, every tool offered, and models unloaded sooner. Profiles change the
+  model only when "Route requests to role models that passed qualification" is
+  on (off in every profile) and a live qualification is imported: then Fast
+  routes to smaller models and Advanced to larger ones. Otherwise every profile
+  uses the configured model.
 - Every value is editable for the selected profile. An edit applies to that
   profile only; **Reset to profile defaults** removes the edits. Invalid values
   (for example `keep_alive` 121, -1 or 1.5) are not saved, and a stored invalid
@@ -613,6 +617,11 @@ BENCH_LIVE=1 BENCH_BASE_URL=http://127.0.0.1:11434 \
    profile you use (Balanced is the default), run a task, and check the model,
    role and rationale per call in Diagnostics.
 4. Re-run the suite after an Ollama or model update, and import the new record.
+
+The same step, with its pass criteria and result rows, is [B5 of the M3 Pro
+performance runbook](PERF-M3-RUNBOOK.md#b5-routing-qualification-live-perf-04).
+The live mode refuses to run when `CI` is set (`unset CI` first) and accepts
+only a loopback `BENCH_BASE_URL`. No live qualification has been run yet.
 
 The tasks (`tests/perf/routingQualification.ts`): tool-call validity (at least
 90 % of decisions are valid tool calls), plan JSON (the product's interpreter
