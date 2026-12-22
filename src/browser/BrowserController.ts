@@ -1,4 +1,4 @@
-import { DEFAULT_INSPECT_PARTS, actionTarget, isPageAction, type BrowserAction, type ClickAtAction } from '../shared/types/actions';
+import { DEFAULT_INSPECT_PARTS, actionTarget, isPageAction, type BrowserAction, type ClickAtAction, type WaitCondition } from '../shared/types/actions';
 import { AgentError, toActionError, type ActionResult, type FrameInfo, type ResolvedElement, type TabInfo, type Verification } from '../shared/types/results';
 import type { ApprovalRequest, AuditEntry, Initiator, TimelineEntry, TimelinePhase } from '../shared/types/messages';
 import type { Settings } from '../shared/types/settings';
@@ -26,6 +26,9 @@ import type { PointProbePort } from '../vision/PointProbe';
 import { regionDiff, type RegionSample } from '../vision/points';
 
 const log = createLogger('browser-controller');
+
+/** Pause before a wait continues on the page that replaced the one it was on. */
+const NAVIGATION_RETRY_MS = 50;
 
 export interface BrowserControllerDeps {
   tabs: TabsPort;
@@ -201,7 +204,15 @@ export class BrowserController {
 
       // 5. Execute + verify.
       const timeoutMs = action.timeoutMs ?? settings.defaultActionTimeoutMs;
-      const out = await this.perform(action, tab, target, timeoutMs, settings, frame);
+      const recheck = (url: string | undefined): void => {
+        const d = classifyAction(action, { ...ctx, url });
+        if (d.level === 'blocked') {
+          risk = 'blocked';
+          throw new AgentError('POLICY_BLOCKED', d.reasons.join(' '), false, { reasons: d.reasons });
+        }
+        if (d.requiresApproval) throw new AgentError('APPROVAL_STALE', 'Not performed: the page navigated, and this action needs approval on the new page. Ask again if it is still needed.', false);
+      };
+      const out = await this.perform(action, tab, target, timeoutMs, settings, recheck, frame);
       // 5b. A page load that ended on a manual-only site (a redirect, e.g.
       //     through lnkd.in): stop, report it, and return nothing of the page
       //     (not even its title). Later reads of the tab are blocked by policy.
@@ -213,7 +224,31 @@ export class BrowserController {
       return await finish({ success: true, verification: out.verification, ...(out.result !== undefined && { result: out.result }), ...(out.target && { target: out.target }), ...(decision.requiresApproval && { approved: true as const }) }, 'success');
     } catch (err) {
       log.warn('action failed', { type: action.type, error: toActionError(err).message });
-      return fail(err);
+      return fail(err, err instanceof AgentError && err.code === 'POLICY_BLOCKED' ? 'blocked' : 'failure');
+    }
+  }
+
+  /**
+   * Waits for a condition on the page, following the tab through navigations. A click that opens a page returns as
+   * soon as the old page starts to unload, so the wait can start on the old page and lose its channel when the new one
+   * replaces it. It then continues on the new page, in the time that is left, once policy allows that page.
+   */
+  private async waitForCondition(tab: TabInfo, condition: WaitCondition, timeoutMs: number, recheck: (url: string | undefined) => void): Promise<{ satisfied: true; elapsedMs: number }> {
+    const started = Date.now();
+    for (let left = timeoutMs; ; left = timeoutMs - (Date.now() - started)) {
+      try {
+        const res = await this.deps.content.request(tab.id, { type: 'waitFor', condition, timeoutMs: left }, left);
+        return left === timeoutMs ? res : { ...res, elapsedMs: Date.now() - started };
+      } catch (err) {
+        const now = await this.deps.tabs.get(tab.id); // a closed tab is reported as such
+        const moved = now.url !== tab.url || now.status === 'loading';
+        const pageGone = isChannelClosedError(err) || (moved && err instanceof AgentError && err.code === 'CONTENT_SCRIPT_UNAVAILABLE' && err.retryable);
+        if (!pageGone) throw err;
+        await new Promise((r) => setTimeout(r, NAVIGATION_RETRY_MS));
+        if (Date.now() - started >= timeoutMs) throw new AgentError('TIMEOUT', `waitFor ${condition.kind} timed out after ${timeoutMs} ms (the page navigated while waiting).`, true);
+        // Read again after the pause: the check must see the page the wait continues on.
+        recheck((await this.deps.tabs.get(tab.id)).url);
+      }
     }
   }
 
@@ -296,6 +331,8 @@ export class BrowserController {
     target: ResolvedElement | undefined,
     timeoutMs: number,
     settings: Settings,
+    /** Throws when policy does not allow this action on the page the tab moved to. */
+    recheck: (url: string | undefined) => void,
     frame?: FrameTarget & { url: string },
   ): Promise<{ verification: Verification; result?: unknown; target?: ResolvedElement }> {
     const { tabs, navigation, content, screenshots } = this.deps;
@@ -345,7 +382,7 @@ export class BrowserController {
         return { verification: NOT_APPLICABLE, result: res };
       }
       case 'waitFor': {
-        const res = await content.request(tab!.id, { type: 'waitFor', condition: action.condition, timeoutMs }, timeoutMs);
+        const res = await this.waitForCondition(tab!, action.condition, timeoutMs, recheck);
         return { verification: { status: 'verified', evidence: [`${action.condition.kind} condition satisfied after ${res.elapsedMs} ms`] }, result: res };
       }
       case 'screenshot': {

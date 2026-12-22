@@ -19,6 +19,9 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 - Master register gate (#38): another project's receipt is refused without re-reading its file, and a register row whose `project_id` differs only by letter case holds "Next" instead of being ignored.
 - Privacy (#44): a site's memory reaches the model only while the task is on that site (a project the owner picked still follows the task); conversation addresses of custom research platforms are masked in logs, the audit log, panel errors and diagnostics.
 
+### Fixed
+- Waiting for a condition right after a click that opens a page: the wait continues on the new page instead of failing when the old page unloads, within the same timeout and only if policy allows the new page.
+
 ## [0.1.0] - not released
 
 Development baseline. `package.json` has carried 0.1.0 since the first milestone commit; it was never tagged or published.

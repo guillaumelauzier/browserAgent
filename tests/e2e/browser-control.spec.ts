@@ -93,6 +93,20 @@ test.describe('browser control (real extension, real Chromium)', () => {
     expect(reload).toMatchObject({ success: true, verification: { status: 'verified' } });
   });
 
+  test('a wait right after a link click survives a slow page load', async ({ exec, openFixture }) => {
+    const { page, tabId } = await openFixture('/index.html');
+    // The old page stays up, already unloading, while the server answers: the wait starts on it.
+    await page.route('**/contact.html', async (route) => {
+      await new Promise((r) => setTimeout(r, 400));
+      await route.continue();
+    });
+    expect((await exec({ type: 'click', tabId, target: { role: 'link', name: 'Contact' } })).success).toBe(true);
+    const wait = await exec({ type: 'waitFor', tabId, condition: { kind: 'text', text: 'Contact us' } });
+    expect(wait.error).toBeUndefined();
+    expect(wait).toMatchObject({ success: true, verification: { status: 'verified' } });
+    expect(page.url()).toBe(`${FIXTURE}/contact.html`);
+  });
+
   test('form submission via Enter requires approval and runs once approved', async ({ exec, send, openFixture, panel }) => {
     const { page, tabId } = await openFixture('/index.html');
     const pending = exec({ type: 'type', tabId, target: { name: 'Search query' }, text: 'widgets', pressEnter: true });
