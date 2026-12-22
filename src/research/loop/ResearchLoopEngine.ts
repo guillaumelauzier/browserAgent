@@ -5,7 +5,7 @@ import { DEFAULT_SESSION_TAB_PREFERENCES, planOpenSessions } from './SessionTabP
 import { loopSessionTabProjects } from './sessionTabs';
 import { answerConfirmation, attachReview, confirmationContext } from './confirmationAnswer';
 import { driftWarning, observeLabels } from './labelDrift';
-import { ATTENTION_TEXT, blockKindOf, canFocusHumanAttention, holdSession, pageAttention, replyHold, tabAttentionKind, type AttentionSession, type AttentionTab, type SessionAttention } from './sessionAttention';
+import { ATTENTION_TEXT, attentionKey, blockKindOf, canFocusHumanAttention, holdSession, markRepeated, pageAttention, replyHold, tabAttentionKind, type AttentionSession, type AttentionTab, type SessionAttention } from './sessionAttention';
 import type { SessionTabAttention } from './SessionTabPlan';
 import type { ChatDriver } from './ChatDriver';
 import type { ProjectAdmission } from './projectAdmission';
@@ -136,6 +136,8 @@ export interface LoopEngineDeps {
   notify?: (project: LoopProject, message: string) => void;
   /** Foregrounds the held session's observed tab when the owner has enabled it. */
   focusAttention?: (tab: AttentionTab) => Promise<void>;
+  /** #157: the owner's "Continue by itself" setting for completed human-verification checks. Absent: the owner resumes. */
+  autoResumeChallenges?: () => Promise<boolean>;
   /** Audit trail of every message typed into a conversation (text not recorded; `url` is redacted to origin + reference). */
   audit?: (entry: { projectId: string; session: LoopSessionKey; kind: TurnKind; url: string; outcome: 'success' | 'failure'; chars: number }) => Promise<void>;
   now?: () => number;
@@ -190,6 +192,8 @@ export const DEFAULT_VERIFICATION = { mode: 'metadata' as const, minChars: 200, 
 const DEFAULT_RESEARCH_TIMEOUT = 90 * 60_000;
 const DEFAULT_COORDINATOR_TIMEOUT = 10 * 60_000;
 const RESTART_MESSAGE = 'The extension stopped while sending this message, and the conversation does not show it. It may or may not have been sent: confirm before it is sent again.';
+/** Starts the reason of a resume that found a session still held. */
+const STILL_HELD = 'Still needs attention:';
 const TERMINAL: LoopProject['status'][] = ['completed', 'stopped', 'failed'];
 const TAB_WARNING = 'Configuration saved, but some session tabs could not be opened. Check permissions, sign-in and conversation mappings.';
 const IN_FLIGHT: TurnState[] = ['submitting', 'submitted', 'uncertain'];
@@ -462,30 +466,95 @@ export class ResearchLoopEngine {
   }
 
   resume(id: string): Promise<LoopProject> {
-    return this.locked(id, async () => {
-      const p = await this.project(id);
-      if (p.status !== 'paused' && p.status !== 'awaiting_user') throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
-      await this.assertIsolated(p.id, p.config);
-      // A session that needed the owner (#66) is checked again before anything else happens.
-      if (p.attentionHold) {
-        const still = await this.recheckAttention(p);
-        if (still.length) {
-          p.blockedReason = `Still needs attention: ${still.join(' ')} Nothing was sent. Fix it, then resume again.`;
-          await this.save(p);
-          await this.event(p, 'error', p.blockedReason);
-          return p;
-        }
-        await this.event(p, 'info', 'The sessions that needed attention check out again.');
+    return this.locked(id, async () => this.resumeHeld(await this.project(id)));
+  }
+
+  /** Resume, under the loop's lock: held sessions are checked first, then the loop continues where it stopped. */
+  private async resumeHeld(p: LoopProject): Promise<LoopProject> {
+    if (p.status !== 'paused' && p.status !== 'awaiting_user') throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
+    await this.assertIsolated(p.id, p.config);
+    // A session that needed the owner (#66) is checked again before anything else happens.
+    if (p.attentionHold) {
+      const still = await this.recheckAttention(p);
+      if (still.length) {
+        p.blockedReason = `${STILL_HELD} ${still.join(' ')} Nothing was sent. Fix it, then resume again.`;
+        await this.save(p);
+        await this.event(p, 'error', p.blockedReason);
+        return p;
       }
-      p.status = p.phase === 'confirming_config' ? 'awaiting_user' : 'running';
-      delete p.blockedReason;
-      // Blocked turns (sign-in, CAPTCHA, changed conversation) are checked again from where they stopped.
-      resetBlocked(p, this.now());
-      await this.unblockAll(p);
-      await this.save(p);
-      await this.event(p, 'info', 'Resumed.');
-      return this.step(p);
-    });
+      await this.event(p, 'info', 'The sessions that needed attention check out again.');
+    }
+    p.status = p.phase === 'confirming_config' ? 'awaiting_user' : 'running';
+    delete p.blockedReason;
+    // Blocked turns (sign-in, CAPTCHA, changed conversation) are checked again from where they stopped.
+    resetBlocked(p, this.now());
+    await this.unblockAll(p);
+    await this.save(p);
+    await this.event(p, 'info', 'Resumed.');
+    return this.step(p);
+  }
+
+  /**
+   * Completed human-verification checks (#157): a loop that waits only for
+   * one continues through the same path as the owner's Resume, once its bound
+   * tab shows the conversation again. `tabId`: only loops held on that tab (it
+   * finished loading); without it every held loop (one-minute alarm).
+   *
+   * Reads the bound tab only: nothing is opened, navigated or typed while
+   * looking. Loops the owner paused, holds of any other kind and repeated
+   * checks always wait for the owner. Returns the loops that continued.
+   */
+  async checkChallengeHolds(tabId?: number): Promise<string[]> {
+    if (!this.d.chat.peek) return [];
+    const held = (await this.d.repo.listProjects()).filter((p) => this.challengeTabs(p)?.some((t) => tabId === undefined || t.tabId === tabId));
+    if (!held.length || !(await this.d.autoResumeChallenges?.().catch(() => false))) return [];
+    const resumed: string[] = [];
+    await Promise.all(
+      held.map(({ id }) =>
+        this.locked(id, async () => {
+          const p = await this.project(id);
+          if (!(await this.onlyChallengeLeft(p)) || !(await this.challengeGone(p))) return;
+          await this.event(p, 'info', 'The human-verification check is gone: continuing by itself.');
+          if ((await this.resumeHeld(p)).attentionHold === undefined) resumed.push(id);
+        }).catch((e: unknown) => log.warn('challenge check failed', { project: id, error: redactConversationUrls(toActionError(e).message) })),
+      ),
+    );
+    return resumed;
+  }
+
+  /** The held sessions and their bound tabs when every hold is a first-time CAPTCHA; undefined for anything the owner must resume. */
+  private challengeTabs(p: LoopProject): { hold: AttentionSession; tabId: number | undefined }[] | undefined {
+    const holds = p.attentionHold?.sessions ?? [];
+    if (p.status !== 'awaiting_user' || this.stopping(p) || p.proposed || !holds.length) return undefined;
+    if (!holds.every((h) => h.kind === 'captcha' && !h.repeated)) return undefined;
+    return holds.map((hold) => ({ hold, tabId: hold.researcherId ? p.researcherTabs?.[hold.researcherId] : p.tabs[hold.session] }));
+  }
+
+  /** Whether the CAPTCHA is all the loop waits for: no other message needs the owner, and no later problem replaced the reason. */
+  private async onlyChallengeLeft(p: LoopProject): Promise<boolean> {
+    if (!this.challengeTabs(p)) return false;
+    const held = new Set(p.attentionHold!.sessions.map(attentionKey));
+    const coordinator = await this.coordinatorTurn(p);
+    const latest = coordinator ? [coordinator] : [];
+    for (const a of await this.unresolved(p)) {
+      if (a.v2 && !a.v2.required) continue;
+      const t = await this.d.repo.getTurn(a.turnIds.at(-1) ?? '');
+      if (t) latest.push(t);
+    }
+    if (latest.some((t) => t.state === 'uncertain' || t.state === 'failed' || t.state === 'timed_out' || (t.state === 'blocked' && !(t.blockKind === 'auth' && held.has(attentionKey(t)))))) return false;
+    const why = p.blockedReason ?? '';
+    // The coordinator's own problem handling words the reason from its message (coordinatorProblem).
+    return why === p.attentionHold!.reason || why.startsWith(STILL_HELD) || (held.has('coordinator') && !!coordinator?.error && why.endsWith(coordinator.error));
+  }
+
+  private async challengeGone(p: LoopProject): Promise<boolean> {
+    for (const { hold, tabId } of this.challengeTabs(p) ?? []) {
+      const url = hold.researcherId ? await this.researcherUrl(p, hold.researcherId).catch(() => undefined) : urlOf(p.config, hold.session);
+      if (!url || tabId === undefined) return false;
+      const ins = await this.d.chat.peek?.(tabId, url, SESSION_PLATFORM[hold.session]).catch(() => undefined);
+      if (!ins?.composer.found || ins.blocker || pageAttention(ins, url, SESSION_LABEL[hold.session])) return false;
+    }
+    return true;
   }
 
   async stop(id: string): Promise<LoopProject> {
@@ -2230,7 +2299,7 @@ export class ResearchLoopEngine {
       return;
     }
     await this.blockTurn(p, turn, a.message, blockKindOf(a.kind));
-    const held: AttentionSession = { session: turn.session, ...(turn.researcherId && { researcherId: turn.researcherId }), kind: a.kind };
+    const held = markRepeated({ session: turn.session, ...(turn.researcherId && { researcherId: turn.researcherId }), kind: a.kind }, p.challengeClears, this.now());
     const who = turn.researcherId ? `Researcher ${turn.researcherId}` : SESSION_LABEL[turn.session];
     const reason = `${who} ${ATTENTION_TEXT[a.kind]}: ${a.message} The loop waits; nothing more is typed into that conversation. Fix it, then resume: it is checked again first.`;
     p.attentionHold = { at: this.now(), reason, sessions: holdSession(p.attentionHold?.sessions, held) };
@@ -2304,7 +2373,7 @@ export class ResearchLoopEngine {
         expectedUrl = p.config.agents[sessionId as LoopAgent].url;
       } else return p;
       const reason = `${who} ${ATTENTION_TEXT[kind]} (noticed in its tab). The loop waits; nothing more is typed into that conversation. Fix it, then resume: it is checked again first.`;
-      p.attentionHold = { at: this.now(), reason, sessions: holdSession(p.attentionHold?.sessions, held) };
+      p.attentionHold = { at: this.now(), reason, sessions: holdSession(p.attentionHold?.sessions, markRepeated(held, p.challengeClears, this.now())) };
       await this.block(p, reason);
       if (expectedUrl) await this.focusHumanAttention(kind, expectedUrl, observed);
       return p;
@@ -2373,7 +2442,7 @@ export class ResearchLoopEngine {
       if (problem) {
         problems.push(`${who}: ${problem}`);
         left = holdSession(left, h);
-      }
+      } else if (h.kind === 'captcha') p.challengeClears = { ...p.challengeClears, [attentionKey(h)]: this.now() };
     }
     if (left.length) p.attentionHold = { ...p.attentionHold!, sessions: left };
     else delete p.attentionHold;

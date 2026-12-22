@@ -218,4 +218,22 @@ describe('tab binding (item 30): actions stay on the bound tab, never the focuse
     b.tabs[42]!.url = PPLX;
     expect(await chat.open(PPLX, 42)).toBe(42);
   });
+
+  it('peek (#157) reads the bound tab only while it shows the conversation, and never opens or focuses one', async () => {
+    const b = browser();
+    let policy = DEFAULT_SETTINGS.domainPolicy;
+    const chat = new LimitedChatDriver(new BrowserChatDriver({ tabs: b.port, navigation: b.navigation, content: b.content, getDomainPolicy: async () => policy }), { actions: () => 4, inspections: () => 8 });
+    expect(await chat.peek(42, PPLX, 'perplexity')).toEqual({ url: PPLX });
+    expect(b.requests).toEqual([{ tabId: 42, type: 'chatInspect' }]);
+    b.tabs[63] = { id: 63, url: PPLX };
+    b.tabs[42]!.url = 'https://www.perplexity.ai/login';
+    expect(await chat.peek(42, PPLX, 'perplexity')).toBeUndefined();
+    expect(await chat.peek(999, PPLX, 'perplexity')).toBeUndefined();
+    policy = { ...policy, block: ['perplexity.ai'] };
+    await expect(chat.peek(63, PPLX, 'perplexity')).rejects.toMatchObject({ code: 'POLICY_BLOCKED' });
+    expect(b.requests).toHaveLength(1);
+    for (const f of [b.port.list, b.port.open, b.port.activate]) expect(f).not.toHaveBeenCalled();
+    // A driver without it leaves the hold to the owner.
+    expect(await new LimitedChatDriver(new SlowChat(), { actions: () => 1, inspections: () => 1 }).peek(1, PPLX, 'perplexity')).toBeUndefined();
+  });
 });

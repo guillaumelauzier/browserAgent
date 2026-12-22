@@ -150,6 +150,7 @@ A page can show a reCAPTCHA, hCaptcha, Cloudflare Turnstile or interstitial chec
 | T10.3 "Continue" is used to skip the check | `answer` on a verification re-checks the page; a challenge still showing keeps the task waiting | human-verification.test.ts › "…Continue is checked, never taken on trust" |
 | T10.4 A notification leaks a private address or page content | the notification is optional (opt-in setting plus optional permission) and names the host only; evidence holds rule names only | verification-service.test.ts › "system notification: host only…"; challenge-detector.test.ts › "evidence names rules only, never page text" |
 | T10.5 Look-alike page content (an article about CAPTCHAs, a quoted phrase) pauses tasks | body text never counts; headings only on short pages, outside articles; invisible markers are reported as not blocking | challenge-detector.test.ts › "look-alikes are not challenges" |
+| T10.6 Completion detection in a research loop skips an owner decision or sends twice | only a first-time CAPTCHA hold qualifies; pauses, sign-in, confirmations, uncertain sends and repeated checks wait for the owner; the tab is only read, and the Resume path checks it again | research-challenge-resume.test.ts |
 
 Residual: detection is selector- and title-based; a challenge with unknown markup is not detected and then depends on the model's prompt rule (ask the user) and the approval gate. Live third-party challenges were never exercised.
 
@@ -176,7 +177,7 @@ Follow-up round (branch `claude/modest-bell-2xwefv-13b`), each failing on `main`
 * The approval check-then-act window and identical-identity elements (see SECURITY.md #24) remain.
 * Timeline entries and approval prompts redact navigation credentials (T6.6), but the tab chip, task log and `listTabs` results show tab URLs as the browser reports them; history sent to the provider contains the URLs the model itself chose and the page URL. Redaction is pattern-based (userinfo and known token parameter names).
 * A local attacker with access to the browser profile can read `chrome.storage.local`.
-* Human-verification detection (#157) recognises known widgets and interstitials only; research-loop sessions are held by the existing attention hold and resume when the owner presses Resume (no automatic completion detection there yet).
+* Human-verification detection (#157) recognises known widgets and interstitials only; a research loop held only by a check continues by itself once its bound tab shows the conversation again (owner setting); every other hold waits for the owner.
 
 ## Running the oracles
 

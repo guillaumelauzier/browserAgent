@@ -75,6 +75,20 @@ export interface AttentionSession {
   kind: AttentionKind;
   /** provider_confirmation (#33): what was asked and how it compares with the assignment (shown to the owner). */
   review?: ConfirmationReview;
+  /** captcha (#157): the session asked again soon after a completed check, so only the owner's Resume continues. */
+  repeated?: true;
+}
+
+/** A check that comes back within this time of a completed one never continues by itself (as for agent tasks). */
+export const CHALLENGE_REPEAT_WINDOW_MS = 10 * 60_000;
+
+/** The key of a held session in `LoopProject.challengeClears`. */
+export const attentionKey = (s: Pick<AttentionSession, 'session' | 'researcherId'>): string => s.researcherId ?? s.session;
+
+/** Marks a captcha hold that came back soon after a completed check. Other kinds are returned unchanged. */
+export function markRepeated(s: AttentionSession, clears: Readonly<Record<string, number>> | undefined, now: number): AttentionSession {
+  const cleared = clears?.[attentionKey(s)];
+  return s.kind === 'captcha' && cleared !== undefined && now - cleared < CHALLENGE_REPEAT_WINDOW_MS ? { ...s, repeated: true } : s;
 }
 
 /**

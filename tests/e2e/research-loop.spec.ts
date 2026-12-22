@@ -103,4 +103,34 @@ test.describe('research loop (real extension, mock chat sites and Drive)', () =>
     const gemDoc = s.files.find((f) => f.name === 'E2E-001-Gemini-Research')!;
     expect(Date.parse(gemDoc.createdTime)).toBeLessThan(coord[2]!.at);
   });
+
+  test('a verification check holds the loop; once the owner completes it, the loop continues by itself (#157)', async ({ panel, context }) => {
+    await reset({ rounds: 1, replyMs: 4_000 });
+    const dash = await createAndInitialise(panel);
+    const start = dash.getByRole('button', { name: 'Start research loop' });
+    if (await start.isVisible().catch(() => false)) await start.click();
+    const prompts = async () => (await mockState()).log.filter((m) => m.platform === 'perplexity').length;
+    await expect.poll(prompts, { timeout: 60_000 }).toBe(1);
+
+    // An inert element with the Turnstile class name: no real challenge script. Clicks on it would be counted.
+    const page = context.pages().find((x) => x.url().includes('/mock-chat/perplexity/'))!;
+    await page.evaluate(() => {
+      const w = document.createElement('div');
+      w.className = 'cf-turnstile';
+      w.style.cssText = 'width:300px;height:65px;border:1px solid #999';
+      w.addEventListener('click', () => (document.body.dataset.widgetClicks = '1'));
+      document.body.prepend(w);
+    });
+    await expect(panel.getByTestId('loop-blocked')).toContainText('needs human verification (CAPTCHA)', { timeout: 30_000 });
+    // Past the reply time: the loop still waits, and nothing touched the widget.
+    await panel.waitForTimeout(5_000);
+    await expect(panel.getByTestId('loop-blocked')).toBeVisible();
+    expect(await page.locator('body').getAttribute('data-widget-clicks')).toBeNull();
+
+    // The test plays the owner: the page reloads without the check. Resume is never pressed.
+    await page.reload();
+    await expect(panel.getByTestId('loop-completion')).toContainText('Research successfully completed', { timeout: 60_000 });
+    await expect(panel.getByTestId('loop-timeline')).toContainText('continuing by itself');
+    expect(await prompts()).toBe(1);
+  });
 });

@@ -529,6 +529,7 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   ...(E2E && { timing: { replyQuietMs: 1_000, pollIntervalMs: 500, verifyIntervalMs: 1_000, verifyMaxIntervalMs: 3_000 } }),
   chat: loopChat,
   focusAttention: async ({ tabId, url }) => { await humanVerification?.focusResearchTab(tabId, url); },
+  autoResumeChallenges: async () => (await settings.get()).humanVerification.autoResume,
   admission: loopAdmission,
   sessionTabs: { afterSave: (id, choice) => sessionTabs.afterSave(id, choice), reconcile: () => sessionTabs.reconcile() },
   // Read-only Drive access: metadata to find and check documents, text only if content checks are on.
@@ -621,7 +622,15 @@ const loopSettleWake = createSettleWake({
 // Long research outlives the worker: an alarm wakes it every minute to continue running loops.
 chrome.alarms?.create('bia-research-loop', { periodInMinutes: 1 });
 chrome.alarms?.onAlarm.addListener((a) => {
-  if (a.name === 'bia-research-loop') void tickLoops().then(updateLoopBadge);
+  if (a.name === 'bia-research-loop') void tickLoops().then(() => checkLoopChallenges()).then(updateLoopBadge);
+});
+/** Loops held only by a human-verification check (#157): read-only look at the bound tab; the owner's setting decides. */
+function checkLoopChallenges(tabId?: number): Promise<unknown> {
+  return loopEngine.checkChallengeHolds(tabId).catch((e: unknown) => log.warn('loop challenge check failed', { error: String(e) }));
+}
+// The held tab finished loading (the owner may have completed the check): look at once.
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.status === 'complete') void checkLoopChallenges(tabId);
 });
 /**
  * Coordinator rollover of loops, linked or not (#31): by hand, or automatic

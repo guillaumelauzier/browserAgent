@@ -160,7 +160,7 @@ One wave:
 
 The loop **holds** and waits for you, with the reason on the dashboard and a "!" on the toolbar icon, when:
 
-- **a session needs attention**: a sign-in page, a CAPTCHA, or a tab that left its conversation. Fix it in the tab yourself, then **Resume**. The loop never bypasses these;
+- **a session needs attention**: a sign-in page, a CAPTCHA, or a tab that left its conversation. Fix it in the tab yourself, then **Resume** (after a CAPTCHA the loop continues by itself, unless you turned that off in **Settings → Human verification**). The loop never bypasses these;
 - **a usage limit** appears on a conversation: that conversation cools down until the time the page gives (30 minutes by default). Its message waits; the other conversations keep working. A second limit on the same account makes the cooldown account-wide, in every project. The loop never switches accounts to get around a limit;
 - **a send is uncertain** (the click may or may not have reached the site): the message is never retyped by itself. Look in the conversation and choose **It was sent** or **It was not sent — send it** (decision tree in [operations](OPERATIONS.md#6-recovery-decision-tree-for-uncertain-submissions));
 - **a document cannot be verified**, or **the register does not record the wave**: fix the cause (ask the researcher to publish, or fix the register), then **Resume**. The gate is checked again;

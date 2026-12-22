@@ -403,7 +403,10 @@ adversarial fixtures.
   An optional pool researcher only warns, as in the pool session check
   (#120). A sign-in or CAPTCHA on one pool conversation is recorded for that
   researcher, not as a provider-wide capability hold.
-* **Resume.** Only the owner resumes. Resume opens and inspects each held
+* **Resume.** The owner resumes, with one exception (#157): a loop held only by
+  a CAPTCHA continues through the same path once its bound tab shows the
+  conversation again, if **Continue by itself** is on
+  (see [HUMAN-VERIFICATION.md](HUMAN-VERIFICATION.md#research-loops)). Resume opens and inspects each held
   session first (the same probe as the session check). While one still needs
   attention, the loop keeps waiting with the reason; nothing is sent.
 * **Tests:** `tests/integration/research-loop-attention.test.ts` (signed out

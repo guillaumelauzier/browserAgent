@@ -86,7 +86,7 @@ Run only what happens naturally or what you can do yourself without breaking a p
 
 | Step | Situation | Pass when |
 |---|---|---|
-| F1 | A CAPTCHA, sign-in page or usage limit appears in one project's conversation. | That project holds and tells you why. Nothing is typed into that page. The other projects continue. After you complete the check yourself and press **Resume**, the prompt goes out once. |
+| F1 | A CAPTCHA, sign-in page or usage limit appears in one project's conversation. | That project holds and tells you why. Nothing is typed into that page. The other projects continue. After you complete the check yourself, the prompt goes out once: after **Resume**, or by itself for a CAPTCHA when **Continue by itself** is on. |
 | F2 | You navigate one researcher tab to another conversation before its prompt is sent. | The project holds with "not the configured conversation". Nothing is typed into the other conversation. |
 | F3 | You save a research document into the wrong Drive folder yourself. | A "File outside the authorized folder" hold, with the exact move instruction. "Next" waits. After you move the file and press **Recheck Drive**, it reconciles. |
 | F4 | A coordinator rollover in one project while the others are mid-wave (guide section 10). | Only that project's coordinator changes; its researchers and their tabs are unchanged. The other projects are unaffected. Receipts go to the new coordinator once. |

@@ -94,6 +94,11 @@ export class LimitedChatDriver implements ChatDriver, NewChatOpener {
     return this.inspectGate.run(() => this.inner.inspect(tabId, platform, opts));
   }
 
+  /** Read-only, so it shares the inspections' limit (#157). */
+  peek(tabId: number, url: string, platform: ChatPlatformId): Promise<ChatInspection | undefined> {
+    return this.inspectGate.run(async () => this.inner.peek?.(tabId, url, platform));
+  }
+
   async insert(tabId: number, platform: ChatPlatformId, text: string): Promise<ChatInsertResult> {
     const asked = this.now();
     const release = await this.actionGate.acquire();
