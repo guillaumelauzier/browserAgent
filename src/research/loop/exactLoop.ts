@@ -121,7 +121,7 @@ export type ExactOwnerAction =
   | { kind: 'skip' }
   /** Hold `submitted_mismatch`: the owner checked the conversation, the prompt is there as written. */
   | { kind: 'accept_submitted' }
-  /** Hold `attribution` (or a missing document): this Drive document is the delivery; it is still checked in Drive. */
+  /** Hold `attribution`, a missing document, or a verified one that no longer passes (`documentProblem`): this Drive document is the delivery; it is still checked in Drive. */
   | { kind: 'pick'; fileId: string }
   /** Hold `send_unconfirmed`: the owner checked the conversation, the prompt IS there (it is never typed again). */
   | { kind: 'confirm_sent' }
@@ -866,6 +866,25 @@ export class ExactLoop {
     a.updatedAt = this.h.now();
   }
 
+  /** Records (or clears) that an assignment's verified document no longer passes, so the owner can settle it. */
+  private async noteDocument(a: LoopAssignment, problem: Omit<NonNullable<NonNullable<LoopAssignment['exact']>['documentProblem']>, 'at'> | undefined): Promise<void> {
+    const cur = a.exact!.documentProblem;
+    if (cur?.reason === problem?.reason && cur?.fileId === problem?.fileId) return;
+    if (problem) a.exact!.documentProblem = { ...problem, at: this.h.now() };
+    else delete a.exact!.documentProblem;
+    a.updatedAt = this.h.now();
+    await this.h.repo.putAssignment(a);
+  }
+
+  /** Whether `round` is finished but still checked before the next wave: its documents gate a "Next" that was not typed (or a held reply not used) yet. */
+  private async gatesNext(p: LoopProject, round: LoopRound): Promise<boolean> {
+    const next = p.currentRoundId && p.currentRoundId !== round.id ? await this.h.repo.getRound(p.currentRoundId) : undefined;
+    if (round.state !== 'completed' || !next?.exact || next.exact.recordedAt || next.seq !== round.seq + 1) return false;
+    if (next.exact.source === 'prefetch') return true;
+    const turn = await this.h.repo.getTurn(next.turnIds.at(-1)!);
+    return turn?.kind === 'next' && turn.state === 'pending';
+  }
+
   private gateMessage(round: LoopRound, problems: string[]): string {
     return `"${NEXT_MESSAGE}" was not sent: wave ${round.seq} did not pass delivery verification. ${problems.slice(0, 3).join(' ')}${problems.length > 3 ? ` (+${problems.length - 3} more)` : ''} Resume to check again.`;
   }
@@ -891,8 +910,15 @@ export class ExactLoop {
       const c = await checkOwnerPick(port, file.fileId, { scope, researcherId: a.exact.researcherId, dispatchedAt: a.submittedAt, claimed, baseline: round.exact?.baseline, minChars: p.config.verification.minChars });
       claimed.add(file.fileId);
       registered.add(file.fileId);
-      if (!c.ok) problems.push(c.message);
-      else if (a.exact.deliveryFingerprint && c.contentFingerprint !== a.exact.deliveryFingerprint) problems.push(`"${file.name}" changed after verification. Restore the verified content before continuing.`);
+      // A read that failed says nothing about the document: what was recorded about it stays.
+      if (!c.ok && c.failure) {
+        problems.push(c.message);
+        continue;
+      }
+      const changed = c.ok && !!a.exact.deliveryFingerprint && c.contentFingerprint !== a.exact.deliveryFingerprint;
+      const reason = !c.ok ? `"${file.name}": ${c.message}` : changed ? `"${file.name}" changed after verification. Restore the verified content, or accept the current version on its prompt, before continuing.` : undefined;
+      if (reason) problems.push(reason);
+      await this.noteDocument(a, reason ? { fileId: file.fileId, reason, ...(changed && { changed: true as const }) } : undefined);
     }
     if (problems.length) return problems;
     return this.registerProblems(p, registered);
@@ -948,7 +974,8 @@ export class ExactLoop {
     const x = a.exact;
     if (!x) throw new AgentError('INVALID_STATE', 'This assignment is not an exact-mode assignment.');
     const round = await this.h.repo.getRound(a.roundId);
-    if (!round || round.state === 'completed' || round.state === 'stopped') throw new AgentError('INVALID_STATE', 'This wave is no longer open.');
+    const replacing = action.kind === 'pick' && !!a.artifact && !!x.documentProblem;
+    if (!round || round.state === 'stopped' || (round.state === 'completed' && !(replacing && (await this.gatesNext(p, round))))) throw new AgentError('INVALID_STATE', 'This wave is no longer open.');
     const now = this.h.now();
     switch (action.kind) {
       case 'assign': {
@@ -994,21 +1021,26 @@ export class ExactLoop {
         return;
       }
       case 'pick': {
-        if (a.artifact) throw new AgentError('INVALID_STATE', 'This document is already verified.');
+        if (a.artifact && !replacing) throw new AgentError('INVALID_STATE', 'This document is already verified.');
         if (!a.researchDoneAt || !a.submittedAt || !x.researcherId) throw new AgentError('INVALID_STATE', 'The researcher has not finished yet.');
         const scope = await this.scope(p);
         const port = this.h.drive(p);
         if (!scope || !port) throw new AgentError('INVALID_STATE', 'Google Drive is not available to check the document.');
-        const c = await checkOwnerPick(port, action.fileId, { scope, researcherId: x.researcherId, dispatchedAt: a.submittedAt, claimed: await this.h.claimed(p), baseline: round.exact?.baseline, minChars: p.config.verification.minChars });
+        // Every other delivery stays claimed; only this assignment's own document may be replaced or taken again.
+        const claimed = await this.h.claimed(p, round.id);
+        for (const b of (await this.h.repo.detail(p.id))!.assignments) if (b.roundId === round.id && b.id !== a.id && b.artifact) claimed.add(b.artifact.fileId);
+        const c = await checkOwnerPick(port, action.fileId, { scope, researcherId: x.researcherId, dispatchedAt: a.submittedAt, claimed, baseline: round.exact?.baseline, minChars: p.config.verification.minChars });
         if (!c.ok) throw new AgentError('INVALID_ACTION', c.message);
         const f = c.file;
         a.artifact = { fileId: f.id, name: f.name, mimeType: f.mimeType ?? '', webViewLink: f.webViewLink ?? `https://drive.google.com/file/d/${f.id}/view`, modifiedTime: f.modifiedTime ?? '', method: 'drive_api', content: 'checked', contentChars: c.contentChars, verifiedAt: now, ...(f.parents && { parents: f.parents }) };
         x.attribution = 'owner_pick';
         x.deliveryFingerprint = c.contentFingerprint;
+        const again = x.documentProblem?.fileId === f.id;
+        delete x.documentProblem;
         delete x.hold;
         this.complete(a);
         await this.h.repo.putAssignment(a);
-        await this.h.event(p, 'success', `You picked "${f.name}" for ${x.researcherLabel ?? SESSION_LABEL[a.agent]}; it was checked in Google Drive.`, { session: a.agent, assignmentId: a.id, roundId: a.roundId });
+        await this.h.event(p, 'success', `You ${again ? `accepted the current version of "${f.name}"` : `picked "${f.name}"`} for ${x.researcherLabel ?? SESSION_LABEL[a.agent]}; it was checked in Google Drive.`, { session: a.agent, assignmentId: a.id, roundId: a.roundId });
         await this.recheckHeldAttributions(p, a.roundId);
         return;
       }
