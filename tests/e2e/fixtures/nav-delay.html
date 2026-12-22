@@ -1,0 +1,22 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fixture: Navigation start</title></head>
+<body>
+  <h1>Navigation start</h1>
+  <!-- #279: links whose destination loads late, is reached through a redirect, or changes in place (history API). -->
+  <nav>
+    <a href="/slow/contact.html?ms=2000">Slow contact</a>
+    <a href="/redirect/contact.html?ms=400">Redirected contact</a>
+    <a href="#" id="spa">In-page contact</a>
+  </nav>
+  <main id="view"><p>Start view</p></main>
+  <script>
+    document.getElementById('spa').addEventListener('click', (e) => {
+      e.preventDefault();
+      setTimeout(() => {
+        history.pushState({}, '', '/nav-delay.html?view=contact');
+        document.title = 'Fixture: In-page contact';
+        document.getElementById('view').innerHTML = '<h2>In-page contact</h2>';
+      }, 0);
+    });
+  </script>
+</body></html>
