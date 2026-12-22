@@ -517,6 +517,17 @@ function mockGoogle(req, res, url, body) {
     const fbook = spreadsheets[decodeURIComponent(fm[1])];
     if (!fbook) return send(404, { error: { message: 'Requested entity was not found.' } });
     for (const rq of body.requests ?? []) {
+      if (rq.updateCells) {
+        const { start, rows, fields } = rq.updateCells;
+        const sheet = fbook.sheets.find(s => s.sheetId === start.sheetId);
+        const value = rows?.[0]?.values?.[0]?.userEnteredValue?.stringValue;
+        if (!sheet || typeof value !== 'string' || fields !== 'userEnteredValue' || rows.length !== 1 || rows[0].values.length !== 1)
+          return send(400, { error: { message: 'unsupported project cell' } });
+        const row = sheet.values[start.rowIndex] ??= [];
+        while (row.length < start.columnIndex) row.push('');
+        row[start.columnIndex] = value;
+        continue;
+      }
       const rc = rq.repeatCell;
       if (rc) formatRequests.push(rc);
       const sheet = rc && fbook.sheets.find((s) => s.sheetId === rc.range.sheetId);

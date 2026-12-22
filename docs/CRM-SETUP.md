@@ -244,7 +244,19 @@ Use the [selected profile review](CRM.md#selected-profile-review-76-draft) only 
 ]}
 ```
 
-Enter the intended row numbers under **Selected LinkedIn rows**, inspect the targets and confirm your basis. Choose **Read and preview**. Inspect matches and missing fields. Choose individual fills or **Select all empty field fills**, review the automatic grey markers and click **Approve & write**. No other worksheet receives data. If the preview stops, check access and the affected row. Use manual review for unsupported layouts.
+Enter the intended row numbers under **Selected LinkedIn rows**, inspect the targets and confirm your basis. Choose **Read and preview**. Inspect matches and missing fields. Choose individual fills or **Select all empty field fills**, review the automatic grey markers and click **Approve & write**. By default only the source receives data. If the preview stops, check access and the affected row. Use manual review for unsupported layouts.
+
+### Optional project distribution
+
+Enter one or two exact project tab titles separated by a comma in **Project worksheets** before confirming the selected rows. Each tab must be in the same workbook, with an assessment table starting in column A or B. Row 1 must contain **Source row**, **URL**, **ICP fit** and **Reviewed** in positions 1, 4, 7 and 10 of that table. Reserve the next two columns for **Email Address** and **Phone**. The first approved match adds the headers if those columns are empty.
+
+The preview shows each source and destination row. A recorded **Strong candidate** qualifies. Other recorded assessments hold the contact back. If the assessment is empty or the profile is new, a matching ICP segment with exactly the tab's title qualifies. The same profile can qualify for both tabs. Review and approve the fills once. The extension checks the source before committing the project batch. If the response is lost, choose **Check the sheet** to verify the result without sending the batch again.
+
+### Chromium test setup
+
+Run `npm ci` and `npx playwright install chromium` in a development checkout. If the Playwright CDN is unavailable on macOS (Apple Silicon or Intel) or Linux x64, run `node scripts/install-crm-chromium.mjs` with curl and unzip installed. It uses the pinned Chrome for Testing and headless shell archives from Google, checks the versions and preserves existing installs. It does not install OS libraries. Use a runner that permits Chromium's process singleton socket.
+
+Run `npm run test:e2e -- tests/e2e/crm`. The panel tests load an unpacked extension with synthetic providers. The independent DOM tests use headless shell. Passing those alone does not certify the extension.
 
 ### Manual review
 

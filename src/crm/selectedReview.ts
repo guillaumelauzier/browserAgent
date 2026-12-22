@@ -18,6 +18,7 @@ export interface ProfileEvidence {
 }
 export type ProfileReader = (url: string) => Promise<ProfileEvidence | null>;
 export interface Selection {
+  projectTitles?: string[];
   rows: { id: string; row: number; url: string }[];
   sheetKey: string;
   confirmed: boolean;
@@ -55,6 +56,7 @@ export async function collectSelected(s: CrmState, t: CrmSheetsTransport, input:
     }
     return { id, row, url, keys, hash: rowFingerprint(hit.cells), subject };
   });
+  const candidates: import('./distribution').Candidate[] = [];
   const proposals: ContactProposal[] = [];
   const reports: { row: number; missing: string[]; projects: string[] }[] = [];
   // Bound open tabs and stop scheduling if any page is inconclusive.
@@ -83,6 +85,8 @@ export async function collectSelected(s: CrmState, t: CrmSheetsTransport, input:
       });
       const projects = fit.results.map(r => r.label + ' — ' + r.status.replace('_', ' ') +
         (r.status === 'match' ? ' (' + r.evidence.flatMap(e => e.rule ? [e.rule] : []).join(', ') + ')' : ''));
+      candidates.push({ contactId: target.id, source: target.row, url: target.url,
+        email: values.email, phone: values.phone, matches: fit.tags });
       reports.push({ row: target.row, missing, projects });
       proposals.push({
         contactId: target.id, keys: target.keys, values: { ...values,
@@ -92,5 +96,5 @@ export async function collectSelected(s: CrmState, t: CrmSheetsTransport, input:
       });
     }
   }
-  return { proposals, reports };
+  return { proposals, reports, candidates };
 }

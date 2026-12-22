@@ -111,7 +111,7 @@ export class CrmStore implements CrmJobRepo {
 }
 
 /** Whether a write of this job may still be in flight (must be reconciled before its record goes away). */
-export const hasOpenIntent = (job: SyncJob): boolean => job.intents.some((i) => i.status === 'pending' || i.status === 'uncertain');
+export const hasOpenIntent = (job: SyncJob): boolean => job.distribution?.state === 'pending' || job.intents.some((i) => i.status === 'pending' || i.status === 'uncertain');
 
 /** Drops the plans of `ids` before `cursor`, moving the cursor back by as many. */
 function dropBefore<T extends { contactId: string }>(list: readonly T[], cursor: number, ids: ReadonlySet<string>): { list: T[]; cursor: number } {
@@ -146,6 +146,9 @@ export function scrubJobs(jobs: readonly SyncJob[], ids: ReadonlySet<string>): S
         ...(i.formats && { formats: i.formats.filter((f) => !ids.has(f.contactId)) }),
       })),
     };
+    if (job.distribution) next.distribution = { ...job.distribution, projects: job.distribution.projects.map(p => ({
+      ...p, routes: p.routes.filter(r => !ids.has(r.contactId)),
+    })) };
     if (job.appends) {
       const appends = dropBefore(job.appends, job.appendCursor ?? 0, ids);
       next.appends = appends.list;

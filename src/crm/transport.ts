@@ -52,6 +52,8 @@ export interface CrmSheetsTransport {
 
 /** Spreadsheet-level operations for creating a CRM worksheet (#76). */
 export interface CrmWorkbook {
+  /** Only for verified numeric sheet targets, in a single atomic request. */
+  commitProjects?(requests: object[]): Promise<void>;
   listSheets(): Promise<{ sheetId: number; title: string }[]>;
   /**
    * One atomic spreadsheets:batchUpdate: `addSheet` with the given ID and
@@ -77,6 +79,7 @@ export function addSheetRequests(sheet: { sheetId: number; title: string; header
 
 export function sheetsClientWorkbook(client: SheetsClient, spreadsheetId: string): CrmWorkbook {
   return {
+    commitProjects: requests => client.batchUpdateSpreadsheet(spreadsheetId, requests),
     async listSheets() {
       return (await client.getSpreadsheet(spreadsheetId)).sheets.map((s) => ({ sheetId: s.sheetId, title: s.title }));
     },

@@ -260,8 +260,8 @@ test.describe('Selected CRM rows through the extension', () => {
   test('the owner can preview and approve a bounded synthetic review', async ({ panel, context, send, request }) => {
     const profiles = Array.from({ length: 17 }, (_, i) => ({
       url: 'https://www.linkedin.com/in/synthetic-review-' + i,
-      email: i % 4 ? 'example' + i + '@example.test' : '',
-      phone: i % 3 ? '' : '+1 202 555 0100',
+      email: [4, 7, 12].includes(i) ? '' : 'example' + i + '@example.test',
+      phone: [3, 7, 15].includes(i) ? '+1 202 555 0100' : '',
     }));
     const visited: string[] = [];
     await context.route('https://www.linkedin.com/**', route => {
@@ -277,9 +277,17 @@ test.describe('Selected CRM rows through the extension', () => {
         ${profile.phone ? '<h3>Phone</h3><p>' + profile.phone + '</p>' : ''}
         <h3>Connected since</h3><p>Jan 1, 2020</p></dialog>` });
     });
+    const projects = [0, 1].map(offset => {
+      const prefix = offset ? [''] : [];
+      return { sheetId: 6 + offset, title: 'Project ' + offset, values: [
+        [...prefix, 'Source row', 'First Name', 'Last Name', 'URL', 'Company', 'Position', 'ICP fit', 'Evidence', 'Follow-up', 'Reviewed'],
+        ...profiles.map((p, i) => [...prefix, String(i + 2), '', '', p.url, '', '',
+          [6, 12, offset].includes(i) ? 'Strong candidate' : 'Review', '', '', 'Yes']),
+      ] };
+    });
     const values = [['URL', 'Email Address', 'Phone'], ...profiles.map(p => [p.url, '', ''])];
     await request.post(`${FIXTURE}/mock-google/reset`, {
-      data: { [SHEET_ID]: { title: 'Synthetic CRM', sheets: [{ sheetId: 5, title: 'Contacts', values }] } },
+      data: { [SHEET_ID]: { title: 'Synthetic CRM', sheets: [{ sheetId: 5, title: 'Contacts', values }, ...projects] } },
     });
     expect((await send({ type: 'googleConnect' })).ok).toBe(true);
     expect((await send({ type: 'crmConfigure', sheet: { url: `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit`, sheetId: 5 },
@@ -287,11 +295,13 @@ test.describe('Selected CRM rows through the extension', () => {
     await panel.getByRole('tab', { name: 'CRM' }).click();
     await panel.getByRole('button', { name: 'Import from sheet' }).click();
     await panel.getByLabel('Worksheet rows', { exact: true }).fill('2-18');
+    await panel.getByLabel('Project worksheets (optional)', { exact: true }).fill('Project 0, Project 1');
     await panel.getByLabel('Processing basis for this review').selectOption('consent');
     const preview = panel.getByRole('button', { name: 'Read and preview' });
     await expect(preview).toBeDisabled();
     expect(visited).toEqual([]);
     await panel.getByLabel(/I authorize reading Contact info/).evaluate(el => (el as HTMLInputElement).click());
+    const started = Date.now();
     await preview.click();
     await expect(panel.getByTestId('crm-sync-status')).toHaveText('awaiting approval', { timeout: 35_000 });
     expect(visited.sort()).toEqual(profiles.map(p => p.url).sort());
@@ -308,5 +318,21 @@ test.describe('Selected CRM rows through the extension', () => {
       if (!p.phone) formats[`${i + 2},3`] = GREY;
     });
     expect(sheet.formats).toEqual(formats);
+    const result = (await (await request.get(`${FIXTURE}/mock-google/state`)).json())[SHEET_ID].sheets;
+    for (const [offset, project] of projects.entries()) {
+      const out = result[offset + 1];
+      expect(out.values[0]).toEqual([...project.values[0]!, 'Email Address', 'Phone']);
+      expect(out.values).toHaveLength(18);
+      const grey: Record<string, typeof GREY> = {};
+      profiles.forEach((p, i) => {
+        const prior = project.values[i + 1]!;
+        const routed = [6, 12, offset].includes(i);
+        expect(out.values[i + 1]).toEqual(routed && p.email ? [...prior, p.email] : prior);
+        if (routed && !p.email) grey[`${i + 2},${11 + offset}`] = GREY;
+        if (routed && !p.phone) grey[`${i + 2},${12 + offset}`] = GREY;
+      });
+      expect(out.formats).toEqual(grey);
+    }
+    console.log('Synthetic CRM panel run, 17 profiles, source and project readback (ms)', Date.now() - started);
   });
 });

@@ -88,3 +88,115 @@ describe('Selected-row CRM review', () => {
     })).rejects.toThrow();
   });
 });
+
+async function projects() {
+  const headers = ['URL', 'Email Address', 'Phone'];
+  const urls = Array.from({ length: 17 }, (_, i) => 'https://www.linkedin.com/in/example-' + i);
+  const source = new FakeSheet([headers, ...urls.map(u => [u, '', ''])]);
+  const titles = ['Studio', 'Gallery'];
+  const tabs = titles.map((_, offset) => {
+    const pad = offset ? [''] : [];
+    return new FakeSheet([
+      [...pad, 'Source row', '', '', 'URL', '', '', 'ICP fit', '', '', 'Reviewed'],
+      ...urls.map((u, i) => [...pad, String(i + 2), '', '', u + '/', '', '', [6, 12].includes(i) ? 'Strong candidate' : 'Review']).reverse(),
+    ], 8 + offset);
+  });
+  const sheets = [source, ...tabs];
+  const store = new CrmStore(memoryArea());
+  let n = 0;
+  let timeout = false;
+  const commitProjects = vi.fn(async (requests: object[]) => {
+    for (const req of requests) {
+      const { updateCells: u, repeatCell: rc } = req as {
+        updateCells?: { start: { sheetId: number; rowIndex: number; columnIndex: number }; rows: [{ values: [{ userEnteredValue: { stringValue: string } }] }] };
+        repeatCell?: { range: { sheetId: number } };
+      };
+      if (u) sheets[u.start.sheetId - 7]!.cell(u.start.rowIndex + 1, u.start.columnIndex + 1).value = u.rows[0].values[0].userEnteredValue.stringValue;
+      else await sheets[rc!.range.sheetId - 7]!.format([req]);
+    }
+    if (timeout) throw new Error('lost response');
+  });
+  const service = new CrmService({
+    store, transport: ref => sheets[ref.sheetId - 7]!, newId: () => 'j' + ++n,
+    workbook: () => ({
+      listSheets: async () => sheets.map((s, i) => ({ sheetId: s.sheetId, title: i ? titles[i - 1]! : 'Source' })),
+      commitProjects, addSheet: async () => { throw new Error('unexpected'); },
+    }),
+  });
+  await service.configure({
+    sheet: { spreadsheetId: 'SYNTHETIC-spreadsheet-EXAMPLE-id-0000', sheetId: 7, sheetTitle: 'Source' },
+    schema: { headerRow: 1, columns: { profileUrl: 'URL', email: 'Email Address', phone: 'Phone' } },
+    taxonomy: { segments: [{ id: 'studio', label: 'Studio', criteria: [{ dimension: 'role', attribute: 'role', match: { anyOf: ['designer'] } }] }] },
+  });
+  const { view } = await service.importQueue();
+  const input: Selection = { sheetKey: view.selectionKey!, confirmed: true, basis: 'consent', projectTitles: [...titles],
+    rows: view.queue.map(q => ({ id: q.id, url: q.profileUrl!, row: q.rowHint })) };
+  const preview = async () => (await service.previewSelected(input, async url => {
+    const i = urls.indexOf(url);
+    return { url, complete: true, professional: 'Designer', email: [4, 7, 12].includes(i) ? undefined : 'example' + i + '@example.test',
+      phone: [3, 7, 15].includes(i) ? '+1 202 555 0100' : undefined };
+  })).job;
+  const approve = async (job: Awaited<ReturnType<typeof preview>>) => {
+    await service.approve(job.id, job.plans.flatMap(p => p.changes.map(c => ({ contactId: p.contactId, key: c.key, approved: true }))), true);
+    return service.run(job.id);
+  };
+  return { preview, approve, tabs, service, commitProjects, input, titles, loseReply: () => { timeout = true; } };
+}
+
+describe('Selected project distribution', () => {
+  it('joins by URL across shifted, reversed assessments and reruns without a second write', async () => {
+    const { preview, approve, tabs, commitProjects } = await projects();
+    const job = await preview();
+    expect(job.distribution?.projects.map(p => p.routes.map(r => r.source))).toEqual([[8, 14], [8, 14]]);
+    expect(commitProjects).not.toHaveBeenCalled();
+    expect((await approve(job)).distribution?.state).toBe('verified');
+    for (const [offset, sheet] of tabs.entries()) {
+      expect(sheet.cell(1, 11 + offset).value).toBe('Email Address');
+      expect(sheet.cell(12, 11 + offset).value).toBe('example6@example.test');
+      expect(sheet.cell(12, 12 + offset).backgroundStyle).toEqual(COLORS.grey);
+      expect(sheet.cell(6, 11 + offset).backgroundStyle).toEqual(COLORS.grey);
+      expect(sheet.cell(6, 12 + offset).backgroundStyle).toEqual(COLORS.grey);
+      expect(sheet.cell(18, 11 + offset)).toEqual({ value: '' });
+    }
+    expect((await approve(await preview())).status).toBe('completed');
+    expect(commitProjects).toHaveBeenCalledTimes(1);
+  });
+  it('uses matching segment labels for new contacts and respects recorded holds', async () => {
+    const { tabs, preview, approve } = await projects();
+    tabs[0]!.cells.pop();
+    const job = await preview();
+    expect(job.distribution?.projects[0]?.routes.filter(r => r.append).map(r => r.source)).toEqual([2]);
+    expect((await approve(job)).status).toBe('completed');
+    expect(tabs[0]!.cell(18, 4).value).toBe('https://www.linkedin.com/in/example-0');
+    expect((await preview()).distribution?.projects[0]?.routes.some(r => r.append)).toBe(false);
+  });
+  it('reconciles an applied project write by reading only', async () => {
+    const { preview, approve, service, commitProjects, loseReply } = await projects();
+    loseReply();
+    const job = await approve(await preview());
+    expect(job.status).toBe('needs_reconciliation');
+    await expect(service.resume(job.id)).rejects.toThrow();
+    expect((await service.reconcile(job.id)).distribution?.state).toBe('verified');
+    expect(commitProjects).toHaveBeenCalledTimes(1);
+  });
+  it('blocks project writes after drift, declines unapproved fills and rejects duplicate URLs', async () => {
+    const { preview, approve, service, tabs, commitProjects } = await projects();
+    const job = await preview();
+    await expect(service.approve(job.id, [], true)).rejects.toThrow();
+    tabs[1]!.cell(12, 8).value = 'Review';
+    expect((await approve(job)).status).toBe('blocked');
+    expect(commitProjects).not.toHaveBeenCalled();
+    tabs[0]!.cell(3, 4).value = tabs[0]!.cell(2, 4).value;
+    await expect(preview()).rejects.toThrow();
+  });
+  it('rejects other targets, formula cells and ambiguous names', async () => {
+    const { preview, input, tabs } = await projects();
+    for (const projectTitles of [['Source'], ['Other'], ['Gallery', 'Gallery']]) {
+      input.projectTitles = projectTitles;
+      await expect(preview()).rejects.toThrow();
+    }
+    input.projectTitles = ['Studio'];
+    tabs[0]!.cell(12, 11).formula = true;
+    await expect(preview()).rejects.toThrow();
+  });
+});
