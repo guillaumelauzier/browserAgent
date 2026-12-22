@@ -69,11 +69,17 @@ export const sameColor = (a: Rgb | undefined, b: Rgb | undefined): boolean => to
 const isWhite = (c: Rgb | undefined) => !c || to255(c) === '255,255,255';
 
 /** Formatting changes for one contact after a conclusive review. Pure. */
-export function planFormatting(contactId: string, outcome: ReviewOutcome | undefined, row: number, cells: readonly SheetCell[], indexes: ColumnIndexes, owned: readonly OwnedFormat[]): FormatOp[] {
+export function planFormatting(contactId: string, outcome: ReviewOutcome | undefined, row: number, cells: readonly SheetCell[], indexes: ColumnIndexes, owned: readonly OwnedFormat[], missing?: readonly ('email' | 'phone')[]): FormatOp[] {
   if (!outcome || isInconclusive(outcome)) return [];
   const mine = owned.filter((o) => o.contactId === contactId);
   const want = new Map<CrmColumnKey, FormatColor>();
-  if (outcome === 'no_contact_info') {
+  if (missing) {
+    for (const key of missing) {
+      const col = indexes[key];
+      const cell = col ? cells[col - 1] : undefined;
+      if (col && isEmptyCell(cell) && isWhite(cell?.background)) want.set(key, 'grey');
+    }
+  } else if (outcome === 'no_contact_info') {
     for (const key of CONTACT_INFO_FIELDS) {
       const col = indexes[key];
       // A formula showing blank is not missing contact info.
@@ -89,6 +95,7 @@ export function planFormatting(contactId: string, outcome: ReviewOutcome | undef
     ops.push({ contactId, key, row, column, action: 'apply', color });
   }
   for (const o of mine) {
+    if (missing && (o.color !== 'grey' || (o.key !== 'email' && o.key !== 'phone') || missing.includes(o.key))) continue;
     if (want.get(o.key) === o.color) continue;
     const column = indexes[o.key];
     if (!column) continue;

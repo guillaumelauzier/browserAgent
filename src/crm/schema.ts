@@ -105,7 +105,7 @@ const HEADER_ALIASES: Partial<Record<CrmColumnKey, readonly string[]>> = {
   company: ['company', 'organization', 'organisation', 'employer', 'firm'],
   role: ['role', 'title', 'job title', 'position'],
   location: ['location', 'city', 'professional location'],
-  email: ['email', 'e-mail', 'business email', 'work email'],
+  email: ['email', 'email address', 'e-mail', 'business email', 'work email'],
   phone: ['phone', 'telephone', 'business phone', 'work phone'],
   website: ['website', 'web site', 'url', 'site'],
   industry: ['industry', 'sector'],
@@ -137,6 +137,8 @@ export function suggestMapping(current: CrmSchema['columns'], headerRow: readonl
   };
   for (const key of CRM_COLUMN_KEYS) take(key, normHeader(current[key]));
   for (const key of CRM_COLUMN_KEYS) {
+    if (key === 'profileUrl' && !out[key] && !HEADER_ALIASES.profileUrl!.some(h => norm.includes(h)) &&
+        ['first name', 'last name', 'email address', 'phone'].every(h => count(h) === 1)) take(key, 'url');
     if (out[key]) continue;
     for (const alias of HEADER_ALIASES[key] ?? []) if (take(key, normHeader(alias))) break;
   }

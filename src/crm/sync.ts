@@ -35,6 +35,7 @@ import { classifyFailure, padCells, type CellValueWrite, type CrmSheetsTransport
 import { isEmptyCell, type CrmColumnKey, type ReviewOutcome, type SheetCell } from './types';
 
 export interface ContactProposal {
+  selected?: { row: number; hash: string; missing: ('email' | 'phone')[]; basis: import('./capture').LawfulBasis };
   contactId: string;
   /** Every identity key of the contact (see identity.ts). */
   keys: string[];
@@ -63,6 +64,7 @@ export interface AppendPlan {
 }
 
 export interface JobPlan extends RowPlan {
+  selected?: ContactProposal['selected'];
   outcome?: ReviewOutcome;
   /** Formatting the review result calls for, computed at preview (display only; recomputed at write time). */
   formatPreview: FormatOp[];
@@ -309,6 +311,8 @@ export class CrmSyncEngine {
     const appends: AppendPlan[] = [];
     for (const p of proposals) {
       const hit = findRow(index, p.keys);
+      if (p.selected && (!hit || hit === 'duplicate' || hit.row !== p.selected.row || rowFingerprint(hit.cells) !== p.selected.hash))
+        throw new AgentError('INVALID_STATE', 'Selected rows changed during review. Import and select again.', false);
       if (hit === 'duplicate') {
         issues.push({ contactId: p.contactId, problem: 'duplicate' });
         continue;
@@ -321,9 +325,11 @@ export class CrmSyncEngine {
       }
       const cells = padCells(hit.cells, lastCol);
       const changes = diffRow(cells, indexes, p.values);
-      const formatPreview = planFormatting(p.contactId, p.outcome, hit.row, cells, indexes, owned);
+      if (p.selected && changes.some(c => c.kind === 'overwrite' || (c.kind === 'fill' && !isEmptyCell(cells[c.column - 1]))))
+        throw new AgentError('INVALID_STATE', 'A selected row has conflicting values. Review row ' + hit.row + ' before retrying.', false);
+      const formatPreview = planFormatting(p.contactId, p.outcome, hit.row, cells, indexes, owned, p.selected?.missing);
       if (!changes.some((c) => c.kind !== 'unchanged') && !formatPreview.length) continue;
-      plans.push({ contactId: p.contactId, row: hit.row, rowHash: rowFingerprint(cells), keys: rowIdentityKeys(cells, indexes), changes, formatPreview, ...(p.outcome && { outcome: p.outcome }) });
+      plans.push({ contactId: p.contactId, row: hit.row, rowHash: rowFingerprint(cells), keys: rowIdentityKeys(cells, indexes), changes, formatPreview, ...(p.selected && { selected: p.selected }), ...(p.outcome && { outcome: p.outcome }) });
     }
     plans.sort((a, b) => a.row - b.row);
     const now = this.d.now();
@@ -671,7 +677,12 @@ export class CrmSyncEngine {
     });
     if (formatPlans.length) {
       const { mine: owned, others } = await this.ownedHere();
-      const planned = formatPlans.flatMap((p) => planFormatting(p.contactId, p.outcome, p.row, readBack(p.row), job.indexes, owned));
+      const planned = formatPlans.flatMap(p => {
+        const cells = readBack(p.row);
+        const ops = planFormatting(p.contactId, p.outcome, p.row, cells, job.indexes, owned, p.selected?.missing);
+        // A skipped field fill must leave its existing missing-data marker intact.
+        return p.selected ? ops.filter(op => op.action !== 'clear' || !!cells[op.column - 1]?.value.trim()) : ops;
+      });
       const { ops: guarded, forget } = guardClears(planned, owned, readBack);
       // The colour before ours is saved with the intent (kept even if the write is settled by reconcile).
       const ops = guarded.map((op) => {
@@ -735,6 +746,11 @@ export class CrmSyncEngine {
     for (const r of rows) {
       const cells = cellsOf(r.row);
       const now = (col: number) => cells[col - 1]?.value ?? '';
+      const targetPlan = job.plans.find(p => p.contactId === r.contactId);
+      if (targetPlan?.selected && targetPlan.keys && !sameKeys(targetPlan.keys, rowIdentityKeys(cells, job.indexes))) {
+        this.result(job, r.contactId, 'conflict', 'The profile changed during the write. Check the row.');
+        continue;
+      }
       if (r.cells.every((c) => sameText(now(c.col), c.after))) {
         ok++;
         this.result(job, r.contactId, 'verified');

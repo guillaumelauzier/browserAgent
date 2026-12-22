@@ -44,11 +44,7 @@ const COLUMN_LABEL: Record<CrmColumnKey, string> = {
 /** How often the panel checks a running sync (it runs in the background so Pause stays reachable). */
 const POLL_MS = 500;
 
-/**
- * CRM enrichment (#70). LinkedIn is manual-only: "Open profile" is a plain
- * link you click; you read the page and type what you are authorized to keep.
- * The extension never opens, reads or clicks LinkedIn itself.
- */
+
 /**
  * Account isolation (#5 item 9): when the connected Google account is not
  * the one this CRM is set up for, or a configuration from before account
@@ -155,7 +151,7 @@ export function CrmPage() {
     <div className="page" data-testid="crm-page">
       <Card title="CRM enrichment">
         <p className="muted small">
-          LinkedIn is manual-only: open each profile yourself, then record what you saw and type the professional details you are authorized to keep. Nothing is read from LinkedIn and nothing is written to your sheet without your approval.
+          Open profiles manually or authorize one review of selected rows. Review proposed changes before writing to the sheet.
         </p>
         <GoogleStatusNotice />
         <AccountHoldNotice view={view} busy={busy} run={run} onView={setView} />
@@ -207,7 +203,8 @@ export function CrmPage() {
 
       {item && <ReviewPanel key={item.id} item={item} capture={view.captures.find((c) => c.contactId === item.id)} busy={busy} run={run} onView={setView} />}
 
-      <SyncPanel job={job} busy={busy} run={run} onJob={onJob} hasSheet={!!view.config.sheet} syncing={syncing} />
+      {!!view.queue.length && <SelectedReview key={view.selectionKey} view={view} busy={busy || syncing} run={run} onJob={onJob} />}
+      <SyncPanel key={job?.id} job={job} busy={busy} run={run} onJob={onJob} hasSheet={!!view.config.sheet} syncing={syncing} />
 
       <Card title="Your data">
         <p className="muted small">Kept only in this browser. Captures are deleted after {view.config.retention.days} day(s).</p>
@@ -486,10 +483,56 @@ export function needsOverwriteApproval(c: Pick<FieldChange, 'key' | 'kind' | 'fo
   return c.formula !== true && c.kind === 'overwrite' && !EXTENSION_OWNED_KEYS.includes(c.key);
 }
 
+function SelectedReview({ view, busy, run, onJob }: { view: CrmView; busy: boolean; run: Run; onJob: (j: SyncJob) => void }) {
+  const [range, setRange] = useState('');
+  const [basis, setBasis] = useState<LawfulBasis | ''>('');
+  const [confirmation, confirmSelection] = useState('');
+  const [result, setResult] = useState<import('../../shared/types/messages').UiResponseMap['crmSelectedPreview']>();
+  const rows = view.queue.flatMap(q => q.profileUrl ? [{ id: q.id, row: q.rowHint, url: q.profileUrl }] : []);
+  const chosen = new Set<number>();
+  const valid = range.split(',').every(part => {
+    if (!/^\d+(?:-\d+)?$/.test(part.trim())) return false;
+    const [a = 0, b = a] = part.trim().split('-').map(Number);
+    if (!Number.isSafeInteger(b) || a <= 0 || b < a || b - a >= 25) return false;
+    for (let i = a; i <= b; i++) chosen.add(i);
+    return chosen.size <= 25;
+  });
+  const selected = rows.filter(r => chosen.has(r.row));
+  const signature = JSON.stringify([selected, basis, view.config.sheet, view.config.taxonomy]);
+  const confirmed = confirmation === signature;
+  return <Card title="Selected LinkedIn rows">
+    <p className="small">Import the queue first. Review up to 25 rows. Each opens in a background tab. Matching uses visible professional sections and your saved ICP rules. No messages or invitations are sent.</p>
+    {!view.config.taxonomy.segments.length && <p className="muted small">No project rules yet. Add one ICP segment per project in settings to include fit assessments.</p>}
+    <Field label="Worksheet rows"><Input placeholder="2-8, 12" value={range} disabled={busy} onChange={e => { setRange(e.target.value); confirmSelection(''); setResult(undefined); }} /></Field>
+    {range && (!valid || selected.length !== chosen.size) && <p className="warning-text">Choose up to 25 imported rows with valid profile URLs.</p>}
+    {valid && <details><summary>{selected.length} selected profiles</summary>{selected.map(r => <div className="small" key={r.id}>{r.row} · {r.url}</div>)}</details>}
+    <Field label="Processing basis for this review">
+      <Select value={basis} disabled={busy} onChange={e => { setBasis(e.target.value as LawfulBasis); confirmSelection(''); }}>
+        <option value="">Choose…</option>
+        {LAWFUL_BASES.map(b => <option key={b} value={b}>{b.replace(/_/g, ' ')}</option>)}
+      </Select>
+    </Field>
+    <Toggle checked={confirmed} onChange={v => confirmSelection(v ? signature : '')} label="I authorize reading Contact info and professional sections for these rows once" />
+    <Button size="sm" disabled={busy || !valid || !confirmed || !basis || !selected.length || selected.length !== chosen.size}
+      onClick={() => void run(async () => {
+        if (!basis || !view.selectionKey) return;
+        confirmSelection('');
+        setResult(undefined);
+        if (!await chrome.permissions.request({ origins: ['https://www.linkedin.com/*'] })) throw new Error('Site access was declined.');
+        const preview = await request({ type: 'crmSelectedPreview', selection: { sheetKey: view.selectionKey, rows: selected, confirmed: true, basis } });
+        setResult(preview);
+        onJob(preview.job);
+      })}>Read and preview</Button>
+    {result && <details open><summary>{result.reports.length} reviewed in {(result.elapsedMs / 1000).toFixed(1)} s</summary>
+      {result.reports.map(r => <p className="small" key={r.row}>Row {r.row} · {r.missing.length ? 'Missing ' + r.missing.join(', ') : 'Both fields present'}{r.projects.map(p => <span key={p}><br />{p}</span>)}</p>)}
+    </details>}
+  </Card>;
+}
+
 export function SyncPanel({ job, busy, run, onJob, hasSheet, syncing = false }: { job: SyncJob | null; busy: boolean; run: Run; onJob: (j: SyncJob, started?: boolean) => void; hasSheet: boolean; syncing?: boolean }) {
   const [approved, setApproved] = useState<Record<string, boolean>>({});
   const [overwrite, setOverwrite] = useState<Record<string, boolean>>({});
-  const [formatting, setFormatting] = useState(false);
+  const [formatting, setFormatting] = useState(() => !!job?.plans.some(p => p.selected));
   const [addRow, setAddRow] = useState<Record<string, boolean>>({});
   const k = (contactId: string, key: string) => `${contactId}|${key}`;
   // Resume starts the sync in the background like Approve; Pause is sent while it runs.
@@ -552,7 +595,10 @@ export function SyncPanel({ job, busy, run, onJob, hasSheet, syncing = false }: 
                   ))}
                 </div>
               ))}
-              <Toggle checked={formatting} onChange={setFormatting} label="Apply review colours" description="Grey: no contact info confirmed. Red: profile confirmed unavailable. Never for login walls or errors." />
+              {job.plans.some(p => p.selected) && <Button size="sm" disabled={busy} onClick={() => {
+                setApproved(Object.fromEntries(job.plans.flatMap(p => p.changes.filter(c => c.kind === 'fill' && !c.formula).map(c => [k(p.contactId, c.key), true]))));
+              }}>Select all empty field fills</Button>}
+              <Toggle checked={formatting} onChange={setFormatting} label="Apply review colours" description="Grey for confirmed missing fields. Red for manually confirmed unavailable profiles." />
               <div className="row end">
                 <Button size="sm" variant="ghost" disabled={busy} onClick={() => act('crmCancel')}>Discard</Button>
                 <Button size="sm" variant="primary" disabled={busy} onClick={() => void run(async () => {

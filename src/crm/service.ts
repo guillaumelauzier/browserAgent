@@ -3,6 +3,7 @@
  * segmentation and Sheets sync over the local store. Used by the background
  * routes; the side panel only renders what this returns.
  */
+import { collectSelected, type ProfileReader, type Selection } from './selectedReview';
 import { accountBindingStatus, type AccountBindingStatus } from '../integrations/google-sheets/googleAccount';
 import { toCsv } from '../integrations/table/csv';
 import type { AuditEntry } from '../shared/types/messages';
@@ -10,7 +11,7 @@ import { AgentError } from '../shared/types/results';
 import { clampRetention, purgeExpired, validateCapture, type CaptureInput, type ContactCapture, type FieldError } from './capture';
 import { segmentContact, validateTaxonomy, type IcpSubject, type IcpTaxonomy } from './icp';
 import { identityKeys } from './identity';
-import type { FieldApproval } from './plan';
+import { sheetBindingKey, type FieldApproval } from './plan';
 import { assertCrmApiUrl } from './guard';
 import { contactRef } from './redact';
 import { currentOutcome, importReviewQueue, queueCounts, recordOutcome, reopenItem, skipItem, statusText, type QueueImportIssue, type ReviewItem } from './reviewQueue';
@@ -47,6 +48,8 @@ export interface CrmServiceDeps {
 }
 
 export interface CrmView {
+  /** Opaque binding for selections made from this view. */
+  selectionKey?: string;
   config: Omit<CrmConfig, 'sheet'> & { sheet?: { sheetTitle: string; spreadsheetTitle?: string } };
   queue: (ReviewItem & { statusText: string; hasCapture: boolean })[];
   counts: Record<ReviewStatus, number>;
@@ -268,6 +271,7 @@ export class CrmService {
     const { sheet, ...rest } = s.config;
     return {
       // The spreadsheet ID stays in the background: the panel only needs the titles.
+      ...(sheet && { selectionKey: sheetBindingKey(sheet.spreadsheetId, sheet.sheetId) }),
       config: { ...rest, ...(sheet && { sheet: { sheetTitle: sheet.sheetTitle, ...(sheet.spreadsheetTitle && { spreadsheetTitle: sheet.spreadsheetTitle }) } }) },
       queue: s.queue.map((i) => ({ ...i, statusText: statusText(i), hasCapture: has.has(i.id) })),
       counts: queueCounts(s.queue),
@@ -286,7 +290,7 @@ export class CrmService {
       const problems = validateTaxonomy(patch.taxonomy);
       if (problems.length) throw new AgentError('INVALID_ACTION', problems.map((p) => `${p.segmentId}: ${p.message}`).join(' '), false);
     }
-    if (patch.sheet) this.assertNoActiveRun('switch worksheets');
+    if (patch.sheet || patch.schema || patch.taxonomy) this.assertNoActiveRun('switch worksheets');
     let bindTo: string | undefined;
     if (patch.sheet) {
       const { status, current } = await this.binding((await this.d.store.load()).config, true);
@@ -444,6 +448,22 @@ export class CrmService {
 
   private engine(s: CrmState, t: CrmSheetsTransport): CrmSyncEngine {
     return new CrmSyncEngine({ repo: this.d.store, transport: t, now: this.now, newId: this.d.newId, batchRows: s.config.batchRows, audit: (e) => this.audit(e), ...(s.config.sheet && { sheet: { spreadsheetId: s.config.sheet.spreadsheetId, sheetId: s.config.sheet.sheetId } }) });
+  }
+
+  async previewSelected(selection: Selection, read?: ProfileReader) {
+    this.assertNoActiveRun('review selected rows');
+    const start = this.now();
+    const id = this.d.newId();
+    activeRuns.add(id);
+    try {
+      const { s, t } = await this.transport();
+      const { proposals, reports } = await collectSelected(s, t, selection, read, start);
+      await this.assertAccountAllowed();
+      const job = await this.engine(s, t).preview(s.config.schema, proposals);
+      return { job, reports, elapsedMs: this.now() - start };
+    } finally {
+      activeRuns.delete(id);
+    }
   }
 
   async preview(): Promise<SyncJob> {

@@ -1,10 +1,4 @@
-/**
- * LinkedIn profile URL validation and normalization (#71).
- *
- * The result is only ever shown to the owner as a link they click
- * themselves; the extension never navigates to it, reads it or clicks
- * anything on it (manual-only policy, docs/SECURITY.md).
- */
+/** Normalize manual links and selected CRM targets. Normalization alone never authorizes a read. */
 import { isLinkedInUrl } from '../jobs/rows';
 
 export type ProfileUrlResult = { ok: true; url: string; slug: string } | { ok: false; reason: string };
