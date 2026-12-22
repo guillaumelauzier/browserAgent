@@ -265,3 +265,116 @@ describe('#238 completion and verification never contradict each other on the de
     expect(r.task.report?.objective.detail).toMatch(/written by code/);
   });
 });
+
+/**
+ * Owner-reported P1 (#238 regression): "Verify that the current webpage contains the visible text "Count: 999"." was
+ * routed to a generic page read, which extracted the page's text and reported Objective: met although the text is
+ * absent. An explicit text predicate is evaluated before any generic read route; a successful read is not a satisfied
+ * predicate; a false one is assertion_failed with what was expected and what was observed.
+ */
+describe('#238 text predicates: evaluated before generic page reads, never met unless they hold', () => {
+  const OWNER = 'Verify that the current webpage contains the visible text "Count: 999".';
+  const counter = (text: string) => site([], text);
+
+  it('the exact owner-reported instruction: assertion_failed, with the expected condition and the actual observation', async () => {
+    const r = await runTask({ instruction: OWNER, site: counter('Synthetic counter\nCount: 3\nIncrement'), decide: never });
+    expect(r.calls).toHaveLength(0);
+    expect(r.task.status).toBe('completed');
+    expect(r.task.scope).toMatchObject({ mode: 'page_read', query: 'dom' });
+    expect(r.task.complexity?.routeKind).toBe('dom_query');
+    expect(r.task.domQuery).toMatchObject({ kind: 'text', outcome: 'failed', total: 0 });
+    expect(r.task.report?.objective.status).toBe('assertion_failed');
+    expect(r.task.summary).toMatch(/^Assertion failed: expected the page shows "Count: 999"\. "Count: 999" does not appear in the page's visible text; the page shows "Count: 3"\./);
+    expect(r.actions.map((a) => a.type)).toEqual(['inspectPage']);
+    expect(performed(r)).toHaveLength(0);
+  });
+
+  it('the same instruction passes when the text is there', async () => {
+    const r = await runTask({ instruction: OWNER, site: counter('Synthetic counter\nCount: 999\nIncrement'), decide: never });
+    expect(r.task.report?.objective.status).toBe('met');
+    expect(r.task.domQuery?.outcome).toBe('passed');
+    expect(r.task.summary).toMatch(/^Assertion passed: expected the page shows "Count: 999"\. "Count: 999" appears in the page's visible text\./);
+  });
+
+  const cases: [string, string, 'passed' | 'failed', 'met' | 'assertion_failed'][] = [
+    // contains / does not contain
+    ['Verify that the page contains "Order saved"', 'Synthetic items. Order saved.', 'passed', 'met'],
+    ['Verify that the page contains "Order failed"', 'Synthetic items. Order saved.', 'failed', 'assertion_failed'],
+    ['Verify that the current webpage does not contain the text "Order failed"', 'Synthetic items. Order saved.', 'passed', 'met'],
+    ["Verify that the page doesn't contain \"Order saved\"", 'Synthetic items. Order saved.', 'failed', 'assertion_failed'],
+    // exact match of the whole visible text
+    ['Verify that the page text is exactly "Count: 3"', 'Count: 3', 'passed', 'met'],
+    ['Verify that the page text is exactly "Count: 3"', 'Synthetic counter\nCount: 3', 'failed', 'assertion_failed'],
+    ['Verify that the visible text of the current webpage equals "Count: 999"', 'Count: 3', 'failed', 'assertion_failed'],
+    // explicitly requested visibility
+    ['Verify that "Order saved" is visible', 'Synthetic items. Order saved.', 'passed', 'met'],
+    ['Verify that "Order saved" is not visible', 'Synthetic items. Order saved.', 'failed', 'assertion_failed'],
+    ['Verify that "Secret banner" is hidden', 'Synthetic items. Order saved.', 'passed', 'met'],
+  ];
+  for (const [instruction, text, outcome, status] of cases) {
+    it(`${instruction} on "${text.replace(/\n/g, ' / ')}" → ${outcome}`, async () => {
+      const r = await runTask({ instruction, site: counter(text), decide: never });
+      expect(r.calls).toHaveLength(0);
+      expect(r.task.scope?.query).toBe('dom');
+      expect(r.task.domQuery?.outcome).toBe(outcome);
+      expect(r.task.report?.objective.status).toBe(status);
+      expect(r.task.summary).toMatch(/visible text/);
+    });
+  }
+
+  it('text split across DOM elements ("Count:" and "999" in two spans) is found whatever the spacing the read gives', async () => {
+    for (const text of ['Count:\n999', 'Count:999', 'Count:  \n  999']) {
+      const r = await runTask({ instruction: OWNER, site: counter(text), decide: never });
+      expect(r.task.domQuery?.outcome, JSON.stringify(text)).toBe('passed');
+      expect(r.task.report?.objective.status).toBe('met');
+    }
+    const neg = await runTask({ instruction: 'Verify that the page does not contain "Count: 999"', site: counter('Count:\n999'), decide: never });
+    expect(neg.task.domQuery?.outcome).toBe('failed');
+  });
+
+  it('only spacing next to punctuation is optional: "now here" is not found in "nowhere"', async () => {
+    const r = await runTask({ instruction: 'Verify that the page contains "now here"', site: counter('Synthetic nowhere'), decide: never });
+    expect(r.task.report?.objective.status).toBe('assertion_failed');
+  });
+
+  it('hidden text is not visible text: a hidden "Count: 999" does not satisfy "contains the visible text"', async () => {
+    // The read is of the visible text only: a hidden element's text is not in it (its button is hidden too).
+    const s = site([element({ ref: 'e30', role: 'status', tag: 'span', name: 'Count: 999', visible: false, inViewport: false })], 'Synthetic counter\nCount: 3');
+    const r = await runTask({ instruction: OWNER, site: s, decide: never });
+    expect(r.task.domQuery?.outcome).toBe('failed');
+    expect(r.task.report?.objective.status).toBe('assertion_failed');
+  });
+
+  it('a read cut short that does not settle the predicate is inconclusive (unverified), never met', async () => {
+    const long = `${'Lorem ipsum. '.repeat(5000)}Count: 999`;
+    const r = await runTask({ instruction: OWNER, site: counter(long), decide: never });
+    expect(r.task.domQuery?.outcome).toBe('inconclusive');
+    expect(r.task.report?.objective.status).toBe('unverified');
+    expect(r.task.summary).toMatch(/^"Count: 999" was not found in the first .* it is not certain that the page shows "Count: 999"/);
+  });
+
+  it('post-navigation documents: the predicate is evaluated on the document the tab shows now, not an earlier one', async () => {
+    const A: SitePage = { url: `${ORIGIN}/a`, title: 'Page A', text: 'Count: 999', headings: [], links: [], elements: [] };
+    const B: SitePage = { url: `${ORIGIN}/b`, title: 'Page B', text: 'Count: 3', headings: [], links: [], elements: [] };
+    const s = syntheticSite({ [A.url]: A, [B.url]: B }, A.url);
+    expect((await runTask({ instruction: OWNER, site: s, decide: never })).task.domQuery?.outcome).toBe('passed');
+    await s.nav.navigate(1, B.url);
+    const r = await runTask({ instruction: OWNER, site: s, decide: never });
+    expect(r.task.scope?.origin?.url).toBe(B.url);
+    expect(r.task.domQuery?.outcome).toBe('failed');
+    expect(r.task.report?.objective.status).toBe('assertion_failed');
+    expect(r.task.summary).toContain('the page shows "Count: 3"');
+  });
+
+  it('a question form is answered "No" (it is not an assertion), never as a passed check', async () => {
+    const r = await runTask({ instruction: 'Does this page contain "Count: 999"?', site: counter('Count: 3'), decide: never, fewerPlanningCalls: false });
+    expect(r.calls).toHaveLength(0);
+    expect(r.task.summary).toMatch(/^No: "Count: 999" does not appear/);
+  });
+
+  it('a check that code does not understand is never reported as met by a generic page read', async () => {
+    const r = await runTask({ instruction: 'Verify that the page looks professional', site: counter('Count: 3'), decide: (c) => (c.purpose === 'interpret' ? { name: 'submit_task', args: { goal: 'g', inputs: {}, constraints: [], success_criteria: [] } } : c.purpose === 'plan' ? { name: 'submit_plan', args: { steps: [{ id: 's1', kind: 'subgoal', description: 'Read the page' }] } } : c.purpose === 'decide' ? { name: 'give_up', args: { reason: 'x' } } : 'It looks professional.') });
+    expect(r.task.report?.objective.status ?? 'unverified').not.toBe('met');
+  });
+
+});

@@ -249,13 +249,20 @@ describe('Live Test 05: click exactly once → verify one Delete button → comp
     expect(t.log.some((l) => /already clicked once/.test(l.text))).toBe(true);
   });
 
-  it('an ambiguous control (two "Add Element" buttons) is left to the model, nothing is clicked by the engine', async () => {
-    const model = new Model(PLAN3.slice(0, 1), () => ['give_up', { reason: 'Two Add Element buttons.' }]);
+  it('an ambiguous control (two "Add Element" buttons): the owner is asked which one; nothing is clicked and the model does not pick', async () => {
+    const model = new Model(PLAN3.slice(0, 1), () => ['click', { ref: 'e2' }]);
     const s = setup(model, page({ twoAddButtons: true }));
-    const t = await s.run(PLANNED);
+    let t = await s.run(PLANNED);
     expect(s.page.clicks()).toHaveLength(0);
-    expect(model.actor).toBe(1);
-    expect(t.log.some((l) => /2 matching controls/.test(l.text))).toBe(true);
+    expect(model.actor).toBe(0);
+    expect(t.status).toBe('awaiting_user');
+    expect(t.pending).toMatchObject({ kind: 'question', question: expect.stringContaining('There are 2 visible "Add Element" buttons') });
+    // The owner picks the second one: exactly that control is clicked, once.
+    t = await s.orch.answer(t.id, 'The second one');
+    await s.orch.idle(t.id);
+    t = await s.orch.get(t.id);
+    expect(s.page.clicks()).toEqual([expect.objectContaining({ target: expect.objectContaining({ ref: 'e3' }) })]);
+    expect(model.actor).toBe(0);
   });
 
   it('a truncated snapshot (counts unreliable) is left to the model', async () => {

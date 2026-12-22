@@ -471,3 +471,19 @@ describe('#238 sensitive values never appear in evidence', () => {
     expect(JSON.stringify([all, v, diffDomQuery(all, all)])).not.toContain(SECRET);
   });
 });
+
+describe('#238 text predicates (owner-reported false positive)', () => {
+  it('parses contains, does not contain, exact match and visibility wordings', () => {
+    expect(parseDomQuery('Verify that the current webpage contains the visible text "Count: 999".')).toEqual({ kind: 'text', text: 'Count: 999', assert: true });
+    expect(parseDomQuery('Verify that the page does not contain "Error"')).toEqual({ kind: 'text', text: 'Error', assert: true, absent: true });
+    expect(parseDomQuery("Confirm the webpage doesn't show the message \"Error\"")).toEqual({ kind: 'text', text: 'Error', assert: true, absent: true });
+    expect(parseDomQuery('Verify that the page text is exactly "Count: 3"')).toEqual({ kind: 'text', text: 'Count: 3', assert: true, match: 'exact' });
+    expect(parseDomQuery('Verify that the visible text of the current page equals "Done"')).toEqual({ kind: 'text', text: 'Done', assert: true, match: 'exact' });
+    expect(parseDomQuery('Verify that "Loading" is not visible')).toEqual({ kind: 'text', text: 'Loading', assert: true, absent: true });
+    expect(parseDomQuery('Verify that "Loading" is hidden')).toEqual({ kind: 'text', text: 'Loading', assert: true, absent: true });
+  });
+
+  it('a prohibition is still not a query', () => {
+    expect(parseDomQuery('Verify that the page contains "X" and do not click anything')).toBeUndefined();
+  });
+});
