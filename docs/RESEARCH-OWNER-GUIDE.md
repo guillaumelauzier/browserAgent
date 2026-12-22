@@ -281,6 +281,8 @@ Also understood: a JSON block `{"assignments": [{"researcher": "Perplexity 01", 
 - Provider confirmations, sign-in, CAPTCHA, usage limits: as in section 9. "Next" is never sent while anything above is open.
 - "This prompt may already have been sent": the extension stopped (or a Send could not be confirmed) while that prompt was being sent, and the conversation does not show it. It is never typed again on its own. Look at the researcher's conversation, then choose "The prompt is there (do not send)" or "It is not there (type it once)".
 - A researcher you paused (disabled in the pool): its prompt is not typed and the wave waits for it; nothing is skipped. Enable it again to continue.
+- "The conversation of … is in use elsewhere": another project still holds that conversation, so nothing is sent to it. The loop tries again by itself. If it stays, stop the other project's loop.
+- "The … conversation is already used by the unfinished project …": two loops may not share a conversation, including the researchers of a linked pool. Use a separate conversation, or stop that project first. After you archive a pool project and stop its loop, its conversations can be used by another project.
 
 **Dispatch mode** (loop settings, exact mode only; synthetic/fixture-certified, not yet live-tested):
 - **Strict sequential** (default): prompts go out one after another in order; anything that cannot be sent yet holds the prompts after it.
