@@ -36,7 +36,10 @@ const PATTERNS: Record<LoopPlatform, { re: RegExp; key: (m: RegExpMatchArray) =>
     { re: new RegExp(`^/g/(${ID})/c/(${ID})/?$`), key: (m) => `g:${m[1]}/c:${m[2]}` },
     { re: new RegExp(`^/c/(${ID})/?$`), key: (m) => `c:${m[1]}` },
   ],
-  perplexity: [{ re: new RegExp(`^/search/(${ID})/?$`), key: (m) => `search:${m[1]}` }],
+  perplexity: [
+    { re: new RegExp(`^/search/(${ID})/?$`), key: (m) => `search:${m[1]}` },
+    { re: new RegExp(`^/session/(${ID})/?$`), key: (m) => `session:${m[1]}` },
+  ],
   gemini: [
     { re: new RegExp(`^(?:/u/(\\d{1,2}))?/app/(${ID})/?$`), key: (m) => `u${m[1] ?? '0'}:app:${m[2]}` },
     { re: new RegExp(`^(?:/u/(\\d{1,2}))?/gem/(${ID})/(${ID})/?$`), key: (m) => `u${m[1] ?? '0'}:gem:${m[2]}/${m[3]}` },

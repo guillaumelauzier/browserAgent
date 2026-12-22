@@ -60,7 +60,7 @@ import { parseDriveFileId, sameConversation } from './identity';
 import { NEXT_MESSAGE } from './protocol';
 import { challengeHeld } from './sessionAttention';
 import { dispatchOrder, extractExactPrompts, type ExactRosterEntry } from './exactExtract';
-import { attributeDeliveries, checkOwnerPick, type ExactDeliveryScope, type ExactOutstanding } from './exactDelivery';
+import { attributeDeliveries, checkOwnerPick, deliveryIdFromPrompt, type ExactDeliveryScope, type ExactOutstanding } from './exactDelivery';
 import { baselineFolder, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { INTEGRATED_STATUSES, REGISTER_MAX_ROWS, type SheetsReadPort } from '../orchestration/registerGate';
 import type { RegistryProject } from '../orchestration/registry';
@@ -807,10 +807,11 @@ export class ExactLoop {
       // Every submitted, unverified assignment of the wave counts for the overlap test, finished or not.
       const outstanding: ExactOutstanding[] = detail.assignments
         .filter((a) => a.roundId === roundId && a.exact?.researcherId && a.submittedAt && !a.artifact && !a.exact.skipped)
-        .map((a) => ({ assignmentId: a.id, researcherId: a.exact!.researcherId!, dispatchedAt: a.submittedAt!, ...(a.researchDoneAt !== undefined && due.includes(a) && { doneAt: a.researchDoneAt }) }));
+        .map((a) => ({ assignmentId: a.id, researcherId: a.exact!.researcherId!, dispatchedAt: a.submittedAt!, deliveryId: deliveryIdFromPrompt(a.prompt), ...(a.researchDoneAt !== undefined && due.includes(a) && { doneAt: a.researchDoneAt }) }));
       const results = await attributeDeliveries(port, {
         scope,
         outstanding,
+        deliveryIds: detail.assignments.filter((a) => a.roundId === roundId && !a.exact?.skipped).map((a) => deliveryIdFromPrompt(a.prompt)),
         ...(round?.exact?.baseline && { baseline: round.exact.baseline }),
         claimed: await this.h.claimed(p),
         now,
@@ -830,7 +831,7 @@ export class ExactLoop {
           a.exact!.deliveryFingerprint = res.contentFingerprint;
           this.complete(a);
           await this.h.repo.putAssignment(a);
-          await this.h.event(p, 'success', `${who}: document "${f.name}" found and verified in Google Drive (${res.via === 'researcher_folder' ? 'its submission folder' : 'the research folder, by time window'}).`, { session: a.agent, assignmentId: a.id, roundId: a.roundId });
+          await this.h.event(p, 'success', `${who}: document "${f.name}" found and verified in Google Drive (${res.via === 'researcher_folder' ? 'its submission folder' : res.via === 'delivery_marker' ? 'its exact delivery ID' : 'the research folder, by time window'}).`, { session: a.agent, assignmentId: a.id, roundId: a.roundId });
           continue;
         }
         if (res.status === 'inaccessible') {
@@ -908,13 +909,31 @@ export class ExactLoop {
     });
     const port = this.h.drive(p);
     if (!scope || !port) return problems.length ? problems : ['Read-only Google Drive access is required to check the wave.'];
+    const marked = current.filter((a) => deliveryIdFromPrompt(a.prompt) !== undefined);
+    if (marked.length) {
+      // Detect duplicates that appeared after the first receipt, and refuse a
+      // file that was replaced, even when it still has the correct marker.
+      const markedResults = await attributeDeliveries(port, {
+        scope,
+        outstanding: marked.filter((a) => a.submittedAt && a.exact?.researcherId && a.researchDoneAt !== undefined)
+          .map((a) => ({ assignmentId: a.id, researcherId: a.exact!.researcherId!, dispatchedAt: a.submittedAt!, doneAt: a.researchDoneAt!, deliveryId: deliveryIdFromPrompt(a.prompt) })),
+        deliveryIds: current.map((a) => deliveryIdFromPrompt(a.prompt)),
+        baseline: round.exact?.baseline, claimed, now: this.h.now(), content: { minChars: p.config.verification.minChars },
+      });
+      for (const a of marked) {
+        const found = markedResults.get(a.id);
+        if (!found || found.status !== 'verified' || found.file.id !== a.artifact?.fileId) {
+          problems.push(found && found.status !== 'verified' ? found.message : 'The marked delivery has no matching current receipt.');
+        }
+      }
+    }
     for (const a of current) {
       const file = a.artifact;
       if (!file || file.method !== 'drive_api' || !a.submittedAt || !a.exact?.researcherId) {
         problems.push(`Assignment ${a.id} has no independently verified Drive document.`);
         continue;
       }
-      const c = await checkOwnerPick(port, file.fileId, { scope, researcherId: a.exact.researcherId, dispatchedAt: a.submittedAt, claimed, baseline: round.exact?.baseline, minChars: p.config.verification.minChars });
+      const c = await checkOwnerPick(port, file.fileId, { scope, researcherId: a.exact.researcherId, dispatchedAt: a.submittedAt, claimed, baseline: round.exact?.baseline, minChars: p.config.verification.minChars, deliveryId: deliveryIdFromPrompt(a.prompt) });
       claimed.add(file.fileId);
       registered.add(file.fileId);
       // A read that failed says nothing about the document: what was recorded about it stays.
@@ -1036,7 +1055,7 @@ export class ExactLoop {
         // Every other delivery stays claimed; only this assignment's own document may be replaced or taken again.
         const claimed = await this.h.claimed(p, round.id);
         for (const b of (await this.h.repo.detail(p.id))!.assignments) if (b.roundId === round.id && b.id !== a.id && b.artifact) claimed.add(b.artifact.fileId);
-        const c = await checkOwnerPick(port, action.fileId, { scope, researcherId: x.researcherId, dispatchedAt: a.submittedAt, claimed, baseline: round.exact?.baseline, minChars: p.config.verification.minChars });
+        const c = await checkOwnerPick(port, action.fileId, { scope, researcherId: x.researcherId, dispatchedAt: a.submittedAt, claimed, baseline: round.exact?.baseline, minChars: p.config.verification.minChars, deliveryId: deliveryIdFromPrompt(a.prompt) });
         if (!c.ok) throw new AgentError('INVALID_ACTION', c.message);
         const f = c.file;
         a.artifact = { fileId: f.id, name: f.name, mimeType: f.mimeType ?? '', webViewLink: f.webViewLink ?? `https://drive.google.com/file/d/${f.id}/view`, modifiedTime: f.modifiedTime ?? '', method: 'drive_api', content: 'checked', contentChars: c.contentChars, verifiedAt: now, ...(f.parents && { parents: f.parents }) };

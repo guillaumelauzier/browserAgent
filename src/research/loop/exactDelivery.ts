@@ -5,7 +5,10 @@
  * In exact mode the researcher gets the coordinator's prompt and nothing else:
  * no expected file name, no folder, no receipt request. A delivery is
  * therefore found by READ-ONLY Drive search alone, never by what a researcher
- * says, and attributed to an assignment as follows:
+ * says. A coordinator may include a unique BIA-DELIVERY-ID line in its exact
+ * prompt. For these prompts the matching fresh file name AND document marker
+ * independently identify the assignment, even with overlapping windows.
+ * Otherwise the legacy attribution rules below apply:
  *
  *  1. Per-researcher submission folder (when the project's verification
  *     scope names one for the researcher): the files in that folder (and its
@@ -51,10 +54,25 @@ export interface ExactOutstanding {
   dispatchedAt: number;
   /** When the research reply was finished; undefined while it still runs. */
   doneAt?: number;
+  /** From the frozen coordinator prompt, not the researcher's reply. Null = malformed. */
+  deliveryId?: string | null;
+}
+
+/** One standalone marker line; identical in the prompt and submitted document. */
+export function deliveryIdFromPrompt(prompt: string): string | null | undefined {
+  const lines = prompt.split(/\r?\n/).filter((line) => /^\s*BIA-DELIVERY-ID\s*:/i.test(line));
+  if (!lines.length) return undefined;
+  if (lines.length !== 1) return null;
+  return /^BIA-DELIVERY-ID: ([A-Za-z0-9][A-Za-z0-9_-]{7,95})$/.exec(lines[0]!.trim())?.[1] ?? null;
+}
+
+/** Deliberately exact. A near-match must never select a different assignment. */
+function deliveryNameMatches(name: string, id: string): boolean {
+  return name === id || name === id + '.md' || name === id + '.txt';
 }
 
 export type ExactAttribution =
-  | { status: 'verified'; file: DriveFileMeta; via: 'researcher_folder' | 'root_time_window'; folderId: string; contentChars?: number; contentFingerprint?: string; notes: string[] }
+  | { status: 'verified'; file: DriveFileMeta; via: 'researcher_folder' | 'root_time_window' | 'delivery_marker'; folderId: string; contentChars?: number; contentFingerprint?: string; notes: string[] }
   | { status: 'missing'; message: string }
   | { status: 'ambiguous'; message: string; candidates: { id: string; name: string; link?: string }[] }
   | { status: 'inaccessible'; message: string; auth: boolean };
@@ -117,6 +135,8 @@ export async function attributeDeliveries(
     now: number;
     /** Read current text and require at least `minChars` characters. */
     content?: { minChars: number };
+    /** All wave markers, including completed and not-yet-dispatched prompts. */
+    deliveryIds?: readonly (string | null | undefined)[];
   },
 ): Promise<Map<string, ExactAttribution>> {
   const out = new Map<string, ExactAttribution>();
@@ -136,13 +156,57 @@ export async function attributeDeliveries(
   };
   const candidatesOf = (files: DriveFileMeta[]) => files.slice(0, 10).map((f) => ({ id: f.id, name: f.name, ...(f.webViewLink && { link: f.webViewLink }) }));
 
+  // Marked deliveries do not rely on timing exclusivity. Search the bounded
+  // project root once, and never read the text of a file outside the assigned
+  // folder. The complete pre-dispatch baseline remains mandatory.
+  const ids = input.deliveryIds ?? input.outstanding.map((o) => o.deliveryId);
+  const marked = done.filter((o) => o.deliveryId !== undefined);
+  if (marked.length) {
+    let candidates: DriveFileMeta[] = [];
+    let listingFailure: ExactAttribution | undefined;
+    if (!input.baseline || !input.baseline.folderIds.includes(input.scope.rootFolderId)) listingFailure = { status: 'inaccessible', message: 'Marked deliveries require a complete pre-dispatch baseline.', auth: false };
+    else {
+      try {
+        candidates = await listTree(port, input.scope.rootFolderId, Math.min(...marked.map((o) => o.dispatchedAt)) - skew);
+      } catch (e) {
+        listingFailure = accessError(e);
+      }
+    }
+    for (const o of marked) {
+      if (!o.deliveryId || ids.filter((id) => id === o.deliveryId).length !== 1) {
+        out.set(o.assignmentId, { status: 'missing', message: 'The coordinator delivery ID is malformed or duplicated; no document can be attributed automatically.' });
+        continue;
+      }
+      if (listingFailure) {
+        out.set(o.assignmentId, listingFailure);
+        continue;
+      }
+      const id = o.deliveryId;
+      const matches = candidates.filter((f) => deliveryNameMatches(f.name, id));
+      if (matches.length > 1) {
+        // Do not allow an owner pick to make a duplicate invisible at the final gate.
+        out.set(o.assignmentId, { status: 'missing', message: 'Multiple documents have this delivery ID. Resolve the duplicate in Drive before checking again.' });
+        continue;
+      }
+      const f = matches[0];
+      if (!f) {
+        out.set(o.assignmentId, { status: 'missing', message: 'No matching document in the project folder. A provider may have saved elsewhere or failed to upload; place the marked document in the authorized folder and check again.' });
+        continue;
+      }
+      const c = await checkOwnerPick(port, f.id, { scope: input.scope, researcherId: o.researcherId, dispatchedAt: o.dispatchedAt, claimed: input.claimed, baseline: input.baseline, minChars: input.content?.minChars ?? RECEIPT_LIMITS.minChars, deliveryId: id });
+      out.set(o.assignmentId, c.ok
+        ? { status: 'verified', file: c.file, via: 'delivery_marker', folderId: c.folderId, contentChars: c.contentChars, contentFingerprint: c.contentFingerprint, notes: [] }
+        : c.failure ?? { status: 'missing', message: c.message });
+    }
+  }
+  const unreserved = (f: DriveFileMeta) => !ids.some((id) => typeof id === 'string' && deliveryNameMatches(f.name, id));
   // 1. Per-researcher submission folders.
-  for (const o of done) {
+  for (const o of done.filter((o) => o.deliveryId === undefined)) {
     const folderId = folders[o.researcherId];
     if (!folderId) continue;
     let files: DriveFileMeta[];
     try {
-      files = (await listTree(port, folderId, o.dispatchedAt - skew)).filter(usable);
+      files = (await listTree(port, folderId, o.dispatchedAt - skew)).filter(usable).filter(unreserved);
     } catch (e) {
       out.set(o.assignmentId, accessError(e));
       continue;
@@ -154,12 +218,12 @@ export async function attributeDeliveries(
 
   // 2. The project root, by time window, for researchers without their own folder.
   const rooted = input.outstanding.filter((o) => !folders[o.researcherId]);
-  const rootedDone = rooted.filter((o) => o.doneAt !== undefined);
+  const rootedDone = rooted.filter((o) => o.doneAt !== undefined && o.deliveryId === undefined);
   if (!rootedDone.length) return out;
   const since = Math.min(...rooted.map((o) => o.dispatchedAt)) - skew;
   let files: DriveFileMeta[];
   try {
-    files = (await listTree(port, input.scope.rootFolderId, since)).filter(usable);
+    files = (await listTree(port, input.scope.rootFolderId, since)).filter(usable).filter(unreserved);
   } catch (e) {
     for (const o of rootedDone) out.set(o.assignmentId, accessError(e));
     return out;
@@ -209,8 +273,9 @@ export async function attributeDeliveries(
 export async function checkOwnerPick(
   port: DriveReadPort,
   fileId: string,
-  input: { scope: ExactDeliveryScope; researcherId: string; dispatchedAt: number; claimed?: ReadonlySet<string>; baseline?: FolderBaseline; minChars?: number },
+  input: { scope: ExactDeliveryScope; researcherId: string; dispatchedAt: number; claimed?: ReadonlySet<string>; baseline?: FolderBaseline; minChars?: number; deliveryId?: string | null },
 ): Promise<{ ok: true; file: DriveFileMeta; folderId: string; contentChars?: number; contentFingerprint?: string } | { ok: false; message: string; failure?: Extract<ExactAttribution, { status: 'inaccessible' }> }> {
+  if (input.deliveryId === null || (input.deliveryId !== undefined && (!input.baseline || !input.baseline.folderIds.includes(input.scope.rootFolderId) || input.baseline.takenAt > input.dispatchedAt))) return { ok: false, message: 'A valid delivery ID and complete baseline are required.' };
   if (input.claimed?.has(fileId)) return { ok: false, message: 'That document already counts for another assignment.' };
   if (input.baseline?.truncated || (input.baseline && Object.hasOwn(input.baseline.files, fileId))) return { ok: false, message: 'That document cannot be verified as new against the pre-dispatch Drive listing.' };
   try {
@@ -222,18 +287,20 @@ export async function checkOwnerPick(
     const otherFolders = new Set(Object.values(input.scope.submissionFolders ?? {}));
     if (!ancestry.ok || (!own && ancestry.chain.some((id) => otherFolders.has(id)))) return { ok: false, message: 'That document is not inside the authorized submission folder.' };
     if (input.scope.policy?.allowSubfolders === false && ancestry.chain.length > 1) return { ok: false, message: 'The project requires the document directly in its submission folder.' };
-    const created = createdAt(file);
+    const created = input.deliveryId === undefined ? createdAt(file) : Date.parse(file.createdTime ?? '');
     if (!Number.isFinite(created) || created < input.dispatchedAt - EXACT_DELIVERY_LIMITS.clockSkewMs) return { ok: false, message: 'That document was created before the prompt was submitted or has no creation time.' };
-    if (input.minChars === undefined) return { ok: true, file, folderId };
+    if (input.deliveryId !== undefined && !deliveryNameMatches(file.name, input.deliveryId)) return { ok: false, message: 'The document name does not match the coordinator delivery ID.' };
+    if (input.minChars === undefined && input.deliveryId === undefined) return { ok: true, file, folderId };
 
     const content = await port.readText(file);
     const contentChars = content.trim().length;
-    const minChars = Math.max(input.minChars, input.scope.policy?.minChars ?? 0);
+    if (input.deliveryId !== undefined && deliveryIdFromPrompt(content) !== input.deliveryId) return { ok: false, message: 'The document is missing the exact coordinator delivery ID, or has conflicting markers.' };
+    const minChars = Math.max(input.minChars ?? RECEIPT_LIMITS.minChars, input.scope.policy?.minChars ?? 0);
     if (contentChars < minChars) return { ok: false, message: `"${file.name}" has ${contentChars} characters, fewer than ${minChars}: still being written, or empty.` };
     const sections = input.scope.policy?.expectedSections ?? [];
     if (findSections(content, sections).length !== sections.length) return { ok: false, message: `"${file.name}" is missing one or more required document sections.` };
     const after = await port.fileMeta(fileId);
-    if (after.id !== file.id || after.trashed || after.mimeType !== file.mimeType || revisionKey(after) !== revisionKey(file) || after.parents?.join('/') !== file.parents?.join('/')) {
+    if (after.id !== file.id || after.trashed || after.mimeType !== file.mimeType || after.name !== file.name || revisionKey(after) !== revisionKey(file) || after.parents?.join('/') !== file.parents?.join('/')) {
       return { ok: false, message: `"${file.name}" changed while Drive content was being checked.` };
     }
     return { ok: true, file: after, folderId, contentChars, contentFingerprint: await fingerprint(content) };

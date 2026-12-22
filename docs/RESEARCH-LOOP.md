@@ -940,3 +940,30 @@ Automated tests never send prompts to real accounts.
   further. Paging is tested against a fake Drive endpoint only.
 * A loop runs only while Chrome is open. The minute alarm resumes it after
   the worker sleeps, but not after Chrome is closed.
+
+
+### Exact-mode delivery IDs (#37)
+
+For overlapping researchers sharing a project folder, the coordinator may put **one
+unique marker line** in each prompt, for example `BIA-DELIVERY-ID: fixture-wave01-report01`.
+In that prompt it must ask the researcher to name its document exactly
+`fixture-wave01-report01` (or that name with `.md` / `.txt`) and include the same
+standalone marker line in its document. Use a fresh ID for every assignment and
+wave. The extension still types only the coordinator's unmodified prompt and “Next”.
+
+The verifier searches the authorized project folder and verifies the file name,
+content marker, complete pre-dispatch baseline, creation time, actual parent
+ancestry, required sections, content length, and stable revision. Multiple
+matching files or repeated IDs hold the assignment. The final wave gate searches
+again, so a late duplicate or replacement cannot unlock “Next”. Existing prompts
+without markers keep the original attribution rules. A file outside the assigned
+folder or a provider success claim alone is not a receipt.
+
+If the provider saves outside the destination or cannot write, the assignment
+remains held until the owner or a separately authorized publisher corrects the
+placement; polling can then verify the corrected file without resending research.
+This change does not grant write access, copy or move files, or convert inline
+responses to documents. Automatic recovery writes require a separately approved
+publisher with account/folder binding, durable write intent, deduplication, and
+independent read-back. This is intentional: #37 and the exact loop's verification
+contract are read-only.
