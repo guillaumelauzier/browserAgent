@@ -140,7 +140,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `tests/privacyCanaries.ts` | COMPLETE | 1 | 31 | 0 | - | Synthetic canary strings for privacy tests. | no open issue |
 | `tests/security` | COMPLETE | 1 | 214 | 0 | - | Adversarial fixture builders used by security tests. | no open issue |
 | `tests/setup.ts` | COMPLETE | 1 | 26 | 0 | - | Vitest setup (fake IndexedDB, chrome stubs). | no open issue |
-| `tests/unit` | COMPLETE | 105 | 16730 | 105 | 1746 | Vitest unit suites. | no open issue |
+| `tests/unit` | COMPLETE | 106 | 16765 | 106 | 1746 | Vitest unit suites; includes Chromium preflight regression coverage (#317). Test-case count awaits refreshed Vitest JSON. | no open issue |
 | `tests/workflowFixtures.ts` | COMPLETE | 1 | 31 | 0 | - | Synthetic workflow fixtures. | no open issue |
 <!-- component-inventory:end -->
 
