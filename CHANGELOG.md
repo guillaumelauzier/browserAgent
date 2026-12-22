@@ -14,6 +14,12 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 - Governance evidence (#2): a commit-pinned component inventory with a CI check (`npm run check:inventory`), a backlog reconciliation report, structural Mermaid edge and block checks in `check:docs`, and a history secret-hygiene scan (`npm run scan:history`) with a sanitized summary in docs/SECURITY.md.
 - Research certification (#42): end-to-end test of researcher-pool waves in the real extension (1 + 4 + 4 for two waves, and a register the coordinator only claims to have updated), against mock chat pages, Drive and Sheets.
 
+- `npm run test:live:recovery` (#134): an opt-in run of the local recovery checklist against real Ollama and llama.cpp servers, on synthetic pages; never in CI.
+
+### Fixed
+- "Collect the email address shown on this page" (or a postal, shipping or IP address) reported the page's own URL, with no model call. Only wording about the page's address does so now; any other address is answered from the page's content (#134).
+- `llama-server --no-jinja` reports tool support but refuses tool calls with HTTP 500: the request is no longer resent, and the task pauses with the advice to restart the server with `--jinja` (#134).
+
 ### Changed
 - Local OCR (#136): queries match whole words of one label (no substring matches such as "Pay" in "Payment"); labels are grouped by geometry; low-density screenshots are read twice in the offscreen document, as captured and enlarged to about 1.5×, keeping the more confident read of each place; the visual resolver refuses OCR text when several DOM elements carry that exact name or when the element under it says something else. Shipped thresholds (0.8, tie margin 0.1) confirmed by the corpus.
 - Master register gate (#38): another project's receipt is refused without re-reading its file, and a register row whose `project_id` differs only by letter case holds "Next" instead of being ignored.

@@ -8,8 +8,8 @@ Status: consumer conversation adapters (#32–#34) are implemented and verified 
 | Perplexity | Persistent researcher sessions, prompt submission, completion, deep-research status, Drive receipts | Synthetic fixtures only; not live-verified |
 | Gemini | Persistent researcher sessions, account binding, research plan hold, progress, completion, Drive receipts | Synthetic fixtures only; not live-verified |
 | Google Drive/Docs/Sheets | Authorized read-only artifact and register verification | Real OAuth/content verification outstanding |
-| Ollama (agent model, local) | OpenAI-compatible chat with tool calling; capability probe (`/api/tags`, `/api/show`) | Synthetic fixtures only (M8, [RECOVERY.md](RECOVERY.md)); live server not verified |
-| llama.cpp server (agent model, local) | OpenAI-compatible chat; tool calling with `--jinja`; probe (`/health`, `/props`, `/v1/models`) | Synthetic fixtures only (M8); live server not verified |
+| Ollama (agent model, local) | OpenAI-compatible chat with tool calling; capability probe (`/api/tags`, `/api/show`) | Synthetic fixtures (M8, [RECOVERY.md](RECOVERY.md)) and one scripted run on a real server in a container ([#134 record](REAL-SERVICE-CERTIFICATION.md#local-model-recovery-134)); owner's machine not verified |
+| llama.cpp server (agent model, local) | OpenAI-compatible chat; tool calling with `--jinja`; probe (`/health`, `/props`, `/v1/models`) | Synthetic fixtures (M8) and one scripted run on a real server in a container ([#134 record](REAL-SERVICE-CERTIFICATION.md#local-model-recovery-134)); owner's machine not verified |
 
 ## Capability matrix (#55)
 
