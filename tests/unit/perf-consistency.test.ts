@@ -94,6 +94,16 @@ describe('timing definitions', () => {
     expect(s.timing).toMatchObject({ wallMs: 9_000, activeMs: 8_000, modelCumulativeMs: 6_000, modelWindowMs: 6_000, peakConcurrency: 1, meanConcurrency: 1, browserMs: 1_500, unattributedMs: 500 });
   });
 
+  it('wall-clock time = running + plan approval + other waits (#245)', () => {
+    const m = countersFrom(Object.assign(metrics(), { recent: [rec(1, 0, 1_000)], planApprovalMs: 2_000 }));
+    const s = summarizePerformance(taskOf(m, { activeMs: 3_000, updatedAt: 9_000 }), 9_000);
+    expect(s.timing).toMatchObject({ wallMs: 9_000, activeMs: 3_000, planApprovalMs: 2_000, otherWaitMs: 4_000 });
+    expect(checkPerfConsistency(s)).toEqual([]);
+    expect(performanceLines(s).find(([, , id]) => id === 'other-wait-time')).toEqual(['Other waits (between runs: paused, waiting for a reply, queued)', '4.00 s', 'other-wait-time']);
+    m.planApprovalMs = 7_000;
+    expect(checkPerfConsistency(summarizePerformance(taskOf(m, { activeMs: 3_000, updatedAt: 9_000 }), 9_000)).map((v) => v.code)).toEqual(['waits_exceed_wall_time']);
+  });
+
   it('labels say what each figure measures; ids stay stable for the panel', () => {
     const m = metrics();
     m.recent = [rec(1, 0, 1_000)];
