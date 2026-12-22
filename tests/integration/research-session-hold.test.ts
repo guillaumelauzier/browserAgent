@@ -5,6 +5,7 @@
  * the whole loop as before. Synthetic pages, Drive and tabs only.
  */
 import { describe, expect, it } from 'vitest';
+import { DEFAULT_SCHEDULER_CONFIG } from '../../src/research/orchestration/scheduler';
 import { exactLoops, waveReply } from './exactHarness';
 import { COORD, GEM, PPLX, isNext } from './loopFakes';
 import { setup, until } from './loopHarness';
@@ -104,6 +105,36 @@ describe('one researcher on a human-verification check (#157)', () => {
 });
 
 describe('researcher pools and exact mode (#157)', () => {
+  it('a held researcher that was not dispatched yet takes no scheduler slot from its own or another project', async () => {
+    const one = { ...DEFAULT_SCHEDULER_CONFIG, budgets: { perplexity: { maxConcurrent: 1, maxPerWindow: 100, windowMs: 1_000 }, gemini: { maxConcurrent: 2, maxPerWindow: 100, windowMs: 1_000 } } };
+    const a = await pool({ tag: 'pa' });
+    const b = await pool({ tag: 'pb', shared: a.shared });
+    for (const s of [a, b]) {
+      s.engine['d'].orchestration!.scheduler.config = one;
+      await s.engine.linkRegistry(s.id, s.rp.id);
+    }
+    const px = (s: typeof a) => s.rp.researchers.filter((r) => r.provider === 'perplexity');
+    const [a1, a2, a3] = [...px(a), ...a.rp.researchers.filter((r) => r.provider === 'gemini')];
+    await a.engine.start(a.id);
+    await a.until((x) => x.phase === 'researching' && a.prompts(a1!.id).length === 1);
+    expect(a.prompts(a2!.id)).toEqual([]);
+    // A keeps running: a researcher of the other provider is still working.
+    a.convs.get(a3!.id)!.pending!.left = 10_000;
+    expect((await a.engine.sessionNeedsAttention(a.id, a2!.id, 'captcha')).status).toBe('running');
+    await b.engine.start(b.id);
+    for (let i = 0; i < 60; i++) {
+      await a.step();
+      await b.step();
+    }
+    expect((await a.engine.view(a.id)).project.status).toBe('running');
+    expect(a.prompts(a2!.id)).toEqual([]);
+    expect(px(b).map((r) => b.prompts(r.id).length)).toEqual([1, 1]);
+
+    // Once its check is done, it takes its turn.
+    await a.engine.resume(a.id);
+    await a.until(() => a.prompts(a2!.id).length === 1);
+  });
+
   it('a pool: two held, one completed: only that one continues, and the wave waits for the other', async () => {
     const s = await pool();
     s.engine['d'].autoResumeChallenges = async () => true;

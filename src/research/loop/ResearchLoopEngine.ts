@@ -33,7 +33,7 @@ import type { ChangeCheckPlan } from '../verification/changeHints';
 import { blockerHold, duplicateHold, scopeHold, type DeliveryHold } from '../orchestration/deliveryHolds';
 import { afterVerified, misplacedPointer, readDeliveryPointer, replyDriveLinks } from './deliveryFlow';
 import { conversationKeyOf, legacyRegistryProjectId, snapshotRoster, type RegistryProject } from '../orchestration/registry';
-import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, activeCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, recordQuotaCooldown, workItemId, type SchedulerState } from '../orchestration/scheduler';
+import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, activeCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, recordQuotaCooldown, withHeldAgents, workItemId, type HeldAgent, type SchedulerState } from '../orchestration/scheduler';
 import {
   asVerifyResult,
   briefing,
@@ -260,7 +260,7 @@ export class ResearchLoopEngine {
     this.holderId = instanceHolder(d.orchestration?.holder ?? 'research-loop');
     if (d.orchestration) {
       this.steps = new StepLeases(d.orchestration.leases, this.holderId, this.now, this.durability);
-      this.exactScheduling = new ExactScheduling(d.orchestration, this.holderId, this.now, this.durability);
+      this.exactScheduling = new ExactScheduling(d.orchestration, this.holderId, this.now, this.durability, () => this.heldAgents());
     }
   }
 
@@ -3190,10 +3190,17 @@ export class ResearchLoopEngine {
     );
   }
 
+  /** Pool researchers of every project that wait for a human-verification check (#157): never planned ahead of one that can start. */
+  private async heldAgents(): Promise<HeldAgent[]> {
+    return (await this.d.repo.listProjects()).flatMap((x) =>
+      x.orchestration ? (x.attentionHold?.sessions ?? []).flatMap((h) => (h.kind === 'captcha' && h.researcherId ? [{ projectId: x.orchestration!.registryProjectId, agentId: h.researcherId }] : [])) : [],
+    );
+  }
+
   private async startWork(p: LoopProject, rp: RegistryProject, mine: LoopAssignment[], ttlMs: number): Promise<void> {
     const o = this.orch();
     const now = this.now();
-    const waiting = new Map(mine.filter((a) => a.v2 && !a.v2.dispatched && !a.v2.finished && !resolvedForBarrier(a) && !challengeHeld(p, { session: a.agent, researcherId: a.v2.agentId })).map((a) => [a.v2!.workItemId, a]));
+    const waiting = new Map(mine.filter((a) => a.v2 && !a.v2.dispatched && !a.v2.finished && !resolvedForBarrier(a)).map((a) => [a.v2!.workItemId, a]));
     if (!waiting.size) return;
     // Serialised with this worker's other scheduler changes (#174 D3); other workers are caught by the compare-and-set.
     const started = await withSchedulerLock(o.scheduler.store, o.scheduler.poolId, async () => {
@@ -3205,7 +3212,7 @@ export class ResearchLoopEngine {
       for (const l of orphans.release) await o.leases.release(l.conversationKey, l.fencingToken, now);
       for (const id of orphans.requeue) state = markFinished(state, id, { requeue: true });
       if (orphans.release.length) live = live.filter((l) => !orphans.release.includes(l));
-      const plan = planDispatch(state, schedulerConfigOf(o), now, live);
+      const plan = planDispatch(withHeldAgents(state, await this.heldAgents()), schedulerConfigOf(o), now, live);
       const take = plan.start.filter((it) => it.projectId === rp.id && waiting.has(it.id));
       const got = take.length ? (await acquireForPlan({ start: take, deferred: [] }, o.leases, this.holder(), now, ttlMs)).started : [];
       if (!got.length && !orphans.requeue.length) return [];
