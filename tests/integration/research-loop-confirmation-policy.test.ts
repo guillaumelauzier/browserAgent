@@ -9,6 +9,8 @@
  */
 import { describe, expect, it } from 'vitest';
 import { setConfirmationPolicy } from '../../src/research/loop/confirmationAnswer';
+import { LimitedChatDriver } from '../../src/research/loop/chatActionLimiter';
+import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import type { LoopAssignment } from '../../src/research/loop/types';
 import { FOLDER, PPLX, isNext } from './loopFakes';
 import { setup, until } from './loopHarness';
@@ -57,6 +59,20 @@ describe('provider confirmation policy (Milestone 03, #33)', () => {
     expect(inserts(s)).toBe(1);
     const events = (await s.engine.view(id)).events.map((e) => e.message);
     expect(events.some((m) => /answered the provider's confirmation with "Yes" once/.test(m))).toBe(true);
+  });
+
+  it('auto_exact answers through the driver the extension uses (LimitedChatDriver), once', async () => {
+    const { s, id, a } = await researching({ mode: 'auto_exact' });
+    const chat = new LimitedChatDriver(s.world, { actions: () => 1, inspections: () => 1, now: s.clock.now });
+    const engine = new ResearchLoopEngine({ repo: s.repo, chat, verifier: s.drive.verifier(), now: s.clock.now, timing: { replyQuietMs: 1_000, verifyIntervalMs: 5_000, verifyMaxIntervalMs: 20_000 } });
+    s.world.conv(PPLX).signals = { confirmation: exactRequest(a) };
+    for (let i = 0; i < 40 && nexts(s) < 2; i++) {
+      s.clock.tick(3_000);
+      await engine.tick();
+    }
+    expect(nexts(s)).toBe(2);
+    expect(confirms(s)).toBe(1);
+    expect(await ledger(s, id)).toEqual([expect.objectContaining({ outcome: 'answered', option: 'Yes' })]);
   });
 
   it('I88 repeated confirmation: the same request shown again is never answered a second time', async () => {

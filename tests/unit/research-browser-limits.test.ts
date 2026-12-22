@@ -129,6 +129,27 @@ describe('LimitedChatDriver (item 63)', () => {
   });
 });
 
+describe('LimitedChatDriver answers provider confirmations (#33)', () => {
+  it('passes the exact request to the wrapped driver under the typing/Send limit', async () => {
+    const inner = new SlowChat();
+    const asked: unknown[] = [];
+    const chat = new LimitedChatDriver(Object.assign(inner, { confirm: async (...a: unknown[]) => (asked.push(a), { outcome: 'answered' as const, option: 'Yes' }) }), { actions: () => 1, inspections: () => 1 });
+    const typing = chat.insert(1, 'gemini', 'Synthetic prompt');
+    await tick();
+    const answer = chat.confirm!(2, 'perplexity', 'Create the synthetic document?');
+    await tick();
+    expect(asked).toEqual([]);
+    inner.release.open();
+    await typing;
+    expect(await answer).toEqual({ outcome: 'answered', option: 'Yes' });
+    expect(asked).toEqual([[2, 'perplexity', 'Create the synthetic document?']]);
+  });
+
+  it('a driver that cannot answer is still seen as one', () => {
+    expect(new LimitedChatDriver(new SlowChat(), { actions: () => 1, inspections: () => 1 }).confirm).toBeUndefined();
+  });
+});
+
 describe('LocalInferenceLimiter (item 64)', () => {
   it('runs one local model call at a time by default', async () => {
     const l = new LocalInferenceLimiter();
