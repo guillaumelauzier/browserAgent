@@ -302,8 +302,69 @@ export function contextOf(el: Element): string {
 const SECTION_DEPTH = 40;
 const SECTIONS_MAX = 4;
 
-/** The named groups around a form control, nearest first: a fieldset's legend, else the aria label of a group, region, section or form (#239). */
-function sectionsOf(el: Element): string[] {
+/** Earlier siblings read per control for the headings above it; past this, no heading is taken (#239). */
+const HEADING_SIBLINGS = 300;
+const HEADINGS = 'h1, h2, h3, h4, h5, h6, [role="heading"]';
+
+const headingLevel = (h: Element): number => {
+  const native = /^H([1-6])$/.exec(h.tagName)?.[1];
+  const level = Number(h.getAttribute('aria-level') ?? native ?? 2);
+  return Number.isInteger(level) && level >= 1 ? level : 2;
+};
+
+/** What an earlier sibling says about the content after it: the visible heading it is (`name`), or only the highest rank of the headings inside it. */
+interface HeadingMark {
+  level: number;
+  name?: string;
+}
+
+function headingMark(sibling: Element, cache: Map<Element, HeadingMark | null>): HeadingMark | null {
+  const known = cache.get(sibling);
+  if (known !== undefined) return known;
+  let mark: HeadingMark | null = null;
+  // The heading itself, or an element around nothing but the heading (<header><h2>…</h2></header>).
+  let h: Element = sibling;
+  while (!h.matches(HEADINGS) && h.childElementCount === 1 && collapse(h.textContent) === collapse(h.firstElementChild!.textContent)) h = h.firstElementChild!;
+  if (h.matches(HEADINGS)) {
+    const name = isVisible(h) ? collapse(h.textContent || accessibleName(h)).slice(0, LIMITS.elementTextLength) : '';
+    if (name) mark = { level: headingLevel(h), name };
+  } else {
+    const inside = [...sibling.querySelectorAll(HEADINGS)];
+    if (inside.length) mark = { level: Math.min(...inside.map(headingLevel)) };
+  }
+  cache.set(sibling, mark);
+  return mark;
+}
+
+/**
+ * The headings a form control stands under, nearest first, as a document outline: the closest heading before it, then
+ * each higher-ranked one. A heading inside an earlier block (a card) does not name what follows the block, but it ends
+ * the reach of the headings of its rank before it: whether they still apply is not certain, so they are not used.
+ */
+function headingsOf(el: Element, cache: Map<Element, HeadingMark | null>): string[] {
+  const out: string[] = [];
+  let limit = Infinity;
+  let left = HEADING_SIBLINGS;
+  let n: Element | null = el;
+  for (let i = 0; i < SECTION_DEPTH && n && limit > 1; i++) {
+    for (let s = n.previousElementSibling; s && limit > 1; s = s.previousElementSibling) {
+      if (left-- <= 0) return out;
+      const mark = headingMark(s, cache);
+      if (!mark || mark.level >= limit) continue;
+      limit = mark.level;
+      if (mark.name) out.push(mark.name);
+    }
+    const root: Node = n.getRootNode();
+    n = n.parentElement ?? (root instanceof ShadowRoot ? root.host : null);
+  }
+  return out;
+}
+
+/**
+ * The names of the sections around a form control (#239): groups first, nearest first (a fieldset's legend, else the
+ * aria label of a group, region, section or form), then the headings it stands under.
+ */
+function sectionsOf(el: Element, cache: Map<Element, HeadingMark | null>): string[] {
   const out: string[] = [];
   let n: Element | null = el;
   for (let i = 0; i < SECTION_DEPTH && out.length < SECTIONS_MAX; i++) {
@@ -316,6 +377,7 @@ function sectionsOf(el: Element): string[] {
     const name = collapse(legend ? legend.textContent : labelled ? accessibleName(n) : '').slice(0, LIMITS.elementTextLength);
     if (name) out.push(name);
   }
+  for (const h of headingsOf(el, cache)) if (!out.includes(h)) out.push(h);
   return out;
 }
 
@@ -358,7 +420,7 @@ export class DOMInspector {
    * up to QUERY_VALUE_MAX characters (marked when it is longer), and the length of a sensitive field's value (never the
    * value).
    */
-  describe(el: Element, details = false): ResolvedElement {
+  describe(el: Element, details = false, headings: Map<Element, HeadingMark | null> = new Map()): ResolvedElement {
     const box = rectOf(el);
     const tag = el.tagName.toLowerCase();
     const visible = isVisible(el);
@@ -434,7 +496,7 @@ export class DOMInspector {
     const checked = checkedState(el);
     if (checked !== undefined) d.checked = checked;
     if (details && (d.editable || tag === 'input' || tag === 'textarea' || tag === 'select' || checked !== undefined)) {
-      const sections = sectionsOf(el);
+      const sections = sectionsOf(el, headings);
       if (sections.length) d.sections = sections;
     }
     const expanded = el.getAttribute('aria-expanded');
@@ -458,8 +520,9 @@ export class DOMInspector {
     const generation = this.refs.nextGeneration();
     const max = Math.max(1, Math.min(options.maxElements ?? LIMITS.snapshotMaxElements, 2000));
     const win = this.doc.defaultView ?? window;
+    const headingMarks = new Map<Element, HeadingMark | null>();
     const all = this.interactiveElements()
-      .map((el) => this.describe(el, options.includeHidden === true))
+      .map((el) => this.describe(el, options.includeHidden === true, headingMarks))
       .filter((d) => (d.visible || options.includeHidden === true) && (!options.viewportOnly || d.inViewport));
     // Prefer what the user can see: viewport elements first, then document order. A query snapshot (#238) keeps
     // document order, hidden elements included (marked visible: false), so "first", "2nd" and "last" are positions.

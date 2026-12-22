@@ -45,7 +45,7 @@ Not supported (falls back to the model): custom comboboxes and listboxes, "press
 - **Exactly one match** on a complete snapshot (500 elements, not truncated). Zero or several matches hand the step to the model; the engine never guesses between duplicates (two fields labelled "Email" in Billing and Shipping stay with the model).
 - **Markers**: a trailing `*`, `:` or "(required)" on the page's label is ignored.
 - **Position**: counted in document order among the visible fields with that label (else that input type), disabled ones included, scrolled or not. It needs at least two candidates, and a field labelled with the whole phrase wins, so a label such as "Last update" is not read as a position. "First name" and "Last name" are always labels.
-- **Section**: a fieldset's legend, or the `aria-label`/`aria-labelledby` of a group, radio group, region, `<section>` or form around the control, at any depth (nearest four). Compared whole, like a label.
+- **Section**: a fieldset's legend, or the `aria-label`/`aria-labelledby` of a group, radio group, region, `<section>` or form around the control, at any depth (nearest four); then the headings the control stands under (see "Engine gaps"). Compared whole, like a label.
 - **Document order**: positions and sections are read from the query snapshot (`includeHidden`, up to 2,000 elements). The usual snapshot lists what is in the viewport first, so on a scrolled page a position in it is not one on the page. This also applies to "Click the 2nd Delete button", "the first checkbox" and the owner's answer to "which one?". Sections appear only in query snapshots, so model prompts are unchanged.
 - **Quoted values**: an apostrophe, ". " or "then" inside double quotes is part of the value.
 
@@ -98,7 +98,12 @@ The write side keeps its own minimal read-back (`readField`, `checkDom`) next to
 
 E1 to E4, gap 1 (interrupted click), gap 6 (value and selection precision) and gap 8 (invalid values) are on main (#257, #259, #262, #263, #264, #282). Positions, sections and quoted values are covered by [form-positions-sections.test.ts](../tests/integration/form-positions-sections.test.ts).
 
-Still open: sections named only by a heading (no fieldset, group or label around the controls); a position past the matches goes to the model for a field, dropdown or toggle (a click asks the owner); an ordinal and a label together for a toggle ("the second Gift checkbox").
+Also covered, by [form-target-gaps.test.ts](../tests/integration/form-target-gaps.test.ts):
+
+- **Sections named by a heading.** A control belongs to the closest heading before it and to each higher-ranked heading above that. A fieldset legend or labelled group with the same name works as before. A heading inside an earlier card does not name what follows the card. Because it is then not certain that an earlier heading of the same rank still applies, that one is not used either.
+- **A position the page does not have.** "The 3rd Email field" on a page with two asks the owner for another position; nothing is typed and the model is not asked. The same goes for a position whose control is disabled or holds a password or code. A reply with a position is used in the step and in the final check; a reply in words goes to the model. "First" or "last" with a single match may be part of a label, so it is not asked about.
+- **A toggle by label and position:** "the second Gift checkbox", "the Gift checkbox #2". A toggle labelled with the whole phrase ("First class") comes first.
+- **"Already checked" on the model path** reads positions and sections in document order, not viewport first.
 
 ## Measured performance (synthetic)
 
