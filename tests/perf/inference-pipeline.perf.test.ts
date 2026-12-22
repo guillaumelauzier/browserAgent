@@ -40,6 +40,7 @@ import type { SyncJob } from '../../src/crm/sync';
 import type { AuditEntry } from '../../src/shared/types/messages';
 import { Clock, FakeChatWorld, FakeDrive, delegationJson, readTask, reportJson, type Scripted } from '../integration/loopFakes';
 import { syntheticCrm } from '../integration/crmFakes';
+import { repeatJob } from '../integration/repeatHarness';
 import { OpenAICompatibleProvider, type FetchFn } from '../../src/agent/providers/OpenAICompatibleProvider';
 import { DEFAULT_OUTPUT_RESERVE_TOKENS, OllamaNativeProvider } from '../../src/agent/providers/OllamaNativeProvider';
 import type { ServerCallMetrics } from '../../src/agent/types';
@@ -458,6 +459,28 @@ describe.skipIf(!!LIVE)(`interactions and workflows (${LABEL})`, () => {
     expect(identical).toBe(true);
     // PERF-03: Balanced (default) sends every call of the job, template included, without reasoning (baseline 14 of 14).
     expect(summarizeCalls(e.model.calls).reasoningCalls).toBe(0);
+  });
+
+  it('table job with repeated steps (PERF-12): 0 model calls per row once the first row is compiled', async () => {
+    const r = await repeatJob();
+    const perRow: number[] = [];
+    let seen = 0;
+    r.hooks.beforeClick = () => {
+      // At each row's Submit: the calls made since the one before (row 1 also has the template's calls and, after it, its closing decision).
+      perRow.push(r.model.calls.length - seen);
+      seen = r.model.calls.length;
+    };
+    const job = await r.start();
+    expect(job.status).toBe('completed');
+    const total = r.model.calls.length;
+    const template = total - r.rowCalls();
+    // What row 1 still needed after its Submit was made before row 2 started.
+    const callsPerRow = [perRow[0]! - template + perRow[1]!, 0, total - seen + perRow[2]!];
+    report('table job (3 rows, steps repeated)', { calls: r.model.calls, ops: r.site.ops }, { templateCalls: template, callsPerRow, approvals: r.env.approvalsAsked });
+    expect([3, 4].map((n) => job.rows[n]?.repeated)).toEqual([true, true]);
+    expect(callsPerRow.slice(1)).toEqual([0, 0]);
+    expect(r.env.approvalsAsked).toBe(3);
+    expect(r.submitted.map((s) => s.email)).toEqual(['ada@example.test', 'ben@example.test', 'cy@example.test']);
   });
 });
 

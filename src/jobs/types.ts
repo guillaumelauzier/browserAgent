@@ -1,5 +1,6 @@
 import type { Plan, TaskSpec } from '../agent/types';
 import type { TableSourceRef } from '../integrations/table/types';
+import type { CompiledRow } from '../workflows/compileRow';
 import type { ColumnDrift } from './columns';
 
 export type ColumnRole = 'input' | 'output' | 'ignore';
@@ -37,6 +38,11 @@ export interface JobConfig {
   startRow?: number;
   /** Process at most this many rows. */
   maxRows?: number;
+  /**
+   * Agent mode, opt-in (PERF-12): once the agent has finished a row and every action was verified, repeat its steps
+   * for the other rows without the model. Off by default.
+   */
+  repeatSteps?: boolean;
   /** Tab the job works in. */
   tabId?: number;
 }
@@ -46,6 +52,8 @@ export type RowOutcome = 'pending' | 'running' | 'done' | 'review' | 'error' | '
 export interface RowState {
   outcome: RowOutcome;
   taskId?: string;
+  /** Done by repeating the compiled steps, without the model. */
+  repeated?: true;
   note?: string;
   at?: number;
 }
@@ -96,6 +104,10 @@ export interface JobRecord {
   status: JobStatus;
   spec?: TaskSpec;
   plan?: Plan;
+  /** PERF-12: the steps other rows repeat, from the last row the agent finished. */
+  compiled?: CompiledRow;
+  /** How often the steps were compiled or refused; bounded, so a page that keeps changing goes to the agent. */
+  compileAttempts?: number;
   /** Rows to process, in order, and the position reached. */
   queue: number[];
   cursor: number;
@@ -103,6 +115,8 @@ export interface JobRecord {
   current?: {
     row: number;
     taskId?: string;
+    /** The workflow run repeating the compiled steps for this row (PERF-12). */
+    runId?: string;
     manual?: ManualEntry;
     /** Values typed for a manual row whose write was held back by column drift; written on Resume. */
     manualValues?: Record<string, string>;

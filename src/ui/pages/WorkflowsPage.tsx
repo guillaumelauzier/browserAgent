@@ -50,7 +50,7 @@ export function WorkflowsPage() {
               <li key={r.id} className={`task-row ${r.id === selectedRun ? 'selected' : ''}`}>
                 <button type="button" className="task-row-main" onClick={() => setSelectedRun(r.id)}>
                   <span className="truncate">
-                    {library.find((w) => w.workflowId === r.workflowId)?.name ?? r.workflowId} · v{r.workflowVersion ?? '?'}
+                    {r.definition?.name ?? library.find((w) => w.workflowId === r.workflowId)?.name ?? r.workflowId} · v{r.workflowVersion ?? '?'}
                   </span>
                   <span className="muted small">{new Date(r.startedAt).toLocaleString()}</span>
                 </button>

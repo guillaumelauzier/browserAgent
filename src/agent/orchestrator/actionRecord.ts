@@ -82,3 +82,16 @@ export function recordAction(action: BrowserAction, result: ActionResult, pageUr
   }
   return { action: copy, ...(host && { host }), ...(sensitive && { sensitive }) };
 }
+
+/**
+ * What compiling a table row needs besides the action (PERF-12): which column was typed (its name, never the value;
+ * absent when the text is not exactly one value), and the pages before and after. Local to the task record.
+ */
+export function withRowEvidence(r: RecordedAction, e: { action: BrowserAction; variables: Record<string, unknown>; page?: string | undefined; landed?: string | undefined }): RecordedAction {
+  const out: RecordedAction = { ...r, ...(e.page && { page: e.page }), ...(e.landed && { landed: e.landed }) };
+  if (e.action.type !== 'type' || !e.action.text.trim()) return out;
+  const text = e.action.text.trim();
+  const same = Object.entries(e.variables).filter(([k, v]) => !k.startsWith('__') && (typeof v === 'string' || typeof v === 'number') && String(v).trim() === text);
+  if (same.length === 1 && same[0]![0] !== 'row_number') out.typed = same[0]![0];
+  return out;
+}

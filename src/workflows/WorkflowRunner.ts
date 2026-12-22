@@ -30,6 +30,7 @@ import { awaitUser, beginStep, continueAfterUser, finishStep, finishUncertain, i
 import { baselineTargets, describeCheck, evaluateChecks, matching, needsSnapshot, type CheckOutcome, type PageView } from './checks';
 import { stepAtPath } from './steps';
 import { checkInputs, clipOutput, itemsOf, renderAction, renderChecks, renderText, RUN_LIMITS, withinDomains } from './inputs';
+import { validateWorkflowDefinition } from './schema';
 import type { WorkflowDefinitionRepository } from './WorkflowDefinitionRepository';
 import { WorkflowRunLedger, type WorkflowRunRepository } from './WorkflowRunRepository';
 import type { DomainProfile, StepCheck, WorkflowCheckpoint, WorkflowDefinition, WorkflowRun, WorkflowRunUsage, WorkflowStep } from './types';
@@ -122,6 +123,7 @@ export class WorkflowRunner {
   private readonly now: () => number;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly taskWaiters = new Map<string, (task: TaskRecord) => void>();
+  private readonly endListeners = new Set<(run: WorkflowRun) => void>();
 
   constructor(private readonly d: WorkflowRunnerDeps) {
     this.now = d.now ?? Date.now;
@@ -149,20 +151,51 @@ export class WorkflowRunner {
     if (usesModel(def.steps) && !(await this.d.getSettings()).privacy.allowExternalModelText) {
       throw new AgentError('CONSENT_REQUIRED', 'This workflow has agent steps or conditions, which send page content to your model provider. Allow it in Settings → Privacy first.', false);
     }
+    return this.begin(newId('wfr_'), def, checked.values, input.tabId);
+  }
+
+  /**
+   * Repeats a table job's compiled row (PERF-12). The steps come with the call and are pinned on the run; they are
+   * never published. The caller chooses the id, so it can save it before anything runs.
+   */
+  async startRow(input: { id: string; jobId: string; definition: WorkflowDefinition; inputs: Record<string, unknown>; tabId: number }): Promise<WorkflowRun> {
+    const v = validateWorkflowDefinition(input.definition);
+    if (!v.ok || usesModel(v.definition.steps)) throw new AgentError('INVALID_ACTION', 'The saved steps of this job are not valid.', false);
+    const checked = checkInputs(v.definition, input.inputs);
+    if (!checked.ok) throw new AgentError('INVALID_ACTION', `Check the row: ${checked.problems.map((p) => `${p.name}: ${p.message}`).join(' ')}`, false);
+    return this.begin(input.id, v.definition, checked.values, input.tabId, { jobId: input.jobId, definition: v.definition });
+  }
+
+  /** Called when a run stops running, whatever its status: completed, failed, stopped, paused or waiting. */
+  onEnd(fn: (run: WorkflowRun) => void): () => void {
+    this.endListeners.add(fn);
+    return () => this.endListeners.delete(fn);
+  }
+
+  private ended(run: WorkflowRun): void {
+    for (const fn of this.endListeners) fn(run);
+  }
+
+  private definitionOf(run: WorkflowRun): Promise<WorkflowDefinition | undefined> {
+    return run.definition ? Promise.resolve(run.definition) : this.d.definitions.get(run.workflowId, run.workflowVersion);
+  }
+
+  private async begin(id: string, def: WorkflowDefinition, inputs: Record<string, unknown>, tabId: number, row?: Pick<WorkflowRun, 'jobId' | 'definition'>): Promise<WorkflowRun> {
     this.assertFree();
-    const tab = await this.d.getTab(input.tabId);
+    const tab = await this.d.getTab(tabId);
     if (!tab) throw new AgentError('TAB_NOT_FOUND', 'The tab for this run is gone.', false);
     const t = this.now();
     const run: WorkflowRun = {
-      id: newId('wfr_'),
+      id,
+      ...row,
       workflowId: def.id,
       workflowVersion: def.version,
-      inputs: checked.values,
+      inputs,
       status: 'running',
       cursor: { stepPath: [] },
       startedAt: t,
       updatedAt: t,
-      tabId: input.tabId,
+      tabId,
       stats: { steps: 0, actions: 0, agentTasks: 0 },
       usage: { agentActions: 0, pages: 0, activeMs: 0 },
       log: [{ at: t, stepId: '', level: 'info', message: `Started "${def.name}" version ${def.version}.` }],
@@ -208,6 +241,7 @@ export class WorkflowRunner {
     this.addLog(next, '', 'info', 'Stopped by you.');
     await this.d.runs.commit({ run: next, checkpoints: [] });
     this.d.emit(next);
+    this.ended(next);
     return next;
   }
 
@@ -217,7 +251,9 @@ export class WorkflowRunner {
     if (decision === 'verify') await this.assertVerifiable(runId);
     const run = await this.ledger.resolve(runId, decision);
     this.d.emit(run);
-    return decision === 'stop' ? run : this.resume(runId);
+    if (decision !== 'stop') return this.resume(runId);
+    this.ended(run);
+    return run;
   }
 
   /** "Check the page" needs something to check: the uncertain step must be an action step with postconditions. */
@@ -225,7 +261,7 @@ export class WorkflowRunner {
     const run = await this.mustGet(runId);
     const p = run.pending;
     if (p?.kind !== 'uncertain_step') return; // the ledger refuses it with the usual message
-    const def = await this.d.definitions.get(run.workflowId, run.workflowVersion);
+    const def = await this.definitionOf(run);
     const step = def && stepAtPath(def.steps, p.stepPath);
     if (step?.type !== 'action' || !step.expect?.length) {
       throw new AgentError('INVALID_ACTION', `Step "${lastId(p.stepPath)}" has no expected result to check on the page. Check it yourself, then mark it done, repeat it, or stop the run.`, false);
@@ -261,7 +297,7 @@ export class WorkflowRunner {
   /** The run, its checkpoints and the exact definition version it ran, as one JSON document. */
   async export(runId: string): Promise<{ format: 'browser-agent-workflow-run'; formatVersion: 1; exportedAt: number; definition: WorkflowDefinition | null } & RunView> {
     const view = await this.get(runId);
-    const def = (await this.d.definitions.get(view.run.workflowId, view.run.workflowVersion)) ?? null;
+    const def = (await this.definitionOf(view.run)) ?? null;
     return { format: 'browser-agent-workflow-run', formatVersion: 1, exportedAt: this.now(), definition: def, ...view };
   }
 
@@ -314,13 +350,18 @@ export class WorkflowRunner {
     const h: Handle = { pause: false, stop: false, done: Promise.resolve() };
     this.handles.set(runId, h);
     h.done = this.execute(runId, h).finally(() => this.handles.delete(runId));
+    void h.done.then(async () => {
+      if (!this.endListeners.size) return;
+      const run = await this.d.runs.getRun(runId);
+      if (run && !this.handles.has(runId)) this.ended(run);
+    }).catch(() => undefined);
   }
 
   private async execute(runId: string, h: Handle): Promise<void> {
     let st: RunState | undefined;
     try {
       const run = await this.mustGet(runId);
-      const def = await this.d.definitions.get(run.workflowId, run.workflowVersion);
+      const def = await this.definitionOf(run);
       if (!def) throw new AgentError('NOT_FOUND', `The definition this run uses (${run.workflowId} version ${run.workflowVersion}) is gone.`, false);
       st = { run, cps: await this.d.runs.checkpoints(runId), def, h, mark: this.now() };
       await this.walk(st, def.steps, [], [], { ...run.inputs });

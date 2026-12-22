@@ -252,6 +252,14 @@ export function JobCard({ job }: { job: JobRecord }) {
         )}
         {job.status === 'paused' && job.columnDrift && <RemapForm key={job.columnDrift.detectedAt} job={job} onError={setError} />}
         {job.status === 'awaiting_user' && job.current?.manual && <ManualForm job={job} onError={setError} />}
+        {job.current?.runId && job.status !== 'running' && (
+          <div className="small">
+            Row {job.current.row} is repeating the saved steps.{' '}
+            <button type="button" className="link-btn" onClick={() => setPage('workflows')}>
+              Open the Workflows tab
+            </button>
+          </div>
+        )}
         {job.status === 'awaiting_user' && task && (
           <div className="small">
             The agent needs you on row {job.current!.row}.{' '}
@@ -280,7 +288,7 @@ export function JobCard({ job }: { job: JobRecord }) {
                   <td>
                     <Badge tone={OUTCOME_TONE[r.outcome]}>{r.outcome}</Badge>
                   </td>
-                  <td className="small">{r.note ?? ''}</td>
+                  <td className="small">{r.note ?? ''}{r.repeated && ' · without AI'}</td>
                 </tr>
               ))}
             </tbody>

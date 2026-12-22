@@ -37,7 +37,7 @@ State of `main` @ `84cb433` (2026-12-20), re-verified against the source; full i
 | PERF-04 multi-model routing by role (#231) | merged, **off by default** | "Route requests to role models that passed qualification" is off in every profile, and a role model is used only with an imported **live** qualification record. Run [B5](#b5-routing-qualification-live-perf-04) first if you want to measure routing; otherwise every request uses the configured model. |
 | PERF-05 tool pruning, PERF-07 element ranking, PERF-15 profiles, PERF-24 log summary (#186, #194, #192, #212, #185) | merged | Balanced lists 100 elements per decision and offers only the step's tools; every profile key is read at runtime. |
 | PERF-08 snapshot delta, PERF-09 code completes verified steps, PERF-10 fewer planning calls (#227, #243, #218, #223) | merged | Synthetic complex workflow: 8 model calls, 1 call before the first action, 2 unchanged-page resends (Balanced). [Section D](#7-section-d-browseragent-tasks-on-synthetic-pages) measures the live counts. |
-| PERF-12 compiled workflows (#241, #260, Session 01) | merged except the table-job opt-in | D3 table job still asks the model per row. |
+| PERF-12 compiled workflows (#241, #260, Session 01) | merged; the table-job opt-in is a later PR | D3 still asks the model per row (it has an output column). D3b repeats the first row: rows 2–3 should make 0 model calls. |
 | PERF-13 native routes, #188 plan progression, #203 interaction primitives, #257 form interactions | merged | Simple click, type, open, scroll and form operations need fewer or no model calls. |
 | PERF-14 local origin cap, PERF-22 llama.cpp timings | merged | Not exercised by this runbook (llama.cpp and MLX are optional, [A5](#a5-optional-llamacpp-and-mlx)). The local cap is 1 by default and is not read from `OLLAMA_NUM_PARALLEL`. |
 | PERF-16 warm-up on panel open and per-profile `keep_alive` (#225) | merged | The configured model is warmed when the panel opens (Fast and Balanced); there is no warm-up at task start, and routed role models are not warmed. |
@@ -377,6 +377,10 @@ Open `http://localhost:4173/index.html`. Task: `Type "Synthetic Person" into Ful
 
 - **Expected:** 3 rows done; each `shown` cell reads `Query: synthetic widget N`. Record the model calls per row (row 1 vs rows 2–3) and the time per row.
 
+**D3b. Repeated steps (PERF-12 opt-in).** Open `http://localhost:4173/index.html` in the working tab and import a synthetic CSV with one column, `query`, and three values. Mark it as **Input**, with no output column. Instruction: `Type {{query}} into "Search query", then click Search.` Turn on **Repeat the first row's steps without AI**, start, and approve the plan and each Search.
+
+- **Expected:** the job log says the other rows repeat the steps; one agent task (row 1); three approvals for Search; the results page shows each row's own query. Record the time for rows 2–3. If the log says "Steps not repeated", copy the reason.
+
 ### D4. Large page
 
 Start the generated synthetic page ([appendix](#11-appendix-helper-scripts)): `node ~/bia-perf-tools/large-page.mjs` (serves `http://127.0.0.1:4174/`, 5,000 rows with one button each, all made up).
@@ -551,6 +555,7 @@ Routing (PERF-04) on for this run: yes / no (with B5 record imported: yes / no)
 | D1 simple interaction | | | | | | | | |
 | D2 complex workflow | | | | | | | | |
 | D3 table job (calls row 1 / rows 2–3) | | | | | | | | |
+| D3b repeated steps (calls row 1 / rows 2–3, expected 0) | | | | | | | | |
 | D4 large page: click | | | | | | | | |
 | D4 large page: summary | | | | | | | | |
 | D5 deterministic reads 01–03 | | | | | | | | |

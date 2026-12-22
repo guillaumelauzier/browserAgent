@@ -23,6 +23,7 @@ export function JobSetup({ source, onCancel }: { source: TableSourceRef; onCance
   const [dedupeColumn, setDedupeColumn] = useState<number | undefined>();
   const [overwrite, setOverwrite] = useState(false);
   const [reprocess, setReprocess] = useState(false);
+  const [repeatSteps, setRepeatSteps] = useState(false);
   const [maxRows, setMaxRows] = useState('');
   const [preview, setPreview] = useState<JobPreview | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -52,6 +53,7 @@ export function JobSetup({ source, onCancel }: { source: TableSourceRef; onCance
     setPreview(null);
   }, [info, headerRow]);
 
+  const hasOutputs = columns.some((c) => c.role === 'output');
   const config = (): JobConfig => ({
     source,
     headerRow,
@@ -63,6 +65,7 @@ export function JobSetup({ source, onCancel }: { source: TableSourceRef; onCance
     ...(dedupeColumn && { dedupeColumn }),
     overwrite,
     reprocess,
+    ...(mode === 'agent' && repeatSteps && !hasOutputs && { repeatSteps: true }),
     ...(maxRows.trim() && { maxRows: Number(maxRows) }),
     ...(activeTab.tab?.id !== undefined && { tabId: activeTab.tab.id }),
   });
@@ -203,6 +206,14 @@ export function JobSetup({ source, onCancel }: { source: TableSourceRef; onCance
                 </button>
               ))}
             </div>
+            {!hasOutputs && (
+              <Toggle
+                checked={repeatSteps}
+                onChange={setRepeatSteps}
+                label="Repeat the first row’s steps without AI"
+                description="Use this only when every row needs exactly the same steps. The agent does the first row; the others repeat it and are checked on the page. Approvals still apply. If the page looks different, the agent takes over."
+              />
+            )}
             <div className="muted small">The plan is made once for all rows{' '}and shown for approval (except in autonomous mode). Output columns: {columns.filter((c) => c.role === 'output').map((c) => c.variable).join(', ') || 'none'}.</div>
           </>
         )}

@@ -373,6 +373,12 @@ export interface RecordedAction {
   host?: string;
   /** Typed into a password, one-time-code or payment field. */
   sensitive?: true;
+  /** Table-job rows only (PERF-12): the one column whose value was typed. The name, never the value. */
+  typed?: string;
+  /** Table-job rows only: the page the action ran on. */
+  page?: string;
+  /** Table-job rows only: the page a click or key press led to. */
+  landed?: string;
 }
 
 /** Limits a workflow run hands to an agent step (M5): what is left of the workflow's budget. */

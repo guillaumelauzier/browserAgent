@@ -605,7 +605,7 @@ interface OllamaChatFinal {
 - **Role models** (`browser_decision`, `reasoning`, and escalation to the reasoning role): the role → model map exists (`ROLE_MODELS` in `routing.ts`), but it is used only when `routeModels` is turned on, which is **off in every profile**, and only for models with an imported **live** qualification. By default every request uses the configured model.
 - **Warm-up "on task start" (Advanced):** not implemented; Advanced has no warm-up. Fast and Balanced warm the configured model on panel open only.
 - **Snapshot delta:** not a profile key; on in production for every profile (`snapshotDelta: true`).
-- **Compiled plan replay for table jobs:** not implemented (PERF-12 table-job opt-in is open, Session 01).
+- **Compiled plan replay for table jobs:** opt-in per job, for jobs without output columns ([WORKFLOWS.md](WORKFLOWS.md#table-job-rows-perf-12)). Independent of the profile.
 - **Ollama parallel slots:** not a profile key; the local-origin cap is a `SessionGate` option (PERF-14).
 - **`num_ctx`:** per profile, not per role (PERF-25).
 
