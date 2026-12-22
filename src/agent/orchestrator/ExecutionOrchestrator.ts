@@ -3179,9 +3179,8 @@ export class ExecutionOrchestrator {
       result.result = visibleTabs(task, result.result as TabInfo[], action.tabId);
     }
     let settled: AgentLogEntry | undefined;
-    const settleStart = this.now();
-    if (navTabId !== undefined) ({ result, entry: settled } = await this.settleAfter(task, key, action, result, navTabId, navBefore));
-    const settleMs = Math.max(0, this.now() - settleStart);
+    let settleMs = 0; // Only a wait for a navigation counts, not the check that there was none.
+    if (navTabId !== undefined) ({ result, entry: settled, waitedMs: settleMs } = await this.settleAfter(task, key, action, result, navTabId, navBefore));
 
     const ms = Math.max(0, this.now() - t0);
     m.tools.count++;
@@ -3235,9 +3234,9 @@ export class ExecutionOrchestrator {
    * "the resulting page", and forgets what belonged to the old document (its address, field and selection refs). A
    * navigation not seen to finish leaves the action unverified and the task's document `pending`.
    */
-  private async settleAfter(task: TaskRecord, key: string, action: BrowserAction, result: ActionResult, tabId: number, before: TabInfo | undefined): Promise<{ result: ActionResult; entry?: AgentLogEntry }> {
+  private async settleAfter(task: TaskRecord, key: string, action: BrowserAction, result: ActionResult, tabId: number, before: TabInfo | undefined): Promise<{ result: ActionResult; waitedMs: number; entry?: AgentLogEntry }> {
     const signal = navigationSignalOf(action, result);
-    if (!signal) return { result };
+    if (!signal) return { result, waitedMs: 0 };
     const from = before?.url ?? task.currentUrl;
     const t0 = this.now();
     task.stage = { kind: 'browser', label: 'Waiting for the new page to load', since: t0, stepKey: key };
@@ -3255,12 +3254,12 @@ export class ExecutionOrchestrator {
         delete task.interaction.lastSelect;
       }
       const what = outcome.kind === 'spa' ? 'The address changed in the page' : 'The new page loaded';
-      return { result, entry: { at: this.now(), kind: 'result', stepKey: key, text: `VERIFIED: ${what}: "${clip(title, 200)}" at ${url} (waited ${outcome.waitedMs} ms)`, outcome: { success: true, verification: 'verified' } } };
+      return { result, waitedMs: outcome.waitedMs, entry: { at: this.now(), kind: 'result', stepKey: key, text: `VERIFIED: ${what}: "${clip(title, 200)}" at ${url} (waited ${outcome.waitedMs} ms)`, outcome: { success: true, verification: 'verified' } } };
     }
     if (outcome.kind === 'none') {
       // The browser never started the navigation the page announced (cancelled, or a download): same document.
       delete task.navigation;
-      return { result };
+      return { result, waitedMs: outcome.waitedMs };
     }
     if (outcome.kind === 'closed') {
       delete task.navigation;
@@ -3269,6 +3268,7 @@ export class ExecutionOrchestrator {
     }
     const still = outcome.tab ? ` (the tab still shows ${outcome.tab.url}, ${outcome.tab.status})` : '';
     return {
+      waitedMs: outcome.waitedMs,
       result: { ...result, verification: { status: 'no_observable_change', evidence: [...result.verification.evidence, `the navigation had not finished after ${outcome.waitedMs} ms`] } },
       entry: { at: this.now(), kind: 'result', stepKey: key, text: `NOT VERIFIED: the new page had not finished loading after ${Math.round(outcome.waitedMs / 1000)} s${still}. Nothing is read from it until it has.`, outcome: { success: true, verification: 'no_observable_change' } },
     };
