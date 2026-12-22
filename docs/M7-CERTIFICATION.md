@@ -58,9 +58,22 @@ Rows marked "existing" point at tests that already proved a part; they are not r
 
 ### Not covered by fixtures
 
-- A linked researcher-pool **wave in the real extension** (Chromium with mock chat pages): the e2e mock (`tests/e2e/mockChat.mjs`) serves two-agent loops only and has no mock register, so pool waves are certified through the engine with fake pages (rows a1–e1), and the browser-level rows cover tabs, the start gate and the rollover card.
+- A linked researcher-pool wave in the real extension is now covered: see [Pool waves in the real extension](#pool-waves-in-the-real-extension). Rollover, restart and two projects at once during a pool wave are still certified through the engine with fake pages only (rows c1, d1, e1).
 - The setup wizard (#169) is covered by its own unit, component and e2e tests (`tests/e2e/setup-wizard.spec.ts`, mock pages), not by this matrix. Automatic rollover (#167) is covered by row e5 on fakes and mock pages only.
 - Live provider markup, live Drive and Sheets, real Chrome restarts of an installed extension: owner pilot only.
+
+## Pool waves in the real extension
+
+FIXTURE only. Live: NOT EXECUTED. Base: main `710e905`. Tests: [`tests/e2e/research-pool-wave.spec.ts`](../tests/e2e/research-pool-wave.spec.ts).
+
+Chromium runs the built extension with its real tabs, content scripts, service worker, IndexedDB, and Drive and Sheets clients. The chat pages, Drive and the register are local mocks. The oracles read the mock servers' logs, not the extension's records.
+
+| Scenario | Oracle |
+|---|---|
+| 1 + 4 + 4, two waves, then completion | Only the nine configured conversations are used. Each researcher gets one prompt per wave, for its own assignment. The coordinator gets setup, then "Next" and receipts per wave, then the last "Next", each with a fresh nonce. Each receipts message names the wave's eight real documents and carries no conversation address. Each following "Next" comes after the wave's register rows. |
+| The coordinator claims to have updated the register but has not (1 + 1 + 1) | The gate stays closed and "Next" is not sent, also after the owner resumes. Once the rows exist and the owner resumes, the wave completes. No researcher is asked twice. |
+
+**Negative control.** With the register gate changed to always open, the second scenario fails.
 
 ## What the orchestration-module harness drives (`orchestrationHarness.ts`)
 
