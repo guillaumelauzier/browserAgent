@@ -285,7 +285,7 @@ export class DriveClient {
   }
 
   /** A write: never retried; a lost or unclear reply is `uncertain`. */
-  private async write(url: string, init: { headers: Record<string, string>; body: string }): Promise<DriveWriteOutcome> {
+  private async write(url: string, init: { headers: Record<string, string>; body: string; method?: 'PATCH' }): Promise<DriveWriteOutcome> {
     this.inFlight.writeStarted();
     const { res, error, redirected } = await this.send(url, { method: 'POST', ...init }, false, 'write');
     // A redirect answers instead of creating anything.
@@ -430,6 +430,16 @@ export class DriveClient {
     const metadata = { ...(meta.id && { id: meta.id }), name: meta.name, ...(meta.parents && { parents: meta.parents }), mimeType: meta.asDoc ? DOC_MIME : 'text/markdown', appProperties: meta.appProperties };
     const body = `--${boundary}\r\ncontent-type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\ncontent-type: text/markdown; charset=UTF-8\r\n\r\n${markdown}\r\n--${boundary}--`;
     return this.write(`${this.endpoints.upload}/files?uploadType=multipart&fields=${FILE_FIELDS}`, { headers: { 'content-type': `multipart/related; boundary=${boundary}` }, body });
+  }
+
+  /** Restricted recovery: only the existing drive.file writer, no broad write scope.
+   * Recheck the source and its version using the write token; never retry a move. */
+  async moveFileWithinProject(id: string, from: string, to: string, version: string): Promise<DriveWriteOutcome> {
+    if (this.scopes.length !== 1 || this.scopes[0] !== SCOPES.driveFile || from === to || !version) return { status: 'failed', code: 'INVALID_ACTION', message: 'Restricted move refused.' };
+    const file = await this.fileMeta(id);
+    if (file.id !== id || file.trashed || file.parents?.length !== 1 || file.parents[0] !== from || file.version !== version || file.mimeType === FOLDER_MIME) return { status: 'failed', code: 'INVALID_STATE', message: 'The source document changed; no move was attempted.' };
+    const p = new URLSearchParams({ addParents: to, removeParents: from, fields: FILE_FIELDS, supportsAllDrives: 'true' });
+    return this.write(`${this.endpoints.drive}/files/${encodeURIComponent(id)}?${p.toString()}`, { method: 'PATCH', headers: { 'content-type': 'application/json; charset=UTF-8' }, body: '{}' });
   }
 
   /**

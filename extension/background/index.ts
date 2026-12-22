@@ -45,6 +45,7 @@ import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages
 import { accountBoundTokens, GoogleAuth, revokeToken, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { lookupGoogleAccount } from '../../src/integrations/google-sheets/googleAccount';
 import { TOKENINFO_ENDPOINT } from '../../src/integrations/google-sheets/googleVerify';
+import { checkProjectIsolation, ownedFolders, validateProfile } from '../../src/research/verification/projectProfile';
 import { DRIVE_ENDPOINTS, DriveClient } from '../../src/integrations/google-drive/DriveClient';
 import { OffscreenAnnotator, OffscreenRedactor } from '../../src/vision/annotate';
 import { PageVisualizer, providerTransferGate } from '../../src/vision/PageVisualizer';
@@ -561,6 +562,45 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   },
   // Project-scoped gates (#201) for linked loops only: cross-project folders, registers and duplicates hold the assignment for the owner.
   verification: loopVerificationHook(verification),
+  // Explicitly opted-in writer, separate from read-only verification. The
+  // consent must still match the local registry and verification profile.
+  recovery: async (p, scope) => {
+    const id = p.orchestration?.registryProjectId;
+    if (!id) return undefined;
+    const profile = await verificationProfiles.get(id);
+    const consent = profile?.recovery;
+    if (!consent || !profile || !profile.accountId) return undefined;
+    let excludedFolders: ReadonlySet<string> | undefined;
+    const authorized = async () => {
+      const [project, current, entries, profiles] = await Promise.all([
+        registryStore.get(id), verificationProfiles.get(id), registryStore.list(), verificationProfiles.all(),
+      ]);
+      if (!project || project.archived || !current?.recovery || current.accountId !== consent.accountId ||
+          current.recovery.accountId !== consent.accountId || current.recovery.rootFolderId !== scope.rootFolderId ||
+          project.drive.folderId !== scope.rootFolderId || validateProfile(current, project).length ||
+          Object.entries(scope.submissionFolders ?? {}).length !== Object.keys(consent.submissionFolders).length ||
+          Object.entries(consent.submissionFolders).some(([r, f]) => current.recovery?.submissionFolders[r] !== f ||
+            current.submissionFolders[r] !== f || scope.submissionFolders?.[r] !== f)) return false;
+      const byId = new Map(profiles.map((x) => [x.projectId, x]));
+      const exclusionNow = new Set(entries.flatMap((project) => project.id === id ? project.drive.libraryFolderIds :
+        ownedFolders({ project, profile: byId.get(project.id) })));
+      if (excludedFolders && (exclusionNow.size !== excludedFolders.size ||
+          [...exclusionNow].some((folder) => !excludedFolders!.has(folder)))) return false;
+      const isolation = checkProjectIsolation(entries.map((project) => ({ project, profile: byId.get(project.id) })));
+      return !isolation.problems.some((x) => x.severity === 'error' && x.projectIds.includes(id));
+    };
+    if (!await authorized()) return undefined;
+    const projects = await registryStore.list();
+    const profiles = new Map((await verificationProfiles.all()).map((x) => [x.projectId, x]));
+    excludedFolders = new Set(projects.flatMap((project) => project.id === id ? project.drive.libraryFolderIds :
+      ownedFolders({ project, profile: profiles.get(project.id) })));
+    if (!await authorized()) return undefined;
+    const tokens = accountBoundTokens(google, () => consent.accountId);
+    return { accountId: consent.accountId, excludedFolders, stillAuthorized: authorized,
+      read: new DriveClient(tokens, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] }),
+      write: new DriveClient(tokens, undefined, driveEndpoints, { scopes: [SCOPES.driveFile] }),
+    };
+  },
   emit: (project) => {
     hub.emit({ type: 'loop', project });
     observeAlerts(project);
@@ -814,8 +854,9 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (!isExtensionPageSender(sender, chrome.runtime.id, chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets: crmSheets }, memory: { store: memoryStore }, diagnostics, verification: humanVerification, build: BUILD_INFO }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets: crmSheets }, memory: { store: memoryStore }, diagnostics, verification: humanVerification, build: BUILD_INFO }).then(sendResponse);
   return true;
 });
 
 log.info(`service worker started (${buildLabel()})`);
+
