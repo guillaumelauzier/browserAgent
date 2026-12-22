@@ -20,11 +20,11 @@ import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, obs
 import { detectQuota, quietSince } from '../orchestration/adapters/common';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
 import { ExactLoop, resolved as exactResolved, submittedMatches, type ExactOwnerAction } from './exactLoop';
-import { ExactScheduling } from './exactScheduling';
+import { ExactScheduling, isInUseMessage } from './exactScheduling';
 import type { ConversationLease } from '../orchestration/leases';
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
 import type { LoopRepository } from './LoopRepository';
-import { StepLeases, acquireOrTakeOver, claimRecordedLease, findOrphanedDispatch, instanceHolder, isEngineHolder, mutateSchedulerState, newDurabilityStats, refreshInPlace, transientStepError, withSchedulerLock, type DurabilityStats } from './durability';
+import { StepLeases, acquireOrTakeOver, acquiringOwned, claimRecordedLease, findOrphanedDispatch, instanceHolder, isEngineHolder, mutateSchedulerState, newDurabilityStats, refreshInPlace, transientStepError, withSchedulerLock, type DurabilityStats } from './durability';
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage } from '../orchestration/assignmentProtocol';
 import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
@@ -33,7 +33,7 @@ import type { ChangeCheckPlan } from '../verification/changeHints';
 import { blockerHold, duplicateHold, scopeHold, type DeliveryHold } from '../orchestration/deliveryHolds';
 import { afterVerified, misplacedPointer, readDeliveryPointer, replyDriveLinks } from './deliveryFlow';
 import { conversationKeyOf, legacyRegistryProjectId, snapshotRoster, type RegistryProject } from '../orchestration/registry';
-import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, activeCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, recordQuotaCooldown, withHeldAgents, workItemId, type HeldAgent, type SchedulerState } from '../orchestration/scheduler';
+import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, activeCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, planningView, recordQuotaCooldown, withHeldAgents, workItemId, type HeldAgent, type SchedulerState } from '../orchestration/scheduler';
 import {
   asVerifyResult,
   briefing,
@@ -50,6 +50,7 @@ import {
   schedulerConfigOf,
   type LoopOrchestrationDeps,
 } from './orchestrationLink';
+import { FAILED_ASSIGNMENT } from './overview';
 import { COORDINATOR_IN_FLIGHT, neverTyped, rolloverCarry, rolloverTrigger, rolloverView, ROLLOVER_STATE_LABEL, type RolloverView } from './rolloverFlow';
 import { RolloverError, TERMINAL_ROLLOVER, type RolloverIntent, type RolloverState } from '../orchestration/rollover';
 import {
@@ -185,7 +186,7 @@ export interface LoopEngineDeps {
    * `maxActiveProjects` running loops take research steps at once; the others
    * wait in a persisted queue. Absent: every running loop steps.
    */
-  admission?: Pick<ProjectAdmission, 'sync' | 'mayStep' | 'clear'>;
+  admission?: Pick<ProjectAdmission, 'sync' | 'mayStep' | 'clear'> & Partial<Pick<ProjectAdmission, 'view'>>;
 }
 
 export const DEFAULT_VERIFICATION = { mode: 'metadata' as const, minChars: 200, publicationTimeoutMs: 30 * 60_000 };
@@ -260,7 +261,7 @@ export class ResearchLoopEngine {
     this.holderId = instanceHolder(d.orchestration?.holder ?? 'research-loop');
     if (d.orchestration) {
       this.steps = new StepLeases(d.orchestration.leases, this.holderId, this.now, this.durability);
-      this.exactScheduling = new ExactScheduling(d.orchestration, this.holderId, this.now, this.durability, () => this.heldAgents());
+      this.exactScheduling = new ExactScheduling(d.orchestration, this.holderId, this.now, this.durability, () => this.startableProjects(), () => this.heldAgents());
     }
   }
 
@@ -944,8 +945,17 @@ export class ResearchLoopEngine {
   }
 
   /** Refuses a configuration that shares a conversation with another unfinished project (#43). */
-  private async assertIsolated(id: string, config: LoopConfig): Promise<void> {
-    const conflict = conversationConflict(id, config, await this.d.repo.listProjects());
+  private async assertIsolated(id: string, config: LoopConfig, linking?: RegistryProject): Promise<void> {
+    const projects = await this.d.repo.listProjects();
+    // Linked loops type into their pool's conversations, which their own configuration does not list (#36).
+    const pools = new Map<string, { session: LoopSessionKey; url: string }[]>();
+    const poolOf = (rp: RegistryProject) => rp.researchers.flatMap((r) => (r.conversationUrl ? [{ session: r.provider, url: r.conversationUrl }] : []));
+    for (const x of projects) {
+      const rp = x.orchestration && !TERMINAL.includes(x.status) ? await this.d.orchestration?.registry.get(x.orchestration.registryProjectId) : undefined;
+      if (rp) pools.set(x.id, poolOf(rp));
+    }
+    if (linking) pools.set(id, poolOf(linking));
+    const conflict = conversationConflict(id, config, projects, pools);
     if (conflict) throw new AgentError('INVALID_STATE', conflict.message, false, { session: conflict.session });
   }
 
@@ -1058,7 +1068,7 @@ export class ResearchLoopEngine {
    */
   async tick(): Promise<void> {
     const projects = await this.d.repo.listProjects();
-    await this.d.admission?.sync(projects, this.now());
+    await this.d.admission?.sync(projects, this.now(), (p) => this.waitsForOwner(p));
     await Promise.all(
       projects.map(async (p) => {
         // A stop requested before a restart (#265) is finished first; the loop takes no other step.
@@ -1075,6 +1085,18 @@ export class ResearchLoopEngine {
         await this.advance(p.id).catch((e: unknown) => log.warn('loop step failed', { project: p.id, error: redactConversationUrls(toActionError(e).message) }));
       }),
     );
+  }
+
+  /**
+   * Whether a running loop can only wait for the owner: it is in a wave and
+   * every unfinished assignment needs them (a misplaced document, a sign-in, a
+   * failed or timed-out turn). Such a loop does not keep a project slot from
+   * one that can work (./projectAdmission.ts). Reads stored state only.
+   */
+  private async waitsForOwner(p: LoopProject): Promise<boolean> {
+    if (p.phase !== 'researching' || !p.currentRoundId) return false;
+    const open = ((await this.d.repo.detail(p.id, 1))?.assignments ?? []).filter((a) => a.roundId === p.currentRoundId && !a.exact?.skipped && !resolvedForBarrier(a));
+    return open.length > 0 && open.every((a) => FAILED_ASSIGNMENT.includes(a.status));
   }
 
   /** After a restart: running loops continue from their stored state. Interrupted sends are checked on the page. */
@@ -1608,9 +1630,10 @@ export class ResearchLoopEngine {
     await this.verifyPending(p, false);
     // Synchronisation barrier: the round is over only when every document is verified.
     const after = (await this.d.repo.detail(p.id))!.assignments.filter((a) => a.roundId === round.id);
+    // Freed in the step that finished the work: a loop that stops here (paused, held for the owner) has no next step to do it.
+    if (p.orchestration && round.wave) await this.finishWave(after.filter((a) => resolvedForBarrier(a)));
     if (!after.length || after.some((a) => !resolvedForBarrier(a))) return;
     if (p.orchestration && round.wave) {
-      await this.finishWave(after);
       return this.beginReconcile(p, round, after);
     }
     round.state = 'completed';
@@ -2131,8 +2154,18 @@ export class ResearchLoopEngine {
         return;
       }
       const scheduler = p.orchestration && isExactMode(p.config) ? this.exactScheduling : undefined;
-      const lease = await scheduler?.beforeTyping(p, turn);
-      if (scheduler && !lease) return;
+      const grant = await scheduler?.beforeTyping(p, turn);
+      const lease = grant?.lease;
+      if (grant && !lease) {
+        // A conversation in use elsewhere is shown to the owner, once; waiting for a slot or a cooldown is not a problem.
+        if (grant.refused ? turn.error !== grant.refused : isInUseMessage(turn.error)) {
+          if (grant.refused) turn.error = grant.refused;
+          else delete turn.error;
+          await save();
+          if (grant.refused) await this.event(p, 'warning', `${SESSION_LABEL[turn.session]}: ${grant.refused}`, { session: turn.session });
+        }
+        return;
+      }
       try {
         if (beforeTyping && !(await beforeTyping())) return;
         await this.sendPendingTurn(p, turn, { chat, ins, tabId, save, ...(lease && { lease }) });
@@ -2988,6 +3021,7 @@ export class ResearchLoopEngine {
       if (rp!.legacy && rp!.legacy.loopProjectId !== p.id) throw new AgentError('INVALID_ACTION', 'That pool was migrated from another research loop.');
       const other = (await this.d.repo.listProjects()).find((x) => x.id !== p.id && x.orchestration?.registryProjectId === registryProjectId);
       if (other) throw new AgentError('INVALID_ACTION', 'That pool already drives another research loop.');
+      await this.assertIsolated(p.id, p.config, rp!);
       p.orchestration = { registryProjectId, linkedAt: this.now() };
       delete p.protocolV2BriefedAt;
       await this.save(p);
@@ -3197,6 +3231,12 @@ export class ResearchLoopEngine {
     );
   }
 
+  /** Registry projects whose loop is stepped now: running and, with project admission, holding a slot. */
+  private async startableProjects(): Promise<ReadonlySet<string>> {
+    const admitted = this.d.admission?.view ? new Set((await this.d.admission.view()).active.map((e) => e.projectId)) : undefined;
+    return new Set((await this.d.repo.listProjects()).flatMap((x) => (x.orchestration && x.status === 'running' && (!admitted || admitted.has(x.id)) ? [x.orchestration.registryProjectId] : [])));
+  }
+
   private async startWork(p: LoopProject, rp: RegistryProject, mine: LoopAssignment[], ttlMs: number): Promise<void> {
     const o = this.orch();
     const now = this.now();
@@ -3212,9 +3252,12 @@ export class ResearchLoopEngine {
       for (const l of orphans.release) await o.leases.release(l.conversationKey, l.fencingToken, now);
       for (const id of orphans.requeue) state = markFinished(state, id, { requeue: true });
       if (orphans.release.length) live = live.filter((l) => !orphans.release.includes(l));
-      const plan = planDispatch(withHeldAgents(state, await this.heldAgents()), schedulerConfigOf(o), now, live);
+      // Projects that are not stepped now never stand in line before this one; waiting exact prompts take their turn.
+      const startable = await this.startableProjects();
+      const view = planningView({ ...state, queue: [...state.queue, ...(this.exactScheduling?.contenders() ?? [])] }, (pid) => pid === rp.id || startable.has(pid), live, now);
+      const plan = planDispatch(withHeldAgents(view, await this.heldAgents()), schedulerConfigOf(o), now, live);
       const take = plan.start.filter((it) => it.projectId === rp.id && waiting.has(it.id));
-      const got = take.length ? (await acquireForPlan({ start: take, deferred: [] }, o.leases, this.holder(), now, ttlMs)).started : [];
+      const got = take.length ? (await acquireForPlan({ start: take, deferred: [] }, acquiringOwned(o.leases, o.registry), this.holder(), now, ttlMs)).started : [];
       if (!got.length && !orphans.requeue.length) return [];
       try {
         await o.scheduler.store.save(got.length ? commitDispatch(state, got.map((x) => x.item), now, schedulerConfigOf(o)) : state, o.scheduler.poolId);
@@ -3276,7 +3319,7 @@ export class ResearchLoopEngine {
       }
     }
     const rp = await this.pool(p);
-    const r = await acquireOrTakeOver(o.leases, { conversationKey: key, projectId: rp.id, agentId: a.v2.agentId, holder: this.holder(), now, ttlMs: leaseTtl(p.config.researchTimeoutMs) }, this.isEngine, this.durability);
+    const r = await acquireOrTakeOver(o.leases, { conversationKey: key, projectId: rp.id, agentId: a.v2.agentId, holder: this.holder(), now, ttlMs: leaseTtl(p.config.researchTimeoutMs) }, this.isEngine, this.durability, o.registry);
     if (!r.ok) {
       if (a.v2.lease) {
         delete a.v2.lease;

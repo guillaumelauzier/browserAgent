@@ -52,6 +52,31 @@ describe('planAdmission (pure)', () => {
     expect([...s.active, ...s.queue].map((e) => e.projectId)).not.toContain('Project A');
   });
 
+  it('a loop that only waits for the owner yields to loops that can work, no more of them than needed, and gets free slots back', () => {
+    const wait = new Set(['Project A', 'Project B', 'Project C']);
+    const ps = (n: number) => names(n).map((id, i) => proj(id, { createdAt: i, waitsForOwner: wait.has(id) }));
+    const ids = (e: { projectId: string }[]) => e.map((x) => x.projectId.slice(-1)).join('');
+    let s = planAdmission(emptyAdmission(), names(3).map((id, i) => proj(id, { createdAt: i })), 3, 0).state;
+    // Nobody else runs: they keep their slots.
+    expect(planAdmission(s, ps(3), 3, 1)).toMatchObject({ yielded: [], admitted: [] });
+    // One can work: exactly one yields.
+    const one = planAdmission(s, ps(4), 3, 1);
+    expect([ids(one.state.active), ids(one.state.queue)]).toEqual(['BCD', 'A']);
+    // Stable: the next pass changes nothing.
+    expect(planAdmission(one.state, ps(4), 3, 2)).toMatchObject({ yielded: [], admitted: [] });
+    s = planAdmission(s, ps(6), 3, 1).state;
+    expect([ids(s.active), ids(s.queue)]).toEqual(['DEF', 'ABC']);
+    // A working loop that starts later still goes before the waiting ones.
+    expect(ids(planAdmission(s, ps(7), 3, 2).state.queue)).toBe('GABC');
+    // The owner fixed B: it queues before A and C; a freed slot is its.
+    wait.delete('Project B');
+    const fixed = planAdmission(s, ps(6).map((p) => (p.id === 'Project D' ? { ...p, status: 'awaiting_user' as const } : p)), 3, 3);
+    expect([ids(fixed.state.active), ids(fixed.state.queue)]).toEqual(['EFB', 'AC']);
+    // Two more slots free: the waiting ones step again.
+    const free = planAdmission(fixed.state, ps(6).filter((p) => !['Project D', 'Project E', 'Project F'].includes(p.id)), 3, 4).state;
+    expect([ids(free.active), ids(free.queue)]).toEqual(['BAC', '']);
+  });
+
   it('rotates round-robin at wave boundaries only while others wait, never mid-wave', () => {
     let ps = names(4).map((id) => proj(id));
     let s = planAdmission(emptyAdmission(), ps, 3, 0).state;

@@ -130,7 +130,7 @@ These tests run `SessionTabService` against the stricter Chrome group model, `qa
 |---|---|---|---|
 | Concurrent setup: coordinators first; then each project's pool save fires twice at once, a restore races them, and Chrome refuses 2 joins per project | pass | pass | pass |
 | Each conversation open in exactly 1 tab; 1 group per project, titled with the project name, holding only its own tabs; every tab opened in the background; no tab activated; the owner's own group untouched | pass | pass | pass |
-| The next save regroups tabs that Chrome refused, with no second group | pass (0 stranded) | pass (8 stranded, then regrouped) | pass (8 stranded, then regrouped) |
+| The one-minute retry (`retryGrouping`) groups tabs that Chrome refused, with no save and no second group | pass (0 stranded) | pass (8 stranded, then regrouped) | pass (8 stranded, then regrouped) |
 | 3 more rounds of concurrent saves open nothing | pass | pass | pass |
 | Expansion: project 0 gains 2 Perplexity + 1 Gemini; exactly 3 tabs open, in its group | pass | pass | pass |
 | Browser restart with new tab and group ids, losing 3 tabs per project: only those are reopened, the rest adopted. 15 lost tabs (5 projects) is above 12, so the restore waits for the owner and opens after confirmation | pass (3) | pass (9) | pass (15, confirmed) |
@@ -175,9 +175,9 @@ Fixture wall times on a 4-core Linux container, three runs: min to max. They are
 
 ### Limitations of this scale run
 
-- Project admission is not wired into the pool harness. The default is 3 active projects (#222), so all 5 projects run at once here. Admission has its own tests from #222.
+- The rows above run all 5 projects at once, without project admission. Two more cases in `multi-project-waves-scale.test.ts` run 5 projects with the default 3 slots: at most 3 active and 2 queued, all finish; and three projects waiting for the owner to move a misplaced document give their slots to the two queued ones.
 - 5 projects × 4 researchers per provider is exactly the hourly budget of 20 starts. A second wave within the hour queues until the window rolls over: the queue waits and loses nothing (QA-OBS-01).
-- Grouping is cosmetic. If Chrome refuses every join attempt (3 tries over about 0.75 s), the tabs stay ungrouped until the next open; they are never put in a second group.
+- Grouping is cosmetic. If Chrome refuses every join attempt (3 tries over about 0.75 s), the tabs stay ungrouped until the one-minute retry or the next open succeeds (QA-BUG-196-D); they are never put in a second group.
 - Chrome behaviour is modelled, not observed. The live behaviour is for the owner pilot ([owner guide](RESEARCH-OWNER-GUIDE.md#part-2-authorized-live-pilot)).
 
 ## Live certification runbook (owner-authorized only)
