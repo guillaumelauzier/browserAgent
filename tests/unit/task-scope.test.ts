@@ -46,6 +46,32 @@ describe('task scope (#144)', () => {
     expect(scope('Which tabs are about cooking?')).toMatchObject({ mode: 'page_read', parts: ['tabs'], answer: 'model' });
   });
 
+  // #134 (found by the live recovery run): "email address" was read as the page's own address, so the task reported the
+  // page URL as the answer, with no model call.
+  for (const prompt of [
+    'Collect the email address shown on this page',
+    'What is the email address on this page?',
+    'Show the postal address on this page',
+    'What is the shipping address here?',
+    'List the IP address on this page',
+    'What is the address shown on this page?',
+    "What is the company's address on this page?",
+  ]) {
+    it(`"${prompt}" asks for page content, not the page's URL`, () => {
+      const s = scope(prompt);
+      expect(s).toMatchObject({ mode: 'page_read', answer: 'model' });
+      expect(s.parts).not.toContain('url');
+    });
+  }
+
+  it('the page address is still its URL, and a mixed request is not answered from the listed parts alone', () => {
+    for (const p of ['What is the address of this page?', 'What is the web address of this page?', 'Give me the page address', "Show this tab's address", 'Read the address of the current tab']) {
+      expect(scope(p)).toMatchObject({ mode: 'page_read', parts: ['url'], answer: 'format' });
+    }
+    expect(scope('Read the title and address of this page')).toMatchObject({ parts: ['title', 'url'], answer: 'format' });
+    expect(scope('List the headings and the email address on this page')).toMatchObject({ parts: ['headings'], answer: 'model' });
+  });
+
   it('a question followed by a prohibition is still a page read', () => {
     // Removing the prohibition used to leave a "." after the question mark, so the question was not recognised (#174 PERF-11 finding).
     expect(scope('Is there any pricing on this page? Do not click anything.')).toMatchObject({ mode: 'page_read', answer: 'model' });

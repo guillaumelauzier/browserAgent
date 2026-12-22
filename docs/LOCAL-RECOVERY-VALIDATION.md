@@ -1,9 +1,10 @@
 # Local model recovery: owner validation checklist (#134)
 
-Status: **NOT EXECUTED.** This is a procedure for the repository owner to run on
-their own machine. Automated tests cover the same behaviour with synthetic
-servers only (see [recovery](RECOVERY.md) §4 and [local models](LOCAL-MODELS.md)
-§7). A result counts as live evidence only after the owner runs it and records
+Status: **owner run NOT EXECUTED.** This is a procedure for the repository owner
+to run on their own machine. The same cases have been run by script against real
+servers in a Linux container ([§4](#4-scripted-run-against-real-servers)); that
+run does not replace this one. The other automated tests use synthetic servers
+(see [recovery](RECOVERY.md) §4 and [local models](LOCAL-MODELS.md) §7). A result counts as live evidence only after the owner runs it and records
 it in #134. A copy goes in [real-service certification](REAL-SERVICE-CERTIFICATION.md).
 
 The checklist covers two things:
@@ -137,11 +138,11 @@ Expected:
    opens**, so that opening the panel does not load the model. Save.
 2. Run `ollama stop qwen3:8b`, so the next request has to load the model.
 3. Set **Request timeout** to 5 s, the minimum. Save.
-4. On `contact.html`, start `Collect the email address shown on this page`
-   and approve the plan.
+4. On `index.html`, start `Collect the email address from the contact page`.
+   Its first planning request has a long prompt, so it is likely to exceed 5 s.
 5. When the task pauses, count the chat requests in the server log.
 6. Restore the timeout (for example 120 s) and the warm-up setting, press
-   **Resume**, and let the task finish.
+   **Resume**, approve the plan, and let the task finish.
 
 Expected:
 
@@ -216,11 +217,8 @@ Expected:
   known gap: the probably-cut check reads the server's last reported context
   (cached up to 60 s), not the context window sent with the request.
 
-Known gap, reported to the provider's owner: the small-context note in the
-status line still suggests `OLLAMA_CONTEXT_LENGTH`. With the native
-transport, the setting that applies is **Context window** in Settings →
-Performance. Record whether the note appears, but do not fail the case on its
-wording.
+The status line's small-context note should name **Settings → Performance →
+Context window**, the setting that applies with the native transport.
 
 Afterwards, restore your normal context window (the profile default is
 8,192) and the warm-up setting.
@@ -266,8 +264,8 @@ Expected:
   "…was in progress when the task was interrupted, so it may or may not have
   happened. Check the page…".
 - [ ] **Saved** shows 1, not 2.
-- [ ] If you answer "it happened, finish", the task completes without a
-  second click.
+- [ ] After **Continue**, the button is not pressed a second time. A small model
+  may ask a question instead of finishing; answer it, or stop the task.
 
 If the restart lands outside the busy window, retry once; otherwise record
 BLOCKED.
@@ -317,13 +315,17 @@ Afterwards, restore the Ollama preset.
 Run these only if you use `llama-server`. Use the **llama.cpp server (local)**
 preset, `http://localhost:8080/v1`.
 
-### C1. Without `--jinja`
+### C1. Without jinja
 
-Start `llama-server -m <model.gguf>`, without `--jinja`, then press **Test
-connection**.
+Current builds enable jinja by default, so turn it off:
+`llama-server -m <model.gguf> --no-jinja`. The status line still says **Ready**:
+the server reports tool support even though it refuses tool calls (seen with
+build b13602), so only a request shows it.
 
-- [ ] The test reports that the chat template does not support tool calling.
-- [ ] No task can start.
+On `index.html`, start `Collect the email address from the contact page`.
+
+- [ ] The task pauses with "Restart llama-server with --jinja."
+- [ ] The metrics line shows 1 model call and the log shows 0 page actions.
 
 ### C2. With `--jinja`
 
@@ -371,7 +373,7 @@ in the extension and the counts from the server log.
 | L9.2 Headings and links | | calls: ; first action (s): ; total (s): ; tokens in/out: |
 | L9.3 Find the support email | | calls: ; total (s): ; tokens in/out: |
 | L10 Local-only refusal | | |
-| C1 llama.cpp without --jinja | | |
+| C1 llama.cpp with --no-jinja | | |
 | C2 llama.cpp with --jinja | | |
 | C3 llama.cpp stopped mid-task | | |
 
@@ -383,3 +385,34 @@ Once you have posted the results, add a dated row to
 "Local model recovery (#134)". It records the date, SHA and a summary of the
 results, and links your #134 comment. A failed case becomes its own issue, with
 the case ID and what you saw.
+
+## 4. Scripted run against real servers
+
+`tests/live-local/recovery.spec.ts` runs these cases against real `ollama` and
+`llama-server` processes, with the built extension in Chromium and the fixture
+pages. It is opt-in and refuses to run in CI. It starts and stops the servers
+itself, so quit any Ollama or llama-server that is already running.
+
+```bash
+npm run build:e2e
+```
+
+```bash
+BIA_LIVE_LOCAL=1 BIA_LIVE_MODEL=qwen3:8b npm run test:live:recovery
+```
+
+| Variable | Meaning |
+| --- | --- |
+| `BIA_LIVE_LOCAL` | must be `1`, or every case is skipped |
+| `BIA_LIVE_MODEL` | an installed Ollama model (default `qwen3:8b`) |
+| `OLLAMA_BIN` | path of `ollama` (default: from `PATH`) |
+| `LLAMA_SERVER_BIN`, `LLAMA_GGUF` | path of `llama-server` and of a model file; without them C1–C3 are skipped |
+
+It writes statuses, counts, timings and error codes to `live-evidence/`
+(git-ignored): no page text, prompts, answers or server log lines.
+
+What it does not cover: the side panel's wording and buttons (it sends the same
+messages the panel sends), Chrome's permission prompt for `localhost`, the
+Ollama desktop app, macOS and Apple silicon. L2b is an addition: the server
+stops while a planned task is choosing its next action. L2b does not check that
+the model finishes the task, because that depends on the model.

@@ -124,7 +124,7 @@ export function ControlCentreView({ overview: o, busy, selectedId, onOpen, onCom
                         <Button size="sm" variant="ghost" disabled={busy || p.status !== 'running'} onClick={() => onCommand(p, 'pause')}>
                           Pause
                         </Button>
-                        <Button size="sm" variant="ghost" disabled={busy || (p.status !== 'paused' && p.status !== 'awaiting_user')} onClick={() => onCommand(p, 'resume')}>
+                        <Button size="sm" variant="ghost" disabled={busy || (p.status !== 'paused' && p.status !== 'awaiting_user' && !p.approvals.some((a) => a.kind === 'session_attention'))} onClick={() => onCommand(p, 'resume')}>
                           Resume
                         </Button>
                         {onNotifyWithName && (

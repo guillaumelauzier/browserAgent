@@ -4,6 +4,7 @@
  * only on an exact match with the approved assignment). Synthetic phrasing
  * only, approximating the public UI; not live-verified.
  */
+import { CHAT_SIGNAL_BOUNDS } from '../../src/research/orchestration/adapters/notices';
 import { describe, expect, it } from 'vitest';
 import { parseProviderOperation } from '../../src/research/orchestration/adapters/providerOperation';
 import { approvedOperation, decideConfirmation, expectedKind, normalizePolicy, type ConfirmationInput } from '../../src/research/loop/confirmationPolicy';
@@ -82,6 +83,14 @@ describe('decideConfirmation: policy matrix', () => {
     const { policy: _p, ...noPolicy } = base();
     expect(decideConfirmation(noPolicy).action).toBe('hold');
     expect(decideConfirmation(base({ policy: { mode: 'ask', changedAt: 1 } })).action).toBe('hold');
+  });
+
+  it('a request too long to be read in full always waits: it may say more after the cut', () => {
+    const page = `${exactText} ${'Synthetic detail. '.repeat(200)}`.slice(0, CHAT_SIGNAL_BOUNDS.confirmationChars);
+    expect(decideConfirmation(base({}, page.slice(0, -1))).action).toBe('answer');
+    const d = decideConfirmation(base({}, page));
+    expect(d.action).toBe('hold');
+    expect(d.review.checks.find((c) => c.field === 'operation')).toMatchObject({ ok: false, detail: 'The request is too long to be read in full.' });
   });
 
   const holds: [string, ConfirmationInput, RegExp][] = [

@@ -228,6 +228,12 @@ export interface LoopProject {
    */
   attentionHold?: { at: number; reason: string; sessions: AttentionSession[] };
   /**
+   * When each session's last human-verification check was found completed
+   * (#157), by session or researcher ID. A session that shows a check again
+   * soon after waits for the owner's Resume.
+   */
+  challengeClears?: Record<string, number>;
+  /**
    * Sessions the owner paused from the tab control centre, by planner session
    * ID (`coordinator`, `perplexity`, `gemini`, or a pool researcher's stable ID).
    * Nothing new is typed into a paused session; replies already on their way

@@ -160,7 +160,7 @@ never sends a prompt and uses only documented endpoints:
 | Server | Endpoints | Reports |
 | --- | --- | --- |
 | Ollama | `GET /api/tags`, `GET /api/version`, `POST /api/show` | reachable (network failure, timeout and missing host access told apart), origin refused (HTTP 403, `OLLAMA_ORIGINS`), model installed (`name` and `name:latest`, any case), `tools` and `thinking` capabilities, `*.context_length`, runtime `num_ctx` from the model's parameters |
-| llama.cpp | `GET /health`, `GET /props`, `GET /v1/models` | reachable or still loading, `n_ctx`, `chat_template_caps.supports_tools` (`--jinja`), loaded model |
+| llama.cpp | `GET /health`, `GET /props`, `GET /v1/models` | reachable or still loading, `n_ctx`, `chat_template_caps.supports_tools` (what the template supports: still true with `--no-jinja`), loaded model |
 | other local | `GET <base>/models` | reachable, model listed |
 | remote | none | skipped; remote providers get only the existing one-prompt test |
 
@@ -176,6 +176,11 @@ The Settings presets now include "llama.cpp server (local)",
 | --- | --- | --- | --- |
 | Ollama | OpenAI-compatible `/v1` | per model (`tools` capability in `/api/show`) | The extension origin must be allowed (`OLLAMA_ORIGINS`). Context window depends on `num_ctx`. |
 | llama.cpp server | OpenAI-compatible `/v1` | only with `--jinja` and a template that supports tools | Serves the model it was started with. Context is set with `--ctx-size`. |
+
+`llama-server --no-jinja` refuses each request that offers tools (HTTP 500,
+"tools param requires --jinja flag"). That answer is not retried; it is
+classified as `provider_not_configured`, and the task pauses with the advice to
+restart the server with `--jinja` (#134).
 
 The agent requires tool calling. A model without it fails with
 `provider_invalid_output`, and the task pauses with advice; it does not loop.
@@ -194,10 +199,12 @@ tests fail.
 
 ## 5. Limitations
 
-* **Not run against live servers.** No live Ollama or llama.cpp server was
-  used. The owner procedure is
-  [local recovery validation](LOCAL-RECOVERY-VALIDATION.md) (#134); the probe responses are synthetic and modelled on the documented
-  endpoints. Field names such as `chat_template_caps` (llama.cpp) and
+* **Not run on the owner's machine.** The cases of
+  [local recovery validation](LOCAL-RECOVERY-VALIDATION.md) (#134) have been run
+  by script against real Ollama and llama.cpp servers in a Linux container
+  ([record](REAL-SERVICE-CERTIFICATION.md#local-model-recovery-134)); the
+  owner's run is outstanding. The tests in §4 use synthetic probe responses
+  modelled on the documented endpoints. Field names such as `chat_template_caps` (llama.cpp) and
   `capabilities` (Ollama) differ between server versions. A missing field
   reads as "unknown", never as supported.
 * **Recognising "the same action".** Only exact parameters and the same

@@ -20,6 +20,7 @@ const fresh = (scenario = {}) => ({
   claimed: new Set(),
   round: 0,
   log: [],
+  answers: [],
 });
 let state = fresh();
 
@@ -41,6 +42,16 @@ function settle(c) {
   if (!c.due || Date.now() < c.due.at) return;
   const d = c.due;
   c.due = null;
+  // Scenario `confirm: { <platform>: '<request with {file} {folder} {id}>' }`: the first task is confirmed before the document is created.
+  const ask = state.scenario.confirm?.[c.platform];
+  const task = c.messages.at(-1)?.text ?? '';
+  const file = task.match(/named exactly "([^"]+)"/)?.[1];
+  if (ask && file && !c.asked) {
+    c.asked = true;
+    const id = task.match(/\[Research task ([^\s·]+)/)?.[1];
+    c.messages.push({ role: 'assistant', confirm: true, produce: d.produce, at: Date.now(), text: ask.replace('{file}', file).replace('{folder}', `https://drive.google.com/drive/folders/${LOOP_FOLDER}`).replace('{id}', id) });
+    return;
+  }
   c.messages.push({ role: 'assistant', text: d.produce(), at: Date.now() });
 }
 
@@ -272,8 +283,10 @@ const box=document.querySelector('#prompt-textarea,#ask-input,.ql-editor');
 const sendBtn=document.querySelector('[data-testid=send-button],[data-testid=submit-button],.send-button');
 const stopBtn=document.querySelector('[data-testid=stop-button],[data-testid=stop-generating-response-button],button.stop');
 let last='',sending=false;
+const CONFIRM=(t)=>'<div data-testid="confirmation-request"><p>'+t+'</p> <button type="button" data-answer="Yes">Yes</button> <button type="button" data-answer="No">No</button></div>';
+document.getElementById('thread').addEventListener('click',async(e)=>{const a=e.target.closest('[data-answer]')?.dataset.answer;if(a)render(await (await fetch('/mock-chat-api/'+PLATFORM+'/'+ID+'?answer='+a,{method:'POST'})).json());});
 function render(s){const k=JSON.stringify(s);if(k===last)return;last=k;
- let ai=0;document.getElementById('thread').innerHTML=s.messages.map((m)=>m.role==='user'?T.user(esc(m.text)):T.assistant(esc(m.text),ai++)).join('');
+ let ai=0;document.getElementById('thread').innerHTML=s.messages.map((m)=>m.role==='user'?T.user(esc(m.text)):T.assistant(m.confirm?CONFIRM(esc(m.text)):esc(m.text),ai++)).join('');
  stopBtn.hidden=!s.generating;sendBtn.hidden=s.generating;}
 async function poll(){if(sending||!ID)return;try{const r=await fetch('/mock-chat-api/'+PLATFORM+'/'+ID);if(!sending)render(await r.json());}catch{}}
 function draftText(){
@@ -299,7 +312,7 @@ poll();setInterval(poll,400);
 
 const view = (c) => {
   settle(c);
-  return { messages: c.messages.map(({ role, text }) => ({ role, text })), generating: !!c.due };
+  return { messages: c.messages.map(({ role, text, confirm }) => ({ role, text, ...(confirm && { confirm }) })), generating: !!c.due };
 };
 
 /** Returns true when it handled the request. */
@@ -323,6 +336,17 @@ export function handleMockChat(req, res, url, readJson) {
   const apiM = p.match(/^\/mock-chat-api\/(chatgpt|perplexity|gemini)\/([A-Za-z0-9_-]+)$/);
   if (apiM) {
     const c = conv(apiM[1], apiM[2]);
+    if (url.searchParams.has('answer')) {
+      // Provider confirmation (#33): the answer pressed on the page.
+      const asked = c.messages.at(-1);
+      if (asked?.confirm) {
+        state.answers.push({ platform: apiM[1], id: apiM[2], answer: url.searchParams.get('answer'), request: asked.text });
+        c.messages.pop();
+        c.due = { at: Date.now() + state.scenario.replyMs, produce: asked.produce };
+      }
+      send(200, view(c));
+      return true;
+    }
     if (req.method === 'GET') {
       send(200, view(c));
       return true;
@@ -354,7 +378,7 @@ export function handleMockChat(req, res, url, readJson) {
   }
   if (p === '/mock-chat-ctl/state') {
     for (const c of Object.values(state.convs)) settle(c);
-    send(200, { newChats: state.newChats ?? 0, log: state.log, files: state.files.map(({ text, ...f }) => f), convs: Object.keys(state.convs) });
+    send(200, { newChats: state.newChats ?? 0, log: state.log, answers: state.answers, files: state.files.map(({ text, ...f }) => f), convs: Object.keys(state.convs) });
     return true;
   }
   return false;

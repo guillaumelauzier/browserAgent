@@ -75,6 +75,8 @@ export interface MemoryRecord {
   revision: number;
   createdAt: number;
   updatedAt: number;
+  /** Imported records only: the record's id in the imported file. A trace, not a link: it is never looked up. */
+  importedFrom?: string;
 }
 
 export interface NewMemoryRecord {
@@ -85,6 +87,8 @@ export interface NewMemoryRecord {
   tags?: string[];
   provenance: MemoryProvenance;
   retention: RetentionPolicy;
+  /** Set by import only (see `MemoryRecord.importedFrom`). */
+  importedFrom?: string;
 }
 
 export interface MemoryRevision {

@@ -111,7 +111,6 @@ describe('PERF-13 native routes: 0 model calls, the right action dispatched', ()
 
 describe('PERF-13 ambiguity and fallbacks: the model path, with the reason recorded', () => {
   const cases: [string, string, ResolvedElement[], string][] = [
-    ['two visible elements share the name', 'Click the Save button', [element({ ref: 'e5', role: 'button', name: 'Save' }), element({ ref: 'e6', role: 'button', name: 'Save' })], NATIVE_RATIONALES.ambiguous],
     ['no element has the name', 'Click the Missing button', [], NATIVE_RATIONALES.noMatch],
     ['a name is not matched as a substring', 'Click the Priv link', [], NATIVE_RATIONALES.noMatch],
     ['the only match is disabled', 'Click the Archive button', [element({ ref: 'e5', role: 'button', name: 'Archive', disabled: true })], NATIVE_RATIONALES.disabled],
@@ -139,9 +138,17 @@ describe('PERF-13 ambiguity and fallbacks: the model path, with the reason recor
     expect(r.task.complexity?.native).toEqual({ outcome: 'fallback', rationale: NATIVE_RATIONALES.truncated });
   });
 
-  it('a target that becomes ambiguous after plan approval is resolved again and handed to the model', async () => {
+  it('two visible elements share the name: the owner is asked which one before anything is clicked, with no model call', async () => {
+    const r = await runTask({ ...PERF13_ALONE, instruction: 'Click the Save button', site: site([element({ ref: 'e5', role: 'button', name: 'Save' }), element({ ref: 'e6', role: 'button', name: 'Save' })]), decide: fallbackModel({ name: 'click', args: { ref: 'e5' } }) });
+    expect(r.calls).toEqual([]);
+    expect(r.task.status).toBe('awaiting_user');
+    expect(r.task.pending).toMatchObject({ kind: 'question', question: expect.stringContaining('There are 2 visible "Save" buttons') });
+    expect(performed(r)).toEqual([]);
+  });
+
+  it('a target that becomes ambiguous after plan approval is resolved again: the owner is asked, the model never picks one', async () => {
     const s = site();
-    const e = makeEnv({ ...PERF13_ALONE,  site: s, decide: fallbackModel() });
+    const e = makeEnv({ ...PERF13_ALONE,  site: s, decide: fallbackModel({ name: 'click', args: { ref: 'e4' } }) });
     const started = await e.orch.start({ instruction: 'Click the Privacy link', tabId: 1 });
     await e.orch.idle(started.id);
     expect((await e.orch.get(started.id)).status).toBe('awaiting_plan_approval');
@@ -149,9 +156,9 @@ describe('PERF-13 ambiguity and fallbacks: the model path, with the reason recor
     await e.orch.approvePlan(started.id, true);
     await e.orch.idle(started.id);
     const t = await e.orch.get(started.id);
-    expect(t.complexity?.native).toEqual({ outcome: 'fallback', rationale: NATIVE_RATIONALES.ambiguous });
-    // Only the step's decision went to the model (no interpretation or planning), and nothing was clicked.
-    expect(e.model.calls.map((c) => c.purpose)).toEqual(['decide']);
+    expect(t.status).toBe('awaiting_user');
+    expect(t.pending).toMatchObject({ kind: 'question', question: expect.stringContaining('There are 2 visible "Privacy" links') });
+    expect(e.model.calls).toEqual([]);
     expect(s.content.calls.some((c) => c.type === 'perform')).toBe(false);
   });
 });

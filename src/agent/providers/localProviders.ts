@@ -48,6 +48,9 @@ export function describeLocalProvider(kind: LocalProviderKind): LocalProviderInf
   return { kind, ...INFO[kind] };
 }
 
+/** What to do when llama-server runs without its Jinja template engine, which tool calling needs. */
+export const LLAMACPP_JINJA_ADVICE = 'The llama.cpp server runs without --jinja, so it refuses tool calling, which the agent requires. Restart llama-server with --jinja.';
+
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', '::1']);
 
 /** Recognises a local server by its base URL: Ollama on port 11434, llama.cpp's default 8080, anything else on the loopback. */

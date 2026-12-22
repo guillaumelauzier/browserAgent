@@ -60,6 +60,7 @@ describe('memory import: file validation', () => {
       tags: ['menu', IMPORTED_TAG],
       provenance: { source: 'user', actor: 'import', ref: 'side-panel', capturedAt: NOW - 10 },
       retention: { kind: 'pinned' },
+      importedFrom: 'm1',
     });
     // The file's status, evidence and trusted flag are not part of what is written.
     expect(Object.keys(first)).not.toContain('status');

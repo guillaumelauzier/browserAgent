@@ -20,6 +20,8 @@
  *    other labelled ID is;
  *  - nothing destructive or outward-facing is mentioned (delete, overwrite,
  *    share, publish, move, rename, send, payment or plan upgrade, permissions);
+ *  - the request was read in full: one that reaches the length limit may say
+ *    more after the cut, so it always waits;
  *  - the provider offers exactly one affirmative answer button inside its own
  *    confirmation container (a plain-text question is never typed "yes" into);
  *  - no confirmation was answered for this assignment before (dispatch
@@ -32,6 +34,7 @@
  */
 import type { ChatPlatformId } from '../../shared/types/messages';
 import { describeOperation, parseProviderOperation, type ProviderOperation } from '../orchestration/adapters/providerOperation';
+import { CHAT_SIGNAL_BOUNDS } from '../orchestration/adapters/notices';
 import { confirmationFingerprint, type ConfirmationLedgerEntry } from './dispatch';
 import type { LoopAssignment } from './types';
 
@@ -151,8 +154,9 @@ export function decideConfirmation(input: ConfirmationInput): ConfirmationDecisi
   add('assignment', !!ap, ap ? 'Compared with the approved assignment.' : 'No approved assignment for this message: nothing to compare with.');
 
   const also = op.unauthorized.length ? ` It also mentions: ${op.unauthorized.join(', ')}.` : '';
-  const opOk = (op.kind === 'create_doc' || op.kind === 'create_sheet') && !op.unauthorized.length;
-  add('operation', opOk, op.kind === 'unknown' ? `The operation could not be read as creating one Google Doc or Sheet.${also}` : op.kind === 'create_file' ? `It creates a file of unstated type.${also}` : also ? also.trim() : `Creates a ${KIND_LABEL(op.kind)}; nothing else is mentioned.`);
+  const cut = input.confirmation.text.length >= CHAT_SIGNAL_BOUNDS.confirmationChars;
+  const opOk = !cut && (op.kind === 'create_doc' || op.kind === 'create_sheet') && !op.unauthorized.length;
+  add('operation', opOk, cut ? `The request is too long to be read in full.${also}` : op.kind === 'unknown' ? `The operation could not be read as creating one Google Doc or Sheet.${also}` : op.kind === 'create_file' ? `It creates a file of unstated type.${also}` : also ? also.trim() : `Creates a ${KIND_LABEL(op.kind)}; nothing else is mentioned.`);
   add('deliverables', op.deliverables === 1, op.deliverables === 1 ? 'One deliverable.' : `It covers ${op.deliverables} or more deliverables; only a single one can be answered automatically.`);
 
   if (ap) {

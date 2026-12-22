@@ -375,6 +375,17 @@ export function planningView(state: SchedulerState, canStart: (projectId: string
   };
 }
 
+export type HeldAgent = Pick<BlockedAgent, 'projectId' | 'agentId'>;
+
+/**
+ * The state to plan from while some researchers wait for the owner (#157): their
+ * queued items keep their place but are never planned, so they take no slot
+ * from others. For planning only: never store the result.
+ */
+export function withHeldAgents(state: SchedulerState, held: readonly HeldAgent[]): SchedulerState {
+  return held.length ? { ...state, blockedAgents: [...state.blockedAgents, ...held.map((h) => ({ ...h, reason: 'Waits for a human-verification check.' }))] } : state;
+}
+
 /** Moves started items from the queue to running and records the starts. Prunes expired cooldowns and old window entries. */
 export function commitDispatch(state: SchedulerState, started: readonly WorkItem[], now: number, config: SchedulerConfig = DEFAULT_SCHEDULER_CONFIG): SchedulerState {
   const next = clone(state);

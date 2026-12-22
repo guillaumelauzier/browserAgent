@@ -56,6 +56,7 @@ Read-only questions about the current page, answered in code with nothing change
 
 The model is **not** asked to pick something else in these cases. The task waits for you, and nothing is changed:
 
+- several visible, enabled controls have the name you gave and you gave no position ("Click the Save button" with two on the page). Nothing is clicked until you answer with a position. This holds on every path: the model cannot pick one either;
 - the position is past the matches ("Click the 5th Delete button" with 3 on the page). If some clicks of a repeated step were already made, the question says how many, and they are not repeated;
 - the text to replace is not in the field, or occurs more than once.
 

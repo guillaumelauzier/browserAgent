@@ -93,14 +93,15 @@ test.describe('browser control (real extension, real Chromium)', () => {
     expect(reload).toMatchObject({ success: true, verification: { status: 'verified' } });
   });
 
-  test('a wait right after a link click survives a slow page load', async ({ exec, openFixture }) => {
+  test('a wait started while a slow page is still loading continues on the new page', async ({ exec, openFixture }) => {
     const { page, tabId } = await openFixture('/index.html');
-    // The old page stays up, already unloading, while the server answers: the wait starts on it.
+    // The old document stays alive (and receives the wait) until the slow response arrives and replaces it.
     await page.route('**/contact.html', async (route) => {
-      await new Promise((r) => setTimeout(r, 400));
+      await new Promise((r) => setTimeout(r, 1_500));
       await route.continue();
     });
     expect((await exec({ type: 'click', tabId, target: { role: 'link', name: 'Contact' } })).success).toBe(true);
+    expect(page.url()).toBe(`${FIXTURE}/index.html`);
     const wait = await exec({ type: 'waitFor', tabId, condition: { kind: 'text', text: 'Contact us' } });
     expect(wait.error).toBeUndefined();
     expect(wait).toMatchObject({ success: true, verification: { status: 'verified' } });

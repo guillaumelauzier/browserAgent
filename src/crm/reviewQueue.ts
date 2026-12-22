@@ -151,8 +151,24 @@ export function skipItem(item: ReviewItem, now: number): ReviewItem {
   return { ...item, status: 'skipped', updatedAt: now };
 }
 
+/**
+ * Back to pending: the owner withdraws the recorded result, so its outcome and
+ * verification date go too and are no longer proposed for the sheet (#76).
+ */
 export function reopenItem(item: ReviewItem, now: number): ReviewItem {
-  return { ...item, status: 'pending', updatedAt: now };
+  const next: ReviewItem = { ...item, status: 'pending', updatedAt: now };
+  delete next.outcome;
+  delete next.lastAttemptOutcome;
+  delete next.verifiedOn;
+  return next;
+}
+
+/**
+ * The outcome that still applies. A pending contact has no conclusive one:
+ * items reopened before #76 cleared it on reopen may still store it.
+ */
+export function currentOutcome(item: Pick<ReviewItem, 'status' | 'outcome'>): ReviewOutcome | undefined {
+  return item.status === 'pending' && !isInconclusive(item.outcome) ? undefined : item.outcome;
 }
 
 /** Human-readable status text written to the CRM status column. */
@@ -162,7 +178,7 @@ export function statusText(item: Pick<ReviewItem, 'status' | 'outcome'>): string
   // before #76 kept the conclusive outcome apart from a later inconclusive visit.
   if (item.status === 'unavailable') return 'Profile unavailable (confirmed)';
   if (item.status === 'reviewed' && isInconclusive(item.outcome)) return 'Reviewed';
-  switch (item.outcome) {
+  switch (currentOutcome(item)) {
     case 'contact_info_found':
       return 'Reviewed: contact info recorded';
     case 'no_contact_info':
