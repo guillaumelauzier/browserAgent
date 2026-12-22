@@ -6,7 +6,13 @@ import type { BrowserAction } from '../../src/shared/types/actions';
 import type { ActionResult } from '../../src/shared/types/results';
 import type { Envelope } from '../../src/shared/types/messages';
 
-export const FIXTURE = 'http://127.0.0.1:4173';
+export const FIXTURE_PORT = process.env.VITE_BIA_E2E_FIXTURE_PORT ?? '4173';
+export const FIXTURE = `http://127.0.0.1:${FIXTURE_PORT}`;
+export const FIXTURE_LOCALHOST = `http://localhost:${FIXTURE_PORT}`;
+// QA uses a reserved fictitious hostname mapped only inside its test Chromium.
+// This avoids requiring macOS to configure a second IPv4 loopback alias.
+export const FIXTURE_OTHER_HOST = process.env.VITE_BIA_E2E_FIXTURE_PORT ? 'bia-ungranted.test' : '127.0.0.2';
+export const FIXTURE_OTHER = `http://${FIXTURE_OTHER_HOST}:${FIXTURE_PORT}`;
 const EXT = resolve(import.meta.dirname, '../../dist-e2e');
 
 interface Fixtures {
@@ -43,7 +49,8 @@ export const test = base.extend<Fixtures>({
   context: async ({ extPath }, use) => {
     const ctx = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 'bia-e2e-')), {
       channel: 'chromium',
-      args: [`--disable-extensions-except=${extPath}`, `--load-extension=${extPath}`],
+      args: [`--disable-extensions-except=${extPath}`, `--load-extension=${extPath}`,
+        ...(process.env.VITE_BIA_E2E_FIXTURE_PORT ? ['--host-resolver-rules=MAP bia-ungranted.test 127.0.0.1', '--no-proxy-server'] : [])],
     });
     await use(ctx);
     await ctx.close();

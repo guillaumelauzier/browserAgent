@@ -39,6 +39,7 @@ import { ApiAdapter } from '../../src/research/adapters/ApiAdapter';
 import { ManualAdapter } from '../../src/research/adapters/ManualAdapter';
 import { ResearchOrchestrator } from '../../src/research/ResearchOrchestrator';
 import { deadlineAlarmProject, deadlineScheduler } from '../../src/research/deadlineAlarms';
+import { E2E_ORIGIN } from '../../src/research/loop/identity';
 import { createSettleWake } from '../../src/research/loop/settleWake';
 import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages';
 import { accountBoundTokens, GoogleAuth, revokeToken, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
@@ -121,7 +122,7 @@ const audit = new IndexedDbAuditLog(getDb);
 const researchRepo = new IndexedDbResearchRepository(getDb);
 const researchSessions = new SessionRegistry(chromeLocalArea(), { inUse: (id) => researchRepo.sessionInUse(id) });
 // E2E builds also accept the local fixture server as a source (#7). Never in production builds.
-const researchProjects = new ResearchProjects(researchRepo, researchSessions, import.meta.env.MODE === 'e2e' ? { sourcePolicy: { allowOrigins: ['http://127.0.0.1:4173'] } } : {});
+const researchProjects = new ResearchProjects(researchRepo, researchSessions, import.meta.env.MODE === 'e2e' ? { sourcePolicy: { allowOrigins: [E2E_ORIGIN] } } : {});
 const researchDispatcher = new AssignmentDispatcher({
   repo: researchRepo,
   sessions: researchSessions,
@@ -342,15 +343,15 @@ const sessionArea = {
 };
 const manifestClientId = (chrome.runtime.getManifest() as { oauth2?: { client_id?: string } }).oauth2?.client_id;
 // E2E builds revoke against the mock (tests/e2e/server.mjs). Production uses Google's endpoint (default).
-const e2eRevoke = E2E ? (t: string) => revokeToken(t, (_u, i) => fetch('http://127.0.0.1:4173/mock-google/oauth2/revoke', i)) : undefined;
+const e2eRevoke = E2E ? (t: string) => revokeToken(t, (_u, i) => fetch(`${E2E_ORIGIN}/mock-google/oauth2/revoke`, i)) : undefined;
 // Connected account (#5 items 2, 9): read once per new token from tokeninfo (the e2e build uses the mock). Display only, never logged.
-const tokeninfoUrl = E2E ? 'http://127.0.0.1:4173/mock-google/oauth2/tokeninfo' : TOKENINFO_ENDPOINT;
+const tokeninfoUrl = E2E ? `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` : TOKENINFO_ENDPOINT;
 const google = new GoogleAuth({ identity, session: sessionArea, local: chromeLocalArea(), ...(manifestClientId && { manifestClientId }), ...(e2eStrategy && { strategy: e2eStrategy }), ...(e2eRevoke && { revoke: e2eRevoke }), identityLookup: (t) => lookupGoogleAccount(t, (u, i) => fetch(u, i), tokeninfoUrl) });
-const sheets = new SheetsClient(google, undefined, E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS);
+const sheets = new SheetsClient(google, undefined, E2E ? { sheets: `${E2E_ORIGIN}/mock-google/sheets/v4`, drive: `${E2E_ORIGIN}/mock-google/drive/v3` } : GOOGLE_ENDPOINTS);
 // CRM enrichment (#70): same authorized client. Idempotent reads (GET) are retried a
 // bounded number of times; writes never are, so an uncertain write is reconciled by
 // reading back instead of being resent (#76).
-const crmEndpoints = E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS;
+const crmEndpoints = E2E ? { sheets: `${E2E_ORIGIN}/mock-google/sheets/v4`, drive: `${E2E_ORIGIN}/mock-google/drive/v3` } : GOOGLE_ENDPOINTS;
 const crmStore = new CrmStore(chromeLocalArea());
 // Account isolation (#5 item 9): once the CRM is bound, every CRM request (retries included) is sent only with a token of the bound account.
 // CRM work yields to verification in the shared Google request scheduler (#174 Google perf PR-2).
@@ -360,7 +361,7 @@ const crm = new CrmService({ store: crmStore, transport: (ref) => sheetsClientTr
 // Research reports to Google Drive (6.8): drive.file scope, confirmed and audited.
 const reportPublisher = new ReportPublisher({
   repo: researchRepo,
-  drive: new DriveClient(google, undefined, E2E ? { drive: 'http://127.0.0.1:4173/mock-google/drive/v3', upload: 'http://127.0.0.1:4173/mock-google/upload/drive/v3' } : DRIVE_ENDPOINTS),
+  drive: new DriveClient(google, undefined, E2E ? { drive: `${E2E_ORIGIN}/mock-google/drive/v3`, upload: `${E2E_ORIGIN}/mock-google/upload/drive/v3` } : DRIVE_ENDPOINTS),
   auth: google,
   audit: (entry) => audit.append(entry),
   onChange: (a) => {
@@ -371,7 +372,7 @@ void reportPublisher.recover().catch((e: unknown) => log.error('publication reco
 
 /* ---------------- Continuous research loop (Milestone 7) ---------------- */
 
-const driveEndpoints = E2E ? { drive: 'http://127.0.0.1:4173/mock-google/drive/v3', upload: 'http://127.0.0.1:4173/mock-google/upload/drive/v3' } : DRIVE_ENDPOINTS;
+const driveEndpoints = E2E ? { drive: `${E2E_ORIGIN}/mock-google/drive/v3`, upload: `${E2E_ORIGIN}/mock-google/upload/drive/v3` } : DRIVE_ENDPOINTS;
 const loopRepo = new IndexedDbLoopRepository(getDb);
 /** Expanded orchestration project registry (#28): local IndexedDB only (#44). */
 const registryStore = new IndexedDbRegistryStore(getDb);
@@ -389,7 +390,7 @@ const loopSourcesFor = (accountId: string) => {
   const tokens = accountBoundTokens(google, () => accountId);
   return {
     drive: new DriveClient(tokens, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] }),
-    sheets: new SheetsClient(tokens, undefined, E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS),
+    sheets: new SheetsClient(tokens, undefined, E2E ? { sheets: `${E2E_ORIGIN}/mock-google/sheets/v4`, drive: `${E2E_ORIGIN}/mock-google/drive/v3` } : GOOGLE_ENDPOINTS),
   };
 };
 /**
@@ -813,7 +814,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (!isExtensionPageSender(sender, chrome.runtime.id, chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: 'http://127.0.0.1:4173/mock-google/oauth2/tokeninfo' }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets: crmSheets }, memory: { store: memoryStore }, diagnostics, verification: humanVerification, build: BUILD_INFO }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets: crmSheets }, memory: { store: memoryStore }, diagnostics, verification: humanVerification, build: BUILD_INFO }).then(sendResponse);
   return true;
 });
 

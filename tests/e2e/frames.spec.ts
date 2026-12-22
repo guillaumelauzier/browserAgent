@@ -1,10 +1,10 @@
-import { expect, FIXTURE, test } from './fixtures';
+import { expect, FIXTURE, FIXTURE_LOCALHOST, FIXTURE_OTHER, FIXTURE_OTHER_HOST, test } from './fixtures';
 import type { TaskRecord } from '../../src/agent/types';
 import type { PageSnapshot } from '../../src/shared/types/results';
 import type { AuditEntry } from '../../src/shared/types/messages';
 
 // frames.html (127.0.0.1) embeds: a same-origin form, a widget from localhost (granted in the
-// e2e build) and an "ad" from 127.0.0.2 (not granted).
+// e2e build) and an "ad" from the ungranted fixture origin.
 test.describe('embedded frames (real extension, real Chromium)', () => {
   test('snapshots read the frames the user allowed, with frame refs and page coordinates; others say why not', async ({ exec, openFixture, panel }) => {
     const { page, tabId } = await openFixture('/frames.html');
@@ -13,11 +13,11 @@ test.describe('embedded frames (real extension, real Chromium)', () => {
     expect(r.success).toBe(true);
     const snap = r.result as PageSnapshot;
     expect(snap.frames.map((f) => [new URL(f.src).host, f.access])).toEqual([
-      ['127.0.0.1:4173', 'read'],
-      ['localhost:4173', 'read'],
-      ['127.0.0.2:4173', 'no_permission'],
+      [new URL(FIXTURE).host, 'read'],
+      [new URL(FIXTURE_LOCALHOST).host, 'read'],
+      [new URL(FIXTURE_OTHER).host, 'no_permission'],
     ]);
-    expect(snap.frames[2]!.reason).toBe('Access to 127.0.0.2:4173 has not been granted.');
+    expect(snap.frames[2]!.reason).toBe(`Access to ${new URL(FIXTURE_OTHER).host} has not been granted.`);
 
     const like = snap.elements.find((e) => e.name === 'Like')!;
     expect(like.ref).toMatch(/^f\d+:e\d+$/);
@@ -37,7 +37,7 @@ test.describe('embedded frames (real extension, real Chromium)', () => {
 
     // The panel offers access to that frame's site (granting needs the user's click).
     await page.bringToFront();
-    await expect(panel.getByTestId('frame-access-banner')).toContainText('127.0.0.2', { timeout: 10_000 });
+    await expect(panel.getByTestId('frame-access-banner')).toContainText(FIXTURE_OTHER_HOST, { timeout: 10_000 });
   });
 
   test('acts inside frames by frame ref, with policy, and refuses refs once the frame navigated', async ({ exec, send, openFixture }) => {
@@ -60,12 +60,12 @@ test.describe('embedded frames (real extension, real Chromium)', () => {
 
     // The audit names the frame's site, not the page's.
     const audit = await send<AuditEntry[]>({ type: 'getAuditLog' });
-    expect(audit.ok && audit.data.find((e) => e.actionType === 'click' && e.outcome === 'success')?.origin).toBe('http://localhost:4173');
+    expect(audit.ok && audit.data.find((e) => e.actionType === 'click' && e.outcome === 'success')?.origin).toBe(FIXTURE_LOCALHOST);
 
     // The widget frame reloads: its refs now belong to a different document.
-    await page.evaluate(() => {
-      (document.getElementById('widget') as HTMLIFrameElement).src = 'http://localhost:4173/frame-widget.html?v=2';
-    });
+    await page.evaluate((url) => {
+      (document.getElementById('widget') as HTMLIFrameElement).src = url;
+    }, `${FIXTURE_LOCALHOST}/frame-widget.html?v=2`);
     await page.frameLocator('#widget').locator('#like').waitFor();
     await expect.poll(() => page.frames().some((f) => f.url().endsWith('?v=2'))).toBe(true);
     const stale = await exec({ type: 'click', tabId, target: { ref: ref('Like') } }, 'agent');

@@ -6,7 +6,7 @@
 // extension's real verifier then reads through the mock Drive API.
 
 export const LOOP_FOLDER = '1E2eLoopFolder0001';
-const ORIGIN = 'http://127.0.0.1:4173';
+const ORIGIN = `http://127.0.0.1:${Number(process.env.PORT ?? 4173)}`;
 export const MOCK_URLS = {
   coordinator: `${ORIGIN}/mock-chat/chatgpt/c/coord-e2e-0001`,
   perplexity: `${ORIGIN}/mock-chat/perplexity/c/pplx-e2e-0001`,
