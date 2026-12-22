@@ -156,6 +156,7 @@ at the bottom of the panel.
 ```bash
 npm test              # unit + integration (Vitest, jsdom, fake-indexeddb)
 npm run typecheck
+npx playwright install chromium # first install and after Playwright version changes
 npm run test:e2e      # builds dist-e2e/ and runs Playwright against real Chromium
 ```
 
@@ -184,7 +185,10 @@ npm run test:e2e      # builds dist-e2e/ and runs Playwright against real Chromi
     `localhost`. Optional permissions need a user gesture and a browser
     prompt, which automated tests cannot provide.
   * Playwright must match the browser that is installed. This repo pins
-    `@playwright/test` to an exact version for that reason.
+    `@playwright/test` to an exact version for that reason. The E2E global
+    setup checks the pinned Chromium executable once before the test bodies
+    run. A missing executable is a setup failure: install Chromium and rerun;
+    do not interpret the failure as evidence about extension behavior.
 
 ### Verified manually (not automated)
 
