@@ -307,7 +307,7 @@ export class ExecutionOrchestrator {
     task.complexity = taskComplexity(classifyByRules(scope, instruction));
     task.log.push({ at: t, kind: 'info', text: `${SCOPE_TEXT[task.scope.mode]} (build ${BUILD_INFO.commit.slice(0, 12)})` });
     // #135: an explicit memory project replaces the site of the first page (used only while memory is enabled).
-    if (memoryProjectId) task.memoryProjectId = memoryProjectId;
+    if (memoryProjectId) Object.assign(task, { memoryProjectId, memoryProjectPicked: true });
     // M10 gate 4: with delegation on, a new task is a coordinator (ADR-014 D1).
     if (delegating && scope.mode !== 'page_read') task.delegation = { treeId: task.id, role: 'coordinator' };
     if (control) {

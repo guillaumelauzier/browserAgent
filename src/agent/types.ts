@@ -717,6 +717,8 @@ export interface TaskRecord {
   recovery?: RecoveryLedger;
   /** Memory project of the task (M9, #10): fixed by the first page it observes while memory is enabled. */
   memoryProjectId?: string;
+  /** The owner picked `memoryProjectId` (#135): its memory follows the task across sites (#44 ISO-3). */
+  memoryProjectPicked?: boolean;
   /** Set when the task processes one row of a table job. */
   jobId?: string;
   rowLabel?: string;

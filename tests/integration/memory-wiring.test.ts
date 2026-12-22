@@ -213,6 +213,7 @@ describe('project memory wiring (M9, #10)', () => {
 
     const task = await s.run('Increment the synthetic counter', CHOSEN);
     expect(task.memoryProjectId).toBe(CHOSEN);
+    expect(task.memoryProjectPicked).toBe(true);
     const sent = s.model.sent();
     expect(sent).toContain('CHOSEN-SYNTHETIC-0004');
     expect(sent).not.toContain('VERIFIED-SYNTHETIC-0001');

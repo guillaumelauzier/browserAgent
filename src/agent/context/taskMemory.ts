@@ -50,6 +50,7 @@ export interface TaskMemoryPort {
   /**
    * The VERIFIED PROJECT MEMORY section for the task's next decision, or ''.
    * Fixes the task's project from `pageUrl` the first time it is called while enabled.
+   * A site's memory is given only while the task is on that site; a project the owner picked, everywhere.
    */
   contextFor(task: TaskRecord, pageUrl: string | undefined): Promise<string>;
   /** Saves a completed task as an unverified hypothesis of its project. Never throws. */
@@ -81,6 +82,9 @@ export class TaskMemory implements TaskMemoryPort {
     task.memoryProjectId ??= projectForUrl(pageUrl);
     const projectId = task.memoryProjectId;
     if (!projectId) return '';
+    // #44 ISO-3: one site's memory never reaches the prompt while the task is on another site (or on no web page).
+    const picked = task.memoryProjectPicked === true || !projectId.startsWith('site:');
+    if (!picked && projectForUrl(pageUrl) !== projectId) return '';
     const now = this.now();
     const records = await this.d.store.query({ projectId, trustedOnly: true, limit: MEMORY_CONTEXT_DEFAULTS.maxRecords });
     return renderVerifiedMemory(records, { enabled: true, projectId }, now);
