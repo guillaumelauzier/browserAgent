@@ -17,7 +17,7 @@ test.describe('Research page (real extension, mock model API)', () => {
     await panel.getByLabel('Project title').fill('Page research');
     await panel.getByLabel('Research question').fill('What is MOCKTOPIC?');
     await panel.getByLabel('Research rounds').selectOption('1');
-    await expect(panel.getByTestId('research-destinations')).toContainText('sent to 127.0.0.1:4173');
+    await expect(panel.getByTestId('research-destinations')).toContainText(`sent to ${new URL(FIXTURE).host}`);
     await expect(panel.getByTestId('research-destinations')).toContainText('You relay messages for Gemini web yourself');
     await panel.getByRole('button', { name: 'Start research' }).click();
 

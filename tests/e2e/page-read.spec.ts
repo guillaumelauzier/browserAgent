@@ -1,5 +1,5 @@
 import { createServer, type Server } from 'node:http';
-import { allSitesBuild, expect, FIXTURE, test } from './fixtures';
+import { allSitesBuild, expect, FIXTURE, FIXTURE_PORT, test } from './fixtures';
 import type { TaskRecord } from '../../src/agent/types';
 import type { SelfTestResult } from '../../src/shared/types/diagnostics';
 
@@ -41,7 +41,7 @@ test.describe('#144 deterministic page reads (owner workflow, synthetic page)', 
     ['Read the current webpage title only. Do not click or navigate.', /^Title: Synthetic Chat — Weekly plan$/],
     ['Extract the visible text from the current webpage. Do not interact with any elements.', /Monday: review the synthetic report\./],
     ['Extract all links from the current webpage. Do not interact with any elements.', /results\.html/],
-    ['What is the URL of the current tab?', /^Address: http:\/\/127\.0\.0\.1:4173\/chat\.html$/],
+    ['What is the URL of the current tab?', new RegExp(`^Address: http://127\\.0\\.0\\.1:${FIXTURE_PORT}/chat\\.html$`)],
     ['List the headings on this page. Do not click anything.', /Weekly plan/],
     ['Read the page metadata. Do not navigate.', /synthetic chat application page/],
     ['List my open tabs. Do not switch tabs.', /Open tabs \(\d+\):[\s\S]*Synthetic Chat — Weekly plan/],

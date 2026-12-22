@@ -13,7 +13,9 @@ export interface ConversationIdentity {
 const MAX_URL = 2048;
 const E2E = import.meta.env.MODE === 'e2e';
 /** The e2e mock chat pages (tests/e2e/server.mjs). Never accepted in a production build. */
-const E2E_ORIGIN = 'http://127.0.0.1:4173';
+const fixturePort = E2E ? import.meta.env.VITE_BIA_E2E_FIXTURE_PORT ?? '4173' : '4173';
+if (!/^[1-9]\d{0,4}$/.test(fixturePort) || Number(fixturePort) > 65535) throw new Error('Invalid synthetic fixture port');
+export const E2E_ORIGIN = `http://127.0.0.1:${fixturePort}`;
 
 const HOSTS: Record<LoopPlatform, string[]> = {
   chatgpt: ['chatgpt.com', 'chat.openai.com'],

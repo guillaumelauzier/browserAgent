@@ -9,7 +9,7 @@
   <!-- Same origin: a form with a password field. -->
   <iframe id="form" title="Form" src="/frame-form.html" style="width:420px;height:150px"></iframe>
   <!-- Another origin the extension may read (granted in the e2e build). -->
-  <iframe id="widget" title="Widget" src="http://localhost:4173/frame-widget.html" style="width:420px;height:80px"></iframe>
+  <iframe id="widget" title="Widget" src="http://localhost:__BIA_FIXTURE_PORT__/frame-widget.html" style="width:420px;height:80px"></iframe>
   <!-- Another origin the extension has no permission for. -->
-  <iframe id="ad" title="Ad" src="http://127.0.0.2:4173/frame-ad.html" style="width:420px;height:80px"></iframe>
+  <iframe id="ad" title="Ad" src="http://__BIA_FIXTURE_OTHER_HOST__:__BIA_FIXTURE_PORT__/frame-ad.html" style="width:420px;height:80px"></iframe>
 </body></html>

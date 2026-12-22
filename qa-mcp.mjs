@@ -35,15 +35,37 @@ export function summarizeReport(report, exitCode) {
   const globalErrors = report.errors.length;
   const state = globalErrors || !executed ? 'error' :
     exitCode !== 0 || counts.unexpected || counts.flaky ? 'failed' : 'passed';
-  return { state, counts, globalErrors, durationMs: Math.round(s.duration), exitCode };
+  // Give the owner a bounded diagnosis, never the underlying message or path.
+  const messages = report.errors.map((error) => typeof error?.message === 'string' ? error.message : '');
+  const reason = globalErrors ? (
+    messages.some((m) => /E2E preflight: the pinned Playwright Chromium executable is missing or not executable/.test(m)) ? 'chromium_missing' :
+    messages.some((m) => /already used|EADDRINUSE/i.test(m)) ? 'fixture_port_occupied' :
+    'global_setup_error'
+  ) : !executed ? 'no_tests_executed' : undefined;
+  return { state, counts, globalErrors, durationMs: Math.round(s.duration), exitCode, ...(reason && { reason }) };
 }
 
 /** Inherit only local runtime settings, never provider/API credential environment values. */
-export function fixtureEnvironment(env, outputFile) {
+export function fixtureEnvironment(env, outputFile, fixturePort) {
   const allowed = ['PATH', 'HOME', 'USERPROFILE', 'TMPDIR', 'TMP', 'TEMP', 'SystemRoot',
     'LANG', 'LC_ALL', 'DISPLAY', 'XAUTHORITY', 'PLAYWRIGHT_BROWSERS_PATH'];
   return { ...Object.fromEntries(allowed.filter((k) => typeof env[k] === 'string').map((k) => [k, env[k]])),
-    PLAYWRIGHT_JSON_OUTPUT_FILE: outputFile, CI: 'true' };
+    PLAYWRIGHT_JSON_OUTPUT_FILE: outputFile, CI: 'true',
+    ...(fixturePort === undefined ? {} : { VITE_BIA_E2E_FIXTURE_PORT: String(fixturePort) }) };
+}
+
+/** Pick an available loopback port, without inspecting, reusing or killing another server.
+ * Playwright binds its own server later and refuses any collision (including a race).
+ */
+export function selectFixturePort() {
+  return new Promise((resolvePort, reject) => {
+    const probe = createServer();
+    probe.once('error', reject);
+    probe.listen(0, '127.0.0.1', () => {
+      const port = probe.address().port;
+      probe.close((error) => error ? reject(error) : resolvePort(port));
+    });
+  });
 }
 
 /** POSIX subprocess group: a timeout terminates the whole synthetic test job. */
@@ -101,9 +123,13 @@ export async function runFixtureSuite(root = ROOT) {
     const checkoutClean = tree.status === 0 ? tree.stdout.trim() === '' : null;
     const sha = /^[a-f0-9]{40}$/.test(revision ?? '') ? revision : null;
     const provenance = { revision: sha, checkoutClean };
+    // The local OS selects the port; never take a port/origin from a client or the parent environment.
+    let fixturePort;
+    try { fixturePort = await selectFixturePort(); }
+    catch { return { state: 'error', reason: 'fixture_port_unavailable', ...provenance }; }
     // Fixed command, reporter, output and checkout. No arguments from the MCP client.
     const result = await runBounded('npm', ['run', 'test:e2e', '--', '--config=playwright.qa.config.ts', '--reporter=json', '--output=' + join(dir, 'results')],
-      { cwd: canonical, env: fixtureEnvironment(process.env, reportPath) });
+      { cwd: canonical, env: fixtureEnvironment(process.env, reportPath, fixturePort) });
     if (result.kind !== 'exit') return { state: 'error', reason: result.kind, ...provenance };
     try {
       const file = await stat(reportPath);

@@ -22,9 +22,16 @@ fixture test suite** and wait for the verified test status. Stop with Ctrl+C.
 The dashboard defaults to read-only without the explicit
 `--enable-fixture-runs` flag. The connector only starts
 `npm run test:e2e` with a fixed QA configuration and JSON reporter. The QA
-configuration refuses to reuse any existing fixture server at port 4173.
-Stop an existing manually launched fixture server or suite before starting
-QA; do not change its network interface or permission settings.
+launcher selects an available IPv4 loopback port for each run and passes it
+to the synthetic build, fixture server, mock provider endpoints and Playwright
+assertions. An existing manual fixture server on port 4173 can remain running:
+QA never reuses it or stops it. Playwright still refuses any collision if the
+chosen port is claimed before its server starts. QA's isolated Chromium maps
+the reserved host `bia-ungranted.test` to the same fixture listener, preserving
+the ungranted-origin tests without requiring macOS to bind 127.0.0.2.
+The normal fixture server and ordinary E2E command retain the original port
+and origin defaults. No production host permissions or provider endpoints
+are changed.
 
 The job uses the real unpacked E2E-mode extension in isolated Playwright
 Chromium contexts, synthetic fixture pages and mocked providers/Google
@@ -85,7 +92,10 @@ suite is running.
 
 States: idle, running, passed, failed, error. Results contain only revision
 (if known), a checkout-cleanliness indicator at launch, numeric expected/unexpected/flaky/skipped counts, global error
-count, elapsed time and subprocess exit code. Expected means the Playwright
+count, elapsed time, subprocess exit code and, for startup/report failures,
+an allowlisted reason (e.g. `fixture_port_occupied`, `chromium_missing`,
+`global_setup_error`, `no_tests_executed`). Raw error text, paths, URLs and
+attachments never appear in the response. Expected means the Playwright
 reporter's expected outcome, not necessarily a literal passing assertion.
 A nonzero exit, unexpected/flaky outcomes, global setup errors, no executed
 tests, missing or invalid report must not be treated as a pass.
@@ -100,6 +110,9 @@ Example prompts after connection:
 Results are shared across the local QA process and deliberately contain
 only aggregate synthetic information. They are in-memory and lost when
 the server restarts. Do not infer a successful run from an idle state.
+Existing suite skips remain visible in the aggregate: for example, the mock
+Ollama tests need port 11434 to be free and deliberately skip if a real Ollama
+already owns it. The QA runner never stops a real local model.
 Raw temporary JSON reports and test outputs are removed on normal
 completion; the MCP endpoint never returns them. For detailed failures run
 the regular suite with an HTML reporter separately.

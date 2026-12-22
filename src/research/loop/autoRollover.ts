@@ -7,11 +7,10 @@
 import type { ChatInspection } from '../../shared/types/messages';
 import type { ActionError } from '../../shared/types/results';
 import { AUTO_INACTIVE, TERMINAL_ROLLOVER, type AutoRolloverRecord, type AutoRolloverStep, type RolloverIntent } from '../orchestration/rollover';
-import { conversationIdentity } from './identity';
+import { conversationIdentity, E2E_ORIGIN } from './identity';
 
 const E2E = import.meta.env.MODE === 'e2e';
 /** The e2e mock chat pages (tests/e2e/mockChat.mjs). Never used in a production build. */
-const E2E_ORIGIN = 'http://127.0.0.1:4173';
 const E2E_NEW_CHAT = `${E2E_ORIGIN}/mock-chat/chatgpt/new`;
 
 /** Timing of the automatic flow. The reply deadline bounds both the address capture and the confirmation. */

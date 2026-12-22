@@ -7,6 +7,8 @@ import { handleLoopDrive, handleMockChat, setRegisterWriter } from './mockChat.m
 
 const root = join(import.meta.dirname, 'fixtures');
 const port = Number(process.env.PORT ?? 4173);
+const qa = !!process.env.VITE_BIA_E2E_FIXTURE_PORT;
+const otherHost = qa ? 'bia-ungranted.test' : '127.0.0.2';
 const types = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript' };
 
 const toolReply = (name, args) => ({
@@ -689,14 +691,17 @@ async function handle(req, res) {
   try {
     const body = await readFile(join(root, path === '/' ? 'index.html' : path));
     res.writeHead(200, { 'content-type': types[extname(path)] ?? 'application/octet-stream' });
-    res.end(body);
+    res.end(path === '/frames.html' ? body.toString('utf8')
+      .replaceAll('__BIA_FIXTURE_PORT__', String(port))
+      .replaceAll('__BIA_FIXTURE_OTHER_HOST__', otherHost) : body);
   } catch {
     res.writeHead(404).end('not found');
   }
 }
 
 createServer(handle).listen(port, '127.0.0.1', () => console.log(`fixtures on http://127.0.0.1:${port}`));
-// A second origin the e2e build holds no permission for (embedded-frame tests, Milestone 4.3).
-createServer(handle)
+// QA Chromium resolves bia-ungranted.test to the primary fixture listener. Normal
+// E2E retains the original second loopback origin for embedded-frame tests.
+if (!qa) createServer(handle)
   .listen(port, '127.0.0.2', () => console.log(`fixtures on http://127.0.0.2:${port}`))
   .on('error', (e) => console.warn(`127.0.0.2 unavailable: ${e.message}`));

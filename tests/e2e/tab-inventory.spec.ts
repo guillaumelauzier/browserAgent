@@ -1,4 +1,4 @@
-import { expect, FIXTURE, test } from './fixtures';
+import { expect, FIXTURE, FIXTURE_OTHER, FIXTURE_OTHER_HOST, FIXTURE_PORT, test } from './fixtures';
 import type { TaskRecord } from '../../src/agent/types';
 
 /**
@@ -9,7 +9,7 @@ import type { TaskRecord } from '../../src/agent/types';
  */
 let apiKey = '';
 const chatRequests = async () => ((await (await fetch(`${FIXTURE}/mock-model/requests?key=${encodeURIComponent(apiKey)}`)).json()) as { count: number }).count;
-const OTHER = FIXTURE.replace('127.0.0.1', '127.0.0.2');
+const OTHER = FIXTURE_OTHER;
 
 test.describe('scoped tab inventory (mock model request counter)', () => {
   test.beforeEach(async ({ send }, testInfo) => {
@@ -18,7 +18,7 @@ test.describe('scoped tab inventory (mock model request counter)', () => {
     await send({ type: 'updateSettings', patch: { executionMode: 'autonomous' } });
   });
 
-  test("lists the task's own 127.0.0.1:4173 tab with its Chrome IDs; unowned tabs and other origins are never in the result", async ({ send, openFixture, context, panel }) => {
+  test("lists the task's own fixture tab with its Chrome IDs; unowned tabs and other origins are never in the result", async ({ send, openFixture, context, panel }) => {
     const a = await openFixture('/index.html');
     const b = await openFixture('/add-remove.html');
     const other = await context.newPage();
@@ -26,11 +26,11 @@ test.describe('scoped tab inventory (mock model request counter)', () => {
     const otherId = await panel.evaluate(async () => (await chrome.tabs.query({})).find((t) => t.url?.includes('canary-private-e2e'))!.id!);
     const before = await panel.evaluate(async () => (await chrome.tabs.query({})).map((t) => [t.id, t.url] as const));
 
-    const instruction = 'List all open browser tabs belonging to 127.0.0.1:4173, including their tab IDs, titles and URLs. Do not switch, close or navigate any tabs.';
+    const instruction = `List all open browser tabs belonging to ${new URL(FIXTURE).host}, including their tab IDs, titles and URLs. Do not switch, close or navigate any tabs.`;
     const started = await send<TaskRecord>({ type: 'startTask', instruction, tabId: a.tabId });
     expect(started.ok).toBe(true);
     if (!started.ok) return;
-    expect(started.data.scope).toMatchObject({ mode: 'page_read', parts: ['tabs'], answer: 'format', tabFilter: { origins: [{ host: '127.0.0.1', port: '4173' }] } });
+    expect(started.data.scope).toMatchObject({ mode: 'page_read', parts: ['tabs'], answer: 'format', tabFilter: { origins: [{ host: '127.0.0.1', port: FIXTURE_PORT }] } });
 
     let t: TaskRecord | undefined;
     await expect
@@ -44,10 +44,10 @@ test.describe('scoped tab inventory (mock model request counter)', () => {
     const win = await panel.evaluate(async (id) => (await chrome.tabs.get(id)).windowId, a.tabId);
     expect(summary).toContain('Open tabs (1):');
     expect(summary).toMatch(new RegExp(`^- Tab ${a.tabId} \\(window ${win}\\): .*${FIXTURE}/index\\.html`, 'm'));
-    expect(summary).toContain('Filter: on 127.0.0.1:4173.');
+    expect(summary).toContain(`Filter: on ${new URL(FIXTURE).host}.`);
     expect(summary).toContain('Only tabs this task started on or opened can be listed');
     const results = JSON.stringify({ summary, variables: t!.variables, log: t!.log, report: t!.report, evidence: t!.evidence });
-    expect(results).not.toContain('127.0.0.2');
+    expect(results).not.toContain(FIXTURE_OTHER_HOST);
     expect(results).not.toContain('canary-private-e2e');
     expect(results).not.toContain(`Tab ${otherId} `);
     expect(results).not.toContain(`Tab ${b.tabId} `);

@@ -1,4 +1,4 @@
-import { allSitesBuild, expect, FIXTURE, test } from './fixtures';
+import { allSitesBuild, expect, FIXTURE, FIXTURE_LOCALHOST, FIXTURE_OTHER, FIXTURE_OTHER_HOST, test } from './fixtures';
 import type { TaskRecord } from '../../src/agent/types';
 import type { PageSnapshot } from '../../src/shared/types/results';
 import type { ApprovalRequest, AuditEntry, TimelineEntry } from '../../src/shared/types/messages';
@@ -96,7 +96,7 @@ test.describe('Visual intelligence (real extension, real capture, mock vision mo
     await send({ type: 'updateProvider', patch: { baseUrl: `${FIXTURE}/v1`, model: 'mock-model', apiKey: 'test-key-0000', supportsVision: true } });
     await send({ type: 'updateSettings', patch: { privacy: { allowExternalModelText: true, allowExternalModelScreenshots: true }, executionMode: 'autonomous' } });
     // …then the provider moves to another origin (the same mock server, reached as localhost).
-    await send({ type: 'updateProvider', patch: { baseUrl: 'http://localhost:4173/v1', apiKey: 'test-key-0000' } });
+    await send({ type: 'updateProvider', patch: { baseUrl: `${FIXTURE_LOCALHOST}/v1`, apiKey: 'test-key-0000' } });
     const { page, tabId } = await openFixture('/icons.html');
     await page.bringToFront();
 
@@ -230,7 +230,7 @@ test.describe('Visual intelligence (real extension, real capture, mock vision mo
     // The "ad" frame's site is on the blocklist, so it is not read.
     await send({
       type: 'updateSettings',
-      patch: { privacy: { allowExternalModelText: true, allowExternalModelScreenshots: true }, executionMode: 'autonomous', domainPolicy: { mode: 'open', allow: [], block: ['127.0.0.2'] } },
+      patch: { privacy: { allowExternalModelText: true, allowExternalModelScreenshots: true }, executionMode: 'autonomous', domainPolicy: { mode: 'open', allow: [], block: [FIXTURE_OTHER_HOST] } },
     });
     const { page, tabId } = await openFixture('/frames.html');
     await page.frameLocator('#ad').locator('#buy').waitFor();
@@ -249,7 +249,7 @@ test.describe('Visual intelligence (real extension, real capture, mock vision mo
     const sent = (await (await page.request.get(`${FIXTURE}/mock-vision/last`)).json()) as { image: string; text: string };
     expect(sent.text).toContain('Black areas hide 1 sensitive field(s) and 1 embedded frame(s)');
     expect(sent.text).toMatch(/\[f\d+:e\d+\] button "Like"/);
-    expect(sent.text).toMatch(/frame http:\/\/127\.0\.0\.2:4173\/frame-ad\.html: not readable: the user's site rules forbid it/);
+    expect(sent.text).toContain(`frame ${FIXTURE_OTHER}/frame-ad.html: not readable: the user's site rules forbid it`);
 
     // Where things are, in page coordinates, from the agent's own snapshot.
     const snap = (await exec({ type: 'snapshot', tabId })).result as PageSnapshot;

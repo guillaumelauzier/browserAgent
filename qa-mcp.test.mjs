@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { request } from 'node:http';
+import { createServer, request } from 'node:http';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createQaTools, createRpc, createDashboard, fixtureEnvironment, summarizeReport, runBounded, runFixtureSuite } from './qa-mcp.mjs';
+import { createQaTools, createRpc, createDashboard, fixtureEnvironment, summarizeReport, runBounded, runFixtureSuite, selectFixturePort } from './qa-mcp.mjs';
 
 const report = (overrides = {}, errors = []) => ({
   stats: { expected: 8, unexpected: 0, flaky: 0, skipped: 2, duration: 123, ...overrides },
@@ -30,14 +30,26 @@ test('unexpected outcomes, flaky results and nonzero exit never pass', () => {
 });
 test('empty, global setup error and malformed reports never pass', () => {
   assert.equal(summarizeReport(report({ expected: 0 }), 0).state, 'error');
-  assert.equal(summarizeReport(report({}, ['error']), 0).state, 'error');
+  assert.equal(summarizeReport(report({}, ['error']), 0).reason, 'global_setup_error');
+  assert.equal(summarizeReport(report({ expected: 0 }), 0).reason, 'no_tests_executed');
+  for (const [message, reason] of [
+    ['E2E preflight: the pinned Playwright Chromium executable is missing or not executable. SYNTHETIC_PRIVATE_CANARY', 'chromium_missing'],
+    ['http://127.0.0.1:4173/index.html is already used, SYNTHETIC_PRIVATE_CANARY', 'fixture_port_occupied'],
+    ['SYNTHETIC_PRIVATE_CANARY', 'global_setup_error'],
+  ]) {
+    const result = summarizeReport(report({ expected: 0 }, [{ message, stack: 'SYNTHETIC_PRIVATE_CANARY' }]), 1);
+    assert.equal(result.reason, reason);
+    assert.equal(result.state, 'error');
+    assert(!JSON.stringify(result).includes('CANARY'));
+  }
   assert.equal(summarizeReport(report({ expected: -1 }), 0).reason, 'invalid_report');
   assert.equal(summarizeReport(null, 0).reason, 'invalid_report');
 });
 test('runtime excludes credentials, custom node args and report path overrides', () => {
   const env = fixtureEnvironment({ PATH: '/usr/bin', HOME: '/example', OPENAI_API_KEY: 'SYNTHETIC_PRIVATE_CANARY',
-    NODE_OPTIONS: 'SYNTHETIC_PRIVATE_CANARY', PLAYWRIGHT_JSON_OUTPUT_FILE: 'wrong' }, '/fixed.json');
-  assert.deepEqual(env, { PATH: '/usr/bin', HOME: '/example', PLAYWRIGHT_JSON_OUTPUT_FILE: '/fixed.json', CI: 'true' });
+    NODE_OPTIONS: 'SYNTHETIC_PRIVATE_CANARY', PLAYWRIGHT_JSON_OUTPUT_FILE: 'wrong',
+    VITE_BIA_E2E_FIXTURE_PORT: 'wrong' }, '/fixed.json', 49555);
+  assert.deepEqual(env, { PATH: '/usr/bin', HOME: '/example', PLAYWRIGHT_JSON_OUTPUT_FILE: '/fixed.json', CI: 'true', VITE_BIA_E2E_FIXTURE_PORT: '49555' });
 });
 test('disabled connector refuses tests without running anything', () => {
   let runs = 0;
@@ -168,6 +180,8 @@ const args = process.argv.slice(2);
 if (args.length !== 6 || args.slice(0,5).join('|') !==
     'run|test:e2e|--|--config=playwright.qa.config.ts|--reporter=json') process.exit(9);
 if (!args[5].startsWith('--output=')) process.exit(9);
+const port = Number(process.env.VITE_BIA_E2E_FIXTURE_PORT);
+if (!Number.isInteger(port) || port < 1 || port > 65535) process.exit(9);
 setTimeout(() => fs.writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE,
   JSON.stringify({ stats: { expected: 2, unexpected: 0, flaky: 0, skipped: 0, duration: 5 }, errors: [] })), 150);
 `;
@@ -181,5 +195,45 @@ setTimeout(() => fs.writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE,
   } finally {
     if (oldPath === undefined) delete process.env.PATH; else process.env.PATH = oldPath;
     await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a real synthetic fixture server uses an independent port while another listener remains untouched', { timeout: 10000 }, async () => {
+  let requests = 0;
+  const occupied = createServer((_req, res) => { requests++; res.end('unrelated listener'); });
+  occupied.listen(0, '127.0.0.1');
+  await once(occupied, 'listening');
+  let child, closed;
+  try {
+    const oldPort = occupied.address().port;
+    const port = await selectFixturePort();
+    assert.notEqual(port, oldPort);
+    child = spawn(process.execPath, ['tests/e2e/server.mjs'], {
+      cwd: new URL('.', import.meta.url),
+      env: { ...fixtureEnvironment(process.env, '/unused.json', port), PORT: String(port) },
+      stdio: 'ignore',
+    });
+    closed = once(child, 'close');
+    const origin = 'http://127.0.0.1:' + port;
+    let frames;
+    for (let i = 0; i < 40; i++) {
+      try {
+        const response = await fetch(origin + '/frames.html', { signal: AbortSignal.timeout(200) });
+        if (response.ok) { frames = await response.text(); break; }
+      } catch { /* wait for owned fixture process to listen */ }
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    assert.ok(frames, 'owned fixture server must start');
+    assert(frames.includes('http://localhost:' + port + '/frame-widget.html'));
+    assert(frames.includes('http://bia-ungranted.test:' + port + '/frame-ad.html'));
+    assert(!frames.includes('__BIA_FIXTURE_'));
+    assert.equal((await fetch(origin + '/mock-chat/chatgpt/c/coord-e2e-0001')).status, 200);
+    assert.equal(requests, 0, 'the other process was never contacted');
+    assert(occupied.listening);
+    assert.equal(await (await fetch('http://127.0.0.1:' + oldPort)).text(), 'unrelated listener');
+  } finally {
+    if (child) { child.kill(); await closed; }
+    occupied.closeAllConnections();
+    await new Promise((resolve) => occupied.close(resolve));
   }
 });
