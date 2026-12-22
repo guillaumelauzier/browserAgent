@@ -472,6 +472,47 @@ describe('#238 sensitive values never appear in evidence', () => {
   });
 });
 
+describe('#238 a page read in part (more than 2,000 controls)', () => {
+  const cut = (instruction: string, elements: ResolvedElement[]) => ask(instruction, elements, 10);
+  const oneDisabled = [btn('e1', 'Delete'), btn('e2', 'Delete', { disabled: true })];
+
+  for (const instruction of [
+    'Verify that the last Delete button is enabled',
+    'Is the last Delete button enabled?',
+    'Verify that the Delete buttons are enabled',
+    'Verify that the Save button is enabled',
+    'Verify that the 3rd Delete button is enabled',
+    'Verify that the Cancel button is enabled',
+    'Verify that the Delete buttons are visible',
+  ]) {
+    it(`${instruction}: not certain, never passed or failed`, () => {
+      const r = cut(instruction, [btn('e1', 'Delete'), btn('e2', 'Delete'), btn('e3', 'Save')]);
+      expect(r).toMatchObject({ outcome: 'inconclusive', complete: false });
+      expect(r.answer).toMatch(/^Not certain from the part of the page read: /);
+      expect(r.answer).not.toMatch(/Assertion|Yes:|No:/);
+      expect(r.answer.match(/only the first 2,000 were read/g)).toHaveLength(1);
+    });
+  }
+
+  it('values, selections and options of an unnumbered match are not certain either', () => {
+    expect(cut('Verify that the Email field contains "example.test"', FORM).outcome).toBe('inconclusive');
+    expect(cut('Verify that "France" is selected in the Country dropdown', FORM).outcome).toBe('inconclusive');
+  });
+
+  it('a position counted from the start, and a plural already contradicted, stay certain', () => {
+    expect(cut('Verify that the 1st Delete button is enabled', oneDisabled).outcome).toBe('passed');
+    expect(cut('Verify that the 2nd Delete button is enabled', oneDisabled).outcome).toBe('failed');
+    expect(cut('Verify that the Delete buttons are enabled', oneDisabled)).toMatchObject({ outcome: 'failed', answer: expect.stringContaining('only the first 2,000 were read') });
+    expect(cut('Verify that there is a Delete button', oneDisabled).outcome).toBe('passed');
+  });
+
+  it('the same questions on a page read whole are unchanged', () => {
+    expect(ask('Verify that the last Delete button is enabled', oneDisabled).outcome).toBe('failed');
+    expect(ask('Verify that the 3rd Delete button is enabled', oneDisabled).outcome).toBe('failed');
+    expect(ask('Verify that the 1st Delete button is enabled', oneDisabled).outcome).toBe('passed');
+  });
+});
+
 describe('#238 text predicates (owner-reported false positive)', () => {
   it('parses contains, does not contain, exact match and visibility wordings', () => {
     expect(parseDomQuery('Verify that the current webpage contains the visible text "Count: 999".')).toEqual({ kind: 'text', text: 'Count: 999', assert: true });

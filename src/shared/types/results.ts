@@ -58,13 +58,15 @@ export interface ResolvedElement {
   /** Short visible text (truncated). */
   text?: string;
   value?: string;
+  /** A field in a query snapshot (#238): `value` is only the start of a longer value. */
+  valueTruncated?: true;
   /** A <select>: the text of its selected option(s), as the user sees it (`value` is the option's value attribute) (#238). */
   selectedText?: string;
   /** A native <select> in a query snapshot (#238): its options, at most 200 (untrusted page text). */
   options?: SelectOption[];
   /** A native <select> in a query snapshot (#238): how many options it has in all. */
   optionCount?: number;
-  /** A sensitive field in a query snapshot (#238): the length of its value; the value itself is never read. */
+  /** A sensitive field in a query snapshot (#238): the length of its value; the value itself is never read. Also set with `valueTruncated`. */
   valueLength?: number;
   /** A form control in a query snapshot (#239): the fieldset legends and labelled groups around it, nearest first (untrusted page text). */
   sections?: string[];
