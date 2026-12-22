@@ -64,6 +64,7 @@ import { attributeDeliveries, checkOwnerPick, deliveryIdFromPrompt, type ExactDe
 import { baselineFolder, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { INTEGRATED_STATUSES, REGISTER_MAX_ROWS, type SheetsReadPort } from '../orchestration/registerGate';
 import type { RegistryProject } from '../orchestration/registry';
+import { ownerPickSettlesIntent, recoverExactDelivery, type RecoveryPorts } from './recoveryPublisher';
 import { AgentError } from '../../shared/types/results';
 import {
   SESSION_LABEL,
@@ -106,6 +107,8 @@ export interface ExactHost {
   pool(p: LoopProject): Promise<RegistryProject | undefined>;
   /** Read-only Drive for the loop (the pool's port for linked loops). */
   drive(p: LoopProject): DriveReadPort | undefined;
+  /** The opt-in recovery writer (#326); undefined when it is off, or the loop is paused or stopping. */
+  recovery?(p: LoopProject, scope: ExactDeliveryScope): Promise<RecoveryPorts | undefined>;
   sheets(p: LoopProject): SheetsReadPort | undefined;
   /** The project's local verification profile after checking its account binding. */
   deliveryScope(p: LoopProject): Promise<Omit<ExactDeliveryScope, 'rootFolderId'>>;
@@ -818,7 +821,39 @@ export class ExactLoop {
         content: { minChars: p.config.verification.minChars },
       });
       for (const a of due.filter((x) => x.roundId === roundId)) {
-        const res = results.get(a.id);
+        let res = results.get(a.id);
+        // The verifier is read-only; only the separate opt-in publisher may repair
+        // a marked delivery. An uncertain intent must never be replaced by a
+        // different document just because the name matches.
+        if (res?.status === 'verified' && a.exact?.recoveryIntent &&
+            (res.file.id !== a.exact.recoveryIntent.fileId || res.contentFingerprint !== a.exact.recoveryIntent.contentFingerprint)) {
+          const f = res.file;
+          res = { status: 'ambiguous', message: `"${f.name}" is not the document the recovery recorded. Check it, then confirm that it is the document for this assignment.`, candidates: [{ id: f.id, name: f.name, ...(f.webViewLink && { link: f.webViewLink }) }] };
+        }
+        if (res?.status === 'missing' && this.h.recovery && a.exact?.submitVerified && round?.exact?.baseline) {
+          const o = outstanding.find((x) => x.assignmentId === a.id);
+          const turn = await this.h.repo.getTurn(a.turnIds.at(-1)!);
+          const recovery = o?.deliveryId && turn?.state === 'replied' && turn.projectId === p.id && turn.assignmentId === a.id &&
+            turn.roundId === roundId && turn.researcherId === a.exact.researcherId && turn.text === a.prompt
+            ? await this.h.recovery(p, scope) : undefined;
+          if (recovery && o && turn) {
+            const deliveryIds = detail.assignments.filter((b) => b.roundId === roundId && !b.exact?.skipped).map((b) => deliveryIdFromPrompt(b.prompt));
+            const claimed = await this.h.claimed(p);
+            const recovered = await recoverExactDelivery(recovery, { scope, outstanding: o, deliveryIds,
+              baseline: round.exact.baseline, claimed, prompt: a.prompt, reply: turn.reply ?? '',
+              hasProviderLink: !!turn.replyLinks?.length, minChars: p.config.verification.minChars, now,
+              intent: a.exact.recoveryIntent,
+              persist: async (intent) => { a.exact!.recoveryIntent = intent; await this.h.repo.putAssignment(a); },
+            });
+            if (recovered.status === 'placed') {
+              const checked = (await attributeDeliveries(recovery.read, { scope, outstanding: [o], deliveryIds,
+                baseline: round.exact.baseline, claimed, now, content: { minChars: p.config.verification.minChars } })).get(a.id);
+              if (checked?.status === 'verified' && (!a.exact.recoveryIntent || (checked.file.id === a.exact.recoveryIntent.fileId &&
+                  checked.contentFingerprint === a.exact.recoveryIntent.contentFingerprint))) res = checked;
+              else res = { status: 'missing', message: 'Recovery has no current independent receipt.' };
+            } else res = { status: 'missing', message: recovered.message };
+          }
+        }
         if (!res) continue;
         const who = a.exact!.researcherLabel ?? SESSION_LABEL[a.agent];
         a.verification.attempts += 1;
@@ -1057,6 +1092,9 @@ export class ExactLoop {
         for (const b of (await this.h.repo.detail(p.id))!.assignments) if (b.roundId === round.id && b.id !== a.id && b.artifact) claimed.add(b.artifact.fileId);
         const c = await checkOwnerPick(port, action.fileId, { scope, researcherId: x.researcherId, dispatchedAt: a.submittedAt, claimed, baseline: round.exact?.baseline, minChars: p.config.verification.minChars, deliveryId: deliveryIdFromPrompt(a.prompt) });
         if (!c.ok) throw new AgentError('INVALID_ACTION', c.message);
+        if (x.recoveryIntent && !(await ownerPickSettlesIntent(port, x.recoveryIntent, c.file.id))) {
+          throw new AgentError('INVALID_ACTION', 'The document placed by the recovery is still in Drive, or could not be checked. Pick that one, or move it to the trash first.');
+        }
         const f = c.file;
         a.artifact = { fileId: f.id, name: f.name, mimeType: f.mimeType ?? '', webViewLink: f.webViewLink ?? `https://drive.google.com/file/d/${f.id}/view`, modifiedTime: f.modifiedTime ?? '', method: 'drive_api', content: 'checked', contentChars: c.contentChars, verifiedAt: now, ...(f.parents && { parents: f.parents }) };
         x.attribution = 'owner_pick';

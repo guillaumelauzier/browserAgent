@@ -929,7 +929,8 @@ Automated tests never send prompts to real accounts.
 * One assignment per agent is in flight at a time; extra assignments for the
   same agent in a round are sent one after another.
 * Publication is by the agents' own Drive integrations. The extension cannot
-  make them publish; it can only ask, then verify.
+  make them publish; it can only ask, then verify. The separately opted-in
+  restricted recovery publisher (#326) is described below.
 * Delivery gate (#8): there is no settings UI for `deliveryGate` yet. It is
   set through `LoopConfigInput.deliveryGate`. An unlinked loop's register is
   read through the pool's Sheets port, which the background worker wires.
@@ -962,8 +963,71 @@ folder or a provider success claim alone is not a receipt.
 If the provider saves outside the destination or cannot write, the assignment
 remains held until the owner or a separately authorized publisher corrects the
 placement; polling can then verify the corrected file without resending research.
-This change does not grant write access, copy or move files, or convert inline
-responses to documents. Automatic recovery writes require a separately approved
+The #37 verification path itself does not grant write access, copy or move
+files, or convert inline responses to documents. Automatic recovery writes require a separately approved
 publisher with account/folder binding, durable write intent, deduplication, and
 independent read-back. This is intentional: #37 and the exact loop's verification
 contract are read-only.
+
+### Opt-in restricted Drive recovery (#326)
+
+On a saved linked project, use **Restricted Drive recovery** in the Project
+Registry editor. Enter one distinct submission folder ID per enabled researcher,
+review the consent, and enable it. The owner must already have granted the
+existing limited Drive publishing scope (`drive.file`) and connected the same
+Google account used for verification. This does not request broader write
+access. The setting stays local, defaults to off, and can be disabled. Account,
+root, mapping, isolation and destination ancestry are checked again before a
+write.
+
+Recovery applies only to a completed exact-mode reply with a verified submit,
+unique delivery ID and complete pre-dispatch baseline. It has two modes:
+
+* A unique freshly created, content-verified document directly inside the
+  authorized project root may move to that researcher's configured submission
+  folder, if the existing limited permission permits it.
+* For a provider that cannot publish, explicitly request inline-only delivery
+  in the original coordinator prompt; do not ask it to upload as well. Example:
+
+      BIA-DELIVERY-ID: fixture-wave02-report01
+      BIA-RECOVERY: INLINE
+      Do not create or upload a provider document. Return only the complete report
+      between BIA-RECOVERY-BEGIN and BIA-RECOVERY-END on their own lines.
+      Include BIA-DELIVERY-ID: fixture-wave02-report01 as a standalone line
+      inside the report, followed by the requested evidence and sections.
+
+  The prompt must contain the delivery ID on exactly one standalone line.
+  The reply must be a complete bounded block with the same standalone ID;
+  the extension uploads its body as a Markdown file to the authorized folder.
+  A partial answer, linked provider document, duplicate name, excluded folder
+  or incomplete bounded listing is not sufficient.
+
+A provider document outside the project root (including My Drive root) is
+not automatically moved or copied. When limited access is refused, the owner
+must place the correct document in the configured folder or resolve file-specific
+access. No broad discovery, permissions changes, sharing or overwrites occur.
+Each potential write has a durable assignment-bound intent with a reserved
+file ID or verified existing file ID, destination and content fingerprint.
+After a lost response or restart, the publisher only reconciles that same
+receipt; it does not repeat a possibly completed write. If reconciliation
+cannot prove placement the assignment stays held.
+
+Nothing is written while the loop is paused ("Check Drive" only reads), after
+Stop, or once another worker holds the loop's step; this is checked again right
+before the write. When a write was refused or never landed, place the document
+in the submission folder yourself, named with its delivery ID. The assignment
+then shows it under "Needs you": confirm it with "This is the document". It is
+checked in Drive like any other pick. While the document the recovery placed is
+still in Drive, no other document is accepted for that assignment; move the
+unwanted one to the trash first. When a Master Register is configured, a
+recovered document needs its row there too before "Next".
+
+Before moving, source parent
+and version are re-read; this is not an atomic Drive compare-and-swap against
+external concurrent edits. Independent read-back and the existing wave gate
+must prove current placement and content before Next.
+
+The regression fixture uses two synthetic projects with eight distinct
+researcher folders each, simulating eight project-root moves and eight
+inline Markdown uploads, including lost write replies. This is not a live
+provider or Google Drive permission test.

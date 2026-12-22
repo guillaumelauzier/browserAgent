@@ -304,6 +304,8 @@ export type UiRequest =
   | { type: 'orchSchedulerSet'; config: unknown }
   | { type: 'orchSchedulerReset' }
   /* A register worksheet shared by several projects (#42): the owner's setting in the project's local verification profile. */
+  | { type: 'orchRecoveryGet'; projectId: string }
+  | { type: 'orchRecoverySet'; projectId: string; revision: number; enabled: boolean; confirmed: boolean; folders: Record<string, string> }
   | { type: 'orchRegisterSharingGet'; projectId: string }
   | { type: 'orchRegisterSharingSet'; projectId: string; shared: boolean }
   // Project memory (M9, #10).
@@ -469,6 +471,8 @@ export interface UiResponseMap extends MemoryResponseMap {
   orchSchedulerGet: SchedulerSettingsView;
   orchSchedulerSet: SchedulerSettingsSave;
   orchSchedulerReset: SchedulerSettingsView;
+  orchRecoveryGet: { enabled: boolean; folders: Record<string, string> };
+  orchRecoverySet: { enabled: boolean; folders: Record<string, string> };
   orchRegisterSharingGet: RegisterSharingView;
   orchRegisterSharingSet: RegisterSharingView;
   crmView: CrmView;
