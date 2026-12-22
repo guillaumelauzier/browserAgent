@@ -20,7 +20,7 @@ export function HumanVerificationSettings() {
         checked={hv.autoResume}
         onChange={(v) => void updateSettings({ humanVerification: { autoResume: v } })}
         label="Continue by itself once the check is gone"
-        description="Off: the task waits until you press Continue. A site that asks again soon after a check always waits for you."
+        description="Applies to agent tasks and research loops. Off: they wait until you press Continue or Resume. A site that asks again soon after a check always waits for you."
       />
       <Toggle
         checked={hv.systemNotification}

@@ -163,7 +163,7 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
               Pause
             </Button>
           )}
-          {(p.status === 'paused' || (p.status === 'awaiting_user' && p.phase !== 'confirming_config')) && (
+          {(p.status === 'paused' || (p.status === 'running' && !!p.attentionHold) || (p.status === 'awaiting_user' && p.phase !== 'confirming_config')) && (
             <Button size="sm" variant="primary" disabled={busy} onClick={() => void act({ type: 'loopResume', id })}>
               Resume
             </Button>

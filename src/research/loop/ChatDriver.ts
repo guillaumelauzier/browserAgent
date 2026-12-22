@@ -18,6 +18,13 @@ export interface ChatDriver {
   open(url: string, knownTabId?: number): Promise<number>;
   /** `settleMs`: the page also reports once when a reply has settled (see `CHAT_SETTLED_MESSAGE`). */
   inspect(tabId: number, platform: ChatPlatformId, opts?: { settleMs?: number }): Promise<ChatInspection>;
+  /**
+   * #157, optional: reads the bound tab only if it still shows exactly this
+   * conversation. Never opens, navigates, focuses or types; undefined when the
+   * tab is gone, still loading or on another page. Drivers without it leave
+   * challenge holds to the owner's Resume.
+   */
+  peek?(tabId: number, url: string, platform: ChatPlatformId): Promise<ChatInspection | undefined>;
   insert(tabId: number, platform: ChatPlatformId, text: string): Promise<ChatInsertResult>;
   submit(tabId: number, platform: ChatPlatformId, expected: string): Promise<ChatSubmitResult>;
   /**
@@ -99,6 +106,12 @@ export class BrowserChatDriver implements ChatDriver, NewChatOpener {
 
   inspect(tabId: number, platform: ChatPlatformId, opts?: { settleMs?: number }) {
     return this.d.content.request(tabId, { type: 'chatInspect', platform, ...(opts?.settleMs && { settleMs: opts.settleMs }) }, 10_000);
+  }
+
+  async peek(tabId: number, url: string, platform: ChatPlatformId): Promise<ChatInspection | undefined> {
+    await this.allowed(url);
+    const t = await this.d.tabs.get(tabId).catch(() => undefined);
+    return t && sameConversation(t.url, url) ? this.inspect(tabId, platform) : undefined;
   }
 
   insert(tabId: number, platform: ChatPlatformId, text: string) {

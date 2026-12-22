@@ -186,7 +186,8 @@ The step-by-step procedure, the expected value of every cell and colour, cleanup
 
 ## Local model recovery (#134)
 
-Status: **NOT EXECUTED.** The owner runs the procedure in
+Status: **owner run NOT EXECUTED**; one scripted container run is recorded below.
+It is not a certification of the owner's machine. The owner runs the procedure in
 [local recovery validation](LOCAL-RECOVERY-VALIDATION.md): the M8 failure
 taxonomy, the recovery supervisor and the #144 read-only inspection, checked
 against a local Ollama server (llama.cpp optional), on synthetic fixture pages.
@@ -194,4 +195,16 @@ The results are posted on #134 with the template in that document.
 
 | Date (UTC) | Candidate SHA | Server / model | Result summary | Evidence |
 | --- | --- | --- | --- | --- |
-| (none yet) | | | | |
+| 2026-12-22 | `657926c` | Scripted by an agent in a Linux container (4 CPU cores, no GPU): Ollama 0.40.25 and llama.cpp b13602, Qwen3 1.7B Q4_K_M, Chrome for Testing 159 | 16 of 16 cases passed (L1–L10 with L2b, C1–C3); limits below | [Procedure](LOCAL-RECOVERY-VALIDATION.md#4-scripted-run-against-real-servers); figures on #134 |
+| (owner run: none yet) | | | | |
+
+Limits of the 2026-12-22 run:
+
+- **L8:** the interrupted click was not repeated (Saved stayed at 1). After the
+  confirmation, the 1.7B model asked a question instead of finishing.
+- **L6:** the prompt did not fit 2,048 tokens and was refused before it was
+  sent, so the "loaded with 2,048" figure was not observed.
+- **L2b, L3:** after Resume the model answered again. The test then stops the
+  task, so completion was not checked.
+- The panel's wording and buttons, Chrome's permission prompt, the Ollama app,
+  macOS, Apple silicon and `qwen3:8b` were not covered.

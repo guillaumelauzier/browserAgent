@@ -21,7 +21,7 @@ const MODE_LABEL = { assisted: 'Assisted', supervised: 'Supervised', autonomous:
 export function Header() {
   const { page, setPage, running, settings, activeTab, approvals, tasks, jobs, researchProjects, loops } = useBackground();
   const workflowsWaiting = useWorkflowsWaiting();
-  const loopWaiting = loops.some((p) => p.status === 'awaiting_user' || (p.status === 'paused' && !!p.blockedReason));
+  const loopWaiting = loops.some((p) => p.status === 'awaiting_user' || (p.status === 'paused' && !!p.blockedReason) || (p.status === 'running' && !!p.attentionHold));
   const researchWaiting = researchProjects.some((p) => p.status === 'awaiting_user');
   const jobWaiting = jobs.some((j) => j.status === 'awaiting_user' || j.status === 'awaiting_plan_approval');
   const agentBusy = tasks.some((t) => t.status === 'running' || t.status === 'interpreting' || t.status === 'planning');

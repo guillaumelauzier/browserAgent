@@ -335,6 +335,8 @@ function taskView(t: TaskRecord, now: number) {
   if (t.plan) out.plan = { steps: t.plan.steps.length, revision: t.plan.revision, completed: t.completed.length };
   // #238: a DOM query's evidence as counts and timings only: element names, option text and input values are page
   // content and never leave in an export.
+  // A scoped tab list: status and counts only (the filter names origins and projects from the owner's words).
+  if (t.tabInventory) out.tabInventory = { status: t.tabInventory.status, listed: t.tabInventory.listed, excluded: t.tabInventory.excluded };
   if (t.domQuery) {
     const q = t.domQuery;
     out.domQuery = { kind: q.kind, outcome: q.outcome, total: q.total, hidden: q.hidden, matches: q.matches.length, ...(q.options && { options: q.options.length }), ...(q.optionsTruncated && { optionsTruncated: true }), ...(q.selectionKept && { selectionKept: true }), complete: q.complete, readMs: q.readMs, evalMs: q.evalMs, modelCalls: q.modelCalls };

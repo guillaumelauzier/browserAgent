@@ -241,7 +241,7 @@ The extension never opens, reads, scrolls or clicks LinkedIn, and never clicks "
    - **No contact info available**: the profile shows none. Status: *Reviewed: no contact info available*, with optional **grey** cells (step 12).
    - **Profile unavailable / deleted (confirmed)**: the profile does not exist any more. You must then click **Confirm: profile unavailable**. Status: *Profile unavailable (confirmed)*, with optional **red** cells.
    - **Login wall**, **Rate limited**, **Permission error** or **Temporary error** (each *not verified*): you could not see the profile. The contact stays pending, the status reads *Not verified: login wall* (and so on), and nothing is coloured. After an earlier confirmed result, such a visit only adds a "Last visit" note; the confirmed result and its colour stay.
-3. **Record outcome.** **Skip** marks the contact skipped (status *Skipped*). **Reopen** puts it back to pending.
+3. **Record outcome.** **Skip** marks the contact skipped (status *Skipped*). **Reopen** puts it back to pending and withdraws the recorded result: its status, date and colour are no longer proposed. What an earlier sync already wrote stays in the sheet until you record a new result and sync.
 
 Do not use LinkedIn automation or bulk tools to fill the CRM. The extension is built so that you review one profile at a time.
 
@@ -329,7 +329,7 @@ Messages from Google are mapped to fixed text; Google's own error text is never 
 | The CRM worksheet's columns changed since this preview: … Check the column mapping, then Preview again. | Header drift between preview and write. Nothing was written. | Restore the header, or fix the mapping, then **Discard** and **Preview changes**. |
 | Could not read the sheet before writing. Nothing was written. | The pre-write read failed (often offline). | **Resume** once online. |
 | The write was refused (kind). Nothing was written. / Formatting was refused (kind); values written so far are verified. | Google refused the request. | Fix the cause (see *kind*), then **Resume**. |
-| The sheet has more rows than the CRM reads (2000); new rows were not added. | Appending is limited to sheets with at most 2,000 data rows. | Updates still work; add new rows by hand. |
+| The sheet has more rows than the CRM reads (5000); new rows were not added. | The CRM reads the first 5,000 data rows. | Updates to those rows still work; add new rows by hand. |
 | The CRM worksheet changed since this preview; nothing was written. Preview again. | You switched worksheets after the preview. | **Preview changes** again. |
 | A sync is running. Pause it first, then … | The action would collide with the running sync. | **Pause**, then retry. |
 | A write to the current worksheet is unconfirmed. Check the sheet (reconcile) before switching worksheets. | An uncertain write is open. | **Check the sheet (reconcile)** first. |

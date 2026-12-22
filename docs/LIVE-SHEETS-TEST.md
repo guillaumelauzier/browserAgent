@@ -407,7 +407,7 @@ Such a pass would show that, against the live Google Sheets API, on this Mac and
 **Still not certified, even after a pass:**
 
 - **Production use with real contacts.** This test uses made-up contacts only. Use with real people's data needs your own decision on processing basis and retention.
-- Sheets larger than one batch (over 25 rows), Pause between batches, and the 2,000-row append limit.
+- Sheets larger than one batch (over 25 rows), Pause between batches, and the 5,000-row read limit.
 - Uncertain writes against a real timeout or a Google 5xx (*needs reconciliation*), unless you happened to hit that path in S17.
 - Protected ranges, quota and rate-limit answers, a revoked token mid-sync, and a renamed or deleted worksheet.
 - Multi-link cells, smart chips and rich-text links (add a cell with ⌘K to a copy of the test sheet if you want to extend the test).

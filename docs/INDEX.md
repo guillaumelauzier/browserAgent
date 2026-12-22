@@ -54,6 +54,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Testing](TESTING.md) | Developers, reviewers | Policy; synthetic performance suite implemented | Repository owner |
 | [Benchmark scenario catalog](BENCHMARKS.md) | Developers, reviewers | Implemented catalog (executed vs proposed scenarios); no live scenarios executed | Repository owner |
 | [Questions and checks about the page without the model (#238)](DOM-QUERIES.md) | Owner, developers | Implemented: supported phrasings, fallbacks, safety, synthetic benchmark (`npm run bench:domquery`); not live-certified | Repository owner |
+| [Listing open tabs with a filter, without the model](TAB-INVENTORY.md) | Owner, developers | Implemented: origin, port, project and window filters over the task's own tabs, Chrome tab/window/group IDs; not live-certified | Repository owner |
 | [Routine page actions without the model (#174, #238, #239)](ROUTINE-ACTIONS.md) | Owner, developers | Implemented: replace, clear, append, positions, dropdowns, combined routines; before/after benchmark against the owner's baseline (`npm run bench:routine`); not live-certified | Repository owner |
 | [Performance and scalability](PERFORMANCE.md) | Developers | Implemented synthetic benchmark with measured results; budgets partly Proposed | Repository owner |
 | [Performance architecture (#174)](PERFORMANCE-ARCHITECTURE.md) | Developers, owner | Specification (proposed): classifier, routing, reasoning, prompts, DOM delta, caching, warm-up, compilation, profiles, diagnostics metrics, live protocol | Repository owner |
@@ -79,7 +80,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [M7 integration contract](M7-INTEGRATION-CONTRACT.md) | Developers | Integration sequence and implementation status (engine wired for linked pools) | Repository owner |
 | [Provider compatibility](PROVIDER-COMPATIBILITY.md) | All | Not certified; machine-checked fixture matrix | Repository owner |
 | [Local models (Ollama, Qwen3)](LOCAL-MODELS.md) | Owner, users, developers | Implemented (synthetic servers); install and troubleshooting; not live-certified | Repository owner |
-| [Local recovery validation](LOCAL-RECOVERY-VALIDATION.md) | Owner | Owner checklist and results template (#134); NOT EXECUTED | Repository owner |
+| [Local recovery validation](LOCAL-RECOVERY-VALIDATION.md) | Owner | Owner checklist and results template (#134); owner run NOT EXECUTED, scripted container run recorded | Repository owner |
 | [Live retest of #144](LIVE-TESTING-144.md) | Owner | Instructions; live results pending the owner's retest | Repository owner |
 | [Research protocol schemas](schemas/README.md) | Developers | Implemented contract and validator (v1); not yet used by the engine | Repository owner |
 | [Research quality and provenance](RESEARCH-QUALITY.md) | Developers, researchers | Implemented pure functions; not yet wired into reports | Repository owner |

@@ -1,6 +1,6 @@
 # Project-scoped research verification
 
-Status: **Implemented with fake ports only.** It is not wired into the research engine yet, and it is **not live-certified**: no real Drive folder or spreadsheet was read. Session 03; part of #5. It is used by #37 (delivery receipts), #38 (register gate) and #42 (certification).
+Status: **Implemented and wired** (#228: `src/background/verificationComposition.ts`, used by linked loops in `extension/background/index.ts`). Tested with fake ports, and end to end against mock pages, Drive and Sheets (`tests/e2e/research-pool-wave.spec.ts`). It is **not live-certified**: no real Drive folder or spreadsheet was read. Session 03; part of #5. It is used by #37 (delivery receipts), #38 (register gate) and #42 (certification).
 
 Session 02 owns the delivery and register checks: `verifyDelivery`, `recheckReceipt` and `evaluateWaveDeliveries` in `src/research/orchestration/deliveryReceipt.ts`, and `runRegisterGate` in `registerGate.ts`. This layer calls those functions **unchanged**. Around them it adds the boundaries between projects, so a research file is never verified against another project's folders or Master Register.
 
@@ -283,6 +283,15 @@ Both the base gate and the hub gate must be open **exactly** when no fault is pr
 
 Each fault is exercised at least 5 times, and at least 30 runs pass. A second test checks that a metadata-only receipt (no content read) never opens a content-mandatory gate.
 
+### Base gate: foreign receipts and `project_id` variants (#38)
+
+Two gaps in `runRegisterGate` / `evaluateRegisterGate` themselves, tested in `tests/unit/register-gate-foreign-scope.test.ts`:
+
+- **Another project's receipt** is refused without re-reading its file in Drive. Before, the base gate re-read the file and then refused the receipt. The verdict is unchanged: the gate stays closed.
+- **A row whose `project_id` differs from this project's only by letter case** holds the gate as `schema`, naming the row. Project IDs are lower-case, so such a cell is a typing error. Before, the row was ignored as another project's, which could hide a duplicate or conflicting row and let the gate open.
+
+A receipt of another *wave* of the same project is still re-read, and still refused. The library check still reads the files that this project's own register rows name.
+
 ### Defect found and fixed (Session 03)
 
 The hub's `runRegisterGate` passed every receipt it was given to `runRegisterGate` with this project's Drive port. So a receipt of another project, or one relabelled with this project's ID but pointing at another project's folder, had its file read with this project's account. The relabelled receipt was not flagged by Session 02's project check either.
@@ -297,6 +306,8 @@ The gate result for in-scope receipts is unchanged, and `tests/unit/verification
 ## Exact-mode wave gate (#37, #38)
 
 The exact loop reads the delivered document through the Drive port and checks its file ID, freshness, destination and minimum content length. For a linked project it also checks the configured account, researcher folder and required text sections. Picking a document by hand uses the same checks. Before issuing `Next`, the loop repeats the Drive checks and compares the current text with the verified content fingerprint, when one is recorded.
+
+When a verified document no longer passes this check, the reason is stored on its assignment (`LoopExactAssignment.documentProblem`) and "Next" waits. A read that failed records nothing about the document. The owner may accept the current version or choose a replacement until "Next" is typed (`ExactOwnerAction` `pick`): the same Drive checks run on it, documents of other assignments and projects stay claimed, and its new content fingerprint is the one compared before "Next". Nothing is accepted automatically; a restored document clears the problem.
 
 An exact-mode register uses a `file_id` column containing a literal Drive file ID or an accepted Drive document link. Each current and previously verified document must have exactly one matching row. If the register includes a `status` column, the row must be integrated. The extension reads the register and leaves existing rows intact. The structured loop additionally validates its evidence, assignment, wave and timestamp columns using its existing receipt schema.
 

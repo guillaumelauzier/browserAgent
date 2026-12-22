@@ -74,6 +74,7 @@ import { ResourceMonitor, type HeapFacts } from '../../src/research/loop/resourc
 import { WaveMetricsStore, admissionSample } from '../../src/research/loop/waveMetrics';
 import { LoopCapacity } from '../../src/research/loop/capacity';
 import { SessionTabService, type TabGroupProps, type TabGroupsPort } from '../../src/research/loop/sessionTabs';
+import { projectTabsFrom } from '../../src/agent/tabScope';
 import { isTabGroupColor, type LiveTabGroup } from '../../src/research/loop/projectTabGroups';
 import { sessionGroupTitle } from '../../src/research/loop/SessionTabPlan';
 import { sessionTabProjectsFor } from '../../src/research/loop/sessionTabPool';
@@ -227,6 +228,16 @@ const orchestrator = new ExecutionOrchestrator({
   // PERF-13 (#174): one rule-parsed action with an unambiguous named target (or a quoted-text search) runs with no model call,
   // through the same dispatch checks and approvals; anything ambiguous falls back to the model.
   nativeRoutes: true,
+  // Scoped tab inventory: a project's tabs come from the local session-tab associations (#66); nothing leaves the device.
+  projectTabs: async (name) => projectTabsFrom(await sessionTabs.projects(), await sessionTabs.status(), name),
+  tabGroupTitles: async (ids) => {
+    const out = new Map<number, string>();
+    for (const id of ids) {
+      const g = await chrome.tabGroups.get(id).catch(() => undefined);
+      if (g?.title) out.set(id, g.title);
+    }
+    return out;
+  },
   // PERF-10 (#174): one interpret-and-plan call; a single-step simple task is planned in code (profile skipPlannerForSingleStep).
   fewerPlanningCalls: true,
   describeProvider: async () => {
@@ -529,6 +540,7 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   ...(E2E && { timing: { replyQuietMs: 1_000, pollIntervalMs: 500, verifyIntervalMs: 1_000, verifyMaxIntervalMs: 3_000 } }),
   chat: loopChat,
   focusAttention: async ({ tabId, url }) => { await humanVerification?.focusResearchTab(tabId, url); },
+  autoResumeChallenges: async () => (await settings.get()).humanVerification.autoResume,
   admission: loopAdmission,
   sessionTabs: { afterSave: (id, choice) => sessionTabs.afterSave(id, choice), reconcile: () => sessionTabs.reconcile() },
   // Read-only Drive access: metadata to find and check documents, text only if content checks are on.
@@ -607,7 +619,7 @@ async function updateLoopBadge(): Promise<void> {
     stopKeepAlive();
     stopKeepAlive = undefined;
   }
-  const attention = loops.some((p) => p.status === 'awaiting_user' || (p.status === 'paused' && !!p.blockedReason)) || !!humanVerification?.pendingCount();
+  const attention = loops.some((p) => p.status === 'awaiting_user' || (p.status === 'paused' && !!p.blockedReason) || (p.status === 'running' && !!p.attentionHold)) || !!humanVerification?.pendingCount();
   await chrome.action.setBadgeText({ text: attention ? '!' : '' }).catch(() => undefined);
 }
 /** Settle notifications from research chat pages (#174): step the loop now, at most once a second. */
@@ -621,7 +633,15 @@ const loopSettleWake = createSettleWake({
 // Long research outlives the worker: an alarm wakes it every minute to continue running loops.
 chrome.alarms?.create('bia-research-loop', { periodInMinutes: 1 });
 chrome.alarms?.onAlarm.addListener((a) => {
-  if (a.name === 'bia-research-loop') void tickLoops().then(updateLoopBadge);
+  if (a.name === 'bia-research-loop') void tickLoops().then(() => checkLoopChallenges()).then(updateLoopBadge);
+});
+/** Loops held only by a human-verification check (#157): read-only look at the bound tab; the owner's setting decides. */
+function checkLoopChallenges(tabId?: number): Promise<unknown> {
+  return loopEngine.checkChallengeHolds(tabId).catch((e: unknown) => log.warn('loop challenge check failed', { error: String(e) }));
+}
+// The held tab finished loading (the owner may have completed the check): look at once.
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.status === 'complete') void checkLoopChallenges(tabId);
 });
 /**
  * Coordinator rollover of loops, linked or not (#31): by hand, or automatic
@@ -646,6 +666,10 @@ const loopRollover: LoopRollover = new LoopRollover({
 });
 chrome.alarms?.onAlarm.addListener((a) => {
   if (a.name === 'bia-research-loop') void loopRollover.advanceAll();
+});
+// Session tabs Chrome refused to group (#196) are grouped later, without waiting for the next save.
+chrome.alarms?.onAlarm.addListener((a) => {
+  if (a.name === 'bia-research-loop') void sessionTabs.retryGrouping().catch(() => undefined);
 });
 // A rollover interrupted by a restart is reconciled (and a committed one adopted) before any loop continues.
 void loopRollover

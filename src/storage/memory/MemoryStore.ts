@@ -57,13 +57,29 @@ export class MemoryStore {
 
   /** Saves a new record; always a hypothesis until `verify`. */
   async create(input: NewMemoryRecord): Promise<MemoryRecord> {
-    const record = createRecord(input, this.newId(), this.now());
+    return (await this.createAll([input]))[0]!;
+  }
+
+  /** Saves new records together, in one transaction: if any is invalid or cannot be stored, none is. */
+  async createAll(inputs: readonly NewMemoryRecord[]): Promise<MemoryRecord[]> {
+    const now = this.now();
+    const records = inputs.map((input) => createRecord(input, this.newId(), now));
+    if (!records.length) return records;
     const db = await this.d.getDb();
     const tx = db.transaction(RECORDS, 'readwrite');
-    // add, not put: an id collision fails instead of overwriting.
-    tx.objectStore(RECORDS).add({ ...structuredClone(record), key: keyOf(record.projectId, record.id) } satisfies Stored);
-    await transactionDone(tx);
-    return record;
+    const store = tx.objectStore(RECORDS);
+    const done = transactionDone(tx);
+    try {
+      // add, not put: an id collision fails (and aborts the transaction) instead of overwriting.
+      for (const record of records) store.add({ ...structuredClone(record), key: keyOf(record.projectId, record.id) } satisfies Stored);
+    } catch (e) {
+      // A throw from add() does not abort by itself: the records queued before it would still be committed.
+      done.catch(() => undefined);
+      tx.abort();
+      throw e;
+    }
+    await done;
+    return records;
   }
 
   /** A record in this project, or undefined (also when expired or unreadable). */

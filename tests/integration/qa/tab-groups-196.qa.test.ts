@@ -182,3 +182,84 @@ describe('QA #196: one Chrome tab group per project', () => {
     for (const p of projects) expect(groupsOfProject(r, urlsOf(p)).size).toBe(1);
   });
 });
+
+describe('QA-BUG-196-D: tabs Chrome keeps refusing are grouped later without another save', () => {
+  const setup = async () => {
+    const p = roster('delta');
+    const projects = [p];
+    const r = rig(projects);
+    await r.svc.setPreferences({ groupByProject: true });
+    await r.svc.open({ kind: 'session', projectId: 'delta', sessionId: 'coordinator' });
+    r.chrome.refuseNext = 1_000;
+    await r.svc.open({ kind: 'project', projectId: 'delta' });
+    const stranded = () => [...r.tabs.tabs].filter(([id, u]) => urlsOf(p).includes(u) && !r.chrome.tabGroup.has(id)).map(([id]) => id);
+    expect(stranded()).toHaveLength(4);
+    return { p, projects, r, stranded };
+  };
+
+  it('keeps waiting while refused, then joins the one group, also after a worker restart; no tab is opened or activated', async () => {
+    const { p, r, stranded } = await setup();
+    await r.svc.retryGrouping();
+    expect(stranded()).toHaveLength(4);
+    r.chrome.refuseNext = 0;
+    const ops = r.tabs.ops.length;
+    // A new instance: the waiting tabs come from storage.
+    const svc2 = r.make();
+    await svc2.retryGrouping();
+    expect(stranded()).toEqual([]);
+    expect(groupsOfProject(r, urlsOf(p)).size).toBe(1);
+    expect(r.chrome.groups.size).toBe(1);
+    expect(r.tabs.ops).toHaveLength(ops);
+    // Nothing is waiting any more, so later alarms make no Chrome call.
+    const calls = r.chrome.calls.length;
+    await svc2.retryGrouping();
+    expect(r.chrome.calls).toHaveLength(calls);
+  });
+
+  it('a refused group creation is retried too, and yields one titled group', async () => {
+    const p = roster('eps');
+    const r = rig([p]);
+    await r.svc.setPreferences({ groupByProject: true });
+    r.chrome.refuseJoinsOnly = false;
+    r.chrome.refuseNext = 1;
+    await r.svc.open({ kind: 'project', projectId: 'eps' });
+    expect(r.chrome.groups.size).toBe(0);
+    await r.svc.retryGrouping();
+    expect([...r.chrome.groups.values()].map((g) => [g.title, g.tabs.size])).toEqual([['QA eps', 5]]);
+  });
+
+  it('never moves a tab the owner grouped meanwhile, nor pulls back a tab the owner took out', async () => {
+    const { r, stranded } = await setup();
+    r.chrome.refuseNext = 0;
+    const mine = stranded()[0]!;
+    const own = await r.chrome.port().group([mine]);
+    await r.svc.retryGrouping();
+    expect(r.chrome.tabGroup.get(mine)).toBe(own);
+    expect(stranded()).toEqual([]);
+    const taken = [...r.chrome.tabGroup].find(([, g]) => g !== own)![0];
+    await r.chrome.port().ungroup!([taken]);
+    await r.svc.retryGrouping();
+    expect(stranded()).toEqual([taken]);
+  });
+
+  it('does not bring a group back after the owner closed or removed it, turned grouping off, or deleted the project', async () => {
+    const undo: ((x: Awaited<ReturnType<typeof setup>>) => Promise<unknown>)[] = [
+      ({ r }) => r.svc.closeGroup('delta'),
+      async ({ r }) => {
+        const [gid, g] = [...r.chrome.groups][0]!;
+        await r.chrome.port().ungroup!([...g.tabs]);
+        await r.svc.onGroupRemoved(gid);
+      },
+      ({ r }) => r.svc.setPreferences({ groupByProject: false }),
+      async ({ projects }) => projects.splice(0),
+    ];
+    for (const act of undo) {
+      const x = await setup();
+      await act(x);
+      x.r.chrome.refuseNext = 0;
+      const calls = x.r.chrome.calls.length;
+      await x.r.svc.retryGrouping();
+      expect(x.r.chrome.calls).toHaveLength(calls);
+    }
+  });
+});

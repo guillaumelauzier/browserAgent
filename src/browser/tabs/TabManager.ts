@@ -71,6 +71,7 @@ export class TabManager implements TabsPort {
       active: t.active,
       status: (t.status as TabInfo['status']) ?? 'complete',
       agentControlled: controlled.includes(t.id),
+      ...(typeof t.groupId === 'number' && t.groupId >= 0 && { groupId: t.groupId }),
     };
   }
 

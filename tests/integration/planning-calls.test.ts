@@ -42,6 +42,11 @@ function site(extra: ResolvedElement[] = []) {
 /** Two buttons named Save: PERF-13 falls back (ambiguous), so the single-step task reaches PERF-10. */
 const TWO_SAVES = [element({ ref: 'e5', role: 'button', name: 'Save' }), element({ ref: 'e6', role: 'button', name: 'Save' })];
 const SINGLE = 'Click the Save button';
+/**
+ * The native route cannot resolve the target (the only "Save" is a link, not the button the owner named), so the step
+ * goes to the model. (Two identical Save buttons no longer reach the model: the owner is asked which one first.)
+ */
+const SAVE_LINK_ONLY = [element({ ref: 'e5', role: 'link', name: 'Save' })];
 const COMPLEX = 'Type "Synthetic Person" into Name, then click Submit.';
 
 /** Plans one step; the first decision does `act`, then step_done. */
@@ -107,7 +112,7 @@ describe('PERF-10 combined interpret + plan', () => {
 
 describe('PERF-10 single-step simple task planned in code', () => {
   it('no interpret or plan call: the spec and one step are built in code, only the decision loop uses the model', async () => {
-    const r = await runTask({ instruction: SINGLE, site: site(TWO_SAVES), decide: model() });
+    const r = await runTask({ instruction: SINGLE, site: site(SAVE_LINK_ONLY), decide: model() });
     expect(r.task.status).toBe('completed');
     expect(r.calls.map((c) => c.purpose)).toEqual(['decide', 'decide']);
     expect(beforeFirstDecision(r.calls)).toBe(0);
@@ -127,7 +132,7 @@ describe('PERF-10 single-step simple task planned in code', () => {
 
   it('Advanced (skipPlannerForSingleStep off) and a Balanced override off use the one combined call instead', async () => {
     for (const settings of [(s: { performance?: unknown }) => (s.performance = { profile: 'advanced' }), (s: { performance?: unknown }) => (s.performance = { profile: 'balanced', overrides: { balanced: { skipPlannerForSingleStep: false } } })]) {
-      const r = await runTask({ instruction: SINGLE, site: site(TWO_SAVES), decide: model(), settings });
+      const r = await runTask({ instruction: SINGLE, site: site(SAVE_LINK_ONLY), decide: model(), settings });
       expect(r.task.status).toBe('completed');
       expect(r.calls[0]!.purpose).toBe('interpret_plan');
       expect(beforeFirstDecision(r.calls)).toBe(1);

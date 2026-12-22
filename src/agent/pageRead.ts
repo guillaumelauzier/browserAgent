@@ -77,8 +77,9 @@ export function partsCovered(evidence: readonly TaskEvidence[]): Set<PagePart> {
 
 /** The open tabs, as the browser reports them (#144): title, address (credentials and tokens removed), and the active one. */
 /** The answer of a page read that names its parts, formatted from the read (no model). */
-export function formatPageRead(scope: TaskScope, p: PageInspection | undefined, tabs?: TabInfo[]): string {
-  const tabList = wantsTabs(scope) ? formatFastPathAnswer('tabs', tabs) : '';
+export function formatPageRead(scope: TaskScope, p: PageInspection | undefined, tabs?: TabInfo[], scopedTabs?: string): string {
+  // A scoped tab list (tabScope.ts) is formatted from the filtered tabs only, with the IDs the owner asked for.
+  const tabList = wantsTabs(scope) ? (scope.tabFilter && scopedTabs !== undefined ? scopedTabs : formatFastPathAnswer('tabs', tabs)) : '';
   if (!p) return tabList;
   const parts = pageParts(scope);
   const lines: string[] = [];
@@ -108,6 +109,14 @@ export function userFacingText(text: string): string {
 export const mentionsRef = (text: string): boolean => /\b(?:f\d+:)?e\d+\b|\bref(erence)?s?\b|\belement id\b/i.test(text);
 
 /**
+ * Whether the words ask to check something ("Verify that…", "Confirm…", "Make sure…"). Such a request routed to a
+ * generic page read (its predicate not understood) is reported as not evaluated, never as met.
+ */
+export function looksLikeAssertion(instruction: string): boolean {
+  return /^(?:please\s+)?(?:(?:verify|confirm|assert|validate|check|ensure)\s+(?:that\s+)?|make\s+sure\s+(?:that\s+)?)/i.test(instruction.trim());
+}
+
+/**
  * The final report, computed from the task's records (#144): what was executed
  * and verified, whether everything stayed in scope, and whether the requested
  * result is backed by evidence. The model's own words are never the source.
@@ -124,7 +133,14 @@ export function computeReport(task: TaskRecord, now: number): TaskReport {
     const missing = want.filter((p) => !covered.has(p));
     const read = (task.evidence ?? []).some((e) => e.sameDocument);
     const q = task.domQuery;
+    const inv = task.tabInventory;
     if (!read || missing.length) objective = { status: 'not_met', detail: !read ? 'The page was not read.' : `Not read: ${missing.map((p) => PART_LABEL[p]).join(', ')}.` };
+    // A scoped tab list: reading the tabs is not enough; the owner's filter must have been applied to them.
+    else if (scope.tabFilter && !inv) objective = { status: 'not_met', detail: 'The tab filter in the request was not applied.' };
+    // Fixed sentences and counts only (diagnostics export): the filter can name a private project (#44); the answer has it.
+    else if (scope.tabFilter && inv?.status !== 'listed') objective = { status: 'not_met', detail: 'The tab filter in the request could not be applied, so no tab was listed (the answer says why).' };
+    else if (scope.tabFilter && scope.answer === 'format' && !pageParts(scope).length)
+      objective = { status: 'met', detail: `Filtered in code from the tabs this task may use: ${inv!.listed} tab(s) listed, ${inv!.excluded} left out (not shown).` };
     else if (scope.query === 'dom') {
       // #238: the outcome of the evaluation itself; a failed assertion completes the task but is never "met".
       const how = 'evaluated in code on one read of the page the task started on (no model)';
@@ -133,6 +149,9 @@ export function computeReport(task: TaskRecord, now: number): TaskReport {
       else if (q.outcome === 'failed') objective = { status: 'assertion_failed', detail: `The assertion does not hold: ${how}; ${q.total} visible match(es). The task completed; the assertion failed.` };
       else if (q.outcome === 'inconclusive') objective = { status: 'unverified', detail: `Not certain: ${how}, but the page does not settle it (an ambiguous target, a read cut short or no readable state).` };
       else objective = { status: 'met', detail: `${q.outcome === 'passed' ? 'The assertion holds' : 'Answered'}: ${how}; ${q.total} visible match(es).` };
+    } else if (scope.answer === 'format' && looksLikeAssertion(task.instruction)) {
+      // A predicate the code did not evaluate: the read succeeded, the check was not made. Never "met".
+      objective = { status: 'unverified', detail: 'The page was read, but the requested check was not evaluated by code: it is not verified.' };
     } else if (scope.answer === 'format') objective = { status: 'met', detail: `Read from the ${tabInfoOnly(scope) ? "browser's tab record" : 'page'} the task started on.` };
     else if (task.complexity?.routeKind === 'find_text' && task.complexity.native?.outcome === 'executed') objective = { status: 'met', detail: 'The visible text read from the page the task started on was searched for the quoted text in code (no model).' };
     else objective = { status: 'unverified', detail: 'The page was read (verified); the answer was written by the model from that read.' };
@@ -144,6 +163,14 @@ export function computeReport(task: TaskRecord, now: number): TaskReport {
   } else if (task.summarySource === 'already_done' && task.stats.actions === 0) {
     // #239: the one native type step found its field already holding exactly the requested text on the page.
     objective = { status: 'met', detail: 'The field already held exactly the requested text when read on the page; nothing was typed. Checked in code (no model).' };
+  } else if (task.postconditions?.some((x) => x.status !== 'met')) {
+    // The owner's own checks: one contradicted by the page fails the objective; one code could not settle leaves it
+    // unverified, with what was expected and what was seen. Never "met".
+    const failed = task.postconditions.filter((x) => x.status === 'not_met');
+    const open = task.postconditions.filter((x) => x.status === 'unknown' || x.status === 'unsupported');
+    objective = failed.length
+      ? { status: 'assertion_failed', detail: `The page contradicts what was asked: ${failed.map((x) => `${x.clause}: ${x.detail}`).join('; ')}.` }
+      : { status: 'unverified', detail: `Not verified by code: ${open.map((x) => `${x.clause} (${x.detail})`).join('; ')}.` };
   } else {
     objective = {
       status: 'unverified',

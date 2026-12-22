@@ -20,6 +20,7 @@ const fresh = (scenario = {}) => ({
   claimed: new Set(),
   round: 0,
   log: [],
+  answers: [],
 });
 let state = fresh();
 
@@ -41,15 +42,96 @@ function settle(c) {
   if (!c.due || Date.now() < c.due.at) return;
   const d = c.due;
   c.due = null;
+  // Scenario `confirm: { <platform>: '<request with {file} {folder} {id}>' }`: the first task is confirmed before the document is created.
+  const ask = state.scenario.confirm?.[c.platform];
+  const task = c.messages.at(-1)?.text ?? '';
+  const file = task.match(/named exactly "([^"]+)"/)?.[1];
+  if (ask && file && !c.asked) {
+    c.asked = true;
+    const id = task.match(/\[Research task ([^\s·]+)/)?.[1];
+    c.messages.push({ role: 'assistant', confirm: true, produce: d.produce, at: Date.now(), text: ask.replace('{file}', file).replace('{folder}', `https://drive.google.com/drive/folders/${LOOP_FOLDER}`).replace('{id}', id) });
+    return;
+  }
   c.messages.push({ role: 'assistant', text: d.produce(), at: Date.now() });
 }
 
 const json = (o) => '```json\n' + JSON.stringify(o, null, 1) + '\n```';
 
+// ---- researcher pool (#42) -------------------------------------------------
+// Scenario `pool: { waves, holdRegister? }`: the coordinator reads the roster from
+// the extension's own briefing, assigns one task per researcher per wave, and
+// integrates the verified receipts into the mock register (the mock Google
+// server's spreadsheet). `holdRegister`: it only claims to have done so, until the
+// test calls /mock-chat-ctl/integrate.
+
+let appendRegisterRows = () => undefined;
+/** server.mjs owns the mock spreadsheets; it passes the function that appends rows to one. */
+export const setRegisterWriter = (fn) => (appendRegisterRows = fn);
+
+function integrateReceipts() {
+  const pending = state.pendingReceipts ?? [];
+  state.pendingReceipts = [];
+  for (const m of pending) {
+    appendRegisterRows(m.receipts.flatMap((r) => r.evidence_ids.map((ev) => [ev, r.assignment_id, m.wave_id, r.file_id, 'integrated', new Date().toISOString()])));
+  }
+}
+
+function poolCoordinatorReply(text) {
+  if (text.includes('research loop setup')) return () => 'Setup.\n' + json({ type: 'research_config', project: 'E2E Pool Research', description: 'A synthetic pool wave' });
+  if (text.includes('"verified_receipts"')) {
+    (state.pendingReceipts ??= []).push(JSON.parse(text.slice(text.indexOf('```json') + 7, text.lastIndexOf('```'))));
+    return () => {
+      if (!state.scenario.pool.holdRegister) integrateReceipts();
+      return 'The register is updated.';
+    };
+  }
+  const nonce = text.match(/\[bia nonce (n-[a-z0-9]+)\]/)?.[1];
+  if (!nonce) return () => 'Noted.';
+  const pid = text.match(/"project_id": "([^"]+)"/)?.[1];
+  if (pid) {
+    // The first "Next" carries the briefing: the project and its researchers, by stable ID.
+    state.projectId = pid;
+    state.roster = state.scenario.pool.roster.filter((r) => text.includes(r.id));
+  }
+  const n = (state.round += 1);
+  const head = { protocol: 'bia.assignments/v2', project_id: state.projectId, nonce };
+  if (n > state.scenario.pool.waves) return () => json({ type: 'research_complete', ...head, final_summary: 'Pool research successfully completed', final_deliverables: [] });
+  const wave = `W-${String(n).padStart(3, '0')}`;
+  const assignments = state.roster.map((r, i) => ({
+    assignment_id: `${wave}-A${i + 1}`,
+    agent_id: r.id,
+    provider: r.provider,
+    objective: `Synthetic objective ${i + 1}`,
+    prompt: `Survey synthetic topic ${i + 1} of wave ${n}.`,
+    deliverables: ['Doc'],
+    expected_file: `${wave}-A${i + 1}-Report`,
+    evidence_ids: [`EV-${n}-${i + 1}`],
+    completion_requirements: [],
+  }));
+  return () => `Wave ${n}.\n` + json({ type: 'research_assignments', ...head, wave_id: wave, wave: n, assignments, completion: false });
+}
+
+function poolResearcherReply(platform, convId, text) {
+  const assignmentId = text.match(/^\[Assignment (\S+)/)?.[1];
+  const file = text.match(/named exactly "([^"]+)"/)?.[1];
+  const waveId = text.match(/wave (W-\d+)/)?.[1];
+  const report = text.match(/\{"type":"delivery_receipt"[^\n]*\}/)?.[0];
+  if (!assignmentId || !file || !report) return () => 'I am not sure what to research.';
+  const { agent_id, evidence_ids } = JSON.parse(report);
+  return () => {
+    const id = `1E2ePoolDoc${String(state.files.length + 1).padStart(6, '0')}AbCd`;
+    const now = new Date().toISOString();
+    const url = `https://docs.google.com/document/d/${id}/edit`;
+    state.files.push({ id, name: file, mimeType: 'application/vnd.google-apps.document', parents: [LOOP_FOLDER], trashed: false, modifiedTime: now, createdTime: now, webViewLink: url, text: `Report for ${assignmentId}. Evidence ${evidence_ids.join(' ')}. ${`Synthetic findings from ${convId}. `.repeat(20)}`, platform, researchId: waveId });
+    return `Findings for ${assignmentId}.\n` + json({ type: 'delivery_receipt', assignment_id: assignmentId, agent_id, wave_id: waveId, document_title: file, drive_url: url, file_id: id, evidence_ids, status: 'published' });
+  };
+}
+
 function coordinatorReply(text) {
   // Automatic coordinator rollover (#31): the successor echoes the confirmation the handoff asks for.
   const ready = text.match(/\{"type":"coordinator_ready"[^\n]*\}/)?.[0];
   if (ready) return () => 'Taking over as coordinator.\n' + json(JSON.parse(ready));
+  if (state.scenario.pool) return poolCoordinatorReply(text);
   if (text.includes('research loop setup')) {
     return () =>
       'Here is the project setup.\n' +
@@ -118,7 +200,8 @@ function coordinatorReply(text) {
   return () => 'I could not understand that message.';
 }
 
-function agentReply(platform, text) {
+function agentReply(platform, text, convId) {
+  if (state.scenario.pool) return poolResearcherReply(platform, convId, text);
   const exact = text.match(/^EXACT-E2E wave (\d+) for (\w+)/);
   if (exact) {
     // Exact mode: the researcher got the coordinator's prompt only; it publishes a document and says so in plain text.
@@ -200,8 +283,10 @@ const box=document.querySelector('#prompt-textarea,#ask-input,.ql-editor');
 const sendBtn=document.querySelector('[data-testid=send-button],[data-testid=submit-button],.send-button');
 const stopBtn=document.querySelector('[data-testid=stop-button],[data-testid=stop-generating-response-button],button.stop');
 let last='',sending=false;
+const CONFIRM=(t)=>'<div data-testid="confirmation-request"><p>'+t+'</p> <button type="button" data-answer="Yes">Yes</button> <button type="button" data-answer="No">No</button></div>';
+document.getElementById('thread').addEventListener('click',async(e)=>{const a=e.target.closest('[data-answer]')?.dataset.answer;if(a)render(await (await fetch('/mock-chat-api/'+PLATFORM+'/'+ID+'?answer='+a,{method:'POST'})).json());});
 function render(s){const k=JSON.stringify(s);if(k===last)return;last=k;
- let ai=0;document.getElementById('thread').innerHTML=s.messages.map((m)=>m.role==='user'?T.user(esc(m.text)):T.assistant(esc(m.text),ai++)).join('');
+ let ai=0;document.getElementById('thread').innerHTML=s.messages.map((m)=>m.role==='user'?T.user(esc(m.text)):T.assistant(m.confirm?CONFIRM(esc(m.text)):esc(m.text),ai++)).join('');
  stopBtn.hidden=!s.generating;sendBtn.hidden=s.generating;}
 async function poll(){if(sending||!ID)return;try{const r=await fetch('/mock-chat-api/'+PLATFORM+'/'+ID);if(!sending)render(await r.json());}catch{}}
 function draftText(){
@@ -227,7 +312,7 @@ poll();setInterval(poll,400);
 
 const view = (c) => {
   settle(c);
-  return { messages: c.messages.map(({ role, text }) => ({ role, text })), generating: !!c.due };
+  return { messages: c.messages.map(({ role, text, confirm }) => ({ role, text, ...(confirm && { confirm }) })), generating: !!c.due };
 };
 
 /** Returns true when it handled the request. */
@@ -251,6 +336,17 @@ export function handleMockChat(req, res, url, readJson) {
   const apiM = p.match(/^\/mock-chat-api\/(chatgpt|perplexity|gemini)\/([A-Za-z0-9_-]+)$/);
   if (apiM) {
     const c = conv(apiM[1], apiM[2]);
+    if (url.searchParams.has('answer')) {
+      // Provider confirmation (#33): the answer pressed on the page.
+      const asked = c.messages.at(-1);
+      if (asked?.confirm) {
+        state.answers.push({ platform: apiM[1], id: apiM[2], answer: url.searchParams.get('answer'), request: asked.text });
+        c.messages.pop();
+        c.due = { at: Date.now() + state.scenario.replyMs, produce: asked.produce };
+      }
+      send(200, view(c));
+      return true;
+    }
     if (req.method === 'GET') {
       send(200, view(c));
       return true;
@@ -260,7 +356,7 @@ export function handleMockChat(req, res, url, readJson) {
       c.messages.push({ role: 'user', text, at: Date.now() });
       state.log.push({ platform: apiM[1], id: apiM[2], text, at: Date.now() });
       if (!c.due) {
-        const produce = apiM[1] === 'chatgpt' ? coordinatorReply(text) : agentReply(apiM[1], text);
+        const produce = apiM[1] === 'chatgpt' ? coordinatorReply(text) : agentReply(apiM[1], text, apiM[2]);
         c.due = { at: Date.now() + state.scenario.replyMs, produce };
       }
       send(200, view(c));
@@ -275,9 +371,14 @@ export function handleMockChat(req, res, url, readJson) {
     });
     return true;
   }
+  if (p === '/mock-chat-ctl/integrate') {
+    integrateReceipts();
+    send(200, {});
+    return true;
+  }
   if (p === '/mock-chat-ctl/state') {
     for (const c of Object.values(state.convs)) settle(c);
-    send(200, { newChats: state.newChats ?? 0, log: state.log, files: state.files.map(({ text, ...f }) => f), convs: Object.keys(state.convs) });
+    send(200, { newChats: state.newChats ?? 0, log: state.log, answers: state.answers, files: state.files.map(({ text, ...f }) => f), convs: Object.keys(state.convs) });
     return true;
   }
   return false;
