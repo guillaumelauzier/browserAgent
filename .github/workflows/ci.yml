@@ -40,6 +40,9 @@ jobs:
       - name: Unit and integration tests
         run: npm test
         timeout-minutes: 10
+      - name: Private synthetic QA connector regression and reporter contract
+        run: node --test qa-mcp.test.mjs
+        timeout-minutes: 2
       # Fake fetch, synthetic ids, no network. Fails only when a Google request count or rows-read
       # number exceeds tests/perf/budgets/google-integrations.json; modelled times are printed, not gated.
       - name: Google integration request-count budgets (bench:google, #174)
@@ -112,3 +115,4 @@ jobs:
           path: test-results/
           retention-days: 7
           if-no-files-found: ignore
+
