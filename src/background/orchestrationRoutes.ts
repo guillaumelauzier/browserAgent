@@ -22,6 +22,7 @@ import {
   type PromptScope,
 } from '../research/orchestration/promptLibrary';
 import { registerSharingView, setRegisterSharing, type RegisterSharingView } from '../research/verification/registerSharing';
+import { checkProjectIsolation, DRIVE_ID_RE, normalizeProfile, validateProfile } from '../research/verification/projectProfile';
 import type { VerificationProfileStore } from '../research/verification/profileStore';
 import type { UiRequest, UiResponseMap } from '../shared/types/messages';
 
@@ -43,6 +44,7 @@ export interface OrchestrationDeps {
   /** Owner-editable research scheduling (#36). Absent: scheduling requests are refused. */
   scheduler?: SchedulerSettingsStore;
   /** Local verification profiles, for the register sharing setting (#42). Absent: its requests are refused. */
+  recoveryAccount?: () => Promise<string | undefined>;
   profiles?: Pick<VerificationProfileStore, 'all' | 'get' | 'put'>;
   /**
    * Full local backup (item 10): the other stores a version 2 backup covers.
@@ -161,6 +163,37 @@ export async function routeOrchestration(req: OrchRequest, d: OrchestrationDeps)
       return schedulerOf(d).set(req.config);
     case 'orchSchedulerReset':
       return schedulerOf(d).reset();
+    case 'orchRecoveryGet':
+    case 'orchRecoverySet': {
+      if (!d.profiles) throw new AgentError('INVALID_STATE', 'Recovery settings are not available here.');
+      const project = await d.registry.get(req.projectId);
+      if (!project) throw new AgentError('INVALID_ACTION', 'No such research project.');
+      const profile = await d.profiles.get(project.id);
+      if (req.type === 'orchRecoveryGet') return { enabled: !!profile?.recovery && profile.recovery.rootFolderId === project.drive.folderId, folders: profile?.submissionFolders ?? {} };
+      if (req.confirmed !== true || typeof req.enabled !== 'boolean' || req.revision !== project.revision) throw new AgentError('INVALID_ACTION', 'Confirm the saved project revision before changing recovery.');
+      if (!req.enabled) {
+        if (profile) await d.profiles.put({ ...profile, recovery: undefined });
+        return { enabled: false, folders: profile?.submissionFolders ?? {} };
+      }
+      if (project.archived || !project.drive.folderId || !req.folders || typeof req.folders !== 'object' || Array.isArray(req.folders)) throw new AgentError('INVALID_ACTION', 'Recovery needs a saved project with a research root.');
+      const accountId = await d.recoveryAccount?.();
+      if (!accountId || (profile?.accountId && profile.accountId !== accountId)) throw new AgentError('AUTH_REQUIRED', 'Connect the matching Google account with the existing Drive publishing permission before enabling recovery.');
+      const entries = Object.entries(req.folders);
+      const enabled = project.researchers.filter((r) => r.enabled).map((r) => r.id);
+      if (!enabled.length || entries.length !== enabled.length || entries.some(([r, f]) => !enabled.includes(r) || typeof f !== 'string' || !DRIVE_ID_RE.test(f) || f === project.drive.folderId) ||
+          new Set(entries.map(([, f]) => f)).size !== entries.length) throw new AgentError('INVALID_ACTION', 'Enter one distinct submission folder ID for every enabled researcher.');
+      const folders = Object.fromEntries(entries);
+      const next = normalizeProfile({ ...profile, projectId: project.id, accountId, submissionFolders: folders,
+        recovery: { accountId, rootFolderId: project.drive.folderId, submissionFolders: folders } }, now);
+      if (validateProfile(next, project).length) throw new AgentError('INVALID_ACTION', 'The recovery submission folders or account are not valid.');
+      const profiles = new Map((await d.profiles.all()).map((x) => [x.projectId, x]));
+      profiles.set(project.id, next);
+      const isolation = checkProjectIsolation((await d.registry.list()).map((project) => ({ project, profile: profiles.get(project.id) })));
+      if (isolation.problems.some((x) => x.severity === 'error' && x.projectIds.includes(project.id))) throw new AgentError('INVALID_ACTION', 'Recovery folders overlap another project or the project configuration is invalid.');
+      if ((await d.registry.get(project.id))?.revision !== req.revision) throw new AgentError('INVALID_STATE', 'The project changed. Review the saved project and confirm again.');
+      await d.profiles.put(next);
+      return { enabled: true, folders };
+    }
     case 'orchRegisterSharingGet':
       return registerSharing(d, req.projectId);
     case 'orchRegisterSharingSet':

@@ -747,6 +747,8 @@ export interface LoopExactAssignment {
   attribution?: 'researcher_folder' | 'root_time_window' | 'owner_pick' | 'delivery_marker';
   /** Content fingerprint from the independent Drive read, rechecked before the coordinator advances. */
   deliveryFingerprint?: string;
+  /** Private, durable write-ahead intent. Never retried after a restart. */
+  recoveryIntent?: import('./recoveryPublisher').RecoveryIntent;
   /**
    * The verified document did not pass the check before "Next" (edited,
    * trashed, moved…). "Next" waits; the owner restores it, accepts the current
