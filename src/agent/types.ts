@@ -281,6 +281,8 @@ export type PlanStep =
       native?: import('./complexity').NativeRoute;
       /** A deterministic interaction primitive compiled from the owner's instruction (Milestone 02). */
       primitive?: import('./deterministic/primitives').Primitive;
+      /** Code-only control flow compiled from the owner's complete instruction. */
+      control?: import('./deterministic/controlFlow').ControlFlow;
     })
   | (StepBase & { kind: 'condition'; when: string; then: PlanStep[]; else?: PlanStep[] })
   | (StepBase & { kind: 'loop'; over: string; as: string; body: PlanStep[] })
