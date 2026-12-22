@@ -2,6 +2,7 @@ import { defineConfig } from '@playwright/test';
 
 export default defineConfig({
   testDir: 'tests/e2e',
+  globalSetup: './playwright.preflight.ts',
   timeout: 60_000,
   workers: 1,
   // A committed test.only would silently skip the rest of the suite in CI.
