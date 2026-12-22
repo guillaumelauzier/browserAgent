@@ -7,6 +7,7 @@ import {
   emptySchedulerState,
   markFinished,
   planDispatch,
+  planningView,
   workItemId,
   type WorkItem,
 } from '../orchestration/scheduler';
@@ -16,6 +17,9 @@ import type { ChatTurn, LoopProject } from './types';
 
 const ownerPrefix = (turnId: string) => `exact:${turnId}:`;
 const waveKey = (loopId: string) => `exact:${loopId}`;
+
+/** How long a waiting turn keeps its place without asking again: several loop polls. */
+const CONTENDER_TTL_MS = 30_000;
 
 const IN_USE_TAIL = 'nothing was sent. It is tried again later.';
 const inUse = (agentId: string, why: string) => `The conversation of ${agentId} is in use elsewhere (${why}); ${IN_USE_TAIL}`;
@@ -31,14 +35,35 @@ export type ExactGrant = { lease: ConversationLease; refused?: undefined } | { l
  * Running slots, provider budgets and conversation fencing use the same stores
  * as structured mode. The lease names the turn so a restarted worker can
  * recover its own reservation without taking another turn's reservation.
+ *
+ * A turn that has to wait is remembered in this worker as a contender, so the
+ * shared planner takes projects in turn (least recently served first) instead
+ * of giving a freed slot to whichever loop is stepped first. Nothing about it
+ * is stored: after a restart the turn asks again at its next step.
  */
 export class ExactScheduling {
+  /**
+   * Turns that asked for a slot and wait, by turn ID, with when they last
+   * asked. `rank`: the serve number kept for a turn that was planned before
+   * another that started first, so starting later does not cost its project
+   * a turn.
+   */
+  private readonly waiting = new Map<string, { item: WorkItem; at: number; rank?: number }>();
+
   constructor(
     private readonly deps: LoopOrchestrationDeps,
     private readonly worker: string,
     private readonly now: () => number,
     private readonly stats: DurabilityStats,
+    /** Registry projects whose loop can start work now (see `planningView`). */
+    private readonly startable: () => Promise<ReadonlySet<string>>,
   ) {}
+
+  /** The exact turns that wait for a slot. One that stopped asking (held, settled) is forgotten. */
+  contenders(except?: string): WorkItem[] {
+    for (const [id, w] of this.waiting) if (this.now() - w.at > CONTENDER_TTL_MS) this.waiting.delete(id);
+    return [...this.waiting].flatMap(([id, w]) => (id === except ? [] : [w.item]));
+  }
 
   private request(p: LoopProject, turn: ChatTurn): AcquireRequest | undefined {
     const key = conversationKeyOf(turn.url);
@@ -86,17 +111,34 @@ export class ExactScheduling {
         provider, conversationKey: req.conversationKey, priority: 50, enqueuedAt: turn.createdAt,
       };
       const queued = { ...state, queue: [...state.queue, item] };
+      const startable = await this.startable();
       // If the worker died after acquiring this turn's lease but before the
       // scheduler commit, this same reservation may be acquired again.
       const live = (await this.deps.leases.live(req.now)).filter((l) => l.conversationKey !== req.conversationKey || l.projectId !== req.projectId || !l.holder.startsWith(ownerPrefix(turn.id)));
       const config = schedulerConfigOf(this.deps);
-      if (!planDispatch(queued, config, req.now, live).start.some((candidate) => candidate.id === id)) {
+      const view = planningView({ ...queued, queue: [...queued.queue, ...this.contenders(turn.id)] }, (pid) => pid === req.projectId || startable.has(pid), live, req.now);
+      const plan = planDispatch(view, config, req.now, live).start;
+      const place = plan.findIndex((candidate) => candidate.id === id);
+      if (place < 0) {
+        this.waiting.set(turn.id, { ...this.waiting.get(turn.id), item, at: req.now });
         return live.some((l) => l.conversationKey === req.conversationKey && (l.projectId !== req.projectId || !l.holder.startsWith('exact:'))) ? { refused: inUse(req.agentId, 'held') } : {};
       }
       const grant = await this.acquire(req, turn);
-      if (!grant.lease) return grant;
+      if (!grant.lease) {
+        // A turn refused its conversation keeps no place in line.
+        this.waiting.delete(turn.id);
+        return grant;
+      }
+      const next = commitDispatch(queued, [item], req.now, config);
+      const own = this.waiting.get(turn.id)?.rank;
+      if (own !== undefined) next.lastServed[req.projectId] = Math.max(own, state.lastServed[req.projectId] ?? 0);
+      const ahead = own === undefined ? plan.slice(0, place).flatMap((it) => this.waiting.get(it.assignmentId) ?? []).filter((w) => w.rank === undefined) : [];
+      const ranks = ahead.map((w, i) => [w, next.serveSeq + i] as const);
+      if (ahead.length) next.lastServed[req.projectId] = next.serveSeq += ahead.length;
       try {
-        await store.save(commitDispatch(queued, [item], req.now, config), poolId);
+        await store.save(next, poolId);
+        this.waiting.delete(turn.id);
+        for (const [w, rank] of ranks) w.rank = rank;
       } catch (error) {
         await this.release(grant.lease);
         if (!(error instanceof SchedulerError) || error.code !== 'conflict') throw error;
@@ -120,6 +162,7 @@ export class ExactScheduling {
     const projectId = p.orchestration.registryProjectId;
     const { store, poolId } = this.deps.scheduler;
     const ids = turns && new Set(turns.map((t) => t.id));
+    if (!turns) for (const [id, w] of this.waiting) if (w.item.projectId === projectId) this.waiting.delete(id);
     await withSchedulerLock(store, poolId, async () => {
       const state = await store.load(poolId);
       if (!state) return;
