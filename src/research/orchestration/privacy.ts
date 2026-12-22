@@ -64,9 +64,9 @@ export const PRIVATE_FIELD_INVENTORY: readonly PrivateFieldEntry[] = [
   { path: 'LoopProject.coordinatorRollover.{oldUrl,newUrl,handoff}', store: 'IndexedDB loopProjects', what: 'Unlinked loop rollover intent: coordinator URLs and the handoff text' },
   { path: 'RolloverIntent.auto.{master,newChatUrl,tabId} (and LoopProject.coordinatorRollover.auto)', store: 'IndexedDB orchestrationState / loopProjects', what: 'Automatic rollover (#31): the master prompt part of the handoff, the ChatGPT new-chat origin and the local tab ID' },
   { path: 'ChatTurn.{url,text,reply}', store: 'IndexedDB loopTurns', what: 'Prompts sent and replies received (research history)' },
-  { path: 'LoopAssignment (prompt, publication report, Drive file IDs)', store: 'IndexedDB loopAssignments', what: 'Research history' },
+  { path: 'LoopAssignment (prompt, publication report, Drive file IDs, recovery intent)', store: 'IndexedDB loopAssignments', what: 'Research history' },
   // Project-scoped verification profiles (Session 03, src/research/verification/profileStore.ts).
-  { path: 'verificationProfiles.profiles.<projectId>.{accountId,submissionFolders,registerWorksheet}', store: 'chrome.storage.local verificationProfiles', what: 'Bound Google account ID, researcher submission folder IDs and register worksheet per project' },
+  { path: 'verificationProfiles.profiles.<projectId>.{accountId,submissionFolders,registerWorksheet,recovery}', store: 'chrome.storage.local verificationProfiles', what: 'Bound Google account ID, researcher submission folder IDs, recovery consent snapshot and register worksheet per project' },
   { path: 'verificationFileIndex.<projectId>[].{fileId,assignmentId,waveId}', store: 'chrome.storage.local verificationFileIndex', what: 'Per-project Drive file ID to assignment lookup hint (never evidence)' },
   { path: 'verificationChangeTokens.projects.<projectId>.{token,accountId}', store: 'chrome.storage.local verificationChangeTokens', what: 'Per-project Drive changes-feed page token and the opaque account ID it was taken with (a hint, never evidence)' },
   // Outside orchestration (#44 G12): the same rules apply to every private value the extension keeps.

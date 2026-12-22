@@ -98,6 +98,8 @@ export interface ProjectVerificationProfile {
   accountId?: string;
   /** Researcher ID → Drive folder ID researchers submit into. */
   submissionFolders: Record<string, string>;
+  /** Explicit owner consent snapshot; changed account, root or mapping invalidates it. */
+  recovery?: { accountId: string; rootFolderId: string; submissionFolders: Record<string, string> };
   /** Worksheet (tab) of the master register; combined with the registry's A1 range. */
   registerWorksheet?: string;
   registerSharing: RegisterSharing;
@@ -145,6 +147,7 @@ export function normalizeProfile(input: ProfileInput, now: number): ProjectVerif
     ...base,
     ...(input.accountId !== undefined && { accountId: input.accountId }),
     submissionFolders: { ...(input.submissionFolders ?? {}) },
+    ...(input.recovery !== undefined && { recovery: structuredClone(input.recovery) }),
     ...(input.registerWorksheet !== undefined && { registerWorksheet: input.registerWorksheet }),
     registerSharing: input.registerSharing ?? base.registerSharing,
     deliveryPolicy: { ...base.deliveryPolicy, ...(input.deliveryPolicy ?? {}) },
@@ -203,6 +206,15 @@ export function validateProfile(p: ProjectVerificationProfile, project?: Pick<Re
     else if (known && !known.has(agentId)) out.push(`Researcher ${agentId} is not in this project.`);
     if (typeof folderId !== 'string' || !DRIVE_ID_RE.test(folderId)) out.push(`The submission folder of researcher ${STABLE_ID_RE.test(agentId) ? agentId : '(invalid)'} is not a Drive folder ID.`);
     else if (project?.drive.libraryFolderIds.includes(folderId)) out.push(`The submission folder of researcher ${agentId} is one of the project's library folders.`);
+  }
+
+  if (p.recovery !== undefined) {
+    const r = p.recovery;
+    if (!r || typeof r !== 'object' || !r.accountId || r.accountId !== p.accountId || !DRIVE_ID_RE.test(r.rootFolderId ?? '') ||
+        !r.submissionFolders || typeof r.submissionFolders !== 'object' ||
+        Object.keys(r.submissionFolders).length !== folders.length || !folders.length ||
+        folders.some(([id, folder]) => r.submissionFolders[id] !== folder || folder === r.rootFolderId) ||
+        new Set(folders.map(([, folder]) => folder)).size !== folders.length) out.push('The recovery authorization does not match the account and unique submission folders.');
   }
 
   if (p.registerWorksheet !== undefined) {

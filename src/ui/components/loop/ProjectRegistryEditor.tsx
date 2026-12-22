@@ -164,6 +164,9 @@ export function ProjectRegistryEditor({ loops, onClose }: { loops: LoopProject[]
         </Field>
       </div>
       {draft.projectId && <RegisterSharingSetting key={`${draft.projectId}:${draft.baseRevision}`} projectId={draft.projectId} />}
+      {projects.filter((p) => p.id === draft.projectId && p.revision === draft.baseRevision).map((p) =>
+        <RecoverySetting key={`${p.id}:${p.revision}`} project={p} />)}
+
 
       <h4>Researchers ({draft.rows.length})</h4>
       {!draft.projectId && (
@@ -304,4 +307,50 @@ export function PreviewView({ preview, confirm, onConfirm }: { preview: DraftPre
       )}
     </div>
   );
+}
+
+/** Only saved registry data may authorize a transfer. Private values stay on device. */
+function RecoverySetting({ project }: { project: RegistryProject }) {
+  const [view, setView] = useState<{ enabled: boolean; folders: Record<string, string> }>();
+  const [folders, setFolders] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [confirmed, setConfirmed] = useState(false);
+  useEffect(() => {
+    request({ type: 'orchRecoveryGet', projectId: project.id }).then((v) => {
+      setView(v);
+      setFolders(v.folders);
+    }).catch((e: unknown) => setError(errText(e)));
+  }, [project.id]);
+  const researchers = project.researchers.filter((r) => r.enabled);
+  const save = async (enabled: boolean) => {
+    setBusy(true);
+    setError('');
+    try {
+      const v = await request({ type: 'orchRecoverySet', projectId: project.id, revision: project.revision,
+        enabled, confirmed: enabled ? confirmed : true,
+        folders: Object.fromEntries(researchers.map((r) => [r.id, (folders[r.id] ?? '').trim()])) });
+      setView(v);
+      setFolders(v.folders);
+      setConfirmed(false);
+    } catch (e) { setError(errText(e)); }
+    finally { setBusy(false); }
+  };
+  return <div className="stack">
+    <h4>Restricted Drive recovery ({view?.enabled ? 'enabled' : 'off'})</h4>
+    <p className="muted small">Saved project only. An exact-mode assignment may upload a complete inline-only report or move its uniquely marked document directly from this project root into the authorized submission folder. Uses the connected Google account and existing limited publishing permission. No copies of external provider documents, overwrites, sharing changes or retries of uncertain writes.</p>
+    {view && <>
+      {researchers.map((r) => <Field key={r.id} label={`${r.label} submission folder ID`}>
+        <Input value={folders[r.id] ?? ''} disabled={busy} onChange={(e) => {
+          setFolders({ ...folders, [r.id]: e.target.value }); setConfirmed(false);
+        }} />
+      </Field>)}
+      <label className="small"><input type="checkbox" checked={confirmed} disabled={busy} onChange={(e) => setConfirmed(e.target.checked)} /> I authorize recovery writes only to the listed folders for this saved project and connected Google account.</label>
+      <div className="row gap">
+        <Button size="sm" disabled={!confirmed || busy || !project.drive.folderId || project.archived} onClick={() => void save(true)}>Authorize recovery</Button>
+        {view.enabled && <Button size="sm" disabled={busy} onClick={() => void save(false)}>Disable recovery</Button>}
+      </div>
+    </>}
+    {error && <p className="error-text">{error}</p>}
+  </div>;
 }
