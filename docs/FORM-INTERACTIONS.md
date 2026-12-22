@@ -1,6 +1,6 @@
 # Deterministic form interactions (write side, #239)
 
-Status: **Implemented on main for the cases marked supported; engine gaps listed below are open** (patches await Session 01). Evidence is synthetic: a fixture page, fakes, jsdom and headless Chromium in a Linux container. **Not live-certified.** Live owner numbers go in [the live table](#owner-live-check-m3-pro), which is empty until the owner runs it.
+Status: **Implemented on main for the cases marked supported; remaining gaps are [listed below](#engine-gaps)**. Evidence is synthetic: a fixture page, fakes, jsdom and headless Chromium in a Linux container. **Not live-certified.** Live owner numbers go in [the live table](#owner-live-check-m3-pro), which is empty until the owner runs it.
 
 Read-only DOM queries (counts, state checks) are [#238](https://github.com/guillaumelauzier/browserAgent/issues/238); this page covers typing, selecting and checking.
 
@@ -33,21 +33,28 @@ An instruction whose every sentence the compiler understands (`compileInstructio
 | switch (`role=switch`) | `Turn on the Alerts switch`, `Make sure the Dark mode switch is off` | Idempotent. |
 | preservation | `Leave the Beta features checkbox unchanged`, `Do not submit the form` | Constraints on every action of the task. |
 
-Not supported (falls back to the model): custom comboboxes and listboxes, "press Enter", section-scoped names ("the Billing email field"), field ordinals ("the second Email field"), sensitive fields (passwords, one-time codes, cards: never typed).
+| position (fields, dropdowns) | `Type "…" into the second Email field`, `… the last Email field`, `… the Email field #2` | See the position rule below. |
+| section (fields, dropdowns, toggles) | `Type "…" into the Email field in the Billing section`, `Check the second checkbox in the Interests section` | Also "group" and "fieldset". |
+
+Not supported (falls back to the model): custom comboboxes and listboxes, "press Enter", a section without the word ("the Billing email field"), sensitive fields (passwords, one-time codes, cards: never typed).
 
 ## Resolution rules
 
 - **Name**: the accessible name ([`accessibility.ts`](../src/browser/dom/accessibility.ts)): `aria-labelledby`, `aria-label`, `<label for>`, wrapping `<label>`, `title`, then `placeholder`. Compared after Unicode NFKC, whitespace collapsing and lower-casing. A field also matches by placeholder or, when named by type ("the number input"), by input type.
 - **Role**: fields are editable, visible, enabled and not sensitive; dropdowns are native `<select>`; toggles are `checkbox`, `radio` or `switch`.
 - **Exactly one match** on a complete snapshot (500 elements, not truncated). Zero or several matches hand the step to the model; the engine never guesses between duplicates (two fields labelled "Email" in Billing and Shipping stay with the model).
-- **Markers**: today "Work email \*" and "Phone:" do not match "Work email" / "Phone" (engine gap E2 below).
+- **Markers**: a trailing `*`, `:` or "(required)" on the page's label is ignored.
+- **Position**: counted in document order among the visible fields with that label (else that input type), disabled ones included, scrolled or not. It needs at least two candidates, and a field labelled with the whole phrase wins, so a label such as "Last update" is not read as a position. "First name" and "Last name" are always labels.
+- **Section**: a fieldset's legend, or the `aria-label`/`aria-labelledby` of a group, radio group, region, `<section>` or form around the control, at any depth (nearest four). Compared whole, like a label.
+- **Document order**: positions and sections are read from the query snapshot (`includeHidden`, up to 2,000 elements). The usual snapshot lists what is in the viewport first, so on a scrolled page a position in it is not one on the page. This also applies to "Click the 2nd Delete button" and "the first checkbox". Sections appear only in query snapshots, so model prompts are unchanged.
+- **Quoted values**: an apostrophe, ". " or "then" inside double quotes is part of the value.
 
 ## Verification and read-back
 
-The write side keeps its own minimal read-back (`readField`, `checkDom`). Session 02's read side for #238 (`evaluateDomQuery`, `matchElements`, select option details in the snapshot; draft PR #256) is not on main yet; once it merges, the read-back and the select-label check switch to it instead of growing a second matcher.
+The write side keeps its own minimal read-back (`readField`, `checkDom`) next to the read side of #238 ([DOM-QUERIES.md](DOM-QUERIES.md)).
 
 - **type**: the field is read back from a fresh snapshot (by ref, else re-resolved by its description). A field whose node the page replaced is read from the replacement. A controlled field that rejects the value is never reported done.
-- **select**: the browser confirms the chosen option (label or value); the `verify the selection` step checks the recorded selection still holds.
+- **select**: the browser confirms the chosen option (label or value); the `verify the selection` step and the completion gate compare the label the dropdown shows.
 - **check**: the checked state is read first (no action if already right) and read back after.
 - The completion gate re-reads typed values, checked states and protected elements before the task completes.
 
@@ -61,23 +68,23 @@ The write side keeps its own minimal read-back (`readField`, `checkDom`). Sessio
 - Typing never presses Enter (`pressEnter: false`); "press Enter" is not compiled.
 - Clicking a submit control is sensitive: approval in every mode ("Control submits a form.").
 - **New (#239):** a `check` on an in-form `<button>` without a `type` (a toggle that is really a submit button) is sensitive too ([`SecurityPolicy.ts`](../src/security/policy/SecurityPolicy.ts)). Tightens only.
-- **New (#239):** when the page submits a form while a field or toggle is set (auto-submit on change), the content side reports it in the action evidence ("the page submitted a form during the change (implicit submit)") and as `result.formSubmitted` ([`PageController.ts`](../src/browser/content-side/PageController.ts)). The engine does not yet act on it (gap E4).
-- "Do not submit" refuses Enter and submit clicks; a `check` on a submit-type toggle is not yet refused (gap E1).
+- **New (#239):** when the page submits a form while a field or toggle is set (auto-submit on change), the content side reports it in the action evidence ("the page submitted a form during the change (implicit submit)") and as `result.formSubmitted` ([`PageController.ts`](../src/browser/content-side/PageController.ts)). The engine then stops for the owner.
+- "Do not submit" refuses Enter and submit clicks and a `check` on a submit-type toggle.
 
 ## Retries and idempotency
 
 - check, uncheck, radio and switch are read before acting: a repeat performs no action.
 - A multi-sentence instruction re-run performs no type or check (values and states already match). A repeated select is dispatched as a no-op: the content side finds the option selected and fires no event (the snapshot carries the option value, not its label).
-- A single "Type … into X" (native route) re-types the same value when repeated: harmless in result, but a second action. Native route owner (#238/Session 02) to decide.
+- A single "Type … into X" (native route) does nothing when the field already holds exactly that text.
 - A click is counted after success; a failed postcondition after a click is never "completed" and the click is not repeated.
 - A rejected approval, a policy denial or a possible effect hands the step to the owner and the model; the engine does not retry it.
-- Gap 1: after a worker restart, "continue" on an uncertain resume re-runs an in-flight engine click (Session 01 fix pending).
+- After a worker restart, "continue" on an uncertain resume never re-runs an in-flight engine click.
 
 ## Re-rendered and replaced elements
 
 - React-style controlled inputs keep the typed value (native value setter plus input events).
 - A field replaced after typing is read back from its replacement.
-- A control re-rendered between resolve and dispatch is refused at dispatch (`STALE_REF`, nothing runs) and today goes to the model; a checkbox replaced after the change is read back by its old ref and goes to the model (gap E3). Neither is ever done twice or reported with the wrong state (asserted).
+- A control re-rendered between resolve and dispatch is refused at dispatch (`STALE_REF`, nothing runs) and dispatched once more on the single control found again; a checkbox replaced after the change is read back from its replacement. Neither is ever done twice or reported with the wrong state (asserted).
 
 ## Approvals per mode (unchanged)
 
@@ -87,19 +94,11 @@ The write side keeps its own minimal read-back (`readField`, `checkDom`). Sessio
 | assisted | yes | asks for every action | asks |
 | autonomous | no | no | asks |
 
-## Engine gaps and patches (await Session 01)
+## Engine gaps
 
-Each patch is a local commit on `claude/modest-bell-2xwefv-form-interactions-engine` (not pushed) with the test that fails without it. Session 01 reviews and lands them.
+E1 to E4, gap 1 (interrupted click), gap 6 (value and selection precision) and gap 8 (invalid values) are on main (#257, #259, #262, #263, #264, #282). Positions, sections and quoted values are covered by [form-positions-sections.test.ts](../tests/integration/form-positions-sections.test.ts).
 
-| Gap | Patch | Test that fails without it |
-|---|---|---|
-| E1 implicit submit: `check` on a submit-type toggle under "Do not submit" | preflight passes snapshot elements; `constraintRefusal` refuses it | `tests/integration/form-engine-implicit-submit.test.ts` |
-| E2 labels "Email \*", "Phone:" | resolvers compare names without a trailing `*`, `:` or "(required)" | `tests/integration/form-engine-label-markers.test.ts` |
-| E3 re-render: STALE_REF at dispatch, replaced checkbox | one re-dispatch of an idempotent action on the control found again; read-back falls back to the single match | `tests/integration/form-engine-rerender.test.ts` |
-| E4 auto-submit on change | `result.formSubmitted` stops the task for the owner, step handed off | `tests/integration/form-engine-auto-submit.test.ts` |
-| Gap 1 duplicate click after an interrupted resume | none here: Session 01's branch `claude/239-interrupted-click-1797770684` | `tests/integration/form-engine-uncertain-resume.test.ts` (passes on that branch) |
-
-Still open without a patch: field ordinals and fieldset scoping (needs a section on the element description), `spinbutton` in native-route field roles (#238), email whitespace in `valueMatches`, the select verification comparing the DOM label, native-route type idempotency, the invalid-value question loop.
+Still open: sections named only by a heading (no fieldset, group or label around the controls); a position past the matches goes to the model for a field, dropdown or toggle (a click asks the owner); an ordinal and a label together for a toggle ("the second Gift checkbox").
 
 ## Measured performance (synthetic)
 
