@@ -20,6 +20,7 @@
  */
 import { describe, expect, it } from 'vitest';
 import { REGISTER_COLUMNS } from '../../src/research/orchestration/registerGate';
+import { ProjectAdmission } from '../../src/research/loop/projectAdmission';
 import type { LoopProject } from '../../src/research/loop/types';
 import { pool } from './poolHarness';
 
@@ -180,6 +181,58 @@ describe('multi-project waves at the target roster (1 coordinator + 4 Perplexity
       console.info(`[scale-waves] projects=${n} researchers=${n * 8} engine_ticks=${ticks} wall_ms=${wall} max_live_leases=${maxLive} provider_window_jumps=${windowJumps} first_prompt_tick_spread=${startSpread}`);
     }, 120_000);
   }
+
+  it('5 projects with the default 3 active slots: two queue, never more than 3 run, and all five finish their wave', async () => {
+    const ps = await projects(5);
+    const admission = new ProjectAdmission({ maxActive: () => 3 });
+    ps[0]!.deps.admission = admission;
+    for (const s of ps) await ps[0]!.engine.start(s.id);
+    let maxActive = 0;
+    let maxQueued = 0;
+    const t0 = performance.now();
+    const { ticks, maxLive } = await run(ps, {
+      each: async () => {
+        const v = await admission.view();
+        maxActive = Math.max(maxActive, v.active.length);
+        maxQueued = Math.max(maxQueued, v.queue.length);
+      },
+    });
+    assertWaves(ps, ps);
+    expect(maxActive).toBe(3);
+    expect(maxQueued).toBe(2);
+    expect(maxLive).toBeLessThanOrEqual(16);
+    for (const s of ps) expect((await s.engine.view(s.id)).rounds.at(-1)!.wave!.gate).toMatchObject({ open: true, problems: [] });
+    console.info(`[scale-waves] projects=5 slots=3 engine_ticks=${ticks} wall_ms=${Math.round(performance.now() - t0)} max_live_leases=${maxLive}`);
+  }, 120_000);
+
+  it('three projects waiting for the owner to move a misplaced document do not keep every project slot from the other two', async () => {
+    const outside = '1MwOutsideAnyProjectFolderXyz';
+    const seen = new Map<string, string>();
+    const firstAgent = (tag: string, agentId: string) => (seen.has(tag) || seen.set(tag, agentId), seen.get(tag) === agentId);
+    const held = (tag: string) => ['mw5p0', 'mw5p1', 'mw5p2'].includes(tag);
+    const ps = await projects(5, { deliverInto: (tag, agentId) => (held(tag) && firstAgent(tag, agentId) ? outside : undefined) });
+    ps[0]!.drive.folder(outside);
+    const admission = new ProjectAdmission({ maxActive: () => 3 });
+    ps[0]!.deps.admission = admission;
+    for (const s of ps) await ps[0]!.engine.start(s.id);
+    await run(ps, { max: 200, done: (all) => [ps[3]!, ps[4]!].every((s) => all.find((p) => p.id === s.id)!.phase === 'ready') });
+    assertWaves(ps, [ps[3]!, ps[4]!]);
+    // Nothing of the held projects moved on: their documents are still outside their folders.
+    for (const s of ps.slice(0, 3)) {
+      expect((await s.repo.getProject(s.id))!).toMatchObject({ status: 'running', phase: 'researching' });
+      expect(s.nexts).toHaveLength(1);
+    }
+    // The owner moves the three files and presses "Recheck Drive": every project finishes, with no second prompt.
+    const files = await ps[0]!.drive.listFolder(outside);
+    expect(files).toHaveLength(3);
+    for (const s of ps.slice(0, 3)) {
+      const a = (await s.engine.view(s.id)).assignments.find((x) => x.status === 'manual_intervention')!;
+      s.drive.move(a.deliveryHold!.misplaced!.fileId, s.rp.drive.folderId!);
+    }
+    for (const s of ps.slice(0, 3)) await ps[0]!.engine.verifyNow(s.id);
+    await run(ps);
+    assertWaves(ps, ps);
+  }, 120_000);
 
   it('5 projects: a CAPTCHA in one, a swapped conversation in another and a misplaced Drive document in a third hold only those three; the other two finish; after the owner fixes them, all finish without a duplicate', async () => {
     let misplace = true;

@@ -32,6 +32,7 @@ import { describeDomQuery, describeTarget, diffDomQuery, domQueryEvidence, domQu
 import { formatDomQueryJson } from '../domQueryJson';
 import { parseDomQueryRequest, type DomQueryRequest } from '../domQueryRequest';
 import { computeReport, formatPageRead, mentionsRef, pageReadPlan, pageReadSpec, tabInfoOnly, userFacingText } from '../pageRead';
+import { applyTabFilter, formatTabInventory, type TabFilter, type TabFilterContext } from '../tabScope';
 import { BUILD_INFO } from '../../shared/buildInfo';
 import { startKeepAlive } from './keepAlive';
 import type { PageLook } from '../../vision/PageVisualizer';
@@ -136,6 +137,13 @@ export interface OrchestratorDeps {
    * ambiguous falls back to the model. Absent or false: every task uses the model pipeline, as before.
    */
   nativeRoutes?: boolean;
+  /**
+   * Scoped tab inventory: the tabs of a configured research project (#66 session-tab associations), by the name the
+   * owner wrote. Absent: a request for a project's tabs lists none and is reported as not met.
+   */
+  projectTabs?: (name: string) => Promise<NonNullable<TabFilterContext['project']>>;
+  /** Scoped tab inventory: titles of Chrome tab groups (chrome.tabGroups.get), for a list that shows groups. */
+  tabGroupTitles?: (groupIds: readonly number[]) => Promise<ReadonlyMap<number, string>>;
   /**
    * PERF-10 (#174): fewer planning calls before the first action. A single-step `simple` task (PERF-11 rules) is
    * planned in code when the profile's `skipPlannerForSingleStep` is on; any other new task is interpreted and planned
@@ -310,7 +318,7 @@ export class ExecutionOrchestrator {
     task.complexity = taskComplexity(classifyByRules(scope, instruction));
     task.log.push({ at: t, kind: 'info', text: `${SCOPE_TEXT[task.scope.mode]} (build ${BUILD_INFO.commit.slice(0, 12)})` });
     // #135: an explicit memory project replaces the site of the first page (used only while memory is enabled).
-    if (memoryProjectId) task.memoryProjectId = memoryProjectId;
+    if (memoryProjectId) Object.assign(task, { memoryProjectId, memoryProjectPicked: true });
     // M10 gate 4: with delegation on, a new task is a coordinator (ADR-014 D1).
     if (delegating && scope.mode !== 'page_read') task.delegation = { treeId: task.id, role: 'coordinator' };
     if (control) {
@@ -935,7 +943,7 @@ export class ExecutionOrchestrator {
           task.summary = this.answerDomQuery(task, query);
           this.noteNative(task, 'executed', NATIVE_RATIONALES.domQuery);
         } else if (task.scope.answer === 'format') {
-          task.summary = formatPageRead(task.scope, page, tabs);
+          task.summary = formatPageRead(task.scope, page, tabs, task.variables.__tab_answer as string | undefined);
           // A check the code did not understand is never answered by the read alone (the report says "unverified").
           if (looksLikeAssertion(task.instruction)) task.summary = `Not evaluated: the check you asked for was not understood by code, so it was not verified. The page was read; its content follows.\n\n${task.summary}`;
         }
@@ -1037,7 +1045,7 @@ export class ExecutionOrchestrator {
         task.activeMs = (task.activeMs ?? 0) + Math.max(0, this.now() - h.startedAt);
         h.startedAt = this.now();
         task.report = computeReport(task, this.now());
-        for (const k of ['__page', '__page_rendered', '__last_read', '__tabs', '__dom_query']) delete task.variables[k];
+        for (const k of ['__page', '__page_rendered', '__last_read', '__tabs', '__tab_answer', '__dom_query']) delete task.variables[k];
       }
       task.activeMs = (task.activeMs ?? 0) + Math.max(0, this.now() - h.startedAt);
       delete task.runningSince;
@@ -3017,7 +3025,7 @@ export class ExecutionOrchestrator {
     const value = result.result;
     if (scope && action.type === 'listTabs') {
       this.addEvidence(task, 'tab_list', ['tabs'], scope.tabId, true);
-      task.variables.__tabs = value;
+      task.variables.__tabs = scope.tabFilter ? await this.scopeTabs(task, scope.tabFilter, value as TabInfo[]) : value;
       this.addLog(task, 'thought', 'Listed the tabs directly (no model call).', key);
       return;
     }
@@ -3064,6 +3072,24 @@ export class ExecutionOrchestrator {
       if (page.title || page.url) (task.deterministic ??= {})[key] = [metadataParts.includes('title') && page.title ? `Page title: "${clip(page.title, 300)}".` : '', metadataParts.includes('url') && page.url ? `Page address: ${page.url}.` : ''].filter(Boolean).join(' ');
     }
     this.addLog(task, 'thought', 'Read the page directly (no model call).', key);
+  }
+
+  /**
+   * Scoped tab inventory: applies the owner's filter (origin, port, project, window) to the task's own tabs, before anything
+   * is kept, formatted or sent to a model. Tabs left out are counted only: their titles and addresses are dropped here.
+   */
+  private async scopeTabs(task: TaskRecord, filter: TabFilter, owned: readonly TabInfo[]): Promise<TabInfo[]> {
+    const ctx: TabFilterContext = {};
+    const startId = task.scope?.tabId;
+    const start = startId === undefined ? undefined : (owned.find((t) => t.id === startId) ?? (filter.window === 'current' ? await this.d.getTab(startId).catch(() => undefined) : undefined));
+    if (start && typeof start.windowId === 'number') ctx.currentWindowId = start.windowId;
+    if (filter.project !== undefined && filter.unresolved === undefined) ctx.project = this.d.projectTabs ? await this.d.projectTabs(filter.project).catch(() => ({ status: 'unavailable' as const })) : { status: 'unavailable' };
+    const r = applyTabFilter(owned, filter, ctx);
+    const groups = filter.show.groups && r.tabs.some((t) => t.groupId !== undefined) && this.d.tabGroupTitles ? await this.d.tabGroupTitles([...new Set(r.tabs.flatMap((t) => (t.groupId === undefined ? [] : [t.groupId])))]).catch(() => new Map<number, string>()) : new Map<number, string>();
+    task.tabInventory = { status: r.status, listed: r.tabs.length, excluded: r.excluded, description: r.description, ...(r.reason && { reason: r.reason }) };
+    task.variables.__tab_answer = formatTabInventory(r, filter, groups);
+    this.addLog(task, 'info', r.status === 'listed' ? `Tab list filtered in code${r.description ? ` (${r.description})` : ''}: ${r.tabs.length} listed, ${r.excluded} left out.` : 'The tab filter could not be applied: no tab is listed.');
+    return r.tabs;
   }
 
   /** The title and address read by a metadata step, kept for the answer (Live Test 04). */

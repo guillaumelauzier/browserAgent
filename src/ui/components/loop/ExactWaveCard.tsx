@@ -12,6 +12,8 @@ export function ExactWaveCard({ view, busy, act }: { view: LoopProjectView; busy
   const p = view.project;
   const round = view.rounds.find((r) => r.id === p.currentRoundId);
   const list = view.assignments.filter((a) => a.roundId === p.currentRoundId && a.exact).sort((a, b) => a.order - b.order);
+  // The finished wave's documents are checked again before "Next": one that no longer passes needs the owner here.
+  const earlier = view.assignments.filter((a) => a.roundId !== p.currentRoundId && a.exact?.documentProblem && view.rounds.some((r) => r.id === a.roundId && !!round && r.seq === round.seq - 1)).sort((a, b) => a.order - b.order);
   return (
     <Card title="Exact mode — coordinator prompts">
       <div data-testid="loop-exact">
@@ -30,6 +32,16 @@ export function ExactWaveCard({ view, busy, act }: { view: LoopProjectView; busy
         </p>
       )}
       {!list.length && <p className="muted">No prompts recorded for this wave yet.</p>}
+      {earlier.length > 0 && !round?.exact?.recordedAt && (
+        <>
+          <p className="strong">Previous wave: documents that need you before &quot;Next&quot;</p>
+          <ol className="stack" data-testid="loop-exact-earlier">
+            {earlier.map((a) => (
+              <ExactRow key={a.id} a={a} view={view} busy={busy} act={act} />
+            ))}
+          </ol>
+        </>
+      )}
       <ol className="stack" data-testid="loop-exact-mapping">
         {list.map((a) => (
           <ExactRow key={a.id} a={a} view={view} busy={busy} act={act} />
@@ -52,7 +64,7 @@ function ExactRow({ a, view, busy, act }: { a: LoopAssignment; view: LoopProject
         <span className="strong">#{x.index + 1}</span>
         <span>→ {x.researcherLabel ?? 'Unassigned'}</span>
         {x.identifier && <span className="muted">(written: {x.identifier})</span>}
-        <Badge tone={x.hold ? 'warning' : a.status === 'completed' ? 'success' : x.skipped ? 'neutral' : 'accent'}>{x.skipped ? 'Skipped' : x.hold ? 'Needs you' : ASSIGNMENT_STATUS_LABEL[a.status]}</Badge>
+        <Badge tone={x.hold || x.documentProblem ? 'warning' : a.status === 'completed' ? 'success' : x.skipped ? 'neutral' : 'accent'}>{x.skipped ? 'Skipped' : x.hold || x.documentProblem ? 'Needs you' : ASSIGNMENT_STATUS_LABEL[a.status]}</Badge>
         {x.submitVerified && <span className="muted">· submitted exactly once{x.submitVerified.via === 'owner' ? ' (you confirmed)' : ''}</span>}
         {a.artifact && <span className="muted">· {a.artifact.name}</span>}
         <Button size="sm" variant="ghost" onClick={() => setShow(!show)}>
@@ -63,6 +75,16 @@ function ExactRow({ a, view, busy, act }: { a: LoopAssignment; view: LoopProject
         <div className="pending" role="alert" data-testid={`loop-exact-hold-${x.index}`}>
           {x.hold.reason}
         </div>
+      )}
+      {x.documentProblem && (
+        <div className="pending" role="alert" data-testid={`loop-exact-document-${x.index}`}>
+          {x.documentProblem.reason}
+        </div>
+      )}
+      {x.documentProblem?.changed && (
+        <Button size="sm" variant="primary" disabled={busy} onClick={() => void act({ type: 'loopExactResolve', assignmentId: a.id, action: { kind: 'pick', fileId: x.documentProblem!.fileId } }, `Read "${a.artifact?.name ?? 'the document'}" first. Accept its current version for this wave? It is checked in Drive again.`)}>
+          Accept the current version
+        </Button>
       )}
       {!x.hold && a.error && a.status !== 'completed' && <p className="muted small">{a.error}</p>}
       {show && <pre className="prompt-text" data-testid={`loop-exact-prompt-${x.index}`}>{a.prompt}</pre>}
@@ -99,7 +121,7 @@ function ExactRow({ a, view, busy, act }: { a: LoopAssignment; view: LoopProject
           </Button>
         </div>
       )}
-      {(x.hold?.kind === 'attribution' || ((a.status === 'timed_out' || a.status === 'waiting_for_publication') && a.researchDoneAt)) && (
+      {(x.hold?.kind === 'attribution' || x.documentProblem || ((a.status === 'timed_out' || a.status === 'waiting_for_publication') && a.researchDoneAt)) && (
         <div className="stack">
           {x.hold?.candidates?.map((c) => (
             <div className="row" key={c.id}>

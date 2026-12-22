@@ -3,7 +3,7 @@
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
-import { handleLoopDrive, handleMockChat } from './mockChat.mjs';
+import { handleLoopDrive, handleMockChat, setRegisterWriter } from './mockChat.mjs';
 
 const root = join(import.meta.dirname, 'fixtures');
 const port = Number(process.env.PORT ?? 4173);
@@ -361,13 +361,17 @@ function nativeChat(req, res, reqBody) {
 /* ---------------- Mock Google Sheets / Drive API ---------------- */
 
 let spreadsheets = {};
+// Researcher-pool waves (#42): the mock coordinator appends its register rows to the only spreadsheet's "Register" worksheet.
+setRegisterWriter((rows) => Object.values(spreadsheets).flatMap((b) => b.sheets).find((s) => s.title === 'Register')?.values.push(...rows));
 /** CRM (#76): every repeatCell request received, as sent (cleared by /reset). */
 let formatRequests = [];
 /** CRM (#76): delay before each values:batchUpdate is applied, so a test can act mid-run (cleared by /reset). */
 let writeDelayMs = 0;
 
 function parseRange(range) {
-  const m = range.match(/^'((?:[^']|'')*)'!([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/);
+  // Also the owner-typed register form `Register!A1:H`: an unquoted title, and no last row (#42).
+  const open = range.match(/^(?:'([^']*)'|(\w+))!([A-Z]+)(\d+):([A-Z]+)(\d+)?$/);
+  const m = range.match(/^'((?:[^']|'')*)'!([A-Z]+)(\d+)(?::([A-Z]+)(\d+))?$/) ?? (open && [open[0], open[1] ?? open[2], open[3], open[4], open[5], open[6] ?? String(Number.MAX_SAFE_INTEGER)]);
   if (!m) return null;
   const col = (l) => [...l].reduce((n, c) => n * 26 + c.charCodeAt(0) - 64, 0);
   return { sheet: m[1].replace(/''/g, "'"), c1: col(m[2]), r1: Number(m[3]), c2: m[4] ? col(m[4]) : col(m[2]), r2: m[5] ? Number(m[5]) : Number(m[3]) };
