@@ -744,7 +744,7 @@ export interface LoopExactAssignment {
   /** The submitted user message was checked against the prompt (or the owner confirmed it). */
   submitVerified?: { at: number; via: 'page' | 'owner' };
   /** How the Drive document was attributed. */
-  attribution?: 'researcher_folder' | 'root_time_window' | 'owner_pick';
+  attribution?: 'researcher_folder' | 'root_time_window' | 'owner_pick' | 'delivery_marker';
   /** Content fingerprint from the independent Drive read, rechecked before the coordinator advances. */
   deliveryFingerprint?: string;
   /**

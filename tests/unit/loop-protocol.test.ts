@@ -26,6 +26,14 @@ describe('conversation identity (7.1)', () => {
     expect(sameConversation(COORD, 'https://chatgpt.com/')).toBe(false);
   });
 
+  it('accepts persistent Perplexity session URLs without equating them to search threads', () => {
+    const url = 'https://www.perplexity.ai/session/12345678-fixture';
+    expect(conversationIdentity(url)).toEqual({ platform: 'perplexity', key: 'session:12345678-fixture' });
+    expect(sameConversation(url, url + '?fixture=1')).toBe(true);
+    expect(sameConversation(url, url.replace('/session/', '/search/'))).toBe(false);
+    expect(conversationIdentity(url.replace('www.perplexity.ai', 'evil.example'))).toBeUndefined();
+  });
+
   it('validates configured URLs per platform', () => {
     expect(checkLoopConversationUrl('perplexity', `${PPLX}#x`)).toEqual({ url: PPLX });
     expect('error' in checkLoopConversationUrl('perplexity', GEM)).toBe(true);
