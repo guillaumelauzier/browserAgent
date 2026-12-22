@@ -74,6 +74,9 @@ Other limits:
 
 - Only the top page is read. Elements inside embedded frames are not counted.
 - A visible ARIA listbox or an open combobox linked to one can report its rendered options, selection, disabled state and group. Custom controls can virtualize options, so this inventory covers the rendered list. A closed or unlinked popup stays untouched. Native `<select>` options are read directly, up to 200, and the answer says when there are more.
+- On a page with more than 2,000 controls, only the first 2,000 are read. Checks of "the last" match, of an unnumbered match, or of a match that was not found are then reported as unverified. A position that was reached ("the 2nd Delete button") is still answered, and so is "the Delete buttons are enabled" when one of them is not.
+- A field's value is read up to 5,000 characters. If the unread rest could change the result, the check is unverified. The answer shows at most 200 characters of a value.
+- In a list that allows several selections, each selected option counts as selected.
 - Text checks search the first 50,000 characters of the visible text. A match proves presence. A truncated or missing read cannot prove absence.
 
 ## Safety
@@ -136,6 +139,6 @@ Two things caused the gap. The noun-first wording ("Country dropdown options") w
 ## For developers
 
 - Parsing, evaluation, answer templates and the before/after diff live in [src/agent/domQuery.ts](../src/agent/domQuery.ts). They are pure functions. Tests: [tests/unit/domQuery.test.ts](../tests/unit/domQuery.test.ts).
-- At task start, `ExecutionOrchestrator.start` gives the task the `page_read` scope with `query: 'dom'` (`domQueryScope`). This only narrows what the task may do. The scope is set when native routes are on (as in production) and the task has a tab. The page-read fast path plans one direct read-only step (`domQueryRead`): a `snapshot` with `includeHidden` (every interactive element in document order, hidden ones marked, native `<select>` options, a sensitive field's value length) or an `inspectPage` text read. `runDirect` checks the document and evaluates the query there. The snapshot itself is not kept on the task. The answer is `formatDomQueryAnswer`, and the evidence is `task.domQuery`.
+- At task start, `ExecutionOrchestrator.start` gives the task the `page_read` scope with `query: 'dom'` (`domQueryScope`). This only narrows what the task may do. The scope is set when native routes are on (as in production) and the task has a tab. The page-read fast path plans one direct read-only step (`domQueryRead`): a `snapshot` with `includeHidden` (every interactive element in document order, hidden ones marked, native `<select>` options, field values up to 5,000 characters with `valueTruncated` when longer, a sensitive field's value length) or an `inspectPage` text read. `runDirect` checks the document and evaluates the query there. The snapshot itself is not kept on the task. The answer is `formatDomQueryAnswer`, and the evidence is `task.domQuery`.
 - `diffDomQuery(before, after)` compares the same query on two reads. The click-and-verify postcondition ("1 new Delete button appears") logs its before/after diff through it, with no extra model call.
 - Integration tests: [tests/integration/dom-query.test.ts](../tests/integration/dom-query.test.ts). Content side: [tests/unit/domQuery-snapshot.test.ts](../tests/unit/domQuery-snapshot.test.ts).

@@ -806,13 +806,31 @@ export function evaluateDomQuery(q: DomQuery, read: Read): DomQueryResult {
       return { ...base, description, outcome: 'answered', answer: `${yesNo(found)}: ${detail}` };
     }
     case 'state':
-      return evaluateState(q, t, filtered, base, complete, cut);
+      return onPartialRead(q, filtered, evaluateState(q, t, filtered, base, complete, cut), cut);
     case 'value':
     case 'selected':
-      return evaluateValue(q, t, filtered, base, cut);
+      return onPartialRead(q, filtered, evaluateValue(q, t, filtered, base, cut), cut);
     case 'options':
-      return evaluateOptions(q, t, filtered, base, cut);
+      return onPartialRead(q, filtered, evaluateOptions(q, t, filtered, base, cut), cut);
   }
+}
+
+/**
+ * A result about particular elements, from a read that did not cover the whole page (`cut`): the elements not read could
+ * hold the last match, a missing one, or a second one. Only two things are still certain: a position counted from the
+ * start that was reached, and "the Xs are …" when one X already is not. Anything else is not certain, never passed or
+ * failed.
+ */
+function onPartialRead(q: Extract<DomQuery, { target: DomTarget }>, filtered: ResolvedElement[], r: DomQueryResult, cut: string): DomQueryResult {
+  if (r.complete) return r;
+  const state = q.kind === 'state' ? q.state : undefined;
+  const pool = state === 'visible' || state === 'hidden' ? filtered : filtered.filter((e) => e.visible);
+  const { ordinal } = q.target;
+  if (ordinal !== undefined && ordinal > 0 && pool.length >= ordinal) return r;
+  const withCut = (s: string): string => (s.includes(cut) ? s : `${s}${cut}`);
+  if (state && q.target.plural && pool.some((e) => hasState(e, state) === false)) return { ...r, answer: withCut(r.answer) };
+  const verdict = [`Assertion passed: expected ${r.description}. `, `Assertion failed: expected ${r.description}. `, 'Yes: ', 'No: '].find((p) => r.answer.startsWith(p)) ?? '';
+  return { ...r, outcome: 'inconclusive', answer: withCut(`Not certain from the part of the page read: ${r.answer.slice(verdict.length)}`) };
 }
 
 const optionEvidence = (o: SelectOption, i: number): OptionEvidence => ({
@@ -950,6 +968,10 @@ function evaluateValue(q: Extract<DomQuery, { kind: 'value' | 'selected' }>, t: 
     const actual = el.value ?? '';
     if (expected === undefined) return { ...base, description, outcome: 'answered', answer: actual ? `${cap(label)} contains "${quote(actual, 200)}".` : `${cap(label)} is empty.` };
     const holds = q.match === 'contains' ? norm(actual).includes(norm(expected)) : valueMatches(el, expected) || actual.trim() === expected.trim();
+    // Only the start of a very long value was read: the rest could hold the text looked for, or make the value differ.
+    if (el.valueTruncated && (q.match === 'contains' ? !holds : expected.trim().startsWith(actual.trim()))) {
+      return { ...base, description, outcome: 'inconclusive', answer: `Not certain: only the first ${actual.length.toLocaleString('en')} characters of ${label} were read, and they do not settle it.` };
+    }
     const detail = actual ? `It contains "${quote(actual, 200)}".` : 'It is empty.';
     if (q.assert) return { ...base, description, outcome: holds ? 'passed' : 'failed', answer: `Assertion ${holds ? 'passed' : 'failed'}: expected ${description}. ${detail}` };
     return { ...base, description, outcome: 'answered', answer: `${yesNo(holds)}: ${detail}` };
@@ -961,8 +983,14 @@ function evaluateValue(q: Extract<DomQuery, { kind: 'value' | 'selected' }>, t: 
   const shown = selected ?? '';
   const done = (r: DomQueryResult): DomQueryResult => keptSelection(q, el, r);
   if (expected === undefined) return done({ ...base, description, outcome: 'answered', answer: shown ? `"${quote(shown, 200)}" is selected in ${label}.` : `Nothing is selected in ${label}.` });
-  const holds = norm(shown) === norm(expected) || (el.tag === 'select' && !!el.value && norm(el.value) === norm(expected));
-  const detail = shown ? `The selected option is "${quote(shown, 200)}".` : 'Nothing is selected.';
+  // A list that allows several selections: each selected option counts, not only the joined text of all of them.
+  const chosen = el.options?.filter((o) => o.selected) ?? [];
+  const want = norm(expected);
+  const holds = norm(shown) === want || (el.tag === 'select' && !!el.value && norm(el.value) === want) || chosen.some((o) => norm(o.text) === want || (!!o.value && norm(o.value) === want));
+  if (!holds && el.role === 'listbox' && (el.optionCount ?? 0) > (el.options?.length ?? 0) && norm(chosen.map((o) => o.text).join(', ')) !== norm(shown)) {
+    return done({ ...base, description, outcome: 'inconclusive', answer: `Not certain: ${label} has ${el.optionCount} options and only the first ${el.options!.length} were read; others are selected too.` });
+  }
+  const detail = shown ? `The selected option${chosen.length > 1 ? 's are' : ' is'} "${quote(shown, 200)}".` : 'Nothing is selected.';
   if (q.assert) return done({ ...base, description, outcome: holds ? 'passed' : 'failed', answer: `Assertion ${holds ? 'passed' : 'failed'}: expected ${description}. ${detail}` });
   return done({ ...base, description, outcome: 'answered', answer: `${yesNo(holds)}: ${detail}` });
 }
