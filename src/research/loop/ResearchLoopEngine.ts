@@ -33,7 +33,7 @@ import type { ChangeCheckPlan } from '../verification/changeHints';
 import { blockerHold, duplicateHold, scopeHold, type DeliveryHold } from '../orchestration/deliveryHolds';
 import { afterVerified, misplacedPointer, readDeliveryPointer, replyDriveLinks } from './deliveryFlow';
 import { conversationKeyOf, legacyRegistryProjectId, snapshotRoster, type RegistryProject } from '../orchestration/registry';
-import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, activeCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, recordQuotaCooldown, workItemId, type SchedulerState } from '../orchestration/scheduler';
+import { SCHEDULER_LIMITS, SchedulerError, acquireForPlan, activeCooldown, commitDispatch, emptySchedulerState, enqueueWave, markFinished, planDispatch, planningView, recordQuotaCooldown, workItemId, type SchedulerState } from '../orchestration/scheduler';
 import {
   asVerifyResult,
   briefing,
@@ -184,7 +184,7 @@ export interface LoopEngineDeps {
    * `maxActiveProjects` running loops take research steps at once; the others
    * wait in a persisted queue. Absent: every running loop steps.
    */
-  admission?: Pick<ProjectAdmission, 'sync' | 'mayStep' | 'clear'>;
+  admission?: Pick<ProjectAdmission, 'sync' | 'mayStep' | 'clear'> & Partial<Pick<ProjectAdmission, 'view'>>;
 }
 
 export const DEFAULT_VERIFICATION = { mode: 'metadata' as const, minChars: 200, publicationTimeoutMs: 30 * 60_000 };
@@ -257,7 +257,7 @@ export class ResearchLoopEngine {
     this.holderId = instanceHolder(d.orchestration?.holder ?? 'research-loop');
     if (d.orchestration) {
       this.steps = new StepLeases(d.orchestration.leases, this.holderId, this.now, this.durability);
-      this.exactScheduling = new ExactScheduling(d.orchestration, this.holderId, this.now, this.durability);
+      this.exactScheduling = new ExactScheduling(d.orchestration, this.holderId, this.now, this.durability, () => this.startableProjects());
     }
   }
 
@@ -1532,9 +1532,10 @@ export class ResearchLoopEngine {
     await this.verifyPending(p, false);
     // Synchronisation barrier: the round is over only when every document is verified.
     const after = (await this.d.repo.detail(p.id))!.assignments.filter((a) => a.roundId === round.id);
+    // Freed in the step that finished the work: a loop that stops here (paused, held for the owner) has no next step to do it.
+    if (p.orchestration && round.wave) await this.finishWave(after.filter((a) => resolvedForBarrier(a)));
     if (!after.length || after.some((a) => !resolvedForBarrier(a))) return;
     if (p.orchestration && round.wave) {
-      await this.finishWave(after);
       return this.beginReconcile(p, round, after);
     }
     round.state = 'completed';
@@ -3093,6 +3094,12 @@ export class ResearchLoopEngine {
     );
   }
 
+  /** Registry projects whose loop is stepped now: running and, with project admission, holding a slot. */
+  private async startableProjects(): Promise<ReadonlySet<string>> {
+    const admitted = this.d.admission?.view ? new Set((await this.d.admission.view()).active.map((e) => e.projectId)) : undefined;
+    return new Set((await this.d.repo.listProjects()).flatMap((x) => (x.orchestration && x.status === 'running' && (!admitted || admitted.has(x.id)) ? [x.orchestration.registryProjectId] : [])));
+  }
+
   private async startWork(p: LoopProject, rp: RegistryProject, mine: LoopAssignment[], ttlMs: number): Promise<void> {
     const o = this.orch();
     const now = this.now();
@@ -3108,7 +3115,10 @@ export class ResearchLoopEngine {
       for (const l of orphans.release) await o.leases.release(l.conversationKey, l.fencingToken, now);
       for (const id of orphans.requeue) state = markFinished(state, id, { requeue: true });
       if (orphans.release.length) live = live.filter((l) => !orphans.release.includes(l));
-      const plan = planDispatch(state, schedulerConfigOf(o), now, live);
+      // Projects that are not stepped now never stand in line before this one; waiting exact prompts take their turn.
+      const startable = await this.startableProjects();
+      const view = planningView({ ...state, queue: [...state.queue, ...(this.exactScheduling?.contenders() ?? [])] }, (pid) => pid === rp.id || startable.has(pid), live, now);
+      const plan = planDispatch(view, schedulerConfigOf(o), now, live);
       const take = plan.start.filter((it) => it.projectId === rp.id && waiting.has(it.id));
       const got = take.length ? (await acquireForPlan({ start: take, deferred: [] }, acquiringOwned(o.leases, o.registry), this.holder(), now, ttlMs)).started : [];
       if (!got.length && !orphans.requeue.length) return [];
