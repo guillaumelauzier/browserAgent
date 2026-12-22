@@ -59,6 +59,10 @@ function mockPlanSteps(last) {
     ];
   }
   // Live Test 04 (NAVTITLE): a two-step plan, navigate to the address the instruction gives, then read the title.
+  // Post-navigation title (live owner test): the planner's wording for "click a link, report the resulting title".
+  if (/Follow the Contact link, then report the resulting webpage title/i.test(last)) {
+    return [{ id: 's1', kind: 'subgoal', description: 'Click the Contact link' }, { id: 's2', kind: 'subgoal', description: 'Report the resulting webpage title' }];
+  }
   const nav = last.match(/NAVTITLE (https?:\/\/\S+)/);
   if (nav) return [{ id: 's1', kind: 'subgoal', description: `Navigate to ${nav[1]}` }, { id: 's2', kind: 'subgoal', description: 'Retrieve the webpage title' }];
   return [{ id: 's1', kind: 'subgoal', description: 'Work on the counter page' }];
@@ -657,6 +661,17 @@ async function handle(req, res) {
       const t = setTimeout(() => send(withPerfFields(reqBody, out)), perfConfig.firstTokenDelayMs);
       req.on('close', () => clearTimeout(t));
     } else send(withPerfFields(reqBody, out));
+    return;
+  }
+  // #279: delayed and redirected navigations to a fixture page ("/slow/contact.html?ms=1500", "/redirect/contact.html").
+  const delayed = /^\/(slow|redirect)\/([\w.-]+\.html)$/.exec(url.pathname);
+  if (delayed) {
+    const ms = Math.min(Number(url.searchParams.get('ms') ?? (delayed[1] === 'slow' ? 1500 : 300)) || 0, 10_000);
+    const t = setTimeout(() => {
+      if (delayed[1] === 'redirect') res.writeHead(302, { location: `/${delayed[2]}` }).end();
+      else readFile(join(root, delayed[2])).then((body) => res.writeHead(200, { 'content-type': 'text/html' }).end(body), () => res.writeHead(404).end('not found'));
+    }, ms);
+    req.on('close', () => clearTimeout(t));
     return;
   }
   const path = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, '');

@@ -697,6 +697,12 @@ export interface TaskRecord {
     /** #239: values the owner gave in place of one a field could not hold, by step key; checks expect the corrected value. */
     corrected?: Record<string, { from: string; to: string }>;
   };
+  /**
+   * #279: the document the task's tab shows after the last navigation an action started, once settled (tab, address,
+   * title), or `pending` while the navigation was not seen to finish: reads of "the resulting page" then wait for it
+   * again and never answer from the page the task left.
+   */
+  navigation?: { tabId: number; from?: string; url?: string; title?: string; at: number; state: 'settled' | 'pending' };
   /** Human-verification challenges met by this task (#157), oldest first; origins only. */
   verifications?: { origin: string; challenge: import('../shared/types/results').ChallengeKind; at: number; outcome?: 'passed' | 'stopped'; endedAt?: number }[];
   log: AgentLogEntry[];
