@@ -161,6 +161,57 @@ describe('BrowserController pipeline', () => {
     expect(r2.error?.code).toBe('INVALID_ACTION');
   });
 
+  describe('waitFor while the tab navigates (a click returns as soon as the old page starts to unload)', () => {
+    const wait = { type: 'waitFor', condition: { kind: 'text', text: 'Contact us' } } as const;
+    const closed = 'A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received';
+    /** The first wait loses its page to `url`; later waits are answered there. */
+    const navigatesTo = (url: string) => {
+      let calls = 0;
+      content.handlers.waitFor = () => {
+        if (calls++ > 0) return { satisfied: true as const, elapsedMs: 1 };
+        const [id, tab] = [...tabs.tabs][0]!;
+        tabs.tabs.set(id, { ...tab, url });
+        throw new Error(closed);
+      };
+    };
+    const waits = () => content.calls.filter((c) => c.type === 'waitFor').map((c) => (c.body as { timeoutMs: number }).timeoutMs);
+
+    it('continues on the new page in the time that is left', async () => {
+      navigatesTo('https://example.com/contact');
+      const r = await controller.executeAction({ ...wait, timeoutMs: 2_000 }, { initiator: 'agent' });
+      expect(r).toMatchObject({ success: true, verification: { status: 'verified' } });
+      expect(waits()).toHaveLength(2);
+      expect(waits()[1]).toBeLessThan(2_000);
+      expect((r.result as { elapsedMs: number }).elapsedMs).toBeGreaterThanOrEqual(40);
+    });
+
+    it('does not touch the new page when its site is blocked', async () => {
+      settings.domainPolicy.block = ['blocked.test'];
+      navigatesTo('https://blocked.test/');
+      const r = await controller.executeAction(wait, { initiator: 'agent' });
+      expect(r).toMatchObject({ success: false, error: { code: 'POLICY_BLOCKED' } });
+      expect(waits()).toHaveLength(1);
+      expect(audit.entries[0]).toMatchObject({ outcome: 'blocked', risk: 'blocked' });
+    });
+
+    it('stops at the timeout when pages keep being replaced', async () => {
+      content.handlers.waitFor = () => {
+        throw new Error(closed);
+      };
+      const r = await controller.executeAction({ ...wait, timeoutMs: 200 }, { initiator: 'agent' });
+      expect(r).toMatchObject({ success: false, error: { code: 'TIMEOUT' } });
+    });
+
+    it('does not repeat a wait that timed out on its page', async () => {
+      content.handlers.waitFor = () => {
+        throw new AgentError('TIMEOUT', 'waitFor text timed out', true);
+      };
+      const r = await controller.executeAction(wait, { initiator: 'agent' });
+      expect(r).toMatchObject({ success: false, error: { code: 'TIMEOUT' } });
+      expect(waits()).toHaveLength(1);
+    });
+  });
+
   it('treats a channel closed by navigation as a verified click', async () => {
     content.handlers.perform = () => {
       tabs.tabs.get(1)!.url = 'https://example.com/next';

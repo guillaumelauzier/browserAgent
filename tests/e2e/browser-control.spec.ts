@@ -103,6 +103,7 @@ test.describe('browser control (real extension, real Chromium)', () => {
     expect((await exec({ type: 'click', tabId, target: { role: 'link', name: 'Contact' } })).success).toBe(true);
     expect(page.url()).toBe(`${FIXTURE}/index.html`);
     const wait = await exec({ type: 'waitFor', tabId, condition: { kind: 'text', text: 'Contact us' } });
+    expect(wait.error).toBeUndefined();
     expect(wait).toMatchObject({ success: true, verification: { status: 'verified' } });
     expect(page.url()).toBe(`${FIXTURE}/contact.html`);
   });
