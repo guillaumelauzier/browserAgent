@@ -1951,8 +1951,9 @@ export class ExecutionOrchestrator {
   }
 
   /** A snapshot of the task's tab to resolve a named target: an observation, like the one before every decision. */
-  private async nativeSnapshot(task: TaskRecord): Promise<PageSnapshot | undefined> {
-    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: NATIVE_SNAPSHOT_MAX }));
+  private async nativeSnapshot(task: TaskRecord, ordered = false): Promise<PageSnapshot | undefined> {
+    // `ordered`: document order (as domSnapshot), for a click whose duplicates the owner may settle by position.
+    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: ordered ? 2000 : NATIVE_SNAPSHOT_MAX, ...(ordered && { includeHidden: true }) }));
     if (!snap.success || !snap.result) return undefined;
     const page = snap.result as PageSnapshot;
     task.currentUrl = page.url;
@@ -2034,7 +2035,7 @@ export class ExecutionOrchestrator {
     let action: BrowserAction | undefined;
     let elements: readonly ResolvedElement[] | undefined;
     if (route.kind === 'click_named' || route.kind === 'type_named') {
-      const snap = await this.nativeSnapshot(task);
+      const snap = await this.nativeSnapshot(task, route.kind === 'click_named');
       if (!snap) return toModel(NATIVE_RATIONALES.snapshotFailed);
       let r = resolveNamed(route, snap);
       if (!r.ok && r.rationale === NATIVE_RATIONALES.ambiguous && route.kind === 'click_named') {
@@ -2191,7 +2192,7 @@ export class ExecutionOrchestrator {
     const baselineOf = post ?? laterCheck;
     const done = (task.clicks ??= {});
     const record = (done[key] ??= { name: intent.name, role: intent.role, times, clicked: 0 });
-    let snap = await this.domSnapshot(task);
+    let snap = await this.domSnapshot(task, true); // document order: the target can be a position
     if (!snap) return false;
     if (baselineOf && record.before === undefined && record.clicked === 0) record.before = countControls(snap.elements, baselineOf.name, baselineOf.role);
     let confirmed = true;
@@ -2212,7 +2213,7 @@ export class ExecutionOrchestrator {
       record.clicked++;
       await this.save(task);
       if (record.clicked < times) {
-        snap = await this.domSnapshot(task);
+        snap = await this.domSnapshot(task, true);
         if (!snap) return false;
       }
     }
@@ -2269,7 +2270,8 @@ export class ExecutionOrchestrator {
 
   private async execPrimitive(task: TaskRecord, key: string, p: Primitive): Promise<boolean> {
     // A position ("the 2nd Delete button") or a section is read in document order, never viewport first (#239).
-    const ordered = needsOrderedRead('target' in p ? p.target : 'field' in p ? p.field : undefined);
+    // So is every click: the owner may answer "which one?" with a position.
+    const ordered = p.kind === 'click' || needsOrderedRead('target' in p ? p.target : 'field' in p ? p.field : undefined);
     const done = async (line: string, evidence?: string): Promise<true> => {
       if (evidence) task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `VERIFIED: ${evidence}`, outcome: { success: true, verification: 'verified' } });
       this.addLog(task, 'thought', `Step done: ${line}`, key);
@@ -2722,7 +2724,7 @@ export class ExecutionOrchestrator {
     const targets = namedTargets(task.instruction);
     if (!targets.length) return undefined;
     const ref = action.target && 'ref' in action.target ? action.target.ref : undefined;
-    const page = elements ?? (await this.domSnapshot(task))?.elements;
+    const page = elements ?? (await this.domSnapshot(task, true))?.elements;
     const el = ref ? page?.find((e) => e.ref === ref) : undefined;
     const probe = el ?? (action.target?.name ? { role: action.target.role, name: action.target.name } : undefined);
     if (!probe) return undefined;

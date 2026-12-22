@@ -80,6 +80,25 @@ describe('#239 positions and sections on the page: zero model calls, the other d
     expect(checkedOf('news')).toBe(true);
   });
 
+  it.each(['Click the "Remove row" button', 'Click the "Remove row" button once. Check the News checkbox.'])('an answer to "which one?" is a document position too: %s', async (instruction) => {
+    const add = document.getElementById('addrow')!;
+    for (let i = 0; i < 3; i++) add.click();
+    const rows = [...document.querySelectorAll('#row-list li')];
+    rows.forEach((li) => li.querySelector('button')!.addEventListener('click', () => li.remove()));
+    scrollOff(rows[0]!.querySelector('button')!);
+    const e = makeFormEnv();
+    const { task } = await e.run(instruction);
+    expect(task.status).toBe('awaiting_user');
+    expect(rows.map((r) => r.isConnected)).toEqual([true, true, true]);
+    await e.orch.answer(task.id, 'the second one');
+    await e.orch.idle(task.id);
+    expect(rows.map((r) => r.isConnected)).toEqual([true, false, true]);
+    const end = await e.orch.get(task.id);
+    expect(end.status).toBe('completed');
+    // No model call plans or picks the control (after a question, the native route may still word its summary with one).
+    expect(end.metrics?.recent.filter((r) => r.phase !== 'answer') ?? []).toEqual([]);
+  });
+
   it('a protected field by position or section is kept, and refused to the task', async () => {
     const { task } = await done('Type "a@example.test" into the first Email field. Leave the Email field in the Shipping section unchanged.', ['billing-email']);
     expect(task.interaction?.protected).toHaveLength(1);
