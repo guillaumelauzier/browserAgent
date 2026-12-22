@@ -1,6 +1,6 @@
 import type { ChatDriver } from '../../src/research/loop/ChatDriver';
 import { DrivePublicationVerifier } from '../../src/research/loop/DriveVerifier';
-import { conversationIdentity } from '../../src/research/loop/identity';
+import { conversationIdentity, sameConversation } from '../../src/research/loop/identity';
 import type { DriveFileMeta } from '../../src/integrations/google-drive/DriveClient';
 import { AgentError } from '../../src/shared/types/results';
 import type { ChatInspection, ChatPlatformId } from '../../src/shared/types/messages';
@@ -136,6 +136,13 @@ export class FakeChatWorld implements ChatDriver {
     const links = assistants.at(-1)?.links;
     if (links) out.links = links;
     return out;
+  }
+
+  /** Like the browser driver: only a bound tab that still shows the conversation; never opens one. */
+  async peek(tabId: number, url: string): Promise<ChatInspection | undefined> {
+    this.calls.push({ op: 'peek', url });
+    const u = this.tabs.get(tabId);
+    return u && sameConversation(u, url) ? this.inspect(tabId) : undefined;
   }
 
   async insert(tabId: number, _p: ChatPlatformId, text: string) {

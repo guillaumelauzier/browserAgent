@@ -8,7 +8,9 @@ import {
   markFinished,
   planDispatch,
   planningView,
+  withHeldAgents,
   workItemId,
+  type HeldAgent,
   type WorkItem,
 } from '../orchestration/scheduler';
 import { SchedulerContention, acquireOrTakeOver, claimRecordedLease, withSchedulerLock, type DurabilityStats } from './durability';
@@ -57,6 +59,8 @@ export class ExactScheduling {
     private readonly stats: DurabilityStats,
     /** Registry projects whose loop can start work now (see `planningView`). */
     private readonly startable: () => Promise<ReadonlySet<string>>,
+    /** Researchers of any project held for a human-verification check (see `withHeldAgents`). */
+    private readonly heldAgents: () => Promise<readonly HeldAgent[]>,
   ) {}
 
   /** The exact turns that wait for a slot. One that stopped asking (held, settled) is forgotten. */
@@ -117,7 +121,7 @@ export class ExactScheduling {
       const live = (await this.deps.leases.live(req.now)).filter((l) => l.conversationKey !== req.conversationKey || l.projectId !== req.projectId || !l.holder.startsWith(ownerPrefix(turn.id)));
       const config = schedulerConfigOf(this.deps);
       const view = planningView({ ...queued, queue: [...queued.queue, ...this.contenders(turn.id)] }, (pid) => pid === req.projectId || startable.has(pid), live, req.now);
-      const plan = planDispatch(view, config, req.now, live).start;
+      const plan = planDispatch(withHeldAgents(view, await this.heldAgents()), config, req.now, live).start;
       const place = plan.findIndex((candidate) => candidate.id === id);
       if (place < 0) {
         this.waiting.set(turn.id, { ...this.waiting.get(turn.id), item, at: req.now });

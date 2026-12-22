@@ -58,6 +58,7 @@ import type { LoopRepository } from './LoopRepository';
 import { acknowledge, promptFingerprint, recordAttempt } from './dispatch';
 import { parseDriveFileId, sameConversation } from './identity';
 import { NEXT_MESSAGE } from './protocol';
+import { challengeHeld } from './sessionAttention';
 import { dispatchOrder, extractExactPrompts, type ExactRosterEntry } from './exactExtract';
 import { attributeDeliveries, checkOwnerPick, type ExactDeliveryScope, type ExactOutstanding } from './exactDelivery';
 import { baselineFolder, type DriveReadPort } from '../orchestration/deliveryReceipt';
@@ -455,7 +456,7 @@ export class ExactLoop {
     const mode = dispatchModeOf(p);
     const turnOf = (a: LoopAssignment) => detail.turns.find((t) => t.id === a.turnIds.at(-1));
     // One Send at a time, each checked in its conversation after Send: no prompt is typed while another one's Send is unchecked.
-    let unchecked = mine.some((a) => !a.exact!.hold && !a.exact!.skipped && !a.exact!.submitVerified && (turnOf(a)?.state === 'submitting' || SENT_STATES.has(turnOf(a)?.state ?? '')));
+    let unchecked = mine.some((a) => !a.exact!.hold && !a.exact!.skipped && !a.exact!.submitVerified && (turnOf(a)?.state === 'submitting' || SENT_STATES.has(turnOf(a)?.state ?? '') || (turnOf(a)?.state === 'blocked' && !!turnOf(a)?.submittedAt)));
     // Sequential and prefetch: strictly in dispatch order, so a prompt that cannot be typed yet holds every prompt after it.
     // Rolling: each researcher conversation is a lane; a prompt that cannot be typed yet holds only its own lane.
     let cursor = true;
@@ -469,6 +470,12 @@ export class ExactLoop {
           if (mode !== 'rolling' && a.exact!.hold?.kind === 'send_unconfirmed') cursor = false;
           continue;
         }
+      }
+      // Held for a human-verification check (#157): its page is left alone. Until its prompt is sent and verified it keeps its
+      // place in the order (sequential); a sent but unverified prompt keeps every other one from being typed (`unchecked`).
+      if (challengeHeld(p, turn)) {
+        if (mode !== 'rolling' && !a.exact!.submitVerified) cursor = false;
+        continue;
       }
       if (IN_FLIGHT.has(turn.state)) {
         if (p.status !== 'running') continue;
