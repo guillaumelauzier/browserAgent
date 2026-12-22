@@ -20,11 +20,11 @@ import { DEFAULT_QUOTA_COOLDOWN_MS, MAX_PUBLICATION_FOLLOWUPS, dispatchHold, obs
 import { detectQuota, quietSince } from '../orchestration/adapters/common';
 import { acknowledge, intentProblem, mayTypeWithoutConfirmation, recordAttempt, sealIntent } from './dispatch';
 import { ExactLoop, resolved as exactResolved, submittedMatches, type ExactOwnerAction } from './exactLoop';
-import { ExactScheduling } from './exactScheduling';
+import { ExactScheduling, isInUseMessage } from './exactScheduling';
 import type { ConversationLease } from '../orchestration/leases';
 import { checkLoopConversationUrl, driveFolderUrl, parseDriveFileId, parseDriveFolder, sameConversation } from './identity';
 import type { LoopRepository } from './LoopRepository';
-import { StepLeases, acquireOrTakeOver, claimRecordedLease, findOrphanedDispatch, instanceHolder, isEngineHolder, mutateSchedulerState, newDurabilityStats, refreshInPlace, transientStepError, withSchedulerLock, type DurabilityStats } from './durability';
+import { StepLeases, acquireOrTakeOver, acquiringOwned, claimRecordedLease, findOrphanedDispatch, instanceHolder, isEngineHolder, mutateSchedulerState, newDurabilityStats, refreshInPlace, transientStepError, withSchedulerLock, type DurabilityStats } from './durability';
 import { ASSIGNMENT_PROTOCOL, newWaveNonce, nextMessage } from '../orchestration/assignmentProtocol';
 import { baselineFolder, evaluateWaveDeliveries, recheckReceipt, verifyDelivery, waveGateMessage, type DeliveryReceipt as PoolReceipt, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { receiptsMessage, runRegisterGate, type GateResult, type SheetsReadPort } from '../orchestration/registerGate';
@@ -847,8 +847,17 @@ export class ResearchLoopEngine {
   }
 
   /** Refuses a configuration that shares a conversation with another unfinished project (#43). */
-  private async assertIsolated(id: string, config: LoopConfig): Promise<void> {
-    const conflict = conversationConflict(id, config, await this.d.repo.listProjects());
+  private async assertIsolated(id: string, config: LoopConfig, linking?: RegistryProject): Promise<void> {
+    const projects = await this.d.repo.listProjects();
+    // Linked loops type into their pool's conversations, which their own configuration does not list (#36).
+    const pools = new Map<string, { session: LoopSessionKey; url: string }[]>();
+    const poolOf = (rp: RegistryProject) => rp.researchers.flatMap((r) => (r.conversationUrl ? [{ session: r.provider, url: r.conversationUrl }] : []));
+    for (const x of projects) {
+      const rp = x.orchestration && !TERMINAL.includes(x.status) ? await this.d.orchestration?.registry.get(x.orchestration.registryProjectId) : undefined;
+      if (rp) pools.set(x.id, poolOf(rp));
+    }
+    if (linking) pools.set(id, poolOf(linking));
+    const conflict = conversationConflict(id, config, projects, pools);
     if (conflict) throw new AgentError('INVALID_STATE', conflict.message, false, { session: conflict.session });
   }
 
@@ -2019,8 +2028,18 @@ export class ResearchLoopEngine {
         return;
       }
       const scheduler = p.orchestration && isExactMode(p.config) ? this.exactScheduling : undefined;
-      const lease = await scheduler?.beforeTyping(p, turn);
-      if (scheduler && !lease) return;
+      const grant = await scheduler?.beforeTyping(p, turn);
+      const lease = grant?.lease;
+      if (grant && !lease) {
+        // A conversation in use elsewhere is shown to the owner, once; waiting for a slot or a cooldown is not a problem.
+        if (grant.refused ? turn.error !== grant.refused : isInUseMessage(turn.error)) {
+          if (grant.refused) turn.error = grant.refused;
+          else delete turn.error;
+          await save();
+          if (grant.refused) await this.event(p, 'warning', `${SESSION_LABEL[turn.session]}: ${grant.refused}`, { session: turn.session });
+        }
+        return;
+      }
       try {
         if (beforeTyping && !(await beforeTyping())) return;
         await this.sendPendingTurn(p, turn, { chat, ins, tabId, save, ...(lease && { lease }) });
@@ -2858,6 +2877,7 @@ export class ResearchLoopEngine {
       if (rp!.legacy && rp!.legacy.loopProjectId !== p.id) throw new AgentError('INVALID_ACTION', 'That pool was migrated from another research loop.');
       const other = (await this.d.repo.listProjects()).find((x) => x.id !== p.id && x.orchestration?.registryProjectId === registryProjectId);
       if (other) throw new AgentError('INVALID_ACTION', 'That pool already drives another research loop.');
+      await this.assertIsolated(p.id, p.config, rp!);
       p.orchestration = { registryProjectId, linkedAt: this.now() };
       delete p.protocolV2BriefedAt;
       await this.save(p);
@@ -3077,7 +3097,7 @@ export class ResearchLoopEngine {
       if (orphans.release.length) live = live.filter((l) => !orphans.release.includes(l));
       const plan = planDispatch(state, schedulerConfigOf(o), now, live);
       const take = plan.start.filter((it) => it.projectId === rp.id && waiting.has(it.id));
-      const got = take.length ? (await acquireForPlan({ start: take, deferred: [] }, o.leases, this.holder(), now, ttlMs)).started : [];
+      const got = take.length ? (await acquireForPlan({ start: take, deferred: [] }, acquiringOwned(o.leases, o.registry), this.holder(), now, ttlMs)).started : [];
       if (!got.length && !orphans.requeue.length) return [];
       try {
         await o.scheduler.store.save(got.length ? commitDispatch(state, got.map((x) => x.item), now, schedulerConfigOf(o)) : state, o.scheduler.poolId);
@@ -3139,7 +3159,7 @@ export class ResearchLoopEngine {
       }
     }
     const rp = await this.pool(p);
-    const r = await acquireOrTakeOver(o.leases, { conversationKey: key, projectId: rp.id, agentId: a.v2.agentId, holder: this.holder(), now, ttlMs: leaseTtl(p.config.researchTimeoutMs) }, this.isEngine, this.durability);
+    const r = await acquireOrTakeOver(o.leases, { conversationKey: key, projectId: rp.id, agentId: a.v2.agentId, holder: this.holder(), now, ttlMs: leaseTtl(p.config.researchTimeoutMs) }, this.isEngine, this.durability, o.registry);
     if (!r.ok) {
       if (a.v2.lease) {
         delete a.v2.lease;

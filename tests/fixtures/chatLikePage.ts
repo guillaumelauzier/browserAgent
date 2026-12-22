@@ -85,6 +85,6 @@ export function chatLikeBrowser(opts: { url?: string } = {}) {
     moveTo(next: string) {
       url = next;
     },
-    tab: () => ({ id: 1, url, title: url === CHAT_URL ? CHAT_TITLE : 'Synthetic Chat — Other', active: true, agentControlled: false }),
+    tab: () => ({ id: 1, windowId: 1, url, title: url === CHAT_URL ? CHAT_TITLE : 'Synthetic Chat — Other', active: true, agentControlled: false }),
   };
 }

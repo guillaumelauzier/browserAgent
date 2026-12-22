@@ -74,6 +74,7 @@ import { ResourceMonitor, type HeapFacts } from '../../src/research/loop/resourc
 import { WaveMetricsStore, admissionSample } from '../../src/research/loop/waveMetrics';
 import { LoopCapacity } from '../../src/research/loop/capacity';
 import { SessionTabService, type TabGroupProps, type TabGroupsPort } from '../../src/research/loop/sessionTabs';
+import { projectTabsFrom } from '../../src/agent/tabScope';
 import { isTabGroupColor, type LiveTabGroup } from '../../src/research/loop/projectTabGroups';
 import { sessionGroupTitle } from '../../src/research/loop/SessionTabPlan';
 import { sessionTabProjectsFor } from '../../src/research/loop/sessionTabPool';
@@ -227,6 +228,16 @@ const orchestrator = new ExecutionOrchestrator({
   // PERF-13 (#174): one rule-parsed action with an unambiguous named target (or a quoted-text search) runs with no model call,
   // through the same dispatch checks and approvals; anything ambiguous falls back to the model.
   nativeRoutes: true,
+  // Scoped tab inventory: a project's tabs come from the local session-tab associations (#66); nothing leaves the device.
+  projectTabs: async (name) => projectTabsFrom(await sessionTabs.projects(), await sessionTabs.status(), name),
+  tabGroupTitles: async (ids) => {
+    const out = new Map<number, string>();
+    for (const id of ids) {
+      const g = await chrome.tabGroups.get(id).catch(() => undefined);
+      if (g?.title) out.set(id, g.title);
+    }
+    return out;
+  },
   // PERF-10 (#174): one interpret-and-plan call; a single-step simple task is planned in code (profile skipPlannerForSingleStep).
   fewerPlanningCalls: true,
   describeProvider: async () => {
