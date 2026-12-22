@@ -220,6 +220,8 @@ export interface TabInfo {
   status: 'loading' | 'complete' | 'unloaded';
   /** Whether the agent opened / is operating this tab. */
   agentControlled: boolean;
+  /** Chrome's tab group ID, when the tab is in a group (chrome.tabs.Tab.groupId >= 0). */
+  groupId?: number;
 }
 
 export function actionError(code: ErrorCode, message: string, retryable = false, details?: Record<string, unknown>): ActionError {

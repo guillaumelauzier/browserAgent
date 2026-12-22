@@ -27,7 +27,7 @@ const HEADER = ['evidence_id', 'assignment_id', 'wave_id', 'file_id', 'status', 
 const PROJECT = 'prj-flt';
 const WAVE = 'W-007';
 
-/** origin/main's runRegisterGate (pre-filter), kept verbatim in behaviour. */
+/** origin/main's runRegisterGate (pre-filter), kept verbatim in behaviour, except that another project's receipt is no longer re-read (#38). */
 async function referenceRun(input: RunRegisterGateInput): Promise<GateResult> {
   const { drive, sheets, drivePort, ...rest } = input;
   if (!drive.registerSpreadsheetId || !drive.registerRange) return runRegisterGate(input);
@@ -41,6 +41,7 @@ async function referenceRun(input: RunRegisterGateInput): Promise<GateResult> {
   let library: RegisterGateInput['library'];
   if (drivePort) {
     for (const r of input.receipts) {
+      if (r.projectId !== input.projectId) continue;
       const c = await recheckReceipt(r, drivePort, { libraryFolderIds: drive.libraryFolderIds });
       if (c.status !== 'valid') recheckProblems[r.fileId] = `The verified file for ${r.assignmentId} ${c.status === 'inaccessible' ? 'can no longer be read' : `was ${c.status}`}: ${c.message}`;
     }
