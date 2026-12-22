@@ -4,7 +4,7 @@ Status: **procedure**. Every button, label and message below was checked against
 
 This guide is the owner's path from a fresh install to a first approved sync, in order. The engineering reference (rules, safeguards, tests) is [CRM.md](CRM.md); this guide links to it instead of repeating it. Installing and updating the extension: [FIRST-RUN.md](FIRST-RUN.md) and [UPDATING.md](UPDATING.md).
 
-In short: you connect Google once, point the CRM at one worksheet, check the column mapping, import the rows into a review queue, open each LinkedIn profile **yourself**, record what you saw and type the details you are authorized to keep, then preview, approve and write. Nothing is written to the sheet until you approve it, field by field.
+In short: you connect Google once, point the CRM at one worksheet, check the column mapping, import the rows into a review queue, review manually or use the one-time selection in step 9 where permitted, then preview, approve and write. Nothing is written to the sheet until you approve it, field by field.
 
 ## 1. Before you start
 
@@ -231,9 +231,24 @@ Card **Review queue → Import from sheet** reads the rows (read-only). The noti
 
 Import again whenever the sheet changes. Contacts already in the queue keep their status and saved details. Each contact shows a badge: `pending`, `reviewed`, `unavailable` or `skipped`.
 
-## 9. Review each profile yourself (LinkedIn is manual-only)
+## 9. Review contact details
 
-The extension never opens, reads, scrolls or clicks LinkedIn, and never clicks "Contact info". The agent, workflows and table jobs are blocked from LinkedIn as well ([CRM.md](CRM.md#linkedin-is-manual-only-provider-terms-summary)). For each contact:
+### Selected worksheet rows (opt-in)
+
+Use the [selected profile review](CRM.md#selected-profile-review-76-draft) only when authorized and permitted by the provider. Keep the browser signed in and import the queue. Check that URL, email and phone resolve to separate columns. In **Mapping, ICP segments and retention**, optionally enter your project criteria and save. For example, these two fictional projects look for professional keywords in loaded profile sections and the mapped role.
+
+```json
+{"segments":[
+  {"id":"example-a","label":"Example A","criteria":[{"dimension":"role","attribute":"role","match":{"anyOf":["art director","illustrator"]}}]},
+  {"id":"example-b","label":"Example B","criteria":[{"dimension":"role","attribute":"role","match":{"anyOf":["set designer","technical director"]}}]}
+]}
+```
+
+Enter the intended row numbers under **Selected LinkedIn rows**, inspect the targets and confirm your basis. Choose **Read and preview**. Inspect matches and missing fields. Choose individual fills or **Select all empty field fills**, review the automatic grey markers and click **Approve & write**. No other worksheet receives data. If the preview stops, check access and the affected row. Use manual review for unsupported layouts.
+
+### Manual review
+
+General agents, workflows and table jobs cannot open or inspect these profiles. For manual review, follow these steps.
 
 1. Click **Open profile**. It is a plain link that opens a new tab; you look at the page yourself, signed in or not, as you choose.
 2. Back in the panel, click the contact's name. Under **What did you see when you opened the profile?**, choose:
@@ -243,7 +258,7 @@ The extension never opens, reads, scrolls or clicks LinkedIn, and never clicks "
    - **Login wall**, **Rate limited**, **Permission error** or **Temporary error** (each *not verified*): you could not see the profile. The contact stays pending, the status reads *Not verified: login wall* (and so on), and nothing is coloured. After an earlier confirmed result, such a visit only adds a "Last visit" note; the confirmed result and its colour stay.
 3. **Record outcome.** **Skip** marks the contact skipped (status *Skipped*). **Reopen** puts it back to pending and withdraws the recorded result: its status, date and colour are no longer proposed. What an earlier sync already wrote stays in the sheet until you record a new result and sync.
 
-Do not use LinkedIn automation or bulk tools to fill the CRM. The extension is built so that you review one profile at a time.
+Always respect provider restrictions. Do not bypass a login, challenge or rate limit.
 
 ## 10. Capture contact details
 

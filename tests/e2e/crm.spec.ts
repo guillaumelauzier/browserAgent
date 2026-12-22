@@ -1,4 +1,4 @@
-import { expect, FIXTURE, test } from './fixtures';
+import { allSitesBuild, expect, FIXTURE, test } from './fixtures';
 
 // Synthetic IDs and profiles only.
 const SHEET_ID = 'SYNTHETICcrmEXAMPLEsheet0000000001';
@@ -250,5 +250,63 @@ test.describe('CRM enrichment (real extension, mock Google API)', () => {
     await expect(panel.getByTestId('crm-sync-status')).toHaveText('cancelled');
     await expect(panel.getByRole('button', { name: 'Resume' })).toHaveCount(0);
     expect(await written()).toBe(before);
+  });
+});
+
+// Exercise the installed extension in a disposable context. Never contact
+// the provider. The site permission is pre-granted only to the test copy.
+test.describe('Selected CRM rows through the extension', () => {
+  test.use({ extPath: async ({}, use) => use(allSitesBuild()) });
+  test('the owner can preview and approve a bounded synthetic review', async ({ panel, context, send, request }) => {
+    const profiles = Array.from({ length: 17 }, (_, i) => ({
+      url: 'https://www.linkedin.com/in/synthetic-review-' + i,
+      email: i % 4 ? 'example' + i + '@example.test' : '',
+      phone: i % 3 ? '' : '+1 202 555 0100',
+    }));
+    const visited: string[] = [];
+    await context.route('https://www.linkedin.com/**', route => {
+      const profile = profiles.find(p => p.url === route.request().url());
+      if (!profile) return route.abort();
+      visited.push(profile.url);
+      return route.fulfill({ contentType: 'text/html', body: `
+        <main><section><h1>Synthetic</h1><p>Designer</p>
+        <a href="${profile.url}/overlay/contact-info/" onclick="event.preventDefault(); document.querySelector('dialog').showModal()">Contact info</a>
+        </section></main>
+        <dialog><h2>Contact info</h2><a href="${profile.url}/">Profile</a>
+        ${profile.email ? '<h3>Email</h3><p>' + profile.email + '</p>' : ''}
+        ${profile.phone ? '<h3>Phone</h3><p>' + profile.phone + '</p>' : ''}
+        <h3>Connected since</h3><p>Jan 1, 2020</p></dialog>` });
+    });
+    const values = [['URL', 'Email Address', 'Phone'], ...profiles.map(p => [p.url, '', ''])];
+    await request.post(`${FIXTURE}/mock-google/reset`, {
+      data: { [SHEET_ID]: { title: 'Synthetic CRM', sheets: [{ sheetId: 5, title: 'Contacts', values }] } },
+    });
+    expect((await send({ type: 'googleConnect' })).ok).toBe(true);
+    expect((await send({ type: 'crmConfigure', sheet: { url: `https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit`, sheetId: 5 },
+      schema: { headerRow: 1, columns: { profileUrl: 'URL', email: 'Email Address', phone: 'Phone' } } })).ok).toBe(true);
+    await panel.getByRole('tab', { name: 'CRM' }).click();
+    await panel.getByRole('button', { name: 'Import from sheet' }).click();
+    await panel.getByLabel('Worksheet rows', { exact: true }).fill('2-18');
+    await panel.getByLabel('Processing basis for this review').selectOption('consent');
+    const preview = panel.getByRole('button', { name: 'Read and preview' });
+    await expect(preview).toBeDisabled();
+    expect(visited).toEqual([]);
+    await panel.getByLabel(/I authorize reading Contact info/).evaluate(el => (el as HTMLInputElement).click());
+    await preview.click();
+    await expect(panel.getByTestId('crm-sync-status')).toHaveText('awaiting approval', { timeout: 35_000 });
+    expect(visited.sort()).toEqual(profiles.map(p => p.url).sort());
+    const read = async () => (await (await request.get(`${FIXTURE}/mock-google/state`)).json())[SHEET_ID].sheets[0];
+    expect((await read()).values).toEqual(values);
+    await panel.getByRole('button', { name: 'Select all empty field fills' }).click();
+    await panel.getByRole('button', { name: 'Approve & write' }).click();
+    await expect(panel.getByTestId('crm-sync-status')).toHaveText('completed', { timeout: 15_000 });
+    const sheet = await read();
+    const formats: Record<string, typeof GREY> = {};
+    profiles.forEach((p, i) => {
+      expect(sheet.values[i + 1]).toEqual([p.url, p.email, p.phone]);
+      if (!p.email) formats[`${i + 2},2`] = GREY;
+      if (!p.phone) formats[`${i + 2},3`] = GREY;
+    });
+    expect(sheet.formats).toEqual(formats);
   });
 });
