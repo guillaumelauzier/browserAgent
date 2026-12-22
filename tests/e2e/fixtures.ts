@@ -18,6 +18,8 @@ const EXT = resolve(import.meta.dirname, '../../dist-e2e');
 interface Fixtures {
   /** Unpacked extension to load (default: the e2e build). */
   extPath: string;
+  /** `--host-resolver-rules` entries for this test browser only (e.g. `MAP localhost:11434 127.0.0.1:5000`). */
+  hostRules: string[];
   context: BrowserContext;
   extensionId: string;
   /** Extension page (the side panel UI opened in a tab) used to talk to the background. */
@@ -46,11 +48,15 @@ export function allSitesBuild(): string {
 
 export const test = base.extend<Fixtures>({
   extPath: [EXT, { option: true }],
-  context: async ({ extPath }, use) => {
+  hostRules: async ({}, use) => use([]),
+  context: async ({ extPath, hostRules }, use) => {
+    // Chromium reads the flag once, so every rule goes into the same one.
+    const rules = [...(process.env.VITE_BIA_E2E_FIXTURE_PORT ? ['MAP bia-ungranted.test 127.0.0.1'] : []), ...hostRules];
     const ctx = await chromium.launchPersistentContext(mkdtempSync(join(tmpdir(), 'bia-e2e-')), {
       channel: 'chromium',
       args: [`--disable-extensions-except=${extPath}`, `--load-extension=${extPath}`,
-        ...(process.env.VITE_BIA_E2E_FIXTURE_PORT ? ['--host-resolver-rules=MAP bia-ungranted.test 127.0.0.1', '--no-proxy-server'] : [])],
+        ...(rules.length ? [`--host-resolver-rules=${rules.join(', ')}`] : []),
+        ...(process.env.VITE_BIA_E2E_FIXTURE_PORT ? ['--no-proxy-server'] : [])],
     });
     await use(ctx);
     await ctx.close();

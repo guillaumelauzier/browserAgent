@@ -131,8 +131,9 @@ Example prompts after connection:
 
 Results are shared across the local QA process and are lost when it restarts.
 Download the sanitized report before restarting if you need to keep it.
-The suite intentionally skips mock Ollama tests when port 11434 is occupied,
-mock page-read tests when port 4191 is occupied, and the optional tab benchmark
+The mock Ollama tests run even while a real Ollama uses port 11434: the mock
+listens on a free port that only the test browser is sent to. The suite
+intentionally skips mock page-read tests when port 4191 is occupied, and the optional tab benchmark
 unless `BENCH_E2E=1` is enabled. The fixed QA environment does not enable the
 benchmark. These are recognized reasons, not assumptions about a particular
 run; the reporter must record an actual matching skip annotation. The QA
