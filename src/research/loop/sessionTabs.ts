@@ -113,7 +113,7 @@ export interface SessionTabServiceDeps {
    * typing into it (#66, see ResearchLoopEngine.sessionNeedsAttention). Never
    * called for tabs that were already in that state.
    */
-  onAttention?(projectId: string, sessionId: string, attention: SessionTabAttention): void;
+  onAttention?(projectId: string, sessionId: string, attention: SessionTabAttention, observed?: { tabId: number; url: string }): void;
 }
 
 export interface SessionTabStatus {
@@ -694,7 +694,7 @@ export class SessionTabService {
         return;
       }
       const projects = await this.d.listProjects();
-      const noticed: [string, string, SessionTabAttention][] = [];
+      const noticed: Parameters<NonNullable<SessionTabServiceDeps['onAttention']>>[] = [];
       for (const [key, a] of hits) {
         const configured = projects.find((p) => p.id === a.projectId)?.sessions.find((x) => x.sessionId === a.sessionId)?.url;
         if (configured && sameConversation(url, configured)) {
@@ -710,13 +710,13 @@ export class SessionTabService {
         const became = a.state !== 'needs_attention' || a.attention !== attention;
         s.associations[key] = { ...a, state: 'needs_attention', attention, updatedAt: this.now() };
         changed = true;
-        if (became) noticed.push([a.projectId, a.sessionId, attention]);
+        if (became) noticed.push([a.projectId, a.sessionId, attention, configured && a.ref === conversationRef(configured) ? { tabId, url } : undefined]);
       }
       if (changed) await this.write(s);
       // After the state is stored: a running loop pauses before it types into this session (#66).
-      for (const [projectId, sessionId, attention] of noticed) {
+      for (const notice of noticed) {
         try {
-          this.d.onAttention?.(projectId, sessionId, attention);
+          this.d.onAttention?.(...notice);
         } catch {
           /* the loop re-checks the page before typing anyway */
         }

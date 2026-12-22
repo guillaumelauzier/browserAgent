@@ -10,7 +10,8 @@ import { redactUrl } from '../security/audit/AuditLog';
  * private conversation URLs included (#44), then reached the answer, and the read alone marked the objective met.
  *
  * Here the owner's words are parsed by fixed patterns into a filter: origin, hostname or port; a configured project
- * (#66 session tabs); the current window or a window ID. The filter is applied to the browser's records **before**
+ * (#66 session tabs); the current window or a window ID. The filter only narrows the tabs this task owns
+ * (`visibleTabs`, applied at dispatch); it never grants access to another tab. It is applied **before**
  * anything is formatted, stored on the task, or given to a model. A qualifier that cannot be read as one of these
  * filters is never ignored. The task lists nothing and reports the objective as not met, naming the words it could
  * not apply.
@@ -36,14 +37,13 @@ export interface TabFilter {
   project?: string;
   /** The window of the tab the task started on, or a Chrome window ID. */
   window?: 'current' | number;
-  /** What to show for each tab, beyond title and address. */
-  show: { tabIds: boolean; windowIds: boolean; groups: boolean };
+  /** Chrome tab IDs the owner named ("tabs 41 and 72"). */
+  tabIds?: number[];
+  /** Whether to show tab group membership. Tab and window IDs are always shown. */
+  show: { groups: boolean };
   /** Words that look like a constraint but match no supported filter. The task never ignores them. */
   unresolved?: string;
 }
-
-/** Whether a filter narrows the list (as opposed to only choosing what to show). */
-export const narrows = (f: TabFilter | undefined): boolean => !!f && (f.origins.length > 0 || f.project !== undefined || f.window !== undefined || f.unresolved !== undefined);
 
 /* ------------------------------------------------------------------ */
 /* Parsing                                                             */
@@ -65,9 +65,9 @@ const NOT_A_NAME = /^(?:the|this|that|my|our|a|an|current|same|each|every|any|re
 const WINDOW_CURRENT_RE = /\b(?:in|from|of|on)\s+(?:this|the\s+current|my\s+current|the\s+same|the\s+active|my|the)\s+(?:browser\s+|chrome\s+)?window\b/gi;
 const WINDOW_ID_RE = /\b(?:in|from|of|on)\s+(?:the\s+)?(?:browser\s+|chrome\s+)?window\s+(?:id\s+)?#?(\d{1,10})\b/gi;
 
-/** Field requests: "including their tab IDs, titles and URLs", "with window IDs and groups". */
-const SHOW_IDS = /\btab\s*ids?\b|(?<!\b(?:window|group)\s{0,3})\bids?\b|\bidentifiers?\b/i;
-const SHOW_WINDOWS = /\bwindow\s*(?:ids?|numbers?)\b|\b(?:their|its|which|the)\s+windows?\b|\bwindows?\s+(?:they|each)\b/i;
+/** "tabs 41, 72 and 103", "tab ID 41". */
+const TAB_IDS_RE = /\btabs?\s+(?:ids?\s+)?(#?\d+(?:(?:\s*,\s*(?:and\s+)?|\s+and\s+)#?\d+)*)\b/i;
+/** Field request: "with their groups". */
 const SHOW_GROUPS = /\b(?:tab\s+)?groups?\b|\bgroup\s+membership\b/i;
 
 /**
@@ -115,7 +115,7 @@ export const maskOrigins = (text: string): string => originsIn(text).rest;
  */
 export function parseTabFilter(instruction: string): TabFilter {
   let t = ` ${(instruction ?? '').replace(/\s+/g, ' ').trim()} `;
-  const show = { tabIds: SHOW_IDS.test(t), windowIds: SHOW_WINDOWS.test(t), groups: SHOW_GROUPS.test(t) };
+  const show = { groups: SHOW_GROUPS.test(t) };
 
   let project: string | undefined;
   for (const re of [PROJECT_AFTER_RE, PROJECT_BEFORE_RE]) {
@@ -149,8 +149,14 @@ export function parseTabFilter(instruction: string): TabFilter {
   t = found.rest;
   const origins = [...found.origins, ...ports.map((port) => ({ port }))];
 
+  let tabIds: number[] | undefined;
+  t = t.replace(TAB_IDS_RE, (_m, list: string) => {
+    tabIds = list.match(/\d+/g)!.map(Number);
+    return ' tabs ';
+  });
+
   const unresolved = leftoverConstraint(t);
-  return { origins, ...(project !== undefined && { project }), ...(window !== undefined && { window }), show, ...(unresolved && { unresolved }) };
+  return { origins, ...(project !== undefined && { project }), ...(window !== undefined && { window }), ...(tabIds && { tabIds }), show, ...(unresolved && { unresolved }) };
 }
 
 /** The words of a qualifier that no supported filter took, or undefined. */
@@ -216,6 +222,7 @@ export function describeFilter(f: TabFilter): string {
   if (f.project !== undefined) parts.push(`of the project "${f.project}"`);
   if (f.window === 'current') parts.push('in the current window');
   else if (f.window !== undefined) parts.push(`in window ${f.window}`);
+  if (f.tabIds) parts.push(`tab ID ${f.tabIds.join(' or ')}`);
   return parts.join(', ');
 }
 
@@ -227,7 +234,7 @@ export function applyTabFilter(tabs: readonly TabInfo[], f: TabFilter, ctx: TabF
   const description = describeFilter(f);
   const none = (reason: string): TabInventoryResult => ({ status: 'unresolved', tabs: [], excluded: tabs.length, reason, description });
   if (f.unresolved !== undefined) return none(`"${f.unresolved}" could not be applied as a tab filter (supported: an origin such as 127.0.0.1:4173 or example.test, a port, a configured project, this window or a window ID), so no tab is listed.`);
-  let pool = [...tabs];
+  let pool = f.tabIds ? tabs.filter((t) => f.tabIds!.includes(t.id)) : [...tabs];
   if (f.window !== undefined) {
     const id = f.window === 'current' ? ctx.currentWindowId : f.window;
     if (id === undefined) return none('The window of the tab this task started on is not known, so no tab is listed.');
@@ -252,24 +259,26 @@ export function applyTabFilter(tabs: readonly TabInfo[], f: TabFilter, ctx: TabF
 
 const clip = (t: string, n: number): string => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
 
-/** The answer, from templates. List positions are numbered; Chrome's tab and window IDs are labelled as IDs. */
+/** Said with every scoped list: an empty or short list must not read as a statement about all of the browser's tabs. */
+const OWNED_ONLY = 'Only tabs this task started on or opened can be listed; other open tabs were not considered.';
+
+/** The answer, from templates. Tab, window and group numbers are Chrome's IDs, labelled as such; there are no list positions. */
 export function formatTabInventory(r: TabInventoryResult, f: TabFilter, groupTitles: ReadonlyMap<number, string> = new Map()): string {
   if (r.status === 'unresolved') return `No tabs listed. ${r.reason ?? ''}`.trim();
-  const scope = r.description ? ` ${r.description}` : '';
-  const head = r.tabs.length
-    ? `Open tabs${scope} (${r.tabs.length}${r.excluded ? `; ${r.excluded} other open tab${r.excluded === 1 ? ' was' : 's were'} not listed` : ''}):`
-    : `No open tabs${scope}.${r.excluded ? ` ${r.excluded} other open tab${r.excluded === 1 ? ' was' : 's were'} not listed.` : ''}`;
-  const ids = f.show.tabIds || f.show.windowIds || f.show.groups;
-  const lines = r.tabs.map((t, i) => {
-    const facts = [
-      f.show.tabIds ? `tab ID ${t.id}` : '',
-      f.show.windowIds || f.show.tabIds ? `window ID ${t.windowId}` : '',
-      f.show.groups ? (t.groupId !== undefined ? `group ${groupTitles.get(t.groupId) ? `"${clip(groupTitles.get(t.groupId)!, 60)}" ` : ''}(group ID ${t.groupId})` : 'no group') : '',
-    ].filter(Boolean);
-    return `${i + 1}. ${facts.length ? `[${facts.join(', ')}] ` : ''}${clip(t.title || '(untitled)', 120)} — ${clip(redactUrl(t.url), 200)}${t.active ? ' (active)' : ''}`;
-  });
-  const note = ids && r.tabs.length ? ["The numbers 1, 2… are positions in this list; the tab and window IDs are Chrome's own and stay the same while the tab is open."] : [];
-  return [head, ...lines, ...note].join('\n');
+  const group = (t: TabInfo): string => {
+    if (!f.show.groups) return '';
+    if (t.groupId === undefined) return ', no group';
+    const title = groupTitles.get(t.groupId);
+    return `, group ${t.groupId}${title ? ` "${clip(title, 60)}"` : ''}`;
+  };
+  const lines = r.tabs.map((t) => `- Tab ${t.id} (window ${t.windowId}${group(t)}): ${clip(t.title || '(untitled)', 120)} — ${clip(redactUrl(t.url), 200)}${t.active ? ' (active in window)' : ''}`);
+  const left = r.excluded ? ` ${r.excluded} other tab${r.excluded === 1 ? '' : 's'} of this task did not match.` : '';
+  return [
+    r.tabs.length ? `Open tabs (${r.tabs.length}):` : 'No matching tabs are available to this task.',
+    ...lines,
+    `${r.description ? `Filter: ${r.description}.${left} ` : ''}${OWNED_ONLY}`,
+    ...(r.tabs.length ? ["Tab, window and group numbers are Chrome's own IDs, not positions in this list."] : []),
+  ].join('\n');
 }
 
 /* ------------------------------------------------------------------ */

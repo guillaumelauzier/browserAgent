@@ -91,6 +91,12 @@ const normHeader = (s: string) =>
 
 const key = (s: string) => s.trim().toLowerCase();
 
+function staleTimestamp(row: RegisterRow, receipt: DeliveryReceipt): boolean {
+  const updated = Date.parse(row.updatedAt);
+  const delivered = Date.parse(receipt.revision.modifiedTime);
+  return !Number.isFinite(updated) || (Number.isFinite(delivered) && updated < delivered - RECEIPT_LIMITS.clockSkewMs);
+}
+
 /**
  * Parses the register: the first non-empty row is the header. Blank rows are
  * skipped. A data row without a valid evidence ID is a row error (it closes
@@ -237,7 +243,7 @@ export function evaluateRegisterGate(input: RegisterGateInput): GateResult {
         const row = own[0]!;
         if (key(row.waveId) !== key(r.waveId)) close({ kind: 'stale', message: `Register row ${row.row} records assignment ${r.assignmentId} for wave ${row.waveId || '(none)'}, not ${r.waveId}.`, assignmentId: r.assignmentId, fileId: r.fileId, row: row.row });
         else if (!integrated.has(key(row.status))) close({ kind: 'stale', message: `Register row ${row.row} has status "${row.status || '(empty)'}", not integrated.`, assignmentId: r.assignmentId, fileId: r.fileId, row: row.row });
-        else if (!Number.isFinite(Date.parse(row.updatedAt))) close({ kind: 'stale', message: `Register row ${row.row} has no valid updated_at.`, assignmentId: r.assignmentId, fileId: r.fileId, row: row.row });
+        else if (staleTimestamp(row, r)) close({ kind: 'stale', message: `Register row ${row.row} was last updated before the verified delivery (or has no valid updated_at).`, assignmentId: r.assignmentId, fileId: r.fileId, row: row.row });
       }
     }
     for (const id of ids) {
@@ -262,9 +268,7 @@ export function evaluateRegisterGate(input: RegisterGateInput): GateResult {
         close({ kind: 'stale', message: `Register row ${row.row} has status "${row.status || '(empty)'}", not integrated.`, ...where, row: row.row });
         continue;
       }
-      const updated = Date.parse(row.updatedAt);
-      const delivered = Date.parse(r.revision.modifiedTime);
-      if (!Number.isFinite(updated) || (Number.isFinite(delivered) && updated < delivered - RECEIPT_LIMITS.clockSkewMs)) {
+      if (staleTimestamp(row, r)) {
         close({ kind: 'stale', message: `Register row ${row.row} was last updated before the verified delivery of ${id} (or has no valid updated_at).`, ...where, row: row.row });
       }
     }

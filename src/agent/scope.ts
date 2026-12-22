@@ -99,7 +99,7 @@ export function namedParts(instruction: string): PagePart[] {
 
 /** The open tabs as a list ("list my open tabs", "which tabs are open?"), read from the browser's tab records. */
 const TABS =
-  /\b(?:all|my|open|the|which|what|other|browser|chrome|current|these)\s+(?:open\s+)?tabs\b|\b(?:every|each)\s+(?:open\s+|browser\s+)?tab\b|\btabs\s+(?:are\s+)?(?:open|listed)\b|\b(?:list|show|enumerate|count)\s+(?:me\s+)?(?:the\s+|all\s+|of\s+)?tabs\b|\b(?:list|number)\s+of\s+(?:open\s+)?tabs\b|\btab\s+list\b|\bhow\s+many\s+tabs\b/i;
+  /\b(?:all|my|open|the|which|what|other|browser|chrome|current|these)\s+(?:open\s+)?tabs\b|\b(?:every|each)\s+(?:open\s+|browser\s+)?tab\b|\btabs\s+(?:are\s+)?(?:open|listed)\b|\b(?:list|show|enumerate|count)\s+(?:me\s+)?(?:only\s+)?(?:the\s+|all\s+|of\s+)?tabs\b|\b(?:list|show)\s+(?:only\s+)?tab\s+(?:id\s+)?#?\d+\b|\b(?:list|number)\s+of\s+(?:open\s+)?tabs\b|\btab\s+list\b|\bhow\s+many\s+tabs\b/i;
 
 /** The current page named on its own ("this page", "the current tab"), as opposed to every tab. */
 const THIS_PAGE_ONLY = /\b(?:this|current|active)\s+(?:web\s*)?(?:page|tab|site|webpage)\b/i;
@@ -150,7 +150,7 @@ export function decideScope(input: ScopeInput): TaskScope {
   // The constraints on the tab list ("belonging to 127.0.0.1:4173", "of the Alpha project", "in this window") and what
   // to show for each tab. A qualifier no filter can apply is kept as unresolved: the list is then never read whole.
   const filter = parts.includes('tabs') ? parseTabFilter(words) : undefined;
-  const tabFilter = filter && (narrowsList(filter, answer) || filter.show.tabIds || filter.show.windowIds || filter.show.groups) ? (answer === 'model' ? withoutUnresolved(filter) : filter) : undefined;
+  const tabFilter = filter && (narrowsList(filter, answer) || filter.show.groups) ? (answer === 'model' ? withoutUnresolved(filter) : filter) : undefined;
   return {
     mode: 'page_read',
     reason: tabsList ? 'Read-only list of the open tabs, from the browser’s tab records (no page access, nothing switched, moved or closed).' : 'Read-only request about the current page.',
@@ -164,7 +164,7 @@ export function decideScope(input: ScopeInput): TaskScope {
 /** A question about the tabs ("which tabs are about cooking?") is answered by the model: its topic is not a filter. */
 const withoutUnresolved = ({ unresolved: _u, ...f }: NonNullable<TaskScope['tabFilter']>): NonNullable<TaskScope['tabFilter']> => f;
 const narrowsList = (f: NonNullable<TaskScope['tabFilter']>, answer: TaskScope['answer']): boolean =>
-  f.origins.length > 0 || f.project !== undefined || f.window !== undefined || (answer === 'format' && f.unresolved !== undefined);
+  f.origins.length > 0 || f.project !== undefined || f.window !== undefined || f.tabIds !== undefined || (answer === 'format' && f.unresolved !== undefined);
 
 /** Whether a scope forbids any change to pages. */
 export const isReadScope = (scope: TaskScope | undefined): boolean => scope?.mode === 'page_read' || scope?.mode === 'read';

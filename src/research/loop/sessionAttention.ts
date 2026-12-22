@@ -21,7 +21,7 @@
 import type { ChatInspection } from '../../shared/types/messages';
 import { checkGeminiAccount } from '../orchestration/adapters/gemini';
 import { decideConfirmation, reviewMessage, type ConfirmationInput, type ConfirmationReview } from './confirmationPolicy';
-import { sameConversation } from './identity';
+import { conversationIdentity, sameConversation } from './identity';
 import type { SessionTabAttention } from './SessionTabPlan';
 import { blockerFromUrl } from './sessionTabs';
 import type { ChatTurn, LoopSessionKey } from './types';
@@ -42,6 +42,29 @@ export interface SessionAttention {
   message: string;
   /** provider_confirmation (#33): the parsed operation and its checks against the approved assignment. */
   review?: ConfirmationReview;
+}
+
+/** A browser-observed tab and address, held only until its focus is attempted. */
+export interface AttentionTab {
+  tabId: number;
+  url: string;
+}
+
+/** Recognize attention on the bound conversation or a trusted verification redirect. */
+export function canFocusHumanAttention(expectedUrl: string, observedUrl: string, kind: AttentionKind): boolean {
+  if (kind !== 'captcha' && kind !== 'signed_out') return false;
+  const binding = conversationIdentity(expectedUrl);
+  if (!binding) return false;
+  if (sameConversation(expectedUrl, observedUrl)) return true;
+  if (blockerFromUrl(observedUrl) !== (kind === 'signed_out' ? 'login' : 'captcha')) return false;
+  try {
+    const observed = new URL(observedUrl);
+    if (observed.username || observed.password) return false;
+    return observed.origin === new URL(expectedUrl).origin
+      || (kind === 'signed_out' && binding.platform === 'gemini' && observed.origin === 'https://accounts.google.com');
+  } catch {
+    return false;
+  }
 }
 
 /** A session the loop holds for (stored on the project until the owner resumes and the check passes). */
@@ -90,7 +113,7 @@ export function tabAttentionKind(a: SessionTabAttention): AttentionKind | undefi
 
 export const ATTENTION_TEXT: Record<AttentionKind, string> = {
   signed_out: 'is signed out',
-  captcha: 'shows a CAPTCHA',
+  captcha: 'needs human verification (CAPTCHA)',
   wrong_account: 'is on another account',
   wrong_conversation: 'shows another page or conversation',
   provider_confirmation: 'asks for confirmation',

@@ -37,6 +37,8 @@ export type TaskClass =
   | 'model_answer'
   /** One imperative on one named control or URL: no conditions, loops or sequences. */
   | 'simple_interaction'
+  /** Routine interactions whose every step compiled into deterministic primitives (Milestone 02): no model planning. */
+  | 'deterministic_interaction'
   /** Several actions, a condition, a loop, a goal that needs several steps, or reading another page. */
   | 'multi_step'
   /** Comparing, looking up or researching across pages or sites. */
@@ -231,6 +233,7 @@ const RATIONALE = {
   readCoordinator: 'Read-only, run by a model-driven coordinator or helper.',
   findText: 'Search for a quoted text on the current page: one read, matched in code, no model call (spec §4, PERF-13).',
   domQuery: 'Query or assertion about elements or text of the current page: one read, evaluated in code, no model call (#238).',
+  compiled: 'Routine interaction: every step compiled into deterministic primitives, planned and verified in code without the model (Milestone 02).',
   simpleRoute: 'A single imperative on one named control or URL, with no condition, loop or sequence: one step, native route available (spec §4).',
   simple: 'A single imperative on one named control, with no condition, loop or sequence: one step.',
   severalActions: 'Several actions are asked for: a multi-step workflow.',
@@ -292,6 +295,11 @@ export function classifyByRules(scope: TaskScope, instruction: string): Complexi
   if ((plain.match(ACTION_VERB) ?? []).length > 1) return complex('multi_step', RATIONALE.severalActions, readOnly);
   // 4. Ambiguous → the classifier model if enabled (classifyComplexity), else complex.
   return complex('unclear', RATIONALE.ambiguous, readOnly);
+}
+
+/** The decision of an instruction the primitive compiler took whole: deterministic, no model planning. */
+export function compiledDecision(): ComplexityDecision {
+  return { complexity: 'deterministic', taskClass: 'deterministic_interaction', rationale: RATIONALE.compiled, source: 'rules', readOnly: false };
 }
 
 /** Whether the rules decided the class (everything but `unclear`). */

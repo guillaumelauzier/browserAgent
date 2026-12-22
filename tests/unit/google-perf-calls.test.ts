@@ -209,19 +209,23 @@ describe('GoogleAuth grant memo and single-flight renewal (#174 Google perf PR-1
     expect(await auth.getToken([SCOPES.driveFile])).toBe('SyntheticToken0002');
   });
 
-  it('disconnect clears the memo; an acquisition in flight during disconnect is not kept', async () => {
+  it('disconnect clears the memo; nothing signs in again until Connect (owner decision 2026-12-20); an acquisition in flight during disconnect is not kept', async () => {
     const { auth, strategy, session } = newAuth();
     await auth.getToken([SCOPES.sheets]);
     expect(await auth.disconnect()).toBe('revoked');
     expect((await auth.status()).connected).toBe(false);
     expect(session.data).toEqual({});
-    // Signing in again after a disconnect is a new acquisition, never the old token.
-    expect(await auth.getToken([SCOPES.sheets])).toBe('SyntheticToken0002');
+    // Owner decision 2026-12-20: after Disconnect a background request does not sign in again
+    // (it used to, silently); it fails fast without calling the strategy.
+    await expect(auth.getToken([SCOPES.sheets])).rejects.toMatchObject({ code: 'AUTH_REQUIRED', details: { kind: 'disconnected' } });
+    expect(strategy.calls).toHaveLength(1);
+    // Connect signs in again: a new acquisition, never the old token.
+    expect(await auth.connect([SCOPES.sheets])).toBe('SyntheticToken0002');
 
     const release = deferred<void>();
     strategy.gate = release.promise;
     await auth.disconnect();
-    const pending = auth.getToken([SCOPES.sheets]);
+    const pending = auth.connect([SCOPES.sheets]);
     await new Promise((r) => setTimeout(r, 0));
     await auth.disconnect();
     release.resolve();

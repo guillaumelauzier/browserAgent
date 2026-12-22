@@ -38,7 +38,7 @@ export const ACTION_TOOLS: ToolDefinition[] = [
   tool('open_tab', 'Open a URL in a new tab, which becomes the working tab. Never a LinkedIn (manual-only) address: give the user that link instead.', { url: str('Absolute http(s) URL or domain.'), reason: REASON }, ['url']),
   tool('switch_tab', 'Make another tab the working tab.', { tab_id: { type: 'integer' }, reason: REASON }, ['tab_id']),
   tool('close_tab', 'Close a tab this task opened (default: the working tab). Asks the user for approval.', { tab_id: { type: 'integer' }, reason: REASON }),
-  tool('list_tabs', 'List the tabs this task may use (id, url, title).', { reason: REASON }),
+  tool('list_tabs', 'List the tabs this task may use (Chrome tab and window IDs, address, title). Pass tab_id to list only that tab.', { tab_id: { type: 'integer' }, reason: REASON }),
   tool(
     'inspect_page',
     'Read the current page without changing it: address, title, metadata (description, canonical, Open Graph), headings, link labels with their destinations, and optionally the visible text. One call answers most questions about the page.',
@@ -317,8 +317,10 @@ export function parseDecision(call: ToolCall, allowed: readonly ToolDefinition[]
       const id = optInt(a, 'tab_id', 0, Number.MAX_SAFE_INTEGER);
       return act(id === undefined ? { type: 'closeTab' } : { type: 'closeTab', tabId: id });
     }
-    case 'list_tabs':
-      return act({ type: 'listTabs' });
+    case 'list_tabs': {
+      const tabId = optInt(a, 'tab_id', 0, Number.MAX_SAFE_INTEGER);
+      return act({ type: 'listTabs', ...(tabId !== undefined && { tabId }) });
+    }
     case 'extract_text': {
       const target = ref(a, false);
       const maxLength = optInt(a, 'max_length', 100, 20_000);

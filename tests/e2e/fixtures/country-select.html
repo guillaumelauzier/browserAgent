@@ -1,0 +1,38 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Fixture: Country dropdown</title></head>
+<body>
+  <h3>Shipping address (synthetic)</h3>
+  <label for="country">Country</label>
+  <select id="country" name="country">
+    <option value="" disabled>Choose…</option>
+    <optgroup label="Americas">
+      <option value="ca">Canada</option>
+      <option value="us">United States</option>
+    </optgroup>
+    <optgroup label="Europe">
+      <option value="fr" selected>France</option>
+      <option value="es">Spain</option>
+      <option value="xx" disabled>Closed region</option>
+    </optgroup>
+  </select>
+  <p id="changes" data-count="0">Changes: 0</p>
+  <p>Shipping ready</p>
+  <p hidden>Shipping delayed</p>
+  <button type="button" role="combobox" aria-label="Delivery" aria-expanded="true" aria-controls="delivery">Standard</button>
+  <div id="delivery" role="listbox" aria-label="Delivery choices">
+    <div role="option" aria-selected="true">Standard</div>
+    <div role="option" aria-disabled="true">Express</div>
+    <div role="option" hidden>Hidden choice</div>
+  </div>
+  <script>
+    // Every input or change event on the dropdown is counted, so a test can prove nothing selected another option.
+    const out = document.getElementById('changes');
+    for (const type of ['input', 'change']) {
+      document.getElementById('country').addEventListener(type, () => {
+        const n = Number(out.dataset.count) + 1;
+        out.dataset.count = String(n);
+        out.textContent = `Changes: ${n}`;
+      });
+    }
+  </script>
+</body></html>

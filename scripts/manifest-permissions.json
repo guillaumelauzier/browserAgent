@@ -3,62 +3,127 @@
   "permissions": {
     "sidePanel": {
       "feature": "The whole UI lives in the side panel; clicking the toolbar action opens it.",
-      "evidence": [{ "file": "extension/background/index.ts", "pattern": "chrome.sidePanel.setPanelBehavior" }]
+      "evidence": [
+        {
+          "file": "extension/background/index.ts",
+          "pattern": "chrome.sidePanel.setPanelBehavior"
+        }
+      ]
     },
     "storage": {
       "feature": "Local-only settings, provider configuration, research/loop configuration and Google token bookkeeping (chrome.storage.local); agent tab ownership and access tokens held in memory (chrome.storage.session). No storage.sync.",
       "evidence": [
-        { "file": "src/storage/settings/SettingsStore.ts", "pattern": "chrome.storage.local" },
-        { "file": "extension/background/index.ts", "pattern": "chrome.storage.session" },
-        { "file": "src/integrations/google-sheets/GoogleAuth.ts", "pattern": "chrome.storage.session" }
+        {
+          "file": "src/storage/settings/SettingsStore.ts",
+          "pattern": "chrome.storage.local"
+        },
+        {
+          "file": "extension/background/index.ts",
+          "pattern": "chrome.storage.session"
+        },
+        {
+          "file": "src/integrations/google-sheets/GoogleAuth.ts",
+          "pattern": "chrome.storage.session"
+        }
       ]
     },
     "scripting": {
       "feature": "Injects the content script that reads and operates the page the user asked the agent to work on, only on hosts the user granted.",
       "evidence": [
-        { "file": "src/browser/content-bridge/ContentBridge.ts", "pattern": "chrome.scripting.executeScript" },
-        { "file": "src/browser/navigation/NavigationController.ts", "pattern": "chrome.scripting.executeScript" }
+        {
+          "file": "src/browser/content-bridge/ContentBridge.ts",
+          "pattern": "chrome.scripting.executeScript"
+        },
+        {
+          "file": "src/browser/navigation/NavigationController.ts",
+          "pattern": "chrome.scripting.executeScript"
+        }
       ]
     },
     "activeTab": {
       "feature": "Temporary access to the current tab when the user clicks the toolbar action (which opens the side panel), before any host permission is granted. No API names it directly; review whether it is still needed before submission.",
-      "evidence": [{ "file": "extension/background/index.ts", "pattern": "openPanelOnActionClick: true" }]
+      "evidence": [
+        {
+          "file": "extension/background/index.ts",
+          "pattern": "openPanelOnActionClick: true"
+        }
+      ]
     },
     "tabs": {
       "feature": "Shows the current tab's URL/title, tracks agent-owned tabs, opens research tabs and captures the visible tab for screenshots the user approved.",
       "evidence": [
-        { "file": "src/browser/tabs/TabManager.ts", "pattern": "chrome.tabs" },
-        { "file": "src/ui/hooks/useActiveTab.ts", "pattern": "chrome.tabs.onActivated" },
-        { "file": "src/browser/screenshots/ScreenshotController.ts", "pattern": "captureVisibleTab" }
+        {
+          "file": "src/browser/tabs/TabManager.ts",
+          "pattern": "chrome.tabs"
+        },
+        {
+          "file": "src/ui/hooks/useActiveTab.ts",
+          "pattern": "chrome.tabs.onActivated"
+        },
+        {
+          "file": "src/browser/screenshots/ScreenshotController.ts",
+          "pattern": "captureVisibleTab"
+        }
       ]
     },
     "alarms": {
       "feature": "Wakes the service worker once a minute to advance a running research loop the user started, and at a research project's round deadline the user set.",
       "evidence": [
-        { "file": "extension/background/index.ts", "pattern": "chrome.alarms?.create('bia-research-loop'" },
-        { "file": "src/research/deadlineAlarms.ts", "pattern": "d.alarms!.create(name" }
+        {
+          "file": "extension/background/index.ts",
+          "pattern": "chrome.alarms?.create('bia-research-loop'"
+        },
+        {
+          "file": "src/research/deadlineAlarms.ts",
+          "pattern": "d.alarms!.create(name"
+        }
       ]
     },
     "offscreen": {
       "feature": "Hosts the bundled local OCR engine (Tesseract.js worker and WebAssembly, which a service worker cannot run) in an offscreen document, created only when the user turned on local OCR and the agent asks to find text on screen; closed when idle. Screenshots read there never leave the device.",
       "evidence": [
-        { "file": "src/vision/OffscreenOcrEngine.ts", "pattern": "chrome.offscreen.createDocument" },
-        { "file": "src/vision/OffscreenOcrEngine.ts", "pattern": "chrome.offscreen.Reason.WORKERS" },
-        { "file": "extension/offscreen/ocr.ts", "pattern": "createTesseractRunner" }
+        {
+          "file": "src/vision/OffscreenOcrEngine.ts",
+          "pattern": "chrome.offscreen.createDocument"
+        },
+        {
+          "file": "src/vision/OffscreenOcrEngine.ts",
+          "pattern": "chrome.offscreen.Reason.WORKERS"
+        },
+        {
+          "file": "extension/offscreen/ocr.ts",
+          "pattern": "createTesseractRunner"
+        }
       ]
     },
     "tabGroups": {
       "feature": "Names the tab group of a research project's session tabs with the project's display name (sanitized and cut to 40 characters; never a URL or private ID), when the user turned on grouping by project. Grouping itself uses chrome.tabs.group. Reads and changes only groups the extension created; no browsing data.",
       "evidence": [
-        { "file": "extension/background/index.ts", "pattern": "tabGroupsApi.update(groupId, { title: sessionGroupTitle(title) })" },
-        { "file": "src/research/loop/SessionTabPlan.ts", "pattern": "export function sessionGroupTitle" }
+        {
+          "file": "extension/background/index.ts",
+          "pattern": "tabGroupsApi.update(groupId, { title: sessionGroupTitle(title) })"
+        },
+        {
+          "file": "src/research/loop/SessionTabPlan.ts",
+          "pattern": "export function sessionGroupTitle"
+        }
       ]
     },
     "notifications": {
-      "feature": "Owner alerts for research loops (item 72, owner decision 2026-12-19): a desktop notification when a loop needs the owner, an approval waits, a coordinator rollover needs approval, research is complete or an emergency stop is done. Generic text only: no URLs, IDs or prompt text; a project's local name only when the owner opted in for that project. At most one alert per loop and kind every five minutes; a click opens the side panel.",
+      "feature": "Owner alerts for research loops (item 72, owner decision 2026-12-19): a desktop notification when a loop needs the owner, an approval waits, a coordinator rollover needs approval, research is complete or an emergency stop is done. Generic text only: no URLs, IDs or prompt text; a project's local name only when the owner opted in for that project. At most one alert per loop and kind every five minutes; a click opens the side panel. Also the 'Human verification required' notification (#157): the site's host only, no page content; off unless the owner turns it on in Settings.",
       "evidence": [
-        { "file": "extension/background/index.ts", "pattern": "notificationsApi.create(id" },
-        { "file": "src/research/loop/ownerAlerts.ts", "pattern": "export const ALERT_TEXT" }
+        {
+          "file": "extension/background/index.ts",
+          "pattern": "notificationsApi.create(id"
+        },
+        {
+          "file": "src/research/loop/ownerAlerts.ts",
+          "pattern": "export const ALERT_TEXT"
+        },
+        {
+          "file": "src/background/verification.ts",
+          "pattern": "title: 'Human verification required'"
+        }
       ]
     }
   },
@@ -66,8 +131,14 @@
     "identity": {
       "feature": "Google sign-in for the Sheets/Drive integration, requested at runtime only when the user connects Google.",
       "evidence": [
-        { "file": "src/integrations/google-sheets/GoogleAuth.ts", "pattern": "chrome.identity.launchWebAuthFlow" },
-        { "file": "src/ui/api/googlePermissions.ts", "pattern": "permissions: ['identity']" }
+        {
+          "file": "src/integrations/google-sheets/GoogleAuth.ts",
+          "pattern": "chrome.identity.launchWebAuthFlow"
+        },
+        {
+          "file": "src/ui/api/googlePermissions.ts",
+          "pattern": "permissions: ['identity']"
+        }
       ]
     }
   },
@@ -76,11 +147,26 @@
     "<all_urls>": {
       "feature": "Per-site (or, if the user chooses, all-site) access requested at runtime from the side panel so the agent can read and operate pages; Google API origins when connecting Google; provider API origins the user configures. <all_urls> is also what captureVisibleTab requires.",
       "evidence": [
-        { "file": "src/ui/hooks/useActiveTab.ts", "pattern": "hostPermissions().request(url)" },
-        { "file": "src/security/permissions/HostPermissionManager.ts", "pattern": "this.api.request({ origins: [pattern] })" },
-        { "file": "src/security/permissions/HostPermissionManager.ts", "pattern": "'<all_urls>'" },
-        { "file": "src/ui/api/googlePermissions.ts", "pattern": "GOOGLE_API_ORIGINS" },
-        { "file": "src/ui/components/ProviderSettings.tsx", "pattern": "chrome.permissions.request({ origins: [pattern] })" }
+        {
+          "file": "src/ui/hooks/useActiveTab.ts",
+          "pattern": "hostPermissions().request(url)"
+        },
+        {
+          "file": "src/security/permissions/HostPermissionManager.ts",
+          "pattern": "this.api.request({ origins: [pattern] })"
+        },
+        {
+          "file": "src/security/permissions/HostPermissionManager.ts",
+          "pattern": "'<all_urls>'"
+        },
+        {
+          "file": "src/ui/api/googlePermissions.ts",
+          "pattern": "GOOGLE_API_ORIGINS"
+        },
+        {
+          "file": "src/ui/components/ProviderSettings.tsx",
+          "pattern": "chrome.permissions.request({ origins: [pattern] })"
+        }
       ]
     }
   },

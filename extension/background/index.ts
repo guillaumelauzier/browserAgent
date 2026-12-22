@@ -41,7 +41,7 @@ import { ResearchOrchestrator } from '../../src/research/ResearchOrchestrator';
 import { deadlineAlarmProject, deadlineScheduler } from '../../src/research/deadlineAlarms';
 import { createSettleWake } from '../../src/research/loop/settleWake';
 import { EVENT_PORT_NAME, type UiRequest } from '../../src/shared/types/messages';
-import { GoogleAuth, revokeToken, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
+import { accountBoundTokens, GoogleAuth, revokeToken, type IdentityApi, type TokenStrategy } from '../../src/integrations/google-sheets/GoogleAuth';
 import { lookupGoogleAccount } from '../../src/integrations/google-sheets/googleAccount';
 import { TOKENINFO_ENDPOINT } from '../../src/integrations/google-sheets/googleVerify';
 import { DRIVE_ENDPOINTS, DriveClient } from '../../src/integrations/google-drive/DriveClient';
@@ -53,6 +53,7 @@ import { LookStore } from '../../src/vision/LookStore';
 import { ReportPublisher } from '../../src/research/ReportPublisher';
 import { IndexedDbLoopRepository } from '../../src/research/loop/LoopRepository';
 import { createBackgroundVerificationHub, createLoopReadPorts, loopVerificationHook } from '../../src/background/verificationComposition';
+import { ChangeTokenStore } from '../../src/research/verification/changeHints';
 import { FileIndexStore, VerificationProfileStore } from '../../src/research/verification/profileStore';
 import { redactPrivate } from '../../src/shared/privacy/redaction';
 import { IndexedDbRegistryStore } from '../../src/research/orchestration/RegistryStore';
@@ -63,6 +64,7 @@ import { LoopRollover } from '../../src/research/loop/coordinatorRollover';
 import { IndexedDbSchedulerStateStore, type SchedulerConfig } from '../../src/research/orchestration/scheduler';
 import { SchedulerSettingsStore } from '../../src/research/orchestration/schedulerSettings';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
+import { openTabsAfterPoolSave } from '../../src/research/loop/poolSaveTabs';
 import { OwnerAlertPrefsStore, OwnerAlerts, isOwnerAlertId } from '../../src/research/loop/ownerAlerts';
 import type { LoopProject } from '../../src/research/loop/types';
 import { BrowserChatDriver } from '../../src/research/loop/ChatDriver';
@@ -76,7 +78,8 @@ import { projectTabsFrom } from '../../src/agent/tabScope';
 import { isTabGroupColor, type LiveTabGroup } from '../../src/research/loop/projectTabGroups';
 import { sessionGroupTitle } from '../../src/research/loop/SessionTabPlan';
 import { sessionTabProjectsFor } from '../../src/research/loop/sessionTabPool';
-import { checkDomain } from '../../src/security/policy/SecurityPolicy';
+import { checkDomain, framePolicy } from '../../src/security/policy/SecurityPolicy';
+import { VERIFICATION_ALARM, VerificationService } from '../../src/background/verification';
 import { DrivePublicationVerifier } from '../../src/research/loop/DriveVerifier';
 import { startKeepAlive } from '../../src/agent/orchestrator/keepAlive';
 import { SCOPES } from '../../src/integrations/google-sheets/GoogleAuth';
@@ -198,8 +201,18 @@ const ocrLocator = new OcrLocator({
   redactor: new OffscreenRedactor(),
   domainPolicy: async () => (await settings.get()).domainPolicy,
 });
+// Human verification (#157): alerts and read-only checks; created below, once the orchestrator exists.
+let humanVerification: VerificationService | undefined;
 const orchestrator = new ExecutionOrchestrator({
   repo: new IndexedDbTaskRepository(getDb),
+  // Read-only challenge check; never on blocked, manual-only or browser pages (nothing is injected there).
+  checkChallenge: async (tabId) => {
+    if (tabId === undefined) return null;
+    const tab = await tabs.get(tabId);
+    if (!framePolicy((await settings.get()).domainPolicy)(tab.url).allowed) return null;
+    return content.request(tabId, { type: 'challengeCheck' }, 5_000);
+  },
+  onVerification: (task, event) => void humanVerification?.onVerification(task, event),
   executeAction: (action, opts) => controller.executeAction(action, { initiator: 'agent', ...opts }),
   // PERF-02/16/25 (#174): a local Ollama gets its native transport, with the profile's num_ctx and keep_alive per request.
   // PERF-04 (#174): model routing by role, off unless the profile turns it on and a live qualification is imported.
@@ -275,9 +288,32 @@ const workflowRunner = new WorkflowRunner({
 
 // Tasks that were running when the worker was last terminated become paused (never auto-restarted);
 // then workflow runs are reconciled: an interrupted step is repeated only if idempotent, otherwise a person decides.
+humanVerification = new VerificationService({
+  tabs: chrome.tabs as never,
+  windows: chrome.windows as never,
+  notifications: async () => (chrome.notifications ? (chrome.notifications as never) : undefined),
+  ...(chrome.alarms && { alarms: chrome.alarms as never }),
+  iconUrl: chrome.runtime.getURL('icons/icon-128.png'),
+  getSettings: () => settings.get(),
+  orchestrator,
+  refreshBadge: () => void updateLoopBadge(),
+});
+chrome.alarms?.onAlarm.addListener((a) => {
+  if (a.name === VERIFICATION_ALARM) void humanVerification?.checkAll();
+});
+// A waiting task's tab finished loading (the owner may have completed the check): look again at once.
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.status === 'complete' && humanVerification?.pendingCount()) void humanVerification.checkAll(tabId);
+});
+chrome.notifications?.onClicked.addListener((id) => {
+  const taskId = VerificationService.taskIdOfNotification(id);
+  if (taskId) void humanVerification?.focusTask(taskId).catch(() => undefined);
+});
 void orchestrator
   .recover()
   .catch((e: unknown) => log.error('task recovery failed', { error: String(e) }))
+  // Tasks waiting for verification keep waiting across restarts; their checks start again.
+  .then(() => humanVerification?.checkAll())
   .then(() => workflowRunner.recover())
   .catch((e: unknown) => log.error('workflow recovery failed', { error: String(e) }));
 
@@ -315,9 +351,11 @@ const sheets = new SheetsClient(google, undefined, E2E ? { sheets: 'http://127.0
 // bounded number of times; writes never are, so an uncertain write is reconciled by
 // reading back instead of being resent (#76).
 const crmEndpoints = E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS;
+const crmStore = new CrmStore(chromeLocalArea());
+// Account isolation (#5 item 9): once the CRM is bound, every CRM request (retries included) is sent only with a token of the bound account.
 // CRM work yields to verification in the shared Google request scheduler (#174 Google perf PR-2).
-const crmSheets = new SheetsClient(google, undefined, crmEndpoints, { retries: 2, writeRetries: 0, lane: 'crm' });
-const crm = new CrmService({ store: new CrmStore(chromeLocalArea()), transport: (ref) => sheetsClientTransport(crmSheets, ref), workbook: (id) => sheetsClientWorkbook(crmSheets, id), newId: () => newId('crm-'), audit: (e) => audit.append(e), sheetsEndpoint: crmEndpoints.sheets, ...(E2E && { extraApiHosts: ['127.0.0.1'] }), account: async (signIn) => (signIn ? google.currentAccountId() : (await google.account())?.accountId) });
+const crmSheets = new SheetsClient(accountBoundTokens(google, async () => (await crmStore.load()).config.accountId), undefined, crmEndpoints, { retries: 2, writeRetries: 0, lane: 'crm' });
+const crm = new CrmService({ store: crmStore, transport: (ref) => sheetsClientTransport(crmSheets, ref), workbook: (id) => sheetsClientWorkbook(crmSheets, id), newId: () => newId('crm-'), audit: (e) => audit.append(e), sheetsEndpoint: crmEndpoints.sheets, ...(E2E && { extraApiHosts: ['127.0.0.1'] }), account: async (signIn) => (signIn ? google.currentAccountId() : (await google.account())?.accountId) });
 
 // Research reports to Google Drive (6.8): drive.file scope, confirmed and audited.
 const reportPublisher = new ReportPublisher({
@@ -341,14 +379,28 @@ const registryStore = new IndexedDbRegistryStore(getDb);
  * Production read ports (#199) for linked pools' delivery and register gates: Drive with drive.readonly only,
  * Sheets reads only. Nothing here writes to Drive or Sheets, and no new scope or permission is requested.
  */
-const loopReadPorts = createLoopReadPorts(new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] }), sheets);
+const loopDriveSource = new DriveClient(google, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] });
+const loopReadPorts = createLoopReadPorts(loopDriveSource, sheets);
+/**
+ * A project bound to a Google account (verification profile `accountId`, #253) is read only with tokens of that account,
+ * the changes feed included (`accountBoundTokens`: never interactive; another connected account gets no token).
+ */
+const loopSourcesFor = (accountId: string) => {
+  const tokens = accountBoundTokens(google, () => accountId);
+  return {
+    drive: new DriveClient(tokens, undefined, driveEndpoints, { scopes: [SCOPES.driveReadonly] }),
+    sheets: new SheetsClient(tokens, undefined, E2E ? { sheets: 'http://127.0.0.1:4173/mock-google/sheets/v4', drive: 'http://127.0.0.1:4173/mock-google/drive/v3' } : GOOGLE_ENDPOINTS),
+  };
+};
 /**
  * Project-scoped verification (#201): one hub over the registry and the local verification profiles,
  * on the same read-only ports, its ledger seeded from the receipts the loop stored. The file index is a hint only.
+ * Each delivery check or register gate is one pass with its own folder memo (#174, `sources`); the Drive changes
+ * feed (#244, `changeTokens`, per project in chrome.storage.local) only chooses which assignments to check now.
  */
 const verification = createBackgroundVerificationHub(
   // currentAccountId: the account the read ports act as (silent sign-in only, never a window); a project bound to another account reads nothing.
-  { registry: registryStore, profiles: new VerificationProfileStore(chromeLocalArea()), ports: loopReadPorts, loops: loopRepo, fileIndex: new FileIndexStore(chromeLocalArea()), currentAccountId: () => google.currentAccountId([SCOPES.driveReadonly]) },
+  { registry: registryStore, profiles: new VerificationProfileStore(chromeLocalArea()), ports: loopReadPorts, sources: { drive: loopDriveSource, sheets }, sourcesFor: loopSourcesFor, changeTokens: new ChangeTokenStore(chromeLocalArea()), loops: loopRepo, fileIndex: new FileIndexStore(chromeLocalArea()), currentAccountId: () => google.currentAccountId([SCOPES.driveReadonly]) },
   (e) => log.warn('verification receipts not loaded', { error: String(e) }),
 );
 // Start-up configuration check only (counts, never project or folder IDs). Consumers take the hub from `verification.hub` after `ready`.
@@ -448,7 +500,7 @@ const sessionTabs = new SessionTabService({
   // Linked loops read their researcher pool (active coordinator generation, every researcher) from the registry on every plan.
   listProjects: async () => sessionTabProjectsFor(await loopRepo.listProjects(), { registry: registryStore, rollover: rolloverManager }),
   // A session tab that leaves its conversation or shows a sign-in/CAPTCHA holds a running loop before it types into it (#66).
-  onAttention: (projectId, sessionId, attention) => void loopEngine.sessionNeedsAttention(projectId, sessionId, attention).catch((e: unknown) => log.warn('session attention not applied', { error: String(e) })),
+  onAttention: (projectId, sessionId, attention, observed) => void loopEngine.sessionNeedsAttention(projectId, sessionId, attention, observed).catch((e: unknown) => log.warn('session attention not applied', { error: String(e) })),
 });
 /** Shared with the control centre's read-only overview (live leases and cooldowns). */
 const loopSchedulerStore = schedulerDeps.store;
@@ -487,6 +539,7 @@ const loopEngine: ResearchLoopEngine = new ResearchLoopEngine({
   // E2E builds poll the local mock chat pages faster; production keeps the defaults.
   ...(E2E && { timing: { replyQuietMs: 1_000, pollIntervalMs: 500, verifyIntervalMs: 1_000, verifyMaxIntervalMs: 3_000 } }),
   chat: loopChat,
+  focusAttention: async ({ tabId, url }) => { await humanVerification?.focusResearchTab(tabId, url); },
   admission: loopAdmission,
   sessionTabs: { afterSave: (id, choice) => sessionTabs.afterSave(id, choice), reconcile: () => sessionTabs.reconcile() },
   // Read-only Drive access: metadata to find and check documents, text only if content checks are on.
@@ -565,7 +618,7 @@ async function updateLoopBadge(): Promise<void> {
     stopKeepAlive();
     stopKeepAlive = undefined;
   }
-  const attention = loops.some((p) => p.status === 'awaiting_user' || (p.status === 'paused' && !!p.blockedReason));
+  const attention = loops.some((p) => p.status === 'awaiting_user' || (p.status === 'paused' && !!p.blockedReason)) || !!humanVerification?.pendingCount();
   await chrome.action.setBadgeText({ text: attention ? '!' : '' }).catch(() => undefined);
 }
 /** Settle notifications from research chat pages (#174): step the loop now, at most once a second. */
@@ -702,11 +755,13 @@ void restoreSessionTabsOnce().catch(() => undefined);
 void sessionTabs.reconcile().catch(() => undefined);
 
 /** A saved researcher pool (#66): the loops linked to it open their session tabs when the owner chose so. */
-async function sessionTabsAfterPoolSave(registryProjectId: string): Promise<void> {
-  for (const lp of await loopRepo.listProjects()) {
-    if (lp.orchestration?.registryProjectId !== registryProjectId) continue;
-    await sessionTabs.afterSave(lp.id, lp.autoOpenOnSave, { recordNotice: true });
-  }
+function sessionTabsAfterPoolSave(registryProjectId: string): Promise<void> {
+  return openTabsAfterPoolSave(registryProjectId, {
+    listProjects: () => loopRepo.listProjects(),
+    getProject: (id) => loopRepo.getProject(id),
+    afterSave: (id, choice) => sessionTabs.afterSave(id, choice, { recordNotice: true }),
+    emit: (project) => hub.emit({ type: 'loop', project }),
+  });
 }
 
 chrome.runtime.onConnect.addListener((port) => {
@@ -732,7 +787,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (!isExtensionPageSender(sender, chrome.runtime.id, chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: 'http://127.0.0.1:4173/mock-google/oauth2/tokeninfo' }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets: crmSheets }, memory: { store: memoryStore }, diagnostics, build: BUILD_INFO }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: 'http://127.0.0.1:4173/mock-google/oauth2/tokeninfo' }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, sheets: crmSheets }, memory: { store: memoryStore }, diagnostics, verification: humanVerification, build: BUILD_INFO }).then(sendResponse);
   return true;
 });
 

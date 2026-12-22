@@ -1,10 +1,10 @@
 /**
  * Scoped tab inventory, through the real orchestrator: "List all open browser tabs belonging to 127.0.0.1:4173,
- * including their tab IDs, titles and URLs. Do not switch, close or navigate any tabs." (owner live regression: every
- * tab was listed, private conversation URLs included, tab IDs were missing, and the objective was marked met).
+ * including their tab IDs, titles and URLs. Do not switch, close or navigate any tabs." (owner live regression: the
+ * origin was ignored, private conversation URLs were listed, and the objective was marked met).
  *
- * Nine synthetic tabs in two windows: three on the local app (two ports), two of project Alpha and two of project
- * Beta (#66 associations), and two private-conversation-style tabs. A model that fails the test when called.
+ * Nine synthetic tabs in two windows. Two boundaries apply, in this order: the tabs the task owns (`visibleTabs`,
+ * #285), then the owner's filter. `owned` gives a task more tabs than the one it started on, as if it had opened them.
  * Synthetic URLs only (example.test, 127.0.0.1); not a live certification.
  */
 import { describe, expect, it } from 'vitest';
@@ -45,10 +45,11 @@ const ASSOCIATIONS = [
 
 const LIVE = 'List all open browser tabs belonging to 127.0.0.1:4173, including their tab IDs, titles and URLs. Do not switch, close or navigate any tabs.';
 
-function setup(o: { mode?: ExecutionMode; startTab?: number; projects?: boolean; model?: (body: string) => void; agentTabs?: number[] } = {}) {
+function setup(o: { mode?: ExecutionMode; startTab?: number; projects?: boolean; model?: (body: string) => void; owned?: number[] } = {}) {
   const actions: BrowserAction[] = [];
   let modelCalls = 0;
   const start = TABS.find((t) => t.id === (o.startTab ?? 101))!;
+  const repo = new MemoryTaskRepository();
   const executeAction = async (a: BrowserAction): Promise<ActionResult> => {
     actions.push(a);
     if (a.type === 'inspectPage') {
@@ -57,11 +58,12 @@ function setup(o: { mode?: ExecutionMode; startTab?: number; projects?: boolean;
       return { success: true, action: a, verification: { status: 'not_applicable', evidence: [] }, durationMs: 1, result: page } as unknown as ActionResult;
     }
     if (a.type !== 'listTabs') throw new AgentError('INVALID_ACTION', `unexpected ${a.type}`);
-    const result = TABS.map((t) => ({ ...t, agentControlled: !!o.agentTabs?.includes(t.id) }));
+    // Controlled by some task of the agent: that alone never makes a tab listable.
+    const result = TABS.map((t) => ({ ...t, agentControlled: true }));
     return { success: true, action: a, verification: { status: 'not_applicable', evidence: [] }, durationMs: 1, result } as unknown as ActionResult;
   };
   const orch = new ExecutionOrchestrator({
-    repo: new MemoryTaskRepository(),
+    repo,
     executeAction,
     getProvider: async () => {
       if (!o.model) throw new Error('the model must not be called');
@@ -73,7 +75,7 @@ function setup(o: { mode?: ExecutionMode; startTab?: number; projects?: boolean;
       };
       return new OpenAICompatibleProvider({ baseUrl: 'http://localhost:11434/v1', model: 'synthetic', supportsVision: false, timeoutMs: 5_000 }, undefined, fetchFn, 0, false);
     },
-    getSettings: async () => mergeSettings(DEFAULT_SETTINGS, { executionMode: o.mode ?? 'autonomous', privacy: { allowExternalModelText: true } }),
+    getSettings: async () => mergeSettings(DEFAULT_SETTINGS, { executionMode: o.mode ?? (o.owned ? 'supervised' : 'autonomous'), privacy: { allowExternalModelText: true } }),
     getTab: async (id) => TABS.find((t) => t.id === id),
     cancelApprovals: () => undefined,
     emit: () => undefined,
@@ -88,6 +90,7 @@ function setup(o: { mode?: ExecutionMode; startTab?: number; projects?: boolean;
     await orch.idle(t0.id);
     let t = await orch.get(t0.id);
     if (t.status === 'awaiting_plan_approval') {
+      if (o.owned) await repo.put({ ...t, ownedTabs: o.owned });
       await orch.approvePlan(t.id, true);
       await orch.idle(t.id);
       t = await orch.get(t.id);
@@ -113,168 +116,120 @@ function expectOnly(t: TaskRecord, keep: number[]) {
   if (!PRIVATE.some((u) => kept.includes(u))) expect(json).not.toContain('canary-private');
 }
 
+const ALL = TABS.map((t) => t.id);
+const NOTE = ['Only tabs this task started on or opened can be listed; other open tabs were not considered.', "Tab, window and group numbers are Chrome's own IDs, not positions in this list."];
+
 describe('scoped tab inventory: the owner live regression', () => {
   for (const mode of ['autonomous', 'supervised'] as const) {
-    it(`${mode}: lists only the 127.0.0.1:4173 tabs, with Chrome tab and window IDs, and nothing else`, async () => {
+    it(`${mode}: lists the owned 127.0.0.1:4173 tab with its Chrome IDs; an unowned tab on the same origin is not listed`, async () => {
       const s = setup({ mode });
       const t = await s.run(LIVE);
       expect(t.status).toBe('completed');
-      expect(t.scope).toMatchObject({ mode: 'page_read', parts: ['tabs'], answer: 'format', tabFilter: { origins: [{ host: '127.0.0.1', port: '4173' }], show: { tabIds: true } } });
+      expect(t.scope).toMatchObject({ mode: 'page_read', parts: ['tabs'], answer: 'format', tabFilter: { origins: [{ host: '127.0.0.1', port: '4173' }] } });
       expect(t.spec?.readOnly).toBe(true);
       expect(s.model()).toBe(0);
       expect(t.stats.modelCalls).toBe(0);
       expect(s.actions.map((a) => a.type)).toEqual(['listTabs']);
-      expect(t.summary).toBe(
-        [
-          'Open tabs on 127.0.0.1:4173 (2; 7 other open tabs were not listed):',
-          '1. [tab ID 101, window ID 1] Local app — home — http://127.0.0.1:4173/ (active)',
-          '2. [tab ID 102, window ID 1] Local app — settings — http://127.0.0.1:4173/settings?tab=general',
-          "The numbers 1, 2… are positions in this list; the tab and window IDs are Chrome's own and stay the same while the tab is open.",
-        ].join('\n'),
-      );
-      expect(t.tabInventory).toEqual({ status: 'listed', listed: 2, excluded: 7, description: 'on 127.0.0.1:4173' });
-      expect(t.report?.objective).toMatchObject({ status: 'met' });
-      expect(t.report?.objective.detail).toBe("Filtered in code from the browser's tab records: 2 tab(s) listed, 7 left out (not shown).");
-      // Port 5173 on the same host, other hosts and the private conversations never reach the task's results.
-      expectOnly(t, [101, 102]);
+      expect(t.summary).toBe(['Open tabs (1):', '- Tab 101 (window 1): Local app — home — http://127.0.0.1:4173/ (active in window)', `Filter: on 127.0.0.1:4173. ${NOTE[0]}`, NOTE[1]].join('\n'));
+      expect(t.tabInventory).toEqual({ status: 'listed', listed: 1, excluded: 0, description: 'on 127.0.0.1:4173' });
+      expect(t.report?.objective.status).toBe('met');
+      expectOnly(t, [101]);
     });
   }
 
-  it('the same instruction from a tab in another window still finds the tabs by origin (window is not a filter here)', async () => {
+  it('from a tab on another origin: that tab does not match, so nothing is listed, and the answer says why', async () => {
     const t = await setup({ startTab: 209 }).run(LIVE);
     expect(t.status).toBe('completed');
+    expect(t.summary).toBe(`No matching tabs are available to this task.\nFilter: on 127.0.0.1:4173. 1 other tab of this task did not match. ${NOTE[0]}`);
+    expectOnly(t, []);
+  });
+
+  it('a task that owns every tab still lists only the ones on the origin', async () => {
+    const t = await setup({ owned: ALL }).run(LIVE);
     expect(t.tabInventory).toMatchObject({ listed: 2, excluded: 7 });
+    expect(t.summary).toContain('- Tab 102 (window 1): Local app — settings');
     expectOnly(t, [101, 102]);
   });
 });
 
-describe('scoped tab inventory: origin, port, window and groups', () => {
-  it('hostname without a port matches every port of that host only', async () => {
-    const t = await setup().run('List the open tabs on 127.0.0.1 with their tab IDs');
-    expect(t.tabInventory).toMatchObject({ status: 'listed', listed: 3 });
-    expect(t.summary).toMatch(/tab ID 104/);
-    expectOnly(t, [101, 102, 104]);
-  });
+describe('scoped tab inventory: filters narrow the owned tabs', () => {
+  const cases: [string, number[], number?][] = [
+    ['List the open tabs on 127.0.0.1 with their tab IDs', [101, 102, 104]],
+    ['List all tabs on research-a.example.test', [205, 207]],
+    ['List the tabs on port 5173', [104]],
+    ['List the tabs in window 1 with their tab IDs', [101, 102, 103, 104]],
+    ['List the open tabs in this window', [205, 206, 207, 208, 209], 205],
+    ['List only tabs 101 and 205', [101, 205]],
+    ['List all tabs belonging to 127.0.0.1:9999', []],
+    ['List the open tabs of the Alpha project', [205, 206]],
+    ['List tabs for project Beta', [207, 208]],
+    ['List the tabs of the Alpha project on research-b.example.test', [206]],
+  ];
+  for (const [instruction, ids, startTab] of cases) {
+    it(`${instruction} → ${ids.join(', ') || 'none'}`, async () => {
+      const t = await setup({ owned: ALL, ...(startTab && { startTab }) }).run(instruction);
+      expect(t.status).toBe('completed');
+      // No `excluded` check: tabs outside a named window or ID list are already dropped by visibleTabs (#285).
+      expect(t.tabInventory).toMatchObject({ status: 'listed', listed: ids.length });
+      expect([...(t.summary ?? '').matchAll(/^- Tab (\d+) /gm)].map((m) => Number(m[1]))).toEqual(ids);
+      expect(t.report?.objective.status).toBe('met');
+      expectOnly(t, ids);
+    });
+  }
 
-  it('an exact hostname never matches another host of the same domain', async () => {
-    const t = await setup().run('List all tabs on research-a.example.test');
-    expect(t.tabInventory).toMatchObject({ status: 'listed', listed: 2 });
-    expectOnly(t, [205, 207]);
-  });
-
-  it('a port alone', async () => {
-    const t = await setup().run('List the tabs on port 5173');
-    expect(t.tabInventory).toMatchObject({ status: 'listed', listed: 1 });
-    expectOnly(t, [104]);
-  });
-
-  it('"in this window" is the window of the tab the task started on', async () => {
-    const t = await setup({ startTab: 205 }).run('List the open tabs in this window with their tab IDs and groups');
-    expect(t.tabInventory).toMatchObject({ status: 'listed', listed: 5, excluded: 4 });
-    expect(t.summary).toContain('1. [tab ID 205, window ID 2, group "Alpha" (group ID 7)] Alpha research 1');
-    expect(t.summary).toContain('5. [tab ID 209, window ID 2, no group] Private session canary');
-    expectOnly(t, [205, 206, 207, 208, 209]);
-  });
-
-  it('a window ID', async () => {
-    const t = await setup().run('List the tabs in window 1 with their tab IDs');
-    expect(t.tabInventory).toMatchObject({ listed: 4 });
-    expectOnly(t, [101, 102, 103, 104]);
-  });
-
-  it('an origin with no open tab: an empty list is a correct answer, not every tab', async () => {
-    const t = await setup().run('List all tabs belonging to 127.0.0.1:9999');
-    expect(t.status).toBe('completed');
-    expect(t.summary).toBe('No open tabs on 127.0.0.1:9999. 9 other open tabs were not listed.');
-    expect(t.report?.objective.status).toBe('met');
-    expectOnly(t, []);
+  it('group membership on request', async () => {
+    const t = await setup({ owned: ALL }).run('List the open tabs with their groups');
+    expect(t.summary).toContain('- Tab 205 (window 2, group 7 "Alpha"): Alpha research 1');
+    expect(t.summary).toContain('- Tab 101 (window 1, no group): Local app — home');
   });
 });
 
-describe('scoped tab inventory: multi-project isolation (#66)', () => {
-  it('the Alpha project lists only its own associated tabs, never Beta’s or unassociated tabs on the same hosts', async () => {
-    const t = await setup().run('List the open tabs of the Alpha project with their tab IDs and groups');
-    expect(t.status).toBe('completed');
-    expect(t.tabInventory).toMatchObject({ status: 'listed', listed: 2, excluded: 7 });
-    expect(t.summary).toContain('[tab ID 205, window ID 2, group "Alpha" (group ID 7)]');
-    expect(t.summary).toContain('[tab ID 206, window ID 2, group "Alpha" (group ID 7)]');
-    expectOnly(t, [205, 206]);
-    expect(t.report?.objective.status).toBe('met');
-  });
-
-  it('Beta lists its tabs, including one that needs attention, and nothing of Alpha', async () => {
-    const t = await setup().run('List tabs for project Beta');
-    expect(t.tabInventory).toMatchObject({ listed: 2 });
-    expectOnly(t, [207, 208]);
-  });
-
-  it('a project filter combined with an origin narrows to both', async () => {
-    const t = await setup().run('List the tabs of the Alpha project on research-b.example.test');
-    expect(t.tabInventory).toMatchObject({ listed: 1 });
-    expectOnly(t, [206]);
-  });
-
-  it('an unknown project lists nothing and is not met', async () => {
-    const t = await setup().run('List the tabs of the Gamma project');
-    expect(t.tabInventory).toMatchObject({ status: 'unresolved', listed: 0, excluded: 9 });
-    expect(t.summary).toBe('No tabs listed. No configured project is named "Gamma", so no tab is listed.');
-    expect(t.report?.objective.status).toBe('not_met');
-    expect(t.report?.objective.detail).not.toContain('Gamma');
+describe('scoped tab inventory: isolation and constraints that cannot be applied', () => {
+  it('naming a project gives no access to its tabs: a task that owns none of them lists none', async () => {
+    const t = await setup().run('List the open tabs of the Alpha project');
+    expect(t.tabInventory).toMatchObject({ status: 'listed', listed: 0 });
     expectOnly(t, []);
   });
 
-  it('without the project-tab service, a project filter lists nothing (never every tab)', async () => {
-    const t = await setup({ projects: false }).run('List the tabs of the Alpha project');
-    expect(t.tabInventory?.status).toBe('unresolved');
-    expect(t.report?.objective.status).toBe('not_met');
-    expectOnly(t, []);
-  });
-});
-
-describe('scoped tab inventory: constraints are never ignored', () => {
-  for (const instruction of ['List all open tabs belonging to the staging server', 'List all tabs from my bank, with their URLs']) {
-    it(`${JSON.stringify(instruction)}: an unsupported qualifier lists nothing and is not met`, async () => {
-      const s = setup();
+  for (const [instruction, projects] of [
+    ['List the tabs of the Gamma project', true],
+    ['List the tabs of the Alpha project', false],
+    ['List all open tabs belonging to the staging server', true],
+    ['List all tabs from my bank, with their URLs', true],
+  ] as const) {
+    it(`${instruction} (project tabs ${projects ? 'available' : 'unavailable'}): nothing listed, not met`, async () => {
+      const s = setup({ owned: ALL, projects });
       const t = await s.run(instruction);
       expect(s.model()).toBe(0);
-      expect(t.tabInventory).toMatchObject({ status: 'unresolved', listed: 0, excluded: 9 });
-      expect(t.summary).toMatch(/^No tabs listed\. ".+" could not be applied as a tab filter/);
+      expect(t.tabInventory).toMatchObject({ status: 'unresolved', listed: 0 });
+      expect(t.summary).toMatch(/^No tabs listed\. /);
       expect(t.report?.objective.status).toBe('not_met');
+      expect(t.report?.objective.detail).not.toMatch(/Gamma|Alpha|staging|bank/);
       expectOnly(t, []);
     });
   }
 
-  it('an unscoped request still lists every tab, as the owner asked (unchanged), with no tab filter', async () => {
-    const t = await setup().run('List all currently open browser tabs with their titles and URLs. Do not switch, navigate or close any tabs.');
-    expect(t.status).toBe('completed');
+  it('a plain list has no filter: the owned tabs, as before', async () => {
+    const t = await setup().run('List my open tabs.');
     expect(t.scope?.tabFilter).toBeUndefined();
     expect(t.tabInventory).toBeUndefined();
-    expect(t.summary).toContain('Open tabs (9):');
-    expect(t.report?.objective.status).toBe('met');
-  });
-
-  it('IDs on request without a filter: every tab, with positions and IDs kept apart', async () => {
-    const t = await setup().run('List my open tabs with their tab IDs');
-    expect(t.tabInventory).toMatchObject({ status: 'listed', listed: 9, excluded: 0 });
-    expect(t.summary).toMatch(/^Open tabs \(9\):\n1\. \[tab ID 101, window ID 1\]/);
-    expect(t.summary).toMatch(/9\. \[tab ID 209, window ID 2\]/);
+    expect(t.summary).toContain('Open tabs (1):');
+    expectOnly(t, [101]);
   });
 });
 
 describe('scoped tab inventory: filters apply before a model sees anything', () => {
-  it('a question about the 127.0.0.1:4173 tabs gives the model only those tabs (and only tabs this task may use)', async () => {
+  it('a question about the 127.0.0.1:4173 tabs gives the model only those, though the task owns every tab', async () => {
     const bodies: string[] = [];
-    // The model only ever sees tabs this task owns (the starting tab, 101); the filter applies on top of that.
-    const s = setup({ model: (b) => bodies.push(b), agentTabs: TABS.map((t) => t.id) });
-    const t = await s.run('Which tabs on 127.0.0.1:4173 are about settings?');
-    expect(t.scope).toMatchObject({ mode: 'page_read', answer: 'model', tabFilter: { origins: [{ host: '127.0.0.1', port: '4173' }] } });
-    // The topic is the model's question, not an unapplied filter.
+    const t = await setup({ model: (b) => bodies.push(b), owned: ALL }).run('Which tabs on 127.0.0.1:4173 are about settings?');
+    expect(t.scope).toMatchObject({ mode: 'page_read', answer: 'model' });
     expect(t.scope?.tabFilter?.unresolved).toBeUndefined();
-    expect(t.tabInventory).toMatchObject({ status: 'listed', listed: 1 });
+    expect(t.tabInventory).toMatchObject({ status: 'listed', listed: 2, excluded: 7 });
     expect(bodies).toHaveLength(1);
-    const prompt = bodies.join('\n');
-    expect(prompt).toContain('Local app — home');
-    for (const tab of TABS.filter((x) => x.id !== 101)) expect(prompt, `tab ${tab.id} sent to the model`).not.toContain(tab.title);
-    for (const url of PRIVATE) expect(prompt).not.toContain(url);
+    expect(bodies[0]).toContain('Local app — settings');
+    for (const tab of TABS.filter((x) => x.id !== 101 && x.id !== 102)) {
+      expect(bodies[0], `tab ${tab.id} sent to the model`).not.toContain(tab.title);
+      expect(bodies[0], `tab ${tab.id} sent to the model`).not.toContain(tab.url);
+    }
   });
 });

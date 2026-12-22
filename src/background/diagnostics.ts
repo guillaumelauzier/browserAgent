@@ -339,7 +339,7 @@ function taskView(t: TaskRecord, now: number) {
   if (t.tabInventory) out.tabInventory = { status: t.tabInventory.status, listed: t.tabInventory.listed, excluded: t.tabInventory.excluded };
   if (t.domQuery) {
     const q = t.domQuery;
-    out.domQuery = { kind: q.kind, outcome: q.outcome, total: q.total, hidden: q.hidden, matches: q.matches.length, ...(q.options && { options: q.options.length }), ...(q.optionsTruncated && { optionsTruncated: true }), complete: q.complete, readMs: q.readMs, evalMs: q.evalMs, modelCalls: q.modelCalls };
+    out.domQuery = { kind: q.kind, outcome: q.outcome, total: q.total, hidden: q.hidden, matches: q.matches.length, ...(q.options && { options: q.options.length }), ...(q.optionsTruncated && { optionsTruncated: true }), ...(q.selectionKept && { selectionKept: true }), complete: q.complete, readMs: q.readMs, evalMs: q.evalMs, modelCalls: q.modelCalls };
   }
   out.log = t.log.map((e) => ({
     at: e.at,

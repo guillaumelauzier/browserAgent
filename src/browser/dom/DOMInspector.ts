@@ -4,6 +4,7 @@ import { LIMITS } from '../../shared/constants';
 import { accessibleName, collapse, contentText, getRole, isContentEditable } from './accessibility';
 import { iconHint } from './iconHint';
 import { pageKey } from '../../shared/util/pageKey';
+import { detectChallenge } from './challenge';
 
 /**
  * What a ref named when it was handed out (#144): enough to recognise the
@@ -134,6 +135,38 @@ export function isVisible(el: Element): boolean {
   }
   const r = el.getBoundingClientRect();
   return r.width > 0 && r.height > 0;
+}
+
+/** Read the options a listbox currently renders in the top document. */
+function renderedAriaOptions(control: Element, role: string): Pick<ResolvedElement, 'options' | 'optionCount' | 'selectedText'> | undefined {
+  let list: Element | undefined;
+  if (role === 'listbox') list = control;
+  else if (role === 'combobox' && control.getAttribute('aria-expanded') === 'true') {
+    const ids = (control.getAttribute('aria-controls') ?? control.getAttribute('aria-owns') ?? '').trim().split(/\s+/);
+    const lists = ids.map((id) => control.ownerDocument.getElementById(id)).filter((el) => el?.getAttribute('role') === 'listbox');
+    if (lists.length === 1) list = lists[0]!;
+  }
+  if (!list || !isVisible(list)) return undefined;
+  const rendered = [...list.querySelectorAll('[role="option"]')]
+    .filter((option) => option.closest('[role="listbox"]') === list && isVisible(option));
+  const selected = rendered.filter((option) => option.getAttribute('aria-selected') === 'true');
+  const text = (option: Element) => accessibleName(option).slice(0, LIMITS.elementTextLength);
+  return {
+    optionCount: rendered.length,
+    options: rendered.slice(0, SELECT_OPTIONS_MAX).map((option) => {
+      const group = option.closest('[role="group"]');
+      const label = group && list.contains(group) ? accessibleName(group).slice(0, LIMITS.elementTextLength) : '';
+      const name = text(option);
+      return {
+        text: name,
+        value: name,
+        selected: option.getAttribute('aria-selected') === 'true',
+        disabled: !!option.closest('[aria-disabled="true"]'),
+        ...(label && { group: label }),
+      };
+    }),
+    ...(selected.length && { selectedText: selected.map(text).join(', ').slice(0, LIMITS.elementTextLength) }),
+  };
 }
 
 export function inViewport(box: BoundingBox, win: Window = window): boolean {
@@ -348,6 +381,9 @@ export class DOMInspector {
     } else if (isContentEditable(el)) {
       d.value = contentText(el, LIMITS.elementTextLength);
     }
+    if (details && visible && tag !== 'select' && !d.sensitiveField) {
+      Object.assign(d, renderedAriaOptions(el, role));
+    }
     if (tag === 'button') d.type = (el.getAttribute('type') ?? 'submit').toLowerCase();
     if (tag === 'a') {
       const href = (el as HTMLAnchorElement).href;
@@ -418,6 +454,8 @@ export class DOMInspector {
       if (inViewport(box, win)) sensitive.push({ kind, box });
     }
     const se = this.doc.scrollingElement ?? this.doc.documentElement;
+    // Human-verification challenge (#157): reported with every snapshot, so the agent sees it before any decision.
+    const challenge = detectChallenge(this.doc);
     return {
       url: this.doc.location?.href ?? '',
       title: this.doc.title,
@@ -436,6 +474,7 @@ export class DOMInspector {
       frames,
       headings,
       sensitive,
+      ...(challenge && { challenge }),
     };
   }
 }

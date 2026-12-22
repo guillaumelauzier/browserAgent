@@ -14,6 +14,7 @@ let audit: MemoryAuditLog;
 let timeline: TimelineEntry[];
 let settings: Settings;
 let controller: BrowserController;
+let now: number;
 
 beforeEach(() => {
   tabs = new FakeTabs();
@@ -26,6 +27,7 @@ beforeEach(() => {
   approvals = new ApprovalManager();
   audit = new MemoryAuditLog();
   timeline = [];
+  now = 1_000;
   settings = structuredClone(DEFAULT_SETTINGS);
   controller = new BrowserController({
     tabs,
@@ -36,13 +38,14 @@ beforeEach(() => {
     audit,
     getSettings: async () => settings,
     emit: (e) => timeline.push(e),
+    now: () => now,
   });
 });
 
 describe('BrowserController pipeline', () => {
   it('executes a routine click: resolve → perform pinned to ref → verified result', async () => {
     const r = await controller.executeAction({ type: 'click', target: { role: 'button', name: 'Next' } }, { initiator: 'agent' });
-    expect(r).toMatchObject({ success: true, verification: { status: 'verified' }, target: { ref: 'e1' } });
+    expect(r).toMatchObject({ success: true, approvalWaitMs: 0, verification: { status: 'verified' }, target: { ref: 'e1' } });
     expect(content.calls.map((c) => c.type)).toEqual(['resolve', 'perform']);
     expect((content.calls[1]!.body as { action: { target: unknown } }).action.target).toEqual({ ref: 'e1', noRebind: true });
     expect(timeline.map((t) => t.phase)).toEqual(['started', 'completed']);
@@ -63,10 +66,13 @@ describe('BrowserController pipeline', () => {
   it('rejected approval never performs the action', async () => {
     content.handlers.resolve = () => element({ name: 'Send message' });
     approvals.onChange((e) => {
-      if (e.type === 'requested') queueMicrotask(() => approvals.resolve(e.approval.id, false));
+      if (e.type === 'requested') queueMicrotask(() => {
+        now += 5_000;
+        approvals.resolve(e.approval.id, false);
+      });
     });
     const r = await controller.executeAction({ type: 'click', target: { name: 'Send message' } }, { initiator: 'user' });
-    expect(r).toMatchObject({ success: false, error: { code: 'APPROVAL_REJECTED' } });
+    expect(r).toMatchObject({ success: false, durationMs: 5_000, approvalWaitMs: 5_000, error: { code: 'APPROVAL_REJECTED' } });
     // The document id is read before asking (for revalidation); nothing is performed.
     expect(content.calls.map((c) => c.type)).toEqual(['resolve', 'pageInfo']);
     expect(audit.entries[0]!.outcome).toBe('rejected');
@@ -178,6 +184,16 @@ describe('BrowserController pipeline', () => {
     };
     const r = await controller.executeAction({ type: 'listTabs' }, { initiator: 'user' });
     expect(r.success).toBe(true);
+  });
+
+  it('keeps the unfiltered tab inventory out of activity events and audit entries', async () => {
+    const r = await controller.executeAction({ type: 'listTabs' }, { initiator: 'agent' });
+    expect(r.success).toBe(true);
+    expect(r.result).toMatchObject([{ id: 1 }]);
+    const completed = timeline.find((event) => event.phase === 'completed');
+    expect(completed?.result).toMatchObject({ success: true, action: { type: 'listTabs' } });
+    expect(completed?.result?.result).toBeUndefined();
+    expect(audit.entries).toMatchObject([{ actionType: 'listTabs', action: { type: 'listTabs' } }]);
   });
 
   it("keeps the agent's raw screenshots out of the timeline, but returns them to the caller", async () => {

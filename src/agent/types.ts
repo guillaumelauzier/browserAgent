@@ -140,7 +140,7 @@ export interface CompletionResponse {
    * estimate. Numbers only, never prompt or answer text.
    */
   serverMetrics?: ServerCallMetrics;
-  /** Client-side timing of the request (#174). */
+  /** Client-side timing through the answering stream, including earlier sends of the same request (#174). */
   timing?: { streamed: boolean; firstTokenMs?: number };
   /** Limits that fired and attempts resent inside the provider before this answer (#174). */
   attempts?: { timeouts: number; retries: number };
@@ -281,6 +281,8 @@ export type PlanStep =
       native?: import('./complexity').NativeRoute;
       /** A deterministic interaction primitive compiled from the owner's instruction (Milestone 02). */
       primitive?: import('./deterministic/primitives').Primitive;
+      /** Code-only control flow compiled from the owner's complete instruction. */
+      control?: import('./deterministic/controlFlow').ControlFlow;
     })
   | (StepBase & { kind: 'condition'; when: string; then: PlanStep[]; else?: PlanStep[] })
   | (StepBase & { kind: 'loop'; over: string; as: string; body: PlanStep[] })
@@ -320,7 +322,26 @@ export type PendingInput =
       uncertainSeq?: number;
     }
   /** The last action may or may not have run (worker restarted mid-action). */
-  | { kind: 'uncertain_resume'; description: string };
+  | { kind: 'uncertain_resume'; description: string }
+  /**
+   * A human-verification challenge (#157) is showing on the task's tab. Nothing
+   * is sent to that page until it is gone; the task then continues from its
+   * checkpoint (by itself, or when the owner presses Continue).
+   */
+  | {
+      kind: 'verification';
+      tabId?: number;
+      /** Origin of the page (scheme and host only). */
+      origin: string;
+      challenge: import('../shared/types/results').ChallengeKind;
+      detectedAt: number;
+      checks: number;
+      lastCheckedAt?: number;
+      /** The page asked again soon after an earlier verification: no automatic continue (#157 repeat prevention). */
+      repeated?: boolean;
+      /** Why the last check could not tell (tab closed, page not answering). */
+      note?: string;
+    };
 
 export type AgentLogKind = 'info' | 'plan' | 'thought' | 'action' | 'result' | 'user' | 'error' | 'summary';
 
@@ -400,6 +421,10 @@ export interface TaskStage {
 export interface TaskMetrics {
   model: { calls: number; retries: number; totalMs: number; maxMs: number; lastMs?: number; promptTokens: number; completionTokens: number; failures: number };
   tools: { count: number; totalMs: number; maxMs: number; failures: number };
+  /** Settled time waiting on action approval within the task's active runs. */
+  actionApprovalMs?: number;
+  /** Settled time between the task entering plan approval and the user's decision. */
+  planApprovalMs?: number;
   /** Decisions that led to no browser action, and the longest such streak. */
   idleDecisions: number;
   /** A prompt filled the server's runtime context window (it was probably cut). */
@@ -652,6 +677,12 @@ export interface TaskRecord {
   /** State of the deterministic interaction primitives (Milestone 02): the last field typed into, the last selection, count baselines. */
   interaction?: {
     lastField?: { ref: string; label: string; value: string };
+    /**
+     * The value each `edit` step (append, replace, clear) computed from the field before acting, recorded before the
+     * edit is dispatched: a retried or resumed step whose field already holds it is not edited again (an append is
+     * never applied twice).
+     */
+    edits?: Record<string, string>;
     lastSelect?: { ref: string; label: string; option: string; value: string; verified: boolean };
     /** Count of visible controls before the first page change, by "role:name". */
     baselines?: Record<string, number>;
@@ -663,7 +694,19 @@ export interface TaskRecord {
     handedOff?: Record<string, string>;
     /** Live Test 08: elements the owner said to leave unchanged, with their state before the task. */
     protected?: { ref: string; label: string; state: string; was: string }[];
+    /** #239: the step whose value the owner was asked to correct (the field cannot hold it), and the value asked about. */
+    askedValue?: { stepKey: string; from: string };
+    /** #239: values the owner gave in place of one a field could not hold, by step key; checks expect the corrected value. */
+    corrected?: Record<string, { from: string; to: string }>;
   };
+  /**
+   * #279: the document the task's tab shows after the last navigation an action started, once settled (tab, address,
+   * title), or `pending` while the navigation was not seen to finish: reads of "the resulting page" then wait for it
+   * again and never answer from the page the task left.
+   */
+  navigation?: { tabId: number; from?: string; url?: string; title?: string; at: number; state: 'settled' | 'pending' };
+  /** Human-verification challenges met by this task (#157), oldest first; origins only. */
+  verifications?: { origin: string; challenge: import('../shared/types/results').ChallengeKind; at: number; outcome?: 'passed' | 'stopped'; endedAt?: number }[];
   log: AgentLogEntry[];
   stats: TaskStats;
   createdAt: number;
@@ -755,9 +798,9 @@ export interface TaskScope {
   /** page_read: a deterministic query or assertion about elements or text of the page (#238, domQuery.ts), answered in code. */
   query?: 'dom';
   /**
-   * page_read with the tab list: the filter the owner's words put on it (origin, port, project, window) and what to show
-   * (tab, window and group IDs), parsed in code (tabScope.ts). Applied to the browser's records before anything is
-   * formatted, stored or sent to a model.
+   * page_read with the tab list: the filter the owner's words put on it (origin, port, project, window, tab IDs) and
+   * whether to show groups, parsed in code (tabScope.ts). It narrows the task's own tabs before anything is formatted,
+   * stored or sent to a model.
    */
   tabFilter?: import('./tabScope').TabFilter;
   /** The tab the task was started on, and the document it showed then. */

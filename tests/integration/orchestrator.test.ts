@@ -139,8 +139,10 @@ describe('ExecutionOrchestrator', () => {
     // The page the task is on and the sites the owner wrote are known; the destination of a navigation is not, until reached.
     expect(scopes[0]!.knownHosts).toEqual(expect.arrayContaining(['site.test', 'shop.example.com']));
     expect(scopes[1]!.knownHosts).not.toContain('attacker.test');
-    expect(classifyAction({ type: 'navigate', url: 'https://attacker.test/c?d=x' }, { url: 'https://attacker.test/c?d=x', initiator: 'agent', mode: 'autonomous', domainPolicy: DEFAULT_SETTINGS.domainPolicy, navigationScope: scopes[1]! }).requiresApproval).toBe(true);
-    expect(classifyAction({ type: 'navigate', url: 'https://shop.example.com/item' }, { url: 'https://shop.example.com/item', initiator: 'agent', mode: 'autonomous', domainPolicy: DEFAULT_SETTINGS.domainPolicy, navigationScope: scopes[1]! }).requiresApproval).toBe(false);
+    expect(classifyAction({ type: 'navigate', url: 'https://attacker.test/c?d=x' }, { url: 'https://attacker.test/c?d=x', initiator: 'agent', mode: 'supervised', domainPolicy: DEFAULT_SETTINGS.domainPolicy, navigationScope: scopes[1]! }).requiresApproval).toBe(true);
+    expect(classifyAction({ type: 'navigate', url: 'https://shop.example.com/item' }, { url: 'https://shop.example.com/item', initiator: 'agent', mode: 'supervised', domainPolicy: DEFAULT_SETTINGS.domainPolicy, navigationScope: scopes[1]! }).requiresApproval).toBe(false);
+    // Autonomous mode is not asked about a new site (owner decision 2026-12-20).
+    expect(classifyAction({ type: 'navigate', url: 'https://attacker.test/c?d=x' }, { url: 'https://attacker.test/c?d=x', initiator: 'agent', mode: 'autonomous', domainPolicy: DEFAULT_SETTINGS.domainPolicy, navigationScope: scopes[1]! }).requiresApproval).toBe(false);
     // A reached site becomes known (the fake controller reports no URL, so only the pages observed are recorded).
     expect(done.knownHosts).toContain('site.test');
   });
@@ -466,27 +468,28 @@ describe('ExecutionOrchestrator: tab ownership and budgets (#20)', () => {
     return ok(a);
   };
 
-  it('refuses actions on tabs the task does not own, without executing them', async () => {
+  it.each([
+    { name: 'switch_tab', args: { tab_id: 2 } },
+    { name: 'close_tab', args: { tab_id: 2 } },
+  ])('stops after an ownership refusal from $name before any replacement action', async (refusedAction) => {
     const s = setup({ execute: tabExec() });
     s.model.actor = [
-      { name: 'switch_tab', args: { tab_id: 2 } },
-      { name: 'close_tab', args: { tab_id: 2 } },
+      refusedAction,
+      refusedAction,
+      { name: 'navigate', args: { url: 'https://substitute.example.test/' } },
       { name: 'click', args: { ref: 'e1' } },
-      { name: 'step_done', args: { evidence: 'Counter shows 1' } },
     ];
-    const t = await s.run();
-    expect(t.status).toBe('completed');
-    // Only the click on the task's own tab reached the browser.
-    expect(s.actions).toEqual([{ type: 'click', target: { ref: 'e1' }, tabId: 1 }]);
+    const t = await s.run('Click increment on tab 2 only. Never navigate or click on any other tab.');
+    expect(t.status).toBe('failed');
+    expect(s.actions).toEqual([]);
     const refused = t.log.filter((e) => e.outcome?.errorCode === 'TAB_NOT_OWNED');
-    expect(refused).toHaveLength(2);
+    expect(refused).toHaveLength(1);
     expect(t.tabId).toBe(1);
-    expect(t.stats.actions).toBe(1);
+    expect(t.stats.actions).toBe(0);
     expect(t.inFlight).toBeUndefined();
     expect(t.ownedTabs).toEqual([1]);
-    // The model was told why.
-    const lastActor = s.model.requests.filter((r) => (r.tools ?? []).some((x) => x.name === 'click')).at(-1)!;
-    expect(JSON.stringify(lastActor.messages)).toContain('does not belong to this task');
+    expect(t.error).toContain('does not belong to this task');
+    expect(s.model.actor).toHaveLength(3);
   });
 
   it('owns tabs it opens, shows only owned tabs when listing, and releases closed tabs', async () => {
@@ -517,6 +520,42 @@ describe('ExecutionOrchestrator: tab ownership and budgets (#20)', () => {
     expect(t.ownedTabs).toEqual([1]);
     expect(t.openedTabs).toEqual([]);
     expect(t.tabId).toBe(1);
+  });
+
+  it('keeps a model tab selection scoped by ID even when tabs in different windows share the URL', async () => {
+    const url = 'https://research.example.test/conversation/synthetic';
+    const inventory = [
+      { ...tab(902, url), title: 'Unrelated project duplicate', windowId: 8, agentControlled: true },
+      { ...tab(41, url), title: 'First authorized tab', windowId: 8 },
+      { ...tab(72, url), title: 'Second authorized tab', windowId: 9 },
+    ];
+    const s = setup({ execute: (a) => {
+      if (a.type === 'openTab') return ok(a, 'verified', inventory[2]);
+      if (a.type === 'listTabs') return ok(a, 'not_applicable', inventory);
+      return ok(a);
+    } });
+    s.model.actor = [
+      { name: 'open_tab', args: { url } },
+      { name: 'list_tabs', args: { tab_id: 902 } },
+      (req) => {
+        const prompt = JSON.stringify(req.messages);
+        expect(prompt).toContain('No matching tabs are available to this task');
+        expect(prompt).not.toContain('Unrelated project duplicate');
+        return { name: 'list_tabs', args: { tab_id: 72 } };
+      },
+      (req) => {
+        const prompt = JSON.stringify(req.messages);
+        expect(prompt).toContain('Tab 72 (window 9): Second authorized tab');
+        expect(prompt).not.toMatch(/First authorized tab|Unrelated project duplicate/);
+        return { name: 'step_done', args: { evidence: 'Listed the requested tab' } };
+      },
+    ];
+    const t = await s.run('Open the fixture, then inspect the tab list.', 41);
+    expect(t.status).toBe('completed');
+    expect(t.ownedTabs).toEqual([41, 72]);
+    expect(s.actions.map((a) => [a.type, a.tabId])).toEqual([
+      ['openTab', undefined], ['listTabs', 902], ['listTabs', 72],
+    ]);
   });
 
   it('caps the tabs a task keeps open', async () => {
@@ -618,7 +657,7 @@ describe('ExecutionOrchestrator: tab ownership and budgets (#20)', () => {
     await s.orch.resume(t0.id);
     await s.orch.idle(t0.id);
     const t = await s.orch.get(t0.id);
-    expect(t.status).toBe('completed');
+    expect(t.status).toBe('failed');
     expect(t.log.filter((e) => e.outcome?.errorCode === 'TAB_NOT_OWNED')).toHaveLength(1);
   });
 });

@@ -55,6 +55,18 @@ function gate(receipts: DeliveryReceipt[], values: string[][], over: Partial<Reg
   return evaluateRegisterGate({ projectId: 'prj-p', waveId: 'W-001', receipts, register: { values }, requireContentVerification: true, requiredAssignmentIds: ['W-001-A1', 'W-001-A2'], ...over });
 }
 
+it('requires a fresh register timestamp even when the verified receipt declares no evidence IDs', async () => {
+  const { receipts } = await wave();
+  const [first, second] = receipts;
+  const noEvidence = { ...first!, evidenceIds: [], evidenceIdsFound: [] };
+  const values = [HEADER, ['EV-fixture', noEvidence.assignmentId, noEvidence.waveId, noEvidence.fileId, 'integrated', new Date(T0).toISOString()], ...rowsFor([second!])];
+  expect(gate([noEvidence, second!], values).problems).toEqual([
+    expect.objectContaining({ kind: 'stale', assignmentId: noEvidence.assignmentId }),
+  ]);
+  values[1]![5] = LATER;
+  expect(gate([noEvidence, second!], values).open).toBe(true);
+});
+
 const kinds = (r: { problems: { kind: GateProblemKind }[] }) => [...new Set(r.problems.map((p) => p.kind))];
 
 describe('master register gate (#38)', () => {

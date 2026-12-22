@@ -3,7 +3,6 @@ import type { PageInspection, TabInfo } from '../shared/types/results';
 import type { PagePart, Plan, TaskEvidence, TaskRecord, TaskReport, TaskScope, TaskSpec } from './types';
 import { formatFastPathAnswer } from './readOnly';
 import { hostOf } from './scope';
-import { redactUrl } from '../security/audit/AuditLog';
 
 /**
  * Page-read tasks (#144): the current tab is read directly and the answer is
@@ -77,16 +76,10 @@ export function partsCovered(evidence: readonly TaskEvidence[]): Set<PagePart> {
 }
 
 /** The open tabs, as the browser reports them (#144): title, address (credentials and tokens removed), and the active one. */
-export function formatTabList(tabs: readonly TabInfo[]): string {
-  if (!tabs.length) return 'No open tabs were reported.';
-  const clip = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
-  return [`Open tabs (${tabs.length}):`, ...tabs.map((t, i) => `${i + 1}. ${clip(t.title || '(untitled)', 120)} — ${clip(redactUrl(t.url), 200)}${t.active ? ' (active)' : ''}`)].join('\n');
-}
-
 /** The answer of a page read that names its parts, formatted from the read (no model). */
 export function formatPageRead(scope: TaskScope, p: PageInspection | undefined, tabs?: TabInfo[], scopedTabs?: string): string {
   // A scoped tab list (tabScope.ts) is formatted from the filtered tabs only, with the IDs the owner asked for.
-  const tabList = wantsTabs(scope) ? (scope.tabFilter && scopedTabs !== undefined ? scopedTabs : formatTabList(tabs ?? [])) : '';
+  const tabList = wantsTabs(scope) ? (scope.tabFilter && scopedTabs !== undefined ? scopedTabs : formatFastPathAnswer('tabs', tabs)) : '';
   if (!p) return tabList;
   const parts = pageParts(scope);
   const lines: string[] = [];
@@ -139,7 +132,7 @@ export function computeReport(task: TaskRecord, now: number): TaskReport {
     // Fixed sentences and counts only (diagnostics export): the filter can name a private project (#44); the answer has it.
     else if (scope.tabFilter && inv?.status !== 'listed') objective = { status: 'not_met', detail: 'The tab filter in the request could not be applied, so no tab was listed (the answer says why).' };
     else if (scope.tabFilter && scope.answer === 'format' && !pageParts(scope).length)
-      objective = { status: 'met', detail: `Filtered in code from the browser's tab records: ${inv!.listed} tab(s) listed, ${inv!.excluded} left out (not shown).` };
+      objective = { status: 'met', detail: `Filtered in code from the tabs this task may use: ${inv!.listed} tab(s) listed, ${inv!.excluded} left out (not shown).` };
     else if (scope.query === 'dom') {
       // #238: the outcome of the evaluation itself; a failed assertion completes the task but is never "met".
       const how = 'evaluated in code on one read of the page the task started on (no model)';
@@ -151,6 +144,11 @@ export function computeReport(task: TaskRecord, now: number): TaskReport {
     } else if (scope.answer === 'format') objective = { status: 'met', detail: `Read from the ${tabInfoOnly(scope) ? "browser's tab record" : 'page'} the task started on.` };
     else if (task.complexity?.routeKind === 'find_text' && task.complexity.native?.outcome === 'executed') objective = { status: 'met', detail: 'The visible text read from the page the task started on was searched for the quoted text in code (no model).' };
     else objective = { status: 'unverified', detail: 'The page was read (verified); the answer was written by the model from that read.' };
+  } else if (task.plan?.steps[0]?.kind === 'subgoal' && task.plan.steps[0].control) {
+    const done = task.completed.includes(task.plan.steps[0].id) && task.status !== 'failed' && task.status !== 'stopped';
+    objective = done
+      ? { status: 'met', detail: 'The count or branch condition was evaluated on the page and the authorized outcome was verified.' }
+      : { status: 'not_met', detail: 'The deterministic control-flow step did not finish.' };
   } else if (task.summarySource === 'already_done' && task.stats.actions === 0) {
     // #239: the one native type step found its field already holding exactly the requested text on the page.
     objective = { status: 'met', detail: 'The field already held exactly the requested text when read on the page; nothing was typed. Checked in code (no model).' };

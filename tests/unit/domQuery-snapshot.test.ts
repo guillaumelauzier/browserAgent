@@ -54,6 +54,22 @@ describe('#238 query snapshot', () => {
     expect(sel.optionCount).toBe(260);
   });
 
+  it('reads the rendered options of a linked ARIA listbox without opening a closed combobox', () => {
+    const html = `<input role="combobox" aria-label="Country" aria-controls="choices" aria-expanded="true">
+      <div role="listbox" id="choices"><div role="group" aria-label="Europe">
+        <div role="option" aria-selected="true">France</div>
+        <div role="option" aria-disabled="true">Spain</div>
+        <div role="option" hidden>Hidden sentinel</div>
+      </div></div><div role="listbox"><div role="option">Other list</div></div>`;
+    const combo = (markup: string) => inspect(markup).elements.find((e) => e.role === 'combobox');
+    expect(combo(html)).toMatchObject({ optionCount: 2, selectedText: 'France', options: [
+      { text: 'France', selected: true, disabled: false, group: 'Europe' },
+      { text: 'Spain', selected: false, disabled: true, group: 'Europe' },
+    ] });
+    expect(combo(html.replace('aria-expanded="true"', 'aria-expanded="false"'))).not.toHaveProperty('options');
+    expect(combo(html.replace('aria-controls="choices"', 'aria-controls="missing"'))).not.toHaveProperty('options');
+  });
+
   it('a password field gives its length only; options and lengths are not added to ordinary snapshots', () => {
     const html = '<label>Password <input type="password" value="canary-pw-4410"></label><select aria-label="S"><option>A</option></select>';
     const q = inspect(html);

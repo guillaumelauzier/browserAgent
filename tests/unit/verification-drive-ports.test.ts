@@ -230,6 +230,8 @@ describe('toInaccessibleReason (pure)', () => {
     [new AgentError('DATA_SOURCE_ERROR', 'x', false, { status: 400, reason: 'invalid_grant' }), 'auth'],
     [new AgentError('DATA_SOURCE_ERROR', 'x', false, { reason: 'ACCESS_TOKEN_EXPIRED' }), 'auth'],
     [new AgentError('DATA_SOURCE_ERROR', 'x', false, { status: 401 }), 'auth'],
+    // #253: a project bound to another Google account gets no token; retrying cannot help, the owner reconnects.
+    [new AgentError('INVALID_STATE', 'x', false, { kind: 'account_mismatch' }), 'auth'],
     [new AgentError('DATA_SOURCE_ERROR', 'x', false, { status: 403 }), 'denied'],
     [new AgentError('DATA_SOURCE_ERROR', 'x', true, { status: 403, reason: 'userRateLimitExceeded' }), 'error'],
     [new AgentError('DATA_SOURCE_ERROR', 'x', true, { status: 403, kind: 'quota' }), 'error'],
@@ -240,6 +242,13 @@ describe('toInaccessibleReason (pure)', () => {
     ['not an error', 'error'],
   ] as const)('%#: maps to %s', (err, want) => {
     expect(toInaccessibleReason(err)).toBe(want);
+  });
+
+  it('an account mismatch is reported as a sign-in problem, keeping its message (never a silent "not in the folder")', () => {
+    const n = normalizeDriveError(new AgentError('INVALID_STATE', 'The connected Google account is not the one this work is bound to.', false, { kind: 'account_mismatch' }));
+    expect(n.code).toBe('AUTH_REQUIRED');
+    expect(n.message).toMatch(/not the one this work is bound to/);
+    expect(n.details).toMatchObject({ kind: 'account_mismatch', inaccessibleReason: 'auth' });
   });
 
   it('normalizeDriveError never leaves status 403 on a rate limit', () => {
@@ -268,6 +277,13 @@ describe('createDriveReadPort / createSheetsReadPort (item 33)', () => {
     const port = createDriveReadPort(driveClient(g));
     const b = await baselineFolder(port, [FOLDER], T0);
     expect(b).toMatchObject({ ok: false, reason: 'error' });
+  });
+
+  it('a read refused for the bound account (#253) reaches the delivery check as auth, not as a generic error', async () => {
+    const mismatch = () => Promise.reject(new AgentError('INVALID_STATE', 'The connected Google account is not the one this work is bound to. Nothing was sent to Google.', false, { kind: 'account_mismatch' }));
+    const source = { fileMeta: mismatch, listFolderPaged: mismatch, readText: mismatch } as never;
+    const b = await baselineFolder(createDriveReadPort(source), [FOLDER], T0);
+    expect(b).toMatchObject({ ok: false, reason: 'auth' });
   });
 
   it.each([

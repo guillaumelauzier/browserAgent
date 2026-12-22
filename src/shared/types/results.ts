@@ -111,6 +111,8 @@ export interface ActionResult<T = unknown> {
   /** The owner approved this action before it ran (set by the controller; PERF-08 sends the next decision the full view). */
   approved?: true;
   timestamp: number;
+  /** Elapsed time waiting for the action's approval, included in durationMs. */
+  approvalWaitMs?: number;
   durationMs: number;
 }
 
@@ -173,6 +175,17 @@ export interface FrameInfo {
   depth?: number;
 }
 
+/** A human-verification challenge seen on a page (#157). */
+export type ChallengeKind = 'recaptcha' | 'hcaptcha' | 'turnstile' | 'cloudflare_interstitial' | 'interstitial';
+
+export interface ChallengeSignal {
+  kind: ChallengeKind;
+  /** Names of the rules that matched (never page text). */
+  evidence: string[];
+  /** The person must act before the page can be used. */
+  blocking: boolean;
+}
+
 export interface PageSnapshot {
   url: string;
   title: string;
@@ -194,6 +207,8 @@ export interface PageSnapshot {
   headings: string[];
   /** Visible sensitive fields in the viewport (password, one-time code, payment), all of them. Screenshots mask these. */
   sensitive?: { kind: NonNullable<ResolvedElement['sensitiveField']>; box: BoundingBox }[];
+  /** A human-verification challenge on this page (#157): the agent never acts while a blocking one shows. */
+  challenge?: ChallengeSignal;
 }
 
 export interface TabInfo {

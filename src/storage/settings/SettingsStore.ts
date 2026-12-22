@@ -70,6 +70,13 @@ export function sanitize(s: Settings): Settings {
     memory: { enabled: s.memory?.enabled === true },
     // Performance profile (PERF-15): only known, valid profile parameters are kept.
     performance: validatePerformance(s.performance),
+    // #157: focus and auto-resume default on (only an explicit false turns them off); notification and sound are opt-in.
+    humanVerification: {
+      focusTab: s.humanVerification?.focusTab !== false,
+      systemNotification: s.humanVerification?.systemNotification === true,
+      sound: s.humanVerification?.sound === true,
+      autoResume: s.humanVerification?.autoResume !== false,
+    },
   };
 }
 

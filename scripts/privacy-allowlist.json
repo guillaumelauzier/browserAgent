@@ -1,6 +1,6 @@
 {
-  "description": "Reviewed exceptions for scripts/privacy-scan.mjs (#47). Each entry pins one path, rule and value fingerprint; it never contains the value. Add an entry only after confirming the value is synthetic; prefer new fixtures that contain EXAMPLE, SYNTHETIC or 0000 so no entry is needed.",
-  "reviewed": "2026-12-19",
+  "description": "Reviewed exceptions for scripts/privacy-scan.mjs (#47, #44). Each entry pins one path, rule and value fingerprint; it never contains the value (an email fingerprint shows only its domain). Add an entry only after confirming the value is synthetic, or, for the email rule, that it is a third-party license text that must keep the address; prefer new fixtures that contain EXAMPLE, SYNTHETIC or 0000, and emails at example.com or a .test/.example/.invalid domain, so no entry is needed.",
+  "reviewed": "2026-12-20",
   "entries": [
     {
       "path": "tests/e2e/research.spec.ts",
@@ -163,6 +163,54 @@
       "rule": "chatgpt-conversation",
       "fingerprint": "chat…#c61705af11b2",
       "rationale": "Synthetic ChatGPT id \"abc-123\"."
+    },
+    {
+      "path": "scripts/license-texts/embedded/tesseract.js-core@7.0.0/openlibm.txt",
+      "rule": "email",
+      "fingerprint": "***@moshier.net#721d24b050db",
+      "rationale": "Third-party license text (openlibm, bundled in tesseract.js-core): author contact address required verbatim by the license notice; not project or user data."
+    },
+    {
+      "path": "scripts/license-texts/embedded/tesseract.js-core@7.0.0/openlibm.txt",
+      "rule": "email",
+      "fingerprint": "***@suse.de#5527731cc7ba",
+      "rationale": "Third-party license text (openlibm, bundled in tesseract.js-core): author contact address required verbatim by the license notice; not project or user data."
+    },
+    {
+      "path": "scripts/license-texts/embedded/tesseract.js-core@7.0.0/zlib.txt",
+      "rule": "email",
+      "fingerprint": "***@gzip.org#59190f05e806",
+      "rationale": "Third-party license text (zlib, bundled in tesseract.js-core): author contact address required verbatim by the zlib license; not project or user data."
+    },
+    {
+      "path": "scripts/license-texts/embedded/tesseract.js-core@7.0.0/zlib.txt",
+      "rule": "email",
+      "fingerprint": "***@alumni.caltech.edu#3c51116159b6",
+      "rationale": "Third-party license text (zlib, bundled in tesseract.js-core): author contact address required verbatim by the zlib license; not project or user data."
+    },
+    {
+      "path": "dist/THIRD_PARTY_NOTICES.txt",
+      "rule": "email",
+      "fingerprint": "***@gzip.org#59190f05e806",
+      "rationale": "Build output: the zlib license text copied from scripts/license-texts into the bundled notices; required by the license."
+    },
+    {
+      "path": "dist/THIRD_PARTY_NOTICES.txt",
+      "rule": "email",
+      "fingerprint": "***@alumni.caltech.edu#3c51116159b6",
+      "rationale": "Build output: the zlib license text copied from scripts/license-texts into the bundled notices; required by the license."
+    },
+    {
+      "path": "dist/THIRD_PARTY_NOTICES.txt",
+      "rule": "email",
+      "fingerprint": "***@moshier.net#721d24b050db",
+      "rationale": "Build output: the openlibm license text copied from scripts/license-texts into the bundled notices; required by the license."
+    },
+    {
+      "path": "dist/THIRD_PARTY_NOTICES.txt",
+      "rule": "email",
+      "fingerprint": "***@suse.de#5527731cc7ba",
+      "rationale": "Build output: the openlibm license text copied from scripts/license-texts into the bundled notices; required by the license."
     }
   ]
 }

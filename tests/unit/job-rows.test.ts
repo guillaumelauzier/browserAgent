@@ -37,10 +37,10 @@ describe('selectRows', () => {
 
 describe('outputs', () => {
   it('never replaces a different existing value unless overwrite', () => {
-    const p = planOutputs(columns, { email: 'a@acme.com' }, ['Acme', '', 'old@acme.com'], false);
+    const p = planOutputs(columns, { email: 'a@acme.example' }, ['Acme', '', 'old@acme.example'], false);
     expect(p).toMatchObject({ writes: [], kept: ['Email'] });
-    expect(planOutputs(columns, { email: 'a@acme.com' }, ['Acme', '', 'old@acme.com'], true).writes).toEqual([{ col: 3, value: 'a@acme.com', header: 'Email' }]);
-    expect(planOutputs(columns, { email: 'a@acme.com' }, ['Acme', '', 'a@acme.com'], false).unchanged).toEqual(['Email']);
+    expect(planOutputs(columns, { email: 'a@acme.example' }, ['Acme', '', 'old@acme.example'], true).writes).toEqual([{ col: 3, value: 'a@acme.example', header: 'Email' }]);
+    expect(planOutputs(columns, { email: 'a@acme.example' }, ['Acme', '', 'a@acme.example'], false).unchanged).toEqual(['Email']);
     expect(planOutputs(columns, {}, ['Acme', '', ''], false).missing).toEqual(['Email']);
   });
   it('status text', () => {

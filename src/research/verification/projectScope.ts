@@ -384,6 +384,8 @@ export interface ProjectVerifier {
   accountOk(): Promise<AccountCheck>;
   /** A copy of the profile's delivery policy (e.g. `minChars`); changing it changes nothing here. */
   deliveryPolicy(): DeliveryVerificationPolicy;
+  /** Configured destinations for assignment attribution. This call reads no Google data. */
+  submissionFolders(): Readonly<Record<string, string>>;
   verifyDelivery(input: ProjectDeliveryInput): Promise<ProjectDeliveryResult>;
   recheckReceipt(receipt: DeliveryReceipt): Promise<ProjectRecheckResult>;
   runRegisterGate(input: ProjectGateInput): Promise<ProjectGateResult>;
@@ -525,6 +527,7 @@ export function createProjectVerifier(project: Pick<RegistryProject, 'id' | 'dri
     accountOk: async () => ((await accountOk()) ? { ok: true } : { ok: false, code: 'account_mismatch', message: SCOPE_MESSAGES.account }),
 
     deliveryPolicy: () => structuredClone(policy),
+    submissionFolders: () => ({ ...profile.submissionFolders }),
 
     recheckReceipt: (receipt) =>
       queue.run(async () => {

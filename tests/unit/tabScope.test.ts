@@ -1,6 +1,6 @@
 /**
  * Scoped tab inventory (tabScope.ts): parsing the owner's tab filters, exact origin matching, filtering before
- * formatting, list positions versus Chrome IDs, and the scope decision. Synthetic URLs only.
+ * formatting, Chrome IDs, and the scope decision. Synthetic URLs only.
  */
 import { describe, expect, it } from 'vitest';
 import { decideScope, withoutProhibitions } from '../../src/agent/scope';
@@ -15,7 +15,7 @@ describe('parseTabFilter: supported filters', () => {
   it('the owner live instruction: exact origin, tab IDs requested, the prohibition is not a filter', () => {
     expect(parse('List all open browser tabs belonging to 127.0.0.1:4173, including their tab IDs, titles and URLs. Do not switch, close or navigate any tabs.')).toEqual({
       origins: [{ host: '127.0.0.1', port: '4173' }],
-      show: { tabIds: true, windowIds: false, groups: false },
+      show: { groups: false },
     });
   });
 
@@ -27,10 +27,11 @@ describe('parseTabFilter: supported filters', () => {
     ['List the tabs on port 4173', { origins: [{ port: '4173' }] }],
     ['List the tabs in this window', { origins: [], window: 'current' }],
     ['List the tabs in the current window', { origins: [], window: 'current' }],
+    ['List only tabs 41, 72 and 103', { origins: [], tabIds: [41, 72, 103] }],
     ['List the tabs in window 12', { origins: [], window: 12 }],
     ['List the tabs of the Alpha project', { origins: [], project: 'Alpha' }],
     ['List tabs for project "Big Data"', { origins: [], project: 'Big Data' }],
-    ['List tabs for project Beta with their window IDs and groups', { origins: [], project: 'Beta', show: { tabIds: false, windowIds: true, groups: true } }],
+    ['List tabs for project Beta with their window IDs and groups', { origins: [], project: 'Beta', show: { groups: true } }],
   ];
   for (const [instruction, want] of cases) it(instruction, () => expect(parse(instruction)).toMatchObject(want));
 });
@@ -107,7 +108,7 @@ describe('applyTabFilter and formatTabInventory', () => {
     tab(12, 'https://chat.example.test/c/canary-private', { title: 'Private canary' }),
     tab(23, 'http://127.0.0.1:4173/x', { windowId: 2, groupId: 5 }),
   ];
-  const f = (p: Partial<TabFilter>): TabFilter => ({ origins: [], show: { tabIds: true, windowIds: false, groups: false }, ...p });
+  const f = (p: Partial<TabFilter>): TabFilter => ({ origins: [], show: { groups: false }, ...p });
 
   it('drops non-matching tabs before formatting: they appear only as a count', () => {
     const filter = f({ origins: [{ host: '127.0.0.1', port: '4173' }] });
@@ -118,18 +119,19 @@ describe('applyTabFilter and formatTabInventory', () => {
     expect(text).not.toContain('canary-private');
     expect(text).not.toContain('Private canary');
     expect(text.split('\n')).toEqual([
-      'Open tabs on 127.0.0.1:4173 (2; 1 other open tab was not listed):',
-      '1. [tab ID 11, window ID 1] Tab 11 — http://127.0.0.1:4173/ (active)',
-      '2. [tab ID 23, window ID 2] Tab 23 — http://127.0.0.1:4173/x',
-      "The numbers 1, 2… are positions in this list; the tab and window IDs are Chrome's own and stay the same while the tab is open.",
+      'Open tabs (2):',
+      '- Tab 11 (window 1): Tab 11 — http://127.0.0.1:4173/ (active in window)',
+      '- Tab 23 (window 2): Tab 23 — http://127.0.0.1:4173/x',
+      'Filter: on 127.0.0.1:4173. 1 other tab of this task did not match. Only tabs this task started on or opened can be listed; other open tabs were not considered.',
+      "Tab, window and group numbers are Chrome's own IDs, not positions in this list.",
     ]);
   });
 
   it('groups are shown by title and ID when asked', () => {
-    const filter = f({ show: { tabIds: true, windowIds: true, groups: true } });
+    const filter = f({ show: { groups: true } });
     const text = formatTabInventory(applyTabFilter(tabs, filter), filter, new Map([[5, 'Alpha']]));
-    expect(text).toContain('3. [tab ID 23, window ID 2, group "Alpha" (group ID 5)]');
-    expect(text).toContain('1. [tab ID 11, window ID 1, no group]');
+    expect(text).toContain('- Tab 23 (window 2, group 5 "Alpha"):');
+    expect(text).toContain('- Tab 11 (window 1, no group):');
   });
 
   it('a constraint that cannot be applied lists nothing; never every tab', () => {
@@ -175,7 +177,7 @@ describe('projectTabsFrom (#66 associations)', () => {
 describe('decideScope: scoped tab lists are page reads with a filter', () => {
   it('the live instruction: page_read, formatted, with the origin filter', () => {
     const s = decideScope({ instruction: 'List all open browser tabs belonging to 127.0.0.1:4173, including their tab IDs, titles and URLs. Do not switch, close or navigate any tabs.', tab: START });
-    expect(s).toMatchObject({ mode: 'page_read', parts: ['tabs'], answer: 'format', tabFilter: { origins: [{ host: '127.0.0.1', port: '4173' }], show: { tabIds: true } } });
+    expect(s).toMatchObject({ mode: 'page_read', parts: ['tabs'], answer: 'format', tabFilter: { origins: [{ host: '127.0.0.1', port: '4173' }] } });
   });
 
   it('a domain in a tab filter is not a site to visit', () => {

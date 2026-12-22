@@ -2,10 +2,10 @@ import { expect, FIXTURE, test } from './fixtures';
 import type { TaskRecord } from '../../src/agent/types';
 
 /**
- * Scoped tab inventory in the real extension, with real Chrome tab IDs: the owner's live instruction lists only the
- * tabs on 127.0.0.1:4173 (the fixture server), never a tab on another origin (127.0.0.2:4173 stands in for an
- * unrelated private conversation), with zero model requests and nothing switched, closed or navigated. Synthetic
- * pages and a mock model: not a live certification.
+ * Scoped tab inventory in the real extension, with real Chrome tab IDs: the owner's live instruction lists the task's
+ * own tab on 127.0.0.1:4173 (the fixture server). A second tab on that origin that the task does not own (#285) and a
+ * tab on another origin (127.0.0.2:4173, standing in for a private conversation) stay out of every result, with zero
+ * model requests and nothing switched, closed or navigated. Synthetic pages: not a live certification.
  */
 let apiKey = '';
 const chatRequests = async () => ((await (await fetch(`${FIXTURE}/mock-model/requests?key=${encodeURIComponent(apiKey)}`)).json()) as { count: number }).count;
@@ -18,7 +18,7 @@ test.describe('scoped tab inventory (mock model request counter)', () => {
     await send({ type: 'updateSettings', patch: { executionMode: 'autonomous' } });
   });
 
-  test('lists only the 127.0.0.1:4173 tabs with their Chrome tab IDs; another origin is never in the result', async ({ send, openFixture, context, panel }) => {
+  test("lists the task's own 127.0.0.1:4173 tab with its Chrome IDs; unowned tabs and other origins are never in the result", async ({ send, openFixture, context, panel }) => {
     const a = await openFixture('/index.html');
     const b = await openFixture('/add-remove.html');
     const other = await context.newPage();
@@ -30,7 +30,7 @@ test.describe('scoped tab inventory (mock model request counter)', () => {
     const started = await send<TaskRecord>({ type: 'startTask', instruction, tabId: a.tabId });
     expect(started.ok).toBe(true);
     if (!started.ok) return;
-    expect(started.data.scope).toMatchObject({ mode: 'page_read', parts: ['tabs'], answer: 'format', tabFilter: { origins: [{ host: '127.0.0.1', port: '4173' }], show: { tabIds: true } } });
+    expect(started.data.scope).toMatchObject({ mode: 'page_read', parts: ['tabs'], answer: 'format', tabFilter: { origins: [{ host: '127.0.0.1', port: '4173' }] } });
 
     let t: TaskRecord | undefined;
     await expect
@@ -41,20 +41,19 @@ test.describe('scoped tab inventory (mock model request counter)', () => {
       }, { timeout: 15_000 })
       .toBe('completed');
     const summary = t!.summary ?? '';
-    // The real Chrome tab IDs and window IDs of the two fixture tabs, as labelled IDs, not list positions.
-    const [winA, winB] = await panel.evaluate(async (ids) => Promise.all(ids.map(async (id) => (await chrome.tabs.get(id)).windowId)), [a.tabId, b.tabId]);
-    expect(summary).toContain(`[tab ID ${a.tabId}, window ID ${winA}] Fixture`);
-    expect(summary).toContain(`${FIXTURE}/index.html`);
-    expect(summary).toContain(`[tab ID ${b.tabId}, window ID ${winB}] Fixture: Add/Remove Elements — ${FIXTURE}/add-remove.html`);
-    expect(summary).toMatch(/^Open tabs on 127\.0\.0\.1:4173 \(2; \d+ other open tabs? (?:was|were) not listed\):/);
-    expect(summary).toMatch(/positions in this list; the tab and window IDs are Chrome's own/);
-    // The other origin and the extension's own page are left out of every result.
+    const win = await panel.evaluate(async (id) => (await chrome.tabs.get(id)).windowId, a.tabId);
+    expect(summary).toContain('Open tabs (1):');
+    expect(summary).toMatch(new RegExp(`^- Tab ${a.tabId} \\(window ${win}\\): .*${FIXTURE}/index\\.html`, 'm'));
+    expect(summary).toContain('Filter: on 127.0.0.1:4173.');
+    expect(summary).toContain('Only tabs this task started on or opened can be listed');
     const results = JSON.stringify({ summary, variables: t!.variables, log: t!.log, report: t!.report, evidence: t!.evidence });
     expect(results).not.toContain('127.0.0.2');
     expect(results).not.toContain('canary-private-e2e');
-    expect(results).not.toContain(`tab ID ${otherId}`);
+    expect(results).not.toContain(`Tab ${otherId} `);
+    expect(results).not.toContain(`Tab ${b.tabId} `);
+    expect(results).not.toContain('/add-remove.html');
     expect(results).not.toContain('chrome-extension://');
-    expect(t!.tabInventory).toMatchObject({ status: 'listed', listed: 2 });
+    expect(t!.tabInventory).toMatchObject({ status: 'listed', listed: 1 });
     expect(t!.report?.objective.status).toBe('met');
     expect(t!.stats.modelCalls).toBe(0);
     expect(await chatRequests()).toBe(0);
@@ -78,6 +77,25 @@ test.describe('scoped tab inventory (mock model request counter)', () => {
     expect(t!.report?.objective.status).toBe('not_met');
     expect(t!.tabInventory).toMatchObject({ status: 'unresolved', listed: 0 });
     expect(JSON.stringify({ summary: t!.summary, variables: t!.variables })).not.toContain(`${FIXTURE}/index.html`);
+    expect(await chatRequests()).toBe(0);
+  });
+
+  test('an owned tab on another origin does not match the filter', async ({ send, openFixture }) => {
+    const a = await openFixture('/index.html');
+    const started = await send<TaskRecord>({ type: 'startTask', instruction: 'List all open browser tabs belonging to 127.0.0.1:9999', tabId: a.tabId });
+    expect(started.ok).toBe(true);
+    if (!started.ok) return;
+    let t: TaskRecord | undefined;
+    await expect
+      .poll(async () => {
+        const r = await send<TaskRecord>({ type: 'getTask', id: started.data.id });
+        t = r.ok ? r.data : undefined;
+        return t?.status;
+      }, { timeout: 15_000 })
+      .toBe('completed');
+    expect(t!.tabInventory).toMatchObject({ status: 'listed', listed: 0, excluded: 1 });
+    expect(t!.summary).toMatch(/^No matching tabs are available to this task\./);
+    expect(t!.summary).not.toContain('/index.html');
     expect(await chatRequests()).toBe(0);
   });
 });

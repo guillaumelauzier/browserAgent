@@ -11,7 +11,7 @@ describe('task complexity line', () => {
     const c = taskComplexity(classifyByRules(decideScope({ instruction, tab: { id: 1, url: 'https://shop.example.test/', title: 'Synthetic' } }), instruction));
     const html = renderToStaticMarkup(<TaskComplexityLine complexity={c} />);
     expect(html).toContain('data-complexity="simple"');
-    expect(html).toContain('Routing: simple interaction (simple, by rules, route click_named)');
+    expect(html).toContain('Classification: simple interaction (simple, by rules, route click_named)');
     expect(html).not.toMatch(/canary/i);
   });
 });

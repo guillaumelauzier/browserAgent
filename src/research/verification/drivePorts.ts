@@ -97,7 +97,8 @@ function detailsOf(e: unknown): { code: string; details: Details } {
 /**
  * Pure mapping of a Drive or Sheets error to Session 02's reason:
  *
- * - `auth`: AUTH_REQUIRED, 401, or an expired / revoked sign-in reason (invalid grant, expired token);
+ * - `auth`: AUTH_REQUIRED, 401, an expired / revoked sign-in reason (invalid grant, expired token), or
+ *   `account_mismatch` (a token of the bound account is not available: the owner reconnects that account; #253);
  * - `error`: a rate limit or quota (429, 403 `rateLimitExceeded` / `userRateLimitExceeded`)
  *   still failing after the bounded retries, and anything else unexpected;
  * - `not_found`: NOT_FOUND, 404, a not-found reason, or a trashed file;
@@ -108,7 +109,7 @@ export function toInaccessibleReason(err: unknown): InaccessibleReason {
   const status = typeof details.status === 'number' ? details.status : typeof details.httpStatus === 'number' ? details.httpStatus : undefined;
   const reason = typeof details.reason === 'string' ? details.reason : undefined;
   const kind = typeof details.kind === 'string' ? details.kind : undefined;
-  if (code === 'AUTH_REQUIRED' || status === 401 || kind === 'auth_revoked' || kind === 'not_signed_in' || (reason !== undefined && AUTH_REASONS.has(reason))) return 'auth';
+  if (code === 'AUTH_REQUIRED' || status === 401 || kind === 'auth_revoked' || kind === 'not_signed_in' || kind === 'account_mismatch' || (reason !== undefined && AUTH_REASONS.has(reason))) return 'auth';
   if (status === 429 || kind === 'rate_limit' || kind === 'quota' || (reason !== undefined && DRIVE_RATE_LIMIT_REASONS.has(reason))) return 'error';
   if (code === 'NOT_FOUND' || status === 404 || kind === 'not_found' || details.trashed === true || (reason !== undefined && NOT_FOUND_REASONS.has(reason))) return 'not_found';
   if (status === 403) return 'denied';

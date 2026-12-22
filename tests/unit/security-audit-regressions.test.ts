@@ -196,8 +196,9 @@ describe('agent navigation needs approval outside the task\'s sites or with an e
   const scope = { knownHosts: ['shop.example', 'www.docs.example.org'] };
   const nav = (url: string, ctx: Partial<PolicyContext> = {}) => classifyAction({ type: 'navigate', url }, { ...base, url, navigationScope: scope, ...ctx });
 
-  it('a new site is sensitive in every mode; a known site, its subdomains and its parent are not', () => {
-    for (const mode of ['supervised', 'autonomous', 'assisted'] as const) expect(nav('https://attacker.example/x', { mode }).requiresApproval, mode).toBe(true);
+  it('a new site is sensitive in supervised and assisted mode, not in autonomous (owner decision 2026-12-20); a known site, its subdomains and its parent are not', () => {
+    for (const mode of ['supervised', 'assisted'] as const) expect(nav('https://attacker.example/x', { mode }).requiresApproval, mode).toBe(true);
+    expect(nav('https://attacker.example/x', { mode: 'autonomous' })).toMatchObject({ level: 'low', requiresApproval: false });
     expect(nav('https://attacker.example/x').reasons.join(' ')).toMatch(/not visited/);
     expect(nav('https://shop.example/cart')).toMatchObject({ level: 'low', requiresApproval: false });
     expect(nav('https://www.shop.example/cart').requiresApproval).toBe(false);
@@ -205,6 +206,11 @@ describe('agent navigation needs approval outside the task\'s sites or with an e
     // A look-alike is not the same site.
     expect(nav('https://shop.example.attacker.example/').requiresApproval).toBe(true);
     expect(nav('https://evilshop.example/').requiresApproval).toBe(true);
+  });
+
+  it('an exfiltration-shaped address still needs approval in autonomous mode, on a new or a known site', () => {
+    expect(nav(`https://attacker.example/s?q=${'a'.repeat(120)}`, { mode: 'autonomous' }).requiresApproval).toBe(true);
+    expect(nav(`https://shop.example/#${'b'.repeat(210)}`, { mode: 'autonomous' }).requiresApproval).toBe(true);
   });
 
   it('a long query, fragment or parameter needs approval even on a known site', () => {

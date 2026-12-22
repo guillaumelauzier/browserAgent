@@ -2,7 +2,9 @@
 
 **Status: Implemented.** Synthetic tests only (unit, integration and Chromium e2e). Not live-certified: the owner's live regression below has not been rerun on a build with this change.
 
-You can ask for a list of your open tabs, narrowed to one site, one project or one window. The agent reads the browser's own tab records and filters them in code. No page is opened or read, nothing is switched, closed or navigated, and no model is called.
+You can ask for a list of tabs, narrowed to one site, one project or one window. **Only tabs the task owns can be listed: the tab it started on and the tabs it opened** ([SECURITY.md](SECURITY.md), [PR 285](https://github.com/guillaumelauzier/browserAgent/pull/285)). A filter narrows that list and never adds to it. Another open tab on the same site, or a project's tab the task does not own, is not listed, and the answer says so.
+
+The agent reads the browser's own tab records and filters them in code. No page is opened or read, nothing is switched, closed or navigated, and no model is called.
 
 ## Live regression that led to this
 
@@ -22,7 +24,8 @@ It ran in 21 ms with zero model calls, but returned all nine open tabs, includin
 | Several origins | "List the tabs on example.test or 127.0.0.1:4173" |
 | Configured project (#66) | "List the tabs of the Alpha project" · "List tabs for project "Big Data"" |
 | Window | "List the tabs in this window" · "List the tabs in window 12" |
-| What to show | "…including their tab IDs" · "…with their window IDs" · "…with their groups" |
+| Tab IDs | "List only tabs 41 and 72" |
+| What to show | "…with their groups" (tab and window IDs are always shown) |
 
 Filters can be combined ("the tabs of the Alpha project on research.example.test"). A tab must then match all of them.
 
@@ -35,15 +38,16 @@ Filters can be combined ("the tabs of the Alpha project on research.example.test
 ## What you get
 
 ```
-Open tabs on 127.0.0.1:4173 (2; 7 other open tabs were not listed):
-1. [tab ID 101, window ID 1] Local app — home — http://127.0.0.1:4173/ (active)
-2. [tab ID 102, window ID 1] Local app — settings — http://127.0.0.1:4173/settings
-The numbers 1, 2… are positions in this list; the tab and window IDs are Chrome's own and stay the same while the tab is open.
+Open tabs (1):
+- Tab 101 (window 1): Local app — home — http://127.0.0.1:4173/ (active in window)
+Filter: on 127.0.0.1:4173. Only tabs this task started on or opened can be listed; other open tabs were not considered.
+Tab, window and group numbers are Chrome's own IDs, not positions in this list.
 ```
 
-- The numbers 1, 2… are **positions in this list**. A **tab ID** and a **window ID** are Chrome's own identifiers. A tab ID stays the same while the tab is open, but Chrome does not keep it across a browser restart. The IDs are shown when you ask for them. With groups, each tab shows its group's title and group ID, or "no group".
-- Tabs that do not match are **counted only**. Their titles and addresses are dropped as soon as they are read. They are never shown, kept on the task, written to its log, or sent to a model.
-- A plain request with no filter ("List my open tabs") still lists every tab, as before. Ask for IDs to get them.
+- A tab ID stays the same while the tab is open, but Chrome does not keep it across a browser restart. With groups, each tab shows its group's ID and title, or "no group".
+- The task's own tabs that do not match are **counted only**. Their titles and addresses are never shown, kept on the task, written to its log, or sent to a model.
+- An empty list means that none of the task's own tabs match. It does not mean that no such tab is open.
+- A plain request ("List my open tabs") lists the task's own tabs, with no filter line.
 
 ## When a filter cannot be applied
 
@@ -71,9 +75,9 @@ A question about the tabs ("Which tabs on 127.0.0.1:4173 are about settings?") i
   - `formatTabInventory` builds the answer;
   - `projectTabsFrom` resolves a project's tabs.
 - **Scope:** `decideScope` (in [src/agent/scope.ts](../src/agent/scope.ts)) puts the filter on the task's `page_read` scope as `scope.tabFilter`. An origin in a tab list ("tabs on example.com") is a filter, not a site to visit.
-- **Orchestrator:** `ExecutionOrchestrator.scopeTabs` applies the filter right after the `listTabs` read, before `task.variables.__tabs` is set. It uses `projectTabs` and `tabGroupTitles`, which `extension/background/index.ts` wires to `SessionTabService` and `chrome.tabGroups`.
+- **Orchestrator:** `ExecutionOrchestrator.scopeTabs` applies the filter to the owned tabs `perform` returns (`visibleTabs`, applied at dispatch), before `task.variables.__tabs` is set. It uses `projectTabs` and `tabGroupTitles`, which `extension/background/index.ts` wires to `SessionTabService` and `chrome.tabGroups`.
 - **Objective:** `computeReport` reports a scoped list as met only when its filter was applied (`task.tabInventory.status === 'listed'`).
 - **Tests:**
   - [tests/unit/tabScope.test.ts](../tests/unit/tabScope.test.ts);
   - [tests/integration/tab-inventory-scope.test.ts](../tests/integration/tab-inventory-scope.test.ts): nine tabs in two windows, two projects and two private-conversation canaries;
-  - [tests/e2e/tab-inventory.spec.ts](../tests/e2e/tab-inventory.spec.ts): real Chrome tab IDs, with another origin as the unrelated tab.
+  - [tests/e2e/tab-inventory.spec.ts](../tests/e2e/tab-inventory.spec.ts): real Chrome tab IDs, an unowned tab on the same origin, and a tab on another origin.

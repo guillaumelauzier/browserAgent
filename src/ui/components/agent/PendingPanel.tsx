@@ -1,9 +1,10 @@
 import { useState } from 'react';
 import type { TaskRecord } from '../../../agent/types';
 import { request } from '../../api/client';
+import { CHALLENGE_LABEL } from '../../../shared/util/challengeHosts';
 import { Button, TextArea } from '../primitives';
 
-/** Whatever the task is waiting for: plan approval, an answer, or confirmation after an uncertain interruption. */
+/** Whatever the task is waiting for: plan approval, an answer, confirmation after an uncertain interruption, or human verification (#157). */
 export function PendingPanel({ task, onError }: { task: TaskRecord; onError: (m: string) => void }) {
   const [answer, setAnswer] = useState('');
   const [busy, setBusy] = useState(false);
@@ -54,6 +55,35 @@ export function PendingPanel({ task, onError }: { task: TaskRecord; onError: (m:
           </Button>
           <Button variant="primary" disabled={busy} onClick={() => void act(() => request({ type: 'answerTask', id: task.id, text: 'continue' }))}>
             Continue
+          </Button>
+        </div>
+      </div>
+    );
+  }
+
+  if (p.kind === 'verification') {
+    const since = new Date(p.detectedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return (
+      <div className="pending" data-testid="verification-pending" role="alert">
+        <div className="pending-title">Human verification required</div>
+        <div className="small">
+          {p.origin} is showing a verification check ({CHALLENGE_LABEL[p.challenge]}) since {since}. The task is paused with its progress kept, and nothing is sent to the page. BrowserAgent never interacts with the check:
+          complete it in the tab yourself.
+        </div>
+        <div className="muted small" data-testid="verification-note">
+          {p.note ?? (p.repeated ? 'The site asked again soon after an earlier verification: press Continue when you are ready.' : 'The task continues once the check is gone (or press Continue).')}
+        </div>
+        <div className="row end">
+          <Button variant="ghost" disabled={busy} onClick={() => void act(() => request({ type: 'stopTask', id: task.id }))}>
+            Stop task
+          </Button>
+          {p.tabId !== undefined && (
+            <Button variant="ghost" disabled={busy} onClick={() => void act(() => request({ type: 'showVerificationTab', id: task.id }))}>
+              Show tab
+            </Button>
+          )}
+          <Button variant="primary" disabled={busy} data-testid="verification-continue" onClick={() => void act(() => request({ type: 'answerTask', id: task.id, text: 'continue' }))}>
+            I completed it — continue
           </Button>
         </div>
       </div>

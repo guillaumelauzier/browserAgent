@@ -154,7 +154,7 @@ One wave:
 1. **"Next"**: the loop types `Next` with a fresh nonce into the coordinator. The first "Next" of a coordinator generation also carries the master-prompt briefing, which names researchers by ID, never by link.
 2. **Assignments**: the coordinator replies with a `bia.assignments/v2` JSON envelope that echoes the nonce. A reply without the nonce, or with unknown researchers or duplicates, gets one correction request, and nothing is dispatched.
 3. **Dispatch**: the loop takes a Drive baseline, then sends each assignment to its researcher's own conversation, one message at a time per conversation, under a lease. Two projects never share a conversation.
-4. **Monitoring**: the loop waits for each reply to finish, reads the delivery receipt, then checks the document in Drive (section 7).
+4. **Monitoring**: the loop waits for each reply to finish, reads the delivery receipt, then checks the document in Drive (section 7). For a linked pool, the Drive changes feed only chooses which deliveries to read now: the pool card's **Drive check** line shows `full` (every due delivery read, with the reason, e.g. "every 5th check") or `hint` (only the deliveries whose folder changed; the others are read again at the latest on the 5th check and are never timed out by a hint). **Verify Drive** always reads every open delivery. Fixture-tested only; not live-certified.
 5. **Receipts**: when every required document is verified, the loop sends the IDs-only receipts to the coordinator.
 6. **Register gate**: the loop reads the register. When the gate opens, the round is complete. The next "Next" is sent only when you ask (**Request Next manually** or **Start**), or automatically in continuous mode within its limit.
 
@@ -283,7 +283,7 @@ Also understood: a JSON block `{"assignments": [{"researcher": "Perplexity 01", 
 
 **Dispatch mode** (loop settings, exact mode only; synthetic/fixture-certified, not yet live-tested):
 - **Strict sequential** (default): prompts go out one after another in order; anything that cannot be sent yet holds the prompts after it.
-- **Prompt prefetch** (opt-in): as strict sequential, but `Next` is sent to the coordinator early: as soon as every prompt of the current wave is typed and confirmed in its conversation. It is still exactly `Next`, once per wave (a restart never sends it twice). ChatGPT's reply is extracted and the next prompts are held locally; nothing from them is dispatched until the current wave is verified in Drive (and the register checked), and `Next` is not typed again for that wave. If the current wave waits (a missing document, a register problem), the held prompts wait too. If the reply has no usable prompts, it is handled after the wave like any reply without prompts (the loop pauses; nothing is typed). A coordinator rollover while prompts are held discards them, with the reason shown in the wave card; the next wave reads the new coordinator's reply.
+- **Saved prefetch settings** use strict sequential dispatch. Any previously recorded prefetch is recovered from its existing turn or reply after the current wave passes verification.
 - **Rolling per researcher**: a researcher that cannot take its prompt yet (paused, busy) does not hold the others, and a researcher gets its next prompt once its own previous document is verified. Still one Send at a time; `Next` only after the whole wave is verified.
 
 **Coordinator rollover in exact mode** (section 10): save your own master prompt in the loop settings ("Master prompt for a coordinator rollover"; it stays on this computer). When you approve a rollover and press Send, that text is pasted into the new ChatGPT conversation exactly as you wrote it, and nothing else; the loop then reads the new coordinator's reply as the next wave. Without a saved master prompt, the rollover does not start and the loop waits for you.
@@ -450,6 +450,8 @@ Only after stage A passed.
 | B5 | **Rollover during a wave**: start a coordinator rollover while researchers are working (manual, or **Replace automatically**). | Researcher conversations and open assignments unchanged. Their documents are still verified. Generation 2 active, generation 1 archived. The receipts go to the new coordinator once. |
 | B6 (optional) | A usage limit, a sign-in page or a Gemini deep-research plan, if one appears naturally. Never provoke one against the provider's terms. | The loop holds that conversation only and tells you; it never bypasses or switches accounts. |
 | B7 (optional) | A second project at the same time, with its own conversations, folder and register. | No conversation used by both projects. Each project's receipts and register rows are its own. |
+
+After stage B, continue with more than one project in the [multi-project live certification checklist](LIVE-CERTIFICATION-CHECKLIST.md): tabs only, then 3 and 5 target projects, and fault drills.
 
 ### Stage C: delivery holds (M03, owner-supervised; NOT executed yet)
 

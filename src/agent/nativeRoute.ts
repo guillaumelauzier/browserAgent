@@ -73,6 +73,9 @@ export const NATIVE_RATIONALES = {
   findText: 'Native route: the quoted text was searched for in one read of the page, in code; no model call.',
   alreadyDone: 'Native route: the field already holds exactly the requested text, read on the page; nothing was typed and no model call was made.',
   domQuery: 'Native route: the query was evaluated in code on one read of the page (read-only); no model call.',
+  compiledPlanned: 'Compiled routine: planned in code without the model; each step is verified on the page when it runs.',
+  compiled: 'Compiled routine: every step was carried out and verified on the page in code; no model call.',
+  compiledFallback: 'Compiled routine: a step could not be settled in code, so the model continued it; see the model calls.',
 } as const;
 
 export type NativeRationale = (typeof NATIVE_RATIONALES)[keyof typeof NATIVE_RATIONALES];

@@ -16,7 +16,7 @@ import { isTabCentreRequest, routeTabCentre } from './loopTabCentreRoutes';
 
 export interface LoopDeps {
   engine: ResearchLoopEngine;
-  google: Pick<GoogleAuth, 'status' | 'getToken'>;
+  google: Pick<GoogleAuth, 'status' | 'getToken'> & Partial<Pick<GoogleAuth, 'connect'>>;
   /** Session tabs (#66). Requests reach it only from the extension's own pages (see the background message listener). */
   sessionTabs?: SessionTabService;
   /** Capacity view (items 62, 63, 69): read-only. */
@@ -204,7 +204,12 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
       return driveStatus(d);
     case 'loopDriveConnect':
       // Interactive: opens Google's consent screen for read-only Drive access.
-      await d.google.getToken(req.content ? [SCOPES.driveMetadata, SCOPES.driveReadonly] : [SCOPES.driveMetadata], true);
+      // An explicit Connect: the only sign-in allowed after Disconnect (owner decision 2026-12-20). Without
+      // `connect` (test fakes) the plain interactive request is used, which is refused while disconnected.
+      {
+        const scopes = req.content ? [SCOPES.driveMetadata, SCOPES.driveReadonly] : [SCOPES.driveMetadata];
+        await (d.google.connect ? d.google.connect(scopes) : d.google.getToken(scopes, true));
+      }
       return driveStatus(d);
   }
 }
