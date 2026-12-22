@@ -517,6 +517,17 @@ function mockGoogle(req, res, url, body) {
     const fbook = spreadsheets[decodeURIComponent(fm[1])];
     if (!fbook) return send(404, { error: { message: 'Requested entity was not found.' } });
     for (const rq of body.requests ?? []) {
+      if (rq.updateCells) {
+        const { start, rows, fields } = rq.updateCells;
+        const sheet = fbook.sheets.find(s => s.sheetId === start.sheetId);
+        const value = rows?.[0]?.values?.[0]?.userEnteredValue?.stringValue;
+        if (!sheet || typeof value !== 'string' || fields !== 'userEnteredValue' || rows.length !== 1 || rows[0].values.length !== 1)
+          return send(400, { error: { message: 'unsupported project cell' } });
+        const row = sheet.values[start.rowIndex] ??= [];
+        while (row.length < start.columnIndex) row.push('');
+        row[start.columnIndex] = value;
+        continue;
+      }
       const rc = rq.repeatCell;
       if (rc) formatRequests.push(rc);
       const sheet = rc && fbook.sheets.find((s) => s.sheetId === rc.range.sheetId);
@@ -615,8 +626,32 @@ async function readBody(req) {
   return text ? JSON.parse(text) : {};
 }
 
+// Only numbered, synthetic test cards. Never accept markup or profile data.
+const crmVisits = [];
+function mockCrm(req, res, path) {
+  if (path === '/mock-crm/reset' && req.method === 'POST') {
+    crmVisits.length = 0;
+    return res.writeHead(204).end();
+  }
+  if (path === '/mock-crm/visits') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(crmVisits));
+  const match = /^\/mock-crm\/synthetic-review-(\d|1[0-6])$/.exec(path);
+  if (!match || req.method !== 'GET') return res.writeHead(404).end();
+  const i = Number(match[1]);
+  if (crmVisits.length < 100) crmVisits.push(i);
+  const url = 'https://www.linkedin.com/in/synthetic-review-' + i;
+  const email = [4, 7, 12].includes(i) ? '' : '<h3>Email</h3><p>example' + i + '@example.test</p>';
+  const phone = [3, 7, 15].includes(i) ? '<h3>Phone</h3><p>+1 202 555 0100</p>' : '';
+  return res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' }).end(`
+    <main><section><h1>Synthetic</h1><p>Designer</p>
+    <a href="${url}/overlay/contact-info/" onclick="event.preventDefault(); document.querySelector('dialog').showModal()">Contact info</a>
+    </section></main>
+    <dialog><h2>Contact info</h2><a href="${url}/">Profile</a>${email}${phone}
+    <h3>Connected since</h3><p>Jan 1, 2020</p></dialog>`);
+}
+
 async function handle(req, res) {
   const url = new URL(req.url ?? '/', 'http://x');
+  if (url.pathname.startsWith('/mock-crm/')) return mockCrm(req, res, url.pathname);
   if (handleMockChat(req, res, url, readBody)) return;
   if (url.pathname === '/mock-vision/target') {
     canvasTarget = { fx: Number(url.searchParams.get('fx')), fy: Number(url.searchParams.get('fy')) };

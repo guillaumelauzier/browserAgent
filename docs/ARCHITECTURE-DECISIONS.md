@@ -22,6 +22,14 @@ Accepted entries below summarize existing architecture and M6 report; proposals 
 
 Evidence: [architecture](ARCHITECTURE.md), [security](SECURITY.md), [M6 report](MILESTONE-6-REPORT.md). New ADRs must record context, alternatives, decision, rationale, consequences, status and evidence commit.
 
+## Selected CRM reader (#76)
+
+**Status** Draft for owner review. Baseline 2985cb1. See the linked #76 change for evidence commits.
+
+The owner requested a narrow exception for selected worksheet rows on 2026-12-22. Allowing a general agent to navigate to the provider would expand the authority of unrelated tasks. Keeping only manual entry would require retyping every contact. Use an injected, fixed-purpose reader with no agent tool, supplied selectors, arbitrary navigation or API access. Preserve general restrictions and require separate approval for sheet changes.
+
+The new panel request binds rows to the imported queue and an opaque worksheet key. Optional job metadata records processing basis, row fingerprint and missing contact fields. Older plans continue using manual formatting. Read failures have no write or colour effect. The tradeoffs are dependence on the visible English layout, profile visits in browser history and manual restart after an interrupted scan. The browser and service tests use synthetic data. Release requires review of provider restrictions and an installed-extension test.
+
 ## Individual decision records
 
 ### ADR-001 — Extension runtime

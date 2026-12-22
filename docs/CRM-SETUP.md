@@ -4,7 +4,7 @@ Status: **procedure**. Every button, label and message below was checked against
 
 This guide is the owner's path from a fresh install to a first approved sync, in order. The engineering reference (rules, safeguards, tests) is [CRM.md](CRM.md); this guide links to it instead of repeating it. Installing and updating the extension: [FIRST-RUN.md](FIRST-RUN.md) and [UPDATING.md](UPDATING.md).
 
-In short: you connect Google once, point the CRM at one worksheet, check the column mapping, import the rows into a review queue, open each LinkedIn profile **yourself**, record what you saw and type the details you are authorized to keep, then preview, approve and write. Nothing is written to the sheet until you approve it, field by field.
+In short: you connect Google once, point the CRM at one worksheet, check the column mapping, import the rows into a review queue, review manually or use the one-time selection in step 9 where permitted, then preview, approve and write. Nothing is written to the sheet until you approve it, field by field.
 
 ## 1. Before you start
 
@@ -231,9 +231,36 @@ Card **Review queue → Import from sheet** reads the rows (read-only). The noti
 
 Import again whenever the sheet changes. Contacts already in the queue keep their status and saved details. Each contact shows a badge: `pending`, `reviewed`, `unavailable` or `skipped`.
 
-## 9. Review each profile yourself (LinkedIn is manual-only)
+## 9. Review contact details
 
-The extension never opens, reads, scrolls or clicks LinkedIn, and never clicks "Contact info". The agent, workflows and table jobs are blocked from LinkedIn as well ([CRM.md](CRM.md#linkedin-is-manual-only-provider-terms-summary)). For each contact:
+### Selected worksheet rows (opt-in)
+
+Use the [selected profile review](CRM.md#selected-profile-review-76-draft) only when authorized and permitted by the provider. Keep the browser signed in and import the queue. Check that URL, email and phone resolve to separate columns. In **Mapping, ICP segments and retention**, optionally enter your project criteria and save. For example, these two fictional projects look for professional keywords in loaded profile sections and the mapped role.
+
+```json
+{"segments":[
+  {"id":"example-a","label":"Example A","criteria":[{"dimension":"role","attribute":"role","match":{"anyOf":["art director","illustrator"]}}]},
+  {"id":"example-b","label":"Example B","criteria":[{"dimension":"role","attribute":"role","match":{"anyOf":["set designer","technical director"]}}]}
+]}
+```
+
+Enter the intended row numbers under **Selected LinkedIn rows**, inspect the targets and confirm your basis. Choose **Read and preview**. Inspect matches and missing fields. Choose individual fills or **Select all empty field fills**, review the automatic grey markers and click **Approve & write**. By default only the source receives data. If the preview stops, check access and the affected row. Use manual review for unsupported layouts.
+
+### Optional project distribution
+
+Enter one or two exact project tab titles separated by a comma in **Project worksheets** before confirming the selected rows. Each tab must be in the same workbook, with an assessment table starting in column A or B. Row 1 must contain **Source row**, **URL**, **ICP fit** and **Reviewed** in positions 1, 4, 7 and 10 of that table. Reserve the next two columns for **Email Address** and **Phone**. The first approved match adds the headers if those columns are empty.
+
+The preview shows each source and destination row. A recorded **Strong candidate** qualifies. Other recorded assessments hold the contact back. If the assessment is empty or the profile is new, a matching ICP segment with exactly the tab's title qualifies. The same profile can qualify for both tabs. Review and approve the fills once. The extension checks the source before committing the project batch. If the response is lost, choose **Check the sheet** to verify the result without sending the batch again.
+
+### Chromium test setup
+
+Run `npm ci` and `npx playwright install chromium` in a development checkout. If the Playwright CDN is unavailable on macOS (Apple Silicon or Intel) or Linux x64, run `node scripts/install-crm-chromium.mjs` with curl and unzip installed. It uses the pinned Chrome for Testing and headless shell archives from Google, checks the versions and preserves existing installs. It does not install OS libraries. Use a runner that permits Chromium's process singleton socket.
+
+Run `npm run test:e2e -- tests/e2e/crm`. The panel tests load an unpacked extension with synthetic providers. The independent DOM tests use headless shell. Passing those alone does not certify the extension.
+
+### Manual review
+
+General agents, workflows and table jobs cannot open or inspect these profiles. For manual review, follow these steps.
 
 1. Click **Open profile**. It is a plain link that opens a new tab; you look at the page yourself, signed in or not, as you choose.
 2. Back in the panel, click the contact's name. Under **What did you see when you opened the profile?**, choose:
@@ -243,7 +270,7 @@ The extension never opens, reads, scrolls or clicks LinkedIn, and never clicks "
    - **Login wall**, **Rate limited**, **Permission error** or **Temporary error** (each *not verified*): you could not see the profile. The contact stays pending, the status reads *Not verified: login wall* (and so on), and nothing is coloured. After an earlier confirmed result, such a visit only adds a "Last visit" note; the confirmed result and its colour stay.
 3. **Record outcome.** **Skip** marks the contact skipped (status *Skipped*). **Reopen** puts it back to pending and withdraws the recorded result: its status, date and colour are no longer proposed. What an earlier sync already wrote stays in the sheet until you record a new result and sync.
 
-Do not use LinkedIn automation or bulk tools to fill the CRM. The extension is built so that you review one profile at a time.
+Always respect provider restrictions. Do not bypass a login, challenge or rate limit.
 
 ## 10. Capture contact details
 

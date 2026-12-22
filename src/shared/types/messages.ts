@@ -224,6 +224,7 @@ export type UiRequest =
   | { type: 'crmImport' }
   | { type: 'crmReview'; contactId: string; action: ReviewAction; confirmUnavailable?: boolean }
   | { type: 'crmCapture'; input: CaptureInput }
+  | { type: 'crmSelectedPreview'; selection: import('../../crm/selectedReview').Selection }
   | { type: 'crmPreview' }
   | { type: 'crmApprove'; jobId: string; approvals: FieldApproval[]; formatting: boolean; append?: string[] }
   | { type: 'crmCreateWorksheet'; title: string; url?: string }
@@ -475,6 +476,7 @@ export interface UiResponseMap extends MemoryResponseMap {
   crmImport: { view: CrmView; added: number; kept: number; issues: QueueImportIssue[] };
   crmReview: CrmView;
   crmCapture: { ok: true; view: CrmView } | { ok: false; errors: FieldError[] };
+  crmSelectedPreview: Awaited<ReturnType<import('../../crm/service').CrmService['previewSelected']>>;
   crmPreview: SyncJob;
   crmApprove: SyncJob;
   crmCreateWorksheet: CrmView;

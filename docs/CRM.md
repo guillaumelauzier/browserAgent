@@ -6,17 +6,29 @@ Status: **implemented and tested with synthetic fixtures and a fake/mock Google 
 
 ## Purpose
 
-Help the owner keep their own CRM spreadsheet up to date: review each contact's public profile **themselves**, record what they saw, type the professional contact details they are authorized to keep, classify contacts against their own ICP (ideal customer profile), and write approved changes back to the same row.
+The owner can review contacts manually or authorize one review of selected worksheet rows. Both paths use the same preview, account checks, approval and verified Sheets sync.
 
-## LinkedIn is manual-only (provider terms summary)
+## Selected profile review (#76, draft)
 
-LinkedIn's terms prohibit scraping, automated access and bulk collection. The repository-wide policy ([SECURITY.md](SECURITY.md#website-restrictions)) already blocks the agent from reading, extracting or clicking on `linkedin.com`.
+Use this only where you have permission to process the professional information and the provider permits this use. The owner's opt-in cannot grant provider permission. The default agent policy continues to block LinkedIn.
 
-Owner decision (#76 audit): LinkedIn is manual everywhere. No code in the extension navigates to or reads LinkedIn automatically. The CRM shows a link the owner opens, and Data-tab table jobs do the same for LinkedIn rows (#161). The browser layer refuses any navigation or new tab to LinkedIn or `lnkd.in`, whoever asks for it: the agent, a workflow, a table job or the Control page (#166, [SECURITY.md](SECURITY.md#website-restrictions)). CRM code never opens, navigates to or reads LinkedIn:
+1. Connect the worksheet and check the profile URL, email and phone mapping. For connection exports with First Name, Last Name, Email Address and Phone, the URL column is suggested as the profile. Import the queue.
+2. Optionally save one professional ICP segment per project. Role keywords also search the visible professional sections. Company, geography and other structured inputs come from mapped row fields. Check the reported rules before relying on a match. No match means no matching evidence in the available text. It does not establish lack of fit.
+3. In **Selected LinkedIn rows**, enter row numbers or ranges such as `2-6, 9`. Inspect the targets, choose your processing basis and confirm the one-time read. **Read and preview** requests host access for the www origin. Chrome can retain that grant. Each batch still needs a new confirmation.
+4. Up to three tabs open together, at most 25 selected profiles total. The reader checks the profile link inside an English Contact info dialog and waits for stable text and the connection footer. It uses loaded sections only. Incomplete or ambiguous reads stop the batch before preview. Review affected rows manually. No login automation or alternate lookup is attempted.
+5. Check the proposed blank-field fills and per-field colours. Missing email and missing phone are independent. The selected path preserves formulas, links, existing data and custom backgrounds. Conflicting values stop the preview. **Select all empty field fills** selects the displayed fills. Review colours default on for this path. **Approve & write** is a separate action. The normal job readback and reconciliation rules apply.
+6. Project results are shown by row. Optional mapped ICP tags and rationale columns receive positive matches on the source worksheet after approval. Optional [project distribution](CRM-SETUP.md#optional-project-distribution) populates up to two named assessment tabs in the same workbook. It never creates a tab. No raw profile narrative goes into jobs, logs or model prompts. Previewed contact values are private local CRM job data subject to the existing retention controls.
 
-- "Open profile" is a plain `<a target="_blank" rel="noopener noreferrer">` link the owner clicks; the extension does not open, focus, read or script the tab ([`guard.ts`](../src/crm/guard.ts)).
-- The extension never clicks or reads "Contact info". The owner types what they see, or pastes text they copied; pasted text only produces suggestions the owner must pick ([`capture.ts`](../src/crm/capture.ts)).
-- No bulk harvesting, no access-control bypass, no LinkedIn API calls. CRM network traffic goes only to the Google Sheets API.
+### Project batch
+
+Each approved destination binds the sheet ID, title, table offset, URL, fit and row. Matching uses canonical profile URLs within the first 5,000 data rows. A new match adds source row, canonical URL, positive fit and available contact fields. The source sync commits first. The project stage rereads source identities and values, checks destination drift and records a pending intent before a single spreadsheets batchUpdate. Numeric worksheet IDs, literal stringValue cells and background-only masks keep edits scoped. Readback checks routed rows and colours. Reconciliation never resends an uncertain project request. An unresolved conflict requires a fresh preview. A project failure does not undo verified source edits.
+
+Keep the assessment area dedicated to this table and avoid concurrent sorts and edits. Existing project contacts are never removed or overwritten when fit changes. Project colours are fill-only. If contact details become available later, review any previous grey background manually.
+
+## Manual review and shared restrictions
+
+The manual path offers a plain owner-opened link and a form. The agent, generic browser commands, table jobs and workflows retain their existing restrictions. Only the dedicated reader in [selectedProfile.ts](../src/browser/selectedProfile.ts) handles the one-time exception.
+
 - The guard runs at the service boundary: the background builds `CrmService` with the Sheets API base URL, which is checked with `assertCrmApiUrl` (LinkedIn refused as manual-only, any host but `sheets.googleapis.com` refused; the local e2e mock host is accepted only in e2e builds). A failing endpoint disables every CRM network call with `POLICY_BLOCKED`: the service's own reads and writes, and the reads the CRM routes make themselves (worksheet list and header row for "Read headers", "Use this worksheet" and "Create worksheet"). All of them go through the CRM's own Sheets client.
 - Regression tests: [`crm-privacy.test.ts`](../tests/unit/crm-privacy.test.ts) asserts the guard, the shared policy (extract/snapshot/"Contact info" click blocked for the agent) and a static scan: no CRM source file (`src/crm/*`, `CrmPage.tsx`, `crmRoutes.ts`, the CRM lines of the background entry point) uses browser automation, page access, `fetch`, `window.open`, `location` redirects or `tabs.create/update`. Its repository-wide part only finds literal LinkedIn URLs passed to `tabs.create/update`, `window.open` or `location`; it does not see a URL held in a variable (such as a table row's URL), which is why it did not flag the table job runner. [`crm-leakage.test.ts`](../tests/unit/crm-leakage.test.ts) and [`crm-routes.test.ts`](../tests/unit/crm-routes.test.ts) cover the runtime endpoint guard.
 

@@ -1,11 +1,4 @@
-/**
- * Shared types for the CRM enrichment module (epic #70).
- *
- * Everything here is data the owner is authorized to process: rows of their
- * own CRM spreadsheet and values they typed or pasted themselves. LinkedIn is
- * manual-only: nothing in this module reads, navigates or clicks LinkedIn
- * pages (see `guard.ts` and docs/CRM.md).
- */
+/** CRM data contracts. Only selected, confirmed rows are eligible for the dedicated browser reader. */
 
 /** RGB colour as used by the Sheets API (0..1 floats). */
 export interface Rgb {
