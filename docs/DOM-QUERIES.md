@@ -24,6 +24,7 @@ Write one sentence about the page you are on. Put names and values in quotes whe
 | Dropdown options or selection, keeping the selection | "List Country dropdown options without changing its selected value" · "Show the Country dropdown's options, but don't change the selection" · "List the options of the Country dropdown without selecting anything" |
 | Text on the page | "Verify that the page shows "Order saved"" · ""Order saved" is displayed" · "Is "Order saved" shown?" |
 | Text absent from the visible page | `Verify the page does not show "Order pending"` · `Confirm that "Order pending" is not visible` |
+| Exact visible text | `Verify that the page text is exactly "Order saved"` |
 
 Kinds of element: button, link, checkbox, radio button, switch or toggle, field (input, text box, text area), dropdown (select, combo box, list box) and menu item.
 

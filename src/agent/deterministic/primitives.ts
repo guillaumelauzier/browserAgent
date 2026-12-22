@@ -13,7 +13,7 @@
  * Pure functions only; the orchestrator executes.
  */
 import type { ResolvedElement } from '../../shared/types/results';
-import { isCompletionStep, parseClickIntent, parsePostcondition, type ControlRole, type Postcondition } from '../orchestrator/clickVerify';
+import { clickClauseRest, isCompletionStep, parseClickIntent, parseWholePostcondition, type ControlRole, type Postcondition } from '../orchestrator/clickVerify';
 
 /** A field named by its label ("the Email field") or by its input type ("the number input"), or the only field on the page. */
 export interface FieldRef {
@@ -49,7 +49,14 @@ export type DomCheck =
   | { kind: 'value'; field?: FieldRef; value?: string; match?: 'contains' }
   | { kind: 'checked'; target: ControlRef; checked: boolean }
   | { kind: 'expanded'; target: ControlRef; expanded: boolean }
-  | { kind: 'selected'; field?: FieldRef; option?: string };
+  | { kind: 'selected'; field?: FieldRef; option?: string }
+  /**
+   * A number the page shows next to a label ("Count: 3"), compared with its value before the task changed anything
+   * ("Verify that Count has increased by one") or with an exact value ("Verify that Count is 4").
+   */
+  | { kind: 'counter'; label: string; op: CounterOp; by?: number; value?: number };
+
+export type CounterOp = 'increase' | 'decrease' | 'equals' | 'changed' | 'unchanged';
 
 export type Primitive =
   /**
@@ -264,6 +271,32 @@ export const sameTarget = (a: ControlRef, b: ControlRef) => a.role === b.role &&
 
 const NEGATION = /^(?:please\s+)?(?:do\s+not|don't|dont|never|must\s+not|without)\b/i;
 
+/** A verification verb opening a clause ("…, and verify that …", "… and then check …"). */
+const VERIFY_VERB = '(?:verify|check|confirm|ensure|make\\s+sure|assert|validate)\\b';
+const CLAUSE_SPLIT = new RegExp(`\\s*,?\\s+and\\s+(?:then\\s+)?(?=${VERIFY_VERB})|\\s*,\\s*(?:then\\s+)?(?=${VERIFY_VERB})`, 'i');
+
+/** The clauses of one sentence: the action, then each verification it asks for ("Click X and verify Y" → 2). */
+export function checkClauses(sentence: string): string[] {
+  return sentence
+    .split(CLAUSE_SPLIT)
+    .map((c) => c.trim())
+    .filter(Boolean);
+}
+
+/** The verification clauses of an instruction, in the owner's words ("verify that Count has increased by one"). */
+export function verificationClauses(instruction: string): string[] {
+  return sentences(instruction)
+    .flatMap(checkClauses)
+    .filter((c) => {
+      if (!new RegExp(`^(?:please\\s+)?${VERIFY_VERB}`, 'i').test(c)) return false;
+      // "Check the Newsletter option" ticks something: "check" asks for a verification only when a condition follows.
+      if (/^(?:please\s+)?check\b/i.test(c) && !/^(?:please\s+)?check\s+(?:that|whether|if|its)\b|\b(?:is|are|was|were|has|have|appears?|shows?|contains?|equals?|exists?|changed|increased|decreased)\b/i.test(c)) return false;
+      // "Ensure the first checkbox is checked" is an action (it sets the state); "Verify … is unchanged" is a protection.
+      const compiled = compileSentenceOrClauses(c);
+      return compiled === undefined || (Array.isArray(compiled) && compiled.length > 0 && compiled.every((p) => p.kind === 'verify'));
+    });
+}
+
 const NUM_WORD: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
 /** "once", "twice", "3 times", "five times" → a count; undefined when no repetition is stated. */
 function timesOf(w: string | undefined): number | undefined {
@@ -304,6 +337,8 @@ function positionalClick(s: string): Primitive[] | undefined {
     const raw = m[1]!.trim();
     const quoted = /^["“'‘]/.test(raw);
     name = raw.replace(/^["“'‘]|["”'’]$/g, '').trim();
+    // "Click Save, verify the banner": the verification is its own clause, never part of a name.
+    if (!quoted && new RegExp(`,\\s*(?:then\\s+)?${VERIFY_VERB}`, 'i').test(name)) return undefined;
     // An unquoted name is a few plain words; a kind of control, a position or a joining word is not one.
     if (!quoted && (name.split(/\s+/).length > 5 || JOINER.test(name) || /\b(?:button|link|checkbox|box|field|input|dropdown|menu|tab|radio|switch|toggle)s?$/i.test(name))) return undefined;
     if (!quoted && /^(?:it|this|that|here|there|him|her|them|first|second|last|next|previous|any|a|an|all|every|each)\b/i.test(name)) return undefined;
@@ -315,7 +350,7 @@ function positionalClick(s: string): Primitive[] | undefined {
   if (ordinal !== undefined && (!Number.isInteger(ordinal) || ordinal === 0 || ordinal > 50)) return undefined;
   const n = times ? timesOf(times) : 1;
   if (n === undefined || n < 1 || n > MAX_REPEAT) return undefined;
-  const post = rest ? parsePostcondition(rest) : undefined;
+  const post = rest ? parseWholePostcondition(rest) : undefined;
   if (rest && !post) return undefined;
   return [{ kind: 'click', target: { name, role, ...(ordinal !== undefined && { ordinal }) }, times: n }, ...(post ? [{ kind: 'verify', check: { kind: 'count', post } } as Primitive] : [])];
 }
@@ -383,13 +418,32 @@ const restoreApostrophes = <T>(x: T): T =>
         ? Object.fromEntries(Object.entries(x).map(([k, v]) => [k, restoreApostrophes(v)]))
         : x) as T;
 
-/** One sentence: primitives, a constraint, a completion phrase (null), or undefined when not understood. */
+/**
+ * One sentence: primitives, a constraint, a completion phrase (null), or undefined when not understood. Every clause
+ * must compile: a verification the compiler cannot check makes the whole sentence undefined (the model plans it, and
+ * the report says what code could not verify); it is never dropped.
+ */
 export function compileSentence(s: string): Primitive[] | 'constraint' | null | undefined {
   // An apostrophe inside double quotes is part of the text ("O'Brien"), not a closing quote (#239).
   return restoreApostrophes(compileMasked(maskApostrophes(s)));
 }
 
 function compileMasked(s: string): Primitive[] | 'constraint' | null | undefined {
+  const whole = compileClause(s);
+  if (whole !== undefined) return whole;
+  const parts = checkClauses(s);
+  if (parts.length < 2) return undefined;
+  const out: Primitive[] = [];
+  for (const part of parts) {
+    const c = compileClause(part);
+    // A prohibition or protection inside a compound sentence is read whole by the model.
+    if (c === undefined || c === 'constraint') return undefined;
+    if (c) out.push(...c);
+  }
+  return out.length ? out : undefined;
+}
+
+function compileClause(s: string): Primitive[] | 'constraint' | null | undefined {
   if (NEGATION.test(s)) return 'constraint';
   if (PROTECT.test(s)) return protectedOf(s) ? 'constraint' : undefined;
   if (isCompletionStep(s)) return null;
@@ -442,10 +496,9 @@ function compileMasked(s: string): Primitive[] | 'constraint' | null | undefined
   const click = parseClickIntent(s);
   if (click && /^(?:please\s+)?(?:click|press|tap)\b/i.test(s)) {
     if (click.times < 1 || click.times > MAX_REPEAT) return undefined;
-    const rest = s.split(/\s+and\s+/i).slice(1).join(' and ');
-    const post = rest ? parsePostcondition(rest) : undefined;
-    if (rest && !post && !/^(?:verify|check|confirm)\b/i.test(rest)) return undefined;
-    return [{ kind: 'click', target: { name: click.name, role: click.role }, times: click.times }, ...(post ? [{ kind: 'verify', check: { kind: 'count', post } } as Primitive] : [])];
+    // Only a clause the click phrase covers entirely: anything after it ("and verify …") is its own clause.
+    if (clickClauseRest(s) !== '') return undefined;
+    return [{ kind: 'click', target: { name: click.name, role: click.role, ...(click.ordinal !== undefined && { ordinal: click.ordinal }) }, times: click.times }];
   }
   // Text editing and "set … to …": clear, append, replace a part, replace the whole value, set a dropdown or a switch.
   const edit = editSentence(s);
@@ -503,7 +556,7 @@ function compileMasked(s: string): Primitive[] | 'constraint' | null | undefined
   }
   // "Verify its value", "Verify that the number input contains 12345", "Confirm the value is 12345".
   if (/^(?:verify|check|confirm|ensure|make\s+sure)\b/i.test(s)) {
-    const post = parsePostcondition(s);
+    const post = parseWholePostcondition(s);
     if (post) return [{ kind: 'verify', check: { kind: 'count', post } }];
     if ((m = /^(?:verify|check|confirm|ensure|make\s+sure)\s+(?:that\s+)?(?:its|the)\s+(?:input\s+|field\s+)?value(?:\s+(?:is|equals|reads|shows)\s+["“']?([^"”']+?)["”']?)?$/i.exec(s))) {
       return [{ kind: 'verify', check: { kind: 'value', ...(m[1] && { value: m[1] }) } }];
@@ -537,9 +590,102 @@ function compileMasked(s: string): Primitive[] | 'constraint' | null | undefined
       if (parseProtected(m[1]!)) return 'constraint';
     }
     if (/^(?:verify|check|confirm)\s+(?:that\s+)?(?:the\s+)?(?:selection|selected\s+(?:option|value))(?:\s+is\s+correct)?$/i.test(s)) return [{ kind: 'verify', check: { kind: 'selected' } }];
+    const counter = parseCounterCheck(s);
+    if (counter) return [{ kind: 'verify', check: counter }];
     return undefined;
   }
   return undefined;
+}
+
+const COUNT_WORDS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, ten: 10 };
+const amount = (w: string | undefined): number | undefined => (w === undefined ? undefined : /^\d+$/.test(w) ? Number(w) : COUNT_WORDS[w.toLowerCase()]);
+const N = '(\\d+|one|two|three|four|five|six|seven|eight|nine|ten)';
+const UP = '(?:has\\s+|have\\s+)?(?:increased|increases|increase|incremented|increments|gone\\s+up|went\\s+up|goes\\s+up|go\\s+up|grown|grew|grows|risen|rose|rises)';
+const DOWN = '(?:has\\s+|have\\s+)?(?:decreased|decreases|decrease|decremented|decrements|gone\\s+down|went\\s+down|goes\\s+down|go\\s+down|dropped|drops|fallen|fell|falls)';
+const COUNTER_LABEL = '["“\'‘]?([A-Za-z][A-Za-z0-9 _-]{0,40}?)["”\'’]?';
+const COUNTER_HEAD = `^(?:please\\s+)?(?:verify|check|confirm|ensure|make\\s+sure|assert|validate)\\s+(?:that\\s+)?(?:the\\s+)?${COUNTER_LABEL}(?:\\s+(?:value|number|counter))?\\s+`;
+
+/**
+ * "Verify that Count has increased by one", "Check that the Total is now 4", "Confirm Count went down by 2",
+ * "Verify that Count has changed", "Verify that Count is unchanged". The label is a number shown on the page; a field,
+ * checkbox, dropdown or section is never read as one (those have their own checks).
+ */
+export function parseCounterCheck(clause: string): Extract<DomCheck, { kind: 'counter' }> | undefined {
+  const s = clause.trim().replace(/[.!]+$/, '');
+  const by = `(?:\\s+by\\s+(?:exactly\\s+)?${N})?(?:\\s+(?:on\\s+the\\s+page|now))?$`;
+  let m: RegExpExecArray | null;
+  let out: Extract<DomCheck, { kind: 'counter' }> | undefined;
+  if ((m = new RegExp(`${COUNTER_HEAD}${UP}${by}`, 'i').exec(s))) out = { kind: 'counter', label: m[1]!, op: 'increase', ...(m[2] && { by: amount(m[2])! }) };
+  else if ((m = new RegExp(`${COUNTER_HEAD}${DOWN}${by}`, 'i').exec(s))) out = { kind: 'counter', label: m[1]!, op: 'decrease', ...(m[2] && { by: amount(m[2])! }) };
+  else if ((m = new RegExp(`${COUNTER_HEAD}(?:is\\s+now|now\\s+(?:is|reads|shows|equals)|is|equals|is\\s+equal\\s+to|reads|shows|has\\s+become|becomes)\\s+(-?\\d+)$`, 'i').exec(s))) out = { kind: 'counter', label: m[1]!, op: 'equals', value: Number(m[2]) };
+  else if ((m = new RegExp(`${COUNTER_HEAD}(?:has\\s+)?(?:changed|changes)$`, 'i').exec(s))) out = { kind: 'counter', label: m[1]!, op: 'changed' };
+  else if ((m = new RegExp(`${COUNTER_HEAD}(?:is|was|remains|stayed|stays|has\\s+stayed|has\\s+not\\s+changed|did\\s+not\\s+change)(?:\\s+(?:still\\s+)?(?:unchanged|the\\s+same))?$`, 'i').exec(s)) && /unchanged|same|not\s+change/i.test(s)) out = { kind: 'counter', label: m[1]!, op: 'unchanged' };
+  if (!out) return undefined;
+  const label = out.label.trim();
+  if (!label || /^(?:it|its|this|that|the\s+page|page|value|number)$/i.test(label)) return undefined;
+  if (parseField(label) || parseDropdown(label) || parseToggle(label) || parseSection(label)) return undefined;
+  if (out.by !== undefined && !(out.by > 0)) return undefined;
+  return { ...out, label };
+}
+
+export type CounterRead = { status: 'ok'; value: number } | { status: 'none' } | { status: 'ambiguous'; values: number[] };
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * The number the page shows for a label, from its visible text ("Count: 3", "Count = 3", "Count 3") or, failing that,
+ * from a control named by the label whose value or text is a number. Several different numbers are ambiguous:
+ * nothing is guessed.
+ */
+export function readCounter(label: string, text: string | undefined, elements: readonly Pick<ResolvedElement, 'name' | 'value' | 'text' | 'visible'>[] = []): CounterRead {
+  const words = label.trim().split(/\s+/).map(escapeRe).join('\\s+');
+  const re = new RegExp(`(?:^|[^\\p{L}\\p{N}])${words}\\s*(?:[:=]|is)?\\s*(-?\\d+(?:\\.\\d+)?)(?![\\p{L}\\p{N}])`, 'giu');
+  const found = new Set<number>();
+  for (const m of (text ?? '').matchAll(re)) found.add(Number(m[1]));
+  if (!found.size) {
+    const want = label.trim().toLowerCase().replace(/\s+/g, ' ');
+    for (const e of elements) {
+      if (!e.visible || e.name.trim().toLowerCase().replace(/\s+/g, ' ') !== want) continue;
+      const raw = (e.value ?? e.text ?? '').trim();
+      if (/^-?\d+(?:\.\d+)?$/.test(raw)) found.add(Number(raw));
+    }
+  }
+  if (!found.size) return { status: 'none' };
+  if (found.size > 1) return { status: 'ambiguous', values: [...found] };
+  return { status: 'ok', value: [...found][0]! };
+}
+
+/** Whether a counter check holds, from the value before the task and the value now. */
+export function counterHolds(c: Extract<DomCheck, { kind: 'counter' }>, before: number | undefined, after: number): boolean | undefined {
+  switch (c.op) {
+    case 'equals':
+      return after === c.value;
+    case 'increase':
+      return before === undefined ? undefined : c.by !== undefined ? after - before === c.by : after > before;
+    case 'decrease':
+      return before === undefined ? undefined : c.by !== undefined ? before - after === c.by : after < before;
+    case 'changed':
+      return before === undefined ? undefined : after !== before;
+    case 'unchanged':
+      return before === undefined ? undefined : after === before;
+  }
+}
+
+/** What a counter check expects, in plain words. */
+export function describeCounterExpectation(c: Extract<DomCheck, { kind: 'counter' }>, before?: number): string {
+  const b = before !== undefined ? ` (was ${before})` : '';
+  switch (c.op) {
+    case 'equals':
+      return `"${c.label}" is ${c.value}`;
+    case 'increase':
+      return `"${c.label}" increased${c.by !== undefined ? ` by ${c.by}` : ''}${b}`;
+    case 'decrease':
+      return `"${c.label}" decreased${c.by !== undefined ? ` by ${c.by}` : ''}${b}`;
+    case 'changed':
+      return `"${c.label}" changed${b}`;
+    case 'unchanged':
+      return `"${c.label}" is unchanged${b}`;
+  }
 }
 
 /** At most this many primitives in one compiled plan; a longer routine is planned by the model. */
@@ -684,6 +830,8 @@ function describeCheck(c: DomCheck): string {
       return `Verify ${targetLabel(c.target)} is ${c.expanded ? 'expanded' : 'collapsed'}`;
     case 'selected':
       return `Verify the selected option${c.option ? ` is "${c.option}"` : ''}`;
+    case 'counter':
+      return `Verify that ${describeCounterExpectation(c)}`;
   }
 }
 

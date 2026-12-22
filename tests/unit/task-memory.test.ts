@@ -70,6 +70,36 @@ describe('TaskMemory', () => {
     expect(store.query).not.toHaveBeenCalledWith(expect.objectContaining({ projectId: 'site:elsewhere.example' }));
   });
 
+  it('gives no memory while the task is on another site, and again once it is back (#44 ISO-3)', async () => {
+    const store = fakeStore();
+    store.query.mockResolvedValue([
+      { id: 'm1', projectId: 'site:shop.example', kind: 'fact', title: 'Synthetic fact', content: 'SHOP-ONLY-SYNTHETIC', status: 'verified', revision: 1, tags: [], evidence: [{ kind: 'user_confirmation', ref: 'side-panel', summary: 'checked', observedAt: 1, revision: 1 }], provenance: { source: 'user', actor: 'user', capturedAt: 1 }, retention: { kind: 'pinned' }, verifiedAt: 1, createdAt: 1, updatedAt: 1 } as unknown as MemoryRecord,
+    ]);
+    const m = new TaskMemory({ store, getSettings: async () => withMemory(true) });
+    const t = task();
+    expect(await m.contextFor(t, 'https://shop.example/cart')).toContain('SHOP-ONLY-SYNTHETIC');
+    store.query.mockClear();
+    for (const u of ['https://elsewhere.example/', 'https://docs.shop.example/', 'chrome://settings', undefined]) expect(await m.contextFor(t, u)).toBe('');
+    expect(store.query).not.toHaveBeenCalled();
+    expect(await m.contextFor(t, 'https://www.shop.example/again')).toContain('SHOP-ONLY-SYNTHETIC');
+    // The outcome is still filed under the site the task started on.
+    expect(t.memoryProjectId).toBe('site:shop.example');
+  });
+
+  it('a project the owner picked follows the task across sites (#44 ISO-3)', async () => {
+    const store = fakeStore();
+    const m = new TaskMemory({ store, getSettings: async () => withMemory(true) });
+    for (const t of [
+      task({ memoryProjectId: 'site:shop.example', memoryProjectPicked: true }),
+      // Tasks stored before the flag existed: only an owner could name a non-site project.
+      task({ memoryProjectId: 'project:synthetic-report' }),
+    ]) {
+      store.query.mockClear();
+      await m.contextFor(t, 'https://elsewhere.example/');
+      expect(store.query).toHaveBeenCalledWith(expect.objectContaining({ projectId: t.memoryProjectId }));
+    }
+  });
+
   it('saves a completed task as a hypothesis with provenance and a retention limit', async () => {
     const store = fakeStore();
     const m = new TaskMemory({ store, getSettings: async () => withMemory(true), now: () => 1_000 });

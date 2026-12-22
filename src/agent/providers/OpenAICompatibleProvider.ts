@@ -2,7 +2,7 @@ import { AgentError } from '../../shared/types/results';
 import { createLogger } from '../../shared/logging/logger';
 import { checkEndpoint, credentialFor, isRedirect, scrubSecrets, type BoundCredential } from '../../security/credentials';
 import type { ChatMessage, CompletionRequest, CompletionResponse, InferenceProgress, ModelProvider, ModelProviderConfig, RequestLimits, ServerCallMetrics, TimeoutDetails, ToolCall } from '../types';
-import { detectLocalProvider, ollamaOriginAdvice } from './localProviders';
+import { detectLocalProvider, LLAMACPP_JINJA_ADVICE, ollamaOriginAdvice } from './localProviders';
 import { estimateCallMetrics, mergeServerMetrics, parseServerMetrics } from './callMetrics';
 import { NO_THINK, normalizeArguments, recoverToolCalls, splitReasoning, supportsNoThinkSwitch } from './modelOutput';
 
@@ -79,6 +79,9 @@ export function withNoThink(messages: ChatMessage[]): ChatMessage[] {
   const content = typeof m.content === 'string' ? `${m.content}\n\n${NO_THINK}` : [...(m.content ?? []), { type: 'text' as const, text: NO_THINK }];
   return messages.map((x, k) => (k === i ? { ...m, content } : x));
 }
+
+/** llama-server's answer to a request with tools when it runs without its Jinja template engine. */
+const LLAMACPP_NEEDS_JINJA = /requires? --jinja/i;
 
 export const RETRY_STATUSES = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
 
@@ -216,6 +219,11 @@ export class OpenAICompatibleProvider implements ModelProvider {
         if (!res.ok) {
           watch.stop();
           const text = await res.text().catch(() => '');
+          // llama-server run with --no-jinja refuses every request that offers tools, with HTTP 500, while its /props still
+          // reports tool support (#134, build b13602): a resend cannot succeed and only a restart helps.
+          if (localKind === 'llamacpp' && body.tools && LLAMACPP_NEEDS_JINJA.test(text)) {
+            throw new AgentError('MODEL_ERROR', `Model provider returned HTTP ${res.status}. ${LLAMACPP_JINJA_ADVICE}`, false, { status: res.status, reason: 'tools_disabled' });
+          }
           if (RETRY_STATUSES.has(res.status) && attempt < this.maxRetries) {
             const retryAfter = Number(res.headers.get('retry-after'));
             attempts.retries++;

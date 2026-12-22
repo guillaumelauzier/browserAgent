@@ -187,6 +187,57 @@ describe('MemoryStore (IndexedDB)', () => {
     expect((await fixed.query({ projectId: 'proj-a' })).map((r) => r.title)).toEqual(['Log a synthetic invoice']);
   });
 
+  it('createAll writes every record or none: invalid input, an id collision and a throw partway leave nothing behind', async () => {
+    const s = setup();
+    const many = [rec({ title: 'One' }), rec({ title: 'Two', projectId: 'proj-b' }), rec({ title: 'Three' })];
+    expect(await s.store.createAll([])).toEqual([]);
+
+    // Invalid input is refused before anything is written.
+    expect(await rejects(s.store.createAll([many[0]!, rec({ title: '' })]))).toBe('invalid');
+    expect(await s.store.listProjects()).toEqual([]);
+
+    // The last write fails inside IndexedDB (its id is taken): the earlier ones are rolled back.
+    const db = await s.raw();
+    const ids = ['taken', 'n1', 'n2', 'taken'];
+    const colliding = new MemoryStore({ getDb: async () => db, now: s.clock.now, newId: () => ids.shift()! });
+    await colliding.create(rec({ title: 'Existing' }));
+    expect(await rejects(colliding.createAll(many))).toBeDefined();
+    expect((await s.store.query({ projectId: 'proj-a' })).map((r) => r.title)).toEqual(['Existing']);
+    expect(await s.store.listProjects()).toEqual(['proj-a']);
+
+    // add() itself throws after two records were queued: those are not committed either.
+    const add = IDBObjectStore.prototype.add;
+    let calls = 0;
+    IDBObjectStore.prototype.add = function (this: IDBObjectStore, ...args: Parameters<typeof add>) {
+      if (++calls === 3) throw new Error('synthetic add failure');
+      return add.apply(this, args);
+    };
+    try {
+      expect(await rejects(s.store.createAll(many))).toMatch(/synthetic add failure/);
+    } finally {
+      IDBObjectStore.prototype.add = add;
+    }
+    s.restart();
+    expect(await s.store.listProjects()).toEqual(['proj-a']);
+    expect(await s.store.query({ projectId: 'proj-a' })).toHaveLength(1);
+
+    const written = await s.store.createAll(many);
+    expect(written.map((r) => r.title)).toEqual(['One', 'Two', 'Three']);
+    expect(await s.store.query({ projectId: 'proj-a' })).toHaveLength(3);
+  });
+
+  it('keeps importedFrom across restarts and edits, and reads records stored without it', async () => {
+    const s = setup();
+    const plain = await s.store.create(rec());
+    const r = await s.store.create(rec({ title: 'Imported', importedFrom: 'old-1' }));
+    expect('importedFrom' in plain).toBe(false);
+    await s.store.revise('proj-a', r.id, { title: 'Imported and edited' });
+    s.restart();
+    expect(await s.store.get('proj-a', r.id)).toMatchObject({ id: r.id, importedFrom: 'old-1', title: 'Imported and edited' });
+    expect(await s.store.get('proj-a', plain.id)).toEqual(plain);
+    expect(await rejects(s.store.create(rec({ importedFrom: 'not an id' })))).toBe('invalid');
+  });
+
   it('opens a database created by an earlier connection without losing records (upgrade path from v0 and reopen at v1)', async () => {
     const s = setup();
     await s.store.create(rec());

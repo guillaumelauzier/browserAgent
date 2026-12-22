@@ -558,3 +558,69 @@ describe('BrowserController: approval expiry and stale target revalidation (#24)
     expect(r.success).toBe(true);
   });
 });
+
+describe('waitFor across a navigation: the page is replaced before it answers', () => {
+  const closed = () => new Error('A listener indicated an asynchronous response by returning true, but the message channel closed before a response was received');
+  const wait = { type: 'waitFor', tabId: 1, condition: { kind: 'text', text: 'Contact us' }, timeoutMs: 1_000 } as const;
+  const setUrl = (url: string, status: 'loading' | 'complete' = 'complete') => Object.assign(tabs.tabs.get(1)!, { url, status });
+  const waits = () => content.calls.filter((c) => c.type === 'waitFor');
+
+  it('asks the new page again with the time that is left', async () => {
+    content.handlers.waitFor = async () => {
+      if (waits().length > 1) return { satisfied: true, elapsedMs: 5 };
+      await new Promise((r) => setTimeout(r, 60));
+      setUrl('https://example.com/contact', 'loading');
+      throw closed();
+    };
+    const r = await controller.executeAction(wait, { initiator: 'agent' });
+    expect(r).toMatchObject({ success: true, verification: { status: 'verified' } });
+    expect(waits()).toHaveLength(2);
+    expect((waits()[1]!.body as { timeoutMs: number }).timeoutMs).toBeLessThanOrEqual(945);
+    // The whole wait is reported, not only the part on the new page.
+    expect((r.result as { elapsedMs: number }).elapsedMs).toBeGreaterThanOrEqual(55);
+  });
+
+  it('checks the policy for the new address first: a blocked site is not read', async () => {
+    settings.domainPolicy.block = ['blocked.example'];
+    content.handlers.waitFor = () => {
+      setUrl('https://blocked.example/');
+      throw closed();
+    };
+    const r = await controller.executeAction(wait, { initiator: 'agent' });
+    expect(r).toMatchObject({ success: false, error: { code: 'POLICY_BLOCKED' } });
+    expect(waits()).toHaveLength(1);
+    expect(audit.entries[0]).toMatchObject({ outcome: 'blocked', origin: 'https://blocked.example' });
+  });
+
+  it('stops at the deadline, at a closed tab, at a page that cannot be read, and never retries an ordinary failure', async () => {
+    content.handlers.waitFor = () => {
+      throw closed();
+    };
+    const t0 = Date.now();
+    expect((await controller.executeAction({ ...wait, timeoutMs: 250 }, { initiator: 'agent' })).error?.code).toBe('TIMEOUT');
+    expect(Date.now() - t0).toBeLessThan(1_000);
+
+    // An error page: complete, and the content script cannot run there.
+    content.calls.length = 0;
+    content.handlers.waitFor = () => {
+      throw new AgentError('CONTENT_SCRIPT_UNAVAILABLE', 'Frame with ID 0 is showing error page', true);
+    };
+    expect((await controller.executeAction({ ...wait, timeoutMs: 60_000 }, { initiator: 'agent' })).error?.code).toBe('CONTENT_SCRIPT_UNAVAILABLE');
+    expect(waits().length).toBeLessThanOrEqual(3);
+
+    content.calls.length = 0;
+    content.handlers.waitFor = () => {
+      throw new AgentError('TIMEOUT', 'waitFor text timed out', true);
+    };
+    expect((await controller.executeAction(wait, { initiator: 'agent' })).error?.code).toBe('TIMEOUT');
+    expect(waits()).toHaveLength(1);
+
+    content.calls.length = 0;
+    content.handlers.waitFor = () => {
+      tabs.tabs.delete(1);
+      throw closed();
+    };
+    expect((await controller.executeAction(wait, { initiator: 'agent' })).error?.code).toBe('TAB_NOT_FOUND');
+    expect(waits()).toHaveLength(1);
+  });
+});

@@ -91,6 +91,7 @@ export function parseMemoryImport(json: unknown, now: number): ParsedImport {
       tags,
       provenance: { source: r.provenance.source, actor: IMPORT_ACTOR, ...(r.provenance.ref !== undefined && { ref: r.provenance.ref }), capturedAt: r.provenance.capturedAt },
       retention: r.retention,
+      importedFrom: r.id,
     };
     try {
       // Same validation as a new record (secrets, bounds, retention in the future).

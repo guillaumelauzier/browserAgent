@@ -133,6 +133,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `tests/gateFaultFixtures.ts` | COMPLETE | 1 | 222 | 0 | - | Synthetic fault fixtures for the delivery-receipt and register-gate fault matrix (#37, #38); fixtures only, not live. | no open issue |
 | `tests/integration` | COMPLETE | 46 | 13109 | 39 | 511 | Vitest integration suites (jsdom, fake IndexedDB, fake services). | no open issue |
 | `tests/live` | BLOCKED | 1 | 44 | 1 | - | Opt-in live smoke test (npm run test:smoke:live); skipped without BIA_REAL_SERVICE_SMOKE=1. Needs owner test accounts and spend authorization; owner runs it locally. | #5 |
+| `tests/live-local` | COMPLETE | 2 | 510 | 1 | - | Opt-in Playwright run of the local recovery checklist against real Ollama and llama.cpp servers (npm run test:live:recovery); skipped without BIA_LIVE_LOCAL=1 and in CI. | #134 |
 | `tests/orchestrationDriveFakes.ts` | COMPLETE | 1 | 116 | 0 | - | Fake Drive for orchestration tests. | no open issue |
 | `tests/orchestrationFixtures.ts` | COMPLETE | 1 | 42 | 0 | - | Synthetic orchestration fixtures. | no open issue |
 | `tests/perf` | COMPLETE | 3 | 817 | 3 | - | Perf benches (npm run bench:*; #59), not part of npm test. | no open issue |

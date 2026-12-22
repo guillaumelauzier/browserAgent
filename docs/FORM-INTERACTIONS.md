@@ -46,7 +46,7 @@ Not supported (falls back to the model): custom comboboxes and listboxes, "press
 - **Markers**: a trailing `*`, `:` or "(required)" on the page's label is ignored.
 - **Position**: counted in document order among the visible fields with that label (else that input type), disabled ones included, scrolled or not. It needs at least two candidates, and a field labelled with the whole phrase wins, so a label such as "Last update" is not read as a position. "First name" and "Last name" are always labels.
 - **Section**: a fieldset's legend, or the `aria-label`/`aria-labelledby` of a group, radio group, region, `<section>` or form around the control, at any depth (nearest four). Compared whole, like a label.
-- **Document order**: positions and sections are read from the query snapshot (`includeHidden`, up to 2,000 elements). The usual snapshot lists what is in the viewport first, so on a scrolled page a position in it is not one on the page. This also applies to "Click the 2nd Delete button" and "the first checkbox". Sections appear only in query snapshots, so model prompts are unchanged.
+- **Document order**: positions and sections are read from the query snapshot (`includeHidden`, up to 2,000 elements). The usual snapshot lists what is in the viewport first, so on a scrolled page a position in it is not one on the page. This also applies to "Click the 2nd Delete button", "the first checkbox" and the owner's answer to "which one?". Sections appear only in query snapshots, so model prompts are unchanged.
 - **Quoted values**: an apostrophe, ". " or "then" inside double quotes is part of the value.
 
 ## Verification and read-back

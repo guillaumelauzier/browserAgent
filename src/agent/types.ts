@@ -694,11 +694,22 @@ export interface TaskRecord {
     handedOff?: Record<string, string>;
     /** Live Test 08: elements the owner said to leave unchanged, with their state before the task. */
     protected?: { ref: string; label: string; state: string; was: string }[];
+    /** Numbers the page showed for the owner's counter checks ("Count: 3") before the task changed anything, by label. */
+    counters?: Record<string, number>;
+    /** The owner's answer to "which one?" for an ambiguous control, by "role:name" (and the position they first gave): a position (1-based, -1 last), or 0 when they answered in words. */
+    choices?: Record<string, number>;
+    /** The control the task is waiting for the owner to pick (several visible controls have the name they gave). */
+    ambiguity?: { key: string; name: string; role: 'button' | 'link' | 'control'; count: number };
     /** #239: the step whose value the owner was asked to correct (the field cannot hold it), and the value asked about. */
     askedValue?: { stepKey: string; from: string };
     /** #239: values the owner gave in place of one a field could not hold, by step key; checks expect the corrected value. */
     corrected?: Record<string, { from: string; to: string }>;
   };
+  /**
+   * The owner's verification clauses as checked before completion: met, not met, unknown (the page did not settle
+   * it) or unsupported (code cannot check it). Only `met` entries are ever reported as verified.
+   */
+  postconditions?: { clause: string; status: 'met' | 'not_met' | 'unknown' | 'unsupported'; detail: string }[];
   /**
    * #279: the document the task's tab shows after the last navigation an action started, once settled (tab, address,
    * title), or `pending` while the navigation was not seen to finish: reads of "the resulting page" then wait for it
@@ -717,6 +728,8 @@ export interface TaskRecord {
   recovery?: RecoveryLedger;
   /** Memory project of the task (M9, #10): fixed by the first page it observes while memory is enabled. */
   memoryProjectId?: string;
+  /** The owner picked `memoryProjectId` (#135): its memory follows the task across sites (#44 ISO-3). */
+  memoryProjectPicked?: boolean;
   /** Set when the task processes one row of a table job. */
   jobId?: string;
   rowLabel?: string;

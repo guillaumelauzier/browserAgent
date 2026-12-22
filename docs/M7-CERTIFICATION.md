@@ -58,9 +58,22 @@ Rows marked "existing" point at tests that already proved a part; they are not r
 
 ### Not covered by fixtures
 
-- A linked researcher-pool **wave in the real extension** (Chromium with mock chat pages): the e2e mock (`tests/e2e/mockChat.mjs`) serves two-agent loops only and has no mock register, so pool waves are certified through the engine with fake pages (rows a1–e1), and the browser-level rows cover tabs, the start gate and the rollover card.
+- A linked researcher-pool wave in the real extension is now covered: see [Pool waves in the real extension](#pool-waves-in-the-real-extension). Rollover, restart and two projects at once during a pool wave are still certified through the engine with fake pages only (rows c1, d1, e1).
 - The setup wizard (#169) is covered by its own unit, component and e2e tests (`tests/e2e/setup-wizard.spec.ts`, mock pages), not by this matrix. Automatic rollover (#167) is covered by row e5 on fakes and mock pages only.
 - Live provider markup, live Drive and Sheets, real Chrome restarts of an installed extension: owner pilot only.
+
+## Pool waves in the real extension
+
+FIXTURE only. Live: NOT EXECUTED. Base: main `710e905`. Tests: [`tests/e2e/research-pool-wave.spec.ts`](../tests/e2e/research-pool-wave.spec.ts).
+
+Chromium runs the built extension with its real tabs, content scripts, service worker, IndexedDB, and Drive and Sheets clients. The chat pages, Drive and the register are local mocks. The oracles read the mock servers' logs, not the extension's records.
+
+| Scenario | Oracle |
+|---|---|
+| 1 + 4 + 4, two waves, then completion | Only the nine configured conversations are used. Each researcher gets one prompt per wave, for its own assignment. The coordinator gets setup, then "Next" and receipts per wave, then the last "Next", each with a fresh nonce. Each receipts message names the wave's eight real documents and carries no conversation address. Each following "Next" comes after the wave's register rows. |
+| The coordinator claims to have updated the register but has not (1 + 1 + 1) | The gate stays closed and "Next" is not sent, also after the owner resumes. Once the rows exist and the owner resumes, the wave completes. No researcher is asked twice. |
+
+**Negative control.** With the register gate changed to always open, the second scenario fails.
 
 ## What the orchestration-module harness drives (`orchestrationHarness.ts`)
 
@@ -130,7 +143,7 @@ These tests run `SessionTabService` against the stricter Chrome group model, `qa
 |---|---|---|---|
 | Concurrent setup: coordinators first; then each project's pool save fires twice at once, a restore races them, and Chrome refuses 2 joins per project | pass | pass | pass |
 | Each conversation open in exactly 1 tab; 1 group per project, titled with the project name, holding only its own tabs; every tab opened in the background; no tab activated; the owner's own group untouched | pass | pass | pass |
-| The next save regroups tabs that Chrome refused, with no second group | pass (0 stranded) | pass (8 stranded, then regrouped) | pass (8 stranded, then regrouped) |
+| The one-minute retry (`retryGrouping`) groups tabs that Chrome refused, with no save and no second group | pass (0 stranded) | pass (8 stranded, then regrouped) | pass (8 stranded, then regrouped) |
 | 3 more rounds of concurrent saves open nothing | pass | pass | pass |
 | Expansion: project 0 gains 2 Perplexity + 1 Gemini; exactly 3 tabs open, in its group | pass | pass | pass |
 | Browser restart with new tab and group ids, losing 3 tabs per project: only those are reopened, the rest adopted. 15 lost tabs (5 projects) is above 12, so the restore waits for the owner and opens after confirmation | pass (3) | pass (9) | pass (15, confirmed) |
@@ -175,9 +188,9 @@ Fixture wall times on a 4-core Linux container, three runs: min to max. They are
 
 ### Limitations of this scale run
 
-- Project admission is not wired into the pool harness. The default is 3 active projects (#222), so all 5 projects run at once here. Admission has its own tests from #222.
+- The rows above run all 5 projects at once, without project admission. Two more cases in `multi-project-waves-scale.test.ts` run 5 projects with the default 3 slots: at most 3 active and 2 queued, all finish; and three projects waiting for the owner to move a misplaced document give their slots to the two queued ones.
 - 5 projects × 4 researchers per provider is exactly the hourly budget of 20 starts. A second wave within the hour queues until the window rolls over: the queue waits and loses nothing (QA-OBS-01).
-- Grouping is cosmetic. If Chrome refuses every join attempt (3 tries over about 0.75 s), the tabs stay ungrouped until the next open; they are never put in a second group.
+- Grouping is cosmetic. If Chrome refuses every join attempt (3 tries over about 0.75 s), the tabs stay ungrouped until the one-minute retry or the next open succeeds (QA-BUG-196-D); they are never put in a second group.
 - Chrome behaviour is modelled, not observed. The live behaviour is for the owner pilot ([owner guide](RESEARCH-OWNER-GUIDE.md#part-2-authorized-live-pilot)).
 
 ## Live certification runbook (owner-authorized only)
