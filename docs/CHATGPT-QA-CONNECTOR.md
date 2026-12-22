@@ -1,6 +1,6 @@
 # Browser Intelligence Agent — private ChatGPT QA connector
 
-**Status: implementation candidate; synthetic connector tests only.** This
+**Status: implementation candidate; private synthetic QA only.** This
 connector is a first phase of direct ChatGPT integration. It does not connect
 to the production extension's side panel, an owner's signed-in Chrome
 profile, research conversations, model provider, or external accounts.
@@ -21,7 +21,7 @@ Open [the QA dashboard](http://127.0.0.1:9324/) in the browser. Click **Run
 fixture test suite** and wait for the verified test status. Stop with Ctrl+C.
 The dashboard defaults to read-only without the explicit
 `--enable-fixture-runs` flag. The connector only starts
-`npm run test:e2e` with a fixed QA configuration and JSON reporter. The QA
+`npm run test:e2e` with a fixed QA configuration, JSON and progress reporters, and one bounded retry of unexpected failures. The QA
 launcher selects an available IPv4 loopback port for each run and passes it
 to the synthetic build, fixture server, mock provider endpoints and Playwright
 assertions. An existing manual fixture server on port 4173 can remain running:
@@ -37,9 +37,7 @@ The job uses the real unpacked E2E-mode extension in isolated Playwright
 Chromium contexts, synthetic fixture pages and mocked providers/Google
 endpoints. No real service credentials are needed. The connector does not
 install Chromium automatically, and it should be used with the Chromium
-preflight from #317/#318. A separate Playwright HTML report, if needed for
-diagnosis, can be produced by running the normal E2E command manually (not
-concurrently with the connector).
+preflight from #317/#318. A separate raw Playwright report, if needed for deeper local diagnosis, can be produced by running the normal E2E command manually (not concurrently with the connector).
 
 ## Connect ChatGPT conversations privately
 
@@ -87,35 +85,59 @@ suite is running.
 
 | Tool | Arguments | Result |
 |---|---|---|
-| browser_agent_qa_status | empty object | Current run state, whether the owner enabled runs, and the last aggregate result |
+| browser_agent_qa_status | empty object | Current run state, whether the owner enabled runs, live progress, and the last sanitized test-level result |
 | browser_agent_qa_start | empty object | Starts the single fixed fixture suite if locally enabled; returns immediately so clients can poll status |
 
-States: idle, running, passed, failed, error. Results contain only revision
-(if known), a checkout-cleanliness indicator at launch, numeric expected/unexpected/flaky/skipped counts, global error
-count, elapsed time, subprocess exit code and, for startup/report failures,
-an allowlisted reason (e.g. `fixture_port_occupied`, `chromium_missing`,
-`global_setup_error`, `no_tests_executed`). Raw error text, paths, URLs and
-attachments never appear in the response. Expected means the Playwright
-reporter's expected outcome, not necessarily a literal passing assertion.
-A nonzero exit, unexpected/flaky outcomes, global setup errors, no executed
-tests, missing or invalid report must not be treated as a pass.
+States: idle, running, passed, failed, error. Results include:
+
+- The launch revision and checkout cleanliness, Playwright outcome counts
+  (expected, unexpected, flaky, skipped), global error count, elapsed time and
+  subprocess exit code. Setup/report failures use fixed reason codes such as
+  `fixture_port_occupied`, `chromium_missing`, and `global_setup_error`.
+- While running, build/setup or testing phase, number of collected tests,
+  number of distinct tests with completed attempts, total completed attempts,
+  current test declaration (file and line), and the last completed attempt's
+  status and duration. Counts of completed attempts include retries. Progress
+  can lag by a polling interval and is not an assertion of success.
+- After completion, each test's outcome, repository-relative file and
+  declaration line, source-verified static title (or file/line fallback for
+  runtime-generated or unrecognized titles), total attempt duration, and
+  individual attempt status/duration. Failed attempts include a fixed
+  diagnostic category, sanitized description, and assertion line if available.
+  Skipped tests include recognized reason codes or an explicit unknown reason.
+  `diagnosticsComplete` indicates that collected rows reconcile with the
+  aggregate counts.
+- At most one automatic Playwright retry on an unexpected failure. A pass on
+  retry remains flaky, not a clean pass. No separate full-suite rerun is
+  triggered. The 20-minute overall budget includes retries.
+- The dashboard shows errors/skips and all attempt durations and offers a
+  **Download sanitized JSON report** link for the terminal state only. The
+  same sanitized result is available through `browser_agent_qa_status`.
+  The raw reporter file is never downloadable.
+
+Expected means Playwright's expected outcome, not necessarily a literal
+passing assertion. A nonzero exit, unexpected/flaky outcomes, global setup
+errors, no executed tests, missing/invalid reports or incomplete diagnostics
+must not be treated as a pass. Raw errors, expected/received payloads, stacks,
+absolute paths, page contents, URLs and attachments are not shared.
 
 Example prompts after connection:
 
-- "Use Browser Intelligence Agent QA to report the current fixture test status."
-- "Start the synthetic fixture suite. Report when it finishes and give the
-  expected, unexpected, flaky, and skipped counts."
+- "Run the synthetic fixture suite. Poll progress and list failures, skips,
+  their diagnostic messages and attempt durations."
+- "Which tests needed a retry? Report flaky tests as failures of the clean
+  pass gate."
 - "Check whether the current run has any setup errors. Do not guess."
 
-Results are shared across the local QA process and deliberately contain
-only aggregate synthetic information. They are in-memory and lost when
-the server restarts. Do not infer a successful run from an idle state.
-Existing suite skips remain visible in the aggregate: for example, the mock
-Ollama tests need port 11434 to be free and deliberately skip if a real Ollama
-already owns it. The QA runner never stops a real local model.
-Raw temporary JSON reports and test outputs are removed on normal
-completion; the MCP endpoint never returns them. For detailed failures run
-the regular suite with an HTML reporter separately.
+Results are shared across the local QA process and are lost when it restarts.
+Download the sanitized report before restarting if you need to keep it.
+The suite intentionally skips mock Ollama tests when port 11434 is occupied,
+mock page-read tests when port 4191 is occupied, and the optional tab benchmark
+unless `BENCH_E2E=1` is enabled. The fixed QA environment does not enable the
+benchmark. These are recognized reasons, not assumptions about a particular
+run; the reporter must record an actual matching skip annotation. The QA
+runner never stops a real local model. Raw temporary JSON reports and test
+outputs are removed on normal completion.
 
 ## Security and limitations
 
@@ -138,10 +160,10 @@ the regular suite with an HTML reporter separately.
   no QA/Playwright job is running before cleaning it manually. Do not run
   an ordinary E2E/build command concurrently. The test job has a
   20-minute limit and is terminated as a process group on timeout.
-- A bounded aggregate report parser rejects malformed/oversized reports.
+- A bounded report parser rejects malformed/oversized reports and reconciles test-level counts.
   Credential environment variables are not forwarded to the test process;
   the only inputs from the MCP client are fixed tool names.
-- No full macOS Chromium suite or owner tunnel call has been certified yet.
+- A previous macOS dashboard run collected 150 tests (145 expected, one unexpected, four skipped); the updated detailed reporter and owner tunnel call still need end-to-end verification.
   This feature is not a guarantee that the extension works, nor an
   authorization for general browser automation.
 

@@ -2,11 +2,15 @@ import assert from 'node:assert/strict';
 import { createServer, request } from 'node:http';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, dirname } from 'node:path';
+import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { createQaTools, createRpc, createDashboard, fixtureEnvironment, summarizeReport, runBounded, runFixtureSuite, selectFixturePort } from './qa-mcp.mjs';
+import { createQaTools, createRpc, createDashboard, fixtureEnvironment, summarizeReport, summarizeTestDetails, runBounded, runFixtureSuite, selectFixturePort } from './qa-mcp.mjs';
+
+import QaProgressReporter from './qa-reporter.mjs';
 
 const report = (overrides = {}, errors = []) => ({
   stats: { expected: 8, unexpected: 0, flaky: 0, skipped: 2, duration: 123, ...overrides },
@@ -48,8 +52,8 @@ test('empty, global setup error and malformed reports never pass', () => {
 test('runtime excludes credentials, custom node args and report path overrides', () => {
   const env = fixtureEnvironment({ PATH: '/usr/bin', HOME: '/example', OPENAI_API_KEY: 'SYNTHETIC_PRIVATE_CANARY',
     NODE_OPTIONS: 'SYNTHETIC_PRIVATE_CANARY', PLAYWRIGHT_JSON_OUTPUT_FILE: 'wrong',
-    VITE_BIA_E2E_FIXTURE_PORT: 'wrong' }, '/fixed.json', 49555);
-  assert.deepEqual(env, { PATH: '/usr/bin', HOME: '/example', PLAYWRIGHT_JSON_OUTPUT_FILE: '/fixed.json', CI: 'true', VITE_BIA_E2E_FIXTURE_PORT: '49555' });
+    VITE_BIA_E2E_FIXTURE_PORT: 'wrong', BIA_QA_PROGRESS_FILE: 'wrong' }, '/fixed.json', 49555, '/progress.json');
+  assert.deepEqual(env, { PATH: '/usr/bin', HOME: '/example', PLAYWRIGHT_JSON_OUTPUT_FILE: '/fixed.json', CI: 'true', VITE_BIA_E2E_FIXTURE_PORT: '49555', BIA_QA_PROGRESS_FILE: '/progress.json' });
 });
 test('disabled connector refuses tests without running anything', () => {
   let runs = 0;
@@ -107,6 +111,9 @@ test('dashboard blocks wrong Host, cross-origin and missing tokens; accepts loca
   });
   try {
     assert.equal((await send('GET', '/api/status', { Host: 'example.com' })).status, 403);
+    assert.equal((await send('GET', '/api/report')).status, 409);
+    assert.equal((await send('GET', '/api/report', { Origin: 'https://example.com' })).status, 403);
+    assert.equal((await send('GET', '/api/status', { 'Sec-Fetch-Site': 'cross-site' })).status, 403);
     assert.equal((await send('POST', '/api/start', { Origin: 'http://' + host })).status, 403);
     const page = await send('GET', '/');
     assert.equal(page.status, 200);
@@ -117,6 +124,10 @@ test('dashboard blocks wrong Host, cross-origin and missing tokens; accepts loca
     await tick();
     assert.equal(JSON.parse((await send('GET', '/api/status')).body).state, 'passed');
     assert.equal((await send('GET', '/api/start')).status, 404);
+    const download = await send('GET', '/api/report');
+    assert.equal(download.status, 200);
+    assert.equal(download.headers['content-disposition'], 'attachment; filename="browser-agent-qa.json"');
+    assert.deepEqual(JSON.parse(download.body), JSON.parse((await send('GET', '/api/status')).body));
   } finally { server.close(); await once(server, 'close'); }
 });
 test('actual stdio entry point emits only parseable protocol messages', async () => {
@@ -174,22 +185,38 @@ test('fixture runner uses fixed command, real report file and cross-process lock
   try {
     // Local synthetic npm executable; no Playwright, real browser or network.
     const fake = join(dir, 'npm');
+    await mkdir(join(dir, 'tests', 'e2e'), { recursive: true });
+    await writeFile(join(dir, 'tests', 'e2e', 'stub.spec.ts'), "test('One', () => {});\ntest('Two', () => {});");
     const script = '#!' + process.execPath + '\n' + `
 const fs = require('node:fs');
 const args = process.argv.slice(2);
-if (args.length !== 6 || args.slice(0,5).join('|') !==
-    'run|test:e2e|--|--config=playwright.qa.config.ts|--reporter=json') process.exit(9);
-if (!args[5].startsWith('--output=')) process.exit(9);
+if (args.length !== 7 || args.slice(0,6).join('|') !==
+    'run|test:e2e|--|--config=playwright.qa.config.ts|--reporter=json,./qa-reporter.mjs|--retries=1') process.exit(9);
+if (!args[6].startsWith('--output=')) process.exit(9);
 const port = Number(process.env.VITE_BIA_E2E_FIXTURE_PORT);
 if (!Number.isInteger(port) || port < 1 || port > 65535) process.exit(9);
+fs.writeFileSync(process.env.BIA_QA_PROGRESS_FILE, JSON.stringify({
+  total: 2, testsFinished: 1, attemptsFinished: 1, elapsedMs: 10,
+  current: { file: 'stub.spec.ts', line: 2, attempt: 1, secret: 'SYNTHETIC_PRIVATE_CANARY' },
+  lastCompleted: { file: 'stub.spec.ts', line: 1, attempt: 1, status: 'passed', durationMs: 3 },
+}));
 setTimeout(() => fs.writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE,
-  JSON.stringify({ stats: { expected: 2, unexpected: 0, flaky: 0, skipped: 0, duration: 5 }, errors: [] })), 150);
+  JSON.stringify({ stats: { expected: 2, unexpected: 0, flaky: 0, skipped: 0, duration: 5 }, errors: [],
+    suites: [{ file: 'stub.spec.ts', specs: ['One','Two'].map((title, i) => ({
+      file: 'stub.spec.ts', line: i + 1, title, tests: [{status: 'expected', results: [{status:'passed', duration: 2}]}],
+    })) }] })), 750);
 `;
     await writeFile(fake, script, { mode: 0o700 });
     process.env.PATH = dir + ':' + oldPath;
-    const results = await Promise.all([runFixtureSuite(dir), runFixtureSuite(dir)]);
+    const progress = [];
+    const results = await Promise.all([runFixtureSuite(dir, (p) => progress.push(p)), runFixtureSuite(dir, (p) => progress.push(p))]);
     assert.equal(results.filter((r) => r.reason === 'fixture_run_locked').length, 1);
-    assert.equal(results.find((r) => r.state === 'passed').counts.expected, 2);
+    const passed = results.find((r) => r.state === 'passed');
+    assert.equal(passed.counts.expected, 2);
+    assert.equal(passed.diagnosticsComplete, true);
+    assert.deepEqual(passed.tests.map((t) => t.title), ['One', 'Two']);
+    assert(progress.some((p) => p.testsFinished === 1 && p.total === 2 && p.lastCompleted.durationMs === 3));
+    assert(!JSON.stringify(progress).includes('CANARY'));
     await writeFile(fake, '#!' + process.execPath + '\nprocess.exit(0);\n', { mode: 0o700 });
     assert.equal((await runFixtureSuite(dir)).reason, 'report_missing_or_unreadable');
   } finally {
@@ -236,4 +263,124 @@ test('a real synthetic fixture server uses an independent port while another lis
     occupied.closeAllConnections();
     await new Promise((resolve) => occupied.close(resolve));
   }
+});
+
+test('test diagnostics reconcile outcomes, retry attempts, source names and allowlisted skip reasons', () => {
+  const catalog = new Map([
+    ['local-model.spec.ts', "test('Mock Ollama', () => {});"],
+    ['page-read.spec.ts', "test('Page read', () => {});"],
+    ['perf-session-tabs.spec.ts', "test('Benchmark', () => {});"],
+    ['stub.spec.ts', "test('Failing test', () => {}); test('Flaky test', () => {}); test('Pass', () => {});"],
+  ]);
+  const spec = (file, title, status, results, annotations = []) => ({
+    file, title, line: 12, tests: [{ status, results, annotations }],
+  });
+  const failure = { status: 'failed', duration: 24, error: {
+    message: 'expect(x).toBe(3) received SYNTHETIC_PRIVATE_CANARY',
+    stack: 'Error: SYNTHETIC_PRIVATE_CANARY\n at /Users/private/tests/e2e/stub.spec.ts:19:5',
+  }, attachments: [{ path: '/Users/private/SYNTHETIC_PRIVATE_CANARY' }] };
+  const rows = [
+    spec('stub.spec.ts', 'Failing test', 'unexpected', [failure, failure]),
+    spec('stub.spec.ts', 'Flaky test', 'flaky', [failure, { status: 'passed', duration: 4.4 }]),
+    spec('stub.spec.ts', 'Pass', 'expected', [{ status: 'passed', duration: 2 }]),
+    spec('local-model.spec.ts', 'Mock Ollama', 'skipped', [{ status: 'skipped', duration: 0 }],
+      [{ type: 'skip', description: 'port 11434 is in use SYNTHETIC_PRIVATE_CANARY' }]),
+    spec('page-read.spec.ts', 'Page read', 'skipped', [], [{ type: 'skip', description: 'port 4191 is in use' }]),
+    spec('perf-session-tabs.spec.ts', 'Benchmark', 'skipped', [], [{ type: 'skip', description: 'Opt-in benchmark: set BENCH_E2E=1' }]),
+    spec('stub.spec.ts', 'SYNTHETIC_PRIVATE_CANARY', 'skipped', [], [{ type: 'skip', description: 'SYNTHETIC_PRIVATE_CANARY' }]),
+  ];
+  const json = { stats: { expected: 1, unexpected: 1, flaky: 1, skipped: 4, duration: 100 }, errors: [],
+    suites: [{ suites: [{ specs: rows }] }] };
+  const result = summarizeTestDetails(json, catalog);
+  assert.equal(result.diagnosticsComplete, true);
+  assert.equal(result.retryLimit, 1);
+  assert.deepEqual(result.tests[0].attempts[0].error, {
+    code: 'assertion_failed', message: 'Playwright assertion toBe failed.', line: 19,
+  });
+  assert.equal(result.tests[0].durationMs, 48);
+  assert.equal(result.tests[1].attempts[1].status, 'passed');
+  assert.deepEqual(result.tests.slice(3).map((t) => t.skip.code), [
+    'mock_ollama_port_occupied', 'mock_page_read_port_occupied', 'benchmark_opt_in_required', 'skip_reason_unavailable',
+  ]);
+  assert.equal(result.tests[6].title, 'stub.spec.ts:12');
+  assert(!JSON.stringify(result).includes('CANARY'));
+  assert(!JSON.stringify(result).includes('/Users/private'));
+  assert.equal(summarizeTestDetails({ ...json, stats: { ...json.stats, skipped: 5 } }, catalog).diagnosticsComplete, false);
+  assert.equal(summarizeTestDetails({ ...json, suites: [] }, catalog).diagnosticsComplete, false);
+});
+
+test('reporter produces bounded live snapshots for retry attempts without raw data', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'bia-progress-test-'));
+  const old = process.env.BIA_QA_PROGRESS_FILE;
+  try {
+    const path = join(dir, 'progress.json');
+    process.env.BIA_QA_PROGRESS_FILE = path;
+    const reporter = new QaProgressReporter();
+    const fixture = { id: 'SYNTHETIC_PRIVATE_CANARY', title: 'SYNTHETIC_PRIVATE_CANARY',
+      location: { file: '/Users/private/tests/e2e/stub.spec.ts', line: 44 } };
+    reporter.onBegin({}, { allTests: () => [fixture] });
+    reporter.onTestBegin(fixture, { retry: 0 });
+    let snapshot = JSON.parse(await readFile(path, 'utf8'));
+    assert.deepEqual(snapshot.current, { file: 'stub.spec.ts', line: 44, attempt: 1 });
+    reporter.onTestEnd(fixture, { retry: 0, status: 'failed', duration: 30, errors: ['SYNTHETIC_PRIVATE_CANARY'] });
+    reporter.onTestBegin(fixture, { retry: 1 });
+    reporter.onTestEnd(fixture, { retry: 1, status: 'passed', duration: 12 });
+    reporter.onEnd();
+    snapshot = JSON.parse(await readFile(path, 'utf8'));
+    assert.equal(snapshot.total, 1);
+    assert.equal(snapshot.testsFinished, 1);
+    assert.equal(snapshot.attemptsFinished, 2);
+    assert.equal(snapshot.lastCompleted.attempt, 2);
+    assert.equal(snapshot.lastCompleted.durationMs, 12);
+    assert(!JSON.stringify(snapshot).includes('CANARY'));
+    assert(!JSON.stringify(snapshot).includes('/Users/private'));
+  } finally {
+    if (old === undefined) delete process.env.BIA_QA_PROGRESS_FILE; else process.env.BIA_QA_PROGRESS_FILE = old;
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+// Exercise the actual pinned Playwright JSON reporter (no browser or network).
+// In dependency-free source-only checkouts this one contract test is skipped.
+const requireFromHere = createRequire(import.meta.url);
+let playwrightEntry, playwrightCli;
+try {
+  playwrightEntry = requireFromHere.resolve('@playwright/test');
+  playwrightCli = join(dirname(requireFromHere.resolve('@playwright/test/package.json')), 'cli.js');
+} catch { /* npm ci supplies these in a complete checkout */ }
+test('real Playwright JSON and progress reporter contract: failed, flaky and skipped tests', {
+  skip: playwrightCli ? false : 'install pinned Playwright with npm ci', timeout: 60_000,
+}, async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'bia-qa-contract-'));
+  try {
+    const testDir = join(dir, 'tests', 'e2e');
+    await mkdir(testDir, { recursive: true });
+    const source = "const { test, expect } = require(" + JSON.stringify(playwrightEntry) + ");\n" +
+      "test('Pass', () => expect(1).toBe(1));\n" +
+      "test('Permanent failure', () => expect(1).toBe(2));\n" +
+      "test('Retry passes', ({}, info) => expect(info.retry).toBe(1));\n" +
+      "test('Runtime skip', () => { test.skip(true, 'port 11434 is in use'); });\n" +
+      "test('Static skip', () => {});\n";
+    await writeFile(join(testDir, 'local-model.spec.ts'), source.replace("test('Static skip'", "test.skip('Static skip'"));
+    await writeFile(join(dir, 'playwright.config.cjs'), "module.exports = { testDir: './tests/e2e', workers: 1 };");
+    const reportPath = join(dir, 'report.json'), progressPath = join(dir, 'progress.json');
+    const reporterPath = fileURLToPath(new URL('./qa-reporter.mjs', import.meta.url));
+    const run = await runBounded(process.execPath, [playwrightCli, 'test', '--config=playwright.config.cjs',
+      '--retries=1', '--reporter=json,' + reporterPath], { cwd: dir,
+      env: fixtureEnvironment(process.env, reportPath, undefined, progressPath) }, 50_000);
+    assert.deepEqual(run, { kind: 'exit', code: 1 });
+    const raw = JSON.parse(await readFile(reportPath, 'utf8'));
+    const details = summarizeTestDetails(raw, new Map([['local-model.spec.ts', source]]));
+    assert.deepEqual(summarizeReport(raw, run.code).counts, { expected: 1, unexpected: 1, flaky: 1, skipped: 2 });
+    assert.equal(details.diagnosticsComplete, true);
+    const byTitle = Object.fromEntries(details.tests.map((t) => [t.title, t]));
+    assert.equal(byTitle['Permanent failure'].attempts.length, 2);
+    assert.equal(byTitle['Retry passes'].attempts[1].status, 'passed');
+    assert.equal(byTitle['Runtime skip'].skip.code, 'mock_ollama_port_occupied');
+    assert.equal(byTitle['Static skip'].outcome, 'skipped');
+    const progress = JSON.parse(await readFile(progressPath, 'utf8'));
+    assert.equal(progress.total, 5);
+    assert.equal(progress.testsFinished, 5);
+    assert.equal(progress.attemptsFinished, 7);
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });
