@@ -21,6 +21,8 @@ import {
   type PromptLibraryView,
   type PromptScope,
 } from '../research/orchestration/promptLibrary';
+import { registerSharingView, setRegisterSharing, type RegisterSharingView } from '../research/verification/registerSharing';
+import type { VerificationProfileStore } from '../research/verification/profileStore';
 import type { UiRequest, UiResponseMap } from '../shared/types/messages';
 
 /** Project registry (#28) and its editor (#29). Local-only data; nothing here leaves the extension. */
@@ -40,6 +42,8 @@ export interface OrchestrationDeps {
   afterSave?(registryProjectId: string): Promise<void>;
   /** Owner-editable research scheduling (#36). Absent: scheduling requests are refused. */
   scheduler?: SchedulerSettingsStore;
+  /** Local verification profiles, for the register sharing setting (#42). Absent: its requests are refused. */
+  profiles?: Pick<VerificationProfileStore, 'all' | 'get' | 'put'>;
   /**
    * Full local backup (item 10): the other stores a version 2 backup covers.
    * Each is optional; the registry is always included. The scheduling
@@ -55,6 +59,18 @@ function backupSources(d: OrchestrationDeps): BackupSources {
 function schedulerOf(d: OrchestrationDeps): SchedulerSettingsStore {
   if (!d.scheduler) throw new AgentError('INVALID_STATE', 'Research scheduling settings are not available here.');
   return d.scheduler;
+}
+
+/** Reads the register sharing setting of a saved project, after changing it when `shared` is given. */
+async function registerSharing(d: OrchestrationDeps, projectId: unknown, shared?: unknown): Promise<RegisterSharingView> {
+  if (!d.profiles) throw new AgentError('INVALID_STATE', 'Register sharing is not available here.');
+  const project = (await d.registry.list()).find((p) => p.id === projectId);
+  if (!project) throw new RegistryError('No such research project.', 'not_found');
+  if (shared !== undefined) {
+    if (typeof shared !== 'boolean') throw new AgentError('INVALID_ACTION', 'Register sharing must be on or off.');
+    await setRegisterSharing(project.id, shared, d.profiles);
+  }
+  return (await registerSharingView(project.id, await d.registry.list(), d.profiles))!;
 }
 
 const LOOP_ID = /^[\w:.-]{1,200}$/;
@@ -145,6 +161,10 @@ export async function routeOrchestration(req: OrchRequest, d: OrchestrationDeps)
       return schedulerOf(d).set(req.config);
     case 'orchSchedulerReset':
       return schedulerOf(d).reset();
+    case 'orchRegisterSharingGet':
+      return registerSharing(d, req.projectId);
+    case 'orchRegisterSharingSet':
+      return registerSharing(d, req.projectId, req.shared ?? null);
   }
 }
 

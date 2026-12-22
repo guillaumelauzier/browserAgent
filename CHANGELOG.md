@@ -12,11 +12,13 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 - Settings → About this build shows the manifest version, build commit (short SHA, `-dirty` for uncommitted changes, full SHA copyable) and a reproducible build date (`SOURCE_DATE_EPOCH` or commit time); `check:manifest` checks the manifest version against package.json; owner guide [docs/UPDATING.md](docs/UPDATING.md) and `scripts/update-local.sh` for updating a local install without losing data (part of #46, #76).
 - Local OCR calibration (#136): a fixed synthetic screenshot corpus (28 screens: zoom and display density, light/dark/low-contrast, text sizes, confusable labels, accented and non-Latin scripts, canvas text) with DOM-derived ground truth; word precision/recall and target outcomes for OCR alone, DOM only and the full resolver; `npm run eval:ocr`; [docs/OCR-CALIBRATION.md](docs/OCR-CALIBRATION.md) and ADR-015 (language data, accepted: English only).
 - Governance evidence (#2): a commit-pinned component inventory with a CI check (`npm run check:inventory`), a backlog reconciliation report, structural Mermaid edge and block checks in `check:docs`, and a history secret-hygiene scan (`npm run scan:history`) with a sanitized summary in docs/SECURITY.md.
-- Research certification (#42): end-to-end test of researcher-pool waves in the real extension (1 + 4 + 4 for two waves, and a register the coordinator only claims to have updated), against mock chat pages, Drive and Sheets.
+- Research certification (#42): end-to-end tests of researcher-pool waves in the real extension (1 + 4 + 4 for two waves, a register the coordinator only claims to have updated, a coordinator rollover, a browser restart, and two projects at once), against mock chat pages, Drive and Sheets. A results template for the owner-run live certification is added.
 
+- Researcher pools: a setting for a register worksheet that several projects share. It was refused before, even with a `project_id` column. Every project on the worksheet must have it on, and the coordinator is asked to fill in `project_id` (#42).
 - `npm run test:live:recovery` (#134): an opt-in run of the local recovery checklist against real Ollama and llama.cpp servers, on synthetic pages; never in CI.
 
 ### Fixed
+- Research briefings: evidence IDs start with the project ID. Every coordinator was shown the same example, `EV-001`, so the later of two projects could be held for a duplicate evidence ID (#42).
 - "Collect the email address shown on this page" (or a postal, shipping or IP address) reported the page's own URL, with no model call. Only wording about the page's address does so now; any other address is answered from the page's content (#134).
 - `llama-server --no-jinja` reports tool support but refuses tool calls with HTTP 500: the request is no longer resent, and the task pauses with the advice to restart the server with `--jinja` (#134).
 

@@ -15,7 +15,7 @@ Work through the stages in order, and stop at the first FAIL. Each stage is smal
 
 These apply at every stage:
 
-- **Use test material only:** test conversations, a test Drive folder per project and a test register, on your own accounts.
+- **Use test material only:** test conversations, a test Drive folder and a test register worksheet per project, on your own accounts.
 - **Keep it local:** conversation links, Drive links, project names and configuration never leave this browser. Record counts and labels ("Perplexity 3") only, as in the guide's [evidence rules](RESEARCH-OWNER-GUIDE.md#what-evidence-to-capture).
 - **Never get around access controls:** the extension never solves, scripts or bypasses a CAPTCHA or a sign-in, and you must not ask it to. If a check appears, complete it yourself in the tab, then resume.
 - **Respect provider limits:** never provoke a usage limit or a human-verification check to test the extension. Record one only if it happens naturally.
@@ -62,7 +62,7 @@ Run the guide's stage A (1 + 1 + 1), stage B (1 + 4 + 4) and, if you authorize i
 
 ## Stage D: three projects at once (27 tabs, 24 researchers)
 
-Only after stage B passes. Each project needs its own test conversations, Drive folder and register rows (a shared register needs the `project_id` column).
+Only after stage B passes. Each project needs its own test conversations and Drive folder, and its own register worksheet unless you mark one worksheet as shared in every project that uses it (guide section 7). Check that each coordinator starts its evidence IDs with its own project ID, as the briefing asks; the same evidence ID in two projects holds the later one.
 
 | Step | Do | Pass when |
 |---|---|---|
@@ -119,6 +119,7 @@ Fixture evidence is synthetic: fake pages, tabs, Drive and register. Live is thi
 
 Follow the guide's [Reporting results](RESEARCH-OWNER-GUIDE.md#reporting-results):
 
+- fill in a local copy of the [results template](LIVE-CERTIFICATION-RESULTS-TEMPLATE.md);
 - post one sanitized comment on #42, with the candidate SHA and one line per step (PASS, FAIL, BLOCKED or NOT RUN);
 - keep the raw evidence local.
 

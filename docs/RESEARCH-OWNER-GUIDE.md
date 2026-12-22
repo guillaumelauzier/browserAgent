@@ -128,7 +128,15 @@ After a wave's documents are verified, the loop sends the coordinator a `verifie
 - earlier rows that were removed;
 - access denied.
 
-A shared register keeps projects apart with the `project_id` column.
+Give each project its own register worksheet; two worksheets of one spreadsheet are fine. To put several projects on one worksheet instead:
+
+1. Add a `project_id` column, and fill it in on every existing row.
+2. In **Researcher pools**, open each project on that worksheet and tick **Other projects use this register worksheet too**. It is saved at once and lists the other projects with their setting.
+3. If a loop was already held, resume it.
+
+Until every project on the worksheet has the setting, all of them are held before "Next". With it on, any row without a `project_id` also holds them. The receipts message asks each coordinator to write its project ID on every row. The setting is stored on this computer only and is not part of a backup, so set it again after a restore on another computer.
+
+**Evidence IDs must differ between projects**, finished ones included. If two projects deliver the same evidence ID, the later delivery is held ("duplicate across projects"). The briefing asks each coordinator to start its evidence IDs with its project ID, for example `EV-PRJ-1A2B3C-001`. This comes with the `{{protocol.example}}` part of the master prompt. A coordinator briefed before this was added still uses the old example, `EV-001`: ask it to use the project prefix from now on.
 
 ### 8. Link the pool to a loop, then start
 

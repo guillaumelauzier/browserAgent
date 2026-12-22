@@ -151,7 +151,7 @@ export function receiptsMessage(projectId: string, waveId: string, receipts: rea
   };
   return [
     `Verified deliveries for wave ${waveId}: each document below was checked independently in Google Drive.`,
-    `Integrate exactly these evidence IDs into the master register (columns: ${REGISTER_COLUMNS.join(', ')}), one row per evidence ID, appending only — do not delete or rewrite earlier rows. Do not add rows for anything not listed. Reply when the register is updated; "Next" stays blocked until it is verified.`,
+    `Integrate exactly these evidence IDs into the master register (columns: ${REGISTER_COLUMNS.join(', ')}), one row per evidence ID${REGISTER_OPTIONAL_COLUMNS.map((c) => `; if the register has a ${c} column, write ${projectId} in it on every row`).join('')}, appending only — do not delete or rewrite earlier rows. Do not add rows for anything not listed. Reply when the register is updated; "Next" stays blocked until it is verified.`,
     '```json',
     JSON.stringify(payload, null, 2),
     '```',

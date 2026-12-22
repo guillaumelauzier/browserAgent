@@ -67,7 +67,7 @@ export const SCOPE_MESSAGES = {
   receiptOutside: "This receipt's folder is not one of this project's delivery folders; it is not checked or counted here.",
   folderOtherProject: "The assignment's Drive folder belongs to another project.",
   fileOtherProject: "The document is in another project's Drive folder. Move it into this project's submission folder, then recheck.",
-  registerShared: "This project's master register worksheet is used by another project. Give each project its own register (or share it with a project_id column) before reconciling; nothing was read.",
+  registerShared: "This project's master register worksheet is used by another project. Give each project its own register (or, in Researcher pools, mark the worksheet as shared for every project that uses it) before reconciling; nothing was read.",
   registerWorksheet: "The register worksheet and the registry's register range name different sheets.",
   registerOutOfScope: "A read outside this project's master register was blocked.",
   configConflict: "This project's Drive folders overlap another project's; fix the project configuration before deliveries can count.",

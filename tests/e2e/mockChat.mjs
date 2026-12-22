@@ -63,6 +63,14 @@ const json = (o) => '```json\n' + JSON.stringify(o, null, 1) + '\n```';
 // integrates the verified receipts into the mock register (the mock Google
 // server's spreadsheet). `holdRegister`: it only claims to have done so, until the
 // test calls /mock-chat-ctl/integrate.
+// Each project (by the ID in the briefing or in a rollover handoff) has its own
+// wave count and roster, so two projects can run at once and a successor
+// conversation continues its predecessor's waves. Both use the same wave and
+// assignment IDs on purpose. Evidence IDs start as the briefing asks;
+// `evidence` is a prefix used instead, by every coordinator. `folders`: further Drive folders.
+// Rows carry the project ID in a seventh column when the receipts message asks for it.
+// `worksheets`: the register worksheet per coordinator conversation (default "Register"). `hold`:
+// researcher conversations whose replies wait for POST /mock-chat-ctl/release.
 
 let appendRegisterRows = () => undefined;
 /** server.mjs owns the mock spreadsheets; it passes the function that appends rows to one. */
@@ -72,14 +80,22 @@ function integrateReceipts() {
   const pending = state.pendingReceipts ?? [];
   state.pendingReceipts = [];
   for (const m of pending) {
-    appendRegisterRows(m.receipts.flatMap((r) => r.evidence_ids.map((ev) => [ev, r.assignment_id, m.wave_id, r.file_id, 'integrated', new Date().toISOString()])));
+    appendRegisterRows(state.scenario.pool.worksheets?.[m.convId] ?? 'Register', m.receipts.flatMap((r) => r.evidence_ids.map((ev) => [ev, r.assignment_id, m.wave_id, r.file_id, 'integrated', new Date().toISOString(), ...(m.projectCell ? [m.projectCell] : [])])));
   }
 }
 
-function poolCoordinatorReply(text) {
+/** The project a coordinator conversation works for; created when the extension first names it there. */
+function poolProject(convId, pid) {
+  const projects = (state.poolProjects ??= {});
+  const byConv = (state.projectByConv ??= {});
+  if (pid) byConv[convId] = pid;
+  return (projects[byConv[convId]] ??= { pid: byConv[convId], round: 0, roster: [] });
+}
+
+function poolCoordinatorReply(text, convId) {
   if (text.includes('research loop setup')) return () => 'Setup.\n' + json({ type: 'research_config', project: 'E2E Pool Research', description: 'A synthetic pool wave' });
   if (text.includes('"verified_receipts"')) {
-    (state.pendingReceipts ??= []).push(JSON.parse(text.slice(text.indexOf('```json') + 7, text.lastIndexOf('```'))));
+    (state.pendingReceipts ??= []).push({ ...JSON.parse(text.slice(text.indexOf('```json') + 7, text.lastIndexOf('```'))), projectCell: text.match(/has a project_id column, write (\S+) in it/)?.[1], convId });
     return () => {
       if (!state.scenario.pool.holdRegister) integrateReceipts();
       return 'The register is updated.';
@@ -88,16 +104,15 @@ function poolCoordinatorReply(text) {
   const nonce = text.match(/\[bia nonce (n-[a-z0-9]+)\]/)?.[1];
   if (!nonce) return () => 'Noted.';
   const pid = text.match(/"project_id": "([^"]+)"/)?.[1];
-  if (pid) {
-    // The first "Next" carries the briefing: the project and its researchers, by stable ID.
-    state.projectId = pid;
-    state.roster = state.scenario.pool.roster.filter((r) => text.includes(r.id));
-  }
-  const n = (state.round += 1);
-  const head = { protocol: 'bia.assignments/v2', project_id: state.projectId, nonce };
+  const project = poolProject(convId, pid);
+  // The first "Next" carries the briefing: the project and its researchers, by stable ID.
+  if (pid) project.evidence = state.scenario.pool.evidence ?? text.match(/Start every new evidence ID with "([^"]+)"/)?.[1] ?? 'EV-';
+  if (pid) project.roster = state.scenario.pool.roster.filter((r) => text.includes(r.id));
+  const n = (project.round += 1);
+  const head = { protocol: 'bia.assignments/v2', project_id: project.pid, nonce };
   if (n > state.scenario.pool.waves) return () => json({ type: 'research_complete', ...head, final_summary: 'Pool research successfully completed', final_deliverables: [] });
   const wave = `W-${String(n).padStart(3, '0')}`;
-  const assignments = state.roster.map((r, i) => ({
+  const assignments = project.roster.map((r, i) => ({
     assignment_id: `${wave}-A${i + 1}`,
     agent_id: r.id,
     provider: r.provider,
@@ -105,7 +120,7 @@ function poolCoordinatorReply(text) {
     prompt: `Survey synthetic topic ${i + 1} of wave ${n}.`,
     deliverables: ['Doc'],
     expected_file: `${wave}-A${i + 1}-Report`,
-    evidence_ids: [`EV-${n}-${i + 1}`],
+    evidence_ids: [`${project.evidence}${n}-${i + 1}`],
     completion_requirements: [],
   }));
   return () => `Wave ${n}.\n` + json({ type: 'research_assignments', ...head, wave_id: wave, wave: n, assignments, completion: false });
@@ -118,20 +133,24 @@ function poolResearcherReply(platform, convId, text) {
   const report = text.match(/\{"type":"delivery_receipt"[^\n]*\}/)?.[0];
   if (!assignmentId || !file || !report) return () => 'I am not sure what to research.';
   const { agent_id, evidence_ids } = JSON.parse(report);
+  const folder = text.match(/drive\.google\.com\/drive\/folders\/([A-Za-z0-9_-]+)/)?.[1];
   return () => {
     const id = `1E2ePoolDoc${String(state.files.length + 1).padStart(6, '0')}AbCd`;
     const now = new Date().toISOString();
     const url = `https://docs.google.com/document/d/${id}/edit`;
-    state.files.push({ id, name: file, mimeType: 'application/vnd.google-apps.document', parents: [LOOP_FOLDER], trashed: false, modifiedTime: now, createdTime: now, webViewLink: url, text: `Report for ${assignmentId}. Evidence ${evidence_ids.join(' ')}. ${`Synthetic findings from ${convId}. `.repeat(20)}`, platform, researchId: waveId });
+    state.files.push({ id, name: file, mimeType: 'application/vnd.google-apps.document', parents: [folder], trashed: false, modifiedTime: now, createdTime: now, webViewLink: url, text: `Report for ${assignmentId}. Evidence ${evidence_ids.join(' ')}. ${`Synthetic findings from ${convId}. `.repeat(20)}`, platform, researchId: waveId });
     return `Findings for ${assignmentId}.\n` + json({ type: 'delivery_receipt', assignment_id: assignmentId, agent_id, wave_id: waveId, document_title: file, drive_url: url, file_id: id, evidence_ids, status: 'published' });
   };
 }
 
-function coordinatorReply(text) {
+function coordinatorReply(text, convId) {
   // Automatic coordinator rollover (#31): the successor echoes the confirmation the handoff asks for.
   const ready = text.match(/\{"type":"coordinator_ready"[^\n]*\}/)?.[0];
-  if (ready) return () => 'Taking over as coordinator.\n' + json(JSON.parse(ready));
-  if (state.scenario.pool) return poolCoordinatorReply(text);
+  if (ready) {
+    if (state.scenario.pool) poolProject(convId, JSON.parse(ready).project_id);
+    return () => 'Taking over as coordinator.\n' + json(JSON.parse(ready));
+  }
+  if (state.scenario.pool) return poolCoordinatorReply(text, convId);
   if (text.includes('research loop setup')) {
     return () =>
       'Here is the project setup.\n' +
@@ -356,8 +375,9 @@ export function handleMockChat(req, res, url, readJson) {
       c.messages.push({ role: 'user', text, at: Date.now() });
       state.log.push({ platform: apiM[1], id: apiM[2], text, at: Date.now() });
       if (!c.due) {
-        const produce = apiM[1] === 'chatgpt' ? coordinatorReply(text) : agentReply(apiM[1], text, apiM[2]);
-        c.due = { at: Date.now() + state.scenario.replyMs, produce };
+        const produce = apiM[1] === 'chatgpt' ? coordinatorReply(text, apiM[2]) : agentReply(apiM[1], text, apiM[2]);
+        const held = state.scenario.pool?.hold?.includes(apiM[2]);
+        c.due = { at: held ? Infinity : Date.now() + state.scenario.replyMs, produce };
       }
       send(200, view(c));
     });
@@ -373,6 +393,13 @@ export function handleMockChat(req, res, url, readJson) {
   }
   if (p === '/mock-chat-ctl/integrate') {
     integrateReceipts();
+    send(200, {});
+    return true;
+  }
+  if (p === '/mock-chat-ctl/release') {
+    // The held researchers finish now, and answer at the usual pace from here on.
+    state.scenario.pool.hold = [];
+    for (const c of Object.values(state.convs)) if (c.due?.at === Infinity) c.due.at = Date.now();
     send(200, {});
     return true;
   }
@@ -401,7 +428,7 @@ export function handleLoopDrive(req, res, p, url) {
   const one = /^\/drive\/v3\/files\/([^/]+)(\/export)?$/.exec(p);
   if (!one) return false;
   const id = decodeURIComponent(one[1]);
-  if (id === LOOP_FOLDER && !one[2]) {
+  if ((id === LOOP_FOLDER || state.scenario.pool?.folders?.includes(id)) && !one[2]) {
     send(200, { id, name: 'E2E Research', mimeType: 'application/vnd.google-apps.folder', trashed: false });
     return true;
   }

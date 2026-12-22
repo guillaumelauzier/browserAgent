@@ -20,6 +20,7 @@ import type { LoopProject } from '../../../research/loop/types';
 import { request } from '../../api/client';
 import { Badge, Button, Card, Field, Input, Select, TextArea } from '../primitives';
 import { errText } from '../research/labels';
+import { RegisterSharingSetting } from './RegisterSharingSetting';
 import { RegistryBackupCard } from './RegistryBackupCard';
 
 /**
@@ -162,6 +163,7 @@ export function ProjectRegistryEditor({ loops, onClose }: { loops: LoopProject[]
           <Input value={draft.registerRange} placeholder="Register!A1:H" onChange={(e) => change({ registerRange: e.target.value })} />
         </Field>
       </div>
+      {draft.projectId && <RegisterSharingSetting key={`${draft.projectId}:${draft.baseRevision}`} projectId={draft.projectId} />}
 
       <h4>Researchers ({draft.rows.length})</h4>
       {!draft.projectId && (
