@@ -774,6 +774,8 @@ export interface TaskRecord {
   summarySource?: 'log' | 'deterministic' | 'already_done';
   /** #238: the evidence of a deterministic DOM query (matches, outcome, timing; no element references). */
   domQuery?: import('./domQuery').DomQueryEvidence;
+  /** A scoped tab list: whether its filter was applied, and how many tabs were listed and left out (counts only). */
+  tabInventory?: { status: import('./tabScope').TabInventoryStatus; listed: number; excluded: number; description: string; reason?: string };
 }
 
 /** What a page-read task was asked for, in the user's words (#144). */
@@ -797,6 +799,12 @@ export interface TaskScope {
   answer?: 'format' | 'model';
   /** page_read: a deterministic query or assertion about elements or text of the page (#238, domQuery.ts), answered in code. */
   query?: 'dom';
+  /**
+   * page_read with the tab list: the filter the owner's words put on it (origin, port, project, window, tab IDs) and
+   * whether to show groups, parsed in code (tabScope.ts). It narrows the task's own tabs before anything is formatted,
+   * stored or sent to a model.
+   */
+  tabFilter?: import('./tabScope').TabFilter;
   /** The tab the task was started on, and the document it showed then. */
   tabId?: number;
   origin?: { url: string; title: string };
