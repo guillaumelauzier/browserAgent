@@ -122,9 +122,11 @@ test.describe('research loop (real extension, mock chat sites and Drive)', () =>
       document.body.prepend(w);
     });
     await expect(panel.getByTestId('loop-blocked')).toContainText('needs human verification (CAPTCHA)', { timeout: 30_000 });
-    // Past the reply time: the loop still waits, and nothing touched the widget.
-    await panel.waitForTimeout(5_000);
-    await expect(panel.getByTestId('loop-blocked')).toBeVisible();
+    // The other researcher finishes its work meanwhile; then the loop waits, and nothing touched the widget.
+    await expect(panel.getByTestId('loop-verification-gemini')).toContainText('Verified in Drive', { timeout: 60_000 });
+    await expect(panel.getByTestId('loop-blocked')).toContainText('the wave waits for it', { timeout: 10_000 });
+    await expect(dash.getByRole('button', { name: 'Resume' })).toBeVisible();
+    expect((await mockState()).log.filter((m) => m.platform === 'chatgpt' && isNext(m.text))).toHaveLength(1);
     expect(await page.locator('body').getAttribute('data-widget-clicks')).toBeNull();
 
     // The test plays the owner: the page reloads without the check. Resume is never pressed.

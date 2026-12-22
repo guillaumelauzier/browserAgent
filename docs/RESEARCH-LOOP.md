@@ -385,7 +385,7 @@ adversarial fixtures.
 | G | Agent claims an upload that is not in Drive | Not verified. You get the follow-up, recheck and attest options. |
 | H | Browser or worker restart | Recovery from stored state. Markers settle interrupted sends. |
 | I | Login, CAPTCHA, rate limit | Detected on the page. The affected conversation pauses, and you are notified. |
-| J | A session needs attention while the loop runs (#66): signed out, CAPTCHA, another Google account (`/u/N`) or another page | Nothing is typed into it. The coordinator or a required researcher holds the loop (*awaiting you*, or *paused* for a changed coordinator conversation) and records the session in `LoopProject.attentionHold`. "Resume" checks each held session again first and keeps waiting while one still fails. A message that may have gone out stays *uncertain* and is never retyped. An optional pool researcher is only a warning: its assignment is set aside (failed, nothing sent) so the wave does not wait for it. |
+| J | A session needs attention while the loop runs (#66): signed out, CAPTCHA, another Google account (`/u/N`) or another page | Nothing is typed into it. The coordinator or a required researcher holds the loop (a researcher's CAPTCHA only its own session, #157) (*awaiting you*, or *paused* for a changed coordinator conversation) and records the session in `LoopProject.attentionHold`. "Resume" checks each held session again first and keeps waiting while one still fails. A message that may have gone out stays *uncertain* and is never retyped. An optional pool researcher is only a warning: its assignment is set aside (failed, nothing sent) so the wave does not wait for it. |
 
 ### Sessions that need attention mid-wave (#66, `sessionAttention.ts`)
 
@@ -399,7 +399,9 @@ adversarial fixtures.
   running loop leaving its conversation or showing a sign-in or CAPTCHA, it
   calls `ResearchLoopEngine.sessionNeedsAttention`. The loop is held before
   its next step can type. Policy and load failures of the tab do not hold it.
-* **Who blocks.** The coordinator and required researchers hold the loop.
+* **Who blocks.** The coordinator and required researchers hold the loop,
+  except that a CAPTCHA on a researcher during research holds only that
+  session (#157): the others finish and the next wave waits.
   An optional pool researcher only warns, as in the pool session check
   (#120). A sign-in or CAPTCHA on one pool conversation is recorded for that
   researcher, not as a provider-wide capability hold.

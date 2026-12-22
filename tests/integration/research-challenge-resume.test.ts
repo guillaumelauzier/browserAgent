@@ -128,8 +128,11 @@ describe('research loop: a completed human-verification check (#157)', () => {
     const h = await heldOn(PPLX);
     delete h.s.world.conv(PPLX).blocker;
     const other = (await h.s.engine.view(h.id)).turns.find((t) => t.session === 'gemini')!;
+    const done = (await h.s.repo.getAssignment(other.assignmentId!))!;
+    await h.s.repo.putAssignment({ ...done, status: 'manual_intervention' });
     await h.s.repo.putTurn({ ...other, state: 'uncertain' });
     expect(await h.s.engine.checkChallengeHolds()).toEqual([]);
+    await h.s.repo.putAssignment(done);
     await h.s.repo.putTurn({ ...(await h.s.repo.getTurn(other.id))!, state: other.state });
     const p = await h.project();
     await h.s.repo.putProject({ ...p, blockedReason: 'A synthetic later problem.' });

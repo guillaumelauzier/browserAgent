@@ -49,14 +49,21 @@ Delegated helpers never ask the owner. A helper that meets a challenge ends, and
 
 A session on a challenge is held by the existing attention hold (#66). The dashboard says it *needs human verification (CAPTCHA)*, and other research projects keep running.
 
-Within one loop, a held coordinator or required researcher pauses that loop. With tab focus enabled, the extension brings the affected session's bound tab and window forward for CAPTCHA or sign-in. It checks the tab's current address again before focusing and recognizes only trusted verification redirects. Complete the check yourself.
+Within one loop, a check on a researcher during research holds **only that session**. Nothing is read from or typed into its page by the loop's steps, and the other researchers finish their work. The next wave waits: once only held sessions are left, the loop changes to *needs you*. In exact mode with sequential dispatch, a prompt that is not sent yet keeps its place, so later prompts wait behind it.
+
+These still pause the whole loop:
+- a check on the coordinator;
+- a check found by the session check before the wave starts;
+- any other problem (sign-in, account, another page, a confirmation).
+
+With tab focus enabled, the extension brings the affected session's bound tab and window forward for CAPTCHA or sign-in. It checks the tab's current address again before focusing and recognizes only trusted verification redirects. Complete the check yourself.
 
 **Completion.** The bound tab is read again, read-only, when it finishes loading and once a minute. Looking never opens, navigates or focuses a tab. When the conversation is back without a check, the loop continues through the same path as **Resume**: each held page is checked again, and a prompt that was already sent is not sent twice. The hold is stored with the project, so this also works after a restart.
 
 The loop waits for you to press **Resume** when:
 - **Continue by itself** is off;
 - the same session asks again within 10 minutes of a completed check;
-- any held session has another problem (sign-in, another account or page, a provider confirmation, a stopped reply);
+- a session has another problem (sign-in, another account or page, a provider confirmation, a stopped reply);
 - another message needs you (for example an uncertain send), or a later problem replaced the reason;
 - you paused the loop, or its bound tab was closed.
 
@@ -87,6 +94,7 @@ The loop waits for you to press **Resume** when:
   - worker restart.
 - Research loops:
   - [research-challenge-resume.test.ts](../tests/integration/research-challenge-resume.test.ts): continues once, nothing sent twice, and every case that must wait for the owner;
+  - [research-session-hold.test.ts](../tests/integration/research-session-hold.test.ts): only the affected session waits, in two-agent loops, pools and exact mode;
   - [research-human-verification.test.ts](../tests/integration/research-human-verification.test.ts): the hold, focus and other projects;
   - [research-loop.spec.ts](../tests/e2e/research-loop.spec.ts): the real extension holds and then continues by itself on mock chat pages.
 - End-to-end test in [human-verification.spec.ts](../tests/e2e/human-verification.spec.ts), with the synthetic page [challenge.html](../tests/e2e/fixtures/challenge.html):
@@ -100,5 +108,5 @@ All results come from synthetic pages with no real challenge script. No live thi
 ## Known limitations
 
 - Detection covers known widgets and interstitial markers only. An unknown challenge relies on the model's prompt rule (ask the user) and on the approval gate.
-- Research loops use the existing loop dashboard, badge and owner alerts; the system-notification and sound settings above apply to agent tasks. While one required session is held, the other researchers of the same loop also wait. Provider challenge detection, tab focus across real windows and live sign-in recovery still require owner testing.
+- Research loops use the existing loop dashboard, badge and owner alerts; the system-notification and sound settings above apply to agent tasks. Provider challenge detection, tab focus across real windows and live sign-in recovery still require owner testing.
 - The once-a-minute alarm is Chrome's minimum for the supported versions. A check that passes without a page load is noticed within a minute, or at once with Continue.

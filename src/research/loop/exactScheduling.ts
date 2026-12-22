@@ -7,7 +7,9 @@ import {
   emptySchedulerState,
   markFinished,
   planDispatch,
+  withHeldAgents,
   workItemId,
+  type HeldAgent,
   type WorkItem,
 } from '../orchestration/scheduler';
 import { SchedulerContention, acquireOrTakeOver, claimRecordedLease, withSchedulerLock, type DurabilityStats } from './durability';
@@ -30,6 +32,8 @@ export class ExactScheduling {
     private readonly worker: string,
     private readonly now: () => number,
     private readonly stats: DurabilityStats,
+    /** Researchers of any project held for a human-verification check (see `withHeldAgents`). */
+    private readonly heldAgents: () => Promise<readonly HeldAgent[]>,
   ) {}
 
   private request(p: LoopProject, turn: ChatTurn): AcquireRequest | undefined {
@@ -80,7 +84,7 @@ export class ExactScheduling {
       // scheduler commit, this same reservation may be acquired again.
       const live = (await this.deps.leases.live(req.now)).filter((l) => l.conversationKey !== req.conversationKey || l.projectId !== req.projectId || !l.holder.startsWith(ownerPrefix(turn.id)));
       const config = schedulerConfigOf(this.deps);
-      if (!planDispatch(queued, config, req.now, live).start.some((candidate) => candidate.id === id)) return undefined;
+      if (!planDispatch(withHeldAgents(queued, await this.heldAgents()), config, req.now, live).start.some((candidate) => candidate.id === id)) return undefined;
       const lease = await this.acquire(req, turn);
       if (!lease) return undefined;
       try {

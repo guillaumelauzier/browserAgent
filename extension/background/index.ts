@@ -608,7 +608,7 @@ async function updateLoopBadge(): Promise<void> {
     stopKeepAlive();
     stopKeepAlive = undefined;
   }
-  const attention = loops.some((p) => p.status === 'awaiting_user' || (p.status === 'paused' && !!p.blockedReason)) || !!humanVerification?.pendingCount();
+  const attention = loops.some((p) => p.status === 'awaiting_user' || (p.status === 'paused' && !!p.blockedReason) || (p.status === 'running' && !!p.attentionHold)) || !!humanVerification?.pendingCount();
   await chrome.action.setBadgeText({ text: attention ? '!' : '' }).catch(() => undefined);
 }
 /** Settle notifications from research chat pages (#174): step the loop now, at most once a second. */
