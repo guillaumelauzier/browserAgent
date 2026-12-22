@@ -742,6 +742,12 @@ export interface LoopExactAssignment {
   /** Content fingerprint from the independent Drive read, rechecked before the coordinator advances. */
   deliveryFingerprint?: string;
   /**
+   * The verified document did not pass the check before "Next" (edited,
+   * trashed, moved…). "Next" waits; the owner restores it, accepts the current
+   * version (`changed`) or chooses a replacement, each checked in Drive again.
+   */
+  documentProblem?: { fileId: string; reason: string; at: number; changed?: true };
+  /**
    * Never set in exact mode: the researcher gets no file name or folder, so
    * both are unknown. Kept explicit for provider-confirmation policies
    * (`auto_exact` must hold when they are undefined). `LoopAssignment.expectedFile`

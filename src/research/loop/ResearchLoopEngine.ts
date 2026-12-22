@@ -767,7 +767,7 @@ export class ResearchLoopEngine {
    */
   attestPublication(assignmentId: string, url: string): Promise<LoopProject> {
     return this.lockedAssignment(assignmentId, async (p, a) => {
-      if (a.artifact) throw new AgentError('INVALID_STATE', 'This document is already verified.');
+      if (a.artifact && !a.exact?.documentProblem) throw new AgentError('INVALID_STATE', 'This document is already verified.');
       // EXACT MODE HOOK: the owner's pick only attributes; the document is still checked in Drive.
       if (a.exact) {
         const fileId = parseDriveFileId(url);
