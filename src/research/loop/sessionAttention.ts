@@ -24,7 +24,7 @@ import { decideConfirmation, reviewMessage, type ConfirmationInput, type Confirm
 import { conversationIdentity, sameConversation } from './identity';
 import type { SessionTabAttention } from './SessionTabPlan';
 import { blockerFromUrl } from './sessionTabs';
-import type { ChatTurn, LoopSessionKey } from './types';
+import { SESSION_LABEL, type ChatTurn, type LoopProject, type LoopSessionKey } from './types';
 
 export type AttentionKind =
   | 'signed_out'
@@ -85,6 +85,21 @@ export const CHALLENGE_REPEAT_WINDOW_MS = 10 * 60_000;
 /** The key of a held session in `LoopProject.challengeClears`. */
 export const attentionKey = (s: Pick<AttentionSession, 'session' | 'researcherId'>): string => s.researcherId ?? s.session;
 
+/**
+ * Whether only the held sessions wait while the rest of the wave goes on
+ * (#157): every hold is a CAPTCHA on a researcher, during research. The
+ * coordinator, and any other problem, holds the whole loop.
+ */
+export function holdsOnlyItsSessions(p: Pick<LoopProject, 'phase' | 'attentionHold'>): boolean {
+  const s = p.attentionHold?.sessions ?? [];
+  return p.phase === 'researching' && s.length > 0 && s.every((h) => h.kind === 'captcha' && h.session !== 'coordinator');
+}
+
+/** Whether this session waits for a human-verification check: nothing is read from or typed into it by a step. */
+export function challengeHeld(p: Pick<LoopProject, 'attentionHold'>, s: Pick<AttentionSession, 'session' | 'researcherId'>): boolean {
+  return !!p.attentionHold?.sessions.some((h) => h.kind === 'captcha' && attentionKey(h) === attentionKey(s));
+}
+
 /** Marks a captcha hold that came back soon after a completed check. Other kinds are returned unchanged. */
 export function markRepeated(s: AttentionSession, clears: Readonly<Record<string, number>> | undefined, now: number): AttentionSession {
   const cleared = clears?.[attentionKey(s)];
@@ -133,6 +148,12 @@ export const ATTENTION_TEXT: Record<AttentionKind, string> = {
   provider_confirmation: 'asks for confirmation',
   interrupted: 'stopped its reply',
 };
+
+/** Why a loop shows a hold that keeps only its own sessions waiting (#157). */
+export function sessionHoldReason(sessions: readonly AttentionSession[], othersWorking: boolean): string {
+  const who = sessions.map((s) => (s.researcherId ? `Researcher ${s.researcherId}` : SESSION_LABEL[s.session])).join(', ');
+  return `${who} ${ATTENTION_TEXT.captcha}. Nothing is typed into ${sessions.length > 1 ? 'those conversations' : 'that conversation'}. ${othersWorking ? 'The other researchers keep working; the next wave waits for it.' : 'The other researchers are done; the wave waits for it.'} Complete the check yourself, then resume: it is checked again first.`;
+}
 
 /**
  * How a turn that hit the problem is blocked: identity problems are
