@@ -58,13 +58,13 @@ Rows marked "existing" point at tests that already proved a part; they are not r
 
 ### Not covered by fixtures
 
-- A linked researcher-pool wave in the real extension is now covered: see [Pool waves in the real extension](#pool-waves-in-the-real-extension). Rollover, restart and two projects at once during a pool wave are still certified through the engine with fake pages only (rows c1, d1, e1).
+- A linked researcher-pool wave in the real extension is now covered: see [Pool waves in the real extension](#pool-waves-in-the-real-extension). That includes a manual rollover, a browser restart and two projects at once. An automatic rollover during a pool wave, and more than two projects, are still certified with fake pages only.
 - The setup wizard (#169) is covered by its own unit, component and e2e tests (`tests/e2e/setup-wizard.spec.ts`, mock pages), not by this matrix. Automatic rollover (#167) is covered by row e5 on fakes and mock pages only.
 - Live provider markup, live Drive and Sheets, real Chrome restarts of an installed extension: owner pilot only.
 
 ## Pool waves in the real extension
 
-FIXTURE only. Live: NOT EXECUTED. Base: main `710e905`. Tests: [`tests/e2e/research-pool-wave.spec.ts`](../tests/e2e/research-pool-wave.spec.ts).
+FIXTURE only. Live: NOT EXECUTED. Base: main `48f1ccf`. Tests: [`tests/e2e/research-pool-wave.spec.ts`](../tests/e2e/research-pool-wave.spec.ts).
 
 Chromium runs the built extension with its real tabs, content scripts, service worker, IndexedDB, and Drive and Sheets clients. The chat pages, Drive and the register are local mocks. The oracles read the mock servers' logs, not the extension's records.
 
@@ -72,8 +72,24 @@ Chromium runs the built extension with its real tabs, content scripts, service w
 |---|---|
 | 1 + 4 + 4, two waves, then completion | Only the nine configured conversations are used. Each researcher gets one prompt per wave, for its own assignment. The coordinator gets setup, then "Next" and receipts per wave, then the last "Next", each with a fresh nonce. Each receipts message names the wave's eight real documents and carries no conversation address. Each following "Next" comes after the wave's register rows. |
 | The coordinator claims to have updated the register but has not (1 + 1 + 1) | The gate stays closed and "Next" is not sent, also after the owner resumes. Once the rows exist and the owner resumes, the wave completes. No researcher is asked twice. |
+| Manual coordinator rollover mid-wave (1 + 2 + 2, two waves) | The four documents arrive during the rollover and are verified. The old coordinator gets nothing after its first "Next". The handoff lists the four open assignments. After generation 2 is active and the owner resumes, the receipts and every later "Next" go to the new coordinator only. Each researcher gets one prompt per wave. |
+| Browser restart mid-wave (1 + 3 + 3, one conversation per provider at a time) | At the restart, two researchers have delivered, two are working and two have nothing typed. The same profile is relaunched. Nothing is typed while the two are working. Then each researcher has exactly one prompt, the wave completes, and each conversation has one tab. |
+| Two projects at once (1 + 2 + 2 each, two waves, same wave and assignment IDs) | Project B finishes while project A's researchers still work, and A's gate stays closed. Then A finishes. No message carries the other project's IDs or folder. Receipts and register rows name only the project's own documents. |
+| Two projects on one register worksheet | Both are held before a second "Next", even with a `project_id` column. |
+| The same evidence ID in two projects | The first project finishes. The later deliveries are held for the owner, and its coordinator gets no receipts. |
 
-**Negative control.** With the register gate changed to always open, the second scenario fails.
+**Negative controls.** Each change below makes the named scenario fail:
+
+- register gate always open: the register that was only claimed to be updated;
+- rollover freeze off: the rollover;
+- cross-project duplicate check off: the same evidence ID.
+
+For the restart, setting submitted prompts back to unsent at start-up does **not** make the scenario fail: the engine waits while the page is answering, finds the message in the conversation and does not send it again. With those page checks and the send ledger also off, the scenario fails because the wave never completes. No control has made it fail on a duplicate prompt.
+
+**Found while writing these tests.** Both cases hold safely, but they would stop a live run with several projects:
+
+- Nothing in the extension sets `registerSharing`, so a register worksheet shared by two projects is always refused. The owner guide and the live checklist said a `project_id` column was enough; they are corrected.
+- The briefing shows every coordinator the example evidence ID `EV-001`, while evidence IDs must differ between projects. The owner guide now asks for a project tag.
 
 ## What the orchestration-module harness drives (`orchestrationHarness.ts`)
 
@@ -195,7 +211,7 @@ Fixture wall times on a 4-core Linux container, three runs: min to max. They are
 
 ## Live certification runbook (owner-authorized only)
 
-NOT EXECUTED. For more than one project (1, 3 and 5 target projects, tabs-only first, fault drills), use the [multi-project live certification checklist](LIVE-CERTIFICATION-CHECKLIST.md). The detailed, step-by-step pilot (stages 1 + 1 + 1 and 1 + 4 + 4, stop conditions, sanitized evidence) is in the [owner guide](RESEARCH-OWNER-GUIDE.md#part-2-authorized-live-pilot). Summary: before running it, the owner must approve all of the following, and the results must be recorded in issue #42:
+NOT EXECUTED. For more than one project (1, 3 and 5 target projects, tabs-only first, fault drills), use the [multi-project live certification checklist](LIVE-CERTIFICATION-CHECKLIST.md). Record the results in the [results template](LIVE-CERTIFICATION-RESULTS-TEMPLATE.md). The detailed, step-by-step pilot (stages 1 + 1 + 1 and 1 + 4 + 4, stop conditions, sanitized evidence) is in the [owner guide](RESEARCH-OWNER-GUIDE.md#part-2-authorized-live-pilot). Summary: before running it, the owner must approve all of the following, and the results must be recorded in issue #42:
 
 - dedicated test conversations (1 coordinator, ≥4 Perplexity, ≥4 Gemini) on the owner's own accounts;
 - a test Drive folder and a test register spreadsheet;

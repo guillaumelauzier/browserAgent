@@ -361,8 +361,8 @@ function nativeChat(req, res, reqBody) {
 /* ---------------- Mock Google Sheets / Drive API ---------------- */
 
 let spreadsheets = {};
-// Researcher-pool waves (#42): the mock coordinator appends its register rows to the only spreadsheet's "Register" worksheet.
-setRegisterWriter((rows) => Object.values(spreadsheets).flatMap((b) => b.sheets).find((s) => s.title === 'Register')?.values.push(...rows));
+// Researcher-pool waves (#42): the mock coordinator appends its register rows to the named worksheet of the only spreadsheet.
+setRegisterWriter((worksheet, rows) => Object.values(spreadsheets).flatMap((b) => b.sheets).find((s) => s.title === worksheet)?.values.push(...rows));
 /** CRM (#76): every repeatCell request received, as sent (cleared by /reset). */
 let formatRequests = [];
 /** CRM (#76): delay before each values:batchUpdate is applied, so a test can act mid-run (cleared by /reset). */

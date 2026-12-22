@@ -128,7 +128,9 @@ After a wave's documents are verified, the loop sends the coordinator a `verifie
 - earlier rows that were removed;
 - access denied.
 
-A shared register keeps projects apart with the `project_id` column.
+Give each project its own register worksheet. Two worksheets of one spreadsheet are fine. Two linked projects on the same worksheet are both held before "Next", even with a `project_id` column: the setting that allows sharing (`registerSharing`) is not available in the side panel yet.
+
+**Evidence IDs must differ between projects**, finished ones included. If two projects deliver the same evidence ID, the later delivery is held ("duplicate across projects"). The briefing shows every coordinator the same example, `EV-001`, so with more than one project, ask each coordinator in your master prompt to start its evidence IDs with a short project tag, for example `EV-ALPHA-001`.
 
 ### 8. Link the pool to a loop, then start
 
