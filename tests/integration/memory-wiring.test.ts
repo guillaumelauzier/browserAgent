@@ -261,6 +261,23 @@ describe('project memory wiring (M9, #10)', () => {
     await expect(routeMemory({ type: 'memoryImportApply', json: `${exported} `, digest: preview.digest }, d)).rejects.toMatchObject({ code: 'INVALID_STATE' });
     expect(await s.store.listProjects()).toEqual([PROJECT]);
 
+    // Storage fails on the second record: the first is not kept, and the error says nothing was imported.
+    const add = IDBObjectStore.prototype.add;
+    let calls = 0;
+    IDBObjectStore.prototype.add = function (this: IDBObjectStore, ...args: Parameters<typeof add>) {
+      if (++calls === 2) throw new Error('synthetic: storage full');
+      return add.apply(this, args);
+    };
+    try {
+      await expect(routeMemory({ type: 'memoryImportApply', json: exported, digest: preview.digest }, d)).rejects.toMatchObject({ code: 'INTERNAL', message: expect.stringMatching(/nothing was imported.*storage full/) });
+    } finally {
+      IDBObjectStore.prototype.add = add;
+    }
+    expect(calls).toBe(2);
+    expect(await s.store.listProjects()).toEqual([PROJECT]);
+    expect(await s.store.query({ projectId: PROJECT })).toEqual(before);
+
+    // The same approved file can then be imported again.
     const result = await routeMemory({ type: 'memoryImportApply', json: exported, digest: preview.digest }, d);
     expect(result).toEqual({ added: 2, skipped: 1, projects: [PROJECT, 'site:other.example'].sort() });
     for (const projectId of [PROJECT, 'site:other.example']) {
@@ -271,6 +288,9 @@ describe('project memory wiring (M9, #10)', () => {
     }
     const imported = (await s.store.query({ projectId: PROJECT, tags: ['imported'] }))[0]!;
     expect(imported).toMatchObject({ title: 'Synthetic checkout path', evidence: [], provenance: { actor: 'import' } });
+    const original = (await source.store.query({ projectId: PROJECT })).find((r) => r.title === imported.title)!;
+    expect(imported.importedFrom).toBe(original.id);
+    expect(imported.id).not.toBe(original.id);
     expect(await s.store.query({ projectId: PROJECT })).toHaveLength(2);
 
     // Importing the same file again adds nothing.

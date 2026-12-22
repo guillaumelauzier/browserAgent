@@ -106,6 +106,7 @@ export function createRecord(input: NewMemoryRecord, id: string, now: number): M
     revision: 1,
     createdAt: now,
     updatedAt: now,
+    ...(input.importedFrom !== undefined && { importedFrom: idOf('importedFrom', input.importedFrom) }),
   };
 }
 
@@ -245,5 +246,6 @@ function validateStored(v: Record<string, unknown>): MemoryRecord {
   };
   if (isTime(v.verifiedAt)) r.verifiedAt = v.verifiedAt;
   if (typeof v.rejectedReason === 'string') r.rejectedReason = v.rejectedReason;
+  if (v.importedFrom !== undefined) r.importedFrom = idOf('importedFrom', v.importedFrom);
   return r;
 }
