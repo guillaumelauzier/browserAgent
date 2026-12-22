@@ -647,6 +647,10 @@ const loopRollover: LoopRollover = new LoopRollover({
 chrome.alarms?.onAlarm.addListener((a) => {
   if (a.name === 'bia-research-loop') void loopRollover.advanceAll();
 });
+// Session tabs Chrome refused to group (#196) are grouped later, without waiting for the next save.
+chrome.alarms?.onAlarm.addListener((a) => {
+  if (a.name === 'bia-research-loop') void sessionTabs.retryGrouping().catch(() => undefined);
+});
 // A rollover interrupted by a restart is reconciled (and a committed one adopted) before any loop continues.
 void loopRollover
   .recover()
