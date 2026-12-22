@@ -1,6 +1,6 @@
 # Project-scoped research verification
 
-Status: **Implemented with fake ports only.** It is not wired into the research engine yet, and it is **not live-certified**: no real Drive folder or spreadsheet was read. Session 03; part of #5. It is used by #37 (delivery receipts), #38 (register gate) and #42 (certification).
+Status: **Implemented and wired** (#228: `src/background/verificationComposition.ts`, used by linked loops in `extension/background/index.ts`). Tested with fake ports, and end to end against mock pages, Drive and Sheets (`tests/e2e/research-pool-wave.spec.ts`). It is **not live-certified**: no real Drive folder or spreadsheet was read. Session 03; part of #5. It is used by #37 (delivery receipts), #38 (register gate) and #42 (certification).
 
 Session 02 owns the delivery and register checks: `verifyDelivery`, `recheckReceipt` and `evaluateWaveDeliveries` in `src/research/orchestration/deliveryReceipt.ts`, and `runRegisterGate` in `registerGate.ts`. This layer calls those functions **unchanged**. Around them it adds the boundaries between projects, so a research file is never verified against another project's folders or Master Register.
 
@@ -282,6 +282,15 @@ Both the base gate and the hub gate must be open **exactly** when no fault is pr
 - the register was read once.
 
 Each fault is exercised at least 5 times, and at least 30 runs pass. A second test checks that a metadata-only receipt (no content read) never opens a content-mandatory gate.
+
+### Base gate: foreign receipts and `project_id` variants (#38)
+
+Two gaps in `runRegisterGate` / `evaluateRegisterGate` themselves, tested in `tests/unit/register-gate-foreign-scope.test.ts`:
+
+- **Another project's receipt** is refused without re-reading its file in Drive. Before, the base gate re-read the file and then refused the receipt. The verdict is unchanged: the gate stays closed.
+- **A row whose `project_id` differs from this project's only by letter case** holds the gate as `schema`, naming the row. Project IDs are lower-case, so such a cell is a typing error. Before, the row was ignored as another project's, which could hide a duplicate or conflicting row and let the gate open.
+
+A receipt of another *wave* of the same project is still re-read, and still refused. The library check still reads the files that this project's own register rows name.
 
 ### Defect found and fixed (Session 03)
 
