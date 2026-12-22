@@ -131,7 +131,7 @@ export function classifyActionResult(result: ActionResult): FailureClassificatio
 }
 
 /** Why a provider request failed, as set by the provider client in `details.reason`. */
-export type ProviderFailureReason = 'offline' | 'timeout' | 'http' | 'invalid_json' | 'no_choices' | 'invalid_output' | 'cancelled' | 'context_overflow';
+export type ProviderFailureReason = 'offline' | 'timeout' | 'http' | 'invalid_json' | 'no_choices' | 'invalid_output' | 'cancelled' | 'context_overflow' | 'tools_disabled';
 
 const CONTEXT_OVERFLOW = /context(?:[_ ]length|[_ ]window| size)|maximum context|too many tokens|exceeds? the (?:available )?context|n_ctx|prompt is too long/i;
 
@@ -145,6 +145,8 @@ export function classifyProviderError(err: unknown): FailureClassification {
   if (err.code === 'PROVIDER_NOT_CONFIGURED') return make('provider_not_configured', err.code, m, 'none', false);
   if (err.code !== 'MODEL_ERROR') return make('internal', err.code, m, 'none', err.retryable);
   if (d.cancelled || reason === 'cancelled') return make('provider_cancelled', err.code, m, 'none', true);
+  // The server's setup cannot serve the agent (llama-server without --jinja): the same request fails until it is restarted.
+  if (reason === 'tools_disabled') return make('provider_not_configured', err.code, m, 'none', false);
   if (reason === 'offline') return make('provider_offline', err.code, m, 'none', true);
   if (reason === 'timeout') return make('provider_timeout', err.code, m, 'none', true);
   if (status === 401 || status === 403) return make('provider_auth', err.code, m, 'none', false);

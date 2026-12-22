@@ -38,6 +38,7 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "test:e2e": "npm run build:e2e && playwright test --trace off",
+    "test:live:recovery": "playwright test -c playwright.live-local.config.ts",
     "scan:private": "node scripts/scan-private-data.mjs",
     "audit:repo-security": "node scripts/audit-repo-security.mjs",
     "test:smoke:live": "vitest run -c vitest.live.config.ts",

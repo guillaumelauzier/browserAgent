@@ -82,12 +82,36 @@ export function asksOnlyToRead(instruction: string): boolean {
   return READ_WORDS.test(t) && !asksForChange(t);
 }
 
+/**
+ * "Address" is the page's own URL only when the words say so: unqualified ("the address", "its address"), qualified by
+ * the page ("page address", "web address"), or "address of this page". An email, postal or IP address, or an address
+ * "shown on" the page, is page content (#134): answering it with the URL would be wrong, so an unknown qualifier
+ * counts as content.
+ */
+const PAGE_ADDRESS_BEFORE = new RegExp(
+  `^(?:the|this|its|an?|and|or|web|url|current|active|full|exact|complete|what|which|read|show|get|give|me|list|tell|display|report|extract|copy|find|identify|collect|check|only|just|title|${PAGE_NOUN}(?:['’]s)?)$`,
+  'i',
+);
+const PAGE_ADDRESS_OF = new RegExp(`^\\s+(?:of|for)\\s+(?:(?:this|the|my|each|every|all)\\s+)?(?:(?:current|active|open)\\s+)?(?:[\\w.'-]+\\s+)?${PAGE_NOUN}s?\\b`, 'i');
+const ADDRESS_ELSEWHERE = /^\s+(?:(?:of|for|on|in|from|at)\b|(?:that\s+is\s+|which\s+is\s+)?(?:shown|listed|displayed|given|mentioned|written|printed|provided|published)\b)/i;
+
+/** Which addresses the words name: the page's own (its URL), and any that is part of the page's content. */
+function addressesNamed(text: string): { page: boolean; content: boolean } {
+  const out = { page: false, content: false };
+  for (const m of text.matchAll(/(?:([\w'’-]+)\s+)?\baddress\b/gi)) {
+    const after = text.slice(m.index + m[0].length);
+    const own = (!m[1] || PAGE_ADDRESS_BEFORE.test(m[1])) && (PAGE_ADDRESS_OF.test(after) || !ADDRESS_ELSEWHERE.test(after));
+    out[own ? 'page' : 'content'] = true;
+  }
+  return out;
+}
+
 /** The page parts the user named, in a fixed order. */
 export function namedParts(instruction: string): PagePart[] {
   const t = instruction.toLowerCase();
   const parts: PagePart[] = [];
   if (/\btitle\b|\bname of (this|the)\b/.test(t)) parts.push('title');
-  if (/\b(url|address|link (of|to) (this|the) (page|tab|conversation|chat))\b/.test(t)) parts.push('url');
+  if (/\b(url|link (of|to) (this|the) (page|tab|conversation|chat))\b/.test(t) || addressesNamed(t).page) parts.push('url');
   if (/\bheadings?\b|\boutline\b|\bstructure\b|\bsections?\b/.test(t)) parts.push('headings');
   if (/\blinks?\b/.test(t) && !/\blink (of|to) (this|the) (page|tab|conversation|chat)\b/.test(t)) parts.push('links');
   if (/\bmeta(data)?\b|\bdescription\b|\bcanonical\b|\blanguage\b/.test(t)) parts.push('meta');
@@ -141,7 +165,7 @@ export function decideScope(input: ScopeInput): TaskScope {
   if (tabsOnly && parts.includes('tabs') && !THIS_PAGE_ONLY.test(text)) parts = parts.filter((p) => p !== 'title' && p !== 'url');
   // Named parts only ("the title", "headings and links") are listed as read; anything else is answered from the page.
   const plain = text.replace(/\bwhat('s| is| are)\b/gi, '').replace(/\b(which|what)\s+(open\s+)?tabs\b/gi, 'tabs').replace(/\bhow\s+many\s+tabs\b/gi, 'tabs');
-  const answer: TaskScope['answer'] = parts.length && !NEEDS_ANSWER.test(plain) ? 'format' : 'model';
+  const answer: TaskScope['answer'] = parts.length && !NEEDS_ANSWER.test(plain) && !addressesNamed(text).content ? 'format' : 'model';
   const tabsList = parts.length === 1 && parts[0] === 'tabs';
   return { mode: 'page_read', reason: tabsList ? 'Read-only list of the open tabs, from the browser’s tab records (no page access, nothing switched, moved or closed).' : 'Read-only request about the current page.', parts, answer, ...origin };
 }
