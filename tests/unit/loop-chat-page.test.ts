@@ -74,6 +74,29 @@ describe('ChatPage (content side, 7.3)', () => {
     });
   }
 
+  it('waits for a reactive Send button to enable, without pressing it during insertion', async () => {
+    const send = mount('chatgpt');
+    send.disabled = true;
+    setTimeout(() => { send.disabled = false; }, 80);
+    const ready = new ChatPage(document, { sendReadyMs: 500, submitConfirmMs: 300 });
+    expect((await ready.insert('chatgpt', 'Exact prompt')).verified).toBe(true);
+    expect(ready.inspect('chatgpt').userCount).toBe(1);
+    expect(send.disabled).toBe(false);
+    expect((await ready.submit('chatgpt', 'Exact prompt')).sent).toBe('verified');
+  });
+
+  it('does not force a disabled Send or overwrite an edited draft while waiting', async () => {
+    const send = mount('chatgpt');
+    send.disabled = true;
+    const ready = new ChatPage(document, { sendReadyMs: 75 });
+    await ready.insert('chatgpt', 'Exact prompt');
+    await expect(ready.submit('chatgpt', 'Exact prompt')).rejects.toThrow(/disabled/);
+    setTimeout(() => { document.querySelector('#prompt-textarea')!.textContent = 'Owner edit'; }, 20);
+    expect((await ready.insert('chatgpt', 'Exact prompt')).verified).toBe(false);
+    expect(document.querySelector('#prompt-textarea')!.textContent).toBe('Owner edit');
+    expect(ready.inspect('chatgpt').userCount).toBe(1);
+  });
+
   it('refuses to click Send when the box does not hold the exact prompt', async () => {
     mount('chatgpt');
     await page.insert('chatgpt', 'the prompt');

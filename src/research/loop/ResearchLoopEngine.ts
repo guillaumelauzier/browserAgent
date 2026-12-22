@@ -227,6 +227,15 @@ const sameStart = (shown: string, sent: string) => {
   const n = Math.min(a.length, b.length, 400);
   return n > 0 && a.slice(0, n) === b.slice(0, n) && (a.length >= b.length || a.length >= 400);
 };
+/** Strong evidence of a new message since the saved attempt, not merely an increased count. */
+function newPromptInHistory(turn: ChatTurn, ins: ChatInspection): boolean {
+  if (!turn.baseline || ins.userCount !== turn.baseline.userCount + 1) return false;
+  if (turn.marker) return ins.markers.includes(turn.marker) && ins.lastUserText.includes(turn.marker);
+  // Inspections cap the newest user message at 500 characters. Don't mistake
+  // a shared prefix or unrelated message for an exact unmarked prompt.
+  const expected = turn.text.replace(/\s+/g, ' ').trim();
+  return expected.length > 0 && expected.length < 500 && ins.lastUserText === expected;
+}
 const clampMinutes = (m: number | undefined, def: number, min: number, max: number) => (m === undefined || !Number.isFinite(m) ? def : Math.min(max, Math.max(min, m)) * 60_000);
 
 /**
@@ -324,6 +333,18 @@ export class ResearchLoopEngine {
       }
       if (p.config.coordinatorUrl !== next.coordinatorUrl && p.initializedAt) {
         await this.event(p, 'warning', 'The coordinator conversation was changed. The new conversation has not been initialised; use "Initialize again" if it needs the setup message.');
+      }
+      // A user explicitly switching from the legacy setup flow to verbatim
+      // copying must not resume a queued legacy setup or correction.
+      if (!isExactMode(p.config) && isExactMode(next) && (p.phase === 'initializing' || p.phase === 'confirming_config')) {
+        delete p.pendingTurnId;
+        delete p.proposed;
+        delete p.initializedAt;
+        delete p.protocolV2BriefedAt;
+        p.corrections = 0;
+        p.phase = 'configured';
+        p.status = 'draft';
+        await this.event(p, 'info', 'Switched to Exact mode before the first wave: the legacy setup is no longer active. Start reads the latest coordinator reply without typing.');
       }
       p.config = next;
       if (input.autoContinue !== undefined) p.autoContinue = input.autoContinue;
@@ -498,6 +519,16 @@ export class ResearchLoopEngine {
     p.status = p.phase === 'confirming_config' ? 'awaiting_user' : 'running';
     if (p.attentionHold) p.blockedReason = p.attentionHold.reason;
     else delete p.blockedReason;
+    // An explicit Resume opens a fresh bounded retry window only for a
+    // coordinator send known to have failed before clicking. Uncertain or
+    // acknowledged turns still require their existing reconciliation path.
+    if (!only && (p.phase === 'initializing' || p.phase === 'requesting_next')) {
+      const turn = await this.coordinatorTurn(p);
+      if (turn?.state === 'failed' && turn.kind !== 'adopt' && !turn.submittedAt && !turn.ack &&
+          turn.attemptLog?.at(-1)?.outcome === 'not_sent' && mayTypeWithoutConfirmation(turn)) {
+        await this.retryTurn(p, turn, false);
+      }
+    }
     // Blocked turns (sign-in, CAPTCHA, changed conversation) are checked again from where they stopped.
     resetBlocked(p, this.now());
     await this.unblockAll(p, new Set(before.filter((h) => !challengeHeld(p, h)).map(attentionKey)));
@@ -2115,12 +2146,24 @@ export class ResearchLoopEngine {
         return this.blockTurn(p, turn, 'A coordinator rollover is in progress: this message waits for the new coordinator, or for a rollback.', 'other');
       }
       if (ins.blocker) return this.blockTurn(p, turn, `The page shows a problem, so nothing was sent: ${ins.blocker.message}`, 'other');
-      if (turn.marker && ins.markers.includes(turn.marker)) {
+      const retrying = turn.baseline && ['not_sent', 'cancelled'].includes(turn.attemptLog?.at(-1)?.outcome ?? '');
+      const recovered = retrying && newPromptInHistory(turn, ins);
+      // A known pre-click failure may have been followed by a manual Send.
+      // If history changed in any other way, don't overwrite or send again.
+      if (retrying && !recovered && (ins.userCount !== turn.baseline!.userCount ||
+          ins.assistantCount !== turn.baseline!.assistantCount || (!!turn.marker && ins.markers.includes(turn.marker)))) {
+        turn.state = 'uncertain';
+        turn.error = 'Conversation history changed since the previous attempt. Check whether this prompt was sent before retrying.';
+        recordAttempt(turn, 'unclear', this.now());
+        await save();
+        return;
+      }
+      if (recovered || (turn.marker && ins.markers.includes(turn.marker))) {
         // Already in the conversation (e.g. state lost before it was recorded): never type it twice.
         recordAttempt(turn, 'found_in_history', this.now());
         acknowledge(turn, 'found_in_history', this.now());
         turn.state = 'submitted';
-        turn.baseline = { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
+        turn.baseline ??= { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
         turn.submittedAt = this.now();
         turn.deadline = this.now() + this.timeoutFor(p, turn);
         await save();
@@ -2330,7 +2373,7 @@ export class ResearchLoopEngine {
       } else {
         // A read only, so it is not stopped: it can still show that the message went out.
         const again = await this.d.chat.inspect(tabId, platform).catch(() => undefined);
-        const seen = again && (turn.marker ? again.markers.includes(turn.marker) : again.userCount > turn.baseline.userCount);
+        const seen = again && sameConversation(again.url, turn.url) && newPromptInHistory(turn, again);
         turn.state = seen ? 'submitted' : 'uncertain';
         recordAttempt(turn, seen ? 'sent' : 'unclear', this.now());
         if (seen) acknowledge(turn, 'page_confirmed', this.now());

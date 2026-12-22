@@ -262,6 +262,8 @@ In the **Tab control centre**, **Project tab groups** lists one row per project:
 
 In exact mode ChatGPT is the coordinator and writes the research prompts; the extension types each prompt into its researcher conversation exactly as written and sends the coordinator nothing but `Next`. It sends no setup message, briefing, nonce, header, footer, correction or follow-up. Details: [specification, Exact mode](RESEARCH-ORCHESTRATION.md#exact-mode-p0-exact-continuous-research-loop).
 
+If an older project sends a research_config setup request instead of copying prompts, pause it, edit the configuration, and select **Exact (coordinator prompts verbatim)**. During the initial setup (before a wave), switching leaves the previous setup record intact but removes it from the active workflow. Ask ChatGPT for the labelled research prompts, then use Initialize project or Start. No legacy setup is repeated. Do not switch protocol midway through an unfinished wave.
+
 **What the coordinator should output.** One prompt per researcher, each in its own code block (ChatGPT's copyable block), with a label line just above it naming the researcher session:
 
 ````text
