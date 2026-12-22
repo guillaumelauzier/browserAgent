@@ -13,10 +13,10 @@ import { identityKeys } from './identity';
 import type { FieldApproval } from './plan';
 import { assertCrmApiUrl } from './guard';
 import { contactRef } from './redact';
-import { importReviewQueue, queueCounts, recordOutcome, reopenItem, skipItem, statusText, type QueueImportIssue, type ReviewItem } from './reviewQueue';
+import { currentOutcome, importReviewQueue, queueCounts, recordOutcome, reopenItem, skipItem, statusText, type QueueImportIssue, type ReviewItem } from './reviewQueue';
 import { describeSchemaProblem, lastColumn, resolveSchema, validateSchema, type CrmSchema } from './schema';
 import { expireJobs, hasOpenIntent, scrubJobs, type CrmConfig, type CrmState, type CrmStore } from './store';
-import { CrmSyncEngine, type ContactProposal, type CrmAuditEvent, type SyncJob } from './sync';
+import { CrmSyncEngine, MAX_DATA_ROWS, type ContactProposal, type CrmAuditEvent, type SyncJob } from './sync';
 import type { CrmSheetRef, CrmSheetsTransport, CrmWorkbook, RowSpan } from './transport';
 import { createWorksheet, reconcileWorksheet, type WorksheetDeps, type WorksheetIntent } from './worksheet';
 import { CONTACT_FIELDS, REVIEW_OUTCOMES, type CrmColumnKey, type ReviewOutcome, type ReviewStatus } from './types';
@@ -69,8 +69,6 @@ export interface ConfigPatch {
   taxonomy?: IcpTaxonomy;
   batchRows?: number;
 }
-
-const MAX_IMPORT_ROWS = 5_000;
 
 /** Sync runs in progress in this worker (their engine saves the job between batches). */
 const activeRuns = new Set<string>();
@@ -327,7 +325,7 @@ export class CrmService {
     const ix = resolved.indexes;
     if (!ix.profileUrl && !ix.crmId) throw new AgentError('INVALID_STATE', 'Map a profile or CRM ID column.', false);
     const first = schema.headerRow + 1;
-    const rows = await t.readRows(first, schema.headerRow + MAX_IMPORT_ROWS, lastColumn(ix));
+    const rows = await t.readRows(first, schema.headerRow + MAX_DATA_ROWS, lastColumn(ix));
     const res = importReviewQueue(rows, { profileUrl: ix.profileUrl ?? 0, ...(ix.crmId && { crmId: ix.crmId }), ...(ix.name && { name: ix.name }) }, s.queue, { firstRow: first, now: this.now() });
     // A running engine saves its own copy of the job and the colour records, and would undo a re-key.
     if (res.remap.size) this.assertNoActiveRun('import again');
@@ -419,14 +417,15 @@ export class CrmService {
     const out: ContactProposal[] = [];
     for (const item of s.queue) {
       const cap = captures.get(item.id);
-      if (!cap && !item.outcome && item.status !== 'skipped') continue;
+      const outcome = currentOutcome(item);
+      if (!cap && !outcome && item.status !== 'skipped') continue;
       const values: Partial<Record<CrmColumnKey, string>> = {};
       if (cap) {
         for (const f of CONTACT_FIELDS) if (cap.fields[f]) values[f] = cap.fields[f];
         values.source = `${cap.provenance.source.replace(/_/g, ' ')} ${cap.provenance.capturedOn}`;
       }
-      if (item.outcome || item.status === 'skipped') values.reviewStatus = statusText(item);
-      if (item.verifiedOn) values.lastVerified = item.verifiedOn;
+      if (outcome || item.status === 'skipped') values.reviewStatus = statusText(item);
+      if (item.verifiedOn && item.status !== 'pending') values.lastVerified = item.verifiedOn;
       if (s.config.taxonomy.segments.length) {
         const subject: IcpSubject = { ...s.inputs[item.id], ...(cap?.fields.role && { role: cap.fields.role }), ...(cap?.fields.company && { company: cap.fields.company }), ...(cap?.fields.location && { location: cap.fields.location }) };
         const seg = segmentContact(s.config.taxonomy, subject);
@@ -438,7 +437,7 @@ export class CrmService {
         ...(item.profileUrl && { profileUrl: item.profileUrl }),
         ...(item.displayName && { name: item.displayName }),
       };
-      out.push({ contactId: item.id, keys: identityKeys(item.crmId, item.profileUrl), ...(item.outcome && { outcome: item.outcome }), values, newRow });
+      out.push({ contactId: item.id, keys: identityKeys(item.crmId, item.profileUrl), ...(outcome && { outcome }), values, newRow });
     }
     return out;
   }

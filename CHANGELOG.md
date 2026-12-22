@@ -25,6 +25,9 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 - Master register gate (#38): another project's receipt is refused without re-reading its file, and a register row whose `project_id` differs only by letter case holds "Next" instead of being ignored.
 - Privacy (#44): a site's memory reaches the model only while the task is on that site (a project the owner picked still follows the task); conversation addresses of custom research platforms are masked in logs, the audit log, panel errors and diagnostics.
 
+### Fixed
+- CRM (#76): the preview and new-row check read as many rows as the import (5,000, was 2,000), so a contact further down is updated in place instead of being offered, and possibly added, as a new row, and duplicates there are reported. Reopening a contact withdraws its recorded result, so the old status, date and colour are no longer proposed.
+
 ## [0.1.0] - not released
 
 Development baseline. `package.json` has carried 0.1.0 since the first milestone commit; it was never tagged or published.
