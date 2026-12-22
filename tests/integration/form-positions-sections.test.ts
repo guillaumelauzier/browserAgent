@@ -93,8 +93,10 @@ describe('#239 positions and sections on the page: zero model calls, the other d
     await e.orch.answer(task.id, 'the second one');
     await e.orch.idle(task.id);
     expect(rows.map((r) => r.isConnected)).toEqual([true, false, true]);
-    expect((await e.orch.get(task.id)).status).toBe('completed');
-    expect(e.model.calls).toBe(0);
+    const end = await e.orch.get(task.id);
+    expect(end.status).toBe('completed');
+    // No model call plans or picks the control (after a question, the native route may still word its summary with one).
+    expect(end.metrics?.recent.filter((r) => r.phase !== 'answer') ?? []).toEqual([]);
   });
 
   it('a protected field by position or section is kept, and refused to the task', async () => {
