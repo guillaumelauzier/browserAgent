@@ -626,8 +626,32 @@ async function readBody(req) {
   return text ? JSON.parse(text) : {};
 }
 
+// Only numbered, synthetic test cards. Never accept markup or profile data.
+const crmVisits = [];
+function mockCrm(req, res, path) {
+  if (path === '/mock-crm/reset' && req.method === 'POST') {
+    crmVisits.length = 0;
+    return res.writeHead(204).end();
+  }
+  if (path === '/mock-crm/visits') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(crmVisits));
+  const match = /^\/mock-crm\/synthetic-review-(\d|1[0-6])$/.exec(path);
+  if (!match || req.method !== 'GET') return res.writeHead(404).end();
+  const i = Number(match[1]);
+  if (crmVisits.length < 100) crmVisits.push(i);
+  const url = 'https://www.linkedin.com/in/synthetic-review-' + i;
+  const email = [4, 7, 12].includes(i) ? '' : '<h3>Email</h3><p>example' + i + '@example.test</p>';
+  const phone = [3, 7, 15].includes(i) ? '<h3>Phone</h3><p>+1 202 555 0100</p>' : '';
+  return res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' }).end(`
+    <main><section><h1>Synthetic</h1><p>Designer</p>
+    <a href="${url}/overlay/contact-info/" onclick="event.preventDefault(); document.querySelector('dialog').showModal()">Contact info</a>
+    </section></main>
+    <dialog><h2>Contact info</h2><a href="${url}/">Profile</a>${email}${phone}
+    <h3>Connected since</h3><p>Jan 1, 2020</p></dialog>`);
+}
+
 async function handle(req, res) {
   const url = new URL(req.url ?? '/', 'http://x');
+  if (url.pathname.startsWith('/mock-crm/')) return mockCrm(req, res, url.pathname);
   if (handleMockChat(req, res, url, readBody)) return;
   if (url.pathname === '/mock-vision/target') {
     canvasTarget = { fx: Number(url.searchParams.get('fx')), fy: Number(url.searchParams.get('fy')) };

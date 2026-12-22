@@ -1,4 +1,4 @@
-import { allSitesBuild, expect, FIXTURE, test } from './fixtures';
+import { expect, FIXTURE, test } from './fixtures';
 
 // Synthetic IDs and profiles only.
 const SHEET_ID = 'SYNTHETICcrmEXAMPLEsheet0000000001';
@@ -254,29 +254,16 @@ test.describe('CRM enrichment (real extension, mock Google API)', () => {
 });
 
 // Exercise the installed extension in a disposable context. Never contact
-// the provider. The site permission is pre-granted only to the test copy.
+// the provider. Only the existing loopback test permission is needed.
 test.describe('Selected CRM rows through the extension', () => {
-  test.use({ extPath: async ({}, use) => use(allSitesBuild()) });
-  test('the owner can preview and approve a bounded synthetic review', async ({ panel, context, send, request }) => {
+  test('the owner can preview and approve a bounded synthetic review', async ({ panel, send, request }) => {
     const profiles = Array.from({ length: 17 }, (_, i) => ({
       url: 'https://www.linkedin.com/in/synthetic-review-' + i,
       email: [4, 7, 12].includes(i) ? '' : 'example' + i + '@example.test',
       phone: [3, 7, 15].includes(i) ? '+1 202 555 0100' : '',
     }));
-    const visited: string[] = [];
-    await context.route('https://www.linkedin.com/**', route => {
-      const profile = profiles.find(p => p.url === route.request().url());
-      if (!profile) return route.abort();
-      visited.push(profile.url);
-      return route.fulfill({ contentType: 'text/html', body: `
-        <main><section><h1>Synthetic</h1><p>Designer</p>
-        <a href="${profile.url}/overlay/contact-info/" onclick="event.preventDefault(); document.querySelector('dialog').showModal()">Contact info</a>
-        </section></main>
-        <dialog><h2>Contact info</h2><a href="${profile.url}/">Profile</a>
-        ${profile.email ? '<h3>Email</h3><p>' + profile.email + '</p>' : ''}
-        ${profile.phone ? '<h3>Phone</h3><p>' + profile.phone + '</p>' : ''}
-        <h3>Connected since</h3><p>Jan 1, 2020</p></dialog>` });
-    });
+    await request.post(FIXTURE + '/mock-crm/reset');
+    const visits = async (): Promise<number[]> => (await request.get(FIXTURE + '/mock-crm/visits')).json();
     const projects = [0, 1].map(offset => {
       const prefix = offset ? [''] : [];
       return { sheetId: 6 + offset, title: 'Project ' + offset, values: [
@@ -299,7 +286,7 @@ test.describe('Selected CRM rows through the extension', () => {
     await panel.getByLabel('Processing basis for this review').selectOption('consent');
     const preview = panel.getByRole('button', { name: 'Read and preview' });
     await expect(preview).toBeDisabled();
-    expect(visited).toEqual([]);
+    expect(await visits()).toEqual([]);
     await panel.getByLabel(/I authorize reading Contact info/).evaluate(el => (el as HTMLInputElement).click());
     const started = Date.now();
     await preview.click();
@@ -314,10 +301,10 @@ test.describe('Selected CRM rows through the extension', () => {
       const message = await alert.first().textContent({ timeout: 500 }).catch(() => '') ?? '';
       const reason = ['Site access', 'authorization', 'Contact info', 'invalid contact', 'Selected rows',
         'conflicting values', 'project names', 'permission', 'Background'].find(s => message.includes(s));
-      console.log('Synthetic CRM preview stopped', { visits: visited.length, reason: reason ?? (message ? 'other' : 'timeout') });
+      console.log('Synthetic CRM preview stopped', { visits: (await visits()).length, reason: reason ?? (message ? 'other' : 'timeout') });
       throw error;
     }
-    expect(visited.sort()).toEqual(profiles.map(p => p.url).sort());
+    expect((await visits()).sort((a, b) => a - b)).toEqual(profiles.map((_, i) => i));
     const read = async () => (await (await request.get(`${FIXTURE}/mock-google/state`)).json())[SHEET_ID].sheets[0];
     expect((await read()).values).toEqual(values);
     await panel.getByRole('button', { name: 'Select all empty field fills' }).click();

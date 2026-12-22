@@ -3,10 +3,16 @@ import { normalizeProfileUrl } from '../crm/profileUrl';
 import type { ProfileEvidence } from '../crm/selectedReview';
 import type { TabsPort } from './tabs/TabManager';
 
-export const PROFILE_ORIGIN = 'https://www.linkedin.com/*';
+// The disposable test build can only visit the local synthetic cards.
+// Do not depend on interception of the first navigation of an extension-created tab.
+const fixture = import.meta.env?.MODE === 'e2e';
+const port = fixture ? import.meta.env.VITE_BIA_E2E_FIXTURE_PORT ?? '4173' : '4173';
+if (!/^[1-9]\d{0,4}$/.test(port) || Number(port) > 65535) throw new Error('Invalid synthetic fixture port');
+const E2E_ORIGIN = 'http://127.0.0.1:' + port;
+export const PROFILE_ORIGIN = fixture ? 'http://127.0.0.1/*' : 'https://www.linkedin.com/*';
 
 // Serialized by Chrome into the top frame's isolated world. Keep all helpers local.
-export async function readContactDialog(slug: string): Promise<ProfileEvidence | null> {
+export async function readContactDialog(slug: string, fixtureOrigin?: string): Promise<ProfileEvidence | null> {
   const matches = (href: string, overlay = false) => {
     try {
       const u = new URL(href);
@@ -21,7 +27,8 @@ export async function readContactDialog(slug: string): Promise<ProfileEvidence |
   let professional = '';
   let previous = '';
   for (let attempt = 0; attempt < 60; attempt++) {
-    if (!matches(location.href) && !matches(location.href, true)) return null;
+    if (fixtureOrigin ? location.href !== fixtureOrigin + '/mock-crm/' + slug
+      : !matches(location.href) && !matches(location.href, true)) return null;
     if (document.querySelector('iframe[src*="captcha"], form[action*="checkpoint"], input[type="password"]')) return null;
     if (!opened) {
       const links = [...document.querySelectorAll<HTMLAnchorElement>('main a[href]')].filter((a) =>
@@ -73,8 +80,11 @@ export async function readSelectedProfile(tabs: TabsPort, url: string, allowed: 
   const profile = normalizeProfileUrl(url);
   if (!profile.ok || profile.url !== url || !(await allowed(url)) ||
       !await chrome.permissions.contains({ origins: [PROFILE_ORIGIN] })) return null;
-  const tab = await tabs.open(profile.url, false, { makeWorking: false });
+  if (fixture && !/^synthetic-review-\d{1,2}$/.test(profile.slug)) return null;
+  const target = fixture ? E2E_ORIGIN + '/mock-crm/' + profile.slug : profile.url;
+  const tab = await tabs.open(target, false, { makeWorking: false });
   const belongs = (current: string) => {
+    if (fixture) return current === target;
     const p = normalizeProfileUrl(current);
     return p.ok && p.url === url && current.startsWith('https://www.linkedin.com/in/') &&
       /^\/in\/[^/]+(?:\/overlay\/contact-info)?\/?$/.test(new URL(current).pathname);
@@ -87,7 +97,7 @@ export async function readSelectedProfile(tabs: TabsPort, url: string, allowed: 
       if (current.status === 'complete' && belongs(current.url)) {
         if (!(await allowed(url))) return null;
         const [result] = await chrome.scripting.executeScript({
-          target: { tabId: tab.id }, world: 'ISOLATED', func: readContactDialog, args: [profile.slug],
+          target: { tabId: tab.id }, world: 'ISOLATED', func: readContactDialog, args: fixture ? [profile.slug, E2E_ORIGIN] : [profile.slug],
         });
         return result?.result ?? null;
       }

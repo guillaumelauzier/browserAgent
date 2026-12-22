@@ -81,7 +81,7 @@ export function sheetsClientWorkbook(client: SheetsClient, spreadsheetId: string
   return {
     commitProjects: requests => client.batchUpdateSpreadsheet(spreadsheetId, requests),
     async listSheets() {
-      return (await client.getSpreadsheet(spreadsheetId)).sheets.map((s) => ({ sheetId: s.sheetId, title: s.title, rowCount: s.rowCount }));
+      return (await client.getSpreadsheet(spreadsheetId)).sheets.map((s) => ({ sheetId: s.sheetId, title: s.title, ...(s.rowCount > 0 && { rowCount: s.rowCount }) }));
     },
     addSheet: (sheet) => client.batchUpdateSpreadsheet(spreadsheetId, addSheetRequests(sheet)),
   };
