@@ -303,7 +303,20 @@ test.describe('Selected CRM rows through the extension', () => {
     await panel.getByLabel(/I authorize reading Contact info/).evaluate(el => (el as HTMLInputElement).click());
     const started = Date.now();
     await preview.click();
-    await expect(panel.getByTestId('crm-sync-status')).toHaveText('awaiting approval', { timeout: 35_000 });
+    // Fail immediately on a rejected preview. Emit only bounded diagnostics
+    // from this intercepted synthetic run, never card contents or URLs.
+    const status = panel.getByTestId('crm-sync-status');
+    const alert = panel.getByTestId('crm-page').getByRole('alert');
+    try {
+      await expect(status.or(alert).first()).toBeVisible({ timeout: 35_000 });
+      await expect(status).toHaveText('awaiting approval', { timeout: 1000 });
+    } catch (error) {
+      const message = await alert.first().textContent({ timeout: 500 }).catch(() => '') ?? '';
+      const reason = ['Site access', 'authorization', 'Contact info', 'invalid contact', 'Selected rows',
+        'conflicting values', 'project names', 'permission', 'Background'].find(s => message.includes(s));
+      console.log('Synthetic CRM preview stopped', { visits: visited.length, reason: reason ?? (message ? 'other' : 'timeout') });
+      throw error;
+    }
     expect(visited.sort()).toEqual(profiles.map(p => p.url).sort());
     const read = async () => (await (await request.get(`${FIXTURE}/mock-google/state`)).json())[SHEET_ID].sheets[0];
     expect((await read()).values).toEqual(values);

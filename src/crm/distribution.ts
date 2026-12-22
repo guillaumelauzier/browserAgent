@@ -41,8 +41,9 @@ function stop(): never {
   throw new AgentError('INVALID_STATE', 'Check project names, assessment headers, duplicate URLs and protected cells. Refresh the preview.', false);
 }
 
-async function readProject(t: CrmSheetsTransport) {
-  const grid = t.readRowSets ? (await t.readRowSets([{ from: 1, to: limit }], 13))[0]! : await t.readRows(1, limit, 13);
+async function readProject(t: CrmSheetsTransport, rowCount?: number) {
+  const end = rowCount ? Math.min(rowCount, limit) : limit;
+  const grid = t.readRowSets ? (await t.readRowSets([{ from: 1, to: end }], 13))[0]! : await t.readRows(1, end, 13);
   const head = grid[0] ?? [];
   const offset = head.findIndex(c => c.value === 'Source row');
   if ((offset !== 0 && offset !== 1) || head[offset + 3]?.value !== 'URL' ||
@@ -70,7 +71,7 @@ export async function planProjects(access: ProjectAccess, source: number, titles
     const hits = sheets.filter(s => s.title === title && s.sheetId !== source);
     if (hits.length !== 1) stop();
     const { sheetId } = hits[0]!;
-    const data = await readProject(access.open(title, sheetId));
+    const data = await readProject(access.open(title, sheetId), hits[0]!.rowCount);
     const { offset, grid, index } = data;
     let last = data.last;
     const routes: Route[] = [];
@@ -151,7 +152,8 @@ export async function projectRequests(access: ProjectAccess, source: CrmSheetsTr
     spans.forEach((s, i) => rows.set(s.from, sets[i]?.[0] ?? []));
   }
   return (await Promise.all(projects.map(async p => {
-    if (p.sheetId === source.sheetId || !sheets.some(s => s.title === p.title && p.sheetId === s.sheetId)) stop();
+    const sheet = sheets.find(s => s.title === p.title && p.sheetId === s.sheetId);
+    if (p.sheetId === source.sheetId || !sheet) stop();
     for (const r of p.routes) {
       const row = rows.get(r.source)!;
       const url = profileUrlFromCell(row[job.indexes.profileUrl! - 1]);
@@ -161,6 +163,6 @@ export async function projectRequests(access: ProjectAccess, source: CrmSheetsTr
         if (r[key] && (cell?.formula || cell?.value !== r[key])) stop();
       }
     }
-    return requests(p, await readProject(access.open(p.title, p.sheetId)), job.approveFormatting, verify);
+    return requests(p, await readProject(access.open(p.title, p.sheetId), sheet.rowCount), job.approveFormatting, verify);
   }))).flat();
 }

@@ -47,6 +47,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `scripts/component-inventory.mjs` | COMPLETE | 1 | 318 | 1 | 12 | CI step check:inventory (#2); component-inventory.test.ts. | no open issue |
 | `scripts/dev.mjs` | COMPLETE | 1 | 22 | 0 | - | npm run dev (#144): builds the extension and the content script into dist/, then watches both; no test (thin wrapper over the Vite build API). | no open issue |
 | `scripts/generate-icons.mjs` | COMPLETE | 1 | 22 | 0 | - | One-off icon generator; output committed under extension/public. No test (deterministic asset script). | no open issue |
+| `scripts/install-crm-chromium.mjs` | NEEDS VERIFICATION | 1 | 44 | 0 | - | Optional pinned Chrome for Testing installer. Fresh Linux x64 cache verified, macOS checks pending. | #76 |
 | `scripts/license-texts` | COMPLETE | 18 | 22 | 0 | - | License texts shipped with the package; check:sbom verifies the inventory. | no open issue |
 | `scripts/live` | COMPLETE | 2 | 262 | 2 | - | Offline smoke preflight for the owner-run live matrix (#5): env presence only, Node/.nvmrc, clean tree at candidate SHA, evidence folder outside the repo or git-ignored, case and spend plan; smoke-preflight.test.ts. No live call. | #5 |
 | `scripts/manifest-audit.mjs` | COMPLETE | 1 | 194 | 1 | 8 | CI step check:manifest; manifest-audit.test.ts. | no open issue |

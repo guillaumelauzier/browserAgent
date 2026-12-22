@@ -54,7 +54,7 @@ export interface CrmSheetsTransport {
 export interface CrmWorkbook {
   /** Only for verified numeric sheet targets, in a single atomic request. */
   commitProjects?(requests: object[]): Promise<void>;
-  listSheets(): Promise<{ sheetId: number; title: string }[]>;
+  listSheets(): Promise<{ sheetId: number; title: string; rowCount?: number }[]>;
   /**
    * One atomic spreadsheets:batchUpdate: `addSheet` with the given ID and
    * title, plus the header row as literal strings. Google applies both or
@@ -81,7 +81,7 @@ export function sheetsClientWorkbook(client: SheetsClient, spreadsheetId: string
   return {
     commitProjects: requests => client.batchUpdateSpreadsheet(spreadsheetId, requests),
     async listSheets() {
-      return (await client.getSpreadsheet(spreadsheetId)).sheets.map((s) => ({ sheetId: s.sheetId, title: s.title }));
+      return (await client.getSpreadsheet(spreadsheetId)).sheets.map((s) => ({ sheetId: s.sheetId, title: s.title, rowCount: s.rowCount }));
     },
     addSheet: (sheet) => client.batchUpdateSpreadsheet(spreadsheetId, addSheetRequests(sheet)),
   };

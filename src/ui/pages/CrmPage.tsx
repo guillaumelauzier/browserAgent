@@ -524,7 +524,8 @@ function SelectedReview({ view, busy, run, onJob }: { view: CrmView; busy: boole
         if (!basis || !view.selectionKey) return;
         confirmSelection('');
         setResult(undefined);
-        if (!await chrome.permissions.request({ origins: ['https://www.linkedin.com/*'] })) throw new Error('Site access was declined.');
+        const site = { origins: ['https://www.linkedin.com/*'] };
+        if (!await chrome.permissions.contains(site) && !await chrome.permissions.request(site)) throw new Error('Site access was declined.');
         const preview = await request({ type: 'crmSelectedPreview', selection: { sheetKey: view.selectionKey, rows: selected, confirmed: true, basis, ...(projectTitles.length && { projectTitles }) } });
         setResult(preview);
         onJob(preview.job);
