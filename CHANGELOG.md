@@ -21,6 +21,7 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 - `llama-server --no-jinja` reports tool support but refuses tool calls with HTTP 500: the request is no longer resent, and the task pauses with the advice to restart the server with `--jinja` (#134).
 
 ### Changed
+- Waiting for text, an element or an address no longer fails when the page is replaced during the wait (a slow page after a click): the wait continues on the new page with the time that is left, after the policy check for its address.
 - Local OCR (#136): queries match whole words of one label (no substring matches such as "Pay" in "Payment"); labels are grouped by geometry; low-density screenshots are read twice in the offscreen document, as captured and enlarged to about 1.5×, keeping the more confident read of each place; the visual resolver refuses OCR text when several DOM elements carry that exact name or when the element under it says something else. Shipped thresholds (0.8, tie margin 0.1) confirmed by the corpus.
 - Master register gate (#38): another project's receipt is refused without re-reading its file, and a register row whose `project_id` differs only by letter case holds "Next" instead of being ignored.
 - Privacy (#44): a site's memory reaches the model only while the task is on that site (a project the owner picked still follows the task); conversation addresses of custom research platforms are masked in logs, the audit log, panel errors and diagnostics.
