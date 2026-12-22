@@ -1,0 +1,143 @@
+# Browser Intelligence Agent — private ChatGPT QA connector
+
+**Status: implementation candidate; synthetic connector tests only.** This
+connector is a first phase of direct ChatGPT integration. It does not connect
+to the production extension's side panel, an owner's signed-in Chrome
+profile, research conversations, model provider, or external accounts.
+
+## Local dashboard
+
+On macOS/Linux, from a trusted, clean BrowserAgent checkout after dependency
+installation:
+
+```bash
+npm ci
+npx playwright install chromium
+node --test qa-mcp.test.mjs
+node qa-mcp.mjs --dashboard --enable-fixture-runs
+```
+
+Open [the QA dashboard](http://127.0.0.1:9324/) in the browser. Click **Run
+fixture test suite** and wait for the verified test status. Stop with Ctrl+C.
+The dashboard defaults to read-only without the explicit
+`--enable-fixture-runs` flag. The connector only starts
+`npm run test:e2e` with a fixed QA configuration and JSON reporter. The QA
+configuration refuses to reuse any existing fixture server at port 4173.
+Stop an existing manually launched fixture server or suite before starting
+QA; do not change its network interface or permission settings.
+
+The job uses the real unpacked E2E-mode extension in isolated Playwright
+Chromium contexts, synthetic fixture pages and mocked providers/Google
+endpoints. No real service credentials are needed. The connector does not
+install Chromium automatically, and it should be used with the Chromium
+preflight from #317/#318. A separate Playwright HTML report, if needed for
+diagnosis, can be produced by running the normal E2E command manually (not
+concurrently with the connector).
+
+## Connect ChatGPT conversations privately
+
+For multiple conversations, use the stateless loopback MCP HTTP endpoint,
+sharing the same process as the dashboard. Start it only when you intend
+to make synthetic QA available to your authorized ChatGPT workspace:
+
+```bash
+node qa-mcp.mjs --dashboard --mcp-http --enable-fixture-runs
+```
+
+The dashboard is at 127.0.0.1:9324 and the MCP endpoint is
+`http://127.0.0.1:9324/mcp`. Both bind to IPv4 loopback only. Do not
+publish, port-forward, or bind this service to a public network.
+
+Use the official [Secure MCP Tunnel setup guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+and [tunnel-client release](https://github.com/openai/tunnel-client/releases/latest).
+Create/manage a tunnel in your intended Platform organization, associate it
+with the intended ChatGPT workspace, and authorize a restricted runtime key
+for tunnel use. Keep credentials local (secure input or environment
+reference); never paste them in a conversation, source file or screenshot.
+
+Run `tunnel-client help quickstart` to check the installed CLI. Create an
+HTTP profile using the local MCP URL above. Follow the guide for
+`tunnel-client doctor --profile <name> --explain` and
+`tunnel-client run --profile <name>`. Keep both the local QA server
+and tunnel-client running.
+
+In ChatGPT Plugins, add a private custom MCP server with Connection: Tunnel,
+select the same tunnel, review the permissions and install the plugin. Name
+it **Browser Intelligence Agent QA**. Select it in an authorized conversation
+and call `browser_agent_qa_status` first. Use the private HTTP endpoint via
+the tunnel rather than launching a separate stdio child for each chat. The
+server supports legacy initialize-based requests and sessionless discovery;
+actual tunnel and ChatGPT discovery compatibility must still be verified
+with MCP Inspector and a real owner-authorized plugin call.
+
+Local stdio development is also supported:
+`node qa-mcp.mjs` (read-only), or
+`node qa-mcp.mjs --enable-fixture-runs`. The stdio process has independent
+in-memory state. Do not start duplicate processes while the dashboard or
+suite is running.
+
+## Tools and result contract
+
+| Tool | Arguments | Result |
+|---|---|---|
+| browser_agent_qa_status | empty object | Current run state, whether the owner enabled runs, and the last aggregate result |
+| browser_agent_qa_start | empty object | Starts the single fixed fixture suite if locally enabled; returns immediately so clients can poll status |
+
+States: idle, running, passed, failed, error. Results contain only revision
+(if known), a checkout-cleanliness indicator at launch, numeric expected/unexpected/flaky/skipped counts, global error
+count, elapsed time and subprocess exit code. Expected means the Playwright
+reporter's expected outcome, not necessarily a literal passing assertion.
+A nonzero exit, unexpected/flaky outcomes, global setup errors, no executed
+tests, missing or invalid report must not be treated as a pass.
+
+Example prompts after connection:
+
+- "Use Browser Intelligence Agent QA to report the current fixture test status."
+- "Start the synthetic fixture suite. Report when it finishes and give the
+  expected, unexpected, flaky, and skipped counts."
+- "Check whether the current run has any setup errors. Do not guess."
+
+Results are shared across the local QA process and deliberately contain
+only aggregate synthetic information. They are in-memory and lost when
+the server restarts. Do not infer a successful run from an idle state.
+Raw temporary JSON reports and test outputs are removed on normal
+completion; the MCP endpoint never returns them. For detailed failures run
+the regular suite with an HTML reporter separately.
+
+## Security and limitations
+
+- No arbitrary command, URL, selector, file path, prompt or model config can
+  be supplied. Only the existing synthetic suite may run. No external
+  Chrome messaging, browser permissions or live-profile access.
+- Tool arguments must be empty; starting is disabled until the local
+  operator explicitly enables runs. The dashboard accepts a start only
+  with exact local Host and Origin plus an ephemeral same-origin token;
+  framing and cross-origin reads are denied. The optional HTTP MCP route
+  accepts local JSON POST requests only, rejects browser origins/cookies,
+  has a 64 KiB request limit and does not expose raw report data.
+- The local runtime is trusted. Untrusted processes already running as the
+  same OS user could launch the tests directly. Use workspace access
+  controls and the private tunnel; this is not a public authentication
+  service. Never share the tunnel publicly.
+- Only one concurrent test job per checkout is allowed by this connector:
+  a local exclusive lock refuses parallel jobs. An abrupt process kill
+  may leave a stale lock in the system temporary directory; verify that
+  no QA/Playwright job is running before cleaning it manually. Do not run
+  an ordinary E2E/build command concurrently. The test job has a
+  20-minute limit and is terminated as a process group on timeout.
+- A bounded aggregate report parser rejects malformed/oversized reports.
+  Credential environment variables are not forwarded to the test process;
+  the only inputs from the MCP client are fixed tool names.
+- No full macOS Chromium suite or owner tunnel call has been certified yet.
+  This feature is not a guarantee that the extension works, nor an
+  authorization for general browser automation.
+
+## Phase 2 — live tasks (not implemented)
+
+A separate reviewed integration must support locally paired ChatGPT clients,
+project and tab identity binding, explicit owner approval before execution,
+existing BrowserAgent action policy and approvals, scoped progress and
+result access, revocation, idempotency, interruption recovery, and a
+separate release decision for any private result transfer. Do not turn the
+QA endpoint into a generic browser-control or shell endpoint. Preserve the
+[privacy policy](../PRIVACY.md) and [security policy](../SECURITY.md).
