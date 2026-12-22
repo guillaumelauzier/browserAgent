@@ -79,7 +79,7 @@ interface Scenario {
   folders?: string[];
   projectColumn?: boolean;
   worksheets?: Record<string, string>;
-  evidence?: Record<string, string>;
+  evidence?: string;
 }
 
 async function resetMocks(pools: Pool[], scenario: Scenario) {
@@ -282,7 +282,7 @@ test.describe('researcher-pool waves (real extension, mock chat sites, Drive and
     const folderB = '1E2ePoolFolderB0002';
     const a = await savePool(send, { tag: 'pa', perProvider: 2 });
     const b = await savePool(send, { tag: 'pb', perProvider: 2, folder: folderB, worksheet: 'RegisterB' });
-    await resetMocks([a.pool, b.pool], { waves: 2, folders: [folderB], worksheets: { [b.coordinator]: 'RegisterB' }, evidence: { [a.coordinator]: 'PA-', [b.coordinator]: 'PB-' }, hold: a.pool.researchers.map(convOf) });
+    await resetMocks([a.pool, b.pool], { waves: 2, folders: [folderB], worksheets: { [b.coordinator]: 'RegisterB' }, hold: a.pool.researchers.map(convOf) });
     await connectDrive(panel);
     for (const x of [a, b]) ok(await send({ type: 'loopInitialize', id: x.loopId }));
 
@@ -311,19 +311,36 @@ test.describe('researcher-pool waves (real extension, mock chat sites, Drive and
     }
   });
 
-  test('two projects on one register worksheet: both are held before "Next", even with a project_id column', async ({ panel, send }) => {
-    // Sharing needs the profile's `registerSharing: 'project_id_column'`, which no setting offers yet (docs/RESEARCH-VERIFICATION.md).
+  test('two projects on one register worksheet: both are held until the owner marks it as shared for both, then both finish', async ({ panel, send }) => {
     test.setTimeout(120_000);
     const folderB = '1E2ePoolFolderB0002';
     const a = await savePool(send, { tag: 'sa', perProvider: 1 });
     const b = await savePool(send, { tag: 'sb', perProvider: 1, folder: folderB });
-    await resetMocks([a.pool, b.pool], { waves: 1, projectColumn: true, folders: [folderB], evidence: { [a.coordinator]: 'SA-', [b.coordinator]: 'SB-' } });
+    await resetMocks([a.pool, b.pool], { waves: 1, projectColumn: true, folders: [folderB] });
     await connectDrive(panel);
     for (const x of [a, b]) ok(await send({ type: 'loopInitialize', id: x.loopId }));
     for (const x of [a, b]) {
       const gate = async () => ok(await send<{ rounds: { wave?: { gate?: { open: boolean; problems: string[] } } }[] }>({ type: 'loopGet', id: x.loopId })).rounds.at(-1)?.wave?.gate;
       await expect.poll(gate, { timeout: 60_000 }).toMatchObject({ open: false, problems: [expect.stringContaining('worksheet is used by another project')] });
       expect(kindsAt((await mockState()).log, x.coordinator)).toEqual(['setup', 'Next', 'receipts']);
+    }
+
+    // The owner turns the setting on in each pool, then resumes.
+    await panel.getByRole('button', { name: 'Researcher pools' }).click();
+    for (const tag of ['sa', 'sb']) {
+      await panel.getByRole('button', { name: new RegExp(`E2E pool ${tag}`) }).click();
+      const setting = panel.getByTestId('register-sharing');
+      await expect(setting).toContainText(tag === 'sa' ? 'E2E pool sb (off)' : 'E2E pool sa (on)');
+      await setting.getByRole('checkbox').click();
+      await expect(setting.getByRole('checkbox')).toBeChecked();
+      await panel.getByRole('button', { name: 'Back' }).click();
+    }
+    for (const x of [a, b]) ok(await send({ type: 'loopResume', id: x.loopId }));
+    for (const x of [a, b]) await expect.poll(() => loopStatus(send, x.loopId), { timeout: 60_000 }).toBe('completed');
+    const rows = (await register()).slice(1);
+    for (const x of [a, b]) {
+      expect(rows.filter((r) => r[6] === x.pool.id)).toHaveLength(2);
+      expect(kindsAt((await mockState()).log, x.coordinator)).toEqual(['setup', 'Next', 'receipts', 'Next']);
     }
   });
 
@@ -332,7 +349,7 @@ test.describe('researcher-pool waves (real extension, mock chat sites, Drive and
     const folderB = '1E2ePoolFolderB0002';
     const a = await savePool(send, { tag: 'ea', perProvider: 1 });
     const b = await savePool(send, { tag: 'eb', perProvider: 1, folder: folderB, worksheet: 'RegisterB' });
-    await resetMocks([a.pool, b.pool], { waves: 1, folders: [folderB], worksheets: { [b.coordinator]: 'RegisterB' }, hold: b.pool.researchers.map(convOf) });
+    await resetMocks([a.pool, b.pool], { waves: 1, folders: [folderB], worksheets: { [b.coordinator]: 'RegisterB' }, evidence: 'EV-', hold: b.pool.researchers.map(convOf) });
     await connectDrive(panel);
     for (const x of [a, b]) ok(await send({ type: 'loopInitialize', id: x.loopId }));
     await expect.poll(() => loopStatus(send, a.loopId), { timeout: 60_000 }).toBe('completed');

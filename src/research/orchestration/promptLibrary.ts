@@ -15,7 +15,7 @@
  */
 import { STORES, requestToPromise, transactionDone } from '../../storage/indexeddb/db';
 import { conversationIdentity, parseDriveFileId, parseDriveFolder } from '../loop/identity';
-import { envelopeExample, rosterForPrompt } from './assignmentProtocol';
+import { envelopeExample, evidencePrefix, rosterForPrompt } from './assignmentProtocol';
 import type { RegistryProject, RosterSnapshot } from './registry';
 
 export const TEMPLATE_SCHEMA = 1 as const;
@@ -344,7 +344,7 @@ export function renderMasterPrompt(v: PromptVersion, ctx: RenderContext): Render
     'wave.current': ctx.wave ? `${ctx.wave.id} (wave ${ctx.wave.number})` : 'none yet',
     'assignments.pending': ctx.pending.length ? ctx.pending.map((p) => `- ${p.assignmentId} → ${p.agentId} (${p.waveId})`).join('\n') : 'none',
     'register.mapping': register,
-    'protocol.example': '```json\n' + envelopeExample(ctx.project.id) + '\n```',
+    'protocol.example': '```json\n' + envelopeExample(ctx.project.id) + '\n```\n' + `Start every new evidence ID with "${evidencePrefix(ctx.project.id)}" and never reuse one: evidence IDs must differ between projects.`,
   };
   const text = v.template.replace(PLACEHOLDER_RE, (_m, name: string) => values[name as Placeholder] ?? '');
   return { text, versionId: v.id, digest: v.digest };

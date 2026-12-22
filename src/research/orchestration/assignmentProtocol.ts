@@ -282,6 +282,15 @@ export function rosterForPrompt(roster: RosterSnapshot): string {
   return roster.agents.map((a) => `- ${a.agentId} (${a.provider}${a.required ? ', required' : ', optional'})`).join('\n');
 }
 
+/**
+ * What this project's evidence IDs start with. They must differ between
+ * projects (the hub holds the later of two equal ones), and the project ID is
+ * unique, so the briefing asks for it as the prefix.
+ */
+export function evidencePrefix(projectId: string): string {
+  return `EV-${projectId.toUpperCase()}-`;
+}
+
 /** The schema example given to the coordinator. */
 export function envelopeExample(projectId: string): string {
   return JSON.stringify(
@@ -301,7 +310,7 @@ export function envelopeExample(projectId: string): string {
           prompt: 'the complete research prompt (Markdown allowed)',
           deliverables: ['deliverable'],
           expected_file: 'W-001-A1-Report',
-          evidence_ids: ['EV-001'],
+          evidence_ids: [`${evidencePrefix(projectId)}001`],
           completion_requirements: ['requirement'],
         },
       ],

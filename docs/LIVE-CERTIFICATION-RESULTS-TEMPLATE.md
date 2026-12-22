@@ -16,7 +16,7 @@ For one project, run A, then B. Continue with T, D and E only for several projec
 - [ ] I authorize these stages: …
 - [ ] Budget: … waves; at most … prompts per provider
 - [ ] Test conversations, a test Drive folder and a test register worksheet for **each** project
-- [ ] With more than one project: each coordinator is told to start its evidence IDs with its own project tag
+- [ ] With more than one project: each coordinator starts its evidence IDs with its own project ID, and a shared register worksheet is marked as shared in every project
 - [ ] Emergency stop located in the control centre
 
 | Field | Value |

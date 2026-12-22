@@ -62,7 +62,7 @@ Run the guide's stage A (1 + 1 + 1), stage B (1 + 4 + 4) and, if you authorize i
 
 ## Stage D: three projects at once (27 tabs, 24 researchers)
 
-Only after stage B passes. Each project needs its own test conversations, Drive folder and register worksheet. Do not put two projects on one worksheet: both would be held, even with a `project_id` column (guide section 7). Tell each coordinator to start its evidence IDs with its own project tag; the same evidence ID in two projects holds the later one.
+Only after stage B passes. Each project needs its own test conversations and Drive folder, and its own register worksheet unless you mark one worksheet as shared in every project that uses it (guide section 7). Check that each coordinator starts its evidence IDs with its own project ID, as the briefing asks; the same evidence ID in two projects holds the later one.
 
 | Step | Do | Pass when |
 |---|---|---|

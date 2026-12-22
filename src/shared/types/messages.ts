@@ -16,6 +16,7 @@ import type { JobConfig, JobPreview, JobRecord, SourceInspection } from '../../j
 import type { PreviewResult, ProjectDraft } from '../../research/orchestration/configDraft';
 import type { RegistryProject } from '../../research/orchestration/registry';
 import type { RegistryBackupFile, RestorePlan, RestoreResult } from '../../research/orchestration/backupRestore';
+import type { RegisterSharingView } from '../../research/verification/registerSharing';
 import type { SchedulerSettingsSave, SchedulerSettingsView } from '../../research/orchestration/schedulerSettings';
 import type { LoopRolloverView } from '../../research/loop/coordinatorRollover';
 import type { LoopCapacityView } from '../../research/loop/capacity';
@@ -301,6 +302,9 @@ export type UiRequest =
   | { type: 'orchSchedulerGet' }
   | { type: 'orchSchedulerSet'; config: unknown }
   | { type: 'orchSchedulerReset' }
+  /* A register worksheet shared by several projects (#42): the owner's setting in the project's local verification profile. */
+  | { type: 'orchRegisterSharingGet'; projectId: string }
+  | { type: 'orchRegisterSharingSet'; projectId: string; shared: boolean }
   // Project memory (M9, #10).
   | MemoryRequest;
 
@@ -464,6 +468,8 @@ export interface UiResponseMap extends MemoryResponseMap {
   orchSchedulerGet: SchedulerSettingsView;
   orchSchedulerSet: SchedulerSettingsSave;
   orchSchedulerReset: SchedulerSettingsView;
+  orchRegisterSharingGet: RegisterSharingView;
+  orchRegisterSharingSet: RegisterSharingView;
   crmView: CrmView;
   crmConfigure: CrmView;
   crmImport: { view: CrmView; added: number; kept: number; issues: QueueImportIssue[] };

@@ -128,9 +128,15 @@ After a wave's documents are verified, the loop sends the coordinator a `verifie
 - earlier rows that were removed;
 - access denied.
 
-Give each project its own register worksheet. Two worksheets of one spreadsheet are fine. Two linked projects on the same worksheet are both held before "Next", even with a `project_id` column: the setting that allows sharing (`registerSharing`) is not available in the side panel yet.
+Give each project its own register worksheet; two worksheets of one spreadsheet are fine. To put several projects on one worksheet instead:
 
-**Evidence IDs must differ between projects**, finished ones included. If two projects deliver the same evidence ID, the later delivery is held ("duplicate across projects"). The briefing shows every coordinator the same example, `EV-001`, so with more than one project, ask each coordinator in your master prompt to start its evidence IDs with a short project tag, for example `EV-ALPHA-001`.
+1. Add a `project_id` column, and fill it in on every existing row.
+2. In **Researcher pools**, open each project on that worksheet and tick **Other projects use this register worksheet too**. It is saved at once and lists the other projects with their setting.
+3. If a loop was already held, resume it.
+
+Until every project on the worksheet has the setting, all of them are held before "Next". With it on, any row without a `project_id` also holds them. The receipts message asks each coordinator to write its project ID on every row. The setting is stored on this computer only and is not part of a backup, so set it again after a restore on another computer.
+
+**Evidence IDs must differ between projects**, finished ones included. If two projects deliver the same evidence ID, the later delivery is held ("duplicate across projects"). The briefing asks each coordinator to start its evidence IDs with its project ID, for example `EV-PRJ-1A2B3C-001`. This comes with the `{{protocol.example}}` part of the master prompt. A coordinator briefed before this was added still uses the old example, `EV-001`: ask it to use the project prefix from now on.
 
 ### 8. Link the pool to a loop, then start
 

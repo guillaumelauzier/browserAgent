@@ -37,7 +37,7 @@ Profiles are kept in a separate local record: one `chrome.storage.local` key, `v
    - A file is classified `cross_project` only when its folder chain reaches **another configured project's** root, submission folder or library folder. Nested projects count: the receipt's ancestry passes through the other project's folder.
 4. **Register.**
    - The gate reads only this project's spreadsheet and range. The Sheets port given to `runRegisterGate` refuses any other read.
-   - A worksheet that another project also uses is refused without reading it, unless every project sharing it sets `registerSharing: 'project_id_column'`. Then every row must name its project in the `project_id` column. Nothing in the extension sets `registerSharing` yet, so today a shared worksheet is always refused.
+   - A worksheet that another project also uses is refused without reading it, unless every project sharing it sets `registerSharing: 'project_id_column'`. Then every row must name its project in the `project_id` column. The owner sets it per project in **Researcher pools** (`src/research/verification/registerSharing.ts`); it is off by default. The receipts message asks the coordinator to fill `project_id` when the register has that column.
 5. **Receipts.** A receipt of project A is never rechecked, admitted or recorded by project B. This holds even when it is relabelled, because its authorized folder is still A's.
 6. **Duplicates.**
    - Within a project, Session 02 reports duplicates: the project's receipts are passed to `verifyDelivery`, and the register gate checks evidence IDs.

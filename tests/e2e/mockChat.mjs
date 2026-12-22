@@ -66,9 +66,9 @@ const json = (o) => '```json\n' + JSON.stringify(o, null, 1) + '\n```';
 // Each project (by the ID in the briefing or in a rollover handoff) has its own
 // wave count and roster, so two projects can run at once and a successor
 // conversation continues its predecessor's waves. Both use the same wave and
-// assignment IDs on purpose; `evidence`: a prefix per coordinator conversation
-// for its evidence IDs (default none, so they collide too). `folders`: further Drive folders.
-// `projectColumn`: rows carry the project ID in a seventh column.
+// assignment IDs on purpose. Evidence IDs start as the briefing asks;
+// `evidence` is a prefix used instead, by every coordinator. `folders`: further Drive folders.
+// Rows carry the project ID in a seventh column when the receipts message asks for it.
 // `worksheets`: the register worksheet per coordinator conversation (default "Register"). `hold`:
 // researcher conversations whose replies wait for POST /mock-chat-ctl/release.
 
@@ -80,7 +80,7 @@ function integrateReceipts() {
   const pending = state.pendingReceipts ?? [];
   state.pendingReceipts = [];
   for (const m of pending) {
-    appendRegisterRows(state.scenario.pool.worksheets?.[m.convId] ?? 'Register', m.receipts.flatMap((r) => r.evidence_ids.map((ev) => [ev, r.assignment_id, m.wave_id, r.file_id, 'integrated', new Date().toISOString(), ...(state.scenario.pool.projectColumn ? [m.pid] : [])])));
+    appendRegisterRows(state.scenario.pool.worksheets?.[m.convId] ?? 'Register', m.receipts.flatMap((r) => r.evidence_ids.map((ev) => [ev, r.assignment_id, m.wave_id, r.file_id, 'integrated', new Date().toISOString(), ...(m.projectCell ? [m.projectCell] : [])])));
   }
 }
 
@@ -95,7 +95,7 @@ function poolProject(convId, pid) {
 function poolCoordinatorReply(text, convId) {
   if (text.includes('research loop setup')) return () => 'Setup.\n' + json({ type: 'research_config', project: 'E2E Pool Research', description: 'A synthetic pool wave' });
   if (text.includes('"verified_receipts"')) {
-    (state.pendingReceipts ??= []).push({ ...JSON.parse(text.slice(text.indexOf('```json') + 7, text.lastIndexOf('```'))), pid: poolProject(convId).pid, convId });
+    (state.pendingReceipts ??= []).push({ ...JSON.parse(text.slice(text.indexOf('```json') + 7, text.lastIndexOf('```'))), projectCell: text.match(/has a project_id column, write (\S+) in it/)?.[1], convId });
     return () => {
       if (!state.scenario.pool.holdRegister) integrateReceipts();
       return 'The register is updated.';
@@ -106,6 +106,7 @@ function poolCoordinatorReply(text, convId) {
   const pid = text.match(/"project_id": "([^"]+)"/)?.[1];
   const project = poolProject(convId, pid);
   // The first "Next" carries the briefing: the project and its researchers, by stable ID.
+  if (pid) project.evidence = state.scenario.pool.evidence ?? text.match(/Start every new evidence ID with "([^"]+)"/)?.[1] ?? 'EV-';
   if (pid) project.roster = state.scenario.pool.roster.filter((r) => text.includes(r.id));
   const n = (project.round += 1);
   const head = { protocol: 'bia.assignments/v2', project_id: project.pid, nonce };
@@ -119,7 +120,7 @@ function poolCoordinatorReply(text, convId) {
     prompt: `Survey synthetic topic ${i + 1} of wave ${n}.`,
     deliverables: ['Doc'],
     expected_file: `${wave}-A${i + 1}-Report`,
-    evidence_ids: [`EV-${state.scenario.pool.evidence?.[convId] ?? ''}${n}-${i + 1}`],
+    evidence_ids: [`${project.evidence}${n}-${i + 1}`],
     completion_requirements: [],
   }));
   return () => `Wave ${n}.\n` + json({ type: 'research_assignments', ...head, wave_id: wave, wave: n, assignments, completion: false });

@@ -75,7 +75,7 @@ Chromium runs the built extension with its real tabs, content scripts, service w
 | Manual coordinator rollover mid-wave (1 + 2 + 2, two waves) | The four documents arrive during the rollover and are verified. The old coordinator gets nothing after its first "Next". The handoff lists the four open assignments. After generation 2 is active and the owner resumes, the receipts and every later "Next" go to the new coordinator only. Each researcher gets one prompt per wave. |
 | Browser restart mid-wave (1 + 3 + 3, one conversation per provider at a time) | At the restart, two researchers have delivered, two are working and two have nothing typed. The same profile is relaunched. Nothing is typed while the two are working. Then each researcher has exactly one prompt, the wave completes, and each conversation has one tab. |
 | Two projects at once (1 + 2 + 2 each, two waves, same wave and assignment IDs) | Project B finishes while project A's researchers still work, and A's gate stays closed. Then A finishes. No message carries the other project's IDs or folder. Receipts and register rows name only the project's own documents. |
-| Two projects on one register worksheet | Both are held before a second "Next", even with a `project_id` column. |
+| Two projects on one register worksheet with a `project_id` column | Both are held before a second "Next". Once the owner marks the worksheet as shared in both pools and resumes, both finish, and every row carries its own project's ID. |
 | The same evidence ID in two projects | The first project finishes. The later deliveries are held for the owner, and its coordinator gets no receipts. |
 
 **Negative controls.** Each change below makes the named scenario fail:
@@ -86,10 +86,10 @@ Chromium runs the built extension with its real tabs, content scripts, service w
 
 For the restart, setting submitted prompts back to unsent at start-up does **not** make the scenario fail: the engine waits while the page is answering, finds the message in the conversation and does not send it again. With those page checks and the send ledger also off, the scenario fails because the wave never completes. No control has made it fail on a duplicate prompt.
 
-**Found while writing these tests.** Both cases hold safely, but they would stop a live run with several projects:
+**Found while writing these tests, and fixed.** Both cases held safely, but they would have stopped a live run with several projects:
 
-- Nothing in the extension sets `registerSharing`, so a register worksheet shared by two projects is always refused. The owner guide and the live checklist said a `project_id` column was enough; they are corrected.
-- The briefing shows every coordinator the example evidence ID `EV-001`, while evidence IDs must differ between projects. The owner guide now asks for a project tag.
+- Nothing in the extension sets `registerSharing`, so a register worksheet shared by two projects was always refused. The owner can now set it per project, and the receipts message asks for the `project_id` column.
+- The briefing showed every coordinator the example evidence ID `EV-001`, while evidence IDs must differ between projects. The example and an instruction now use the project ID as the prefix.
 
 ## What the orchestration-module harness drives (`orchestrationHarness.ts`)
 
