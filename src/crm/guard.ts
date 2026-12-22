@@ -1,12 +1,4 @@
-/**
- * LinkedIn manual-only guard for the CRM module (#75).
- *
- * Reuses the repository-wide policy (`MANUAL_ONLY_DOMAINS`, SecurityPolicy):
- * the CRM never navigates, reads, extracts or clicks on LinkedIn. The only
- * thing it offers is a plain link the owner clicks themselves, exactly like
- * any other hyperlink, and a form where the owner types what they saw.
- * CRM network traffic goes to the Google Sheets API only.
- */
+/** Manual review and Sheets endpoint guard. The dedicated selected-profile reader is separate. */
 import { isManualOnlyDomain } from '../security/policy/SecurityPolicy';
 import { AgentError } from '../shared/types/results';
 import { normalizeProfileUrl } from './profileUrl';

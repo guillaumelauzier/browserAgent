@@ -375,11 +375,14 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
 
 * Never bypass CAPTCHAs, paywalls, logins, rate limits or bot-detection. If one
   is detected the agent pauses and asks the user.
-* **LinkedIn is manual-only everywhere** (owner decision 2026-12-19). The
-  extension never reads, extracts, scrolls, clicks or copies LinkedIn
-  profile/contact data, and the parts that work from data (table jobs, CRM)
-  never open LinkedIn either: the owner opens the page with a plain link and
-  types what they saw.
+* **LinkedIn remains manual by default.** The owner authorized the [selected CRM exception](CRM.md#selected-profile-review-76-draft) on 2026-12-22.
+  Only an extension-page selection with confirmation and processing basis can request the dedicated reader.
+  The service checks the configured worksheet, current row identities, and the account.
+  The adapter checks site permission and domain policy, opens only normalized profiles in new inactive tabs,
+  and clicks only the matching Contact info link. A missing footer, ambiguous identity, or access challenge stops review.
+  The browser may record profile visits. Revoking site access disables the reader.
+  Reopening a panel after worker interruption requires a fresh review if no preview was saved.
+  The general browser policy remains in force for all other paths.
   * Agent and workflows: all element actions, snapshots, text extraction,
     screenshots and OCR on `linkedin.com` (and subdomains) are blocked in
     policy, and so are navigating there and opening it in a tab; the agent
@@ -406,7 +409,7 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
 
 ### LinkedIn navigation is refused in the browser layer
 
-Owner decision 2026-12-19: LinkedIn is manual-only everywhere, so the agent
+Under the general policy of 2026-12-19 the agent
 and workflows do not open it either. Manual-only domains: `linkedin.com` (and subdomains) and its
 link shortener `lnkd.in`; a look-alike such as `linkedin.com.example.test` is
 not one.

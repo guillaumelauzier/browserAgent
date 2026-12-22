@@ -1,0 +1,202 @@
+import { describe, expect, it, vi } from 'vitest';
+import { COLORS } from '../../src/crm/formatting';
+import { suggestMapping } from '../../src/crm/schema';
+import { CrmService } from '../../src/crm/service';
+import { CrmStore, memoryArea } from '../../src/crm/store';
+import type { ProfileEvidence, Selection } from '../../src/crm/selectedReview';
+import { FakeSheet } from './crmFakes';
+
+async function setup(n = 1) {
+  const headers = ['First Name','Last Name','URL','Email Address','Phone','Website'];
+  const urls = Array.from({ length: n }, (_, i) => 'https://www.linkedin.com/in/synthetic-' + i);
+  const sheet = new FakeSheet([headers, ...urls.map(url => ['Test','Example',url,'','',''])]);
+  const store = new CrmStore(memoryArea());
+  let serial = 0;
+  const service = new CrmService({ store, transport: () => sheet, newId: () => 'job-' + ++serial });
+  await service.configure({
+    sheet: { spreadsheetId: 'SYNTHETIC-spreadsheet-EXAMPLE-id-0000', sheetId: 7, sheetTitle: 'Contacts' },
+    schema: { headerRow: 1, columns: suggestMapping({}, headers) },
+    taxonomy: { segments: ['designer','engineer'].map(label => ({ id: label, label,
+      criteria: [{ dimension: 'role', attribute: 'role', match: { anyOf: [label] } }] })) },
+  });
+  const { view } = await service.importQueue();
+  const input: Selection = { sheetKey: view.selectionKey!, confirmed: true, basis: 'consent', rows: view.queue.map(q => ({ id: q.id, url: q.profileUrl!, row: q.rowHint })) };
+  const cards: ProfileEvidence[] = urls.map((url, i) => ({
+    url, complete: true, professional: 'Designer synthetic private paragraph',
+    email: i < 14 ? 'test' + i + '@example.test' : undefined, phone: [0, 2, 14].includes(i) ? '+1 202 555 0100' : undefined,
+  }));
+  return { service, sheet, input, cards };
+}
+
+describe('Selected-row CRM review', () => {
+  it('checks all 34 cells, including independent grey fills, project rules and a write-free repeat', async () => {
+    const { service, sheet, input, cards } = await setup(17);
+    const reader = vi.fn(async (url: string) => cards.find(c => c.url === url)!);
+    const { job, reports } = await service.previewSelected(input, reader);
+    expect(reader).toHaveBeenCalledTimes(17);
+    expect(reports[0]?.projects).toEqual(['designer — match (contains "designer")', 'engineer — no match']);
+    expect(JSON.stringify(job)).not.toContain('private paragraph');
+    expect(sheet.log.filter(s => /write|format/.test(s))).toEqual([]);
+    const approvals = job.plans.flatMap(p => p.changes.map(c => ({ contactId: p.contactId, key: c.key, approved: true })));
+    await service.approve(job.id, approvals, true);
+    const done = await service.run(job.id);
+    expect(done.results.filter(r => r.result === 'verified')).toHaveLength(17);
+    cards.forEach((card, i) => {
+      for (const [column, value] of [[4, card.email], [5, card.phone]] as const) {
+        const cell = sheet.cell(i + 2, column);
+        expect(cell.value).toBe(value ?? '');
+        expect(cell.backgroundStyle).toEqual(value ? undefined : COLORS.grey);
+        expect(cell.background).toEqual(value ? undefined : COLORS.grey);
+      }
+      expect(sheet.cell(i + 2, 6)).toEqual({ value: '' });
+    });
+    expect((await service.previewSelected(input, reader)).job.plans).toEqual([]);
+    expect(sheet.log.filter(s => /write|format/.test(s))).toEqual(['write 17', 'format 17']);
+  });
+
+  it('refuses unconfirmed, stale, duplicate and substituted identities before opening anything', async () => {
+    const { service, sheet, input } = await setup();
+    const reader = vi.fn(async () => null);
+    await expect(service.previewSelected({ ...input, sheetKey: 'other' }, reader)).rejects.toThrow();
+    await expect(service.previewSelected({ ...input, confirmed: false }, reader)).rejects.toThrow();
+    await expect(service.previewSelected({ ...input, rows: [] }, reader)).rejects.toThrow();
+    await expect(service.previewSelected({ ...input, rows: [...input.rows, ...input.rows] }, reader)).rejects.toThrow();
+    sheet.cell(2, 3).value += '-other';
+    await expect(service.previewSelected(input, reader)).rejects.toThrow();
+    expect(reader).not.toHaveBeenCalled();
+  });
+
+  it('never interprets an unreadable page, invalid field or identity mismatch as absence', async () => {
+    const { service, input, cards, sheet } = await setup();
+    for (const card of [null, { ...cards[0]!, email: '' }, { ...cards[0]!, phone: 'unknown' }, { ...cards[0]!, url: cards[0]!.url + 'other' }]) {
+      await expect(service.previewSelected(input, async () => card)).rejects.toThrow();
+    }
+    expect(sheet.log.every(s => s.startsWith('read'))).toBe(true);
+  });
+
+  it('protects formulas, links and owner backgrounds, and refuses a mid-read edit', async () => {
+    const { service, input, cards, sheet } = await setup(3);
+    sheet.cell(2, 4).formula = true;
+    sheet.cell(3, 4).link = 'https://example.test';
+    sheet.cell(4, 4).background = COLORS.red;
+    const reader = async (url: string) => ({ ...cards[0]!, url, email: undefined, phone: undefined });
+    const { job } = await service.previewSelected(input, reader);
+    expect(job.plans.flatMap(p => p.formatPreview.map(f => f.key))).toEqual(['phone', 'phone', 'phone']);
+    await expect(service.previewSelected(input, async url => {
+      sheet.cell(2, 3).value = 'https://www.linkedin.com/in/different-example';
+      return reader(url);
+    })).rejects.toThrow();
+  });
+});
+
+async function projects() {
+  const headers = ['URL', 'Email Address', 'Phone'];
+  const urls = Array.from({ length: 17 }, (_, i) => 'https://www.linkedin.com/in/example-' + i);
+  const source = new FakeSheet([headers, ...urls.map(u => [u, '', ''])]);
+  const titles = ['Studio', 'Gallery'];
+  const tabs = titles.map((_, offset) => {
+    const pad = offset ? [''] : [];
+    return new FakeSheet([
+      [...pad, 'Source row', '', '', 'URL', '', '', 'ICP fit', '', '', 'Reviewed'],
+      ...urls.map((u, i) => [...pad, String(i + 2), '', '', u + '/', '', '', [6, 12].includes(i) ? 'Strong candidate' : 'Review']).reverse(),
+    ], 8 + offset);
+  });
+  const sheets = [source, ...tabs];
+  const store = new CrmStore(memoryArea());
+  let n = 0;
+  let timeout = false;
+  const commitProjects = vi.fn(async (requests: object[]) => {
+    for (const req of requests) {
+      const { updateCells: u, repeatCell: rc } = req as {
+        updateCells?: { start: { sheetId: number; rowIndex: number; columnIndex: number }; rows: [{ values: [{ userEnteredValue: { stringValue: string } }] }] };
+        repeatCell?: { range: { sheetId: number } };
+      };
+      if (u) sheets[u.start.sheetId - 7]!.cell(u.start.rowIndex + 1, u.start.columnIndex + 1).value = u.rows[0].values[0].userEnteredValue.stringValue;
+      else await sheets[rc!.range.sheetId - 7]!.format([req]);
+    }
+    if (timeout) throw new Error('lost response');
+  });
+  const service = new CrmService({
+    store, transport: ref => sheets[ref.sheetId - 7]!, newId: () => 'j' + ++n,
+    workbook: () => ({
+      listSheets: async () => sheets.map((s, i) => ({ sheetId: s.sheetId, title: i ? titles[i - 1]! : 'Source' })),
+      commitProjects, addSheet: async () => { throw new Error('unexpected'); },
+    }),
+  });
+  await service.configure({
+    sheet: { spreadsheetId: 'SYNTHETIC-spreadsheet-EXAMPLE-id-0000', sheetId: 7, sheetTitle: 'Source' },
+    schema: { headerRow: 1, columns: { profileUrl: 'URL', email: 'Email Address', phone: 'Phone' } },
+    taxonomy: { segments: [{ id: 'studio', label: 'Studio', criteria: [{ dimension: 'role', attribute: 'role', match: { anyOf: ['designer'] } }] }] },
+  });
+  const { view } = await service.importQueue();
+  const input: Selection = { sheetKey: view.selectionKey!, confirmed: true, basis: 'consent', projectTitles: [...titles],
+    rows: view.queue.map(q => ({ id: q.id, url: q.profileUrl!, row: q.rowHint })) };
+  const preview = async () => (await service.previewSelected(input, async url => {
+    const i = urls.indexOf(url);
+    return { url, complete: true, professional: 'Designer', email: [4, 7, 12].includes(i) ? undefined : 'example' + i + '@example.test',
+      phone: [3, 7, 15].includes(i) ? '+1 202 555 0100' : undefined };
+  })).job;
+  const approve = async (job: Awaited<ReturnType<typeof preview>>) => {
+    await service.approve(job.id, job.plans.flatMap(p => p.changes.map(c => ({ contactId: p.contactId, key: c.key, approved: true }))), true);
+    return service.run(job.id);
+  };
+  return { preview, approve, tabs, service, commitProjects, input, titles, loseReply: () => { timeout = true; } };
+}
+
+describe('Selected project distribution', () => {
+  it('joins by URL across shifted, reversed assessments and reruns without a second write', async () => {
+    const { preview, approve, tabs, commitProjects } = await projects();
+    const job = await preview();
+    expect(job.distribution?.projects.map(p => p.routes.map(r => r.source))).toEqual([[8, 14], [8, 14]]);
+    expect(commitProjects).not.toHaveBeenCalled();
+    expect((await approve(job)).distribution?.state).toBe('verified');
+    for (const [offset, sheet] of tabs.entries()) {
+      expect(sheet.cell(1, 11 + offset).value).toBe('Email Address');
+      expect(sheet.cell(12, 11 + offset).value).toBe('example6@example.test');
+      expect(sheet.cell(12, 12 + offset).backgroundStyle).toEqual(COLORS.grey);
+      expect(sheet.cell(6, 11 + offset).backgroundStyle).toEqual(COLORS.grey);
+      expect(sheet.cell(6, 12 + offset).backgroundStyle).toEqual(COLORS.grey);
+      expect(sheet.cell(18, 11 + offset)).toEqual({ value: '' });
+    }
+    expect((await approve(await preview())).status).toBe('completed');
+    expect(commitProjects).toHaveBeenCalledTimes(1);
+  });
+  it('uses matching segment labels for new contacts and respects recorded holds', async () => {
+    const { tabs, preview, approve } = await projects();
+    tabs[0]!.cells.pop();
+    const job = await preview();
+    expect(job.distribution?.projects[0]?.routes.filter(r => r.append).map(r => r.source)).toEqual([2]);
+    expect((await approve(job)).status).toBe('completed');
+    expect(tabs[0]!.cell(18, 4).value).toBe('https://www.linkedin.com/in/example-0');
+    expect((await preview()).distribution?.projects[0]?.routes.some(r => r.append)).toBe(false);
+  });
+  it('reconciles an applied project write by reading only', async () => {
+    const { preview, approve, service, commitProjects, loseReply } = await projects();
+    loseReply();
+    const job = await approve(await preview());
+    expect(job.status).toBe('needs_reconciliation');
+    await expect(service.resume(job.id)).rejects.toThrow();
+    expect((await service.reconcile(job.id)).distribution?.state).toBe('verified');
+    expect(commitProjects).toHaveBeenCalledTimes(1);
+  });
+  it('blocks project writes after drift, declines unapproved fills and rejects duplicate URLs', async () => {
+    const { preview, approve, service, tabs, commitProjects } = await projects();
+    const job = await preview();
+    await expect(service.approve(job.id, [], true)).rejects.toThrow();
+    tabs[1]!.cell(12, 8).value = 'Review';
+    expect((await approve(job)).status).toBe('blocked');
+    expect(commitProjects).not.toHaveBeenCalled();
+    tabs[0]!.cell(3, 4).value = tabs[0]!.cell(2, 4).value;
+    await expect(preview()).rejects.toThrow();
+  });
+  it('rejects other targets, formula cells and ambiguous names', async () => {
+    const { preview, input, tabs } = await projects();
+    for (const projectTitles of [['Source'], ['Other'], ['Gallery', 'Gallery']]) {
+      input.projectTitles = projectTitles;
+      await expect(preview()).rejects.toThrow();
+    }
+    input.projectTitles = ['Studio'];
+    tabs[0]!.cell(12, 11).formula = true;
+    await expect(preview()).rejects.toThrow();
+  });
+});

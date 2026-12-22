@@ -24,6 +24,7 @@
  *   (spreadsheet ID + sheet ID): a job previewed on one worksheet is never
  *   approved, run, resumed or reconciled against another.
  */
+import { projectRequests, type Distribution, type ProjectAccess } from './distribution';
 import { AgentError } from '../shared/types/results';
 import { MAX_TABLE_COLS } from '../integrations/table/types';
 import type { ColumnDrift } from '../jobs/columns';
@@ -35,6 +36,7 @@ import { classifyFailure, padCells, type CellValueWrite, type CrmSheetsTransport
 import { isEmptyCell, type CrmColumnKey, type ReviewOutcome, type SheetCell } from './types';
 
 export interface ContactProposal {
+  selected?: { row: number; hash: string; missing: ('email' | 'phone')[]; basis: import('./capture').LawfulBasis };
   contactId: string;
   /** Every identity key of the contact (see identity.ts). */
   keys: string[];
@@ -63,6 +65,7 @@ export interface AppendPlan {
 }
 
 export interface JobPlan extends RowPlan {
+  selected?: ContactProposal['selected'];
   outcome?: ReviewOutcome;
   /** Formatting the review result calls for, computed at preview (display only; recomputed at write time). */
   formatPreview: FormatOp[];
@@ -90,6 +93,7 @@ export interface WriteIntent {
 export type SyncJobStatus = 'awaiting_approval' | 'ready' | 'running' | 'paused' | 'blocked' | 'needs_reconciliation' | 'completed' | 'cancelled';
 
 export interface SyncJob {
+  distribution?: Distribution;
   id: string;
   createdAt: number;
   updatedAt: number;
@@ -140,6 +144,7 @@ export interface CrmAuditEvent {
 }
 
 export interface SyncDeps {
+  projects?: ProjectAccess;
   repo: CrmJobRepo;
   transport: CrmSheetsTransport;
   now: () => number;
@@ -294,7 +299,7 @@ export class CrmSyncEngine {
   }
 
   /** Dry run: reads the sheet and builds the per-field diff. Writes nothing. */
-  async preview(schema: CrmSchema, proposals: readonly ContactProposal[]): Promise<SyncJob> {
+  async preview(schema: CrmSchema, proposals: readonly ContactProposal[], distribution?: Distribution): Promise<SyncJob> {
     const header = await this.readHeader(schema.headerRow);
     const resolved = resolveSchema(schema, header);
     if (!resolved.ok) throw new AgentError('INVALID_STATE', `The sheet does not match the mapping: ${resolved.problems.map(describeSchemaProblem).join(' ')}`, false);
@@ -309,6 +314,8 @@ export class CrmSyncEngine {
     const appends: AppendPlan[] = [];
     for (const p of proposals) {
       const hit = findRow(index, p.keys);
+      if (p.selected && (!hit || hit === 'duplicate' || hit.row !== p.selected.row || rowFingerprint(hit.cells) !== p.selected.hash))
+        throw new AgentError('INVALID_STATE', 'Selected rows changed during review. Import and select again.', false);
       if (hit === 'duplicate') {
         issues.push({ contactId: p.contactId, problem: 'duplicate' });
         continue;
@@ -321,9 +328,11 @@ export class CrmSyncEngine {
       }
       const cells = padCells(hit.cells, lastCol);
       const changes = diffRow(cells, indexes, p.values);
-      const formatPreview = planFormatting(p.contactId, p.outcome, hit.row, cells, indexes, owned);
+      if (p.selected && changes.some(c => c.kind === 'overwrite' || (c.kind === 'fill' && !isEmptyCell(cells[c.column - 1]))))
+        throw new AgentError('INVALID_STATE', 'A selected row has conflicting values. Review row ' + hit.row + ' before retrying.', false);
+      const formatPreview = planFormatting(p.contactId, p.outcome, hit.row, cells, indexes, owned, p.selected?.missing);
       if (!changes.some((c) => c.kind !== 'unchanged') && !formatPreview.length) continue;
-      plans.push({ contactId: p.contactId, row: hit.row, rowHash: rowFingerprint(cells), keys: rowIdentityKeys(cells, indexes), changes, formatPreview, ...(p.outcome && { outcome: p.outcome }) });
+      plans.push({ contactId: p.contactId, row: hit.row, rowHash: rowFingerprint(cells), keys: rowIdentityKeys(cells, indexes), changes, formatPreview, ...(p.selected && { selected: p.selected }), ...(p.outcome && { outcome: p.outcome }) });
     }
     plans.sort((a, b) => a.row - b.row);
     const now = this.d.now();
@@ -332,6 +341,7 @@ export class CrmSyncEngine {
       createdAt: now,
       updatedAt: now,
       status: 'awaiting_approval',
+      ...(distribution && { distribution }),
       sheetKey: this.sheetKey,
       headerRow: schema.headerRow,
       headerSnapshot: header.slice(0, lastCol),
@@ -362,6 +372,13 @@ export class CrmSyncEngine {
     const job = await this.mustGet(jobId);
     if (job.status !== 'awaiting_approval') throw new AgentError('INVALID_STATE', 'This sync is not waiting for approval.', false);
     await this.assertBound(job, 'write');
+    if (job.distribution) {
+      const routed = new Set(job.distribution.projects.flatMap(p => p.routes.map(r => r.contactId)));
+      for (const p of job.plans) if (routed.has(p.contactId) && p.changes.some(c =>
+        (c.key === 'email' || c.key === 'phone') && c.kind === 'fill' &&
+        !approvals.some(a => a.contactId === p.contactId && a.key === c.key && a.approved === true)))
+        throw new AgentError('INVALID_STATE', 'Approve the matched contact fills or preview without project distribution.', false);
+    }
     job.approvals = approvals.map((a) => ({ contactId: a.contactId, key: a.key, approved: a.approved === true, ...(a.allowOverwrite === true && { allowOverwrite: true }) }));
     job.approveFormatting = opts.formatting === true;
     const offered = new Set((job.appends ?? []).map((a) => a.contactId));
@@ -372,6 +389,7 @@ export class CrmSyncEngine {
 
   async cancel(jobId: string): Promise<SyncJob> {
     const job = await this.mustGet(jobId);
+    if (job.distribution?.state === 'pending') throw new AgentError('INVALID_STATE', 'Check the project write before discarding.', false);
     if (job.status === 'running') throw new AgentError('INVALID_STATE', 'Pause the sync first.', false);
     job.status = 'cancelled';
     return this.save(job);
@@ -433,7 +451,42 @@ export class CrmSyncEngine {
       job.appendCursor = start + batch.length;
       await this.save(job);
     }
+    if (job.distribution) {
+      job = await this.mustGet(jobId);
+      if (pauseNow(job) || await this.headerChanged(job)) return this.save(job);
+      return this.distribute(job, false);
+    }
     job.status = 'completed';
+    return this.save(job);
+  }
+
+  private async distribute(job: SyncJob, reconcile: boolean): Promise<SyncJob> {
+    const plan = job.distribution!;
+    const access = this.d.projects!;
+    try {
+      if (!reconcile) {
+        if (plan.state !== 'preview' || job.results.some(r => r.result !== 'verified')) throw new Error();
+        const requests = await projectRequests(access, this.d.transport, job, false);
+        if (requests.length) {
+          plan.state = 'pending';
+          await this.save(job);
+          await access.commit(requests);
+        }
+      }
+      await projectRequests(access, this.d.transport, job, true);
+      plan.state = 'verified';
+      job.status = 'completed';
+      delete job.blockedReason;
+    } catch (e) {
+      if (plan.state === 'pending' && (!reconcile || !(e instanceof AgentError && e.code === 'INVALID_STATE'))) {
+        job.status = 'needs_reconciliation';
+        job.blockedReason = 'Project write unconfirmed. Check the sheet before proceeding.';
+      } else {
+        plan.state = 'conflict';
+        job.status = 'blocked';
+        job.blockedReason = 'Project check failed. Inspect the source and project sheets, then discard and preview again.';
+      }
+    }
     return this.save(job);
   }
 
@@ -671,7 +724,12 @@ export class CrmSyncEngine {
     });
     if (formatPlans.length) {
       const { mine: owned, others } = await this.ownedHere();
-      const planned = formatPlans.flatMap((p) => planFormatting(p.contactId, p.outcome, p.row, readBack(p.row), job.indexes, owned));
+      const planned = formatPlans.flatMap(p => {
+        const cells = readBack(p.row);
+        const ops = planFormatting(p.contactId, p.outcome, p.row, cells, job.indexes, owned, p.selected?.missing);
+        // A skipped field fill must leave its existing missing-data marker intact.
+        return p.selected ? ops.filter(op => op.action !== 'clear' || !!cells[op.column - 1]?.value.trim()) : ops;
+      });
       const { ops: guarded, forget } = guardClears(planned, owned, readBack);
       // The colour before ours is saved with the intent (kept even if the write is settled by reconcile).
       const ops = guarded.map((op) => {
@@ -735,6 +793,11 @@ export class CrmSyncEngine {
     for (const r of rows) {
       const cells = cellsOf(r.row);
       const now = (col: number) => cells[col - 1]?.value ?? '';
+      const targetPlan = job.plans.find(p => p.contactId === r.contactId);
+      if (targetPlan?.selected && targetPlan.keys && !sameKeys(targetPlan.keys, rowIdentityKeys(cells, job.indexes))) {
+        this.result(job, r.contactId, 'conflict', 'The profile changed during the write. Check the row.');
+        continue;
+      }
       if (r.cells.every((c) => sameText(now(c.col), c.after))) {
         ok++;
         this.result(job, r.contactId, 'verified');
@@ -752,6 +815,7 @@ export class CrmSyncEngine {
   async reconcile(jobId: string): Promise<SyncJob> {
     const job = await this.mustGet(jobId);
     await this.assertBound(job, 'reconcile');
+    if (job.distribution?.state === 'pending') return this.distribute(job, true);
     const open = job.intents.filter((i) => i.status === 'pending' || i.status === 'uncertain');
     const { mine, others } = await this.ownedHere();
     let owned = mine;
@@ -794,7 +858,7 @@ export class CrmSyncEngine {
         const lastIdx = Math.max(...appends.map((a, i) => (appended.has(a.contactId) ? i : -1)));
         job.appendCursor = Math.max(job.appendCursor ?? 0, lastIdx + 1);
       }
-      job.status = job.cursor < job.plans.length || (job.appendCursor ?? 0) < appends.length ? 'paused' : 'completed';
+      job.status = job.distribution || job.cursor < job.plans.length || (job.appendCursor ?? 0) < appends.length ? 'paused' : 'completed';
     }
     return this.save(job);
   }
@@ -802,7 +866,7 @@ export class CrmSyncEngine {
   /** After a restart: a job that was running is never resumed on its own. */
   static recover(job: SyncJob): SyncJob {
     if (job.status !== 'running') return job;
-    const open = job.intents.some((i) => i.status === 'pending' || i.status === 'uncertain');
+    const open = job.distribution?.state === 'pending' || job.intents.some((i) => i.status === 'pending' || i.status === 'uncertain');
     return { ...job, status: open ? 'needs_reconciliation' : 'paused' };
   }
 
