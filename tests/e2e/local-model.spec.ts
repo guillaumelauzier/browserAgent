@@ -1,17 +1,19 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { allSitesBuild, expect, FIXTURE, test } from './fixtures';
 import type { TaskRecord } from '../../src/agent/types';
 
 /**
- * A synthetic Ollama on port 11434 (the port that identifies Ollama). Its
+ * A synthetic Ollama. It listens on a free port, and only this test browser
+ * sends localhost:11434 (the port that identifies Ollama) there, so a real
+ * Ollama on this machine is neither needed out of the way nor contacted. Its
  * /api endpoints describe one installed Qwen3 model. Its /v1/chat/completions
  * forwards to the fixture server's mock model, then rewrites each tool call
  * the way a Qwen3 answer arrives when the server's tool-call parser misses:
  * reasoning in <think>, the call as <tool_call> text, no `tool_calls` field.
  * Not a live Ollama: no model runs.
  */
-const PORT = 11434;
-const BASE = `http://127.0.0.1:${PORT}/v1`;
+const BASE = 'http://localhost:11434/v1';
 
 interface Mock {
   installed: string[];
@@ -30,7 +32,7 @@ async function body(req: IncomingMessage): Promise<string> {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-function startOllama(mock: Mock): Promise<Server | undefined> {
+function startOllama(mock: Mock): Promise<Server> {
   const server = createServer((req, res) => {
     void (async () => {
       const url = new URL(req.url ?? '/', 'http://x');
@@ -67,25 +69,25 @@ function startOllama(mock: Mock): Promise<Server | undefined> {
       json(404, { error: 'not found' });
     })().catch(() => res.writeHead(500).end());
   });
-  return new Promise((resolve) => {
-    server.once('error', () => resolve(undefined));
-    server.listen(PORT, '127.0.0.1', () => resolve(server));
+  return new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', () => resolve(server));
   });
 }
 
 test.describe('local model (synthetic Ollama, Qwen3-shaped answers)', () => {
   test.use({ extPath: allSitesBuild() });
   const mock: Mock = { installed: ['qwen3:8b'], refuseOrigins: false, textToolCalls: 0, native: false, chatPaths: [] };
-  let server: Server | undefined;
+  let server: Server;
+  test.use({ hostRules: async ({}, use) => use([`MAP localhost:11434 127.0.0.1:${(server.address() as AddressInfo).port}`]) });
 
   test.beforeAll(async () => {
     server = await startOllama(mock);
   });
   test.afterAll(async () => {
-    await new Promise<void>((r) => (server ? server.close(() => r()) : r()));
+    await new Promise<void>((r) => server.close(() => r()));
   });
   test.beforeEach(() => {
-    test.skip(!server, `port ${PORT} is in use (a real Ollama is running?); this test needs it for its synthetic server`);
     Object.assign(mock, { installed: ['qwen3:8b'], refuseOrigins: false, textToolCalls: 0, native: false, chatPaths: [] });
   });
 

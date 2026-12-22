@@ -712,11 +712,12 @@ All of these use synthetic servers and synthetic wire fixtures.
 - `tests/e2e/page-read.spec.ts` (#144, real extension in Chromium): the seven
   simple reads started from the side panel, approved, and completed with a
   model server that never answers and receives no request; the self-test.
-- `tests/e2e/local-model.spec.ts` (real extension in Chromium, synthetic Ollama on port 11434):
+- `tests/e2e/local-model.spec.ts` (real extension in Chromium, synthetic Ollama):
   - model discovery in the side panel and the status line;
   - a missing model refuses the task before anything runs;
   - a blocked origin names this extension's exact origin;
   - local-only refuses a cloud URL;
   - a full task runs on tool calls recovered from Qwen3-style `<think>` and `<tool_call>` text.
 
-  It is skipped when port 11434 is taken (for example by a real Ollama).
+  The synthetic Ollama listens on a free port, and only the test browser sends
+  `localhost:11434` to it. A real Ollama may keep running; it is not contacted.
