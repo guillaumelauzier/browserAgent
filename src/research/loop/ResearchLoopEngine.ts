@@ -174,13 +174,14 @@ export interface LoopEngineDeps {
    * it the loop behaves as before.
    */
   verification?: LoopVerificationHook;
+  /** Opt-in recovery of exact deliveries (#326, ./recoveryPublisher.ts). Absent: Drive is only read. */
+  recovery?: import('./exactLoop').ExactHost['recovery'];
   /**
    * Exact mode (./exactLoop.ts): per-researcher submission folders from the
    * project's verification profile (Session 03, `projectScope.ts`), by
    * researcher ID. Absent or empty: deliveries are attributed in the
    * project's research root by time window.
    */
-  recovery?: import('./exactLoop').ExactHost['recovery'];
   exactScope?: (p: LoopProject) => Promise<Readonly<Record<string, string>> | undefined>;
   /**
    * Project admission (audit item 62, see ./projectAdmission.ts): at most
@@ -2625,7 +2626,20 @@ export class ResearchLoopEngine {
       notify: (p, message) => this.d.notify?.(p, message),
       pool: async (p) => (p.orchestration ? this.pool(p) : undefined),
       drive: (p) => (p.orchestration ? (this.d.orchestration?.drive ?? this.recheckPort()) : this.recheckPort()),
-      recovery: this.d.recovery,
+      // A write (#326): never while paused ("Check Drive" stays read-only), after Stop, or once another worker holds the step.
+      ...(this.d.recovery && {
+        recovery: async (p, scope) => {
+          if (p.status !== 'running' || this.stopping(p)) return undefined;
+          const ports = await this.d.recovery!(p, scope);
+          return ports && {
+            ...ports,
+            checkpoint: async () => {
+              await this.checkpoint(p.id);
+              await this.steps?.assertHeld(p.id);
+            },
+          };
+        },
+      }),
       sheets: (p) => (p.orchestration ? this.d.orchestration?.sheets : (this.d.sheets ?? this.d.orchestration?.sheets)),
       deliveryScope: async (p) => {
         const suppliedFolders = await this.d.exactScope?.(p);

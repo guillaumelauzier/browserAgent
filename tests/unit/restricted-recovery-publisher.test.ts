@@ -144,6 +144,17 @@ describe('restricted recovery publisher (#326)', () => {
     assert.equal((await recoverExactDelivery({ ...f.ports, accountId: 'fixture-other-account' }, f.input(b, 0))).status, 'held');
     assert.equal(f.writes.length, 0);
   });
+
+  it('ends the step without writing when the loop is stopped or its lease is lost at any check before the write', async () => {
+    for (const failing of [1, 2, 3]) {
+      const f = fixture(), b = await f.batch('fixture-project-a', 1);
+      let n = 0;
+      const ports: RecoveryPorts = { ...f.ports, checkpoint: async () => { if (++n === failing) throw new Error('fixture lease lost'); } };
+      await assert.rejects(recoverExactDelivery(ports, f.input(b, 0)), /fixture lease lost/);
+      assert.equal(n, failing);
+      assert.deepEqual(f.writes, []);
+    }
+  });
 });
 
 describe('restricted Drive move transport', () => {

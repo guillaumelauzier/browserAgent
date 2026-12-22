@@ -167,7 +167,6 @@ export function ProjectRegistryEditor({ loops, onClose }: { loops: LoopProject[]
       {projects.filter((p) => p.id === draft.projectId && p.revision === draft.baseRevision).map((p) =>
         <RecoverySetting key={`${p.id}:${p.revision}`} project={p} />)}
 
-
       <h4>Researchers ({draft.rows.length})</h4>
       {!draft.projectId && (
         <p className="muted small" data-testid="roster-hint">

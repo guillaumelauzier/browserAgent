@@ -1010,7 +1010,19 @@ Each potential write has a durable assignment-bound intent with a reserved
 file ID or verified existing file ID, destination and content fingerprint.
 After a lost response or restart, the publisher only reconciles that same
 receipt; it does not repeat a possibly completed write. If reconciliation
-cannot prove placement the assignment stays held. Before moving, source parent
+cannot prove placement the assignment stays held.
+
+Nothing is written while the loop is paused ("Check Drive" only reads), after
+Stop, or once another worker holds the loop's step; this is checked again right
+before the write. When a write was refused or never landed, place the document
+in the submission folder yourself, named with its delivery ID. The assignment
+then shows it under "Needs you": confirm it with "This is the document". It is
+checked in Drive like any other pick. While the document the recovery placed is
+still in Drive, no other document is accepted for that assignment; move the
+unwanted one to the trash first. When a Master Register is configured, a
+recovered document needs its row there too before "Next".
+
+Before moving, source parent
 and version are re-read; this is not an atomic Drive compare-and-swap against
 external concurrent edits. Independent read-back and the existing wave gate
 must prove current placement and content before Next.

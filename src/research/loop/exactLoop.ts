@@ -64,7 +64,7 @@ import { attributeDeliveries, checkOwnerPick, deliveryIdFromPrompt, type ExactDe
 import { baselineFolder, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { INTEGRATED_STATUSES, REGISTER_MAX_ROWS, type SheetsReadPort } from '../orchestration/registerGate';
 import type { RegistryProject } from '../orchestration/registry';
-import { recoverExactDelivery, type RecoveryPorts } from './recoveryPublisher';
+import { ownerPickSettlesIntent, recoverExactDelivery, type RecoveryPorts } from './recoveryPublisher';
 import { AgentError } from '../../shared/types/results';
 import {
   SESSION_LABEL,
@@ -107,6 +107,7 @@ export interface ExactHost {
   pool(p: LoopProject): Promise<RegistryProject | undefined>;
   /** Read-only Drive for the loop (the pool's port for linked loops). */
   drive(p: LoopProject): DriveReadPort | undefined;
+  /** The opt-in recovery writer (#326); undefined when it is off, or the loop is paused or stopping. */
   recovery?(p: LoopProject, scope: ExactDeliveryScope): Promise<RecoveryPorts | undefined>;
   sheets(p: LoopProject): SheetsReadPort | undefined;
   /** The project's local verification profile after checking its account binding. */
@@ -826,7 +827,8 @@ export class ExactLoop {
         // different document just because the name matches.
         if (res?.status === 'verified' && a.exact?.recoveryIntent &&
             (res.file.id !== a.exact.recoveryIntent.fileId || res.contentFingerprint !== a.exact.recoveryIntent.contentFingerprint)) {
-          res = { status: 'missing', message: 'The delivery does not match the recorded recovery intent. Review it before continuing.' };
+          const f = res.file;
+          res = { status: 'ambiguous', message: `"${f.name}" is not the document the recovery recorded. Check it, then confirm that it is the document for this assignment.`, candidates: [{ id: f.id, name: f.name, ...(f.webViewLink && { link: f.webViewLink }) }] };
         }
         if (res?.status === 'missing' && this.h.recovery && a.exact?.submitVerified && round?.exact?.baseline) {
           const o = outstanding.find((x) => x.assignmentId === a.id);
@@ -1090,8 +1092,8 @@ export class ExactLoop {
         for (const b of (await this.h.repo.detail(p.id))!.assignments) if (b.roundId === round.id && b.id !== a.id && b.artifact) claimed.add(b.artifact.fileId);
         const c = await checkOwnerPick(port, action.fileId, { scope, researcherId: x.researcherId, dispatchedAt: a.submittedAt, claimed, baseline: round.exact?.baseline, minChars: p.config.verification.minChars, deliveryId: deliveryIdFromPrompt(a.prompt) });
         if (!c.ok) throw new AgentError('INVALID_ACTION', c.message);
-        if (x.recoveryIntent && (c.file.id !== x.recoveryIntent.fileId || c.contentFingerprint !== x.recoveryIntent.contentFingerprint)) {
-          throw new AgentError('INVALID_ACTION', 'The document does not match the recorded recovery intent. Resolve the original file before continuing.');
+        if (x.recoveryIntent && !(await ownerPickSettlesIntent(port, x.recoveryIntent, c.file.id))) {
+          throw new AgentError('INVALID_ACTION', 'The document placed by the recovery is still in Drive, or could not be checked. Pick that one, or move it to the trash first.');
         }
         const f = c.file;
         a.artifact = { fileId: f.id, name: f.name, mimeType: f.mimeType ?? '', webViewLink: f.webViewLink ?? `https://drive.google.com/file/d/${f.id}/view`, modifiedTime: f.modifiedTime ?? '', method: 'drive_api', content: 'checked', contentChars: c.contentChars, verifiedAt: now, ...(f.parents && { parents: f.parents }) };

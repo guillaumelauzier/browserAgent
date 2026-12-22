@@ -859,4 +859,3 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
 });
 
 log.info(`service worker started (${buildLabel()})`);
-

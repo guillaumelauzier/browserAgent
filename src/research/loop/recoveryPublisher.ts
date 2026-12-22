@@ -5,6 +5,7 @@
  */
 import { FOLDER_MIME, DOC_MIME, type DriveFileMeta, type DriveWriteOutcome } from '../../integrations/google-drive/DriveClient';
 import { fingerprint, findSections, listFolderComplete, RECEIPT_LIMITS, type DriveReadPort, type FolderBaseline } from '../orchestration/deliveryReceipt';
+import { AgentError } from '../../shared/types/results';
 import { attributeDeliveries, checkOwnerPick, deliveryIdFromPrompt, type ExactDeliveryScope, type ExactOutstanding } from './exactDelivery';
 
 export interface RecoveryIntent {
@@ -28,6 +29,8 @@ export interface RecoveryPorts {
   excludedFolders: ReadonlySet<string>;
   /** Re-read the current owner consent immediately before the side effect. */
   stillAuthorized(): Promise<boolean>;
+  /** Throws when the loop was stopped or its step lease was lost. Runs before every authorization check, the last one right before the write; what it throws ends the step. */
+  checkpoint?(): Promise<void>;
 }
 export type RecoveryResult = { status: 'placed' | 'held'; message: string };
 
@@ -125,8 +128,18 @@ export async function recoverExactDelivery(ports: RecoveryPorts, input: {
     const result = (await attributeDeliveries(ports.read, { scope, outstanding: [o], deliveryIds: input.deliveryIds, baseline: input.baseline, claimed: input.claimed, now: input.now, content: { minChars: min } })).get(o.assignmentId);
     return result?.status === 'verified' ? result : undefined;
   };
+  let interrupted: { error: unknown } | undefined;
+  const authorized = async () => {
+    try {
+      await ports.checkpoint?.();
+    } catch (error) {
+      interrupted = { error };
+      throw error;
+    }
+    return ports.stillAuthorized();
+  };
   try {
-    if (!await ports.stillAuthorized() || !await validDestination(ports, scope, folder)) return held('The recovery destination or Google account is no longer authorized.');
+    if (!await authorized() || !await validDestination(ports, scope, folder)) return held('The recovery destination or Google account is no longer authorized.');
     const prior = await check();
     if (input.intent) {
       const intent = input.intent;
@@ -160,9 +173,9 @@ export async function recoverExactDelivery(ports: RecoveryPorts, input: {
       if (ids.length !== 1 || !ids[0] || input.claimed.has(ids[0]) || Object.hasOwn(input.baseline.files, ids[0])) return held('A fresh Drive file ID could not be reserved.');
       intent = { accountId: ports.accountId, folderId: folder, deliveryId: id, fileId: ids[0], operation: 'upload', contentFingerprint: await fingerprint(markdown) };
     }
-    if (!await ports.stillAuthorized() || !await validDestination(ports, scope, folder)) return held('Recovery authorization changed; nothing was written.');
+    if (!await authorized() || !await validDestination(ports, scope, folder)) return held('Recovery authorization changed; nothing was written.');
     await input.persist(intent);
-    if (!await ports.stillAuthorized()) return held('Recovery authorization changed after recording intent; nothing was written.');
+    if (!await authorized()) return held('Recovery authorization changed after recording intent; nothing was written.');
     const result = intent.operation === 'move'
       ? await ports.write.moveFileWithinProject(intent.fileId, scope.rootFolderId, folder, version!)
       : await ports.write.uploadMarkdown({ id: intent.fileId, name: id + '.md', parents: [folder], asDoc: false, appProperties: { biaDelivery: id } }, markdown!);
@@ -170,6 +183,22 @@ export async function recoverExactDelivery(ports: RecoveryPorts, input: {
     if (verified?.file.id === intent.fileId && verified.contentFingerprint === intent.contentFingerprint) return { status: 'placed', message: 'Recovery placement independently verified.' };
     return held(result.status === 'failed' ? 'Google refused the restricted write. Review file-specific access or place the document manually; no retry was attempted.' : 'Recovery write not independently confirmed. Check Drive before continuing; no retry was attempted.');
   } catch {
+    if (interrupted) throw interrupted.error;
     return held('Recovery could not confirm Google access, placement, or persistence. Review the authorized folder; no automatic retry of a recorded intent will occur.');
+  }
+}
+
+/**
+ * Whether the owner may confirm `picked` for an assignment with a recovery
+ * intent: the intended file itself, or another document once the intended one
+ * is not in Drive (the write never landed) or is in the trash. Otherwise two
+ * documents could stand for one delivery.
+ */
+export async function ownerPickSettlesIntent(read: Pick<DriveReadPort, 'fileMeta'>, intent: RecoveryIntent, picked: string): Promise<boolean> {
+  if (picked === intent.fileId) return true;
+  try {
+    return !!(await read.fileMeta(intent.fileId)).trashed;
+  } catch (e) {
+    return e instanceof AgentError && e.code === 'NOT_FOUND';
   }
 }
