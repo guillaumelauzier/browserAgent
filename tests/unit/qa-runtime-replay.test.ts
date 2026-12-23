@@ -315,7 +315,7 @@ describe('what can be replayed', () => {
     ['an address pattern', { route: '/product/:id' }, 'only a pattern'],
     ['an unknown address', { route: '(unknown route)' }, 'only a pattern'],
     ['a cut address', { route: `/${Array.from({ length: 12 }, () => 'a').join('/')}` }, 'only a pattern'],
-    ['a signed-in state', { before: { ...ITEM!.before, userState: 'signed in as editor' } }, 'cannot check who is signed in'],
+    ['a signed-in state', { before: { ...ITEM!.before, userState: 'signed in as editor' } }, 'does not check who is signed in'],
   ])('not %s', (_n, over, why) => {
     expect(notReplayable({ ...ITEM!, ...over })).toContain(why);
   });

@@ -31,6 +31,9 @@ export async function routeProject(req: ProjectRequest, s: ProjectService): Prom
       return s.list();
     case 'projectResolveActive':
       return s.resolveActive(req.projectId);
+    case 'projectReadAccount':
+      if (!Number.isInteger(req.tabId) || req.tabId < 0) throw new AgentError('INVALID_ACTION', 'tabId must be a tab id.', false);
+      return s.readAccount(text(req.id, 'id'), text(req.selector, 'selector'), req.tabId);
     case 'projectPlanPreview': {
       const { type: _type, ...input } = req;
       return s.preview(input);

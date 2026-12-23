@@ -14,6 +14,7 @@ export interface RunMeta {
   projectName: string;
   environmentId: string;
   environmentLabel: string;
+  roleId?: string;
   capability: CapabilityId;
   /** As reviewed. The panel cannot change them at the start. */
   settings: unknown;

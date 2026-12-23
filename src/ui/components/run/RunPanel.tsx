@@ -10,8 +10,8 @@ import { isOver, openPages, RunView } from './RunView';
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const lines = (s: string) => s.split('\n').map((x) => x.trim()).filter(Boolean);
 
-interface Form { capability: CapabilityId; projectId: string; environmentId: string; pages: string; seconds: string; audience: string }
-const EMPTY: Form = { capability: 'quick_smoke', projectId: '', environmentId: '', pages: '', seconds: '3', audience: '' };
+interface Form { capability: CapabilityId; projectId: string; environmentId: string; roleId: string; pages: string; seconds: string; audience: string }
+const EMPTY: Form = { capability: 'quick_smoke', projectId: '', environmentId: '', roleId: '', pages: '', seconds: '3', audience: '' };
 
 /** Start a run without writing JSON (#370). The background resolves the scope and decides; this is a form and a view. */
 export function RunPanel() {
@@ -40,7 +40,7 @@ export function RunPanel() {
   const setupOf = useCallback((o: CapabilityOverview | null, projectId: string, capability: CapabilityId): Partial<Form> => {
     const s = o?.saved.find((x) => x.projectId === projectId && x.capability === capability);
     const settings = (s?.settings ?? {}) as { watchSeconds?: number; audience?: string };
-    return { projectId, capability, environmentId: s?.environmentId ?? '', pages: s?.startUrls.join('\n') ?? '', seconds: String(settings.watchSeconds ?? 3), audience: settings.audience ?? '' };
+    return { projectId, capability, environmentId: s?.environmentId ?? '', roleId: s?.roleId ?? '', pages: s?.startUrls.join('\n') ?? '', seconds: String(settings.watchSeconds ?? 3), audience: settings.audience ?? '' };
   }, []);
 
   const showRun = useCallback((run: CapabilityRunView) => setView((o) => o && { ...o, runs: [run, ...o.runs.filter((r) => r.planId !== run.planId)].sort((a, b) => b.startedAt - a.startedAt) }), []);
@@ -93,7 +93,7 @@ export function RunPanel() {
     const at = edition.current;
     const pages = lines(f.pages);
     const r = await request({
-      type: 'capabilityReview', capability: f.capability, projectId: p.id, environmentId: env.id, startUrls: pages.length ? pages : [`${env.sites[0]!.origin}/`],
+      type: 'capabilityReview', capability: f.capability, projectId: p.id, environmentId: env.id, ...(f.roleId && { roleId: f.roleId }), startUrls: pages.length ? pages : [`${env.sites[0]!.origin}/`],
       settings: { watchSeconds: Number(f.seconds), ...(f.audience.trim() && { audience: f.audience.trim() }) },
     });
     if (at === edition.current) setReview(r);
@@ -103,7 +103,7 @@ export function RunPanel() {
     setReview(null);
   });
   const again = (run: CapabilityRunView) => {
-    const next: Form = { ...form, ...(setupOf(view, run.projectId, run.capability)), environmentId: run.environmentId, pages: openPages(run).join('\n') };
+    const next: Form = { ...form, ...(setupOf(view, run.projectId, run.capability)), environmentId: run.environmentId, roleId: run.roleId ?? '', pages: openPages(run).join('\n') };
     change(next);
     void reviewWith(next);
   };
@@ -156,6 +156,15 @@ export function RunPanel() {
                   </Field>
                   <Field label="Seconds per page"><Input type="number" min={1} max={15} value={form.seconds} onChange={(e) => change({ seconds: e.target.value })} /></Field>
                 </div>
+                {(project.config.roles.length > 0 || form.roleId) && (
+                  <Field label="Test role" hint="With a role, the run stops when another account is signed in. Set up in Settings, Projects.">
+                    <Select value={form.roleId} onChange={(e) => change({ roleId: e.target.value })}>
+                      <option value="">None</option>
+                      {form.roleId && !project.config.roles.some((r) => r.id === form.roleId) && <option value={form.roleId}>{form.roleId} (removed)</option>}
+                      {project.config.roles.map((r) => <option key={r.id} value={r.id}>{r.label}{r.signedIn ? '' : ' (account not checked)'}</option>)}
+                    </Select>
+                  </Field>
+                )}
                 <Field label="Pages to check" hint={`One address per line. Empty: ${environment.sites[0]!.origin}/`}><TextArea rows={2} value={form.pages} onChange={(e) => change({ pages: e.target.value })} /></Field>
                 <Field label="Audience" hint="Only a label on the findings."><Input value={form.audience} maxLength={80} onChange={(e) => change({ audience: e.target.value })} /></Field>
               </>

@@ -1,8 +1,9 @@
 /** Checks and normalises a project configuration (#344). Unknown fields are errors, so a credential cannot be stored by accident. */
 import { scrubSecrets } from '../security/credentials';
 import { EMAIL_RE } from '../shared/privacy/redaction';
+import { MARK_RE } from './account';
 import { excludedBy, parseScopeUrl, sitesOverlap } from './scope';
-import { ENVIRONMENT_KINDS, SCOPE_ACTIONS, type EnvironmentKind, type ProjectConfig, type ProjectEnvironment, type ProjectProblem, type ProjectProfile, type ProjectSite, type RunLimits, type ScopeAction } from './types';
+import { ENVIRONMENT_KINDS, SCOPE_ACTIONS, type AccountMark, type EnvironmentKind, type ProjectConfig, type ProjectEnvironment, type ProjectProblem, type ProjectProfile, type ProjectSite, type RunLimits, type ScopeAction } from './types';
 
 export const DEFAULT_ALLOW: Record<EnvironmentKind, readonly ScopeAction[]> = {
   production: ['observe', 'navigate', 'capture'],
@@ -139,6 +140,12 @@ export function readLimits(raw: unknown, ceiling?: RunLimits): { limits: RunLimi
   return { limits, problems: p.list };
 }
 
+function signedIn(p: Problems, path: string, raw: unknown): AccountMark {
+  const v = p.object(path, raw, ['selector', 'mark']);
+  if (typeof v.mark !== 'string' || !MARK_RE.test(v.mark)) p.add(path, 'The account is not remembered yet. Open the site as this account and use "Remember the account".');
+  return { selector: p.text(`${path}.selector`, v.selector, 200), mark: String(v.mark) };
+}
+
 /** The configuration as it would be stored, or every problem found. */
 export function validateConfig(raw: unknown): { ok: true; config: ProjectConfig } | { ok: false; problems: ProjectProblem[] } {
   const p = new Problems();
@@ -152,8 +159,9 @@ export function validateConfig(raw: unknown): { ok: true; config: ProjectConfig 
     if (other) p.add('environments', `${s.origin} overlaps ${other.origin}. Each page must belong to one environment.`);
   });
   const roles = p.items('roles', v.roles, 20).map((r, i) => {
-    const o = p.object(`roles[${i}]`, r, ['id', 'label', 'accountRef']);
-    return { id: p.ref(`roles[${i}].id`, o.id), label: p.text(`roles[${i}].label`, o.label, 60), ...(o.accountRef !== undefined && { accountRef: p.ref(`roles[${i}].accountRef`, o.accountRef) }) };
+    const o = p.object(`roles[${i}]`, r, ['id', 'label', 'accountRef', 'signedIn']);
+    if (o.signedIn !== undefined && o.accountRef === undefined) p.add(`roles[${i}].signedIn`, 'Give the test account a local name first.');
+    return { id: p.ref(`roles[${i}].id`, o.id), label: p.text(`roles[${i}].label`, o.label, 60), ...(o.accountRef !== undefined && { accountRef: p.ref(`roles[${i}].accountRef`, o.accountRef) }), ...(o.signedIn !== undefined && { signedIn: signedIn(p, `roles[${i}].signedIn`, o.signedIn) }) };
   });
   p.unique('roles', roles.map((r) => r.id), 'role');
   p.unique('roles', roles.flatMap((r) => r.accountRef ?? []), 'account');

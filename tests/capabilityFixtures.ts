@@ -11,7 +11,7 @@ import type { RuntimeCheckResult } from '../src/qa/runtime/runCheck';
 import type { RuntimeSample } from '../src/qa/runtime/contract';
 import { MemoryRecoveryRepository } from '../src/recovery';
 import { AgentError, type ActionResult } from '../src/shared/types/results';
-import { setup, type ProjectName } from './projectFixtures';
+import { rawConfig, setup, type ProjectName } from './projectFixtures';
 
 export function memoryArea() {
   const data = new Map<string, string>();
@@ -56,7 +56,9 @@ const measured = (over: Partial<PageMeasure> = {}): PageMeasure => ({
 export type World = Awaited<ReturnType<typeof world>>;
 
 export async function world(options: Partial<CapabilityRunsDeps> = {}) {
-  const base = await setup();
+  /** What the page shows as the signed-in account. Only roles that remember one look at it. */
+  const account: { shown?: string } = {};
+  const base = await setup({ readAccount: async () => (account.shown === undefined ? { matches: 0 } : { matches: 1, text: account.shown }), accountWaitMs: 0 });
   const pages: Record<string, PageFake> = {};
   const visits: string[] = [];
   const views: CapabilityRunView[] = [];
@@ -142,6 +144,15 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
     base.clock.now += 1;
     return { ref: { planId: r.preview.plan.id, digest: r.preview.plan.digest }, ...r };
   };
+  /** Lets alpha's "editor" remember what is shown now. */
+  const rememberEditor = async () => {
+    const { mark } = await base.service.readAccount(base.ids.alpha, '#account', 1);
+    await base.edit('alpha', { roles: [{ ...rawConfig('alpha').roles[0], signedIn: { selector: '#account', mark } }] });
+  };
+  const reviewAs = async (paths: string[], roleId: string) => {
+    const r = await runs.review({ capability: 'quick_smoke', projectId: base.ids.alpha, environmentId: 'production', roleId, startUrls: paths.map((p) => site('alpha', p)), settings: { watchSeconds: 2 } });
+    return { ref: { planId: r.preview.plan.id, digest: r.preview.plan.digest }, ...r };
+  };
   const get = async (planId: string, on = runs) => (await on.overview()).runs.find((r) => r.planId === planId)!;
   const until = async (planId: string, done: (v: CapabilityRunView) => boolean, on = runs) => {
     for (let i = 0; i < 300; i++) {
@@ -151,6 +162,6 @@ export async function world(options: Partial<CapabilityRunsDeps> = {}) {
     }
     throw new Error(`The run did not get there: ${JSON.stringify(await get(planId, on))}`);
   };
-  return Object.assign(w, { ...base, pages, visits, views, alarms, area, recovery: repo, runs, create, smoke, scanned, domains, reports, site, review, get, until });
+  return Object.assign(w, { ...base, pages, visits, views, alarms, area, recovery: repo, runs, create, smoke, scanned, domains, account, rememberEditor, reviewAs, reports, site, review, get, until });
 }
 export const over = (v: CapabilityRunView): boolean => v.status === 'finished' || v.status === 'stopped';

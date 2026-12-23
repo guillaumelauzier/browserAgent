@@ -388,6 +388,126 @@ describe('guard in the browser controller', () => {
   });
 });
 
+describe('signed-in account, read from the page', () => {
+  const OWNER_TEXT = 'Synthetic Editor One';
+  let shown: Record<number, string | undefined>;
+  let reads: number;
+  let controller: BrowserController;
+  let content: FakeContent;
+  const reader = async (tabId: number) => {
+    reads++;
+    const text = shown[tabId];
+    return text === undefined ? { matches: 0 } : { matches: 1, text };
+  };
+  beforeEach(async () => {
+    shown = { 1: OWNER_TEXT };
+    reads = 0;
+    s = await setup({ readAccount: reader, accountWaitMs: 0 });
+    const { mark } = await s.service.readAccount(s.ids.alpha, '#account', 1);
+    await s.edit('alpha', { roles: [{ id: 'editor', label: 'Editor', accountRef: 'alpha-editor', signedIn: { selector: '#account', mark } }, { id: 'visitor', label: 'Visitor' }] });
+    content = new FakeContent();
+    content.handlers.extractText = () => ({ text: 'page text', truncated: false }) as never;
+    controller = new BrowserController({ tabs: s.tabs, navigation: new FakeNavigation(s.tabs), content, screenshots: fakeScreenshots, approvals: new ApprovalManager(), audit: new MemoryAuditLog(), getSettings: async () => DEFAULT_SETTINGS, scope: s.service });
+  });
+  // No caller names an account, and a user action on the tab is judged like any other.
+  const act = async (action: BrowserAction) => {
+    const r = await controller.executeAction(action, { initiator: 'user' });
+    return r.success ? 'ok' : (r.error?.details?.['scopeCode'] ?? r.error?.code);
+  };
+  const read: BrowserAction = { type: 'extractText', tabId: 1 };
+  const status = async (id: string) => (await s.repo.getPlan(id))!.status;
+
+  it('keeps a fingerprint, not the name, and reads only pages of the project', async () => {
+    const first = await s.service.readAccount(s.ids.alpha, '#account', 1);
+    const again = await s.service.readAccount(s.ids.alpha, '#account', 1);
+    expect(first.shown).toBe(OWNER_TEXT);
+    expect(again.mark).not.toBe(first.mark); // salted
+    expect(JSON.stringify(await s.repo.listProfiles())).not.toContain(OWNER_TEXT);
+    reads = 0;
+    expect(await codeOf(s.service.readAccount(s.ids.alpha, '#account', 2))).toBe('WRONG_PROJECT');
+    expect(reads).toBe(0);
+    shown[1] = undefined;
+    expect(await codeOf(s.service.readAccount(s.ids.alpha, '#account', 1))).toBe('INVALID_ACTION');
+  });
+
+  it('another account stops the run before the page is read, for every caller', async () => {
+    const run = await s.run('alpha', { tabId: 1, roleId: 'editor' });
+    expect(await act(read)).toBe('ok');
+    expect(await s.service.authorize({ run, tabId: 1, action: 'observe' })).toMatchObject({ ok: true, confirmedRole: 'editor' });
+    content.calls.length = 0;
+    shown[1] = 'Synthetic Editor Two';
+    expect(await act(read)).toBe('ACCOUNT_CHANGED');
+    expect(content.calls).toEqual([]);
+    expect(await status(run.planId)).toBe('stopped');
+    // Signing back in does not revive it.
+    shown[1] = OWNER_TEXT;
+    expect(await act(read)).toBe('PLAN_ENDED');
+  });
+
+  it('a page load that ends under another account stops the run', async () => {
+    const run = await s.run('alpha', { tabId: 1, roleId: 'editor' });
+    const navigation = new FakeNavigation(s.tabs);
+    const navigate = navigation.navigate.bind(navigation);
+    navigation.navigate = async (...a: Parameters<typeof navigate>) => {
+      const t = await navigate(...a);
+      shown[1] = 'Synthetic Editor Two';
+      return t;
+    };
+    controller = new BrowserController({ tabs: s.tabs, navigation, content, screenshots: fakeScreenshots, approvals: new ApprovalManager(), audit: new MemoryAuditLog(), getSettings: async () => DEFAULT_SETTINGS, scope: s.service });
+    expect(await act({ type: 'navigate', tabId: 1, url: `${PROD}pricing` })).toBe('ACCOUNT_CHANGED');
+    expect(await status(run.planId)).toBe('stopped');
+  });
+
+  it('a page that shows no account is not read, but the run can still open pages and go on after sign-in', async () => {
+    const run = await s.run('alpha', { tabId: 1, roleId: 'editor' });
+    shown[1] = undefined;
+    expect(await act(read)).toBe('ACCOUNT_NOT_SEEN');
+    expect(code(await s.service.authorize({ run, tabId: 1, action: 'capture' }))).toBe('ACCOUNT_NOT_SEEN');
+    expect(await act({ type: 'navigate', tabId: 1, url: `${PROD}pricing` })).toBe('ok');
+    expect(await status(run.planId)).toBe('running');
+    shown[1] = OWNER_TEXT;
+    expect(await act(read)).toBe('ok');
+  });
+
+  it('does not start under another account; the approval stays usable', async () => {
+    shown[1] = 'Synthetic Editor Two';
+    const run = await s.run('alpha', { roleId: 'editor' });
+    expect(await codeOf(s.service.start(run, 1))).toBe('ACCOUNT_CHANGED');
+    expect(await status(run.planId)).toBe('approved');
+    shown[1] = OWNER_TEXT;
+    expect(await codeOf(s.service.start(run, 1))).toBe('resolved');
+  });
+
+  it('refuses when nothing can read the page, and never reads a page outside the run', async () => {
+    const run = await s.run('alpha', { tabId: 1, roleId: 'editor' });
+    const { readAccount: _none, ...deps } = s.deps;
+    expect(code(await new ProjectService(deps).authorize({ run, tabId: 1, action: 'observe' }))).toBe('ACCOUNT_NOT_SEEN');
+    const broken = new ProjectService({ ...s.deps, readAccount: () => Promise.reject(new Error('no access')) });
+    expect(code(await broken.authorize({ run, tabId: 1, action: 'observe' }))).toBe('ACCOUNT_NOT_SEEN');
+    reads = 0;
+    s.tabs.tabs.get(1)!.url = 'https://beta.example.test/';
+    expect(await act(read)).toBe('WRONG_PROJECT');
+    expect(reads).toBe(0);
+  });
+
+  it('the remembered account widens nothing, and a role without one is shown as not checked', async () => {
+    await s.run('alpha', { tabId: 1, roleId: 'editor' });
+    expect(await act({ type: 'navigate', tabId: 1, url: 'https://evil.test/' })).toBe('OUT_OF_SCOPE');
+    const preview = (roleId?: string) => s.service.preview({ projectId: s.ids.alpha, environmentId: 'production', startUrls: [PROD], ...(roleId && { roleId }) });
+    expect((await preview('editor')).role).toEqual({ label: 'Editor', accountRef: 'alpha-editor', checked: true });
+    expect((await preview('visitor')).role).toEqual({ label: 'Visitor', checked: false });
+    expect((await preview()).role).toBeUndefined();
+  });
+
+  it('waits for a page that fills in the account late, but not forever', async () => {
+    const service = new ProjectService({ ...s.deps, accountWaitMs: 2_000 });
+    const run = await s.run('alpha', { tabId: 1, roleId: 'editor' });
+    shown[1] = 'Loading…';
+    setTimeout(() => (shown[1] = OWNER_TEXT), 250);
+    expect(code(await service.authorize({ run, tabId: 1, action: 'observe' }))).toBe('ok');
+  });
+});
+
 describe('restarts and tabs', () => {
   it('a restarted worker keeps the run and its counters; a restarted browser stops it', async () => {
     let session = 'bs_1';

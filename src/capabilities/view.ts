@@ -87,7 +87,7 @@ export async function runView(meta: RunMeta, stored: StoredRun | undefined, item
   const message = meta.stopReason ?? stored?.run.handoff?.message ?? stored?.run.message;
   return {
     planId: meta.planId, capability: meta.capability, label: CAPABILITY_LABELS[meta.capability],
-    projectId: meta.projectId, projectName: meta.projectName, environmentId: meta.environmentId, environmentLabel: meta.environmentLabel,
+    projectId: meta.projectId, projectName: meta.projectName, environmentId: meta.environmentId, environmentLabel: meta.environmentLabel, ...(meta.roleId !== undefined && { roleId: meta.roleId }),
     status, ...(message && { message }),
     items: items.length ? items.map(itemView) : meta.startUrls.map((url, i) => ({ id: `page-${i + 1}`, url, state: 'waiting' })),
     // Just after the last page the time is not saved yet; it ended with that page.

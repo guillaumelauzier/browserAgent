@@ -44,12 +44,13 @@ export interface ReviewInput {
   capability: unknown;
   projectId: string;
   environmentId: string;
+  roleId?: string;
   startUrls: unknown;
   settings: unknown;
 }
 
 const NOT_INSTALLED: Availability = { ok: false, reason: 'not_installed', message: 'Not available in this version.' };
-/** Reads only, and nobody checks who is signed in: findings say so. */
+/** These runs only read. The project guard checks the signed-in account where the chosen role has one to compare (#344). */
 const ACCOUNT = 'not-checked';
 /** While a run works: brings the worker back if Chrome stopped it. */
 const WATCHDOG_MS = 60_000;
@@ -121,15 +122,15 @@ export class CapabilityRuns {
   async review(input: ReviewInput): Promise<CapabilityReview> {
     const c = await this.usable(input.capability);
     const settings = this.settings(c, input.settings);
-    const preview = await this.d.projects.preview({ projectId: input.projectId, environmentId: input.environmentId, startUrls: input.startUrls, actions: [...c.actions], useModel: false });
+    const preview = await this.d.projects.preview({ projectId: input.projectId, environmentId: input.environmentId, ...(input.roleId !== undefined && { roleId: input.roleId }), startUrls: input.startUrls, actions: [...c.actions], useModel: false });
     const { plan } = preview;
     const projectKey = await this.d.store.projectKey(plan.projectId);
     await this.d.store.update((s) => {
       s.runs.push({
-        planId: plan.id, digest: plan.digest, projectId: plan.projectId, projectName: preview.projectName, environmentId: plan.environmentId, environmentLabel: preview.environment.label,
+        planId: plan.id, digest: plan.digest, projectId: plan.projectId, projectName: preview.projectName, environmentId: plan.environmentId, environmentLabel: preview.environment.label, ...(plan.roleId !== undefined && { roleId: plan.roleId }),
         capability: c.id, settings, startUrls: plan.startUrls, evidenceRunId: crypto.randomUUID(), projectKey, createdAt: this.now(), activeMs: 0,
       });
-      s.saved[plan.projectId] = [...(s.saved[plan.projectId] ?? []).filter((x) => x.capability !== c.id), { projectId: plan.projectId, capability: c.id, environmentId: plan.environmentId, startUrls: input.startUrls as string[], settings }];
+      s.saved[plan.projectId] = [...(s.saved[plan.projectId] ?? []).filter((x) => x.capability !== c.id), { projectId: plan.projectId, capability: c.id, environmentId: plan.environmentId, ...(plan.roleId !== undefined && { roleId: plan.roleId }), startUrls: input.startUrls as string[], settings }];
     });
     return { preview, capability: c.id, plan: c.plan(settings) };
   }
@@ -418,7 +419,7 @@ export class CapabilityRuns {
   private async view(meta: RunMeta, all?: readonly RunMeta[]): Promise<CapabilityRunView> {
     const runs = all ?? (await this.d.store.read()).runs;
     const before = runs
-      .filter((r) => r.planId !== meta.planId && r.projectId === meta.projectId && r.environmentId === meta.environmentId && r.capability === meta.capability && r.endedAt !== undefined && r.startedAt! < meta.startedAt!)
+      .filter((r) => r.planId !== meta.planId && r.projectId === meta.projectId && r.environmentId === meta.environmentId && r.roleId === meta.roleId && r.capability === meta.capability && r.endedAt !== undefined && r.startedAt! < meta.startedAt!)
       .sort((a, b) => b.startedAt! - a.startedAt!);
     let previous: { meta: RunMeta; items: readonly ItemRecord[] } | undefined;
     for (const m of before) {

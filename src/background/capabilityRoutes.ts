@@ -20,7 +20,7 @@ export async function routeCapability(req: CapabilityRequest, s: CapabilityRuns)
     case 'capabilityGoal':
       return s.goal(req.text, req.projectId === undefined ? undefined : text(req.projectId, 'projectId'));
     case 'capabilityReview':
-      return s.review({ capability: req.capability, projectId: text(req.projectId, 'projectId'), environmentId: text(req.environmentId, 'environmentId'), startUrls: req.startUrls, settings: req.settings });
+      return s.review({ capability: req.capability, projectId: text(req.projectId, 'projectId'), environmentId: text(req.environmentId, 'environmentId'), ...(req.roleId !== undefined && { roleId: text(req.roleId, 'roleId') }), startUrls: req.startUrls, settings: req.settings });
     case 'capabilityStart':
       if (!Number.isInteger(req.tabId) || req.tabId < 0) throw new AgentError('INVALID_ACTION', 'tabId must be a tab id.', false);
       return s.start({ planId: text(req.planId, 'planId'), digest: text(req.digest, 'digest') }, req.tabId);

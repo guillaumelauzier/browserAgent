@@ -26,7 +26,9 @@ export interface ProjectEnvironment {
 }
 
 /** A test role. `accountRef` is a local name for the test account, never an address, a user name or a credential. */
-export interface ProjectRole { id: string; label: string; accountRef?: string }
+export interface ProjectRole { id: string; label: string; accountRef?: string; signedIn?: AccountMark }
+/** Where the site shows the signed-in account, and a salted fingerprint of what it said when the owner confirmed it. Never the text itself. */
+export interface AccountMark { selector: string; mark: string }
 /** `version` is opaque: equal or changed, never newer or older. */
 export interface IcpRef { id: string; version: string }
 /** A worksheet by its local name; the spreadsheet itself stays configured where it is used. */
@@ -73,7 +75,7 @@ export interface ProjectProblem { path: string; message: string }
 export type ScopeRefusalCode =
   | 'INVALID_URL' | 'MANUAL_ONLY' | 'OUT_OF_SCOPE' | 'AMBIGUOUS_ORIGIN' | 'WRONG_PROJECT'
   | 'EXCLUDED_PATH' | 'ACTION_NOT_ALLOWED' | 'AUTHORIZATION_REQUIRED' | 'REDIRECT_OUT_OF_SCOPE'
-  | 'ACCOUNT_MISMATCH' | 'AMBIGUOUS_ACCOUNT' | 'ACCOUNT_CHANGED'
+  | 'ACCOUNT_MISMATCH' | 'AMBIGUOUS_ACCOUNT' | 'ACCOUNT_CHANGED' | 'ACCOUNT_NOT_SEEN'
   | 'NO_DESTINATION' | 'AMBIGUOUS_REPOSITORY' | 'WRONG_DESTINATION'
   | 'PLAN_NOT_FOUND' | 'PLAN_NOT_APPROVED' | 'PLAN_STALE' | 'PLAN_ENDED' | 'PLAN_EXPIRED' | 'LIMIT_REACHED' | 'TAB_NOT_IN_RUN';
 
@@ -124,6 +126,8 @@ export interface RunPreview {
   skipped: { url: string; reason: string }[];
   /** Actions this run will not do, and why. */
   refusedActions: { action: ScopeAction; reason: string }[];
+  /** The chosen test role. `checked`: the background compares the signed-in account during the run. */
+  role?: { label: string; accountRef?: string; checked: boolean };
   /** Upper bounds, not a forecast. */
   estimate: { startPages: number; maxPages: number; maxActions: number; maxMinutes: number };
   model: { used: boolean; maxCalls: number } & Partial<ModelFacts>;
