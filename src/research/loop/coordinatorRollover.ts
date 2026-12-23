@@ -431,7 +431,12 @@ export class LoopRollover {
       if (i.auto && i.auto.step !== 'done') await s.manager.setAuto(i.id, { ...i.auto, step: 'done', stopped: 'Cancelled by the owner.' });
       // A crash after the registry switched makes this an activation, not a rollback.
       if (i.state === 'activated') await this.adoptIn(p, io);
-      else await io.event(p, 'info', 'Coordinator rollover cancelled. The previous coordinator stays active; resume the loop to continue.');
+      else {
+        // Preserve the existing Drive or other hold; cancellation itself sends nothing.
+        await io.save(p);
+        await io.event(p, 'info', 'Coordinator rollover cancelled. The previous coordinator stays active; resume the loop to continue.');
+        await io.reconcileTabs();
+      }
       return this.status(loopId);
     });
   }
