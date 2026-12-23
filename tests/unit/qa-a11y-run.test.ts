@@ -8,6 +8,7 @@ import type { QaScope } from '@/qa/types';
 
 const URL1 = 'https://example.test/page';
 const allow: QaScope = { check: async () => ({ ok: true }) };
+const domainAllowed = async () => true;
 const present = { images: true, forms: true, dialogs: true, media: false, live: false };
 const pageScan = (over: Partial<PageScan> = {}): PageScan => ({
   url: URL1, viewport: { width: 1000, height: 800, dpr: 1 }, colorScheme: 'light', reducedMotion: false, notApplicable: [], present,
@@ -24,7 +25,7 @@ describe('runA11yScan', () => {
     const asked: string[] = [];
     const page = pagePort();
     const scope: QaScope = { check: async ({ url, action }) => (asked.push(`${action} ${url}`), url.endsWith('/in') ? { ok: false, code: 'PATH', reason: 'outside' } : { ok: true }) };
-    await runA11yScan({ tabId: 1 }, { scope, page, now: () => 5 });
+    await runA11yScan({ tabId: 1 }, { domainAllowed, scope, page, now: () => 5 });
     expect(asked).toEqual([`observe ${URL1}`, 'observe https://example.test/in']);
     expect(page.scan).toHaveBeenCalledWith(1, { frames: [], expectUrl: URL1 });
   });
@@ -33,7 +34,7 @@ describe('runA11yScan', () => {
     const full = `${URL1}?token=private#/admin`;
     const page = pagePort({ url: vi.fn(async () => full) });
     const scope: QaScope = { check: async ({ url }) => (url.includes('#/admin') ? { ok: false, code: 'PATH', reason: 'excluded' } : { ok: true }) };
-    const r = await runA11yScan({ tabId: 1 }, { scope, page, now: () => 5 });
+    const r = await runA11yScan({ tabId: 1 }, { domainAllowed, scope, page, now: () => 5 });
     expect(page.frames).not.toHaveBeenCalled();
     expect(r.environment.url).toBe(URL1);
     expect(JSON.stringify(r)).not.toMatch(/private|admin/);
@@ -41,11 +42,20 @@ describe('runA11yScan', () => {
 
   it('a refused page is not touched and is untested, not passed', async () => {
     const page = pagePort();
-    const r = await runA11yScan({ tabId: 1 }, { scope: { check: async () => ({ ok: false, code: 'ORIGIN', reason: 'not in the project' }) }, page, now: () => 5 });
+    const r = await runA11yScan({ tabId: 1 }, { domainAllowed, scope: { check: async () => ({ ok: false, code: 'ORIGIN', reason: 'not in the project' }) }, page, now: () => 5 });
     expect(page.frames).not.toHaveBeenCalled();
     expect(page.scan).not.toHaveBeenCalled();
     expect(r.summary.counts).toEqual({ pass: 0, fail: 0, uncertain: 0, untested: 1 });
     expect(r.results[0]!.message).toContain('ORIGIN');
+  });
+
+  it('the owner\'s domain policy counts besides the scope, for the page and for each frame', async () => {
+    const page = pagePort();
+    const r = await runA11yScan({ tabId: 1 }, { domainAllowed: async (u) => u !== URL1, scope: allow, page, now: () => 5 });
+    expect(page.frames).not.toHaveBeenCalled();
+    expect(r.results.map((x) => x.outcome)).toEqual(['untested']);
+    await runA11yScan({ tabId: 1 }, { domainAllowed: async (u) => u === URL1, scope: allow, page, now: () => 5 });
+    expect(page.scan).toHaveBeenCalledWith(1, { frames: [], expectUrl: URL1 });
   });
 
   it.each([
@@ -53,19 +63,19 @@ describe('runA11yScan', () => {
     ['a page that moved', pagePort({ scan: vi.fn(async () => ({ moved: 'https://example.com/' })) })],
     ['a page that cannot be read', pagePort({ frames: vi.fn(async () => { throw new Error('Cannot access contents'); }) })],
   ])('%s gives no pass', async (_what, page) => {
-    const r = await runA11yScan({ tabId: 1 }, { scope: allow, page, now: () => 5 });
+    const r = await runA11yScan({ tabId: 1 }, { domainAllowed, scope: allow, page, now: () => 5 });
     expect(r.results.map((x) => x.outcome)).toEqual(['untested']);
   });
 
   it('a cancel during the scan drops its results', async () => {
     const stop = new AbortController();
     const page = pagePort({ scan: vi.fn(async () => (stop.abort(), pageScan())) });
-    const r = await runA11yScan({ tabId: 1 }, { scope: allow, page, now: () => 5, signal: stop.signal });
+    const r = await runA11yScan({ tabId: 1 }, { domainAllowed, scope: allow, page, now: () => 5, signal: stop.signal });
     expect(r.results.map((x) => x.outcome)).toEqual(['untested']);
   });
 
   it('always says that keys were not pressed, what is open, and that it is no statement of conformance', async () => {
-    const r = await runA11yScan({ tabId: 1 }, { scope: allow, page: pagePort(), now: () => 5 });
+    const r = await runA11yScan({ tabId: 1 }, { domainAllowed, scope: allow, page: pagePort(), now: () => 5 });
     expect(r.results.find((x) => x.checkId === 'a11y.coverage.keyboard')).toMatchObject({ outcome: 'untested' });
     expect(r.focusOrder.source).toBe('computed');
     expect(r.summary.notCovered.length).toBeGreaterThan(5);

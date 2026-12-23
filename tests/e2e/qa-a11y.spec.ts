@@ -28,7 +28,7 @@ async function live(panel: Page, tabId: number, scope: QaScope = allow, exceptio
       return r?.result;
     }, [id, method, args] as const),
   });
-  return runA11yScan({ tabId, ...(exceptions && { exceptions }) }, { scope, page, now: Date.now });
+  return runA11yScan({ tabId, ...(exceptions && { exceptions }) }, { scope, domainAllowed: async () => true, page, now: Date.now });
 }
 
 test('live path: finds every seeded defect of the broken page and none on its twin', async ({ openFixture, panel }) => {

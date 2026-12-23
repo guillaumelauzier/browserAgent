@@ -17,7 +17,7 @@ The page script is a separate file, `qa-a11y.js`. It is injected only when a che
 
 The caller gives a `QaScope`. It is asked before the page is read, for each same-origin frame, and before every key press and picture. It gets the full address, because an excluded path can be a `#/` route. A refusal, a cancel or a page that moves gives `untested`, never a pass.
 
-Nothing here goes through `BrowserController.executeAction`. With project runs ([projects](https://github.com/guillaumelauzier/browserAgent/issues/344)) the caller's `QaScope` therefore maps each question to `authorize`, and each one is counted: one for the page and one per different same-origin frame address.
+Nothing here goes through `BrowserController.executeAction`. The scan therefore also requires `domainAllowed`, the owner's domain policy (`checkDomain`), and asks it for the page and for each same-origin frame. With project runs ([projects](https://github.com/guillaumelauzier/browserAgent/issues/344)) the caller's `QaScope` therefore maps each question to `authorize`, and each one is counted: one for the page and one per different same-origin frame address.
 
 ## Results
 

@@ -16,6 +16,8 @@ export interface A11yPagePort {
 
 export interface A11yPorts {
   scope: QaScope;
+  /** The owner's domain policy (`checkDomain`). Required: this scan does not go through BrowserController, which would ask it. */
+  domainAllowed: (url: string) => Promise<boolean>;
   page: A11yPagePort;
   now: () => number;
   signal?: AbortSignal;
@@ -71,6 +73,7 @@ export async function runA11yScan(req: A11yRequest, ports: A11yPorts): Promise<A
     if (ports.signal?.aborted) return stopped('The check was cancelled before it started.');
     url = await ports.page.url(req.tabId);
     if (isRestrictedUrl(url)) return stopped('The browser does not let extensions read this page.', url);
+    if (!(await ports.domainAllowed(url))) return stopped('Your domain policy does not allow this site.', url);
     const allowed = await ports.scope.check({ url, action: 'observe' });
     if (!allowed.ok) return stopped(`The project scope refused this page (${allowed.code}: ${allowed.reason}).`, url);
     if (ports.signal?.aborted) return stopped('The check was cancelled.', url);
@@ -78,7 +81,7 @@ export async function runA11yScan(req: A11yRequest, ports: A11yPorts): Promise<A
     const frames: string[] = [];
     for (const f of new Set((await ports.page.frames(req.tabId)).filter((f) => f.readable && f.url).map((f) => f.url))) {
       if (ports.signal?.aborted) return stopped('The check was cancelled.', url);
-      if (f === url || (await ports.scope.check({ url: f, action: 'observe' })).ok) frames.push(f);
+      if (f === url || ((await ports.domainAllowed(f)) && (await ports.scope.check({ url: f, action: 'observe' })).ok)) frames.push(f);
     }
     if (ports.signal?.aborted) return stopped('The check was cancelled.', url);
     const scan = await ports.page.scan(req.tabId, { frames, expectUrl: url, ...(req.exceptions && { exceptions: req.exceptions }) });
