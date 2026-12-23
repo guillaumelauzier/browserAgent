@@ -17,6 +17,16 @@ export const SCOPES = {
   driveReadonly: 'https://www.googleapis.com/auth/drive.readonly',
 } as const;
 
+/**
+ * Google Drive files.get/list accept either metadata.readonly or drive.readonly.
+ * Match the status panel: an already granted full read-only scope also covers
+ * metadata reads. Never infer content, Sheets or write access from metadata.
+ * https://developers.google.com/workspace/drive/api/reference/rest/v3/files/list
+ */
+function coversScope(granted: readonly string[], requested: string): boolean {
+  return granted.includes(requested) || (requested === SCOPES.driveMetadata && granted.includes(SCOPES.driveReadonly));
+}
+
 /** Hosts the background worker talks to for Google data (requested as optional host permissions). */
 export const GOOGLE_API_ORIGINS = ['https://sheets.googleapis.com/*', 'https://www.googleapis.com/*', 'https://oauth2.googleapis.com/*'];
 
@@ -60,10 +70,10 @@ export class ChromeIdentityStrategy implements TokenStrategy {
     try {
       res = await this.identity.getAuthToken({ interactive, scopes });
     } catch (e) {
-      throw new AgentError('AUTH_REQUIRED', interactive ? `Google sign-in failed: ${errMsg(e)}` : 'Connect your Google account (Data tab).', true);
+      throw new AgentError('AUTH_REQUIRED', interactive ? `Google sign-in failed: ${errMsg(e)}` : 'Connect your Google account (Data tab).', true, { kind: 'not_signed_in' });
     }
     const token = typeof res === 'string' ? res : res?.token;
-    if (!token) throw new AgentError('AUTH_REQUIRED', 'Google did not return a token.', true);
+    if (!token) throw new AgentError('AUTH_REQUIRED', 'Google did not return a token.', true, { kind: 'not_signed_in' });
     const granted = typeof res === 'object' && res?.grantedScopes ? res.grantedScopes : scopes;
     // Chrome refreshes cached tokens itself; treat ours as short-lived.
     return { token, expiresAt: now() + 45 * 60_000, scopes: granted };
@@ -110,7 +120,7 @@ export class WebAuthFlowStrategy implements TokenStrategy {
     try {
       redirect = await this.identity.launchWebAuthFlow({ url: this.authUrl(scopes, state, interactive), interactive });
     } catch (e) {
-      throw new AgentError('AUTH_REQUIRED', interactive ? `Google sign-in did not complete: ${errMsg(e)}` : 'Your Google session expired. Reconnect Google (Data tab).', true);
+      throw new AgentError('AUTH_REQUIRED', interactive ? `Google sign-in did not complete: ${errMsg(e)}` : 'Your Google session expired. Reconnect Google (Data tab).', true, { kind: interactive ? 'not_signed_in' : 'session_expired' });
     }
     return parseRedirect(redirect, state, scopes);
   }
@@ -122,7 +132,7 @@ export class WebAuthFlowStrategy implements TokenStrategy {
 
 /** Parses the implicit-flow redirect (#access_token=...). Exported for tests. */
 export function parseRedirect(redirect: string | undefined, expectedState: string, requested: string[]): TokenGrant {
-  if (!redirect) throw new AgentError('AUTH_REQUIRED', 'Google sign-in was cancelled.', true);
+  if (!redirect) throw new AgentError('AUTH_REQUIRED', 'Google sign-in was cancelled.', true, { kind: 'not_signed_in' });
   const hash = new URL(redirect).hash.replace(/^#/, '');
   const q = new URLSearchParams(hash || new URL(redirect).search);
   const error = q.get('error');
@@ -313,7 +323,7 @@ export class GoogleAuth {
 
   /** A held token covering `scopes` that is not within the renewal margin of its expiry. */
   private live(g: StoredGrant | undefined, scopes: string[]): g is StoredGrant {
-    return !!g && g.expiresAt - now() > RENEW_MARGIN_MS && scopes.every((x) => g.scopes.includes(x));
+    return !!g && g.expiresAt - now() > RENEW_MARGIN_MS && scopes.every((x) => coversScope(g.scopes, x));
   }
 
   async status(): Promise<GoogleAuthStatus> {
@@ -366,7 +376,7 @@ export class GoogleAuth {
       const f = this.flight;
       if (!f) break;
       // Same kind of request, for scopes the acquisition in flight already asks for: share its outcome.
-      if (!choose && !f.chooseAccount && f.interactive === interactive && scopes.every((x) => f.scopes.includes(x))) return (await f.promise).token;
+      if (!choose && !f.chooseAccount && f.interactive === interactive && scopes.every((x) => coversScope(f.scopes, x))) return (await f.promise).token;
       // Otherwise wait for it to settle (one sign-in at a time), then look again.
       await f.promise.catch(() => undefined);
       if (!choose && this.live(this.memo ?? undefined, scopes)) return this.memo!.token;
@@ -403,7 +413,7 @@ export class GoogleAuth {
       // and the owner-approved identity scopes (openid, email) so the connected account can be shown.
       const want = [...new Set([...(g?.scopes ?? []), ...scopes, ...IDENTITY_SCOPES_REQUESTED])];
       const grant = await s.acquire(want, interactive);
-      const missing = scopes.filter((x) => !grant.scopes.includes(x));
+      const missing = scopes.filter((x) => !coversScope(grant.scopes, x));
       if (missing.length) throw new AgentError('AUTH_REQUIRED', `Google access was granted without: ${missing.join(', ')}.`, true, { kind: 'scope_insufficient' });
       // Every new token is checked once: a silent renewal could belong to another account.
       const account = await this.lookup(grant);
