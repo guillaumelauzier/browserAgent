@@ -289,13 +289,18 @@ const LAYOUT = {
 /** `id` null: the new-chat page, which gets its /c/ address with the first message (as ChatGPT assigns one). */
 function page(platform, id) {
   const L = LAYOUT[platform];
+  // Model a provider SPA whose accessible editor is temporarily hidden while
+  // the thread hydrates. Synthetic, no real provider identifiers.
+  const composerDelay = platform === 'perplexity' ? Number(state.scenario.perplexityComposerDelayMs ?? 0) : 0;
+  const composer = composerDelay > 0 ? L.composer.replace('<textarea id="ask-input" placeholder="Ask a follow-up"></textarea>', '<div id="ask-input" class="composer-editable" contenteditable="true" role="textbox" aria-label="Ask a follow-up"></div>') : L.composer;
   return `<!doctype html><html><head><meta charset="utf-8"><title>Mock ${platform} · ${id ?? 'new chat'}</title>
 <style>body{font:14px system-ui;margin:16px}.msg{white-space:pre-wrap;border:1px solid #ccc;margin:6px 0;padding:6px}
 [data-message-author-role=user] .msg,[data-testid=user-query],user-query{display:block;background:#eef}model-response{display:block}
 #prompt-textarea,.ql-editor,#ask-input{display:block;min-height:40px;width:90%;border:1px solid #888;padding:4px;white-space:pre-wrap}</style></head>
-<body><h3>Mock ${platform} ${id ? `conversation ${id}` : 'new chat'} (test fixture)</h3><div id="thread"></div><div id="composer">${L.composer}</div>
+<body><h3>Mock ${platform} ${id ? `conversation ${id}` : 'new chat'} (test fixture)</h3><div id="thread"></div><div id="composer"${composerDelay > 0 ? ' style="visibility:hidden"' : ''}>${composer}</div>
 <script>
 const PLATFORM=${JSON.stringify(platform)};let ID=${JSON.stringify(id)};
+if(${composerDelay}>0)setTimeout(()=>document.getElementById('composer').style.visibility='visible',${composerDelay});
 const esc=(s)=>s.replace(/[&<>]/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;'})[c]);
 const T={user:${L.user.toString()},assistant:${L.assistant.toString()}};
 const box=document.querySelector('#prompt-textarea,#ask-input,.ql-editor');

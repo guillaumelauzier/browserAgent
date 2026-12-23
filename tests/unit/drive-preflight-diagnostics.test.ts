@@ -37,6 +37,10 @@ describe('Drive destination authorization', () => {
     ['DATA_SOURCE_ERROR', { httpStatus: 403, kind: 'rate_limit' }, 'error', 'limiting requests'],
     ['DATA_SOURCE_ERROR', { status: 403, reason: 'dailyLimitExceeded' }, 'error', 'quota is exhausted'],
     ['INVALID_STATE', { kind: 'account_mismatch' }, 'auth', 'bound account'],
+    ['AUTH_REQUIRED', { kind: 'not_configured' }, 'auth', 'not configured'],
+    ['AUTH_REQUIRED', { kind: 'disconnected' }, 'auth', 'explicitly disconnected'],
+    ['AUTH_REQUIRED', { kind: 'not_signed_in' }, 'auth', 'silent sign-in'],
+    ['AUTH_REQUIRED', { kind: 'session_expired' }, 'auth', 'silent sign-in'],
     ['NOT_FOUND', { status: 404 }, 'missing', 'was not found'],
   ] as const)('classifies %s %j safely', (code, details, reason, message) => {
     expect(driveAccessDiagnostic(code, details, 'The folder')).toMatchObject({ reason, message: expect.stringContaining(message) });

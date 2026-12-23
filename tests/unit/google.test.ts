@@ -51,6 +51,15 @@ describe('parseRedirect (implicit flow)', () => {
     expect(() => parseRedirect('https://x.chromiumapp.org/#error=access_denied&state=s1', 's1', [])).toThrow(/access_denied/);
     expect(() => parseRedirect(undefined, 's1', [])).toThrow(/cancelled/);
   });
+  it('labels a failed silent web sign-in without opening an interactive flow', async () => {
+    const launchWebAuthFlow = async (d: { interactive: boolean }) => {
+      expect(d.interactive).toBe(false);
+      throw new Error('synthetic sign-in expired');
+    };
+    const strategy = new WebAuthFlowStrategy(identity({ launchWebAuthFlow }), 'cid.apps.googleusercontent.com', () => 'fixed');
+    await expect(strategy.acquire([SCOPES.driveReadonly], false)).rejects.toMatchObject({ code: 'AUTH_REQUIRED', details: { kind: 'session_expired' } });
+  });
+
   it('builds the auth URL, silent when non-interactive', async () => {
     let url = '';
     const s = new WebAuthFlowStrategy(identity({ launchWebAuthFlow: async (d) => ((url = d.url), `https://extid.chromiumapp.org/#access_token=z&state=fixed&expires_in=3600`) }), 'cid.apps.googleusercontent.com', () => 'fixed');
@@ -95,6 +104,23 @@ describe('GoogleAuth', () => {
     await auth.disconnect();
     expect(revoked).toEqual(['t3']);
     expect(session.data).toEqual({});
+  });
+
+  it('accepts a read-only Drive grant that omits the redundant metadata scope, without another OAuth call', async () => {
+    const strategy = new CountingStrategy([SCOPES.driveReadonly]);
+    const auth = new GoogleAuth({ identity: identity(), session: new Area(), local: new Area(), strategy });
+    expect(await auth.getToken([SCOPES.driveMetadata, SCOPES.driveReadonly], true)).toBe('t1');
+    expect(await auth.getToken([SCOPES.driveMetadata], false)).toBe('t1');
+    expect(strategy.calls).toHaveLength(1);
+    expect(await auth.status()).toMatchObject({ connected: true, scopes: [SCOPES.driveReadonly] });
+  });
+
+  it('does not infer content or write access from a metadata grant', async () => {
+    const strategy = new CountingStrategy([SCOPES.driveMetadata]);
+    const auth = new GoogleAuth({ identity: identity(), session: new Area(), local: new Area(), strategy });
+    expect(await auth.getToken([SCOPES.driveMetadata])).toBe('t1');
+    await expect(auth.getToken([SCOPES.driveReadonly])).rejects.toMatchObject({ details: { kind: 'scope_insufficient' } });
+    await expect(auth.getToken([SCOPES.driveFile])).rejects.toMatchObject({ details: { kind: 'scope_insufficient' } });
   });
 
   it('fails clearly when the user did not grant a scope', async () => {

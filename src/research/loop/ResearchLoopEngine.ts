@@ -1495,7 +1495,7 @@ export class ResearchLoopEngine {
       const chat = this.chatOf(p.id);
       const tabId = await chat.open(url, tab.get());
       tab.set(tabId);
-      const ins = await chat.inspect(tabId, SESSION_PLATFORM[key]);
+      const ins = await chat.inspect(tabId, SESSION_PLATFORM[key], { readyUrl: url });
       const attention = pageAttention(ins, url, SESSION_LABEL[key]);
       if (attention && options.focusAttention !== false) await this.focusHumanAttention(attention.kind, url, { tabId, url: ins.url });
       if (!sameConversation(ins.url, url)) {

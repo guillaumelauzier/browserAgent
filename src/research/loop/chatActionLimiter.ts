@@ -22,7 +22,7 @@
  * no text is kept (only lengths and times).
  */
 import type { ChatConfirmResult, ChatInsertResult, ChatInspection, ChatPlatformId, ChatSubmitResult } from '../../shared/types/messages';
-import type { ChatDriver, NewChatOpener } from './ChatDriver';
+import type { ChatDriver, ChatInspectOptions, NewChatOpener } from './ChatDriver';
 import { Semaphore, type SemaphoreStats } from './semaphore';
 
 export const DEFAULT_MAX_BROWSER_ACTIONS = 4;
@@ -94,7 +94,7 @@ export class LimitedChatDriver implements ChatDriver, NewChatOpener {
     return this.inner.openNewChat(url);
   }
 
-  inspect(tabId: number, platform: ChatPlatformId, opts?: { settleMs?: number }): Promise<ChatInspection> {
+  inspect(tabId: number, platform: ChatPlatformId, opts?: ChatInspectOptions): Promise<ChatInspection> {
     return this.inspectGate.run(() => this.inner.inspect(tabId, platform, opts));
   }
 
