@@ -63,7 +63,7 @@ import { NEXT_MESSAGE } from './protocol';
 import { launchIntentProblem, fullWaveProblem } from './poolLaunch';
 import { challengeHeld } from './sessionAttention';
 import { dispatchOrder, extractExactPrompts, type ExactRosterEntry } from './exactExtract';
-import { attributeDeliveries, checkOwnerPick, deliveryIdFromPrompt, type ExactDeliveryScope, type ExactOutstanding } from './exactDelivery';
+import { attributeDeliveries, baselineFolders, checkOwnerPick, deliveryIdFromPrompt, type ExactDeliveryScope, type ExactOutstanding } from './exactDelivery';
 import { baselineFolder, type DriveReadPort } from '../orchestration/deliveryReceipt';
 import { INTEGRATED_STATUSES, REGISTER_MAX_ROWS, type SheetsReadPort } from '../orchestration/registerGate';
 import type { RegistryProject } from '../orchestration/registry';
@@ -392,7 +392,7 @@ export class ExactLoop {
     if (!port) return this.h.block(p, 'Exact mode needs read-only Google Drive access to verify deliveries. Connect Google Drive, then resume. Nothing was dispatched.');
     const ex0 = round.exact ?? { source: 'next' as const };
     if (!ex0.baseline) {
-      const b = await baselineFolder(port, [scope.rootFolderId, ...Object.values(scope.submissionFolders ?? {})], this.h.now());
+      const b = await baselineFolder(port, baselineFolders(scope), this.h.now());
       if (!b.ok) return this.h.block(p, `Google Drive: ${b.message} Nothing was dispatched.`);
       if (b.baseline.truncated) return this.h.block(p, 'Google Drive: the pre-dispatch folder listing is incomplete. Nothing was dispatched.');
       ex0.baseline = b.baseline;
