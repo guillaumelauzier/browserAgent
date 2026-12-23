@@ -1,10 +1,10 @@
 import { useEffect, useState } from 'react';
-import { ENVIRONMENT_KINDS, SCOPE_ACTIONS, type EnvironmentKind, type ProjectProblem, type ProjectProfile, type RunPlan, type RunPreview, type ScopeAction } from '../../projects/types';
+import { ENVIRONMENT_KINDS, SCOPE_ACTIONS, type AccountMark, type EnvironmentKind, type ProjectProblem, type ProjectProfile, type RunPlan, type RunPreview, type ScopeAction } from '../../projects/types';
 import type { ProjectListView } from '../../shared/types/projectMessages';
 import { request } from '../api/client';
 import { useBackground } from '../hooks/useBackground';
 import { Badge, Button, Card, Field, Input, Select, TextArea, Toggle } from './primitives';
-import { emptyForm, fromForm, newEnvironment, toForm, type EnvironmentForm, type ProjectForm } from './projectForm';
+import { accountRoles, emptyForm, fromForm, newEnvironment, toForm, type EnvironmentForm, type ProjectForm } from './projectForm';
 
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const ACTION_LABELS: Record<ScopeAction, string> = { observe: 'Read pages', navigate: 'Open pages', capture: 'Take screenshots', interact: 'Use controls (menus, filters, fields)', mutate: 'Change data (submit, save, delete)' };
@@ -39,6 +39,30 @@ function EnvironmentEditor({ e, onChange, onRemove }: { e: EnvironmentForm; onCh
   );
 }
 
+/** Where the site shows who is signed in. The background reads it; only a fingerprint is kept. */
+function SignedInEditor({ label, value, projectId, onChange }: { label: string; value: Partial<AccountMark>; projectId: string | undefined; onChange: (v: Partial<AccountMark>) => void }) {
+  const { activeTab } = useBackground();
+  const [note, setNote] = useState('');
+  const tabId = activeTab.tab?.id;
+  const selector = value.selector?.trim() ?? '';
+  const read = () => void request({ type: 'projectReadAccount', id: projectId!, selector, tabId: tabId! })
+    .then(({ shown, mark }) => { onChange({ selector, mark }); setNote(`The active page shows “${shown}”. If that is the test account, save the project. The name itself is not stored.`); })
+    .catch((e: unknown) => setNote(errText(e)));
+  return (
+    <fieldset className="memory-record">
+      <legend className="small">Signed-in account: {label}</legend>
+      <Field label={`Where the site shows the account of ${label}`} hint="A CSS selector for the account name only, for example #account-name. Leave empty if the account should not be checked.">
+        <Input value={value.selector ?? ''} onChange={(e) => { onChange({ selector: e.target.value }); setNote(''); }} />
+      </Field>
+      <div className="row wrap">
+        <Button size="sm" disabled={!projectId || !selector || tabId === undefined} onClick={read}>Remember the account</Button>
+        <span className="muted small">{value.mark ? 'Remembered. A run with this role stops when another account is signed in.' : projectId ? 'Not checked yet. Sign in as this account in the active tab first.' : 'Save the project first.'}</span>
+      </div>
+      {note && <div className="small" role="status">{note}</div>}
+    </fieldset>
+  );
+}
+
 function Editor({ project, onDone }: { project?: ProjectProfile; onDone: (saved?: ProjectProfile) => void }) {
   const [f, setF] = useState<ProjectForm>(() => (project ? toForm(project.config) : emptyForm()));
   const [active, setActive] = useState(project?.active ?? true);
@@ -57,6 +81,7 @@ function Editor({ project, onDone }: { project?: ProjectProfile; onDone: (saved?
       <div className="row"><Button size="sm" onClick={() => set({ environments: [...f.environments, newEnvironment(f.environments.length)] })}>Add environment</Button></div>
       <Field label="Repository" hint="owner/name. Findings of this project may only go there."><Input value={f.repository} onChange={(e) => set({ repository: e.target.value })} /></Field>
       <Field label="Test roles" hint="One per line: id | label | test account name. Local names only, never a password or an address."><TextArea rows={2} value={f.roles} onChange={(e) => set({ roles: e.target.value })} /></Field>
+      {accountRoles(f).map((r) => <SignedInEditor key={r.accountRef} label={r.label} projectId={project?.active ? project.id : undefined} value={f.signedIn[r.accountRef] ?? {}} onChange={(v) => setF((x) => ({ ...x, signedIn: { ...x.signedIn, [r.accountRef]: v } }))} />)}
       <div className="grid-2">
         <Field label="Worksheets" hint="One per line: local name | label"><TextArea rows={2} value={f.worksheets} onChange={(e) => set({ worksheets: e.target.value })} /></Field>
         <Field label="Customer profiles" hint="One per line: id | version"><TextArea rows={2} value={f.icp} onChange={(e) => set({ icp: e.target.value })} /></Field>
@@ -87,6 +112,7 @@ export function RunScope({ p }: { p: RunPreview }) {
       {p.skipped.map((s) => <li key={s.url}>Skipped {s.url}: {s.reason}</li>)}
       <li>Will: {p.plan.actions.map((a) => ACTION_LABELS[a]).join('; ')}</li>
       {p.refusedActions.length > 0 && <li>Will not: {p.refusedActions.map((a) => `${ACTION_LABELS[a.action]} (${a.reason})`).join('; ')}</li>}
+      <li>{p.role ? `Test role: ${p.role.label}. ${p.role.checked ? `The signed-in account must be “${p.role.accountRef}”; another one stops the run` : 'Nothing checks which account is signed in'}` : 'Test role: none. Nothing checks who is signed in'}</li>
       <li>At most {estimate.maxPages} pages, {estimate.maxActions} actions and {estimate.maxMinutes} minutes, starting from {estimate.startPages} page(s)</li>
       <li>{p.model.used ? `Model: at most ${p.model.maxCalls} calls to ${p.model.model || 'no model'} at ${p.model.origin ?? 'no provider'}; page text ${p.model.textAllowed ? 'may' : 'may not'} be sent, screenshots ${p.model.screenshotsAllowed ? 'may' : 'may not'}` : 'Model: not used'}</li>
       <li>Results: this device ({to.local}). Repository: {to.repository ?? 'none'}. Worksheets: {to.worksheets.map((w) => w.label).join(', ') || 'none'}</li>

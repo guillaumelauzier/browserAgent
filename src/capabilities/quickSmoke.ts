@@ -9,7 +9,7 @@ import { routeTemplate } from '../qa/findings/text';
 import { sampleObservations, type RunContext } from '../qa/runtime/observations';
 import type { RuntimeSample } from '../qa/runtime/contract';
 import type { RuntimeCheckInput, RuntimeCheckResult } from '../qa/runtime/runCheck';
-import type { GuardDecision, GuardRequest } from '../projects/ProjectService';
+import { scopeError, type GuardDecision, type GuardRequest } from '../projects/ProjectService';
 import type { ProjectRunRef } from '../projects/types';
 import type { PageStatusProbe } from '../research/SourceVerifier';
 import type { BrowserAction } from '../shared/types/actions';
@@ -103,7 +103,7 @@ export async function openAndWatch(d: SmokeDeps, item: CapabilityItem, settings:
   // The guard allowed the page that loaded, a redirect included. The check below does not pass the controller, so it is asked here.
   const url = await d.tabUrl(tabId);
   const may = await d.authorize({ run, tabId, action: 'observe' });
-  if (!may.ok) throw new AgentError('POLICY_BLOCKED', may.reason, false, { scopeCode: may.code });
+  if (!may.ok) throw scopeError(may);
   const answer = await d.pageStatus(tabId);
   if (answer.kind === 'error_page') throw new AgentError('NAVIGATION_FAILED', 'The browser could not load the page.', true);
   if (answer.kind === 'no_access') throw new AgentError('PERMISSION_REQUIRED', 'Allow the extension to read this site, then resume.');
@@ -111,7 +111,7 @@ export async function openAndWatch(d: SmokeDeps, item: CapabilityItem, settings:
   const result = await d.check({ tabId, clearedUrl: url, build: 'not stated', profile: { name: 'warm', how: 'opened in the owner’s tab, with whatever the browser had stored' }, durationMs: settings.watchSeconds * 1000, targets: [], signal });
   if (result.status !== 'complete') throw new AgentError('CONTENT_SCRIPT_UNAVAILABLE', result.reason, true);
   const ctx: RunContext = {
-    ...evidence, checkId: item.id, area: areaOf(item.url), url: item.url, userState: 'sign-in state not checked',
+    ...evidence, checkId: item.id, area: areaOf(item.url), url: item.url, userState: may.confirmedRole === undefined ? 'sign-in state not checked' : `signed in as test role ${may.confirmedRole}`,
     audience: { label: settings.audience ?? 'visitors', reach: 'unknown' },
   };
   return { raw: [opens(ctx, result.sample, answer.status), ...sampleObservations(result.sample, [], ctx)], sample: result.sample, ctx };

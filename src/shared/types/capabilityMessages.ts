@@ -4,7 +4,7 @@ import type { CapabilityOverview, CapabilityReview, CapabilityRunView, GoalReadi
 export type CapabilityRequest =
   | { type: 'capabilityOverview' }
   | { type: 'capabilityGoal'; text: string; projectId?: string }
-  | { type: 'capabilityReview'; capability: string; projectId: string; environmentId: string; startUrls: string[]; settings: unknown }
+  | { type: 'capabilityReview'; capability: string; projectId: string; environmentId: string; roleId?: string; startUrls: string[]; settings: unknown }
   /** Approves and starts exactly the plan with this digest. */
   | { type: 'capabilityStart'; planId: string; digest: string; tabId: number }
   | { type: 'capabilityPause' | 'capabilityResume' | 'capabilityCancel'; planId: string };

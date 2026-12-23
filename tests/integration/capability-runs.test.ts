@@ -85,6 +85,39 @@ describe('running', () => {
     expect(w.alarms.at(-1)).toBeUndefined();
   });
 
+  it('stops when the site shows another account in the middle, and findings name the role, not the account', async () => {
+    w.account.shown = 'Synthetic Editor One';
+    await w.rememberEditor();
+    const g = gate();
+    w.pages['/a'] = { gate: g.promise };
+    const { ref, preview } = await w.reviewAs(['/', '/a', '/b'], 'editor');
+    expect(preview.role).toMatchObject({ checked: true });
+    expect((await w.runs.overview()).saved[0]).toMatchObject({ roleId: 'editor' });
+    await w.runs.start(ref, 1);
+    await w.until(ref.planId, (v) => v.items[1]!.state === 'running' && w.visits.length === 2);
+    w.account.shown = 'Synthetic Editor Two';
+    g.open();
+    const v = await w.until(ref.planId, over);
+    expect(v).toMatchObject({ status: 'stopped', roleId: 'editor', message: expect.stringMatching(/signed-in account is not the one/) });
+    expect(w.visits).not.toContain(w.site('alpha', '/b'));
+    const stored = JSON.stringify([...w.recovery.items.values()].map((i) => i.result));
+    expect(stored).toContain('signed in as test role editor');
+    expect(stored).not.toContain('Synthetic Editor');
+  });
+
+  it('waits for the owner when nobody is signed in, then goes on', async () => {
+    w.account.shown = 'Synthetic Editor One';
+    await w.rememberEditor();
+    const { ref } = await w.reviewAs(['/'], 'editor');
+    delete w.account.shown;
+    await w.runs.start(ref, 1);
+    const held = await w.until(ref.planId, (v) => v.status === 'needs_you');
+    expect(held.message).toMatch(/Sign in as the test account of "Editor"/);
+    w.account.shown = 'Synthetic Editor One';
+    await w.runs.resume(ref.planId);
+    expect((await w.until(ref.planId, over)).status).toBe('finished');
+  });
+
   it('starts once, whatever is clicked twice', async () => {
     const { ref } = await w.review(['/', '/shop']);
     const views = await Promise.all([w.runs.start(ref, 1), w.runs.start(ref, 1), w.runs.start(ref, 1)]);

@@ -14,6 +14,7 @@ import { AgentError, type ErrorCode } from '../shared/types/results';
 import { newId } from '../shared/util/id';
 import { scrubSecrets } from '../security/credentials';
 import { canonicalJson } from '../workflows/schema';
+import { accountState, markOf, type AccountReader, type AccountState } from './account';
 import type { ProjectRepository } from './ProjectRepository';
 import { countAction, planRefusal, resultsKey, runDigest } from './runPlan';
 import { checkAccount, decideScope, refuse, resolvePage, resolveRepository, type ScopeDecision } from './scope';
@@ -29,6 +30,10 @@ export interface ProjectServiceDeps {
   newProjectId?: () => string;
   /** Changes when the browser restarts. Tab ids are reused after that, so runs of an earlier session are stopped. */
   browserSession?: () => Promise<string>;
+  /** Reads where a page shows the signed-in account. Without it, a role with a remembered account cannot be used. */
+  readAccount?: AccountReader;
+  /** How long a page may take to show the account. */
+  accountWaitMs?: number;
   now?: () => number;
 }
 
@@ -38,12 +43,12 @@ export interface GuardRequest {
   action: ScopeAction;
   /** The destination of a `navigate`. Every other action is judged by the tab's own address. */
   url?: string;
-  /** The account the caller sees signed in. A different one stops the run. */
+  /** The account the caller knows is signed in, on top of what the page shows. A different one stops the run. */
   accountRef?: string;
   /** Judges without counting. */
   dryRun?: boolean;
 }
-export type GuardDecision = { ok: true; projectId: string; environmentId: string; action: ScopeAction; used: RunPlan['used'] } | ScopeRefusal;
+export type GuardDecision = { ok: true; projectId: string; environmentId: string; action: ScopeAction; used: RunPlan['used']; /** The page shows the remembered account of this role. */ confirmedRole?: string } | ScopeRefusal;
 
 export type RunDestination = { kind: 'local'; key: string } | { kind: 'repository'; repository: string } | { kind: 'worksheet'; ref: string };
 
@@ -60,7 +65,7 @@ export interface PreviewInput {
 
 export type ActiveProject = { ok: true; projectId: string; projectName: string; environmentId: string; environmentLabel: string } | ScopeRefusal;
 
-const ERROR_CODES: Partial<Record<ScopeRefusalCode, ErrorCode>> = { PLAN_STALE: 'APPROVAL_STALE', PLAN_EXPIRED: 'APPROVAL_STALE', LIMIT_REACHED: 'BUDGET_EXCEEDED', PLAN_NOT_FOUND: 'NOT_FOUND', INVALID_URL: 'INVALID_ACTION' };
+const ERROR_CODES: Partial<Record<ScopeRefusalCode, ErrorCode>> = { PLAN_STALE: 'APPROVAL_STALE', PLAN_EXPIRED: 'APPROVAL_STALE', LIMIT_REACHED: 'BUDGET_EXCEEDED', PLAN_NOT_FOUND: 'NOT_FOUND', ACCOUNT_NOT_SEEN: 'AUTH_REQUIRED', INVALID_URL: 'INVALID_ACTION' };
 export const scopeError = (r: ScopeRefusal): AgentError => new AgentError(ERROR_CODES[r.code] ?? 'POLICY_BLOCKED', r.reason, false, { scopeCode: r.code });
 const invalid = (message: string, problems?: ProjectProblem[]) => new AgentError('INVALID_ACTION', message, false, problems && { problems });
 const describe = (problems: readonly ProjectProblem[]) => problems.map((p) => `${p.path}: ${p.message}`).join(' ');
@@ -68,7 +73,11 @@ const describe = (problems: readonly ProjectProblem[]) => problems.map((p) => `$
 /** Ended runs kept per project. */
 const KEEP_ENDED = 20;
 const MAX_START_URLS = 50;
+const ACCOUNT_WAIT_MS = 3_000;
+const OTHER_ACCOUNT = 'The signed-in account is not the one this run was approved for.';
 const ENDED: readonly RunPlan['status'][] = ['cancelled', 'finished', 'stopped'];
+
+const roleOf = (profiles: readonly ProjectProfile[], plan: Pick<RunPlan, 'projectId' | 'roleId'>) => profiles.find((p) => p.id === plan.projectId)?.config.roles.find((r) => r.id === plan.roleId);
 
 /** What an action does to the page, or undefined for tab management that shows no page. */
 function kindOf(action: BrowserAction, sensitive: boolean): ScopeAction | undefined {
@@ -178,6 +187,21 @@ export class ProjectService implements ActionScopePort {
     return { ok: true, projectId: r.project.id, projectName: r.project.config.name, environmentId: r.environment.id, environmentLabel: r.environment.label };
   }
 
+  /**
+   * What a page of this project shows at `selector`, for the owner to confirm,
+   * and the fingerprint to keep. The text itself is not stored.
+   */
+  async readAccount(id: string, selector: string, tabId: number): Promise<{ shown: string; mark: string }> {
+    const page = resolvePage(await this.d.repo.listProfiles(), (await this.d.tabs.get(tabId)).url);
+    if (!page.ok) throw scopeError(page);
+    if (page.project.id !== id) throw scopeError(refuse('WRONG_PROJECT', 'The active page belongs to another project.'));
+    if (!this.d.readAccount) throw new AgentError('INVALID_STATE', 'The page cannot be read.', false);
+    const { matches, text } = await this.d.readAccount(tabId, selector);
+    if (matches !== 1) throw invalid(matches ? `${matches} visible places match. Choose one.` : 'Nothing visible on the active page matches.');
+    if (text === undefined) throw invalid('This place holds no text, or too much. Choose the account name only.');
+    return { shown: text, mark: await markOf(text) };
+  }
+
   // ---- Run plans ----
 
   preview(input: PreviewInput): Promise<RunPreview> {
@@ -232,6 +256,7 @@ export class ProjectService implements ActionScopePort {
         environment: { id: environment.id, label: environment.label, kind: environment.kind, sites: environment.sites, excludedPaths: environment.excludedPaths },
         skipped,
         refusedActions: SCOPE_ACTIONS.filter((a) => !actions.includes(a)).map((action) => ({ action, reason: environment.allow.includes(action) ? 'Not requested for this run.' : `Not allowed in ${environment.label}.` })),
+        ...(role && { role: { label: role.label, ...(role.accountRef !== undefined && { accountRef: role.accountRef }), checked: role.signedIn !== undefined } }),
         estimate: { startPages: startUrls.length, maxPages: limits.maxPages, maxActions: limits.maxActions, maxMinutes: limits.maxMinutes },
         model: useModel ? { used: true, maxCalls: limits.maxModelCalls, ...model } : { used: false, maxCalls: 0 },
         destinations: { local: resultsKey(plan), ...(config.repository !== undefined && { repository: config.repository }), worksheets: config.worksheets },
@@ -251,7 +276,9 @@ export class ProjectService implements ActionScopePort {
   }
 
   /** Starts an approved run on a tab, which must show a page of its environment (or be empty). */
-  start(ref: ProjectRunRef, tabId: number): Promise<RunPlan> {
+  async start(ref: ProjectRunRef, tabId: number): Promise<RunPlan> {
+    // Before anything is approved for good: the owner can still sign in as the right account. A page that shows none is judged later.
+    const account = await this.seen(ref.planId, tabId, false);
     return this.exclusive(async () => {
       const plan = await this.current(ref);
       if (!('id' in plan)) throw scopeError(plan);
@@ -263,6 +290,7 @@ export class ProjectService implements ActionScopePort {
         const s = this.inRun(plan, decideScope(await this.d.repo.listProfiles(), { url, action: 'observe' }));
         if (!s.ok) throw scopeError(s);
       }
+      if (account === 'other') throw scopeError(refuse('ACCOUNT_CHANGED', `${OTHER_ACCOUNT} Sign in as that account, then start again.`));
       const session = await this.d.browserSession?.();
       return this.put({ ...plan, status: 'running', startedAt: plan.startedAt ?? this.now(), ...(session !== undefined && { browserSession: session }), tabIds: [...new Set([...plan.tabIds, tabId])] });
     });
@@ -302,8 +330,9 @@ export class ProjectService implements ActionScopePort {
    * go through BrowserController; actions that do are judged by `check`, so
    * calling both counts twice.
    */
-  authorize(req: GuardRequest): Promise<GuardDecision> {
-    return this.exclusive(async () => this.judge(await this.current(req.run), req));
+  async authorize(req: GuardRequest): Promise<GuardDecision> {
+    const account = await this.seen(req.run.planId, req.tabId, req.action !== 'navigate');
+    return this.exclusive(async () => this.judge(await this.current(req.run), { ...req, account }));
   }
 
   /** Counts one model call before it is made. */
@@ -351,6 +380,9 @@ export class ProjectService implements ActionScopePort {
     const planId = tab && (await this.tabs()).get(tab.id);
     const kind = kindOf(action, step.sensitive === true);
     if (!run && (!planId || !kind)) return undefined;
+    // Read before the queue: a slow page must not hold up other runs.
+    const on = step.phase === 'landed' ? step.landed : tab;
+    const account = kind && on ? await this.seen(run?.planId ?? planId!, on.id, kind !== 'navigate', step.phase === 'landed') : undefined;
     const refusal = await this.exclusive(async () => {
       if (run && action.type === 'listTabs') return refuse('ACTION_NOT_ALLOWED', 'A project run may not list tabs: they can belong to other projects.');
       const plan = await this.current(run ?? planId!);
@@ -359,7 +391,7 @@ export class ProjectService implements ActionScopePort {
       if (no) return no;
       if (tab && !plan.tabIds.includes(tab.id)) return refuse('TAB_NOT_IN_RUN', 'This tab does not belong to the run.');
       if (!kind) return undefined;
-      if (step.phase === 'landed') return this.landed(plan, step);
+      if (step.phase === 'landed') return this.landed(plan, step, account);
       const dryRun = step.phase !== 'commit';
       if (step.frameUrl !== undefined) {
         const f = this.inRun(plan, decideScope(await this.d.repo.listProfiles(), { url: step.frameUrl, action: 'observe' }));
@@ -368,7 +400,7 @@ export class ProjectService implements ActionScopePort {
       // A link is judged by where it leads as well as by where it is.
       const href = action.type === 'click' ? step.target?.href : undefined;
       const followed = href && /^https?:/i.test(href) && href.replace(/#.*$/, '') !== tab?.url.replace(/#.*$/, '') ? href : undefined;
-      const d = await this.judge(plan, { tabId: tab?.id, action: step.phase === 'page' && kind !== 'navigate' ? 'observe' : kind, ...(step.url !== undefined && { url: step.url }), ...(followed !== undefined && { followed }), dryRun });
+      const d = await this.judge(plan, { tabId: tab?.id, action: step.phase === 'page' && kind !== 'navigate' ? 'observe' : kind, ...(step.url !== undefined && { url: step.url }), ...(followed !== undefined && { followed }), account, dryRun });
       return d.ok ? undefined : d;
     });
     return refusal && scopeError(refusal);
@@ -377,29 +409,23 @@ export class ProjectService implements ActionScopePort {
   // ---- Internals ----
 
   /** A page load ended somewhere: the address must still be in the same project and environment. */
-  private async landed(plan: RunPlan, step: ActionScopeStep): Promise<ScopeRefusal | undefined> {
+  private async landed(plan: RunPlan, step: ActionScopeStep, account: AccountState | undefined): Promise<ScopeRefusal | undefined> {
     const to = step.landed;
     if (!to) return undefined;
     const s = this.inRun(plan, decideScope(await this.d.repo.listProfiles(), { url: to.url, action: 'observe', ...(step.url !== undefined && { redirectedFrom: step.url }) }));
     if (!s.ok) return s;
-    if (step.action.type === 'openTab') await this.put({ ...plan, tabIds: [...new Set([...plan.tabIds, to.id])] });
-    return undefined;
+    const now = step.action.type === 'openTab' ? await this.put({ ...plan, tabIds: [...new Set([...plan.tabIds, to.id])] }) : plan;
+    return account === 'other' ? this.stopForAccount(now) : undefined;
   }
 
-  private async judge(plan: RunPlan | ScopeRefusal, req: { tabId?: number | undefined; action: ScopeAction; url?: string; followed?: string; accountRef?: string; dryRun?: boolean }): Promise<GuardDecision> {
+  private async judge(plan: RunPlan | ScopeRefusal, req: { tabId?: number | undefined; action: ScopeAction; url?: string; followed?: string; accountRef?: string; account?: AccountState | undefined; dryRun?: boolean }): Promise<GuardDecision> {
     if (!('id' in plan)) return plan;
     const no = this.notRunning(plan);
     if (no) return no;
     if (req.tabId !== undefined && !plan.tabIds.includes(req.tabId)) return refuse('TAB_NOT_IN_RUN', 'This tab does not belong to the run.');
     const profiles = await this.d.repo.listProfiles();
-    if (req.accountRef !== undefined) {
-      const expected = profiles.find((p) => p.id === plan.projectId)?.config.roles.find((r) => r.id === plan.roleId)?.accountRef;
-      if (req.accountRef !== expected) {
-        const reason = 'The signed-in account is not the one this run was approved for. The run was stopped.';
-        await this.put({ ...plan, status: 'stopped', statusReason: reason });
-        return refuse('ACCOUNT_CHANGED', reason);
-      }
-    }
+    const role = roleOf(profiles, plan);
+    if (req.account === 'other' || (req.accountRef !== undefined && req.accountRef !== role?.accountRef)) return this.stopForAccount(plan);
     const url = req.action === 'navigate' && req.url !== undefined ? req.url : req.tabId === undefined ? '' : (await this.d.tabs.get(req.tabId)).url;
     const s = this.inRun(plan, decideScope(profiles, { url, action: req.action, ...(req.accountRef !== undefined && { accountRef: req.accountRef }) }, plan.actions));
     if (!s.ok) return s;
@@ -409,11 +435,32 @@ export class ProjectService implements ActionScopePort {
       if (!f.ok) return refuse(f.code, `The link was not followed. ${f.reason}`);
       if (!plan.actions.includes(f.action)) return refuse('ACTION_NOT_ALLOWED', `The link was not followed: this run was approved without "${f.action}".`);
     }
+    // Opening a page stays possible: the way to the sign-in page may lead through it.
+    if (role?.signedIn && req.action !== 'navigate' && req.account !== 'match') return refuse('ACCOUNT_NOT_SEEN', `The page does not show who is signed in. Sign in as the test account of "${role.label}", then continue.`);
     // A followed link loads a page, so it counts as one.
     const count = countAction(plan, req.followed !== undefined ? 'navigate' : req.action);
     if (!count.ok) return count;
     if (!req.dryRun && req.action !== 'observe') await this.put({ ...plan, used: count.used });
-    return { ok: true, projectId: plan.projectId, environmentId: plan.environmentId, action: s.action, used: req.dryRun ? plan.used : count.used };
+    return { ok: true, projectId: plan.projectId, environmentId: plan.environmentId, action: s.action, used: req.dryRun ? plan.used : count.used, ...(role?.signedIn && req.account === 'match' && { confirmedRole: role.id }) };
+  }
+
+  /** The account shown in a tab of a running plan, or undefined when there is nothing to compare: then `judge` refuses if the role needs it. */
+  private async seen(planId: string, tabId: number, needed: boolean, newTab = false): Promise<AccountState | undefined> {
+    const plan = await this.d.repo.getPlan(String(planId));
+    if (!plan || ENDED.includes(plan.status) || !(newTab || plan.status === 'approved' || plan.tabIds.includes(tabId))) return undefined;
+    const profiles = await this.d.repo.listProfiles();
+    const mark = roleOf(profiles, plan)?.signedIn;
+    if (!mark || !this.d.readAccount) return undefined;
+    const tab = await this.d.tabs.get(tabId).catch(() => undefined);
+    // Pages outside the run are not read, not even for this.
+    if (!tab || !this.inRun(plan, decideScope(profiles, { url: tab.url, action: 'observe' })).ok) return undefined;
+    return accountState(this.d.readAccount, tabId, mark, this.d.accountWaitMs ?? ACCOUNT_WAIT_MS, needed);
+  }
+
+  private async stopForAccount(plan: RunPlan): Promise<ScopeRefusal> {
+    const reason = `${OTHER_ACCOUNT} The run was stopped.`;
+    if (!ENDED.includes(plan.status)) await this.put({ ...plan, status: 'stopped', statusReason: reason });
+    return refuse('ACCOUNT_CHANGED', reason);
   }
 
   private inRun(plan: RunPlan, s: ScopeDecision): ScopeDecision {

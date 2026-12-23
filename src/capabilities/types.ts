@@ -79,6 +79,8 @@ export interface SavedSetup {
   projectId: string;
   capability: CapabilityId;
   environmentId: string;
+  /** The test role, if one was chosen. */
+  roleId?: string;
   startUrls: string[];
   settings: unknown;
 }
@@ -130,6 +132,7 @@ export interface CapabilityRunView {
   projectName: string;
   environmentId: string;
   environmentLabel: string;
+  roleId?: string;
   status: RunViewStatus;
   message?: string;
   items: ItemView[];

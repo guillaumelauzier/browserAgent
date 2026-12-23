@@ -17,7 +17,7 @@ let root: Root;
 let host: HTMLDivElement;
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 10)); });
 beforeEach(async () => {
-  s = await setup();
+  s = await setup({ readAccount: async () => ({ matches: 1, text: 'Synthetic Editor One' }), accountWaitMs: 0 });
   await s.service.select(s.ids.alpha);
   host = document.createElement('div');
   document.body.appendChild(host);
@@ -65,7 +65,40 @@ describe('ProjectSettings', () => {
     expect(host.querySelector('[role=alert]')!.textContent).toContain('already used by "Synthetic alpha"');
   });
 
+  it('remembers the account shown on the page only when the owner asks, and shows the check in the preview', async () => {
+    const type = async (el: HTMLInputElement, value: string) => act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(el, value);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const field = () => [...host.querySelectorAll('fieldset')].find((x) => x.textContent!.includes('Signed-in account: Editor'))!.querySelector('input')!;
+    await press('Edit');
+    await type(field(), '#account');
+    await press('Save project');
+    expect(host.querySelector('[role=alert]')!.textContent).toContain('not remembered yet');
+    await press('Remember the account');
+    expect(host.textContent).toContain('“Synthetic Editor One”');
+    await press('Save project');
+    const role = (await s.service.list()).projects.find((p) => p.id === s.ids.alpha)!.config.roles[0]!;
+    expect(role.signedIn).toEqual({ selector: '#account', mark: expect.stringMatching(/^[0-9a-f]{32}\.[0-9a-f]{64}$/) });
+    // Another selector needs a new look at the page.
+    await press('Edit');
+    await type(field(), '#other');
+    expect(host.textContent).toContain('Not checked yet');
+    await press('Close');
+    const select = [...host.querySelectorAll('select')].find((x) => [...x.options].some((o) => o.value === 'editor'))!;
+    await act(async () => {
+      select.value = 'editor';
+      select.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await press('Preview run');
+    expect(host.querySelector('[data-testid=run-preview]')!.textContent).toContain('another one stops the run');
+  });
+
   it('the text form keeps every field', () => {
+    const marked = config('alpha', { roles: [{ id: 'editor', label: 'Editor', accountRef: 'alpha-editor', signedIn: { selector: '#a', mark: `${'0'.repeat(32)}.${'1'.repeat(64)}` } }] });
+    expect(fromForm(toForm(marked))).toEqual(marked);
+    expect(fromForm({ ...toForm(marked), roles: 'editor | Editor | other-account' })).toMatchObject({ roles: [{ accountRef: 'other-account' }] });
+    expect(JSON.stringify(fromForm({ ...toForm(marked), roles: 'editor | Editor | other-account' }))).not.toContain('signedIn');
     for (const n of NAMES) expect(fromForm(toForm(config(n)))).toEqual(config(n));
     const wide = config('alpha', { environments: [{ id: 'p', label: 'P', kind: 'test', sites: [{ origin: 'https://alpha.example.test', includeSubdomains: true }] }] });
     expect(fromForm(toForm(wide))).toEqual(wide);

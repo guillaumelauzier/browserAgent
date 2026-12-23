@@ -93,7 +93,7 @@ export function notReplayable(item: ReplayItem): string | undefined {
   }
   const path = addressOf('https://site.example.test', item.route);
   if (!path) return 'The report keeps only a pattern of the page address, not the page itself.';
-  if (item.before.userState !== STATE_NOT_CHECKED) return `It was found under the user state "${item.before.userState}", and the extension cannot check who is signed in.`;
+  if (item.before.userState !== STATE_NOT_CHECKED) return `It was found under the user state "${item.before.userState}", and a retest does not check who is signed in.`;
   return undefined;
 }
 

@@ -5,6 +5,7 @@ import type { ContentRequest, ContentResponseMap, Envelope, PageInfo, PerformRes
 import { LIMITS, TIMEOUTS } from '../../shared/constants';
 import { pollUntil, sleep, withTimeout } from '../../shared/util/timeout';
 import { collapse } from '../dom/accessibility';
+import { accountText } from '../dom/accountText';
 import { DOMInspector, FRAME_TOKEN_KEY, RefRegistry, isVisible } from '../dom/DOMInspector';
 import { ElementLocator } from '../dom/ElementLocator';
 import { ClickController } from '../interaction/ClickController';
@@ -124,6 +125,8 @@ export class PageController {
         return this.waitFor(req.condition, req.timeoutMs);
       case 'challengeCheck':
         return detectChallenge(this.doc) ?? null;
+      case 'accountText':
+        return accountText(this.doc, req.selector);
       case 'qaVisual':
         return measurePage(this.doc, req.options);
       case 'chatInspect':

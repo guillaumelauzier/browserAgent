@@ -196,6 +196,12 @@ const projects = new ProjectService({
     return { configured: v.configured, ...(origin !== undefined && { origin }), model: v.model, textAllowed: privacy.allowExternalModelText, screenshotsAllowed: privacy.allowExternalModelScreenshots };
   },
   browserSession,
+  readAccount: async (tabId, selector) => {
+    const { url } = await tabs.get(tabId);
+    const domain = checkDomain(url, (await settings.get()).domainPolicy);
+    if (!domain.allowed) throw new AgentError('POLICY_BLOCKED', domain.reason, false);
+    return content.request(tabId, { type: 'accountText', selector }, 2_000);
+  },
 });
 
 const controller = new BrowserController({

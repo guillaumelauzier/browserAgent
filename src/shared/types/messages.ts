@@ -719,6 +719,8 @@ export type ContentRequest =
   | { channel: 'bia'; type: 'waitFor'; condition: WaitCondition; timeoutMs: number }
   /** Human-verification challenge check (#157): read-only; null when the page shows none. */
   | { channel: 'bia'; type: 'challengeCheck' }
+  /** What the page shows at the place the owner chose for the signed-in account (#344): read-only. */
+  | { channel: 'bia'; type: 'accountText'; selector: string }
   /** Layout measurements for the visual checks (#350): read-only. */
   | { channel: 'bia'; type: 'qaVisual'; options: MeasureOptions }
   /** `settleMs` (#174): also report once (`CHAT_SETTLED_MESSAGE`) when no reply is being written and the page has been quiet that long. */
@@ -879,6 +881,7 @@ export interface ContentResponseMap {
   inspect: PageInspection;
   waitFor: { satisfied: true; elapsedMs: number };
   challengeCheck: ChallengeSignal | null;
+  accountText: { matches: number; text?: string };
   qaVisual: PageMeasure;
   chatInspect: ChatInspection;
   chatInsert: ChatInsertResult;
