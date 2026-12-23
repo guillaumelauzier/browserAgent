@@ -1,6 +1,6 @@
 # QA retests
 
-Status: partly implemented (#357). Comparing two saved runs, entering a result, history, project overview and the retest comment work. **A retest cannot be started yet**, because the journey runner (#349) is not merged: the part that would open a site is an empty port, and the panel says so. Plans, triggers, limits and the stop switch are tested with a synthetic runner only. Nothing is live-certified and nothing was posted to the real GitHub.
+Status: partly implemented (#357). Comparing two saved runs, entering a result, history, project overview and the retest comment work. **A retest can be started for four checks of the [runtime checks](QA-RUNTIME-CHECKS.md)**; every other finding, and every journey, is listed as not replayable with the reason. Tested in the real extension on one synthetic local page. Nothing is live-certified and nothing was posted to the real GitHub.
 
 A retest checks on a new build whether a [finding](QA-FINDINGS.md) of a saved [run](QA-REPORTS.md) still fails.
 
@@ -13,7 +13,8 @@ result entered by the owner ─────────────────�
 
 | File in `src/qa/retest/` | Contents |
 |---|---|
-| `runner.ts` | The port to a test runner. The one file to change when #349, #344 and #345 land |
+| `runner.ts` | The port to a test runner |
+| `runtimeReplay.ts` | The runner for findings of the runtime checks |
 | `pins.ts` | The conditions of a result, and when two results can be compared |
 | `outcome.ts` | The decision, one pure function |
 | `history.ts` | Results, and what earlier ones mean for a new one |
@@ -57,9 +58,49 @@ Open the **QA** tab.
 
 On the notes of a finding, *Fixed* shows as passed, *Still failing* and *Regression* as failed, *Not verified* as blocked. The other outcomes remove an earlier *passed*. A result older than a saved run or note does not change the notes.
 
+## What can be replayed
+
+The runner repeats the check that made the finding, chosen from what the finding says. It never guesses.
+
+| Finding | Replayed |
+|---|---|
+| Runtime check: an image, a video, the fonts or the other files of a page do not load | Yes |
+| Runtime check of a part that was named by a selector (canvas, component, captions, layout, one image or video) | No, the report does not keep the selector |
+| Script errors, lost WebGL context | No, what happened before the check started is not seen, so a pass would prove nothing |
+| Journeys, content review and all others | No, the report does not keep their definition |
+| Any of them on a page kept as a pattern (`/product/:id`), or with a user state other than "sign-in state not checked" | No, the page or the user is not known |
+
+A finding is only reached if it is in a saved run. No part of the extension saves runtime checks or journeys as a run yet, so today such a finding comes from an imported report.
+
+A finding that cannot be replayed is never opened and never counts as passed. If one of the conditions in which it failed cannot be replayed, it cannot count as fixed.
+
+### Before a start
+
+- An active [project](PROJECTS.md) must have the site address in one of its environments and allow *navigate* and *observe*. The retest setup and the project must both allow the page; neither widens the other. This is asked again before the page is opened and before each reading.
+- **Environment** in the retest setup must be the name, id or kind of that environment, and the audience with its version must be one of the project's customer profiles.
+- **Test version** must be `runtime-1`, also in the conditions of the run.
+- The project's limits for pages, actions and minutes apply to one run.
+- Agent tasks and workflows must be finished. They wait while a retest runs.
+
+### What a replay does
+
+For each attempt it opens the page in a new tab in front, reads the build, watches the page for 3 seconds and closes the tab. It presses nothing and types nothing. The browser asks for approval of each page if the settings say so.
+
+| What happened | Result |
+|---|---|
+| Sign-in page or form, status 401 | Not verified: login wall |
+| Status 404 or 410, or another page | Not verified: missing page |
+| Another scheme, host or port, also after a redirect | Not verified: wrong address. Nothing is read there |
+| Another error status, human verification, page in the background, an image still loading, a video that did not play | Not verified: page not read |
+| The project, the policy or a person says no | Not verified: refused |
+| Another build, none, two markers, or a build that changed during the check | Not verified: build not confirmed |
+| Stopped, tab closed, other work took the browser | Not verified: stopped. The tab is closed at once |
+
+Locale and window size are measured on the page, not set. If they differ from the finding, the result is *Changed baseline* and names it, so give the browser window the size of the finding first. Environment and audience are what the owner declared in the project. Who is signed in is not checked.
+
 ## Triggers
 
-They need a runner, so none of them does anything yet. The last two are off until the owner turns them on for a project.
+The last two are off until the owner turns them on for a project.
 
 | Trigger | How |
 |---|---|
@@ -93,8 +134,12 @@ A result is not offered when something newer is known about the finding.
 
 ## Open
 
-- The adapter to the journey runner, and with it every real retest.
-- Project profiles (#344), customer profiles (#339) and run recovery (#345) are not used yet. The owner enters address, audience and versions here.
+- Journeys (#349): a finding has to name its stored definition, with its teardown, before one can be run again.
+- Saving runtime checks as a run, with the selectors of named parts.
+- The browser's cache is used as it is. A file that is cached under the same name can hide a change. Query strings are not kept in findings, so the page is opened without one.
+- Setting the window size and locale of a finding.
+- If the extension's worker stops during a run, the run is closed as *Not verified*, but its tab can stay open.
+- Customer profiles (#339) are used by id and version only. Run recovery (#345) is not used.
 - A project has one environment and one address.
 
 ## Measured

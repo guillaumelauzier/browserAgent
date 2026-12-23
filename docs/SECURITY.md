@@ -288,9 +288,11 @@ Source: [GitHubClient](../src/integrations/github/GitHubClient.ts), [IssuePublis
 
 ## Retests of QA findings (#357)
 
-Source: [RetestService](../src/qa/retest/RetestService.ts), [outcome](../src/qa/retest/outcome.ts), [origin](../src/qa/retest/origin.ts). Tests: [qa-retest](../tests/integration/qa-retest.test.ts), [qa-retest-comment](../tests/integration/qa-retest-comment.test.ts), with a synthetic runner only. Details: [QA-RETESTS.md](QA-RETESTS.md).
+Source: [RetestService](../src/qa/retest/RetestService.ts), [outcome](../src/qa/retest/outcome.ts), [origin](../src/qa/retest/origin.ts), [runtimeReplay](../src/qa/retest/runtimeReplay.ts). Tests: [qa-runtime-replay](../tests/unit/qa-runtime-replay.test.ts), [qa-retest](../tests/integration/qa-retest.test.ts), [qa-retest-comment](../tests/integration/qa-retest-comment.test.ts), and [qa-retest-runner](../tests/e2e/qa-retest-runner.spec.ts) on a synthetic local page. Details: [QA-RETESTS.md](QA-RETESTS.md).
 
-* This version has no runner, so nothing opens a site. No permission was added.
+* A page opens only if the retest setup and the owner's active project (#344) both allow it, judged before the tab opens and again on the address the tab really shows, before each reading. Manual-only sites are refused. No permission was added.
+* The runner only navigates and reads, through `BrowserController`, in tabs it opened itself, and closes only those. The stop switch closes the tab at once.
+* A page's build marker is untrusted text of at most 100 characters, compared and never run.
 * A build notification is untrusted: it may name a build for a project the owner set up, and any other field refuses it. The site address, the limits and the repository come only from the owner.
 * The runner's answer is untrusted too. The address must equal the owner's exact origin and the page must confirm the build; otherwise the result is *not verified*.
 * A run is claimed on disk before it starts. The stop switch is checked in the same transaction and survives a restart.

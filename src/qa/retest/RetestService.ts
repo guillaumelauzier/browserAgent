@@ -46,13 +46,15 @@ export interface RetestPlan {
   origin: string;
   environment: string;
   items: PlannedItem[];
-  /** Conditions of the chosen finding that did not fit. */
+  /** Conditions of the chosen finding that did not fit or cannot be replayed. */
   cut: number;
   leftOut: LeftOut[];
   /** Earlier runs of exactly this plan. */
   round: number;
   /** Why the results could not be compared; such a plan cannot be started. */
   problem?: string;
+  /** Why the runner cannot carry it out; such a plan cannot be started either. */
+  blocked?: string;
 }
 export type StartResult = { status: 'started' | 'duplicate'; id: string } | { status: 'ignored'; reason: string };
 
@@ -87,7 +89,7 @@ export type HistoryView = HistoryEntry & { missingRuns: string[] };
 export interface RetestServiceDeps {
   runs: Pick<QaReportStore, 'listRuns' | 'getRun' | 'runsWith' | 'annotate'>;
   store: RetestStore;
-  /** Missing until a journey runner exists. */
+  /** Without one nothing can be started. */
   runner?: ReplayRunner;
   loadPrivateAddresses: () => Promise<unknown>;
   now?: () => number;
@@ -97,7 +99,7 @@ export interface RetestServiceDeps {
 const refuse = (code: 'INVALID_ACTION' | 'INVALID_STATE' | 'APPROVAL_STALE', message: string): never => {
   throw new AgentError(code, message, false);
 };
-const NO_RUNNER = 'A retest cannot be started yet: this version has no test runner. You can enter a result yourself or compare two saved runs.';
+const NO_RUNNER = 'A retest cannot be started: this version has no test runner. You can enter a result yourself or compare two saved runs.';
 
 /** Ends when `signal` does, even if the work does not. */
 function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -147,6 +149,9 @@ export class RetestService {
   private now(): number {
     return (this.d.now ?? Date.now)();
   }
+
+  /** What other work in the browser is told while a retest uses it. */
+  activeLabel = (): string | undefined => (this.active ? 'A QA retest is running. Wait for it or stop it in the QA tab first.' : undefined);
 
   /** Resolves when the run under way has ended. */
   idle = (): Promise<unknown> => this.work;
@@ -225,20 +230,30 @@ export class RetestService {
     return { ...item.before, build, environment: p.environment, origin: p.origin, testVersion: p.testVersion, audience: audiencePin(p, item.audienceLabel) };
   }
 
-  private async prepare({ runId, build, fingerprint }: PlanInput): Promise<{ plan: RetestPlan; project: RetestProject; key: string }> {
+  private async prepare({ runId, build, fingerprint }: PlanInput): Promise<{ plan: RetestPlan; project: RetestProject; key: string; maxMs?: number }> {
     if (!isBuildName(build)) refuse('INVALID_ACTION', 'Enter the build as the site shows it: letters, digits, dot, dash, plus or underscore, and not a word like "latest".');
     const { run, conditions, projectKey } = await this.load(runId);
     const project = (await this.d.store.project(projectKey)) ?? refuse('INVALID_STATE', 'Set up the retests of this project first.');
     const { defects } = run.snapshot;
     if (fingerprint !== undefined && !defects.some((f) => f.fingerprint === fingerprint)) refuse('INVALID_ACTION', 'Only confirmed and intermittent findings of this run can be retested.');
-    const { items, cut, leftOut } = selectChecks(defects, conditions, project.checksPerRun, fingerprint);
-    if (!items.length) refuse('INVALID_STATE', defects.length ? 'No finding fits into the limit of checks per run.' : 'This run has no confirmed or intermittent finding.');
+    const candidates = defects.flatMap((f) => failingItems(f, conditions));
+    const review = await this.d.runner?.review(project, candidates);
+    const refused = new Map(candidates.map((i, n) => [itemId(i), review?.refused[n]]));
+    const { items, cut, leftOut } = selectChecks(defects, conditions, project.checksPerRun, fingerprint, (i) => refused.get(itemId(i)));
+    const no = leftOut.find((l) => l.reason && (fingerprint === undefined || l.fingerprint === fingerprint));
+    if (!items.length && !no) refuse('INVALID_STATE', defects.length ? 'No finding fits into the limit of checks per run.' : 'This run has no confirmed or intermittent finding.');
     const planned = items.map((i): PlannedItem => ({ ...i, id: itemId(i), attempts: passesNeeded(i.intermittent) }));
     const key = await sha256Hex(JSON.stringify(['qa-retest/1', projectKey, project.environment, project.origin, project.testVersion, planned.map((i) => i.id).sort()]));
     const round = (await this.d.store.runs()).filter((r) => r.key === key && sameBuild(r.build, build)).length;
     const problem = [...new Set(items.map((i) => pinText(pinProblems(i.before, this.pinsFor(i, project, build)))))].filter(Boolean).join(' ');
+    const pages = planned.reduce((n, i) => n + i.attempts, 0);
+    const max = review?.limits?.pages ?? Infinity;
+    const blocked =
+      no && !items.some((i) => fingerprint === undefined || i.fingerprint === fingerprint)
+        ? `${fingerprint === undefined ? 'No finding of this run can' : 'This finding cannot'} be replayed. ${no.reason}`
+        : (review?.problem ?? (pages > max ? `This plan opens ${pages} pages, and the project allows ${max} in one run.` : undefined));
     const digest = await sha256Hex(JSON.stringify([key, runId, build, round, project, planned, cut]));
-    return { key, project, plan: { digest, projectKey, build, origin: project.origin, environment: project.environment, items: planned, cut, leftOut, round, ...(problem && { problem }) } };
+    return { key, project, ...(review?.limits && { maxMs: review.limits.ms }), plan: { digest, projectKey, build, origin: project.origin, environment: project.environment, items: planned, cut, leftOut, round, ...(problem && { problem }), ...(blocked && { blocked }) } };
   }
 
   /** What a retest would do. Opens nothing. */
@@ -268,7 +283,7 @@ export class RetestService {
   /** Looks for a new build where the owner turned that on and it is due. Called by the minute alarm. */
   async lookForBuilds(): Promise<void> {
     const { runner, store } = this.d;
-    if (!runner || this.active || this.halted) return;
+    if (!runner || this.active || this.halted || runner.busy()) return;
     await this.recover();
     for (const p of await store.projects()) {
       if (!p.everyHours || this.active || this.halted || !(await store.takeLook(p.projectKey, p.everyHours * HOUR_MS, this.now()))) continue;
@@ -288,11 +303,11 @@ export class RetestService {
   }
 
   /** Holds the one place for work on a website. */
-  private async exclusive<T>(work: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  private async exclusive<T>(work: (signal: AbortSignal) => Promise<T>, maxMs = Infinity): Promise<T> {
     if (this.halted) return refuse('INVALID_STATE', 'Retests are stopped. Allow them again first.');
     if (this.active) return refuse('INVALID_STATE', 'Another retest is running.');
     const active = (this.active = new AbortController());
-    const timer = setTimeout(() => active.abort(), this.d.runMs ?? RUN_MS);
+    const timer = setTimeout(() => active.abort(), Math.min(this.d.runMs ?? RUN_MS, maxMs));
     let running: Promise<unknown> | undefined;
     try {
       running = work(active.signal);
@@ -307,7 +322,7 @@ export class RetestService {
     }
   }
 
-  private async launch(trigger: Trigger, prepare: () => Promise<string | { plan: RetestPlan; project: RetestProject; key: string; runId: string }>): Promise<StartResult> {
+  private async launch(trigger: Trigger, prepare: () => Promise<string | { plan: RetestPlan; project: RetestProject; key: string; maxMs?: number; runId: string }>): Promise<StartResult> {
     const { runner, store } = this.d;
     if (!runner) return refuse('INVALID_STATE', NO_RUNNER);
     await this.recover();
@@ -315,6 +330,9 @@ export class RetestService {
     if (typeof p === 'string') return { status: 'ignored', reason: p };
     const { plan, project, key } = p;
     if (plan.problem) return refuse('INVALID_STATE', `The results could not be compared. ${plan.problem}`);
+    if (plan.blocked) return refuse('INVALID_STATE', plan.blocked);
+    const busy = runner.busy();
+    if (busy) return refuse('INVALID_STATE', busy);
     const fingerprint = plan.items[0]!.fingerprint;
     const run: RetestRun = {
       id: crypto.randomUUID(),
@@ -334,11 +352,11 @@ export class RetestService {
     };
     const claim = await store.claim(run, project.runsPerDay, () => !!this.active);
     if (claim.status === 'duplicate') return claim;
-    this.work = this.execute(run, project, runner).catch(() => undefined);
+    this.work = this.execute(run, project, runner, p.maxMs).catch(() => undefined);
     return { status: 'started', id: run.id };
   }
 
-  private async execute(run: RetestRun, project: RetestProject, runner: ReplayRunner): Promise<void> {
+  private async execute(run: RetestRun, project: RetestProject, runner: ReplayRunner, maxMs?: number): Promise<void> {
     const requests = run.items.map((item): ReplayRequest => ({ origin: project.origin, marker: project.marker, item, pins: this.pinsFor(item, project, run.build), attempts: passesNeeded(item.intermittent) }));
     const measured: Measured[] = [];
     const complete = await this.exclusive(async (signal) => {
@@ -348,7 +366,7 @@ export class RetestService {
         measured.push(measureReplay(request, result, run.startedAt));
       }
       return true;
-    }).catch(() => false);
+    }, maxMs).catch(() => false);
     const all = requests.map((r, i) => measured[i] ?? measureReplay(r, undefined, run.startedAt));
     await this.finish(run, complete ? 'finished' : 'interrupted', complete ? all : all.map((m) => ({ ...m, problem: 'interrupted' })));
   }

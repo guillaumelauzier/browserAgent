@@ -43,11 +43,13 @@ export const itemId = ({ fingerprint, route, audienceLabel, before: { locale, vi
 export interface LeftOut {
   fingerprint: string;
   title: string;
-  why: 'limit' | 'unrelated';
+  why: 'limit' | 'unrelated' | 'not-replayable';
+  /** Why it cannot be replayed. */
+  reason?: string;
 }
 export interface Selection {
   items: ReplayItem[];
-  /** Conditions of the chosen finding that did not fit. It cannot count as fixed then. */
+  /** Conditions of the chosen finding that did not fit or cannot be replayed. It cannot count as fixed then. */
   cut: number;
   leftOut: LeftOut[];
 }
@@ -55,12 +57,17 @@ export interface Selection {
 /**
  * `defects` are the confirmed and intermittent findings of a run, most urgent
  * first. Without a `target` all of them are candidates. A related finding is
- * replayed under all its conditions or not at all.
+ * replayed under all its conditions or not at all. `refused` says why an item
+ * cannot be replayed.
  */
-export function selectChecks(defects: readonly RedactedFinding[], conditions: RunConditions | undefined, limit: number, target?: string): Selection {
+export function selectChecks(defects: readonly RedactedFinding[], conditions: RunConditions | undefined, limit: number, target?: string, refused: (item: ReplayItem) => string | undefined = () => undefined): Selection {
   const chosen = defects.find((f) => f.fingerprint === target);
-  const own = chosen ? failingItems(chosen, conditions) : [];
-  const out: Selection = { items: own.slice(0, limit), cut: Math.max(0, own.length - limit), leftOut: [] };
+  const all = chosen ? failingItems(chosen, conditions) : [];
+  const own = all.filter((i) => !refused(i));
+  const items = own.slice(0, limit);
+  const out: Selection = { items, cut: all.length - items.length, leftOut: [] };
+  const no = all.map(refused).find(Boolean);
+  if (chosen && no) out.leftOut.push({ fingerprint: chosen.fingerprint, title: chosen.title, why: 'not-replayable', reason: no });
   const rank = (f: RedactedFinding): number => {
     if (chosen && f.component === chosen.component) return 0;
     if (chosen && f.routes.some((r) => chosen.routes.includes(r))) return 1;
@@ -69,8 +76,9 @@ export function selectChecks(defects: readonly RedactedFinding[], conditions: Ru
   const others = defects.filter((f) => f !== chosen);
   for (const f of [...others].sort((a, b) => rank(a) - rank(b))) {
     const items = failingItems(f, conditions);
-    const why = rank(f) < 0 ? 'unrelated' : out.items.length + items.length > limit ? 'limit' : undefined;
-    if (why) out.leftOut.push({ fingerprint: f.fingerprint, title: f.title, why });
+    const reason = items.map(refused).find(Boolean);
+    const why = rank(f) < 0 ? 'unrelated' : reason ? 'not-replayable' : out.items.length + items.length > limit ? 'limit' : undefined;
+    if (why) out.leftOut.push({ fingerprint: f.fingerprint, title: f.title, why, ...(why === 'not-replayable' && { reason: reason! }) });
     else out.items.push(...items);
   }
   return out;

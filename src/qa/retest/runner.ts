@@ -1,16 +1,20 @@
 /**
  * How a retest is carried out (#357).
  *
- * This file is the adapter boundary. The journey runner (#349) is not merged
- * yet, so there is no runner: `retestRunner` is undefined and the panel says
- * that a retest cannot be started. When it lands, map a journey run to
- * {@link ReplayResult} here. Project scope (#344) and restarts (#345) also
- * belong behind this file; nothing else in this folder knows them.
+ * This file is the adapter boundary. ./runtimeReplay.ts repeats findings of
+ * the runtime checks (#352). Journeys (#349) have no runner here yet, because
+ * no finding names the definition it came from.
  *
  * A runner reads a website, so all it returns is untrusted: the service
  * compares it with what the owner set up and decides the outcome itself.
  */
 import type { Pins } from './pins';
+import type { RetestProject } from './project';
+
+/** What ./runtimeReplay.ts runs, as a test version. Raise it when a replay starts to judge differently. */
+export const RUNTIME_TEST_VERSION = 'runtime-1';
+/** The only user state it can truthfully report. */
+export const STATE_NOT_CHECKED = 'sign-in state not checked';
 
 /** Why the required path was not reached to its end. */
 export const PROBLEMS = {
@@ -80,10 +84,22 @@ export interface ReplayResult {
   readonly attempts: readonly ReplayAttempt[];
 }
 
+/** What a runner says about a plan before anything is opened. */
+export interface ReplayReview {
+  /** For each item, in order: why it cannot be replayed. */
+  readonly refused: readonly (string | undefined)[];
+  /** Why no replay of this project may start. */
+  readonly problem?: string;
+  /** The project's own limits for one run. */
+  readonly limits?: { readonly pages: number; readonly ms: number };
+}
+
 export interface ReplayRunner {
+  /** Opens nothing. */
+  review(project: RetestProject, items: readonly ReplayItem[]): Promise<ReplayReview>;
+  /** Why the browser is not free, or undefined. */
+  busy(): string | undefined;
   /** Reads the marker on the start page. */
   readBuild(target: ReplayTarget, signal: AbortSignal): Promise<string | undefined>;
   replay(request: ReplayRequest, signal: AbortSignal): Promise<ReplayResult>;
 }
-
-export const retestRunner: ReplayRunner | undefined = undefined;

@@ -94,6 +94,7 @@ describe('LinkedIn manual-only guard (#75)', () => {
       'src/background/verification.ts': 'human verification (#157): tabs.update({ active: true }) brings the challenge tab to the front; it never changes its URL',
       'src/qa/journeys/JourneyRunner.ts': 'QA journeys: a manual-only base address is refused before the first action, every navigation is held to that host, and BrowserController refuses it again (tests/unit/qa-journeys.test.ts)',
       'src/qa/journeys/schema.ts': 'QA journeys: builds navigate actions only to validate them; nothing is dispatched from here',
+      'src/qa/retest/runtimeReplay.ts': 'QA retests: a manual-only address is refused by the retest setup and by the project scope before a tab is opened, and BrowserController refuses it again (tests/unit/qa-runtime-replay.test.ts)',
       'src/research/SourceVerifier.ts': 'research source check: never opens a manual-only citation and refuses a redirect there (asserted below)',
       'src/ui/pages/ControlPage.tsx': 'the user types the URL and clicks Go / Open; a manual-only URL is still refused by BrowserController',
       'src/ui/components/ResearchSessions.tsx': 'user click on a research conversation link',

@@ -1,10 +1,11 @@
 /** #357: the decision, the conditions, the address and the choice of checks. Pure, synthetic. */
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { buildSnapshot } from '../../src/qa/findings/group';
 import { PASSES_NEEDED, PASSES_NEEDED_INTERMITTENT, combine, decide, type Facts, type RetestOutcome } from '../../src/qa/retest/outcome';
 import { isOnOrigin, parseOrigin } from '../../src/qa/retest/origin';
 import { PIN_LABELS, isBuildName, sameBuild, type PinName, type Pins } from '../../src/qa/retest/pins';
-import { PROBLEMS, retestRunner, type Problem } from '../../src/qa/retest/runner';
+import { PROBLEMS, type Problem } from '../../src/qa/retest/runner';
 import { itemId, selectChecks } from '../../src/qa/retest/selection';
 import { CONDITIONS, ORIGIN, observation } from '../fixtures/qa/retestHarness';
 
@@ -159,6 +160,7 @@ describe('choice of checks', () => {
   });
 });
 
-it('ships without a runner', () => {
-  expect(retestRunner).toBeUndefined();
+it('ships with one runner, the replay of the runtime checks', () => {
+  const background = readFileSync('extension/background/index.ts', 'utf8');
+  expect(background.match(/\brunner: new \w+/g)).toEqual(['runner: new RuntimeReplay']);
 });
