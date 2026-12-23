@@ -3,6 +3,7 @@ import type { WorkflowSummary } from '../../workflows/WorkflowDefinitionReposito
 import type { WorkflowRun } from '../../workflows/types';
 import { request, subscribe } from '../api/client';
 import { Badge, Card, Empty } from '../components/primitives';
+import { RunPanel } from '../components/run/RunPanel';
 import { WorkflowDetail } from '../components/workflows/WorkflowDetail';
 import { WorkflowImport } from '../components/workflows/WorkflowImport';
 import { WorkflowRunView } from '../components/workflows/WorkflowRunView';
@@ -40,6 +41,7 @@ export function WorkflowsPage() {
 
   return (
     <div className="page">
+      <RunPanel />
       {selectedRun && <WorkflowRunView key={selectedRun} runId={selectedRun} rev={rev} onDeleted={() => (setSelectedRun(null), refresh())} />}
       <Card title="Runs">
         {runs.length === 0 ? (

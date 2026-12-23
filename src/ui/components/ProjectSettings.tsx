@@ -76,25 +76,33 @@ function Editor({ project, onDone }: { project?: ProjectProfile; onDone: (saved?
   );
 }
 
+/** What an approval covers. */
+export function RunScope({ p }: { p: RunPreview }) {
+  const { environment: env, destinations: to, estimate } = p;
+  return (
+    <ul className="small">
+      <li>Sites: {env.sites.map((s) => s.origin + (s.includeSubdomains ? ' and subdomains' : '')).join(', ')}</li>
+      <li>Start pages: {p.plan.startUrls.join(', ')}</li>
+      <li>Excluded: {env.excludedPaths.join(', ') || 'nothing'}</li>
+      {p.skipped.map((s) => <li key={s.url}>Skipped {s.url}: {s.reason}</li>)}
+      <li>Will: {p.plan.actions.map((a) => ACTION_LABELS[a]).join('; ')}</li>
+      {p.refusedActions.length > 0 && <li>Will not: {p.refusedActions.map((a) => `${ACTION_LABELS[a.action]} (${a.reason})`).join('; ')}</li>}
+      <li>At most {estimate.maxPages} pages, {estimate.maxActions} actions and {estimate.maxMinutes} minutes, starting from {estimate.startPages} page(s)</li>
+      <li>{p.model.used ? `Model: at most ${p.model.maxCalls} calls to ${p.model.model || 'no model'} at ${p.model.origin ?? 'no provider'}; page text ${p.model.textAllowed ? 'may' : 'may not'} be sent, screenshots ${p.model.screenshotsAllowed ? 'may' : 'may not'}` : 'Model: not used'}</li>
+      <li>Results: this device ({to.local}). Repository: {to.repository ?? 'none'}. Worksheets: {to.worksheets.map((w) => w.label).join(', ') || 'none'}</li>
+    </ul>
+  );
+}
+
 function PreviewView({ p, onDone, onError }: { p: RunPreview; onDone: () => void; onError: (m: string) => void }) {
   const [confirmed, setConfirmed] = useState(false);
   const changes = p.plan.actions.includes('mutate');
-  const { environment: env, destinations: to, estimate } = p;
+  const { environment: env } = p;
   const approve = () => void request({ type: 'projectPlanApprove', planId: p.plan.id, digest: p.plan.digest, confirmChanges: confirmed }).then(onDone).catch((e: unknown) => onError(errText(e)));
   return (
     <div className="memory-record" data-testid="run-preview">
       <strong>{p.projectName}: {env.label} ({env.kind})</strong>
-      <ul className="small">
-        <li>Sites: {env.sites.map((s) => s.origin + (s.includeSubdomains ? ' and subdomains' : '')).join(', ')}</li>
-        <li>Start pages: {p.plan.startUrls.join(', ')}</li>
-        <li>Excluded: {env.excludedPaths.join(', ') || 'nothing'}</li>
-        {p.skipped.map((s) => <li key={s.url}>Skipped {s.url}: {s.reason}</li>)}
-        <li>Will: {p.plan.actions.map((a) => ACTION_LABELS[a]).join('; ')}</li>
-        {p.refusedActions.length > 0 && <li>Will not: {p.refusedActions.map((a) => `${ACTION_LABELS[a.action]} (${a.reason})`).join('; ')}</li>}
-        <li>At most {estimate.maxPages} pages, {estimate.maxActions} actions and {estimate.maxMinutes} minutes, starting from {estimate.startPages} page(s)</li>
-        <li>{p.model.used ? `Model: at most ${p.model.maxCalls} calls to ${p.model.model || 'no model'} at ${p.model.origin ?? 'no provider'}; page text ${p.model.textAllowed ? 'may' : 'may not'} be sent, screenshots ${p.model.screenshotsAllowed ? 'may' : 'may not'}` : 'Model: not used'}</li>
-        <li>Results: this device ({to.local}). Repository: {to.repository ?? 'none'}. Worksheets: {to.worksheets.map((w) => w.label).join(', ') || 'none'}</li>
-      </ul>
+      <RunScope p={p} />
       {changes && <Toggle checked={confirmed} onChange={setConfirmed} label={`This run may change data on ${env.label}`} description="Sensitive actions still ask for approval one by one." />}
       <div className="row end"><Button size="sm" variant="primary" disabled={changes && !confirmed} onClick={approve}>Approve this run</Button></div>
     </div>

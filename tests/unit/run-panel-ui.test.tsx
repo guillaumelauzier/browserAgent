@@ -1,0 +1,141 @@
+/** The run panel (#370), jsdom over the real routes, project service and item runs. Synthetic projects only. */
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { routeCapability } from '../../src/background/capabilityRoutes';
+import { routeProject } from '../../src/background/projectRoutes';
+import type { CapabilityRequest } from '../../src/shared/types/capabilityMessages';
+import type { BackgroundEvent } from '../../src/shared/types/messages';
+import type { ProjectRequest } from '../../src/shared/types/projectMessages';
+import { world, type World } from '../capabilityFixtures';
+
+let w: World;
+let send: (e: BackgroundEvent) => void = () => undefined;
+const sent: string[] = [];
+const activeTab = { tab: { id: 1, title: 'Alpha home' } };
+vi.mock('../../src/ui/hooks/useBackground', () => ({ useBackground: () => ({ activeTab, setPage: () => undefined }) }));
+vi.mock('../../src/ui/api/client', () => ({
+  request: (req: CapabilityRequest | ProjectRequest) => {
+    sent.push(req.type);
+    return req.type.startsWith('project') ? routeProject(req as ProjectRequest, w.service) : routeCapability(req as CapabilityRequest, w.runs);
+  },
+  subscribe: (on: (e: BackgroundEvent) => void) => {
+    send = on;
+    return () => undefined;
+  },
+}));
+const { RunPanel } = await import('../../src/ui/components/run/RunPanel');
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+let root: Root;
+let host: HTMLDivElement;
+const settle = (ms = 10) => act(async () => { await new Promise((r) => setTimeout(r, ms)); });
+beforeEach(async () => {
+  w = await world({ emit: (run) => send({ type: 'capabilityRun', run }) });
+  sent.length = 0;
+  activeTab.tab.id = 1;
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => root.render(<RunPanel />));
+  await settle();
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+});
+const button = (label: string) => [...host.querySelectorAll('button')].find((x) => x.textContent === label);
+const press = async (label: string, ms?: number) => {
+  const b = button(label);
+  if (!b) throw new Error(`no button "${label}" in: ${host.textContent}`);
+  await act(async () => b.click());
+  await settle(ms);
+};
+const field = (label: string) => [...host.querySelectorAll('label')].find((l) => l.textContent!.startsWith(label))!.querySelector<HTMLInputElement>('input, select, textarea')!;
+const fill = async (label: string, value: string) => {
+  const el = field(label);
+  const proto = Object.getPrototypeOf(el) as object;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value);
+    el.dispatchEvent(new Event(el instanceof HTMLSelectElement ? 'change' : 'input', { bubbles: true }));
+  });
+};
+const review = () => host.querySelector('[data-testid=capability-review]');
+
+describe('RunPanel', () => {
+  it('goes from a goal to a finished run without writing any settings by hand', async () => {
+    w.pages['/'] = { failed: ['/app.js'] };
+    await fill('Goal', 'Quick check of this site for first-time buyers and draft issues');
+    await press('Fill in the form');
+    expect(field('Audience').value).toBe('first-time buyers');
+    expect(host.querySelector('[data-testid=goal-notes]')!.textContent).toMatch(/Issues are not drafted/);
+    await press('Review the plan');
+    const plan = review()!.textContent!;
+    for (const part of ['Synthetic alpha: Production', 'Follows no links', 'Sent or published: nothing', 'Excluded: /admin', 'At most 3 pages', 'Alpha home']) expect(plan).toContain(part);
+    expect(document.activeElement).toBe(review());
+    expect(w.visits).toEqual([]);
+    await press('Approve and start in the active tab', 150);
+    expect(review()).toBeNull();
+    const run = host.querySelector('[data-testid=capability-run]')!.textContent!;
+    expect(run).toContain('Finished');
+    expect(run).toContain('1 of 1 pages done, 0 blocked, 0 failed, 0 remaining');
+    expect(run).toContain('Page files are missing');
+  });
+
+  it('offers no start for a kind of run that is not available', async () => {
+    await fill('Kind of run', 'ux_audit');
+    expect(host.textContent).toContain('Full UX audit: Not available in this version.');
+    expect(button('Review the plan')!.disabled).toBe(true);
+    expect(host.textContent).not.toContain('Pages to check');
+  });
+
+  it('takes the plan away after any change, and after another project is chosen', async () => {
+    await press('Review the plan');
+    expect(review()).not.toBeNull();
+    await fill('Seconds per page', '5');
+    expect(review()).toBeNull();
+    await press('Review the plan');
+    await fill('Project for this run', w.ids.beta);
+    expect(review()).toBeNull();
+    await press('Review the plan');
+    // The active tab still shows alpha.
+    await press('Approve and start in the active tab');
+    expect(host.querySelector('[role=alert]')!.textContent).toMatch(/another project/);
+    expect(w.visits).toEqual([]);
+  });
+
+  it('starts once on a double click and shows the last setup again', async () => {
+    await fill('Pages to check', w.site('alpha', '/shop'));
+    await press('Review the plan');
+    const b = button('Approve and start in the active tab')!;
+    await act(async () => {
+      b.click();
+      b.click();
+    });
+    await settle(150);
+    expect(w.visits).toHaveLength(1);
+    act(() => root.unmount());
+    root = createRoot(host);
+    await act(async () => root.render(<RunPanel />));
+    await settle();
+    expect(field('Pages to check').value).toBe(w.site('alpha', '/shop'));
+  });
+
+  it('pauses, resumes and offers the unfinished pages again after a stop', async () => {
+    let open!: () => void;
+    w.pages['/b'] = { gate: new Promise<void>((r) => (open = r)) };
+    await fill('Pages to check', [w.site('alpha', '/a'), w.site('alpha', '/b')].join('\n'));
+    await press('Review the plan');
+    await press('Approve and start in the active tab', 100);
+    expect(host.querySelector('[role=progressbar]')!.getAttribute('aria-valuenow')).toBe('1');
+    await press('Pause', 100);
+    expect(button('Resume')).toBeDefined();
+    await press('Resume', 100);
+    await press('Stop run', 100);
+    expect(host.textContent).toContain('1 not checked');
+    open();
+    await press('Review unfinished pages again');
+    expect(review()!.textContent).toContain(`Start pages: ${w.site('alpha', '/b')}`);
+    expect(review()!.textContent).not.toContain(`${w.site('alpha', '/a')},`);
+  });
+});

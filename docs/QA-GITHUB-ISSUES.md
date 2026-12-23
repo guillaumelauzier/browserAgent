@@ -54,6 +54,8 @@ Labels are used only when the repository has them. GitHub drops labels without a
 
 Search covers open and closed issues, and pull requests are left out. GitHub's search index can be late, so the issues of the last two days, and at least the newest 100, are also listed. If anything was not read completely, a duplicate cannot be ruled out and nothing is posted.
 
+The last [retest result](QA-RETESTS.md#comment-on-the-issue) can be posted as a comment on the linked issue, open or closed.
+
 An issue is never closed, reopened, edited or deleted.
 
 ## Approval

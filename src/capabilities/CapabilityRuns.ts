@@ -1,0 +1,421 @@
+/**
+ * Runs a registered feature over the pages of an approved project run (#370).
+ *
+ * The background decides everything again: the panel names a plan and the
+ * digest it was shown, and the feature, the settings and the pages come from
+ * what was stored at the review. A plan is started at most once, so a second
+ * click, a second panel or a repeated message gets the run that exists.
+ */
+import type { ActiveProject, ProjectService } from '../projects/ProjectService';
+import type { ProjectRunRef } from '../projects/types';
+import { ItemRun, type ItemContext as RecoveryContext, type ItemRecord, type RecoveryItem, type RecoveryPlan, type RecoveryRepository } from '../recovery';
+import { promptFingerprint } from '../research/loop/dispatch';
+import { AgentError } from '../shared/types/results';
+import { MAX_GOAL, parseGoal } from './goal';
+import type { CapabilityStore, RunMeta } from './store';
+import { CAPABILITY_IDS, CAPABILITY_LABELS, isCapabilityId, type Availability, type Capability, type CapabilityId, type CapabilityItem, type CapabilityOverview, type CapabilityReview, type CapabilityRunView, type GoalReading } from './types';
+import { runView, type ItemResult } from './view';
+
+export interface CapabilityRunsDeps {
+  projects: Pick<ProjectService, 'list' | 'resolveActive' | 'preview' | 'approve' | 'start' | 'end' | 'plans'>;
+  /** Features with a working adapter. Any other id is shown as unavailable. */
+  capabilities: readonly Capability[];
+  store: CapabilityStore;
+  repo: RecoveryRepository;
+  /** Unique per worker instance. */
+  holder: string;
+  browserSession: () => Promise<string>;
+  emit: (run: CapabilityRunView) => void;
+  /** Wakes the worker at this time, or never. Then call `wake`. */
+  wakeAt?: (at: number | undefined) => void;
+  now?: () => number;
+  /** Tests only. */
+  runOptions?: { sleep?: (ms: number, signal: AbortSignal) => Promise<void>; random?: () => number; maxInlineWaitMs?: number };
+}
+
+export interface ReviewInput {
+  capability: unknown;
+  projectId: string;
+  environmentId: string;
+  startUrls: unknown;
+  settings: unknown;
+}
+
+const NOT_INSTALLED: Availability = { ok: false, reason: 'not_installed', message: 'Not available in this version.' };
+/** Reads only, and nobody checks who is signed in: findings say so. */
+const ACCOUNT = 'not-checked';
+/** While a run works: brings the worker back if Chrome stopped it. */
+const WATCHDOG_MS = 60_000;
+/** Refusals that hold for every page of the run, so trying the next one is pointless. */
+const RUN_IS_OVER = new Set(['PLAN_NOT_FOUND', 'PLAN_NOT_APPROVED', 'PLAN_STALE', 'PLAN_ENDED', 'PLAN_EXPIRED', 'LIMIT_REACHED', 'ACCOUNT_CHANGED', 'TAB_NOT_IN_RUN']);
+
+const invalid = (message: string) => new AgentError('INVALID_ACTION', message, false);
+const state = (message: string) => new AgentError('INVALID_STATE', message, false);
+
+interface Live {
+  run: ItemRun<CapabilityItem>;
+  /** Settles when the run is finished, waits or was stopped, and is no longer held. */
+  driving: Promise<void>;
+}
+
+export class CapabilityRuns {
+  private readonly now: () => number;
+  private readonly live = new Map<string, Live>();
+  private queue: Promise<unknown> = Promise.resolve();
+  private restored: Promise<void> | undefined;
+  private readonly pendingViews = new Set<string>();
+  /** When each run needs the worker again. */
+  private readonly wakes = new Map<string, number>();
+
+  constructor(private readonly d: CapabilityRunsDeps) {
+    this.now = d.now ?? Date.now;
+  }
+
+  /* ---------------- For the panel ---------------- */
+
+  async overview(): Promise<CapabilityOverview> {
+    await this.ready();
+    const { projects } = await this.d.projects.list();
+    for (const id of await this.d.store.prune(new Set(projects.map((p) => p.id)), this.now())) await this.d.repo.delete(id, this.now()).catch(() => false);
+    const [s, capabilities] = await Promise.all([this.d.store.read(), Promise.all(CAPABILITY_IDS.map(async (id) => ({ id, label: CAPABILITY_LABELS[id], description: this.find(id)?.description ?? '', availability: await this.availability(id) })))]);
+    return {
+      capabilities,
+      saved: projects.flatMap((p) => s.saved[p.id] ?? []),
+      runs: await Promise.all(s.runs.filter((r) => r.startedAt !== undefined).sort((a, b) => b.startedAt! - a.startedAt!).map((r) => this.view(r, s.runs))),
+    };
+  }
+
+  /** Reads a goal and finds the project it is about. Starts nothing. */
+  async goal(text: unknown, projectId?: string): Promise<GoalReading> {
+    if (typeof text !== 'string' || !text.trim() || text.length > MAX_GOAL) throw invalid(`Describe the goal in 1–${MAX_GOAL} characters.`);
+    const g = parseGoal(text);
+    const notes = [...g.notes];
+    if (g.capability) {
+      const a = await this.availability(g.capability);
+      if (!a.ok) notes.unshift(`${CAPABILITY_LABELS[g.capability]}: ${a.message}`);
+    }
+    // Pages named in the goal are resolved by the review; otherwise "this site" is the active tab.
+    const active: ActiveProject | undefined = g.urls.length ? undefined : await this.d.projects.resolveActive(projectId);
+    if (active && !active.ok) notes.unshift(`The active page was not used. ${active.reason}`);
+    return {
+      ...(g.capability && { capability: g.capability }), startUrls: g.urls, ...(g.audience && { audience: g.audience }), notes,
+      ...(active?.ok && { projectId: active.projectId, environmentId: active.environmentId }),
+    };
+  }
+
+  /** The exact plan to approve. Nothing runs, and the settings are kept for next time. */
+  async review(input: ReviewInput): Promise<CapabilityReview> {
+    const c = await this.usable(input.capability);
+    const settings = this.settings(c, input.settings);
+    const preview = await this.d.projects.preview({ projectId: input.projectId, environmentId: input.environmentId, startUrls: input.startUrls, actions: [...c.actions], useModel: false });
+    const { plan } = preview;
+    const projectKey = await this.d.store.projectKey(plan.projectId);
+    await this.d.store.update((s) => {
+      s.runs.push({
+        planId: plan.id, digest: plan.digest, projectId: plan.projectId, projectName: preview.projectName, environmentId: plan.environmentId, environmentLabel: preview.environment.label,
+        capability: c.id, settings, startUrls: plan.startUrls, evidenceRunId: crypto.randomUUID(), projectKey, createdAt: this.now(), activeMs: 0,
+      });
+      s.saved[plan.projectId] = [...(s.saved[plan.projectId] ?? []).filter((x) => x.capability !== c.id), { projectId: plan.projectId, capability: c.id, environmentId: plan.environmentId, startUrls: input.startUrls as string[], settings }];
+    });
+    return { preview, capability: c.id, plan: c.plan(settings) };
+  }
+
+  /** Approves and starts what was reviewed, on this tab. Returns as soon as the run is recorded. */
+  start(ref: ProjectRunRef, tabId: number): Promise<CapabilityRunView> {
+    return this.exclusive(async () => {
+      const meta = (await this.d.store.read()).runs.find((r) => r.planId === ref.planId);
+      if (!meta) throw new AgentError('NOT_FOUND', 'This run was not reviewed here. Review it again.', false);
+      if (meta.digest !== ref.digest) throw new AgentError('APPROVAL_STALE', 'This is not the plan that was reviewed. Review it again.', false);
+      if (meta.startedAt !== undefined) return this.view(meta);
+      const c = await this.usable(meta.capability);
+      this.settings(c, meta.settings);
+      const plan = (await this.d.projects.plans(meta.projectId)).find((p) => p.id === ref.planId);
+      // Approved but not started: an earlier try on a wrong tab.
+      if (plan?.status !== 'approved') await this.d.projects.approve(ref, false);
+      await this.d.projects.start(ref, tabId);
+      const started = (await this.d.store.patch(ref.planId, (m) => Object.assign(m, { startedAt: this.now(), tabId })))!;
+      try {
+        await this.proceed(started);
+      } catch (e) {
+        await this.stop(ref.planId, 'The run could not be started.');
+        throw e;
+      }
+      return this.view(started);
+    });
+  }
+
+  pause(planId: string): Promise<CapabilityRunView> {
+    return this.exclusive(async () => {
+      await this.openMeta(planId);
+      const live = this.live.get(planId);
+      if (live) {
+        await live.run.pause();
+        await live.driving;
+      } else {
+        // Waiting for a retry: nobody holds the run now.
+        const run = await this.open(await this.meta(planId));
+        if (run.status === 'paused') await run.resume();
+        await run.pause();
+        await run.close();
+        this.wakeFor(planId, undefined);
+      }
+      return this.latest(planId);
+    });
+  }
+
+  resume(planId: string): Promise<CapabilityRunView> {
+    return this.exclusive(async () => {
+      const meta = await this.openMeta(planId);
+      const live = this.live.get(planId);
+      // A second click on Resume changes nothing.
+      if (live?.run.status !== 'running') {
+        await live?.driving;
+        await this.proceed(meta);
+      }
+      return this.latest(planId);
+    });
+  }
+
+  cancel(planId: string): Promise<CapabilityRunView> {
+    return this.exclusive(async () => {
+      if ((await this.meta(planId)).endedAt === undefined) await this.stop(planId);
+      return this.latest(planId);
+    });
+  }
+
+  /** Called when the worker starts and by its alarm: continues what was running. */
+  wake(): Promise<void> {
+    return this.exclusive(() => this.scan());
+  }
+
+  /* ---------------- Running ---------------- */
+
+  /** Once per worker, before anything else: runs of the worker before this one. */
+  private ready(): Promise<void> {
+    return (this.restored ??= this.scan().catch((e: unknown) => {
+      this.restored = undefined;
+      throw e;
+    }));
+  }
+
+  private async scan(): Promise<void> {
+    for (const meta of (await this.d.store.read()).runs) {
+      if (meta.startedAt === undefined || meta.endedAt !== undefined) continue;
+      if (this.live.has(meta.planId)) {
+        this.wakeFor(meta.planId, this.now() + WATCHDOG_MS);
+        continue;
+      }
+      const before = (await this.d.repo.load(meta.planId))?.run;
+      if (meta.activeSince !== undefined) {
+        // The time after the last saved step is not known, so it is not counted.
+        const worked = Math.max(0, (before?.updatedAt ?? meta.activeSince) - meta.activeSince);
+        await this.d.store.patch(meta.planId, (m) => {
+          m.activeMs += worked;
+          delete m.activeSince;
+        });
+      }
+      if (before?.status === 'completed' || before?.status === 'cancelled') {
+        // Stopped after the last step and before the end was noted: the tab is still taken.
+        await this.finish(meta.planId, before.status === 'completed' ? 'finished' : 'cancelled');
+        continue;
+      }
+      // Only reads, and the project run is checked again for every page, so work that was cut off continues by itself.
+      // Without a record the worker stopped before the first step.
+      if (before && before.status !== 'running' && !(before.status === 'paused' && before.pauseReason === 'restart')) continue;
+      await this.proceed(meta).catch((e: unknown) => this.stop(meta.planId, e instanceof Error ? e.message : 'The run could not be continued.'));
+    }
+  }
+
+  /** Takes the run and works on it. It is held only while it works, so a pause can last as long as it wants. */
+  private async proceed(meta: RunMeta): Promise<void> {
+    const run = await this.open(meta);
+    if (run.status === 'paused' || run.status === 'handoff') await run.resume();
+    const live: Live = { run, driving: Promise.resolve() };
+    this.live.set(meta.planId, live);
+    live.driving = this.drive(meta.planId, run);
+  }
+
+  private async open(meta: RunMeta): Promise<ItemRun<CapabilityItem>> {
+    const c = await this.usable(meta.capability);
+    const settings = this.settings(c, meta.settings);
+    const ref = { planId: meta.planId, digest: meta.digest };
+    const opened = await ItemRun.open<CapabilityItem>(
+      {
+        repo: this.watched(), holder: this.d.holder, browserSession: await this.d.browserSession(), now: this.now, ...this.d.runOptions,
+        ports: {
+          account: async () => ACCOUNT,
+          read: (item, ctx) => this.item(c, settings, meta, ref, item, ctx),
+          write: () => Promise.reject(state('This run only reads.')),
+          reconcile: async () => ({ landed: 'unknown', reason: 'This run only reads.' }),
+          release: async () => undefined,
+        },
+      },
+      this.plan(meta, settings),
+      // Chrome runs one worker of an extension, so a lease that is still there belongs to one that is gone.
+      { previousWorkerGone: true },
+    );
+    if (!opened.ok) throw state(opened.reason === 'held' ? 'Another worker still holds this run.' : opened.error);
+    return opened.run;
+  }
+
+  private async item(c: Capability, settings: unknown, meta: RunMeta, run: ProjectRunRef, item: RecoveryItem<CapabilityItem>, ctx: RecoveryContext): Promise<ItemResult> {
+    try {
+      return await c.runItem(item.payload, settings, { run, evidence: { projectKey: meta.projectKey, runId: meta.evidenceRunId }, tabId: meta.tabId!, signal: ctx.signal });
+    } catch (e) {
+      const over = e instanceof AgentError && (e.code === 'TAB_NOT_FOUND' || RUN_IS_OVER.has(String(e.details?.['scopeCode'])));
+      // Not awaited: stopping waits for this item to end.
+      if (over) void this.stop(meta.planId, e.code === 'TAB_NOT_FOUND' ? 'The tab of this run was closed.' : e.message).catch(() => undefined);
+      throw e;
+    }
+  }
+
+  /** Never rejects. */
+  private async drive(planId: string, run: ItemRun<CapabilityItem>): Promise<void> {
+    let next: number | undefined;
+    try {
+      await this.d.store.patch(planId, (m) => (m.activeSince ??= this.now()));
+      this.wakeFor(planId, this.now() + WATCHDOG_MS);
+      const report = await run.drive();
+      next = report.nextAttemptAt;
+      if (report.status === 'completed') await this.finish(planId, 'finished');
+    } catch {
+      // The lease is gone or storage failed. The records are safe; the next wake opens the run again.
+      next = this.now() + WATCHDOG_MS;
+    }
+    await run.close().catch(() => undefined);
+    await this.d.store
+      .patch(planId, (m) => {
+        if (m.activeSince !== undefined) m.activeMs += Math.max(0, this.now() - m.activeSince);
+        delete m.activeSince;
+      })
+      .catch(() => undefined);
+    this.live.delete(planId);
+    this.wakeFor(planId, next);
+    this.show(planId);
+  }
+
+  /** One alarm for all runs: the earliest time. */
+  private wakeFor(planId: string, at: number | undefined): void {
+    if (at === undefined) this.wakes.delete(planId);
+    else this.wakes.set(planId, at);
+    this.d.wakeAt?.(this.wakes.size ? Math.min(...this.wakes.values()) : undefined);
+  }
+
+  private async stop(planId: string, reason?: string): Promise<void> {
+    const live = this.live.get(planId);
+    // First of all, so that no other page is opened.
+    const cancelled = live?.run.cancel();
+    if (reason) await this.d.store.patch(planId, (m) => (m.stopReason ??= reason));
+    if (live) {
+      await cancelled;
+      await live.driving;
+    } else {
+      // A run whose feature is gone cannot be opened; it ends all the same.
+      const run = await this.open(await this.meta(planId, false)).catch(() => undefined);
+      await run?.cancel();
+      await run?.close();
+    }
+    await this.finish(planId, 'cancelled');
+    this.wakeFor(planId, undefined);
+    this.show(planId);
+  }
+
+  /** Also frees the tab. A plan that is stale or already ended needs nothing. */
+  private async finish(planId: string, how: 'finished' | 'cancelled'): Promise<void> {
+    await this.d.store.patch(planId, (m) => (m.endedAt ??= this.now()));
+    await this.d.projects.end(planId, how).catch(() => undefined);
+  }
+
+  /* ---------------- Small parts ---------------- */
+
+  private plan(meta: RunMeta, settings: unknown): RecoveryPlan<CapabilityItem> {
+    const items = meta.startUrls.map((url, i): RecoveryItem<CapabilityItem> => {
+      const id = `page-${i + 1}`;
+      return { id, kind: 'read', destination: url, contentDigest: promptFingerprint(JSON.stringify([meta.capability, settings, url])), payload: { id, url } };
+    });
+    return { runId: meta.planId, projectId: meta.projectId, revision: meta.digest, account: ACCOUNT, items };
+  }
+
+  /** Shows the run again after each saved step. */
+  private watched(): RecoveryRepository {
+    const { repo } = this.d;
+    return {
+      lease: (id, decide) => repo.lease(id, decide), load: (id) => repo.load(id), list: () => repo.list(), delete: (id, now) => repo.delete(id, now),
+      commit: async (req) => {
+        await repo.commit(req);
+        this.show(req.runId);
+      },
+    };
+  }
+
+  /** Several steps close together are shown once. */
+  private show(planId: string): void {
+    if (this.pendingViews.has(planId)) return;
+    this.pendingViews.add(planId);
+    setTimeout(() => {
+      this.pendingViews.delete(planId);
+      void this.latest(planId).then(this.d.emit).catch(() => undefined);
+    }, 50);
+  }
+
+  private async view(meta: RunMeta, all?: readonly RunMeta[]): Promise<CapabilityRunView> {
+    const runs = all ?? (await this.d.store.read()).runs;
+    const before = runs
+      .filter((r) => r.planId !== meta.planId && r.projectId === meta.projectId && r.environmentId === meta.environmentId && r.capability === meta.capability && r.endedAt !== undefined && r.startedAt! < meta.startedAt!)
+      .sort((a, b) => b.startedAt! - a.startedAt!);
+    let previous: { meta: RunMeta; items: readonly ItemRecord[] } | undefined;
+    for (const m of before) {
+      const stored = await this.d.repo.load(m.planId);
+      if (stored?.run.status !== 'completed') continue;
+      previous = { meta: m, items: stored.items };
+      break;
+    }
+    const c = this.find(meta.capability);
+    const parsed = c?.parseSettings(meta.settings);
+    return runView(meta, await this.d.repo.load(meta.planId), c && parsed?.ok ? c.itemMs(parsed.settings) : 0, this.now(), previous);
+  }
+
+  private async latest(planId: string): Promise<CapabilityRunView> {
+    return this.view(await this.meta(planId));
+  }
+
+  private async meta(planId: string, wait = true): Promise<RunMeta> {
+    if (wait) await this.ready();
+    const m = (await this.d.store.read()).runs.find((r) => r.planId === planId && r.startedAt !== undefined);
+    if (!m) throw new AgentError('NOT_FOUND', 'Run not found.', false);
+    return m;
+  }
+
+  private async openMeta(planId: string): Promise<RunMeta> {
+    const m = await this.meta(planId);
+    if (m.endedAt !== undefined) throw state('This run has ended.');
+    return m;
+  }
+
+  private find(id: CapabilityId): Capability | undefined {
+    return this.d.capabilities.find((c) => c.id === id);
+  }
+
+  private async availability(id: CapabilityId): Promise<Availability> {
+    return (await this.find(id)?.availability()) ?? NOT_INSTALLED;
+  }
+
+  private async usable(id: unknown): Promise<Capability> {
+    if (!isCapabilityId(id)) throw invalid('Unknown kind of run.');
+    const a = await this.availability(id);
+    if (!a.ok) throw state(`${CAPABILITY_LABELS[id]}: ${a.message}`);
+    return this.find(id)!;
+  }
+
+  private settings(c: Capability, input: unknown): unknown {
+    const r = c.parseSettings(input);
+    if (!r.ok) throw invalid(r.errors.join(' '));
+    return r.settings;
+  }
+
+  private exclusive<T>(work: () => Promise<T>): Promise<T> {
+    const next = this.queue.then(() => this.ready()).then(work);
+    this.queue = next.catch(() => undefined);
+    return next;
+  }
+}

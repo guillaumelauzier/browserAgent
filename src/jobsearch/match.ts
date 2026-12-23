@@ -7,13 +7,15 @@ import { fold, yearly, type Salary } from './locale';
 import { employerKey, type JobListing } from './listing';
 import type { JobGroup } from './duplicates';
 
-/** The part of a candidate fact this module reads. The profile itself belongs to #342. */
-export interface CandidateFact {
+/** What matching reads of a candidate fact. The profile (#342) is turned into this by the Applications page. */
+export interface MatchFact {
   id: string;
   kind: 'skill' | 'experience' | 'language' | 'qualification' | 'work_authorization' | 'location';
   value: string;
   /** Other names for the same thing, also in other languages. */
   aliases?: string[];
+  /** Significant words of a longer statement. They only suggest a look, never that a requirement is met. */
+  keywords?: readonly string[];
   /** The owner confirmed it. Unconfirmed facts never count as evidence. */
   verified: boolean;
   years?: number;
@@ -62,27 +64,36 @@ const levelOf = (l: string | undefined) => (l && /native|mutter|matern|madre/i.t
 const boundary = (term: string) => new RegExp(`(?<![\\p{L}\\p{N}])${fold(term).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\p{L}\\p{N}+#])`, 'u');
 
 interface Term {
-  fact: CandidateFact;
+  fact: MatchFact;
   re: RegExp;
+  keyword?: string;
 }
 
 /** Prepares the profile once, so ranking many jobs does not compile the same patterns again. */
-export function prepareProfile(facts: readonly CandidateFact[]): Term[] {
-  return facts.flatMap((fact) => [fact.value, ...(fact.aliases ?? [])].filter((t) => fold(t).length > 0).map((t) => ({ fact, re: boundary(t) })));
+export function prepareProfile(facts: readonly MatchFact[]): Term[] {
+  return facts.flatMap((fact) => [
+    ...[fact.value, ...(fact.aliases ?? [])].filter((t) => fold(t).length > 0).map((t) => ({ fact, re: boundary(t) })),
+    ...(fact.verified ? fact.keywords ?? [] : []).map((k) => ({ fact, re: boundary(k), keyword: k })),
+  ]);
 }
 
 const YEARS = /(\d{1,2})\s*\+?\s*(?:years?|yrs?|jahren?|ans?|annees?|anni)(?![\p{L}])|(\d{1,2})\s*(?:سنوات|سنة)/u;
 const ALTERNATIVE = /\b(?:or|oder|ou|o|bzw)\b|\//;
 const NEGATIVE = /\b(?:no|not|without|kein\w*|nicht|ohne|pas|sans|non|senza)\b/;
 
-function checkRequirement(text: string, kind: RequirementResult['kind'], terms: readonly Term[]): RequirementResult {
+function checkRequirement(text: string, kind: RequirementResult['kind'], all: readonly Term[]): RequirementResult {
   const flat = fold(text);
+  const terms = all.filter((t) => t.keyword === undefined);
   const hits = [...new Set(terms.filter((t) => t.fact.kind !== 'work_authorization' && t.re.test(flat)).map((t) => t.fact))];
   const verified = hits.filter((f) => f.verified);
   const evidence = verified.map((f) => f.id);
   const result = (status: RequirementStatus, note?: string): RequirementResult => ({ text, kind, status, evidence, ...(note && { note }) });
   if (AUTHORIZATION.test(flat)) return result('uncertain', 'Work eligibility is yours to confirm.');
-  if (!hits.length) return result('no_evidence');
+  if (!hits.length) {
+    const near = all.filter((t) => t.keyword !== undefined && t.re.test(flat));
+    if (!near.length) return result('no_evidence');
+    return { ...result('uncertain', `Your facts mention ${[...new Set(near.map((t) => `“${t.keyword}”`))].slice(0, 3).join(', ')}. Check whether that covers it.`), evidence: [...new Set(near.map((t) => t.fact.id))] };
+  }
   if (!verified.length) return result('uncertain', 'Only facts you have not confirmed mention this.');
   if (NEGATIVE.test(flat)) return result('uncertain', 'The requirement is phrased with a negation.');
   const years = Number(YEARS.exec(flat)?.slice(1).find(Boolean) ?? 0);

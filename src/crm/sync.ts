@@ -28,7 +28,7 @@ import { nextProjectBatch, reportProjects, type Distribution, type ProjectAccess
 import { AgentError } from '../shared/types/results';
 import { MAX_TABLE_COLS } from '../integrations/table/types';
 import type { ColumnDrift } from '../jobs/columns';
-import { formatApplied, guardClears, planFormatting, toSheetsRequests, updateOwnership, type FormatOp, type OwnedFormat } from './formatting';
+import { formatApplied, guardClears, planFilledClears, planFormatting, toSheetsRequests, updateOwnership, type FormatOp, type OwnedFormat } from './formatting';
 import { identityKeys } from './identity';
 import { approvedChanges, diffRow, findRow, indexRows, rowFingerprint, rowIdentityKeys, sheetBindingKey, type FieldApproval, type FieldChange, type RowPlan } from './plan';
 import { describeSchemaProblem, detectHeaderDrift, lastColumn, resolveSchema, type ColumnIndexes, type CrmSchema } from './schema';
@@ -50,7 +50,11 @@ export interface ContactProposal {
    * name. Ignored for existing rows.
    */
   newRow?: Partial<Record<CrmColumnKey, string>>;
+  /** Connections import (#358): a filled cell loses the grey this extension gave it. Applies no colour. */
+  clearFilled?: boolean;
 }
+
+const CLEAR_FAILED = 'The value was written, but the grey background could not be removed.';
 
 /** Columns that identify a new row; always written with an approved new row (the idempotency marker). */
 export const IDENTITY_KEYS: readonly CrmColumnKey[] = ['crmId', 'profileUrl'];
@@ -69,6 +73,7 @@ export interface JobPlan extends RowPlan {
   outcome?: ReviewOutcome;
   /** Formatting the review result calls for, computed at preview (display only; recomputed at write time). */
   formatPreview: FormatOp[];
+  clearFilled?: boolean;
 }
 
 export type RowResultKind = 'verified' | 'conflict' | 'not_applied' | 'failed' | 'uncertain' | 'skipped';
@@ -330,9 +335,12 @@ export class CrmSyncEngine {
       const changes = diffRow(cells, indexes, p.values);
       if (p.selected && changes.some(c => c.kind === 'overwrite' || (c.kind === 'fill' && !isEmptyCell(cells[c.column - 1]))))
         throw new AgentError('INVALID_STATE', 'A selected row has conflicting values. Review row ' + hit.row + ' before retrying.', false);
-      const formatPreview = planFormatting(p.contactId, p.outcome, hit.row, cells, indexes, owned, p.selected?.missing);
+      const keys = rowIdentityKeys(cells, indexes);
+      const formatPreview = p.clearFilled
+        ? planFilledClears(hit.row, keys, changes.filter((c) => c.kind === 'fill').map((c) => c.key), indexes, owned)
+        : planFormatting(p.contactId, p.outcome, hit.row, cells, indexes, owned, p.selected?.missing);
       if (!changes.some((c) => c.kind !== 'unchanged') && !formatPreview.length) continue;
-      plans.push({ contactId: p.contactId, row: hit.row, rowHash: rowFingerprint(cells), keys: rowIdentityKeys(cells, indexes), changes, formatPreview, ...(p.selected && { selected: p.selected }), ...(p.outcome && { outcome: p.outcome }) });
+      plans.push({ contactId: p.contactId, row: hit.row, rowHash: rowFingerprint(cells), keys, changes, formatPreview, ...(p.clearFilled && { clearFilled: true }), ...(p.selected && { selected: p.selected }), ...(p.outcome && { outcome: p.outcome }) });
     }
     plans.sort((a, b) => a.row - b.row);
     const now = this.d.now();
@@ -668,8 +676,10 @@ export class CrmSyncEngine {
       }
       const changes: FieldChange[] = approvedChanges(plan, job.approvals);
       if (changes.length) valueRows.push({ contactId: plan.contactId, row: plan.row, cells: changes.map((c) => ({ col: c.column, key: c.key, before: c.before, after: c.after })) });
-      if (job.approveFormatting && plan.formatPreview.length) formatCandidates.push(plan);
-      if (!changes.length && !(job.approveFormatting && plan.formatPreview.length)) {
+      // Filled cells only: without an approved fill (now or before a refused format request) there is nothing to clear.
+      const formats = job.approveFormatting && plan.formatPreview.length > 0 && (!plan.clearFilled || changes.length > 0 || wroteBefore);
+      if (formats) formatCandidates.push(plan);
+      if (!changes.length && !formats) {
         // A formula change is never written (#76): say so instead of "no approved change".
         if (plan.changes.some((c) => c.formula && !c.applied)) this.result(job, plan.contactId, 'conflict', FORMULA_KEPT);
         else this.result(job, plan.contactId, 'skipped', 'No approved change.');
@@ -741,6 +751,7 @@ export class CrmSyncEngine {
       const { mine: owned, others } = await this.ownedHere();
       const planned = formatPlans.flatMap(p => {
         const cells = readBack(p.row);
+        if (p.clearFilled) return planFilledClears(p.row, p.keys ?? [], p.changes.filter((c) => c.applied).map((c) => c.key), job.indexes, owned);
         const ops = planFormatting(p.contactId, p.outcome, p.row, cells, job.indexes, owned, p.selected?.missing);
         // A skipped field fill must leave its existing missing-data marker intact.
         return p.selected ? ops.filter(op => op.action !== 'clear' || !!cells[op.column - 1]?.value.trim()) : ops;
@@ -783,8 +794,11 @@ export class CrmSyncEngine {
         nextOwned = updateOwnership(nextOwned, applied);
         intent.status = applied.length === ops.length ? 'verified' : 'partial';
         for (const p of formatPlans) {
-          const mineOk = ops.filter((o) => o.contactId === p.contactId).every((o) => applied.includes(o));
-          if (!mineOk) this.result(job, p.contactId, 'not_applied', 'Formatting did not read back as expected.');
+          // By row: a cleared colour may be recorded under the contact's other key.
+          const mineOk = ops.filter((o) => o.row === p.row).every((o) => applied.includes(o));
+          // The import's values are verified by now; a colour that stayed does not undo that.
+          if (!mineOk && p.clearFilled) this.result(job, p.contactId, 'verified', CLEAR_FAILED);
+          else if (!mineOk) this.result(job, p.contactId, 'not_applied', 'Formatting did not read back as expected.');
           else if (!job.results.some((r) => r.contactId === p.contactId)) this.result(job, p.contactId, 'verified');
         }
         await this.audit({ kind: 'format', rows: formatPlans.length, cells: ops.length, outcome: intent.status === 'verified' ? 'verified' : 'partial' });
@@ -854,7 +868,12 @@ export class CrmSyncEngine {
         const applied = (intent.formats ?? []).filter((op) => formatApplied(op, at(op.row)[op.column - 1]));
         // The colour before our write was saved with the intent (op.previous).
         owned = updateOwnership(owned, applied);
-        for (const op of intent.formats ?? []) if (!applied.includes(op)) this.result(job, op.contactId, 'not_applied', 'Formatting was not applied.');
+        for (const op of intent.formats ?? []) {
+          if (applied.includes(op)) continue;
+          const plan = job.plans.find((p) => p.row === op.row);
+          if (plan?.clearFilled) this.result(job, plan.contactId, 'verified', CLEAR_FAILED);
+          else this.result(job, op.contactId, 'not_applied', 'Formatting was not applied.');
+        }
       }
       intent.status = 'reconciled';
       await this.audit({ kind: 'reconcile', rows: rows.length, cells: intent.kind === 'values' ? intent.rows.reduce((n, r) => n + r.cells.length, 0) : rows.length, outcome: 'reconciled' });

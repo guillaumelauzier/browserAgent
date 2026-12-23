@@ -6,6 +6,8 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { decideJobAction } from '../../src/integrations/jobs/decide';
+import { JOB_SOURCES as REGISTRY } from '../../src/integrations/jobs/registry';
 import { groupListings } from '../../src/jobsearch/duplicates';
 import type { JobListing, Market } from '../../src/jobsearch/listing';
 import { assessPage, coverage, sourceOf, verifyEmployerPage, type SourcePage } from '../../src/jobsearch/sources/contract';
@@ -27,14 +29,14 @@ const PAIRS: [string, Market, string, object][] = [
   ['stepstone', 'europe', 'stepstone-europe.txt', { remote: 'onsite', salary: { min: 3200, max: 3800, currency: 'EUR', period: 'month' }, deadline: { dates: ['2027-03-15'] }, languages: [{ code: 'de', level: 'C1' }] }],
   ['eures', 'europe', 'eures-europe.csv', { sourceJobId: 'eu-1', languages: [{ code: 'it', level: 'B1' }], deadline: { dates: ['2027-04-01'] } }],
   ['wttj', 'europe', 'wttj-europe.html', { remote: 'remote', languages: [{ code: 'fr' }], salary: { min: 42000, currency: 'EUR', period: 'year' } }],
-  ['jobs-ch', 'switzerland', 'jobs-ch-switzerland.txt', { remote: 'hybrid', salary: { min: 8500, currency: 'CHF', period: 'month', paymentsPerYear: 13 }, deadline: { dates: ['2027-02-28'] }, languages: [{ code: 'de', level: 'B2' }] }],
-  ['jobup', 'switzerland', 'jobup-switzerland.txt', { remote: 'hybrid', salary: { min: 85000, max: 95000, currency: 'CHF', period: 'year' }, deadline: { dates: ['2027-03-05'] } }],
+  ['jobs_ch', 'switzerland', 'jobs-ch-switzerland.txt', { remote: 'hybrid', salary: { min: 8500, currency: 'CHF', period: 'month', paymentsPerYear: 13 }, deadline: { dates: ['2027-02-28'] }, languages: [{ code: 'de', level: 'B2' }] }],
+  ['jobup_ch', 'switzerland', 'jobup-switzerland.txt', { remote: 'hybrid', salary: { min: 85000, max: 95000, currency: 'CHF', period: 'year' }, deadline: { dates: ['2027-03-05'] } }],
   ['jobscout24', 'switzerland', 'jobscout24-switzerland.csv', { sourceJobId: 'js-9', salary: { min: 35, currency: 'CHF', period: 'hour' }, deadline: { dates: ['2027-03-31'] } }],
-  ['job-room', 'switzerland', 'job-room-switzerland.txt', { salary: { min: 6200, currency: 'CHF', period: 'month' }, deadline: { dates: ['2027-04-12'] }, languages: [{ code: 'de', level: 'A2' }, { code: 'it', level: 'C1' }] }],
+  ['job_room', 'switzerland', 'job-room-switzerland.txt', { salary: { min: 6200, currency: 'CHF', period: 'month' }, deadline: { dates: ['2027-04-12'] }, languages: [{ code: 'de', level: 'A2' }, { code: 'it', level: 'C1' }] }],
   ['indeed', 'switzerland', 'indeed-switzerland.json', { sourceJobId: 'ind-ch-4', salary: { min: 110000, max: 125000, currency: 'CHF', period: 'year' }, canonicalUrl: 'https://careers.example.test/jobs/12' }],
   ['indeed', 'canada', 'indeed-canada.html', { salary: { min: 70000, max: 82000, currency: 'CAD', period: 'year' }, sponsorship: 'unknown', relocation: 'unknown' }],
   ['linkedin', 'canada', 'linkedin-canada.txt', { salary: { min: 32, max: 36, currency: 'CAD', currencyBasis: 'market', period: 'hour' }, deadline: { dates: ['2027-03-05'] } }],
-  ['job-bank', 'canada', 'job-bank-canada.txt', { salary: { min: 24.5, currency: 'CAD', period: 'hour' }, deadline: { dates: ['2027-02-10'] }, languages: [{ code: 'en' }, { code: 'fr' }] }],
+  ['jobbank', 'canada', 'job-bank-canada.txt', { salary: { min: 24.5, currency: 'CAD', period: 'hour' }, deadline: { dates: ['2027-02-10'] }, languages: [{ code: 'en' }, { code: 'fr' }] }],
   ['jobillico', 'canada', 'jobillico-canada.txt', { remote: 'hybrid', salary: { min: 58000, max: 64000, currency: 'CAD', period: 'year' }, deadline: { dates: ['2027-03-01'] } }],
   ['eluta', 'canada', 'eluta-canada.csv', { deadline: { status: 'unreadable', dates: [] }, relocation: 'offered' }],
   ['bayt', 'uae', 'bayt-uae.txt', { title: 'محاسب', salary: { min: 8000, max: 10000, currency: 'AED', period: 'month' }, deadline: { dates: ['2027-02-28'] }, languages: [{ code: 'en' }, { code: 'ar' }] }],
@@ -50,31 +52,35 @@ describe('priority sources', () => {
     expect(l).toMatchObject(expected);
     expect(l.provenance).toMatchObject({ sourceId: id, market, retrievedAt: at });
   });
-  it('cover every priority pairing', () => {
-    const wanted = JOB_SOURCES.filter((s) => s.priority).flatMap((s) => s.markets.map((m) => `${s.id}/${m}`)).sort();
-    expect(PAIRS.map(([id, m]) => `${id}/${m}`).sort()).toEqual(wanted);
-    expect(wanted).toHaveLength(20);
+  it('cover exactly the pairings of the registry', () => {
+    const registered = REGISTRY.map((p) => `${p.provider}/${p.market}`).sort();
+    expect(PAIRS.map(([id, m]) => `${id}/${m}`).sort()).toEqual(registered);
+    expect(JOB_SOURCES.filter((s) => s.import === 'tested').flatMap((s) => s.markets.map((m) => `${s.id}/${m}`)).sort()).toEqual(registered);
   });
-  it('are searched by the owner until a permission is on record', () => {
-    expect(JOB_SOURCES.filter((s) => s.discovery !== 'manual')).toEqual([]);
-    expect(JOB_SOURCES.every((s) => s.reason)).toBe(true);
+  it('recognize every address of the registry, and nothing is searched automatically', () => {
+    for (const p of REGISTRY) for (const s of p.sites) {
+      const url = `${s.origin}${s.pathPrefix ?? '/'}job/1`;
+      expect(sourceOf(url, JOB_SOURCES)?.id, url).toBe(p.provider);
+      expect(decideJobAction({ market: p.market, provider: p.provider, locale: s.locale, action: 'discover', url }, Date.parse(at)).allowed).toBe(false);
+    }
+  });
+  it('counts per market', () => {
     expect(new Set(JOB_SOURCES.map((s) => s.id)).size).toBe(JOB_SOURCES.length);
     expect((['europe', 'switzerland', 'canada', 'uae'] as const).map((m) => coverage(JOB_SOURCES, m))).toEqual([
-      { supported: 0, manual: 5, blocked: 0, untested: 16 }, { supported: 0, manual: 5, blocked: 0, untested: 5 },
-      { supported: 0, manual: 5, blocked: 1, untested: 3 }, { supported: 0, manual: 5, blocked: 1, untested: 5 },
+      { manual: 5, blocked: 0, untested: 16 }, { manual: 5, blocked: 0, untested: 5 }, { manual: 5, blocked: 1, untested: 3 }, { manual: 5, blocked: 1, untested: 5 },
     ]);
   });
 });
 
 describe('duplicates across sources', () => {
   it('keeps the origin of one job found on three boards in two markets', () => {
-    const all = [first('linkedin', 'europe', 'linkedin-europe.txt'), first('jobs-ch', 'switzerland', 'jobs-ch-switzerland.txt'), first('indeed', 'switzerland', 'indeed-switzerland.json')];
+    const all = [first('linkedin', 'europe', 'linkedin-europe.txt'), first('jobs_ch', 'switzerland', 'jobs-ch-switzerland.txt'), first('indeed', 'switzerland', 'indeed-switzerland.json')];
     const { groups } = groupListings(all);
     expect(groups).toHaveLength(1);
-    expect(groups[0]!.listings.map((l) => `${l.provenance.sourceId}/${l.provenance.market}`).sort()).toEqual(['indeed/switzerland', 'jobs-ch/switzerland', 'linkedin/europe']);
+    expect(groups[0]!.listings.map((l) => `${l.provenance.sourceId}/${l.provenance.market}`).sort()).toEqual(['indeed/switzerland', 'jobs_ch/switzerland', 'linkedin/europe']);
   });
   it('joins the English and French version of one Canadian job', () => {
-    const { listings } = load('job-bank', 'canada', 'job-bank-canada.txt');
+    const { listings } = load('jobbank', 'canada', 'job-bank-canada.txt');
     expect(listings.map((l) => l.title)).toEqual(['Early Childhood Educator', 'Éducatrice ou éducateur de la petite enfance']);
     expect(listings[1]).toMatchObject({ salary: { min: 24.5, currency: 'CAD', period: 'hour' }, deadline: { dates: ['2027-02-10'] } });
     expect(groupListings(listings).groups).toHaveLength(1);
@@ -82,7 +88,7 @@ describe('duplicates across sources', () => {
 });
 
 describe('import', () => {
-  const run = (content: string, over: object = {}) => importListings({ source: source('jobs-ch'), market: 'switzerland', retrievedAt: at, content, ...over });
+  const run = (content: string, over: object = {}) => importListings({ source: source('jobs_ch'), market: 'switzerland', retrievedAt: at, content, ...over });
   it('reports what it could not read', () => {
     expect(load('eures', 'europe', 'eures-europe.csv')).toMatchObject({ listings: [{}], rejected: [{ at: 2, reason: 'Title or employer is missing.' }] });
     expect(run('').rejected[0]!.reason).toBe('There is nothing to import.');
@@ -114,7 +120,7 @@ describe('pages', () => {
   const page = (over: Partial<SourcePage>): SourcePage => ({ requestedUrl: 'https://www.jobs.ch/de/stellen/1', url: 'https://www.jobs.ch/de/stellen/1', status: 200, text: 'Data Engineer', ...over });
   const verdict = (over: Partial<SourcePage>) => { const v = assessPage(page(over), JOB_SOURCES); return v.ok ? v.source.id : v.reason; };
   it.each([
-    ['allowed', {}, 'jobs-ch'],
+    ['allowed', {}, 'jobs_ch'],
     ['redirect to an employer', { url: 'https://careers.example.test/12' }, 'left_source'],
     ['unknown site', { requestedUrl: 'https://jobs.example.test/1', url: 'https://jobs.example.test/1' }, 'unknown_origin'],
     ['look-alike domain', { requestedUrl: 'https://evil-jobs.ch/1', url: 'https://evil-jobs.ch/1' }, 'unknown_origin'],

@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { groupListings } from '../../src/jobsearch/duplicates';
 import { canonicalUrl, normalizeListing, type RawListing } from '../../src/jobsearch/listing';
 import { parseDate, parseSalary, yearly } from '../../src/jobsearch/locale';
-import type { CandidateFact, JobPreferences } from '../../src/jobsearch/match';
+import type { MatchFact, JobPreferences } from '../../src/jobsearch/match';
 import { buildShortlist } from '../../src/jobsearch/shortlist';
 
 const TODAY = '2027-01-15';
@@ -14,7 +14,7 @@ const raw = (fields: RawListing['fields'], over: Partial<RawListing> = {}): RawL
 });
 const listing = (fields: RawListing['fields'] = {}, over: Partial<RawListing> = {}) => normalizeListing(raw(fields, over));
 
-const facts: CandidateFact[] = [
+const facts: MatchFact[] = [
   { id: 'f-python', kind: 'skill', value: 'Python', verified: true, years: 6 },
   { id: 'f-sql', kind: 'skill', value: 'SQL', verified: true },
   { id: 'f-german', kind: 'language', value: 'German', aliases: ['Deutsch', 'allemand', 'tedesco'], verified: true, level: 'B2' },
@@ -173,7 +173,7 @@ describe('shortlist', () => {
   });
 
   it('never decides work eligibility', () => {
-    const eligible: CandidateFact = { id: 'f-permit', kind: 'work_authorization', value: 'EU work permit', verified: true };
+    const eligible: MatchFact = { id: 'f-permit', kind: 'work_authorization', value: 'EU work permit', verified: true };
     const { jobs } = buildShortlist({ listings: [listing({}, { description: 'Requirements:\n- SQL\n- Valid EU work permit required' })], facts: [...facts, eligible], preferences: {}, today: TODAY });
     expect(jobs[0]!.match.requirements[1]).toMatchObject({ status: 'uncertain', note: 'Work eligibility is yours to confirm.' });
   });

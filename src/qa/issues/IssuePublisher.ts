@@ -16,7 +16,8 @@ import { sha256Hex } from '../../research/orchestration/promptLibrary';
 import type { AuditLog } from '../../security/audit/AuditLog';
 import { AgentError, type ErrorCode } from '../../shared/types/results';
 import type { QaReportStore } from '../store/QaReportStore';
-import { draftComment, draftIssue, issueSource, isPublishable, textDigest, type IssueSource } from './draft';
+import { retestedBuild, type HistoryEntry } from '../retest/history';
+import { draftComment, draftIssue, draftRetest, issueSource, isPublishable, textDigest, type IssueSource } from './draft';
 import type { IssueLink, IssueRecord, IssueStore, PostIntent } from './IssueStore';
 import { findMatches, offers, type Matches, type Offer, type PostAction } from './matching';
 import type { ProjectRepositories, ProjectRepository } from './projectRepository';
@@ -36,6 +37,8 @@ export interface PreviewInput {
   evidence: readonly string[];
   /** Hints the owner looked at and ruled out. */
   notSame: readonly number[];
+  /** A comment on the linked issue with this retest result instead of a new sighting (#357). */
+  retest?: string;
 }
 
 export interface PostLink extends IssueLink {
@@ -56,6 +59,8 @@ export interface IssueState {
   publishable: boolean;
   link?: PostLink;
   hold?: Hold;
+  /** The last retest result, if it can be posted to the linked issue. */
+  retest?: { id: string; outcome: HistoryEntry['outcome'] };
 }
 export interface IssueCheck extends Matches {
   repository: Repository;
@@ -90,6 +95,8 @@ export interface IssuePublisherDeps {
   /** Whether the browser grants access to the API's address. */
   hasAccess: () => Promise<boolean>;
   loadPrivateAddresses: () => Promise<unknown>;
+  /** The last retest result of a finding, unless something newer is known (#357). */
+  retests?: { latest(projectKey: string, fingerprint: string): Promise<HistoryEntry | undefined> };
   audit: Pick<AuditLog, 'append'>;
   github?: Omit<GitHubClientOptions, 'now' | 'pause'>;
   now?: () => number;
@@ -186,7 +193,7 @@ export class IssuePublisher {
 
   async state(runId: string, fingerprint: string): Promise<IssueState> {
     const { projectKey, view } = await this.source(runId, fingerprint);
-    const [token, target, { link, intent }] = await Promise.all([this.d.tokens.get(), this.d.targets.get(projectKey), this.d.store.get(fingerprint)]);
+    const [token, target, { link, intent }, last] = await Promise.all([this.d.tokens.get(), this.d.targets.get(projectKey), this.d.store.get(fingerprint), this.d.retests?.latest(projectKey, fingerprint)]);
     return {
       hasToken: !!token,
       projectKey,
@@ -194,6 +201,7 @@ export class IssuePublisher {
       publishable: isPublishable(view),
       ...(link && { link: toLink(link) }),
       ...(intent && { hold: { action: intent.action, repository: intent.repository, at: intent.at, sending: this.sending.has(fingerprint) } }),
+      ...(link && last && retestedBuild(last) && { retest: { id: last.id, outcome: last.outcome } }),
     };
   }
 
@@ -212,16 +220,27 @@ export class IssuePublisher {
     });
   }
 
+  private async retestText(source: IssueSource, { retest, issue, evidence, fingerprint }: PreviewInput, { link }: IssueRecord): Promise<string> {
+    if (link?.number !== issue) refuse('INVALID_STATE', 'A retest result can only be posted to the linked issue.');
+    if (evidence.length) refuse('INVALID_ACTION', 'Evidence of the finding is not sent with a retest result.');
+    const last = await this.d.retests?.latest(source.projectKey, fingerprint);
+    if (!last || last.id !== retest) return refuse('INVALID_STATE', 'This is not the last result for the finding any more. Look at it again.');
+    return draftRetest(source, last);
+  }
+
   /** Reads everything and builds the exact post, or refuses. */
   private async prepare(input: PreviewInput): Promise<Prepared> {
     const { action, issue: number, evidence, notSame, fingerprint } = input;
     const source = await this.source(input.runId, fingerprint);
     if (!isPublishable(source.view)) refuse('INVALID_ACTION', 'Only confirmed and intermittent findings can be posted. This one can be copied as text.');
+    if (input.retest !== undefined && action !== 'comment') refuse('INVALID_ACTION', 'A retest result can only be a comment.');
     const record = await this.free(fingerprint);
     const { gh, target, repo, account } = await this.open(source.projectKey);
     const matches = await this.matches(gh, repo, account, source, record);
     if (matches.problem !== undefined) refuse('INVALID_STATE', `Nothing can be posted, because a duplicate cannot be ruled out. ${matches.problem}`);
-    const offer: Offer = offers(matches, notSame).find((o) => o.action === action && o.issue === number) ?? refuse('INVALID_STATE', 'The issues in the repository have changed, so this is not possible now. Search again.');
+    // A result may also go to the linked issue when it is closed and another one is open.
+    const linked = input.retest !== undefined && action === 'comment' && matches.confirmed.some((m) => m.kind === 'saved' && m.number === number);
+    const offer: Offer = linked ? { action, issue: number } : offers(matches, notSame).find((o) => o.action === action && o.issue === number) ?? refuse('INVALID_STATE', 'The issues in the repository have changed, so this is not possible now. Search again.');
     const issue = matches.confirmed.find((m) => m.number === offer.issue);
 
     let title: string | undefined;
@@ -230,7 +249,7 @@ export class IssuePublisher {
     let missingLabels: string[] = [];
     let before = matches.newest;
     if (action === 'comment') {
-      body = draftComment(source, evidence, issue!.state === 'closed');
+      body = input.retest === undefined ? draftComment(source, evidence, issue!.state === 'closed') : await this.retestText(source, input, record);
       const comments = await gh.comments(repo.fullName, issue!.number);
       if (!comments.complete) refuse('INVALID_STATE', 'The issue has too many comments to rule out a duplicate.');
       const own = await textDigest(body);

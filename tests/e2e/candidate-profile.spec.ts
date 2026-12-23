@@ -45,3 +45,32 @@ test('a candidate profile: only a verified fact reaches the draft, and deletion 
   const after = await send<unknown[]>({ type: 'candidateProfiles' });
   expect(after.ok && after.data).toEqual([]);
 });
+
+/** Jobs beside the profile (#362, #363): a pasted synthetic listing, a verified fact, a draft from it. */
+test('a pasted job is compared with verified facts and starts a draft', async ({ panel }) => {
+  await panel.setViewportSize({ width: 380, height: 800 });
+  await panel.getByRole('tab', { name: 'Applications' }).click();
+  await panel.getByLabel('New profile name').fill('Alex Synthetic');
+  await panel.getByRole('button', { name: 'Create' }).click();
+  await panel.getByRole('button', { name: 'New fact…' }).click();
+  const form = panel.getByTestId('fact-form');
+  await form.getByLabel(/Stated exactly as written/).fill('City: Zurich');
+  await form.getByLabel('Application form', { exact: true }).check();
+  await form.getByRole('button', { name: 'Save fact' }).click();
+  const fact = panel.getByTestId('candidate-fact');
+  await expect(panel.getByTestId('form-answers')).toHaveCount(0);
+  await fact.getByRole('button', { name: 'Verify' }).click();
+  await expect(panel.getByTestId('form-answers')).toContainText('City: Zurich');
+
+  await panel.getByLabel('Market').selectOption('switzerland');
+  await panel.getByLabel('Found on').selectOption({ label: 'jobs.ch' });
+  await panel.getByLabel(/^Job text/).fill('Stelle: Redaktorin\nFirma: Example AG\nAnforderungen\n- Lektorat');
+  await panel.getByRole('button', { name: 'Compare with my facts' }).click();
+  const job = panel.getByTestId('job');
+  await job.locator('summary').click();
+  await expect(panel.getByTestId('job-requirements')).toContainText('Nothing in your facts');
+  await job.getByRole('button', { name: 'Use for a draft' }).click();
+  await expect(panel.getByLabel(/^Role/)).toHaveValue('Redaktorin');
+  await expect(panel.getByLabel(/^Employer/)).toHaveValue('Example AG');
+  expect(await panel.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)).toBeLessThanOrEqual(0);
+});
