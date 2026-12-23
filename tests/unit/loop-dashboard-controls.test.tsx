@@ -47,6 +47,7 @@ beforeEach(async () => {
       case 'loopDriveConnect': return { metadata: true, content: false };
       case 'loopUpdate': return s.engine.updateConfig(id, req.input);
       case 'loopResume': return s.engine.resume(id);
+      case 'loopVerifyDrive': return s.engine.view(id).then(v => v.project);
       default: throw Error('Unexpected UI request ' + req.type);
     }
   });
@@ -94,6 +95,9 @@ describe('research loop dashboard access and recovery controls', () => {
     await click('Connect Google Drive');
     expect(permissions.request).toHaveBeenCalledWith({ permissions: ['identity'], origins: GOOGLE_API_ORIGINS });
     expect(host.querySelector('[data-testid="loop-drive"]')?.textContent).toContain('Connected');
+    expect(request).toHaveBeenCalledWith({ type: 'loopVerifyDrive', id });
+    expect(feedback()).toContain('destination access verified');
+    expect(request.mock.calls.map(([r]) => r.type)).not.toContain('loopResume');
   });
 
   it('offers recovery for a metadata-only Exact connection and requests document read access without resuming', async () => {

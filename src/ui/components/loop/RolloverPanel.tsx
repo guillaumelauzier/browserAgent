@@ -14,6 +14,8 @@ export interface RolloverPanelViewProps {
   generation?: number;
   url: string;
   busy: boolean;
+  /** Exact mode sends the saved owner master prompt, not a generated handoff. */
+  exact?: boolean;
   onUrl: (url: string) => void;
   onAction: (action: Action) => void;
 }
@@ -33,7 +35,7 @@ const TONE: Record<RolloverView['state'], 'neutral' | 'accent' | 'success' | 'wa
  * Pure view of the coordinator rollover (#31) of a linked loop: one owner step
  * at a time. Never shows conversation URLs or the handoff text.
  */
-export function RolloverPanelView({ rollover: r, generation, url, busy, onUrl, onAction }: RolloverPanelViewProps) {
+export function RolloverPanelView({ rollover: r, generation, url, busy, exact = false, onUrl, onAction }: RolloverPanelViewProps) {
   const active = r && !r.done;
   return (
     <div data-testid="loop-rollover" style={{ marginTop: 12 }}>
@@ -69,7 +71,7 @@ export function RolloverPanelView({ rollover: r, generation, url, busy, onUrl, o
             {r.handoffChars !== undefined && (
               <>
                 <dt>Handoff</dt>
-                <dd>{r.handoffChars} characters (master prompt and recovery summary)</dd>
+                <dd>{r.handoffChars} characters ({exact ? 'saved master prompt, verbatim' : 'master prompt and recovery summary'})</dd>
               </>
             )}
             {r.verifyAttempts > 0 && (
@@ -82,7 +84,7 @@ export function RolloverPanelView({ rollover: r, generation, url, busy, onUrl, o
           {r.error && <p className="warning-text small">{r.error}</p>}
           {(r.state === 'requested' || r.state === 'conversation_captured') && (
             <>
-              <p className="muted small">Start a new conversation in ChatGPT yourself and send it any first message, so it has a /c/… link. Then paste that link here: it is opened and checked, and nothing is typed until you send the handoff.</p>
+              <p className="muted small">Start a new conversation in ChatGPT yourself and send it any first message, so it has a /c/… link. Then paste that link here: it is opened and checked, and nothing is typed until you {exact ? 'send the saved master prompt' : 'send the handoff'}.</p>
               <Field label="New coordinator conversation">
                 <Input value={url} onChange={(e) => onUrl(e.target.value)} aria-label="New coordinator conversation" placeholder="https://chatgpt.com/c/…" disabled={busy} />
               </Field>
@@ -93,7 +95,7 @@ export function RolloverPanelView({ rollover: r, generation, url, busy, onUrl, o
           )}
           {r.state === 'handoff_prepared' && (
             <Button size="sm" variant="primary" disabled={busy} onClick={() => onAction('send')}>
-              Send handoff to the new coordinator
+              {exact ? 'Send saved master prompt to the new coordinator' : 'Send handoff to the new coordinator'}
             </Button>
           )}
           {(r.state === 'handoff_submitted' || r.state === 'submit_uncertain' || r.state === 'verified') && (
@@ -149,6 +151,7 @@ export function RolloverPanel({ project: p, generation, busy, act }: { project: 
         {...(generation !== undefined && { generation })}
         url={url}
         busy={busy}
+        exact={p.config.protocol === 'exact'}
         onUrl={setUrl}
         onAction={(action) => void act({ type: 'loopRollover', id: p.id, action, ...(action === 'capture' && { url: url.trim() }) }, p.config.protocol === 'exact' && action === 'send' ? EXACT_SEND_CONFIRM : CONFIRM[action])}
       />
