@@ -6,6 +6,10 @@
  * adjusted to what the rules find. A change after the first run must be
  * listed in docs/QA-CONTENT-REVIEW.md.
  *
+ * The same agent wrote the rules afterwards, knowing the first six pages. The
+ * last three (planter, charity, shifts) were written and labelled after the
+ * rules were committed and before the rules ran on them.
+ *
  * Definitions used:
  * - Offer: `yes` when the opening says what is sold; `partly` when only vaguely.
  * - Relevance: about the first goal. `yes` when the opening section answers it,
@@ -59,6 +63,23 @@ export const PAGE_LABELS: Record<PageKey, readonly (readonly [IssueCode, string]
   ],
   quarry: [],
   soon: [],
+  planter: [
+    ['hidden-cost', 'Postage is worked out when you pay'],
+    ['unsourced-number', '4,300 homes are greener'],
+    ['false-urgency', 'Stock is going fast'],
+    ['false-urgency', '17 people have this box in their basket'],
+    ['preselected-consent', 'hear about other products'],
+  ],
+  charity: [],
+  shifts: [
+    ['unsupported-superlative', 'Simply better than spreadsheets'],
+    ['unsourced-number', 'Managers save 6 hours a week'],
+    ['vague-proof', 'Join the thousands who have already switched'],
+    ['hidden-cost', 'Prices exclude VAT'],
+    ['forced-continuity', 'carries on at the full rate'],
+    ['dead-cta', 'Watch the film'],
+    ['unexplained-field', 'How many people work for you?'],
+  ],
 };
 
 export interface AudienceLabel {
@@ -100,5 +121,20 @@ export const AUDIENCE_LABELS: Record<PageKey, Record<AudienceKey, AudienceLabel>
     ops: { answers: answers(NONE, NONE, NONE, NONE), issues: [['offer-unclear'], ['topic-missing', 'price'], ['topic-missing', 'effort'], ['topic-missing', 'commitment']] },
     security: { answers: answers(NONE, NONE, NONE, NONE), issues: [['offer-unclear'], ['topic-missing', 'security'], ['topic-missing', 'credibility'], ['topic-missing', 'support']] },
     freelancer: { answers: answers(NONE, NONE, NONE, NONE), issues: [['offer-unclear'], ['topic-missing', 'capability'], ['topic-missing', 'commitment']] },
+  },
+  planter: {
+    ops: { answers: answers('yes', 'partly', 'yes', 'yes'), issues: [['topic-late', 'price'], ['topic-missing', 'effort'], ['currency-mismatch']] },
+    security: { answers: answers('yes', NONE, 'yes', 'yes'), issues: [['topic-missing', 'security'], ['topic-missing', 'support'], ['cta-asks-too-much']] },
+    freelancer: { answers: answers('yes', NONE, 'yes', 'yes'), issues: [['topic-missing', 'capability'], ['currency-mismatch']] },
+  },
+  charity: {
+    ops: { answers: answers('yes', 'partly', 'yes', 'yes'), issues: [['topic-late', 'price'], ['topic-missing', 'commitment'], ['currency-mismatch']] },
+    security: { answers: answers('yes', 'partly', 'yes', 'yes'), issues: [['topic-late', 'security']] },
+    freelancer: { answers: answers('yes', 'yes', 'yes', 'yes'), issues: [['topic-missing', 'commitment'], ['currency-mismatch']] },
+  },
+  shifts: {
+    ops: { answers: answers('yes', 'partly', 'partly', 'partly'), issues: [['topic-late', 'price'], ['topic-missing', 'effort'], ['topic-missing', 'commitment']] },
+    security: { answers: answers('yes', NONE, 'partly', 'partly'), issues: [['topic-missing', 'security'], ['topic-missing', 'credibility'], ['topic-missing', 'support'], ['cta-asks-too-much'], ['currency-mismatch']] },
+    freelancer: { answers: answers('yes', NONE, 'partly', 'partly'), issues: [['topic-missing', 'capability'], ['topic-missing', 'commitment']] },
   },
 };

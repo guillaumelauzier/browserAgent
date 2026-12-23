@@ -138,6 +138,65 @@ export const PAGES = {
 
   /** Almost nothing to go on. */
   soon: page(`<main><h1>Something new is coming</h1><p>We are working on it. Check back in the spring.</p></main>`),
+
+  /** Second set, written after the rules were committed. A subscription box. */
+  planter: page(`
+<header><nav><a href="/shop">Shop</a><a href="/care">Plant care</a></nav></header>
+<main>
+  <h1>A new houseplant on your doorstep every month</h1>
+  <p>Pick a size, tell us how much light you have, and we choose a plant that will live there.</p>
+  <a class="btn" href="/join">Join the plant club</a>
+  <p>You can skip a month or leave whenever you like.</p>
+  <h2>Small, medium or large</h2>
+  <p>Small is £18 a month. Medium is £26. Postage is worked out when you pay.</p>
+  <h2>Loved by plant people</h2>
+  <blockquote>My fern is still alive after a year, which is a first for me.<footer>Robin Sample, member since spring</footer></blockquote>
+  <p>4,300 homes are greener because of us.</p>
+  <h2>Stock is going fast</h2>
+  <p>17 people have this box in their basket right now.</p>
+  <form><h2>Get the newsletter</h2>
+    <label for="n">Email</label><input id="n" type="email" required>
+    <label><input type="checkbox" checked> I would like to hear about other products</label>
+    <button>Keep me posted</button></form>
+</main>`),
+
+  /** Second set. Accounting help for charities. */
+  charity: page(`
+<main>
+  <h1>Bookkeeping for small charities</h1>
+  <p>We keep your books, prepare the yearly accounts and send invoices to your funders.</p>
+  <a class="button" href="/call">Book a call</a>
+  <h2>What it costs</h2>
+  <p>A fixed fee of £140 a month for charities with an income under £100,000. There is nothing else to pay.</p>
+  <h2>How we work</h2>
+  <p>Send us your old spreadsheets and we take it from there. Most charities are up and running in two weeks.</p>
+  <h2>Who looks after your data</h2>
+  <p>Only your bookkeeper can open your files, and everything is stored in the UK.</p>
+  <h2>Questions</h2>
+  <p>Your bookkeeper picks up the phone between nine and five.</p>
+  <p>We have worked with 60 charities since 2015, listed in our <a href="/clients">client register</a>.</p>
+</main>`),
+
+  /** Second set. Scheduling software that talks big. */
+  shifts: page(`
+<main>
+  <h1>The smarter way to plan shifts</h1>
+  <p>Drag, drop, done. Your team sees the rota on their phones.</p>
+  <button>Get started</button>
+  <a href="#video">Watch the film</a>
+  <h2>Simply better than spreadsheets</h2>
+  <p>Managers save 6 hours a week.</p>
+  <p>Join the thousands who have already switched.</p>
+  <h2>Pricing</h2>
+  <p>Free for up to ten people, then $3 per person. Prices exclude VAT.</p>
+  <p>Your plan carries on at the full rate once the trial is over.</p>
+  <form>
+    <label for="s1">Your name</label><input id="s1" required>
+    <label for="s2">Mobile number</label><input id="s2" type="tel" required aria-describedby="s2h"><p id="s2h">We text you a code to sign in.</p>
+    <label for="s3">How many people work for you?</label><input id="s3" required>
+    <button>Create my rota</button>
+  </form>
+</main>`),
 } as const;
 export type PageKey = keyof typeof PAGES;
 
