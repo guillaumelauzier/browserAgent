@@ -5,6 +5,15 @@ export function driveAccessDiagnostic(code: string, details: Record<string, unkn
   const kind = details?.kind;
   const reason = details?.reason;
   const status = details?.status ?? details?.httpStatus;
+  if (kind === 'not_configured') {
+    return { reason: 'auth', message: 'Google sign-in is not configured in this build. Check Settings → Google account and the OAuth client configuration.' };
+  }
+  if (kind === 'disconnected') {
+    return { reason: 'auth', message: 'Google was explicitly disconnected. Use Resolve Google Drive access to reconnect before resuming.' };
+  }
+  if (kind === 'not_signed_in' || kind === 'session_expired') {
+    return { reason: 'auth', message: 'The Google session is missing or expired and silent sign-in did not succeed. Use Resolve Google Drive access to reconnect the authorized account.' };
+  }
   if (kind === 'account_changed' || kind === 'account_mismatch') {
     return { reason: 'auth', message: 'The Google account changed or does not match the bound account. Reconnect the original authorized account.' };
   }
