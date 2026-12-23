@@ -85,6 +85,13 @@ covers one.
 * After a worker restart a run that was working continues with the open pages;
   the interrupted page is read again. A paused run stays paused. After a browser
   restart the project rules end the run, and the reason is shown.
+* One worker on the browser. While an agent task, a workflow run or a
+  [retest](QA-RETESTS.md) works, **Start** and **Resume** are refused with the
+  reason, and nothing is approved or opened. While a run works, those are
+  refused in the same way. A paused run, or one that waits for a retry, holds
+  nothing, and checks of two projects may work side by side. A run that would
+  continue by itself, after a wait or a worker restart, is shown as waiting with
+  the reason and looks again every minute.
 * An alarm brings the worker back while a run works or waits for a retry.
 
 ## What is shown

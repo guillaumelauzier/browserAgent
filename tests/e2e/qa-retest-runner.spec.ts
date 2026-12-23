@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { Page } from '@playwright/test';
+import type { CapabilityOverview } from '../../src/capabilities/types';
 import type { ProjectProfile } from '../../src/projects/types';
 import { redactObservation } from '../../src/qa/findings/redact';
 import { STATE_NOT_CHECKED } from '../../src/qa/retest/runner';
@@ -63,6 +64,7 @@ async function shared(form: ReturnType<Page['getByRole']>) {
 
 /** Retests (#357) carried out by the real extension on one synthetic local page. No live site. */
 test('bad, fixed and regressed builds from the panel, and nothing green without the page, the build, the address, the scope or the end', async ({ panel, send, context }) => {
+  test.setTimeout(120_000);
   const save = async (allow: string[], from?: ProjectProfile) => {
     const r = await send<ProjectProfile>({ type: 'projectSave', active: true, config: config(allow), ...(from && { id: from.id, revision: from.revision }) });
     if (!r.ok) throw new Error(r.error.message);
@@ -119,9 +121,40 @@ test('bad, fixed and regressed builds from the panel, and nothing green without 
   expect(site.requests).not.toContain('/login');
   await run('build-47', { redirect: `${FIXTURE}/index.html` }, 'Not verified', 'not on the approved address');
 
-  // The project no longer allows opening pages: refused in the panel and in the background, before any tab.
+  // A check of the run panel (#370) and a retest never share the browser. Whoever comes second is refused and opens nothing.
   Object.assign(site, { build: 'build-48', broken: false, redirect: '' });
+  const own = await context.newPage();
+  await own.goto(`${site.origin}/gallery?own`);
+  const tabId = await panel.evaluate(async (url) => (await chrome.tabs.query({})).find((t) => t.url === url)!.id!, own.url());
+  const check = async () => {
+    const r = await send<{ preview: { plan: { id: string; digest: string } } }>({ type: 'capabilityReview', capability: 'quick_smoke', projectId: project.id, environmentId: 'staging', startUrls: [`${site.origin}/gallery`], settings: { watchSeconds: 4 } });
+    if (!r.ok) throw new Error(r.error.message);
+    return { type: 'capabilityStart', planId: r.data.preview.plan.id, digest: r.data.preview.plan.digest, tabId };
+  };
+  const first = await check();
   await review('build-48');
+  const begun = await send(first);
+  if (!begun.ok) throw new Error(begun.error.message);
+  await start.click();
+  await expect(retest.getByRole('alert')).toContainText('A check in the run panel is working.');
+  await expect(history).toHaveCount(results);
+  await expect.poll(async () => {
+    const r = await send<CapabilityOverview>({ type: 'capabilityOverview' });
+    return r.ok && r.data.runs.map((x) => x.status);
+  }, { timeout: 20_000 }).toEqual(['finished']);
+  expect(site.requests).toEqual(['/gallery', '/assets/photo.svg']);
+  const second = await check();
+  await review('build-48');
+  await start.click();
+  await expect.poll(() => site.requests).toContain('/assets/photo.svg');
+  expect(await send(second)).toMatchObject({ ok: false, error: { message: expect.stringContaining('A QA retest is running.') } });
+  await expect(history).toHaveCount(results + 1, { timeout: 20_000 });
+  await own.close();
+  await ends('Fixed', 'Build build-48', '2 passed, 0 failed');
+
+  // The project no longer allows opening pages: refused in the panel and in the background, before any tab.
+  Object.assign(site, { build: 'build-49', broken: false, redirect: '' });
+  await review('build-49');
   await expect(start).toBeEnabled();
   const opened: string[] = [];
   const note = (p: Page) => void opened.push(p.url());
@@ -129,7 +162,7 @@ test('bad, fixed and regressed builds from the panel, and nothing green without 
   const narrowed = await save(['observe'], project);
   await start.click();
   await expect(retest.getByRole('alert')).toContainText('Something changed since the plan was shown.');
-  await review('build-48');
+  await review('build-49');
   await expect(plan).toContainText('This finding cannot be replayed. The project scope refuses this page.');
   await expect(start).toBeDisabled();
   expect([opened, site.requests]).toEqual([[], []]);
@@ -138,7 +171,7 @@ test('bad, fixed and regressed builds from the panel, and nothing green without 
   await save(['observe', 'navigate'], narrowed);
 
   // Stopped while the page is watched.
-  await review('build-48');
+  await review('build-49');
   await start.click();
   await expect.poll(() => site.requests).toContain('/assets/photo.svg');
   await panel.getByRole('button', { name: 'Stop all retests' }).click();

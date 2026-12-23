@@ -31,6 +31,8 @@ export interface CapabilityRunsDeps {
   emit: (run: CapabilityRunView) => void;
   /** Saves a finished run for the QA page. Saving the same run twice does nothing. */
   saveReport?: (facts: RawRunFacts, snapshot: FindingSnapshot, leftOut: number) => Promise<void>;
+  /** Other work that holds the browser, as a sentence; undefined when free. */
+  otherWork?: () => string | undefined;
   /** Wakes the worker at this time, or never. Then call `wake`. */
   wakeAt?: (at: number | undefined) => void;
   now?: () => number;
@@ -71,10 +73,17 @@ export class CapabilityRuns {
   private readonly pendingViews = new Set<string>();
   /** When each run needs the worker again. */
   private readonly wakes = new Map<string, number>();
+  /** Runs that would go on by themselves, and the other work they wait for. */
+  private readonly yielding = new Map<string, string>();
+  /** A run is being started or resumed. */
+  private taking = false;
 
   constructor(private readonly d: CapabilityRunsDeps) {
     this.now = d.now ?? Date.now;
   }
+
+  /** What other work in the browser is told while a run works. A paused or waiting run holds nothing. */
+  activeLabel = (): string | undefined => (this.taking || this.live.size ? 'A check in the run panel is working. Wait for it, or pause or stop it first.' : undefined);
 
   /* ---------------- For the panel ---------------- */
 
@@ -134,18 +143,20 @@ export class CapabilityRuns {
       if (meta.startedAt !== undefined) return this.view(meta);
       const c = await this.usable(meta.capability);
       this.settings(c, meta.settings);
-      const plan = (await this.d.projects.plans(meta.projectId)).find((p) => p.id === ref.planId);
-      // Approved but not started: an earlier try on a wrong tab.
-      if (plan?.status !== 'approved') await this.d.projects.approve(ref, false);
-      await this.d.projects.start(ref, tabId);
-      const started = (await this.d.store.patch(ref.planId, (m) => Object.assign(m, { startedAt: this.now(), tabId })))!;
-      try {
-        await this.proceed(started);
-      } catch (e) {
-        await this.stop(ref.planId, 'The run could not be started.');
-        throw e;
-      }
-      return this.view(started);
+      return this.take(async () => {
+        const plan = (await this.d.projects.plans(meta.projectId)).find((p) => p.id === ref.planId);
+        // Approved but not started: an earlier try on a wrong tab.
+        if (plan?.status !== 'approved') await this.d.projects.approve(ref, false);
+        await this.d.projects.start(ref, tabId);
+        const started = (await this.d.store.patch(ref.planId, (m) => Object.assign(m, { startedAt: this.now(), tabId })))!;
+        try {
+          await this.proceed(started);
+        } catch (e) {
+          await this.stop(ref.planId, 'The run could not be started.');
+          throw e;
+        }
+        return this.view(started);
+      });
     });
   }
 
@@ -175,7 +186,7 @@ export class CapabilityRuns {
       // A second click on Resume changes nothing.
       if (live?.run.status !== 'running') {
         await live?.driving;
-        await this.proceed(meta);
+        await this.take(() => this.proceed(meta));
       }
       return this.latest(planId);
     });
@@ -227,7 +238,27 @@ export class CapabilityRuns {
       // Only reads, and the project run is checked again for every page, so work that was cut off continues by itself.
       // Without a record the worker stopped before the first step.
       if (before && before.status !== 'running' && !(before.status === 'paused' && before.pauseReason === 'restart')) continue;
-      await this.proceed(meta).catch((e: unknown) => this.stop(meta.planId, e instanceof Error ? e.message : 'The run could not be continued.'));
+      const busy = this.d.otherWork?.();
+      if (busy) {
+        // Nobody asked for this now, so it is not refused: it looks again later.
+        this.wakeFor(meta.planId, this.now() + WATCHDOG_MS);
+        this.yielding.set(meta.planId, busy);
+        this.show(meta.planId);
+        continue;
+      }
+      await this.take(() => this.proceed(meta)).catch((e: unknown) => this.stop(meta.planId, e instanceof Error ? e.message : 'The run could not be continued.'));
+    }
+  }
+
+  /** Refuses while other work holds the browser. Holds it from here on, so that nothing starts in between. */
+  private async take<T>(work: () => Promise<T>): Promise<T> {
+    const busy = this.d.otherWork?.();
+    if (busy) throw state(busy);
+    this.taking = true;
+    try {
+      return await work();
+    } finally {
+      this.taking = false;
     }
   }
 
@@ -301,6 +332,7 @@ export class CapabilityRuns {
 
   /** One alarm for all runs: the earliest time. */
   private wakeFor(planId: string, at: number | undefined): void {
+    this.yielding.delete(planId);
     if (at === undefined) this.wakes.delete(planId);
     else this.wakes.set(planId, at);
     this.d.wakeAt?.(this.wakes.size ? Math.min(...this.wakes.values()) : undefined);
@@ -397,7 +429,9 @@ export class CapabilityRuns {
     }
     const c = this.find(meta.capability);
     const parsed = c?.parseSettings(meta.settings);
-    return runView(meta, await this.d.repo.load(meta.planId), c && parsed?.ok ? c.itemMs(parsed.settings) : 0, this.now(), previous);
+    const v = await runView(meta, await this.d.repo.load(meta.planId), c && parsed?.ok ? c.itemMs(parsed.settings) : 0, this.now(), previous);
+    const busy = this.yielding.get(meta.planId);
+    return busy ? { ...v, status: 'waiting', message: busy, nextAttemptAt: this.wakes.get(meta.planId)! } : v;
   }
 
   private async latest(planId: string): Promise<CapabilityRunView> {

@@ -70,7 +70,7 @@ The runner repeats the check that made the finding, chosen from what the finding
 | Journeys, content review and all others | No, the report does not keep their definition |
 | Any of them on a page kept as a pattern (`/product/:id`), or with a user state other than "sign-in state not checked" | No, the page or the user is not known |
 
-A finding is only reached if it is in a saved run. No part of the extension saves runtime checks or journeys as a run yet, so today such a finding comes from an imported report.
+A finding is only reached if it is in a saved run. The full UX audit of the [run panel](RUN-PANEL.md) saves one; the quick smoke check and journeys do not. Other findings come from an imported report.
 
 A finding that cannot be replayed is never opened and never counts as passed. If one of the conditions in which it failed cannot be replayed, it cannot count as fixed.
 
@@ -80,7 +80,7 @@ A finding that cannot be replayed is never opened and never counts as passed. If
 - **Environment** in the retest setup must be the name, id or kind of that environment, and the audience with its version must be one of the project's customer profiles.
 - **Test version** must be `runtime-1`, also in the conditions of the run.
 - The project's limits for pages, actions and minutes apply to one run.
-- Agent tasks and workflows must be finished. They wait while a retest runs.
+- Agent tasks, workflows and checks of the [run panel](RUN-PANEL.md) must not be working. They cannot start while a retest runs.
 
 ### What a replay does
 

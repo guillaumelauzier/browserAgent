@@ -390,8 +390,10 @@ Design: [WORKFLOWS.md](WORKFLOWS.md).
   error. After a restart nothing resumes on its own.
 * **Model use.** Action-only workflows never call the model. Workflows with
   agent steps or conditions need the same model consent as the agent.
-* **One worker on the browser.** A run and an agent task never act at the
-  same time; the run's own agent steps are the exception.
+* **One worker on the browser.** A workflow run, an agent task, a QA retest and
+  a check of the run panel do not work at the same time; the run's own agent
+  steps are the exception. An agent task that waited for a plan approval, an
+  answer, a human verification or a resume is asked again before it goes on.
 
 ## Website restrictions
 
