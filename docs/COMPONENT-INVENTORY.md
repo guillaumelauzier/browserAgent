@@ -69,6 +69,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `src/agent` | NEEDS VERIFICATION | 3 | 428 | 33 | 419 | Shared agent types, prompts and llm.ts tool-call client. Deterministic parts unit-tested with mock providers; behaviour with real model APIs has no recorded live run. | #5 |
 | `src/agent/context` | COMPLETE | 3 | 277 | 9 | 207 | Context rendering, memory and task memory (M2, M9 #10); unit and integration tests, no external service. | no open issue |
 | `src/agent/deterministic` | NEEDS VERIFICATION | 1 | 494 | 1 | - | Milestone 02 deterministic interaction primitives and instruction compiler (Live Tests 05–08); interaction-primitives.test.ts, interaction-engine.spec.ts E2E on a synthetic page, bench:primitives; no live run recorded. | #144 |
+| `src/agent/evidence` | COMPLETE | 4 | 432 | 1 | 50 | CORE-01 (#337): validation, status rules, adapters from existing results and the export allowlist for run records; unit tests. Contracts only, nothing stores them yet. | no open issue |
 | `src/agent/interpreter` | NEEDS VERIFICATION | 1 | 58 | 1 | 8 | Instruction to TaskSpec via one model call; tested with mock providers only. | #5 |
 | `src/agent/multi` | NEEDS VERIFICATION | 11 | 2473 | 7 | 224 | M10 delegation (#11 closed, ADR-014) behind agent.delegation.enabled (off by default); fault-injection integration and delegation.spec.ts E2E with mock providers only. | #5 |
 | `src/agent/orchestrator` | NEEDS VERIFICATION | 6 | 1852 | 13 | 164 | ExecutionOrchestrator and task loop; integration tests and agent.spec.ts E2E against a local mock chat API (tests/e2e/mockChat.mjs); no live model run recorded. | #5 |
@@ -144,6 +145,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `tests/orchestrationFixtures.ts` | COMPLETE | 1 | 42 | 0 | - | Synthetic orchestration fixtures. | no open issue |
 | `tests/perf` | COMPLETE | 3 | 817 | 3 | - | Perf benches (npm run bench:*; #59), not part of npm test. | no open issue |
 | `tests/privacyCanaries.ts` | COMPLETE | 1 | 31 | 0 | - | Synthetic canary strings for privacy tests. | no open issue |
+| `tests/runRecordFixtures.ts` | COMPLETE | 1 | 82 | 0 | - | Synthetic run records, one per kind of project work (#337). | no open issue |
 | `tests/security` | COMPLETE | 1 | 214 | 0 | - | Adversarial fixture builders used by security tests. | no open issue |
 | `tests/setup.ts` | COMPLETE | 1 | 26 | 0 | - | Vitest setup (fake IndexedDB, chrome stubs). | no open issue |
 | `tests/unit` | COMPLETE | 106 | 16765 | 106 | 1746 | Vitest unit suites; includes Chromium preflight regression coverage (#317). Test-case count awaits refreshed Vitest JSON. | no open issue |
