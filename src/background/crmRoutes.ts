@@ -140,6 +140,10 @@ export async function routeCrm(req: CrmRequest, d: CrmDeps): Promise<UiResponseM
         throw new AgentError('INVALID_ACTION', 'Confirm that the profile is unavailable or deleted before recording it.', false);
       }
       return s.review(req.contactId, req.action);
+    case 'crmFits':
+      return s.fits(req.contactId);
+    case 'crmReviewFit':
+      return s.reviewFit(req.contactId, req.projectId, req.status);
     case 'crmCapture':
       return s.capture(req.input);
     case 'crmSelectedPreview':

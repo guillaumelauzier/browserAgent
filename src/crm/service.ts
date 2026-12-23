@@ -10,7 +10,9 @@ import { toCsv } from '../integrations/table/csv';
 import type { AuditEntry } from '../shared/types/messages';
 import { AgentError } from '../shared/types/results';
 import { clampRetention, purgeExpired, validateCapture, type CaptureInput, type ContactCapture, type FieldError } from './capture';
-import { segmentContact, validateTaxonomy, type IcpSubject, type IcpTaxonomy } from './icp';
+import type { IcpTaxonomy } from './icp';
+import { assessContact, currentRuleVersion, evidenceOf, isFitStatus, subjectOf, validateIcpSettings, type ContactFit, type ContactInputs } from './projectIcp';
+import type { FitStatus } from './fitRules';
 import { identityKeys } from './identity';
 import { sheetBindingKey, type FieldApproval } from './plan';
 import { assertCrmApiUrl } from './guard';
@@ -21,7 +23,7 @@ import { expireJobs, hasOpenIntent, scrubJobs, type CrmConfig, type CrmState, ty
 import { CrmSyncEngine, MAX_DATA_ROWS, type ContactProposal, type CrmAuditEvent, type SyncJob } from './sync';
 import type { CrmSheetRef, CrmSheetsTransport, CrmWorkbook, RowSpan } from './transport';
 import { createWorksheet, reconcileWorksheet, type WorksheetDeps, type WorksheetIntent } from './worksheet';
-import { CONTACT_FIELDS, REVIEW_OUTCOMES, type CrmColumnKey, type ReviewOutcome, type ReviewStatus } from './types';
+import { CONTACT_FIELDS, ICP_INPUT_FIELDS, REVIEW_OUTCOMES, type CrmColumnKey, type ReviewOutcome, type ReviewStatus } from './types';
 
 export interface CrmServiceDeps {
   store: CrmStore;
@@ -92,7 +94,8 @@ const sameSheet = (a: CrmSheetRef | undefined, b: CrmSheetRef) => !!a && a.sprea
 /**
  * Retention (#75, #76 bug A): drops expired captures and every value derived
  * from them (job plans, new-row plans, write intents, ICP inputs), ICP inputs
- * of contacts no longer queued, and jobs older than the retention period.
+ * and reviewed fits of contacts no longer queued, reviewed fits and jobs older
+ * than the retention period.
  * Returns the number of captures purged, or -1 when nothing changed.
  */
 function applyRetention(s: CrmState, now: number): number {
@@ -101,7 +104,9 @@ function applyRetention(s: CrmState, now: number): number {
   const queued = new Set(s.queue.map((q) => q.id));
   const staleInputs = Object.keys(s.inputs).filter((id) => ids.has(id) || !queued.has(id));
   const jobs = expireJobs(scrubJobs(s.jobs, ids), now, s.config.retention.days);
-  if (!purged.length && !staleInputs.length && jobs.length === s.jobs.length) return -1;
+  const assessments = s.assessments.filter((a) => queued.has(a.contactId) && a.reviewedAt + s.config.retention.days * 86_400_000 > now);
+  if (!purged.length && !staleInputs.length && jobs.length === s.jobs.length && assessments.length === s.assessments.length) return -1;
+  s.assessments = assessments;
   s.captures = kept;
   for (const id of staleInputs) delete s.inputs[id];
   s.jobs = jobs;
@@ -119,6 +124,8 @@ export function migrateContactIds(s: CrmState, remap: ReadonlyMap<string, string
   const to = (id: string) => remap.get(id) ?? id;
   const taken = new Set(s.captures.filter((c) => !remap.has(c.contactId)).map((c) => c.contactId));
   s.captures = s.captures.filter((c) => !remap.has(c.contactId) || !taken.has(to(c.contactId))).map((c) => (remap.has(c.contactId) ? { ...c, contactId: to(c.contactId) } : c));
+  const reviewed = new Set(s.assessments.filter((a) => !remap.has(a.contactId)).map((a) => `${a.contactId} ${a.projectId}`));
+  s.assessments = s.assessments.filter((a) => !remap.has(a.contactId) || !reviewed.has(`${to(a.contactId)} ${a.projectId}`)).map((a) => ({ ...a, contactId: to(a.contactId) }));
   s.owned = s.owned.map((o) => (remap.has(o.contactId) ? { ...o, contactId: to(o.contactId) } : o));
   s.jobs = s.jobs.map((j) => ({
     ...j,
@@ -263,6 +270,7 @@ export class CrmService {
     if (!keepQueue) {
       s.queue = [];
       s.inputs = {};
+      s.assessments = [];
     }
     s.jobs = [];
     s.owned = [];
@@ -291,7 +299,7 @@ export class CrmService {
       if (problems.length) throw new AgentError('INVALID_ACTION', problems.map(describeSchemaProblem).join(' '), false);
     }
     if (patch.taxonomy) {
-      const problems = validateTaxonomy(patch.taxonomy);
+      const problems = validateIcpSettings(patch.taxonomy, (await this.d.store.load()).config.taxonomy);
       if (problems.length) throw new AgentError('INVALID_ACTION', problems.map((p) => `${p.segmentId}: ${p.message}`).join(' '), false);
     }
     if (patch.sheet || patch.schema || patch.taxonomy) this.assertNoActiveRun('switch worksheets');
@@ -307,7 +315,10 @@ export class CrmService {
       if (patch.sheet) this.switchSheet(s, patch.sheet, false);
       if (patch.sheet) s.config.sheet = { spreadsheetId: patch.sheet.spreadsheetId, sheetId: patch.sheet.sheetId, sheetTitle: patch.sheet.sheetTitle, ...(patch.sheet.spreadsheetTitle && { spreadsheetTitle: patch.sheet.spreadsheetTitle }) };
       if (patch.schema) s.config.schema = patch.schema;
-      if (patch.taxonomy) s.config.taxonomy = patch.taxonomy;
+      if (patch.taxonomy) {
+        s.config.taxonomy = patch.taxonomy;
+        s.assessments = s.assessments.filter((a) => currentRuleVersion(s.config.taxonomy, a.projectId));
+      }
       if (patch.retentionDays !== undefined) s.config.retention = clampRetention({ days: patch.retentionDays });
       if (patch.batchRows !== undefined) s.config.batchRows = Math.min(100, Math.max(1, Math.round(patch.batchRows)));
     });
@@ -337,11 +348,11 @@ export class CrmService {
     const res = importReviewQueue(rows, { profileUrl: ix.profileUrl ?? 0, ...(ix.crmId && { crmId: ix.crmId }), ...(ix.name && { name: ix.name }) }, s.queue, { firstRow: first, now: this.now() });
     // A running engine saves its own copy of the job and the colour records, and would undo a re-key.
     if (res.remap.size) this.assertNoActiveRun('import again');
-    const inputs: Record<string, IcpSubject> = {};
+    const inputs: Record<string, ContactInputs> = {};
     for (const item of res.items) {
       const cells = rows[item.rowHint - first] ?? [];
-      const subject: IcpSubject = {};
-      for (const k of ['role', 'company', 'location', 'industry', 'companySize', 'investmentFocus'] as const) {
+      const subject: ContactInputs = {};
+      for (const k of ['role', 'company', 'location', ...ICP_INPUT_FIELDS] as const) {
         const col = ix[k];
         const v = col ? (cells[col - 1]?.value ?? '').trim().slice(0, 200) : '';
         if (v) subject[k] = v;
@@ -367,6 +378,31 @@ export class CrmService {
       s.queue[i] = action === 'skip' ? skipItem(item, this.now()) : action === 'reopen' ? reopenItem(item, this.now()) : recordOutcome(item, action, this.now());
     });
     return this.view();
+  }
+
+  /** One contact's fit to every ICP segment and project (#339). Local only; carries evidence references, no values. */
+  async fits(contactId: string): Promise<ContactFit[]> {
+    const s = await this.state();
+    if (!s.queue.some((q) => q.id === contactId)) throw new AgentError('NOT_FOUND', 'Contact not in the review queue.', false);
+    return this.assess(s, contactId, s.captures.find((c) => c.contactId === contactId)).fits;
+  }
+
+  /** Records the owner's own assessment, which the rules never overwrite; `null` goes back to the rules. */
+  async reviewFit(contactId: string, projectId: string, status: FitStatus | null): Promise<ContactFit[]> {
+    if (status !== null && !isFitStatus(status)) throw new AgentError('INVALID_ACTION', 'Unknown fit assessment.', false);
+    await this.d.store.update((s) => {
+      if (!s.queue.some((q) => q.id === contactId)) throw new AgentError('NOT_FOUND', 'Contact not in the review queue.', false);
+      const ruleVersion = currentRuleVersion(s.config.taxonomy, projectId);
+      if (!ruleVersion) throw new AgentError('NOT_FOUND', 'Unknown ICP project.', false);
+      s.assessments = s.assessments.filter((a) => a.contactId !== contactId || a.projectId !== projectId);
+      if (status) s.assessments.push({ contactId, projectId, status, reviewedAt: this.now(), ruleVersion });
+    });
+    return this.fits(contactId);
+  }
+
+  private assess(s: CrmState, contactId: string, cap: ContactCapture | undefined) {
+    const inputs = s.inputs[contactId];
+    return assessContact(s.config.taxonomy, subjectOf(inputs, cap?.fields), evidenceOf(inputs, cap?.fields), s.assessments.filter((a) => a.contactId === contactId));
   }
 
   /** Saves what the owner typed or pasted. Returns field errors instead of saving invalid input. */
@@ -397,6 +433,7 @@ export class CrmService {
       s.queue = s.queue.filter((q) => q.id !== contactId);
       s.captures = s.captures.filter((c) => c.contactId !== contactId);
       delete s.inputs[contactId];
+      s.assessments = s.assessments.filter((a) => a.contactId !== contactId);
       s.owned = s.owned.filter((o) => o.contactId !== contactId);
       s.jobs = scrubJobs(s.jobs, new Set([contactId]));
     });
@@ -434,11 +471,10 @@ export class CrmService {
       }
       if (outcome || item.status === 'skipped') values.reviewStatus = statusText(item);
       if (item.verifiedOn && item.status !== 'pending') values.lastVerified = item.verifiedOn;
-      if (s.config.taxonomy.segments.length) {
-        const subject: IcpSubject = { ...s.inputs[item.id], ...(cap?.fields.role && { role: cap.fields.role }), ...(cap?.fields.company && { company: cap.fields.company }), ...(cap?.fields.location && { location: cap.fields.location }) };
-        const seg = segmentContact(s.config.taxonomy, subject);
-        if (seg.tags.length) values.icpTags = seg.tags.join(', ');
-        if (seg.tags.length || seg.unknown.length) values.icpRationale = seg.rationale;
+      if (s.config.taxonomy.segments.length || s.config.taxonomy.projects?.length) {
+        const fit = this.assess(s, item.id, cap);
+        if (fit.tags.length) values.icpTags = fit.tags.join(', ');
+        if (fit.notable) values.icpRationale = fit.rationale;
       }
       const newRow: Partial<Record<CrmColumnKey, string>> = {
         ...(item.crmId && { crmId: item.crmId }),
