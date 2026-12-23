@@ -171,11 +171,11 @@ describe('LinkedIn stays manual-only for jobs', () => {
   });
 
   it('the selected-CRM-profile exception, with its permission granted, opens no job page', async () => {
-    vi.stubGlobal('chrome', { permissions: { contains: async () => true } });
+    vi.stubGlobal('chrome', { permissions: { contains: async () => true }, tabs: { onUpdated: { addListener: vi.fn(), removeListener: vi.fn() } } });
     const open = vi.fn();
     const allowed = vi.fn(async () => true);
     for (const url of ['https://www.linkedin.com/jobs/view/1', 'https://www.linkedin.com/jobs/', 'https://www.linkedin.com/company/example/jobs']) {
-      expect(await readSelectedProfile({ open } as never, url, allowed)).toBeNull();
+      expect(await readSelectedProfile({ open } as never, url, allowed)).toEqual({ status: 'inconclusive', reason: 'not_permitted' });
     }
     expect(open).not.toHaveBeenCalled();
     // Control: the same setup does reach the one thing the exception covers, a selected profile.

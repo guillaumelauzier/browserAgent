@@ -11,7 +11,7 @@ import type { CrmService as Service } from '../../src/crm/service';
 import type { Selection } from '../../src/crm/selectedReview';
 import type { SyncJob } from '../../src/crm/sync';
 import { CONTACTS, EXPECTED_PROJECTS, EXPECTED_SOURCE, GREY, PROJECTS, RECORDED, personalDataIn, profileUrl, type ProjectTitle } from '../fixtures/run02/crm';
-import { FakeSheet, type FakeCell } from './crmFakes';
+import { FakeSheet, profileCard, type FakeCell } from './crmFakes';
 
 const SOURCE_HEADERS = ['URL', 'Name', 'Email Address', 'Phone', 'Notes'];
 const PROJECT_HEADERS = ['Source row', '', '', 'URL', '', '', 'ICP fit', '', '', 'Reviewed'];
@@ -127,7 +127,7 @@ async function preview(service: Service, projectTitles: ProjectTitle[]): Promise
   const input: Selection = { sheetKey: view.selectionKey!, confirmed: true, basis: 'consent', projectTitles, rows: view.queue.map((q) => ({ id: q.id, url: q.profileUrl!, row: q.rowHint })) };
   const { job } = await service.previewSelected(input, async (url) => {
     const c = CONTACTS.find((x) => profileUrl(x.row) === url)!;
-    return { url, complete: true, professional: c.professional, email: c.email, phone: c.phone };
+    return profileCard(url, c);
   });
   return job;
 }
