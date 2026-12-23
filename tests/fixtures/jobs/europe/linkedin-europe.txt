@@ -1,0 +1,10 @@
+Title: Data Engineer
+Company: Example Robotics
+Location: Berlin, Germany
+Workplace: Hybrid
+Requisition: REQ-12
+Apply at: https://careers.example.test/jobs/12?utm_source=board
+Requirements:
+- Python
+Nice to have:
+- Rust

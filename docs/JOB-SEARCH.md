@@ -1,0 +1,110 @@
+# Job search and applications
+
+Status: **implemented as local modules and tested with synthetic fixtures**. No live job board, employer site or Sheet has been used. Code: [`src/jobsearch/`](../src/jobsearch).
+
+The modules never open a page, contact an employer or submit anything on their own. Listing text is untrusted data: it is searched for facts and warnings and is never followed as an instruction.
+
+## Listings, duplicates and shortlist (#362)
+
+**Input.** A listing comes from an approved file, text the owner pasted, or an employer page the owner approved. [`listing.ts`](../src/jobsearch/listing.ts) turns it into one common shape and keeps where it came from.
+
+**Unknown stays unknown.**
+
+- A salary without an amount ("competitive", "nach Vereinbarung") has no numbers. It is never zero. Hourly, daily and weekly pay is kept as published and not converted to a year.
+- A bare "$" gives no currency, except on a Canadian listing. It then reads as CAD, marked as assumed, and never decides a salary preference.
+- "03/04/2027" stays unread in North American locales. An impossible date stays unread everywhere.
+- Work eligibility is never decided. Requirements about permits and visas always go to the owner. A listing that says nothing about sponsorship is shown as exactly that.
+
+**Languages.** Dates, salary periods, requirement headings, remote wording and deadlines are read in English, German, French, Italian and Arabic.
+
+**Warnings.** A request for money and text addressed to a program are flagged with the words that triggered them. Those listings wait in the review queue. Detection uses word patterns, so it can miss a differently worded request.
+
+**Duplicates** ([`duplicates.ts`](../src/jobsearch/duplicates.ts)).
+
+| Evidence | Result |
+|---|---|
+| Same board and job ID | merged |
+| Same employer and requisition ID | merged |
+| Same application page, unless several jobs of one board point to it | merged |
+| Same employer, similar title, no different place | offered to the owner |
+| Different requisition IDs, or different job IDs on one board | never merged |
+
+A merged job keeps every source and lists the facts its sources disagree on.
+
+**Fit** ([`match.ts`](../src/jobsearch/match.ts)). Each requirement is mandatory, preferred or unclear, and is met, uncertain or without evidence in the owner's *confirmed* facts. "No evidence" means the profile does not mention it. It does not say the owner lacks it. The order depends only on the listings, facts and preferences. No model is used.
+
+**Left out.** Jobs whose every published deadline has passed, jobs already applied to (also through another board) and jobs the owner excluded are listed with the reason.
+
+## Preparing an application (#363)
+
+One form step at a time: **plan → owner review → fill → read back**. Code: [`application/draft.ts`](../src/jobsearch/application/draft.ts), [`fields.ts`](../src/jobsearch/application/fields.ts), [`browserForm.ts`](../src/jobsearch/application/browserForm.ts).
+
+- **Plan.** Every field is listed with its current value, the proposed answer and the approved fact or document version behind it. A plan changes nothing. Filling needs the owner's authorization for exactly that plan.
+- **Owner only.** Work eligibility, salary, legal statements, personal characteristics, identity and bank details, passwords, signatures, checkboxes and other people's details are never filled. The same holds for an unapproved fact, several different approved answers, two fields with the same name and section, and a field that already holds another answer.
+- **Page checks.** Before and after every change the page must still be on an approved origin, name the employer, show no other account and show no human check. Otherwise filling stops, and what was already set stays visible.
+- **Sending before the end.** A page that says it saves while typing, an upload and "Next" each need their own authorization, with the destination shown. **A site that saves silently cannot be recognized**, so approving a plan always means the site may see those answers.
+- **Read back.** Each value is compared with what the page shows after typing, and again at the end. Fields that appear while filling come back as a new plan.
+- **Submit.** A button that submits is never pressed here, in any of the five languages.
+- **Files.** The browser layer has no action that attaches a file. The plan names the approved file and version, and the owner attaches it. The workflow accepts an attaching port and then compares the SHA-256, but only tests provide one.
+- **Manual sites.** Nothing on the page is read. The owner gets the approved answers as a list to copy.
+
+Every change runs through the existing browser actions, so site access, policy, approvals and the audit log apply. A form inside an embedded frame is not read.
+
+## Submitting once (#364)
+
+Code: [`application/submission.ts`](../src/jobsearch/application/submission.ts), [`ApplicationReview.tsx`](../src/ui/components/jobs/ApplicationReview.tsx).
+
+1. **Review.** The payload is read from the page itself: destination, answers, attached files with version, declarations. Missing required fields and unapproved files block it.
+2. **Approve.** The approval covers that payload's SHA-256 and works once. An edited answer, another account, employer or site, a sign-in, a human check or a passed deadline pauses the submission before anything is sent.
+3. **Store, then press.** The intent is stored first. A second click, a second worker or the same job on another board finds it and stops. The same employer and title without a shared identity needs the owner's word that it is another job. The browser layer's own approval for a submit click still applies.
+4. **Prove.** `confirmed` needs a new sentence of receipt on an approved site that also names the employer and the role or requisition. Without the job it is `submitted`. Anything else is `uncertain`, including a lost connection, a restart, and a form that is still open.
+
+An uncertain application is **never sent again automatically**. The owner opens the confirmation or status page and has it checked, or records what they know. Only "it did not arrive" reopens a draft, which needs a new review and approval. If the click was refused before it reached the page, the application returns to draft.
+
+| Status | Meaning |
+| --- | --- |
+| draft, awaiting approval | Nothing sent |
+| submitting | Intent stored; becomes uncertain if the browser stops |
+| submitted | The site thanked for an application without naming the job |
+| confirmed | Receipt names the job; reference kept when shown |
+| uncertain | May have arrived |
+| rejected, withdrawn | Recorded by the owner; nothing is withdrawn automatically |
+
+The record is kept in `chrome.storage.local` under `jobApplications`: job, status, dates, evidence, document versions and a fingerprint, **not the answers**. `exportStatuses` writes only chosen rows the owner approved, through a Sheets writer the caller supplies.
+
+Limits: a file is recognized by its name, because a page does not reveal the content of a file the owner attached. Receipts are recognized in five languages by fixed phrases, so an unusual wording stays uncertain. E-mail confirmations are not read.
+
+## Sources (#365, #366)
+
+Code: [`sources/`](../src/jobsearch/sources/). A source says where a listing may come from. What happens at the employer is separate and the same for every source: verify, prepare, submit once.
+
+**No source is searched automatically.** That needs a recorded permission review (#341), and none exists. The owner searches, then brings the listing in one of three general formats:
+
+- the `JobPosting` data in the page's own source,
+- a CSV file with a header row,
+- copied text with labels in English, German, French, Italian or Arabic.
+
+| Market | Priority sources, import tested with synthetic fixtures | Listed only, not tested | Closed or renamed |
+| --- | --- | --- | --- |
+| Europe | Indeed, LinkedIn Jobs, StepStone, EURES, Welcome to the Jungle | XING, Arbeitsagentur, France Travail, Hellowork, Reed, Totaljobs, CV-Library, InfoJobs Spain, InfoJobs Italy, Nationale Vacaturebank, Pracuj.pl, Net-Empregos, FINN, Jobindex, Duunitori, JobTeaser | |
+| Switzerland | jobs.ch, jobup.ch, JobScout24, Job-Room, Indeed | jobs.admin.ch, Jobagent, SwissDevJobs, JobTeaser, arbeit.swiss | |
+| Canada | Indeed, LinkedIn Jobs, Job Bank, Jobillico, Eluta | ZipRecruiter, GC Jobs, Glassdoor | Workopolis (now Indeed) |
+| UAE | Bayt, Naukrigulf, GulfTalent, LinkedIn Jobs, Indeed | Dubizzle Jobs, Foundit Gulf, Michael Page, Tanqeeb, Glassdoor | Monster Gulf (now Foundit) |
+
+| Counts | Automatic | Manual, tested | Closed or renamed | Untested |
+| --- | --- | --- | --- | --- |
+| Europe | 0 | 5 | 0 | 16 |
+| Switzerland | 0 | 5 | 0 | 5 |
+| Canada | 0 | 5 | 1 | 3 |
+| UAE | 0 | 5 | 1 | 5 |
+
+"Tested" means the general formats, **not a provider's real pages or export files**. Domains come from general knowledge and were not opened. The two renames come from public reports, not from the sites.
+
+- **Pages.** `assessPage` refuses unknown and look-alike domains, a redirect away from the source, throttling, a human check, a closed listing and server errors. It never retries. A former name is recorded under the board that serves the page.
+- **Employer check.** After a redirect to an application system, `verifyEmployerPage` needs an origin approved for this job, the employer's name, and the role or requisition.
+- **Dates.** `03/04/2027` is read day first, except for Canada, where it stays unread. Set `locale` when a listing uses another language than its board.
+- **Salary.** A bare `$` counts as CAD on a Canadian board and is marked as assumed. Hourly, monthly and yearly pay stay distinct.
+- **Filters.** Canton (code, or the name of the canton or its capital in four languages) and work model. A listing that does not say is returned separately as unknown. Any other town needs the canton code.
+- **Limits.** 200 listings and 2 million characters per import. Listings without title or employer are reported, not guessed.
+
+To add a source: add its row to `europe.ts` or `canadaUae.ts`, a synthetic fixture and a line in `PAIRS` of `tests/unit/jobsearch-sources.test.ts`, then set `import: 'tested'`.

@@ -103,6 +103,9 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `src/integrations/google-sheets` | NEEDS VERIFICATION | 3 | 618 | 5 | 113 | GoogleAuth, SheetsClient, OAuth verification, read-only tokeninfo check (googleVerify.ts); mock Sheets/OAuth only. Revoked sign-in and live scopes not yet run. | #5, #76 |
 | `src/integrations/jobs` | COMPLETE | 3 | 367 | 2 | 35 | Job-source registry, permission decision and manual vacancy parsing (#341); data only, no adapter. job-sources.test.ts, job-sources-ui.test.tsx. Every source awaits owner review. | #341 |
 | `src/integrations/table` | COMPLETE | 5 | 331 | 2 | 24 | Local table store, A1 notation, CSV, header drift (#14); unit and integration tests, data.spec.ts E2E. | no open issue |
+| `src/jobsearch` | NEEDS VERIFICATION | 5 | 837 | 2 | - | Listing normalization, duplicates, matching, shortlist (docs/JOB-SEARCH.md); synthetic unit tests only, no caller in the extension yet. | #362 |
+| `src/jobsearch/application` | NEEDS VERIFICATION | 4 | 896 | 3 | - | Form preparation, one-time submission, receipts, ledger; tested through the real BrowserController on a synthetic jsdom page, no real site, not wired to the side panel. | #363, #364 |
+| `src/jobsearch/sources` | NEEDS VERIFICATION | 6 | 407 | 1 | - | Source registries and owner-supplied import; synthetic fixtures in general formats, no provider page opened. | #365, #366 |
 | `src/jobs` | NEEDS VERIFICATION | 5 | 1251 | 3 | 32 | TableJobRunner with column-drift detection (#14 closed); table-jobs integration test against fake Sheets; no live Sheets run. | #5 |
 | `src/projects` | COMPLETE | 6 | 1233 | 3 | - | Project profiles, page scope, reviewed run plans and the guard BrowserController asks (#344); project-scope, project-runs and project-settings-ui tests, projects.spec.ts E2E. Local only; synthetic sites. | no open issue |
 | `src/qa` | COMPLETE | 0 | 0 | 0 | - | Directory only (no own files). | no open issue |
