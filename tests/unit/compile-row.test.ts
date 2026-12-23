@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { AgentLogEntry, RecordedAction, TaskRecord } from '../../src/agent/types';
-import { compileRow } from '../../src/workflows/compileRow';
+import { compileRow, repeatRefusal } from '../../src/workflows/compileRow';
 import { withRowEvidence } from '../../src/agent/orchestrator/actionRecord';
 
 const FORM = 'https://forms.example.test/contact';
@@ -57,6 +57,50 @@ describe('compileRow', () => {
     const r = run(task(select, submit(THANKS)), { country: 'Canada' }, 'Select {{country}}, click Submit');
     if (!r.ok) throw new Error(r.refused);
     expect(r.compiled.definition.steps[1]).toMatchObject({ action: { value: '{{country}}' } });
+  });
+});
+
+describe('compileRow: an address from the table', () => {
+  const at = 'https://forms.example.test/p/alpha';
+  const open = (url = at): RecordedAction => ({ action: { type: 'navigate', url }, page: 'https://forms.example.test/', host: 'forms.example.test' });
+  const on = (r: RecordedAction, page = at): RecordedAction => ({ ...r, page });
+  const USE = 'Open {{url}}, type {{name}} into Name, click Submit';
+  const row = (...r: RecordedAction[]) => run(task(...r), { url: at, name: 'Ada' }, USE);
+
+  it('is bound to its column and checked on arrival', () => {
+    const r = row(open(), on(type('Name', 'name')), on(submit(THANKS)));
+    if (!r.ok) throw new Error(r.refused);
+    expect(r.compiled.definition.parameters).toEqual([{ name: 'name', type: 'string', required: true }, { name: 'url', type: 'url', required: true }]);
+    expect(r.compiled.definition.steps).toHaveLength(3);
+    expect(r.compiled.definition.steps[0]).toMatchObject({ action: { type: 'navigate', url: '{{url}}' }, expect: [{ kind: 'url', equals: '{{url}}' }] });
+  });
+
+  it('after a redirect, only the site is checked', () => {
+    const moved = 'https://forms.example.test/moved';
+    const r = row(open(), on(type('Name', 'name'), moved), on(submit(THANKS), moved));
+    if (!r.ok) throw new Error(r.refused);
+    expect(r.compiled.definition.steps[0]).toMatchObject({ expect: [{ kind: 'url', host: 'forms.example.test' }] });
+  });
+
+  it('refuses a result page that belongs to the row, an address typed as well, two equal columns, and LinkedIn', () => {
+    expect(refused(row(open(), on(type('Name', 'name')), on(submit(`${at}/thanks`))))).toMatch(/cannot be checked/);
+    expect(refused(row(open(), on(type('Link', 'url')), on(type('Name', 'name')), on(submit(THANKS))))).toMatch(/both opened and typed/);
+    expect(refused(run(task(open(), on(type('Name', 'name')), on(submit(THANKS))), { url: at, link: `${at}`, name: 'Ada' }, USE))).toMatch(/contains this row|not typed, selected or opened/);
+    const li = 'https://www.linkedin.com/in/synthetic-person';
+    expect(refused(run(task(open(li), on(type('Name', 'name')), on(submit(THANKS))), { url: li, name: 'Ada' }, USE))).toMatch(/handled manually/);
+  });
+
+  it('repeatRefusal: only addresses the agent may open without asking', () => {
+    const r = row(open(), on(type('Name', 'name')), on(submit(THANKS)));
+    if (!r.ok) throw new Error(r.refused);
+    const go = (url: string, tab: string | undefined = THANKS) => repeatRefusal(r.compiled, USE, { url, name: 'Ben' }, tab);
+    expect(go('https://forms.example.test/p/beta')).toBeUndefined();
+    expect(go('forms.example.test/p/beta')).toBeUndefined();
+    expect(go('https://forms.example.test.other.example/p')).toMatch(/another site/);
+    expect(go('https://forms.example.test@other.example/p')).toMatch(/another site/);
+    expect(go('javascript:alert(1)')).toMatch(/not an address/);
+    expect(go('https://forms.example.test/p/beta', 'https://other.example/')).toMatch(/tab is on another site/);
+    expect(go(' ')).toMatch(/blank/);
   });
 });
 

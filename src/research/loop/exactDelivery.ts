@@ -47,6 +47,9 @@ export interface ExactDeliveryScope {
   policy?: Pick<DeliveryVerificationPolicy, 'allowSubfolders' | 'minChars' | 'expectedSections'>;
 }
 
+/** Every folder listed before dispatch. The destination check reads the same ones, so it cannot pass where the dispatch would stop. */
+export const baselineFolders = (s: Pick<ExactDeliveryScope, 'rootFolderId' | 'submissionFolders'>): string[] => [s.rootFolderId, ...Object.values(s.submissionFolders ?? {})];
+
 export interface ExactOutstanding {
   assignmentId: string;
   researcherId: string;

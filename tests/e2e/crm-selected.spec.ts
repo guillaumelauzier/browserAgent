@@ -1,10 +1,11 @@
 import { test, expect } from '@playwright/test';
-import { readContactDialog } from '../../src/browser/selectedProfile';
+import { DIALOG_LABELS, readContactDialog } from '../../src/browser/selectedProfile';
 import { suggestMapping } from '../../src/crm/schema';
 import { CrmStore, memoryArea } from '../../src/crm/store';
 import { CrmService } from '../../src/crm/service';
 import { FakeSheet } from '../integration/crmFakes';
 import { COLORS } from '../../src/crm/formatting';
+import { MATRIX_PAGES, MATRIX_READS, matrixUrl, summary } from '../fixtures/contactCards';
 
 // The isolated-world function is serialized into the browser. All requests
 // are fulfilled locally, including the initial document. No live accounts.
@@ -39,8 +40,8 @@ test('selected profiles • browser DOM to verified values and independent backg
     const page = await context.newPage();
     try {
       await page.goto(url);
-      const evidence = await page.evaluate(readContactDialog, url.split('/').pop()!);
-      expect(evidence?.professional).toContain('Stage designer');
+      const evidence = await page.evaluate(readContactDialog, { slug: url.split('/').pop()!, labels: DIALOG_LABELS });
+      expect(evidence).toMatchObject({ status: 'complete', professional: expect.stringContaining('Stage designer') });
       return evidence;
     } finally { await page.close(); }
   });
@@ -61,7 +62,21 @@ test('a mismatched contact card or challenge is inconclusive', async ({ page }) 
     <main><a href="${url}/overlay/contact-info/" onclick="event.preventDefault()">Contact info</a></main>
     <dialog open><h2>Contact info</h2><a href="${url}-other">Profile</a><p>Connected since</p></dialog>` }));
   await page.goto(url);
-  expect(await page.evaluate(readContactDialog, 'synthetic-example')).toBeNull();
+  const request = { slug: 'synthetic-example', labels: DIALOG_LABELS };
+  expect(await page.evaluate(readContactDialog, request)).toEqual({ status: 'inconclusive', reason: 'wrong_profile' });
   await page.setContent('<form action="/checkpoint"></form>');
-  expect(await page.evaluate(readContactDialog, 'synthetic-example')).toBeNull();
+  expect(await page.evaluate(readContactDialog, request)).toEqual({ status: 'inconclusive', reason: 'challenge' });
+});
+
+test('the 17-profile matrix reads the same in a real browser', async ({ context }) => {
+  await context.route('**/*', route => {
+    const i = MATRIX_PAGES.findIndex((_, n) => matrixUrl(n) === route.request().url());
+    return i < 0 ? route.abort() : route.fulfill({ contentType: 'text/html; charset=utf-8', body: MATRIX_PAGES[i]! });
+  });
+  for (const [i, expected] of MATRIX_READS.entries()) {
+    const page = await context.newPage();
+    await page.goto(matrixUrl(i));
+    expect(summary(await page.evaluate(readContactDialog, { slug: 'matrix-example-' + i, labels: DIALOG_LABELS })), 'profile ' + i).toEqual(expected);
+    await page.close();
+  }
 });

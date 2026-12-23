@@ -6,6 +6,7 @@ import { useBackground } from '../hooks/useBackground';
 import { Badge, Button, Card } from '../components/primitives';
 import { JobCard, jobStatusLabel, jobStatusTone } from '../components/data/JobCard';
 import { JobSetup } from '../components/data/JobSetup';
+import { JobSources } from '../components/data/JobSources';
 import { SourcePicker } from '../components/data/SourcePicker';
 
 /** Row-by-row work over Google Sheets or local CSV tables. */
@@ -73,6 +74,7 @@ export function DataPage() {
           </ul>
         </Card>
       )}
+      <JobSources />
     </div>
   );
 }

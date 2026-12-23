@@ -3,8 +3,8 @@ import { COLORS } from '../../src/crm/formatting';
 import { suggestMapping } from '../../src/crm/schema';
 import { CrmService } from '../../src/crm/service';
 import { CrmStore, memoryArea } from '../../src/crm/store';
-import type { ProfileEvidence, Selection } from '../../src/crm/selectedReview';
-import { FakeSheet } from './crmFakes';
+import type { ProfileRead, Selection } from '../../src/crm/selectedReview';
+import { FakeSheet, profileCard } from './crmFakes';
 
 async function setup(n = 1) {
   const headers = ['First Name','Last Name','URL','Email Address','Phone','Website'];
@@ -21,8 +21,8 @@ async function setup(n = 1) {
   });
   const { view } = await service.importQueue();
   const input: Selection = { sheetKey: view.selectionKey!, confirmed: true, basis: 'consent', rows: view.queue.map(q => ({ id: q.id, url: q.profileUrl!, row: q.rowHint })) };
-  const cards: ProfileEvidence[] = urls.map((url, i) => ({
-    url, complete: true, professional: 'Designer synthetic private paragraph',
+  const cards = urls.map((url, i) => ({
+    url, professional: 'Designer synthetic private paragraph',
     email: i < 14 ? 'test' + i + '@example.test' : undefined, phone: [0, 2, 14].includes(i) ? '+1 202 555 0100' : undefined,
   }));
   return { service, sheet, input, cards };
@@ -31,7 +31,7 @@ async function setup(n = 1) {
 describe('Selected-row CRM review', () => {
   it('checks all 34 cells, including independent grey fills, project rules and a write-free repeat', async () => {
     const { service, sheet, input, cards } = await setup(17);
-    const reader = vi.fn(async (url: string) => cards.find(c => c.url === url)!);
+    const reader = vi.fn(async (url: string) => profileCard(url, cards.find(c => c.url === url)));
     const { job, reports } = await service.previewSelected(input, reader);
     expect(reader).toHaveBeenCalledTimes(17);
     expect(reports[0]?.projects).toEqual(['designer — match (contains "designer")', 'engineer — no match']);
@@ -56,7 +56,7 @@ describe('Selected-row CRM review', () => {
 
   it('refuses unconfirmed, stale, duplicate and substituted identities before opening anything', async () => {
     const { service, sheet, input } = await setup();
-    const reader = vi.fn(async () => null);
+    const reader = vi.fn(async (): Promise<ProfileRead> => ({ status: 'inconclusive', reason: 'timeout' }));
     await expect(service.previewSelected({ ...input, sheetKey: 'other' }, reader)).rejects.toThrow();
     await expect(service.previewSelected({ ...input, confirmed: false }, reader)).rejects.toThrow();
     await expect(service.previewSelected({ ...input, rows: [] }, reader)).rejects.toThrow();
@@ -68,18 +68,20 @@ describe('Selected-row CRM review', () => {
 
   it('never interprets an unreadable page, invalid field or identity mismatch as absence', async () => {
     const { service, input, cards, sheet } = await setup();
-    for (const card of [null, { ...cards[0]!, email: '' }, { ...cards[0]!, phone: 'unknown' }, { ...cards[0]!, url: cards[0]!.url + 'other' }]) {
-      await expect(service.previewSelected(input, async () => card)).rejects.toThrow();
+    const good = profileCard(cards[0]!.url, cards[0]);
+    for (const card of [null, { status: 'inconclusive', reason: 'timeout' }, { ...good, email: { outcome: 'present', value: '' } }, { ...good, phone: { outcome: 'present', value: 'unknown' } },
+      { ...good, email: { outcome: 'incomplete' } }, { ...good, email: undefined }, { ...good, url: good.url + 'other' }, { status: 'not_found', url: good.url + 'other' }]) {
+      await expect(service.previewSelected(input, async () => card as ProfileRead)).rejects.toThrow();
     }
     expect(sheet.log.every(s => s.startsWith('read'))).toBe(true);
   });
 
   it('protects formulas, links and owner backgrounds, and refuses a mid-read edit', async () => {
-    const { service, input, cards, sheet } = await setup(3);
+    const { service, input, sheet } = await setup(3);
     sheet.cell(2, 4).formula = true;
     sheet.cell(3, 4).link = 'https://example.test';
     sheet.cell(4, 4).background = COLORS.red;
-    const reader = async (url: string) => ({ ...cards[0]!, url, email: undefined, phone: undefined });
+    const reader = async (url: string) => profileCard(url);
     const { job } = await service.previewSelected(input, reader);
     expect(job.plans.flatMap(p => p.formatPreview.map(f => f.key))).toEqual(['phone', 'phone', 'phone']);
     await expect(service.previewSelected(input, async url => {
@@ -134,8 +136,8 @@ async function projects() {
     rows: view.queue.map(q => ({ id: q.id, url: q.profileUrl!, row: q.rowHint })) };
   const preview = async () => (await service.previewSelected(input, async url => {
     const i = urls.indexOf(url);
-    return { url, complete: true, professional: 'Designer', email: [4, 7, 12].includes(i) ? undefined : 'example' + i + '@example.test',
-      phone: [3, 7, 15].includes(i) ? '+1 202 555 0100' : undefined };
+    return profileCard(url, { professional: 'Designer', email: [4, 7, 12].includes(i) ? undefined : 'example' + i + '@example.test',
+      phone: [3, 7, 15].includes(i) ? '+1 202 555 0100' : undefined });
   })).job;
   const approve = async (job: Awaited<ReturnType<typeof preview>>) => {
     await service.approve(job.id, job.plans.flatMap(p => p.changes.map(c => ({ contactId: p.contactId, key: c.key, approved: true }))), true);
