@@ -99,7 +99,10 @@ export function main(argv) {
       const over = overBudget(doc, { complete: true });
       if (opt.times) {
         try {
-          over.push(...overTime(doc, read(opt.times)));
+          const times = read(opt.times);
+          over.push(...overTime(doc, times));
+          const without = doc.rows.filter((r) => !times.limits[r.scenario]).map((r) => r.scenario);
+          if (without.length) console.log(`No time limit yet for: ${without.join(', ')}`);
         } catch (e) {
           console.error(`workload-budgets: ${e.message}`);
           return 2;
