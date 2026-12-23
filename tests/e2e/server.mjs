@@ -123,8 +123,10 @@ function decide(body) {
   if (goal.includes('REPEATROW')) {
     // PERF-12 table job: search for the row's value. Only the first row should ever ask.
     const q = (last.split('VALUES')[1] ?? '').match(/"q":"([^"]+)"/)?.[1];
-    if (/^URL: .*\/results\.html/m.test(last)) return toolReply('step_done', { evidence: 'The results page is shown.' });
-    if (actions === 0) return toolReply('type_text', { ref: refOf(last, 'Search query'), text: q });
+    if (actions > 0 && /^URL: .*\/results\.html/m.test(last)) return toolReply('step_done', { evidence: 'The results page is shown.' });
+    const page = (last.split('VALUES')[1] ?? '').match(/"page":"([^"]+)"/)?.[1];
+    if (page && actions === 0) return toolReply('navigate', { url: page });
+    if (actions === (page ? 1 : 0)) return toolReply('type_text', { ref: refOf(last, 'Search query'), text: q });
     return toolReply('click', { ref: refOf(last, 'Search') });
   }
   if (goal.includes('OCRTEXT')) {

@@ -12,6 +12,78 @@ const BEN = { name: 'Ben Example', email: 'ben@example.test' };
 const CY = { name: 'Cy Example', email: 'cy@example.test' };
 const text = (j: { log: { text: string }[] }) => j.log.map((l) => l.text).join('\n');
 
+const SITE = 'https://forms.example.test';
+const urlColumns = {
+  columns: [
+    { index: 1, header: 'Page', variable: 'url', role: 'input' as const },
+    { index: 2, header: 'Name', variable: 'name', role: 'input' as const },
+  ],
+  instruction: 'Open {{url}}, type {{name}} into Name, then click Submit.',
+};
+/** A job whose rows each open their own page and submit its form. `sent` is what each page received, by address. */
+async function urlJob(urls: string[]) {
+  const sent: string[] = [];
+  const s = await repeatJob({
+    rows: [['Page', 'Name'], ...urls.map((u, i) => [u, `Person ${i + 1}`])],
+    config: urlColumns,
+    decide: (c) => {
+      if (c.purpose !== 'decide') return rowModel(c);
+      const at = /^URL: (.*)$/m.exec(c.user)?.[1] ?? '';
+      const value = (k: string) => new RegExp(`"${k}":"([^"]*)"`).exec(c.user)?.[1] ?? '';
+      if (at.endsWith('/thanks') && /click/i.test(c.user.split('RECENT HISTORY')[1] ?? '')) return { name: 'step_done', args: { evidence: 'The thank-you page is shown.' } };
+      if (at !== value('url')) return { name: 'navigate', args: { url: value('url') } };
+      if (!/"Name"[^\n]*value=/.test(c.user)) return { name: 'type_text', args: { ref: 'e1', text: value('name') } };
+      return { name: 'click', args: { ref: 'e3' } };
+    },
+  });
+  const form = s.pages[`${SITE}/contact`]!;
+  for (const u of urls) {
+    s.pages[u] = { ...form, url: u };
+    s.onSubmit[u] = `${SITE}/thanks`;
+  }
+  s.hooks.beforeClick = () => sent.push(`${s.site.tabs.tabs.get(1)!.url} ${s.site.fields().Name}`);
+  return { ...s, sent };
+}
+
+describe('table job: rows that open an address from the table', () => {
+  it('repeats the steps on each row’s own page with 0 model calls, and asks for each Submit', async () => {
+    const urls = [`${SITE}/p/alpha`, `${SITE}/p/beta`, `${SITE}/p/gamma`];
+    const s = await urlJob(urls);
+    const job = await s.start();
+    expect(job.status).toBe('completed');
+    expect(s.sent).toEqual(urls.map((u, i) => `${u} Person ${i + 1}`));
+    expect([2, 3, 4].map((r) => job.rows[r]?.repeated)).toEqual([undefined, true, true]);
+    expect(s.env.approvalsAsked).toBe(3);
+    const one = await urlJob(urls.slice(0, 1));
+    await one.start();
+    expect(s.model.calls.length).toBe(one.model.calls.length);
+    expect(JSON.stringify(job.compiled)).not.toContain('/p/alpha');
+  });
+
+  it.each([
+    ['on another site', 'https://other.example.net/p/beta', /another site/],
+    ['shaped to carry data out', `${SITE}/p/beta?d=${'x'.repeat(150)}`, /has to ask about/],
+  ])('an address %s goes to the agent, which asks the owner as before', async (_n, url, why) => {
+    const s = await urlJob([`${SITE}/p/alpha`, url, `${SITE}/p/gamma`]);
+    const job = await s.start();
+    expect(job.rows[3]?.repeated).toBeUndefined();
+    expect(text(job)).toMatch(why);
+    expect(s.sent[1]).toBe(`${url} Person 2`);
+    // One approval per Submit, and one for opening that address.
+    expect(s.env.approvalsAsked).toBe(4);
+  });
+
+  it('a rejected address is never opened', async () => {
+    const other = 'https://other.example.net/p/beta';
+    const s = await urlJob([`${SITE}/p/alpha`, other]);
+    let asked = 0;
+    s.approveWith(() => ++asked === 1);
+    await s.start();
+    expect(s.sent).toEqual([`${SITE}/p/alpha Person 1`]);
+    expect(s.site.tabs.tabs.get(1)!.url).toBe(`${SITE}/thanks`);
+  });
+});
+
 describe('table job: repeat the first row without the model', () => {
   it('rows 2 and 3 make 0 model calls, send their own values once, and ask for the same approvals', async () => {
     const off = await repeatJob({ config: { repeatSteps: false } });
