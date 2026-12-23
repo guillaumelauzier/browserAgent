@@ -54,6 +54,21 @@ describe('Selected-row CRM review', () => {
     expect(sheet.log.filter(s => /write|format/.test(s))).toEqual(['write 17', 'format 17']);
   });
 
+  it('reports per-project ICPs next to the segments, and an owner-reviewed fit wins (#339)', async () => {
+    const { service, input, cards } = await setup();
+    const segments = (await service.view()).config.taxonomy.segments;
+    await service.configure({ taxonomy: { version: 2, segments, projects: [
+      { id: 'studio', label: 'Studio', include: [{ attribute: 'role', match: { anyOf: ['designer'] } }] },
+      { id: 'stage', label: 'Stage', include: [{ attribute: 'role', match: { anyOf: ['designer'] } }, { attribute: 'needs', match: { anyOf: ['lighting'] } }] },
+    ] } });
+    const read = async () => profileCard(cards[0]!.url, { ...cards[0]!, professional: 'Designer synthetic private paragraph\nExample University, 1994 - 1998' });
+    const first = await service.previewSelected(input, read);
+    expect(first.reports[0]?.projects).toEqual(['designer — match (contains "designer")', 'engineer — no match', 'Studio: match (100%) — matched role contains "designer"', 'Stage: unknown (50%) — matched role contains "designer" — missing needs']);
+    expect(JSON.stringify(first)).not.toMatch(/private paragraph|University|1994/);
+    await service.reviewFit(input.rows[0]!.id, 'studio', 'conflict');
+    expect((await service.previewSelected(input, read)).reports[0]?.projects[2]).toBe('Studio: conflict — reviewed by owner, rules say match');
+  });
+
   it('refuses unconfirmed, stale, duplicate and substituted identities before opening anything', async () => {
     const { service, sheet, input } = await setup();
     const reader = vi.fn(async (): Promise<ProfileRead> => ({ status: 'inconclusive', reason: 'timeout' }));

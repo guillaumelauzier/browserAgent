@@ -335,4 +335,36 @@ test.describe('Selected CRM rows through the extension', () => {
     }
     console.log('Synthetic CRM panel run, 17 profiles, source and project readback (ms)', Date.now() - started);
   });
+
+  test('per-project ICP: refused wording, explained fit and an owner assessment that stays (#339)', async ({ panel, send, request }) => {
+    await request.post(`${FIXTURE}/mock-google/reset`, {
+      data: { [SHEET_ID]: { title: 'Synthetic CRM', sheets: [{ sheetId: 5, title: 'Contacts', values: [['CRM ID', 'Name', 'Role', 'Needs'], ['C-1', 'Ada Example', 'CFO', 'Payroll']] }] } },
+    });
+    expect((await send({ type: 'googleConnect' })).ok).toBe(true);
+    await panel.getByRole('tab', { name: 'CRM' }).click();
+    await panel.getByLabel('Spreadsheet link').fill(`https://docs.google.com/spreadsheets/d/${SHEET_ID}/edit`);
+    await panel.getByRole('button', { name: 'Open', exact: true }).click();
+    await expect(panel.getByLabel('Column for Professional needs (ICP input)')).toHaveValue('Needs');
+    await panel.getByRole('button', { name: 'Use this worksheet' }).click();
+    await panel.getByText('Mapping, ICP segments and retention').click();
+    const rules = (keyword: string) => JSON.stringify({ version: 2, segments: [], projects: [{ id: 'invoices', label: 'Invoices', include: [{ attribute: 'role', match: { anyOf: ['cfo'] } }, { attribute: 'needs', match: { anyOf: [keyword] } }] }] });
+    const box = panel.getByLabel('ICP segments and projects (JSON)');
+    await box.fill(rules('class of 1998'));
+    await panel.getByRole('button', { name: 'Save settings' }).click();
+    await expect(panel.getByText(/stand-in for a sensitive trait/)).toBeVisible();
+    await box.fill(rules('invoice automation'));
+    await panel.getByRole('button', { name: 'Save settings' }).click();
+    await expect(panel.getByText(/stand-in for a sensitive trait/)).toHaveCount(0);
+
+    await panel.getByRole('button', { name: 'Import from sheet' }).click();
+    await panel.getByRole('button', { name: /Ada Example/ }).click();
+    const fits = panel.getByTestId('crm-fits');
+    await fits.getByText('ICP fit').click();
+    await expect(fits).toContainText('Invoices: weak (50%) — matched role contains "cfo" — not matched needs');
+    await expect(fits).toContainText('Evidence: sheet:role, sheet:needs.');
+    await fits.getByLabel('Your assessment for Invoices').selectOption('match');
+    await expect(fits).toContainText('Invoices: match — reviewed by owner, rules say weak');
+    await panel.getByRole('button', { name: 'Import from sheet' }).click();
+    await expect(fits).toContainText('Invoices: match — reviewed by owner, rules say weak');
+  });
 });

@@ -87,6 +87,8 @@ export interface ExecuteOptions {
   navigationScope?: NavigationScope;
   /** The approved project run this action belongs to (#344). It may then use only that run's tabs. */
   projectRun?: ProjectRunRef;
+  /** Snapshots only (#346): the page may answer from the observation it holds for this scope, once checked (SnapshotOptions.reuse). */
+  observation?: { scope: string; waitMs?: number };
 }
 
 /**
@@ -253,7 +255,7 @@ export class BrowserController {
           throw new AgentError('POLICY_BLOCKED', d.reasons.join(' '), false, { reasons: d.reasons });
         }
       };
-      const out = await this.perform(action, tab, target, timeoutMs, settings, recheck, frame);
+      const out = await this.perform(action, tab, target, timeoutMs, settings, recheck, frame, opts.observation);
       // 5b. A page load that ended on a manual-only site (a redirect, e.g.
       //     through lnkd.in): stop, report it, and return nothing of the page
       //     (not even its title). Later reads of the tab are blocked by policy.
@@ -351,6 +353,7 @@ export class BrowserController {
     settings: Settings,
     recheck: (now: TabInfo) => void,
     frame?: FrameTarget & { url: string },
+    observation?: ExecuteOptions['observation'],
   ): Promise<{ verification: Verification; result?: unknown; target?: ResolvedElement }> {
     const { tabs, navigation, content, screenshots } = this.deps;
     const navTimeout = action.timeoutMs ?? TIMEOUTS.navigation;
@@ -384,8 +387,10 @@ export class BrowserController {
       }
       case 'snapshot':
       {
-        const options = { ...(action.viewportOnly !== undefined && { viewportOnly: action.viewportOnly }), ...(action.maxElements !== undefined && { maxElements: action.maxElements }), ...(action.includeHidden === true && { includeHidden: true }) };
-        const snap = await this.frames.snapshot(tab!.id, () => content.request(tab!.id, { type: 'snapshot', options }, timeoutMs), options, framePolicy(settings.domainPolicy));
+        const options = { ...(action.viewportOnly !== undefined && { viewportOnly: action.viewportOnly }), ...(action.maxElements !== undefined && { maxElements: action.maxElements }), ...(action.includeHidden === true && { includeHidden: true }), ...(observation && { reuse: { scope: observation.scope } }) };
+        // The page waits for its change; its frames are then read without waiting.
+        const top = observation?.waitMs ? { ...options, reuse: observation } : options;
+        const snap = await this.frames.snapshot(tab!.id, () => content.request(tab!.id, { type: 'snapshot', options: top }, timeoutMs), options, framePolicy(settings.domainPolicy));
         this.deps.onFrames?.(tab!.id, snap.frames);
         return { verification: NOT_APPLICABLE, result: snap };
       }

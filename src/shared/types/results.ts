@@ -213,6 +213,8 @@ export interface PageSnapshot {
   sensitive?: { kind: NonNullable<ResolvedElement['sensitiveField']>; box: BoundingBox }[];
   /** A human-verification challenge on this page (#157): the agent never acts while a blocking one shows. */
   challenge?: ChallengeSignal;
+  /** #346: no new scan: the held observation was checked against the page and still shows it. */
+  reused?: true;
 }
 
 export interface TabInfo {
