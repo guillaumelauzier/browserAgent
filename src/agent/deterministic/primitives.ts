@@ -13,6 +13,7 @@
  * Pure functions only; the orchestrator executes.
  */
 import type { ResolvedElement } from '../../shared/types/results';
+import { LIMITS } from '../../shared/constants';
 import { clickClauseRest, isCompletionStep, parseClickIntent, parseWholePostcondition, type ControlRole, type Postcondition } from '../orchestrator/clickVerify';
 
 /** A field named by its label ("the Email field") or by its input type ("the number input"), or the only field on the page. */
@@ -1076,7 +1077,7 @@ export function resolveProtected(elements: readonly ResolvedElement[], x: Protec
 
 /** The state of an element that "unchanged" compares: checked, expanded, value. */
 export function stateOf(e: ResolvedElement): string {
-  return JSON.stringify([e.checked ?? null, e.expanded ?? null, e.value ?? null]);
+  return JSON.stringify([e.checked ?? null, e.expanded ?? null, e.value ?? null, ...(e.valueLength !== undefined ? [e.valueLength] : [])]);
 }
 
 /** "checked", "collapsed", "value "5"" — an element's state as the owner would read it. */
@@ -1084,7 +1085,7 @@ export function describeState(e: ResolvedElement): string {
   const parts: string[] = [];
   if (e.checked !== undefined) parts.push(e.role === 'switch' ? (e.checked ? 'on' : 'off') : e.checked ? 'checked' : 'unchecked');
   if (e.expanded !== undefined) parts.push(e.expanded ? 'expanded' : 'collapsed');
-  if (e.value !== undefined && e.checked === undefined) parts.push(`value "${e.value}"`);
+  if (e.value !== undefined && e.checked === undefined) parts.push(`value "${e.value.length > LIMITS.elementTextLength ? `${e.value.slice(0, LIMITS.elementTextLength)}…` : e.value}"`);
   return parts.join(', ') || 'no readable state';
 }
 
@@ -1117,8 +1118,16 @@ export function sanitizedValue(field: Pick<ResolvedElement, 'tag' | 'type'>, val
   return value;
 }
 
+/**
+ * Whether a value may be longer than the usual snapshot gives (it cuts values there, unmarked): the field is then read
+ * with the query snapshot, which gives it whole or marks it as cut (#346).
+ */
+export const needsWholeValue = (value: string | undefined): boolean => value !== undefined && value.length >= LIMITS.elementTextLength;
+
 /** Whether a field's DOM value is the expected value (sanitised as the browser does; numbers compared as it normalises them). */
 export function valueMatches(field: ResolvedElement, expected: string): boolean {
+  // The part that was read proves nothing about the rest.
+  if (field.valueTruncated) return false;
   const actual = field.value ?? '';
   if (actual === expected || actual === sanitizedValue(field, expected)) return true;
   if ((field.type === 'number' || field.type === 'range') && actual !== '' && Number(actual) === Number(expected)) return true;
