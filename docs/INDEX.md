@@ -43,6 +43,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Business records](BUSINESS-RECORDS.md) | Developers, reviewers | Implemented as pure types and functions (#343, synthetic fixtures); not used by the extension yet | Repository owner |
 | [Data architecture](DATA-ARCHITECTURE.md) | Developers | Implemented (IndexedDB v1–v4) | Repository owner |
 | [Vision (M4)](VISION.md), [vision contracts](VISION-CONTRACTS.md), [OCR calibration](OCR-CALIBRATION.md) | Developers | Implemented (#3 closed): screenshots, point clicks, frames, visual checks, bundled local OCR; OCR calibrated on a synthetic corpus (#136); not live-certified | Repository owner |
+| [Project profiles and run plans (#344)](PROJECTS.md) | Owner, developers | Implemented: profiles, page scope, reviewed run plans, background guard, Settings card; synthetic evidence only | Repository owner |
 | [Workflows (M5)](WORKFLOWS.md) | Developers | Implemented (#4 closed): engine, budgets, profiles, Workflows page, authoring and form editor | Repository owner |
 | [Deterministic form interactions (#239)](FORM-INTERACTIONS.md) | Developers, owner | Implemented for supported controls (synthetic fixture, jsdom and headless Chromium evidence, `npm run bench:forms`); engine gaps with patches awaiting Session 01; owner live check not run; not live-certified | Repository owner |
 | [Roadmap](ROADMAP.md) | All | Plan | Repository owner |
