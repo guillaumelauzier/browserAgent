@@ -197,6 +197,61 @@ export const PAGES = {
     <button>Create my rota</button>
   </form>
 </main>`),
+
+  /** Third set, written after the rules were widened and used once. A shared office. */
+  desks: page(`
+<header><nav><a href="/rooms">Rooms</a><a href="/find-us">Find us</a></nav></header>
+<main>
+  <h1>Quiet desks near the harbour, by the day or by the month</h1>
+  <p>Bring a laptop. We have the coffee, the monitors and a door that closes.</p>
+  <a class="btn" href="/day">Reserve a desk</a>
+  <h2>Rates</h2>
+  <p>A day is $25 and a month is $290. A deposit is taken on arrival.</p>
+  <h2>People like it here</h2>
+  <blockquote>I finished my thesis at the window seat.<cite>Kim Placeholder, doctoral student</cite></blockquote>
+  <p>Members get twice as much done here as at home.</p>
+  <h2>No strings</h2>
+  <p>Monthly members give one week of notice, and that is all.</p>
+  <p>Desks for next month are nearly all taken.</p>
+  <p>The front desk is staffed from eight to six.</p>
+</main>`),
+
+  /** Third set. A photo backup service with an awkward exit. */
+  backup: page(`
+<main>
+  <h1>Never lose a photo again</h1>
+  <p>Photos from your phone are copied to our servers each night, and you can get any of them back.</p>
+  <a class="btn" href="/begin">Begin your free month</a>
+  <p>After the free month we take £4 from your card each month until you tell us to stop.</p>
+  <h2>Your photos stay yours</h2>
+  <p>Each photo is locked with a key that only you hold. Our staff cannot look at them.</p>
+  <h2>What people think</h2>
+  <p>9 out of 10 users would recommend us.</p>
+  <p>The backup app families swear by.</p>
+  <h2>Before you go</h2>
+  <button>Keep my photos safe</button>
+  <button>Risk losing everything</button>
+</main>`),
+
+  /** Third set. A plain product with an honest page. */
+  forms: page(`
+<header><nav><a href="/templates">Templates</a><a href="/prices">Prices</a></nav></header>
+<main>
+  <h1>Online forms that print neatly on one page</h1>
+  <p>Make an order form, an invoice or a sign-up sheet, share the link, and print the answers.</p>
+  <a class="btn" href="/new">Make a form</a>
+  <a class="btn" href="/samples">Look at samples</a>
+  <p>One form is free. Ten forms cost $6 a month, tax included.</p>
+  <h2>Leaving is easy</h2>
+  <p>Close your account on the settings page. We refund the unused days.</p>
+  <h2>Copy a form you already have</h2>
+  <p>Paste a link to your old form and the questions appear in the new one within a minute.</p>
+  <h2>Where answers are kept</h2>
+  <p>Answers sit on servers in Ireland and are erased when you delete the form.</p>
+  <h2>Stuck?</h2>
+  <p>Write to the two people who built this. They read everything and usually answer the same day.</p>
+  <p>Last month 1,240 forms were printed (<a href="/counter">live counter</a>).</p>
+</main>`),
 } as const;
 export type PageKey = keyof typeof PAGES;
 

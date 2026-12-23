@@ -40,9 +40,12 @@ function score(where: string, expected: readonly string[][], reported: readonly 
 const merge = (a: Score, b: Score): Score => ({ found: a.found + b.found, missed: [...a.missed, ...b.missed], extra: [...a.extra, ...b.extra] });
 const NOTHING: Score = { found: 0, missed: [], extra: [] };
 
-/** Written and labelled after the rules, so less favourable to them than the first set. */
-export const SECOND_SET: readonly PageKey[] = ['planter', 'charity', 'shifts'];
-export const FIRST_SET = (Object.keys(PAGES) as PageKey[]).filter((p) => !SECOND_SET.includes(p));
+/** The rules were written with the first set in view and widened after the second. Only the third is unseen. */
+export const SETS = {
+  first: ['ledger', 'cleanpath', 'studio', 'course', 'quarry', 'soon'],
+  second: ['planter', 'charity', 'shifts'],
+  third: ['desks', 'backup', 'forms'],
+} as const satisfies Record<string, readonly PageKey[]>;
 
 export async function calibrate(pages: readonly PageKey[]) {
   let page = NOTHING;

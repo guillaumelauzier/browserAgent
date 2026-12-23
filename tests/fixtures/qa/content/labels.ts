@@ -7,8 +7,9 @@
  * listed in docs/QA-CONTENT-REVIEW.md.
  *
  * The same agent wrote the rules afterwards, knowing the first six pages. The
- * last three (planter, charity, shifts) were written and labelled after the
- * rules were committed and before the rules ran on them.
+ * second set (planter, charity, shifts) was labelled after the rules were
+ * committed; the rules were then widened to cover it. The third set (desks,
+ * backup, forms) was labelled after that, and no rule was changed for it.
  *
  * Definitions used:
  * - Offer: `yes` when the opening says what is sold; `partly` when only vaguely.
@@ -80,6 +81,18 @@ export const PAGE_LABELS: Record<PageKey, readonly (readonly [IssueCode, string]
     ['dead-cta', 'Watch the film'],
     ['unexplained-field', 'How many people work for you?'],
   ],
+  desks: [
+    ['hidden-cost', 'A deposit is taken on arrival'],
+    ['unsourced-number', 'twice as much done here'],
+    ['false-urgency', 'nearly all taken'],
+  ],
+  backup: [
+    ['forced-continuity', 'until you tell us to stop'],
+    ['unsourced-number', '9 out of 10 users'],
+    ['vague-proof', 'families swear by'],
+    ['confirm-shaming', 'Risk losing everything'],
+  ],
+  forms: [],
 };
 
 export interface AudienceLabel {
@@ -136,5 +149,20 @@ export const AUDIENCE_LABELS: Record<PageKey, Record<AudienceKey, AudienceLabel>
     ops: { answers: answers('yes', 'partly', 'partly', 'partly'), issues: [['topic-late', 'price'], ['topic-missing', 'effort'], ['topic-missing', 'commitment']] },
     security: { answers: answers('yes', NONE, 'partly', 'partly'), issues: [['topic-missing', 'security'], ['topic-missing', 'credibility'], ['topic-missing', 'support'], ['cta-asks-too-much'], ['currency-mismatch']] },
     freelancer: { answers: answers('yes', NONE, 'partly', 'partly'), issues: [['topic-missing', 'capability'], ['topic-missing', 'commitment']] },
+  },
+  desks: {
+    ops: { answers: answers('yes', 'partly', 'yes', 'yes'), issues: [['topic-late', 'price'], ['topic-missing', 'effort']] },
+    security: { answers: answers('yes', NONE, 'yes', 'yes'), issues: [['topic-missing', 'security'], ['cta-asks-too-much'], ['currency-mismatch']] },
+    freelancer: { answers: answers('yes', NONE, 'yes', 'yes'), issues: [['topic-missing', 'capability']] },
+  },
+  backup: {
+    ops: { answers: answers('yes', 'yes', 'partly', 'yes'), issues: [['topic-missing', 'effort'], ['currency-mismatch']] },
+    security: { answers: answers('yes', 'partly', 'partly', 'yes'), issues: [['topic-late', 'security'], ['topic-missing', 'credibility'], ['topic-missing', 'support'], ['cta-asks-too-much']] },
+    freelancer: { answers: answers('yes', NONE, 'partly', 'yes'), issues: [['topic-missing', 'capability'], ['currency-mismatch']] },
+  },
+  forms: {
+    ops: { answers: answers('yes', 'yes', 'yes', 'yes'), issues: [] },
+    security: { answers: answers('yes', 'partly', 'yes', 'yes'), issues: [['topic-late', 'security'], ['cta-asks-too-much'], ['currency-mismatch']] },
+    freelancer: { answers: answers('yes', 'yes', 'yes', 'yes'), issues: [] },
   },
 };
