@@ -58,6 +58,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Operations](OPERATIONS.md) | Operators | Implemented controls; no full backup/restore; rollover manual | Repository owner |
 | [Development](DEVELOPMENT.md) | Developers | Implemented | Repository owner |
 | [Updating a local install](UPDATING.md) | Owner | Procedure; Chromium e2e and Linux transcript verified, macOS Chrome UI steps owner-run | Repository owner |
+| [Visual checks](QA-VISUAL.md) | Developers, testers | Implemented (#350); tested on synthetic pages only, not certified on real sites; panel button Proposed (#370) | Repository owner |
 | [Testing](TESTING.md) | Developers, reviewers | Policy; synthetic performance suite implemented | Repository owner |
 | [Accessibility checks (#351)](QA-ACCESSIBILITY.md) | Testers, developers | Implemented on synthetic pages: rules with criteria and exceptions, keyboard checks with real keys in Playwright, manual checklist; not wired to the side panel; not run on real sites | Repository owner |
 | [QA runtime checks (#352)](QA-RUNTIME-CHECKS.md) | Developers, reviewers | Implemented as modules: page observer, lab values, budgets, observations for the findings model (synthetic pages in Chromium, `npm run bench:qa-runtime`); no UI or journey uses it yet; not live-certified | Repository owner |
