@@ -119,7 +119,7 @@ Proposal 1 above in concrete form. It is not applied: only the owner can change 
 |---|---|---|
 | Target | default branch (`main`) | The only long-lived branch |
 | Require a pull request before merging | on; 1 approval when a second reviewer is available (0 for a single-owner repository); dismiss stale approvals on new commits; require conversation resolution | Agents open draft PRs; the owner merges (AGENTS.md: no merge authority is implied) |
-| Require status checks to pass | `checks` and `e2e` from GitHub Actions; require branches to be up to date | Both jobs of `.github/workflows/ci.yml`; `checks` runs typecheck, tests, build, privacy, docs, component inventory, SBOM, manifest and release dry run |
+| Require status checks to pass | `checks` and `e2e` from GitHub Actions; require branches to be up to date | Jobs of `.github/workflows/ci.yml` (`e2e` sums up the `e2e-shard` runners, #414); `checks` runs typecheck, tests, build, privacy, docs, component inventory, SBOM, manifest and release dry run |
 | Block force pushes | on | Preserves history; secret-hygiene evidence below assumes no rewrite |
 | Restrict deletions | on | |
 | Require linear history | optional | Squash merges are already allowed |
