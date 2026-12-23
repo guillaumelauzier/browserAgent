@@ -171,6 +171,9 @@ When the workflow sets `allowedDomains`:
 
   Nothing restarts on its own.
 
+Runs made of many independent items (crawls, rows, issues, submissions) follow
+the same rules per item: see [item runs](ITEM-RUNS.md).
+
 ### Limits and records
 
 * A run starts at most 2000 steps, counting every iteration. A loop takes

@@ -31,6 +31,7 @@ Boundaries follow the existing `src/` directories ([architecture](ARCHITECTURE.m
 | Research | `src/research/` (M6), `src/research/loop/` (M7) | Orchestration, adapters, loop engine, dispatch ledger | `src/research/loop/types.ts` is *shared* ([M7 contract](M7-INTEGRATION-CONTRACT.md)) |
 | Tables and jobs | `src/integrations/`, `src/jobs/` | Sheets/Drive/CSV, table job runner | Routine |
 | Workflows | `src/workflows/` | Definitions, runs, checkpoints | Routine |
+| Item runs | `src/recovery/` | Per-item recovery adapter ([item runs](ITEM-RUNS.md)) | Routine |
 | Vision | `src/vision/` | Screenshot, marks, OCR contracts | Routine |
 | UI | `src/ui/` | React side panel | Routine |
 | Docs and templates | `docs/`, root `*.md`, `.github/` | Documentation, templates, CI | CI workflow changes: owner review |
