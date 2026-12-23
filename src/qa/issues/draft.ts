@@ -12,6 +12,8 @@ import { escapeMarkdown } from '../report/markdown';
 import type { QaRun } from '../report/run';
 import { buildReport, plural, STATE_LABELS, type EvidenceView, type FindingView } from '../report/view';
 import type { Annotation } from '../report/annotations';
+import { SOURCE_LABELS, retestedBuild, type HistoryEntry } from '../retest/history';
+import { OUTCOME_LABELS } from '../retest/outcome';
 
 /** GitHub's limits are 256 and 65,536 characters. */
 const MAX_TITLE = 256;
@@ -109,6 +111,21 @@ export function draftIssue({ view: f, priorityReason }: IssueSource, evidence: r
 
 export function draftComment({ view: f }: IssueSource, evidence: readonly string[], closed: boolean): string {
   return finish([closed ? 'This was seen again after the issue was closed.' : 'This was seen again.', environment(f), `**Actual:** ${safe(f.actual)}`, `**Frequency:** ${frequency(f)}`, ...evidenceBlocks(f, evidence), idLine(f)]);
+}
+
+/**
+ * The result of a retest (#357). The outcome and its reason are our own words;
+ * the site address, the audience and the other private conditions are left out.
+ */
+export function draftRetest({ view: f }: IssueSource, r: HistoryEntry): string {
+  const build = retestedBuild(r);
+  if (r.fingerprint !== f.fingerprint || !build) return fail('This result does not name one build of this finding.');
+  return finish([
+    `**Retested on build ${safe(build)}: ${OUTCOME_LABELS[r.outcome].toLowerCase()}.** ${safe(r.reason)}`,
+    [`- **Tested:** ${new Date(r.testedAt).toISOString().slice(0, 16).replace('T', ' ')} UTC`, `- **How:** ${SOURCE_LABELS[r.source]}`, ...r.conditions.slice(0, MAX_LISTED).map((c) => `- ${safe(`${c.route}, ${c.before.viewport}, ${c.before.locale}, ${c.before.userState}`)}: ${c.passes} passed, ${c.failures} failed`)].join('\n'),
+    'Posted after approval by the owner. The state of this issue was not changed.',
+    idLine(f),
+  ]);
 }
 
 /** Identifies a text without keeping it. Line ends and outer space do not count; GitHub may change them. */

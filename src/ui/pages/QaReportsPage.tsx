@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import type { Severity } from '../../qa/findings/contract';
 import type { FindingState } from '../../qa/findings/group';
 import { MAX_REPORT_CHARS } from '../../qa/report/json';
@@ -9,6 +9,8 @@ import { LOCAL_STORAGE_NOTE } from '../components/ExportWarning';
 import { Badge, Button, Card, Empty, Field, Select } from '../components/primitives';
 import { ExportPanel } from '../components/qa/ExportPanel';
 import { FindingItem } from '../components/qa/FindingItem';
+import { RetestOverview, useRetestState } from '../components/qa/RetestOverview';
+import { RetestPanel } from '../components/qa/RetestPanel';
 import { errText } from '../components/research/labels';
 
 const MAIN_COUNTS: CountKey[] = ['findings', 'confirmed', 'intermittent', 'hypothesis', 'untested', 'blockers', 'barriers', 'widespread', 'not-retested', 'passed', 'failed', 'blocked'];
@@ -46,7 +48,7 @@ function Filters({ v, filter, onChange }: { v: ReportView; filter: ReportFilter;
   );
 }
 
-function Report({ runId }: { runId: string }) {
+function Report({ runId, version: changes, children }: { runId: string; /** Goes up when a retest may have changed the notes. */ version: number; children?: ReactNode }) {
   const [filter, setFilter] = useState<ReportFilter>({});
   const [view, setView] = useState<ReportView | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -65,7 +67,7 @@ function Report({ runId }: { runId: string }) {
       })
       .catch((e: unknown) => n === latest.current && setError(errText(e)));
   }, [runId, filter]);
-  useEffect(load, [load]);
+  useEffect(load, [load, changes]);
 
   if (error)
     return (
@@ -156,6 +158,7 @@ function Report({ runId }: { runId: string }) {
           </ul>
         </div>
       </Card>
+      {children}
       <Card title="Export">
         <ExportPanel key={version} runId={runId} filter={view.filter} filtered={isFiltered(view)} />
       </Card>
@@ -170,6 +173,7 @@ export function QaReportsPage() {
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const retests = useRetestState();
   const picker = useRef<HTMLInputElement>(null);
 
   const load = useCallback(() => {
@@ -262,7 +266,12 @@ export function QaReportsPage() {
           </div>
         </div>
       </Card>
-      {open && <Report key={open} runId={open} />}
+      {open && (
+        <Report key={open} runId={open} version={retests.version}>
+          <RetestPanel runId={open} state={retests.state} onChanged={() => void retests.load()} />
+        </Report>
+      )}
+      {runs && <RetestOverview runs={runs} state={retests.state} version={retests.version} onChanged={retests.load} onOpen={setOpen} />}
     </div>
   );
 }

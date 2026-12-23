@@ -3,6 +3,7 @@ import { GITHUB_API } from '../../../integrations/github/GitHubClient';
 import { MAX_EVIDENCE } from '../../../qa/issues/draft';
 import type { IssueCheck, IssuePreview, IssueState, PostLink } from '../../../qa/issues/IssuePublisher';
 import { offers, type IssueMatch, type Offer } from '../../../qa/issues/matching';
+import { OUTCOME_LABELS } from '../../../qa/retest/outcome';
 import { timeText, type FindingView } from '../../../qa/report/view';
 import { hostPermissions } from '../../../security/permissions/HostPermissionManager';
 import { request } from '../../api/client';
@@ -311,6 +312,11 @@ export function IssuePanel({ runId, f }: { runId: string; f: FindingView }) {
                 {offerText(o)}
               </Button>
             ))}
+            {state?.retest && state.link && check.problem === undefined && (
+              <Button size="sm" disabled={busy} onClick={() => void act(async () => setPreview(await request({ type: 'qaIssuePreview', input: { runId, fingerprint, action: 'comment', issue: state.link!.number, retest: state.retest!.id, evidence: [], notSame } })))}>
+                Preview the retest result on #{state.link.number} ({OUTCOME_LABELS[state.retest.outcome]})
+              </Button>
+            )}
           </div>
         </div>
       )}
