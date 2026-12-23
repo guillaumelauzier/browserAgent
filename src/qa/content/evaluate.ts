@@ -74,18 +74,18 @@ function pageIssues(map: ContentMap, main: ContentItem | undefined): Draft[] {
       if (f.required) forms.set(f.form, [...(forms.get(f.form) ?? []), i]);
       if (!f.labelled) flag('unlabelled-field', i, layout('Show a label above the field that stays visible while typing.'));
       if (f.preselected && CONSENT.test(i.quote)) flag('preselected-consent', i, layout('Leave the box empty until the visitor ticks it.'));
-      if (f.required && !f.explained && SENSITIVE_FIELD.test(i.quote)) flag('unexplained-field', i, copy(quoted(i), { words: ' (' }, { blank: 'why you need this' }, { words: ')' }));
+      if (f.required && !f.explained && SENSITIVE_FIELD.test(i.quote)) flag('unexplained-field', i, copy(quoted(i), { words: ' ' }, { blank: 'why you need this' }));
       continue;
     }
     if (i.kind === 'nav') continue;
     if (found(CONTINUITY, i.quote)) flag('forced-continuity', i, copy(quoted(i), { words: ' ' }, { blank: 'when you remind the visitor, and how to cancel online' }));
     if (found(URGENCY, i.quote)) flag('false-urgency', i, copy({ blank: 'the real end date, and what changes then' }));
-    if (found(EXTRA_COST, i.quote)) flag('hidden-cost', i, copy(quoted(i), { words: ' (' }, { blank: 'the full amount' }, { words: ')' }));
+    if (found(EXTRA_COST, i.quote)) flag('hidden-cost', i, copy(quoted(i), { words: ' ' }, { blank: 'the full amount' }));
     // What a customer says is an opinion, not a claim by the page.
     if (i.proof === 'testimonial') {
       if (!i.sourced) flag('vague-proof', i, copy(quoted(i), { words: ' — ' }, { blank: 'name and role of the person, with their permission' }), { rationale: 'The page quotes a person without saying who it is.' });
     } else if (!i.sourced && !found(NAMED_SOURCE, i.quote)) {
-      if (i.proof === 'number') flag('unsourced-number', i, copy(quoted(i), { words: ' (' }, { blank: 'who measured this, when and how' }, { words: ')' }));
+      if (i.proof === 'number') flag('unsourced-number', i, copy(quoted(i), { words: ' ' }, { blank: 'who measured this, when and how' }));
       if (found(VAGUE_PROOF, i.quote)) flag('vague-proof', i, copy({ blank: 'a named customer, their role and a result they agreed to publish' }));
       else if (found(SUPERLATIVE, i.quote)) flag('unsupported-superlative', i, copy({ blank: 'one fact that sets this offer apart, and where to check it' }));
     }
@@ -128,7 +128,7 @@ function audienceIssues(map: ContentMap, a: AudienceProfile, page: ReturnType<ty
         code: 'topic-missing', topic: need.topic, item: anchor, key: need.id, drivers,
         proposal: copy(...advice.copy),
         cites: unsourced,
-        rationale: unsourced.length ? 'The claims found on this page name no source this audience could check.' : `Insufficient evidence: nothing found on this page says ${advice.label}. Another page may.`,
+        rationale: unsourced.length ? 'The claims found on this page name no source this audience could check.' : `Insufficient evidence: the rules found nothing on this page that says ${advice.label}. It may be worded in a way they do not know, or be on another page.`,
         task: advice.task,
         ...(need.kind === 'goal' ? { priority: { level: 'high' as const, reason: 'A goal of this audience has no answer here.' } } : {}),
         ...(rank === 0 ? { slot: 'opening' } : {}),
@@ -220,7 +220,8 @@ async function finish(d: Draft, audienceId: string | undefined, position: Readon
     ...(d.topic ? { topic: d.topic } : {}),
     ...(audienceId ? { audienceId } : {}),
     basis: advice.basis,
-    confidence: advice.basis === 'observed' ? 'high' : advice.basis === 'heuristic' ? 'medium' : 'low',
+    // Not finding something is weak evidence: the rules know only some wordings.
+    confidence: advice.basis === 'observed' ? 'high' : advice.basis === 'opinion' || d.code === 'topic-missing' ? 'low' : 'medium',
     priority: d.priority ?? { level: advice.level, reason: advice.urgency },
     existing: { evidenceId: d.item.id, quote: d.item.quote },
     proposal: d.proposal,

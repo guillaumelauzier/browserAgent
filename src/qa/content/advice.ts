@@ -60,3 +60,26 @@ export const TOPIC_ADVICE: Record<Topic, { label: string; copy: readonly ({ blan
   support: { label: 'how to get help', copy: [{ words: 'Questions? ' }, { blank: 'who answers and how to reach them' }, { words: ', ' }, { blank: 'your response time' }], task: 'Find out how to get help' },
   capability: { label: 'whether it can do what they came for', copy: [{ blank: 'whether and how the offer does this' }], task: 'Find out whether it does what you need' },
 };
+
+export const TITLES: Record<IssueCode, string> = {
+  'dead-cta': 'Link that leads nowhere',
+  'unlabelled-field': 'Field without a label',
+  'unsupported-superlative': 'Superlative without support',
+  'unsourced-number': 'Number without a source',
+  'vague-proof': 'Proof that names nobody',
+  'preselected-consent': 'Consent ticked in advance',
+  'forced-continuity': 'Charge that continues unless stopped',
+  'false-urgency': 'Pressure to decide quickly',
+  'confirm-shaming': 'Decline option that shames',
+  'hidden-cost': 'Extra cost without an amount',
+  'unexplained-field': 'Required detail without a reason',
+  'long-form': 'Long form',
+  'offer-unclear': 'Offer is vague',
+  'topic-missing': 'No answer found',
+  'topic-late': 'Answer comes late',
+  'cta-asks-too-much': 'Main action asks too much',
+  'cta-asks-too-little': 'Main action asks too little',
+  'unfamiliar-wording': 'Word this audience avoids',
+  'currency-mismatch': 'Prices in another currency',
+  'language-mismatch': 'Page in another language',
+};

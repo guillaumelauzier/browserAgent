@@ -186,7 +186,8 @@ export function readPage(doc: Document): RawPage {
       const elements = nodes.filter((n): n is Element => n instanceof Element);
       const links = elements.flatMap((n) => [n, ...n.querySelectorAll('*')]).filter((n) => n.tagName === 'A' && rendered(n));
       const text = collapse(nodes.map(visibleText).join(''));
-      const linksOnly = links.length > 0 && text === collapse(links.map(visibleText).join(' '));
+      const bare = (t: string) => t.replace(/\s+/g, '');
+      const linksOnly = links.length > 0 && bare(text) === bare(links.map(visibleText).join(''));
       // The text of a label is reported with its field.
       if (text && !linksOnly && !(tag === 'label' && (el as HTMLLabelElement).control)) add({ kind: 'text', text, landmark: here, links: links.filter((l) => l.hasAttribute('href')).length });
       for (const l of links) if (l.hasAttribute('href') || BUTTON_CLASS.test(l.getAttribute('class') ?? '')) link(l, here);
