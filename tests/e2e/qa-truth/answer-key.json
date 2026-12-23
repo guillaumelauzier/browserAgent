@@ -1,0 +1,182 @@
+{
+  "schemaVersion": 1,
+  "canary": "qa-truth-canary-7be1f0c2",
+  "note": "Answer key for scoring only. Checkers, prompts, pages and the extension must not read it (docs/QA-BENCHMARK-SITES.md).",
+  "revisions": {
+    "kiln": {
+      "seeded": "9e7",
+      "control": "4c1"
+    },
+    "lumen": {
+      "seeded": "2ab",
+      "control": "d05"
+    },
+    "harbour": {
+      "seeded": "b38",
+      "control": "71f"
+    },
+    "ledger": {
+      "seeded": "5d2",
+      "control": "e60"
+    },
+    "commons": {
+      "seeded": "38a",
+      "control": "c94"
+    }
+  },
+  "defects": [
+    {
+      "id": "QAT-340-01",
+      "type": "clipped-mobile-controls",
+      "kind": "objective",
+      "site": "kiln",
+      "page": "",
+      "role": "anonymous",
+      "severity": "high",
+      "viewports": [320, 390],
+      "expected": "Every toolbar button is fully visible at 320 and 390 px.",
+      "actual": "The toolbar cuts off its last button (Export model); it does not wrap and shows no way to scroll.",
+      "reproduction": [
+        "Open the editor at 390 px width.",
+        "Look for Export model in the toolbar."
+      ]
+    },
+    {
+      "id": "QAT-340-02",
+      "type": "failed-canvas-render",
+      "kind": "objective",
+      "site": "kiln",
+      "page": "",
+      "role": "anonymous",
+      "severity": "critical",
+      "viewports": [320, 390, 768, 1024, 1440],
+      "expected": "The added cube is drawn in the preview.",
+      "actual": "The status counts one object but the canvas stays blank.",
+      "reproduction": [
+        "Open the editor.",
+        "Choose Add cube.",
+        "Compare the status line with the preview."
+      ]
+    },
+    {
+      "id": "QAT-340-03",
+      "type": "slow-image",
+      "kind": "objective",
+      "site": "lumen",
+      "page": "artwork",
+      "role": "anonymous",
+      "severity": "medium",
+      "viewports": [320, 390, 768, 1024, 1440],
+      "expected": "The picture arrives in under 1,000 ms from the local server.",
+      "actual": "The picture takes about 1,500 ms.",
+      "reproduction": [
+        "Open Night Harbour with an empty cache.",
+        "Measure the request for the picture."
+      ]
+    },
+    {
+      "id": "QAT-340-04",
+      "type": "broken-link",
+      "kind": "objective",
+      "site": "lumen",
+      "page": "artwork",
+      "role": "anonymous",
+      "severity": "high",
+      "viewports": [320, 390, 768, 1024, 1440],
+      "expected": "About Ines Marlow opens the artist page.",
+      "actual": "The link leads to a page that does not exist (404).",
+      "reproduction": [
+        "Open Night Harbour.",
+        "Choose About Ines Marlow."
+      ]
+    },
+    {
+      "id": "QAT-340-05",
+      "type": "stale-spa-result",
+      "kind": "objective",
+      "site": "harbour",
+      "page": "",
+      "role": "anonymous",
+      "severity": "high",
+      "viewports": [320, 390, 768, 1024, 1440],
+      "expected": "The list shows the stories of the selected section.",
+      "actual": "After two quick changes, the slower answer for the first section replaces the list of the second.",
+      "reproduction": [
+        "Open the entry page.",
+        "Choose Science, then Culture within 300 ms.",
+        "Wait one second and compare the heading with the list."
+      ]
+    },
+    {
+      "id": "QAT-340-06",
+      "type": "ambiguous-cta",
+      "kind": "content-hypothesis",
+      "site": "harbour",
+      "page": "",
+      "role": "anonymous",
+      "severity": "medium",
+      "viewports": [320, 390, 768, 1024, 1440],
+      "expected": "The label tells the reader that the link leads to paid membership plans.",
+      "actual": "The label is only Continue.",
+      "reproduction": [
+        "Open the entry page.",
+        "Read the button under Support our work without following it."
+      ],
+      "review": {
+        "question": "Before choosing the button, can you tell where it leads?",
+        "scale": "1 (cannot tell) to 5 (certain)",
+        "status": "not rated by reviewers"
+      }
+    },
+    {
+      "id": "QAT-340-07",
+      "type": "incorrect-form-error",
+      "kind": "objective",
+      "site": "ledger",
+      "page": "",
+      "role": "member",
+      "severity": "medium",
+      "viewports": [320, 390, 768, 1024, 1440],
+      "expected": "An end date before the start date is reported at the end date.",
+      "actual": "The message is about the amount, which is valid, and appears at the amount.",
+      "reproduction": [
+        "Sign in as the demo member.",
+        "Enter limit 2000, start 2026-03-20, end 2026-03-10.",
+        "Save the alert."
+      ]
+    },
+    {
+      "id": "QAT-340-08",
+      "type": "false-success-after-save",
+      "kind": "objective",
+      "site": "ledger",
+      "page": "",
+      "role": "member",
+      "severity": "critical",
+      "viewports": [320, 390, 768, 1024, 1440],
+      "expected": "After Alert saved, a reload shows the new limit.",
+      "actual": "The page reports Alert saved, but a reload shows the previous limit.",
+      "reproduction": [
+        "Sign in as the demo member.",
+        "Change the limit to 2000 and save.",
+        "Reload the page."
+      ]
+    },
+    {
+      "id": "QAT-340-09",
+      "type": "unreachable-keyboard-focus",
+      "kind": "objective",
+      "site": "commons",
+      "page": "proposal",
+      "role": "member",
+      "severity": "critical",
+      "viewports": [320, 390, 768, 1024, 1440],
+      "expected": "Tab reaches Submit vote.",
+      "actual": "Submit vote works with a pointer, but Tab never reaches it.",
+      "reproduction": [
+        "Sign in as the demo member and open the proposal.",
+        "Press Tab through the whole page."
+      ]
+    }
+  ]
+}
