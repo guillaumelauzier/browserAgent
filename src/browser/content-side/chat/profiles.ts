@@ -16,6 +16,8 @@ export interface ChatProfile {
   stop: string[];
   userMessages: string[];
   assistantMessages: string[];
+  /** Explicit role-labelled alternate conversation wrappers, not arbitrary page text. */
+  turnMessages?: { user: string[]; assistant: string[] };
   /** Elements that mean the user is signed out. */
   login: string[];
   /** Error banners inside the conversation (rate limits, failed generations). */
@@ -63,6 +65,12 @@ export const CHAT_PROFILES: Record<ChatPlatform, ChatProfile> = {
     stop: ['button[data-testid="stop-button"]', 'button[aria-label="Stop streaming"]', 'button[aria-label="Stop generating"]'],
     userMessages: ['[data-message-author-role="user"]'],
     assistantMessages: ['[data-message-author-role="assistant"]'],
+    // Alternate ChatGPT layout: role on the turn rather than the inner message.
+    // Restrict it to main conversation turns; never infer authorship from code blocks or headings.
+    turnMessages: {
+      user: ['main article[data-turn="user"], main [data-testid^="conversation-turn-"][data-turn="user"]'],
+      assistant: ['main article[data-turn="assistant"], main [data-testid^="conversation-turn-"][data-turn="assistant"]'],
+    },
     login: ['[data-testid="login-button"]', 'a[href*="/auth/login"]'],
     errors: ['[data-testid="conversation-error"]', '.text-token-text-error'],
     turn: ['article[data-testid^="conversation-turn-"]'],

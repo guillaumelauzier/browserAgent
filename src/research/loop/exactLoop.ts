@@ -307,7 +307,7 @@ export class ExactLoop {
       return undefined;
     }
     if (!ins.assistantCount && !ins.generating) {
-      await this.h.block(p, 'The coordinator conversation has no reply yet. Ask ChatGPT for the research prompts there, then start again. Nothing was typed.');
+      await this.h.block(p, 'The coordinator conversation has no reply yet that BrowserAgent can read. If a finished reply is visible, do not resend it: the page layout could not be recognized. Otherwise ask ChatGPT for the research prompts, then start again. Nothing was typed.');
       return undefined;
     }
     const pendingReply = ins.generating || ins.userCount > ins.assistantCount;

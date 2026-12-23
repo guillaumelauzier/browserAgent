@@ -143,6 +143,37 @@ export class ChatPage {
     return [];
   }
 
+  /**
+   * Combine the primary role markers and alternate, explicitly role-labelled
+   * conversation turns in DOM order. Mixed layouts can occur in one history.
+   * Prefer the inner primary message when both describe the same turn.
+   */
+  private messages(p: ChatProfile, role: 'user' | 'assistant'): Element[] {
+    const primary = this.all(role === 'user' ? p.userMessages : p.assistantMessages);
+    const alternate = p.turnMessages?.[role];
+    if (!alternate) return primary;
+    const turns = this.all(alternate).filter((turn) =>
+      !turn.closest('[hidden], [aria-hidden="true"], aside, nav') &&
+      !primary.some((message) => turn.contains(message) || message.contains(turn)));
+    return [...primary, ...turns].sort((a, b) =>
+      a === b ? 0 : a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING ? -1 : 1);
+  }
+
+  /**
+   * Alternate wrappers may include auxiliary panels, action labels or tool
+   * output. Only a unique explicitly recognized response body is eligible
+   * for adoption or extraction; an ambiguous wrapper supplies no reply.
+   */
+  private replyRoot(p: ChatProfile, el: Element): Element | undefined {
+    if (!p.turnMessages?.assistant.some((selector) => el.matches(selector)) ||
+        p.assistantMessages.some((selector) => el.matches(selector))) return el;
+    const parts = (p.responseBody ?? []).flatMap((selector) => Array.from(el.querySelectorAll(selector)));
+    const outer = [...new Set(parts)].filter((part) =>
+      !part.closest('[hidden], [aria-hidden="true"], aside, nav') &&
+      !parts.some((other) => other !== part && other.contains(part)));
+    return outer.length === 1 ? outer[0] : undefined;
+  }
+
   private buttonNamed(re: RegExp, p?: ChatProfile): HTMLElement | undefined {
     return Array.from(this.doc.querySelectorAll('button, [role="button"]')).find((b) => isVisible(b) && re.test(accessibleName(b)) && !(p && this.inMessage(b, p)) && !inChallengeWidget(b)) as HTMLElement | undefined;
   }
@@ -153,7 +184,7 @@ export class ChatPage {
    * fallbacks never pick those: only the page's own composer is typed into.
    */
   private inMessage(el: Element, p: ChatProfile): boolean {
-    for (const s of [...p.userMessages, ...p.assistantMessages]) {
+    for (const s of [...p.userMessages, ...p.assistantMessages, ...(p.turnMessages?.user ?? []), ...(p.turnMessages?.assistant ?? [])]) {
       try {
         if (el.closest(s)) return true;
       } catch {
@@ -231,13 +262,14 @@ export class ChatPage {
     const p = CHAT_PROFILES[platform];
     const composer = this.composer(p);
     const send = this.sendButton(p);
-    const users = this.all(p.userMessages);
-    const assistants = this.all(p.assistantMessages);
+    const users = this.messages(p, 'user');
+    const assistants = this.messages(p, 'assistant');
     const userTexts = users.map((u) => (u as HTMLElement).innerText ?? u.textContent ?? '');
     const lastAssistant = assistants.at(-1);
     // Reply counts can change as older history loads while the latest question still waits.
     const latest = lastAssistant && !users.some((u) => lastAssistant.compareDocumentPosition(u) & Node.DOCUMENT_POSITION_FOLLOWING) ? lastAssistant : undefined;
-    const lastText = latest ? this.replyText(p, latest) : '';
+    const root = latest ? this.replyRoot(p, latest) : undefined;
+    const lastText = root ? this.replyText(p, root) : '';
     const markers = [...new Set(userTexts.flatMap((t) => t.match(MARKER_RE) ?? []))];
     const out: ChatInspection = {
       url: this.doc.location?.href ?? '',
@@ -257,9 +289,9 @@ export class ChatPage {
     const research = this.research(p);
     if (research) out.research = research;
     this.pageLabels(p, out);
-    if (latest) {
+    if (latest && root) {
       this.latestSignals(p, latest, assistants, lastText, out);
-      const blocks = codeBlocksOf(latest);
+      const blocks = codeBlocksOf(root);
       if (blocks.length) out.codeBlocks = blocks;
     }
     return out;
@@ -427,7 +459,7 @@ export class ChatPage {
 
   /** Whether an element sits inside a user message (never pressed). */
   private inMessageUser(el: Element, p: ChatProfile): boolean {
-    return p.userMessages.some((s) => {
+    return [...p.userMessages, ...(p.turnMessages?.user ?? [])].some((s) => {
       try {
         return !!el.closest(s);
       } catch {
@@ -521,11 +553,11 @@ export class ChatPage {
     const send = this.sendButton(p);
     if (!send) throw new AgentError('TARGET_NOT_FOUND', 'The Send button was not found.');
     if (isDisabled(send)) throw new AgentError('TARGET_NOT_INTERACTABLE', 'The Send button is disabled.');
-    const before = this.all(p.userMessages).length;
+    const before = this.messages(p, 'user').length;
     this.clicker.click(send);
     const until = Date.now() + (this.opts.submitConfirmMs ?? 8_000);
     for (;;) {
-      const users = this.all(p.userMessages);
+      const users = this.messages(p, 'user');
       const latest = users.at(-1) as HTMLElement | undefined;
       const blocker = this.blocker(p, !!this.composer(p));
       if (blocker) return { sent: 'unclear', evidence: [blocker.message], userCount: users.length };
