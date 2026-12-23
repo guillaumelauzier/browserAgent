@@ -210,7 +210,7 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
       // `connect` (test fakes) the plain interactive request is used, which is refused while disconnected.
       {
         const scopes = req.content ? [SCOPES.driveMetadata, SCOPES.driveReadonly] : [SCOPES.driveMetadata];
-        await (d.google.connect ? d.google.connect(scopes) : d.google.getToken(scopes, true));
+        await (d.google.connect ? d.google.connect(scopes, true) : d.google.getToken(scopes, true, true));
       }
       return driveStatus(d);
   }
