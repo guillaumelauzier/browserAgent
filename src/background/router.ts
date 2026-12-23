@@ -25,6 +25,7 @@ import { isCrmRequest, routeCrm, type CrmDeps } from './crmRoutes';
 import { redactCrmError } from '../crm/redact';
 import { redactPanelError } from '../shared/privacy/panelError';
 import { isMemoryRequest, routeMemory, type MemoryDeps } from './memoryRoutes';
+import { isQaIssueRequest, routeQaIssue, type QaIssueDeps } from './qaIssueRoutes';
 import { isQaRequest, routeQa, type QaDeps } from './qaRoutes';
 import type { Diagnostics } from './diagnostics';
 import { BUILD_INFO, type BuildInfo } from '../shared/buildInfo';
@@ -58,6 +59,8 @@ export interface RouterDeps {
   memory?: MemoryDeps;
   /** QA reports (#355). Absent: their requests are refused. */
   qa?: QaDeps;
+  /** GitHub issues for QA findings (#356). Absent: their requests are refused. */
+  qaIssues?: QaIssueDeps;
   /** Browser self-test and diagnostics export (#144). Absent: those requests are refused. */
   diagnostics?: Pick<Diagnostics, 'selfTest' | 'export'>;
   /** Human verification (#157): shows a waiting task's tab. Absent: refused. */
@@ -98,6 +101,11 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isMemoryRequest(req)) {
     if (!d.memory) throw new AgentError('INVALID_STATE', 'Memory is not available.', false);
     return routeMemory(req, d.memory);
+  }
+  // Before the QA reports, whose test also matches these names.
+  if (isQaIssueRequest(req)) {
+    if (!d.qaIssues) throw new AgentError('INVALID_STATE', 'GitHub issues are not available.', false);
+    return routeQaIssue(req, d.qaIssues);
   }
   if (isQaRequest(req)) {
     if (!d.qa) throw new AgentError('INVALID_STATE', 'QA reports are not available.', false);

@@ -4,6 +4,7 @@ import { RETEST_LABELS, STATE_LABELS, plural, timeText, type FindingView } from 
 import { request } from '../../api/client';
 import { Badge, Button, Field, Input, Select, TextArea, type Tone } from '../primitives';
 import { errText } from '../research/labels';
+import { IssuePanel } from './IssuePanel';
 
 const RETEST_TONE: Record<RetestStatus, Tone> = { 'not-retested': 'neutral', passed: 'success', failed: 'danger', blocked: 'warning' };
 
@@ -91,8 +92,9 @@ function NotesForm({ f, onSaved }: { f: FindingView; onSaved: () => void }) {
   );
 }
 
-export function FindingItem({ f, onSaved }: { f: FindingView; onSaved: () => void }) {
+export function FindingItem({ runId, f, onSaved }: { runId: string; f: FindingView; onSaved: () => void }) {
   const [editing, setEditing] = useState(false);
+  const [issue, setIssue] = useState(false);
   return (
     <li data-testid="qa-finding">
       <details className="target-box">
@@ -142,8 +144,12 @@ export function FindingItem({ f, onSaved }: { f: FindingView; onSaved: () => voi
               <Button size="sm" onClick={() => setEditing(true)} aria-label={`Edit notes on ${f.title}`}>
                 Edit notes
               </Button>
+              <Button size="sm" aria-expanded={issue} onClick={() => setIssue(!issue)} aria-label={`GitHub issue for ${f.title}`}>
+                GitHub issue
+              </Button>
             </div>
           )}
+          {issue && !editing && <IssuePanel runId={runId} f={f} />}
         </div>
       </details>
     </li>
