@@ -11,6 +11,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [PRIVACY.md](../PRIVACY.md) | All | Policy; release requirements not yet certified | Repository owner |
 | [Research loop security and privacy](RESEARCH-LOOP-SECURITY.md) | Developers, reviewers | Implemented (fixtures); known gaps listed | Repository owner |
 | [CRM enrichment and ICP segmentation](CRM.md) | Owner, developers, reviewers | Implemented (fake/mock Sheets fixtures); LinkedIn manual-only; not live-certified | Repository owner |
+| [Job search and applications](JOB-SEARCH.md) | Owner, developers, reviewers | Local modules with synthetic fixtures; not wired into the side panel; not live-certified | Repository owner |
 | [Candidate profile and application drafts](CANDIDATE-PROFILE.md) | Owner, developers, reviewers | Implemented (synthetic tests); local only, no model, no submission | Repository owner |
 | [CRM setup guide](CRM-SETUP.md) | Owner | Procedure: Google OAuth client, wizard, worksheet and mapping, ICP segments, manual review, preview/approve/sync, statuses and fixes; labels checked against code, not live-run | Repository owner |
 | [Business facts from company websites](BUSINESS-WEBSITE-FACTS.md) | Developers, reviewers | Implemented (synthetic fixtures); not connected to the browser yet; not live-certified | Repository owner |
@@ -41,6 +42,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Architecture decisions](ARCHITECTURE-DECISIONS.md) | Developers | Accepted ADRs and Proposed entries | Repository owner |
 | [AI architecture](AI-ARCHITECTURE.md) | Developers | Implemented; routing/learning Proposed | Repository owner |
 | [Business records](BUSINESS-RECORDS.md) | Developers, reviewers | Implemented as pure types and functions (#343, synthetic fixtures); not used by the extension yet | Repository owner |
+| [Partner and competitor worksheets](BUSINESS-SHEETS.md) | Developers, reviewers | Implemented as functions (#369, synthetic fixtures); not used by the extension yet | Repository owner |
 | [Data architecture](DATA-ARCHITECTURE.md) | Developers | Implemented (IndexedDB v1–v4) | Repository owner |
 | [Vision (M4)](VISION.md), [vision contracts](VISION-CONTRACTS.md), [OCR calibration](OCR-CALIBRATION.md) | Developers | Implemented (#3 closed): screenshots, point clicks, frames, visual checks, bundled local OCR; OCR calibrated on a synthetic corpus (#136); not live-certified | Repository owner |
 | [Project profiles and run plans (#344)](PROJECTS.md) | Owner, developers | Implemented: profiles, page scope, reviewed run plans, background guard, Settings card; synthetic evidence only | Repository owner |
@@ -56,12 +58,16 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Development](DEVELOPMENT.md) | Developers | Implemented | Repository owner |
 | [Updating a local install](UPDATING.md) | Owner | Procedure; Chromium e2e and Linux transcript verified, macOS Chrome UI steps owner-run | Repository owner |
 | [Testing](TESTING.md) | Developers, reviewers | Policy; synthetic performance suite implemented | Repository owner |
+| [Accessibility checks (#351)](QA-ACCESSIBILITY.md) | Testers, developers | Implemented on synthetic pages: rules with criteria and exceptions, keyboard checks with real keys in Playwright, manual checklist; not wired to the side panel; not run on real sites | Repository owner |
 | [QA runtime checks (#352)](QA-RUNTIME-CHECKS.md) | Developers, reviewers | Implemented as modules: page observer, lab values, budgets, observations for the findings model (synthetic pages in Chromium, `npm run bench:qa-runtime`); no UI or journey uses it yet; not live-certified | Repository owner |
 | [QA findings (#354)](QA-FINDINGS.md) | Developers, reviewers | Implemented as pure modules: redaction, fingerprints, states, priority, export check (synthetic fixtures, `npm run bench:qa-findings`); no checker or UI uses it yet; not live-certified | Repository owner |
 | [Content review (#353)](QA-CONTENT-REVIEW.md) | Developers, reviewers | Implemented as pure modules and an unmounted panel: content map, rules for one audience, comparison, reviewer decisions, scoring rubric (synthetic pages; most unseen wording is missed; human scoring round open); not live-certified | Repository owner |
+| [QA reports (#355)](QA-REPORTS.md) | Owner, developers | Implemented: Markdown, HTML, CSV and JSON reports, filters, owner notes, local storage (synthetic fixtures, `npm run bench:qa-reports`); no test runner feeds it yet; no Drive publication; not live-certified | Repository owner |
+| [GitHub issues for QA findings (#356)](QA-GITHUB-ISSUES.md) | Owner, developers | Implemented: search for duplicates, preview, approval, post, reconciliation (mock GitHub API only, `npm run bench:qa-issues`); no real post made; not live-certified | Repository owner |
 | [Benchmark scenario catalog](BENCHMARKS.md) | Developers, reviewers | Implemented catalog (executed vs proposed scenarios); no live scenarios executed | Repository owner |
 | [Frontend benchmark sites and answer key (#340)](QA-BENCHMARK-SITES.md) | Developers, reviewers | Implemented: five synthetic sites with controls, nine planted problem types, checked in Chromium; no checker scored yet | Repository owner |
 | [Questions and checks about the page without the model (#238)](DOM-QUERIES.md) | Owner, developers | Implemented: supported phrasings, fallbacks, safety, synthetic benchmark (`npm run bench:domquery`); not live-certified | Repository owner |
+| [QA user journeys (#349)](QA-JOURNEYS.md) | Developers, owner | Implemented engine: definitions, verified goals, read-back, teardown, reproduction; synthetic pages only, not wired to the panel; not live-certified | Repository owner |
 | [Listing open tabs with a filter, without the model](TAB-INVENTORY.md) | Owner, developers | Implemented: origin, port, project and window filters over the task's own tabs, Chrome tab/window/group IDs; not live-certified | Repository owner |
 | [Routine page actions without the model (#174, #238, #239)](ROUTINE-ACTIONS.md) | Owner, developers | Implemented: replace, clear, append, positions, dropdowns, combined routines; before/after benchmark against the owner's baseline (`npm run bench:routine`); not live-certified | Repository owner |
 | [Performance and scalability](PERFORMANCE.md) | Developers | Implemented synthetic benchmark with measured results; budgets partly Proposed | Repository owner |

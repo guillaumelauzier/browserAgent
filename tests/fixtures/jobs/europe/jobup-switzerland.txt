@@ -1,0 +1,9 @@
+Poste: Comptable
+Entreprise: Exemple Fiduciaire SA
+Lieu de travail: Lausanne
+Télétravail: hybride
+Salaire: 85'000 à 95'000 CHF par an
+Date limite: 5 mars 2027
+Profil recherché:
+- Français C1
+- Allemand B1

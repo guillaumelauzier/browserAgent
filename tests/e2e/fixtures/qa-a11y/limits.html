@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Fictional limits</title></head>
+<body style="background:#fff">
+<h1>Limits</h1>
+<button id="top-button" tabindex="2">Second</button><button id="first" tabindex="1">First</button>
+<iframe id="same" title="Same origin" src="inner.html" width="200" height="60"></iframe>
+<iframe id="other" title="Other origin" width="200" height="60"></iframe>
+<canvas id="chart" width="80" height="40"></canvas>
+<open-box id="open"></open-box><closed-box id="closed"></closed-box>
+<script>
+  document.getElementById('other').src = `http://${location.hostname === 'localhost' ? '127.0.0.1' : 'localhost'}:${location.port}/qa-a11y/inner.html`;
+  customElements.define('open-box', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open' }).innerHTML = '<button id="shadow-nameless" style="width:30px;height:30px"></button><button id="shadow-ok">In the box</button>'; } });
+  customElements.define('closed-box', class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'closed' }).innerHTML = '<button>Closed</button>'; } });
+</script>
+</body></html>

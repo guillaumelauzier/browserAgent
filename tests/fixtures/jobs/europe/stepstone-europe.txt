@@ -1,0 +1,9 @@
+Stellentitel: Pflegefachkraft
+Unternehmen: Beispiel Klinik GmbH
+Arbeitsort: München
+Homeoffice: vor Ort
+Gehalt: 3.200 bis 3.800 € pro Monat
+Bewerbungsfrist: 15. März 2027
+Referenznummer: K-77
+Anforderungen:
+- Deutsch C1

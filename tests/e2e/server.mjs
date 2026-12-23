@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join, normalize } from 'node:path';
 import { handleLoopDrive, handleMockChat, setRegisterWriter } from './mockChat.mjs';
+import { createMockGitHub } from './mockGitHub.mjs';
 
 const root = join(import.meta.dirname, 'fixtures');
 const port = Number(process.env.PORT ?? 4173);
@@ -47,6 +48,28 @@ function research(body) {
 
 // The last image the "vision model" received (Milestone 4 e2e checks the masking).
 let lastVisionImage = null;
+// GitHub REST mock (#356). POST /mock-github-control sets it up anew or adds a fault; GET returns what it received.
+const GITHUB_BASE = `http://127.0.0.1:${port}/mock-github`;
+let github = createMockGitHub(GITHUB_BASE);
+async function mockGitHub(req, res, url) {
+  // A connection is never reused: over HTTP/1.1 Chromium repeats a POST by itself when a reused one breaks (see postBody in GitHubClient.ts).
+  const send = (status, body, headers = {}) => res.writeHead(status, { 'content-type': 'application/json', connection: 'close', ...headers }).end(JSON.stringify(body));
+  const body = req.method === 'POST' ? await readBody(req) : undefined;
+  if (url.pathname === '/mock-github-control') {
+    if (body?.tokens) {
+      github = createMockGitHub(GITHUB_BASE);
+      Object.assign(github.state.tokens, body.tokens);
+      for (const { name, issues = [], ...repo } of body.repos) {
+        github.addRepo(name, repo);
+        for (const issue of issues) github.addIssue(name, issue);
+      }
+    }
+    if (body?.fault) github.state.faults.push({ ...body.fault, match: new RegExp(body.fault.match) });
+    return send(200, github.record);
+  }
+  const out = github.handle(req.method, `http://127.0.0.1:${port}${req.url}`, req.headers.authorization, body);
+  return out ? send(out.status, out.json, out.headers) : req.socket.destroy();
+}
 // Where the CANVAS scenario clicks, as fractions of the screenshot (set by the test).
 let canvasTarget = null;
 
@@ -666,6 +689,7 @@ function mockCrm(req, res, path) {
 async function handle(req, res) {
   const url = new URL(req.url ?? '/', 'http://x');
   if (url.pathname.startsWith('/mock-crm/')) return mockCrm(req, res, url.pathname);
+  if (url.pathname.startsWith('/mock-github')) return mockGitHub(req, res, url);
   if (handleMockChat(req, res, url, readBody)) return;
   if (url.pathname === '/mock-vision/target') {
     canvasTarget = { fx: Number(url.searchParams.get('fx')), fy: Number(url.searchParams.get('fy')) };
