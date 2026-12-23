@@ -102,6 +102,8 @@ import { sheetsClientTransport, sheetsClientWorkbook } from '../../src/crm/trans
 import { newId } from '../../src/shared/util/id';
 import { MemoryStore, openMemoryDatabase } from '../../src/storage/memory/MemoryStore';
 import { QaReportStore, openQaDatabase } from '../../src/qa/store/QaReportStore';
+import { CandidateService } from '../../src/candidate/service';
+import { CandidateStore, openCandidateDatabase } from '../../src/candidate/store';
 import { TaskMemory } from '../../src/agent/context/taskMemory';
 
 const log = createLogger('background');
@@ -200,6 +202,14 @@ const qaReportStore = new QaReportStore({
     throw e;
   })),
 });
+// Candidate profile (#342): its own database, handed only to its own routes.
+let candidateDbPromise: Promise<IDBDatabase> | null = null;
+const candidate = new CandidateService({
+  store: new CandidateStore(() => (candidateDbPromise ??= openCandidateDatabase().catch((e: unknown) => {
+    candidateDbPromise = null;
+    throw e;
+  }))),
+});
 // The last screenshot shown to the model per task, for the panel's "what the model saw" (memory only).
 const looks = new LookStore();
 const pageVisualizer = new PageVisualizer({
@@ -242,6 +252,8 @@ const orchestrator = new ExecutionOrchestrator({
   // PERF-13 (#174): one rule-parsed action with an unambiguous named target (or a quoted-text search) runs with no model call,
   // through the same dispatch checks and approvals; anything ambiguous falls back to the model.
   nativeRoutes: true,
+  // #346: the engine's page reads share one checked observation, and its waits end when the page changes.
+  pageObservation: true,
   // Scoped tab inventory: a project's tabs come from the local session-tab associations (#66); nothing leaves the device.
   projectTabs: async (name) => projectTabsFrom(await sessionTabs.projects(), await sessionTabs.status(), name),
   tabGroupTitles: async (ids) => {
@@ -294,6 +306,7 @@ const workflowRunner = new WorkflowRunner({
   runs: new IndexedDbWorkflowRunRepository(getDb),
   // Same controller, policy, approvals, verification and audit as every other action.
   executeAction: (action, opts) => controller.executeAction(action, { initiator: 'workflow', ...opts }),
+  pageObservation: true,
   tasks: orchestrator,
   getSettings: () => settings.get(),
   getTab: (tabId) => tabs.get(tabId).catch(() => undefined),
@@ -868,7 +881,7 @@ chrome.runtime.onMessage.addListener((msg: unknown, sender, sendResponse) => {
   if (!isExtensionPageSender(sender, chrome.runtime.id, chrome.runtime.getURL(''))) return undefined;
   const req = msg as UiRequest & { channel?: string };
   if (!req || typeof req.type !== 'string' || req.channel === 'bia') return undefined;
-  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, connections: crmConnections, sheets: crmSheets, readProfile: url => readSelectedProfile(tabs, url, async u => checkDomain(u, (await settings.get()).domainPolicy).allowed) }, memory: { store: memoryStore }, qa: { store: qaReportStore, loadPrivateAddresses: () => researchSessions.list() }, diagnostics, verification: humanVerification, build: BUILD_INFO }).then(sendResponse);
+  routeRequest(req, { frameAccess, looks, controller, tabs, approvals, audit, settings, hub, orchestrator, providers, providerHealth, extensionOrigin, data: { google, sheets, tables: localTables, jobs, ...(E2E && { tokeninfoEndpoint: `${E2E_ORIGIN}/mock-google/oauth2/tokeninfo` }), afterConnect: () => crm.checkAccount() }, research: { sessions: researchSessions, projects: researchProjects, orchestrator: researchOrchestrator, publisher: reportPublisher, sourceVerifier, makeProvider: (c, k) => new OpenAICompatibleProvider(c, k) }, loop: { engine: loopEngine, google, sessionTabs, capacity: loopCapacity, registry: registryStore, overview: { registry: registryStore, leases: loopLeases, scheduler: { store: loopSchedulerStore } }, alerts: { prefs: ownerAlertPrefs, onEmergencyStop: (r) => void ownerAlerts.emergencyStop(r) } }, orchestration: { registry: registryStore, loops: loopRepo, prompts: promptLibrary, rollover: loopRollover, afterSave: sessionTabsAfterPoolSave, scheduler: schedulerSettings, profiles: verificationProfiles, recoveryAccount: async () => { await google.getToken([SCOPES.driveFile], false); return google.currentAccountId([SCOPES.driveFile]); }, backup: { loops: loopRepo, prompts: promptStore, sessionTabs } }, workflows: { definitions: workflowDefinitions, runner: workflowRunner, activeTabId: async () => (await tabs.getActive().catch(() => undefined))?.id, getTask: (id) => orchestrator.get(id) }, crm: { service: crm, connections: crmConnections, sheets: crmSheets, readProfile: url => readSelectedProfile(tabs, url, async u => checkDomain(u, (await settings.get()).domainPolicy).allowed) }, memory: { store: memoryStore }, qa: { store: qaReportStore, loadPrivateAddresses: () => researchSessions.list() }, diagnostics, verification: humanVerification, build: BUILD_INFO, candidate: { service: candidate } }).then(sendResponse);
   return true;
 });
 
