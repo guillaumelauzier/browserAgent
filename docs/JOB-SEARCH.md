@@ -49,3 +49,27 @@ One form step at a time: **plan → owner review → fill → read back**. Code:
 - **Manual sites.** Nothing on the page is read. The owner gets the approved answers as a list to copy.
 
 Every change runs through the existing browser actions, so site access, policy, approvals and the audit log apply. A form inside an embedded frame is not read.
+
+## Submitting once (#364)
+
+Code: [`application/submission.ts`](../src/jobsearch/application/submission.ts), [`ApplicationReview.tsx`](../src/ui/components/jobs/ApplicationReview.tsx).
+
+1. **Review.** The payload is read from the page itself: destination, answers, attached files with version, declarations. Missing required fields and unapproved files block it.
+2. **Approve.** The approval covers that payload's SHA-256 and works once. An edited answer, another account, employer or site, a sign-in, a human check or a passed deadline pauses the submission before anything is sent.
+3. **Store, then press.** The intent is stored first. A second click, a second worker or the same job on another board finds it and stops. The same employer and title without a shared identity needs the owner's word that it is another job. The browser layer's own approval for a submit click still applies.
+4. **Prove.** `confirmed` needs a new sentence of receipt on an approved site that also names the employer and the role or requisition. Without the job it is `submitted`. Anything else is `uncertain`, including a lost connection, a restart, and a form that is still open.
+
+An uncertain application is **never sent again automatically**. The owner opens the confirmation or status page and has it checked, or records what they know. Only "it did not arrive" reopens a draft, which needs a new review and approval. If the click was refused before it reached the page, the application returns to draft.
+
+| Status | Meaning |
+| --- | --- |
+| draft, awaiting approval | Nothing sent |
+| submitting | Intent stored; becomes uncertain if the browser stops |
+| submitted | The site thanked for an application without naming the job |
+| confirmed | Receipt names the job; reference kept when shown |
+| uncertain | May have arrived |
+| rejected, withdrawn | Recorded by the owner; nothing is withdrawn automatically |
+
+The record is kept in `chrome.storage.local` under `jobApplications`: job, status, dates, evidence, document versions and a fingerprint, **not the answers**. `exportStatuses` writes only chosen rows the owner approved, through a Sheets writer the caller supplies.
+
+Limits: a file is recognized by its name, because a page does not reveal the content of a file the owner attached. Receipts are recognized in five languages by fixed phrases, so an unusual wording stays uncertain. E-mail confirmations are not read.
