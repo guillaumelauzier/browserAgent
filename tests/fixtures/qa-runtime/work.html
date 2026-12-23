@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Fixed workload (#352)</title>
+<div id="list"></div>
+<script>
+  // The same work every time: 200 tasks that each add a row on top and force a layout, and 20 images.
+  // Every row shifts the ones below, so the observer has something to record.
+  window.work = async () => {
+    const list = document.getElementById('list');
+    const next = () => new Promise((r) => { const c = new MessageChannel(); c.port1.onmessage = r; c.port2.postMessage(0); });
+    const start = performance.now();
+    for (let i = 0; i < 200; i++) {
+      const row = document.createElement('div');
+      row.innerHTML = `<b>Row ${i}</b> <i>${'text '.repeat(40)}</i>`;
+      list.prepend(row);
+      if (i % 10 === 0) row.append(Object.assign(new Image(), { src: `/assets/photo.svg?${i}` }));
+      list.getBoundingClientRect();
+      if (i % 20 === 0) await new Promise(requestAnimationFrame);
+      await next();
+    }
+    return performance.now() - start;
+  };
+</script>
+</html>
