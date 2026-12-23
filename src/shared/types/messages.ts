@@ -47,6 +47,7 @@ import type { CrmSchema } from '../../crm/schema';
 import type { CrmView, ReviewAction } from '../../crm/service';
 import type { SyncJob } from '../../crm/sync';
 import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
+import type { ProjectRequest, ProjectResponseMap } from './projectMessages';
 import type { BuildInfo } from '../buildInfo';
 import type { DiagnosticsFile, SelfTestResult } from './diagnostics';
 
@@ -310,9 +311,11 @@ export type UiRequest =
   | { type: 'orchRegisterSharingGet'; projectId: string }
   | { type: 'orchRegisterSharingSet'; projectId: string; shared: boolean }
   // Project memory (M9, #10).
-  | MemoryRequest;
+  | MemoryRequest
+  // Project profiles and run plans (#344).
+  | ProjectRequest;
 
-export interface UiResponseMap extends MemoryResponseMap {
+export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;

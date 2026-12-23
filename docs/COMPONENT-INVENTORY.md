@@ -97,6 +97,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `src/integrations/google-sheets` | NEEDS VERIFICATION | 3 | 618 | 5 | 113 | GoogleAuth, SheetsClient, OAuth verification, read-only tokeninfo check (googleVerify.ts); mock Sheets/OAuth only. Revoked sign-in and live scopes not yet run. | #5, #76 |
 | `src/integrations/table` | COMPLETE | 5 | 331 | 2 | 24 | Local table store, A1 notation, CSV, header drift (#14); unit and integration tests, data.spec.ts E2E. | no open issue |
 | `src/jobs` | NEEDS VERIFICATION | 5 | 1251 | 3 | 32 | TableJobRunner with column-drift detection (#14 closed); table-jobs integration test against fake Sheets; no live Sheets run. | #5 |
+| `src/projects` | COMPLETE | 6 | 1233 | 3 | - | Project profiles, page scope, reviewed run plans and the guard BrowserController asks (#344); project-scope, project-runs and project-settings-ui tests, projects.spec.ts E2E. Local only; synthetic sites. | no open issue |
 | `src/research` | NEEDS VERIFICATION | 23 | 5628 | 28 | 425 | M6 research orchestrator, dispatcher, publisher, sources and limits (#6, #7 closed); integration tests and research E2E against mock APIs and mock Drive. Real-provider and OAuth runs are owner-run (#5). Context budget in characters, or in tokens estimated locally per provider family (#133; heuristic, not certified against real tokenizers). | #5, #133 |
 | `src/research/adapters` | NEEDS VERIFICATION | 7 | 893 | 9 | 157 | API and manual adapters, provider error classification and the opt-in smoke matrix harness (#5, PR #85); synthetic replies only, live matrix NOT EXECUTED. | #5 |
 | `src/research/loop` | NEEDS VERIFICATION | 16 | 6062 | 24 | 393 | M7 continuous loop engine, dispatch ledger, Drive verification, session tabs (#8, #39-#41 closed); integration and research-loop E2E against local mock chat pages and Drive. Live chat-site runs not executed. Open work: rollover wiring (open PR #128), session-tab follow-ups. | #31, #42, #66 |
@@ -139,6 +140,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `tests/orchestrationFixtures.ts` | COMPLETE | 1 | 42 | 0 | - | Synthetic orchestration fixtures. | no open issue |
 | `tests/perf` | COMPLETE | 3 | 817 | 3 | - | Perf benches (npm run bench:*; #59), not part of npm test. | no open issue |
 | `tests/privacyCanaries.ts` | COMPLETE | 1 | 31 | 0 | - | Synthetic canary strings for privacy tests. | no open issue |
+| `tests/projectFixtures.ts` | COMPLETE | 1 | 81 | 3 | - | Five synthetic projects shared by the project tests (#344). | no open issue |
 | `tests/security` | COMPLETE | 1 | 214 | 0 | - | Adversarial fixture builders used by security tests. | no open issue |
 | `tests/setup.ts` | COMPLETE | 1 | 26 | 0 | - | Vitest setup (fake IndexedDB, chrome stubs). | no open issue |
 | `tests/unit` | COMPLETE | 106 | 16765 | 106 | 1746 | Vitest unit suites; includes Chromium preflight regression coverage (#317). Test-case count awaits refreshed Vitest JSON. | no open issue |

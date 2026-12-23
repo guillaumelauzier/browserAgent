@@ -25,6 +25,8 @@ import { isCrmRequest, routeCrm, type CrmDeps } from './crmRoutes';
 import { redactCrmError } from '../crm/redact';
 import { redactPanelError } from '../shared/privacy/panelError';
 import { isMemoryRequest, routeMemory, type MemoryDeps } from './memoryRoutes';
+import { isProjectRequest, routeProject } from './projectRoutes';
+import type { ProjectService } from '../projects/ProjectService';
 import type { Diagnostics } from './diagnostics';
 import { BUILD_INFO, type BuildInfo } from '../shared/buildInfo';
 
@@ -55,6 +57,8 @@ export interface RouterDeps {
   crm?: CrmDeps;
   /** Project memory review (M9, #10). Absent: memory requests are refused. */
   memory?: MemoryDeps;
+  /** Project profiles and run plans (#344). Absent: project requests are refused. */
+  projects?: ProjectService;
   /** Browser self-test and diagnostics export (#144). Absent: those requests are refused. */
   diagnostics?: Pick<Diagnostics, 'selfTest' | 'export'>;
   /** Human verification (#157): shows a waiting task's tab. Absent: refused. */
@@ -95,6 +99,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isMemoryRequest(req)) {
     if (!d.memory) throw new AgentError('INVALID_STATE', 'Memory is not available.', false);
     return routeMemory(req, d.memory);
+  }
+  if (isProjectRequest(req)) {
+    if (!d.projects) throw new AgentError('INVALID_STATE', 'Projects are not available.', false);
+    return routeProject(req, d.projects);
   }
   if (isWorkflowRequest(req)) {
     if (!d.workflows) throw new AgentError('INVALID_STATE', 'Workflows are not available.', false);
