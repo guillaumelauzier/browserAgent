@@ -22,6 +22,7 @@
  */
 import type { Plan, TaskRecord, TaskSpec, WorkflowTaskLimits } from '../agent/types';
 import { TERMINAL_STATUSES } from '../agent/types';
+import { needsWholeValue } from '../agent/deterministic/primitives';
 import type { BrowserAction } from '../shared/types/actions';
 import { AgentError, type ActionResult, type ErrorCode, type TabInfo } from '../shared/types/results';
 import type { Settings } from '../shared/types/settings';
@@ -63,7 +64,9 @@ export interface WorkflowRunnerDeps {
   definitions: WorkflowDefinitionRepository;
   runs: WorkflowRunRepository;
   /** Runs one action through the controller; `domainProfiles` (phase 5.4) are applied by the security policy. */
-  executeAction: (action: BrowserAction, opts?: { domainProfiles?: readonly DomainProfile[] }) => Promise<ActionResult>;
+  executeAction: (action: BrowserAction, opts?: { domainProfiles?: readonly DomainProfile[]; observation?: { scope: string } }) => Promise<ActionResult>;
+  /** #346: page checks of one run share the observation the page holds for it, once checked. Absent or false: a scan per read. */
+  pageObservation?: boolean;
   tasks: WorkflowTaskPort;
   getSettings: () => Promise<Settings>;
   getTab: (tabId: number) => Promise<TabInfo | undefined>;
@@ -641,9 +644,11 @@ export class WorkflowRunner {
     const tab = tabId !== undefined ? await this.d.getTab(tabId).catch(() => undefined) : undefined;
     const view: PageView = { ...(tab?.url && { url: tab.url }), ...(tab?.title && { title: tab.title }) };
     if (!needsSnapshot(checks)) return view;
-    const read: BrowserAction = { type: 'snapshot', ...(tabId !== undefined && { tabId }) };
-    const profiles = st.def.domainProfiles?.length ? { domainProfiles: st.def.domainProfiles } : undefined;
-    const r = await (profiles ? this.d.executeAction(read, profiles) : this.d.executeAction(read)).catch(() => undefined);
+    // The usual snapshot cuts long values; one to compare with a long text is read whole.
+    const whole = checks.some((c) => c.kind === 'element' && needsWholeValue(c.value));
+    const read: BrowserAction = { type: 'snapshot', ...(tabId !== undefined && { tabId }), ...(whole && { includeHidden: true, maxElements: 2000 }) };
+    const opts = { ...(st.def.domainProfiles?.length && { domainProfiles: st.def.domainProfiles }), ...(this.d.pageObservation === true && { observation: { scope: st.run.id } }) };
+    const r = await (Object.keys(opts).length ? this.d.executeAction(read, opts) : this.d.executeAction(read)).catch(() => undefined);
     if (r?.success && r.result && typeof r.result === 'object') {
       const snapshot = r.result as PageSnapshot;
       return { ...view, snapshot, ...(snapshot.url && { url: snapshot.url }) };

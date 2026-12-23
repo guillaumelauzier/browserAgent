@@ -116,12 +116,57 @@ export function isDisabled(el: Element): boolean {
   return !!fs && !fs.querySelector('legend')?.contains(el);
 }
 
+/**
+ * #346: what a scan read that no mutation record reports (style, layout and live form state). A held observation is
+ * current when nothing mutated and reading all of it again gives the same. Filled by the functions a scan calls, so a
+ * new use of `isVisible` or `rectOf` in a scan is covered without listing it here.
+ */
+export interface ScanReads {
+  /** Every element walked, with whether it was listed as a control (a pointer cursor alone makes one). */
+  listed: Map<Element, boolean>;
+  visible: Map<Element, boolean>;
+  boxes: Map<Element, string>;
+  live: Map<Element, string>;
+}
+
+let reads: ScanReads | undefined;
+
+/** Whether the page still gives the values `r` recorded (mutations are the caller's to rule out). */
+export function readsUnchanged(r: ScanReads): boolean {
+  for (const [el, v] of r.live) if (liveState(el) !== v) return false;
+  for (const [el, v] of r.visible) if (isVisible(el) !== v) return false;
+  for (const [el, v] of r.boxes) if (boxKey(rectOf(el)) !== v) return false;
+  for (const [el, v] of r.listed) if (isListed(el) !== v) return false;
+  return true;
+}
+
+const boxKey = (b: BoundingBox) => `${b.x},${b.y},${b.width},${b.height}`;
+
+/** Form state that scripts and people change without a mutation record. A sensitive field gives its length only, as in a snapshot. */
+function liveState(el: Element): string {
+  const tag = el.tagName.toLowerCase();
+  if (tag === 'select') return [...(el as HTMLSelectElement).options].flatMap((o, i) => (o.selected ? [i] : [])).join(',');
+  if (tag !== 'input' && tag !== 'textarea') return '';
+  const value = String((el as HTMLInputElement).value ?? '');
+  return `${value.length}|${(el as HTMLInputElement).checked === true}|${sensitiveFieldKind(el) ? '' : value.slice(0, QUERY_VALUE_MAX)}`;
+}
+
 export function rectOf(el: Element): BoundingBox {
   const r = el.getBoundingClientRect();
-  return { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+  const box = { x: Math.round(r.left), y: Math.round(r.top), width: Math.round(r.width), height: Math.round(r.height) };
+  reads?.boxes.set(el, boxKey(box));
+  return box;
 }
 
 export function isVisible(el: Element): boolean {
+  const known = reads?.visible.get(el);
+  if (known !== undefined) return known;
+  const visible = computeVisible(el);
+  reads?.visible.set(el, visible);
+  return visible;
+}
+
+function computeVisible(el: Element): boolean {
   const he = el as HTMLElement;
   if (typeof he.checkVisibility === 'function') {
     if (!he.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true } as CheckVisibilityOptions)) return false;
@@ -222,6 +267,8 @@ function isPointerControl(el: Element): boolean {
   // Pointer cursor is inherited: only the outermost element of a pointer region counts.
   return !parent || getComputedStyle(parent).cursor !== 'pointer';
 }
+
+const isListed = (el: Element): boolean => isInteractive(el) || isPointerControl(el);
 
 /** Depth-first traversal of the document including open shadow roots. */
 export function* walkElements(root: Document | ShadowRoot | Element): Generator<Element> {
@@ -422,6 +469,7 @@ export class DOMInspector {
    */
   describe(el: Element, details = false, headings: Map<Element, HeadingMark | null> = new Map()): ResolvedElement {
     const box = rectOf(el);
+    reads?.live.set(el, liveState(el));
     const tag = el.tagName.toLowerCase();
     const visible = isVisible(el);
     const role = getRole(el);
@@ -511,25 +559,37 @@ export class DOMInspector {
   interactiveElements(): Element[] {
     const out: Element[] = [];
     for (const el of walkElements(this.doc)) {
-      if (isInteractive(el) || isPointerControl(el)) out.push(el);
+      const listed = isListed(el);
+      reads?.listed.set(el, listed);
+      if (listed) out.push(el);
     }
     return out;
   }
 
-  snapshot(options: SnapshotOptions = {}): PageSnapshot {
-    const generation = this.refs.nextGeneration();
-    const max = Math.max(1, Math.min(options.maxElements ?? LIMITS.snapshotMaxElements, 2000));
+  /** Full scans of the document so far: what tests and benchmarks count (#346). */
+  scans = 0;
+
+  /** A snapshot with the record that lets it be checked later (#346, PageObservations). */
+  observe(options: SnapshotOptions): { snapshot: PageSnapshot; reads: ScanReads } {
+    const mine: ScanReads = { listed: new Map(), visible: new Map(), boxes: new Map(), live: new Map() };
+    reads = mine;
+    try {
+      return { snapshot: this.snapshot(options), reads: mine };
+    } finally {
+      reads = undefined;
+    }
+  }
+
+  viewport(): PageSnapshot['viewport'] {
     const win = this.doc.defaultView ?? window;
-    const headingMarks = new Map<Element, HeadingMark | null>();
-    const all = this.interactiveElements()
-      .map((el) => this.describe(el, options.includeHidden === true, headingMarks))
-      .filter((d) => (d.visible || options.includeHidden === true) && (!options.viewportOnly || d.inViewport));
-    // Prefer what the user can see: viewport elements first, then document order. A query snapshot (#238) keeps
-    // document order, hidden elements included (marked visible: false), so "first", "2nd" and "last" are positions.
-    const ordered = options.includeHidden ? all : [...all.filter((d) => d.inViewport), ...all.filter((d) => !d.inViewport)];
-    const elements = ordered.slice(0, max);
+    const se = this.doc.scrollingElement ?? this.doc.documentElement;
+    return { width: win.innerWidth, height: win.innerHeight, scrollX: Math.round(win.scrollX), scrollY: Math.round(win.scrollY), scrollHeight: se.scrollHeight, scrollWidth: se.scrollWidth };
+  }
+
+  /** The embedded frames among `elements`. Always read live: a frame can hold a new document that needs its token. */
+  framesAmong(elements: Iterable<Element>): FrameInfo[] {
     const frames: FrameInfo[] = [];
-    for (const f of walkElements(this.doc)) {
+    for (const f of elements) {
       const tag = f.tagName.toLowerCase();
       if (tag !== 'iframe' && tag !== 'frame') continue;
       const src = (f as HTMLIFrameElement).src;
@@ -544,6 +604,23 @@ export class DOMInspector {
       if (token) info.token = token;
       frames.push(info);
     }
+    return frames;
+  }
+
+  snapshot(options: SnapshotOptions = {}): PageSnapshot {
+    this.scans++;
+    const generation = this.refs.nextGeneration();
+    const max = Math.max(1, Math.min(options.maxElements ?? LIMITS.snapshotMaxElements, 2000));
+    const win = this.doc.defaultView ?? window;
+    const headingMarks = new Map<Element, HeadingMark | null>();
+    const all = this.interactiveElements()
+      .map((el) => this.describe(el, options.includeHidden === true, headingMarks))
+      .filter((d) => (d.visible || options.includeHidden === true) && (!options.viewportOnly || d.inViewport));
+    // Prefer what the user can see: viewport elements first, then document order. A query snapshot (#238) keeps
+    // document order, hidden elements included (marked visible: false), so "first", "2nd" and "last" are positions.
+    const ordered = options.includeHidden ? all : [...all.filter((d) => d.inViewport), ...all.filter((d) => !d.inViewport)];
+    const elements = ordered.slice(0, max);
+    const frames = this.framesAmong(walkElements(this.doc));
     const headings = Array.from(this.doc.querySelectorAll('h1, h2, h3'))
       .filter((h) => isVisible(h))
       .slice(0, 30)
@@ -557,7 +634,6 @@ export class DOMInspector {
       const box = rectOf(el);
       if (inViewport(box, win)) sensitive.push({ kind, box });
     }
-    const se = this.doc.scrollingElement ?? this.doc.documentElement;
     // Human-verification challenge (#157): reported with every snapshot, so the agent sees it before any decision.
     const challenge = detectChallenge(this.doc);
     return {
@@ -565,14 +641,7 @@ export class DOMInspector {
       title: this.doc.title,
       documentId: this.documentId,
       generation,
-      viewport: {
-        width: win.innerWidth,
-        height: win.innerHeight,
-        scrollX: Math.round(win.scrollX),
-        scrollY: Math.round(win.scrollY),
-        scrollHeight: se.scrollHeight,
-        scrollWidth: se.scrollWidth,
-      },
+      viewport: this.viewport(),
       elements,
       truncated: Math.max(0, ordered.length - elements.length),
       frames,

@@ -231,6 +231,8 @@ const orchestrator = new ExecutionOrchestrator({
   // PERF-13 (#174): one rule-parsed action with an unambiguous named target (or a quoted-text search) runs with no model call,
   // through the same dispatch checks and approvals; anything ambiguous falls back to the model.
   nativeRoutes: true,
+  // #346: the engine's page reads share one checked observation, and its waits end when the page changes.
+  pageObservation: true,
   // Scoped tab inventory: a project's tabs come from the local session-tab associations (#66); nothing leaves the device.
   projectTabs: async (name) => projectTabsFrom(await sessionTabs.projects(), await sessionTabs.status(), name),
   tabGroupTitles: async (ids) => {
@@ -283,6 +285,7 @@ const workflowRunner = new WorkflowRunner({
   runs: new IndexedDbWorkflowRunRepository(getDb),
   // Same controller, policy, approvals, verification and audit as every other action.
   executeAction: (action, opts) => controller.executeAction(action, { initiator: 'workflow', ...opts }),
+  pageObservation: true,
   tasks: orchestrator,
   getSettings: () => settings.get(),
   getTab: (tabId) => tabs.get(tabId).catch(() => undefined),
