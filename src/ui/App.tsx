@@ -9,6 +9,7 @@ import { CrmPage } from './pages/CrmPage';
 import { ResearchPage } from './pages/ResearchPage';
 import { LoopPage } from './pages/LoopPage';
 import { WorkflowsPage } from './pages/WorkflowsPage';
+import { QaReportsPage } from './pages/QaReportsPage';
 import { BrowserTabs } from './components/BrowserTabs';
 import { ControlPage } from './pages/ControlPage';
 import { InspectorPage } from './pages/InspectorPage';
@@ -30,6 +31,7 @@ function Shell() {
         {page === 'research' && <ResearchPage />}
         {page === 'loop' && <LoopPage />}
         {page === 'workflows' && <WorkflowsPage />}
+        {page === 'qa' && <QaReportsPage />}
         {(page === 'control' || page === 'inspector' || page === 'timeline') && <BrowserTabs />}
         {page === 'control' && <ControlPage />}
         {page === 'inspector' && <InspectorPage />}

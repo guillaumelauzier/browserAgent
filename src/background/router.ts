@@ -25,6 +25,7 @@ import { isCrmRequest, routeCrm, type CrmDeps } from './crmRoutes';
 import { redactCrmError } from '../crm/redact';
 import { redactPanelError } from '../shared/privacy/panelError';
 import { isMemoryRequest, routeMemory, type MemoryDeps } from './memoryRoutes';
+import { isQaRequest, routeQa, type QaDeps } from './qaRoutes';
 import type { Diagnostics } from './diagnostics';
 import { BUILD_INFO, type BuildInfo } from '../shared/buildInfo';
 
@@ -55,6 +56,8 @@ export interface RouterDeps {
   crm?: CrmDeps;
   /** Project memory review (M9, #10). Absent: memory requests are refused. */
   memory?: MemoryDeps;
+  /** QA reports (#355). Absent: their requests are refused. */
+  qa?: QaDeps;
   /** Browser self-test and diagnostics export (#144). Absent: those requests are refused. */
   diagnostics?: Pick<Diagnostics, 'selfTest' | 'export'>;
   /** Human verification (#157): shows a waiting task's tab. Absent: refused. */
@@ -95,6 +98,10 @@ async function dispatch(req: UiRequest, d: RouterDeps): Promise<unknown> {
   if (isMemoryRequest(req)) {
     if (!d.memory) throw new AgentError('INVALID_STATE', 'Memory is not available.', false);
     return routeMemory(req, d.memory);
+  }
+  if (isQaRequest(req)) {
+    if (!d.qa) throw new AgentError('INVALID_STATE', 'QA reports are not available.', false);
+    return routeQa(req, d.qa);
   }
   if (isWorkflowRequest(req)) {
     if (!d.workflows) throw new AgentError('INVALID_STATE', 'Workflows are not available.', false);
