@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { PLATFORM_ORIGINS } from '../../../research/loop/identity';
 import { ASSIGNMENT_STATUS_LABEL, LOOP_AGENTS, SESSION_LABEL, type AssignmentStatus, type ChatTurn, type LoopAgent, type LoopAssignment, type LoopProjectView, type LoopSessionKey } from '../../../research/loop/types';
-import { GOOGLE_API_ORIGINS } from '../../../integrations/google-sheets/GoogleAuth';
+import { requestGooglePermissions } from '../../api/googlePermissions';
 import type { LoopDriveStatus, UiRequest } from '../../../shared/types/messages';
 import { request } from '../../api/client';
 import { useBackground } from '../../hooks/useBackground';
@@ -53,11 +53,17 @@ function DriveLink({ url, children }: { url?: string; children?: ReactNode }) {
   );
 }
 
-/** Asks Chrome for access to the three AI sites and Google's APIs. Must run inside the click. */
+const AI_SITE_ORIGINS = [...PLATFORM_ORIGINS.chatgpt, ...PLATFORM_ORIGINS.perplexity, ...PLATFORM_ORIGINS.gemini];
+
+/** AI site access is separate from Google sign-in. Must run inside the click. */
 function requestSiteAccess(): Promise<boolean> {
   if (E2E) return Promise.resolve(true);
-  const origins = [...PLATFORM_ORIGINS.chatgpt, ...PLATFORM_ORIGINS.perplexity, ...PLATFORM_ORIGINS.gemini, ...GOOGLE_API_ORIGINS];
-  return chrome.permissions.request({ permissions: ['identity'], origins });
+  return chrome.permissions.request({ origins: AI_SITE_ORIGINS });
+}
+
+async function hasSiteAccess(): Promise<boolean> {
+  if (E2E) return Promise.resolve(true);
+  return chrome.permissions.contains({ origins: AI_SITE_ORIGINS });
 }
 
 /** The Research Loop dashboard (Milestone 7): status, controls, agents, Drive and the timeline. */
@@ -67,11 +73,27 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
   const [drive, setDrive] = useState<LoopDriveStatus | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [siteAccess, setSiteAccess] = useState<'checking' | 'granted' | 'missing' | 'unknown'>('checking');
+  const [siteBusy, setSiteBusy] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
-  const load = useCallback(() => {
-    request({ type: 'loopGet', id }).then(setView).catch((e: unknown) => setError(errText(e)));
+  const load = useCallback(async () => {
+    try {
+      setView(await request({ type: 'loopGet', id }));
+    } catch (e) {
+      setError(errText(e));
+    }
   }, [id]);
-  useEffect(load, [load, loopRev]);
+  useEffect(() => { void load(); }, [load, loopRev]);
+  useEffect(() => {
+    let active = true;
+    hasSiteAccess().then((ok) => {
+      if (active) setSiteAccess(ok ? 'granted' : 'missing');
+    }).catch(() => {
+      if (active) setSiteAccess('unknown');
+    });
+    return () => { active = false; };
+  }, [loopRev]);
   useEffect(() => {
     request({ type: 'loopDriveStatus' }).then(setDrive).catch(() => undefined);
   }, [loopRev]);
@@ -80,9 +102,10 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
     if (confirmText && !window.confirm(confirmText)) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       await request(req);
-      load();
+      await load();
     } catch (e) {
       setError(errText(e));
     } finally {
@@ -94,15 +117,67 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
   const { project: p, rounds, assignments, turns, events } = view;
   const round = rounds.find((r) => r.id === p.currentRoundId);
   const current = assignments.filter((a) => a.roundId === p.currentRoundId);
-  const coordTurns = turns.filter((t) => t.session === 'coordinator');
+  const coordTurns = turns.filter((t) => t.session === 'coordinator' &&
+    // A detached legacy setup remains in the timeline, not in Exact mode's retry controls.
+    !(p.config.protocol === 'exact' && !t.roundId && (t.kind === 'init' || t.kind === 'correction')));
   const coordTurn = coordTurns.at(-1);
   const live = p.status === 'running' || p.status === 'awaiting_user' || p.status === 'paused';
   const finished = p.status === 'completed' || p.status === 'stopped';
 
+  const allowSites = async () => {
+    setSiteBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      // Call request synchronously in the user click, not after an async contains check.
+      if (!await requestSiteAccess()) {
+        setSiteAccess('missing');
+        setNotice('AI site access was not granted. Nothing was sent; you can try again.');
+        return;
+      }
+      const ok = await hasSiteAccess();
+      setSiteAccess(ok ? 'granted' : 'missing');
+      setNotice(ok
+        ? 'Chrome confirms AI site permissions. This does not start or resume research.'
+        : 'Chrome still reports missing AI site access. Check the extension’s site access settings.');
+    } catch (e) {
+      setSiteAccess('unknown');
+      setError(`Could not check or request AI site access: ${errText(e)}`);
+    } finally {
+      setSiteBusy(false);
+    }
+  };
+
+  const resumeLoop = async () => {
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const resumed = await request({ type: 'loopResume', id });
+      await load();
+      setNotice(resumed.status === 'running'
+        ? 'Resume accepted. The research loop is running.'
+        : `Resume returned ${PROJECT_LABEL[resumed.status]}.${resumed.blockedReason ? ` ${resumed.blockedReason}` : ''}`);
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  // This shortcut is only for a pre-wave legacy setup. Engine validation
+  // remains authoritative; it does not start the loop or type anything.
+  const canSwitchToExact = p.config.protocol !== 'exact' && !finished && p.status !== 'running' &&
+    (p.phase === 'initializing' || p.phase === 'confirming_config') && !p.currentRoundId && !rounds.length;
+  const switchToExact = () => act({
+    type: 'loopUpdate', id,
+    input: { projectName: p.config.projectName, coordinatorUrl: p.config.coordinatorUrl, protocol: 'exact' },
+  });
+
   const connectDrive = async () => {
     setError(null);
     try {
-      const ok = await requestSiteAccess();
+      const ok = await requestGooglePermissions();
       if (!ok) throw new Error('Access was not granted.');
       setDrive(await request({ type: 'loopDriveConnect', content: p.config.verification.mode === 'content' }));
     } catch (e) {
@@ -125,6 +200,10 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
           <dd data-testid="loop-project">{p.config.projectName}</dd>
           <dt>Protocol</dt>
           <dd data-testid="loop-protocol">{p.config.protocol === 'exact' ? `Exact (coordinator prompts verbatim, ${p.config.dispatchMode ?? 'sequential'})` : 'Structured (extension protocol)'}</dd>
+          <dt>AI site access</dt>
+          <dd data-testid="loop-site-access" role="status">
+            {siteAccess === 'granted' ? 'Granted by Chrome' : siteAccess === 'missing' ? 'Not granted for all AI sites' : siteAccess === 'checking' ? 'Checking…' : 'Could not check'}
+          </dd>
           <dt>Coordinator</dt>
           <dd data-testid="loop-coordinator">
             ChatGPT — {p.sessionChecks.coordinator?.ok ? 'Connected' : p.sessionChecks.coordinator ? 'Not reachable' : 'Not checked'}
@@ -144,9 +223,19 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
             {p.blockedReason}
           </div>
         )}
+        {canSwitchToExact && (
+          <div className="confirm-box" data-testid="loop-exact-switch">
+            <div className="strong">Copy the coordinator’s prompts instead?</div>
+            <p className="small">This project is still using the Structured setup protocol. Exact mode reads the latest finished coordinator reply and copies labelled researcher prompts verbatim. Switching keeps your configuration, linked pool and history; it sends nothing.</p>
+            <Button size="sm" variant="primary" disabled={busy} onClick={() => void switchToExact()}>Switch to Exact mode</Button>
+          </div>
+        )}
+        {p.config.protocol === 'exact' && p.phase === 'configured' && (
+          <p className="small muted">Ask the coordinator for the labelled researcher prompts first. Initialize project reads its latest reply; it does not send a setup message.</p>
+        )}
         <div className="row wrap" style={{ marginTop: 8 }}>
-          <Button size="sm" variant="secondary" onClick={() => void requestSiteAccess().then((ok) => !ok && setError('Site access was not granted.'))}>
-            Allow site access
+          <Button size="sm" variant="secondary" disabled={siteBusy} onClick={() => void allowSites()}>
+            {siteBusy ? 'Requesting access…' : 'Allow site access'}
           </Button>
           {!p.initializedAt && !finished && (
             <Button size="sm" variant="primary" disabled={busy || p.phase === 'initializing'} onClick={() => void act({ type: 'loopInitialize', id })}>
@@ -164,7 +253,7 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
             </Button>
           )}
           {(p.status === 'paused' || (p.status === 'running' && !!p.attentionHold) || (p.status === 'awaiting_user' && p.phase !== 'confirming_config')) && (
-            <Button size="sm" variant="primary" disabled={busy} onClick={() => void act({ type: 'loopResume', id })}>
+            <Button size="sm" variant="primary" disabled={busy} onClick={() => void resumeLoop()}>
               Resume
             </Button>
           )}
@@ -211,6 +300,7 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
             </Button>
           )}
         </div>
+        {notice && <div className="small muted" role="status" data-testid="loop-action-feedback">{notice}</div>}
         {error && (
           <div className="banner-danger small" role="alert" style={{ marginTop: 6 }}>
             {error}

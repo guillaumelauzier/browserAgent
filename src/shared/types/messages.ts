@@ -182,6 +182,7 @@ export type UiRequest =
   | { type: 'loopUpdate'; id: string; input: LoopConfigInput }
   | { type: 'loopGet'; id: string }
   | { type: 'loopDelete'; id: string }
+  | { type: 'loopLaunchPool'; id: string; input: import('../../research/loop/poolLaunch').PoolLaunchInput }
   | { type: 'loopInitialize'; id: string; reinitialize?: boolean }
   | { type: 'loopConfirmConfig'; id: string; accept: boolean }
   | { type: 'loopStart'; id: string }
@@ -420,6 +421,7 @@ export interface UiResponseMap extends MemoryResponseMap {
   loopUpdate: LoopProject;
   loopGet: LoopProjectView;
   loopDelete: true;
+  loopLaunchPool: LoopProject;
   loopInitialize: LoopProject;
   loopConfirmConfig: LoopProject;
   loopStart: LoopProject;

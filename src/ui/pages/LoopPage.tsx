@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useBackground } from '../hooks/useBackground';
 import { Badge, Button, Card, Empty } from '../components/primitives';
+import { PoolLaunchCard } from '../components/loop/PoolLaunchCard';
 import { ControlCentre } from '../components/loop/ControlCentre';
 import { LoopConfigForm } from '../components/loop/LoopConfigForm';
 import { LoopDashboard } from '../components/loop/LoopDashboard';
@@ -36,6 +37,7 @@ export function LoopPage() {
           }}
         />
       )}
+      {mode === 'view' && current && <PoolLaunchCard key={current.id} loopId={current.id} />}
       {mode === 'wizard' ? (
         <SetupWizard
           onClose={() => {

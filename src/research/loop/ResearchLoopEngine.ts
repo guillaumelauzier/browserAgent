@@ -1,3 +1,4 @@
+import { poolLaunchProblem, proposalProblem, poolBriefing, launchIntentProblem, type PoolLaunchInput } from './poolLaunch';
 import { AgentError, toActionError } from '../../shared/types/results';
 import { createLogger } from '../../shared/logging/logger';
 import type { ChatInspection } from '../../shared/types/messages';
@@ -227,6 +228,15 @@ const sameStart = (shown: string, sent: string) => {
   const n = Math.min(a.length, b.length, 400);
   return n > 0 && a.slice(0, n) === b.slice(0, n) && (a.length >= b.length || a.length >= 400);
 };
+/** Strong evidence of a new message since the saved attempt, not merely an increased count. */
+function newPromptInHistory(turn: ChatTurn, ins: ChatInspection): boolean {
+  if (!turn.baseline || ins.userCount !== turn.baseline.userCount + 1) return false;
+  if (turn.marker) return ins.markers.includes(turn.marker) && ins.lastUserText.includes(turn.marker);
+  // Inspections cap the newest user message at 500 characters. Don't mistake
+  // a shared prefix or unrelated message for an exact unmarked prompt.
+  const expected = turn.text.replace(/\s+/g, ' ').trim();
+  return expected.length > 0 && expected.length < 500 && ins.lastUserText === expected;
+}
 const clampMinutes = (m: number | undefined, def: number, min: number, max: number) => (m === undefined || !Number.isFinite(m) ? def : Math.min(max, Math.max(min, m)) * 60_000);
 
 /**
@@ -303,6 +313,7 @@ export class ResearchLoopEngine {
       if (p.status === 'running') throw new AgentError('INVALID_STATE', 'Pause the loop before changing its configuration.');
       if (p.status === 'completed') throw new AgentError('INVALID_STATE', 'This research is complete.');
       const next = buildConfig(p.config, input);
+      if (p.exactPoolLaunch && (!isExactMode(next) || !sameConversation(next.coordinatorUrl, p.config.coordinatorUrl))) throw new AgentError('INVALID_STATE', 'Stop the approved pool launch before changing protocol or coordinator.');
       // A wave never changes protocol halfway (exact mode).
       if ((next.protocol ?? 'structured') !== (p.config.protocol ?? 'structured') && (await this.unresolved(p)).length) {
         throw new AgentError('INVALID_STATE', 'Finish or stop the open round before changing the coordinator protocol.');
@@ -324,6 +335,18 @@ export class ResearchLoopEngine {
       }
       if (p.config.coordinatorUrl !== next.coordinatorUrl && p.initializedAt) {
         await this.event(p, 'warning', 'The coordinator conversation was changed. The new conversation has not been initialised; use "Initialize again" if it needs the setup message.');
+      }
+      // A user explicitly switching from the legacy setup flow to verbatim
+      // copying must not resume a queued legacy setup or correction.
+      if (!isExactMode(p.config) && isExactMode(next) && (p.phase === 'initializing' || p.phase === 'confirming_config')) {
+        delete p.pendingTurnId;
+        delete p.proposed;
+        delete p.initializedAt;
+        delete p.protocolV2BriefedAt;
+        p.corrections = 0;
+        p.phase = 'configured';
+        p.status = 'draft';
+        await this.event(p, 'info', 'Switched to Exact mode before the first wave: the legacy setup is no longer active. Start reads the latest coordinator reply without typing.');
       }
       p.config = next;
       if (input.autoContinue !== undefined) p.autoContinue = input.autoContinue;
@@ -376,11 +399,50 @@ export class ResearchLoopEngine {
 
   /* ================================ user actions ================================ */
 
+  /** Owner-reviewed launch of a saved pool. No AI-proposed destination is saved.
+   * Persist the launch before the existing session-check and dispatch machinery runs. */
+  launchPool(id: string, input: PoolLaunchInput): Promise<LoopProject> {
+    return this.locked(id, async () => {
+      const p = await this.project(id);
+      const detail = (await this.d.repo.detail(id))!;
+      if (!input || !['prepare', 'adopt'].includes(input.mode) || !Number.isInteger(input.waves) || input.waves < 1 || input.waves > 100) {
+        throw new AgentError('INVALID_ACTION', 'Choose how to launch and a total of 1–100 waves.');
+      }
+      if (p.updatedAt !== input.expectedUpdatedAt || p.exactPoolLaunch || p.stopRequestedAt !== undefined ||
+        !['draft', 'paused', 'awaiting_user'].includes(p.status) ||
+        !['configured', 'initializing', 'confirming_config'].includes(p.phase) || p.currentRoundId || detail.rounds.length || detail.assignments.length ||
+        detail.turns.some((t) => IN_FLIGHT.includes(t.state) || (t.state !== 'replied' &&
+          (t.submittedAt !== undefined || t.ack || ['sent', 'unclear', 'interrupted', 'found_in_history', 'not_found_after_restart', 'user_sent'].includes(t.attemptLog?.at(-1)?.outcome ?? ''))))) {
+        throw new AgentError('INVALID_STATE', 'Launch is only available before the first wave, with no unresolved send. Refresh; resume or reconcile existing work instead.');
+      }
+      const rp = p.orchestration ? await this.pool(p) : undefined;
+      const problem = poolLaunchProblem(p, rp);
+      if (problem) throw new AgentError('INVALID_ACTION', problem);
+      if (rp!.revision !== input.registryRevision) throw new AgentError('INVALID_STATE', 'The saved researcher pool changed. Review it again.');
+      const conflict = proposalProblem(input.proposal, p, rp!);
+      if (conflict) throw new AgentError('INVALID_ACTION', conflict);
+      await this.assertIsolated(id, p.config, rp!);
+      if (await rolloverHolds(p, this.d.orchestration?.rollover)) throw new AgentError('INVALID_STATE', 'Finish the coordinator rollover before launching.');
+      p.config = buildConfig(p.config, { projectName: p.config.projectName, coordinatorUrl: p.config.coordinatorUrl, protocol: 'exact', dispatchMode: 'sequential' });
+      p.exactPoolLaunch = { registryProjectId: rp!.id, registryRevision: rp!.revision, requiredIds: rp!.researchers.map((r) => r.id),
+        ...(input.mode === 'prepare' && { briefing: poolBriefing(rp!) }) };
+      p.autoContinue = input.waves > 1;
+      p.autoContinueLimit = input.waves - 1;
+      p.autoRoundsStarted = 0;
+      delete p.pendingTurnId;
+      delete p.proposed;
+      delete p.protocolV2BriefedAt;
+      await this.event(p, 'info', 'Owner approved the eight-agent Exact launch: saved roster and destinations kept, bounded waves, no legacy setup.');
+      return this.exactInitialize(p);
+    });
+  }
+
   /** Sends the one-time setup message to the coordinator. Again only with `reinitialize`. */
   initialize(id: string, opts: { reinitialize?: boolean } = {}): Promise<LoopProject> {
     return this.locked(id, async () => {
       const p = await this.project(id);
       if (TERMINAL.includes(p.status)) throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
+      if (p.exactPoolLaunch) throw new AgentError('INVALID_STATE', 'Use Resume or Request Next for the approved pool launch; do not initialize it again.');
       if (p.initializedAt && !opts.reinitialize) throw new AgentError('INVALID_STATE', 'This project is already initialised. Use "Initialize again" to send the setup message again.');
       if (p.phase === 'initializing' && p.pendingTurnId) throw new AgentError('INVALID_STATE', 'The setup message is already being handled.');
       if (p.currentRoundId && (await this.unresolved(p)).length) throw new AgentError('INVALID_STATE', 'Finish or stop the current round before initialising again.');
@@ -498,6 +560,16 @@ export class ResearchLoopEngine {
     p.status = p.phase === 'confirming_config' ? 'awaiting_user' : 'running';
     if (p.attentionHold) p.blockedReason = p.attentionHold.reason;
     else delete p.blockedReason;
+    // An explicit Resume opens a fresh bounded retry window only for a
+    // coordinator send known to have failed before clicking. Uncertain or
+    // acknowledged turns still require their existing reconciliation path.
+    if (!only && (p.phase === 'initializing' || p.phase === 'requesting_next')) {
+      const turn = await this.coordinatorTurn(p);
+      if (turn?.state === 'failed' && turn.kind !== 'adopt' && !turn.submittedAt && !turn.ack &&
+          turn.attemptLog?.at(-1)?.outcome === 'not_sent' && mayTypeWithoutConfirmation(turn)) {
+        await this.retryTurn(p, turn, false);
+      }
+    }
     // Blocked turns (sign-in, CAPTCHA, changed conversation) are checked again from where they stopped.
     resetBlocked(p, this.now());
     await this.unblockAll(p, new Set(before.filter((h) => !challengeHeld(p, h)).map(attentionKey)));
@@ -1149,6 +1221,13 @@ export class ResearchLoopEngine {
       return p;
     }
     try {
+      if (p.exactPoolLaunch) {
+        const problem = launchIntentProblem(p, await this.pool(p).catch(() => undefined));
+        if (problem || !isExactMode(p.config)) {
+          await this.block(p, problem ?? 'The approved launch requires Exact mode.');
+          return p;
+        }
+      }
       switch (p.phase) {
         case 'initializing':
           await this.stepInit(p);
@@ -1280,6 +1359,8 @@ export class ResearchLoopEngine {
 
   /** Opens each conversation, confirms it is the configured one and usable, and checks the Drive folder. */
   private async checkSessions(p: LoopProject): Promise<void> {
+    const launchProblem = p.exactPoolLaunch && launchIntentProblem(p, await this.pool(p).catch(() => undefined));
+    if (launchProblem) return this.block(p, launchProblem);
     const problems: string[] = [];
     // A linked loop sends research to the pool's researchers, not to its two configured agents.
     const keys: LoopSessionKey[] = p.orchestration ? ['coordinator'] : ['coordinator', ...LOOP_AGENTS];
@@ -2115,12 +2196,24 @@ export class ResearchLoopEngine {
         return this.blockTurn(p, turn, 'A coordinator rollover is in progress: this message waits for the new coordinator, or for a rollback.', 'other');
       }
       if (ins.blocker) return this.blockTurn(p, turn, `The page shows a problem, so nothing was sent: ${ins.blocker.message}`, 'other');
-      if (turn.marker && ins.markers.includes(turn.marker)) {
+      const retrying = turn.baseline && ['not_sent', 'cancelled'].includes(turn.attemptLog?.at(-1)?.outcome ?? '');
+      const recovered = retrying && newPromptInHistory(turn, ins);
+      // A known pre-click failure may have been followed by a manual Send.
+      // If history changed in any other way, don't overwrite or send again.
+      if (retrying && !recovered && (ins.userCount !== turn.baseline!.userCount ||
+          ins.assistantCount !== turn.baseline!.assistantCount || (!!turn.marker && ins.markers.includes(turn.marker)))) {
+        turn.state = 'uncertain';
+        turn.error = 'Conversation history changed since the previous attempt. Check whether this prompt was sent before retrying.';
+        recordAttempt(turn, 'unclear', this.now());
+        await save();
+        return;
+      }
+      if (recovered || (turn.marker && ins.markers.includes(turn.marker))) {
         // Already in the conversation (e.g. state lost before it was recorded): never type it twice.
         recordAttempt(turn, 'found_in_history', this.now());
         acknowledge(turn, 'found_in_history', this.now());
         turn.state = 'submitted';
-        turn.baseline = { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
+        turn.baseline ??= { userCount: ins.userCount - 1, assistantCount: Math.min(ins.assistantCount, ins.userCount - 1) };
         turn.submittedAt = this.now();
         turn.deadline = this.now() + this.timeoutFor(p, turn);
         await save();
@@ -2330,7 +2423,7 @@ export class ResearchLoopEngine {
       } else {
         // A read only, so it is not stopped: it can still show that the message went out.
         const again = await this.d.chat.inspect(tabId, platform).catch(() => undefined);
-        const seen = again && (turn.marker ? again.markers.includes(turn.marker) : again.userCount > turn.baseline.userCount);
+        const seen = again && sameConversation(again.url, turn.url) && newPromptInHistory(turn, again);
         turn.state = seen ? 'submitted' : 'uncertain';
         recordAttempt(turn, seen ? 'sent' : 'unclear', this.now());
         if (seen) acknowledge(turn, 'page_confirmed', this.now());
@@ -2671,7 +2764,7 @@ export class ResearchLoopEngine {
     delete p.proposed;
     delete p.pendingTurnId;
     if (p.orchestration) p.orchestration.roundAfterCheck = true;
-    await this.event(p, 'info', 'Exact mode: no setup message is sent to the coordinator. Checking the sessions, then reading the coordinator\'s latest reply.', { session: 'coordinator' });
+    await this.event(p, 'info', p.exactPoolLaunch?.briefing && !p.currentRoundId ? 'Checking sessions before the one-time approved coordinator preparation.' : 'Exact mode: checking sessions, then reading the coordinator\'s latest reply.', { session: 'coordinator' });
     return this.beginSessionCheck(p);
   }
 
@@ -3013,6 +3106,7 @@ export class ResearchLoopEngine {
     return this.locked(id, async () => {
       const p = await this.project(id);
       if (p.status === 'running') throw new AgentError('INVALID_STATE', 'Pause the loop before changing its researcher pool.');
+      if (p.exactPoolLaunch) throw new AgentError('INVALID_STATE', 'Stop the approved pool launch before changing its researcher pool.');
       if (TERMINAL.includes(p.status)) throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
       const detail = (await this.d.repo.detail(p.id))!;
       const round = p.currentRoundId ? detail.rounds.find((r) => r.id === p.currentRoundId) : undefined;

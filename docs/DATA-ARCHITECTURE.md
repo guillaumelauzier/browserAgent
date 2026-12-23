@@ -37,3 +37,5 @@ Optional fields added to stored records without a schema version change. Older r
 | `TaskRecord` | `activeMs?` | Running time summed over runs (time budget). | #20 |
 | `Settings.agent` | `maxModelCallsPerTask`, `maxTabsPerTask`, `maxTaskMinutes` | New limits; stored settings without them get defaults (150, 5, 30) via `mergeSettings`. | #20 |
 | `ResearchResponse` | `via?` | Transport (and manual conversation URL) the answer came through; drives context recaps. Missing = treated as seen by the current chat. | #23 |
+
+**Reviewed pool launch:** the optional local `LoopProject.exactPoolLaunch` records the approved linked registry ID/revision, required researcher IDs and optional one-time coordinator preparation. It is stored on the existing project record; older records need no migration. The actual send uses the existing durable round/turn ledger. Pasted legacy proposals are checked, not persisted as executable workflows.

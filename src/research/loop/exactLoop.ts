@@ -22,7 +22,9 @@
  *         next finished reply and start again.
  *
  * What the extension types in exact mode, and nothing else: each coordinator
- * prompt (exactly), and "Next" (exactly). Never the setup message, briefing,
+ * prompt (exactly), and "Next" (exactly). An explicitly approved eight-agent
+ * launch can prepare the coordinator once, before its first wave. Otherwise
+ * never the setup message, briefing,
  * nonce, prompt wrapper, correction, receipts message, publication follow-up
  * or rollover handoff: where the structured protocol would type one of those,
  * exact mode pauses for the owner instead.
@@ -58,6 +60,7 @@ import type { LoopRepository } from './LoopRepository';
 import { acknowledge, promptFingerprint, recordAttempt } from './dispatch';
 import { parseDriveFileId, sameConversation } from './identity';
 import { NEXT_MESSAGE } from './protocol';
+import { launchIntentProblem, fullWaveProblem } from './poolLaunch';
 import { challengeHeld } from './sessionAttention';
 import { dispatchOrder, extractExactPrompts, type ExactRosterEntry } from './exactExtract';
 import { attributeDeliveries, checkOwnerPick, deliveryIdFromPrompt, type ExactDeliveryScope, type ExactOutstanding } from './exactDelivery';
@@ -200,11 +203,21 @@ export class ExactLoop {
   async newRound(p: LoopProject): Promise<void> {
     const detail = (await this.h.repo.detail(p.id))!;
     const rp = p.orchestration ? await this.h.pool(p) : undefined;
+    const launchProblem = launchIntentProblem(p, rp);
+    if (launchProblem) return this.h.block(p, launchProblem);
     if (rp && !sameConversation(rp.coordinator.active.conversationUrl, p.config.coordinatorUrl)) {
       p.config.coordinatorUrl = rp.coordinator.active.conversationUrl;
       await this.h.event(p, 'warning', `The coordinator is now generation ${rp.coordinator.active.generation}; the loop follows the active coordinator conversation.`, { session: 'coordinator' });
     }
     const last = detail.rounds.filter((r) => r.exact).sort((a, b) => a.seq - b.seq).at(-1);
+    // A saved requesting round survives a worker interruption before the project save.
+    if (p.exactPoolLaunch && !p.currentRoundId && last?.seq === 1 && last.state === 'requesting') {
+      p.currentRoundId = last.id;
+      p.phase = 'requesting_next';
+      p.corrections = 0;
+      return;
+    }
+    const briefing = !last ? p.exactPoolLaunch?.briefing : undefined;
     const lastTurn = last ? detail.turns.find((t) => t.id === last.turnIds.at(-1)) : undefined;
     // EXACT ROLLOVER: the last wave was read from another coordinator conversation.
     const rolled = !!lastTurn && !sameConversation(lastTurn.url, p.config.coordinatorUrl);
@@ -215,7 +228,7 @@ export class ExactLoop {
     const early = lx?.prefetchNext && !lx.prefetchNext.usedByRoundId && !lx.prefetchDiscarded ? lx.prefetchNext : undefined;
     const earlyTurn = early && !pf ? await this.h.repo.getTurn(early.turnId) : undefined;
     const reuse = earlyTurn && sameConversation(earlyTurn.url, p.config.coordinatorUrl) ? earlyTurn : undefined;
-    const source: NonNullable<LoopRound['exact']>['source'] = !last ? 'latest' : pf ? 'prefetch' : rolled ? 'rollover' : 'next';
+    const source: NonNullable<LoopRound['exact']>['source'] = !last ? (briefing ? 'next' : 'latest') : pf ? 'prefetch' : rolled ? 'rollover' : 'next';
     const round: LoopRound = { id: this.h.newId(), projectId: p.id, seq: detail.rounds.length + 1, state: 'requesting', turnIds: [], warnings: [], startedAt: this.h.now(), exact: { source } };
     const turn =
       source === 'prefetch'
@@ -223,7 +236,7 @@ export class ExactLoop {
         : source === 'next' && reuse
           ? await this.adoptEarlyNext(reuse, round.id)
           : source === 'next' && !early
-            ? await this.h.newTurn(p, 'coordinator', 'next', NEXT_MESSAGE, { roundId: round.id, noMarker: true })
+            ? await this.h.newTurn(p, 'coordinator', 'next', briefing ?? NEXT_MESSAGE, { roundId: round.id, noMarker: true })
             : await this.adoptTurn(p, round.id);
     if (!turn) return;
     if (last?.exact && (pf || early)) {
@@ -246,7 +259,7 @@ export class ExactLoop {
           ? `The "${NEXT_MESSAGE}" sent early (prefetch) for this wave cannot be read; the coordinator's latest finished reply is read instead. "${NEXT_MESSAGE}" is not typed again.`
           : `Requesting the next prompts from ChatGPT ("${NEXT_MESSAGE}").`,
     }[source];
-    await this.h.event(p, 'info', said, { session: 'coordinator', roundId: round.id });
+    await this.h.event(p, 'info', briefing ? 'Requesting the first eight prompts using the approved coordinator preparation.' : said, { session: 'coordinator', roundId: round.id });
   }
 
   /** Prefetch mode: the "Next" typed early, not answered (or not extracted) yet, becomes this wave's coordinator message. Nothing is typed. */
@@ -320,6 +333,8 @@ export class ExactLoop {
 
   /** Steps 3–7: the coordinator's reply, extracted and recorded before anything is typed. */
   async stepCoordinator(p: LoopProject, round: LoopRound): Promise<void> {
+    const launchProblem = launchIntentProblem(p, p.exactPoolLaunch ? await this.h.pool(p) : undefined);
+    if (launchProblem) return this.h.block(p, launchProblem);
     const turn = await this.h.repo.getTurn(round.turnIds.at(-1)!);
     if (!turn) return this.h.block(p, 'The coordinator message is missing.');
     if ((turn.kind === 'next' && turn.state === 'pending') || (round.exact?.source === 'prefetch' && !round.exact.recordedAt)) {
@@ -340,6 +355,8 @@ export class ExactLoop {
     await this.h.stepTurn(p, turn);
     if (turn.state === 'blocked' || turn.state === 'uncertain' || turn.state === 'failed' || turn.state === 'timed_out') return this.h.coordinatorProblem(p, turn);
     if (turn.state !== 'replied' || turn.error) return;
+    const changed = launchIntentProblem(p, p.exactPoolLaunch ? await this.h.pool(p) : undefined);
+    if (changed) return this.h.block(p, changed);
     if (round.exact?.recordedAt) return this.toResearch(p, round);
 
     const reply = turn.reply ?? '';
@@ -352,7 +369,7 @@ export class ExactLoop {
       await this.h.repo.putRound(round);
       await this.h.event(p, 'warning', error, { session: 'coordinator', roundId: round.id });
       // Exact mode never types a correction: the owner looks at the reply in ChatGPT.
-      return this.h.block(p, `${error} Nothing was dispatched and nothing was typed. Fix it in the ChatGPT conversation if needed, then use "Ask coordinator again" to read its latest reply again.`);
+      return this.h.block(p, `${error} ${p.exactPoolLaunch ? 'Nothing was dispatched to researchers.' : 'Nothing was dispatched and nothing was typed.'} Fix it in the ChatGPT conversation if needed, then use "Ask coordinator again" to read its latest reply again.`);
     };
     const page = turn.replyPage;
     if (page && page.state !== 'complete') return refuse(`The coordinator page was not showing a finished reply (${page.evidence}).${page.manual ? ` ${page.manual}` : ''}`);
@@ -362,6 +379,11 @@ export class ExactLoop {
     const roster = await this.roster(p);
     const ex = extractExactPrompts({ text: reply, ...(turn.replyBlocks?.length && { blocks: turn.replyBlocks }) }, roster);
     if (ex.error || !ex.prompts.length) return refuse(`Coordinator reply: ${ex.error ?? 'no research prompt was found.'}`);
+
+    if (p.exactPoolLaunch) {
+      const problem = fullWaveProblem(ex, p.exactPoolLaunch.requiredIds);
+      if (problem) return refuse(problem);
+    }
 
     // Drive before dispatch: a document that already existed never counts as a delivery.
     const scope = await this.scope(p);
@@ -454,6 +476,8 @@ export class ExactLoop {
   /* ---------------------------- steps 8–19: the wave ---------------------------- */
 
   async stepResearch(p: LoopProject, round: LoopRound): Promise<void> {
+    const problem = launchIntentProblem(p, p.exactPoolLaunch ? await this.h.pool(p) : undefined);
+    if (problem) return this.h.block(p, problem);
     let detail = (await this.h.repo.detail(p.id))!;
     const mine = detail.assignments.filter((a) => a.roundId === round.id && a.exact).sort((a, b) => a.order - b.order);
     const mode = dispatchModeOf(p);

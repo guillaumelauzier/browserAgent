@@ -100,6 +100,8 @@ export async function routeLoop(req: LoopRequest, d: LoopDeps): Promise<UiRespon
       return e.view(req.id);
     case 'loopDelete':
       return e.remove(req.id);
+    case 'loopLaunchPool':
+      return e.launchPool(req.id, req.input);
     case 'loopInitialize':
       return e.initialize(req.id, { reinitialize: req.reinitialize === true });
     case 'loopConfirmConfig':

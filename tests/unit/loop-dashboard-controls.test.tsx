@@ -1,0 +1,123 @@
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AgentError } from '../../src/shared/types/results';
+import { PLATFORM_ORIGINS } from '../../src/research/loop/identity';
+import { GOOGLE_API_ORIGINS } from '../../src/integrations/google-sheets/GoogleAuth';
+import { setup, until } from '../integration/loopHarness';
+
+const { request, stub } = vi.hoisted(() => ({
+  request: vi.fn(),
+  stub: (name: string) => async () => ({ [name]: () => null }),
+}));
+vi.mock('../../src/ui/api/client', () => ({ request }));
+vi.mock('../../src/ui/hooks/useBackground', () => ({ useBackground: () => ({ loopRev: 0 }) }));
+vi.mock('../../src/ui/components/loop/OpsPanel', stub('OpsPanel'));
+vi.mock('../../src/ui/components/loop/CapacityPanel', stub('CapacityPanel'));
+vi.mock('../../src/ui/components/loop/ProviderConfirmationCard', stub('ProviderConfirmationCard'));
+vi.mock('../../src/ui/components/loop/CoordinatorRolloverCard', stub('CoordinatorRolloverCard'));
+vi.mock('../../src/ui/components/loop/PoolLinkCard', stub('PoolLinkCard'));
+vi.mock('../../src/ui/components/loop/SessionTabsPanel', stub('SessionTabsPanel'));
+vi.mock('../../src/ui/components/loop/ExactWaveCard', stub('ExactWaveCard'));
+
+const { LoopDashboard } = await import('../../src/ui/components/loop/LoopDashboard');
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+const aiOrigins = [...PLATFORM_ORIGINS.chatgpt, ...PLATFORM_ORIGINS.perplexity, ...PLATFORM_ORIGINS.gemini];
+const permissions = { contains: vi.fn(), request: vi.fn() };
+let root: Root;
+let host: HTMLDivElement;
+let s: ReturnType<typeof setup>;
+let id: string;
+
+beforeEach(async () => {
+  request.mockReset();
+  permissions.contains.mockReset().mockResolvedValue(false);
+  permissions.request.mockReset().mockResolvedValue(true);
+  vi.stubGlobal('chrome', { permissions });
+  s = setup({ userUrls: true });
+  id = (await s.create()).id;
+  vi.spyOn(s.world, 'submit').mockRejectedValue(new AgentError('TARGET_NOT_INTERACTABLE', 'The Send button is disabled.'));
+  await s.engine.initialize(id);
+  await until(s, id, (p) => p.status === 'awaiting_user' && p.phase === 'initializing');
+  request.mockImplementation(async (req) => {
+    switch (req.type) {
+      case 'loopGet': return s.engine.view(id);
+      case 'loopDriveStatus': return { metadata: false, content: false };
+      case 'loopDriveConnect': return { metadata: true, content: false };
+      case 'loopUpdate': return s.engine.updateConfig(id, req.input);
+      case 'loopResume': return s.engine.resume(id);
+      default: throw Error('Unexpected UI request ' + req.type);
+    }
+  });
+  host = document.createElement('div');
+  document.body.appendChild(host);
+  root = createRoot(host);
+  await act(async () => root.render(<LoopDashboard id={id} onEdit={() => undefined} onDeleted={() => undefined} />));
+});
+afterEach(() => {
+  act(() => root.unmount());
+  host.remove();
+  vi.unstubAllGlobals();
+});
+const button = (label: string) => [...host.querySelectorAll('button')].find((b) => b.textContent?.trim() === label)!;
+const feedback = () => host.querySelector('[data-testid="loop-action-feedback"]')?.textContent;
+const siteAccess = () => host.querySelector('[data-testid="loop-site-access"]')?.textContent;
+async function click(label: string) { await act(async () => { button(label).click(); }); }
+
+describe('research loop dashboard access and recovery controls', () => {
+  it('requests only AI sites and shows a verified grant without starting or resuming research', async () => {
+    expect(siteAccess()).toContain('Not granted');
+    permissions.contains.mockResolvedValue(true);
+    await click('Allow site access');
+    expect(permissions.request).toHaveBeenCalledWith({ origins: aiOrigins });
+    expect(permissions.contains).toHaveBeenLastCalledWith({ origins: aiOrigins });
+    expect(siteAccess()).toBe('Granted by Chrome');
+    expect(feedback()).toContain('does not start or resume');
+    expect(request.mock.calls.map(([r]) => r.type)).not.toContain('loopResume');
+  });
+
+  it('shows denied, ineffective and rejected permission requests', async () => {
+    permissions.request.mockResolvedValueOnce(false);
+    await click('Allow site access');
+    expect(feedback()).toContain('not granted');
+    permissions.request.mockResolvedValueOnce(true);
+    await click('Allow site access');
+    expect(feedback()).toContain('still reports missing');
+    permissions.request.mockRejectedValueOnce(new Error('Permission request rejected'));
+    await click('Allow site access');
+    expect(siteAccess()).toBe('Could not check');
+    expect(host.textContent).toContain('Permission request rejected');
+  });
+
+  it('requests Google sign-in and Google API hosts separately when connecting Drive', async () => {
+    await click('Connect Google Drive');
+    expect(permissions.request).toHaveBeenCalledWith({ permissions: ['identity'], origins: GOOGLE_API_ORIGINS });
+    expect(host.querySelector('[data-testid="loop-drive"]')?.textContent).toContain('Connected');
+  });
+
+  it('switches the interrupted setup to Exact without sending or deleting the recorded setup', async () => {
+    const before = await s.engine.view(id);
+    expect(before.project.config.protocol).not.toBe('exact');
+    const old = before.project.pendingTurnId!;
+    await click('Switch to Exact mode');
+    const after = await s.engine.view(id);
+    expect(after.project).toMatchObject({ status: 'draft', phase: 'configured', config: { ...before.project.config, protocol: 'exact' } });
+    expect(after.project.pendingTurnId).toBeUndefined();
+    expect(after.turns.find(t => t.id === old)?.state).toBe('failed');
+    expect(button('Initialize project').disabled).toBe(false);
+    expect(button('Ask coordinator again')).toBeUndefined();
+    expect(button('Resume')).toBeUndefined();
+    expect(host.querySelector('[data-testid="loop-protocol"]')?.textContent).toContain('Exact');
+    expect(request.mock.calls.map(([r]) => r.type)).not.toContain('loopInitialize');
+    expect(s.world.calls.filter(c => c.op === 'submit')).toHaveLength(0);
+  });
+
+  it('reports an unresolved Resume rather than silently clearing its reason', async () => {
+    const current = await s.engine.view(id);
+    request.mockImplementation(async (r) => r.type === 'loopGet' ? current : r.type === 'loopDriveStatus' ? { metadata: false } : current.project);
+    await click('Resume');
+    expect(feedback()).toContain('Needs you');
+    expect(feedback()).toContain('Send button is disabled');
+  });
+});

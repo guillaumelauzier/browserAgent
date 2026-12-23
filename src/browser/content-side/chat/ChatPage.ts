@@ -33,6 +33,8 @@ const norm = collapse;
 export interface ChatPageOptions {
   /** How long `submit` watches the page for proof that the message was sent. */
   submitConfirmMs?: number;
+  /** Bounded time for the provider to enable Send after verified insertion. */
+  sendReadyMs?: number;
   /**
    * Called once when an armed reply has settled (#174): nothing is being
    * written and the page has been quiet for the armed time. It only lets the
@@ -440,17 +442,27 @@ export class ChatPage {
     const p = CHAT_PROFILES[platform];
     const composer = this.writableComposer(p);
     const expected = text.replace(/\r\n?/g, '\n').length;
-    this.typer.type(composer, text, { clear: true, perCharacter: false });
+    const url = this.doc.location?.href;
+    // A proven pre-click retry can reuse the exact draft without disturbing the editor.
+    if (!matchesComposerText(composer, text)) this.typer.type(composer, text, { clear: true, perCharacter: false });
     let current = this.writableComposer(p);
-    const length = () => composerText(current).length;
-    if (matchesComposerText(current, text)) return { verified: true, method: 'insertText', length: length(), expected };
-    // Rich editors (ProseMirror, Quill) accept a paste event when insertText is ignored.
-    if (this.paste(current, text)) {
+    let method: ChatInsertResult['method'] = 'insertText';
+    if (!matchesComposerText(current, text) && this.paste(current, text)) {
+      method = 'paste';
       await sleep(50);
       current = this.writableComposer(p);
-      return { verified: matchesComposerText(current, text), method: 'paste', length: length(), expected };
     }
-    return { verified: false, method: 'insertText', length: length(), expected };
+    // Reactive editors can render the text before they enable Send. Wait here,
+    // BEFORE the engine's final stop/lease checkpoint, never inside submit.
+    const deadline = Date.now() + (this.opts.sendReadyMs ?? 2_000);
+    while (matchesComposerText(current, text)) {
+      if (this.doc.location?.href !== url) throw new AgentError('INVALID_STATE', 'The conversation changed while preparing the prompt.');
+      const send = this.sendButton(p);
+      if ((send && !isDisabled(send)) || Date.now() >= deadline) break;
+      await sleep(50);
+      current = this.writableComposer(p);
+    }
+    return { verified: matchesComposerText(current, text), method, length: composerText(current).length, expected };
   }
 
   private paste(el: Element, text: string): boolean {

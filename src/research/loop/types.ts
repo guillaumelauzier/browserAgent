@@ -20,6 +20,7 @@ import type { AttentionSession } from './sessionAttention';
 import type { AdapterState } from '../orchestration/adapters/types';
 import type { ExactCodeBlock, ExactSource } from './exactExtract';
 import type { LabelBaseline, PageLabels } from './labelDrift';
+import type { PoolLaunchIntent } from './poolLaunch';
 
 export const LOOP_AGENTS = ['perplexity', 'gemini'] as const;
 export type LoopAgent = (typeof LOOP_AGENTS)[number];
@@ -155,6 +156,8 @@ export interface ProposedConfig {
 }
 
 export interface LoopProject {
+  /** Explicit, bounded eight-agent launch; local-only, absent on ordinary Exact loops. */
+  exactPoolLaunch?: PoolLaunchIntent;
   /** Local preference; opening tabs never authorizes sending messages. */
   autoOpenOnSave?: boolean;
   tabOpenWarning?: string;

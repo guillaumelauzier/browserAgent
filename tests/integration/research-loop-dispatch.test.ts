@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { AgentError } from '../../src/shared/types/results';
 import { MemoryLoopRepository } from '../../src/research/loop/LoopRepository';
 import { ResearchLoopEngine } from '../../src/research/loop/ResearchLoopEngine';
 import type { ChatTurn } from '../../src/research/loop/types';
@@ -183,5 +184,60 @@ describe('dispatch ledger (#39)', () => {
     await s.run(p0.id, 2);
     expect((await s.repo.getTurn(t.id))!.state).toBe('uncertain');
     expect(s.world.userTexts(GEM)).toHaveLength(0);
+  });
+});
+
+describe('bounded pre-click recovery', () => {
+  async function failSetup() {
+    const s = setup({ userUrls: true });
+    const p = await s.create();
+    const spy = vi.spyOn(s.world, 'submit').mockRejectedValue(new AgentError('TARGET_NOT_INTERACTABLE', 'The Send button is disabled.'));
+    await s.engine.initialize(p.id);
+    await until(s, p.id, (x) => x.status === 'awaiting_user' && x.phase === 'initializing');
+    const turn = find(s, (t) => t.kind === 'init');
+    expect(turn.state).toBe('failed');
+    expect(turn.attemptLog?.map((a) => a.outcome)).toEqual(['not_sent', 'not_sent', 'not_sent']);
+    expect(s.world.userTexts(COORD)).toHaveLength(0);
+    spy.mockRestore();
+    return { s, p, turn };
+  }
+
+  it('Resume retries a setup known not to have reached Send', async () => {
+    const { s, p, turn } = await failSetup();
+    await s.engine.resume(p.id);
+    await until(s, p.id, (x) => x.phase === 'researching');
+    expect(s.world.userTexts(COORD).filter((x) => x === turn.text)).toHaveLength(1);
+    expect((await s.repo.getTurn(turn.id))?.ack?.via).toBe('send_verified');
+  });
+
+  it('Resume reconciles a setup the owner sent manually without sending it again', async () => {
+    const { s, p, turn } = await failSetup();
+    const c = s.world.conv(COORD);
+    c.messages.push({ role: 'user', text: turn.text });
+    c.messages.push({ role: 'assistant', text: c.respond(turn.text, c)!.text });
+    await s.engine.resume(p.id);
+    await until(s, p.id, (x) => x.phase === 'researching');
+    expect(s.world.userTexts(COORD).filter((x) => x === turn.text)).toHaveLength(1);
+    expect((await s.repo.getTurn(turn.id))?.ack?.via).toBe('found_in_history');
+  });
+
+  it('holds a retry when unrelated new history appears', async () => {
+    const { s, p, turn } = await failSetup();
+    s.world.conv(COORD).messages.push({ role: 'user', text: 'Unrelated owner question' });
+    await s.engine.resume(p.id);
+    expect((await s.repo.getTurn(turn.id))?.state).toBe('uncertain');
+    expect(s.world.userTexts(COORD)).toEqual(['Unrelated owner question']);
+  });
+
+  it('switching an interrupted legacy setup to Exact mode never sends the setup again', async () => {
+    const { s, p, turn } = await failSetup();
+    const changed = await s.engine.updateConfig(p.id, { projectName: p.config.projectName, coordinatorUrl: p.config.coordinatorUrl, protocol: 'exact' });
+    expect(changed).toMatchObject({ status: 'draft', phase: 'configured', config: { protocol: 'exact' } });
+    expect(changed.pendingTurnId).toBeUndefined();
+    s.world.conv(COORD).messages.push({ role: 'user', text: 'Owner request' }, { role: 'assistant', text: 'No research prompts yet.' });
+    await s.engine.start(p.id);
+    await s.run(p.id, 5);
+    expect(s.world.userTexts(COORD)).toEqual(['Owner request']);
+    expect((await s.repo.getTurn(turn.id))?.state).toBe('failed');
   });
 });

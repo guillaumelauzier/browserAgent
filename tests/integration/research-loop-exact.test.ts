@@ -3,7 +3,8 @@
  * 1 ChatGPT coordinator + 4 Perplexity + 4 Gemini researchers. Synthetic only;
  * fixture-certified, live NOT executed.
  */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { AgentError } from '../../src/shared/types/results';
 import { LABELS, exactLoop, promptOf, waveReply } from './exactHarness';
 
 const order = (h: Awaited<ReturnType<typeof exactLoop>>) => h.rp.researchers.map((r) => r.conversationUrl!);
@@ -54,6 +55,24 @@ describe('exact loop: full wave', () => {
     const counts = new Map<string, number>();
     for (const s of h.submitted()) counts.set(`${s.url}|${s.text}`, (counts.get(`${s.url}|${s.text}`) ?? 0) + 1);
     for (const [k, n] of counts) if (!k.endsWith('|Next')) expect(n).toBe(1);
+  });
+
+  it('recovers a transient pre-click refusal and delivers all eight verbatim without duplicate sends', async () => {
+    const h = await exactLoop({ waves: 1 });
+    const original = h.world.submit.bind(h.world);
+    const firstPrompt = promptOf(1, 0);
+    let refused = 0;
+    vi.spyOn(h.world, 'submit').mockImplementation(async (tab, platform, text) => {
+      if (text === firstPrompt && refused++ === 0) throw new AgentError('TARGET_NOT_INTERACTABLE', 'The Send button is disabled.');
+      return original(tab, platform, text);
+    });
+    await h.engine.start(h.id);
+    await h.until(() => h.world.userTexts(h.coord).includes('Next'), 300);
+    expect(refused).toBe(2);
+    expect(h.submitted().slice(0, 8)).toEqual(order(h).map((url, i) => ({ url, text: promptOf(1, i) })));
+    expect(h.world.userTexts(h.coord)).toEqual(['Owner master prompt (synthetic).', 'Next']);
+    const v = await h.engine.view(h.id);
+    expect(v.assignments.filter((a) => a.round === 1 && a.status === 'completed' && a.artifact?.method === 'drive_api')).toHaveLength(8);
   });
 
   it('never sends "Next" while a document is missing (premature Next prevented)', async () => {
