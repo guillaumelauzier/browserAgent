@@ -96,6 +96,26 @@ describe('deriveOverview', () => {
     expect(row!.gates.delivery.problems).toBe(1);
   });
 
+  it('does not show a detached, proven-unsent legacy setup as a current Exact-mode blocker', () => {
+    const d = base('loop-draft', 'Synthetic draft', { status: 'draft', phase: 'configured' });
+    d.project.config.protocol = 'exact';
+    const legacy = turn('old', 'coordinator', 'failed', {
+      kind: 'init', error: 'The message box does not hold the exact prompt.',
+      attemptLog: [{ at: T0, outcome: 'not_sent' }],
+    });
+    d.turns = [legacy];
+    expect(deriveOverview([{ detail: d }], NOW).blocked).toEqual([]);
+    expect(d.turns).toEqual([legacy]); // historical evidence is untouched
+    // A still-referenced or potentially submitted turn must remain visible.
+    d.project.pendingTurnId = legacy.id;
+    expect(deriveOverview([{ detail: d }], NOW).blocked).toHaveLength(1);
+    delete d.project.pendingTurnId;
+    legacy.attemptLog = [{ at: T0, outcome: 'unclear' }];
+    expect(deriveOverview([{ detail: d }], NOW).blocked).toHaveLength(1);
+    legacy.state = 'uncertain';
+    expect(deriveOverview([{ detail: d }], NOW).approvals.map((a) => a.kind)).toContain('uncertain_turn');
+  });
+
   it('falls back to the lease recorded on the assignment without live state', () => {
     const r = deriveResearchers(linked(), NOW, pool);
     expect(r[0]!.leaseExpiresAt).toBe(NOW + 30_000);

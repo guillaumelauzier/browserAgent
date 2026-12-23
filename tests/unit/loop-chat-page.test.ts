@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { composerText, matchesComposerText } from '../../src/browser/content-side/chat/composerText';
 import { ChatPage } from '../../src/browser/content-side/chat/ChatPage';
 
 /** Minimal stand-ins for the three sites' markup (the selectors in profiles.ts). */
@@ -95,6 +96,104 @@ describe('ChatPage (content side, 7.3)', () => {
     expect((await ready.insert('chatgpt', 'Exact prompt')).verified).toBe(false);
     expect(document.querySelector('#prompt-textarea')!.textContent).toBe('Owner edit');
     expect(ready.inspect('chatgpt').userCount).toBe(1);
+  });
+
+  it('reads ProseMirror trailing caret breaks without changing real line breaks or indentation', () => {
+    mount('chatgpt');
+    const editor = document.querySelector('#prompt-textarea')!;
+    editor.classList.add('ProseMirror');
+    editor.innerHTML = '<p>First<br class="ProseMirror-trailingBreak"></p><p><br class="ProseMirror-trailingBreak"></p><p>  Last<br><br class="ProseMirror-trailingBreak"></p>';
+    expect(composerText(editor)).toBe('First\n\n  Last\n');
+    expect(matchesComposerText(editor, 'First\n\n  Last\n')).toBe(true);
+    expect(matchesComposerText(editor, 'First\n\n  Last')).toBe(false);
+    // A BR without the explicit editor decoration remains data.
+    editor.innerHTML = '<p>First<br></p>';
+    expect(matchesComposerText(editor, 'First')).toBe(false);
+    editor.classList.remove('ProseMirror');
+    editor.innerHTML = '<p>First<br class="ProseMirror-trailingBreak"></p>';
+    expect(matchesComposerText(editor, 'First')).toBe(false);
+  });
+
+  it('waits for a rich editor to normalize the draft and verifies the exact same prompt before Send', async () => {
+    const send = mount('chatgpt');
+    const editor = document.querySelector('#prompt-textarea')!;
+    editor.classList.add('ProseMirror');
+    const prompt = 'First\n\n  Last';
+    editor.addEventListener('input', () => {
+      if (editor.textContent !== prompt) return;
+      setTimeout(() => { editor.innerHTML = '<p>First</p><p><br class="ProseMirror-trailingBreak"></p><p>  Last<br class="ProseMirror-trailingBreak"></p>'; }, 20);
+    });
+    const posted = vi.fn(() => { expect(composerText(editor)).toBe(prompt); });
+    // Replace the fixture's original listener (which reads textContent, not paragraphs).
+    const replacement = send.cloneNode(true) as HTMLButtonElement;
+    send.replaceWith(replacement);
+    replacement.addEventListener('click', () => {
+      posted();
+      const message = document.createElement('div');
+      message.setAttribute('data-message-author-role', 'user');
+      message.textContent = composerText(editor);
+      document.querySelector('main')!.append(message);
+    });
+    expect((await page.insert('chatgpt', prompt)).verified).toBe(true);
+    expect(editor.querySelector('.ProseMirror-trailingBreak')).not.toBeNull();
+    expect(posted).not.toHaveBeenCalled();
+    expect((await page.submit('chatgpt', prompt)).sent).toBe('verified');
+    expect(posted).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([true, false])('uses the rich-editor paste handler when handled (%s), otherwise falls back to native insertion', async (handled) => {
+    mount('chatgpt');
+    const editor = document.querySelector('#prompt-textarea')!;
+    editor.classList.add('ProseMirror');
+    // The DOM fixture lacks real clipboard constructors. These stand-ins
+    // deliver only the event's explicitly supplied plain text, not a clipboard.
+    class Transfer {
+      private value = '';
+      setData(_type: string, value: string) { this.value = value; }
+      getData(_type: string) { return this.value; }
+    }
+    class PasteEvent extends Event {
+      readonly clipboardData: Transfer;
+      constructor(type: string, init: EventInit & { clipboardData: Transfer }) {
+        super(type, init); this.clipboardData = init.clipboardData;
+      }
+    }
+    vi.stubGlobal('DataTransfer', Transfer);
+    vi.stubGlobal('ClipboardEvent', PasteEvent);
+    try {
+      const prompt = 'First\n  Last';
+      const paste = vi.fn((e: Event) => {
+        if (handled) {
+          e.preventDefault();
+          expect((e as PasteEvent).clipboardData.getData('text/plain')).toBe(prompt);
+          editor.innerHTML = '<p>First</p><p>  Last<br class="ProseMirror-trailingBreak"></p>';
+        }
+      });
+      editor.addEventListener('paste', paste);
+      const native = vi.fn();
+      editor.addEventListener('input', native);
+      const result = await page.insert('chatgpt', prompt);
+      expect(result).toMatchObject({ verified: true, length: prompt.length, method: handled ? 'paste' : 'insertText' });
+      expect(paste).toHaveBeenCalledTimes(1);
+      if (handled) expect(native).not.toHaveBeenCalled();
+      expect(composerText(editor)).toBe(prompt);
+      expect(page.inspect('chatgpt').userCount).toBe(1);
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it('does not accept or overwrite a late rich-editor draft edit while Send is enabled', async () => {
+    const send = mount('chatgpt');
+    const editor = document.querySelector('#prompt-textarea')!;
+    editor.classList.add('ProseMirror');
+    const clicks = vi.fn();
+    send.addEventListener('click', clicks);
+    editor.addEventListener('input', () => {
+      if (editor.textContent === 'Exact prompt') setTimeout(() => { editor.textContent = 'Owner edit'; }, 20);
+    });
+    expect((await page.insert('chatgpt', 'Exact prompt')).verified).toBe(false);
+    expect(editor.textContent).toBe('Owner edit');
+    await expect(page.submit('chatgpt', 'Exact prompt')).rejects.toThrow(/exact prompt/);
+    expect(clicks).not.toHaveBeenCalled();
   });
 
   it('refuses to click Send when the box does not hold the exact prompt', async () => {

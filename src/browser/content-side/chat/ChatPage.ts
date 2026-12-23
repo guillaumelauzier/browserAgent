@@ -6,7 +6,7 @@ import { isDisabled, isEditable, isVisible, sensitiveFieldKind } from '../../dom
 import { detectChallenge, inChallengeWidget } from '../../dom/challenge';
 import { ClickController } from '../../interaction/ClickController';
 import { TypingController } from '../../interaction/TypingController';
-import { composerText, matchesComposerText } from './composerText';
+import { composerText, isProseMirrorComposer, matchesComposerText } from './composerText';
 import {
   ALERT_HINT_RE,
   CHALLENGE_TEXT_RE,
@@ -443,31 +443,58 @@ export class ChatPage {
     const composer = this.writableComposer(p);
     const expected = text.replace(/\r\n?/g, '\n').length;
     const url = this.doc.location?.href;
-    // A proven pre-click retry can reuse the exact draft without disturbing the editor.
-    if (!matchesComposerText(composer, text)) this.typer.type(composer, text, { clear: true, perCharacter: false });
-    let current = this.writableComposer(p);
+    const read = () => {
+      if (this.doc.location?.href !== url) throw new AgentError('INVALID_STATE', 'The conversation changed while preparing the prompt.');
+      return this.writableComposer(p);
+    };
+    let current = composer;
     let method: ChatInsertResult['method'] = 'insertText';
-    if (!matchesComposerText(current, text) && this.paste(current, text)) {
-      method = 'paste';
-      await sleep(50);
-      current = this.writableComposer(p);
+    // Let rich editors process multiline text through their paste handler.
+    // No system clipboard access. If the synthetic event is ignored and the
+    // draft is unchanged, use the existing native insertion path instead.
+    if (!matchesComposerText(current, text) && isProseMirrorComposer(current) && text.includes('\n')) {
+      const before = composerText(current);
+      const pasted = this.paste(current, text);
+      current = read();
+      if (pasted && (pasted.handled || composerText(current) !== before)) {
+        method = 'paste';
+        await sleep(50);
+        current = read();
+      }
+    }
+    // A proven pre-click retry can reuse the exact draft without disturbing the editor.
+    if (method === 'insertText' && !matchesComposerText(current, text)) {
+      this.typer.type(current, text, { clear: true, perCharacter: false });
+      current = read();
+      if (!matchesComposerText(current, text) && this.paste(current, text)) {
+        method = 'paste';
+        await sleep(50);
+        current = read();
+      }
+    }
+    // ProseMirror can replace the DOM after the input event even when Send is
+    // already enabled. Sample again after that render, never retype a draft
+    // that changes during the wait. The final submit still checks exact text.
+    if (isProseMirrorComposer(current) && matchesComposerText(current, text)) {
+      await sleep(75);
+      current = read();
     }
     // Reactive editors can render the text before they enable Send. Wait here,
     // BEFORE the engine's final stop/lease checkpoint, never inside submit.
     const deadline = Date.now() + (this.opts.sendReadyMs ?? 2_000);
     while (matchesComposerText(current, text)) {
-      if (this.doc.location?.href !== url) throw new AgentError('INVALID_STATE', 'The conversation changed while preparing the prompt.');
       const send = this.sendButton(p);
       if ((send && !isDisabled(send)) || Date.now() >= deadline) break;
       await sleep(50);
-      current = this.writableComposer(p);
+      current = read();
     }
     return { verified: matchesComposerText(current, text), method, length: composerText(current).length, expected };
   }
 
-  private paste(el: Element, text: string): boolean {
+  private paste(el: Element, text: string): { handled: boolean } | undefined {
     const view = el.ownerDocument.defaultView as (Window & typeof globalThis) | null;
-    if (!view || typeof view.DataTransfer !== 'function' || typeof view.ClipboardEvent !== 'function') return false;
+    if (!view || typeof view.DataTransfer !== 'function' || typeof view.ClipboardEvent !== 'function') return undefined;
+    (el as HTMLElement).focus({ preventScroll: true });
     const sel = el.ownerDocument.getSelection();
     const range = el.ownerDocument.createRange();
     range.selectNodeContents(el);
@@ -475,8 +502,8 @@ export class ChatPage {
     sel?.addRange(range);
     const data = new view.DataTransfer();
     data.setData('text/plain', text);
-    el.dispatchEvent(new view.ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-    return true;
+    const event = new view.ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true });
+    return { handled: !el.dispatchEvent(event) };
   }
 
   /**
@@ -487,7 +514,10 @@ export class ChatPage {
   async submit(platform: ChatPlatform, expected: string): Promise<ChatSubmitResult> {
     const p = CHAT_PROFILES[platform];
     const composer = this.writableComposer(p);
-    if (!expected || !matchesComposerText(composer, expected)) throw new AgentError('INVALID_STATE', 'The message box does not hold the exact prompt; nothing was sent.');
+    if (!expected || !matchesComposerText(composer, expected)) {
+      // Lengths only: never report the prompt, draft or mismatched characters.
+      throw new AgentError('INVALID_STATE', `The message box does not hold the exact prompt (read ${composerText(composer).length}, expected ${expected.replace(/\r\n?/g, '\n').length} characters). Nothing was sent.`);
+    }
     const send = this.sendButton(p);
     if (!send) throw new AgentError('TARGET_NOT_FOUND', 'The Send button was not found.');
     if (isDisabled(send)) throw new AgentError('TARGET_NOT_INTERACTABLE', 'The Send button is disabled.');

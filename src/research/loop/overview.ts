@@ -244,7 +244,13 @@ function blockedItems(d: LoopProjectDetail, researchers: readonly ResearcherOver
   const p = d.project;
   const out: BlockedItem[] = [];
   if (p.status === 'failed') out.push({ kind: 'project', label: 'Loop', state: 'failed', ...(safeText(p.blockedReason) && { problem: safeText(p.blockedReason)! }) });
-  const coord = latest(d.turns.filter((t) => t.session === 'coordinator'));
+  // A deliberate switch from Structured setup to Exact detaches a legacy
+  // pre-wave setup. Its proven-unsent failure is historical, not a current
+  // blocker. Do not hide active or uncertain sends (even an older attempt).
+  const coord = latest(d.turns.filter((t) => t.session === 'coordinator' &&
+    !(p.config.protocol === 'exact' && !t.roundId && t.id !== p.pendingTurnId &&
+      (t.kind === 'init' || t.kind === 'correction') && FAILED_TURN.includes(t.state) &&
+      t.submittedAt === undefined && !t.ack && t.attemptLog?.length && t.attempts <= t.attemptLog.length && t.attemptLog.every((a) => a.outcome === 'not_sent'))));
   if (coord && FAILED_TURN.includes(coord.state)) out.push({ kind: 'session', label: 'Coordinator', state: coord.state, ...(safeText(coord.error) && { problem: safeText(coord.error)! }) });
   for (const r of researchers.filter((x) => x.status === 'blocked')) out.push({ kind: 'session', label: r.label, state: r.assignmentStatus ?? 'blocked', ...(r.problem && { problem: r.problem }) });
   return out;
