@@ -49,6 +49,7 @@ import type { CrmSchema } from '../../crm/schema';
 import type { ImportView } from '../../crm/connections/importer';
 import type { CrmView, ReviewAction } from '../../crm/service';
 import type { SyncJob } from '../../crm/sync';
+import type { CandidateRequest, CandidateResponseMap } from './candidateMessages';
 import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
 import type { ProjectRequest, ProjectResponseMap } from './projectMessages';
 import type { BuildInfo } from '../buildInfo';
@@ -328,9 +329,11 @@ export type UiRequest =
   // Project memory (M9, #10).
   | MemoryRequest
   // Project profiles and run plans (#344).
-  | ProjectRequest;
+  | ProjectRequest
+  // Candidate profile (#342).
+  | CandidateRequest;
 
-export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap {
+export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, CandidateResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;

@@ -137,6 +137,7 @@ src/
   integrations/google-drive    DriveClient (drive.file: account, app-property search, folder, multipart upload)
   integrations/table           TableSource abstraction, CSV, A1 notation, header detection, local tables
   jobs/                        TableJobRunner (row-by-row jobs), row selection, output planning
+  recovery/                    ItemRun: per-item intent/outcome records, reconciliation and leases (docs/ITEM-RUNS.md)
   business/                    Business record schema, validation, derived field status, identity comparison (pure, docs/BUSINESS-RECORDS.md)
   research/    (M6)  SessionRegistry, ResearchRepository, ResearchProjects, ResearchOrchestrator, delegation parser, AssignmentDispatcher,
                      adapters/ (ApiAdapter, ManualAdapter, SessionGate), report (assembly), ReportPublisher (Drive),
