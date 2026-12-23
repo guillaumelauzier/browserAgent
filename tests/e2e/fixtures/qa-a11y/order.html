@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Fictional order of stops</title></head>
+<body style="background:#fff">
+<h1>Order</h1>
+<a href="#x" id="a">Link</a><a id="nohref">Not a link</a>
+<button id="late" tabindex="2">Late</button><button id="early" tabindex="1">Early</button><button tabindex="-1" id="never">Never</button>
+<fieldset disabled><legend><button id="legend">In the legend</button></legend><button id="off">Off</button></fieldset>
+<button aria-disabled="true" id="soft">Softly disabled</button>
+<div inert><button id="inert">Inert</button></div>
+<div style="visibility:hidden"><button id="invisible">Hidden</button><button style="visibility:visible" id="visible">Shown again</button></div>
+<form><input type="radio" name="r" id="r1" aria-label="One"><input type="radio" name="r" id="r2" aria-label="Two" checked></form>
+<form><input type="radio" name="r" id="r3" aria-label="Three"><input type="radio" name="r" id="r4" aria-label="Four"></form>
+<details><summary id="closed">Closed</summary><button id="folded">Folded</button></details>
+<details open><summary id="opened">Opened</summary><button id="unfolded">Unfolded</button></details>
+<div contenteditable="true" id="edit" aria-label="Note" role="textbox">Text</div>
+<audio controls id="player"></audio>
+<slot-box id="slots"><button id="slotted">Slotted</button></slot-box>
+<out-box id="out" tabindex="-1"></out-box>
+<pass-box id="pass" tabindex="0"></pass-box>
+<div id="scroller" style="height:40px;overflow:auto"><p style="height:200px">A long text without a control.</p></div>
+<button id="z">Last</button>
+<script>
+  const box = (name, html, options) => customElements.define(name, class extends HTMLElement { constructor() { super(); this.attachShadow({ mode: 'open', ...options }).innerHTML = html; } });
+  box('slot-box', '<button id="second">Second</button><slot></slot><button id="first" tabindex="1">First</button>');
+  box('out-box', '<button id="unreachable">Out</button>');
+  box('pass-box', '<button id="inner">Inner</button>', { delegatesFocus: true });
+</script>
+</body></html>

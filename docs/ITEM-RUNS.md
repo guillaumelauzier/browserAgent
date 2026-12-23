@@ -1,7 +1,8 @@
 # Item runs: recovery for crawls, rows, issues and submissions
 
-Issue: #345. Code: `src/recovery/`. It is a library: nothing in the extension
-uses it yet, and it adds no message, permission or screen.
+Issue: #345. Code: `src/recovery/`. It is a library and adds no message,
+permission or screen of its own. The [run panel](RUN-PANEL.md) uses it for
+reads; no external action uses it yet.
 
 A run is a plan of many items. Each item reads something or performs one
 external action. The adapter keeps a durable record of every item, so a closed

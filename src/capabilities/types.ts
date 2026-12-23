@@ -1,0 +1,163 @@
+/**
+ * Typed registration of features that a project run can carry out (#370), and
+ * what the panel sees of a run. The background owns the list; the panel only
+ * shows it. Order, retry, pause and restart come from the item runs of #345,
+ * scope and approval from the project runs of #344.
+ */
+import type { FindingState } from '../qa/findings/group';
+import type { RedactedObservation } from '../qa/findings/redact';
+import type { ProjectRunRef, RunPreview, ScopeAction } from '../projects/types';
+
+export const CAPABILITY_IDS = ['quick_smoke', 'ux_audit', 'retest', 'crm_review', 'job_shortlist', 'business_research'] as const;
+export type CapabilityId = (typeof CAPABILITY_IDS)[number];
+export const isCapabilityId = (v: unknown): v is CapabilityId => CAPABILITY_IDS.includes(v as CapabilityId);
+
+export const CAPABILITY_LABELS: Record<CapabilityId, string> = {
+  quick_smoke: 'Quick smoke check',
+  ux_audit: 'Full UX audit',
+  retest: 'Retest',
+  crm_review: 'CRM review',
+  job_shortlist: 'Job shortlist and drafts',
+  business_research: 'Business research',
+};
+
+export type Availability = { ok: true } | { ok: false; reason: 'not_installed' | 'not_configured' | 'permission_missing'; message: string };
+
+export interface CapabilityItem {
+  /** Same work, same id: after a restart too. */
+  id: string;
+  url: string;
+}
+
+/** What the run does beyond opening and reading pages. Shown before approval. */
+export interface CapabilityPlan {
+  steps: string[];
+  /** What stays on this device. */
+  localDrafts: string[];
+  /** Always empty for now: a capability only reads. An external write needs its own approval, never the run's. */
+  externalWrites: string[];
+}
+
+export interface ItemContext {
+  run: ProjectRunRef;
+  /** For observations: says nothing about the project. */
+  evidence: { projectKey: string; runId: string };
+  tabId: number;
+  signal: AbortSignal;
+}
+
+export interface Capability<S = unknown> {
+  id: CapabilityId;
+  description: string;
+  /** Project actions it needs. The environment must allow all of them. */
+  actions: readonly ScopeAction[];
+  /** Asked for every list, review and start. */
+  availability(): Promise<Availability>;
+  /** Refuses unknown fields and values. Saved settings go through it as well. */
+  parseSettings(input: unknown): { ok: true; settings: S } | { ok: false; errors: string[] };
+  /** Expected working time per item, for the first estimate. */
+  itemMs(settings: S): number;
+  /** No side effect. */
+  plan(settings: S): CapabilityPlan;
+  /** The work of one item. It only reads: it may be repeated after an interruption. */
+  runItem(item: CapabilityItem, settings: S, ctx: ItemContext): Promise<{ observations: RedactedObservation[]; leftOut: number }>;
+}
+
+/* ---------------- What the panel sees ---------------- */
+
+export interface CapabilityInfo {
+  id: CapabilityId;
+  label: string;
+  description: string;
+  availability: Availability;
+}
+
+export interface SavedSetup {
+  projectId: string;
+  capability: CapabilityId;
+  environmentId: string;
+  startUrls: string[];
+  settings: unknown;
+}
+
+export interface CapabilityReview {
+  preview: RunPreview;
+  capability: CapabilityId;
+  plan: CapabilityPlan;
+}
+
+export type ItemViewState = 'waiting' | 'running' | 'retrying' | 'completed' | 'blocked' | 'failed';
+export interface ItemView {
+  id: string;
+  url: string;
+  state: ItemViewState;
+  message?: string;
+}
+
+/** waiting: nothing can start before `nextAttemptAt`. needs_you: a person has to act before it can resume. */
+export type RunViewStatus = 'running' | 'waiting' | 'paused' | 'needs_you' | 'finished' | 'stopped';
+
+export interface FindingView {
+  fingerprint: string;
+  title: string;
+  state: FindingState;
+  priority: string;
+  expected: string;
+  actual: string;
+  routes: readonly string[];
+}
+
+export interface RunChanges {
+  comparedWith: number;
+  /** Found now, not found then. */
+  added: string[];
+  /** Found both times. */
+  remaining: string[];
+  /** Found then; the same check passed now on every page where it failed. */
+  gone: string[];
+  /** Found then; not checked again on every page. */
+  notChecked: string[];
+}
+
+export interface CapabilityRunView {
+  planId: string;
+  capability: CapabilityId;
+  label: string;
+  projectId: string;
+  projectName: string;
+  environmentId: string;
+  environmentLabel: string;
+  status: RunViewStatus;
+  message?: string;
+  items: ItemView[];
+  /** Working time, without pauses and waiting. */
+  activeMs: number;
+  /** Estimate from the finished items, or from the settings before the first one. */
+  remainingMs?: number;
+  nextAttemptAt?: number;
+  defects: FindingView[];
+  hypotheses: FindingView[];
+  untested: FindingView[];
+  /** Observations that could not be redacted and were not kept. */
+  leftOut: number;
+  changes?: RunChanges;
+  startedAt: number;
+  endedAt?: number;
+}
+
+export interface CapabilityOverview {
+  capabilities: CapabilityInfo[];
+  saved: SavedSetup[];
+  /** Newest first. */
+  runs: CapabilityRunView[];
+}
+
+export interface GoalReading {
+  capability?: CapabilityId;
+  projectId?: string;
+  environmentId?: string;
+  startUrls: string[];
+  audience?: string;
+  /** What the goal asks for that this run will not do, or that the person has to decide. */
+  notes: string[];
+}

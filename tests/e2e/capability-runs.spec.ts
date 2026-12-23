@@ -1,0 +1,82 @@
+import { expect, FIXTURE, test } from './fixtures';
+import type { CapabilityOverview, CapabilityRunView } from '../../src/capabilities/types';
+import type { ProjectProfile } from '../../src/projects/types';
+
+/** Capability runs (#370): the quick smoke check on real Chromium and synthetic local pages. */
+test.beforeEach(async ({ send, panel }) => {
+  const saved = await send<ProjectProfile>({
+    type: 'projectSave', active: true,
+    config: {
+      name: 'Synthetic site', roles: [], icp: [], worksheets: [], limits: { maxPages: 6, maxActions: 20, maxMinutes: 5, maxModelCalls: 0 },
+      environments: [{ id: 'test', label: 'Test', kind: 'test', sites: [{ origin: FIXTURE }], excludedPaths: ['/admin'], allow: ['observe', 'navigate'] }],
+    },
+  });
+  if (!saved.ok) throw new Error(saved.error.message);
+  // The width of a narrow side panel.
+  await panel.setViewportSize({ width: 320, height: 800 });
+});
+
+test('from a goal to findings with the keyboard, in a narrow panel; a second run says what changed', async ({ panel, openFixture }) => {
+  const { page } = await openFixture('/index.html');
+  await panel.getByRole('tab', { name: 'Workflows' }).focus();
+  await panel.keyboard.press('Enter');
+  await panel.getByLabel('Goal').focus();
+  await panel.keyboard.type('Quick check of this site on mobile for first-time buyers and draft issues');
+  await panel.keyboard.press('Enter');
+  await expect(panel.getByTestId('goal-notes')).toContainText('sizes cannot be set');
+  await expect(panel.getByLabel('Audience')).toHaveValue('first-time buyers');
+  await panel.getByLabel('Pages to check').fill(`${FIXTURE}/index.html\n${FIXTURE}/does-not-exist.html`);
+  await panel.getByLabel('Seconds per page').fill('1');
+  await panel.keyboard.press('Enter');
+
+  const plan = panel.getByTestId('capability-review');
+  await expect(plan).toContainText('Sent or published: nothing');
+  await expect(plan).toBeFocused();
+  await panel.keyboard.press('Tab');
+  await expect(panel.getByRole('button', { name: 'Approve and start in the active tab' })).toBeFocused();
+  await panel.keyboard.press('Enter');
+
+  const run = panel.getByTestId('capability-run').first();
+  await expect(run).toContainText('Finished', { timeout: 30_000 });
+  await expect(run).toContainText('2 of 2 pages done');
+  await expect(run).toContainText('Page answers with an error');
+  await expect(run).toContainText('status 404');
+  expect(page.url()).toBe(`${FIXTURE}/does-not-exist.html`);
+  expect(await panel.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
+
+  await panel.getByRole('button', { name: 'Review the plan' }).click();
+  await panel.getByRole('button', { name: 'Approve and start in the active tab' }).click();
+  await expect(panel.getByTestId('run-changes').first()).toContainText('Still there: Page answers with an error', { timeout: 30_000 });
+});
+
+test('a worker that is stopped mid-run continues without repeating a finished page', async ({ context, panel, send, openFixture }) => {
+  const { page, tabId } = await openFixture('/index.html');
+  const loads: string[] = [];
+  page.on('request', (r) => r.isNavigationRequest() && loads.push(new URL(r.url()).pathname));
+  const project = await send<{ projects: ProjectProfile[] }>({ type: 'projectList' });
+  if (!project.ok) throw new Error('no project');
+  const startUrls = ['/index.html', '/icons.html', '/results.html'].map((p) => FIXTURE + p);
+  const review = await send<{ preview: { plan: { id: string; digest: string } } }>({ type: 'capabilityReview', capability: 'quick_smoke', projectId: project.data.projects[0]!.id, environmentId: 'test', startUrls, settings: { watchSeconds: 2 } });
+  if (!review.ok) throw new Error(review.error.message);
+  const { id: planId, digest } = review.data.preview.plan;
+  const start = { type: 'capabilityStart', planId, digest, tabId };
+  // A double activation gives one run.
+  const both = await Promise.all([send(start), send(start)]);
+  expect(both.every((r) => r.ok)).toBe(true);
+
+  const get = async (): Promise<CapabilityRunView> => {
+    const r = await send<CapabilityOverview>({ type: 'capabilityOverview' });
+    if (!r.ok) throw new Error(r.error.message);
+    expect(r.data.runs).toHaveLength(1);
+    return r.data.runs[0]!;
+  };
+  await expect.poll(async () => (await get()).items.map((i) => i.state).slice(0, 2), { timeout: 20_000 }).toEqual(['completed', 'running']);
+  const cdp = await context.newCDPSession(panel);
+  await cdp.send('ServiceWorker.enable');
+  await cdp.send('ServiceWorker.stopAllWorkers');
+  await cdp.detach();
+  await expect.poll(async () => (await get()).status, { timeout: 40_000 }).toBe('finished');
+  expect((await get()).items.map((i) => i.state)).toEqual(['completed', 'completed', 'completed']);
+  expect(loads.filter((p) => p === '/index.html')).toHaveLength(1);
+  expect(loads.at(-1)).toBe('/results.html');
+});

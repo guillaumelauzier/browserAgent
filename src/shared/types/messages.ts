@@ -49,10 +49,13 @@ import type { CrmSchema } from '../../crm/schema';
 import type { ImportView } from '../../crm/connections/importer';
 import type { CrmView, ReviewAction } from '../../crm/service';
 import type { SyncJob } from '../../crm/sync';
+import type { MeasureOptions, PageMeasure } from '../../qa/visual/types';
 import type { CandidateRequest, CandidateResponseMap } from './candidateMessages';
 import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
 import type { QaIssueRequest, QaIssueResponseMap } from './qaIssueMessages';
 import type { ProjectRequest, ProjectResponseMap } from './projectMessages';
+import type { CapabilityRequest, CapabilityResponseMap } from './capabilityMessages';
+import type { CapabilityRunView } from '../../capabilities/types';
 import type { QaRequest, QaResponseMap } from './qaMessages';
 import type { QaRetestRequest, QaRetestResponseMap } from './qaRetestMessages';
 import type { BuildInfo } from '../buildInfo';
@@ -339,10 +342,12 @@ export type UiRequest =
   | QaRetestRequest
   // Project profiles and run plans (#344).
   | ProjectRequest
+  // Runs of a registered feature (#370).
+  | CapabilityRequest
   // Candidate profile (#342).
   | CandidateRequest;
 
-export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, QaIssueResponseMap, QaRetestResponseMap, CandidateResponseMap {
+export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, QaIssueResponseMap, QaRetestResponseMap, CapabilityResponseMap, CandidateResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;
@@ -642,6 +647,7 @@ export type BackgroundEvent =
   | { type: 'research'; project: ResearchProject }
   | { type: 'frameAccess'; tabId: number; patterns: string[] }
   | { type: 'workflowRun'; run: WorkflowRun }
+  | { type: 'capabilityRun'; run: CapabilityRunView }
 
   | { type: 'loop'; project: LoopProject };
 
@@ -713,6 +719,8 @@ export type ContentRequest =
   | { channel: 'bia'; type: 'waitFor'; condition: WaitCondition; timeoutMs: number }
   /** Human-verification challenge check (#157): read-only; null when the page shows none. */
   | { channel: 'bia'; type: 'challengeCheck' }
+  /** Layout measurements for the visual checks (#350): read-only. */
+  | { channel: 'bia'; type: 'qaVisual'; options: MeasureOptions }
   /** `settleMs` (#174): also report once (`CHAT_SETTLED_MESSAGE`) when no reply is being written and the page has been quiet that long. */
   | { channel: 'bia'; type: 'chatInspect'; platform: ChatPlatformId; settleMs?: number }
   | { channel: 'bia'; type: 'chatInsert'; platform: ChatPlatformId; text: string }
@@ -871,6 +879,7 @@ export interface ContentResponseMap {
   inspect: PageInspection;
   waitFor: { satisfied: true; elapsedMs: number };
   challengeCheck: ChallengeSignal | null;
+  qaVisual: PageMeasure;
   chatInspect: ChatInspection;
   chatInsert: ChatInsertResult;
   chatSubmit: ChatSubmitResult;
