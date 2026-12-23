@@ -7,6 +7,7 @@
  */
 import { describe, expect, it, vi } from 'vitest';
 import { Semaphore } from '../../src/research/loop/semaphore';
+import { StopSignals, stoppableChat } from '../../src/research/loop/stopSignals';
 import { LimitedChatDriver } from '../../src/research/loop/chatActionLimiter';
 import { LocalInferenceLimiter } from '../../src/research/loop/localInferenceLimit';
 import { BrowserChatDriver, type ChatDriver } from '../../src/research/loop/ChatDriver';
@@ -203,6 +204,68 @@ describe('tab binding (item 30): actions stay on the bound tab, never the focuse
     const navigation = { waitForLoad: vi.fn() } as unknown as NavigationPort;
     return { port, content, navigation, requests, tabs };
   }
+
+  function readiness(sequence: Array<Partial<ChatInspection>>) {
+    const b = browser();
+    const reads = vi.fn(async (tabId: number, body: { type: string }) => {
+      expect(tabId).toBe(42);
+      expect(body.type).toBe('chatInspect');
+      return { url: PPLX, composer: { found: false, length: 0 }, ...sequence.shift() } as ChatInspection;
+    });
+    const inner = new BrowserChatDriver({ tabs: b.port, navigation: b.navigation, content: { request: reads as ContentPort['request'] }, getDomainPolicy: async () => DEFAULT_SETTINGS.domainPolicy, composerReadyDelaysMs: [0, 0, 0] });
+    const chat = new LimitedChatDriver(inner, { actions: () => 4, inspections: () => 8 });
+    return { ...b, reads, chat };
+  }
+
+  it('rechecks a hydrating exact conversation without any page action, including through the limiter', async () => {
+    const b = readiness([{}, {}, { composer: { found: true, length: 0 } }]);
+    const ins = await b.chat.inspect(42, 'perplexity', { readyUrl: PPLX });
+    expect(ins.composer.found).toBe(true);
+    expect(b.reads).toHaveBeenCalledTimes(3);
+    expect(b.port.open).not.toHaveBeenCalled();
+    expect(b.port.activate).not.toHaveBeenCalled();
+    expect(b.chat.stats().actions.granted).toBe(0);
+  });
+
+  it('does not delay a ready composer or ordinary reply polling', async () => {
+    const b = readiness([{ composer: { found: true, length: 0 } }, {}]);
+    expect((await b.chat.inspect(42, 'perplexity', { readyUrl: PPLX })).composer.found).toBe(true);
+    expect((await b.chat.inspect(42, 'perplexity')).composer.found).toBe(false);
+    expect(b.reads).toHaveBeenCalledTimes(2);
+    expect(b.port.get).not.toHaveBeenCalled();
+  });
+
+  it.each(['login', 'captcha', 'error', 'rate_limit'] as const)('never retries a %s blocker', async (kind) => {
+    const b = readiness([{ blocker: { kind, message: 'Synthetic blocker' } }]);
+    expect((await b.chat.inspect(42, 'perplexity', { readyUrl: PPLX })).blocker?.kind).toBe(kind);
+    expect(b.reads).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not retry a different conversation and stops when a bound tab navigates during the wait', async () => {
+    const different = PPLX.replace('thread-a', 'thread-b');
+    const wrong = readiness([{ url: different }]);
+    expect((await wrong.chat.inspect(42, 'perplexity', { readyUrl: PPLX })).url).toBe(different);
+    expect(wrong.reads).toHaveBeenCalledTimes(1);
+    const b = readiness([{}]);
+    b.tabs[42]!.url = different;
+    await expect(b.chat.inspect(42, 'perplexity', { readyUrl: PPLX })).rejects.toMatchObject({ code: 'INVALID_STATE', details: { conversationChanged: true } });
+    expect(b.reads).toHaveBeenCalledTimes(1);
+  });
+
+  it('bounds absent-composer inspections and stops reads when the owner stops during a wait', async () => {
+    const b = readiness([{}, {}, {}, {}]);
+    expect((await b.chat.inspect(42, 'perplexity', { readyUrl: PPLX })).composer.found).toBe(false);
+    expect(b.reads).toHaveBeenCalledTimes(4);
+    const c = readiness([{}]);
+    const stops = new StopSignals();
+    const waiting = stoppableChat(c.chat, stops.signal('synthetic')).inspect(42, 'perplexity', { readyUrl: PPLX });
+    const rejected = expect(waiting).rejects.toMatchObject({ details: { stopRequested: true } });
+    await Promise.resolve();
+    stops.request('synthetic');
+    await rejected;
+    await tick();
+    expect(c.reads.mock.calls.length).toBeLessThanOrEqual(1);
+  });
 
   it('focusing another tab mid-wave does not redirect typing or Send', async () => {
     const b = browser();
