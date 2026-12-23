@@ -286,6 +286,16 @@ Source: [GitHubClient](../src/integrations/github/GitHubClient.ts), [IssuePublis
 * The intent is saved first and the request is sent once. An unclear outcome blocks further posts for the finding until it is reconciled by reading.
 * The client has no call that edits, closes or deletes.
 
+## Retests of QA findings (#357)
+
+Source: [RetestService](../src/qa/retest/RetestService.ts), [outcome](../src/qa/retest/outcome.ts), [origin](../src/qa/retest/origin.ts). Tests: [qa-retest](../tests/integration/qa-retest.test.ts), [qa-retest-comment](../tests/integration/qa-retest-comment.test.ts), with a synthetic runner only. Details: [QA-RETESTS.md](QA-RETESTS.md).
+
+* This version has no runner, so nothing opens a site. No permission was added.
+* A build notification is untrusted: it may name a build for a project the owner set up, and any other field refuses it. The site address, the limits and the repository come only from the owner.
+* The runner's answer is untrusted too. The address must equal the owner's exact origin and the page must confirm the build; otherwise the result is *not verified*.
+* A run is claimed on disk before it starts. The stop switch is checked in the same transaction and survives a restart.
+* A retest comment needs its own approval like every post, and goes only to the linked issue.
+
 ## Approval expiry and stale targets (#24)
 
 Source: [`ApprovalManager`](../src/security/approval/ApprovalManager.ts),

@@ -59,7 +59,7 @@ For other modules (`QaReportStore`):
 
 - `saveRun(run)` stores a finished run. Saving the same run twice does nothing; another run with the same ID is refused.
 - `runsWith(fingerprint)` lists the reports that hold a finding (#356).
-- `annotate(fingerprint, { retest: { status, note } })` records a retest result (#357).
+- `annotate(fingerprint, { retest: { status, note, at } })` records a [retest](QA-RETESTS.md) result (#357). `at` is when it was tested, if that was earlier.
 
 ## Limits
 

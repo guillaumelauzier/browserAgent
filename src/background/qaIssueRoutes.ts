@@ -20,7 +20,7 @@ function checkFinding(fingerprint: unknown): void {
 }
 function checkInput(i: PreviewInput): PreviewInput {
   checkFinding(i?.fingerprint);
-  if (!['create', 'comment', 'regression'].includes(i.action) || !strings(i.evidence) || !Array.isArray(i.notSame)) throw new AgentError('INVALID_ACTION', 'The request is not valid.', false);
+  if (!['create', 'comment', 'regression'].includes(i.action) || (i.retest !== undefined && typeof i.retest !== 'string') || !strings(i.evidence) || !Array.isArray(i.notSame)) throw new AgentError('INVALID_ACTION', 'The request is not valid.', false);
   return i;
 }
 

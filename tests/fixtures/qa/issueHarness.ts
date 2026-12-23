@@ -5,6 +5,8 @@ import type { RawObservation } from '../../../src/qa/findings/contract';
 import { IssuePublisher, type PreviewInput } from '../../../src/qa/issues/IssuePublisher';
 import { IssueStore, openQaIssuesDatabase } from '../../../src/qa/issues/IssueStore';
 import { LocalProjectRepositories } from '../../../src/qa/issues/projectRepository';
+import { RetestService } from '../../../src/qa/retest/RetestService';
+import { RetestStore, openQaRetestsDatabase } from '../../../src/qa/retest/RetestStore';
 import { QaReportStore, openQaDatabase } from '../../../src/qa/store/QaReportStore';
 import { MemoryAuditLog } from '../../../src/security/audit/AuditLog';
 import type { KeyValueArea } from '../../../src/storage/settings/SettingsStore';
@@ -46,6 +48,9 @@ export async function issueHarness(over: Partial<RawObservation> = {}) {
   await runs.saveRun(run);
   await runs.saveRun(await makeRun({ id: 'run-2' }, [kept({ ...over, id: 'obs-1', runId: 'run-2', projectKey: OTHER_PROJECT })]));
 
+  const retestsDb = openQaRetestsDatabase(`issues-retests-${n}`);
+  const retestStore = new RetestStore(() => retestsDb);
+  const retests = new RetestService({ runs, store: retestStore, loadPrivateAddresses: async () => undefined, now });
   const area = memoryArea();
   const tokens = new GitHubTokenStore(area, GITHUB_API);
   const targets = new LocalProjectRepositories(area);
@@ -64,11 +69,11 @@ export async function issueHarness(over: Partial<RawObservation> = {}) {
     return new Response(JSON.stringify(r.json), { status: r.status, headers: r.headers });
   };
   /** A new publisher on the same storage is what a restarted worker has. */
-  const start = (fetch = fetchMock) => new IssuePublisher({ runs, store, targets, tokens, audit, hasAccess: async () => access.granted, loadPrivateAddresses: async () => undefined, now, github: { fetch, timeoutMs: 50 } });
+  const start = (fetch = fetchMock) => new IssuePublisher({ runs, retests, store, targets, tokens, audit, hasAccess: async () => access.granted, loadPrivateAddresses: async () => undefined, now, github: { fetch, timeoutMs: 50 } });
   const find = (component: string) => [...run.snapshot.defects, ...run.snapshot.hypotheses, ...run.snapshot.untested].find((f) => f.component === component)!.fingerprint;
   const fingerprints = { checkout: find('checkout-form'), menu: find('menu'), hero: find('hero'), refund: find('refund-form'), second: (await runs.getRun('run-2')).run.snapshot.defects[0]!.fingerprint };
   const input = (more: Partial<PreviewInput> = {}): PreviewInput => ({ runId: 'run-1', fingerprint: fingerprints.checkout, action: 'create', evidence: [], notSame: [], ...more });
-  return { clock, github, runs, run, tokens, targets, audit, store, area, access, headers, fetchMock, start, publisher: start(), fingerprints, input };
+  return { clock, retests, retestStore, github, runs, run, tokens, targets, audit, store, area, access, headers, fetchMock, start, publisher: start(), fingerprints, input };
 }
 export type IssueHarness = Awaited<ReturnType<typeof issueHarness>>;
 

@@ -49,6 +49,7 @@ import type { SyncJob } from '../../crm/sync';
 import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
 import type { QaIssueRequest, QaIssueResponseMap } from './qaIssueMessages';
 import type { QaRequest, QaResponseMap } from './qaMessages';
+import type { QaRetestRequest, QaRetestResponseMap } from './qaRetestMessages';
 import type { BuildInfo } from '../buildInfo';
 import type { DiagnosticsFile, SelfTestResult } from './diagnostics';
 
@@ -316,9 +317,11 @@ export type UiRequest =
   // QA reports (#355).
   | QaRequest
   // GitHub issues for QA findings (#356).
-  | QaIssueRequest;
+  | QaIssueRequest
+  // Retests of QA findings (#357).
+  | QaRetestRequest;
 
-export interface UiResponseMap extends MemoryResponseMap, QaResponseMap, QaIssueResponseMap {
+export interface UiResponseMap extends MemoryResponseMap, QaResponseMap, QaIssueResponseMap, QaRetestResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;
