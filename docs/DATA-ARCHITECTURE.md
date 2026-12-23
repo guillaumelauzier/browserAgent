@@ -25,12 +25,15 @@ Preserve existing records and identifiers, test upgrade from every supported ver
 
 QA retests (#357) use `browser-intelligence-agent-qa-retests` v1: `projects`, `conditions` (by run), `runs` and `history` (index `projectKey`) and `state`. History entries are added, never replaced; a run is claimed and closed in one transaction each. See [QA retests](QA-RETESTS.md#storage).
 
+The connections import (#358) also uses its own database, `browser-intelligence-agent-connections` v1 (`imports`, `rows`, `jobs`, `written`; [store](../src/crm/connections/importStore.ts)): approved rows until their outcome is known, the sync job being worked on, and which columns were filled under a keyed hash. CRM deletion, retention and wipe reach it; see [CRM](CRM.md#connections-export-import).
+
 ## Additive record fields (no migration)
 
 Optional fields added to stored records without a schema version change. Older records simply lack them; code treats a missing field as its default.
 
 | Record | Field | Meaning | Issue |
 |---|---|---|---|
+| `CrmState` (`crm` key) | `suppressed?` | Keyed hashes of contacts the owner skipped or deleted, so an import does not bring them back. | #358 |
 | `JobRecord` | `columnDrift?` | Header-row mismatch detected before a write; the job stays paused until a remap or matching headers clear it. | #14 |
 | `JobRecord` | `setupPending?` | Start-of-run writes (status header, duplicate marks) were blocked; Resume performs them first. | #14 |
 | `JobRecord.current` | `manualValues?` | Typed manual values held back by column drift; written on Resume under the confirmed mapping. | #14 |
