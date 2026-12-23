@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import type { LoopRolloverView } from '../../../research/loop/coordinatorRollover';
 import type { UiRequest, UiResponseMap } from '../../../shared/types/messages';
 import { request } from '../../api/client';
@@ -152,7 +152,12 @@ export function RolloverView({ view: v, busy, url, reply, onUrl, onReply, onStar
 }
 
 /** Loads the rollover state of a loop and wires the view to the `orchRollover*` routes. */
-export function CoordinatorRolloverCard({ loopId, refreshKey, onChanged }: { loopId: string; refreshKey?: unknown; onChanged?: () => void }) {
+/** An unmatched generic handoff from an older build can only be cancelled in Exact mode. */
+export function hasLegacyExactRollover(view: LoopRolloverView, exactIntentId?: string): boolean {
+  return !!view.current && view.current.id !== exactIntentId;
+}
+
+export function CoordinatorRolloverCard({ loopId, refreshKey, onChanged, exactPanel, exactIntentId }: { loopId: string; refreshKey?: unknown; onChanged?: () => void; exactPanel?: ReactNode; exactIntentId?: string }) {
   const [view, setView] = useState<LoopRolloverView | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -190,7 +195,14 @@ export function CoordinatorRolloverCard({ loopId, refreshKey, onChanged }: { loo
   return (
     <Card title="Coordinator rollover">
       {error && <p className="error-text">{error}</p>}
-      {view ? (
+      {view && exactPanel ? (
+        hasLegacyExactRollover(view, exactIntentId) ? (
+          <>
+            <p className="small">An earlier rollover is still in progress. Cancel it to keep the current coordinator and unlock the Exact rollover controls. Nothing new will be sent.</p>
+            <Button size="sm" disabled={busy} onClick={() => void run({ type: 'orchRolloverCancel', loopId }, 'Cancel the earlier rollover? The current coordinator stays active.')}>Cancel rollover</Button>
+          </>
+        ) : exactPanel
+      ) : view ? (
         <RolloverView
           view={view}
           busy={busy}
