@@ -1,0 +1,140 @@
+/**
+ * Two spreadsheet views of the same companies (#369): possible partners and
+ * competitors. One company can be in both, with its own reason and review in
+ * each. A row shows market research only: reviews of the company (KYB) and of
+ * persons are never read here.
+ */
+import { registrationKey } from '../compare';
+import { assessField, recordRegistration, type FieldStatus } from '../status';
+import type { BusinessField, BusinessRecord, Confidence, Observation } from '../types';
+
+export const VIEWS = ['partners', 'competitors'] as const;
+export type View = (typeof VIEWS)[number];
+
+/** Why a company is in a view. A proposal until a person confirms it. */
+export interface Classification {
+  view: View;
+  state: 'proposed' | 'confirmed' | 'rejected';
+  confidence: Confidence;
+  /** Observations in the record that support it. */
+  observationIds: string[];
+  /** Partners: the opportunity. Competitors: how they compete. */
+  reason: string;
+  /** Own products that theirs overlap with. */
+  productOverlap: string[];
+}
+
+export interface Company {
+  record: BusinessRecord;
+  classifications: Classification[];
+}
+
+/** Columns this tool writes. */
+export const MANAGED = ['key', 'legalName', 'country', 'registration', 'website', 'products', 'verification', 'role', 'reason', 'overlap', 'confidence', 'source', 'sourceDate'] as const;
+export type ManagedColumn = (typeof MANAGED)[number];
+/** Columns the owner fills. Never written, not even in a new row. */
+export const MANUAL_HEADERS = ['Reviewer status', 'Follow-up'] as const;
+
+export const headersOf = (view: View): Record<ManagedColumn, string> => ({
+  key: 'Company key',
+  legalName: 'Legal name',
+  country: 'Country',
+  registration: 'Registration',
+  website: 'Website',
+  products: 'Products',
+  verification: 'Verification',
+  role: view === 'partners' ? 'Partner status' : 'Competitor status',
+  reason: view === 'partners' ? 'Partner opportunity' : 'How they compete',
+  overlap: 'Product overlap',
+  confidence: 'Confidence',
+  source: 'Source',
+  sourceDate: 'Source date',
+});
+
+export interface ViewRow {
+  recordId: string;
+  key: string;
+  /** Domain keys are provisional: the company's register entry is not known. */
+  provisional: boolean;
+  /** The domain key the company had, or would have, before its registration was known. */
+  domainKey?: string;
+  cells: Record<ManagedColumn, string>;
+}
+
+export type Unplaced = { recordId: string; reason: 'no_identity' | 'same_key_as_another_record' | 'evidence_not_in_record' };
+
+const MAX_CELL = 500;
+/** One line of plain text. The write is RAW, so a leading `=` stays text in the sheet; exports guard it again. */
+export const cellText = (s: string): string => {
+  const t = s.replace(/[\p{Cc}\p{Cf}\s]+/gu, ' ').trim();
+  return t.length > MAX_CELL ? `${t.slice(0, MAX_CELL - 1).trimEnd()}…` : t;
+};
+
+const STATUS_TEXT: Record<FieldStatus, string> = {
+  registry_corroborated: 'Confirmed by register',
+  self_reported: 'Unknown: company statement only',
+  pending_review: 'Unknown: needs review',
+  stale: 'Unknown: evidence out of date',
+  conflicting: 'Sources disagree',
+  unavailable: 'Unknown: no source available',
+  not_researched: 'Unknown: not researched',
+};
+const WEAKEST: FieldStatus[] = ['conflicting', 'stale', 'pending_review', 'unavailable', 'not_researched', 'self_reported', 'registry_corroborated'];
+
+export function buildRows(view: View, companies: readonly Company[], now: number): { rows: ViewRow[]; unplaced: Unplaced[] } {
+  const unplaced: Unplaced[] = [];
+  const rows: ViewRow[] = [];
+  for (const { record, classifications } of companies) {
+    const c = classifications.find((x) => x.view === view && x.state !== 'rejected');
+    if (!c) continue;
+    const row = buildRow(record, c, now);
+    if ('reason' in row) unplaced.push(row);
+    else rows.push(row);
+  }
+  // Two records with one key are one company, or one is wrong. A person decides; neither is written.
+  const shared = new Set(rows.filter((r) => rows.some((x) => x !== r && (x.key === r.key || (x.domainKey !== undefined && x.domainKey === r.domainKey && (x.provisional || r.provisional))))));
+  unplaced.push(...[...shared].map((r) => ({ recordId: r.recordId, reason: 'same_key_as_another_record' as const })));
+  return { rows: rows.filter((r) => !shared.has(r)), unplaced };
+}
+
+function buildRow(record: BusinessRecord, c: Classification, now: number): ViewRow | Unplaced {
+  const all = Object.values(record.fields).flat() as Observation[];
+  const cited = all.filter((o) => c.observationIds.includes(o.id));
+  if (!c.observationIds.length || cited.length !== new Set(c.observationIds).size) return { recordId: record.id, reason: 'evidence_not_in_record' };
+
+  /** Current values; several when sources disagree, so that no side is dropped. */
+  const shown = <F extends BusinessField>(f: F, text: (v: NonNullable<BusinessRecord['fields'][F]>[number]['value']) => string): string => {
+    const a = assessField(record, f, now);
+    const live = a.values.filter((v) => v.status !== 'stale');
+    return cellText((live.length ? live : a.values).map((v) => text(v.value as never)).join(' | '));
+  };
+  const domains = assessField(record, 'officialDomain', now);
+  const domain = domains.values.length === 1 ? domains.values[0]!.value.toLowerCase().replace(/^www\./, '') : undefined;
+  const reg = registrationKey(recordRegistration(record, now));
+  const key = reg ? `reg:${reg}` : domain ? `domain:${domain}` : undefined;
+  if (!key) return { recordId: record.id, reason: 'no_identity' };
+
+  const identity = [assessField(record, 'legalName', now).status, assessField(record, 'registration', now).status];
+  const newest = Math.max(...cited.map((o) => o.observedAt));
+  return {
+    recordId: record.id,
+    key: cellText(key),
+    provisional: !reg,
+    ...(domain ? { domainKey: `domain:${domain}` } : {}),
+    cells: {
+      key: cellText(key),
+      legalName: shown('legalName', (v) => v),
+      country: shown('country', (v) => v),
+      registration: shown('registration', (v) => [v.jurisdiction, v.authority, v.number].filter(Boolean).join(' ')),
+      website: shown('officialDomain', (v) => v),
+      products: shown('products', (v) => v),
+      verification: STATUS_TEXT[WEAKEST.find((s) => identity.includes(s))!],
+      role: c.state === 'confirmed' ? 'Confirmed by reviewer' : 'Proposed',
+      reason: cellText(c.reason),
+      overlap: cellText(c.productOverlap.join(' | ')),
+      confidence: c.confidence,
+      source: cellText([...new Set(cited.flatMap((o) => (o.url ? [o.url] : [])))].join(' | ')),
+      sourceDate: new Date(newest).toISOString().slice(0, 10),
+    },
+  };
+}

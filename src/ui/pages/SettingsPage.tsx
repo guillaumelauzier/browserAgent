@@ -9,6 +9,7 @@ import { GoogleSettings } from '../components/GoogleSettings';
 import { ResearchSessions } from '../components/ResearchSessions';
 import { ResearchSchedulingSettings } from '../components/ResearchSchedulingSettings';
 import { MemorySettings } from '../components/MemorySettings';
+import { ProjectSettings } from '../components/ProjectSettings';
 import { HumanVerificationSettings } from '../components/HumanVerificationSettings';
 import { DiagnosticsLink } from '../components/diagnostics/DiagnosticsLink';
 import { BuildInfoCard } from '../components/BuildInfoCard';
@@ -126,6 +127,8 @@ export function SettingsPage() {
         />
         <div className="muted small">Passwords, cookies and session tokens are never read or stored. Typed text is not written to the audit log.</div>
       </Card>
+
+      <ProjectSettings />
 
       <ProviderSettings />
       <PerformanceSettings />
