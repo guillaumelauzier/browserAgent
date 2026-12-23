@@ -23,6 +23,7 @@ import { FrameReader } from './frames/FrameReader';
 import { qualifyRef, splitRef } from './frames/frameRefs';
 import type { FramePort, FrameTarget } from './content-bridge/ContentBridge';
 import type { PointProbePort } from '../vision/PointProbe';
+import type { ProjectRunRef } from '../projects/types';
 import { regionDiff, type RegionSample } from '../vision/points';
 
 const log = createLogger('browser-controller');
@@ -30,6 +31,26 @@ const log = createLogger('browser-controller');
 /** Pause before a wait asks the page that replaced the previous one. */
 const WAIT_RETRY_MS = 100;
 const WAIT_UNREADABLE_TRIES = 3;
+
+/** One moment of an action at which a project run may refuse it (#344). */
+export interface ActionScopeStep {
+  /** page: before the page is contacted. approval: before the owner is asked. commit: just before it runs (counted). landed: after a page load. */
+  phase: 'page' | 'approval' | 'commit' | 'landed';
+  action: BrowserAction;
+  tab?: TabInfo;
+  /** Destination of navigate and openTab, as it will be opened. */
+  url?: string;
+  target?: ResolvedElement;
+  frameUrl?: string;
+  /** The policy judged the action consequential. */
+  sensitive?: boolean;
+  landed?: TabInfo;
+  run?: ProjectRunRef;
+}
+/** Holds tabs of a project run to that run. It can only refuse; the domain policy and approvals apply as before. */
+export interface ActionScopePort {
+  check(step: ActionScopeStep): Promise<AgentError | undefined>;
+}
 
 export interface BrowserControllerDeps {
   tabs: TabsPort;
@@ -54,6 +75,8 @@ export interface BrowserControllerDeps {
   framePort?: FramePort;
   /** Reads embedded frames into snapshots and remembers their documents (default: one over `content`). */
   frames?: FrameReader;
+  /** Project runs (#344). Without it, no tab belongs to a run and work that names one is refused. */
+  scope?: ActionScopePort;
 }
 
 export interface ExecuteOptions {
@@ -62,6 +85,8 @@ export interface ExecuteOptions {
   domainProfiles?: readonly DomainProfile[];
   /** The calling agent task's navigation scope (#46 audit PI-1): new sites and exfiltration-shaped addresses need approval. */
   navigationScope?: NavigationScope;
+  /** The approved project run this action belongs to (#344). It may then use only that run's tabs. */
+  projectRun?: ProjectRunRef;
   /** Snapshots only (#346): the page may answer from the observation it holds for this scope, once checked (SnapshotOptions.reuse). */
   observation?: { scope: string; waitMs?: number };
 }
@@ -150,6 +175,18 @@ export class BrowserController {
         return await fail(new AgentError('POLICY_BLOCKED', decision.reasons.join(' '), false, { reasons: decision.reasons }), 'blocked');
       }
 
+      // 2a. A project run (#344): out of scope is refused before the page is read or the owner is asked.
+      const inScope = async (phase: ActionScopeStep['phase'], more: Partial<ActionScopeStep> = {}) => {
+        if (!this.deps.scope && !opts.projectRun) return;
+        const refusal = this.deps.scope
+          ? await this.deps.scope.check({ phase, action, ...(tab && { tab }), ...((action.type === 'navigate' || action.type === 'openTab') && { url: policyUrl! }), ...(target && { target }), ...(frame && { frameUrl: frame.url }), sensitive: decision.level === 'sensitive', ...(opts.projectRun && { run: opts.projectRun }), ...more })
+          : new AgentError('INVALID_STATE', 'Project runs are not available.', false);
+        if (!refusal) return;
+        risk = 'blocked';
+        throw refusal;
+      };
+      await inScope('page');
+
       // 2b. Elements inside an embedded frame: the frame must still hold the
       // document its refs came from, and its own URL must pass the policy.
       const t = actionTarget(action);
@@ -184,6 +221,7 @@ export class BrowserController {
       // 4. Human approval when required, then revalidation: the approval only
       //    covers the page and element that were shown (see revalidation.ts).
       if (decision.requiresApproval) {
+        await inScope('approval');
         const before: ApprovedContext = {
           ...(tab && { tab: { id: tab.id, url: tab.url } }),
           ...(target && { target }),
@@ -205,7 +243,8 @@ export class BrowserController {
         if (tab) tab = (await this.deps.tabs.get(tab.id).catch(() => undefined)) ?? tab;
       }
 
-      // 5. Execute + verify.
+      // 5. Execute + verify. The project run is checked again: an approval can take minutes.
+      await inScope('commit');
       const timeoutMs = action.timeoutMs ?? settings.defaultActionTimeoutMs;
       // A wait can outlive its page (waitAcrossNavigation): the page that replaced it is judged before it is read (reads never need approval, so only a block matters).
       const recheck = (now: TabInfo) => {
@@ -225,6 +264,7 @@ export class BrowserController {
         risk = 'blocked';
         return await fail(new AgentError('POLICY_BLOCKED', landing, false, { reasons: [landing], manualOnly: true }), 'blocked');
       }
+      if (PAGE_LOADS.has(action.type)) await inScope('landed', { landed: out.result as TabInfo });
       return await finish({ success: true, verification: out.verification, ...(out.result !== undefined && { result: out.result }), ...(out.target && { target: out.target }), ...(decision.requiresApproval && { approved: true as const }) }, 'success');
     } catch (err) {
       log.warn('action failed', { type: action.type, error: toActionError(err).message });

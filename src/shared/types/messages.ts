@@ -51,6 +51,7 @@ import type { CrmView, ReviewAction } from '../../crm/service';
 import type { SyncJob } from '../../crm/sync';
 import type { CandidateRequest, CandidateResponseMap } from './candidateMessages';
 import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
+import type { ProjectRequest, ProjectResponseMap } from './projectMessages';
 import type { QaRequest, QaResponseMap } from './qaMessages';
 import type { BuildInfo } from '../buildInfo';
 import type { DiagnosticsFile, SelfTestResult } from './diagnostics';
@@ -226,7 +227,7 @@ export type UiRequest =
   | { type: 'loopSetAlertPrefs'; projectId: string; notifyWithName: boolean }
   // CRM enrichment (#70). LinkedIn stays manual-only: no request here touches a page.
   | { type: 'crmView' }
-  | { type: 'crmConfigure'; sheet?: { url: string; sheetId: number }; schema?: CrmSchema; retentionDays?: number; taxonomy?: IcpTaxonomy; batchRows?: number }
+  | { type: 'crmConfigure'; sheet?: { url: string; sheetId: number }; schema?: CrmSchema; retentionDays?: number; taxonomy?: IcpTaxonomy; batchRows?: number; destinations?: import('../../crm/distribution').DestinationSpec[] }
   | { type: 'crmImport' }
   | { type: 'crmReview'; contactId: string; action: ReviewAction; confirmUnavailable?: boolean }
   | { type: 'crmCapture'; input: CaptureInput }
@@ -330,10 +331,12 @@ export type UiRequest =
   | MemoryRequest
   // QA reports (#355).
   | QaRequest
+  // Project profiles and run plans (#344).
+  | ProjectRequest
   // Candidate profile (#342).
   | CandidateRequest;
 
-export interface UiResponseMap extends MemoryResponseMap, QaResponseMap, CandidateResponseMap {
+export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, CandidateResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;

@@ -11,6 +11,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [PRIVACY.md](../PRIVACY.md) | All | Policy; release requirements not yet certified | Repository owner |
 | [Research loop security and privacy](RESEARCH-LOOP-SECURITY.md) | Developers, reviewers | Implemented (fixtures); known gaps listed | Repository owner |
 | [CRM enrichment and ICP segmentation](CRM.md) | Owner, developers, reviewers | Implemented (fake/mock Sheets fixtures); LinkedIn manual-only; not live-certified | Repository owner |
+| [Job search and applications](JOB-SEARCH.md) | Owner, developers, reviewers | Local modules with synthetic fixtures; not wired into the side panel; not live-certified | Repository owner |
 | [Candidate profile and application drafts](CANDIDATE-PROFILE.md) | Owner, developers, reviewers | Implemented (synthetic tests); local only, no model, no submission | Repository owner |
 | [CRM setup guide](CRM-SETUP.md) | Owner | Procedure: Google OAuth client, wizard, worksheet and mapping, ICP segments, manual review, preview/approve/sync, statuses and fixes; labels checked against code, not live-run | Repository owner |
 | [Business facts from company websites](BUSINESS-WEBSITE-FACTS.md) | Developers, reviewers | Implemented (synthetic fixtures); not connected to the browser yet; not live-certified | Repository owner |
@@ -41,8 +42,10 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Architecture decisions](ARCHITECTURE-DECISIONS.md) | Developers | Accepted ADRs and Proposed entries | Repository owner |
 | [AI architecture](AI-ARCHITECTURE.md) | Developers | Implemented; routing/learning Proposed | Repository owner |
 | [Business records](BUSINESS-RECORDS.md) | Developers, reviewers | Implemented as pure types and functions (#343, synthetic fixtures); not used by the extension yet | Repository owner |
+| [Partner and competitor worksheets](BUSINESS-SHEETS.md) | Developers, reviewers | Implemented as functions (#369, synthetic fixtures); not used by the extension yet | Repository owner |
 | [Data architecture](DATA-ARCHITECTURE.md) | Developers | Implemented (IndexedDB v1–v4) | Repository owner |
 | [Vision (M4)](VISION.md), [vision contracts](VISION-CONTRACTS.md), [OCR calibration](OCR-CALIBRATION.md) | Developers | Implemented (#3 closed): screenshots, point clicks, frames, visual checks, bundled local OCR; OCR calibrated on a synthetic corpus (#136); not live-certified | Repository owner |
+| [Project profiles and run plans (#344)](PROJECTS.md) | Owner, developers | Implemented: profiles, page scope, reviewed run plans, background guard, Settings card; synthetic evidence only | Repository owner |
 | [Workflows (M5)](WORKFLOWS.md) | Developers | Implemented (#4 closed): engine, budgets, profiles, Workflows page, authoring and form editor | Repository owner |
 | [Deterministic form interactions (#239)](FORM-INTERACTIONS.md) | Developers, owner | Implemented for supported controls (synthetic fixture, jsdom and headless Chromium evidence, `npm run bench:forms`); engine gaps with patches awaiting Session 01; owner live check not run; not live-certified | Repository owner |
 | [Roadmap](ROADMAP.md) | All | Plan | Repository owner |
