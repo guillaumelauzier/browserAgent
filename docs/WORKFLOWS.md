@@ -470,9 +470,18 @@ AI** (`JobConfig.repeatSteps`, off by default).
 The job is not compiled, and the agent does every row, when: it has output
 columns; the instruction depends on the row ("if…"); typed text is not exactly
 one column's value; a column the instruction names was not used; a field is
-sensitive; a step opens an address taken from the table; or the last unrepeatable step has no result that can be checked,
+sensitive; or the last unrepeatable step has no result that can be checked,
 such as the page it led to. The job log gives the reason. A row with a blank
 value, or a tab on another site, goes to the agent. LinkedIn rows stay manual.
+
+**Addresses from the table (`Open {{url}}, …`).** The address must be the
+column's value as it stands. A row's address is opened without the AI only when
+the agent could open it without asking: on the site the tab is on (or one the
+instruction names), within the compiled steps' sites, and without the long
+parameters that count as a way to send data out. Any other address goes to the
+agent, which asks you. So a list of pages on one site repeats; a list of
+different sites is done by the agent row by row. On arrival, the page must be
+the row's own address (or, when the first row was redirected, on that site).
 
 The steps are checked, but whether they are the *right* steps for every row is
 the owner's judgement: use it only when every row needs the same steps.
