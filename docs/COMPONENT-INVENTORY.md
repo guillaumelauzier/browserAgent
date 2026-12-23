@@ -93,6 +93,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `src/browser/tabs` | COMPLETE | 1 | 151 | 2 | 22 | Tab management and per-task ownership (#20); integration tests and E2E. | no open issue |
 | `src/browser/verification` | COMPLETE | 1 | 74 | 0 | - | BrowserActionVerifier; no direct test file, exercised by browser-controller integration test and E2E. | no open issue |
 | `src/business` | PARTIAL | 5 | 837 | 1 | 28 | Pure business record schema, validator, derived field status and identity comparison (#343); unit tests on synthetic companies. Not wired into the extension. | #367, #368, #369 |
+| `src/business/registry` | PARTIAL | 6 | 726 | 1 | 31 | Register adapter contract, owner-supplied extract, verified joining, review queue and individual-check handoff (#368); unit tests on synthetic data. Not wired into the extension. | #368, #370 |
 | `src/business/website` | PARTIAL | 5 | 1089 | 2 | 70 | Address checks, page choice, fact extraction and a bounded inspection run for approved company websites (#367); 100 synthetic sites with an answer key. Not connected to the browser; waits for #343 and #344. | #367 |
 | `src/crm` | NEEDS VERIFICATION | 16 | 2588 | 9 | 121 | CRM review queue, capture, ICP, mapping, dedup, append and new worksheet (#71-#75 closed, #76 code merged); fake Sheets only, crm.spec.ts E2E. Live Google Sheets run pending owner authorization. | #70, #76 |
 | `src/integrations` | COMPLETE | 0 | 0 | 0 | - | Directory only (no own files). | no open issue |
