@@ -129,7 +129,7 @@ export function evaluateChecks(checks: readonly StepCheck[], page: PageView, bef
         if (found.length !== 1) return fail(found.length ? `${found.length} match (ambiguous)` : 'none is visible');
         const el = found[0]!;
         // A password, code or payment field's value is never written to the run log.
-        if (c.value !== undefined && (el.value ?? '').trim() !== c.value.trim()) return fail(el.sensitiveField ? 'its value is different' : `its value is "${el.value ?? ''}"`);
+        if (c.value !== undefined && (el.valueTruncated || (el.value ?? '').trim() !== c.value.trim())) return fail(el.sensitiveField ? 'its value is different' : `its value is "${el.value ?? ''}"`);
         if (c.checked !== undefined && el.checked !== c.checked) return fail(el.checked === undefined ? 'it has no checked state' : `it is ${el.checked ? 'checked' : 'not checked'}`);
         if (c.expanded !== undefined && el.expanded !== c.expanded) return fail(el.expanded === undefined ? 'it has no expanded state' : `it is ${el.expanded ? 'expanded' : 'collapsed'}`);
         break;

@@ -78,6 +78,15 @@ export const EXPECTED_SOURCE: readonly (readonly [number, Expected, Expected])[]
   [18, GREY, '+1 202 555 0118'],
 ];
 
+/** Rows whose profile page says it does not exist. The owner has recorded only row 9 as unavailable. */
+export const MISSING_PROFILES = { confirmed: 9, unconfirmed: 14 } as const;
+
+/** Rows that end differently when those two profiles are missing: row, email cell, phone cell, status cell, status colour. */
+export const EXPECTED_MISSING: readonly (readonly [number, string, string, string, 'RED' | ''])[] = [
+  [9, '', '', 'Profile unavailable (confirmed)', 'RED'],
+  [14, '', '', '', ''],
+];
+
 /**
  * Each project worksheet after the run, in row order below its header:
  * source row, ICP fit, email cell, phone cell. An empty string is an
