@@ -80,13 +80,14 @@ describe('linked research loop through the verification hub (PR #228 review)', (
     it(`a linked loop held for ${name} releases its admission slot to the next queued loop`, async () => {
       const a = await pool({ tag: `rv-adm-${name.length}`, folderId: FOLDER_A, registerRange: 'RegisterA!A1:H' });
       const admission = new ProjectAdmission({ maxActive: () => 1 });
-      a.deps.verification = setup(a);
       a.deps.admission = admission;
       a.restart();
       await a.engine.linkRegistry(a.id, a.rp.id);
       await a.engine.start(a.id);
       // The loop holds the single slot inside its wave (a new round is a wave boundary, where it would yield).
       await a.until((x) => !!x.currentRoundId);
+      // The hold begins mid-wave; one present from the start stops at the session check (#374).
+      a.deps.verification = setup(a);
       await a.engine.tick(); // nobody waits yet: admission records the loop's current round
       expect((await a.repo.getProject(a.id))!.status).toBe('running');
       // A second running loop (between rounds, so a step does nothing) waits for the slot.
@@ -126,6 +127,19 @@ describe('linked research loop through the verification hub (PR #228 review)', (
     };
     const res = await hubVerifyDelivery(busy, 'prj-rv', {} as never);
     expect(res.status).not.toBe('missing');
+  });
+
+  it('F3a: a busy hub during the session check is waited for, never turned into an owner hold (#374)', async () => {
+    const a = await pool({ tag: 'rv-busy0', folderId: FOLDER_A, registerRange: 'RegisterA!A1:H' });
+    const { hook } = hubOver(a.shared, []);
+    a.deps.verification = { ...hook, verifierFor: () => Promise.reject(new ProjectScopeError('busy', 'busy (synthetic)')) };
+    a.restart();
+    await a.engine.linkRegistry(a.id, a.rp.id);
+    await a.engine.start(a.id);
+    for (let i = 0; i < 5; i++) expect(await a.step()).toMatchObject({ status: 'running', phase: 'checking_sessions' });
+    expect(a.nexts).toHaveLength(0);
+    a.deps.verification = hook;
+    await a.until(() => a.nexts.length === 1);
   });
 
   it('F3b: engine: a persistently busy hub times the assignment out as "not found" (an optional researcher then resolves the barrier)', async () => {

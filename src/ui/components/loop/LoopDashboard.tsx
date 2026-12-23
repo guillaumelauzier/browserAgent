@@ -11,6 +11,7 @@ import { OpsPanel } from './OpsPanel';
 import { CapacityPanel } from './CapacityPanel';
 import { ProviderConfirmationCard } from './ProviderConfirmationCard';
 import { CoordinatorRolloverCard } from './CoordinatorRolloverCard';
+import { RolloverPanel } from './RolloverPanel';
 import { DeliveryHoldNotice } from './DeliveryHoldNotice';
 import { PoolLinkCard } from './PoolLinkCard';
 import { SessionTabsPanel } from './SessionTabsPanel';
@@ -185,9 +186,14 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
       if (!ok) throw new Error('Access was not granted.');
       const connected = await request({ type: 'loopDriveConnect', content: requiresDriveContent });
       setDrive(connected);
-      setNotice(connected.metadata && (!requiresDriveContent || connected.content)
-        ? 'Google authorization is connected. Verify Drive to check the saved destination; reconnecting does not send prompts.'
-        : 'Google did not grant all required read permissions. Nothing was sent.');
+      if (!connected.metadata || (requiresDriveContent && !connected.content)) {
+        setNotice('Google did not grant all required read permissions. Nothing was sent.');
+      } else if (preWave) {
+        await request({ type: 'loopVerifyDrive', id });
+        setNotice('Google authorization and destination access verified. Resume when ready. Nothing was sent.');
+      } else {
+        setNotice('Google authorization is connected. Verify Drive to check delivery access; reconnecting does not send prompts.');
+      }
     } catch (e) {
       setError(errText(e));
     } finally {
@@ -397,7 +403,11 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
 
       {p.config.protocol === 'exact' && <ExactWaveCard view={view} busy={busy} act={act} />}
       <PoolLinkCard project={p} {...(round && { round })} current={current} assignments={assignments} busy={busy} act={act} />
-      {(p.orchestration || p.initializedAt) && <CoordinatorRolloverCard loopId={p.id} refreshKey={p.updatedAt} onChanged={load} />}
+      {(p.orchestration || p.initializedAt) && <CoordinatorRolloverCard loopId={p.id} refreshKey={p.updatedAt} onChanged={load}
+        {...(p.orchestration && p.config.protocol === 'exact' && {
+          exactPanel: <RolloverPanel project={p} generation={view.ops.coordinatorGeneration} busy={busy} act={act} />,
+          exactIntentId: p.orchestration.rollover?.intentId,
+        })} />}
 
       {LOOP_AGENTS.filter((a) => p.config.agents[a].enabled).map((agent) => (
         <AgentCard key={agent} agent={agent} view={view} assignments={current.filter((a) => a.agent === agent)} busy={busy} act={act} />
@@ -414,7 +424,7 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
         <dl className="facts" data-testid="loop-drive">
           <dt>Destination</dt>
           <dd>{view.drive.folderUrl ? <DriveLink url={view.drive.folderUrl}>Open Google Drive destination</DriveLink> : 'Not configured'}</dd>
-          <dt>Access</dt>
+          <dt>OAuth authorization</dt>
           <dd>
             {drive?.metadata ? `Connected (${drive.content ? 'metadata and text' : 'metadata'})` : 'Not connected'}{' '}
             <Button size="sm" variant="secondary" disabled={busy} onClick={() => void connectDrive()}>
