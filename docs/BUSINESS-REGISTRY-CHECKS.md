@@ -49,7 +49,7 @@ No item or decision approves, rejects or scores a company, and none completes a 
 
 `planHandoff` answers whether a check may go to a provider and gives the start page. It opens and sends nothing. It refuses an unapproved provider, an unsupported country, a paid check without its own approval, and a start page with a query or fragment. The reviewer works at the provider and enters its case reference.
 
-The record keeps the provider, reference, status, review date and role. `expireIndividualChecks` removes completed checks after 365 days and open ones after 90. An open check without a known start date is removed too.
+The record keeps the provider, reference, status, review date and role. `expireIndividualChecks` removes completed checks after 365 days and open ones after 90, as the owner decided on 2026-12-23. An open check without a known start date is removed too.
 
 ## Limits
 
@@ -57,5 +57,5 @@ The record keeps the provider, reference, status, review date and role. `expireI
 - Decisions are stored by role, not by person, as in the business record. Two people with one role cannot be told apart.
 - If the website states a wrong registration number, the record stays in conflict after `same_entity`, and no register entry counts until the website is corrected or its observation is out of date.
 - Names are looked up by a shared word, so a typo in a one-word name is missed. Names are compared by simple rules that do not cover transliteration.
-- The retention periods are proposals. Expiry runs only when a caller runs it.
+- Expiry runs only when a caller runs it.
 - The ledger is not stored yet, so it has no format version or validation.

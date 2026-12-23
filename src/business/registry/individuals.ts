@@ -70,7 +70,7 @@ export function completeIndividualCheck(record: BusinessRecord, x: { checkId: st
 }
 
 const DAY = 24 * 60 * 60_000;
-/** Proposed defaults, for the owner to confirm. */
+/** Confirmed by the owner on 2026-12-23 (#368). */
 export const INDIVIDUAL_RETENTION_MS = { pending: 90 * DAY, complete: 365 * DAY } as const;
 
 /** Removes checks whose time is up. An open check without a known start is removed too: its age cannot be shown. */
