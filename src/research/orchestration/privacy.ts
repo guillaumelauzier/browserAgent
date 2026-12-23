@@ -76,6 +76,7 @@ export const PRIVATE_FIELD_INVENTORY: readonly PrivateFieldEntry[] = [
   { path: 'Google access token (and google.grant)', store: 'chrome.storage.session', what: 'OAuth access token, cleared when the browser closes' },
   { path: 'provider.apiKey', store: 'chrome.storage.local', what: 'Model provider API key (shown only as a 4-character hint)' },
   { path: 'Memory records (content, provenance)', store: 'IndexedDB browser-intelligence-agent-memory', what: 'Per-site notes from completed tasks' },
+  { path: 'QA runs, findings and owner notes (redacted before they are stored)', store: 'IndexedDB browser-intelligence-agent-qa', what: 'Test results of the owner\'s sites (#355)' },
   { path: 'Candidate profiles (facts, file references, drafts)', store: 'IndexedDB browser-intelligence-agent-candidate', what: 'CV facts and application drafts (#342); file content is not stored' },
   { path: 'Local tables (rows)', store: 'IndexedDB tables', what: 'Imported CSV data' },
   { path: 'Workflow runs and checkpoints (inputs, step results)', store: 'IndexedDB checkpoints', what: 'Workflow run history' },
