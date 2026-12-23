@@ -8,6 +8,13 @@ import { AgentError } from '../../shared/types/results';
 import { sameConversation } from './identity';
 import { canFocusHumanAttention, pageAttention } from './sessionAttention';
 
+/** Optional wait for a hydrated composer during preflight only. No page actions. */
+export interface ChatInspectOptions {
+  settleMs?: number;
+  readyUrl?: string;
+  signal?: AbortSignal;
+}
+
 /** The browser operations the research loop needs, one conversation at a time. */
 export interface ChatDriver {
   /**
@@ -17,7 +24,7 @@ export interface ChatDriver {
    */
   open(url: string, knownTabId?: number): Promise<number>;
   /** `settleMs`: the page also reports once when a reply has settled (see `CHAT_SETTLED_MESSAGE`). */
-  inspect(tabId: number, platform: ChatPlatformId, opts?: { settleMs?: number }): Promise<ChatInspection>;
+  inspect(tabId: number, platform: ChatPlatformId, opts?: ChatInspectOptions): Promise<ChatInspection>;
   /**
    * #157, optional: reads the bound tab only if it still shows exactly this
    * conversation. Never opens, navigates, focuses or types; undefined when the
@@ -54,6 +61,8 @@ export interface BrowserChatDriverDeps {
   content: ContentPort;
   getDomainPolicy: () => Promise<DomainPolicySettings>;
   loadTimeoutMs?: number;
+  /** Synthetic tests may use shorter delays; production retries are bounded. */
+  composerReadyDelaysMs?: readonly number[];
 }
 
 /**
@@ -104,8 +113,27 @@ export class BrowserChatDriver implements ChatDriver, NewChatOpener {
     return id;
   }
 
-  inspect(tabId: number, platform: ChatPlatformId, opts?: { settleMs?: number }) {
-    return this.d.content.request(tabId, { type: 'chatInspect', platform, ...(opts?.settleMs && { settleMs: opts.settleMs }) }, 10_000);
+  async inspect(tabId: number, platform: ChatPlatformId, opts?: ChatInspectOptions): Promise<ChatInspection> {
+    const read = () => this.d.content.request<'chatInspect'>(tabId, { type: 'chatInspect', platform, ...(opts?.settleMs && { settleMs: opts.settleMs }) }, 10_000);
+    if (opts?.signal?.aborted) throw opts.signal.reason;
+    let result = await read();
+    const expected = opts?.readyUrl;
+    if (!expected) return result;
+    // A loaded or reused SPA tab may not have hydrated the composer yet. The
+    // ordinary reply-polling path never waits. Stop, a blocker, or identity
+    // drift ends this read-only retry; there is no focus, typing or Send.
+    for (const delay of this.d.composerReadyDelaysMs ?? [200, 500, 1000, 1500]) {
+      if (opts?.signal?.aborted || result.composer.found || result.blocker || pageAttention(result, expected, 'Session')) break;
+      await new Promise<void>((resolve) => setTimeout(resolve, delay));
+      if (opts?.signal?.aborted) break;
+      const tab = await this.d.tabs.get(tabId).catch(() => undefined);
+      if (opts?.signal?.aborted) break;
+      if (!tab || !sameConversation(tab.url, expected)) {
+        throw this.redirectError(tabId, tab?.url ?? '', expected);
+      }
+      result = await read();
+    }
+    return result;
   }
 
   async peek(tabId: number, url: string, platform: ChatPlatformId): Promise<ChatInspection | undefined> {
