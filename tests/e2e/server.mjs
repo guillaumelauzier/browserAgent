@@ -567,7 +567,7 @@ function mockGoogle(req, res, url, body) {
     }
     return send(200, { replies: [] });
   }
-  const m = p.match(/^\/sheets\/v4\/spreadsheets\/([^/]+)(\/values\/(.+)|\/values:batchUpdate)?$/);
+  const m = p.match(/^\/sheets\/v4\/spreadsheets\/([^/]+)(\/values\/(.+)|\/values:batchUpdate|\/values:batchGet)?$/);
   const book = m && spreadsheets[decodeURIComponent(m[1])];
   if (!book) return send(404, { error: { message: 'Requested entity was not found.' } });
   if (!m[2] && url.searchParams.get('includeGridData') === 'true') {
@@ -631,11 +631,16 @@ function mockGoogle(req, res, url, body) {
     }
     return send(200, { totalUpdatedCells: n });
   }
-  const r = parseRange(decodeURIComponent(m[3]));
-  const sheet = r && book.sheets.find((s) => s.title === r.sheet);
-  if (!sheet) return send(400, { error: { message: 'Unable to parse range' } });
-  const rows = sheet.values.slice(r.r1 - 1, r.r2).map((row) => Array.from({ length: r.c2 - r.c1 + 1 }, (_, i) => row[r.c1 - 1 + i] ?? ''));
-  return send(200, { range: m[3], majorDimension: 'ROWS', values: trimGrid(rows) });
+  const valuesOf = (range) => {
+    const r = parseRange(range);
+    const sheet = r && book.sheets.find((s) => s.title === r.sheet);
+    if (!sheet) return undefined;
+    const rows = sheet.values.slice(r.r1 - 1, r.r2).map((row) => Array.from({ length: r.c2 - r.c1 + 1 }, (_, i) => row[r.c1 - 1 + i] ?? ''));
+    return { range, majorDimension: 'ROWS', values: trimGrid(rows) };
+  };
+  const valueRanges = (m[2] === '/values:batchGet' ? url.searchParams.getAll('ranges') : [decodeURIComponent(m[3])]).map(valuesOf);
+  if (!valueRanges.every(Boolean)) return send(400, { error: { message: 'Unable to parse range' } });
+  return send(200, m[2] === '/values:batchGet' ? { spreadsheetId: m[1], valueRanges } : valueRanges[0]);
 }
 
 async function readText(req) {
