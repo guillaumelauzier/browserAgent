@@ -74,7 +74,7 @@ Limits:
 
 The shared run and evidence contracts (#337) and the fixture sites (#340) are not merged. `contract.ts` is the one file to change when #337 lands: map its records to `RawObservation` there. Until then the tests use synthetic observations from `tests/fixtures/qa/observations.ts`.
 
-Later work reads the snapshot: reports (#355), issue drafts (#356), retests (#357). Checkers (#352, #353) produce observations.
+Later work reads the snapshot: reports (#355), issue drafts (#356), retests (#357). Checkers (#352, [#353](QA-CONTENT-REVIEW.md)) produce observations.
 
 ## Measured
 
