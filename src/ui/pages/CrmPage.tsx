@@ -571,7 +571,8 @@ function SelectedReview({ view, busy, run, onJob }: { view: CrmView; busy: boole
         onJob(preview.job);
       })}>Read and preview</Button>
     {result && <details open><summary>{result.reports.length} reviewed in {(result.elapsedMs / 1000).toFixed(1)} s</summary>
-      {result.reports.map(r => <p className="small" key={r.row}>Row {r.row} · {r.missing.length ? 'Missing ' + r.missing.join(', ') : 'Both fields present'}{r.projects.map(p => <span key={p}><br />{p}</span>)}</p>)}
+      {result.reports.map(r => <p className="small" key={r.row}>Row {r.row} · {r.profile === 'possibly_missing' ? 'Profile possibly missing. Nothing is planned for this row. Check it and record “profile unavailable” in the queue to confirm.'
+        : r.profile === 'unavailable' ? 'Profile unavailable, confirmed by you' : r.missing.length ? 'Missing ' + r.missing.join(', ') : 'Both fields present'}{r.reused && ' · read earlier'}{r.projects.map(p => <span key={p}><br />{p}</span>)}</p>)}
     </details>}
   </Card>;
 }

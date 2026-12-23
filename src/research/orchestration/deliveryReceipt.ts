@@ -26,6 +26,7 @@
 import type { DriveFileMeta, FolderListing } from '../../integrations/google-drive/DriveClient';
 import { FOLDER_MIME } from '../../integrations/google-drive/DriveClient';
 import { AgentError, toActionError } from '../../shared/types/results';
+import { driveAccessDiagnostic } from '../loop/driveAccessDiagnostic';
 import type { AssignmentV2, DeliveryReportV2 } from './assignmentProtocol';
 
 /** Read-only Drive access. `DriveClient` satisfies it. */
@@ -248,15 +249,12 @@ function nameMatches(name: string, a: VerifyDeliveryInput['assignment']): boolea
 
 function classify(e: unknown, what: string): { reason: InaccessibleReason; message: string } {
   const err = e instanceof AgentError ? e : toActionError(e);
-  if (err.code === 'AUTH_REQUIRED') {
-    // #253: a project bound to another Google account keeps the fixed, e-mail-free "reconnect the original account" message.
-    const kind = (err as { details?: { kind?: unknown } }).details?.kind;
-    return { reason: 'auth', message: kind === 'account_mismatch' ? err.message : 'Connect Google Drive so deliveries can be checked.' };
-  }
-  if (err.code === 'NOT_FOUND') return { reason: 'not_found', message: `${what} was not found, or this Google account cannot see it.` };
-  const status = (err as { details?: { status?: number } }).details?.status;
-  if (status === 403) return { reason: 'denied', message: `${what} cannot be read with this Google account.` };
-  return { reason: 'error', message: `${what} could not be checked: ${err.message}` };
+  const { kind, reason } = err.details ?? {};
+  // #253/#278: our own fixed, e-mail-free text for a project bound to another account.
+  if (err.code === 'AUTH_REQUIRED' && kind === 'account_mismatch') return { reason: 'auth', message: err.message };
+  if (err.code === 'AUTH_REQUIRED' && kind === undefined && reason === undefined) return { reason: 'auth', message: 'Connect Google Drive so deliveries can be checked.' };
+  const diagnostic = driveAccessDiagnostic(err.code, err.details, what);
+  return { reason: diagnostic.reason === 'missing' ? 'not_found' : diagnostic.reason, message: diagnostic.message };
 }
 
 type Ancestry = { ok: true; chain: string[]; root: string } | { ok: false; trashed?: boolean; inaccessible?: { reason: InaccessibleReason; message: string } };

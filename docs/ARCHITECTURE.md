@@ -261,6 +261,47 @@ named "Delete account"), so the pipeline first calls `content.resolve(target)`
 
 All messages are discriminated unions in `src/shared/types/messages.ts`.
 
+### Run records and verified outcomes (CORE-01, #337)
+
+`src/shared/types/evidence.ts` defines one record for a piece of project work: a
+run, its steps, every attempt, the evidence observed, the checks (expected and
+actual) and the statements a report may make. The rules are in
+`src/agent/evidence`:
+
+* `validate.ts` reads a record from untrusted JSON or refuses it: unknown
+  versions and fields, evidence that is not in the record, a second project, and
+  "verified" without passed required checks.
+* `status.ts` holds the transition table and `moveStep`, the only way a step
+  should change status.
+* `fromResults.ts` turns a controller `ActionResult`, or an older task, into
+  attempts and evidence.
+* `exportRun.ts` is the allowlist of what may leave the computer.
+
+| Status | Meaning | May become |
+|---|---|---|
+| queued | Not started | running, blocked, cancelled |
+| running | An attempt is under way | any status except queued |
+| blocked | Waits for a person, a permission or a provider | running, failed, partial, cancelled |
+| executed | Every action ran; the result was **not checked** | verified, partial, failed, running |
+| partial | Some required work is verified, some is not | running, blocked, cancelled |
+| failed | Did not reach its result | running, cancelled |
+| uncertain | An external action may or may not have happened | verified, failed |
+| cancelled, verified | Final | — |
+
+* **Executed is not verified.** A step is verified only when each required check
+  passed with evidence observed in that step after its last attempt began. A
+  model's judgement is recorded but never satisfies a required check.
+* **Uncertain is never repeated.** Only later evidence settles it, as verified or
+  as failed. A run with an uncertain step cannot be called cancelled, failed or
+  verified.
+* **Repeating:** a step that is not safe to repeat gets another attempt only when
+  the last one was refused before dispatch (`NOT_PERFORMED`).
+* **Statements** are `observed` (needs evidence), `heuristic` (evidence plus the
+  rule and its version) or `recommendation` (names the statements behind it).
+
+Nothing writes these records yet. Storage, resuming and the panel are #344, #345
+and #370.
+
 ## 6. Agent intelligence (Milestone 2)
 
 ```

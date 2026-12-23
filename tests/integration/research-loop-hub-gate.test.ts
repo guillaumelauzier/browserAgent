@@ -147,7 +147,8 @@ describe('research loop: project-scoped verification hub gates (#201)', () => {
     expect(p.blockedReason).toMatch(/^Google Drive: /);
     const v = await b.engine.view(b.id);
     expect(v.assignments.some((x) => x.status === 'completed' || x.artifact)).toBe(false);
-    expect(b.nexts).toHaveLength(1);
+    // Held by the session check (#374), before the first "Next".
+    expect(b.nexts).toHaveLength(0);
   });
 
   it('a failed profile admission holds the wave with its reason, reads nothing from Google, and sends no Next', async () => {

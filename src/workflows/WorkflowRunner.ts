@@ -23,7 +23,8 @@
 import type { Plan, TaskRecord, TaskSpec, WorkflowTaskLimits } from '../agent/types';
 import { TERMINAL_STATUSES } from '../agent/types';
 import type { BrowserAction } from '../shared/types/actions';
-import { AgentError, type ActionResult, type ErrorCode, type TabInfo } from '../shared/types/results';
+import { NOT_PERFORMED } from '../shared/constants/notPerformed';
+import { AgentError, type ActionResult, type TabInfo } from '../shared/types/results';
 import type { Settings } from '../shared/types/settings';
 import { newId } from '../shared/util/id';
 import { awaitUser, beginStep, continueAfterUser, finishStep, finishUncertain, isTerminal, latestByStep, MAX_RUN_LOG_ENTRIES, settledSteps, stepKey, type RunUpdate, type StepRef, type UncertainDecision } from './checkpoints';
@@ -73,24 +74,6 @@ export interface WorkflowRunnerDeps {
   now?: () => number;
   sleep?: (ms: number) => Promise<void>;
 }
-
-/** Errors that prove the action was not performed: the controller refused or failed before dispatching it. */
-const NOT_PERFORMED: ReadonlySet<ErrorCode> = new Set<ErrorCode>([
-  'TARGET_NOT_FOUND',
-  'AMBIGUOUS_TARGET',
-  'TARGET_NOT_INTERACTABLE',
-  'TARGET_OCCLUDED',
-  'RESTRICTED_PAGE',
-  'PERMISSION_REQUIRED',
-  'POLICY_BLOCKED',
-  'APPROVAL_REJECTED',
-  'APPROVAL_STALE',
-  'INVALID_ACTION',
-  'TAB_NOT_FOUND',
-  'STALE_REF',
-  'CONSENT_REQUIRED',
-  'BUDGET_EXCEEDED',
-]);
 
 /** Thrown to unwind a run after its state was saved (paused, stopped, waiting for a person). */
 class Interrupt extends Error {}

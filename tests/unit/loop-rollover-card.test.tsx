@@ -12,7 +12,7 @@ import { buildConfig } from '../../src/research/loop/ResearchLoopEngine';
 import type { ChatTurn, LoopAssignment, LoopProject, LoopRound } from '../../src/research/loop/types';
 import { MemoryRegistryStore } from '../../src/research/orchestration/RegistryStore';
 import type { RolloverIntent } from '../../src/research/orchestration/rollover';
-import { RolloverView, type RolloverViewProps } from '../../src/ui/components/loop/CoordinatorRolloverCard';
+import { RolloverView, hasLegacyExactRollover, type RolloverViewProps } from '../../src/ui/components/loop/CoordinatorRolloverCard';
 import { T0, chatgptUrl, fixtureProject } from '../orchestrationFixtures';
 
 const pool = fixtureProject({ id: 'prj-ro', tag: 'ro', perplexity: 1, gemini: 1 });
@@ -42,6 +42,14 @@ const render = (view: LoopRolloverView, over: Partial<RolloverViewProps> = {}) =
 const summary = { id: 'rollover:prj-ro:1:x', trigger: 'owner_request' as const, oldGeneration: 1, pending: 2, lastWaveId: 'W-003', verifyAttempts: 0, createdAt: T0, updatedAt: T0 };
 
 describe('coordinator rollover control (#31)', () => {
+  it('distinguishes a legacy hold from the Exact engine’s own rollover intent', () => {
+    const idle: LoopRolloverView = { loopId: 'loop-ro', generation: 1 };
+    const pending: LoopRolloverView = { ...idle, current: { ...summary, state: 'requested' } };
+    expect(hasLegacyExactRollover(idle)).toBe(false);
+    expect(hasLegacyExactRollover(pending)).toBe(true);
+    expect(hasLegacyExactRollover(pending, 'another-intent')).toBe(true);
+    expect(hasLegacyExactRollover(pending, summary.id)).toBe(false);
+  });
   it('offers to start, or says why not; shows a proposal without starting anything', () => {
     const idle = render({ loopId: 'loop-ro', registryProjectId: pool.id, generation: 1 });
     expect(idle).toContain('Start coordinator rollover');
