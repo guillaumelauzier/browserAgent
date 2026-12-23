@@ -196,3 +196,10 @@ describe('shortlist', () => {
     expect(out.jobs.length + out.review.length).toBeGreaterThan(0);
   });
 });
+
+it('reads an Arabic listing, with or without hamza', () => {
+  const l = listing({ location: 'دبي', remote: 'هجين' }, { locale: 'ar-AE', market: 'uae', description: 'المؤهلات:\n- الإنجليزية مطلوبة\nيفضل:\n- العربية\nآخر موعد: ٢٨ فبراير ٢٠٢٧' });
+  expect(l).toMatchObject({ remote: 'hybrid', deadline: { status: 'known', dates: ['2027-02-28'] }, languages: [{ code: 'en' }] });
+  expect(l.requirements.map((r) => r.kind)).toEqual(['mandatory', 'preferred']);
+  expect(listing({}, { description: 'المؤهلات:\n- الانجليزية' }).languages).toEqual([{ code: 'en' }]);
+});

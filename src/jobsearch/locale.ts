@@ -33,8 +33,8 @@ export function clean(text: string): string {
     .trim();
 }
 
-/** Lower case without accents, for comparisons only. */
-export const fold = (text: string): string => clean(text).normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/ß/g, 'ss');
+/** Lower case, without accents and Arabic hamza or vowel marks, with plain apostrophes. For comparisons only. */
+export const fold = (text: string): string => clean(text).normalize('NFKD').replace(/[\u0300-\u036f\u064b-\u0655]/g, '').toLowerCase().replace(/ß/g, 'ss').replace(/[’‘`´]/g, "'");
 
 const CURRENCY: [RegExp, string][] = [
   [/\bCHF\b|\bSFr\.?|\bFr\./i, 'CHF'],

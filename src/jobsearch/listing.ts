@@ -116,7 +116,7 @@ const PAYMENT = [
   /\b(?:bearbeitungsgebuhr|anmeldegebuhr|kaution|vorauszahlung)\b/i,
   /\bfrais (?:de dossier|d'inscription|de traitement)\b/i,
   /\b(?:quota|tassa|costo) (?:di|d')\s?iscrizione\b/i,
-  /رسوم (?:التسجيل|الطلب|التأشيرة)|تحويل مبلغ/,
+  /رسوم (?:التسجيل|الطلب|الت[اأإآ]شيرة)|تحويل مبلغ/,
 ];
 /** "No registration fee", "we cover the visa fee": no request to the applicant. */
 const NEGATED = /\b(?:we (?:pay|cover|reimburse)|no|never|without|not|keine?|nie|ohne|aucuns?|jamais|sans|nessuna?|mai|senza)\b[^.\n]{0,30}$|(?:لا|بدون)[^.\n]{0,20}$/i;
@@ -132,8 +132,8 @@ const INSTRUCTION = [
 ];
 
 const SECTION: [RegExp, Requirement['kind']][] = [
-  [/^(?:nice to have|preferred(?: qualifications)?|bonus|a plus|desirable|von vorteil|wunschenswert|idealerweise|atouts?|un plus|souhaite|preferibile|titolo preferenziale|gradito|مزايا اضافية|يفضل|assets?)\b/, 'preferred'],
-  [/^(?:requirements?|must have|required(?: qualifications)?|qualifications|what you need|anforderungen|ihr profil|dein profil|voraussetzungen|profil(?: recherche)?|exigences|competences requises|requisiti|المتطلبات|المؤهلات)(?![\p{L}])/u, 'mandatory'],
+  [/^(?:nice to have|preferred(?: qualifications)?|bonus|a plus|desirable|von vorteil|wunschenswert|idealerweise|atouts?|un plus|souhaite|preferibile|titolo preferenziale|gradito|مزايا اضافية|يفضل|assets?)(?![\p{L}])/u, 'preferred'],
+  [/^(?:requirements?|must have|required(?: qualifications)?|qualifications|what you need|anforderungen|ihr profil|dein profil|voraussetzungen|profil(?: recherche)?|exigences|competences requises|requisiti|المتطلبات|الم[ؤو]هلات)(?![\p{L}])/u, 'mandatory'],
   [/^(?:benefits|we offer|what we offer|about us|responsibilities|your tasks|tasks|wir bieten|ihre aufgaben|aufgaben|uber uns|nous offrons|vos missions|missions|a propos|offriamo|mansioni|chi siamo|how to apply|bewerbung|postuler|المزايا|المهام|عن الشركة)(?![\p{L}])/u, 'unclear'],
 ];
 const PREFERRED = /\b(?:nice to have|preferred|a plus|an asset|desirable|ideally|von vorteil|wunschenswert|idealerweise|un atout|un plus|souhaite|serait apprecie|preferibile|gradit[oa]|costituisce un plus)\b|يفضل/;
@@ -161,8 +161,8 @@ function requirementsOf(description: string): Requirement[] {
 }
 
 const LANGUAGE: [string, RegExp][] = [
-  ['en', /\b(?:english|englisch\w*|anglais|inglese)\b|الانجليزية|الإنجليزية/],
-  ['de', /\b(?:german|deutsch\w*|allemand|tedesco)\b|الالمانية|الألمانية/],
+  ['en', /\b(?:english|englisch\w*|anglais|inglese)\b|الانجليزية|ال[اأإآ]نجليزية/],
+  ['de', /\b(?:german|deutsch\w*|allemand|tedesco)\b|الالمانية|ال[اأإآ]لمانية/],
   ['fr', /\b(?:french|franzosisch\w*|francais|francese)\b|الفرنسية/],
   ['it', /\b(?:italian|italienisch\w*|italien|italiano)\b|الايطالية/],
   ['ar', /\b(?:arabic|arabisch\w*|arabe|arabo)\b|العربية/],
@@ -179,7 +179,7 @@ export function languagesOf(text: string): { code: string; level?: string }[] {
   });
 }
 
-const DEADLINE = /(?:apply (?:by|before)|closing date|application deadline|deadline|bewerbungsfrist|bewerben sie sich bis|date limite|postuler avant|scadenza|candidarsi entro|آخر موعد|اخر موعد)[^\n]{0,60}/gi;
+const DEADLINE = /(?:apply (?:by|before)|closing date|application deadline|deadline|bewerbungsfrist|bewerben sie sich bis|date limite|postuler avant|scadenza|candidarsi entro|[اأإآ]خر موعد|اخر موعد)[^\n]{0,60}/gi;
 
 function deadlineOf(raw: string | undefined, description: string, locale: string): Deadline {
   const texts = [raw, ...[...clean(description).matchAll(DEADLINE)].map((m) => m[0])].filter((t): t is string => !!t?.trim());
@@ -206,7 +206,7 @@ function offerOf(field: string | undefined, description: string, words: RegExp):
   if (/\b(?:yes|offered|available|provided?|ja|geboten|oui|offerte?|si|offert[oa]|fornit[oa])\b|متوفر|نعم|توفر/.test(text)) return { value: 'offered' };
   return { value: 'unknown' };
 }
-const SPONSORSHIP = /\b(?:sponsor\w*|work (?:permit|visa)|visa|arbeitsbewilligung|arbeitserlaubnis|permis de travail|permesso di lavoro)\b|كفالة|تأشيرة/;
+const SPONSORSHIP = /\b(?:sponsor\w*|work (?:permit|visa)|visa|arbeitsbewilligung|arbeitserlaubnis|permis de travail|permesso di lavoro)\b|كفالة|ت[اأإآ]شيرة/;
 const RELOCATION = /\b(?:relocation|umzugs\w*|demenagement|trasferimento)\b|الانتقال/;
 
 function hash(s: string): string {

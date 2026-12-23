@@ -102,7 +102,7 @@ function checkRequirement(text: string, kind: RequirementResult['kind'], terms: 
   if (parts.length > 1 && !ALTERNATIVE.test(flat) && parts.some((p) => !verified.some((f) => terms.some((t) => t.fact === f && t.re.test(p))))) return result('uncertain', 'Your profile covers part of this.');
   return result('met');
 }
-const AUTHORIZATION = /\b(?:work (?:permit|authori[sz]ation|visa)|right to work|eligible to work|citizen\w*|visa|arbeitsbewilligung|arbeitserlaubnis|permis de travail|permesso di lavoro|security clearance)\b|تأشيرة|كفالة|الاقامة/;
+const AUTHORIZATION = /\b(?:work (?:permit|authori[sz]ation|visa)|right to work|eligible to work|citizen\w*|visa|arbeitsbewilligung|arbeitserlaubnis|permis de travail|permesso di lavoro|security clearance)\b|ت[اأإآ]شيرة|كفالة|الاقامة/;
 
 function salaryPreference(salary: Salary | undefined, min: NonNullable<JobPreferences['minSalary']>): PreferenceResult {
   const y = yearly(salary);

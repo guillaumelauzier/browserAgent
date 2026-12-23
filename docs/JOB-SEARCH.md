@@ -34,3 +34,18 @@ A merged job keeps every source and lists the facts its sources disagree on.
 **Fit** ([`match.ts`](../src/jobsearch/match.ts)). Each requirement is mandatory, preferred or unclear, and is met, uncertain or without evidence in the owner's *confirmed* facts. "No evidence" means the profile does not mention it. It does not say the owner lacks it. The order depends only on the listings, facts and preferences. No model is used.
 
 **Left out.** Jobs whose every published deadline has passed, jobs already applied to (also through another board) and jobs the owner excluded are listed with the reason.
+
+## Preparing an application (#363)
+
+One form step at a time: **plan → owner review → fill → read back**. Code: [`application/draft.ts`](../src/jobsearch/application/draft.ts), [`fields.ts`](../src/jobsearch/application/fields.ts), [`browserForm.ts`](../src/jobsearch/application/browserForm.ts).
+
+- **Plan.** Every field is listed with its current value, the proposed answer and the approved fact or document version behind it. A plan changes nothing. Filling needs the owner's authorization for exactly that plan.
+- **Owner only.** Work eligibility, salary, legal statements, personal characteristics, identity and bank details, passwords, signatures, checkboxes and other people's details are never filled. The same holds for an unapproved fact, several different approved answers, two fields with the same name and section, and a field that already holds another answer.
+- **Page checks.** Before and after every change the page must still be on an approved origin, name the employer, show no other account and show no human check. Otherwise filling stops, and what was already set stays visible.
+- **Sending before the end.** A page that says it saves while typing, an upload and "Next" each need their own authorization, with the destination shown. **A site that saves silently cannot be recognized**, so approving a plan always means the site may see those answers.
+- **Read back.** Each value is compared with what the page shows after typing, and again at the end. Fields that appear while filling come back as a new plan.
+- **Submit.** A button that submits is never pressed here, in any of the five languages.
+- **Files.** The browser layer has no action that attaches a file. The plan names the approved file and version, and the owner attaches it. The workflow accepts an attaching port and then compares the SHA-256, but only tests provide one.
+- **Manual sites.** Nothing on the page is read. The owner gets the approved answers as a list to copy.
+
+Every change runs through the existing browser actions, so site access, policy, approvals and the audit log apply. A form inside an embedded frame is not read.
