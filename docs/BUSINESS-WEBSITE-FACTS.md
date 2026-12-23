@@ -1,6 +1,6 @@
 # Business facts from company websites
 
-**Status:** FIXTURE only (#367, part of #336). The modules work and are tested on synthetic pages. They are **not connected** to the browser, the side panel or any stored record yet, and no real website has been read.
+**Status:** FIXTURE only (#367, part of #336). The modules work and are tested on synthetic pages. Facts can be added to a [business record](BUSINESS-RECORDS.md). Nothing is **connected** to the browser, the side panel or storage yet, and no real website has been read.
 
 Code: `src/business/website/`. Everything runs locally and deterministically: no model call, and no request of its own.
 
@@ -23,6 +23,25 @@ Code: `src/business/website/`. Everything runs locally and deterministically: no
 - **`identity: consistent`** means only that the pages fit the approved name and country. `needs_review` lists the reasons, such as another name, another country or a redirect off the approved domains.
 - **Not guessed:** e-mail patterns, the currency behind `$`, a country from the language, and "Georgia" as a market (country or US state).
 - **Withheld, as counts only:** personal mailboxes, mailboxes on other domains, and mobile numbers. People named on a page are not returned.
+
+## Into the business record
+
+`addWebsiteFacts` (`toRecord.ts`) adds the facts to a record of #343 and lists everything it leaves out, with a reason.
+
+| Fact | In the record |
+|---|---|
+| Registered name, trading name, offering | `legalName`, `tradingNames`, `products` |
+| Registration number | `registration`, and `country` when the page names the register's country |
+| E-mail | `channels`, for role mailboxes only |
+| Name of an approved subsidiary | `subsidiaries`. Its other facts belong to its own record |
+| Address, market, price, VAT number | Left out: the record has no field for them |
+| Phone | Left out: a page rarely says whether a line is fixed |
+
+- **Register ids** are set only where the number alone names one entry in the country. A German Handelsregister number also needs its court, so the claim stays incomplete and a person decides.
+- **Doubt.** When the pages may belong to another company (`name_mismatch`, `country_mismatch`, `ambiguous_domain`), every value gets low confidence and waits for a person.
+- **Matched words are not copied**, only the line number or JSON-LD path: they can hold a person's contact details.
+- **Not found** is recorded for legal name and registration, unless the run was cut short by a budget or a cancel.
+- With several approved domains, only the first is recorded as official, and facts from the others are left out.
 
 ## Measurement
 
@@ -52,4 +71,4 @@ Negative controls, each in a temporary change: counting sections about other com
 - Address shapes cover the supported countries' common postcode forms. A postcode or street word outside them stays unknown.
 - robots.txt is not fetched. The caller passes disallowed paths.
 - Late contact details depend on the caller waiting for the page to render. The corpus simulates that wait.
-- Mapping to the shared business record waits for #343, and approved domains and the live connection wait for #344.
+- Approved domains and the live connection wait for #344.
