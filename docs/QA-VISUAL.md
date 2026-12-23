@@ -80,6 +80,17 @@ const report = await runVisualChecks(
 
 Without a `scope` nothing runs. Without `baseline` only the layout is checked.
 
+In the live extension each operation takes one of two ways:
+
+| Operation | Way |
+|---|---|
+| Reading the address, and the policy check before each measurement (`snapshot`) | Browser controller |
+| Screenshot (`screenshot`) | Browser controller. The scope is asked for `capture` just before as well |
+| Measuring the page (`qaVisual`) | Own content request, after the controller's `snapshot`. The scope is asked for `observe` before it, and again with the address that was measured |
+| Reading and storing baselines | Local database, no page access |
+
+So a scope that counts actions must not count `capture` when the controller already does.
+
 ## Measured on synthetic pages
 
 Each page has an expected answer in the test. A result counts as right when check, outcome and element match. Every `fail` or `uncertain` on a clean page counts as wrong.
