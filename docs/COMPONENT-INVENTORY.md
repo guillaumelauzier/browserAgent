@@ -102,6 +102,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `src/integrations/table` | COMPLETE | 5 | 331 | 2 | 24 | Local table store, A1 notation, CSV, header drift (#14); unit and integration tests, data.spec.ts E2E. | no open issue |
 | `src/jobs` | NEEDS VERIFICATION | 5 | 1251 | 3 | 32 | TableJobRunner with column-drift detection (#14 closed); table-jobs integration test against fake Sheets; no live Sheets run. | #5 |
 | `src/qa` | PARTIAL | 1 | 63 | 1 | 39 | Shared result and scope types of the QA checks. | #336 |
+| `src/qa/content` | PARTIAL | 11 | 1272 | 4 | 47 | Content review (#353): content map, English wording rules, comparison of two audiences, reviewer decisions, check against the page; unit tests on synthetic pages, scored against judgements by an engineering agent (QA-CONTENT-REVIEW.md). Panel not mounted, nothing saved, human scoring open; #339 and #349 not merged. | #353, #339, #349 |
 | `src/qa/findings` | PARTIAL | 7 | 948 | 2 | 60 | QA findings model (#354): redaction, fingerprints, grouping, priority, export check; unit tests on synthetic observations (QA-FINDINGS.md). No checker, UI or storage uses it yet; #337 contracts not merged. | #354, #337, #340 |
 | `src/qa/journeys` | PARTIAL | 7 | 1429 | 1 | 39 | User journeys (#349): qa-journeys unit tests and qa-journeys.spec.ts E2E on synthetic pages. Not wired to the background or the panel (#370); needs the project scope (#344). | #349, #370 |
 | `src/research` | NEEDS VERIFICATION | 23 | 5628 | 28 | 425 | M6 research orchestrator, dispatcher, publisher, sources and limits (#6, #7 closed); integration tests and research E2E against mock APIs and mock Drive. Real-provider and OAuth runs are owner-run (#5). Context budget in characters, or in tokens estimated locally per provider family (#133; heuristic, not certified against real tokenizers). | #5, #133 |
@@ -136,7 +137,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `tests/adapterFixtures.ts` | COMPLETE | 1 | 32 | 0 | - | Synthetic adapter fixtures. | no open issue |
 | `tests/agent` | COMPLETE | 1 | 24 | 0 | - | Shared agent test helpers. | no open issue |
 | `tests/benchmarks` | COMPLETE | 1 | 850 | 0 | - | Research benchmark catalog (#58), data only. | no open issue |
-| `tests/e2e` | COMPLETE | 34 | 3632 | 19 | - | Playwright specs and local fixture server (port 4173); run in CI job e2e. Counts per spec are not in the Vitest report. | no open issue |
+| `tests/e2e` | COMPLETE | 34 | 3632 | 19 | - | Playwright specs and local fixture server (port 4173); benchmark sites with a separate answer key on their own port (#340, qa-benchmark.spec.ts); run in CI job e2e. Counts per spec are not in the Vitest report. | no open issue |
 | `tests/fixtures` | COMPLETE | 38 | 1967 | 0 | - | Synthetic fixtures: injection corpus, OCR images, research protocol and quality samples. | no open issue |
 | `tests/gateFaultFixtures.ts` | COMPLETE | 1 | 222 | 0 | - | Synthetic fault fixtures for the delivery-receipt and register-gate fault matrix (#37, #38); fixtures only, not live. | no open issue |
 | `tests/integration` | COMPLETE | 46 | 13109 | 39 | 511 | Vitest integration suites (jsdom, fake IndexedDB, fake services). | no open issue |
