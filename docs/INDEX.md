@@ -52,6 +52,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [Development](DEVELOPMENT.md) | Developers | Implemented | Repository owner |
 | [Updating a local install](UPDATING.md) | Owner | Procedure; Chromium e2e and Linux transcript verified, macOS Chrome UI steps owner-run | Repository owner |
 | [Testing](TESTING.md) | Developers, reviewers | Policy; synthetic performance suite implemented | Repository owner |
+| [Accessibility checks (#351)](QA-ACCESSIBILITY.md) | Testers, developers | Implemented on synthetic pages: rules with criteria and exceptions, keyboard checks with real keys in Playwright, manual checklist; not wired to the side panel; not run on real sites | Repository owner |
 | [Benchmark scenario catalog](BENCHMARKS.md) | Developers, reviewers | Implemented catalog (executed vs proposed scenarios); no live scenarios executed | Repository owner |
 | [Questions and checks about the page without the model (#238)](DOM-QUERIES.md) | Owner, developers | Implemented: supported phrasings, fallbacks, safety, synthetic benchmark (`npm run bench:domquery`); not live-certified | Repository owner |
 | [Listing open tabs with a filter, without the model](TAB-INVENTORY.md) | Owner, developers | Implemented: origin, port, project and window filters over the task's own tabs, Chrome tab/window/group IDs; not live-certified | Repository owner |
