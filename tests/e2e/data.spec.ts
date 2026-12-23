@@ -43,6 +43,16 @@ test.describe('tables and Google Sheets (real extension, mock Google API)', () =
     ]);
   });
 
+  test('job sources: the card names the manual path and checks a pasted vacancy', async ({ panel }) => {
+    await panel.getByRole('tab', { name: 'Data' }).click();
+    await panel.getByText('What each job site allows').click();
+    await panel.getByLabel('Source', { exact: true }).selectOption({ label: 'UAE · Bayt' });
+    await expect(panel.locator('[data-action="submit_application"]')).toContainText('submit the application yourself');
+    await panel.getByLabel('Paste a vacancy').fill('Cook\nEmployer: Example Co');
+    await panel.getByRole('button', { name: 'Check text' }).click();
+    await expect(panel.getByText('1 vacancy read. Not saved.')).toBeVisible();
+  });
+
   test('LinkedIn rows are manual-only: the job shows a link and never opens LinkedIn', async ({ panel, send, openFixture, context }) => {
     // Any request to LinkedIn (navigation, tab, fetch) is recorded and aborted: nothing may reach it.
     const linkedInRequests: string[] = [];
