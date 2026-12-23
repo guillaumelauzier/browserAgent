@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { CAPTURE_SOURCES, LAWFUL_BASES, suggestFromPaste, type CaptureSource, type ContactCapture, type FieldError, type LawfulBasis } from '../../crm/capture';
 import { profileLink } from '../../crm/guard';
+import { MAX_DESTINATIONS, type DestinationSpec } from '../../crm/distribution';
 import { FIT_STATUSES, type FitStatus } from '../../crm/fitRules';
 import type { IcpTaxonomy } from '../../crm/icp';
 import { describeFit, type ContactFit } from '../../crm/projectIcp';
@@ -212,7 +213,7 @@ export function CrmPage() {
 
       {item && <ReviewPanel view={view} key={item.id} item={item} capture={view.captures.find((c) => c.contactId === item.id)} busy={busy} run={run} onView={setView} />}
 
-      {!!view.queue.length && <SelectedReview key={view.selectionKey} view={view} busy={busy || syncing} run={run} onJob={onJob} />}
+      {!!view.queue.length && <SelectedReview key={view.selectionKey} view={view} busy={busy || syncing} run={run} onJob={onJob} onView={setView} />}
       <ConnectionsImportCard key={`import-${view.selectionKey}`} hasSheet={!!view.config.sheet} syncing={syncing} />
       <SyncPanel key={job?.id} job={job} busy={busy} run={run} onJob={onJob} hasSheet={!!view.config.sheet} syncing={syncing} />
 
@@ -525,11 +526,23 @@ export function needsOverwriteApproval(c: Pick<FieldChange, 'key' | 'kind' | 'fo
   return c.formula !== true && c.kind === 'overwrite' && !EXTENSION_OWNED_KEYS.includes(c.key);
 }
 
-function SelectedReview({ view, busy, run, onJob }: { view: CrmView; busy: boolean; run: Run; onJob: (j: SyncJob) => void }) {
+/** "Tab, Other tab = Segment": a tab name alone uses the segment of the same name. */
+export function readDestinations(text: string): DestinationSpec[] {
+  return text.split(',').map((s) => s.trim()).filter(Boolean).map((part) => {
+    const at = part.lastIndexOf(' = ');
+    return at < 0 ? { title: part } : { title: part.slice(0, at).trim(), segment: part.slice(at + 3).trim() };
+  });
+}
+export const writeDestinations = (list: readonly DestinationSpec[] | undefined): string =>
+  (list ?? []).map((d) => (d.segment ? `${d.title} = ${d.segment}` : d.title)).join(', ');
+
+function SelectedReview({ view, busy, run, onJob, onView }: { view: CrmView; busy: boolean; run: Run; onJob: (j: SyncJob) => void; onView: (v: CrmView) => void }) {
   const [range, setRange] = useState('');
   const [basis, setBasis] = useState<LawfulBasis | ''>('');
-  const [destinations, setDestinations] = useState('');
-  const projectTitles = destinations.split(',').map(s => s.trim()).filter(Boolean);
+  const saved = writeDestinations(view.config.destinations);
+  const [typed, setDestinations] = useState<string>();
+  const destinationText = typed ?? saved;
+  const destinations = readDestinations(destinationText);
   const [confirmation, confirmSelection] = useState('');
   const [result, setResult] = useState<import('../../shared/types/messages').UiResponseMap['crmSelectedPreview']>();
   const rows = view.queue.flatMap(q => q.profileUrl ? [{ id: q.id, row: q.rowHint, url: q.profileUrl }] : []);
@@ -542,7 +555,7 @@ function SelectedReview({ view, busy, run, onJob }: { view: CrmView; busy: boole
     return chosen.size <= 25;
   });
   const selected = rows.filter(r => chosen.has(r.row));
-  const signature = JSON.stringify([selected, basis, projectTitles, view.config.sheet, view.config.taxonomy]);
+  const signature = JSON.stringify([selected, basis, destinations, view.config.sheet, view.config.taxonomy]);
   const confirmed = confirmation === signature;
   return <Card title="Selected LinkedIn rows">
     <p className="small">Import the queue first. Review up to 25 rows. Each opens in a background tab. Matching uses visible professional sections and your saved ICP rules. No messages or invitations are sent.</p>
@@ -557,9 +570,10 @@ function SelectedReview({ view, busy, run, onJob }: { view: CrmView; busy: boole
       </Select>
     </Field>
     <Field label="Project worksheets (optional)">
-      <Input value={destinations} placeholder="Exact tab names, comma separated" disabled={busy} onChange={e => { setDestinations(e.target.value); confirmSelection(''); setResult(undefined); }} />
+      <Input value={destinationText} placeholder="Tab, Other tab = Segment" disabled={busy} onChange={e => { setDestinations(e.target.value); confirmSelection(''); setResult(undefined); }} />
     </Field>
-    <p className="muted small">Enter up to two assessment tabs. Strong candidates receive email and phone after approval. Blank or absent assessments use an exact matching ICP segment name. A contact may qualify for both.</p>
+    <p className="muted small">Enter up to {MAX_DESTINATIONS} assessment tabs, comma separated. Strong candidates receive email and phone after approval. Blank or absent assessments use the ICP segment with the tab's name, or the one you give as “Tab = Segment”. A contact may qualify for several.</p>
+    {writeDestinations(destinations) !== saved && <Button size="sm" disabled={busy} onClick={() => void run(async () => { onView(await request({ type: 'crmConfigure', destinations })); setDestinations(undefined); })}>Remember these worksheets</Button>}
     <Toggle checked={confirmed} onChange={v => confirmSelection(v ? signature : '')} label="I authorize reading Contact info and professional sections for these rows once" />
     <Button size="sm" disabled={busy || !valid || !confirmed || !basis || !selected.length || selected.length !== chosen.size}
       onClick={() => void run(async () => {
@@ -568,7 +582,7 @@ function SelectedReview({ view, busy, run, onJob }: { view: CrmView; busy: boole
         setResult(undefined);
         const site = { origins: [import.meta.env.MODE === 'e2e' ? 'http://127.0.0.1/*' : 'https://www.linkedin.com/*'] };
         if (!await chrome.permissions.contains(site) && !await chrome.permissions.request(site)) throw new Error('Site access was declined.');
-        const preview = await request({ type: 'crmSelectedPreview', selection: { sheetKey: view.selectionKey, rows: selected, confirmed: true, basis, ...(projectTitles.length && { projectTitles }) } });
+        const preview = await request({ type: 'crmSelectedPreview', selection: { sheetKey: view.selectionKey, rows: selected, confirmed: true, basis, ...(destinations.length && { destinations }) } });
         setResult(preview);
         onJob(preview.job);
       })}>Read and preview</Button>
@@ -601,12 +615,18 @@ export function SyncPanel({ job, busy, run, onJob, hasSheet, syncing = false }: 
             {job.blockedReason && <span className="warning-text"> — {job.blockedReason}</span>}
           </p>
           {job.distribution && <div className="small">
-            <b>Project distribution · {job.distribution.state}</b>
+            <b data-testid="crm-distribution-state">Project distribution · {job.distribution.state}</b>
             <p>Fill empty Email Address and Phone cells, adding those headers where needed. New rows include source row, URL and fit.</p>
             {job.distribution.projects.map(p => <details key={p.sheetId} open>
-              <summary>{p.title} · {p.routes.length} matches</summary>
-              {p.routes.map(r => <p key={r.source}>Source {r.source} → {r.append ? 'new ' : ''}row {r.row} · {r.email || 'No email'} · {r.phone || 'No phone'}</p>)}
+              <summary>{p.title} · {p.routes.length} matches{p.withheld?.length ? ` · ${p.withheld.length} not written` : ''}</summary>
+              {p.routes.map(r => <p key={r.source}>Source {r.source} → {r.append ? 'new ' : ''}row {r.row} · {r.email || 'No email'} · {r.phone || 'No phone'}
+                {r.evidence && <span className="muted"><br />{r.evidence} · fills {r.fills?.join(', ') || 'nothing'} · grey {r.greys?.join(', ') || 'nothing'}</span>}</p>)}
+              {p.withheld?.map(w => <p key={`${w.kind}-${w.source}`} className={w.kind === 'conflict' ? 'warning-text' : 'muted'}>Source {w.source} not written. {w.detail}</p>)}
             </details>)}
+            {!!job.distribution.unassigned?.length && <p>Unassigned (no worksheet): source {job.distribution.unassigned.map(u => u.source).join(', ')}</p>}
+            {job.distribution.report && <ul data-testid="crm-distribution-report">
+              {job.distribution.report.map(r => <li key={r.sheetId}>{r.title}: {r.verified} of {r.expected} confirmed{r.notApplied > 0 && `, ${r.notApplied} not written`}{r.different > 0 && `, ${r.different} with other values`}</li>)}
+            </ul>}
           </div>}
           {job.issues.length > 0 && <p className="muted small">{job.issues.length} contact(s) not written: {[...new Set(job.issues.map((i) => i.problem.replace(/_/g, ' ')))].join(', ')}.</p>}
           {job.status === 'awaiting_approval' && (

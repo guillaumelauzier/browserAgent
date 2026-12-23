@@ -1,0 +1,29 @@
+{
+ "@context": "https://schema.org",
+ "@type": "JobPosting",
+ "title": "Data Engineer",
+ "identifier": {
+  "value": "ind-ch-4"
+ },
+ "hiringOrganization": {
+  "name": "Example Robotics AG"
+ },
+ "jobLocation": {
+  "@type": "Place",
+  "address": {
+   "addressLocality": "Zürich",
+   "addressRegion": "ZH",
+   "addressCountry": "CH"
+  }
+ },
+ "baseSalary": {
+  "currency": "CHF",
+  "value": {
+   "minValue": 110000,
+   "maxValue": 125000,
+   "unitText": "YEAR"
+  }
+ },
+ "url": "https://careers.example.test/jobs/12?utm_campaign=x",
+ "description": "Requirements:\n- Python"
+}
