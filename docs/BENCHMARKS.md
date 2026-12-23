@@ -204,6 +204,96 @@ The `checks` job also runs `npm run bench:inference` and `npm run bench:routing`
 
 `npm run bench:forms` ([`tests/perf/form-interactions.perf.test.ts`](../tests/perf/form-interactions.perf.test.ts), #239, #174) runs type (text, email, number, textarea), select, check, uncheck, radio, switch, an idempotent repeat and a multi-field form through the real orchestrator and BrowserController with plan approval, on the synthetic page `tests/fixtures/forms/form-interactions.html` in jsdom. It asserts, per run: completed, 0 model calls, no submit, under 2 000 ms after approval, and prints `BENCH forms …` lines with median and p95. The real-extension timing is in [`tests/e2e/form-interactions.spec.ts`](../tests/e2e/form-interactions.spec.ts). **Synthetic** (Linux container, jsdom or headless Chromium), not live; results and the owner's live table are in [form interactions](FORM-INTERACTIONS.md#measured-performance-synthetic).
 
+## Five workloads: speed, accuracy and resources (bench:workloads)
+
+The baseline of #338, to measure before optimizing. It drives the paths that exist today with seeded synthetic data and local mock services, and grades every result against the fixture. It is opt-in and not part of `npm test` or CI.
+
+```
+npx playwright install chromium                       # once
+npm run bench:workloads -- --out after.json           # builds the e2e extension; about 2.5 minutes
+node scripts/workload-compare.mjs before.json after.json --md report.md
+```
+
+The fixture seed is `338`, version `1` ([`workloadFixtures.ts`](../tests/perf/workloadFixtures.ts)); the same seed gives the same bytes. `--skip-build` reuses `dist-e2e/`. The Node part alone is `npx vitest run -c vitest.perf.config.ts tests/perf/workloads.perf`. The Chromium part alone, after `npm run build:e2e`, is `BENCH_E2E=1 npx playwright test --trace off tests/e2e/perf-workloads.spec.ts`.
+
+| Workload | What runs | Independent oracle |
+|---|---|---|
+| `site-20x3` | Real extension in Chromium. For 390, 820 and 1440 px: open each of 20 pages and ask whether its call-to-action text is shown. 60 checks per pass; six pages hide the text at one size. | The seeded list of defects |
+| `loaded-page-assertion` | The same 60 assertions, each timed alone on its loaded page | The same |
+| `contacts-17` | Real extension: selected-row preview (background tabs, mock contact cards), approval, write and readback against the mock Google API | Mock sheet's 34 cells, page visits, and cells in the write requests |
+| `import-1000-table` | Node: CSV to local table, suggested columns, duplicate preview. 40 rows repeat an address in another spelling. | Seeded duplicates, row by row |
+| `import-1000-crm` | Node: worksheet rows to mapping, identity check and review queue. 40 repeat an address, 20 repeat an ID, 10 have no identity. | Seeded reason for each row |
+| `employers-100` | Node: a table job opens 100 pages, records two facts and reads each row back. Ten pages lack the city and must end in "needs review". The model is scripted and the site is in memory. | Seeded facts; writes counted per cell |
+| `application-20` | Real extension: a 20-field draft, not submitted. Two instructions of ten fields, because a compiled routine holds at most 16 steps (`MAX_STEPS`). | Field values, submits and writes counted by the page |
+
+**Definitions.**
+- *Cold* in Chromium is the first pass in a new browser profile. Cold in Node is the first run of freshly evaluated modules over empty stores, in an already running process. *Warm* passes follow in the same browser or modules; Node discards its warm-up runs.
+- *Wall* is start to end. *Active* is wall minus the union of all waits, so a moment inside two waits is subtracted once; `overlapMs` in the file is what would have been counted twice.
+- *Approval wait* is a modelled 10 ms per plan or preview, not a real person. *Network wait* is each tab's loading time plus the requests of the extension's worker, as the browser reports them.
+- *First verified* is the first result confirmed against the page or table. The two imports return everything at once, so it equals wall.
+- *p95* is nearest rank: with fewer than 20 samples it is the slowest run.
+- *Memory* in Chromium is the proportional set size of all browser processes at the end of a pass. In Node it is the heap held above a collected start. The two are not comparable, and neither is a true peak.
+- *Tabs* is the high-water mark without the side panel, from Chrome's tab events; for `employers-100` it comes from the fake tab store.
+
+**Results.** Linux container, **not Apple Silicon** and not live. Intel Xeon at 2.10 GHz, 4 vCPUs, 16 GB, Node v22.23.5, headless Chromium 158 (the container's own build, not the one Playwright 1.66.0 pins), commit `dae7d287106220cd1da9975731327270ef02b351`, 2026-12-23. Two runs of the bench, one after the other, shown as `first; second` where they differ. No other heavy job ran, but the machine was shared (load average 1.8 and 2.5 at the start). Times are ms, p50 / p95.
+
+| Workload | n | Wall | Active | First verified | Approval wait | Network wait |
+|---|---|---|---|---|---|---|
+| import-1000-table (cold) | 5 | 22 / 24; 23 / 27 | 22 / 24; 23 / 27 | 22 / 24; 23 / 27 | 0 / 0 | 0 / 0 |
+| import-1000-table (warm) | 20 | 19 / 25; 17 / 23 | 19 / 25; 17 / 23 | 19 / 25; 17 / 23 | 0 / 0 | 0 / 0 |
+| import-1000-crm (cold) | 5 | 22 / 28; 27 / 41 | 22 / 28; 27 / 41 | 22 / 28; 27 / 41 | 0 / 0 | 0 / 0 |
+| import-1000-crm (warm) | 20 | 21 / 24; 25 / 32 | 21 / 24; 25 / 32 | 21 / 24; 25 / 32 | 0 / 0 | 0 / 0 |
+| employers-100 (cold) | 3 | 969 / 1 045; 1 248 / 1 269 | 958 / 1 034; 1 238 / 1 258 | 24 / 96; 32 / 111 | 10 / 11; 10 / 10 | unmeasured |
+| employers-100 (warm) | 5 | 998 / 1 098; 1 183 / 1 228 | 988 / 1 087; 1 173 / 1 217 | 23 / 25; 23 / 27 | 10 / 11; 11 / 11 | unmeasured |
+| site-20x3 (cold) | 3 | 11 591 / 11 630; 11 933 / 12 700 | 10 495 / 10 499; 10 780 / 11 466 | 253 / 279; 275 / 281 | 623 / 627; 618 / 632 | 469 / 508; 537 / 602 |
+| site-20x3 (warm) | 3 | 12 291 / 12 369; 12 437 / 13 010 | 11 156 / 11 261; 11 266 / 11 805 | 195 / 206; 218 / 232 | 630 / 646; 624 / 625 | 491 / 505; 546 / 581 |
+| loaded-page-assertion (cold) | 180 | 62 / 76; 69 / 89 | 51 / 66; 58 / 79 | 62 / 76; 69 / 89 | 10 / 11 | 0 / 0 |
+| loaded-page-assertion (warm) | 180 | 72 / 94; 73 / 96 | 61 / 82; 63 / 86 | 72 / 94; 73 / 96 | 10 / 11 | 0 / 0 |
+| contacts-17 (cold) | 3 | 2 487 / 2 525; 2 585 / 2 721 | 2 007 / 2 018; 2 074 / 2 091 | 2 445 / 2 483; 2 539 / 2 670 | 10 / 10; 11 / 11 | 497 / 520; 517 / 620 |
+| contacts-17 (warm) | 3 | 2 504 / 2 515; 2 433 / 2 527 | 1 975 / 2 001; 1 845 / 2 026 | 2 459 / 2 469; 2 377 / 2 474 | 10 / 10 | 493 / 556; 542 / 603 |
+| application-20 (cold) | 3 | 1 370 / 1 387; 1 452 / 1 659 | 1 350 / 1 367; 1 430 / 1 638 | 140 / 157; 155 / 192 | 20 / 21; 22 / 26 | 0 / 0 |
+| application-20 (warm) | 21 | 1 371 / 1 531; 1 441 / 1 691 | 1 350 / 1 510; 1 368 / 1 670 | 77 / 102; 83 / 90 | 21 / 27; 20 / 50 | 0 / 0 |
+
+Memory is the largest sample; model calls and tokens are per pass. Tokens are the product's own estimate of the prompts plus modelled output lengths.
+
+| Workload | Model calls | Model tokens | Tabs | Memory MB | Throughput per s | Wall sd ms | Correct, per run of the bench |
+|---|---|---|---|---|---|---|---|
+| import-1000-table (cold) | 0 | 0 | 0 | 10 | 48 495; 42 907 | 3.3; 3.3 | 5 005/5 005 |
+| import-1000-table (warm) | 0 | 0 | 0 | 9.7 | 50 796; 53 900 | 3.0; 2.7 | 20 020/20 020 |
+| import-1000-crm (cold) | 0 | 0 | 0 | 15 | 45 161; 33 607 | 3.6; 6.5 | 5 005/5 005 |
+| import-1000-crm (warm) | 0 | 0 | 0 | 15 | 46 918; 37 447 | 2.7; 3.6 | 20 020/20 020 |
+| employers-100 (cold) | 592 | 1 355 172 | 1 | 23 | 101; 81 | 47; 43 | 300/300 |
+| employers-100 (warm) | 592 | 1 355 172 | 1 | 28 | 100; 85 | 66; 65 | 500/500 |
+| site-20x3 (cold) | 0 | 0 | 1 | 713; 715 | 5.2; 4.9 | 120; 451 | 180/180 |
+| site-20x3 (warm) | 0 | 0 | 1 | 695; 699 | 4.9; 4.8 | 94; 396 | 180/180 |
+| loaded-page-assertion (cold) | 0 | 0 | unmeasured | unmeasured | 16; 14 | 10; 12 | 180/180 |
+| loaded-page-assertion (warm) | 0 | 0 | unmeasured | unmeasured | 13 | 10; 12 | 180/180 |
+| contacts-17 (cold) | 0 | 0 | 3 | 382; 384 | 7.0; 6.5 | 113; 95 | 102/102 |
+| contacts-17 (warm) | 0 | 0 | 3 | 386; 388 | 6.8; 6.9 | 38; 67 | 102/102 |
+| application-20 (cold) | 0 | 0 | 1 | 486; 498 | 15; 14 | 14; 168 | 63/63 |
+| application-20 (warm) | 0 | 0 | 1 | 622; 648 | 15; 14 | 98; 142 | 441/441 |
+
+No check was skipped and nothing was written twice.
+
+| Initial target (#338, warm p95) | Limit | Measured | Model calls | Result |
+|---|---|---|---|---|
+| One assertion on a loaded page | 250 ms | 94; 96 ms | 0 | met |
+| 20-field local draft | 2 s | 1.53; 1.69 s | 0 | met |
+| 1,000 rows mapped and deduplicated | 5 s | 25; 23 ms (table), 24; 32 ms (CRM) | 0 | met |
+
+No budget was adjusted. The targets hold for this container only.
+
+**Reading the baseline.**
+- Of roughly 200 ms per site check, the assertion takes about 70 ms and loading about 9 ms. The remaining 120 ms is the navigation action around the load plus harness overhead, not broken down here.
+- The contact review holds its three-tab limit. Active time dominates, and it includes the reader's fixed 150 ms polls.
+- The employer job makes 592 model calls for 100 pages, because a job with output columns cannot repeat its steps without the model. Its wall time excludes model time, which will dominate in practice.
+- Warm is not faster than cold in Chromium, except for the first result.
+- Between the two runs, p50 moved by up to 29 % and p95 by up to 46 %. A smaller change in one comparison is noise.
+
+**Unmeasured** (recorded with the reason in the result file, never estimated): network wait and model time for `employers-100` (in-memory site, scripted model); tabs and memory for a single assertion (taken once per pass); Chromium memory outside Linux. Not run: CI and Apple Silicon. The file's `mode` says `CI` or `local machine`, so their results stay separate.
+
+**Comparison.** [`workload-compare.mjs`](../scripts/workload-compare.mjs) exits 3 when the later run skipped a mandatory check, ran fewer checks per run, left out a workload, wrote anything twice, or got a smaller share right, however fast it was. It exits 2 when the fixtures differ. Times and targets are printed and never fail it. `bench:workloads` itself exits 3 on a wrong, skipped or repeated result, after writing the file. Covered by [`workload-compare.test.ts`](../tests/unit/workload-compare.test.ts).
+
 ## Connections import (bench:connections)
 
 `npm run bench:connections` ([`tests/perf/connections-import.perf.test.ts`](../tests/perf/connections-import.perf.test.ts), #358) imports 1,000 and 10,000 synthetic rows. Of every 100 rows, 96 are distinct contacts, 2 repeat an earlier row and 2 are damaged or have no link. Counts are asserted; timings and heap are only reported. Not run in CI.

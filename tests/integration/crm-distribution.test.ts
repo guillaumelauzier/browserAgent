@@ -69,6 +69,9 @@ function world(n: number, destinations: (string | DestinationSpec)[] = PROJECTS)
 
 const lost = () => { throw new AgentError('TIMEOUT', 'Google Sheets did not respond in time.', true); };
 
+/** A run with 1000 contacts takes 2.5 to 5.5 s on a busy CI machine; the default limit is 5 s. */
+const SCALE_MS = 30_000;
+
 describe('project worksheets (#360)', () => {
   it.each([17, 1000])('routes %i contacts to five projects with their own layouts, and a second run changes nothing', async (n) => {
     const w = world(n);
@@ -105,7 +108,7 @@ describe('project worksheets (#360)', () => {
     expect((await w.run(await w.preview())).distribution!.state).toBe('verified');
     expect(w.commits).toHaveLength(writes);
     expect(w.snapshot()).toEqual(before);
-  });
+  }, SCALE_MS);
 
   it('uses the segment given for a worksheet instead of its title', async () => {
     const w = world(4, [{ title: 'Ember', segment: 'Atlas' }]);
@@ -195,7 +198,7 @@ describe('project worksheets (#360)', () => {
     w.hooks.before = undefined;
     expect((await w.run(await w.preview())).distribution!.state).toBe('verified');
     PROJECTS.forEach((title, p) => expect([...w.urls(p)].sort()).toEqual(w.candidates.filter((c) => c.matches.includes(title)).map((c) => c.url).sort()));
-  });
+  }, SCALE_MS);
 
   it('stops between batches when a worksheet changed, and never sends a change twice', async () => {
     const w = world(1000);
@@ -208,5 +211,5 @@ describe('project worksheets (#360)', () => {
     deaf.access.commit = async (requests) => { deaf.commits.push(requests.length); };
     expect((await deaf.run(await deaf.preview())).status).toBe('needs_reconciliation');
     expect(deaf.commits).toHaveLength(1);
-  });
+  }, SCALE_MS);
 });

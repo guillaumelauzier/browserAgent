@@ -34,6 +34,15 @@ function assetKind(initiator: string, pathname: string): string {
   return EXTENSIONS.find(([re]) => re.test(pathname))?.[1] ?? known ?? 'file';
 }
 
+/**
+ * Chromium asks for a tab icon by itself, and only sometimes lists the request.
+ * A site without one has no fault. The page's own uses name an element or `css`.
+ */
+const isTabIcon = (r: PageCapture['resources'][number], page: URL): boolean => {
+  const u = parsed(r.url, page.href);
+  return r.initiator === 'other' && u?.origin === page.origin && u.pathname === '/favicon.ico';
+};
+
 function assetRef(kind: string, url: string, page: URL): AssetRef {
   const u = parsed(url, page.href);
   if (!u || !/^https?:$/.test(u.protocol)) return { kind, path: u && /^(?:data|blob):$/.test(u.protocol) ? '(inline)' : UNKNOWN_ROUTE, external: false };
@@ -117,7 +126,7 @@ export function toSample(raw: PageCapture, pageErrors: PageErrorCapture | undefi
     }
   };
 
-  const resources = raw.resources.map((r) => ({ ...r, kind: assetKind(r.initiator, parsed(r.url, page.href)?.pathname ?? '') }));
+  const resources = raw.resources.filter((r) => !isTabIcon(r, page)).map((r) => ({ ...r, kind: assetKind(r.initiator, parsed(r.url, page.href)?.pathname ?? '') }));
   const contributors: Contributor[] = [];
 
   record('lcp', raw.lcp?.at, 'Nothing was painted in the window.');
