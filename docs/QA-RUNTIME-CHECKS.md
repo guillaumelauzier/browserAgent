@@ -63,7 +63,7 @@ The caller lists the parts that matter: a stable name, a selector that matches o
 | `video-plays` | A media error, or no data for 2 s while it should play | Has data but is paused: hypothesis (automatic playback rules) |
 | `captions-available` | No captions or subtitles track, or its file failed | |
 | `stays-still` | Animations or video still running at the end, with reduced motion on | Reduced motion off, or a canvas: untested |
-| `files-load` | A script, style, background image or similar failed | Requests made by scripts are left out: a 404 can be intended |
+| `files-load` | A script, style, background image or similar failed | Requests made by scripts are left out: a 404 can be intended. So is the `/favicon.ico` that the browser asks for by itself |
 | `no-uncaught-errors` | An uncaught error (opt-in) | |
 
 Checks that passed are returned too, with the same wording, so a later failure shows as intermittent. The extension cannot switch on reduced motion; the browser or the test has to.

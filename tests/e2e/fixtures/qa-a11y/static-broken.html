@@ -1,0 +1,44 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Fictional Garden Club (broken)</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 0; background: #fff; color: #222; }
+  main { padding: 16px; }
+  a { color: #0645ad; }
+  .icon { width: 24px; height: 24px; padding: 0; border: 1px solid #333; }
+  input[type=text], input[type=email] { border: 1px solid #ccc; padding: 8px; }
+  .edge1 { color: #777; }                /* 4.48:1 on white: shown as 4.5 when rounded */
+  .large { color: #959595; font-size: 24px; } /* 2.99:1, large */
+  .bold { color: #949494; font-size: 18px; font-weight: 700; } /* bold but below 14pt */
+  .alpha { background: #000; } .alpha p { color: rgba(255,255,255,.4); margin: 0; }
+  .group { opacity: .5; }
+  .tiny { display: inline-block; width: 16px; height: 16px; background: #333; border: 0; padding: 0; }
+</style></head>
+<body>
+<a href="#nowhere" id="skip">Skip to content</a>
+<header><span>Garden Club</span>
+  <nav aria-label="Main"><a href="#one">Plants</a> <a href="#two">Tools and advice</a></nav></header>
+<main id="content">
+  <h1>Plants</h1>
+  <h4 id="one">Search</h4>
+  <button class="icon" id="search">⌕</button>
+  <button class="icon" id="close"><svg width="12" height="12" aria-hidden="true"><path d="M0 0L12 12"/></svg></button>
+  <button id="send" aria-label="Remove">Send form</button>
+  <h2 id="two">Join</h2>
+  <form>
+    <span>E-mail</span> <input type="email" id="mail">
+    <label for="phoen">Phone</label> <input type="text" id="phone" aria-label="Fax" aria-invalid="true">
+    <label for="name">Name</label> <input type="text" id="name" aria-label="City">
+  </form>
+  <img id="rose" width="40" height="40" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">
+  <p class="edge1" id="edge">Almost enough contrast.</p>
+  <p class="large" id="large">Large text, still too light.</p>
+  <p class="bold" id="bold">Bold, but not large.</p>
+  <div class="alpha"><p id="alpha">Too transparent white on black.</p></div>
+  <div class="group"><p id="group">Faded with its group.</p></div>
+  <div><button class="tiny" id="near1" aria-label="First"></button><button class="tiny" id="near2" aria-label="Second"></button></div>
+  <div id="custom" role="checkbox" tabindex="0">Water daily</div>
+  <div id="fake" role="button">Save</div>
+  <div aria-hidden="true"><button id="ghost">Hidden from readers</button></div>
+  <iframe id="untitled" srcdoc="&lt;body style='background:#fff'&gt;&lt;p&gt;Inside&lt;/p&gt;" width="100" height="40"></iframe>
+</main>
+</body></html>

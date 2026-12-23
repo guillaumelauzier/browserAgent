@@ -1,0 +1,11 @@
+Stelle: Data Engineer
+Arbeitgeber: Example Robotics AG
+Arbeitsort: 8005 Zürich ZH
+Arbeitsmodell: Hybrid
+Lohn: CHF 8'500 x 13 pro Monat
+Referenz: REQ-12
+Bewerbungsfrist: 28.02.2027
+Bewerbungslink: https://careers.example.test/jobs/12
+Anforderungen:
+- Python
+- Deutsch B2

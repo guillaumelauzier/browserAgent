@@ -49,7 +49,13 @@ import type { CrmSchema } from '../../crm/schema';
 import type { ImportView } from '../../crm/connections/importer';
 import type { CrmView, ReviewAction } from '../../crm/service';
 import type { SyncJob } from '../../crm/sync';
+import type { MeasureOptions, PageMeasure } from '../../qa/visual/types';
+import type { CandidateRequest, CandidateResponseMap } from './candidateMessages';
 import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
+import type { QaIssueRequest, QaIssueResponseMap } from './qaIssueMessages';
+import type { ProjectRequest, ProjectResponseMap } from './projectMessages';
+import type { QaRequest, QaResponseMap } from './qaMessages';
+import type { QaRetestRequest, QaRetestResponseMap } from './qaRetestMessages';
 import type { BuildInfo } from '../buildInfo';
 import type { DiagnosticsFile, SelfTestResult } from './diagnostics';
 
@@ -224,7 +230,7 @@ export type UiRequest =
   | { type: 'loopSetAlertPrefs'; projectId: string; notifyWithName: boolean }
   // CRM enrichment (#70). LinkedIn stays manual-only: no request here touches a page.
   | { type: 'crmView' }
-  | { type: 'crmConfigure'; sheet?: { url: string; sheetId: number }; schema?: CrmSchema; retentionDays?: number; taxonomy?: IcpTaxonomy; batchRows?: number }
+  | { type: 'crmConfigure'; sheet?: { url: string; sheetId: number }; schema?: CrmSchema; retentionDays?: number; taxonomy?: IcpTaxonomy; batchRows?: number; destinations?: import('../../crm/distribution').DestinationSpec[] }
   | { type: 'crmImport' }
   | { type: 'crmReview'; contactId: string; action: ReviewAction; confirmUnavailable?: boolean }
   | { type: 'crmCapture'; input: CaptureInput }
@@ -325,9 +331,19 @@ export type UiRequest =
   | { type: 'orchRegisterSharingGet'; projectId: string }
   | { type: 'orchRegisterSharingSet'; projectId: string; shared: boolean }
   // Project memory (M9, #10).
-  | MemoryRequest;
+  | MemoryRequest
+  // QA reports (#355).
+  | QaRequest
+  // GitHub issues for QA findings (#356).
+  | QaIssueRequest
+  // Retests of QA findings (#357).
+  | QaRetestRequest
+  // Project profiles and run plans (#344).
+  | ProjectRequest
+  // Candidate profile (#342).
+  | CandidateRequest;
 
-export interface UiResponseMap extends MemoryResponseMap {
+export interface UiResponseMap extends MemoryResponseMap, ProjectResponseMap, QaResponseMap, QaIssueResponseMap, QaRetestResponseMap, CandidateResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;
@@ -654,7 +670,18 @@ export interface AuditEntry {
 /* Background → content script                                         */
 /* ------------------------------------------------------------------ */
 
-export interface SnapshotOptions { viewportOnly?: boolean; maxElements?: number; /** #238: hidden elements too, in document order. */ includeHidden?: boolean }
+export interface SnapshotOptions {
+  viewportOnly?: boolean;
+  maxElements?: number;
+  /** #238: hidden elements too, in document order. */
+  includeHidden?: boolean;
+  /**
+   * #346: the observation this document holds may answer, once it is checked against the page as it is now. Only for
+   * the same `scope` (one task or run, so one project and account). Absent: always a new scan. `waitMs`: first wait,
+   * at most this long, for the page to differ from the held observation.
+   */
+  reuse?: { scope: string; waitMs?: number };
+}
 
 export interface PerformResult {
   target?: ResolvedElement;
@@ -687,6 +714,8 @@ export type ContentRequest =
   | { channel: 'bia'; type: 'waitFor'; condition: WaitCondition; timeoutMs: number }
   /** Human-verification challenge check (#157): read-only; null when the page shows none. */
   | { channel: 'bia'; type: 'challengeCheck' }
+  /** Layout measurements for the visual checks (#350): read-only. */
+  | { channel: 'bia'; type: 'qaVisual'; options: MeasureOptions }
   /** `settleMs` (#174): also report once (`CHAT_SETTLED_MESSAGE`) when no reply is being written and the page has been quiet that long. */
   | { channel: 'bia'; type: 'chatInspect'; platform: ChatPlatformId; settleMs?: number }
   | { channel: 'bia'; type: 'chatInsert'; platform: ChatPlatformId; text: string }
@@ -845,6 +874,7 @@ export interface ContentResponseMap {
   inspect: PageInspection;
   waitFor: { satisfied: true; elapsedMs: number };
   challengeCheck: ChallengeSignal | null;
+  qaVisual: PageMeasure;
   chatInspect: ChatInspection;
   chatInsert: ChatInsertResult;
   chatSubmit: ChatSubmitResult;

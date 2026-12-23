@@ -20,7 +20,13 @@ release-artifacts/
 crm-captures*.csv
 memory-*.json
 workflow-run-*.json
+candidate-*.json
+candidate-*.txt
 bia-*.csv
+qa-report-*.json
+qa-report-*.csv
+qa-report-*.md
+qa-report-*.html
 # Packaging keys and packed builds: never commit a signing key.
 *.pem
 *.crx

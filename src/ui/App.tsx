@@ -6,9 +6,11 @@ import { AgentPage } from './pages/AgentPage';
 import { HistoryPage } from './pages/HistoryPage';
 import { DataPage } from './pages/DataPage';
 import { CrmPage } from './pages/CrmPage';
+import { ApplicationsPage } from './pages/ApplicationsPage';
 import { ResearchPage } from './pages/ResearchPage';
 import { LoopPage } from './pages/LoopPage';
 import { WorkflowsPage } from './pages/WorkflowsPage';
+import { QaReportsPage } from './pages/QaReportsPage';
 import { BrowserTabs } from './components/BrowserTabs';
 import { ControlPage } from './pages/ControlPage';
 import { InspectorPage } from './pages/InspectorPage';
@@ -27,9 +29,11 @@ function Shell() {
         {page === 'agent' && <AgentPage />}
         {page === 'data' && <DataPage />}
         {page === 'crm' && <CrmPage />}
+        {page === 'applications' && <ApplicationsPage />}
         {page === 'research' && <ResearchPage />}
         {page === 'loop' && <LoopPage />}
         {page === 'workflows' && <WorkflowsPage />}
+        {page === 'qa' && <QaReportsPage />}
         {(page === 'control' || page === 'inspector' || page === 'timeline') && <BrowserTabs />}
         {page === 'control' && <ControlPage />}
         {page === 'inspector' && <InspectorPage />}

@@ -4,7 +4,7 @@
  * routes; the side panel only renders what this returns.
  */
 import { hashKeys, lift, newSuppression, suppress } from './connections/suppression';
-import { planProjects, type ProjectAccess } from './distribution';
+import { mapDistributionContacts, parseDestinations, planProjects, type DestinationSpec, type ProjectAccess } from './distribution';
 import { collectSelected, ReadProgress, type ProfileReader, type Selection } from './selectedReview';
 import { accountBindingStatus, type AccountBindingStatus } from '../integrations/google-sheets/googleAccount';
 import { toCsv } from '../integrations/table/csv';
@@ -85,6 +85,8 @@ export interface ConfigPatch {
   retentionDays?: number;
   taxonomy?: IcpTaxonomy;
   batchRows?: number;
+  /** An empty list removes the saved project worksheets. */
+  destinations?: DestinationSpec[];
 }
 
 /** Sync runs in progress in this worker (their engine saves the job between batches). */
@@ -140,9 +142,7 @@ export function migrateContactIds(s: CrmState, remap: ReadonlyMap<string, string
   s.owned = s.owned.map((o) => (remap.has(o.contactId) ? { ...o, contactId: to(o.contactId) } : o));
   s.jobs = s.jobs.map((j) => ({
     ...j,
-    ...(j.distribution && { distribution: { ...j.distribution, projects: j.distribution.projects.map(p => ({
-      ...p, routes: p.routes.map(r => ({ ...r, contactId: to(r.contactId) })),
-    })) } }),
+    ...(j.distribution && { distribution: mapDistributionContacts(j.distribution, to) }),
     plans: j.plans.map((p) => ({ ...p, contactId: to(p.contactId), formatPreview: p.formatPreview.map((f) => ({ ...f, contactId: to(f.contactId) })) })),
     issues: j.issues.map((i) => ({ ...i, contactId: to(i.contactId) })),
     approvals: j.approvals.map((a) => ({ ...a, contactId: to(a.contactId) })),
@@ -340,6 +340,8 @@ export class CrmService {
     }
     s.jobs = [];
     s.owned = [];
+    // Project worksheets belong to one spreadsheet.
+    if (s.config.sheet.spreadsheetId !== next.spreadsheetId) delete s.config.destinations;
   }
 
   async view(): Promise<CrmView> {
@@ -368,6 +370,7 @@ export class CrmService {
       const problems = validateIcpSettings(patch.taxonomy, (await this.d.store.load()).config.taxonomy);
       if (problems.length) throw new AgentError('INVALID_ACTION', problems.map((p) => `${p.segmentId}: ${p.message}`).join(' '), false);
     }
+    const destinations = patch.destinations?.length ? parseDestinations(patch.destinations) : undefined;
     if (patch.sheet || patch.schema || patch.taxonomy) this.assertNoActiveRun('switch worksheets');
     if (patch.sheet || patch.schema) this.progress.clear();
     let bindTo: string | undefined;
@@ -388,6 +391,8 @@ export class CrmService {
         s.assessments = s.assessments.filter((a) => currentRuleVersion(s.config.taxonomy, a.projectId));
       }
       if (patch.retentionDays !== undefined) s.config.retention = clampRetention({ days: patch.retentionDays });
+      if (destinations) s.config.destinations = destinations;
+      else if (patch.destinations) delete s.config.destinations;
       if (patch.batchRows !== undefined) s.config.batchRows = Math.min(100, Math.max(1, Math.round(patch.batchRows)));
     });
     return this.view();
@@ -587,10 +592,12 @@ export class CrmService {
     activeRuns.add(id);
     try {
       const { s, t } = await this.transport();
+      // A malformed destination set is refused before any profile opens.
+      const wanted = selection.destinations ?? selection.projectTitles;
+      const destinations = wanted === undefined ? undefined : parseDestinations(wanted);
       const { proposals, reports, candidates } = await collectSelected(s, t, selection, read, start, this.progress);
       await this.assertAccountAllowed();
-      const distribution = selection.projectTitles === undefined ? undefined
-        : await planProjects(this.projectAccess(s), t.sheetId, selection.projectTitles, candidates);
+      const distribution = destinations && await planProjects(this.projectAccess(s), t.sheetId, destinations, candidates);
       const job = await this.engine(s, t).preview(s.config.schema, proposals, distribution);
       this.progress.clear();
       return { job, reports, elapsedMs: this.now() - start };

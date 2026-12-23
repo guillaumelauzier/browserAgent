@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Fictional orders (clean)</title>
+<style>
+  body { font: 16px/1.5 sans-serif; margin: 0; background: #fff; color: #222; }
+  main { padding: 16px; }
+  button, a, input { margin: 4px; min-height: 28px; font-size: 16px; }
+  a { color: #0645ad; }
+  input { border: 1px solid #555; }
+  [role=menu], .dialog { border: 1px solid #333; padding: 12px; background: #fff; width: 260px; }
+  [role=menuitem] { padding: 6px; }
+
+  .skip:not(:focus) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  :focus-visible { outline: 3px solid #0645ad; outline-offset: 2px; }
+  /* The real checkbox is transparent; the drawn one shows the focus. */
+  .box { position: relative; display: inline-block; padding: 4px 4px 4px 32px; }
+  .box input { position: absolute; left: 0; top: 0; width: 24px; height: 24px; margin: 0; opacity: 0; }
+  .box span { position: absolute; left: 0; top: 4px; width: 20px; height: 20px; border: 2px solid #333; }
+  .box input:focus-visible + span { outline: 3px solid #0645ad; }
+</style></head>
+<body>
+<a href="#content" id="skip" class="skip">Skip to content</a>
+<nav aria-label="Main"><a href="#a" id="nav1">Plants</a><a href="#b" id="nav2">Tools</a></nav>
+<main id="content" tabindex="-1">
+  <h1>Orders</h1>
+  <button id="plain">Refresh</button>
+  <fieldset><legend>Size</legend>
+    <label><input type="radio" name="size" id="small"> Small</label>
+    <label><input type="radio" name="size" id="big"> Big</label></fieldset>
+  <label class="box"><input type="checkbox" id="gift"><span></span> Gift wrap</label>
+  <label for="day">Day</label> <input type="date" id="day">
+  <button id="menu-button" aria-haspopup="menu" aria-expanded="false">Options</button>
+  <div role="menu" id="menu" aria-label="Options" hidden>
+    <div role="menuitem" tabindex="-1" id="item1">Copy</div>
+    <div role="menuitem" tabindex="-1" id="item2">Print</div></div>
+  <button id="open">Delete order</button>
+  <dialog class="dialog" id="dialog" aria-labelledby="dt">
+    <h2 id="dt">Delete this order?</h2>
+    <button id="yes">Delete</button><button id="no">Keep</button>
+  </dialog>
+  <button id="details" aria-controls="more">Details</button>
+  <p id="more" hidden>Two packets of seeds.</p>
+  <form id="form" novalidate>
+    <label for="qty">Quantity</label> <input type="text" id="qty" aria-describedby="qty-error">
+    <span id="qty-error"></span>
+    <button id="submit">Order</button></form>
+  <p id="last">End of the page. <a href="#top" id="end">Back to the top</a></p>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const menu = $('menu'), mb = $('menu-button'), items = [$('item1'), $('item2')];
+const showMenu = (on) => { menu.hidden = !on; mb.setAttribute('aria-expanded', String(on)); (on ? items[0] : mb).focus(); };
+mb.addEventListener('click', () => showMenu(menu.hidden));
+menu.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') showMenu(false);
+  if (e.key === 'ArrowDown' || e.key === 'ArrowUp') items[document.activeElement === items[0] ? 1 : 0].focus();
+  if (e.key === 'Tab') showMenu(false);
+});
+$('open').addEventListener('click', () => $('dialog').showModal());
+$('yes').addEventListener('click', () => $('dialog').close());
+$('no').addEventListener('click', () => $('dialog').close());
+$('details').addEventListener('click', () => { $('more').hidden = false; });
+$('form').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if ($('qty').value) return;
+  $('qty').setAttribute('aria-invalid', 'true');
+  $('qty-error').textContent = 'Enter how many you want, for example 2.';
+  $('qty').focus();
+});
+</script>
+</body></html>

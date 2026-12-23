@@ -1,5 +1,6 @@
 import type { ClickAtAction, ElementTarget, PageAction, WaitCondition } from '../../shared/types/actions';
 import { AgentError, toActionError, type PageChangeSummary } from '../../shared/types/results';
+import { measurePage } from '../../qa/visual/measure';
 import type { ContentRequest, ContentResponseMap, Envelope, PageInfo, PerformResult } from '../../shared/types/messages';
 import { LIMITS, TIMEOUTS } from '../../shared/constants';
 import { pollUntil, sleep, withTimeout } from '../../shared/util/timeout';
@@ -11,6 +12,7 @@ import { FormController } from '../interaction/FormController';
 import { keyDown, keyUp } from '../interaction/keyboard';
 import { ScrollController } from '../interaction/ScrollController';
 import { TypingController } from '../interaction/TypingController';
+import { PageObservations } from '../observation/PageObservations';
 import { PageStateObserver } from '../observation/PageStateObserver';
 import { verifyClick, verifyScroll, verifyState, verifyTyping } from '../verification/BrowserActionVerifier';
 import { ChatPage } from './chat/ChatPage';
@@ -25,6 +27,9 @@ export interface PageControllerOptions {
   onChatSettled?: () => void;
 }
 
+/** The longest one read waits for a change (#346); the caller asks again for more. */
+const MAX_CHANGE_WAIT_MS = 1_000;
+
 /**
  * Content-script side of the browser controller. Composes DOM inspection,
  * targeting, interaction, observation and verification for one document.
@@ -37,6 +42,8 @@ export class PageController {
   private readonly scroller: ScrollController;
   private readonly forms: FormController;
   private readonly observer: PageStateObserver;
+  /** The observation shared by deterministic reads (#346). */
+  private readonly observations: PageObservations;
   private unloading = false;
   private readonly unloadWaiters = new Set<() => void>();
   private readonly settleQuietMs: number;
@@ -53,6 +60,7 @@ export class PageController {
     this.scroller = new ScrollController(doc);
     this.forms = new FormController(this.clicker);
     this.observer = new PageStateObserver(doc);
+    this.observations = new PageObservations(this.inspector, doc);
     this.settleQuietMs = opts.settleQuietMs ?? TIMEOUTS.settle;
     this.settleMaxMs = opts.settleMaxMs ?? TIMEOUTS.settleMax;
     this.onChatSettled = opts.onChatSettled;
@@ -98,7 +106,8 @@ export class PageController {
       case 'pageInfo':
         return this.pageInfo();
       case 'snapshot':
-        return this.inspector.snapshot(req.options);
+        if (req.options.reuse?.waitMs) await this.untilUnload(this.observations.waitForChange(req.options, Math.min(req.options.reuse.waitMs, MAX_CHANGE_WAIT_MS)));
+        return this.observations.read(req.options);
       case 'resolve':
         return this.locator.locate(req.target).description;
       case 'frameTokens':
@@ -106,7 +115,7 @@ export class PageController {
       case 'hitTest':
         return this.inspector.describe(this.hitAt(req.x, req.y, req.expect));
       case 'perform':
-        return withTimeout(this.perform(req.action), req.timeoutMs, `${req.action.type} action`);
+        return withTimeout(this.perform(req.action), req.timeoutMs, `${req.action.type} action`).finally(() => this.observations.clear());
       case 'extractText':
         return this.extractText(req.target, req.maxLength);
       case 'inspect':
@@ -115,6 +124,8 @@ export class PageController {
         return this.waitFor(req.condition, req.timeoutMs);
       case 'challengeCheck':
         return detectChallenge(this.doc) ?? null;
+      case 'qaVisual':
+        return measurePage(this.doc, req.options);
       case 'chatInspect':
         return this.chat().inspect(req.platform, req.settleMs);
       case 'chatInsert':
@@ -134,12 +145,16 @@ export class PageController {
   /** Waits for the DOM to settle, returning early if the page starts unloading. */
   private async settle(handle: { settle(q: number, m: number): Promise<void> }): Promise<void> {
     if (this.unloading) return;
+    await this.untilUnload(handle.settle(this.settleQuietMs, this.settleMaxMs));
+  }
+
+  private async untilUnload(wait: Promise<void>): Promise<void> {
     let release: () => void = () => {};
     const unload = new Promise<void>((r) => {
       release = r;
       this.unloadWaiters.add(r);
     });
-    await Promise.race([handle.settle(this.settleQuietMs, this.settleMaxMs), unload]);
+    await Promise.race([wait, unload]);
     this.unloadWaiters.delete(release);
   }
 
