@@ -18,6 +18,8 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 - Researcher pools: a setting for a register worksheet that several projects share. It was refused before, even with a `project_id` column. Every project on the worksheet must have it on, and the coordinator is asked to fill in `project_id` (#42).
 - `npm run test:live:recovery` (#134): an opt-in run of the local recovery checklist against real Ollama and llama.cpp servers, on synthetic pages; never in CI.
 
+- Business research (#367): a deterministic reader for the public pages of an approved company website, with evidence for every fact and contradictions kept. Not connected to the browser yet; `npm run eval:business` scores it on 100 synthetic sites ([docs/BUSINESS-WEBSITE-FACTS.md](docs/BUSINESS-WEBSITE-FACTS.md)).
+
 ### Fixed
 - Research briefings: evidence IDs start with the project ID. Every coordinator was shown the same example, `EV-001`, so the later of two projects could be held for a duplicate evidence ID (#42).
 - "Collect the email address shown on this page" (or a postal, shipping or IP address) reported the page's own URL, with no model call. Only wording about the page's address does so now; any other address is answered from the page's content (#134).
