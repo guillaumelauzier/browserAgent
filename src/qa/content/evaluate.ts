@@ -7,7 +7,7 @@ import { ADVICE, TOPIC_ADVICE } from './advice';
 import { audienceProblems } from './audience';
 import { stableId, isContentMap } from './contentMap';
 import type { Answer, AudienceNeed, AudienceProfile, ContentItem, ContentMap, CopyPart, Driver, Evaluation, EvaluationResult, IssueCode, Proposal, Recommendation, Topic } from './contract';
-import { CLAIM_NUMBER, CONSENT, CONTINUITY, EXTRA_COST, NAMED_SOURCE, PRICE, SENSITIVE_FIELD, SHAMING, SUPERLATIVE, TOPIC_WORDS, URGENCY, VAGUE_PROOF, askOf, found, saysSomething, type Ask } from './english';
+import { CONSENT, CONTINUITY, EXTRA_COST, NAMED_SOURCE, PRICE, SENSITIVE_FIELD, SHAMING, SUPERLATIVE, TOPIC_WORDS, URGENCY, VAGUE_PROOF, askOf, found, saysSomething, type Ask } from './english';
 import { evaluationProblems } from './guard';
 
 const LONG_FORM = 6;
@@ -67,7 +67,7 @@ function pageIssues(map: ContentMap, main: ContentItem | undefined): Draft[] {
   const flag = (code: IssueCode, item: ContentItem, proposal: Proposal, more: Partial<Draft> = {}) => out.push({ code, item, proposal, key: item.id, ...more });
   const forms = new Map<number, ContentItem[]>();
   for (const i of map.items) {
-    if (i.kind === 'cta' && i.leadsSomewhere === false) flag('dead-cta', i, layout('Give the link the address of the page that its text promises.'), i === main ? {} : { priority: { level: 'medium', reason: 'It stops the visitor at a call to action, though not at the main one.' } });
+    if (i.leadsSomewhere === false) flag('dead-cta', i, layout('Give the link the address of the page that its text promises.'), i === main ? {} : { priority: { level: 'medium', reason: 'It stops the visitor, though not at the main action.' } });
     if ((i.kind === 'cta' || i.kind === 'link') && SHAMING.test(i.quote)) flag('confirm-shaming', i, copy({ words: 'No thanks' }));
     if (i.field) {
       const f = i.field;
@@ -85,7 +85,7 @@ function pageIssues(map: ContentMap, main: ContentItem | undefined): Draft[] {
     if (i.proof === 'testimonial') {
       if (!i.sourced) flag('vague-proof', i, copy(quoted(i), { words: ' — ' }, { blank: 'name and role of the person, with their permission' }), { rationale: 'The page quotes a person without saying who it is.' });
     } else if (!i.sourced && !found(NAMED_SOURCE, i.quote)) {
-      if (found(CLAIM_NUMBER, i.quote)) flag('unsourced-number', i, copy(quoted(i), { words: ' (' }, { blank: 'who measured this, when and how' }, { words: ')' }));
+      if (i.proof === 'number') flag('unsourced-number', i, copy(quoted(i), { words: ' (' }, { blank: 'who measured this, when and how' }, { words: ')' }));
       if (found(VAGUE_PROOF, i.quote)) flag('vague-proof', i, copy({ blank: 'a named customer, their role and a result they agreed to publish' }));
       else if (found(SUPERLATIVE, i.quote)) flag('unsupported-superlative', i, copy({ blank: 'one fact that sets this offer apart, and where to check it' }));
     }

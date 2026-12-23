@@ -40,12 +40,16 @@ function score(where: string, expected: readonly string[][], reported: readonly 
 const merge = (a: Score, b: Score): Score => ({ found: a.found + b.found, missed: [...a.missed, ...b.missed], extra: [...a.extra, ...b.extra] });
 const NOTHING: Score = { found: 0, missed: [], extra: [] };
 
-export async function calibrate() {
+/** Written and labelled after the rules, so less favourable to them than the first set. */
+export const SECOND_SET: readonly PageKey[] = ['planter', 'charity', 'shifts'];
+export const FIRST_SET = (Object.keys(PAGES) as PageKey[]).filter((p) => !SECOND_SET.includes(p));
+
+export async function calibrate(pages: readonly PageKey[]) {
   let page = NOTHING;
   let audience = NOTHING;
   const disagreements: string[] = [];
   let answers = 0;
-  for (const p of Object.keys(PAGES) as PageKey[]) {
+  for (const p of pages) {
     const map = await mapOf(PAGES[p]);
     for (const [i, a] of (Object.keys(AUDIENCES) as AudienceKey[]).entries()) {
       const e = await review(map, AUDIENCES[a]);

@@ -11,7 +11,7 @@ import { sha256Hex } from '../../research/orchestration/promptLibrary';
 import { stripInvisibleFormatting } from '../../shared/util/text';
 import { redactText, routeTemplate } from '../findings/text';
 import type { ContentItem, ContentMap, ItemKind, ProofType } from './contract';
-import { CERTIFICATE, CLAIM_NUMBER, LOGIN, NAMED_SOURCE, PRICE, TRUST, VAGUE_PROOF, found, isAction, readsAsEnglish } from './english';
+import { CERTIFICATE, CLAIM_NUMBER, LOGIN, NAMED_SOURCE, PRICE, TRUST, URGENCY, VAGUE_PROOF, found, isAction, readsAsEnglish } from './english';
 import type { RawItem, RawPage } from './pageReader';
 
 export const MAX_QUOTE = 300;
@@ -32,11 +32,17 @@ function quoteOf(text: string): string {
   return redactText(shown, 2_500) === plain ? cut(shown) : redactText(shown, MAX_QUOTE);
 }
 
+function claimIn(text: string, linked: boolean): { proof: ProofType; sourced: boolean } | undefined {
+  if (found(CERTIFICATE, text)) return { proof: 'certification', sourced: true };
+  const proof = found(URGENCY, text) ? undefined : found(CLAIM_NUMBER, text) ? 'number' : found(VAGUE_PROOF, text) ? 'claim' : undefined;
+  return proof && { proof, sourced: linked || found(NAMED_SOURCE, text) };
+}
+
 function describe(raw: RawItem, english: boolean): { kind: ItemKind; proof?: ProofType; sourced?: boolean } {
   const { text } = raw;
   switch (raw.kind) {
     case 'heading':
-      return { kind: 'heading' };
+      return { kind: 'heading', ...(english ? claimIn(text, false) : {}) };
     case 'field':
       return { kind: 'field' };
     case 'button':
@@ -52,12 +58,10 @@ function describe(raw: RawItem, english: boolean): { kind: ItemKind; proof?: Pro
       return { kind: english && found(TRUST, text) ? 'trust' : 'link' };
     }
     case 'text': {
-      if (PRICE.test(text)) return { kind: 'price' };
+      if (PRICE.test(text)) return { kind: 'price', ...(english ? claimIn(text, !!raw.links) : {}) };
       if (!english) return { kind: 'text' };
-      if (found(CERTIFICATE, text)) return { kind: 'proof', proof: 'certification', sourced: true };
-      const sourced = !!raw.links || found(NAMED_SOURCE, text);
-      if (found(CLAIM_NUMBER, text)) return { kind: 'proof', proof: 'number', sourced };
-      if (found(VAGUE_PROOF, text)) return { kind: 'proof', proof: 'claim', sourced };
+      const claim = claimIn(text, !!raw.links);
+      if (claim) return { kind: 'proof', ...claim };
       return { kind: found(TRUST, text) ? 'trust' : 'text' };
     }
   }
