@@ -7,6 +7,8 @@ import { WORKFLOW_EXAMPLES } from '../../../workflows/examples';
 import { useBackground } from '../../hooks/useBackground';
 import { editorFor, type EditorState } from '../../../workflows/form';
 import { WorkflowEditor } from './WorkflowEditor';
+import { isResearchConfig } from '../../../research/loop/poolLaunch';
+import { PoolLaunchCard } from '../loop/PoolLaunchCard';
 
 /**
  * Write and publish a definition (M5 phase 5.2/5.3) in a form or as JSON: every validation problem is
@@ -23,6 +25,8 @@ export function WorkflowImport({ onPublished }: { onPublished: (workflowId: stri
   const [problems, setProblems] = useState<{ path: string; message: string }[]>([]);
   const [note, setNote] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const researchConfig = !editor.textError && isResearchConfig(editor.draft);
 
   const loadExample = (i: string) => {
     const ex = WORKFLOW_EXAMPLES[Number(i)];
@@ -62,6 +66,7 @@ export function WorkflowImport({ onPublished }: { onPublished: (workflowId: stri
       setError(editor.textError);
       return;
     }
+    if (isResearchConfig(editor.draft)) return;
     const definition: unknown = editor.draft;
     setBusy(true);
     try {
@@ -115,6 +120,7 @@ export function WorkflowImport({ onPublished }: { onPublished: (workflowId: stri
           </ul>
         )}
         <WorkflowEditor state={editor} onState={setEditor} />
+        {researchConfig ? <PoolLaunchCard proposal={editor.draft} /> : <>
         <div className="muted small">A published version never changes. To change a workflow, raise its version and publish again.</div>
         {error && <div className="small result-error" data-testid="wf-publish-error">{error}</div>}
         {problems.length > 0 && (
@@ -132,6 +138,7 @@ export function WorkflowImport({ onPublished }: { onPublished: (workflowId: stri
             Publish
           </Button>
         </div>
+        </>}
       </div>
     </Card>
   );

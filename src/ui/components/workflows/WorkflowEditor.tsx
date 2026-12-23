@@ -3,6 +3,7 @@ import { validateWorkflowDefinition } from '../../../workflows/schema';
 import { editDraft, editText, switchMode, type EditorMode, type EditorState, type Json } from '../../../workflows/form';
 import { TextArea } from '../primitives';
 import { WorkflowForm } from './WorkflowForm';
+import { isResearchConfig } from '../../../research/loop/poolLaunch';
 
 const TABS: readonly [EditorMode, string][] = [
   ['form', 'Form'],
@@ -17,10 +18,12 @@ const TABS: readonly [EditorMode, string][] = [
  */
 export function WorkflowEditor({ state, onState }: { state: EditorState; onState: (fn: (s: EditorState) => EditorState) => void }) {
   const [said, setSaid] = useState('');
+  const researchConfig = isResearchConfig(state.draft);
   const problems = useMemo(() => {
+    if (researchConfig) return [];
     const v = validateWorkflowDefinition(state.draft);
     return v.ok ? [] : v.errors;
-  }, [state.draft]);
+  }, [state.draft, researchConfig]);
   const onDraft = (fn: (d: Json) => Json) => onState((s) => editDraft(s, fn(s.draft)));
   const tabId = (m: EditorMode) => `wf-editor-tab-${m}`;
 
@@ -52,7 +55,7 @@ export function WorkflowEditor({ state, onState }: { state: EditorState; onState
       </div>
       <div id="wf-editor-panel" role="tabpanel" aria-labelledby={tabId(state.mode)}>
         {state.mode === 'form' ? (
-          <WorkflowForm def={state.draft} problems={problems} onChange={onDraft} announce={setSaid} />
+          researchConfig ? <div className="small">Research configuration. Switch to JSON to edit it.</div> : <WorkflowForm def={state.draft} problems={problems} onChange={onDraft} announce={setSaid} />
         ) : (
           <TextArea
             aria-label="Workflow definition (JSON)"
@@ -74,7 +77,7 @@ export function WorkflowEditor({ state, onState }: { state: EditorState; onState
         </div>
       )}
       <div className="small" role="status" aria-live="polite" data-testid="wf-form-status">
-        {state.textError ? 'The JSON text does not parse; the problems below are for the last text that did.' : problems.length ? `${problems.length} problem${problems.length === 1 ? '' : 's'} to fix before publishing.` : 'No problems found. Publish checks it again.'}
+        {state.textError ? 'The JSON text does not parse; the problems below are for the last text that did.' : researchConfig ? 'Research configuration detected; review the launch below.' : problems.length ? `${problems.length} problem${problems.length === 1 ? '' : 's'} to fix before publishing.` : 'No problems found. Publish checks it again.'}
       </div>
       {problems.length > 0 && (
         <ul className="small result-error" data-testid="wf-form-problems">

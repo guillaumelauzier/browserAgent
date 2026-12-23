@@ -1,3 +1,4 @@
+import { PoolLaunchCard } from '../components/loop/PoolLaunchCard';
 import { ProviderStatus } from '../components/ProviderStatus';
 import { TaskComplexityLine, TaskMetricsLine, TaskPerformance, TaskStageLine } from '../components/agent/TaskDiagnostics';
 import { useEffect, useState } from 'react';
@@ -184,6 +185,7 @@ export function AgentPage() {
 
   return (
     <div className="page">
+      <PoolLaunchCard onlyActive />
       {provider?.configured && <ProviderStatus />}
       {needsProvider && (
         <Card title="Connect a model">

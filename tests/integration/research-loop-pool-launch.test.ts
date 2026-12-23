@@ -1,0 +1,85 @@
+import { describe, expect, it } from 'vitest';
+import { poolBriefing, isResearchConfig } from '../../src/research/loop/poolLaunch';
+import { exactLoop, LABELS, promptOf, waveReply } from './exactHarness';
+
+type Harness = Awaited<ReturnType<typeof exactLoop>>;
+async function input(h: Harness, mode: 'prepare' | 'adopt' = 'prepare', waves = 1) {
+  const p = (await h.engine.view(h.id)).project;
+  return { expectedUpdatedAt: p.updatedAt, registryRevision: h.rp.revision, mode, waves };
+}
+const proposal = (h: Harness) => ({
+  type: 'research_config', project: h.rp.name, drive_folder: h.rp.drive.folderId,
+  perplexity_url: h.rp.researchers[0]!.conversationUrl, gemini_url: h.rp.researchers[4]!.conversationUrl,
+  workflow_instructions: 'Synthetic proposal instructions must not be forwarded.',
+});
+
+describe('reviewed eight-agent pool launch', () => {
+  it('prepares ChatGPT once, keeps all saved settings, dispatches eight verbatim, then Next only after verified deliveries; respects the wave budget', async () => {
+    const h = await exactLoop({ waves: 2 });
+    const briefing = poolBriefing(h.rp);
+    const c = h.world.conv(h.coord);
+    c.messages.at(-1)!.text = JSON.stringify(proposal(h));
+    const original = c.respond;
+    c.respond = (text, conv) => text === briefing ? { text: waveReply(1, h.rp.researchers.map((r) => r.id)), polls: 2 } : original(text, conv);
+    expect(isResearchConfig(proposal(h))).toBe(true);
+    const before = await h.registry.get(h.rp.id);
+    await h.engine.launchPool(h.id, { ...await input(h, 'prepare', 2), proposal: proposal(h) });
+    // Launch only records intent, it does not type inside the approval call.
+    expect(h.typed()).toEqual([]);
+    h.restart();
+    await h.until(async () => (await h.engine.view(h.id)).assignments.filter((a) => a.status === 'completed').length === 16, 300);
+    await h.until((p) => p.status === 'awaiting_user', 100);
+    expect(h.submitted()).toEqual([
+      { url: h.coord, text: briefing },
+      ...h.rp.researchers.map((r, i) => ({ url: r.conversationUrl, text: promptOf(1, i) })),
+      { url: h.coord, text: 'Next' },
+      ...h.rp.researchers.map((r, i) => ({ url: r.conversationUrl, text: promptOf(2, i) })),
+    ]);
+    expect(await h.registry.get(h.rp.id)).toEqual(before);
+    const v = await h.engine.view(h.id);
+    expect(v.assignments.every((a) => a.artifact?.method === 'drive_api' && a.exact?.submitVerified)).toBe(true);
+    for (const a of v.assignments.filter((a) => a.round === 1)) expect(a.completedAt!).toBeLessThanOrEqual(h.nextAt[0]!);
+    expect(h.typed().some((x) => x.text.includes('Synthetic proposal instructions'))).toBe(false);
+    for (let i = 0; i < 10; i++) await h.step();
+    expect(h.submitted()).toHaveLength(18);
+  });
+
+  it('can adopt a finished eight-prompt reply without typing to the coordinator', async () => {
+    const h = await exactLoop({ waves: 1 });
+    await h.engine.launchPool(h.id, await input(h, 'adopt'));
+    await h.until(async () => (await h.engine.view(h.id)).assignments.filter((a) => a.status === 'completed').length === 8);
+    await h.until((p) => p.status === 'awaiting_user');
+    expect(h.submitted()).toHaveLength(8);
+    expect(h.world.userTexts(h.coord)).toEqual(['Owner master prompt (synthetic).']);
+  });
+
+  for (const labels of [LABELS.slice(0, 7), [...LABELS.slice(0, 7), LABELS[0]!]]) {
+    it('holds the entire incomplete or ambiguous wave before any researcher receives a prompt', async () => {
+      const h = await exactLoop({ reply: () => waveReply(1, labels) });
+      await h.engine.launchPool(h.id, await input(h, 'adopt'));
+      const p = await h.until((x) => x.status === 'awaiting_user');
+      expect(p.blockedReason).toMatch(/eight approved researchers/);
+      expect(h.typed()).toEqual([]);
+      expect((await h.engine.view(h.id)).assignments).toEqual([]);
+    });
+  }
+
+  it('rejects mismatching proposals and stale or repeated reviews', async () => {
+    const h = await exactLoop();
+    const i = await input(h);
+    await expect(h.engine.launchPool(h.id, { ...i, proposal: { ...proposal(h), drive_folder: 'fixtureWrongFolder' } })).rejects.toThrow(/Drive folder/);
+    await expect(h.engine.launchPool(h.id, { ...i, registryRevision: i.registryRevision + 1 })).rejects.toThrow(/changed/);
+    expect(h.typed()).toEqual([]);
+    await h.engine.launchPool(h.id, i);
+    await expect(h.engine.launchPool(h.id, i)).rejects.toThrow(/before the first wave/);
+  });
+
+  it('holds before the first send when the reviewed pool changes', async () => {
+    const h = await exactLoop();
+    await h.engine.launchPool(h.id, await input(h));
+    await h.registry.save({ ...h.rp, revision: h.rp.revision + 1, description: 'Changed synthetic metadata.' }, h.rp.revision);
+    const p = await h.until((x) => x.status === 'awaiting_user');
+    expect(p.blockedReason).toMatch(/pool changed/);
+    expect(h.typed()).toEqual([]);
+  });
+});
