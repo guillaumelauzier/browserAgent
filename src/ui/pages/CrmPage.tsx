@@ -10,6 +10,7 @@ import { CONTACT_FIELDS, CRM_COLUMN_KEYS, EXTENSION_OWNED_KEYS, REVIEW_OUTCOMES,
 import type { SpreadsheetInfo } from '../../integrations/google-sheets/SheetsClient';
 import { request } from '../api/client';
 import { Badge, Button, Card, Empty, Field, Input, Select, TextArea, Toggle } from '../components/primitives';
+import { ConnectionsImportCard } from '../components/ConnectionsImportCard';
 import { GoogleStatusNotice } from '../components/google/GoogleStatusNotice';
 import { ConfirmedExportButton } from '../components/ExportWarning';
 
@@ -204,6 +205,7 @@ export function CrmPage() {
       {item && <ReviewPanel key={item.id} item={item} capture={view.captures.find((c) => c.contactId === item.id)} busy={busy} run={run} onView={setView} />}
 
       {!!view.queue.length && <SelectedReview key={view.selectionKey} view={view} busy={busy || syncing} run={run} onJob={onJob} />}
+      <ConnectionsImportCard key={`import-${view.selectionKey}`} hasSheet={!!view.config.sheet} syncing={syncing} />
       <SyncPanel key={job?.id} job={job} busy={busy} run={run} onJob={onJob} hasSheet={!!view.config.sheet} syncing={syncing} />
 
       <Card title="Your data">

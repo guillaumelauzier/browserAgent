@@ -3,6 +3,7 @@
  * segmentation and Sheets sync over the local store. Used by the background
  * routes; the side panel only renders what this returns.
  */
+import { hashKeys, lift, newSuppression, suppress } from './connections/suppression';
 import { planProjects, type ProjectAccess } from './distribution';
 import { collectSelected, ReadProgress, type ProfileReader, type Selection } from './selectedReview';
 import { accountBindingStatus, type AccountBindingStatus } from '../integrations/google-sheets/googleAccount';
@@ -46,6 +47,16 @@ export interface CrmServiceDeps {
    * this dependency the account is always unknown and nothing is gated.
    */
   account?: (signIn: boolean) => Promise<string | undefined>;
+  /** Contact data held by the connections import (#358): deletion, retention and worksheet switches reach it too. */
+  imports?: ImportedData;
+}
+
+export interface ImportedData {
+  hasOpenWrite(): Promise<boolean>;
+  forget(keys: readonly string[], hashes: readonly string[]): Promise<void>;
+  expire(now: number, days: number): Promise<void>;
+  discard(now: number): Promise<void>;
+  wipe(): Promise<void>;
 }
 
 export interface CrmView {
@@ -228,9 +239,10 @@ export class CrmService {
     const s = await this.d.store.load();
     const { status, current } = await this.binding(s.config, true);
     if (!current) throw new AgentError('INVALID_STATE', 'The connected Google account is not known. Connect Google and allow the e-mail address on the consent screen, then try again.', false, { kind: 'account_unknown' });
-    if (status === 'mismatch' && s.jobs.some(hasOpenIntent)) {
+    if (status === 'mismatch' && (await this.openWrite(s))) {
       throw new AgentError('INVALID_STATE', 'A write made with the other Google account is unconfirmed. Reconnect that account and check the sheet (reconcile) first, or delete all CRM data.', false, { kind: 'account_mismatch' });
     }
+    if (status === 'mismatch') await this.d.imports?.discard(this.now());
     await this.d.store.update((st) => {
       if (status === 'mismatch') st.jobs = [];
       st.config.accountId = current;
@@ -245,12 +257,63 @@ export class CrmService {
   private async state(): Promise<CrmState> {
     const s = await this.d.store.load();
     if (!activeRuns.size && applyRetention(s, this.now()) >= 0) await this.d.store.save(s);
+    // The page still opens when the import's own database cannot; expiry is tried again on the next load.
+    if (!activeRuns.size) await this.d.imports?.expire(this.now(), s.config.retention.days).catch(() => undefined);
     return s;
+  }
+
+  /** A write of a sync or of the connections import may still be in flight. */
+  private async openWrite(s: CrmState): Promise<boolean> {
+    return s.jobs.some(hasOpenIntent) || ((await this.d.imports?.hasOpenWrite()) ?? false);
   }
 
   /** Refuses while a sync is running in this worker. */
   private assertNoActiveRun(what: string): void {
     if (activeRuns.size) throw new AgentError('INVALID_STATE', `A sync is running. Pause it first, then ${what}.`, false);
+  }
+
+  /** `assertNoActiveRun` for the connections import (#358). */
+  assertIdle(what: string): void {
+    this.assertNoActiveRun(what);
+  }
+
+  /** Runs `fn` as the one active sync of this worker (#358): no other sync, deletion or worksheet switch meanwhile. */
+  async exclusive<T>(id: string, what: string, fn: () => Promise<T>): Promise<T> {
+    this.assertNoActiveRun(what);
+    activeRuns.add(id);
+    try {
+      return await fn();
+    } finally {
+      activeRuns.delete(id);
+    }
+  }
+
+  /** What the connections import works with (#358): the same endpoint guard, account check, transport and audit as every sync. */
+  async importSession(): Promise<{ state: CrmState; transport: CrmSheetsTransport; audit: (e: CrmAuditEvent) => Promise<void> }> {
+    const { s, t } = await this.transport();
+    return { state: s, transport: t, audit: (e) => this.audit(e) };
+  }
+
+  /** The key for hashing contact identities on this device (#358), made on first use. */
+  async hashSecret(): Promise<string> {
+    const s = await this.d.store.load();
+    if (s.suppressed) return s.suppressed.key;
+    return (await this.d.store.update((st) => void (st.suppressed ??= newSuppression()))).suppressed!.key;
+  }
+
+  /** Remembers that the owner excluded a contact, or lifts it (#358). Returns the hashes of its identity keys. */
+  private async setExcluded(keys: readonly string[], excluded: boolean): Promise<string[]> {
+    if (!excluded && !(await this.d.store.load()).suppressed?.hashes.length) return [];
+    const hashes = await hashKeys(await this.hashSecret(), keys);
+    await this.d.store.update((s) => {
+      s.suppressed = (excluded ? suppress : lift)(s.suppressed!, hashes);
+    });
+    return hashes;
+  }
+
+  private async contactKeys(contactId: string): Promise<string[]> {
+    const q = (await this.d.store.load()).queue.find((x) => x.id === contactId);
+    return [...new Set([contactId, ...identityKeys(q?.crmId, q?.profileUrl)])];
   }
 
   /**
@@ -305,6 +368,7 @@ export class CrmService {
       if (HELD.has(status)) throw accountHoldError(status);
       // A first worksheet chosen while connected binds the CRM to that account.
       if (status === 'none') bindTo = current;
+      if (!sameSheet((await this.d.store.load()).config.sheet, patch.sheet) && (await this.d.imports?.hasOpenWrite())) throw new AgentError('INVALID_STATE', 'A write of the connections import is unconfirmed. Check the sheet (reconcile) before switching worksheets.', false);
     }
     await this.d.store.update((s) => {
       if (bindTo) s.config.accountId = bindTo;
@@ -370,6 +434,7 @@ export class CrmService {
       const item = s.queue[i]!;
       s.queue[i] = action === 'skip' ? skipItem(item, this.now()) : action === 'reopen' ? reopenItem(item, this.now()) : recordOutcome(item, action, this.now());
     });
+    await this.setExcluded(await this.contactKeys(contactId), action === 'skip');
     return this.view();
   }
 
@@ -397,6 +462,9 @@ export class CrmService {
   async deleteContact(contactId: string): Promise<CrmView> {
     // A running engine saves its own copy of the job and would restore the values.
     this.assertNoActiveRun('delete the contact');
+    // What survives is a keyed hash, so a later import does not bring the contact back (#358).
+    const keys = await this.contactKeys(contactId);
+    await this.d.imports?.forget(keys, await this.setExcluded(keys, true));
     this.progress.clear();
     await this.d.store.update((s) => {
       s.queue = s.queue.filter((q) => q.id !== contactId);
@@ -421,6 +489,7 @@ export class CrmService {
   async wipe(): Promise<CrmView> {
     // A running engine would save its job (with cell values) back into the wiped state and keep writing.
     this.assertNoActiveRun('delete all CRM data');
+    await this.d.imports?.wipe();
     this.progress.clear();
     await this.d.store.wipe();
     return this.view();
@@ -522,7 +591,7 @@ export class CrmService {
     const s = await this.state();
     const acct = await this.binding(s.config, true);
     if (HELD.has(acct.status)) throw accountHoldError(acct.status);
-    if (s.jobs.some(hasOpenIntent)) throw new AgentError('INVALID_STATE', 'A write to the current worksheet is unconfirmed. Check the sheet (reconcile) before switching worksheets.', false);
+    if (await this.openWrite(s)) throw new AgentError('INVALID_STATE', 'A write to the current worksheet is unconfirmed. Check the sheet (reconcile) before switching worksheets.', false);
     const spreadsheetId = input.spreadsheetId ?? s.config.sheet?.spreadsheetId;
     if (!spreadsheetId) throw new AgentError('INVALID_STATE', 'Open the CRM spreadsheet first.', false);
     const spreadsheetTitle = input.spreadsheetTitle ?? (s.config.sheet?.spreadsheetId === spreadsheetId ? s.config.sheet.spreadsheetTitle : undefined);
