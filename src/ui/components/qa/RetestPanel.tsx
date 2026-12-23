@@ -4,7 +4,7 @@ import { OUTCOME_LABELS, passesNeeded, type RetestOutcome } from '../../../qa/re
 import { PIN_LABELS, type PinName, type RunConditions } from '../../../qa/retest/pins';
 import { MAX_CHECKS, MAX_RUNS_PER_DAY, type ProjectInput } from '../../../qa/retest/project';
 import type { PlanInput, RetestDetail, RetestPlan, RetestState, StartResult } from '../../../qa/retest/RetestService';
-import { PROBLEMS, REPORTABLE, type Problem } from '../../../qa/retest/runner';
+import { PROBLEMS, REPORTABLE, RUNTIME_TEST_VERSION, type Problem } from '../../../qa/retest/runner';
 import { plural, timeText } from '../../../qa/report/view';
 import { request } from '../../api/client';
 import { Badge, Button, Card, Field, Input, Select, type Tone } from '../primitives';
@@ -57,12 +57,13 @@ const Check = ({ checked, onChange, children }: { checked: boolean; onChange: (v
 
 const SHARED = { environment: 'Environment', origin: 'Site address', audienceId: 'Audience or customer profile', audienceVersion: 'Version of the audience', testVersion: 'Test version' } as const;
 type Shared = keyof typeof SHARED;
+const HINTS: Partial<Record<Shared, string>> = { origin: 'Exactly, for example https://staging.example.com', testVersion: `${RUNTIME_TEST_VERSION} for findings of the runtime checks` };
 
 function SharedFields({ value, onChange }: { value: Record<Shared, string>; onChange: (key: Shared, v: string) => void }) {
   return (
     <div className="grid-2">
       {(Object.keys(SHARED) as Shared[]).map((k) => (
-        <Field key={k} label={SHARED[k]} {...(k === 'origin' && { hint: 'Exactly, for example https://staging.example.com' })}>
+        <Field key={k} label={SHARED[k]} {...(HINTS[k] && { hint: HINTS[k] })}>
           <Input value={value[k]} autoComplete="off" onChange={(e) => onChange(k, e.target.value)} />
         </Field>
       ))}
@@ -157,6 +158,8 @@ function ProjectForm({ runId, d, onSaved }: { runId: string; d: RetestDetail; on
   );
 }
 
+const LEFT_OUT = { limit: 'over the limit', unrelated: 'not related', 'not-replayable': 'cannot be replayed' } as const;
+
 const started = (r: StartResult): string => (r.status === 'ignored' ? `Nothing was started. ${r.reason}` : r.status === 'started' ? 'Retest started.' : 'This was already retested. Nothing was started.');
 
 function PlanBox({ runId, d, fingerprint, state, onDone }: { runId: string; d: RetestDetail; fingerprint: string; state: RetestState; onDone: () => Promise<void> }) {
@@ -170,7 +173,7 @@ function PlanBox({ runId, d, fingerprint, state, onDone }: { runId: string; d: R
     });
   return (
     <section className="stack" aria-label="Plan a retest">
-      {!state.canRun && <div className="banner banner-warning">A retest cannot be started yet: this version has no test runner. You can see the plan, enter a result yourself or compare two saved runs.</div>}
+      {!state.canRun && <div className="banner banner-warning">A retest cannot be started: this version has no test runner. You can see the plan, enter a result yourself or compare two saved runs.</div>}
       <Field label="Build to retest" hint="As the site shows it.">
         <Input
           value={build}
@@ -214,19 +217,24 @@ function PlanBox({ runId, d, fingerprint, state, onDone }: { runId: string; d: R
               </li>
             ))}
           </ol>
-          {plan.plan.cut > 0 && <div className="banner banner-warning">{plural(plan.plan.cut, 'condition')} in which it failed did not fit into the limit, so it cannot count as fixed.</div>}
+          {plan.plan.cut > 0 && <div className="banner banner-warning">{plural(plan.plan.cut, 'condition')} in which it failed did not fit into the limit or cannot be replayed, so it cannot count as fixed.</div>}
           {plan.plan.leftOut.length > 0 && (
             <div>
-              Left out: {plan.plan.leftOut.map((l) => `${l.title} (${l.why === 'limit' ? 'over the limit' : 'not related'})`).join('; ')}
+              Left out: {plan.plan.leftOut.map((l) => `${l.title} (${LEFT_OUT[l.why]}${l.reason ? `: ${l.reason}` : ''})`).join('; ')}
             </div>
           )}
           {plan.plan.round > 0 && <div>Already run on this build: {plan.plan.round}×.</div>}
           {plan.plan.problem && <div className="banner banner-warning">The results could not be compared. {plan.plan.problem}</div>}
+          {plan.plan.blocked ? (
+            <div className="banner banner-warning">{plan.plan.blocked}</div>
+          ) : (
+            state.canRun && <div>Start opens each page in a new tab in front, once per attempt, watches it for a few seconds and closes it. Keep the tab in front. It presses nothing.</div>
+          )}
           <div className="row">
             <Button
               size="sm"
               variant="primary"
-              disabled={busy || !state.canRun || state.stopped || !!plan.plan.problem}
+              disabled={busy || !state.canRun || state.stopped || !!plan.plan.problem || !!plan.plan.blocked}
               onClick={() =>
                 void act(async () => {
                   const r = await request({ type: 'qaRetestStart', input: plan.input, digest: plan.plan.digest });

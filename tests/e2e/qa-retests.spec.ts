@@ -42,7 +42,7 @@ async function conditions(panel: Page, testVersion = 't1') {
   await expect(panel.getByText('Conditions of this run (not recorded)')).toHaveCount(0);
 }
 
-/** Retests (#357) in the real extension with imported synthetic runs. It has no test runner, so no site is opened. */
+/** Retests (#357) in the real extension with imported synthetic runs. None of the findings can be replayed, so no site is opened. */
 test('compare runs, enter a result, see the projects, and the stop switch survives a reload', async ({ panel, context }) => {
   const pages = context.pages().length;
   await panel.getByRole('tab', { name: 'QA' }).click();
@@ -88,9 +88,8 @@ test('compare runs, enter a result, see the projects, and the stop switch surviv
   await expect(project).toContainText('1 of 2 on a critical path: Order is lost after saving');
   await expect(project).toContainText('with the same plan and conditions');
 
-  // No runner: the panel says so and offers no start.
+  // Nothing here can be replayed: the plan says why and offers no start.
   const retest = panel.getByTestId('qa-retest');
-  await expect(retest).toContainText('A retest cannot be started yet');
   await retest.getByText('Retest setup of this project (not set up)').click();
   const setup = panel.getByRole('form', { name: 'Retest setup' });
   await setup.getByLabel('Project name').fill('Synthetic shop');
@@ -108,6 +107,7 @@ test('compare runs, enter a result, see the projects, and the stop switch surviv
   await retest.getByLabel('Build to retest').fill('build-44');
   await retest.getByRole('button', { name: 'Plan for this finding' }).click();
   await expect(retest.getByTestId('qa-retest-plan')).toContainText('Build build-44 on https://staging.example.test (staging).');
+  await expect(retest.getByTestId('qa-retest-plan')).toContainText('This finding cannot be replayed. Only runtime checks of images, videos, fonts and page files can be replayed.');
   await expect(retest.getByRole('button', { name: 'Start retest' })).toBeDisabled();
   await expect(retest.getByRole('button', { name: 'Report this build' })).toBeDisabled();
 

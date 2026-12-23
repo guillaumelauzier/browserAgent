@@ -17,7 +17,7 @@ function StopSwitch({ state, onChanged }: { state: RetestState; onChanged: () =>
     <div className="stack" data-testid="qa-retest-switch">
       <div>
         {state.stopped ? <Badge tone="danger">Stopped</Badge> : state.running ? <Badge tone="accent">Running</Badge> : <Badge>Not running</Badge>}{' '}
-        {state.stopped ? 'No retest can start, by hand or by itself, until you allow it again.' : state.running ? `Build ${state.running.build}, since ${timeText(state.running.startedAt)}.` : state.canRun ? '' : 'Retests cannot be started yet: this version has no test runner.'}
+        {state.stopped ? 'No retest can start, by hand or by itself, until you allow it again.' : state.running ? `Build ${state.running.build}, since ${timeText(state.running.startedAt)}.` : state.canRun ? '' : 'Retests cannot be started: this version has no test runner.'}
       </div>
       <div className="row">
         {state.stopped ? (
@@ -186,7 +186,7 @@ export function RetestOverview({ runs, state, version, onChanged, onOpen }: { ru
   );
 }
 
-const POLL_MS = 3000;
+const POLL_MS = 1000;
 
 /** The state of retests; asked again while one is running. `version` goes up when results may have changed. */
 export function useRetestState() {
