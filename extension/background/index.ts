@@ -215,6 +215,8 @@ const controller = new BrowserController({
   },
 });
 
+/** An agent task or a workflow run that holds the browser, as a sentence. */
+const agentOrWorkflow = (): string | undefined => (orchestrator.busy() ? 'An agent task is running. Pause or stop it first.' : workflowRunner.activeLabel());
 // Runs of registered features (#370). A new feature adds its capability to this list.
 const CAPABILITY_ALARM = 'bia-capability-runs';
 let itemRunsDb: Promise<IDBDatabase> | undefined;
@@ -226,6 +228,7 @@ const pageChecks: SmokeDeps = {
   check: (input) => runRuntimeCheck(input),
 };
 const capabilityRuns = new CapabilityRuns({
+  otherWork: () => agentOrWorkflow() ?? qaRetests.activeLabel(),
   projects,
   capabilities: [
     quickSmoke(pageChecks),
@@ -315,7 +318,7 @@ const qaRetests = new RetestService({
     check: (input) => runRuntimeCheck(input),
     profiles: async () => (await projects.list()).projects,
     hasAccess: (origin) => chrome.permissions.contains({ origins: [`${new URL(origin).protocol}//${new URL(origin).hostname}/*`] }),
-    otherWork: () => (orchestrator.busy() ? 'An agent task is running. Pause or stop it first.' : workflowRunner.activeLabel()),
+    otherWork: () => agentOrWorkflow() ?? capabilityRuns.activeLabel(),
     cancelApprovals: () => approvals.cancelAll(),
   }),
   loadPrivateAddresses: () => researchSessions.list(),
@@ -418,8 +421,8 @@ const orchestrator = new ExecutionOrchestrator({
   visionCapable: async () => (await providers.getConfig()).supportsVision,
   onLook: (taskId, look) => looks.record(taskId, look),
   locateText: (tabId, text, signal) => ocrLocator.locate(tabId, text, signal),
-  // The agent waits while a workflow run (its own steps excepted) or a QA retest holds the browser.
-  browserBusy: () => workflowRunner.activeLabel() ?? qaRetests.activeLabel(),
+  // The agent waits while a workflow run (its own steps excepted), a QA retest or a check of the run panel holds the browser.
+  browserBusy: () => workflowRunner.activeLabel() ?? qaRetests.activeLabel() ?? capabilityRuns.activeLabel(),
   memory: new TaskMemory({ store: memoryStore, getSettings: () => settings.get() }),
   // M10 gate 4: used only by tasks started with agent.delegation.enabled; its own database, opened on first use.
   delegation: new DelegationService({
@@ -450,7 +453,7 @@ const workflowRunner = new WorkflowRunner({
   getSettings: () => settings.get(),
   getTab: (tabId) => tabs.get(tabId).catch(() => undefined),
   emit: (run) => hub.emit({ type: 'workflowRun', run }),
-  otherWork: () => qaRetests.activeLabel(),
+  otherWork: () => qaRetests.activeLabel() ?? capabilityRuns.activeLabel(),
 });
 
 // Tasks that were running when the worker was last terminated become paused (never auto-restarted);

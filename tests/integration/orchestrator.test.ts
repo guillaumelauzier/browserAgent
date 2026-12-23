@@ -106,6 +106,37 @@ describe('ExecutionOrchestrator', () => {
     expect(done.log.some((e) => e.kind === 'result' && e.outcome?.errorCode === 'POLICY_BLOCKED' && e.text.includes("outside this workflow's allowed sites"))).toBe(true);
   });
 
+  it('asks again whether the browser is free before a waiting task goes on, and changes nothing if not', async () => {
+    let busy: string | undefined;
+    const s = setup({ settings: { executionMode: 'supervised' }, busy: () => busy });
+    const waiting = await s.run();
+    expect(waiting.status).toBe('awaiting_plan_approval');
+    busy = 'A check in the run panel is working.';
+    await expect(s.orch.approvePlan(waiting.id, true)).rejects.toThrow(busy);
+    expect(await s.orch.get(waiting.id)).toMatchObject({ status: 'awaiting_plan_approval', pending: { kind: 'plan_approval' } });
+    // Saying no opens nothing.
+    expect((await s.orch.approvePlan(waiting.id, false)).status).toBe('stopped');
+
+    const put = async (over: Partial<TaskRecord>) => {
+      const t = { ...structuredClone(waiting), ...over };
+      await s.repo.put(t);
+      return t.id;
+    };
+    const paused = await put({ id: 'task_paused', status: 'paused', pending: undefined });
+    await expect(s.orch.resume(paused)).rejects.toThrow(busy);
+    expect((await s.orch.get(paused))!.status).toBe('paused');
+    const asked = await put({ id: 'task_asked', status: 'awaiting_user', pending: { kind: 'question', question: 'Which one?' } });
+    await expect(s.orch.answer(asked, 'The first')).rejects.toThrow(busy);
+    expect((await s.orch.get(asked))!.status).toBe('awaiting_user');
+    const checked = await put({ id: 'task_checked', status: 'awaiting_user', pending: { kind: 'verification', origin: 'this site', checks: 0 } as unknown as TaskRecord['pending'] });
+    expect(await s.orch.checkVerification(checked, { manual: true })).toMatchObject({ status: 'awaiting_user', pending: { note: expect.stringContaining(busy) } });
+    expect(s.actions).toEqual([]);
+
+    busy = undefined;
+    expect((await s.orch.answer(asked, 'The first')).status).toBe('running');
+    await s.orch.idle(asked);
+  });
+
   it("hands a workflow's permission profiles to the controller with each of its step's actions (M5 phase 5.4)", async () => {
     const s = setup();
     const prepared = { instruction: 'Click', spec: { goal: 'Click', inputs: {}, constraints: [], successCriteria: [] }, plan: { steps: [{ id: 's1', kind: 'subgoal' as const, description: 'Click' }], revision: 1 }, variables: {}, tabId: 1, rowLabel: 'Step a' };

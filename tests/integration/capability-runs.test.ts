@@ -1,4 +1,5 @@
 /** Capability runs (#370): plan, start, progress, pause, restart, refusals and comparison. Synthetic projects and pages. */
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it } from 'vitest';
 import { areaOf } from '../../src/capabilities/quickSmoke';
 import { CapabilityStore, KEEP_RUNS } from '../../src/capabilities/store';
@@ -273,6 +274,104 @@ describe('worker restart', () => {
   });
 });
 
+describe('one worker on the browser', () => {
+  let other: string | undefined;
+  let r: World['runs'];
+  beforeEach(() => {
+    other = undefined;
+    r = w.create({ otherWork: () => other });
+  });
+
+  it('refuses a start while other work holds the browser, uses nothing up, and starts the same plan afterwards', async () => {
+    const { ref } = await w.review(['/'], 'alpha', { watchSeconds: 2 }, r);
+    other = 'A QA retest is running.';
+    await expect(r.start(ref, 1)).rejects.toThrow('A QA retest is running.');
+    expect((await w.service.plans(w.ids.alpha)).find((p) => p.id === ref.planId)!.status).toBe('preview');
+    expect([w.visits, (await r.overview()).runs, r.activeLabel()]).toEqual([[], [], undefined]);
+    other = undefined;
+    await r.start(ref, 1);
+    expect(await w.until(ref.planId, over, r)).toMatchObject({ status: 'finished' });
+  });
+
+  it('holds the browser from the click to the end, but not while paused', async () => {
+    const g = gate();
+    w.pages['/'] = { gate: g.promise };
+    const { ref } = await w.review(['/'], 'alpha', { watchSeconds: 2 }, r);
+    const approve = w.service.approve.bind(w.service);
+    let during: string | undefined;
+    w.service.approve = (...a) => ((during = r.activeLabel()), approve(...a));
+    expect(r.activeLabel()).toBeUndefined();
+    await r.start(ref, 1);
+    expect(during).toMatch(/run panel is working/);
+    expect(r.activeLabel()).toMatch(/run panel is working/);
+    await r.pause(ref.planId);
+    expect(r.activeLabel()).toBeUndefined();
+
+    other = 'An agent task is running.';
+    await expect(r.resume(ref.planId)).rejects.toThrow('An agent task is running.');
+    expect(await w.get(ref.planId, r)).toMatchObject({ status: 'paused' });
+    other = undefined;
+    g.open();
+    await r.resume(ref.planId);
+    await w.until(ref.planId, over, r);
+    await expect.poll(() => r.activeLabel()).toBeUndefined();
+  });
+
+  it('lets two projects be checked at the same time', async () => {
+    const g = gate();
+    w.pages['/'] = { gate: g.promise };
+    const a = await w.review(['/'], 'alpha', { watchSeconds: 2 }, r);
+    const b = await w.review(['/'], 'beta', { watchSeconds: 2 }, r);
+    await r.start(a.ref, 1);
+    await r.start(b.ref, 2);
+    await expect.poll(() => w.visits.length).toBe(2);
+    g.open();
+    for (const { ref } of [a, b]) expect(await w.until(ref.planId, over, r)).toMatchObject({ status: 'finished' });
+  });
+
+  it('lets go of the browser when a start fails', async () => {
+    const { ref } = await w.review(['/'], 'alpha', { watchSeconds: 2 }, r);
+    expect(await codeOf(r.start(ref, 2))).toBe('WRONG_PROJECT');
+    expect(r.activeLabel()).toBeUndefined();
+  });
+
+  it.each(['a retry', 'a worker restart'])('waits with the reason when it would go on by itself after %s, and goes on once the browser is free', async (after) => {
+    const retry = after === 'a retry';
+    w.pages['/'] = retry ? { errors: [new AgentError('TIMEOUT', 'Too many requests.', true, { retryAfterMs: 90_000 })] } : { gate: new Promise(() => undefined) };
+    const { ref } = await w.review(['/'], 'alpha', { watchSeconds: 2 }, r);
+    await r.start(ref, 1);
+    if (retry) w.clock.now = (await w.until(ref.planId, (v) => v.status === 'waiting', r)).nextAttemptAt!;
+    else {
+      await w.until(ref.planId, () => w.visits.length === 1, r);
+      r = w.create({ otherWork: () => other });
+    }
+    delete w.pages['/'];
+    other = 'A workflow run is in progress.';
+    await r.wake();
+    expect(await w.get(ref.planId, r)).toMatchObject({ status: 'waiting', message: other, nextAttemptAt: w.clock.now + 60_000 });
+    expect(w.alarms.at(-1)).toBe(w.clock.now + 60_000);
+    expect([w.visits.length, r.activeLabel()]).toEqual([1, undefined]);
+
+    other = undefined;
+    await r.wake();
+    const done = await w.until(ref.planId, over, r);
+    expect(done.status).toBe('finished');
+    expect(done.message).toBeUndefined();
+  });
+
+  it('can be stopped while it waits for other work', async () => {
+    w.pages['/'] = { gate: new Promise(() => undefined) };
+    const { ref } = await w.review(['/'], 'alpha', { watchSeconds: 2 }, r);
+    await r.start(ref, 1);
+    await w.until(ref.planId, () => w.visits.length === 1, r);
+    other = 'A workflow run is in progress.';
+    r = w.create({ otherWork: () => other });
+    await r.wake();
+    expect(await r.cancel(ref.planId)).toMatchObject({ status: 'stopped' });
+    expect(w.alarms.at(-1)).toBeUndefined();
+  });
+});
+
 describe('since the last run', () => {
   const complete = async (paths: string[]) => {
     const { ref } = await w.review(paths);
@@ -317,4 +416,15 @@ describe('since the last run', () => {
 it('names a page without its identifiers', () => {
   expect(config('alpha').name).toBe('Synthetic alpha');
   expect(['https://a.example.test/', 'https://a.example.test/Shop/item/83920', 'https://a.example.test/a?token=b'].map(areaOf)).toEqual(['page-home', 'page-shop-item-id', 'page-a']);
+});
+
+it('connects every kind of work on the browser to the others', () => {
+  const background = readFileSync('extension/background/index.ts', 'utf8');
+  const labels = [...background.matchAll(/^\s*(?:otherWork|browserBusy): \(\) => (.*),$/gm)].map((m) => m[1]);
+  expect(labels).toEqual([
+    'agentOrWorkflow() ?? qaRetests.activeLabel()',
+    'agentOrWorkflow() ?? capabilityRuns.activeLabel()',
+    'workflowRunner.activeLabel() ?? qaRetests.activeLabel() ?? capabilityRuns.activeLabel()',
+    'qaRetests.activeLabel() ?? capabilityRuns.activeLabel()',
+  ]);
 });

@@ -438,6 +438,7 @@ export class ExecutionOrchestrator {
   async approvePlan(id: string, approved: boolean): Promise<TaskRecord> {
     const task = await this.load(id);
     if (task.status !== 'awaiting_plan_approval') throw new AgentError('INVALID_STATE', 'This task is not waiting for plan approval.');
+    if (approved) this.assertBrowserFree(task);
     this.recordPlanApprovalWait(task);
     delete task.pending;
     if (!approved) {
@@ -480,6 +481,7 @@ export class ExecutionOrchestrator {
     const task = await this.load(id);
     if (task.status !== 'paused') throw new AgentError('INVALID_STATE', `Cannot resume a task that is ${task.status}.`);
     if (this.handles.size && !this.handles.has(id)) throw new AgentError('INVALID_STATE', 'Another task is running.');
+    this.assertBrowserFree(task);
     // The usual reason to resume is a fixed provider: check it first, so a still-broken one keeps the task paused with advice.
     if (!this.handles.has(id) && !controlStep(task)) await this.d.preflight?.({ fresh: true });
     await this.delegation.delegationResume(task);
@@ -527,6 +529,7 @@ export class ExecutionOrchestrator {
     if (pending.kind === 'verification') return this.checkVerification(id, { manual: true });
     const answer = text.trim().slice(0, 4_000);
     if (!answer) throw new AgentError('INVALID_ACTION', 'Answer is empty.');
+    this.assertBrowserFree(task);
     if (pending.kind === 'question' && pending.uncertainSeq !== undefined) return this.delegation.answerUncertain(task, pending.uncertainSeq, answer);
     await this.delegation.delegationResume(task);
     let interrupted: TaskRecord['inFlight'];
@@ -659,6 +662,12 @@ export class ExecutionOrchestrator {
       await this.save(task);
       return task;
     }
+    const busy = this.otherWork(task);
+    if (busy) {
+      p.note = `The challenge is gone, and this task continues when the browser is free. ${busy}`;
+      await this.save(task);
+      return task;
+    }
     this.endVerification(task, 'passed');
     this.addLog(task, 'info', `Verification completed on ${p.origin}. Continuing from the saved step${task.currentStepDescription ? ` ("${task.currentStepDescription}")` : ''}; the page is read again before anything else.`, task.currentStepKey);
     // The page changed: nothing read before the challenge is reused.
@@ -738,6 +747,16 @@ export class ExecutionOrchestrator {
   /* ------------------------------------------------------------ */
   /* Run loop                                                       */
   /* ------------------------------------------------------------ */
+
+  /** Work that started while this task waited. The runner of a workflow or a table job answers for its own steps. */
+  private otherWork(task: TaskRecord): string | undefined {
+    return task.workflowRunId || task.jobId ? undefined : this.d.browserBusy?.();
+  }
+
+  private assertBrowserFree(task: TaskRecord): void {
+    const busy = this.otherWork(task);
+    if (busy) throw new AgentError('INVALID_STATE', busy);
+  }
 
   /** Refuses to grant a tab that an unfinished task owns (tabs are not shared between tasks). */
   private async assertTabFree(tabId: number): Promise<void> {
