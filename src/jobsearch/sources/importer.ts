@@ -153,7 +153,7 @@ function read(content: string): { found: Found[]; method: ImportMethod } | strin
 export function importListings(input: ImportInput): ImportResult {
   const none = (reason: string): ImportResult => ({ listings: [], rejected: [{ at: 1, reason }], truncated: false });
   const { source, market } = input;
-  if (source.aliasOf) return none(source.reason);
+  if (source.aliasOf) return none(source.note ?? `${source.name} is now another source.`);
   if (!source.markets.includes(market)) return none(`${source.name} is not set up for this market.`);
   if (input.url && !sourceOf(input.url, [source])) return none(`This address does not belong to ${source.name}.`);
   if (!input.content.trim()) return none('There is nothing to import.');

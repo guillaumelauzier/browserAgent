@@ -4,12 +4,12 @@
  */
 import { groupListings, jobKeys, type DuplicateDecision, type JobGroup, type PossibleDuplicate } from './duplicates';
 import type { ListingWarning } from './listing';
-import { exclusion, matchJob, prepareProfile, type CandidateFact, type JobMatch, type JobPreferences } from './match';
+import { exclusion, matchJob, prepareProfile, type MatchFact, type JobMatch, type JobPreferences } from './match';
 import type { JobListing } from './listing';
 
 export interface ShortlistInput {
   listings: readonly JobListing[];
-  facts: readonly CandidateFact[];
+  facts: readonly MatchFact[];
   preferences: JobPreferences;
   /** `YYYY-MM-DD` in the owner's time zone. */
   today: string;
