@@ -123,8 +123,10 @@ function decide(body) {
   if (goal.includes('REPEATROW')) {
     // PERF-12 table job: search for the row's value. Only the first row should ever ask.
     const q = (last.split('VALUES')[1] ?? '').match(/"q":"([^"]+)"/)?.[1];
-    if (/^URL: .*\/results\.html/m.test(last)) return toolReply('step_done', { evidence: 'The results page is shown.' });
-    if (actions === 0) return toolReply('type_text', { ref: refOf(last, 'Search query'), text: q });
+    if (actions > 0 && /^URL: .*\/results\.html/m.test(last)) return toolReply('step_done', { evidence: 'The results page is shown.' });
+    const page = (last.split('VALUES')[1] ?? '').match(/"page":"([^"]+)"/)?.[1];
+    if (page && actions === 0) return toolReply('navigate', { url: page });
+    if (actions === (page ? 1 : 0)) return toolReply('type_text', { ref: refOf(last, 'Search query'), text: q });
     return toolReply('click', { ref: refOf(last, 'Search') });
   }
   if (goal.includes('OCRTEXT')) {
@@ -644,14 +646,21 @@ function mockCrm(req, res, path) {
   const i = Number(match[1]);
   if (crmVisits.length < 100) crmVisits.push(i);
   const url = 'https://www.linkedin.com/in/synthetic-review-' + i;
-  const email = [4, 7, 12].includes(i) ? '' : '<h3>Email</h3><p>example' + i + '@example.test</p>';
-  const phone = [3, 7, 15].includes(i) ? '<h3>Phone</h3><p>+1 202 555 0100</p>' : '';
-  return res.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' }).end(`
+  // Cards 5 and 15 are French, 7 and 9 German (#359).
+  const words = { 5: 'fr', 15: 'fr', 7: 'de', 9: 'de' }[i] ?? 'en';
+  const [title, mailLabel, phoneLabel, since] = {
+    en: ['Contact info', 'Email', 'Phone', 'Connected since'],
+    fr: ['Coordonnées', 'E-mail', 'Téléphone', 'En relation depuis'],
+    de: ['Kontaktinfo', 'E-Mail', 'Telefon', 'Vernetzt seit'],
+  }[words];
+  const email = [4, 7, 12].includes(i) ? '' : `<h3>${mailLabel}</h3><p>example${i}@example.test</p>`;
+  const phone = [3, 7, 15].includes(i) ? `<h3>${phoneLabel}</h3><p>+1 202 555 0100</p>` : '';
+  return res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' }).end(`
     <main><section><h1>Synthetic</h1><p>Designer</p>
-    <a href="${url}/overlay/contact-info/" onclick="event.preventDefault(); document.querySelector('dialog').showModal()">Contact info</a>
+    <a href="${url}/overlay/contact-info/" onclick="event.preventDefault(); document.querySelector('dialog').showModal()">${title}</a>
     </section></main>
-    <dialog><h2>Contact info</h2><a href="${url}/">Profile</a>${email}${phone}
-    <h3>Connected since</h3><p>Jan 1, 2020</p></dialog>`);
+    <dialog><h2>${title}</h2><a href="${url}/">Profile</a>${email}${phone}
+    <h3>${since}</h3><p>Jan 1, 2020</p></dialog>`);
 }
 
 async function handle(req, res) {
