@@ -11,6 +11,7 @@ Status values: **Implemented** (describes code on `main`, with automated mock/fi
 | [PRIVACY.md](../PRIVACY.md) | All | Policy; release requirements not yet certified | Repository owner |
 | [Research loop security and privacy](RESEARCH-LOOP-SECURITY.md) | Developers, reviewers | Implemented (fixtures); known gaps listed | Repository owner |
 | [CRM enrichment and ICP segmentation](CRM.md) | Owner, developers, reviewers | Implemented (fake/mock Sheets fixtures); LinkedIn manual-only; not live-certified | Repository owner |
+| [Job search and applications](JOB-SEARCH.md) | Owner, developers, reviewers | Local modules with synthetic fixtures; not wired into the side panel; not live-certified | Repository owner |
 | [CRM setup guide](CRM-SETUP.md) | Owner | Procedure: Google OAuth client, wizard, worksheet and mapping, ICP segments, manual review, preview/approve/sync, statuses and fixes; labels checked against code, not live-run | Repository owner |
 
 ## Governance and contribution
