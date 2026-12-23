@@ -13,7 +13,7 @@ import type { ProjectAdmission } from './projectAdmission';
 import { exhaustionProposal, localRolloverHolds, rolloverHolds, type LoopIo } from './coordinatorRollover';
 import { coordinatorReplyCutOff, noteReplyPage, readWaveReply } from './coordinatorReply';
 import { captureConversationUrl } from '../orchestration/adapters/chatgpt';
-import type { PublicationVerifier } from './DriveVerifier';
+import type { FolderCheck, PublicationVerifier } from './DriveVerifier';
 import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, fromEnvelope, lastFrozenWave, legacyEnvelopeContext, legacyReceipt, legacyRegistry, legacyRoster, legacyWaveInput, receiptOf, requiredLegacyAgents, waveBinding, type LegacyCoordinatorReply } from './legacyPool';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
 import { deriveOps } from './opsView';
@@ -373,11 +373,11 @@ export class ResearchLoopEngine {
     if (!detail) throw new AgentError('NOT_FOUND', 'Research loop not found.');
     const round = detail.rounds.find((r) => r.id === detail.project.currentRoundId);
     const current = round ? detail.assignments.filter((a) => a.roundId === round.id) : [];
-    const folderId = detail.project.config.driveFolderId;
     const ops = deriveOps(detail, this.now());
     // A linked loop's coordinator generation is the pool's active one (rollover, #31).
     const link = detail.project.orchestration;
     const rp = link && (await this.d.orchestration?.registry.get(link.registryProjectId).catch(() => undefined));
+    const folderId = link ? rp?.drive.folderId : detail.project.config.driveFolderId;
     if (rp) ops.coordinatorGeneration = rp.coordinator.active.generation;
     else if (!link) ops.coordinatorGeneration = detail.project.coordinatorGeneration ?? 1;
     // EXACT MODE HOOK: the roster the owner can assign a held prompt to (labels and IDs only).
@@ -905,6 +905,12 @@ export class ResearchLoopEngine {
   verifyNow(id: string): Promise<LoopProject> {
     return this.locked(id, async () => {
       const p = await this.project(id);
+      // No round exists yet: verify destination only. Do not clear a hold or dispatch any prompts.
+      if (!p.currentRoundId && !(await this.d.repo.detail(id))?.rounds.length) {
+        const check = await this.checkDriveDestination(p);
+        if (!check.ok) throw new AgentError('DATA_SOURCE_ERROR', check.message);
+        return p;
+      }
       for (const a of await this.unresolved(p)) {
         // M03: "Recheck Drive" also re-runs a delivery held for the owner (misplaced file moved, duplicate removed, package completed).
         const held = a.status === 'manual_intervention' && !!a.deliveryHold && a.deliveryHold.kind !== 'blocker' && !!a.researchDoneAt;
@@ -1357,6 +1363,13 @@ export class ResearchLoopEngine {
     return p;
   }
 
+  /** Read-only destination check shared by preflight and the explicit pre-wave Verify Drive action. */
+  private async checkDriveDestination(p: LoopProject): Promise<FolderCheck> {
+    const folderId = p.orchestration ? (await this.pool(p).catch(() => undefined))?.drive.folderId : p.config.driveFolderId;
+    if (!folderId) return { ok: false, reason: 'missing', message: p.orchestration ? 'The researcher pool has no Google Drive folder.' : 'No Google Drive folder is configured.' };
+    return this.d.verifier.checkFolder(folderId, !!p.orchestration || isExactMode(p.config) || p.config.verification.mode === 'content');
+  }
+
   /** Opens each conversation, confirms it is the configured one and usable, and checks the Drive folder. */
   private async checkSessions(p: LoopProject): Promise<void> {
     const launchProblem = p.exactPoolLaunch && launchIntentProblem(p, await this.pool(p).catch(() => undefined));
@@ -1377,14 +1390,9 @@ export class ResearchLoopEngine {
       if (r.problem) problems.push(`${SESSION_LABEL[key]}: ${r.problem}`);
     }
     if (p.orchestration) problems.push(...(await this.checkPool(p)));
-    // A linked loop's documents go to the pool's Drive folder.
-    const folderId = p.orchestration ? (await this.pool(p).catch(() => undefined))?.drive.folderId : p.config.driveFolderId;
-    if (!folderId) problems.push(p.orchestration ? 'The researcher pool has no Google Drive folder.' : 'No Google Drive folder is configured.');
-    else {
-      const f = await this.d.verifier.checkFolder(folderId);
-      if (!f.ok) problems.push(`Google Drive: ${f.message}`);
-      else await this.event(p, 'info', `Google Drive folder "${f.name}" is accessible.`);
-    }
+    const f = await this.checkDriveDestination(p);
+    if (!f.ok) problems.push(`Google Drive: ${f.message}`);
+    else await this.event(p, 'info', `Google Drive folder "${f.name}" is accessible.`);
     if (problems.length) return this.block(p, problems.join(' '));
     p.phase = 'ready';
     await this.save(p);

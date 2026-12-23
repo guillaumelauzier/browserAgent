@@ -96,6 +96,15 @@ describe('research loop dashboard access and recovery controls', () => {
     expect(host.querySelector('[data-testid="loop-drive"]')?.textContent).toContain('Connected');
   });
 
+  it('offers recovery for a metadata-only Exact connection and requests document read access without resuming', async () => {
+    await click('Connect Google Drive');
+    await click('Switch to Exact mode');
+    expect(host.textContent).toContain('Metadata access alone is not enough');
+    await click('Resolve Google Drive access');
+    expect(request).toHaveBeenCalledWith({ type: 'loopDriveConnect', content: true });
+    expect(request.mock.calls.map(([r]) => r.type)).not.toContain('loopResume');
+  });
+
   it('switches the interrupted setup to Exact without sending or deleting the recorded setup', async () => {
     const before = await s.engine.view(id);
     expect(before.project.config.protocol).not.toBe('exact');

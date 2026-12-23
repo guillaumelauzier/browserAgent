@@ -153,6 +153,8 @@ Until every project on the worksheet has the setting, all of them are held befor
 
    Clicking it (and confirming) is your authorization. **Start research loop** on the dashboard does the same thing without the tab gate.
 
+**Recover Drive access before a wave.** The Drive card links to the actual linked pool destination, not an old standalone-loop folder. A connected metadata grant does not establish folder access and is insufficient for Exact or linked researcher pools, which need document read access. Use **Resolve Google Drive access** to reopen authorization (the web OAuth flow can select an account; Chrome identity uses the browser profile), grant the requested read permissions and then click **Verify Drive**. Before any round exists this checks the saved folder without resuming or sending anything. If it succeeds, explicitly **Resume**. A generic HTTP 403 cannot establish whether an account, API enablement, OAuth permission, or folder policy is the cause; check the diagnostic rather than changing sharing. No additional write access is required.
+
 Before the first "Next", the loop runs a **session check**: it opens the coordinator and every enabled researcher's conversation and checks the Drive folder. A required researcher that is signed out, shows another conversation or has no message box stops the loop before "Next". An optional one is only a warning.
 
 ### 9. What happens in a wave, and when the loop holds

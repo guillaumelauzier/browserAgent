@@ -116,6 +116,8 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
   if (!view) return <Card>{error ?? 'Loading…'}</Card>;
   const { project: p, rounds, assignments, turns, events } = view;
   const round = rounds.find((r) => r.id === p.currentRoundId);
+  const preWave = !p.currentRoundId && !rounds.length;
+  const requiresDriveContent = !!p.orchestration || p.config.protocol === 'exact' || p.config.verification.mode === 'content';
   const current = assignments.filter((a) => a.roundId === p.currentRoundId);
   const coordTurns = turns.filter((t) => t.session === 'coordinator' &&
     // A detached legacy setup remains in the timeline, not in Exact mode's retry controls.
@@ -175,13 +177,36 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
   });
 
   const connectDrive = async () => {
+    setBusy(true);
     setError(null);
+    setNotice(null);
     try {
       const ok = await requestGooglePermissions();
       if (!ok) throw new Error('Access was not granted.');
-      setDrive(await request({ type: 'loopDriveConnect', content: p.config.verification.mode === 'content' }));
+      const connected = await request({ type: 'loopDriveConnect', content: requiresDriveContent });
+      setDrive(connected);
+      setNotice(connected.metadata && (!requiresDriveContent || connected.content)
+        ? 'Google authorization is connected. Verify Drive to check the saved destination; reconnecting does not send prompts.'
+        : 'Google did not grant all required read permissions. Nothing was sent.');
     } catch (e) {
       setError(errText(e));
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const verifyDrive = async () => {
+    if (!preWave) return act({ type: 'loopVerifyDrive', id });
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      await request({ type: 'loopVerifyDrive', id });
+      setNotice('Destination is readable with the required Drive authorization. Resume to rerun preflight. This check did not send prompts.');
+    } catch (e) {
+      setError(errText(e));
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -381,7 +406,7 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
       <Card
         title="Google Drive"
         actions={
-          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void act({ type: 'loopVerifyDrive', id })}>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => void verifyDrive()}>
             Verify Drive
           </Button>
         }
@@ -392,10 +417,11 @@ export function LoopDashboard({ id, onEdit, onDeleted }: { id: string; onEdit: (
           <dt>Access</dt>
           <dd>
             {drive?.metadata ? `Connected (${drive.content ? 'metadata and text' : 'metadata'})` : 'Not connected'}{' '}
-            {(!drive?.metadata || (p.config.verification.mode === 'content' && !drive.content)) && (
-              <Button size="sm" variant="secondary" onClick={() => void connectDrive()}>
-                Connect Google Drive
-              </Button>
+            <Button size="sm" variant="secondary" disabled={busy} onClick={() => void connectDrive()}>
+              {drive?.metadata ? 'Resolve Google Drive access' : 'Connect Google Drive'}
+            </Button>
+            {requiresDriveContent && !drive?.content && (
+              <div>Document read access is required for this loop. Metadata access alone is not enough.</div>
             )}
           </dd>
           <dt>Expected this round</dt>

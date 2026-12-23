@@ -235,8 +235,9 @@ export class FakeDrive {
         return self.files.filter((f) => !f.trashed && f.parents?.includes(folderId) && (!after || Date.parse(f.modifiedTime!) > after.getTime())).map((f) => ({ ...f }));
       },
     };
-    const content = { readText: async (f: { id: string }) => self.texts.get(f.id) ?? '' };
-    return new DrivePublicationVerifier(meta, withContent ? content : undefined);
+    // Simulate a read-authorized metadata lookup separately from optional legacy content verification.
+    const content = { fileMeta: meta.fileMeta, ...(withContent && { readText: async (f: { id: string }) => self.texts.get(f.id) ?? '' }) };
+    return new DrivePublicationVerifier(meta, content);
   }
 }
 
