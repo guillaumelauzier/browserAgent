@@ -92,6 +92,8 @@ describe('LinkedIn manual-only guard (#75)', () => {
       'src/agent/nativeRoute.ts': 'PERF-13 native navigate route: pre-checked with the manual-only policy, then dispatched through BrowserController, which refuses manual-only URLs before any tab call (tests/integration/native-route.test.ts)',
       'src/agent/tools/browserTools.ts': 'agent navigate/open_tab tool call: refused for manual-only URLs by BrowserController before any tab call (tests/integration/linkedin-manual-navigation.test.ts)',
       'src/background/verification.ts': 'human verification (#157): tabs.update({ active: true }) brings the challenge tab to the front; it never changes its URL',
+      'src/qa/journeys/JourneyRunner.ts': 'QA journeys: a manual-only base address is refused before the first action, every navigation is held to that host, and BrowserController refuses it again (tests/unit/qa-journeys.test.ts)',
+      'src/qa/journeys/schema.ts': 'QA journeys: builds navigate actions only to validate them; nothing is dispatched from here',
       'src/research/SourceVerifier.ts': 'research source check: never opens a manual-only citation and refuses a redirect there (asserted below)',
       'src/ui/pages/ControlPage.tsx': 'the user types the URL and clicks Go / Open; a manual-only URL is still refused by BrowserController',
       'src/ui/components/ResearchSessions.tsx': 'user click on a research conversation link',
