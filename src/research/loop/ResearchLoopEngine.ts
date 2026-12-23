@@ -14,6 +14,8 @@ import { exhaustionProposal, localRolloverHolds, rolloverHolds, type LoopIo } fr
 import { coordinatorReplyCutOff, noteReplyPage, readWaveReply } from './coordinatorReply';
 import { captureConversationUrl } from '../orchestration/adapters/chatgpt';
 import type { FolderCheck, PublicationVerifier } from './DriveVerifier';
+import { driveAccessDiagnostic } from './driveAccessDiagnostic';
+import { baselineFolders } from './exactDelivery';
 import { adaptLegacyRegister, assignmentLabel, deliveryGateProblem, freezeLegacyWave, fromEnvelope, lastFrozenWave, legacyEnvelopeContext, legacyReceipt, legacyRegistry, legacyRoster, legacyWaveInput, receiptOf, requiredLegacyAgents, waveBinding, type LegacyCoordinatorReply } from './legacyPool';
 import { claimedFiles, conversationConflict, redactConversationUrls, redactedConversationUrl } from './isolation';
 import { deriveOps } from './opsView';
@@ -543,6 +545,9 @@ export class ResearchLoopEngine {
   private async resumeHeld(p: LoopProject, only?: ReadonlySet<string>): Promise<LoopProject> {
     if (p.status !== 'paused' && p.status !== 'awaiting_user' && !(p.status === 'running' && p.attentionHold)) throw new AgentError('INVALID_STATE', `The loop is ${p.status}.`);
     await this.assertIsolated(p.id, p.config);
+    if (!only && !p.currentRoundId && await rolloverHolds(p, this.d.orchestration?.rollover)) {
+      throw new AgentError('INVALID_STATE', 'Finish or cancel the coordinator rollover before resuming. Nothing was sent.');
+    }
     const before = p.attentionHold?.sessions ?? [];
     // A session that needed the owner (#66) is checked again before anything else happens.
     if (p.attentionHold) {
@@ -1367,13 +1372,36 @@ export class ResearchLoopEngine {
   private async checkDriveDestination(p: LoopProject): Promise<FolderCheck> {
     const folderId = p.orchestration ? (await this.pool(p).catch(() => undefined))?.drive.folderId : p.config.driveFolderId;
     if (!folderId) return { ok: false, reason: 'missing', message: p.orchestration ? 'The researcher pool has no Google Drive folder.' : 'No Google Drive folder is configured.' };
-    return this.d.verifier.checkFolder(folderId, !!p.orchestration || isExactMode(p.config) || p.config.verification.mode === 'content');
+    // Account binding applies before any Drive read, including a manual preflight.
+    if (p.orchestration) {
+      const held = await this.accountHold(p, p.orchestration.registryProjectId);
+      if (held) return { ok: false, reason: held === 'busy' ? 'error' : 'auth', message: held === 'busy' ? 'Google account verification is busy. Retry shortly.' : held };
+    }
+    const check = await this.d.verifier.checkFolder(folderId, !!p.orchestration || isExactMode(p.config) || p.config.verification.mode === 'content');
+    const exact = isExactMode(p.config);
+    if (!check.ok || (!p.orchestration && !exact)) return check;
+    // Folder metadata does not establish listing access. Run the same read as the
+    // dispatch baseline (root, researcher folders, subfolders) and discard it.
+    const port = this.d.orchestration?.drive ?? this.recheckPort();
+    if (!port) return { ok: false, reason: 'auth', message: 'Connect Google Drive so the research folder can be listed.' };
+    try {
+      const folders = exact ? baselineFolders((await this.exactLoop().scope(p)) ?? { rootFolderId: folderId }) : [folderId];
+      const b = await baselineFolder(port, folders, this.now());
+      if (!b.ok) return { ok: false, reason: b.reason === 'not_found' ? 'missing' : b.reason, message: b.message };
+      if (exact && b.baseline.truncated) return { ok: false, reason: 'error', message: 'The Google Drive folder listing is incomplete, so a wave could not be dispatched.' };
+      return check;
+    } catch (e) {
+      const err = toActionError(e);
+      return { ok: false, ...driveAccessDiagnostic(err.code, err.details, 'The Google Drive folder listing') };
+    }
   }
 
   /** Opens each conversation, confirms it is the configured one and usable, and checks the Drive folder. */
   private async checkSessions(p: LoopProject): Promise<void> {
     const launchProblem = p.exactPoolLaunch && launchIntentProblem(p, await this.pool(p).catch(() => undefined));
     if (launchProblem) return this.block(p, launchProblem);
+    // The hub's queue is full: a wait, not an owner hold. The next step asks again.
+    if (p.orchestration && (await this.accountHold(p, p.orchestration.registryProjectId)) === 'busy') return;
     const problems: string[] = [];
     // A linked loop sends research to the pool's researchers, not to its two configured agents.
     const keys: LoopSessionKey[] = p.orchestration ? ['coordinator'] : ['coordinator', ...LOOP_AGENTS];
@@ -3070,6 +3098,7 @@ export class ResearchLoopEngine {
     if (i.state === 'rolled_back') {
       await this.save(p);
       await this.event(p, 'warning', `Coordinator rollover rolled back: ${i.error ?? 'no reason given'}. The current coordinator stays active.`, { session: 'coordinator' });
+      await this.d.sessionTabs?.reconcile().catch(() => undefined);
       this.d.notify?.(p, 'The coordinator rollover was rolled back; the current coordinator stays active.');
       if (p.status === 'running') this.d.schedule?.(0);
       return;
@@ -3099,6 +3128,7 @@ export class ResearchLoopEngine {
     await this.save(p);
     const gen = i.oldGeneration + 1;
     await this.event(p, 'success', `Coordinator generation ${gen} is active: new messages go to the new conversation${moved ? `, including ${moved} message(s) that had not been sent yet` : ''}. Researcher conversations and wave IDs are unchanged.${p.status === 'running' ? '' : ' Resume the loop to continue.'}`, { session: 'coordinator' });
+    await this.d.sessionTabs?.reconcile().catch(() => undefined);
     this.d.notify?.(p, `Coordinator generation ${gen} is active.`);
     if (p.status === 'running') this.d.schedule?.(0);
   }

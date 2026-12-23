@@ -23,12 +23,15 @@ Settings and provider configuration use Chrome local storage; Google tokens are 
 
 Preserve existing records and identifiers, test upgrade from every supported version, handle blocked connections, validate cascade deletion and interruption recovery. Project memory (#10) uses a separate database, `browser-intelligence-agent-memory` v1 (`records` store, `projectId` index), with record-level schema versions, provenance, retention and deletion; see [memory](MEMORY.md). Multi-agent delegation records (#11, not yet wired into the runtime) use another separate database, `browser-intelligence-agent-delegation` v1 (`entries` store, `logId` index, record `schemaVersion`), append-only with write-once outcomes; see [multi-agent orchestration](MULTI-AGENT-ORCHESTRATION.md#durable-delegation-records-and-restart-reconciliation-gate-2). Memory export is a user-initiated local JSON download (Settings → Memory). See [security](SECURITY.md) and [testing](TESTING.md).
 
+The connections import (#358) also uses its own database, `browser-intelligence-agent-connections` v1 (`imports`, `rows`, `jobs`, `written`; [store](../src/crm/connections/importStore.ts)): approved rows until their outcome is known, the sync job being worked on, and which columns were filled under a keyed hash. CRM deletion, retention and wipe reach it; see [CRM](CRM.md#connections-export-import).
+
 ## Additive record fields (no migration)
 
 Optional fields added to stored records without a schema version change. Older records simply lack them; code treats a missing field as its default.
 
 | Record | Field | Meaning | Issue |
 |---|---|---|---|
+| `CrmState` (`crm` key) | `suppressed?` | Keyed hashes of contacts the owner skipped or deleted, so an import does not bring them back. | #358 |
 | `JobRecord` | `columnDrift?` | Header-row mismatch detected before a write; the job stays paused until a remap or matching headers clear it. | #14 |
 | `JobRecord` | `setupPending?` | Start-of-run writes (status header, duplicate marks) were blocked; Resume performs them first. | #14 |
 | `JobRecord.current` | `manualValues?` | Typed manual values held back by column drift; written on Resume under the confirmed mapping. | #14 |
@@ -39,3 +42,27 @@ Optional fields added to stored records without a schema version change. Older r
 | `ResearchResponse` | `via?` | Transport (and manual conversation URL) the answer came through; drives context recaps. Missing = treated as seen by the current chat. | #23 |
 
 **Reviewed pool launch:** the optional local `LoopProject.exactPoolLaunch` records the approved linked registry ID/revision, required researcher IDs and optional one-time coordinator preparation. It is stored on the existing project record; older records need no migration. The actual send uses the existing durable round/turn ledger. Pasted legacy proposals are checked, not persisted as executable workflows.
+
+## Run records (CORE-01, #337)
+
+Contracts only: no store exists yet, and no IndexedDB version changes. See
+[architecture](ARCHITECTURE.md#run-records-and-verified-outcomes-core-01-337).
+
+* **Versions:** a record names its `schemaVersion`. A build reads the versions it
+  lists and refuses any other, so a newer record is never half-read.
+* **Older history:** `runFromTask` reads an existing task as a run without
+  changing it. The caller names the project, because tasks do not. A completed
+  task becomes `executed` at most: it never recorded what its result had to show.
+  An unconfirmed click or an interrupted action becomes `uncertain`.
+* **Private fields:** the objective, step titles, expected and actual values,
+  evidence text, `localRef`, `sha256`, and the project, run and evidence ids.
+  Evidence is `private` unless marked `shareable`. Typed text and field values are
+  never copied from an action.
+* **Export:** only `exportRun` produces a shareable form. A `page_audit` gives
+  statuses, checks without their values, and statements whose evidence is all
+  shareable. `crm_row`, `application`, `business_record` and `browser_task` give
+  counts only.
+* **Retention:** `retainUntil` says when a record may be deleted; without it, the
+  record is kept until the owner deletes it. No default periods are set and
+  nothing deletes automatically yet. Both belong to the store (#345) and are the
+  owner's choice.

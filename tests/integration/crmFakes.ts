@@ -1,6 +1,7 @@
 /** In-memory worksheet for CRM tests. Synthetic data only; no network. */
 import { AgentError } from '../../src/shared/types/results';
 import type { CellValueWrite, CrmSheetRef, CrmSheetsTransport, CrmWorkbook } from '../../src/crm/transport';
+import type { ProfileCard } from '../../src/crm/selectedReview';
 import type { Rgb, SheetCell } from '../../src/crm/types';
 
 type Fault = 'permission' | 'timeout_not_applied' | 'timeout_applied' | 'rate_limited';
@@ -174,4 +175,10 @@ export class FakeWorkbook implements CrmWorkbook {
     if (!s) throw new Error('unknown sheet');
     return s.sheet;
   };
+}
+
+/** A complete synthetic card: a field left out is confirmed absent. */
+export function profileCard(url: string, c: { email?: string; phone?: string; professional?: string } = {}): ProfileCard {
+  const field = (value?: string) => value === undefined ? { outcome: 'absent' as const } : { outcome: 'present' as const, value };
+  return { status: 'complete', url, professional: c.professional ?? '', email: field(c.email), phone: field(c.phone) };
 }
