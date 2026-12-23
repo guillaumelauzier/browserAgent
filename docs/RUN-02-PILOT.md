@@ -8,7 +8,7 @@ Status of [#373](https://github.com/guillaumelauzier/browserAgent/issues/373): d
 npx vitest run tests/integration/run02
 ```
 
-| Acceptance item | Status on `main` @ `3841e29` | Evidence or blocker |
+| Acceptance item | Status on `main` @ `10f0a99` | Evidence or blocker |
 |---|---|---|
 | 17 selected rows: every value and grey cell exact | Pass (fake sheet) | `run02-crm-restart.test.ts` |
 | Five project worksheets exact, holds respected | Pass over three runs (fake sheet) | One run takes at most two destinations until #360 |
@@ -17,8 +17,8 @@ npx vitest run tests/integration/run02
 | Different Google account after the restart | Pass | Nothing read or written until the first account is back |
 | Old approval or finished run replayed | Pass | Refused |
 | No personal data in the CRM audit trail | Pass | Same test |
-| Network export import | Blocked | #358 |
-| Missing-profile red marking, localized dialogs | Blocked | #359 |
+| Missing-profile red marking, slow and localized dialogs (en, fr, de) | Pass (synthetic pages, fake sheet) | `run02-profile-review.test.ts`; the labels were not checked on the live site |
+| Network export import | Blocked until its PR merges | #358 |
 | Aggregate marketing plan | Blocked | #361 |
 | 20 market/source pairs | Blocked; expected modes ready | #341, #365, #366 |
 | Applications and employer receipts | Blocked; 12 cases and a simulated employer ready | #364 |

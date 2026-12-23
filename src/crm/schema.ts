@@ -111,6 +111,13 @@ const HEADER_ALIASES: Partial<Record<CrmColumnKey, readonly string[]>> = {
   industry: ['industry', 'sector'],
   companySize: ['company size', 'size', 'employees', 'headcount'],
   investmentFocus: ['investment focus', 'focus', 'thesis'],
+  // Per-project ICP inputs (#339): unmapped by default, so existing sheets are read as before.
+  companyStage: ['company stage', 'funding stage'],
+  needs: ['needs', 'professional needs'],
+  languages: ['languages', 'language', 'working language'],
+  decisionContext: ['decision context', 'decision role'],
+  objections: ['objections'],
+  goals: ['goals'],
   icpTags: ['icp tags', 'icp', 'segments', 'segment'],
   icpRationale: ['icp rationale', 'rationale', 'icp reason'],
   source: ['source'],

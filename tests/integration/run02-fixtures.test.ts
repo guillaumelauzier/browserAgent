@@ -60,7 +60,6 @@ describe('RUN-02 fixtures', () => {
 
 describe('RUN-02 acceptance blocked on open tickets', () => {
   it.todo('imports a synthetic connections export and gives every input row one disposition (#358)');
-  it.todo('marks a missing profile red and reviews localized contact dialogs in the 17-row run (#359)');
   it.todo('reconciles all five project worksheets in one approved run (#360)');
   it.todo('produces a marketing plan per project with no personal data in it (#361)');
   it.todo('replays the 20 market/source pairs with the expected mode for each (#341, #365, #366)');

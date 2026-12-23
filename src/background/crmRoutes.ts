@@ -4,11 +4,14 @@ import type { UiRequest, UiResponseMap } from '../shared/types/messages';
 import { AgentError } from '../shared/types/results';
 import { describeSchemaProblem, resolveSchema, type CrmSchema } from '../crm/schema';
 import { redactCrmError } from '../crm/redact';
+import type { ConnectionsImport } from '../crm/connections/importer';
 import type { CrmService } from '../crm/service';
 import type { SyncJob } from '../crm/sync';
 
 export interface CrmDeps {
   service: CrmService;
+  /** Connections export import (#358). Absent: import requests are refused. */
+  connections?: ConnectionsImport;
   readProfile?: import('../crm/selectedReview').ProfileReader;
   /** Resolves the worksheet the owner picked and reads its header row (read-only). */
   sheets: Pick<SheetsClient, 'getSpreadsheet' | 'getGridData'>;
@@ -94,6 +97,39 @@ async function readHeaders(service: CrmService, sheets: CrmDeps['sheets'], url: 
   return { info, ws, headers };
 }
 
+type ImportRequest = Extract<CrmRequest, { type: `crmImport${string}` }>;
+type ConnectionsRequest = Exclude<ImportRequest, { type: 'crmImport' }>;
+
+/** Connections export import (#358): rows come from the file the owner picked, never from a page. */
+async function routeConnections(req: ConnectionsRequest, c: ConnectionsImport | undefined): Promise<UiResponseMap[ConnectionsRequest['type']]> {
+  if (!c) throw new AgentError('INVALID_STATE', 'Importing a connections export is not available.', false);
+  switch (req.type) {
+    case 'crmImportBegin':
+      return c.begin(req.start);
+    case 'crmImportRows':
+      return c.rows(req.id, req.batch, req.rows);
+    case 'crmImportPreview':
+      return c.finish(req.id, req.rowsRead);
+    case 'crmImportDrop':
+      c.drop(req.id);
+      return true;
+    case 'crmImportApprove':
+      return c.approve(req.id, { newRows: req.newRows, fills: req.fills });
+    case 'crmImportAnswer':
+      return c.answer(req.line, req.add);
+    case 'crmImportStatus':
+      return c.status();
+    case 'crmImportPause':
+      return c.pause();
+    case 'crmImportResume':
+      return c.resume();
+    case 'crmImportReconcile':
+      return c.reconcile();
+    case 'crmImportCancel':
+      return c.cancel();
+  }
+}
+
 /** CRM enrichment (#70). Approval-gated writes to the owner's own sheet; no page automation. */
 export async function routeCrm(req: CrmRequest, d: CrmDeps): Promise<UiResponseMap[CrmRequest['type']]> {
   const s = d.service;
@@ -141,6 +177,10 @@ export async function routeCrm(req: CrmRequest, d: CrmDeps): Promise<UiResponseM
         throw new AgentError('INVALID_ACTION', 'Confirm that the profile is unavailable or deleted before recording it.', false);
       }
       return s.review(req.contactId, req.action);
+    case 'crmFits':
+      return s.fits(req.contactId);
+    case 'crmReviewFit':
+      return s.reviewFit(req.contactId, req.projectId, req.status);
     case 'crmCapture':
       return s.capture(req.input);
     case 'crmSelectedPreview':
@@ -174,5 +214,7 @@ export async function routeCrm(req: CrmRequest, d: CrmDeps): Promise<UiResponseM
       return s.bindAccount();
     case 'crmExport':
       return { name: 'crm-captures.csv', csv: await s.exportCsv() };
+    default:
+      return routeConnections(req, d.connections);
   }
 }

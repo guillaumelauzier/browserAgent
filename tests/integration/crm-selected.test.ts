@@ -3,7 +3,7 @@ import { COLORS } from '../../src/crm/formatting';
 import { suggestMapping } from '../../src/crm/schema';
 import { CrmService } from '../../src/crm/service';
 import { CrmStore, memoryArea } from '../../src/crm/store';
-import type { ProfileRead, Selection } from '../../src/crm/selectedReview';
+import { collectSelected, ReadProgress, type ProfileRead, type Selection } from '../../src/crm/selectedReview';
 import { FakeSheet, profileCard } from './crmFakes';
 
 async function setup(n = 1) {
@@ -25,7 +25,7 @@ async function setup(n = 1) {
     url, professional: 'Designer synthetic private paragraph',
     email: i < 14 ? 'test' + i + '@example.test' : undefined, phone: [0, 2, 14].includes(i) ? '+1 202 555 0100' : undefined,
   }));
-  return { service, sheet, input, cards };
+  return { service, store, sheet, input, cards };
 }
 
 describe('Selected-row CRM review', () => {
@@ -52,6 +52,34 @@ describe('Selected-row CRM review', () => {
     });
     expect((await service.previewSelected(input, reader)).job.plans).toEqual([]);
     expect(sheet.log.filter(s => /write|format/.test(s))).toEqual(['write 17', 'format 17']);
+  });
+
+  it('gives project worksheets the matched rule, or the owner’s decision, as evidence (#339, #360)', async () => {
+    const { service, store, sheet, input, cards } = await setup();
+    const segments = (await service.view()).config.taxonomy.segments;
+    await service.configure({ taxonomy: { version: 2, segments, projects: [
+      { id: 'studio', label: 'Studio', include: [{ attribute: 'role', match: { anyOf: ['designer'] } }] },
+      { id: 'stage', label: 'Stage', include: [{ attribute: 'role', match: { anyOf: ['pilot'] } }] },
+    ] } });
+    await service.reviewFit(input.rows[0]!.id, 'stage', 'match');
+    const { candidates } = await collectSelected(await store.load(), sheet, input, async () => profileCard(cards[0]!.url, cards[0]), Date.now(), new ReadProgress());
+    expect(candidates[0]).toMatchObject({ matches: ['designer', 'Studio', 'Stage'],
+      evidence: { designer: 'role contains "designer"', Studio: 'role contains "designer"', Stage: 'Your recorded assessment: match' } });
+  });
+
+  it('reports per-project ICPs next to the segments, and an owner-reviewed fit wins (#339)', async () => {
+    const { service, input, cards } = await setup();
+    const segments = (await service.view()).config.taxonomy.segments;
+    await service.configure({ taxonomy: { version: 2, segments, projects: [
+      { id: 'studio', label: 'Studio', include: [{ attribute: 'role', match: { anyOf: ['designer'] } }] },
+      { id: 'stage', label: 'Stage', include: [{ attribute: 'role', match: { anyOf: ['designer'] } }, { attribute: 'needs', match: { anyOf: ['lighting'] } }] },
+    ] } });
+    const read = async () => profileCard(cards[0]!.url, { ...cards[0]!, professional: 'Designer synthetic private paragraph\nExample University, 1994 - 1998' });
+    const first = await service.previewSelected(input, read);
+    expect(first.reports[0]?.projects).toEqual(['designer — match (contains "designer")', 'engineer — no match', 'Studio: match (100%) — matched role contains "designer"', 'Stage: unknown (50%) — matched role contains "designer" — missing needs']);
+    expect(JSON.stringify(first)).not.toMatch(/private paragraph|University|1994/);
+    await service.reviewFit(input.rows[0]!.id, 'studio', 'conflict');
+    expect((await service.previewSelected(input, read)).reports[0]?.projects[2]).toBe('Studio: conflict — reviewed by owner, rules say match');
   });
 
   it('refuses unconfirmed, stale, duplicate and substituted identities before opening anything', async () => {

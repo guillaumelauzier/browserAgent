@@ -405,6 +405,14 @@ export class CrmSyncEngine {
     return this.save(job);
   }
 
+  /**
+   * Asks a run in this worker to pause before its next batch, without
+   * touching the stored job (a run saves its own copy between batches).
+   */
+  static requestPause(jobId: string): void {
+    pauseFlags.add(jobId);
+  }
+
   async resume(jobId: string): Promise<SyncJob> {
     const job = await this.mustGet(jobId);
     if (job.status === 'needs_reconciliation') throw new AgentError('INVALID_STATE', 'Reconcile the uncertain write first.', false);

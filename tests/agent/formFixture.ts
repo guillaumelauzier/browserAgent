@@ -86,6 +86,10 @@ export interface FormEnvOptions {
   approve?: boolean | ((summary: string, reasons: string[]) => boolean);
   hooks?: Hooks;
   model?: Model;
+  /** #346: shared page observation, on as in production. */
+  pageObservation?: boolean;
+  /** The engine's fixed waits take their time (default: they are skipped). */
+  realWaits?: boolean;
   /** A repository shared with another orchestrator (a restarted worker). */
   repo?: MemoryTaskRepository;
   /** Wraps every action the orchestrator dispatches (e.g. to never return, as a worker killed mid-action). */
@@ -125,11 +129,12 @@ export function makeFormEnv(o: FormEnvOptions = {}) {
     cancelApprovals: () => undefined,
     emit: () => undefined,
     keepAlive: () => () => undefined,
-    sleep: async () => undefined,
+    sleep: async (ms) => (o.realWaits ? new Promise<void>((r) => setTimeout(r, ms)) : undefined),
     // As extension/background/index.ts wires it.
     summaryFromLog: true,
     snapshotDelta: true,
     nativeRoutes: true,
+    pageObservation: o.pageObservation ?? true,
     fewerPlanningCalls: true,
   });
   /** Starts the task; approves the plan when asked; returns the task and the time from approval to the end. */
@@ -147,5 +152,5 @@ export function makeFormEnv(o: FormEnvOptions = {}) {
     }
     return { task: t, afterApprovalMs: performance.now() - t0, planApproval };
   };
-  return { orch, run, model, asked, audit, content, settings, performed };
+  return { orch, run, controller, tabs, model, asked, audit, content, settings, performed };
 }

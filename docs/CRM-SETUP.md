@@ -134,6 +134,7 @@ The CRM reads one header row and maps each field to a column by its header text.
 | Professional location (`location`) | `Location` | City, Professional location | Yes, as above |
 | Business email, Business phone, Website (`email`, `phone`, `website`) | `Business email`, `Business phone`, `Website` | Email, Work email, Phone, Work phone, URL, Site… | Yes, as above |
 | Industry, Company size, Investment focus (ICP inputs) | `Industry`, `Company size`, `Investment focus` | Sector, Size, Employees, Headcount, Focus, Thesis | **Never**: read only, for ICP |
+| Company stage, Professional needs, Working languages, Decision context, Objections, Goals (ICP inputs, optional) | not mapped | `Company stage`, `Needs`, `Languages`, `Decision context`, `Objections`, `Goals` | **Never**: read only, for per-project ICPs |
 | ICP tags, ICP rationale (`icpTags`, `icpRationale`) | `ICP tags`, `ICP rationale` | ICP, Segments, Rationale | Yes, when you approve |
 | Source, Last verified, Review status (`source`, `lastVerified`, `reviewStatus`) | `Source`, `Last verified`, `Review status` | Verified, Verified on, Status | Yes, when you approve |
 
@@ -175,7 +176,7 @@ Expand **Mapping, ICP segments and retention**.
 
 **Keep captured details (days)**: 1–3650, default 90. Captured details older than this are deleted locally the next time the CRM opens.
 
-**ICP segments (JSON)**: your own segments, as JSON. Each segment has an `id`, a `label` (the text written to **ICP tags**) and a list of `criteria`. A criterion names:
+**ICP segments and projects (JSON)**: your own segments, as JSON. Each segment has an `id`, a `label` (the text written to **ICP tags**) and a list of `criteria`. A criterion names:
 
 - a `dimension`: one of `role`, `industry`, `seniority`, `companySize`, `geography`, `investmentFocus`;
 - an `attribute` of the contact to look at: one of `role`, `company`, `location`, `industry`, `companySize`, `investmentFocus`;
@@ -210,6 +211,37 @@ Synthetic example:
 
 Click **Save settings**. Segmentation is deterministic (no model is involved) and uses the row's Role, Company, Location, Industry, Company size and Investment focus, plus the role, company and location you capture. A contact gets every matching label in **ICP tags**. **ICP rationale** explains it, for example `Climate investors (100%) — matched industry contains "venture capital", investment focus contains "climate"`. When data is missing it says so (`Climate investors: unknown — … — missing investment focus`) and never guesses. With no segments, the ICP columns are left alone.
 
+### Per-project ICPs
+
+Add `"version": 2` and a `projects` list to describe one ideal customer per project. Segments you already saved keep working as before.
+
+```json
+{
+  "version": 2,
+  "segments": [],
+  "projects": [
+    {
+      "id": "invoice-automation",
+      "label": "Invoice automation",
+      "include": [
+        { "attribute": "role", "match": { "anyOf": ["cfo", "directeur financier"] }, "weight": 2 },
+        { "attribute": "needs", "match": { "anyOf": ["invoice automation", "accounts payable"] }, "weight": 3 },
+        { "attribute": "companySize", "match": { "range": { "min": 20, "max": 500 } } }
+      ],
+      "exclude": [{ "attribute": "objections", "match": { "anyOf": ["budget frozen"] } }],
+      "thresholds": { "match": 0.8, "minCoverage": 0.5 },
+      "audience": { "roles": ["Finance leads"], "goals": ["Fewer late payments"] }
+    }
+  ]
+}
+```
+
+- `attribute`: `role`, `company`, `location`, `industry`, `companySize`, `investmentFocus`, `companyStage`, `needs`, `languages`, `decisionContext`, `objections` or `goals`. The last six are read from your sheet once you map a column to them; until then they are missing.
+- `thresholds.match`: the share of the weight that must match (default 1). `thresholds.minCoverage`: below this share of known evidence the answer is `unknown` (default 0).
+- `audience`: who the project's pages are for. It is never used to score a contact.
+
+Open a contact and expand **ICP fit** to see `match`, `weak`, `conflict` or `unknown` with the reasons, and to set your own assessment. Yours stays until you choose **Use the rules**. Details: [CRM.md](CRM.md#per-project-icps-339).
+
 Validation messages (shown as `<segment id>: <message>`; nothing is saved while any remains):
 
 | Message | Meaning |
@@ -223,6 +255,8 @@ Validation messages (shown as `<segment id>: <message>`; nothing is saved while 
 | Unknown dimension "…". / Unknown attribute "…". | Use one of the names listed above. |
 | Ranges apply to company size only. / A range needs min or max. / Range min is above max. | Fix the range. |
 | Weight must be in (0, 10]. / minMatches must be between 1 and the number of criteria. | Fix the number. |
+| Criteria may not use a stand-in for a sensitive trait ("…"). / Criteria may not contain personal contact values (…). | Remove wording such as a graduation year, "native speaker" or an address. The list is not complete: check your own wording too. |
+| Unknown field "…". / Projects need "version": 2. / Duplicate id or label. | Fix the JSON. A project and a segment cannot share an `id` or `label`. |
 | Segments may not target sensitive traits ("…"). / Criteria may not target sensitive traits ("…"). | Labels and keywords about age, gender, ethnicity, religion, health, sexual orientation, political or union affiliation, family status or nationality are refused. Use professional criteria only. |
 
 ## 8. Import the review queue
@@ -389,6 +423,6 @@ Card **Your data**:
 See [CRM.md](CRM.md#known-limitations). The ones you will notice most:
 
 - **Not verified against the live Google Sheets API** until the [live test](LIVE-SHEETS-TEST.md) is run and its evidence posted on #76.
-- ICP segments are edited as JSON.
+- ICP segments and projects are edited as JSON.
 - A panel reopened during a sync follows it again, but if a run ends while the panel is closed, open the CRM tab to see the result.
 - Rows sorted or moved between preview and write are reported as conflicts, not followed.

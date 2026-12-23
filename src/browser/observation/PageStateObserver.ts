@@ -58,7 +58,8 @@ export class PageStateObserver {
         // Always wait at least one quiet period so async handlers can run.
         await sleep(Math.min(quietMs, maxMs));
         while (Date.now() - start < maxMs && Date.now() - lastMutation < quietMs) {
-          await sleep(Math.min(50, quietMs));
+          // Exactly until the page has been quiet long enough, so the wait ends as soon as it is.
+          await sleep(Math.max(1, Math.min(lastMutation + quietMs, start + maxMs) - Date.now()));
         }
       },
       stop: () => {

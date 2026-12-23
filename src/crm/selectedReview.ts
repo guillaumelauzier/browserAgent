@@ -1,6 +1,6 @@
 import { AgentError } from '../shared/types/results';
 import { LAWFUL_BASES, validateCapture, type LawfulBasis } from './capture';
-import { segmentContact, validateTaxonomy } from './icp';
+import { assessContact, describeFit, evidenceOf, validateIcpSettings, type ContactInputs } from './projectIcp';
 import { identityKeys } from './identity';
 import { findRow, indexRows, rowFingerprint, sheetBindingKey } from './plan';
 import { normalizeProfileUrl } from './profileUrl';
@@ -9,7 +9,7 @@ import { lastColumn, resolveSchema } from './schema';
 import type { CrmState } from './store';
 import { MAX_DATA_ROWS, type ContactProposal } from './sync';
 import type { CrmSheetsTransport } from './transport';
-import { isEmptyCell } from './types';
+import { ICP_INPUT_FIELDS, isEmptyCell } from './types';
 
 /** What a complete or partial card says about one field. Only `absent` means the profile has none. */
 export type FieldOutcome = 'present' | 'absent' | 'incomplete' | 'inaccessible' | 'ambiguous';
@@ -127,7 +127,7 @@ export async function collectSelected(s: CrmState, t: CrmSheetsTransport, input:
   if (!read || input?.confirmed !== true || !s.config.sheet ||
       input.sheetKey !== sheetBindingKey(s.config.sheet.spreadsheetId, s.config.sheet.sheetId) || !LAWFUL_BASES.includes(input.basis) ||
       !Array.isArray(input.rows) || !input.rows.length || input.rows.length > MAX_ROWS ||
-      new Set(input.rows.map(r => r.id)).size !== input.rows.length || validateTaxonomy(s.config.taxonomy).length) invalid();
+      new Set(input.rows.map(r => r.id)).size !== input.rows.length || validateIcpSettings(s.config.taxonomy, s.config.taxonomy).length) invalid();
   const { schema } = s.config;
   const first = schema.headerRow + 1;
   const [headers] = await t.readRows(first - 1, first - 1, 52);
@@ -142,8 +142,8 @@ export async function collectSelected(s: CrmState, t: CrmSheetsTransport, input:
     const hit = findRow(index, keys);
     if (!hit || hit === 'duplicate' || hit.row !== row || hit.keys.length !== keys.length ||
         !keys.every(key => hit.keys.includes(key))) invalid();
-    const subject: import('./icp').IcpSubject = {};
-    for (const key of ['role', 'company', 'location', 'industry', 'companySize', 'investmentFocus'] as const) {
+    const subject: ContactInputs = {};
+    for (const key of ['role', 'company', 'location', ...ICP_INPUT_FIELDS] as const) {
       const column = ix[key];
       if (column) subject[key] = hit.cells[column - 1]?.value.trim().slice(0, 200) ?? '';
     }
@@ -211,14 +211,17 @@ export async function collectSelected(s: CrmState, t: CrmSheetsTransport, input:
     const values = checked.capture.fields;
     const missing = fields.filter(k => card[k].outcome === 'absent');
     const { subject } = target;
-    const fit = segmentContact(s.config.taxonomy, {
+    const fit = assessContact(s.config.taxonomy, {
       ...subject, role: [subject.role, card.professional].filter(Boolean).join(' ').trim(),
-    });
-    const projects = fit.results.map(r => r.label + ' — ' + r.status.replace('_', ' ') +
-      (r.status === 'match' ? ' (' + r.evidence.flatMap(e => e.rule ? [e.rule] : []).join(', ') + ')' : ''));
+    }, evidenceOf(subject, undefined, card.professional), s.assessments.filter(a => a.contactId === target.id));
+    const segments = s.config.taxonomy.segments.length;
+    const projects = fit.fits.map((f, i) => i >= segments || f.decidedBy === 'owner' ? describeFit(f)
+      : f.label + ' — ' + (f.status === 'weak' ? 'no match' : f.status) +
+        (f.status === 'match' ? ' (' + f.reasons.flatMap(r => r.rule ? [r.rule] : []).join(', ') + ')' : ''));
     candidates.push({ contactId: target.id, source: target.row, url: target.url,
       email: values.email, phone: values.phone, matches: fit.tags,
-      evidence: Object.fromEntries(fit.results.filter(r => r.status === 'match').map(r => [r.label, r.evidence.flatMap(e => e.rule ? [`${e.attribute} ${e.rule}`] : []).join(', ')])) });
+      evidence: Object.fromEntries(fit.fits.filter(f => f.status === 'match').map(f => [f.label, f.decidedBy === 'owner' ? 'Your recorded assessment: match'
+        : f.reasons.flatMap(r => r.code === 'CRITERION_MATCHED' && r.rule ? [`${r.attribute} ${r.rule}`] : []).join(', ')])) });
     reports.push({ row: target.row, missing, projects, ...(reused.has(target.id) && { reused: true }) });
     proposals.push({
       contactId: target.id, keys: target.keys, values: { ...values,

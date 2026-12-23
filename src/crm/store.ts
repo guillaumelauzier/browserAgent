@@ -8,10 +8,12 @@ import type { KeyValueArea } from '../storage/settings/SettingsStore';
 import { DEFAULT_RETENTION, type ContactCapture, type RetentionPolicy } from './capture';
 import { mapDistributionContacts, type DestinationSpec } from './distribution';
 import type { OwnedFormat } from './formatting';
-import type { IcpSubject, IcpTaxonomy } from './icp';
+import type { IcpTaxonomy } from './icp';
+import type { ContactInputs, ReviewedAssessment } from './projectIcp';
 import type { ReviewItem } from './reviewQueue';
 import { DEFAULT_SCHEMA, type CrmSchema } from './schema';
 import { CrmSyncEngine, type CrmJobRepo, type SyncJob } from './sync';
+import type { Suppression } from './connections/suppression';
 import type { CrmSheetRef } from './transport';
 import type { WorksheetIntent } from './worksheet';
 
@@ -37,17 +39,21 @@ export interface CrmState {
   config: CrmConfig;
   queue: ReviewItem[];
   captures: ContactCapture[];
-  /** ICP inputs read from the CRM row at import (role, company, location, industry, size, focus). */
-  inputs: Record<string, IcpSubject>;
+  /** ICP inputs read from the CRM row at import (the mapped professional columns). */
+  inputs: Record<string, ContactInputs>;
+  /** Fits the owner decided (#339): a status per contact and project, no text. Absent before then. */
+  assessments: ReviewedAssessment[];
   owned: OwnedFormat[];
   jobs: SyncJob[];
   /** New-worksheet requests (#76), kept until verified so an uncertain one is checked, never repeated. */
   sheetIntents: WorksheetIntent[];
+  /** Contacts the owner excluded or deleted (#358), as keyed hashes only. Absent until the first one. */
+  suppressed?: Suppression;
 }
 
 export const DEFAULT_CRM_CONFIG: CrmConfig = { schema: DEFAULT_SCHEMA, retention: DEFAULT_RETENTION, taxonomy: { segments: [] }, batchRows: 25 };
 
-export const emptyCrmState = (): CrmState => ({ version: 1, config: structuredClone(DEFAULT_CRM_CONFIG), queue: [], captures: [], inputs: {}, owned: [], jobs: [], sheetIntents: [] });
+export const emptyCrmState = (): CrmState => ({ version: 1, config: structuredClone(DEFAULT_CRM_CONFIG), queue: [], captures: [], inputs: {}, assessments: [], owned: [], jobs: [], sheetIntents: [] });
 
 const KEY = 'crm';
 const DAY_MS = 86_400_000;
