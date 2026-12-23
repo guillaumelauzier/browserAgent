@@ -8,7 +8,7 @@ Status of [#373](https://github.com/guillaumelauzier/browserAgent/issues/373): d
 npx vitest run tests/integration/run02
 ```
 
-| Acceptance item | Status on `main` @ `10f0a99` | Evidence or blocker |
+| Acceptance item | Status on `main` @ `00a9b24` | Evidence or blocker |
 |---|---|---|
 | 17 selected rows: every value and grey cell exact | Pass (fake sheet) | `run02-crm-restart.test.ts` |
 | Five project worksheets exact, holds respected | Pass over three runs (fake sheet) | One run takes at most two destinations until #360 |
@@ -18,7 +18,7 @@ npx vitest run tests/integration/run02
 | Old approval or finished run replayed | Pass | Refused |
 | No personal data in the CRM audit trail | Pass | Same test |
 | Missing-profile red marking, slow and localized dialogs (en, fr, de) | Pass (synthetic pages, fake sheet) | `run02-profile-review.test.ts`; the labels were not checked on the live site |
-| Network export import | Blocked until its PR merges | #358 |
+| Network export import: one disposition per row, exact cells, second import writes nothing | Pass (synthetic file, fake sheet) | `run02-connections-import.test.ts`; two known gaps below |
 | Aggregate marketing plan | Blocked | #361 |
 | 20 market/source pairs | Blocked; expected modes ready | #341, #365, #366 |
 | Applications and employer receipts | Blocked; 12 cases and a simulated employer ready | #364 |
@@ -31,9 +31,14 @@ Blocked items are `todo` tests, so each run counts them separately from passes. 
 
 The expected results in `tests/fixtures/run02/` were written from the ticket text, not from the code. When an adapter lands, replace its `todo` with a test that compares the adapter's output with the table. If they disagree, settle which one matches the ticket before changing either; do not regenerate the table from the output.
 
-## Known gap
+## Known gaps
 
 The background accepts a request to discard a sync while a value or colour write is still unconfirmed; only project writes are protected. The panel does not offer Discard in that state, and the sheet can still be reconciled afterwards.
+
+Connections import (#358):
+
+- **Hidden conflict.** A row that repeats a profile already in the file but carries the CRM ID of another worksheet contact is counted as a duplicate instead of raising a question. Nothing wrong is written. An expected-failure test covers it.
+- **Grey stays.** When an import fills an email or phone cell that a selected review turned grey, the cell stays grey. A second selected review of the row clears it.
 
 ## Owner pilot checklist
 
