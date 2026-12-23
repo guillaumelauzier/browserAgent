@@ -14,7 +14,7 @@ A fact is one statement in the owner's words: contact, employment, skill, qualif
 | Permitted uses | CV, cover letter, application form. None by default. No use covers a model or an employer. |
 | Verification | The owner's confirmation of one revision. Any correction removes it; so does a change of the source file. |
 
-`claimFor` in [facts.ts](../src/candidate/facts.ts) is the only gate from a fact to a document. Code that later fills forms (#363) must use it with `application_form`.
+`claimFor` in [facts.ts](../src/candidate/facts.ts) is the only gate from a fact to a document. Answers for application forms (#363) go through it with `application_form`.
 
 **Refused content.** Voluntary demographic answers, credentials, identity documents and signatures have no kind, so there is no place for them. [sensitive.ts](../src/candidate/sensitive.ts) also refuses the usual ways of writing them inside another fact, and file names that announce them. That second check is pattern-based: an unusual wording can pass, so review what you enter.
 
@@ -46,4 +46,4 @@ Like other local data, it is not encrypted: anyone using this Chrome profile can
 
 - Model-assisted wording. It would need an authorization per draft showing exactly what is sent, and a check of every returned claim.
 - Reading facts out of a PDF or Word CV; formatted output (only plain text).
-- Matching listings, form filling and submission: #362, #363, #364.
+- Filling and submitting a form on a page: #363, #364. Matching jobs and listing approved answers are described in [JOB-SEARCH.md](JOB-SEARCH.md#on-the-applications-page).

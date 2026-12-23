@@ -112,6 +112,20 @@ export function planFormatting(contactId: string, outcome: ReviewOutcome | undef
 }
 
 /**
+ * Clears for cells the connections import fills (#358): only a grey this
+ * extension recorded for the contact in this row, which would still read as
+ * "confirmed missing". `keys` are the row's identity keys, because the record
+ * may use the contact's other key. `guardClears` keeps any cell the owner recoloured.
+ */
+export function planFilledClears(row: number, keys: readonly string[], filled: readonly CrmColumnKey[], indexes: ColumnIndexes, owned: readonly OwnedFormat[]): FormatOp[] {
+  return owned.flatMap((o): FormatOp[] => {
+    const column = indexes[o.key];
+    if (o.color !== 'grey' || !column || !keys.includes(o.contactId) || !filled.includes(o.key)) return [];
+    return [{ contactId: o.contactId, key: o.key, row, column, action: 'clear', ...(o.previous && { restore: o.previous }) }];
+  });
+}
+
+/**
  * Sheets API `repeatCell` requests for the ops (background colour only).
  * The colour goes in `backgroundColorStyle.rgbColor` (current field, wins
  * when both are set) and in `backgroundColor` (deprecated fallback); a clear

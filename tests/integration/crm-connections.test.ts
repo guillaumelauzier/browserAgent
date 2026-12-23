@@ -10,6 +10,7 @@ import { inspectExport, readExport } from '../../src/crm/connections/exportFile'
 import { ConnectionsImport, JOB_ROWS } from '../../src/crm/connections/importer';
 import { ConnectionsStore } from '../../src/crm/connections/importStore';
 import { DISPOSITIONS } from '../../src/crm/connections/reconcile';
+import { COLORS } from '../../src/crm/formatting';
 import { CrmService } from '../../src/crm/service';
 import { CrmStore, memoryArea } from '../../src/crm/store';
 import type { UiRequest } from '../../src/shared/types/messages';
@@ -185,6 +186,24 @@ describe('dispositions', () => {
     await expect(s.imports.approve(p.id, { newRows: true, fills: true })).rejects.toThrow(/no longer open/);
   });
 
+  it('a row that mixes two worksheet contacts is a question wherever it stands, and hides neither contact', async () => {
+    const sheet = () => new FakeSheet([HEADERS, ['C-1', 'Ada Example', 'https://www.linkedin.com/in/ada-example'], ['', 'Bo Sample', 'https://www.linkedin.com/in/bo-sample']]);
+    const mixed = 'C-1,Bo Sample,https://www.linkedin.com/in/bo-sample,wrong@example.test';
+    const right = [',Bo Sample,https://www.linkedin.com/in/bo-sample,bo@example.test', 'C-1,Ada Example,https://www.linkedin.com/in/ada-example,ada@example.test'];
+    for (const [reason, rows] of [
+      ['keys_conflict_in_worksheet', [mixed, ...right]],
+      ['keys_conflict_in_worksheet', [right[0]!, mixed, right[1]!]],
+      ['keys_conflict_in_file', [...right, mixed]],
+    ] as const) {
+      const s = setup(sheet());
+      await s.init();
+      const { p } = await importAll(s.imports, ['CRM ID,Name,URL,Email Address', ...rows].join('\n'));
+      expect(nonZero(p.summary.counts)).toEqual({ update: 2, ambiguous: 1 });
+      expect(p.summary.reasons).toEqual({ [reason]: 1 });
+      expect([2, 3].map((r) => s.sheet.cell(r, col('Business email')).value)).toEqual(['ada@example.test', 'bo@example.test']);
+    }
+  });
+
   it('worksheet rows that share an identity are never written', async () => {
     const sheet = syntheticCrm();
     sheet.cells.push([{ value: '' }, { value: 'Ada again' }, { value: 'https://www.linkedin.com/in/ada-example' }]);
@@ -263,6 +282,95 @@ describe('owner changes win', () => {
     await s.imports.settled();
     expect(s.sheet.cell(2, col('Business email')).value).toBe('ada@example.test');
     expect(s.sheet.cells).toHaveLength(5);
+  });
+});
+
+describe('grey left by an earlier review', () => {
+  const YELLOW = { red: 1, green: 1, blue: 0 };
+  const EMAIL = col('Business email');
+  const PHONE = col('Business phone');
+  const text = file(row('Ada', 'Example', 'ada-example', 'ada@example.test'));
+  const colour = (s: Env, c: number) => { const x = s.sheet.cell(2, c); return x.backgroundStyle ?? x.background; };
+  const formats = (s: Env) => s.sheet.log.filter((l) => l.startsWith('format')).length;
+
+  /** Row 2 has only a name and link; the owner confirmed "no contact info" and synced the colours. */
+  async function greyed(over: { crmId?: string; emailColour?: typeof YELLOW } = {}) {
+    const s = setup(new FakeSheet([HEADERS, [over.crmId ?? '', 'Ada Example', 'https://www.linkedin.com/in/ada-example']]));
+    if (over.emailColour) s.sheet.cell(2, EMAIL).background = over.emailColour;
+    await s.init();
+    const { view } = await s.service.importQueue();
+    await s.service.review(view.queue[0]!.id, 'no_contact_info');
+    const job = await s.service.preview();
+    await s.service.approve(job.id, [], true);
+    expect((await s.service.run(job.id)).status).toBe('completed');
+    expect([colour(s, EMAIL), colour(s, PHONE)]).toEqual([COLORS.grey, COLORS.grey]);
+    return s;
+  }
+
+  it.each([['the profile link', {}], ['a CRM ID the export does not have', { crmId: 'C-77' }]])('is removed from the filled cell only, for a contact known by %s', async (_n, over) => {
+    const s = await greyed(over);
+    const { view } = await importAll(s.imports, text);
+    expect(view.record).toMatchObject({ status: 'completed', results: { written: 1 }, notWritten: [] });
+    expect(s.sheet.cell(2, EMAIL).value).toBe('ada@example.test');
+    expect(colour(s, EMAIL)).toBeUndefined();
+    expect(colour(s, PHONE)).toEqual(COLORS.grey);
+    // The record of the removed colour is gone, so a later sync has nothing to clear there.
+    const owned = await new CrmStore(s.area).getOwned();
+    expect(owned.map((o) => o.key)).not.toContain('email');
+    expect(owned.map((o) => o.key)).toContain('phone');
+    const n = s.sheet.log.filter((l) => /^(write|format)/.test(l)).length;
+    expect(nonZero((await check(s.imports, text)).summary.counts)).toEqual({ unchanged: 1 });
+    expect(s.sheet.log.filter((l) => /^(write|format)/.test(l))).toHaveLength(n);
+  });
+
+  it('gives back the colour the owner had there before', async () => {
+    const s = await greyed({ emailColour: YELLOW });
+    await importAll(s.imports, text);
+    expect(colour(s, EMAIL)).toEqual(YELLOW);
+  });
+
+  it('a colour the owner chose afterwards stays', async () => {
+    const s = await greyed();
+    Object.assign(s.sheet.cell(2, EMAIL), { background: YELLOW, backgroundStyle: YELLOW });
+    const n = formats(s);
+    await importAll(s.imports, text);
+    expect(s.sheet.cell(2, EMAIL).value).toBe('ada@example.test');
+    expect(colour(s, EMAIL)).toEqual(YELLOW);
+    expect(formats(s)).toBe(n);
+  });
+
+  it('stays while the cell is not filled: the value changed after the preview', async () => {
+    const s = await greyed();
+    const p = await check(s.imports, text);
+    s.sheet.cell(2, EMAIL).value = 'owner@example.test';
+    await s.imports.approve(p.id, { newRows: true, fills: true });
+    await s.imports.settled();
+    expect((await s.imports.status())!.record.results).toEqual({ skipped: 1 });
+    expect(s.sheet.cell(2, EMAIL).value).toBe('owner@example.test');
+    expect(colour(s, EMAIL)).toEqual(COLORS.grey);
+  });
+
+  it('a refused colour request keeps the value, and Resume sends only the colour', async () => {
+    const s = await greyed();
+    s.sheet.nextFormatFault = 'permission';
+    expect((await importAll(s.imports, text)).view.record.status).toBe('blocked');
+    expect(s.sheet.cell(2, EMAIL).value).toBe('ada@example.test');
+    const n = writes(s.sheet);
+    await s.imports.resume();
+    await s.imports.settled();
+    expect((await s.imports.status())!.record).toMatchObject({ status: 'completed', results: { written: 1 } });
+    expect(colour(s, EMAIL)).toBeUndefined();
+    expect(writes(s.sheet)).toBe(n);
+  });
+
+  it.each([['timeout_applied', undefined], ['timeout_not_applied', COLORS.grey]] as const)('an unconfirmed colour request (%s) is checked, never resent, and the value counts as written', async (fault, after) => {
+    const s = await greyed();
+    s.sheet.nextFormatFault = fault;
+    expect((await importAll(s.imports, text)).view.record.status).toBe('needs_reconciliation');
+    const n = formats(s);
+    expect((await s.imports.reconcile())!.record).toMatchObject({ status: 'completed', results: { written: 1 } });
+    expect(colour(s, EMAIL)).toEqual(after);
+    expect(formats(s)).toBe(n);
   });
 });
 

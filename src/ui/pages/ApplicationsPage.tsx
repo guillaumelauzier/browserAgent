@@ -5,17 +5,21 @@ import { request } from '../api/client';
 import { DraftCard, SavedDrafts } from '../components/candidate/DraftsCard';
 import { FactsCard } from '../components/candidate/FactsCard';
 import { FilesCard, ImportCard } from '../components/candidate/FilesCard';
+import { AnswersCard, JobsCard, type JobForDraft } from '../components/candidate/JobsCard';
 import { errText, saveFile, type Run } from '../components/candidate/labels';
 import { ConfirmedExportButton, LOCAL_STORAGE_NOTE } from '../components/ExportWarning';
 import { Button, Card, Input, Select } from '../components/primitives';
 
-/** Applications (#342): the owner's candidate profile and the drafts made from it. Nothing here is sent anywhere. */
+/** Applications (#342, #362): the owner's candidate profile, the jobs compared with it and the drafts made from it. Nothing here is sent anywhere. */
 export function ApplicationsPage() {
   const [profiles, setProfiles] = useState<CandidateProfile[]>([]);
   const [profileId, setProfileId] = useState('');
   const [view, setView] = useState<CandidateView | null>(null);
   const [name, setName] = useState('');
   const [error, setError] = useState('');
+  /** The job a new draft starts from. A new number starts a new draft form. */
+  const [job, setJob] = useState<{ n: number; profileId: string; data: JobForDraft } | null>(null);
+  const draftJob = job && job.profileId === profileId ? job : null;
   /** The profile on screen: a slow answer for another one is dropped, never shown under this name. */
   const wanted = useRef('');
 
@@ -94,7 +98,9 @@ export function ApplicationsPage() {
           <FactsCard view={view} run={run} />
           <FilesCard view={view} run={run} />
           <ImportCard view={view} run={run} />
-          <DraftCard view={view} run={run} />
+          <JobsCard view={view} onDraft={(data) => setJob({ n: (job?.n ?? 0) + 1, profileId: view.profile.id, data })} />
+          <DraftCard key={draftJob?.n ?? 0} view={view} run={run} job={draftJob?.data} />
+          <AnswersCard view={view} />
           <SavedDrafts view={view} run={run} />
         </div>
       )}

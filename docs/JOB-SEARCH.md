@@ -1,8 +1,28 @@
 # Job search and applications
 
-Status: **implemented as local modules and tested with synthetic fixtures**. No live job board, employer site or Sheet has been used. Code: [`src/jobsearch/`](../src/jobsearch).
+Status: **implemented and tested with synthetic fixtures**. Importing, matching and the list of approved answers are on the **Applications** page. Filling and submitting a form are modules without a page yet. No live job board, employer site or Sheet has been used. Code: [`src/jobsearch/`](../src/jobsearch).
 
 The modules never open a page, contact an employer or submit anything on their own. Listing text is untrusted data: it is searched for facts and warnings and is never followed as an instruction.
+
+## On the Applications page
+
+[`JobsCard.tsx`](../src/ui/components/candidate/JobsCard.tsx) shows the jobs you bring and the answers you approved. [`jobFacts.ts`](../src/ui/components/candidate/jobFacts.ts) is the only place where the [candidate profile](CANDIDATE-PROFILE.md) meets these modules; `src/jobsearch` cannot read the profile.
+
+1. Search a site yourself. Paste the text of a job, or choose a file, and select **Compare with my facts**.
+2. Jobs are ranked. Each requirement shows whether a fact supports it, and which one. Suspicious or unclear jobs are listed apart.
+3. **Use for a draft** starts a CV or letter with the role, employer and requirements.
+4. **Answers for application forms** lists what you approved for forms, to copy by hand.
+
+Jobs stay in the open page. They are not saved, and closing the page forgets them. Preferences (place, pay, excluded employers) have no fields yet, so they do not affect the order.
+
+| Fact | Used for matching | Used as a form answer |
+|---|---|---|
+| Skill, qualification, language | Yes, when verified | Yes, when verified, permitted for application forms and written as "Label: answer" |
+| Employment, portfolio | Only to suggest a look | The same |
+| Contact, location | No | The same; an e-mail address, phone number or web address needs no label |
+| Work eligibility, compensation | No | Never: you answer these yourself |
+
+A short fact ("Python, 5 years", "German B2") counts as evidence for a requirement that names it. A longer statement that shares a word with a requirement is shown as **Check**, not as support. Years or a level count only when the fact states a single one.
 
 ## Listings, duplicates and shortlist (#362)
 
@@ -78,25 +98,27 @@ Limits: a file is recognized by its name, because a page does not reveal the con
 
 Code: [`sources/`](../src/jobsearch/sources/). A source says where a listing may come from. What happens at the employer is separate and the same for every source: verify, prepare, submit once.
 
-**No source is searched automatically.** That needs a recorded permission review (#341), and none exists. The owner searches, then brings the listing in one of three general formats:
+The supported sources, their markets and sites come from the [registry](../src/integrations/jobs/registry.ts) (#341). This module adds how to read a listing and a list of further boards known by name only.
+
+**No source is searched automatically.** `decideJobAction` alone decides that, and it refuses until the owner has reviewed a source's terms. The owner searches, then brings the listing in one of three general formats:
 
 - the `JobPosting` data in the page's own source,
 - a CSV file with a header row,
 - copied text with labels in English, German, French, Italian or Arabic.
 
-| Market | Priority sources, import tested with synthetic fixtures | Listed only, not tested | Closed or renamed |
+| Market | Registered sources, import tested with synthetic fixtures | Listed only, not tested | Closed or renamed |
 | --- | --- | --- | --- |
 | Europe | Indeed, LinkedIn Jobs, StepStone, EURES, Welcome to the Jungle | XING, Arbeitsagentur, France Travail, Hellowork, Reed, Totaljobs, CV-Library, InfoJobs Spain, InfoJobs Italy, Nationale Vacaturebank, Pracuj.pl, Net-Empregos, FINN, Jobindex, Duunitori, JobTeaser | |
 | Switzerland | jobs.ch, jobup.ch, JobScout24, Job-Room, Indeed | jobs.admin.ch, Jobagent, SwissDevJobs, JobTeaser, arbeit.swiss | |
 | Canada | Indeed, LinkedIn Jobs, Job Bank, Jobillico, Eluta | ZipRecruiter, GC Jobs, Glassdoor | Workopolis (now Indeed) |
 | UAE | Bayt, Naukrigulf, GulfTalent, LinkedIn Jobs, Indeed | Dubizzle Jobs, Foundit Gulf, Michael Page, Tanqeeb, Glassdoor | Monster Gulf (now Foundit) |
 
-| Counts | Automatic | Manual, tested | Closed or renamed | Untested |
-| --- | --- | --- | --- | --- |
-| Europe | 0 | 5 | 0 | 16 |
-| Switzerland | 0 | 5 | 0 | 5 |
-| Canada | 0 | 5 | 1 | 3 |
-| UAE | 0 | 5 | 1 | 5 |
+| Counts | Manual, tested | Closed or renamed | Untested |
+| --- | --- | --- | --- |
+| Europe | 5 | 0 | 16 |
+| Switzerland | 5 | 0 | 5 |
+| Canada | 5 | 1 | 3 |
+| UAE | 5 | 1 | 5 |
 
 "Tested" means the general formats, **not a provider's real pages or export files**. Domains come from general knowledge and were not opened. The two renames come from public reports, not from the sites.
 
@@ -107,4 +129,4 @@ Code: [`sources/`](../src/jobsearch/sources/). A source says where a listing may
 - **Filters.** Canton (code, or the name of the canton or its capital in four languages) and work model. A listing that does not say is returned separately as unknown. Any other town needs the canton code.
 - **Limits.** 200 listings and 2 million characters per import. Listings without title or employer are reported, not guessed.
 
-To add a source: add its row to `europe.ts` or `canadaUae.ts`, a synthetic fixture and a line in `PAIRS` of `tests/unit/jobsearch-sources.test.ts`, then set `import: 'tested'`.
+To add a source: add it to the registry, its language to `READING` in [`sources/index.ts`](../src/jobsearch/sources/index.ts), a synthetic fixture and a line in `PAIRS` of `tests/unit/jobsearch-sources.test.ts`. The tests fail while one of them is missing.

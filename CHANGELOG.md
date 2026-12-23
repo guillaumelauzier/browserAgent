@@ -25,6 +25,7 @@ No version has been published, tagged or submitted to the Chrome Web Store. Entr
 - Business research (#367): a deterministic reader for the public pages of an approved company website, with evidence for every fact and contradictions kept. Not connected to the browser yet; `npm run eval:business` scores it on 100 synthetic sites ([docs/BUSINESS-WEBSITE-FACTS.md](docs/BUSINESS-WEBSITE-FACTS.md)).
 
 ### Fixed
+- Connections import (#358): a cell the import fills no longer keeps the grey "missing" background BrowserAgent gave it, and a repeated contact that carries another worksheet contact's CRM ID or profile link is a question instead of a duplicate. Synthetic tests only.
 - Research briefings: evidence IDs start with the project ID. Every coordinator was shown the same example, `EV-001`, so the later of two projects could be held for a duplicate evidence ID (#42).
 - "Collect the email address shown on this page" (or a postal, shipping or IP address) reported the page's own URL, with no model call. Only wording about the page's address does so now; any other address is answered from the page's content (#134).
 - `llama-server --no-jinja` reports tool support but refuses tool calls with HTTP 500: the request is no longer resent, and the task pauses with the advice to restart the server with `--jinja` (#134).

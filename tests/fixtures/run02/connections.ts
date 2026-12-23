@@ -40,7 +40,7 @@ export const EXPORT = '\uFEFF' + [
 ].join('\r\n');
 
 /**
- * Known gap: the last row has the CRM ID of Cleo and the profile of Ben, two
+ * The last row has the CRM ID of Cleo and the profile of Ben, two
  * different worksheet contacts, so it should be a question for the owner.
  */
 export const HIDDEN_CONFLICT = ['CRM ID;Name;URL', `;Ben Example;${url('ben')}`, `X-7;Ben Example;${url('ben')}`].join('\n');

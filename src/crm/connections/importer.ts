@@ -18,7 +18,7 @@ import { redactCrmError } from '../redact';
 import { describeSchemaProblem, lastColumn, resolveSchema } from '../schema';
 import type { CrmService } from '../service';
 import type { CrmState } from '../store';
-import { CrmSyncEngine, IDENTITY_KEYS, MAX_BATCH_ROWS, MAX_DATA_ROWS, type SyncJob } from '../sync';
+import { CrmSyncEngine, IDENTITY_KEYS, MAX_BATCH_ROWS, MAX_DATA_ROWS, type CrmJobRepo, type SyncJob } from '../sync';
 import type { CrmSheetsTransport } from '../transport';
 import { isEmptyCell, type SheetCell } from '../types';
 import { IMPORT_FIELDS, ROWS_PER_BATCH, type ImportRow } from './exportFile';
@@ -356,17 +356,19 @@ export class ConnectionsImport {
   }
 
   private async sheet() {
-    const { state, transport, audit } = await this.d.service.importSession();
+    const { state, transport, colours, audit } = await this.d.service.importSession();
     const sheet = state.config.sheet!;
-    return { state, audit, sheet, schema: state.config.schema, transport: inPieces(transport), sheetKey: sheetBindingKey(sheet.spreadsheetId, sheet.sheetId) };
+    return { state, audit, colours, sheet, schema: state.config.schema, transport: inPieces(transport), sheetKey: sheetBindingKey(sheet.spreadsheetId, sheet.sheetId) };
   }
 
   /** `writes: false` for reading back only: a mapping changed meanwhile does not matter to it. */
   private async engine(record: ImportRecord, writes = true): Promise<CrmSyncEngine> {
-    const { audit, sheet, schema, transport, sheetKey } = await this.sheet();
+    const { audit, colours, sheet, schema, transport, sheetKey } = await this.sheet();
     if (sheetKey !== record.sheetKey) throw invalid('This import belongs to another worksheet. Choose that worksheet again, or cancel the import.');
     if (writes && JSON.stringify(schema) !== record.schema) throw invalid('The column mapping changed since this import was approved. Cancel it and choose the file again.');
-    return new CrmSyncEngine({ repo: this.d.store, transport, now: this.now, newId: this.d.newId, batchRows: MAX_BATCH_ROWS, maxRows: record.windowRows, audit, sheet: { spreadsheetId: sheet.spreadsheetId, sheetId: sheet.sheetId } });
+    const { store } = this.d;
+    const repo: CrmJobRepo = { getJob: (id) => store.getJob(id), putJob: (j) => store.putJob(j), getOwned: () => colours.getOwned(), putOwned: (l) => colours.putOwned(l) };
+    return new CrmSyncEngine({ repo, transport, now: this.now, newId: this.d.newId, batchRows: MAX_BATCH_ROWS, maxRows: record.windowRows, audit, sheet: { spreadsheetId: sheet.spreadsheetId, sheetId: sheet.sheetId } });
   }
 
   private async save(record: ImportRecord): Promise<void> {
@@ -415,9 +417,9 @@ export class ConnectionsImport {
         if (!rows.length) return this.stop(record, 'completed');
         record.chunk = rows.map((r) => r.line);
         await this.save(record);
-        const planned = await engine.preview(JSON.parse(record.schema), rows.map((r) => ({ contactId: r.contactId, keys: r.keys, values: r.values })));
+        const planned = await engine.preview(JSON.parse(record.schema), rows.map((r) => ({ contactId: r.contactId, keys: r.keys, values: r.values, clearFilled: true })));
         const { approvals, append } = approvalsFor(planned, await this.notSkipped(rows));
-        job = await engine.approve(planned.id, approvals, { formatting: false, append });
+        job = await engine.approve(planned.id, approvals, { formatting: true, append });
       }
       this.jobId = job.id;
       if (this.pauseWanted) return this.stop(record, 'paused');
