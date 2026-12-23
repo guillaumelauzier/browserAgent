@@ -81,6 +81,48 @@ describe('exact loop: full wave', () => {
     expect((await h.engine.view(h.id)).assignments.filter((a) => a.artifact?.method === 'drive_api')).toHaveLength(8);
   });
 
+  it('does not mistake folder metadata for listing access, then recovers all eight deliveries', async () => {
+    const h = await exactLoop({ waves: 1 });
+    const original = h.drive.listFolder.bind(h.drive);
+    const list = vi.spyOn(h.drive, 'listFolder').mockImplementation(async (id, after) => {
+      if (id === h.rp.drive.folderId) throw new AgentError('DATA_SOURCE_ERROR', 'Synthetic private provider details', false, { status: 403, reason: 'insufficientPermissions' });
+      return original(id, after);
+    });
+    await h.engine.start(h.id);
+    await h.until((p) => p.status === 'awaiting_user' && /did not grant the required Drive read permissions/.test(p.blockedReason ?? ''));
+    await expect(h.engine.verifyNow(h.id)).rejects.toThrow(/required Drive read permissions/);
+    expect(h.typed()).toEqual([]);
+    expect((await h.engine.view(h.id)).project.blockedReason).not.toContain('Synthetic private');
+    list.mockRestore();
+    await h.engine.verifyNow(h.id);
+    expect(h.typed()).toEqual([]);
+    await h.engine.resume(h.id);
+    await h.until(async () => (await h.engine.view(h.id)).assignments.filter((a) => a.status === 'completed').length === 8, 300);
+    expect(h.submitted().slice(0, 8)).toEqual(order(h).map((url, i) => ({ url, text: promptOf(1, i) })));
+  });
+
+  it('keeps the old coordinator and Drive hold when a pre-wave rollover is cancelled', async () => {
+    const h = await exactLoop({ waves: 1, masterPrompt: 'Owner master prompt (synthetic).' });
+    const reconcile = vi.fn(async () => undefined);
+    h.deps.sessionTabs = { afterSave: async () => undefined, reconcile };
+    const check = vi.spyOn(h.deps.verifier, 'checkFolder').mockResolvedValue({ ok: false, reason: 'denied', message: 'Synthetic Drive denied.' });
+    await h.engine.start(h.id);
+    await h.until(p => p.status === 'awaiting_user' && /Synthetic Drive denied/.test(p.blockedReason ?? ''));
+    await h.engine.rolloverBegin(h.id);
+    await expect(h.engine.resume(h.id)).rejects.toThrow(/Finish or cancel the coordinator rollover/);
+    expect(h.typed()).toEqual([]);
+    await h.engine.rolloverRollback(h.id);
+    expect(reconcile).toHaveBeenCalled();
+    expect((await h.engine.view(h.id)).project.config.coordinatorUrl).toBe(h.coord);
+    expect((await h.engine.view(h.id)).project.blockedReason).toContain('Synthetic Drive denied');
+    expect(h.typed()).toEqual([]);
+    check.mockRestore();
+    await h.engine.verifyNow(h.id);
+    await h.engine.resume(h.id);
+    await h.until(async () => (await h.engine.view(h.id)).assignments.filter(a => a.status === 'completed').length === 8, 300);
+    expect(h.submitted().slice(0, 8)).toEqual(order(h).map((url, i) => ({ url, text: promptOf(1, i) })));
+  });
+
   it('recovers a transient pre-click refusal and delivers all eight verbatim without duplicate sends', async () => {
     const h = await exactLoop({ waves: 1 });
     const original = h.world.submit.bind(h.world);
