@@ -1,0 +1,109 @@
+# QA user journeys
+
+**Status: Implemented (engine only).** Tested on synthetic pages in headless Chromium. There is no button for it yet (#370 adds one), the project scope that authorizes a site is #344, and nothing here has been certified on a live site.
+
+A journey is a user goal written as data: where to start, what to do, what must show, and what "done" means. It answers a different question from "did the click work?". **A journey passes only when its goal was read from the page. If the journey may change data, the goal must also be read again after a fresh load or on a second page.**
+
+Code: [src/qa/journeys](../src/qa/journeys/JourneyRunner.ts). Examples for five kinds of site: [tests/fixtures/qaJourneys.ts](../tests/fixtures/qaJourneys.ts).
+
+## A definition
+
+```json
+{
+  "schemaVersion": 1,
+  "id": "editor-save",
+  "name": "Create a document and find it again",
+  "version": 1,
+  "role": "Test Editor",
+  "start": "{{baseUrl}}/editor.html",
+  "preconditions": [{ "kind": "text", "contains": "Signed in as Test Editor" }],
+  "data": { "title": "Sample note" },
+  "steps": [
+    { "id": "title", "action": { "type": "type", "target": { "label": "Title" }, "text": "{{title}}" } },
+    { "id": "save",
+      "action": { "type": "click", "target": { "role": "button", "name": "Save" } },
+      "expect": [{ "kind": "text", "contains": "Saved" }],
+      "budgetMs": 5000 }
+  ],
+  "goal": {
+    "description": "The document is stored once.",
+    "checks": [{ "kind": "element", "target": { "role": "link", "name": "{{title}}" }, "count": 1 }],
+    "readBack": { "via": "reload" }
+  },
+  "never": [{ "kind": "text", "contains": "Something went wrong" }],
+  "budgetMs": 60000,
+  "teardown": [
+    { "id": "clear", "action": { "type": "navigate", "url": "{{baseUrl}}/reset.html" }, "effect": "mutates",
+      "expect": [{ "kind": "text", "contains": "Test data cleared" }] }
+  ],
+  "resettable": true
+}
+```
+
+| Field | Meaning |
+|---|---|
+| `start`, `{{baseUrl}}`, `{{runId}}` | The address of the tested site is given at run time. `{{runId}}` makes a name unique for a run. |
+| `role` | A test role by name, never an account. A precondition has to show it on the page. The journey does not sign in. |
+| `data` | Test values. Real-looking e-mail addresses, card numbers and credentials are refused, here and in every other text. |
+| `steps[].action` | navigate, reload, back, forward, click, type, pressKey, select, check, scroll. A journey stays in one tab. |
+| `steps[].effect` | `mutates` is the default for clicks, keys, selections, checkboxes and Enter. `view` says a control changes no data. It is refused when the control's name says that it saves, sends, pays or deletes. |
+| `steps[].expect` | What the page must show afterwards. Required for clicks, keys and page loads. |
+| `steps[].during` | A passing state, such as a loading message. Not seeing it is reported and is no failure. |
+| `steps[].budgetMs`, `budgetMs`, `goal.budgetMs` | Time limits for a step (default 10 s), for the whole journey including the read-back, and for the goal to show. |
+| `steps[].maxRecoveries` | How often a step that was proven not performed may be tried again (default 2). |
+| `steps[].covers` | Conditions the step exercises, for the report: empty, loading, slow, denied, validation_error, refresh, interruption, back_forward, unsaved. |
+| `goal.readBack` | `"reload"`, or `{ "url": … }` for a second page. Required when a step may change data, or when a check says something was saved, submitted, published or stored. |
+| `never` | Must not show at any reading, from the start page on. |
+| `teardown` | Steps that clean up. Starts with a navigation. |
+
+Checks are the [workflow step checks](WORKFLOWS.md) (`url`, `title`, `element` by role and name) plus `text` with `contains`, and optionally `absent` or `count`. Say what must *not* show with `absent: true`. To prove that something was submitted once, count it: `count: 1` on a name only this journey uses.
+
+## Results
+
+| Outcome | When |
+|---|---|
+| pass | The goal was seen, and seen again in the read-back if there is one. |
+| fail | A step was performed but its expected state did not show in time, something forbidden showed, or the goal or read-back is contradicted. |
+| uncertain | The goal has no check. The page could not be read completely. A submit may or may not have happened. An unconfirmed click left a page that already looked right before. |
+| untested | The scope, the policy or a person refused, a precondition was not met, the browser was the problem, or the run was cancelled. |
+
+The report names the step where the journey ended, with what was expected and what was found. It also gives the time on task (without waiting for approvals), the number of steps, the recovery attempts and the point of abandonment. `checks` holds the same results in the common QA format.
+
+Each step also says what a run record (#337) needs: its effect (`read`, `local` for the open page only, `external` when it may change data), whether repeating it is harmless, every attempt with its times and what became of the action, a check for each expected state with expected, actual and method, and the evidence with the time it was seen. Checks that count towards a result use evidence from after the attempt. No model decides any of them. A run record should treat every check as required except the `during` ones. `external` and `uncertain` map one to one; a step that is `pass` maps to verified.
+
+**Reproduction.** A failure comes with the list of steps that leads to it. When asked to (`minimize`), the runner tries to shorten that list: it resets the data with the teardown and runs the journey again without one step at a time. A step is dropped only if the same step then fails in the same way on a page with the same text. It does not try this, and says so, when the journey is not `resettable`, when an approval was needed, when the failure does not come back, or when the goal failed rather than a step. In the last case, leaving out a step could itself be why the goal is not reached.
+
+## Safety
+
+- **No scope, no run.** The project scope is asked before every action and every reading. A step that may change data also needs `mutate`. An error from the scope counts as a refusal.
+- There is no second execution engine. Each step is a one-step [workflow](WORKFLOWS.md) run, and every action goes through the browser controller with its domain rules, approvals, verification and audit. The scope can only narrow this. Sending, paying and deleting still ask the person.
+- The journey stays on the host of its base address.
+- An action that may have happened is never repeated. Only failures that prove nothing was done are tried again.
+- The step about to act is stored first, in a separate local database. If the extension's worker stops, `recover` closes the run without touching the browser: an open submit is `uncertain`. The teardown then waits until someone asks for it (`cleanUp`).
+- The teardown runs after a pass, a failure and a cancel, under the same rules. It stops at the first step that is refused or does not work, and the report says that test data may be left. It does not run if no step acted, for example because a precondition showed the wrong site.
+
+## Limits
+
+- Clicks and keys are page events, not real input. The extension has no debugger permission. A browser "Leave site?" prompt needs real input, so it is not tested. Unsaved-work messages drawn by the page are.
+- Only buttons, links, fields and similar controls can be found as elements. Everything else is checked as text of the top page. Text inside embedded frames, images, canvas and video is not read, so "playing" means that the page says so.
+- Element and text checks see the moments when the page is read, not the time between.
+- An address check ignores the query, the fragment and the port, and accepts longer paths.
+- A reload shows what the site loads again, which can include a copy kept in the browser. A second page, or another place that lists the data, is stronger evidence.
+- A duplicate that appears only after the read-back is missed.
+- The reproduction compares page text. A page that shows the time or random text will be reported as not reproducible, and a defect without any visible message can hide that a dropped step mattered.
+
+## Calling it
+
+```ts
+const journeys = new JourneyRunner({ scope, executeAction, getTab, store, otherWork, cancelApprovals });
+await journeys.recover();                                             // at worker start
+const report = await journeys.run({ definition, baseUrl, tabId, signal, minimize, executeOptions });
+await journeys.cleanUp(report.runId);                                 // only when teardown.state is "pending"
+```
+
+`executeAction` must be the controller's, with initiator `workflow`: `(action, extra) => controller.executeAction(action, { ...extra, initiator: 'workflow' })`. `executeOptions` is handed on as `extra` with every action of the run, for example its project run, and is not stored: give it to `cleanUp` again. With `user`, the assisted mode would not ask. `otherWork` and `activeLabel()` keep journeys, tasks, workflows and table jobs from using the browser at the same time.
+
+## Tests
+
+- [tests/unit/qa-journeys.test.ts](../tests/unit/qa-journeys.test.ts): the rules, on a fake application with a fake clock.
+- [tests/e2e/qa-journeys.spec.ts](../tests/e2e/qa-journeys.spec.ts): the real extension on [synthetic pages](../tests/e2e/fixtures/qa-journeys/pages.js): editor, gallery, player, dashboard and community. Each seeded defect (false success, stale state, duplicate submit and others) has a clean twin that passes with the same definition. The runner itself runs in an extension page there, because no background route exists yet.
