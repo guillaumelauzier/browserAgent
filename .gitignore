@@ -27,6 +27,8 @@ qa-report-*.json
 qa-report-*.csv
 qa-report-*.md
 qa-report-*.html
+# Results of npm run bench:builds.
+bench-builds/
 # Packaging keys and packed builds: never commit a signing key.
 *.pem
 *.crx

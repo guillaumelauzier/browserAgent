@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "note": "Fixed limits of the bench:workloads rows (#372): checks is the least number per run; modelCalls, modelTokens and tabs are the most per run. Every check must also be correct, present and written once. slow-provider-job was measured at 18 calls and about 45,400 tokens; its token limit has 1 % of room because page references and ids vary in length. Never times: see scripts/workload-budgets.mjs calibrate. A PR that lowers a count lowers its limit here; raising one needs a reason in the PR.",
+  "workloads": {
+    "import-1000-table": { "checks": 1001, "modelCalls": 0, "modelTokens": 0, "tabs": 0 },
+    "import-1000-crm": { "checks": 1001, "modelCalls": 0, "modelTokens": 0, "tabs": 0 },
+    "employers-100": { "checks": 100, "modelCalls": 592, "modelTokens": 1355172, "tabs": 1 },
+    "site-20x3": { "checks": 60, "modelCalls": 0, "modelTokens": 0, "tabs": 1 },
+    "loaded-page-assertion": { "checks": 1, "modelCalls": 0, "modelTokens": 0, "tabs": 1 },
+    "contacts-17": { "checks": 34, "modelCalls": 0, "modelTokens": 0, "tabs": 3 },
+    "application-20": { "checks": 21, "modelCalls": 0, "modelTokens": 0, "tabs": 1 },
+    "run-after-restart": { "checks": 7, "modelCalls": 0, "modelTokens": 0, "tabs": 1 },
+    "two-projects": { "checks": 12, "modelCalls": 0, "modelTokens": 0, "tabs": 2 },
+    "slow-provider-job": { "checks": 4, "modelCalls": 18, "modelTokens": 46000, "tabs": 1 },
+    "stop-slow-job": { "checks": 5, "modelCalls": 0, "modelTokens": 0, "tabs": 1 }
+  }
+}

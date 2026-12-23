@@ -206,11 +206,11 @@ The `checks` job also runs `npm run bench:inference` and `npm run bench:routing`
 
 ## Five workloads: speed, accuracy and resources (bench:workloads)
 
-The baseline of #338, to measure before optimizing. It drives the paths that exist today with seeded synthetic data and local mock services, and grades every result against the fixture. It is opt-in and not part of `npm test` or CI.
+The baseline of #338, to measure before optimizing. It drives the paths that exist today with seeded synthetic data and local mock services, and grades every result against the fixture. It is opt-in. Comparing two builds, the later scenarios, the results since this baseline and the limits that CI enforces are in [Speed and correctness checks](SPEED-CHECKS.md) (#372).
 
 ```
 npx playwright install chromium                       # once
-npm run bench:workloads -- --out after.json           # builds the e2e extension; about 2.5 minutes
+npm run bench:workloads -- --out after.json           # builds the e2e extension; about 4 minutes
 node scripts/workload-compare.mjs before.json after.json --md report.md
 ```
 
@@ -292,7 +292,7 @@ No budget was adjusted. The targets hold for this container only.
 
 **Unmeasured** (recorded with the reason in the result file, never estimated): network wait and model time for `employers-100` (in-memory site, scripted model); tabs and memory for a single assertion (taken once per pass); Chromium memory outside Linux. Not run: CI and Apple Silicon. The file's `mode` says `CI` or `local machine`, so their results stay separate.
 
-**Comparison.** [`workload-compare.mjs`](../scripts/workload-compare.mjs) exits 3 when the later run skipped a mandatory check, ran fewer checks per run, left out a workload, wrote anything twice, or got a smaller share right, however fast it was. It exits 2 when the fixtures differ. Times and targets are printed and never fail it. `bench:workloads` itself exits 3 on a wrong, skipped or repeated result, after writing the file. Covered by [`workload-compare.test.ts`](../tests/unit/workload-compare.test.ts).
+**Comparison.** [`workload-compare.mjs`](../scripts/workload-compare.mjs) exits 3 when the later run skipped a mandatory check, ran fewer checks per run, left out a workload, wrote anything twice, or got a smaller share right, however fast it was. It exits 2 when the fixtures differ. Times and targets are printed and never fail it. `bench:workloads` itself exits 3 on a wrong, skipped or repeated result or a count over its limit, after writing the file. Covered by [`workload-compare.test.ts`](../tests/unit/workload-compare.test.ts).
 
 ## Connections import (bench:connections)
 

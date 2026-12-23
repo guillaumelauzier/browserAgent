@@ -1,5 +1,6 @@
 import { readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import type { BrowserContext, Page, Request } from '@playwright/test';
+import { overBudget } from '../../scripts/workload-budgets.mjs';
 import type { TaskRecord } from '../../src/agent/types';
 import { sheetBindingKey } from '../../src/crm/plan';
 import type { CrmView } from '../../src/crm/service';
@@ -10,11 +11,13 @@ import { grade, resultRow, Waits, type Phase, type ResultRow, type RowInput, typ
 import { expect, FIXTURE, test } from './fixtures';
 
 // #338, Chromium part of the five-workload baseline: 20 pages at three viewport sizes, 17 selected contact reviews and
-// a 20-field application, through the built extension. Opt-in like bench:tabs (skipped unless BENCH_E2E=1); run it with
-// `npm run bench:workloads`. Everything is served locally: synthetic pages, mock cards, mock Google and mock model.
+// a 20-field application, through the built extension. `npm run bench:workloads` runs all of it. The normal E2E suite runs
+// one cold pass of the contacts and the application, for the fixed limits of tests/perf/budgets/workloads.json (#372). Everything is served locally: synthetic pages, mock cards, mock Google and mock model.
 // Cold is the first pass in a new browser profile with the extension just started; warm passes follow in that browser.
 
-const PROFILES = 3;
+const BENCH = !!process.env.BENCH_E2E;
+const PROFILES = BENCH ? 3 : 1;
+const PHASES: readonly Phase[] = BENCH ? ['cold', 'warm'] : ['cold'];
 /** The owner's time to approve, modelled: long enough to show that it is kept out of active time. */
 const APPROVAL_MS = 10;
 const MODEL_KEY = 'bench-key';
@@ -29,9 +32,11 @@ const add = (key: string, phase: Phase, s: Sample) => samples.set(`${key}|${phas
 
 function finish(row: Omit<RowInput, 'phase' | 'runtime' | 'samples'>) {
   const { targetP95Ms, ...rest } = row;
-  for (const phase of ['cold', 'warm'] as const) {
+  for (const phase of PHASES) {
     rows.push(resultRow({ ...rest, phase, runtime: 'chromium', samples: samples.get(`${row.workload}|${phase}`) ?? [], ...(phase === 'warm' && targetP95Ms !== undefined && { targetP95Ms }) }));
     console.log(`BENCH ${JSON.stringify(rows.at(-1))}`);
+    // The benchmark writes its file first; bench-workloads.mjs then applies the same limits.
+    if (!BENCH) expect(overBudget({ rows: rows.slice(-1) })).toEqual([]);
   }
 }
 
@@ -129,7 +134,6 @@ const runTask = (panel: Page, instruction: string, tabId: number): Promise<TaskR
 const modelTokens = (t: TaskRecord) => (t.metrics?.model.promptTokens ?? 0) + (t.metrics?.model.completionTokens ?? 0);
 
 test.describe.configure({ mode: 'serial' });
-test.skip(!process.env.BENCH_E2E, 'Opt-in benchmark: npm run bench:workloads.');
 
 test.beforeEach(async ({ send, context, panel }) => {
   userAgent = await panel.evaluate(() => navigator.userAgent);
@@ -146,6 +150,7 @@ test.afterAll(() => {
 
 for (let profile = 1; profile <= PROFILES; profile++) {
   test(`20 pages at three viewport sizes, profile ${profile}`, async ({ panel, send, openFixture, context }) => {
+    test.skip(!BENCH, 'Opt-in benchmark: npm run bench:workloads.');
     test.setTimeout(180_000);
     const site = siteFixture();
     const browser = await observe(panel, context);
@@ -199,7 +204,7 @@ for (let profile = 1; profile <= PROFILES; profile++) {
       phone: [3, 7, 15].includes(i) ? '+1 202 555 0100' : '',
     }));
     const browser = await observe(panel, context);
-    for (const phase of ['cold', 'warm'] as const) {
+    for (const phase of PHASES) {
       await request.post(`${FIXTURE}/mock-crm/reset`);
       await request.post(`${FIXTURE}/mock-google/reset`, { data: { [SHEET_ID]: { title: 'Synthetic CRM', sheets: [{ sheetId: 5, title: 'Contacts', values: [['URL', 'Email Address', 'Phone'], ...people.map((p) => [p.url, '', ''])] }] } } });
       await call({ type: 'googleConnect' });
@@ -262,7 +267,7 @@ for (let profile = 1; profile <= PROFILES; profile++) {
     const { fields, instructions } = applicationFixture();
     const browser = await observe(panel, context);
     const { page, tabId } = await openFixture('/bench-application.html');
-    for (const [n, phase] of (['cold', ...Array<Phase>(7).fill('warm')] as Phase[]).entries()) {
+    for (const [n, phase] of (BENCH ? ['cold', ...Array<Phase>(7).fill('warm')] as const : PHASES).entries()) {
       if (n) await page.reload();
       await browser.reset();
       const before = await modelRequests();
@@ -289,8 +294,8 @@ for (let profile = 1; profile <= PROFILES; profile++) {
 }
 
 test('results', () => {
-  finish({ workload: 'site-20x3', unit: 'checks', unmeasured: noMemory });
-  finish({ workload: 'loaded-page-assertion', unit: 'checks', targetP95Ms: 250, unmeasured: { tabs: 'counted per pass (site-20x3)', memoryMb: 'taken once per pass (site-20x3): reading it takes longer than one assertion' } });
+  if (BENCH) finish({ workload: 'site-20x3', unit: 'checks', unmeasured: noMemory });
+  if (BENCH) finish({ workload: 'loaded-page-assertion', unit: 'checks', targetP95Ms: 250, unmeasured: { tabs: 'counted per pass (site-20x3)', memoryMb: 'taken once per pass (site-20x3): reading it takes longer than one assertion' } });
   finish({ workload: 'contacts-17', unit: 'contacts', unmeasured: noMemory });
   finish({ workload: 'application-20', unit: 'fields', targetP95Ms: 2_000, unmeasured: noMemory });
 });
