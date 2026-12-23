@@ -315,7 +315,9 @@ export class ReadScheduler {
     clearTimeout(this.wake);
     this.wake = undefined;
     this.refuseLongWaits();
-    for (let f = this.next(); f; f = this.next()) {
+    // One look at the clock for both questions: a pause that ended between two looks would leave its reads with no wake-up.
+    const now = this.now();
+    for (let f = this.next(now); f; f = this.next(now)) {
       this.queue.splice(this.queue.indexOf(f), 1);
       f.state = 'started';
       this.started.add(f);
@@ -325,12 +327,12 @@ export class ReadScheduler {
       void this.run(f);
     }
     // Origins that wait out a rate limit: look again when the first one is over.
-    const until = Math.min(...this.queue.map((f) => this.origin(f.origin).pausedUntil).filter((t) => t > this.now()));
-    if (Number.isFinite(until)) this.wake = setTimeout(() => this.pump(), until - this.now());
+    const until = Math.min(...this.queue.map((f) => this.origin(f.origin).pausedUntil).filter((t) => t > now));
+    if (Number.isFinite(until)) this.wake = setTimeout(() => this.pump(), until - now);
   }
 
   /** The next read that fits: the project served least recently first, then the order asked. */
-  private next(): Flight | undefined {
+  private next(now: number): Flight | undefined {
     if (this.started.size >= this.capacity()) return undefined;
     const { perOrigin, perProject } = this.limits();
     const perProjectNow = new Map<string, number>();
@@ -339,7 +341,7 @@ export class ReadScheduler {
     for (const f of this.queue) {
       const o = this.origin(f.origin);
       const p = f.scope.projectId;
-      if (this.waits(f) || o.running >= Math.min(perOrigin, o.allow) || (perProjectNow.get(p) ?? 0) >= perProject) continue;
+      if (this.waits(f, now) || o.running >= Math.min(perOrigin, o.allow) || (perProjectNow.get(p) ?? 0) >= perProject) continue;
       if (!best || this.lastServed(f) < this.lastServed(best) || (this.lastServed(f) === this.lastServed(best) && f.seq < best.seq)) best = f;
     }
     return best;
@@ -349,8 +351,8 @@ export class ReadScheduler {
     return this.served.get(f.scope.projectId) ?? -1;
   }
 
-  private waits(f: Flight): boolean {
-    return this.stateOf(f.scope.projectId) !== 'running' || this.origin(f.origin).pausedUntil > this.now();
+  private waits(f: Flight, now = this.now()): boolean {
+    return this.stateOf(f.scope.projectId) !== 'running' || this.origin(f.origin).pausedUntil > now;
   }
 
   private refuseLongWaits(): void {

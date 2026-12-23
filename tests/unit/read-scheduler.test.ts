@@ -405,6 +405,18 @@ describe('rate limits', () => {
     expect(now).toEqual([1, 2, 3, 3]);
   });
 
+  it('a wait that ends while the queue is looked at does not leave the reads waiting for ever', async () => {
+    // The clock moves with every look at it, so for some of these waits the end falls between two looks.
+    for (let wait = 1; wait <= 60; wait++) {
+      let t = 0;
+      const { scheduler } = harness({ now: () => ++t, limits: () => ({ perOrigin: 1 }) });
+      outcome(scheduler.read(req(async () => Promise.reject(limited(wait)))));
+      const next = outcome(scheduler.read(req(async () => 'read', { url: 'https://a.example.test/2' })));
+      await vi.runAllTimersAsync();
+      expect({ wait, ...next }).toEqual({ wait, value: 'read' });
+    }
+  });
+
   it('a 429 without Retry-After backs off, longer each time', async () => {
     const { scheduler } = harness(); // random: 1, so the full wait
     const waits: number[] = [];
