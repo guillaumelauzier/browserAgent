@@ -31,6 +31,25 @@ After the write each destination is read back and reported as confirmed, not wri
 
 Keep the assessment area dedicated to this table and avoid concurrent sorts and edits. Existing project contacts are never removed or overwritten when fit changes. Project colours are fill-only. If contact details become available later, review any previous grey background manually.
 
+## Marketing recommendations (#361)
+
+[`src/crm/marketing.ts`](../src/crm/marketing.ts) turns reviewed ICP results into a report per project and a ranked list of ideas to test. It uses no model, stores nothing, and has no side panel page yet. The caller supplies the records; it does not read contacts itself.
+
+**Privacy**
+
+- Contacts are counted once and never listed. Values that look like an address, link, handle or phone number count as missing.
+- A group with fewer than **10** contacts is hidden (`minCohort`, configurable, never below 5). When the hidden rest is itself that small, the next group is hidden too, so it cannot be found by subtraction. Small counts of exclusions, overlap and corrections are left out.
+- Shares are rounded to 5 percent. `modelInput` is the only text a model may receive, and it refuses anything that looks like contact details.
+- Limit: groups from different lists (role and industry) can still be compared with each other, and so can two reports with different settings. **Share a report only with people who may see the contacts.**
+
+**Findings** carry sample size, share of strong fits against everyone's, a cautious estimate (lower end of the 95 % interval), source months, rule version and confidence. Confidence falls with a small sample, old sources and many unknown fits. A finding also says when the group fits another project about as well, and when its share of contacts is changing.
+
+**Recommendations** need 30 contacts with a reviewed fit (`minSample`), otherwise the project is marked `insufficient_data`. Only groups that beat the average even in the cautious estimate are proposed, best first. Each has a message, channel, landing-page change, call to action, metric, comparison period and the result that would prove it wrong. Each statement names its findings or is marked as an assumption. Channel, page and call to action are always assumptions, because the data says nothing about them.
+
+**Review.** Corrections replace a value before counting. `compareRuleVersions` shows how a new rule version moves the same people.
+
+Nothing is sent, uploaded or advertised, and no result is presented as a cause.
+
 ## Manual review and shared restrictions
 
 The manual path offers a plain owner-opened link and a form. The agent, generic browser commands, table jobs and workflows retain their existing restrictions. Only the dedicated reader in [selectedProfile.ts](../src/browser/selectedProfile.ts) handles the one-time exception.
