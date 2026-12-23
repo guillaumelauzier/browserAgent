@@ -4,7 +4,8 @@
  * - Grey (#E0E0E0) on empty contact-information cells only when the owner's
  *   review confirmed no contact information is available.
  * - Red (#F4CCCC) on the profile and status cells only when the owner
- *   confirmed the profile is unavailable or deleted.
+ *   confirmed the profile is unavailable or deleted. A selected review
+ *   colours the status cell only, after the page also said "not found".
  * - Login walls, rate limits, permission errors and transient failures never
  *   colour anything and never clear anything.
  * - Only formatting the extension applied (recorded in `OwnedFormat`) is ever
@@ -71,6 +72,12 @@ const isWhite = (c: Rgb | undefined) => !c || to255(c) === '255,255,255';
 /** Formatting changes for one contact after a conclusive review. Pure. */
 export function planFormatting(contactId: string, outcome: ReviewOutcome | undefined, row: number, cells: readonly SheetCell[], indexes: ColumnIndexes, owned: readonly OwnedFormat[], missing?: readonly ('email' | 'phone')[]): FormatOp[] {
   if (!outcome || isInconclusive(outcome)) return [];
+  if (missing && outcome === 'profile_unavailable') {
+    // Selected review: only the status cell, and only when neither the owner nor a formula uses it.
+    const column = indexes.reviewStatus;
+    const cell = column ? cells[column - 1] : undefined;
+    return column && !cell?.formula && isWhite(cell?.background) ? [{ contactId, key: 'reviewStatus', row, column, action: 'apply', color: 'red' }] : [];
+  }
   const mine = owned.filter((o) => o.contactId === contactId);
   const want = new Map<CrmColumnKey, FormatColor>();
   if (missing) {

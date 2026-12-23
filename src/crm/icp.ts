@@ -9,6 +9,8 @@
  * `validateTaxonomy` and nothing here infers them.
  */
 
+import type { ProjectIcp } from './projectIcp';
+
 export const ICP_DIMENSIONS = ['role', 'industry', 'seniority', 'companySize', 'geography', 'investmentFocus'] as const;
 export type IcpDimension = (typeof ICP_DIMENSIONS)[number];
 
@@ -35,7 +37,11 @@ export interface IcpSegment {
 }
 
 export interface IcpTaxonomy {
+  /** Absent on settings saved before per-project ICPs (#339): segments only. */
+  version?: 2;
   segments: IcpSegment[];
+  /** Per-project ICPs, evaluated by projectIcp.ts. Only read when `version` is 2. */
+  projects?: ProjectIcp[];
 }
 
 export type IcpSubject = Partial<Record<IcpAttribute, string>>;
@@ -178,7 +184,8 @@ export function validateTaxonomy(input: unknown): TaxonomyProblem[] {
 
 const fold = (s: string) => s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
 
-function keywordHit(value: string, keywords: readonly string[]): string | undefined {
+/** The first keyword found as whole words, accents and case ignored. */
+export function keywordHit(value: string, keywords: readonly string[]): string | undefined {
   const v = ` ${fold(value).replace(/[^\p{L}\p{N}]+/gu, ' ')} `;
   return keywords.find((k) => v.includes(` ${fold(k).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `));
 }
