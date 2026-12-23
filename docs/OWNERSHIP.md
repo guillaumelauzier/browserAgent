@@ -30,6 +30,7 @@ Boundaries follow the existing `src/` directories ([architecture](ARCHITECTURE.m
 | Security | `src/security/` | Policy, approval, audit, permissions, credentials | Any weakening of a gate needs an ADR and owner decision |
 | Research | `src/research/` (M6), `src/research/loop/` (M7) | Orchestration, adapters, loop engine, dispatch ledger | `src/research/loop/types.ts` is *shared* ([M7 contract](M7-INTEGRATION-CONTRACT.md)) |
 | Tables and jobs | `src/integrations/`, `src/jobs/` | Sheets/Drive/CSV, table job runner | Routine |
+| Candidate profile | `src/candidate/` | Private CV facts, file references and drafts ([contract](CANDIDATE-PROFILE.md)) | Imported only by its routes and page; a boundary test enforces this |
 | Workflows | `src/workflows/` | Definitions, runs, checkpoints | Routine |
 | Item runs | `src/recovery/` | Per-item recovery adapter ([item runs](ITEM-RUNS.md)) | Routine |
 | Read scheduling | `src/scheduling/` | Bounded page reads, tab leases, batched table rows ([read scheduling](READ-SCHEDULING.md)) | Routine |

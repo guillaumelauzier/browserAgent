@@ -8,7 +8,8 @@ import { describe, expect, it } from 'vitest';
 import type { ContactCapture } from '../../src/crm/capture';
 import type { FieldChange } from '../../src/crm/plan';
 import type { SyncJob } from '../../src/crm/sync';
-import { captureFields, needsOverwriteApproval, SyncPanel } from '../../src/ui/pages/CrmPage';
+import type { ContactFit } from '../../src/crm/projectIcp';
+import { captureFields, FitList, needsOverwriteApproval, SyncPanel } from '../../src/ui/pages/CrmPage';
 
 const saved: ContactCapture = {
   contactId: 'crm:c-1',
@@ -94,5 +95,16 @@ describe('SyncPanel', () => {
   it('disables Preview while a sync is being followed', () => {
     expect(render(job('running'), true)).toMatch(/<button[^>]*disabled=""[^>]*>Preview changes</);
     expect(render(job('completed'))).not.toMatch(/<button[^>]*disabled=""[^>]*>Preview changes</);
+  });
+});
+
+describe('FitList (#339)', () => {
+  it('explains a fit with its references and rule version, and shows an owner assessment as such', () => {
+    const base: ContactFit = { kind: 'contact_fit', projectId: 'a', label: 'Project A', status: 'unknown', ruleStatus: 'unknown', decidedBy: 'rules', score: 0.5, coverage: 0.5, ruleVersion: '1-abc', reasons: [{ code: 'CRITERION_MATCHED', attribute: 'role', rule: 'contains "cfo"', refs: ['sheet:role'] }, { code: 'EVIDENCE_MISSING', attribute: 'needs', refs: [] }] };
+    const html = renderToStaticMarkup(<FitList fits={[base, { ...base, projectId: 'b', label: 'Project B', status: 'match', decidedBy: 'owner' }]} busy={false} onReview={() => {}} />).replace(/&quot;/g, '"');
+    expect(html).toContain('Project A: unknown (50%) — matched role contains "cfo" — missing needs');
+    expect(html).toContain('Evidence: sheet:role. Rules 1-abc.');
+    expect(html).toContain('Project B: match — reviewed by owner, rules say unknown');
+    expect(html).toMatch(/<option value="match" selected="">Your assessment: match/);
   });
 });

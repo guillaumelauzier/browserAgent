@@ -90,6 +90,46 @@ These requests are **read-only page reads**. The scope is fixed by code when the
 - The diagnostics export contains only the kind of query, the outcome, counts and timings. It never contains element names, option text or values.
 - No page content is sent anywhere, so these requests do not need the consent to send page content to the model provider.
 
+## One observation for several reads (#346)
+
+The deterministic engine ([FORM-INTERACTIONS.md](FORM-INTERACTIONS.md), [ROUTINE-ACTIONS.md](ROUTINE-ACTIONS.md)) reads the page many times: before and after each action, for each check, and again for all checks at the end. These reads now share one observation while the page stays the same. Saved workflow steps use it for their checks too.
+
+The observation lives in the content script of its own document ([PageObservations.ts](../src/browser/observation/PageObservations.ts)). Every read still goes to the page. There, code decides whether a new scan is needed:
+
+- **Who may share.** Only reads that ask for it, of the same kind, in the same task or workflow run. A task belongs to one project and one account. The tab, frame and document always match, because each document holds its own.
+- **When it is dropped.** After every action of ours, after any change to the elements, attributes or text (open shadow roots included), on a route change or navigation, and after 10 seconds.
+- **What is checked on every read.** Some changes send no notice: a value, checked state or selection set by a script, a style or media query, a scroll, a resize, a transition, a shadow root attached later. The scan therefore records every such thing it read, and each reuse reads them all again. Any difference means a new scan.
+- **What never uses it.** Approvals, the check of a target right before an action (the element is looked up live on the page), the read-back made by the action itself, the page the model sees, and the final check of a task. The final check takes one new scan and judges all conditions on it.
+
+Nothing is stored. A password is not kept, only its length.
+
+**Waits.** When a result is not there yet, the engine used to sleep 250 ms and look again. It now asks the page to answer once it has changed and has been still for 50 ms. The total time is the same as before, so a slow page still gets it. An unchanged page is not scanned again. These waits remain:
+
+| Wait | Why it stays |
+|---|---|
+| 600 ms without changes after a click (at most 2.5 s) | Nothing on the page says that a click will have no further effect. A shorter wait could count too early and click once too often. It now ends exactly when the page has been quiet that long. |
+| 50 ms after a checkbox change | It is how a page that puts the old state back is noticed. |
+| 40 ms between tries to match an embedded frame | Only when the frame has not answered yet, at most 4 times. |
+| Polls for a page load, and the retry delays of saved steps | They already end when the condition holds. |
+
+**Long values.** The usual read cuts a field's value at 120 characters. Reads that compare or edit a longer value now take it whole, up to 5,000 characters. Before, replacing text in a longer field could lose the rest of it. A field with more text than that is not edited. A quoted text is typed with its line breaks and spaces as written.
+
+**Repeated forms.** Table jobs already reuse the steps of a verified row and go back to the agent when the page does not match ([WORKFLOWS.md](WORKFLOWS.md#table-job-rows-perf-12)). Fields are found again by role and name each time, so nothing about an earlier page is trusted.
+
+`npm run bench:observation` counts scans (synthetic, jsdom, 20 runs each; the container, 2026-12-23). "Before" is the engine without sharing. The scan counts were the same on unmodified main.
+
+| Task | Scans before | Scans after | Wall p50 / p95 before, ms | Wall p50 / p95 after, ms |
+|---|---|---|---|---|
+| 1 write and 7 checks | 17 | 3 | 76.6 / 205.5 | 36.1 / 44.8 |
+| 6 writes, 1 protected field | 20 | 9 | 202.2 / 305.6 | 167.0 / 182.6 |
+| 1 click whose result comes 90 ms late | 5 | 5 | 289.6 / 302.8 | 169.2 / 180.5 |
+
+Correctness is counted apart from time: 600 shared reads after 200 changes (rerenders, a recycled list, values set by scripts, styles) gave 0 stale reads. The same check runs in Chromium with real layout, styles and frames ([page-observation.spec.ts](../tests/e2e/page-observation.spec.ts)).
+
+In headless Chromium, on a synthetic page with 1,800 controls and with the message round trip included, a scan takes 39.5 ms (p95 46.4) and a checked reuse 10.9 ms (p95 22.5).
+
+A page that changes all the time gains nothing: each read is a new scan, as before. Not tested live.
+
 ## Measured (synthetic)
 
 `npm run bench:domquery` ([tests/perf/dom-query.perf.test.ts](../tests/perf/dom-query.perf.test.ts)) runs each kind through the orchestrator and the real BrowserController, with a simulated content script and a model that fails the run if it is called. There are 15 runs per kind. The run asserts 0 model calls, 0 retries, 0 prompt tokens, one browser read and a p95 under 1 s. Measured in the Linux container on 2026-12-20. The browser is simulated, so the times are the extension's own overhead, not Chrome's.

@@ -101,7 +101,8 @@ export function normalizeWebsite(v: string): string | undefined {
   }
 }
 
-function normalizeField(field: ContactField, raw: string): string | undefined {
+/** One field value as it may be kept, or undefined when it is not valid for that field. */
+export function normalizeField(field: ContactField, raw: string): string | undefined {
   switch (field) {
     case 'email':
       return normalizeEmail(raw);

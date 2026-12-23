@@ -38,7 +38,7 @@ export type ContactFields = Partial<Record<ContactField, string>>;
 export const CONTACT_INFO_FIELDS: readonly ContactField[] = ['email', 'phone', 'website'];
 
 /** Owner-maintained, read-only classification inputs that may live in the CRM. */
-export const ICP_INPUT_FIELDS = ['industry', 'companySize', 'investmentFocus'] as const;
+export const ICP_INPUT_FIELDS = ['industry', 'companySize', 'investmentFocus', 'companyStage', 'needs', 'languages', 'decisionContext', 'objections', 'goals'] as const;
 export type IcpInputField = (typeof ICP_INPUT_FIELDS)[number];
 
 /** Every CRM column the module knows about. */
