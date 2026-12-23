@@ -1,10 +1,10 @@
 /**
  * PERF-12 (#174), table-job opt-in: compile one table row that the agent finished into steps the other rows repeat
  * without the model. Built on `compileTask` (fully verified tasks only) and replayed by `WorkflowRunner`; this module
- * only binds typed text to the row's columns and refuses anything that could differ from row to row.
+ * only binds typed text and opened addresses to the row's columns and refuses anything that could differ from row to row.
  *
  * Refused (the agent then does the next row as before):
- *  - a row value the instruction uses that was not typed or selected as it stands: the agent used it in a way that a
+ *  - a row value the instruction uses that was not typed, selected or opened as it stands: the agent used it in a way that a
  *    repeated step would not;
  *  - typed text that is not exactly one column's value, and any other step field that holds a row value;
  *  - a plan or instruction with a condition, loop or question;
@@ -16,7 +16,9 @@ import { READ_ONLY_ACTION_TYPES } from '../agent/tools/browserTools';
 import { sameDestination } from '../agent/orchestrator/planAdvance';
 import { hostsNamedIn, navigationScopeReason, webHost } from '../security/policy/navigationScope';
 import { isManualOnlyDomain } from '../security/policy/SecurityPolicy';
+import { isRestrictedUrl, normalizeNavigableUrl } from '../shared/util/url';
 import { compileTask } from './compile';
+import { withinDomains } from './inputs';
 import { validateWorkflowDefinition } from './schema';
 import type { WorkflowDefinition, WorkflowStep } from './types';
 
@@ -60,6 +62,13 @@ const isTemplate = (s: string) => /^\{\{[A-Za-z_][A-Za-z0-9_]*\}\}$/.test(s);
 /** A path segment that looks like an id (a number, or a long code): it is different for every row. */
 const hasIdSegment = (url: URL) => url.pathname.split('/').some((s) => /^\d+$/.test(s) || (s.length >= 16 && /\d/.test(s)));
 
+/** Whether the address a step led to holds the last part of the row's own address: then it differs for every row. */
+function followsRow(landed: URL, opened: readonly URL[]): boolean {
+  const segments = (u: URL) => u.pathname.split('/').filter(Boolean);
+  const in_ = new Set(segments(landed));
+  return opened.some((u) => in_.has(segments(u).at(-1) ?? ''));
+}
+
 const parse = (url: string | undefined): URL | undefined => {
   try {
     return url ? new URL(url) : undefined;
@@ -91,12 +100,30 @@ export function compileRow(task: TaskRecord, src: RowSource, now: number = Date.
     return same.length === 1 ? same[0]![0] : undefined;
   };
   const bound = new Set<string>();
+  /** Columns whose value is an address the row opened, and those addresses. */
+  const opened = new Map<string, URL>();
+  const columnOfUrl = (url: string): string | undefined => {
+    const at = normalizeNavigableUrl(url);
+    const same = inputs.filter(([, v]) => at && normalizeNavigableUrl(v) === at);
+    return same.length === 1 ? same[0]![0] : undefined;
+  };
   const scope = { knownHosts: [...hostsNamedIn(src.instruction), ...[webHost(entries[0]!.recorded.page ?? '')].filter((h): h is string => !!h)] };
 
   for (const [i, step] of steps.entries()) {
     const { action } = step;
     const rec = entries[i]!.recorded;
     if (action.type === 'openTab') return no('The row opened a new tab.');
+    const column = action.type === 'navigate' ? columnOfUrl(action.url) : undefined;
+    if (action.type === 'navigate' && column) {
+      // The row's own address. Whether another row's address may be opened is decided for that row (`repeatRefusal`).
+      const url = new URL(normalizeNavigableUrl(action.url)!);
+      if (isManualOnlyDomain(url.href)) return no('A step opens a site that is handled manually.');
+      opened.set(column, url);
+      action.url = `{{${column}}}`;
+      // Where the address led in this row: the address itself, or (after a redirect) only its site is checked.
+      if (sameDestination(entries[i + 1]?.recorded.page ?? rec.landed, url)) step.expect = [{ kind: 'url', equals: action.url }];
+      continue;
+    }
     if (action.type === 'navigate' && navigationScopeReason(action.url, scope, { newSites: true })) return no('A step opens a site your instruction does not name.');
     if (action.type === 'type') {
       if (rec.sensitive) return no('The row typed into a sensitive field.');
@@ -114,13 +141,16 @@ export function compileRow(task: TaskRecord, src: RowSource, now: number = Date.
     }
     // The page a click or Enter led to is what shows that a form was accepted.
     const landed = parse(rec.landed);
-    if (landed && action.type !== 'navigate' && !hasIdSegment(landed) && !sameDestination(rec.page, landed)) {
+    if (landed && action.type !== 'navigate' && !hasIdSegment(landed) && !followsRow(landed, [...opened.values()]) && !sameDestination(rec.page, landed)) {
       step.expect = [...(step.expect ?? []), { kind: 'url', equals: `${landed.origin}${landed.pathname}` }];
     }
   }
 
-  const unbound = src.used.filter((v) => !bound.has(v));
-  if (unbound.length) return no(`{{${unbound[0]}}} was not typed or selected as it is in the table.`);
+  const both = [...opened.keys()].find((v) => bound.has(v));
+  if (both) return no(`{{${both}}} was both opened and typed.`);
+  const variables = [...bound, ...opened.keys()];
+  const unbound = src.used.filter((v) => !variables.includes(v));
+  if (unbound.length) return no(`{{${unbound[0]}}} was not typed, selected or opened as it is in the table.`);
   const last = [...steps].reverse().find((s) => !READ_ONLY_ACTION_TYPES.has(s.action.type) && s.action.type !== 'scroll');
   if (!last) return no('The row made no change that could be repeated.');
   if (!last.idempotent && !last.expect?.length) return no('The result of the last action cannot be checked on the page.');
@@ -148,12 +178,31 @@ export function compileRow(task: TaskRecord, src: RowSource, now: number = Date.
     name: 'Table job row',
     description: 'Compiled from a table row the agent finished; repeated for the other rows without the model.',
     version: 1,
-    parameters: [...bound].map((name) => ({ name, type: 'string', required: true })),
+    parameters: variables.map((name) => ({ name, type: opened.has(name) ? 'url' : 'string', required: true })),
     steps: all,
     completionCriteria: ['Every step completed.'],
     allowedDomains: hosts,
     budget: { maxActions: all.length * 2 + 5, maxPages: all.length + 2 },
   };
   const v = validateWorkflowDefinition(definition);
-  return v.ok ? { ok: true, compiled: { definition: v.definition, variables: [...bound] } } : no('The steps could not be described as a workflow.');
+  return v.ok ? { ok: true, compiled: { definition: v.definition, variables } } : no('The steps could not be described as a workflow.');
+}
+
+/**
+ * Why a row must go to the agent instead of repeating the compiled steps, or undefined. An address from the table is
+ * opened without the agent only when the agent itself could open it without asking the owner: on the site the tab is
+ * on or one the instruction names, and not shaped to carry data out. The agent asks about any other.
+ */
+export function repeatRefusal(c: CompiledRow, instruction: string, inputs: Record<string, string>, tabUrl: string | undefined): string | undefined {
+  if (c.variables.some((v) => !inputs[v]?.trim())) return 'A value is blank.';
+  const domains = c.definition.allowedDomains;
+  if (!withinDomains(tabUrl, domains)) return 'The tab is on another site.';
+  const scope = { knownHosts: [...hostsNamedIn(instruction), ...[webHost(tabUrl)].filter((h): h is string => !!h)] };
+  for (const p of c.definition.parameters) {
+    if (p.type !== 'url') continue;
+    const url = normalizeNavigableUrl(inputs[p.name]!);
+    if (!url || isRestrictedUrl(url)) return `{{${p.name}}} is not an address that can be opened.`;
+    if (!withinDomains(url, domains) || navigationScopeReason(url, scope, { newSites: true })) return `{{${p.name}}} opens another site, or an address the agent has to ask about.`;
+  }
+  return undefined;
 }
