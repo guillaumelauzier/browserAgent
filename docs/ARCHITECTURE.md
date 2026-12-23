@@ -134,6 +134,7 @@ src/
   qa/visual/         layout measurements, browser settings, masked screenshots and approved pictures (docs/QA-VISUAL.md)
   workflows/   (M5)  schema (validation), WorkflowDefinitionRepository (versions), checkpoints + WorkflowRunRepository (intent/outcome ledger), inputs (input checks, templates), WorkflowRunner (engine)
   projects/          profiles, page-to-project scope, reviewed run plans, guard asked by BrowserController (PROJECTS.md)
+  capabilities/      registered features, goal reading and their runs over an approved project run (RUN-PANEL.md)
   integrations/google-sheets   GoogleAuth (token strategies), SheetsClient, GoogleSheetTable
   integrations/google-drive    DriveClient (drive.file: account, app-property search, folder, multipart upload)
   integrations/table           TableSource abstraction, CSV, A1 notation, header detection, local tables

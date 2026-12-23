@@ -1,0 +1,129 @@
+/**
+ * Quick smoke check (#370): opens each start page of the approved run and says
+ * whether it answers and whether its files, images, fonts and videos load. It
+ * uses the runtime check of #352. It presses nothing and sends nothing.
+ */
+import type { RawObservation } from '../qa/findings/contract';
+import { redactObservation, type RedactedObservation } from '../qa/findings/redact';
+import { routeTemplate } from '../qa/findings/text';
+import { sampleObservations, type RunContext } from '../qa/runtime/observations';
+import type { RuntimeCheckInput, RuntimeCheckResult } from '../qa/runtime/runCheck';
+import type { GuardDecision, GuardRequest } from '../projects/ProjectService';
+import type { ProjectRunRef } from '../projects/types';
+import type { PageStatusProbe } from '../research/SourceVerifier';
+import type { BrowserAction } from '../shared/types/actions';
+import { AgentError, type ActionResult } from '../shared/types/results';
+import type { Capability } from './types';
+
+export interface SmokeSettings {
+  /** How long each page is watched. */
+  watchSeconds: number;
+  /** Who the site is for, as the owner says it. Only a label on the findings. */
+  audience?: string;
+}
+
+export interface SmokeDeps {
+  /** Through BrowserController: policy, approval, project scope and audit apply. */
+  execute(action: BrowserAction, run: ProjectRunRef): Promise<ActionResult>;
+  authorize(req: GuardRequest): Promise<GuardDecision>;
+  tabUrl(tabId: number): Promise<string>;
+  pageStatus: PageStatusProbe;
+  check(input: RuntimeCheckInput): Promise<RuntimeCheckResult>;
+}
+
+const DEFAULT_SECONDS = 3;
+const SECONDS = { min: 1, max: 15 };
+/** Opening and reading one page, on top of the watch time. */
+const LOAD_MS = 2_000;
+
+/** A failure of an action as the error it was, so its code and details keep their meaning. */
+export function errorOfResult(r: ActionResult): AgentError | undefined {
+  if (r.success) return undefined;
+  const { code, message, retryable, details } = r.error ?? { code: 'INTERNAL' as const, message: 'The page could not be opened.', retryable: false };
+  return new AgentError(code, message, retryable, details);
+}
+
+/** A stable name for one page, from its redacted route. */
+export const areaOf = (url: string): string => `page-${routeTemplate(url).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 80) || 'home'}`;
+
+function opens(ctx: RunContext, sample: { build: string; viewport: RawObservation['viewport']; observedAt: number }, status: number | undefined): RawObservation {
+  return {
+    id: `${ctx.checkId}-opens`,
+    runId: ctx.runId,
+    projectKey: ctx.projectKey,
+    basis: 'observed',
+    component: ctx.area,
+    rule: 'page-opens',
+    failureCondition: 'The page answers with an error',
+    title: 'Page answers with an error',
+    build: sample.build,
+    url: ctx.url,
+    viewport: sample.viewport,
+    userState: ctx.userState,
+    expected: 'The page answers without an error',
+    actual: status === undefined ? 'The browser did not report how the server answered.' : `The server answered with status ${status}.`,
+    steps: ['Open the page'],
+    attempts: status === undefined ? 0 : 1,
+    failures: status !== undefined && status >= 400 ? 1 : 0,
+    audience: ctx.audience,
+    severity: { level: 'high', rationale: 'Visitors do not get the page' },
+    impact: { blocksCriticalPath: false, accessibilityBarrier: false },
+    confidence: 'high',
+    acceptanceTest: 'The page answers without an error in a repeated check',
+    observedAt: sample.observedAt,
+    evidence: [],
+  };
+}
+
+export function quickSmoke(d: SmokeDeps): Capability<SmokeSettings> {
+  return {
+    id: 'quick_smoke',
+    description: 'Opens each page once and checks that it answers and that its files, images, fonts and videos load.',
+    actions: ['observe', 'navigate'],
+    availability: async () => ({ ok: true }),
+    parseSettings(input) {
+      const errors: string[] = [];
+      if (typeof input !== 'object' || input === null || Array.isArray(input)) return { ok: false, errors: ['The settings are not valid.'] };
+      const { watchSeconds = DEFAULT_SECONDS, audience, ...rest } = input as Record<string, unknown>;
+      for (const k of Object.keys(rest)) errors.push(`Unknown setting: ${k.slice(0, 40)}.`);
+      if (typeof watchSeconds !== 'number' || !(watchSeconds >= SECONDS.min && watchSeconds <= SECONDS.max)) errors.push(`Watch each page for ${SECONDS.min} to ${SECONDS.max} seconds.`);
+      if (audience !== undefined && (typeof audience !== 'string' || !audience.trim() || audience.length > 80)) errors.push('Describe the audience in at most 80 characters.');
+      if (errors.length) return { ok: false, errors };
+      return { ok: true, settings: { watchSeconds: watchSeconds as number, ...(audience !== undefined && { audience: (audience as string).trim() }) } };
+    },
+    itemMs: (s) => s.watchSeconds * 1000 + LOAD_MS,
+    plan: (s) => ({
+      steps: [
+        'Opens each start page once in the chosen tab. The page you have open there is replaced.',
+        `Watches it for ${s.watchSeconds} seconds: server answer, files, images, fonts, videos.`,
+        'Follows no links, presses nothing and fills in nothing.',
+      ],
+      localDrafts: ['Findings, with private data removed'],
+      externalWrites: [],
+    }),
+    async runItem(item, settings, { run, evidence, tabId, signal }) {
+      const failed = errorOfResult(await d.execute({ type: 'navigate', tabId, url: item.url }, run));
+      if (failed) throw failed;
+      // The guard allowed the page that loaded, a redirect included. The check below does not pass the controller, so it is asked here.
+      const url = await d.tabUrl(tabId);
+      const may = await d.authorize({ run, tabId, action: 'observe' });
+      if (!may.ok) throw new AgentError('POLICY_BLOCKED', may.reason, false, { scopeCode: may.code });
+      const answer = await d.pageStatus(tabId);
+      if (answer.kind === 'error_page') throw new AgentError('NAVIGATION_FAILED', 'The browser could not load the page.', true);
+      if (answer.kind === 'no_access') throw new AgentError('PERMISSION_REQUIRED', 'Allow the extension to read this site, then resume.');
+
+      const result = await d.check({ tabId, clearedUrl: url, build: 'not stated', profile: { name: 'warm', how: 'opened in the owner’s tab, with whatever the browser had stored' }, durationMs: settings.watchSeconds * 1000, targets: [], signal });
+      if (result.status !== 'complete') throw new AgentError('CONTENT_SCRIPT_UNAVAILABLE', result.reason, true);
+      const ctx: RunContext = {
+        ...evidence, checkId: item.id, area: areaOf(item.url), url: item.url, userState: 'sign-in state not checked',
+        audience: { label: settings.audience ?? 'visitors', reach: 'unknown' },
+      };
+      const raw = [opens(ctx, result.sample, answer.status), ...sampleObservations(result.sample, [], ctx)];
+      const kept: RedactedObservation[] = raw.flatMap((o) => {
+        const r = redactObservation(o);
+        return r.ok ? [r.value] : [];
+      });
+      return { observations: kept, leftOut: raw.length - kept.length };
+    },
+  };
+}
