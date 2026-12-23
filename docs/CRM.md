@@ -15,9 +15,36 @@ Use this only where you have permission to process the professional information 
 1. Connect the worksheet and check the profile URL, email and phone mapping. For connection exports with First Name, Last Name, Email Address and Phone, the URL column is suggested as the profile. Import the queue.
 2. Optionally save one professional ICP segment per project. Role keywords also search the visible professional sections. Company, geography and other structured inputs come from mapped row fields. Check the reported rules before relying on a match. No match means no matching evidence in the available text. It does not establish lack of fit.
 3. In **Selected LinkedIn rows**, enter row numbers or ranges such as `2-6, 9`. Inspect the targets, choose your processing basis and confirm the one-time read. **Read and preview** requests host access for the www origin. Chrome can retain that grant. Each batch still needs a new confirmation.
-4. Up to three tabs open together, at most 25 selected profiles total. The reader checks the profile link inside an English Contact info dialog and waits for stable text and the connection footer. It uses loaded sections only. Incomplete or ambiguous reads stop the batch before preview. Review affected rows manually. No login automation or alternate lookup is attempted.
+4. Up to three tabs open together, at most 25 selected profiles total. The reader checks the profile link inside the Contact info dialog and waits for stable text and the connection footer. It uses loaded sections only. Any inconclusive read stops the batch before preview, and the message names the row and the reason, never a value. Review affected rows manually. No login automation or alternate lookup is attempted.
 5. Check the proposed blank-field fills and per-field colours. Missing email and missing phone are independent. The selected path preserves formulas, links, existing data and custom backgrounds. Conflicting values stop the preview. **Select all empty field fills** selects the displayed fills. Review colours default on for this path. **Approve & write** is a separate action. The normal job readback and reconciliation rules apply.
 6. Project results are shown by row. Optional mapped ICP tags and rationale columns receive positive matches on the source worksheet after approval. Optional [project distribution](CRM-SETUP.md#optional-project-distribution) populates up to two named assessment tabs in the same workbook. It never creates a tab. No raw profile narrative goes into jobs, logs or model prompts. Previewed contact values are private local CRM job data subject to the existing retention controls.
+
+### What a read can conclude (#359)
+
+Each read ends in one of three ways:
+
+| Read | Meaning | Effect |
+|---|---|---|
+| Complete | A stable card for exactly this profile, with its footer. Email and phone are each *present* or *confirmed absent*. | Fills blank cells. Only a confirmed absent field turns its own empty cell grey. |
+| Not found | An explicit not-found page at exactly this profile's address. | See *Missing profiles* below. |
+| Inconclusive | Sign-in page, security check, another profile, timeout, provider error, no site access, a tab you opened during the read, an unsupported language or label, more than one possible card, or a field that is *incomplete*, *inaccessible* (hidden) or *ambiguous*. | Stops the batch before any preview. Nothing is coloured or written. |
+
+**Languages.** English, French and German interface labels are listed in one table (`DIALOG_LABELS` in [selectedProfile.ts](../src/browser/selectedProfile.ts)). A card in another language, with mixed languages or with an unknown section is inconclusive. The labels come from synthetic fixtures and **were not checked on the live site**, so a real card can stop a batch until its label is added.
+
+**Missing profiles.** The page alone is not enough. If you already recorded the contact as *Profile unavailable (confirmed)* in the review queue, the row gets that text in a blank Review status cell, and the cell turns red. A status already in the sheet is kept and only coloured. A formula or a colour of your own in that cell is left alone. If you have not recorded it, the row is reported as possibly missing and nothing is planned for it. Record it in the queue, then select the row again. A missing profile never turns email or phone grey.
+
+**After a stopped batch.** Cards already read completely stay in the extension worker's memory for up to 10 minutes. They are never stored, logged or exported, and Chrome can drop them sooner. They are used only by a new selection you confirm, and only for the same worksheet, row content, contact and processing basis. Otherwise the profile is read again. A finished preview, a worksheet or mapping change, a Google account change and any deletion of CRM data clear them.
+
+**Speed.** The reader reacts to page changes instead of checking at a fixed interval. The limits are 12 s for the page and 9 s for the card. `npm run bench:selected` compares it with the previous reader on synthetic pages in headless Chromium (4-core Xeon 2.80 GHz, 16 runs per case). Not a live measurement:
+
+| Synthetic page | Before p50 / p95 | After p50 / p95 |
+|---|---|---|
+| Ready at once, both fields | 158 / 167 ms | 159 / 167 ms |
+| Ready at once, neither field | 157 / 163 ms | 161 / 167 ms |
+| Dialog filled after 500–650 ms | 762 / 913 ms | 733 / 811 ms |
+| Link after 300–450 ms, then the same dialog | 1,214 / 1,365 ms | 1,121 / 1,211 ms |
+
+A page that is ready at once is not read faster: the 150 ms stability check is kept.
 
 ### Project batch
 

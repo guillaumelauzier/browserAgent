@@ -423,7 +423,9 @@ export function syntheticSite(pages: Record<string, SitePage>, start: string, op
     docId++;
     changed = true;
   };
-  return { tabs, content, nav, ops, current, reset };
+  return {
+    /** The current page's field values by name. */
+    fields: () => Object.fromEntries(current().elements.map((e) => [e.name, values.get(`${current().url}#${e.ref}`) ?? ''])), tabs, content, nav, ops, current, reset };
 }
 
 /* ------------------------------------------------------------------ */

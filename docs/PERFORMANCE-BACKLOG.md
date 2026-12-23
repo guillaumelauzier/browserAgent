@@ -292,7 +292,8 @@ Status words: **implemented** (the item's goal is on `main` and wired in product
   - **Fallback:** a page that does not match goes to the agent only while no unrepeatable step has run. After one has, the owner decides. A rejected approval or a policy refusal pauses the job and is never handed to the agent.
   - **Benchmark:** `bench:inference`, "table job (3 rows, steps repeated)": 0 model calls for rows 2 and 3; 7 calls for the job against 14 for the template job with the model on every row (a similar form; the scripted models differ by one call per row). Three Submits, three approvals.
   - **Tests:** `tests/integration/table-job-repeat.test.ts`, `tests/unit/compile-row.test.ts`, and a Chromium run in `tests/e2e/data.spec.ts`.
-  - **Not covered:** jobs with output columns (the values need the model), jobs that open an address from the table (`{{url}}`), and a live run (runbook D3b).
+  - **Not covered:** jobs with output columns (the values need the model), and a live run (runbook D3b).
+  - **Addresses from the table (`{{url}}`, follow-up):** bound to the column and opened in replay only when the agent could open them without asking (`repeatRefusal`); other sites go to the agent.
 
 ### PERF-13 — Native routes for simple act forms
 - **Goal:** rule-parsed `navigate`, `click_named`, `type_named`, `scroll` and `find_text` routes with name targets ([spec §4](PERFORMANCE-ARCHITECTURE.md#4-deterministic-routing-to-native-browser-apis)).
