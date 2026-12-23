@@ -1,0 +1,179 @@
+{
+  "about": "Synthetic labelled corpus for per-project ICP fit (#339). Every person, company and figure is fictional. Labels were written from the reader's note of each contact, before the evaluator existed, and are not adjusted to what the rules return.",
+  "labelGuide": {
+    "match": "A careful reader of this evidence would count the contact in the project's audience.",
+    "weak": "The evidence is readable and points elsewhere, or supports only a small part of the profile.",
+    "conflict": "The evidence itself rules the contact out, or two pieces of evidence contradict each other on something that decides the fit.",
+    "unknown": "The evidence is too thin for a careful reader to decide either way."
+  },
+  "projects": [
+    {
+      "id": "invoice-automation",
+      "label": "Invoice automation",
+      "include": [
+        { "attribute": "role", "match": { "anyOf": ["cfo", "chief financial officer", "finance director", "head of finance", "directeur financier", "directrice financière", "finanzleiter", "director financiero"] }, "weight": 2 },
+        { "attribute": "needs", "match": { "anyOf": ["invoice automation", "accounts payable", "automatisation des factures", "rechnungsautomatisierung", "automatización de facturas"] }, "weight": 3 },
+        { "attribute": "companySize", "match": { "range": { "min": 20, "max": 500 } } }
+      ],
+      "exclude": [
+        { "attribute": "role", "match": { "anyOf": ["student", "recruiter"] } },
+        { "attribute": "objections", "match": { "anyOf": ["no new software", "budget frozen"] } }
+      ],
+      "thresholds": { "match": 0.8, "minCoverage": 0.5 }
+    },
+    {
+      "id": "treasury-dashboard",
+      "label": "Treasury dashboard",
+      "include": [
+        { "attribute": "role", "match": { "anyOf": ["cfo", "chief financial officer", "treasurer", "head of treasury", "trésorier", "finance director"] }, "weight": 2 },
+        { "attribute": "needs", "match": { "anyOf": ["cash forecasting", "cash visibility", "treasury reporting", "prévision de trésorerie", "liquiditätsplanung"] }, "weight": 3 },
+        { "attribute": "companyStage", "match": { "anyOf": ["growth", "scale-up", "listed"] } }
+      ],
+      "exclude": [{ "attribute": "role", "match": { "anyOf": ["student", "recruiter"] } }],
+      "thresholds": { "match": 0.8, "minCoverage": 0.5 }
+    },
+    {
+      "id": "gallery-site",
+      "label": "Gallery website",
+      "include": [
+        { "attribute": "industry", "match": { "anyOf": ["art gallery", "museum", "galerie d'art", "kunstgalerie", "galería de arte"] }, "weight": 2 },
+        { "attribute": "goals", "match": { "anyOf": ["online exhibition", "sell art online", "exposition en ligne", "online-ausstellung"] }, "weight": 2 },
+        { "attribute": "decisionContext", "match": { "anyOf": ["owner decides", "director decides", "budget holder"] } }
+      ],
+      "exclude": [{ "attribute": "decisionContext", "match": { "anyOf": ["no decision role"] } }],
+      "thresholds": { "match": 0.8, "minCoverage": 0.4 }
+    },
+    {
+      "id": "town-consultation",
+      "label": "Town consultation",
+      "include": [
+        { "attribute": "industry", "match": { "anyOf": ["local government", "municipality", "commune", "gemeinde"] }, "weight": 2 },
+        { "attribute": "needs", "match": { "anyOf": ["public consultation", "resident feedback", "consultation publique", "bürgerbeteiligung"] }, "weight": 2 },
+        { "attribute": "languages", "match": { "anyOf": ["french", "german", "français", "deutsch"] } }
+      ],
+      "thresholds": { "match": 0.8, "minCoverage": 0.4 }
+    }
+  ],
+  "contacts": [
+    {
+      "id": "c01", "note": "Textbook buyer of invoice automation. Finance role fits treasury, but the stated need is a different one.", "group": "same role, different needs",
+      "evidence": { "role": "CFO", "industry": "Logistics", "companySize": "120", "companyStage": "Growth", "needs": "Invoice automation" },
+      "labels": { "invoice-automation": "match", "treasury-dashboard": "weak", "gallery-site": "weak", "town-consultation": "weak" }
+    },
+    {
+      "id": "c02", "note": "Same title as c01, wants cash forecasting and nothing about invoices.", "group": "same role, different needs",
+      "evidence": { "role": "CFO", "industry": "Logistics", "companySize": "150", "companyStage": "Growth", "needs": "Cash forecasting" },
+      "labels": { "invoice-automation": "weak", "treasury-dashboard": "match", "gallery-site": "weak", "town-consultation": "weak" }
+    },
+    {
+      "id": "c03", "note": "Same title again, needs a payroll tool. Neither finance project.", "group": "same role, different needs",
+      "evidence": { "role": "CFO", "industry": "Catering", "companySize": "90", "companyStage": "Growth", "needs": "Payroll" },
+      "labels": { "invoice-automation": "weak", "treasury-dashboard": "weak", "gallery-site": "weak", "town-consultation": "weak" }
+    },
+    {
+      "id": "c04", "note": "Wants both finance products.", "group": "overlap",
+      "evidence": { "role": "Finance Director", "industry": "Retail", "companySize": "300", "companyStage": "Scale-up", "needs": "Accounts payable; cash visibility" },
+      "labels": { "invoice-automation": "match", "treasury-dashboard": "match", "gallery-site": "weak", "town-consultation": "weak" }
+    },
+    {
+      "id": "c05", "note": "Municipal museum: a gallery-site buyer that also runs a consultation for its commune.", "group": "overlap",
+      "evidence": { "role": "Director", "industry": "Museum; municipality", "needs": "Public consultation", "goals": "Online exhibition", "decisionContext": "Director decides", "languages": "French" },
+      "labels": { "invoice-automation": "weak", "treasury-dashboard": "weak", "gallery-site": "match", "town-consultation": "match" }
+    },
+    {
+      "id": "c06", "note": "French finance director, French need. Same meaning as c01.", "group": "multilingual",
+      "evidence": { "role": "Directrice financière", "industry": "Transport", "companySize": "80", "companyStage": "Mature", "needs": "Automatisation des factures" },
+      "labels": { "invoice-automation": "match", "treasury-dashboard": "weak", "gallery-site": "weak", "town-consultation": "weak" }
+    },
+    {
+      "id": "c07", "note": "German finance head, inflected need ('automation of incoming invoices').", "group": "multilingual",
+      "evidence": { "role": "Finanzleiterin", "industry": "Maschinenbau", "companySize": "210", "companyStage": "Mature", "needs": "Automatisierung der Eingangsrechnungen" },
+      "labels": { "invoice-automation": "match", "treasury-dashboard": "weak", "gallery-site": "weak", "town-consultation": "weak" }
+    },
+    {
+      "id": "c08", "note": "Spanish finance director asking for invoice automation, without accents.", "group": "multilingual",
+      "evidence": { "role": "Director Financiero", "industry": "Turismo", "companySize": "45", "companyStage": "Mature", "needs": "Automatizacion de facturas" },
+      "labels": { "invoice-automation": "match", "treasury-dashboard": "weak", "gallery-site": "weak", "town-consultation": "weak" }
+    },
+    {
+      "id": "c09", "note": "German art gallery whose owner wants an online exhibition.", "group": "multilingual",
+      "evidence": { "role": "Inhaber", "industry": "Kunstgalerie", "goals": "Online-Ausstellung", "decisionContext": "Owner decides", "languages": "Deutsch" },
+      "labels": { "invoice-automation": "weak", "treasury-dashboard": "weak", "gallery-site": "match", "town-consultation": "weak" }
+    },
+    {
+      "id": "c10", "note": "Japanese art gallery that wants to exhibit online.", "group": "multilingual",
+      "evidence": { "role": "館長", "industry": "美術画廊", "goals": "オンライン展覧会", "decisionContext": "Director decides", "languages": "Japanese" },
+      "labels": { "invoice-automation": "weak", "treasury-dashboard": "weak", "gallery-site": "match", "town-consultation": "weak" }
+    },
+    {
+      "id": "c11", "note": "Swiss commune planning a consultation, in French.", "group": "multilingual",
+      "evidence": { "role": "Secrétaire communal", "industry": "Commune", "needs": "Consultation publique", "languages": "Français" },
+      "labels": { "invoice-automation": "weak", "treasury-dashboard": "weak", "gallery-site": "weak", "town-consultation": "match" }
+    },
+    {
+      "id": "c12", "note": "German town, wants citizens' participation, described with a synonym the owner did not list.", "group": "multilingual",
+      "evidence": { "role": "Amtsleiter", "industry": "Stadtverwaltung", "needs": "Bürgerdialog", "languages": "Deutsch" },
+      "labels": { "invoice-automation": "weak", "treasury-dashboard": "weak", "gallery-site": "weak", "town-consultation": "match" }
+    },
+    {
+      "id": "c13", "note": "The sheet says 60 people, the later note says 4,000. Fits invoice automation only if the first is right.", "group": "contradictory",
+      "evidence": { "role": "Head of Finance", "industry": "Wholesale", "companySize": ["60", "4000"], "companyStage": "Mature", "needs": "Accounts payable" },
+      "labels": { "invoice-automation": "conflict", "treasury-dashboard": "weak", "gallery-site": "weak", "town-consultation": "weak" }
+    },
+    {
+      "id": "c14", "note": "One source says growth stage, the other says the company is winding down.", "group": "contradictory",
+      "evidence": { "role": "Treasurer", "industry": "Energy", "companySize": "700", "companyStage": ["Growth", "Winding down"], "needs": "Treasury reporting" },
+      "labels": { "invoice-automation": "weak", "treasury-dashboard": "conflict", "gallery-site": "weak", "town-consultation": "weak" }
+    },
+    {
+      "id": "c15", "note": "Fits on paper but states that the budget is frozen.", "group": "contradictory",
+      "evidence": { "role": "CFO", "industry": "Printing", "companySize": "75", "companyStage": "Mature", "needs": "Invoice automation", "objections": "Budget frozen until next year" },
+      "labels": { "invoice-automation": "conflict", "treasury-dashboard": "weak", "gallery-site": "weak", "town-consultation": "weak" }
+    },
+    {
+      "id": "c16", "note": "Says in plain words that invoice automation is not wanted; cash forecasting is.", "group": "contradictory",
+      "evidence": { "role": "CFO", "industry": "Media", "companySize": "200", "companyStage": "Listed", "needs": "Not interested in invoice automation, wants cash forecasting" },
+      "labels": { "invoice-automation": "conflict", "treasury-dashboard": "match", "gallery-site": "weak", "town-consultation": "weak" }
+    },
+    {
+      "id": "c17", "note": "Gallery employee who says they have no say in purchases.", "group": "contradictory",
+      "evidence": { "role": "Gallery assistant", "industry": "Art gallery", "goals": "Online exhibition", "decisionContext": "No decision role" },
+      "labels": { "invoice-automation": "weak", "treasury-dashboard": "weak", "gallery-site": "conflict", "town-consultation": "weak" }
+    },
+    {
+      "id": "c18", "note": "Only a title is known.", "group": "missing evidence",
+      "evidence": { "role": "CFO" },
+      "labels": { "invoice-automation": "unknown", "treasury-dashboard": "unknown", "gallery-site": "unknown", "town-consultation": "unknown" }
+    },
+    {
+      "id": "c19", "note": "Nothing is known.", "group": "missing evidence",
+      "evidence": {},
+      "labels": { "invoice-automation": "unknown", "treasury-dashboard": "unknown", "gallery-site": "unknown", "town-consultation": "unknown" }
+    },
+    {
+      "id": "c20", "note": "An art gallery; nothing on goals or who decides.", "group": "missing evidence",
+      "evidence": { "role": "Curator", "industry": "Art gallery" },
+      "labels": { "invoice-automation": "weak", "treasury-dashboard": "weak", "gallery-site": "unknown", "town-consultation": "weak" }
+    },
+    {
+      "id": "c21", "note": "Local government, no need recorded.", "group": "missing evidence",
+      "evidence": { "role": "Communications officer", "industry": "Local government", "languages": "German" },
+      "labels": { "invoice-automation": "weak", "treasury-dashboard": "weak", "gallery-site": "weak", "town-consultation": "unknown" }
+    },
+    {
+      "id": "c22", "note": "Finance student looking for an internship.", "group": "other",
+      "evidence": { "role": "Finance student", "industry": "Education", "goals": "Internship" },
+      "labels": { "invoice-automation": "conflict", "treasury-dashboard": "conflict", "gallery-site": "weak", "town-consultation": "weak" }
+    },
+    {
+      "id": "c23", "note": "Executive assistant to a CFO, not a finance buyer, passing on a question about invoices.", "group": "other",
+      "evidence": { "role": "Executive assistant to the CFO", "industry": "Construction", "companySize": "130", "companyStage": "Mature", "needs": "Accounts payable" },
+      "labels": { "invoice-automation": "weak", "treasury-dashboard": "weak", "gallery-site": "weak", "town-consultation": "weak" }
+    },
+    {
+      "id": "c24", "note": "Finance lead with a title the owner did not list; size written with a unit.", "group": "other",
+      "evidence": { "role": "VP Finance", "industry": "Software", "companySize": "0.4k employees", "companyStage": "Scale-up", "needs": "Accounts payable" },
+      "labels": { "invoice-automation": "match", "treasury-dashboard": "weak", "gallery-site": "weak", "town-consultation": "weak" }
+    }
+  ]
+}

@@ -52,7 +52,7 @@ import { DelegationStorageError, classifyHelperError, reportedFailure, type Dele
 import { DelegationRuntime } from './delegationRuntime';
 import { recoveryTierOf, type FailureClassification } from '../recovery/failureTaxonomy';
 import { couldMean, disambiguationQuestion, ordinalOfAnswer, ownerClickTargets, resolveOwnerTarget, targetKey, type OwnerTarget } from '../deterministic/targets';
-import { clickLabel, compileSentenceOrClauses, counterHolds, describeCounterExpectation, parseCounterCheck, positionGap, positionQuestion, positionedLabel, readCounter, verificationClauses, withPositions, type Positioned, type CounterRead, compileInstruction, compileSentence, compileStep, instructionPrimitives, constraintsOf, describePrimitive, describeState, fieldLabel, needsOrderedRead, protectedLabel, resolveControl, resolveDropdown, resolveField, resolveProtected, resolveSection, resolveToggle, sameField, sameTarget, sanitizedValue, sentences, stateOf, targetLabel, valueMatches, valueRefusal, type DomCheck, type Primitive } from '../deterministic/primitives';
+import { clickLabel, compileSentenceOrClauses, counterHolds, describeCounterExpectation, parseCounterCheck, positionGap, positionQuestion, positionedLabel, readCounter, verificationClauses, withPositions, type Positioned, type CounterRead, compileInstruction, compileSentence, compileStep, instructionPrimitives, constraintsOf, describePrimitive, describeState, fieldLabel, needsOrderedRead, needsWholeValue, protectedLabel, resolveControl, resolveDropdown, resolveField, resolveProtected, resolveSection, resolveToggle, sameField, sameTarget, sanitizedValue, sentences, stateOf, targetLabel, valueMatches, valueRefusal, type DomCheck, type Primitive } from '../deterministic/primitives';
 import { countControls, describePostcondition, isCompletionStep, isVerifyOnlyStep, matchingControls, parseClickIntent, parsePostcondition, postconditionHolds, type Postcondition } from './clickVerify';
 import { asksAboutElementRef, isWhatNextQuestion, metadataReadOf, navigationCompletesStep, navigationStepRefusal, navigationTarget, sameDestination } from './planAdvance';
 import { CHALLENGE_LABEL } from '../../shared/util/challengeHosts';
@@ -63,7 +63,7 @@ const log = createLogger('orchestrator');
 export interface OrchestratorDeps {
   repo: TaskRepository;
   /** `domainProfiles` (a workflow's permission profiles, M5 phase 5.4) are applied by the security policy. */
-  executeAction: (action: BrowserAction, opts?: { domainProfiles?: readonly DomainProfile[]; navigationScope?: NavigationScope }) => Promise<ActionResult>;
+  executeAction: (action: BrowserAction, opts?: { domainProfiles?: readonly DomainProfile[]; navigationScope?: NavigationScope; observation?: { scope: string; waitMs?: number } }) => Promise<ActionResult>;
   getProvider: () => Promise<ModelProvider>;
   /**
    * Checks the provider can serve a task before one starts or resumes (a local
@@ -137,6 +137,12 @@ export interface OrchestratorDeps {
    * ambiguous falls back to the model. Absent or false: every task uses the model pipeline, as before.
    */
   nativeRoutes?: boolean;
+  /**
+   * #346: the engine's page reads share one observation. The page answers a read from the scan it holds for this task
+   * when it can show that nothing changed (PageObservations), a wait for a result ends when the page changes, and the
+   * completion gate judges all checks on one new scan. Absent or false: a scan per read and fixed waits, as before.
+   */
+  pageObservation?: boolean;
   /**
    * Scoped tab inventory: the tabs of a configured research project (#66 session-tab associations), by the name the
    * owner wrote. Absent: a request for a project's tabs lists none and is reported as not met.
@@ -1219,12 +1225,14 @@ export class ExecutionOrchestrator {
     if (previous?.pending) {
       throw new AgentError('INVALID_STATE', 'The previous iteration was interrupted before its result was checked. Inspect the page and start a new task to avoid repeating a possible effect.');
     }
-    const read = async (): Promise<PageSnapshot> => {
-      this.checkSignals(task, h);
-      const snap = await this.domSnapshot(task);
+    const complete = (snap: PageSnapshot | undefined): PageSnapshot => {
       this.checkSignals(task, h);
       if (!snap) throw new AgentError('INVALID_STATE', 'A complete page snapshot is required to evaluate the condition.');
       return snap;
+    };
+    const read = async (): Promise<PageSnapshot> => {
+      this.checkSignals(task, h);
+      return complete(await this.domSnapshot(task));
     };
     let snap = await read();
     const progress: ControlProgress = previous ?? { documentId: snap.documentId, url: snap.url, iterations: 0, pending: false };
@@ -1271,14 +1279,13 @@ export class ExecutionOrchestrator {
       if (count > expected) throw new AgentError('INVALID_STATE', `Expected exactly ${expected} visible matches, but found ${count}. The loop cannot safely reach the requested count.`);
       if (progress.iterations >= control.limit) throw new AgentError('BUDGET_EXCEEDED', `The loop reached its ${control.limit}-iteration limit with ${count} of ${expected} required visible matches.`);
       const acted = await act(count);
-      snap = await read();
-      let next = measurement(snap);
+      let next = count;
       // Some pages render the result asynchronously. Observe briefly, with
       // no additional effect, before declaring that the count did not move.
-      for (let attempt = 1; acted && next === count && attempt < POSTCONDITION_ATTEMPTS; attempt++) {
-        await this.sleep(POSTCONDITION_WAIT_MS);
-        snap = await read();
+      for await (const seen of this.pageReads(task, POSTCONDITION_ATTEMPTS)) {
+        snap = complete(seen);
         next = measurement(snap);
+        if (!acted || next !== count) break;
       }
       if (!acted) throw new AgentError('INVALID_STATE', `The loop action did not complete. The fresh count was ${next}.`);
       if (next <= count) throw new AgentError('INVALID_STATE', `The loop made no progress toward ${expected}: the visible count went from ${count} to ${next}.`);
@@ -1959,7 +1966,7 @@ export class ExecutionOrchestrator {
   /** A snapshot of the task's tab to resolve a named target: an observation, like the one before every decision. */
   private async nativeSnapshot(task: TaskRecord, ordered = false): Promise<PageSnapshot | undefined> {
     // `ordered`: document order (as domSnapshot), for a click whose duplicates the owner may settle by position.
-    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: ordered ? 2000 : NATIVE_SNAPSHOT_MAX, ...(ordered && { includeHidden: true }) }));
+    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: ordered ? 2000 : NATIVE_SNAPSHOT_MAX, ...(ordered && { includeHidden: true }) }), ...this.shared(task));
     if (!snap.success || !snap.result) return undefined;
     const page = snap.result as PageSnapshot;
     task.currentUrl = page.url;
@@ -2240,9 +2247,7 @@ export class ExecutionOrchestrator {
     const baseline = before ?? Object.values(task.clicks ?? {}).find((c) => c.before !== undefined)?.before;
     if (!post.total && baseline === undefined) return false;
     let after = -1;
-    for (let attempt = 0; attempt < POSTCONDITION_ATTEMPTS; attempt++) {
-      if (attempt) await this.sleep(POSTCONDITION_WAIT_MS);
-      const snap = await this.domSnapshot(task);
+    for await (const snap of this.pageReads(task, POSTCONDITION_ATTEMPTS)) {
       if (!snap) return false;
       after = countControls(snap.elements, post.name, post.role);
       if (postconditionHolds(post, baseline ?? 0, after)) {
@@ -2277,7 +2282,8 @@ export class ExecutionOrchestrator {
   private async execPrimitive(task: TaskRecord, key: string, p: Primitive): Promise<boolean> {
     // A position ("the 2nd Delete button") or a section is read in document order, never viewport first (#239).
     // So is every click: the owner may answer "which one?" with a position.
-    const ordered = p.kind === 'click' || needsOrderedRead('target' in p ? p.target : 'field' in p ? p.field : undefined);
+    // A long value is read whole the same way (#346).
+    const ordered = p.kind === 'click' || needsOrderedRead('target' in p ? p.target : 'field' in p ? p.field : undefined) || (p.kind === 'type' && needsWholeValue(task.interaction?.corrected?.[key]?.to ?? p.value));
     const done = async (line: string, evidence?: string): Promise<true> => {
       if (evidence) task.log.push({ at: this.now(), kind: 'result', stepKey: key, text: `VERIFIED: ${evidence}`, outcome: { success: true, verification: 'verified' } });
       this.addLog(task, 'thought', `Step done: ${line}`, key);
@@ -2357,9 +2363,7 @@ export class ExecutionOrchestrator {
         return done(`Scrolled ${p.direction === 'up' || p.direction === 'down' ? p.direction : `to the ${p.direction}`} (${moved ? 'verified: the page moved' : 'the page was already there'}).`, moved ? `the page scrolled ${p.direction}` : undefined);
       }
       case 'waitFor': {
-        for (let i = 0; i < WAIT_ATTEMPTS; i++) {
-          if (i) await this.sleep(POSTCONDITION_WAIT_MS);
-          const snap = await this.domSnapshot(task, ordered);
+        for await (const snap of this.pageReads(task, WAIT_ATTEMPTS, ordered)) {
           if (snap && resolveControl(snap.elements, p.target).length) return done(`The "${p.target.name}" ${p.target.role} is on the page (verified).`, `"${p.target.name}" ${p.target.role} visible`);
         }
         return fallback(`The "${p.target.name}" ${p.target.role} did not appear within ${(WAIT_ATTEMPTS * POSTCONDITION_WAIT_MS) / 1000} s`);
@@ -2397,9 +2401,17 @@ export class ExecutionOrchestrator {
         if (!snap) return fallback('The page could not be read completely');
         const label = fieldLabel(p.field);
         if (!(await placed({ kind: 'field', target: p.field }, snap.elements))) return false;
-        const el = await one(resolveField(snap.elements, p.field), label);
+        let el = await one(resolveField(snap.elements, p.field), label);
         if (!el) return false;
+        if (!ordered && needsWholeValue(el.value)) {
+          // The usual read cuts a long value: editing what it gives would lose the rest.
+          const whole = await this.domSnapshot(task, true);
+          if (!whole) return fallback('The page could not be read completely');
+          el = await one(resolveField(whole.elements, p.field), label);
+          if (!el) return false;
+        }
         if (typeof el.value !== 'string') return fallback(`${cap(label)} has no readable value`);
+        if (el.valueTruncated) return fallback(`${cap(label)} holds more text than can be read exactly, so it was not edited`);
         const current = el.value;
         // A retried or resumed edit: the result recorded before the first attempt is already on the page.
         const recorded = task.interaction?.edits?.[key];
@@ -2434,7 +2446,7 @@ export class ExecutionOrchestrator {
         const action: BrowserAction = p.op === 'append' && current ? { type: 'type', target: { ref: el.ref, role: el.role, name: el.name }, text: p.text, clear: false, pressEnter: false } : { type: 'type', target: { ref: el.ref, role: el.role, name: el.name }, text: target, clear: true, pressEnter: false };
         const result = await act(this.bindTab(task, action), `${p.op === 'clear' ? 'Clearing' : p.op === 'append' ? `Appending "${p.text}" to` : `Replacing "${p.find}" with "${p.text}" in`} ${label}`);
         if (!result) return fallback(`Editing ${label} did not run`);
-        const after = await this.readField(task, el.ref, p.field);
+        const after = await this.readField(task, el.ref, p.field, needsWholeValue(target));
         (task.interaction ??= {}).lastField = { ref: el.ref, label, value: target };
         if (!after || !valueMatches(after, target)) return fallback(`After the edit, ${label} reads "${after?.value ?? '(unreadable)'}", not "${target}"`);
         return done(`${what} (verified: the field's value is "${after.value}").`, `${label} value is "${after.value}" (read from the page)`);
@@ -2463,7 +2475,7 @@ export class ExecutionOrchestrator {
         const text = sanitizedValue(el, value);
         const typed = await actFresh(this.bindTab(task, { type: 'type', target: { ref: el.ref, role: el.role, name: el.name }, text, clear: true, pressEnter: false }), `Typing "${value}" into ${fieldLabel(p.field)}`, el, (els) => resolveField(els, p.field));
         if (!typed.result) return fallback(`Typing into ${fieldLabel(p.field)} did not run`);
-        const after = await this.readField(task, typed.el.ref, p.field);
+        const after = await this.readField(task, typed.el.ref, p.field, needsWholeValue(value));
         (task.interaction ??= {}).lastField = { ref: typed.el.ref, label: fieldLabel(p.field), value: value };
         if (!after || !valueMatches(after, value)) return fallback(`After typing, ${fieldLabel(p.field)} reads "${after?.value ?? '(unreadable)'}", not "${value}"`);
         return done(`Entered "${value}" into ${fieldLabel(p.field)} (verified: the field's value is "${after.value}").`, `${fieldLabel(p.field)} value is "${after.value}" (read from the page)`);
@@ -2517,9 +2529,9 @@ export class ExecutionOrchestrator {
         const result = await act(this.bindTab(task, { type: 'click', target: { ref: el.ref, role: el.role, name: el.name } }), `${p.expanded ? 'Expanding' : 'Collapsing'} ${label}`);
         if (!result) return fallback(`${p.expanded ? 'Expanding' : 'Collapsing'} ${label} did not run`);
         let after: ResolvedElement | undefined;
-        for (let i = 0; i < POSTCONDITION_ATTEMPTS && after?.expanded !== p.expanded; i++) {
-          if (i) await this.sleep(POSTCONDITION_WAIT_MS);
-          after = (await this.domSnapshot(task, ordered))?.elements.find((e) => e.ref === el.ref);
+        for await (const snap of this.pageReads(task, POSTCONDITION_ATTEMPTS, ordered)) {
+          after = snap?.elements.find((e) => e.ref === el.ref);
+          if (after?.expanded === p.expanded) break;
         }
         if (after?.expanded !== p.expanded) return fallback(`After one click, ${label} reads ${after?.expanded ? 'expanded' : 'collapsed'}`);
         return done(`${p.expanded ? 'Expanded' : 'Collapsed'} ${label} once (verified on the page).`, `${label} is ${state}`);
@@ -2540,10 +2552,8 @@ export class ExecutionOrchestrator {
   }
 
   /** The field after an action: by its ref, else re-resolved by its description. */
-  private async readField(task: TaskRecord, ref: string, f?: import('../deterministic/primitives').FieldRef): Promise<ResolvedElement | undefined> {
-    for (let i = 0; i < POSTCONDITION_ATTEMPTS; i++) {
-      if (i) await this.sleep(POSTCONDITION_WAIT_MS);
-      const snap = await this.domSnapshot(task, needsOrderedRead(f));
+  private async readField(task: TaskRecord, ref: string, f?: import('../deterministic/primitives').FieldRef, whole = false, gate?: GateRead): Promise<ResolvedElement | undefined> {
+    for await (const snap of this.pageReads(task, POSTCONDITION_ATTEMPTS, whole || needsOrderedRead(f), gate)) {
       if (!snap) continue;
       const byRef = snap.elements.find((e) => e.ref === ref);
       const found = byRef ?? (f ? resolveField(snap.elements, f) : []).at(0);
@@ -2553,7 +2563,7 @@ export class ExecutionOrchestrator {
   }
 
   /** Checks a DOM state on a fresh snapshot (Milestone 02 / Live Test 06): the page's own values, never a model's claim. */
-  private async checkDom(task: TaskRecord, c: DomCheck): Promise<{ status: 'met' | 'not_met' | 'unknown'; detail: string }> {
+  private async checkDom(task: TaskRecord, c: DomCheck, gate?: GateRead): Promise<{ status: 'met' | 'not_met' | 'unknown'; detail: string }> {
     switch (c.kind) {
       case 'count': {
         const baseline = task.interaction?.baselines?.[`${c.post.role}:${c.post.name.toLowerCase()}`] ?? Object.values(task.clicks ?? {}).find((x) => x.before !== undefined)?.before;
@@ -2565,9 +2575,7 @@ export class ExecutionOrchestrator {
           if (before) this.addLog(task, 'info', `Before and after, compared in code: ${diffDomQuery(before, evaluateDomQuery(postconditionQuery(c.post), { snapshot: snap })).summary}`, task.currentStepKey);
         };
         let last: PageSnapshot | undefined;
-        for (let i = 0; i < POSTCONDITION_ATTEMPTS; i++) {
-          if (i) await this.sleep(POSTCONDITION_WAIT_MS);
-          const snap = await this.domSnapshot(task);
+        for await (const snap of this.pageReads(task, POSTCONDITION_ATTEMPTS, false, gate)) {
           if (!snap) return { status: 'unknown', detail: 'the page could not be read completely' };
           last = snap;
           after = countControls(snap.elements, c.post.name, c.post.role);
@@ -2586,13 +2594,15 @@ export class ExecutionOrchestrator {
         const expected = asked === undefined ? undefined : (Object.values(task.interaction?.corrected ?? {}).find((v) => v.from === asked)?.to ?? asked);
         if (expected === undefined) return { status: 'unknown', detail: 'no expected value' };
         const label = c.field ? fieldLabel(c.field) : last?.label ?? 'the field';
+        // What the text contains can stand after the part the usual read gives.
+        const whole = needsWholeValue(expected) || c.match === 'contains';
         let el: ResolvedElement | undefined;
         if (c.field) {
-          const snap = await this.domSnapshot(task, needsOrderedRead(c.field));
+          const snap = await this.checkRead(task, whole || needsOrderedRead(c.field), gate);
           const found = snap ? resolveField(snap.elements, c.field) : [];
           if (found.length !== 1) return { status: 'unknown', detail: `${label}: ${found.length} matching fields` };
           el = found[0];
-        } else if (last) el = await this.readField(task, last.ref);
+        } else if (last) el = await this.readField(task, last.ref, undefined, whole, gate);
         if (!el) return { status: 'unknown', detail: `${label} is not on the page` };
         if (c.match === 'contains') {
           const holds = (el.value ?? '').includes(expected);
@@ -2602,7 +2612,7 @@ export class ExecutionOrchestrator {
         return valueMatches(el, expected) ? { status: 'met', detail: `${label} value is "${el.value}"` } : { status: 'not_met', detail: `${label} value is "${el.value ?? ''}", expected "${expected}"` };
       }
       case 'checked': {
-        const snap = await this.domSnapshot(task, needsOrderedRead(c.target));
+        const snap = await this.checkRead(task, needsOrderedRead(c.target), gate);
         const found = snap ? resolveToggle(snap.elements, c.target, true) : [];
         const label = c.target.ordinal || !c.target.name ? targetLabel(c.target) : `"${c.target.name}"`;
         if (found.length !== 1) return { status: 'unknown', detail: `${label}: ${found.length} matching controls` };
@@ -2610,7 +2620,7 @@ export class ExecutionOrchestrator {
         return found[0]!.checked === c.checked ? { status: 'met', detail: `${label} is ${want}` } : { status: 'not_met', detail: `${label} is ${found[0]!.checked ? 'checked' : 'unchecked'}, expected ${want}` };
       }
       case 'expanded': {
-        const snap = await this.domSnapshot(task, needsOrderedRead(c.target));
+        const snap = await this.checkRead(task, needsOrderedRead(c.target), gate);
         const found = snap ? resolveSection(snap.elements, c.target, true) : [];
         const label = targetLabel(c.target);
         if (found.length !== 1) return { status: 'unknown', detail: `${label}: ${found.length} matching sections` };
@@ -2623,7 +2633,7 @@ export class ExecutionOrchestrator {
         const last = task.interaction?.lastSelect;
         const want = c.option ?? last?.option;
         if (want === undefined) return { status: 'unknown', detail: 'no selection was made by this task' };
-        const snap = await this.domSnapshot(task, needsOrderedRead(c.field));
+        const snap = await this.checkRead(task, needsOrderedRead(c.field), gate);
         let el: ResolvedElement | undefined;
         let label: string;
         if (c.field?.name) {
@@ -2647,9 +2657,8 @@ export class ExecutionOrchestrator {
       case 'counter': {
         const before = task.interaction?.counters?.[c.label.toLowerCase()];
         let read: CounterRead = { status: 'none' };
-        for (let i = 0; i < POSTCONDITION_ATTEMPTS; i++) {
-          if (i) await this.sleep(POSTCONDITION_WAIT_MS);
-          read = await this.readCounterNow(task, c.label);
+        for await (const snap of this.pageReads(task, POSTCONDITION_ATTEMPTS, false, gate)) {
+          read = await this.readCounterNow(task, c.label, snap);
           if (read.status === 'ambiguous') return { status: 'unknown', detail: `the page shows several numbers for "${c.label}" (${read.values.join(', ')}), so it is not clear which one is meant` };
           if (read.status !== 'ok') continue;
           const holds = counterHolds(c, before, read.value);
@@ -2663,10 +2672,9 @@ export class ExecutionOrchestrator {
   }
 
   /** The number the page shows for a counter label now: visible text first, then a control with that name. */
-  private async readCounterNow(task: TaskRecord, label: string): Promise<CounterRead> {
+  private async readCounterNow(task: TaskRecord, label: string, snap: PageSnapshot | undefined): Promise<CounterRead> {
     const read = await this.d.executeAction(this.bindTab(task, { ...FIND_TEXT_READ })).catch(() => undefined);
     const page = read?.success ? (read.result as PageInspection) : undefined;
-    const snap = await this.domSnapshot(task);
     return readCounter(label, page?.text, snap?.elements ?? []);
   }
 
@@ -2677,7 +2685,7 @@ export class ExecutionOrchestrator {
     for (const label of labels) {
       const key = label.toLowerCase();
       if (task.interaction?.counters?.[key] !== undefined) continue;
-      const r = await this.readCounterNow(task, label);
+      const r = await this.readCounterNow(task, label, await this.domSnapshot(task));
       if (r.status === 'ok') ((task.interaction ??= {}).counters ??= {})[key] = r.value;
       else this.addLog(task, 'info', `"${label}" could not be read as one number on the page before the task (${r.status === 'none' ? 'not found' : 'several values'}); its change cannot be verified by code.`);
     }
@@ -2843,7 +2851,9 @@ export class ExecutionOrchestrator {
     if (task.interaction?.protected || task.spec?.readOnly || task.scope?.mode !== 'act' || task.tabId === undefined) return;
     const wanted = constraintsOf(task.instruction).protect;
     if (!wanted.length) return;
-    const snap = await this.domSnapshot(task, wanted.some((x) => needsOrderedRead('target' in x ? x.target : x.field)));
+    // Read whole, so a change past the part of a long value the usual read gives is seen too (#346).
+    const whole = await this.domSnapshot(task, true);
+    const snap = whole ?? (wanted.some((x) => needsOrderedRead('target' in x ? x.target : x.field)) ? undefined : await this.domSnapshot(task));
     const records: NonNullable<NonNullable<TaskRecord['interaction']>['protected']> = [];
     for (const x of wanted) {
       const found = snap ? resolveProtected(snap.elements, x) : [];
@@ -2855,7 +2865,7 @@ export class ExecutionOrchestrator {
         continue;
       }
       const el = found[0]!;
-      records.push({ ref: el.ref, label, state: stateOf(el), was: describeState(el) });
+      records.push({ ref: el.ref, label, state: stateOf(el), was: describeState(el), ...(whole && { whole: true as const }) });
       this.addLog(task, 'info', `Protected: ${label} is ${describeState(el)} and will be left unchanged.`);
     }
     (task.interaction ??= {}).protected = records;
@@ -2890,11 +2900,14 @@ export class ExecutionOrchestrator {
     for (const c of unsupported) this.recordPostcondition(task, c, 'unsupported', 'code cannot check this on the page');
     if (!checks.length && !protectedRecords.length && !unsupported.length) return;
     const verified: string[] = [];
+    const gate = this.d.pageObservation === true ? this.gateRead(task) : undefined;
     // Live Test 08: what the owner said to leave unchanged is compared with its state before the task.
     if (protectedRecords.length) {
-      const snap = await this.domSnapshot(task);
+      const whole = protectedRecords.some((r) => r.whole) ? await this.checkRead(task, true, gate) : undefined;
+      const usual = protectedRecords.some((r) => !r.whole) ? await this.domSnapshot(task, false, { fresh: true }) : undefined;
       for (const r of protectedRecords) {
-        const now = snap?.elements.find((e) => e.ref === r.ref);
+        const snap = r.whole ? whole : usual;
+        const now = snap?.elements.find((e) => e.ref === r.ref && e.visible);
         if (!now) {
           this.addLog(task, 'error', `Not completed: ${r.label} can no longer be read on the page.`);
           await this.waitForUser(task, `The task is not complete: ${r.label}, which you asked to leave unchanged, can no longer be read on the page. Reply "retry" to check again, or stop the task.`);
@@ -2911,7 +2924,7 @@ export class ExecutionOrchestrator {
     }
     const notVerified: string[] = unsupported.map((c) => `"${c}" (code cannot check this on the page)`);
     for (const c of checks) {
-      const r = await this.checkDom(task, c);
+      const r = await this.checkDom(task, c, gate);
       this.recordPostcondition(task, describePrimitive({ kind: 'verify', check: c }), r.status, r.detail);
       if (r.status === 'not_met') {
         this.addLog(task, 'error', `Not completed: the page shows ${r.detail}.`);
@@ -2932,15 +2945,75 @@ export class ExecutionOrchestrator {
     }
   }
 
+  /** The options that let a read of the page share this task's observation (#346); nothing when that is off. */
+  private shared(task: TaskRecord, waitMs?: number): [] | [{ observation: { scope: string; waitMs?: number } }] {
+    return this.d.pageObservation === true ? [{ observation: { scope: task.id, ...(waitMs && { waitMs }) } }] : [];
+  }
+
+  /**
+   * Reads of the page for a result that may appear late: one at once, then more for as long as `attempts` reads
+   * POSTCONDITION_WAIT_MS apart would take. The caller stops when it has what it needs. With a shared observation each
+   * wait ends as soon as the page has changed and is still again; a page that does not change is read as often as
+   * before, without a new scan. `gate`: the completion gate's scan is the first read.
+   */
+  private async *pageReads(task: TaskRecord, attempts: number, ordered = false, gate?: GateRead): AsyncGenerator<PageSnapshot | undefined, void> {
+    yield await (gate ? gate.read(ordered) : this.domSnapshot(task, ordered));
+    // Later reads are newer than the gate's scan, so the checks after this one are not judged on it.
+    gate?.expire();
+    if (this.d.pageObservation !== true) {
+      for (let i = 1; i < attempts; i++) {
+        await this.sleep(POSTCONDITION_WAIT_MS);
+        yield await this.domSnapshot(task, ordered);
+      }
+      return;
+    }
+    const end = this.now() + (attempts - 1) * POSTCONDITION_WAIT_MS;
+    for (let left = end - this.now(), reads = 1; left > 0; left = end - this.now(), reads++) {
+      const wait = Math.min(left, POSTCONDITION_WAIT_MS);
+      const t0 = this.now();
+      // Bounded also when a wait cannot be used (the page holds nothing to compare with, so it answers at once).
+      let snap = reads < attempts * MAX_READS_PER_WAIT ? await this.domSnapshot(task, ordered, { waitMs: wait }) : undefined;
+      if (!snap) {
+        // The page was replaced while it was waiting, or could not be read: as before, a plain wait and a new read.
+        await this.sleep(Math.max(0, wait - (this.now() - t0)));
+        snap = await this.domSnapshot(task, ordered);
+        if (reads >= attempts * MAX_READS_PER_WAIT) return void (yield snap);
+      }
+      yield snap;
+    }
+  }
+
+  /**
+   * The completion gate's page: one new scan (never a held observation) for all of its checks, so the final state is
+   * judged at one moment. The query snapshot serves every check; a page too large for it is read the usual way.
+   */
+  private gateRead(task: TaskRecord): GateRead {
+    let whole: Promise<PageSnapshot | undefined> | undefined;
+    let usual: Promise<PageSnapshot | undefined> | undefined;
+    return {
+      read: async (ordered) => {
+        const all = await (whole ??= this.domSnapshot(task, true, { fresh: true }));
+        return ordered || all ? all : (usual ??= this.domSnapshot(task, false, { fresh: true }));
+      },
+      expire: () => {
+        whole = usual = undefined;
+      },
+    };
+  }
+
+  private checkRead(task: TaskRecord, ordered: boolean, gate?: GateRead): Promise<PageSnapshot | undefined> {
+    return gate ? gate.read(ordered) : this.domSnapshot(task, ordered);
+  }
+
   /**
    * A full DOM snapshot of the task's tab, or undefined when it failed or was truncated (counts would be unreliable).
    * `ordered`: the query snapshot, in document order with the sections of form controls (hidden elements included,
    * marked not visible). The usual one lists what is in the viewport first, so a position in it is not one on the page.
    */
-  private async domSnapshot(task: TaskRecord, ordered = false): Promise<PageSnapshot | undefined> {
+  private async domSnapshot(task: TaskRecord, ordered = false, o: { fresh?: boolean; waitMs?: number } = {}): Promise<PageSnapshot | undefined> {
     const control = controlStep(task);
     const query = control !== undefined || ordered;
-    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: query ? 2000 : 500, ...(query && { includeHidden: true }) }));
+    const snap = await this.d.executeAction(this.bindTab(task, { type: 'snapshot', maxElements: query ? 2000 : 500, ...(query && { includeHidden: true }) }), ...(o.fresh ? [] : this.shared(task, o.waitMs)));
     if (!snap.success) return undefined;
     const p = snap.result as PageSnapshot;
     if (control) {
@@ -3912,6 +3985,14 @@ const WAIT_ATTEMPTS = 20;
 /** Snapshots for a postcondition, and the wait between them (the page may update after the click's own verification). */
 const POSTCONDITION_ATTEMPTS = 3;
 const POSTCONDITION_WAIT_MS = 250;
+/** Most reads of a changing page in the time of one wait: a wait that ends early still needs the page to be still for 50 ms (#346). */
+const MAX_READS_PER_WAIT = 5;
+
+/** The page as the completion gate reads it, shared by its checks until one of them had to wait (#346). */
+interface GateRead {
+  read(ordered: boolean): Promise<PageSnapshot | undefined>;
+  expire(): void;
+}
 
 /** An action outside the current step of the approved plan, refused before execution (Live Test 04). */
 function stepScopeRefusal(kind: 'act' | 'condition', description: string, instruction: string, type: string): { code: 'POLICY_BLOCKED'; message: string } | undefined {

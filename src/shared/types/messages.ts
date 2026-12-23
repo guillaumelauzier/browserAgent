@@ -40,13 +40,17 @@ import type { RunView, WorkflowRunner } from '../../workflows/WorkflowRunner';
 import type { UncertainDecision } from '../../workflows/checkpoints';
 import type { WorkflowDraft } from '../../workflows/authoring';
 import type { CaptureInput, FieldError } from '../../crm/capture';
+import type { FitStatus } from '../../crm/fitRules';
 import type { IcpTaxonomy } from '../../crm/icp';
+import type { ContactFit } from '../../crm/projectIcp';
 import type { FieldApproval } from '../../crm/plan';
 import type { QueueImportIssue } from '../../crm/reviewQueue';
 import type { CrmSchema } from '../../crm/schema';
+import type { ImportView } from '../../crm/connections/importer';
 import type { CrmView, ReviewAction } from '../../crm/service';
 import type { SyncJob } from '../../crm/sync';
 import type { MeasureOptions, PageMeasure } from '../../qa/visual/types';
+import type { CandidateRequest, CandidateResponseMap } from './candidateMessages';
 import type { MemoryRequest, MemoryResponseMap } from './memoryMessages';
 import type { BuildInfo } from '../buildInfo';
 import type { DiagnosticsFile, SelfTestResult } from './diagnostics';
@@ -226,6 +230,10 @@ export type UiRequest =
   | { type: 'crmImport' }
   | { type: 'crmReview'; contactId: string; action: ReviewAction; confirmUnavailable?: boolean }
   | { type: 'crmCapture'; input: CaptureInput }
+  /** One contact's fit per ICP segment and project (#339). Local, read-only. */
+  | { type: 'crmFits'; contactId: string }
+  /** The owner's own assessment; null returns to the rules. */
+  | { type: 'crmReviewFit'; contactId: string; projectId: string; status: FitStatus | null }
   | { type: 'crmSelectedPreview'; selection: import('../../crm/selectedReview').Selection }
   | { type: 'crmPreview' }
   | { type: 'crmApprove'; jobId: string; approvals: FieldApproval[]; formatting: boolean; append?: string[] }
@@ -242,6 +250,14 @@ export type UiRequest =
   | { type: 'crmJobStatus'; jobId: string }
   /** The owner confirms the connected Google account for the CRM configuration (#5 item 9). */
   | { type: 'crmBindAccount' }
+  // Connections export import (#358). The panel reads the file; nothing is stored before `crmImportApprove`.
+  | { type: 'crmImportBegin'; start: import('../../crm/connections/importer').ImportStart }
+  | { type: 'crmImportRows'; id: string; batch: number; rows: import('../../crm/connections/exportFile').ImportRow[] }
+  | { type: 'crmImportPreview'; id: string; rowsRead: number }
+  | { type: 'crmImportDrop'; id: string }
+  | { type: 'crmImportApprove'; id: string; newRows: boolean; fills: boolean }
+  | { type: 'crmImportAnswer'; line: number; add: boolean }
+  | { type: 'crmImportStatus' | 'crmImportPause' | 'crmImportResume' | 'crmImportReconcile' | 'crmImportCancel' }
   | { type: 'loopTabsPrefs' }
   | { type: 'loopTabsSetPrefs'; prefs: Partial<SessionTabPreferences> }
   | { type: 'loopTabsPreview'; scope: SessionTabScope; forceNewTab?: boolean; includeDisabled?: boolean }
@@ -311,9 +327,11 @@ export type UiRequest =
   | { type: 'orchRegisterSharingGet'; projectId: string }
   | { type: 'orchRegisterSharingSet'; projectId: string; shared: boolean }
   // Project memory (M9, #10).
-  | MemoryRequest;
+  | MemoryRequest
+  // Candidate profile (#342).
+  | CandidateRequest;
 
-export interface UiResponseMap extends MemoryResponseMap {
+export interface UiResponseMap extends MemoryResponseMap, CandidateResponseMap {
   executeAction: ActionResult;
   getActiveTab: TabInfo | null;
   getSettings: Settings;
@@ -482,6 +500,8 @@ export interface UiResponseMap extends MemoryResponseMap {
   crmConfigure: CrmView;
   crmImport: { view: CrmView; added: number; kept: number; issues: QueueImportIssue[] };
   crmReview: CrmView;
+  crmFits: ContactFit[];
+  crmReviewFit: ContactFit[];
   crmCapture: { ok: true; view: CrmView } | { ok: false; errors: FieldError[] };
   crmSelectedPreview: Awaited<ReturnType<import('../../crm/service').CrmService['previewSelected']>>;
   crmPreview: SyncJob;
@@ -498,6 +518,17 @@ export interface UiResponseMap extends MemoryResponseMap {
   crmInspectWorksheet: { headers: string[] };
   crmJobStatus: { job: SyncJob; active: boolean; error?: string };
   crmBindAccount: CrmView;
+  crmImportBegin: { id: string };
+  crmImportRows: { rows: number };
+  crmImportPreview: import('../../crm/connections/importer').ImportPreview;
+  crmImportDrop: true;
+  crmImportApprove: ImportView;
+  crmImportAnswer: ImportView | null;
+  crmImportStatus: ImportView | null;
+  crmImportPause: ImportView | null;
+  crmImportResume: ImportView | null;
+  crmImportReconcile: ImportView | null;
+  crmImportCancel: ImportView | null;
   loopTabsPrefs: SessionTabPreferences;
   loopTabsSetPrefs: SessionTabPreferences;
   loopTabsPreview: SessionTabPreview;
@@ -627,7 +658,18 @@ export interface AuditEntry {
 /* Background → content script                                         */
 /* ------------------------------------------------------------------ */
 
-export interface SnapshotOptions { viewportOnly?: boolean; maxElements?: number; /** #238: hidden elements too, in document order. */ includeHidden?: boolean }
+export interface SnapshotOptions {
+  viewportOnly?: boolean;
+  maxElements?: number;
+  /** #238: hidden elements too, in document order. */
+  includeHidden?: boolean;
+  /**
+   * #346: the observation this document holds may answer, once it is checked against the page as it is now. Only for
+   * the same `scope` (one task or run, so one project and account). Absent: always a new scan. `waitMs`: first wait,
+   * at most this long, for the page to differ from the held observation.
+   */
+  reuse?: { scope: string; waitMs?: number };
+}
 
 export interface PerformResult {
   target?: ResolvedElement;
