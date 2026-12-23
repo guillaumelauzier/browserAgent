@@ -69,6 +69,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `src/agent` | NEEDS VERIFICATION | 3 | 428 | 33 | 419 | Shared agent types, prompts and llm.ts tool-call client. Deterministic parts unit-tested with mock providers; behaviour with real model APIs has no recorded live run. | #5 |
 | `src/agent/context` | COMPLETE | 3 | 277 | 9 | 207 | Context rendering, memory and task memory (M2, M9 #10); unit and integration tests, no external service. | no open issue |
 | `src/agent/deterministic` | NEEDS VERIFICATION | 1 | 494 | 1 | - | Milestone 02 deterministic interaction primitives and instruction compiler (Live Tests 05–08); interaction-primitives.test.ts, interaction-engine.spec.ts E2E on a synthetic page, bench:primitives; no live run recorded. | #144 |
+| `src/agent/evidence` | COMPLETE | 4 | 432 | 1 | 50 | CORE-01 (#337): validation, status rules, adapters from existing results and the export allowlist for run records; unit tests. Contracts only, nothing stores them yet. | no open issue |
 | `src/agent/interpreter` | NEEDS VERIFICATION | 1 | 58 | 1 | 8 | Instruction to TaskSpec via one model call; tested with mock providers only. | #5 |
 | `src/agent/multi` | NEEDS VERIFICATION | 11 | 2473 | 7 | 224 | M10 delegation (#11 closed, ADR-014) behind agent.delegation.enabled (off by default); fault-injection integration and delegation.spec.ts E2E with mock providers only. | #5 |
 | `src/agent/orchestrator` | NEEDS VERIFICATION | 6 | 1852 | 13 | 164 | ExecutionOrchestrator and task loop; integration tests and agent.spec.ts E2E against a local mock chat API (tests/e2e/mockChat.mjs); no live model run recorded. | #5 |
@@ -98,9 +99,11 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `src/integrations` | COMPLETE | 0 | 0 | 0 | - | Directory only (no own files). | no open issue |
 | `src/integrations/google-drive` | NEEDS VERIFICATION | 1 | 233 | 6 | 187 | DriveClient (drive.file publish, metadata reads); 403 rateLimitExceeded/userRateLimitExceeded retried for reads only and typed `kind: rate_limit` (item 21). `changesFeed` (changes.getStartPageToken / changes.list, a hint only, #174; changesFeed.ts), mock fetch only. Mock Drive in unit, integration and research E2E. No live Drive run recorded. | #5, #37 (folder paging, open PR #130) |
 | `src/integrations/google-sheets` | NEEDS VERIFICATION | 3 | 618 | 5 | 113 | GoogleAuth, SheetsClient, OAuth verification, read-only tokeninfo check (googleVerify.ts); mock Sheets/OAuth only. Revoked sign-in and live scopes not yet run. | #5, #76 |
+| `src/integrations/jobs` | COMPLETE | 3 | 367 | 2 | 35 | Job-source registry, permission decision and manual vacancy parsing (#341); data only, no adapter. job-sources.test.ts, job-sources-ui.test.tsx. Every source awaits owner review. | #341 |
 | `src/integrations/table` | COMPLETE | 5 | 331 | 2 | 24 | Local table store, A1 notation, CSV, header drift (#14); unit and integration tests, data.spec.ts E2E. | no open issue |
 | `src/jobs` | NEEDS VERIFICATION | 5 | 1251 | 3 | 32 | TableJobRunner with column-drift detection (#14 closed); table-jobs integration test against fake Sheets; no live Sheets run. | #5 |
 | `src/qa` | COMPLETE | 0 | 0 | 0 | - | Directory only (no own files). | no open issue |
+| `src/qa/content` | PARTIAL | 11 | 1272 | 4 | 47 | Content review (#353): content map, English wording rules, comparison of two audiences, reviewer decisions, check against the page; unit tests on synthetic pages, scored against judgements by an engineering agent (QA-CONTENT-REVIEW.md). Panel not mounted, nothing saved, human scoring open; #339 and #349 not merged. | #353, #339, #349 |
 | `src/qa/findings` | PARTIAL | 7 | 948 | 2 | 60 | QA findings model (#354): redaction, fingerprints, grouping, priority, export check; unit tests on synthetic observations (QA-FINDINGS.md). No checker, UI or storage uses it yet; #337 contracts not merged. | #354, #337, #340 |
 | `src/research` | NEEDS VERIFICATION | 23 | 5628 | 28 | 425 | M6 research orchestrator, dispatcher, publisher, sources and limits (#6, #7 closed); integration tests and research E2E against mock APIs and mock Drive. Real-provider and OAuth runs are owner-run (#5). Context budget in characters, or in tokens estimated locally per provider family (#133; heuristic, not certified against real tokenizers). | #5, #133 |
 | `src/research/adapters` | NEEDS VERIFICATION | 7 | 893 | 9 | 157 | API and manual adapters, provider error classification and the opt-in smoke matrix harness (#5, PR #85); synthetic replies only, live matrix NOT EXECUTED. | #5 |
@@ -134,7 +137,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `tests/adapterFixtures.ts` | COMPLETE | 1 | 32 | 0 | - | Synthetic adapter fixtures. | no open issue |
 | `tests/agent` | COMPLETE | 1 | 24 | 0 | - | Shared agent test helpers. | no open issue |
 | `tests/benchmarks` | COMPLETE | 1 | 850 | 0 | - | Research benchmark catalog (#58), data only. | no open issue |
-| `tests/e2e` | COMPLETE | 34 | 3632 | 19 | - | Playwright specs and local fixture server (port 4173); run in CI job e2e. Counts per spec are not in the Vitest report. | no open issue |
+| `tests/e2e` | COMPLETE | 34 | 3632 | 19 | - | Playwright specs and local fixture server (port 4173); benchmark sites with a separate answer key on their own port (#340, qa-benchmark.spec.ts); run in CI job e2e. Counts per spec are not in the Vitest report. | no open issue |
 | `tests/fixtures` | COMPLETE | 38 | 1967 | 0 | - | Synthetic fixtures: injection corpus, OCR images, research protocol and quality samples. | no open issue |
 | `tests/gateFaultFixtures.ts` | COMPLETE | 1 | 222 | 0 | - | Synthetic fault fixtures for the delivery-receipt and register-gate fault matrix (#37, #38); fixtures only, not live. | no open issue |
 | `tests/integration` | COMPLETE | 46 | 13109 | 39 | 511 | Vitest integration suites (jsdom, fake IndexedDB, fake services). | no open issue |
@@ -144,6 +147,7 @@ A closed issue is not live certification. Live evidence is recorded only in [REA
 | `tests/orchestrationFixtures.ts` | COMPLETE | 1 | 42 | 0 | - | Synthetic orchestration fixtures. | no open issue |
 | `tests/perf` | COMPLETE | 3 | 817 | 3 | - | Perf benches (npm run bench:*; #59), not part of npm test. | no open issue |
 | `tests/privacyCanaries.ts` | COMPLETE | 1 | 31 | 0 | - | Synthetic canary strings for privacy tests. | no open issue |
+| `tests/runRecordFixtures.ts` | COMPLETE | 1 | 82 | 0 | - | Synthetic run records, one per kind of project work (#337). | no open issue |
 | `tests/security` | COMPLETE | 1 | 214 | 0 | - | Adversarial fixture builders used by security tests. | no open issue |
 | `tests/setup.ts` | COMPLETE | 1 | 26 | 0 | - | Vitest setup (fake IndexedDB, chrome stubs). | no open issue |
 | `tests/unit` | COMPLETE | 106 | 16765 | 106 | 1746 | Vitest unit suites; includes Chromium preflight regression coverage (#317). Test-case count awaits refreshed Vitest JSON. | no open issue |
