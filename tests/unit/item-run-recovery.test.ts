@@ -544,6 +544,25 @@ describe('changed target or plan', () => {
     expect(run.item('row-3')).toMatchObject({ state: 'skipped', settledBy: 'plan' });
   });
 
+  it.each(['the same content', 'other content'])('a skipped write that may have gone through is not sent by a new plan with %s', async (which) => {
+    const h = new Harness();
+    h.world.searchable = false;
+    const run = await h.open(plan([sheetRow('row-1')]), { ports: ports(h.world, { write: writeWith(h, 'row-1', async (key, i) => {
+      h.world.apply(i, key);
+      throw offline();
+    }) }) });
+    await run.drive();
+    await run.resolve('row-1', 1, 'skip');
+    await run.close();
+    const other = which === 'other content';
+    const next = await h.open(plan([sheetRow('row-1', other ? { contentDigest: 'd-new' } : {}), page(1)], { revision: 'r2' }));
+    await next.adoptPlan();
+    await next.resume();
+    await next.drive();
+    expect(h.world.effects).toHaveLength(1);
+    expect(next.item('row-1')).toMatchObject(other ? { state: 'held', hold: { reason: 'plan_changed' } } : { state: 'skipped', settledBy: 'person' });
+  });
+
   it('notices different items under the same revision', async () => {
     const h = new Harness();
     await (await h.open(plan([page(1)]))).close();

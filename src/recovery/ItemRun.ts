@@ -357,7 +357,11 @@ export class ItemRun<P = unknown> {
         const removedBefore = r.state === 'skipped' && r.settledBy === 'plan';
         if (removedBefore || r.state === 'failed' || r.hold?.reason === 'content_changed' || (!same && wasRead)) this.reopen(r);
         else if (!same && r.state === 'confirmed') this.hold(r, 'plan_changed', 'This was already done with other content or at another destination.');
-        else if (!same && r.state === 'skipped') this.reopen(r);
+        else if (!same && r.state === 'skipped') {
+          // Skipped without knowing whether it was sent: a person decides about sending the new content.
+          if (r.attempts.at(-1)?.outcome === 'uncertain') this.hold(r, 'plan_changed', 'An earlier version of this may already have been sent. Check the destination first.');
+          else this.reopen(r);
+        }
       });
     });
   }
