@@ -12,6 +12,6 @@
     "run-after-restart": { "checks": 7, "modelCalls": 0, "modelTokens": 0, "tabs": 1 },
     "two-projects": { "checks": 12, "modelCalls": 0, "modelTokens": 0, "tabs": 2 },
     "slow-provider-job": { "checks": 4, "modelCalls": 18, "modelTokens": 46000, "tabs": 1 },
-    "stop-slow-job": { "checks": 4, "modelCalls": 0, "modelTokens": 0, "tabs": 1 }
+    "stop-slow-job": { "checks": 5, "modelCalls": 0, "modelTokens": 0, "tabs": 1 }
   }
 }

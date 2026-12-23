@@ -197,14 +197,15 @@ test.describe('project runs', () => {
 test.describe('slow provider', () => {
   /** Stands before the mock model and answers late. It sees everything the extension sends to a provider. */
   let provider: Server;
-  let requests: { from: number; to: number; body: string }[] = [];
+  let requests: { from: number; to: number; body: string; cutOff?: true }[] = [];
   let delayMs = 0;
   test.beforeAll(async () => {
     provider = createServer((req, res) => {
       const parts: Buffer[] = [];
       req.on('data', (c: Buffer) => parts.push(c)).on('end', () => void (async () => {
         const body = Buffer.concat(parts).toString();
-        const seen = { from: Date.now(), to: Date.now(), body };
+        const seen: (typeof requests)[number] = { from: Date.now(), to: Date.now(), body };
+        res.on('close', () => { if (!res.writableFinished) seen.cutOff = true; });
         if (req.method === 'POST') requests.push(seen);
         if (req.method === 'POST') await pause(delayMs);
         const r = await fetch(FIXTURE + req.url!, { method: req.method!, ...(req.method === 'POST' && { body, headers: { 'content-type': 'application/json' } }) });
@@ -286,12 +287,13 @@ test.describe('slow provider', () => {
       await until(j.job, (r) => r.status === 'stopped');
       const end = Date.now();
       const sent = requests.length;
+      const waiting = requests.at(-1)!;
       const kept = await j.table();
       delayMs = 0;
       await pause(700);
-      const expected = new Map([['first row', `${PAGES[0][1]}|done`], ['requests after Stop', '0'], ['table after Stop', JSON.stringify(kept)], ['last row', '']]);
+      const expected = new Map([['the waiting request', 'cut off'], ['first row', `${PAGES[0][1]}|done`], ['requests after Stop', '0'], ['table after Stop', JSON.stringify(kept)], ['last row', '']]);
       const table = await j.table();
-      const actual = new Map([['first row', `${table[0]![1]}|${table[0]![3]}`], ['requests after Stop', String(requests.length - sent)], ['table after Stop', JSON.stringify(table)], ['last row', table[3]![3] ?? '']]);
+      const actual = new Map([['the waiting request', waiting.cutOff ? 'cut off' : 'still open'], ['first row', `${table[0]![1]}|${table[0]![3]}`], ['requests after Stop', String(requests.length - sent)], ['table after Stop', JSON.stringify(table)], ['last row', table[3]![3] ?? '']]);
       samples.push({ wallMs: end - from, activeMs: end - from, firstVerifiedMs: end - from, approvalMs: 0, networkMs: 0, overlapMs: 0, modelCalls: 0, modelTokens: 0, tabs: 1, items: 1, ...grade(expected, actual) });
     }
     finish('stop-slow-job', 'stops', samples);
