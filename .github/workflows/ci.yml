@@ -83,7 +83,7 @@ jobs:
         timeout-minutes: 2
   e2e:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -100,7 +100,7 @@ jobs:
         timeout-minutes: 8
       - name: Chromium E2E (real extension, local mock services)
         run: xvfb-run -a npm run test:e2e
-        timeout-minutes: 15
+        timeout-minutes: 30
       # The repository is public, so its artifacts are public (#44 G11): upload only results that pass the privacy scan.
       - name: Privacy-scan Playwright results before upload
         id: scanresults

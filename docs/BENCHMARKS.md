@@ -196,9 +196,28 @@ How to lower a budget:
 The `checks` job also runs `npm run bench:inference` and `npm run bench:routing` after `bench:google` (owner decision, 2026-12-20). Before this, they ran only locally, and three times two PRs that were each green broke them on `main` once both had merged. Both use a mock model and modelled latency, with no network (`BENCH_LIVE` unset; the live mode refuses to run on CI). They assert model-call counts, prompt and reasoning tokens, prefix-reuse share, resends and modelled latency, all deterministic for a given tree; no wall-clock time is asserted. On a container they take about 3.5 s and 1.4 s. A PR that changes one of these numbers on purpose updates the assertion and states why, as for the Google budgets.
 - A count may only go down when verification stays independent. The file being verified is always read fresh, a "missing" verdict needs a real listing, and CRM readback still covers every written row.
 
+## Page observation (bench:observation)
+
+`npm run bench:observation` ([`tests/perf/page-observation.perf.test.ts`](../tests/perf/page-observation.perf.test.ts), #346) counts page scans of deterministic tasks with and without the shared observation, and compares 600 shared reads with new scans while the page changes. It asserts verdicts, 0 model calls, at least 50% fewer scans for repeated queries and 0 stale reads. Wall times are printed only. **Synthetic** (jsdom), not live; results are in [DOM queries](DOM-QUERIES.md#one-observation-for-several-reads-346).
+
 ## Form interactions (bench:forms)
 
 `npm run bench:forms` ([`tests/perf/form-interactions.perf.test.ts`](../tests/perf/form-interactions.perf.test.ts), #239, #174) runs type (text, email, number, textarea), select, check, uncheck, radio, switch, an idempotent repeat and a multi-field form through the real orchestrator and BrowserController with plan approval, on the synthetic page `tests/fixtures/forms/form-interactions.html` in jsdom. It asserts, per run: completed, 0 model calls, no submit, under 2 000 ms after approval, and prints `BENCH forms …` lines with median and p95. The real-extension timing is in [`tests/e2e/form-interactions.spec.ts`](../tests/e2e/form-interactions.spec.ts). **Synthetic** (Linux container, jsdom or headless Chromium), not live; results and the owner's live table are in [form interactions](FORM-INTERACTIONS.md#measured-performance-synthetic).
+
+## Connections import (bench:connections)
+
+`npm run bench:connections` ([`tests/perf/connections-import.perf.test.ts`](../tests/perf/connections-import.perf.test.ts), #358) imports 1,000 and 10,000 synthetic rows. Of every 100 rows, 96 are distinct contacts, 2 repeat an earlier row and 2 are damaged or have no link. Counts are asserted; timings and heap are only reported. Not run in CI.
+
+One run on a 4-CPU Linux container (Intel Xeon 2.80 GHz, Node 22.23.5), with an in-memory worksheet and storage. **Synthetic; not a live measurement.** Heap growth is the highest value sampled after each batch.
+
+| Scenario | Rows | Samples | Median | Rows/s | Peak heap growth | File chunks | Rejected | Duplicate |
+|---|---|---|---|---|---|---|---|---|
+| Parse + reconcile, empty worksheet | 1,000 | 5 | 55.6 ms | 17,987 | 12.5 MB | 2 | 20 | 20 |
+| Parse + reconcile, empty worksheet | 10,000 | 5 | 281 ms | 35,589 | 20.4 MB | 19 | 200 | 200 |
+| Same file again, filled worksheet | 1,000 | 5 | 123.1 ms | 8,120 | 17.7 MB | 2 | 20 | 20 |
+| Same file again, filled worksheet | 10,000 | 5 | 924.7 ms | 10,814 | 52.6 MB | 19 | 200 | 200 |
+
+Writing the approved rows (one sample each, no network time): 960 contacts took 1.0 s with 10 writes and 34 worksheet reads; 9,600 took 28.6 s with 96 writes and 752 reads. The reads come from the existing append path, which reads the whole worksheet again around each batch of at most 100 rows. The second import wrote nothing.
 
 ## Gaps (proposed work)
 

@@ -699,7 +699,7 @@ export interface TaskRecord {
     /** Steps whose engine action the recovery supervisor settled (error code by step key): the engine does not retry them. */
     handedOff?: Record<string, string>;
     /** Live Test 08: elements the owner said to leave unchanged, with their state before the task. */
-    protected?: { ref: string; label: string; state: string; was: string }[];
+    protected?: { ref: string; label: string; state: string; was: string; /** Read from the query snapshot, with whole values (#346): compared with one too. */ whole?: true }[];
     /** Numbers the page showed for the owner's counter checks ("Count: 3") before the task changed anything, by label. */
     counters?: Record<string, number>;
     /** The owner's answer to "which one?" for an ambiguous control, by "role:name" (and the position they first gave): a position (1-based, -1 last), or 0 when they answered in words. */

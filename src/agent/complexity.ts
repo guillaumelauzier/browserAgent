@@ -209,6 +209,12 @@ function simpleForm(text: string): { route?: NativeRoute } | undefined {
   return undefined;
 }
 
+/** The quoted text in `raw` that reads as `folded` once its whitespace is folded: line breaks, runs of spaces and no-break spaces kept. */
+function asQuoted(raw: string, folded: string): string {
+  const found = [...raw.matchAll(/["“”«»]([^"“”«»]*)["“”«»]/g)].map((m) => m[1]!).filter((q) => q.replace(/\s+/g, ' ') === folded);
+  return found[0] ?? folded;
+}
+
 /** The quoted text of a find_text request on a page-read scope (no tab list, no other part named), or undefined. */
 function findTextForm(scope: TaskScope, instruction: string): string | undefined {
   if (scope.parts?.some((p) => p !== 'text')) return undefined;
@@ -281,6 +287,8 @@ export function classifyByRules(scope: TaskScope, instruction: string): Complexi
   if (readOnly) return complex('multi_step', scope.mode === 'read' ? RATIONALE.readCoordinator : RATIONALE.readElsewhere, readOnly);
   // 2. A single imperative on a named control → simple, with a native route for the forms of spec §4.
   const form = simpleForm(text);
+  // The forms are matched with spacing folded; what is typed is the owner's text exactly as quoted (#346).
+  if (form?.route?.kind === 'type_named') form.route.text = asQuoted(raw, form.route.text);
   if (form) {
     return {
       complexity: 'simple',

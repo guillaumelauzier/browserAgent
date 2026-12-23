@@ -46,10 +46,11 @@ describe('LinkedIn manual-only guard (#75)', () => {
   });
 
   it('CRM code has no browser automation, page access, tab opening or non-Sheets network path', () => {
-    const files = [...readdirSync(join(ROOT, 'src/crm')).map((f) => join(ROOT, 'src/crm', f)), join(ROOT, 'src/ui/pages/CrmPage.tsx'), join(ROOT, 'src/background/crmRoutes.ts')];
+    const files = [...(readdirSync(join(ROOT, 'src/crm'), { recursive: true }) as string[]).filter((f) => f.endsWith('.ts')).map((f) => join(ROOT, 'src/crm', f)), join(ROOT, 'src/ui/pages/CrmPage.tsx'), join(ROOT, 'src/ui/components/ConnectionsImportCard.tsx'), join(ROOT, 'src/background/crmRoutes.ts')];
+    expect(files.some((f) => f.includes('connections'))).toBe(true);
     for (const f of files) {
       const src = readFileSync(f, 'utf8');
-      expect(src, f).not.toMatch(/from '\.\.\/(\.\.\/)?browser\//);
+      expect(src, f).not.toMatch(/from '(\.\.\/)+browser\//);
       expect(src, f).not.toMatch(/chrome\.(tabs|scripting|windows|debugger|webNavigation)/);
       expect(src, f).not.toMatch(/\bfetch\(|XMLHttpRequest|executeAction|querySelector|innerText|\.navigate\(/);
       // Opening or redirecting tabs from code (one owner click on a plain link is the only way to a profile).
