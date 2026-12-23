@@ -230,6 +230,23 @@ describe('worker restart', () => {
     expect(w.visits).toEqual([w.site('alpha'), w.site('alpha', '/a'), w.site('alpha', '/a')]);
   });
 
+  it('closes a run whose last page was done when the worker stopped, and shows its working time', async () => {
+    const end = w.service.end.bind(w.service);
+    // The first worker stops here: the end is never noted.
+    w.service.end = () => new Promise(() => undefined);
+    const { ref } = await w.review();
+    await w.runs.start(ref, 1);
+    expect(await w.until(ref.planId, over)).toMatchObject({ status: 'finished', activeMs: 4_000 });
+    w.service.end = end;
+    // As stored in the worst case: before the end was written at all.
+    await new CapabilityStore(w.area).patch(ref.planId, (m) => void delete m.endedAt);
+    const next = w.create();
+    await next.wake();
+    expect(await w.get(ref.planId, next)).toMatchObject({ status: 'finished', activeMs: 4_000, endedAt: expect.any(Number) });
+    expect((await w.service.plans(w.ids.alpha)).find((p) => p.id === ref.planId)).toMatchObject({ status: 'finished', tabIds: [] });
+    expect(w.visits).toHaveLength(1);
+  });
+
   it('leaves a paused run paused', async () => {
     w.pages['/'] = { gate: new Promise(() => undefined) };
     const { ref } = await w.review();

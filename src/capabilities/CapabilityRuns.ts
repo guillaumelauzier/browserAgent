@@ -214,6 +214,11 @@ export class CapabilityRuns {
           delete m.activeSince;
         });
       }
+      if (before?.status === 'completed' || before?.status === 'cancelled') {
+        // Stopped after the last step and before the end was noted: the tab is still taken.
+        await this.finish(meta.planId, before.status === 'completed' ? 'finished' : 'cancelled');
+        continue;
+      }
       // Only reads, and the project run is checked again for every page, so work that was cut off continues by itself.
       // Without a record the worker stopped before the first step.
       if (before && before.status !== 'running' && !(before.status === 'paused' && before.pauseReason === 'restart')) continue;

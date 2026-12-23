@@ -90,7 +90,8 @@ export async function runView(meta: RunMeta, stored: StoredRun | undefined, item
     projectId: meta.projectId, projectName: meta.projectName, environmentId: meta.environmentId, environmentLabel: meta.environmentLabel,
     status, ...(message && { message }),
     items: items.length ? items.map(itemView) : meta.startUrls.map((url, i) => ({ id: `page-${i + 1}`, url, state: 'waiting' })),
-    activeMs: meta.activeMs + (meta.activeSince !== undefined && !ended ? Math.max(0, now - meta.activeSince) : 0),
+    // Just after the last page the time is not saved yet; it ended with that page.
+    activeMs: meta.activeMs + (meta.activeSince !== undefined ? Math.max(0, (ended ? (stored?.run.updatedAt ?? now) : now) - meta.activeSince) : 0),
     ...(!ended && { remainingMs: Math.round((items.length ? open.length : meta.startUrls.length) * each) }),
     ...(nextAttemptAt !== undefined && { nextAttemptAt }),
     defects: snapshot.defects.map(findingView), hypotheses: snapshot.hypotheses.map(findingView), untested: snapshot.untested.map(findingView),
